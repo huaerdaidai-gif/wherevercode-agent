@@ -5,7 +5,7 @@
 // → 席位浏览器页（完成 / 检测登录 + 内嵌 WebView，用户在官网
 // 页面里登录，密码不经 App 手）。
 //
-// WebView 托管：每个席位一张 WebView，平时挂在一个 1×1 的隐形
+// WebView 托管：每个席位一张 WebView，平时挂在一个全屏垫底的
 // 容器里保活（引擎提问用），打开浏览器页时临时搬进对话框，关
 // 闭时搬回——同一张 WebView、同一份登录态。
 
@@ -32,14 +32,26 @@ import wherevercode.agent.core.webseat.WebSeatStatus
 import wherevercode.agent.core.webseat.WebSeatStore
 import wherevercode.agent.core.webseat.WebSeatWebViewHost
 
-/** 席位 WebView 的隐形保活容器（挂在 Activity 的 decorView 上）。 */
+/**
+ * 席位 WebView 的保活容器（挂在 Activity 的 decorView 最底层）。
+ *
+ * 必须是全屏尺寸，绝不能用 1×1 之类的小尺寸：246 版在真机上实测，
+ * 1×1 容器里 WebView 的页面视口是 0×0（innerWidth/innerHeight 均为
+ * 0），输入框拿不到可见几何、focus() 永远落空，引擎的页面校验阶段
+ * 必然超时——席位在后台永远答不了话。容器垫在界面最底层（index 0），
+ * App 自己的界面盖在上面，用户看不见它、不受它触摸影响。
+ */
 class WebSeatHost(private val activity: Activity) : WebSeatWebViewHost {
     private val container: FrameLayout by lazy {
         FrameLayout(activity).apply {
-            layoutParams = FrameLayout.LayoutParams(1, 1)
-            alpha = 0.01f
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            isClickable = false
+            isFocusable = false
         }.also { host ->
-            (activity.window.decorView as? ViewGroup)?.addView(host)
+            (activity.window.decorView as? ViewGroup)?.addView(host, 0)
         }
     }
 

@@ -150,6 +150,8 @@ class WebSeatSession(
         val path: String = "",
         val navTok: String = "",
         val visibleComposer: Boolean = false,
+        val innerWidth: Int = 0,
+        val innerHeight: Int = 0,
     )
 
     suspend fun probe(): Probe? {
@@ -166,6 +168,8 @@ class WebSeatSession(
             path = obj.optString("path", ""),
             navTok = obj.optString("tok", ""),
             visibleComposer = obj.optBoolean("visComposer", false),
+            innerWidth = obj.optInt("iw", 0),
+            innerHeight = obj.optInt("ih", 0),
         )
     }
 
@@ -195,12 +199,30 @@ class WebSeatSession(
      */
     private suspend fun verifyPage(target: String, navStamp: String): Boolean {
         var streak = 0
-        repeat(20) {
-            delay(2000)
+        var zeroSizePolls = 0
+        repeat(15) { attempt ->
+            delay(1200)
             val st = probe()
             if (st == null || !st.composer) {
                 streak = 0
                 return@repeat
+            }
+            // 视口为 0 = 托管容器没给 WebView 真实尺寸（246 版 1×1 容器
+            // 的实测教训）：页面再就绪输入框也拿不到焦点，重试多少轮
+            // 都不会好——连着 3 次就快速判死，让失败通知立刻点名，
+            // 不要再像 246 那样空转近十分钟才超时。
+            if (st.innerWidth == 0 || st.innerHeight == 0) {
+                zeroSizePolls += 1
+                if (zeroSizePolls >= 3) {
+                    Log.e(TAG, "verifyPage: viewport is 0x0 (iw=${st.innerWidth}, ih=${st.innerHeight}) — WebView host has no real size")
+                    return false
+                }
+                streak = 0
+                return@repeat
+            }
+            zeroSizePolls = 0
+            if (attempt % 5 == 4) {
+                Log.i(TAG, "verifyPage poll $attempt: path=${st.path} msgs=${st.messageCount} visComposer=${st.visibleComposer} iw=${st.innerWidth} ih=${st.innerHeight}")
             }
             if (st.navTok == navStamp) {
                 streak = 0

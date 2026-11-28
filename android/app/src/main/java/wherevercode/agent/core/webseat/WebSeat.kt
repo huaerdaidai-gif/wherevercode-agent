@@ -243,7 +243,7 @@ object ClaudeSeatScripts {
         """(() => { const eds = Array.from(document.querySelectorAll('div[contenteditable="true"]')); """ +
             """const vis = eds.some(e => e.offsetWidth > 0 && e.offsetHeight > 0); """ +
             """const msgs = document.querySelectorAll('[data-testid="assistant-message"], [data-testid="user-message"]').length; """ +
-            """return JSON.stringify({href: location.href, path: location.pathname, composer: eds.length > 0, visComposer: vis, msgs: msgs, tok: window.__wcNavTok || ''}); })()"""
+            """return JSON.stringify({href: location.href, path: location.pathname, composer: eds.length > 0, visComposer: vis, msgs: msgs, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"""
 
     const val ASSISTANT_COUNT: String =
         """document.querySelectorAll('[data-testid="assistant-message"]').length"""
