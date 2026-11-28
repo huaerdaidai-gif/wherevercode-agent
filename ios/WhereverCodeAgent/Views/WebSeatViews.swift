@@ -16,9 +16,15 @@ struct WebViewBox: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
 
-/// Keeps every seat's web view attached to the hierarchy (2x2,
-/// nearly invisible, no touches) so page scripts keep running
-/// while the App is in the foreground.
+/// Keeps every seat's web view attached to the hierarchy so page
+/// scripts keep running while the App is in the foreground.
+///
+/// The host MUST be full-size: Android build 246 proved on a real
+/// device that a 1x1 host gives the web view a 0x0 page viewport —
+/// the composer has no visible geometry and focus() never lands,
+/// so the seat can never answer in the background. The host sits
+/// behind the app's own UI (first child of the root ZStack),
+/// nearly invisible and hit-test free; only its SIZE matters.
 public struct WebSeatHostView: View {
     @ObservedObject var appState: AppState
 
@@ -34,7 +40,7 @@ public struct WebSeatHostView: View {
                 }
             }
         }
-        .frame(width: 2, height: 2)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .opacity(0.01)
         .allowsHitTesting(false)
         .accessibilityHidden(true)

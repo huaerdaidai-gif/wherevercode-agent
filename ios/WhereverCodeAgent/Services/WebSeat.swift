@@ -193,23 +193,86 @@ public enum WebSeatGate {
 /// `data-testid="assistant-message"`, reply text lives in the
 /// `.standard-markdown` block of the NEW assistant row.
 public enum ClaudeSeatScripts {
+    /// Page probe — same contract as Android: identity (href/path),
+    /// composer presence + visibility, message count, the navigation
+    /// stamp, and the page viewport size (a 0 viewport means the
+    /// hosting view has no real size; see WebSeatHostView).
     public static let probe = """
-        (() => { const ce = !!document.querySelector('div[contenteditable="true"]'); \
+        (() => { const eds = Array.from(document.querySelectorAll('div[contenteditable="true"]')); \
+        const vis = eds.some(e => e.offsetWidth > 0 && e.offsetHeight > 0); \
         const msgs = document.querySelectorAll('[data-testid="assistant-message"], [data-testid="user-message"]').length; \
-        return JSON.stringify({href: location.href, composer: ce, msgs: msgs}); })()
+        return JSON.stringify({href: location.href, path: location.pathname, composer: eds.length > 0, visComposer: vis, msgs: msgs, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()
         """
 
     public static let assistantCount = """
         document.querySelectorAll('[data-testid="assistant-message"]').length
         """
 
+    public static let userCount = """
+        document.querySelectorAll('[data-testid="user-message"]').length
+        """
+
+    /// Navigation stamp: evaluated on the OLD document before a
+    /// load; the new document does not carry it, so the probe can
+    /// tell "still looking at the old page" apart from "arrived".
+    public static func navToken(stamp: String) -> String {
+        "window.__wcNavTok = '\(stamp)'; 'ok'"
+    }
+
+    /// Capability probe: the composer must actually take focus,
+    /// otherwise typing later is guaranteed to fail — judge it
+    /// here, during verification, not after "sending".
+    public static let focusProbe = """
+        (() => { const eds = Array.from(document.querySelectorAll('div[contenteditable="true"]')); \
+        const ce = eds.find(e => e.offsetWidth > 0 && e.offsetHeight > 0) || eds[0]; \
+        if (!ce) return JSON.stringify({ok: false, err: 'no-ce'}); \
+        ce.focus(); \
+        return JSON.stringify({ok: document.activeElement === ce}); })()
+        """
+
+    /// Send confirmation: path moved / user rows grew / composer
+    /// cleared — any one of the three means the question left.
+    public static let confirm = """
+        (() => { const ce = document.querySelector('div[contenteditable="true"]'); \
+        const txt = ce ? (ce.innerText || '').trim() : ''; \
+        const users = document.querySelectorAll('[data-testid="user-message"]').length; \
+        return JSON.stringify({path: location.pathname, users: users, composerEmpty: txt.length === 0}); })()
+        """
+
+    /// Failure health dump: where the page is, its viewport, how
+    /// many editors it has, and the start of its visible text.
+    public static let health = """
+        (() => { try { return JSON.stringify({href: location.href, title: document.title, \
+        vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, \
+        eds: document.querySelectorAll('div[contenteditable="true"]').length, \
+        body: (document.body ? document.body.innerText : '').slice(0, 200)}); } \
+        catch (e) { return JSON.stringify({err: '' + e}); } })()
+        """
+
+    /// Type the question: pick the VISIBLE composer (the page can
+    /// hold several contenteditables), focus it and put the
+    /// selection at the end — without a selection insertText
+    /// returns false (the old iOS/Android code only focused, the
+    /// top fast-failure suspect). Fall back to a paste event
+    /// (ProseMirror handles it), then read the text back and
+    /// report honestly instead of pretending it landed.
     public static func insert(question: String) -> String {
         let json = jsonStringLiteral(question)
         return """
-            (() => { const ce = document.querySelector('div[contenteditable="true"]'); \
-            if (!ce) return 'no-ce'; ce.focus(); \
-            const ok = document.execCommand('insertText', false, \(json)); \
-            return ok ? 'ok' : 'insert-failed'; })()
+            (() => { const eds = Array.from(document.querySelectorAll('div[contenteditable="true"]')); \
+            const ce = eds.find(e => e.offsetWidth > 0 && e.offsetHeight > 0) || eds[0]; \
+            if (!ce) return JSON.stringify({ok: false, err: 'no-ce'}); \
+            ce.focus(); \
+            const sel = window.getSelection(); const range = document.createRange(); \
+            range.selectNodeContents(ce); range.collapse(false); \
+            sel.removeAllRanges(); sel.addRange(range); \
+            let ok = false; try { ok = document.execCommand('insertText', false, \(json)); } catch (e) { ok = false; } \
+            let got = (ce.innerText || ''); \
+            if (!ok || got.trim().length === 0) { \
+            try { const dt = new DataTransfer(); dt.setData('text/plain', \(json)); \
+            ce.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); } catch (e) {} \
+            got = (ce.innerText || ''); } \
+            return JSON.stringify({ok: got.trim().length > 0, typed: got.length}); })()
             """
     }
 
@@ -259,6 +322,11 @@ public struct WebSeatProbe: Equatable {
     public var href: String
     public var composer: Bool
     public var messageCount: Int
+    public var path: String = ""
+    public var navTok: String = ""
+    public var visibleComposer: Bool = false
+    public var innerWidth: Int = 0
+    public var innerHeight: Int = 0
 }
 
 public enum WebSeatError: Error, Equatable {
@@ -266,6 +334,11 @@ public enum WebSeatError: Error, Equatable {
     case insertFailed(String)
     case timeoutNoReply
     case notLoggedIn
+    /// A phased ask failure: which phase died, why, and the page
+    /// health dump at that moment — the same triple Android posts
+    /// in its failure notice, so a failure names its cause instead
+    /// of the old generic "temporarily unavailable".
+    case phaseFailed(phase: String, reason: String, health: String)
 
     public var message: String {
         switch self {
@@ -273,6 +346,8 @@ public enum WebSeatError: Error, Equatable {
         case .insertFailed(let why): return "输入问题失败（\(why)）。"
         case .timeoutNoReply: return "等待回复超时。"
         case .notLoggedIn: return "尚未登录。"
+        case .phaseFailed(let phase, let reason, let health):
+            return "[\(phase)] \(reason)｜页面：\(health)"
         }
     }
 }
@@ -329,7 +404,31 @@ public final class WebSeatSession {
         return WebSeatProbe(
             href: dict["href"] as? String ?? "",
             composer: dict["composer"] as? Bool ?? false,
-            messageCount: (dict["msgs"] as? NSNumber)?.intValue ?? 0)
+            messageCount: (dict["msgs"] as? NSNumber)?.intValue ?? 0,
+            path: dict["path"] as? String ?? "",
+            navTok: dict["tok"] as? String ?? "",
+            visibleComposer: dict["visComposer"] as? Bool ?? false,
+            innerWidth: (dict["iw"] as? NSNumber)?.intValue ?? 0,
+            innerHeight: (dict["ih"] as? NSNumber)?.intValue ?? 0)
+    }
+
+    private func focusOK() async -> Bool {
+        guard let raw = await evalString(ClaudeSeatScripts.focusProbe),
+              let data = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data),
+              let dict = obj as? [String: Any] else { return false }
+        return dict["ok"] as? Bool ?? false
+    }
+
+    private func userCountNow() async -> Int {
+        let value = try? await evalRaw(ClaudeSeatScripts.userCount)
+        return (value as? NSNumber)?.intValue ?? 0
+    }
+
+    /// One-line page health summary for failure messages.
+    public func healthSummary() async -> String {
+        guard let raw = await evalString(ClaudeSeatScripts.health) else { return "(页面无响应)" }
+        return raw.replacingOccurrences(of: "\n", with: " ")
     }
 
     private func assistantCount() async -> Int {
@@ -361,15 +460,42 @@ public final class WebSeatSession {
         return false
     }
 
-    private func verifyPage(target: String) async -> Bool {
+    /// Verify the page really is the intended conversation — same
+    /// contract as Android: the navigation stamp must be gone (we
+    /// are looking at the NEW document), identity must match twice
+    /// in a row (empty /new, or the target href), and the composer
+    /// must actually take focus. A 0-size viewport can never pass:
+    /// fail fast after 3 such probes instead of grinding through
+    /// the full loop (Android 246 ground for ~10 minutes).
+    private func verifyPage(target: String, navStamp: String) async -> Bool {
         var streak = 0
-        for _ in 0..<20 {
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
+        var zeroSizePolls = 0
+        for attempt in 0..<15 {
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
             guard let st = await probe(), st.composer else { streak = 0; continue }
-            let ok = (target == "new") ? (st.messageCount == 0) : st.href.hasPrefix(target)
+            if st.innerWidth == 0 || st.innerHeight == 0 {
+                zeroSizePolls += 1
+                if zeroSizePolls >= 3 {
+                    NSLog("WebSeatAsk: verifyPage viewport is 0x0 — web view host has no real size")
+                    return false
+                }
+                streak = 0
+                continue
+            }
+            zeroSizePolls = 0
+            if attempt % 5 == 4 {
+                NSLog("WebSeatAsk: verifyPage poll \(attempt): path=\(st.path) msgs=\(st.messageCount) visComposer=\(st.visibleComposer) iw=\(st.innerWidth) ih=\(st.innerHeight)")
+            }
+            if st.navTok == navStamp { streak = 0; continue }
+            let ok = (target == "new")
+                ? (st.path == "/new" && st.messageCount == 0)
+                : st.href.hasPrefix(target)
             if ok {
                 streak += 1
-                if streak >= 2 { return true }
+                if streak >= 2 {
+                    if await focusOK() { return true }
+                    streak = 0
+                }
             } else {
                 streak = 0
             }
@@ -377,18 +503,37 @@ public final class WebSeatSession {
         return false
     }
 
-    /// Ask one question. `target` is "new" for a fresh conversation
-    /// or an existing conversation URL to continue it. Returns the
-    /// reply text and the conversation URL it belongs to.
+    /// Ask one question, in the same six phases as Android
+    /// (NAV / READY / TYPE / SEND / CONFIRM / EXTRACT), each phase
+    /// traced, and any failure thrown with its phase + the page
+    /// health dump — the pre-247 iOS flow failed silently or with
+    /// a generic error, and typed without a selection into the
+    /// first contenteditable it found.
+    /// `target` is "new" for a fresh conversation or an existing
+    /// conversation URL to continue it. Returns the reply text and
+    /// the conversation URL it belongs to.
     public func ask(question: String, target: String) async throws -> (text: String, href: String) {
         let want = (target == "new") ? "https://claude.ai/new" : target
+        let started = Date()
+        func trace(_ phase: String, _ what: String) {
+            let ms = Int(Date().timeIntervalSince(started) * 1000)
+            NSLog("WebSeatAsk: ask[\(phase)] \(what) (+\(ms)ms)")
+        }
+        // NAV — stamp the old document, then load.
+        let stamp = "n\(Int(Date().timeIntervalSince1970 * 1000))"
+        _ = await evalString(ClaudeSeatScripts.navToken(stamp: stamp))
         load(want)
-        if await verifyPage(target: target) == false {
+        trace("NAV", "loaded \(want)")
+        // READY — one reload-and-retry, then give up with health.
+        if await verifyPage(target: target, navStamp: stamp) == false {
             load(want)
-            if await verifyPage(target: target) == false {
-                throw WebSeatError.pageNotVerified
+            if await verifyPage(target: target, navStamp: stamp) == false {
+                throw WebSeatError.phaseFailed(
+                    phase: "READY", reason: "页面未就绪（新文档/目标页/焦点校验未通过）。",
+                    health: await healthSummary())
             }
         }
+        trace("READY", "page verified")
         let beforeCount = await assistantCount()
         // Snapshot of the last reply before sending: the new reply
         // is recognised by "the last row changed", not by index —
@@ -396,15 +541,60 @@ public final class WebSeatSession {
         // settles, and index-based extraction can read the wrong
         // row or no row at all (the silent-DM root cause).
         let beforeLast = await lastAssistantText()
-        let inserted = await evalString(ClaudeSeatScripts.insert(question: question))
-        guard inserted == "ok" else {
-            throw WebSeatError.insertFailed(inserted ?? "nil")
+        let usersBefore = await userCountNow()
+        // TYPE
+        let insertRaw = await evalString(ClaudeSeatScripts.insert(question: question))
+        let insertOK: Bool = {
+            guard let raw = insertRaw, let data = raw.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data),
+                  let dict = obj as? [String: Any] else { return false }
+            return dict["ok"] as? Bool ?? false
+        }()
+        guard insertOK else {
+            throw WebSeatError.phaseFailed(
+                phase: "TYPE", reason: "输入问题失败（\(insertRaw ?? "nil")）。",
+                health: await healthSummary())
         }
-        try? await Task.sleep(nanoseconds: 1_000_000_000)
-        let sent = await evalString(ClaudeSeatScripts.send)
-        if sent != "clicked" {
+        trace("TYPE", "typed \(question.count) chars")
+        // SEND — poll for an enabled send button; the synthetic
+        // Enter event is only the fallback (iOS has no native key
+        // dispatch into a WKWebView page; CONFIRM judges honestly
+        // whether anything actually left).
+        var clicked = false
+        for _ in 0..<10 {
+            if await evalString(ClaudeSeatScripts.send) == "clicked" { clicked = true; break }
+            try? await Task.sleep(nanoseconds: 600_000_000)
+        }
+        if !clicked {
             _ = await evalString(ClaudeSeatScripts.sendByEnter)
+            trace("SEND", "no send button — fell back to synthetic Enter")
         }
+        // CONFIRM — the question must visibly leave: the path moves
+        // off /new (new conversations only), a user row appears,
+        // or the composer clears.
+        var confirmed = false
+        for _ in 0..<6 {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard let raw = await evalString(ClaudeSeatScripts.confirm),
+                  let data = raw.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data),
+                  let dict = obj as? [String: Any] else { continue }
+            let path = dict["path"] as? String ?? ""
+            let users = (dict["users"] as? NSNumber)?.intValue ?? 0
+            let cleared = dict["composerEmpty"] as? Bool ?? false
+            if (target == "new" && path != "/new" && !path.isEmpty) || users > usersBefore || cleared {
+                confirmed = true
+                break
+            }
+        }
+        guard confirmed else {
+            throw WebSeatError.phaseFailed(
+                phase: "CONFIRM", reason: "发送未确认（网址未变、无新用户消息行、输入框未清空）。",
+                health: await healthSummary())
+        }
+        trace("CONFIRM", "send confirmed")
+        // EXTRACT — the new reply, from the last row, once the
+        // stop button is gone and the text is stable twice.
         var lastText = ""
         var stable = 0
         var href = want
@@ -422,13 +612,17 @@ public final class WebSeatSession {
                 (!rowText.isEmpty && (count > beforeCount || rowText != beforeLast)) ? rowText : ""
             if !candidate.isEmpty && candidate == lastText && !stop {
                 stable += 1
-                if stable >= 2 { return (candidate, href) }
+                if stable >= 2 {
+                    trace("EXTRACT", "reply ready")
+                    return (candidate, href)
+                }
             } else {
                 stable = 0
             }
             if !candidate.isEmpty { lastText = candidate }
         }
         if !lastText.isEmpty { return (lastText, href) }
-        throw WebSeatError.timeoutNoReply
+        throw WebSeatError.phaseFailed(
+            phase: "EXTRACT", reason: "等待回复超时。", health: await healthSummary())
     }
 }
