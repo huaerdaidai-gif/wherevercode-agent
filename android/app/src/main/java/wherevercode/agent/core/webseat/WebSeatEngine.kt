@@ -188,7 +188,17 @@ class WebSeatSession(
      * 硬伤（登录页 / 地区不可用页 / 视口为零），本轮直接让路。
      */
     suspend fun healthGate(): Health {
-        val st = probe() ?: return Health.SOFT
+        var st = probe() ?: return Health.SOFT
+        // 视口为零可能只是瞬时态（冻结刚恢复、分屏切换、键盘弹起）：
+        // 隔 1.5 秒复采一次再定硬伤，防误杀慢设备（Claude 审查意见）。
+        if ((st.href.startsWith("https://claude.ai") || st.href.startsWith("https://claude.com"))
+            && !st.href.contains("app-unavailable-in-region")
+            && !st.href.contains("/login")
+            && (st.innerWidth <= 0 || st.innerHeight <= 0)
+        ) {
+            delay(1500)
+            st = probe() ?: return Health.SOFT
+        }
         val href = st.href
         return when {
             href.contains("app-unavailable-in-region") -> Health.HARD_BLOCKED
@@ -281,7 +291,11 @@ class WebSeatSession(
      * 猜；这一版先保证下次失败一眼定位（Claude 方案第 0 步）。
      * 取消异常单独放行，绝不被兜底 catch 吞掉。
      */
-    suspend fun ask(question: String, target: String): Pair<String, String> {
+    suspend fun ask(
+        question: String,
+        target: String,
+        onSubmitted: (suspend () -> Unit)? = null,
+    ): Pair<String, String> {
         val want = if (target == "new") "https://claude.ai/new" else target
         var phase = "NAV"
         val started = System.currentTimeMillis()
@@ -381,6 +395,9 @@ class WebSeatSession(
                 }
             }
             trace("send confirmed")
+            // 已确认提交：立刻通知平台落「已提交」标记——之后本机
+            // 就算被冻结、租约过期，别的设备也不许接手重复提问。
+            onSubmitted?.invoke()
 
             // EXTRACT：新回复 = 发送后新出现的 assistant 行（行数
             // 变多或最后一行与快照不同），且停止按钮消失、正文
@@ -862,6 +879,15 @@ class WebSeatEngine(
             val (reply, href) = session.ask(
                 question = question,
                 target = runtime.threads[effectiveRoot] ?: "new",
+                onSubmitted = {
+                    try {
+                        transport.renewClaim(
+                            channelId, message.id, claimVersion, submitted = true,
+                        )
+                    } catch (ignored: Exception) {
+                        // 标记失败不致命：回帖时平台仍会校版本。
+                    }
+                },
             )
             renewJob.cancel()
             val chunks = chunkWebSeatText(reply)

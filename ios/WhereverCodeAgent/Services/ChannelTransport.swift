@@ -118,14 +118,19 @@ public struct ChannelTransport {
     }
 
     /// Renew a live claim (every 15 s while generating; the
-    /// platform caps the total at 180 s per holder).
+    /// platform caps the total at 180 s per holder). With
+    /// `submitted` the claim is also marked submitted: after that,
+    /// an expired lease no longer hands the message over (no
+    /// duplicate question) — only a late result may still post.
     public func renewClaim(
-        channelID: String, messageID: String, claimVersion: Int
+        channelID: String, messageID: String, claimVersion: Int,
+        submitted: Bool = false
     ) async throws -> ClaimResult {
-        Self.parseClaim(try await client.callTool(
-            name: "agent_channel_claim_renew",
-            arguments: ["channel_id": channelID, "message_id": messageID,
-                        "claim_version": claimVersion]))
+        var args: [String: Any] = ["channel_id": channelID, "message_id": messageID,
+                                   "claim_version": claimVersion]
+        if submitted { args["submitted"] = true }
+        return Self.parseClaim(try await client.callTool(
+            name: "agent_channel_claim_renew", arguments: args))
     }
 
     /// Release a claim: not_submitted (hand over) /

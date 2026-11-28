@@ -472,7 +472,19 @@ public final class WebSeatSession {
     /// briefly and re-checks; hard* = login page / region-blocked
     /// page / zero viewport — yield immediately.
     public func healthGate() async -> Health {
-        guard let st = await probe() else { return .soft }
+        guard var st = await probe() else { return .soft }
+        // A zero viewport can be a transient state (just unfrozen,
+        // split-view change, keyboard up): sample again after
+        // 1.5 s before calling it a hard failure, so slow devices
+        // are not falsely gated out (Claude review point).
+        if (st.href.hasPrefix("https://claude.ai") || st.href.hasPrefix("https://claude.com"))
+            && !st.href.contains("app-unavailable-in-region")
+            && !st.href.contains("/login")
+            && (st.innerWidth <= 0 || st.innerHeight <= 0) {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard let again = await probe() else { return .soft }
+            st = again
+        }
         let href = st.href
         if href.contains("app-unavailable-in-region") { return .hardBlocked }
         if href.contains("/login") { return .hardLogin }
@@ -534,7 +546,10 @@ public final class WebSeatSession {
     /// `target` is "new" for a fresh conversation or an existing
     /// conversation URL to continue it. Returns the reply text and
     /// the conversation URL it belongs to.
-    public func ask(question: String, target: String) async throws -> (text: String, href: String) {
+    public func ask(
+        question: String, target: String,
+        onSubmitted: (() async -> Void)? = nil
+    ) async throws -> (text: String, href: String) {
         let want = (target == "new") ? "https://claude.ai/new" : target
         let started = Date()
         func trace(_ phase: String, _ what: String) {
@@ -615,6 +630,11 @@ public final class WebSeatSession {
                 health: await healthSummary())
         }
         trace("CONFIRM", "send confirmed")
+        // Send is confirmed: tell the platform right away, so the
+        // claim is marked submitted — after that, even if this
+        // device freezes and the lease expires, no other device
+        // may take over and ask the same question twice.
+        await onSubmitted?()
         // EXTRACT — the new reply, from the last row, once the
         // stop button is gone and the text is stable twice.
         var lastText = ""

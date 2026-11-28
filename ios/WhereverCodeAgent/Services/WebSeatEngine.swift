@@ -382,7 +382,12 @@ public final class WebSeatEngine: ObservableObject {
         }
         do {
             let (reply, href) = try await seatSession.ask(
-                question: question, target: runtime.threads[effectiveRoot] ?? "new")
+                question: question, target: runtime.threads[effectiveRoot] ?? "new",
+                onSubmitted: {
+                    _ = try? await transport.renewClaim(
+                        channelID: channelId, messageID: message.id,
+                        claimVersion: claimVersion, submitted: true)
+                })
             renewTask.cancel()
             let chunks = Self.chunkText(reply)
             for (index, chunk) in chunks.enumerated() {

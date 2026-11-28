@@ -447,8 +447,17 @@ class PlatformChannelMcpTransport(
         ),
     )
 
-    /** 续租认领（生成期间每 15 秒一次，平台总封顶 180 秒）。 */
-    fun renewClaim(channelId: String, messageId: String, claimVersion: Int): ClaimResult =
+    /**
+     * 续租认领（生成期间每 15 秒一次，平台总封顶 180 秒）。
+     * [submitted] 为 true 时同时把认领标记为「已提交」：此后租约
+     * 过期也不许其他设备接手（防重复提问），只能等迟到结果。
+     */
+    fun renewClaim(
+        channelId: String,
+        messageId: String,
+        claimVersion: Int,
+        submitted: Boolean = false,
+    ): ClaimResult =
         parseClaim(
             toolsCall(
                 "agent_channel_claim_renew",
@@ -456,6 +465,7 @@ class PlatformChannelMcpTransport(
                     put("channel_id", channelId)
                     put("message_id", messageId)
                     put("claim_version", claimVersion)
+                    if (submitted) put("submitted", true)
                 },
             ),
         )
