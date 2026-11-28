@@ -234,6 +234,7 @@ class TeamChannelController(
 
     /** 「回到最新」悬浮钮（与 iOS ↓、安卓单聊同口径）：离底才出现，点按拉底。 */
     private val scrollBottomButton: TextView = UiKit.text(context, "↓", 18f, R.color.on_accent).apply {
+        tag = "scrollNav"
         gravity = android.view.Gravity.CENTER
         background = android.graphics.drawable.GradientDrawable().apply {
             shape = android.graphics.drawable.GradientDrawable.OVAL
@@ -247,6 +248,7 @@ class TeamChannelController(
 
     /** 「回到顶部」悬浮钮（Funk 2026-11-28 令，与 ↓ 反向成对）：离顶才出现，点按拉顶。 */
     private val scrollTopButton: TextView = UiKit.text(context, "↑", 18f, R.color.on_accent).apply {
+        tag = "scrollNav"
         gravity = android.view.Gravity.CENTER
         background = android.graphics.drawable.GradientDrawable().apply {
             shape = android.graphics.drawable.GradientDrawable.OVAL
@@ -753,6 +755,7 @@ class TeamChannelController(
         if (flowKey == null) {
             flowContextKey = null
             scrollBottomButton.visibility = View.GONE
+            scrollTopButton.visibility = View.GONE
         }
         updateTopicHint()
         val dividerNowSec = System.currentTimeMillis() / 1000.0
