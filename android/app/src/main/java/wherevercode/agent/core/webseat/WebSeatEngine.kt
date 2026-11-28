@@ -71,13 +71,7 @@ class WebSeatSession(
     @SuppressLint("SetJavaScriptEnabled")
     fun webViewOnMain(): WebView {
         webViewRef?.let { return it }
-        // 开远程调试：真机上用 chrome://inspect 直接看这个隐藏
-        // WebView 的实时 DOM 与 console——页面脚本类故障的最快定位法。
-        try {
-            WebView.setWebContentsDebuggingEnabled(true)
-        } catch (t: Throwable) {
-            // 个别系统 WebView 不支持时不影响主流程。
-        }
+        // WebView 远程调试保持关闭（系统默认）：开着时 USB 连入可窥见席位登录页，发版不带。
         val created = host.createWebView()
         created.settings.apply {
             javaScriptEnabled = true
