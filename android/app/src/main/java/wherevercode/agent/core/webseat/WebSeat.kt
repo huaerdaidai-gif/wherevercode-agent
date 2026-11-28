@@ -240,32 +240,77 @@ fun chunkWebSeatText(text: String, limit: Int = 3900): List<String> {
  */
 object ClaudeSeatScripts {
     const val PROBE: String =
-        """(() => { const ce = !!document.querySelector('div[contenteditable="true"]'); """ +
+        """(() => { const eds = Array.from(document.querySelectorAll('div[contenteditable="true"]')); """ +
+            """const vis = eds.some(e => e.offsetWidth > 0 && e.offsetHeight > 0); """ +
             """const msgs = document.querySelectorAll('[data-testid="assistant-message"], [data-testid="user-message"]').length; """ +
-            """return JSON.stringify({href: location.href, composer: ce, msgs: msgs}); })()"""
+            """return JSON.stringify({href: location.href, path: location.pathname, composer: eds.length > 0, visComposer: vis, msgs: msgs, tok: window.__wcNavTok || ''}); })()"""
 
     const val ASSISTANT_COUNT: String =
         """document.querySelectorAll('[data-testid="assistant-message"]').length"""
 
+    const val USER_COUNT: String =
+        """document.querySelectorAll('[data-testid="user-message"]').length"""
+
+    /** 导航标记：加载目标页之前先打在旧文档上；新文档里没有它，探针据此识别「探到的还是旧页面」。 */
+    fun navToken(stamp: String): String = "window.__wcNavTok = '$stamp'; 'ok'"
+
+    /** 能力探针：输入框必须能真正拿到焦点，否则后面的打字必然失败——在校验阶段就判死。 */
+    const val FOCUS_PROBE: String =
+        """(() => { const eds = Array.from(document.querySelectorAll('div[contenteditable="true"]')); """ +
+            """const ce = eds.find(e => e.offsetWidth > 0 && e.offsetHeight > 0) || eds[0]; """ +
+            """if (!ce) return JSON.stringify({ok: false, err: 'no-ce'}); """ +
+            """ce.focus(); """ +
+            """return JSON.stringify({ok: document.activeElement === ce}); })()"""
+
+    /** 发送确认探针：网址 / 用户消息数 / 输入框是否已清空，三者居一即算发出。 */
+    const val CONFIRM: String =
+        """(() => { const ce = document.querySelector('div[contenteditable="true"]'); """ +
+            """const txt = ce ? (ce.innerText || '').trim() : ''; """ +
+            """const users = document.querySelectorAll('[data-testid="user-message"]').length; """ +
+            """return JSON.stringify({path: location.pathname, users: users, composerEmpty: txt.length === 0}); })()"""
+
+    /** 失败时的页面体检：网址、可见性、焦点、视口尺寸、输入框个数、正文开头。 */
+    const val HEALTH: String =
+        """(() => { try { return JSON.stringify({href: location.href, title: document.title, """ +
+            """vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, """ +
+            """eds: document.querySelectorAll('div[contenteditable="true"]').length, """ +
+            """body: (document.body ? document.body.innerText : '').slice(0, 200)}); } """ +
+            """catch (e) { return JSON.stringify({err: '' + e}); } })()"""
+
+    /**
+     * 打字：选「可见的」输入框（页面里可能有多个 contenteditable），
+     * 先 focus 并把选区置于末尾——没有选区时 execCommand('insertText')
+     * 直接返回 false（245 版只 focus 不设选区，是快失败的头号嫌疑）。
+     * insertText 不生效时降级为 paste 事件（ProseMirror 有明确处理），
+     * 最后读回编辑器文本核对，宁可判失败也不假装打进去了。
+     */
     fun insert(question: String): String {
         val json = JSONArray(listOf(question)).toString()
         val literal = json.substring(1, json.length - 1)
-        return """(() => { const ce = document.querySelector('div[contenteditable="true"]'); """ +
-            """if (!ce) return 'no-ce'; ce.focus(); """ +
-            """const ok = document.execCommand('insertText', false, $literal); """ +
-            """return ok ? 'ok' : 'insert-failed'; })()"""
+        return """(() => { const eds = Array.from(document.querySelectorAll('div[contenteditable="true"]')); """ +
+            """const ce = eds.find(e => e.offsetWidth > 0 && e.offsetHeight > 0) || eds[0]; """ +
+            """if (!ce) return JSON.stringify({ok: false, err: 'no-ce'}); """ +
+            """ce.focus(); """ +
+            """const sel = window.getSelection(); const range = document.createRange(); """ +
+            """range.selectNodeContents(ce); range.collapse(false); """ +
+            """sel.removeAllRanges(); sel.addRange(range); """ +
+            """let ok = false; try { ok = document.execCommand('insertText', false, $literal); } catch (e) { ok = false; } """ +
+            """let got = (ce.innerText || ''); """ +
+            """if (!ok || got.trim().length === 0) { """ +
+            """try { const dt = new DataTransfer(); dt.setData('text/plain', $literal); """ +
+            """ce.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); } catch (e) {} """ +
+            """got = (ce.innerText || ''); } """ +
+            """const q = $literal; """ +
+            """const hit = got.indexOf(q.slice(0, 20)) >= 0 || got.trim().length >= q.trim().length; """ +
+            """return JSON.stringify({ok: hit && got.trim().length > 0, typed: got.length}); })()"""
     }
 
     const val SEND: String =
         """(() => { const b = Array.from(document.querySelectorAll('button'))""" +
             """.find(x => /发送消息|send message/i.test(x.getAttribute('aria-label') || '')); """ +
-            """if (b && !b.disabled) { b.click(); return 'clicked'; } return 'no-send-btn'; })()"""
-
-    const val SEND_BY_ENTER: String =
-        """(() => { const ce = document.querySelector('div[contenteditable="true"]'); """ +
-            """if (!ce) return 'no-ce'; ce.focus(); """ +
-            """ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); """ +
-            """return 'enter'; })()"""
+            """if (!b) return JSON.stringify({ok: false, err: 'no-btn'}); """ +
+            """if (b.disabled) return JSON.stringify({ok: false, err: 'disabled'}); """ +
+            """b.click(); return JSON.stringify({ok: true}); })()"""
 
     /**
      * 读「最后一行 assistant 回复」：返回行数与最后一行正文。

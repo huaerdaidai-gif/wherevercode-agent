@@ -10,8 +10,11 @@
 package wherevercode.agent.core.webseat
 
 import android.annotation.SuppressLint
+import android.util.Log
+import android.view.KeyEvent
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -68,6 +71,13 @@ class WebSeatSession(
     @SuppressLint("SetJavaScriptEnabled")
     fun webViewOnMain(): WebView {
         webViewRef?.let { return it }
+        // 开远程调试：真机上用 chrome://inspect 直接看这个隐藏
+        // WebView 的实时 DOM 与 console——页面脚本类故障的最快定位法。
+        try {
+            WebView.setWebContentsDebuggingEnabled(true)
+        } catch (t: Throwable) {
+            // 个别系统 WebView 不支持时不影响主流程。
+        }
         val created = host.createWebView()
         created.settings.apply {
             javaScriptEnabled = true
@@ -133,7 +143,14 @@ class WebSeatSession(
         return obj.optString("text", "")
     }
 
-    data class Probe(val href: String, val composer: Boolean, val messageCount: Int)
+    data class Probe(
+        val href: String,
+        val composer: Boolean,
+        val messageCount: Int,
+        val path: String = "",
+        val navTok: String = "",
+        val visibleComposer: Boolean = false,
+    )
 
     suspend fun probe(): Probe? {
         val raw = evalString(ClaudeSeatScripts.PROBE) ?: return null
@@ -146,6 +163,9 @@ class WebSeatSession(
             href = obj.optString("href", ""),
             composer = obj.optBoolean("composer", false),
             messageCount = obj.optInt("msgs", 0),
+            path = obj.optString("path", ""),
+            navTok = obj.optString("tok", ""),
+            visibleComposer = obj.optBoolean("visComposer", false),
         )
     }
 
@@ -161,7 +181,19 @@ class WebSeatSession(
         return false
     }
 
-    private suspend fun verifyPage(target: String): Boolean {
+    /**
+     * 页面校验（三重判据，缺一不可）：
+     * 1. 导航标记已消失——探到的确实是 loadUrl 之后的新文档，
+     *    不是导航完成前还留在屏幕上的旧页面（旧版只看页面特征，
+     *    旧 /new 页同样能连过两次探针，随后导航把编辑器抹掉，
+     *    打字全落空：这是 245 私聊快失败的头号嫌疑）；
+     * 2. 目标页特征：新对话须路径就是 /new 且消息数为 0，
+     *    续话须网址对上；
+     * 3. 能力探针：输入框能真正拿到焦点（focus 后 activeElement
+     *    就是它），拿不到说明页面还没水合完或容器没焦点，
+     *    在这一阶段判死，不浪费后面的打字/发送阶段。
+     */
+    private suspend fun verifyPage(target: String, navStamp: String): Boolean {
         var streak = 0
         repeat(20) {
             delay(2000)
@@ -170,10 +202,27 @@ class WebSeatSession(
                 streak = 0
                 return@repeat
             }
-            val ok = if (target == "new") st.messageCount == 0 else st.href.startsWith(target)
+            if (st.navTok == navStamp) {
+                streak = 0
+                return@repeat
+            }
+            val ok = if (target == "new") {
+                st.path == "/new" && st.messageCount == 0
+            } else {
+                st.href.startsWith(target)
+            }
             if (ok) {
                 streak += 1
-                if (streak >= 2) return true
+                if (streak >= 2) {
+                    val f = evalString(ClaudeSeatScripts.FOCUS_PROBE)
+                    val focusOk = try {
+                        f != null && JSONObject(f).optBoolean("ok", false)
+                    } catch (e: Exception) {
+                        false
+                    }
+                    if (focusOk) return true
+                    streak = 0
+                }
             } else {
                 streak = 0
             }
@@ -185,61 +234,194 @@ class WebSeatSession(
      * 问一个问题。[target] 为 "new" 开新对话，或已有对话网址续话。
      * 返回回复正文与它所属对话的网址。
      */
+    /**
+     * 提问全程分六个阶段（NAV/READY/TYPE/SEND/CONFIRM/EXTRACT），
+     * 每阶段打日志；任何失败都带「阶段 + 异常原文 + 页面体检」抛出，
+     * 进日志也进失败通知——245 版失败时零日志、零原文，根因只能靠
+     * 猜；这一版先保证下次失败一眼定位（Claude 方案第 0 步）。
+     * 取消异常单独放行，绝不被兜底 catch 吞掉。
+     */
     suspend fun ask(question: String, target: String): Pair<String, String> {
         val want = if (target == "new") "https://claude.ai/new" else target
-        // 席位 WebView 平时挂在后台保活容器里，渲染进程可能被系统
-        // 降频/冻结：提问前先唤醒它（与打开管理页看页面时等效）。
-        withContext(Dispatchers.Main) {
-            val view = webViewOnMain()
-            view.onResume()
-            view.resumeTimers()
+        var phase = "NAV"
+        val started = System.currentTimeMillis()
+        fun trace(message: String) {
+            Log.i(TAG, "ask[$phase] $message (+${System.currentTimeMillis() - started}ms)")
         }
-        withContext(Dispatchers.Main) { webViewOnMain().loadUrl(want) }
-        if (!verifyPage(target)) {
+        try {
+            // NAV：唤醒后台 WebView（渲染进程可能被系统降频/冻结），
+            // 给旧文档打导航标记，再加载目标页。
+            withContext(Dispatchers.Main) {
+                val view = webViewOnMain()
+                view.onResume()
+                view.resumeTimers()
+            }
+            val navStamp = "n" + System.currentTimeMillis()
+            evalString(ClaudeSeatScripts.navToken(navStamp))
             withContext(Dispatchers.Main) { webViewOnMain().loadUrl(want) }
-            if (!verifyPage(target)) throw WebSeatException("页面未就绪（新对话校验未通过）。")
+            trace("loaded $want")
+
+            // READY：新文档 + 目标页特征 + 输入框真能拿到焦点。
+            phase = "READY"
+            if (!verifyPage(target, navStamp)) {
+                withContext(Dispatchers.Main) { webViewOnMain().loadUrl(want) }
+                if (!verifyPage(target, navStamp)) {
+                    throw WebSeatException("页面未就绪（新文档/目标页/焦点校验未通过）。")
+                }
+            }
+            trace("page verified")
+
+            val beforeUsers = evalInt(ClaudeSeatScripts.USER_COUNT)
+            val beforeCount = evalInt(ClaudeSeatScripts.ASSISTANT_COUNT)
+            // 发送前最后一行回复的快照：新回复的判定以「最后一行变了」
+            // 为准，而不是「第 N 行」——新对话导航落定前行数会瞬时变化，
+            // 按下标取行会读错行甚至永远读不到（私聊不回的实测根因）。
+            val beforeLast = lastAssistantText()
+
+            // TYPE：可见输入框 + 选区置末尾 + insertText，读回核对。
+            phase = "TYPE"
+            val insRaw = evalString(ClaudeSeatScripts.insert(question))
+                ?: throw WebSeatException("打字无回值（页面无响应）。")
+            val ins = try {
+                JSONObject(insRaw)
+            } catch (e: Exception) {
+                throw WebSeatException("打字回值异常（$insRaw）。")
+            }
+            if (!ins.optBoolean("ok", false)) {
+                throw WebSeatException("打字未生效（$insRaw）。")
+            }
+            trace("typed ${ins.optInt("typed", 0)} chars")
+
+            // SEND：轮询等发送按钮出现且可用再点（按钮要在编辑器
+            // 状态被页面接受后才亮）；实在没有按钮，用原生真实
+            // 回车事件兜底——合成 KeyboardEvent 是 untrusted，
+            // 站点可以忽略，245 版正是拿它当唯一兜底。
+            phase = "SEND"
+            var sent = false
+            var tries = 0
+            while (!sent && tries < 10) {
+                val r = evalString(ClaudeSeatScripts.SEND)
+                if (r != null) {
+                    val obj = try {
+                        JSONObject(r)
+                    } catch (e: Exception) {
+                        null
+                    }
+                    if (obj != null && obj.optBoolean("ok", false)) sent = true
+                }
+                if (!sent) {
+                    tries += 1
+                    delay(600)
+                }
+            }
+            if (!sent) {
+                withContext(Dispatchers.Main) {
+                    val view = webViewOnMain()
+                    view.requestFocus()
+                    val now = android.os.SystemClock.uptimeMillis()
+                    view.dispatchKeyEvent(
+                        KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 0),
+                    )
+                    view.dispatchKeyEvent(
+                        KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER, 0),
+                    )
+                }
+                trace("send fell back to native enter")
+            }
+
+            // CONFIRM：发送成功的硬证据——新对话网址变 /chat/…、
+            // 用户消息多一条、或输入框被清空，三者居一。都没有就
+            // 重发一次，再没有就如实报「发送未确认」，与 EXTRACT
+            // 的「发出去了但没取回」彻底分开。
+            phase = "CONFIRM"
+            if (!confirmSent(beforeUsers, expectPathChange = target == "new")) {
+                evalString(ClaudeSeatScripts.SEND)
+                if (!confirmSent(beforeUsers, expectPathChange = target == "new")) {
+                    throw WebSeatException("发送未确认（网址未变、用户消息未增加、输入框未清空）。")
+                }
+            }
+            trace("send confirmed")
+
+            // EXTRACT：新回复 = 发送后新出现的 assistant 行（行数
+            // 变多或最后一行与快照不同），且停止按钮消失、正文
+            // 连续两次轮询不变。
+            phase = "EXTRACT"
+            var lastText = ""
+            var stable = 0
+            var href = want
+            repeat(80) {
+                delay(3000)
+                val raw = evalString(ClaudeSeatScripts.EXTRACT_LAST) ?: return@repeat
+                val obj = try {
+                    JSONObject(raw)
+                } catch (e: Exception) {
+                    return@repeat
+                }
+                val count = obj.optInt("count", 0)
+                val rowText = obj.optString("text", "")
+                val stop = obj.optBoolean("stop", false)
+                val h = obj.optString("href", "")
+                if (h.isNotEmpty()) href = h
+                val candidate =
+                    if (rowText.isNotEmpty() && (count > beforeCount || rowText != beforeLast)) rowText else ""
+                if (candidate.isNotEmpty() && candidate == lastText && !stop) {
+                    stable += 1
+                    if (stable >= 2) return Pair(candidate, href)
+                } else {
+                    stable = 0
+                }
+                if (candidate.isNotEmpty()) lastText = candidate
+            }
+            if (lastText.isNotEmpty()) return Pair(lastText, href)
+            throw WebSeatException("等待回复超时。")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val health = healthSummary()
+            Log.e(TAG, "ask failed phase=$phase health=$health", e)
+            if (e is WebSeatException) {
+                throw WebSeatException("[$phase] ${e.message}｜页面：$health")
+            }
+            throw WebSeatException("[$phase] ${e.javaClass.simpleName}：${e.message}｜页面：$health")
         }
-        val beforeCount = evalInt(ClaudeSeatScripts.ASSISTANT_COUNT)
-        // 发送前最后一行回复的快照：新回复的判定以「最后一行变了」
-        // 为准，而不是「第 N 行」——新对话导航落定前行数会瞬时变化，
-        // 按下标取行会读错行甚至永远读不到（私聊不回的实测根因）。
-        val beforeLast = lastAssistantText()
-        val inserted = evalString(ClaudeSeatScripts.insert(question))
-        if (inserted != "ok") throw WebSeatException("输入问题失败（${inserted ?: "nil"}）。")
-        delay(1000)
-        val sent = evalString(ClaudeSeatScripts.SEND)
-        if (sent != "clicked") {
-            evalString(ClaudeSeatScripts.SEND_BY_ENTER)
-        }
-        var lastText = ""
-        var stable = 0
-        var href = want
-        repeat(80) {
-            delay(3000)
-            val raw = evalString(ClaudeSeatScripts.EXTRACT_LAST) ?: return@repeat
+    }
+
+    /** 发送确认探针轮询（见 ClaudeSeatScripts.CONFIRM 的判据）。 */
+    private suspend fun confirmSent(beforeUsers: Int, expectPathChange: Boolean): Boolean {
+        repeat(6) {
+            delay(1500)
+            val raw = evalString(ClaudeSeatScripts.CONFIRM) ?: return@repeat
             val obj = try {
                 JSONObject(raw)
             } catch (e: Exception) {
                 return@repeat
             }
-            val count = obj.optInt("count", 0)
-            val rowText = obj.optString("text", "")
-            val stop = obj.optBoolean("stop", false)
-            val h = obj.optString("href", "")
-            if (h.isNotEmpty()) href = h
-            // 新回复 = 行数比发送前多，或最后一行正文与快照不同。
-            val candidate =
-                if (rowText.isNotEmpty() && (count > beforeCount || rowText != beforeLast)) rowText else ""
-            if (candidate.isNotEmpty() && candidate == lastText && !stop) {
-                stable += 1
-                if (stable >= 2) return Pair(candidate, href)
-            } else {
-                stable = 0
-            }
-            if (candidate.isNotEmpty()) lastText = candidate
+            if (expectPathChange && obj.optString("path", "").startsWith("/chat/")) return true
+            if (obj.optInt("users", 0) > beforeUsers) return true
+            if (obj.optBoolean("composerEmpty", false)) return true
         }
-        if (lastText.isNotEmpty()) return Pair(lastText, href)
-        throw WebSeatException("等待回复超时。")
+        return false
+    }
+
+    /** 失败时的页面体检摘要（一行；进日志，也进失败通知）。 */
+    private suspend fun healthSummary(): String {
+        val raw = try {
+            evalString(ClaudeSeatScripts.HEALTH)
+        } catch (e: Exception) {
+            null
+        } ?: return "体检无回值"
+        val obj = try {
+            JSONObject(raw)
+        } catch (e: Exception) {
+            return raw.take(160)
+        }
+        return "href=${obj.optString("href", "?")} vis=${obj.optString("vis", "?")} " +
+            "focus=${obj.optBoolean("focus", false)} ${obj.optInt("iw", 0)}x${obj.optInt("ih", 0)} " +
+            "eds=${obj.optInt("eds", 0)} body=${obj.optString("body", "").take(80)}"
+    }
+
+    companion object {
+        private const val TAG = "WebSeatAsk"
     }
 }
 
@@ -591,12 +773,18 @@ class WebSeatEngine(
             statuses[seat.seatId] = WebSeatStatus.ONLINE
             notifyChanged()
             return true
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             if ((runtime.attempts[message.id] ?: 0) >= 3) {
+                // 失败通知带上失败阶段与页面体检，不再只说「暂时
+                // 不可用」——机主和排查的人一眼能定位卡在哪一步。
+                val reason = (e as? WebSeatException)?.message?.take(170)
+                    ?: "暂时不可用，请稍后再试。"
                 try {
                     transport.postMessageEx(
                         channelId = channelId,
-                        text = "网页版 ${site.shortName} 未能完成回复：暂时不可用，请稍后再试。",
+                        text = "网页版 ${site.shortName} 未能完成回复：$reason",
                         replyTo = message.id,
                         effectKey = "webseat-fail-${seat.seatId}-${message.id}",
                     )
