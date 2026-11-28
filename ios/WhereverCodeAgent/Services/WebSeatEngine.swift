@@ -331,8 +331,8 @@ public final class WebSeatEngine: ObservableObject {
                 // health), like Android — a generic "temporarily
                 // unavailable" left the K70 silent-DM failure
                 // undiagnosable from the user's side.
-                let reason = String((error as? WebSeatError)?.message.prefix(170)
-                    ?? String("\(error)".prefix(170)))
+                let fullReason = (error as? WebSeatError)?.message ?? "\(error)"
+                let reason = String(fullReason.prefix(170))
                 _ = try? await transport.postMessageEx(
                     channelID: channelId,
                     text: "网页版 \(site.shortName) 未能完成回复：\(reason)",
