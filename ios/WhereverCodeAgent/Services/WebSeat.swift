@@ -460,6 +460,28 @@ public final class WebSeatSession {
         return false
     }
 
+    public enum Health: Equatable {
+        case ok, soft, hardLogin, hardBlocked
+    }
+
+    /// Health gate (pre-answer self-check; probes the current
+    /// page, never navigates): an unhealthy seat must not grab a
+    /// message and answer with a failure. ok = site reachable,
+    /// logged in, viewport has a real size; soft = transient
+    /// (page not loaded yet, probe unanswered) — the caller waits
+    /// briefly and re-checks; hard* = login page / region-blocked
+    /// page / zero viewport — yield immediately.
+    public func healthGate() async -> Health {
+        guard let st = await probe() else { return .soft }
+        let href = st.href
+        if href.contains("app-unavailable-in-region") { return .hardBlocked }
+        if href.contains("/login") { return .hardLogin }
+        if href.hasPrefix("https://claude.ai") || href.hasPrefix("https://claude.com") {
+            return (st.innerWidth <= 0 || st.innerHeight <= 0) ? .hardBlocked : .ok
+        }
+        return .soft
+    }
+
     /// Verify the page really is the intended conversation — same
     /// contract as Android: the navigation stamp must be gone (we
     /// are looking at the NEW document), identity must match twice

@@ -45,6 +45,7 @@ public final class WebSeatEngine: ObservableObject {
         var threads: [String: String] = [:]
         var msgRoot: [String: String] = [:]
         var attempts: [String: Int] = [:]
+        var softRounds: [String: Int] = [:]
         var dmChannels: Set<String> = []
         /// Channels whose cursor was initialised (a nil cursor is
         /// a valid "nothing seen yet" state, so track this apart).
@@ -264,11 +265,11 @@ public final class WebSeatEngine: ObservableObject {
                     channelID: channelId, afterID: runtime.cursors[channelId])) ?? []
                 for message in fresh {
                     // On failure the cursor does NOT advance: the
-                    // next cycle re-reads the message, and after 3
-                    // attempts handle posts an explicit failure
-                    // notice. The old code advanced unconditionally,
-                    // so one failure lost the message forever and
-                    // the retry/failure-notice path never fired.
+                    // next cycle re-reads the message and retries.
+                    // Cross-device discipline (health gate + platform
+                    // claim) lives inside handle; the aggregate
+                    // failure notice is posted by the platform, not
+                    // by each device.
                     let done = await handle(seat, site: site, runtime: runtime,
                                             transport: transport, channelId: channelId, message: message)
                     if done {
@@ -283,10 +284,13 @@ public final class WebSeatEngine: ObservableObject {
     }
 
     /// Handle one message. Returns true when the message can be
-    /// passed over (not for this seat, answered, or an explicit
-    /// failure notice was posted); false on failure — the cursor
-    /// must not advance, the next cycle retries (3 attempts,
-    /// then the failure notice fires inside).
+    /// passed over (not for this seat, answered, claimed/answered
+    /// by another device, or final); false — the cursor must not
+    /// advance, the next cycle retries. Answering discipline:
+    /// health gate first (an unhealthy seat only registers a skip
+    /// and yields), then a platform claim (one device per seat
+    /// identity at a time), failures release the claim by phase;
+    /// the failure notice is the platform's single aggregate one.
     private func handle(
         _ seat: WebSeatRecord, site: WebSeatSite, runtime: SeatRuntime,
         transport: ChannelTransport, channelId: String, message: ChannelMessage
@@ -309,39 +313,121 @@ public final class WebSeatEngine: ObservableObject {
         let effectiveRoot = root ?? (message.replyTo ?? message.id)
         let stripped = WebSeatGate.stripMentions(message.text, handles: site.mentionHandles)
         let question = stripped.isEmpty ? message.text : stripped
-        runtime.attempts[message.id, default: 0] += 1
+        let seatSession = session(for: seat)
+        let instance = seat.seatId
+
+        // 健康门：不健康的席位只登记跳过（平台据此在总期限后发一条
+        // 汇总通知），把消息留给其他健康席位，绝不抢答后只回失败。
+        var health = await seatSession.healthGate()
+        if health == .soft {
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            health = await seatSession.healthGate()
+        }
+        if health != .ok {
+            if health == .soft {
+                let rounds = (runtime.softRounds[message.id] ?? 0) + 1
+                runtime.softRounds[message.id] = rounds
+                if rounds < 4 { return false }
+            }
+            _ = try? await transport.claimMessage(
+                channelID: channelId, messageID: message.id,
+                instance: instance, probeOnly: true)
+            runtime.softRounds.removeValue(forKey: message.id)
+            statuses[seat.seatId] = health == .hardLogin ? .needsLogin : .resting
+            return true
+        }
+
+        // 平台认领：同一席位身份同一时刻只许一台设备应答这条消息。
+        var claim: ChannelTransport.ClaimResult
         do {
-            let (reply, href) = try await session(for: seat).ask(
+            claim = try await transport.claimMessage(
+                channelID: channelId, messageID: message.id, instance: instance)
+        } catch {
+            return false
+        }
+        if claim.state == "held" || claim.state == "priority_wait" {
+            let waitNs = UInt64(min(max(claim.retryAfter, 1), 50)) * 1_000_000_000
+            try? await Task.sleep(nanoseconds: waitNs)
+            do {
+                claim = try await transport.claimMessage(
+                    channelID: channelId, messageID: message.id, instance: instance)
+            } catch {
+                return false
+            }
+        }
+        switch claim.state {
+        case "completed", "unknown", "exhausted":
+            return true
+        case "claimed":
+            break
+        default:
+            return false
+        }
+        let claimVersion = claim.claimVersion
+        let sharedAttempts = claim.attempts
+
+        // 生成期间每 15 秒续租一次（平台侧总封顶 180 秒）。
+        let renewTask = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                if Task.isCancelled { break }
+                do {
+                    _ = try await transport.renewClaim(
+                        channelID: channelId, messageID: message.id,
+                        claimVersion: claimVersion)
+                } catch {
+                    break
+                }
+            }
+        }
+        do {
+            let (reply, href) = try await seatSession.ask(
                 question: question, target: runtime.threads[effectiveRoot] ?? "new")
+            renewTask.cancel()
             let chunks = Self.chunkText(reply)
             for (index, chunk) in chunks.enumerated() {
                 let postedId = try await transport.postMessageEx(
                     channelID: channelId, text: chunk, replyTo: message.id,
-                    effectKey: "webseat-\(seat.seatId)-\(message.id)-\(index)")
+                    effectKey: "webseat-\(seat.seatId)-\(message.id)-\(index)",
+                    claimMessageID: index == 0 ? message.id : nil,
+                    claimVersion: index == 0 ? claimVersion : nil)
                 if !postedId.isEmpty { runtime.msgRoot[postedId] = effectiveRoot }
             }
             if !href.isEmpty { runtime.threads[effectiveRoot] = href }
             runtime.msgRoot[message.id] = effectiveRoot
-            runtime.attempts.removeValue(forKey: message.id)
+            runtime.softRounds.removeValue(forKey: message.id)
             statuses[seat.seatId] = .online
             return true
         } catch {
-            if (runtime.attempts[message.id] ?? 0) >= 3 {
-                // Name the cause in the notice (phase + page
-                // health), like Android — a generic "temporarily
-                // unavailable" left the K70 silent-DM failure
-                // undiagnosable from the user's side.
-                let fullReason = (error as? WebSeatError)?.message ?? "\(error)"
-                let reason = String(fullReason.prefix(170))
-                _ = try? await transport.postMessageEx(
-                    channelID: channelId,
-                    text: "网页版 \(site.shortName) 未能完成回复：\(reason)",
-                    replyTo: message.id,
-                    effectKey: "webseat-fail-\(seat.seatId)-\(message.id)")
-                runtime.attempts.removeValue(forKey: message.id)
-                return true
+            renewTask.cancel()
+            if error is CancellationError {
+                _ = try? await transport.releaseClaim(
+                    channelID: channelId, messageID: message.id,
+                    claimVersion: claimVersion, outcome: "not_submitted")
+                return false
             }
-            return false
+            // 阶段定界：CONFIRM/EXTRACT = 可能已提交，转交会造成
+            // 重复提问，标结果未知、不转交；其余阶段 = 未提交，
+            // 释放给其他席位接手（共享上限 3 次，最后一次由平台
+            // 发汇总通知）。
+            var submitted = false
+            if let seatError = error as? WebSeatError {
+                switch seatError {
+                case .phaseFailed(let phase, _, _):
+                    submitted = phase == "CONFIRM" || phase == "EXTRACT"
+                case .timeoutNoReply:
+                    submitted = true
+                default:
+                    submitted = false
+                }
+            }
+            let outcome = submitted ? "submitted_unknown"
+                : (sharedAttempts >= 3 ? "failed_final" : "not_submitted")
+            _ = try? await transport.releaseClaim(
+                channelID: channelId, messageID: message.id,
+                claimVersion: claimVersion, outcome: outcome)
+            NSLog("WebSeatEngine: seat answer failed outcome=%@", outcome)
+            return outcome != "not_submitted"
         }
     }
 

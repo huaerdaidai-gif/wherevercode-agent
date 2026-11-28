@@ -179,6 +179,30 @@ class WebSeatSession(
         return false
     }
 
+    enum class Health { OK, SOFT, HARD_LOGIN, HARD_BLOCKED }
+
+    /**
+     * 健康门（接单前自检，不导航、只探当前页）：坏席位不许抢答
+     * 吃消息。OK = 站点可达、已登录、视口有真实尺寸；SOFT = 暂时
+     * 态（页面未加载完、探针无回），caller 短退避后复查；HARD_* =
+     * 硬伤（登录页 / 地区不可用页 / 视口为零），本轮直接让路。
+     */
+    suspend fun healthGate(): Health {
+        val st = probe() ?: return Health.SOFT
+        val href = st.href
+        return when {
+            href.contains("app-unavailable-in-region") -> Health.HARD_BLOCKED
+            href.contains("/login") -> Health.HARD_LOGIN
+            href.startsWith("https://claude.ai") || href.startsWith("https://claude.com") ->
+                if (st.innerWidth <= 0 || st.innerHeight <= 0) {
+                    Health.HARD_BLOCKED
+                } else {
+                    Health.OK
+                }
+            else -> Health.SOFT
+        }
+    }
+
     /**
      * 页面校验（三重判据，缺一不可）：
      * 1. 导航标记已消失——探到的确实是 loadUrl 之后的新文档，
@@ -472,6 +496,7 @@ class WebSeatEngine(
         val threads = mutableMapOf<String, String>()
         val msgRoot = mutableMapOf<String, String>()
         val attempts = mutableMapOf<String, Int>()
+        val softRounds = mutableMapOf<String, Int>()
         var dmChannels: Set<String> = emptySet()
     }
 
@@ -737,8 +762,10 @@ class WebSeatEngine(
 
     /**
      * 处理一条消息。返回 true = 这条可以越过（不归席位答、已答、
-     * 或已发明示失败通知）；false = 本次失败，游标不要推进，
-     * 下一轮重试（累计 3 次后转明示失败通知）。
+     * 已被其他设备认领/答完、或已终局）；false = 游标不要推进，
+     * 下一轮重试。应答纪律：先过健康门（坏席位只登记跳过、让路），
+     * 再向平台认领（同席位同一时刻只许一台设备答），失败按阶段
+     * 释放认领；失败通知由平台汇总发一条，设备不再各自发。
      */
     private suspend fun handle(
         seat: WebSeatRecord,
@@ -767,12 +794,76 @@ class WebSeatEngine(
         val effectiveRoot = root ?: (message.replyTo ?: message.id)
         val stripped = WebSeatGate.stripMentions(message.text, site.mentionHandles)
         val question = stripped.ifEmpty { message.text }
-        runtime.attempts[message.id] = (runtime.attempts[message.id] ?: 0) + 1
+        val session = sessionFor(seat)
+        val instance = seat.seatId
+
+        // 健康门：不健康的席位只登记跳过（平台据此在总期限后发一条
+        // 汇总通知），把消息留给其他健康席位，绝不抢答后只回失败。
+        var health = session.healthGate()
+        if (health == WebSeatSession.Health.SOFT) {
+            delay(2500)
+            health = session.healthGate()
+        }
+        if (health != WebSeatSession.Health.OK) {
+            if (health == WebSeatSession.Health.SOFT) {
+                val rounds = (runtime.softRounds[message.id] ?: 0) + 1
+                runtime.softRounds[message.id] = rounds
+                if (rounds < 4) return false
+            }
+            try {
+                transport.claimMessage(channelId, message.id, instance, probeOnly = true)
+            } catch (ignored: Exception) {
+                // 登记失败不致命：下一条消息继续，汇总通知最多迟到。
+            }
+            runtime.softRounds.remove(message.id)
+            statuses[seat.seatId] = if (health == WebSeatSession.Health.HARD_LOGIN) {
+                WebSeatStatus.NEEDS_LOGIN
+            } else {
+                WebSeatStatus.RESTING
+            }
+            notifyChanged()
+            return true
+        }
+
+        // 平台认领：同一席位身份同一时刻只许一台设备应答这条消息。
+        var claim = try {
+            transport.claimMessage(channelId, message.id, instance)
+        } catch (e: Exception) {
+            return false
+        }
+        if (claim.state == "held" || claim.state == "priority_wait") {
+            delay(claim.retryAfter.coerceIn(1, 50) * 1000L)
+            claim = try {
+                transport.claimMessage(channelId, message.id, instance)
+            } catch (e: Exception) {
+                return false
+            }
+        }
+        when (claim.state) {
+            "completed", "unknown", "exhausted" -> return true
+            "claimed" -> Unit
+            else -> return false
+        }
+        val claimVersion = claim.claimVersion
+        val sharedAttempts = claim.attempts
+
+        // 生成期间每 15 秒续租一次（平台侧总封顶 180 秒）。
+        val renewJob = scope.launch {
+            while (true) {
+                delay(15_000)
+                try {
+                    transport.renewClaim(channelId, message.id, claimVersion)
+                } catch (e: Exception) {
+                    break
+                }
+            }
+        }
         try {
-            val (reply, href) = sessionFor(seat).ask(
+            val (reply, href) = session.ask(
                 question = question,
                 target = runtime.threads[effectiveRoot] ?: "new",
             )
+            renewJob.cancel()
             val chunks = chunkWebSeatText(reply)
             chunks.forEachIndexed { index, chunk ->
                 val postedId = transport.postMessageEx(
@@ -780,37 +871,43 @@ class WebSeatEngine(
                     text = chunk,
                     replyTo = message.id,
                     effectKey = "webseat-${seat.seatId}-${message.id}-$index",
+                    claimMessageId = if (index == 0) message.id else null,
+                    claimVersion = if (index == 0) claimVersion else null,
                 )
                 if (postedId.isNotEmpty()) runtime.msgRoot[postedId] = effectiveRoot
             }
             if (href.isNotEmpty()) runtime.threads[effectiveRoot] = href
             runtime.msgRoot[message.id] = effectiveRoot
-            runtime.attempts.remove(message.id)
+            runtime.softRounds.remove(message.id)
             statuses[seat.seatId] = WebSeatStatus.ONLINE
             notifyChanged()
             return true
         } catch (e: CancellationException) {
+            renewJob.cancel()
+            try {
+                transport.releaseClaim(channelId, message.id, claimVersion, "not_submitted")
+            } catch (ignored: Exception) {
+            }
             throw e
         } catch (e: Exception) {
-            if ((runtime.attempts[message.id] ?: 0) >= 3) {
-                // 失败通知带上失败阶段与页面体检，不再只说「暂时
-                // 不可用」——机主和排查的人一眼能定位卡在哪一步。
-                val reason = (e as? WebSeatException)?.message?.take(170)
-                    ?: "暂时不可用，请稍后再试。"
-                try {
-                    transport.postMessageEx(
-                        channelId = channelId,
-                        text = "网页版 ${site.shortName} 未能完成回复：$reason",
-                        replyTo = message.id,
-                        effectKey = "webseat-fail-${seat.seatId}-${message.id}",
-                    )
-                } catch (ignored: Exception) {
-                    // 失败通知也发不出去时不再重试，避免刷屏。
-                }
-                runtime.attempts.remove(message.id)
-                return true
+            renewJob.cancel()
+            // 阶段定界：CONFIRM/EXTRACT = 可能已提交，转交会造成重复
+            // 提问，标结果未知、不转交；其余阶段 = 未提交，释放给
+            // 其他席位接手（共享上限 3 次，最后一次平台发汇总通知）。
+            val phase = (e as? WebSeatException)?.message
+                ?.substringAfter("[", "")?.substringBefore("]", "") ?: ""
+            val submitted = phase == "CONFIRM" || phase == "EXTRACT"
+            val outcome = when {
+                submitted -> "submitted_unknown"
+                sharedAttempts >= 3 -> "failed_final"
+                else -> "not_submitted"
             }
-            return false
+            try {
+                transport.releaseClaim(channelId, message.id, claimVersion, outcome)
+            } catch (ignored: Exception) {
+            }
+            Log.e("WebSeatEngine", "seat answer failed phase=$phase outcome=$outcome", e)
+            return outcome != "not_submitted"
         }
     }
 }

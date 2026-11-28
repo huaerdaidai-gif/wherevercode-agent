@@ -386,6 +386,8 @@ class PlatformChannelMcpTransport(
         effectKey: String? = null,
         attachmentRef: String? = null,
         forwardOf: String? = null,
+        claimMessageId: String? = null,
+        claimVersion: Int? = null,
     ): String {
         val result = toolsCall(
             "agent_channel_post",
@@ -396,12 +398,85 @@ class PlatformChannelMcpTransport(
                 if (!effectKey.isNullOrBlank()) put("effect_key", effectKey)
                 if (!attachmentRef.isNullOrBlank()) put("attachment_ref", attachmentRef)
                 if (!forwardOf.isNullOrBlank()) put("forward_of", forwardOf)
+                if (!claimMessageId.isNullOrBlank()) put("claim_message_id", claimMessageId)
+                if (claimVersion != null) put("claim_version", claimVersion)
             },
         )
         return result.optString("id", "").ifBlank {
             result.optJSONObject("message")?.optString("id", "").orEmpty()
         }
     }
+
+    /** 认领结果（平台侧原子仲裁，见 agent_channel_claim 系列工具）。 */
+    data class ClaimResult(
+        val state: String,
+        val claimVersion: Int = 0,
+        val expiresIn: Int = 0,
+        val attempts: Int = 0,
+        val retryAfter: Int = 0,
+    )
+
+    private fun parseClaim(result: JSONObject): ClaimResult = ClaimResult(
+        state = result.optString("state", ""),
+        claimVersion = result.optInt("claim_version", 0),
+        expiresIn = result.optInt("expires_in", 0),
+        attempts = result.optInt("attempts", 0),
+        retryAfter = result.optInt("retry_after", 0),
+    )
+
+    /**
+     * 认领一条触发消息（同一席位身份同一时刻只许一台设备应答）。
+     * [probeOnly] 只登记跳过并读状态，不真正认领（健康门挡住时用）。
+     */
+    fun claimMessage(
+        channelId: String,
+        messageId: String,
+        instance: String? = null,
+        origin: Boolean = false,
+        probeOnly: Boolean = false,
+    ): ClaimResult = parseClaim(
+        toolsCall(
+            "agent_channel_claim",
+            JSONObject().apply {
+                put("channel_id", channelId)
+                put("message_id", messageId)
+                if (!instance.isNullOrBlank()) put("instance", instance)
+                if (origin) put("origin", true)
+                if (probeOnly) put("probe_only", true)
+            },
+        ),
+    )
+
+    /** 续租认领（生成期间每 15 秒一次，平台总封顶 180 秒）。 */
+    fun renewClaim(channelId: String, messageId: String, claimVersion: Int): ClaimResult =
+        parseClaim(
+            toolsCall(
+                "agent_channel_claim_renew",
+                JSONObject().apply {
+                    put("channel_id", channelId)
+                    put("message_id", messageId)
+                    put("claim_version", claimVersion)
+                },
+            ),
+        )
+
+    /** 释放认领：not_submitted 可转交 / submitted_unknown 不可转交 / failed_final 终局。 */
+    fun releaseClaim(
+        channelId: String,
+        messageId: String,
+        claimVersion: Int,
+        outcome: String,
+    ): ClaimResult = parseClaim(
+        toolsCall(
+            "agent_channel_claim_release",
+            JSONObject().apply {
+                put("channel_id", channelId)
+                put("message_id", messageId)
+                put("claim_version", claimVersion)
+                put("outcome", outcome)
+            },
+        ),
+    )
 
     override suspend fun pollMessages(
         channelId: String,
