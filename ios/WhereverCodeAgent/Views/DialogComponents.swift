@@ -79,6 +79,7 @@ extension View {
 /// （见 DialogMessageListView.isAtBottom 的教训记录）。
 private struct DialogScrollProbe: UIViewRepresentable {
     var onAtBottom: (Bool) -> Void
+    var onAtTop: ((Bool) -> Void)? = nil
     var onMetrics: ((String) -> Void)? = nil
 
     func makeUIView(context: Context) -> UIView {
@@ -86,6 +87,7 @@ private struct DialogScrollProbe: UIViewRepresentable {
         view.isUserInteractionEnabled = false
         view.backgroundColor = .clear
         context.coordinator.onAtBottom = onAtBottom
+        context.coordinator.onAtTop = onAtTop
         context.coordinator.onMetrics = onMetrics
         DispatchQueue.main.async { context.coordinator.attach(from: view) }
         return view
@@ -93,6 +95,7 @@ private struct DialogScrollProbe: UIViewRepresentable {
 
     func updateUIView(_ uiView: UIView, context: Context) {
         context.coordinator.onAtBottom = onAtBottom
+        context.coordinator.onAtTop = onAtTop
         context.coordinator.onMetrics = onMetrics
         if context.coordinator.scrollView == nil {
             DispatchQueue.main.async { context.coordinator.attach(from: uiView) }
@@ -103,6 +106,7 @@ private struct DialogScrollProbe: UIViewRepresentable {
 
     final class Coordinator {
         var onAtBottom: ((Bool) -> Void)?
+        var onAtTop: ((Bool) -> Void)?
         var onMetrics: ((String) -> Void)?
         weak var scrollView: UIScrollView?
         private weak var probeView: UIView?
@@ -111,6 +115,7 @@ private struct DialogScrollProbe: UIViewRepresentable {
         private var offsetObservation: NSKeyValueObservation?
         private var sizeObservation: NSKeyValueObservation?
         private var lastValue: Bool?
+        private var lastTopValue: Bool?
 
         func attach(from view: UIView) {
             guard scrollView == nil else { return }
@@ -151,10 +156,19 @@ private struct DialogScrollProbe: UIViewRepresentable {
             let dbgCallback = onMetrics
             DispatchQueue.main.async { dbgCallback?(dbg) }
             let atBottom = sv.contentOffset.y + sv.bounds.height >= sv.contentSize.height - 24
-            guard atBottom != lastValue else { return }
-            lastValue = atBottom
-            let callback = onAtBottom
-            DispatchQueue.main.async { callback?(atBottom) }
+            if atBottom != lastValue {
+                lastValue = atBottom
+                let callback = onAtBottom
+                DispatchQueue.main.async { callback?(atBottom) }
+            }
+            // 贴顶判定（与贴底反向同口径，24pt 阈值）：内容比视口
+            // 矮时 offset 恒为 0，天然贴顶，↑ 钮不出现。
+            let atTop = sv.contentOffset.y <= 24
+            if atTop != lastTopValue {
+                lastTopValue = atTop
+                let topCallback = onAtTop
+                DispatchQueue.main.async { topCallback?(atTop) }
+            }
         }
     }
 }
@@ -184,9 +198,11 @@ public struct DialogMessageListView<Content: View, Trailing: View>: View {
     /// onAppear 按 LazyVStack 预实现窗口触发会误判。四路皆不可靠，
     /// 只剩 UIKit 层 KVO 是硬信号。
     @State private var probeAtBottom = false
+    @State private var probeAtTop = true
     @State private var probeMetrics = ""
 
     private var isAtBottom: Bool { probeAtBottom }
+    private var isAtTop: Bool { probeAtTop }
     public var content: () -> Content
     public var trailing: () -> Trailing
 
@@ -227,21 +243,41 @@ public struct DialogMessageListView<Content: View, Trailing: View>: View {
         return ScrollViewReader { proxy in
             ZStack(alignment: .bottomTrailing) {
                 scrollView
-                if showsScrollToBottomButton, !isAtBottom, bottomTargetID != nil {
-                    Button {
-                        scrollToBottom(proxy)
-                    } label: {
-                        Image(systemName: "arrow.down")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 40, height: 40)
-                            .background(Color(red: 0.16, green: 0.15, blue: 0.14), in: Circle())
-                            .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
+                if showsScrollToBottomButton {
+                    // ↑ 拉顶与 ↓ 拉底成对（Funk 2026-11-28 令）：纵排
+                    // 叠在右下角，↑ 在上、↓ 在下，各自离顶/离底才出现。
+                    VStack(spacing: 10) {
+                        if !isAtTop {
+                            Button {
+                                scrollToTop(proxy)
+                            } label: {
+                                Image(systemName: "arrow.up")
+                                    .font(.system(size: 15, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 40, height: 40)
+                                    .background(Color(red: 0.16, green: 0.15, blue: 0.14), in: Circle())
+                                    .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("dialog.scrollToTop")
+                        }
+                        if !isAtBottom, bottomTargetID != nil {
+                            Button {
+                                scrollToBottom(proxy)
+                            } label: {
+                                Image(systemName: "arrow.down")
+                                    .font(.system(size: 15, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 40, height: 40)
+                                    .background(Color(red: 0.16, green: 0.15, blue: 0.14), in: Circle())
+                                    .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("dialog.scrollToBottom")
+                        }
                     }
-                    .buttonStyle(.plain)
                     .padding(.trailing, 16)
                     .padding(.bottom, 12)
-                    .accessibilityIdentifier("dialog.scrollToBottom")
                 }
             }
             #if compiler(>=6.0)
@@ -262,6 +298,8 @@ public struct DialogMessageListView<Content: View, Trailing: View>: View {
                     .background {
                         DialogScrollProbe(onAtBottom: { atBottom in
                             if probeAtBottom != atBottom { probeAtBottom = atBottom }
+                        }, onAtTop: { atTop in
+                            if probeAtTop != atTop { probeAtTop = atTop }
                         }, onMetrics: { probeMetrics = $0 })
                     }
             }
@@ -282,16 +320,29 @@ public struct DialogMessageListView<Content: View, Trailing: View>: View {
     private var stack: some View {
         if lazy {
             LazyVStack(spacing: spacing) {
+                topSentinel
                 content()
                 trailing()
                 bottomSentinel
             }
         } else {
             VStack(spacing: spacing) {
+                topSentinel
                 content()
                 trailing()
                 bottomSentinel
             }
+        }
+    }
+
+    /// 栈头哨兵（仅滚动钮开启时）：只作拉顶落点（scrollTo 目标），
+    /// 与栈尾哨兵对称。
+    @ViewBuilder
+    private var topSentinel: some View {
+        if showsScrollToBottomButton {
+            Color.clear
+                .frame(height: 1)
+                .id("dialog.topSentinel")
         }
     }
 
@@ -320,6 +371,10 @@ public struct DialogMessageListView<Content: View, Trailing: View>: View {
         // 滚哨兵本身而不是最后一条消息：消息底边对齐视口下沿时哨兵
         // 还差一截间距未入视野，到位后按钮迟迟不消失（2026-11-27 实测）。
         withAnimation { proxy.scrollTo("dialog.bottomSentinel", anchor: .bottom) }
+    }
+
+    private func scrollToTop(_ proxy: ScrollViewProxy) {
+        withAnimation { proxy.scrollTo("dialog.topSentinel", anchor: .top) }
     }
 }
 

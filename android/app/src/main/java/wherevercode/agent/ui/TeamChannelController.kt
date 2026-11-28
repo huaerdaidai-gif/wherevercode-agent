@@ -245,6 +245,19 @@ class TeamChannelController(
         setOnClickListener { messageListView.scrollToBottom() }
     }
 
+    /** 「回到顶部」悬浮钮（Funk 2026-11-28 令，与 ↓ 反向成对）：离顶才出现，点按拉顶。 */
+    private val scrollTopButton: TextView = UiKit.text(context, "↑", 18f, R.color.on_accent).apply {
+        gravity = android.view.Gravity.CENTER
+        background = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.OVAL
+            setColor(
+                androidx.core.content.ContextCompat.getColor(context, R.color.accent),
+            )
+        }
+        visibility = View.GONE
+        setOnClickListener { messageListView.scrollToTop() }
+    }
+
     private val connectionLine: TextView = UiKit.text(context, "", 11f, R.color.text_tertiary)
     private val roundLine: TextView = UiKit.text(context, "", 11f, R.color.text_tertiary)
     private val noticeLine: TextView = UiKit.text(context, "", 11f, R.color.text_tertiary)
@@ -455,6 +468,13 @@ class TeamChannelController(
                 android.widget.FrameLayout.LayoutParams(dp(40), dp(40)).apply {
                     gravity = android.view.Gravity.BOTTOM or android.view.Gravity.END
                     setMargins(0, 0, dp(16), dp(16))
+                },
+            )
+            addView(
+                scrollTopButton,
+                android.widget.FrameLayout.LayoutParams(dp(40), dp(40)).apply {
+                    gravity = android.view.Gravity.BOTTOM or android.view.Gravity.END
+                    setMargins(0, 0, dp(16), dp(64))
                 },
             )
         }
@@ -2692,10 +2712,13 @@ class TeamChannelController(
         return snapshot.activeChannelId + "|" + (snapshot.activeTopicThreadRootId ?: "")
     }
 
-    /** 「回到最新」钮显隐：消息流内且已离底才显示（与单聊 updateScrollBottomButton 同口径）。 */
+    /** 滚动钮显隐：消息流内，离底显「回到最新」、离顶显「回到顶部」（与单聊同口径）。 */
     private fun updateScrollBottomButton() {
+        val inFlow = flowContextKey != null
         scrollBottomButton.visibility =
-            if (flowContextKey != null && !messageListView.isNearBottom()) View.VISIBLE else View.GONE
+            if (inFlow && !messageListView.isNearBottom()) View.VISIBLE else View.GONE
+        scrollTopButton.visibility =
+            if (inFlow && !messageListView.isNearTop()) View.VISIBLE else View.GONE
     }
 
     private fun dp(value: Int): Int = UiKit.dp(context, value)
