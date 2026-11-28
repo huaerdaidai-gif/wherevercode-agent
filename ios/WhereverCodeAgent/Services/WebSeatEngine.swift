@@ -327,9 +327,15 @@ public final class WebSeatEngine: ObservableObject {
             return true
         } catch {
             if (runtime.attempts[message.id] ?? 0) >= 3 {
+                // Name the cause in the notice (phase + page
+                // health), like Android — a generic "temporarily
+                // unavailable" left the K70 silent-DM failure
+                // undiagnosable from the user's side.
+                let reason = String((error as? WebSeatError)?.message.prefix(170)
+                    ?? String("\(error)".prefix(170)))
                 _ = try? await transport.postMessageEx(
                     channelID: channelId,
-                    text: "网页版 \(site.shortName) 未能完成回复：暂时不可用，请稍后再试。",
+                    text: "网页版 \(site.shortName) 未能完成回复：\(reason)",
                     replyTo: message.id,
                     effectKey: "webseat-fail-\(seat.seatId)-\(message.id)")
                 runtime.attempts.removeValue(forKey: message.id)
