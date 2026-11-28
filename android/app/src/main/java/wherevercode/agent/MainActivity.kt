@@ -642,6 +642,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var buttonChatChangeGoal: TextView
     private lateinit var buttonChatConsole: TextView
     private lateinit var buttonScrollBottom: TextView
+    private lateinit var buttonScrollTop: TextView
 
     private lateinit var brainStatus: TextView
     private lateinit var brainDisplayNameView: TextView
@@ -2705,6 +2706,7 @@ class MainActivity : AppCompatActivity() {
         buttonTaskMark.visibility = View.GONE
         updateTaskMarkChip()
         buttonScrollBottom = screenChat.findViewById(R.id.buttonScrollBottom)
+        buttonScrollTop = screenChat.findViewById(R.id.buttonScrollTop)
         buttonSend = screenChat.findViewById(R.id.buttonSend)
         buttonPlus = screenChat.findViewById(R.id.buttonPlus)
         buttonSend.setOnClickListener { sendPrompt() }
@@ -2796,6 +2798,11 @@ class MainActivity : AppCompatActivity() {
         // 阶段 3（U6）：回到底部按钮；仅在用户上滑离开底部时显示。
         buttonScrollBottom.setOnClickListener {
             chatListHost.scrollToBottom()
+        }
+        // 回到顶部按钮（Funk 2026-11-28 令，与回到底部反向成对）；
+        // 仅在用户下滑离开顶部时显示。
+        buttonScrollTop.setOnClickListener {
+            chatListHost.scrollToTop()
         }
         chatScroll.viewTreeObserver.addOnScrollChangedListener { updateScrollBottomButton() }
         updateSendButton()
@@ -5401,6 +5408,9 @@ class MainActivity : AppCompatActivity() {
     private fun updateScrollBottomButton() {
         if (!::buttonScrollBottom.isInitialized) return
         buttonScrollBottom.visibility = if (isNearBottom()) View.GONE else View.VISIBLE
+        if (::buttonScrollTop.isInitialized) {
+            buttonScrollTop.visibility = if (isNearTop()) View.GONE else View.VISIBLE
+        }
     }
 
     // ------------------------------------------------------------------
@@ -5807,6 +5817,9 @@ class MainActivity : AppCompatActivity() {
 
     /** 贴底判定与单聊/频道共用的列表宿主同口径（阈值 140dp）。 */
     private fun isNearBottom(): Boolean = chatListHost.isNearBottom()
+
+    /** 贴顶判定与贴底反向同口径（阈值 140dp）。 */
+    private fun isNearTop(): Boolean = chatListHost.isNearTop()
 
     /**
      * V5 C2-3-R1c：问候区照 v4.3-01 简洁首页——居中品牌 + 问候 + 引导文案 +

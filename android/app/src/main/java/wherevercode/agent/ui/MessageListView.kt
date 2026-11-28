@@ -63,4 +63,18 @@ class MessageListView @JvmOverloads constructor(
     fun scrollToBottom() {
         scrollView.post { scrollView.fullScroll(View.FOCUS_DOWN) }
     }
+
+    /**
+     * 是否已贴近顶部（与 [isNearBottom] 反向同口径：已滚动距离
+     * 小于 [thresholdDp] 算贴顶；无内容时算贴顶）。
+     */
+    fun isNearTop(thresholdDp: Int = 140): Boolean {
+        if (scrollView.getChildAt(0) == null) return true
+        return scrollView.scrollY < UiKit.dp(context, thresholdDp)
+    }
+
+    /** 滚动到顶部（下一帧执行，与 [scrollToBottom] 对称）。 */
+    fun scrollToTop() {
+        scrollView.post { scrollView.fullScroll(View.FOCUS_UP) }
+    }
 }

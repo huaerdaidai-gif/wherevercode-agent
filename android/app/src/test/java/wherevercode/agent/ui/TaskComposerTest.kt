@@ -124,7 +124,9 @@ class TaskComposerTest {
         val views = descendants(channel.root)
         views.filterIsInstance<android.widget.EditText>().first().setText("draft goal")
         views.filterIsInstance<TextView>().single { it.text == "转为正式任务" }.performClick()
-        views.filterIsInstance<TextView>().single { it.text == "↑" }.performClick()
+        // 发送钮是裸字形 ↑；滚动导航钮（↑ 回到顶部）带 scrollNav
+        // 标记，须排除，否则同字形两钮 single 命中两个。
+        views.filterIsInstance<TextView>().single { it.text == "↑" && it.tag != "scrollNav" }.performClick()
         assertEquals(1, drafts)
         assertEquals(0, posts)
         assertEquals("draft goal", views.filterIsInstance<android.widget.EditText>().first().text.toString())
