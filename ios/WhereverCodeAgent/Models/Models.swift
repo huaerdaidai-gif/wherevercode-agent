@@ -184,9 +184,29 @@ public struct ChannelParticipant: Equatable, Hashable, Codable, Sendable {
     public let isSelf: Bool
     /// Aggregate presence from the platform (seat-instance registry):
     /// "online" / "background" / "offline"; nil when the server is old.
-    public let presenceState: String? = nil
-    public let presenceLastSeen: Double? = nil
-    public let presenceInstanceCount: Int? = nil
+    public let presenceState: String?
+    public let presenceLastSeen: Double?
+    public let presenceInstanceCount: Int?
+
+    public init(
+        id: String,
+        name: String,
+        role: String?,
+        isAgent: Bool?,
+        isSelf: Bool,
+        presenceState: String? = nil,
+        presenceLastSeen: Double? = nil,
+        presenceInstanceCount: Int? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.role = role
+        self.isAgent = isAgent
+        self.isSelf = isSelf
+        self.presenceState = presenceState
+        self.presenceLastSeen = presenceLastSeen
+        self.presenceInstanceCount = presenceInstanceCount
+    }
 
     public var canMentionAll: Bool {
         guard let role else { return false }
