@@ -126,6 +126,30 @@ public extension AgentRecord {
     }
 }
 
+/// The web-seat record as a registry agent — a web seat is a real
+/// conversation partner （对话走它自己的私聊通道）, so it materializes
+/// in the Agent registry under this adapter marker: the conversation
+/// partner picker reads only the registry, and the Agent page hides
+/// marker rows (the seat keeps its own row there). Synced from the
+/// seat lifecycle by WebSeatEngine; never edited by hand.
+public extension AgentRecord {
+    static let webSeatAdapterId = "web-seat"
+
+    static func webSeat(seatId: String, displayName: String, platformAgentId: String, enabled: Bool) -> AgentRecord {
+        var record = AgentRecord(
+            agentId: "webseat:\(seatId)", displayName: displayName, kind: .cloud,
+            access: .app, brainKind: "WEB_SEAT", adapterId: webSeatAdapterId)
+        record.platformAgentId = platformAgentId
+        record.dispatchable = false
+        record.canDispatch = false
+        record.enabled = enabled
+        record.capabilities = ["chat"]
+        return record
+    }
+
+    var isWebSeat: Bool { adapterId == AgentRecord.webSeatAdapterId }
+}
+
 /// Registry persistence with the Android AgentStore contract
 /// (listAgents / getAgent / saveAgent / deleteAgent). Android
 /// persists the whole registry as one JSON list in

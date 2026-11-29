@@ -1771,8 +1771,9 @@ private struct CollaborationAndAgentsScreen: View {
 
     private func reload() {
         let all = (try? LocalData.shared.agents.listAgents()) ?? []
-        // 过滤掉纯设备记录与模型记录，确保 Agent 列表中只有纯正智能体，不与设备和模型混淆
-        agents = all.filter { !$0.isDeviceHost && $0.kind != .localModel }
+        // 过滤掉纯设备记录与模型记录，确保 Agent 列表中只有纯正智能体，不与设备和模型混淆；
+        // 网页席位的登记记录也滤掉——席位在本页有自己的行（WebSeatAddedRows），不双显。
+        agents = all.filter { !$0.isDeviceHost && $0.kind != .localModel && !$0.isWebSeat }
         webSeats = (try? appState.webSeatStore.listSeats()) ?? []
     }
 }

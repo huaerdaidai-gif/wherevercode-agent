@@ -37,6 +37,9 @@ public final class WebSeatEngine: ObservableObject {
     private let endpoint: URL
     private let ownerAgentId: String
     private let appClient: McpClient?
+    /// Agent registry the seats mirror into as conversation
+    /// partners (nil in tests / headless use).
+    private let agentRegistry: AgentRegistryStore?
 
     private var sessions: [String: WebSeatSession] = [:]
     private var loops: [String: Task<Void, Never>] = [:]
@@ -55,11 +58,12 @@ public final class WebSeatEngine: ObservableObject {
         var initializedChannels: Set<String> = []
     }
 
-    public init(store: WebSeatStore, endpoint: URL, ownerAgentId: String, appClient: McpClient?) {
+    public init(store: WebSeatStore, endpoint: URL, ownerAgentId: String, appClient: McpClient?, agentRegistry: AgentRegistryStore? = nil) {
         self.store = store
         self.endpoint = endpoint
         self.ownerAgentId = ownerAgentId
         self.appClient = appClient
+        self.agentRegistry = agentRegistry
     }
 
     // MARK: - Sessions (the UI attaches these web views)
@@ -126,6 +130,30 @@ public final class WebSeatEngine: ObservableObject {
 
     public func reloadSeats() {
         seats = (try? store.listSeats()) ?? []
+        reconcileAgentRecords()
+    }
+
+    /// Mirror every seat into the Agent registry as a conversation
+    /// partner （对话走席位自己的私聊通道） and prune records whose
+    /// seat is gone, so the partner picker and the registry never
+    /// drift from the seat list.
+    private func reconcileAgentRecords() {
+        guard let agentRegistry else { return }
+        let liveIds = Set(seats.map { "webseat:\($0.seatId)" })
+        if let existing = try? agentRegistry.listAgents() {
+            for record in existing where record.isWebSeat && !liveIds.contains(record.agentId) {
+                try? agentRegistry.deleteAgent(agentId: record.agentId)
+            }
+        }
+        for seat in seats {
+            var record = AgentRecord.webSeat(
+                seatId: seat.seatId, displayName: seat.displayName,
+                platformAgentId: seat.platformAgentId, enabled: seat.enabled)
+            if let old = try? agentRegistry.getAgent(agentId: record.agentId) {
+                record.createdAtEpochSeconds = old.createdAtEpochSeconds
+            }
+            try? agentRegistry.saveAgent(record)
+        }
     }
 
     /// Fetch this seat identity's registered device instances from

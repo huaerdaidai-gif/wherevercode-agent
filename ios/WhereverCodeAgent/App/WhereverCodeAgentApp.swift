@@ -192,7 +192,8 @@ public final class AppState: ObservableObject {
             store: webSeatStore,
             endpoint: endpoint,
             ownerAgentId: ownerId,
-            appClient: makeMcpClient())
+            appClient: makeMcpClient(),
+            agentRegistry: data.agents)
         webSeatEngine = engine
         return engine
     }
