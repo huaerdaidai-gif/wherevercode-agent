@@ -4455,6 +4455,9 @@ public struct ChannelDetailWorkspaceView: View {
     @State private var showTasksPage = false
     @State private var showSearchTools = false
     @State private var composerText = ""
+    /// 本人发送强制贴底令牌：appendLocalEcho 每成功一条自增，
+    /// 消息列表据此无条件拉底（与安卓 forceStickAfterSend 同口径）。
+    @State private var forceStickToken = 0
     @FocusState private var composerFocused: Bool
     @State private var sendAsTask = false
     @State private var showCreateTaskForm = false
@@ -5030,7 +5033,8 @@ public struct ChannelDetailWorkspaceView: View {
                     scrollTrigger: displayedMessages.count,
                     onTapContent: { composerFocused = false },
                     showsScrollToBottomButton: !isShowingSearchResults && !isBrowsing,
-                    bottomTargetID: displayedMessages.last?.id
+                    bottomTargetID: displayedMessages.last?.id,
+                    forceStickToken: forceStickToken
                 ) {
                     ForEach(Array(displayedMessages.enumerated()), id: \.element.id) { pair in
                         if dayDividerNeeded(at: pair.offset) {
@@ -5042,6 +5046,9 @@ public struct ChannelDetailWorkspaceView: View {
                 } trailing: {
                     EmptyView()
                 }
+                // 切换频道/私聊即重建列表：首次落底状态复位，
+                // 每个会话进入都落到最新（DialogMessageListView 口径）。
+                .id(currentChannelId)
             }
 
             composerSection
@@ -5890,6 +5897,7 @@ public struct ChannelDetailWorkspaceView: View {
     /// 不会重复。
     private func appendLocalEcho(id: String, text: String, replyTo: String?, attachmentRef: String?) {
         guard !id.isEmpty, !messages.contains(where: { $0.id == id }) else { return }
+        forceStickToken += 1
         guard let selfParticipant = channelParticipants.first(where: { $0.isSelf }) else { return }
         let now = Date()
         let fullFmt = DateFormatter()
