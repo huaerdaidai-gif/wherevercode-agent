@@ -33,12 +33,14 @@ object WebSeatAgent {
     fun agentIdFor(seatId: String): String = "webseat-$seatId"
 
     /** 平台端点 URL → 主机名（带端口时保留）；解析不出返回 null。 */
-    fun hostOf(endpoint: String): String? = try {
-        val uri = URI(endpoint.trim())
+    fun hostOf(endpoint: String): String? {
+        val uri = try {
+            URI(endpoint.trim())
+        } catch (_: Exception) {
+            return null
+        }
         val host = uri.host ?: return null
-        if (uri.port > 0) "$host:${uri.port}" else host
-    } catch (_: Exception) {
-        null
+        return if (uri.port > 0) "$host:${uri.port}" else host
     }
 
     /**
