@@ -42,8 +42,7 @@ data class WebSeatSite(
             displayName = "Claude（网页版）",
             homeUrl = "https://claude.ai/new",
             mentionHandles = listOf(
-                "@Claude Chat", "@claude-chat", "@Claude",
-                "@Claude（网页版）", "@Claude(网页版)", "@所有人",
+                "@Claude（网页版）", "@Claude(网页版)", "@claude-web", "@所有人",
             ),
             platformAgentId = "claude-web",
         )
@@ -195,13 +194,42 @@ object WebSeatGate {
         otherHandles: List<String>,
     ): Boolean {
         if (senderId == seatAgentId) return false
-        val mentioned = handles.any { text.contains(it) }
+        val mentioned = handles.any { handle ->
+            if (handle == "@所有人") text.contains(handle) else containsExactHandle(text, handle)
+        }
         if (mentioned) return true
         if (senderId != ownerAgentId) return false
         if (isDM) return true
         val otherOnly = otherHandles.any { text.contains(it) }
         return threadRoot != null && !otherOnly
     }
+
+    private fun containsExactHandle(text: String, handle: String): Boolean {
+        var searchFrom = 0
+        while (searchFrom <= text.length - handle.length) {
+            val start = text.indexOf(handle, startIndex = searchFrom, ignoreCase = true)
+            if (start < 0) return false
+            val end = start + handle.length
+            val before = text.getOrNull(start - 1)
+            val after = text.getOrNull(end)
+            val beforeIsBoundary = before == null || (before != '@' && !isNameCharacter(before))
+            val parenthesized = handle.endsWith(")") || handle.endsWith("）")
+            val afterIsBoundary = when {
+                after == null -> true
+                parenthesized -> !isAsciiNameCharacter(after)
+                else -> !isNameCharacter(after)
+            }
+            if (beforeIsBoundary && afterIsBoundary) return true
+            searchFrom = start + 1
+        }
+        return false
+    }
+
+    private fun isNameCharacter(char: Char): Boolean =
+        char.isLetterOrDigit() || char == '_' || char == '-'
+
+    private fun isAsciiNameCharacter(char: Char): Boolean =
+        char.code < 128 && (char.isLetterOrDigit() || char == '_' || char == '-')
 
     /** 提问前剥掉叫本席的 @ 写法（与 Mac 桥同口径）。 */
     fun stripMentions(text: String, handles: List<String>): String {

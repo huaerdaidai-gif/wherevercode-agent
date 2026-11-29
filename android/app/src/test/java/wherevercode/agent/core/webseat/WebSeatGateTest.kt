@@ -34,12 +34,30 @@ class WebSeatGateTest {
 
     @Test
     fun ownerMentionTriggers() {
-        assertTrue(gate("app", "@Claude 在吗"))
+        assertTrue(gate("app", "@Claude（网页版）在吗"))
     }
 
     @Test
     fun botMentionTriggersDoorbell() {
-        assertTrue(gate("gpt-chat", "@Claude 你怎么看"))
+        assertTrue(gate("gpt-chat", "@Claude（网页版）你怎么看"))
+    }
+
+    @Test
+    fun ownMentionMustMatchTheCompleteName() {
+        assertFalse(gate("app", "@Claude Chat 测试"))
+        assertFalse(gate("app", "@Claude Code 测试"))
+        assertFalse(gate("app", "@Claude（网页版）Code"))
+        assertTrue(gate("app", "@Claude（网页版）测试"))
+    }
+
+    @Test
+    fun fullNameAliasesAndAgentIdRemainValid() {
+        assertEquals(
+            listOf("@Claude（网页版）", "@Claude(网页版)", "@claude-web", "@所有人"),
+            handles,
+        )
+        assertTrue(gate("gpt-chat", "@Claude(网页版) 测试"))
+        assertTrue(gate("gpt-chat", "@claude-web 测试"))
     }
 
     @Test
@@ -49,7 +67,7 @@ class WebSeatGateTest {
 
     @Test
     fun seatNeverAnswersItself() {
-        assertFalse(gate("claude-web", "@Claude 自问自答"))
+        assertFalse(gate("claude-web", "@Claude（网页版）自问自答"))
     }
 
     @Test
@@ -84,7 +102,7 @@ class WebSeatGateTest {
 
     @Test
     fun stripMentions() {
-        assertEquals("在吗", WebSeatGate.stripMentions("@Claude 在吗", handles))
+        assertEquals("在吗", WebSeatGate.stripMentions("@Claude（网页版）在吗", handles))
     }
 
     @Test

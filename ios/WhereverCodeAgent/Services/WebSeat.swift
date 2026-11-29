@@ -37,7 +37,7 @@ public struct WebSeatSite: Equatable, Sendable {
         shortName: "Claude",
         displayName: "Claude（网页版）",
         homeURL: URL(string: "https://claude.ai/new")!,
-        mentionHandles: ["@Claude Chat", "@claude-chat", "@Claude", "@Claude（网页版）", "@Claude(网页版)", "@所有人"],
+        mentionHandles: ["@Claude（网页版）", "@Claude(网页版)", "@claude-web", "@所有人"],
         platformAgentId: "claude-web")
 
     public static let all: [WebSeatSite] = [.claude]
@@ -168,12 +168,46 @@ public enum WebSeatGate {
         otherHandles: [String]
     ) -> Bool {
         if senderId == seatAgentId { return false }
-        let mentioned = handles.contains { text.contains($0) }
+        let mentioned = handles.contains { handle in
+            if handle == "@所有人" { return text.contains(handle) }
+            return containsExactHandle(text, handle: handle)
+        }
         if mentioned { return true }
         if senderId != ownerAgentId { return false }
         if isDM { return true }
         let otherOnly = otherHandles.contains { text.contains($0) }
         return threadRoot != nil && !otherOnly
+    }
+
+    private static func containsExactHandle(_ text: String, handle: String) -> Bool {
+        var searchRange = text.startIndex..<text.endIndex
+        while let range = text.range(of: handle, options: [.caseInsensitive], range: searchRange) {
+            let before = range.lowerBound == text.startIndex
+                ? nil : text[text.index(before: range.lowerBound)]
+            let after = range.upperBound == text.endIndex ? nil : text[range.upperBound]
+            let beforeIsBoundary = before.map { $0 != "@" && !isNameCharacter($0) } ?? true
+            let parenthesized = handle.hasSuffix(")") || handle.hasSuffix("）")
+            let afterIsBoundary = after.map {
+                parenthesized ? !isASCIINameCharacter($0) : !isNameCharacter($0)
+            } ?? true
+            if beforeIsBoundary && afterIsBoundary { return true }
+            searchRange = text.index(after: range.lowerBound)..<text.endIndex
+        }
+        return false
+    }
+
+    private static func isNameCharacter(_ character: Character) -> Bool {
+        if character == "_" || character == "-" { return true }
+        return character.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) }
+    }
+
+    private static func isASCIINameCharacter(_ character: Character) -> Bool {
+        guard character.unicodeScalars.count == 1,
+              let scalar = character.unicodeScalars.first,
+              scalar.value < 128 else { return false }
+        let value = scalar.value
+        return (48...57).contains(value) || (65...90).contains(value)
+            || (97...122).contains(value) || value == 45 || value == 95
     }
 
     /// Remove this seat's @ handles from the question text before it
