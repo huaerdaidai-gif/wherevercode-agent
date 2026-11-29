@@ -508,6 +508,22 @@ class WebSeatEngine(
     val statuses = mutableMapOf<String, WebSeatStatus>()
     var onStatusesChanged: (() -> Unit)? = null
 
+    /** 席位详情用：每个席位身份在平台登记的设备实例（按 seatId 分组缓存）。 */
+    val instances = mutableMapOf<String, List<PlatformChannelMcpTransport.SeatInstanceInfo>>()
+
+    /** 拉取该席位身份的全部设备实例（平台仅允许看自己的）。 */
+    fun refreshInstances(seat: WebSeatRecord) {
+        if (!store.hasToken(seat.seatId)) return
+        val transport = transportFor(seat)
+        scope.launch {
+            val list = runCatching { transport.seatInstances() }.getOrNull() ?: return@launch
+            if (instances[seat.seatId] != list) {
+                instances[seat.seatId] = list
+                notifyChanged()
+            }
+        }
+    }
+
     private class SeatRuntime {
         val cursors = mutableMapOf<String, String?>()
         val threads = mutableMapOf<String, String>()
@@ -544,6 +560,25 @@ class WebSeatEngine(
         running = false
         loops.values.forEach { it.cancel() }
         loops.clear()
+        // 最后一跳心跳标「后台休眠」：平台在租约内显示后台休眠，
+        // 过期后转离线（与 iOS 同口径，不冒充常驻）。
+        try {
+            for (seat in seats()) {
+                if (seat.enabled && store.hasToken(seat.seatId)) {
+                    val transport = transportFor(seat)
+                    scope.launch {
+                        runCatching {
+                            transport.seatHeartbeat(
+                                seat.seatId, state = "background",
+                                healthy = false, accepting = false,
+                            )
+                        }
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            // 令牌仓库不可用只影响登记，不抛进宿主（同 start/stop 口径）。
+        }
         try {
             for (seat in seats()) {
                 if (seat.enabled) {
@@ -627,6 +662,21 @@ class WebSeatEngine(
     }
 
     fun deleteSeat(seat: WebSeatRecord) {
+        // 先注销平台实例（删席位会清钥匙串里的令牌，之后就调不动了）。
+        val token = try {
+            store.loadToken(seat.seatId)
+        } catch (t: Throwable) {
+            null
+        }
+        if (!token.isNullOrBlank()) {
+            val transport = PlatformChannelMcpTransport(
+                tokenProvider = { token },
+                endpoint = endpointProvider(),
+            )
+            scope.launch {
+                runCatching { transport.seatUnregister(seat.seatId) }
+            }
+        }
         loops.remove(seat.seatId)?.cancel()
         runtimes.remove(seat.seatId)
         sessions.remove(seat.seatId)?.existingWebView()?.let { host.detach(it) }
@@ -644,6 +694,12 @@ class WebSeatEngine(
         } else {
             loops.remove(seat.seatId)?.cancel()
             statuses[seat.seatId] = WebSeatStatus.OFF
+            if (store.hasToken(seat.seatId)) {
+                val transport = transportFor(seat)
+                scope.launch {
+                    runCatching { transport.seatUnregister(seat.seatId) }
+                }
+            }
         }
         notifyChanged()
     }
@@ -749,6 +805,14 @@ class WebSeatEngine(
         val loggedIn = sessionFor(seat).probeLogin()
         statuses[seat.seatId] = if (loggedIn) WebSeatStatus.ONLINE else WebSeatStatus.NEEDS_LOGIN
         notifyChanged()
+        // 登记本机为该席位身份的一个实例（别名只用泛化标签，
+        // 绝不传系统设备名——常含机主真名）。
+        runCatching {
+            transport.seatRegister(
+                seat.seatId, alias = "Android 手机", platform = "android",
+                state = "online", healthy = loggedIn, accepting = true,
+            )
+        }
         while (running && loops[seat.seatId]?.isActive == true) {
             discoverChannels(seat, runtime, transport, watched)
             for (channelId in watched.toList()) {
@@ -772,6 +836,13 @@ class WebSeatEngine(
                         break
                     }
                 }
+            }
+            runCatching {
+                transport.seatHeartbeat(
+                    seat.seatId, state = "online",
+                    healthy = statuses[seat.seatId] == WebSeatStatus.ONLINE,
+                    accepting = true,
+                )
             }
             delay(15_000)
         }

@@ -91,6 +91,7 @@ class WebSeatManager(
     }
 
     fun show() {
+        engine.seats().forEach { engine.refreshInstances(it) }
         val root = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         val scroll = ScrollView(activity).apply { addView(root) }
         content = root
@@ -186,6 +187,7 @@ class WebSeatManager(
         actions.addView(actionButton("打开 / 登录") { openBrowser(seat) })
         actions.addView(actionButton("重新检测") {
             engine.refreshLogin(seat)
+            engine.refreshInstances(seat)
             toast("正在重新检测登录状态…")
         })
         actions.addView(actionButton("服务的频道") { pickChannels(seat) })
@@ -202,6 +204,28 @@ class WebSeatManager(
         }
         toggleRow.addView(toggle)
         card.addView(toggleRow)
+        // 在岗设备（平台席位实例登记）：这个身份现在在哪些设备上岗。
+        val instanceList = engine.instances[seat.seatId].orEmpty()
+        if (instanceList.isNotEmpty()) {
+            card.addView(
+                UiKit.text(activity, "在岗设备", 13f, R.color.text_secondary, bold = true)
+                    .apply { setPadding(0, dp(10), 0, dp(2)) },
+            )
+            for (inst in instanceList) {
+                val line = StringBuilder()
+                line.append(inst.alias.ifBlank { inst.instanceId })
+                if (inst.instanceId == seat.seatId) line.append("（这台设备）")
+                if (inst.answering) line.append(" · 应答中")
+                line.append(
+                    when (inst.state) {
+                        "online" -> " · 在线"
+                        "background" -> " · 后台休眠"
+                        else -> " · 离线"
+                    },
+                )
+                card.addView(UiKit.text(activity, line.toString(), 12f, R.color.text_secondary))
+            }
+        }
         return card
     }
 

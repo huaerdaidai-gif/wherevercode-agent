@@ -29,6 +29,9 @@ public enum WebSeatStatus: Equatable, Sendable {
 public final class WebSeatEngine: ObservableObject {
     @Published public private(set) var statuses: [String: WebSeatStatus] = [:]
     @Published public private(set) var seats: [WebSeatRecord] = []
+    /// Platform-side device instances per seat (seat detail page):
+    /// every device currently registered for the seat identity.
+    @Published public private(set) var instances: [String: [ChannelTransport.SeatInstanceInfo]] = [:]
 
     private let store: WebSeatStore
     private let endpoint: URL
@@ -90,6 +93,14 @@ public final class WebSeatEngine: ObservableObject {
         let seats = (try? store.listSeats()) ?? []
         for seat in seats where seat.enabled {
             statuses[seat.seatId] = store.hasToken(seatId: seat.seatId) ? .resting : .needsToken
+            if store.hasToken(seatId: seat.seatId) {
+                // One last heartbeat marked "background": the platform
+                // shows 后台休眠 until the lease lapses, then 离线.
+                let transport = self.transport(for: seat)
+                Task { try? await transport.seatHeartbeat(
+                    instance: seat.seatId, state: "background",
+                    healthy: false, accepting: false) }
+            }
         }
     }
 
@@ -115,6 +126,16 @@ public final class WebSeatEngine: ObservableObject {
 
     public func reloadSeats() {
         seats = (try? store.listSeats()) ?? []
+    }
+
+    /// Fetch this seat identity's registered device instances from
+    /// the platform (the seat detail list). Self-only on the server.
+    public func refreshInstances(_ seat: WebSeatRecord) async {
+        guard store.hasToken(seatId: seat.seatId) else { return }
+        let transport = self.transport(for: seat)
+        if let list = try? await transport.seatInstances() {
+            instances[seat.seatId] = list
+        }
     }
 
     // MARK: - Seat management
@@ -159,6 +180,13 @@ public final class WebSeatEngine: ObservableObject {
     }
 
     public func deleteSeat(_ seat: WebSeatRecord) {
+        // Deregister the platform instance while the token still
+        // exists (deleting the seat wipes the Keychain entry).
+        if let token = store.loadToken(seatId: seat.seatId) {
+            let client = McpClient(endpoint: endpoint, tokenProvider: { token })
+            let transport = ChannelTransport(client: client)
+            Task { try? await transport.seatUnregister(instance: seat.seatId) }
+        }
         loops[seat.seatId]?.cancel()
         loops.removeValue(forKey: seat.seatId)
         runtimes.removeValue(forKey: seat.seatId)
@@ -180,6 +208,10 @@ public final class WebSeatEngine: ObservableObject {
             loops[seat.seatId]?.cancel()
             loops.removeValue(forKey: seat.seatId)
             statuses[seat.seatId] = .off
+            if store.hasToken(seatId: seat.seatId) {
+                let transport = self.transport(for: seat)
+                Task { try? await transport.seatUnregister(instance: seat.seatId) }
+            }
         }
     }
 
@@ -258,6 +290,12 @@ public final class WebSeatEngine: ObservableObject {
         await discoverChannels(seat, runtime: runtime, transport: transport, watched: &watched)
         let loggedIn = await session(for: seat).probeLogin()
         statuses[seat.seatId] = loggedIn ? .online : .needsLogin
+        // Register this device as an instance of the seat identity
+        // (generic alias only — never the system device name, which
+        // usually carries the owner's real name).
+        try? await transport.seatRegister(
+            instance: seat.seatId, alias: "iPhone", platform: "ios",
+            state: "online", healthy: loggedIn, accepting: true)
         while !Task.isCancelled && running {
             await discoverChannels(seat, runtime: runtime, transport: transport, watched: &watched)
             for channelId in watched {
@@ -279,6 +317,9 @@ public final class WebSeatEngine: ObservableObject {
                     }
                 }
             }
+            try? await transport.seatHeartbeat(
+                instance: seat.seatId, state: "online",
+                healthy: statuses[seat.seatId] == .online, accepting: true)
             try? await Task.sleep(nanoseconds: 15_000_000_000)
         }
     }

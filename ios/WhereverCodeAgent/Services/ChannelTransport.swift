@@ -154,6 +154,57 @@ public struct ChannelTransport {
     /// history, `sender` matches one member (id or display name),
     /// `fromTs`/`toTs` bound a Unix-second window (from inclusive,
     /// to exclusive), `kind` is image / file / link.
+    // MARK: - Seat presence (instance registration)
+
+    /// One registered device instance of a seat identity, as the
+    /// platform reports it to the identity itself (detail is
+    /// self-only on the server).
+    public struct SeatInstanceInfo: Equatable, Sendable {
+        public var instanceId: String = ""
+        public var alias: String = ""
+        public var platform: String = ""
+        public var state: String = "offline"
+        public var healthy: Bool = false
+        public var accepting: Bool = false
+        public var lastSeen: Double = 0
+        public var answering: Bool = false
+    }
+
+    public func seatRegister(instance: String, alias: String, platform: String,
+                             state: String = "online", healthy: Bool, accepting: Bool) async throws {
+        _ = try await client.callTool(name: "agent_channel_seat_register", arguments: [
+            "instance": instance, "alias": alias, "platform": platform,
+            "state": state, "healthy": healthy, "accepting": accepting])
+    }
+
+    public func seatHeartbeat(instance: String, state: String = "online",
+                              healthy: Bool, accepting: Bool) async throws {
+        _ = try await client.callTool(name: "agent_channel_seat_heartbeat", arguments: [
+            "instance": instance, "state": state,
+            "healthy": healthy, "accepting": accepting])
+    }
+
+    public func seatUnregister(instance: String) async throws {
+        _ = try await client.callTool(name: "agent_channel_seat_unregister",
+                                      arguments: ["instance": instance])
+    }
+
+    public func seatInstances() async throws -> [SeatInstanceInfo] {
+        let result = try await client.callTool(name: "agent_channel_seat_instances")
+        let raw = result["instances"] as? [[String: Any]] ?? []
+        return raw.map { dict in
+            SeatInstanceInfo(
+                instanceId: dict["instance_id"] as? String ?? "",
+                alias: dict["alias"] as? String ?? "",
+                platform: dict["platform"] as? String ?? "",
+                state: dict["state"] as? String ?? "offline",
+                healthy: (dict["healthy"] as? Bool) ?? false,
+                accepting: (dict["accepting"] as? Bool) ?? false,
+                lastSeen: (dict["last_seen"] as? NSNumber)?.doubleValue ?? 0,
+                answering: (dict["answering"] as? Bool) ?? false)
+        }
+    }
+
     public func pollMessages(
         channelID: String,
         afterID: String? = nil,

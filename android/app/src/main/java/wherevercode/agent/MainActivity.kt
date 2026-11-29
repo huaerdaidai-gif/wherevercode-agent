@@ -8682,7 +8682,13 @@ class MainActivity : AppCompatActivity() {
             )
             nameCol.addView(
                 UiKit.text(
-                    this, channelRoleLabelText(member.role),
+                    this,
+                    channelRoleLabelText(member.role) + when (member.presenceState) {
+                        "online" -> " · 在线"
+                        "background" -> " · 后台休眠"
+                        "offline" -> " · 离线"
+                        else -> ""
+                    },
                     11f, R.color.text_tertiary,
                 ),
             )

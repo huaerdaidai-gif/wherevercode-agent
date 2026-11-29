@@ -182,6 +182,11 @@ public struct ChannelParticipant: Equatable, Hashable, Codable, Sendable {
     public let role: String?
     public let isAgent: Bool?
     public let isSelf: Bool
+    /// Aggregate presence from the platform (seat-instance registry):
+    /// "online" / "background" / "offline"; nil when the server is old.
+    public let presenceState: String? = nil
+    public let presenceLastSeen: Double? = nil
+    public let presenceInstanceCount: Int? = nil
 
     public var canMentionAll: Bool {
         guard let role else { return false }
@@ -250,12 +255,16 @@ public struct ChannelInfo: Identifiable, Equatable, Hashable, Codable, Sendable 
         if let raw = dict["participants"] as? [[String: Any]] {
             details = raw.compactMap { participant in
                 guard let memberID = stringField(participant, keys: ["agent_id", "id"]), !memberID.isEmpty else { return nil }
+                let presence = participant["presence"] as? [String: Any]
                 return ChannelParticipant(
                     id: memberID,
                     name: stringField(participant, keys: ["agent_name", "name"]) ?? memberID,
                     role: memberID == ownerID ? "owner" : stringField(participant, keys: ["role"]),
                     isAgent: participant["is_agent"] as? Bool,
-                    isSelf: participant["is_self"] as? Bool ?? false
+                    isSelf: participant["is_self"] as? Bool ?? false,
+                    presenceState: presence?["state"] as? String,
+                    presenceLastSeen: (presence?["last_seen"] as? NSNumber)?.doubleValue,
+                    presenceInstanceCount: (presence?["instance_count"] as? NSNumber)?.intValue
                 )
             }
         } else {
