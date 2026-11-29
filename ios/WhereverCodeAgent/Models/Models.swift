@@ -253,7 +253,7 @@ public struct ChannelInfo: Identifiable, Equatable, Hashable, Codable, Sendable 
         let ownerID = stringField(dict, keys: ["owner_agent_id", "owner_id"])
         let details: [ChannelParticipant]
         if let raw = dict["participants"] as? [[String: Any]] {
-            details = raw.compactMap { participant in
+            details = raw.compactMap { participant -> ChannelParticipant? in
                 guard let memberID = stringField(participant, keys: ["agent_id", "id"]), !memberID.isEmpty else { return nil }
                 let presence = participant["presence"] as? [String: Any]
                 return ChannelParticipant(
