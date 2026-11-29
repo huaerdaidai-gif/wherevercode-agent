@@ -37,7 +37,7 @@ public struct WebSeatSite: Equatable, Sendable {
         shortName: "Claude",
         displayName: "Claude（网页版）",
         homeURL: URL(string: "https://claude.ai/new")!,
-        mentionHandles: ["@Claude Chat", "@claude-chat", "@Claude", "@Claude（网页版）", "@Claude(网页版)", "@所有人"],
+        mentionHandles: ["@Claude（网页版）", "@Claude(网页版)", "@claude-web", "@所有人"],
         platformAgentId: "claude-web")
 
     public static let all: [WebSeatSite] = [.claude]
@@ -168,12 +168,46 @@ public enum WebSeatGate {
         otherHandles: [String]
     ) -> Bool {
         if senderId == seatAgentId { return false }
-        let mentioned = handles.contains { text.contains($0) }
+        let mentioned = handles.contains { handle in
+            if handle == "@所有人" { return text.contains(handle) }
+            return containsExactHandle(text, handle: handle)
+        }
         if mentioned { return true }
         if senderId != ownerAgentId { return false }
         if isDM { return true }
         let otherOnly = otherHandles.contains { text.contains($0) }
         return threadRoot != nil && !otherOnly
+    }
+
+    private static func containsExactHandle(_ text: String, handle: String) -> Bool {
+        var searchRange = text.startIndex..<text.endIndex
+        while let range = text.range(of: handle, options: [.caseInsensitive], range: searchRange) {
+            let before = range.lowerBound == text.startIndex
+                ? nil : text[text.index(before: range.lowerBound)]
+            let after = range.upperBound == text.endIndex ? nil : text[range.upperBound]
+            let beforeIsBoundary = before.map { $0 != "@" && !isNameCharacter($0) } ?? true
+            let parenthesized = handle.hasSuffix(")") || handle.hasSuffix("）")
+            let afterIsBoundary = after.map {
+                parenthesized ? !isASCIINameCharacter($0) : !isNameCharacter($0)
+            } ?? true
+            if beforeIsBoundary && afterIsBoundary { return true }
+            searchRange = text.index(after: range.lowerBound)..<text.endIndex
+        }
+        return false
+    }
+
+    private static func isNameCharacter(_ character: Character) -> Bool {
+        if character == "_" || character == "-" { return true }
+        return character.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) }
+    }
+
+    private static func isASCIINameCharacter(_ character: Character) -> Bool {
+        guard character.unicodeScalars.count == 1,
+              let scalar = character.unicodeScalars.first,
+              scalar.value < 128 else { return false }
+        let value = scalar.value
+        return (48...57).contains(value) || (65...90).contains(value)
+            || (97...122).contains(value) || value == 45 || value == 95
     }
 
     /// Remove this seat's @ handles from the question text before it
@@ -460,6 +494,40 @@ public final class WebSeatSession {
         return false
     }
 
+    public enum Health: Equatable {
+        case ok, soft, hardLogin, hardBlocked
+    }
+
+    /// Health gate (pre-answer self-check; probes the current
+    /// page, never navigates): an unhealthy seat must not grab a
+    /// message and answer with a failure. ok = site reachable,
+    /// logged in, viewport has a real size; soft = transient
+    /// (page not loaded yet, probe unanswered) — the caller waits
+    /// briefly and re-checks; hard* = login page / region-blocked
+    /// page / zero viewport — yield immediately.
+    public func healthGate() async -> Health {
+        guard var st = await probe() else { return .soft }
+        // A zero viewport can be a transient state (just unfrozen,
+        // split-view change, keyboard up): sample again after
+        // 1.5 s before calling it a hard failure, so slow devices
+        // are not falsely gated out (Claude review point).
+        if (st.href.hasPrefix("https://claude.ai") || st.href.hasPrefix("https://claude.com"))
+            && !st.href.contains("app-unavailable-in-region")
+            && !st.href.contains("/login")
+            && (st.innerWidth <= 0 || st.innerHeight <= 0) {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard let again = await probe() else { return .soft }
+            st = again
+        }
+        let href = st.href
+        if href.contains("app-unavailable-in-region") { return .hardBlocked }
+        if href.contains("/login") { return .hardLogin }
+        if href.hasPrefix("https://claude.ai") || href.hasPrefix("https://claude.com") {
+            return (st.innerWidth <= 0 || st.innerHeight <= 0) ? .hardBlocked : .ok
+        }
+        return .soft
+    }
+
     /// Verify the page really is the intended conversation — same
     /// contract as Android: the navigation stamp must be gone (we
     /// are looking at the NEW document), identity must match twice
@@ -512,7 +580,10 @@ public final class WebSeatSession {
     /// `target` is "new" for a fresh conversation or an existing
     /// conversation URL to continue it. Returns the reply text and
     /// the conversation URL it belongs to.
-    public func ask(question: String, target: String) async throws -> (text: String, href: String) {
+    public func ask(
+        question: String, target: String,
+        onSubmitted: (() async -> Void)? = nil
+    ) async throws -> (text: String, href: String) {
         let want = (target == "new") ? "https://claude.ai/new" : target
         let started = Date()
         func trace(_ phase: String, _ what: String) {
@@ -593,6 +664,11 @@ public final class WebSeatSession {
                 health: await healthSummary())
         }
         trace("CONFIRM", "send confirmed")
+        // Send is confirmed: tell the platform right away, so the
+        // claim is marked submitted — after that, even if this
+        // device freezes and the lease expires, no other device
+        // may take over and ask the same question twice.
+        await onSubmitted?()
         // EXTRACT — the new reply, from the last row, once the
         // stop button is gone and the text is stable twice.
         var lastText = ""

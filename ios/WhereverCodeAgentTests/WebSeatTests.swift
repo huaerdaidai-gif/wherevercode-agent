@@ -29,15 +29,30 @@ final class WebSeatTests: XCTestCase {
     // MARK: Gate — @whoever is @'d answers; bots never trigger
 
     func testOwnerMentionTriggers() {
-        XCTAssertTrue(gate(sender: "app", text: "@Claude Chat 在吗"))
+        XCTAssertTrue(gate(sender: "app", text: "@Claude（网页版）在吗"))
         XCTAssertTrue(gate(sender: "app", text: "@所有人 都看看"))
     }
 
     func testBotMentionTriggersDoorbell() {
         // Seats may talk to each other — with an @ as the doorbell.
-        XCTAssertTrue(gate(sender: "gpt-chat", text: "@Claude Chat 你怎么看"))
-        XCTAssertTrue(gate(sender: "agy", text: "@Claude Chat 回一下"))
+        XCTAssertTrue(gate(sender: "gpt-chat", text: "@Claude（网页版）你怎么看"))
+        XCTAssertTrue(gate(sender: "agy", text: "@Claude（网页版）回一下"))
         XCTAssertTrue(gate(sender: "gemini", text: "@所有人 都看一下"))
+    }
+
+    func testOwnMentionMustMatchTheCompleteName() {
+        XCTAssertFalse(gate(sender: "app", text: "@Claude Chat 测试"))
+        XCTAssertFalse(gate(sender: "app", text: "@Claude Code 测试"))
+        XCTAssertFalse(gate(sender: "app", text: "@Claude（网页版）Code"))
+        XCTAssertTrue(gate(sender: "app", text: "@Claude（网页版）测试"))
+    }
+
+    func testFullNameAliasesAndAgentIdRemainValid() {
+        XCTAssertEqual(
+            claude.mentionHandles,
+            ["@Claude（网页版）", "@Claude(网页版)", "@claude-web", "@所有人"])
+        XCTAssertTrue(gate(sender: "gpt-chat", text: "@Claude(网页版) 测试"))
+        XCTAssertTrue(gate(sender: "gpt-chat", text: "@claude-web 测试"))
     }
 
     func testBotPlainMessageNeverTriggers() {
@@ -46,7 +61,7 @@ final class WebSeatTests: XCTestCase {
     }
 
     func testSeatNeverAnswersItself() {
-        XCTAssertFalse(gate(sender: "claude-web", text: "@Claude Chat 自问自答"))
+        XCTAssertFalse(gate(sender: "claude-web", text: "@Claude（网页版）自问自答"))
     }
 
     func testOwnerThreadReplyContinuesWithoutMention() {
@@ -78,7 +93,7 @@ final class WebSeatTests: XCTestCase {
 
     func testStripMentions() {
         let out = WebSeatGate.stripMentions(
-            "@Claude Chat 帮我看看 @所有人", handles: claude.mentionHandles)
+            "@Claude（网页版）帮我看看 @所有人", handles: claude.mentionHandles)
         XCTAssertEqual(out, "帮我看看")
     }
 

@@ -61,7 +61,9 @@ public struct ChannelTransport {
         replyTo: String? = nil,
         effectKey: String? = nil,
         attachmentRef: String? = nil,
-        forwardOf: String? = nil
+        forwardOf: String? = nil,
+        claimMessageID: String? = nil,
+        claimVersion: Int? = nil
     ) async throws -> String {
         guard text.count <= Self.maxPostLength else {
             throw McpError.transport("消息超过 \(Self.maxPostLength) 字，无法发送。")
@@ -71,11 +73,76 @@ public struct ChannelTransport {
         if let effectKey, !effectKey.isEmpty { args["effect_key"] = effectKey }
         if let attachmentRef, !attachmentRef.isEmpty { args["attachment_ref"] = attachmentRef }
         if let forwardOf, !forwardOf.isEmpty { args["forward_of"] = forwardOf }
+        if let claimMessageID, !claimMessageID.isEmpty { args["claim_message_id"] = claimMessageID }
+        if let claimVersion { args["claim_version"] = claimVersion }
         let result = try await client.callTool(name: "agent_channel_post", arguments: args)
         if let id = result["id"] as? String, !id.isEmpty { return id }
         if let message = result["message"] as? [String: Any],
            let id = message["id"] as? String { return id }
         return ""
+    }
+
+    /// Platform claim result (agent_channel_claim family): the
+    /// platform arbitrates atomically, so one seat identity is
+    /// answered by exactly one device at a time.
+    public struct ClaimResult {
+        public var state: String = ""
+        public var claimVersion: Int = 0
+        public var expiresIn: Int = 0
+        public var attempts: Int = 0
+        public var retryAfter: Int = 0
+    }
+
+    private static func parseClaim(_ result: [String: Any]) -> ClaimResult {
+        func int(_ key: String) -> Int { (result[key] as? NSNumber)?.intValue ?? 0 }
+        return ClaimResult(
+            state: result["state"] as? String ?? "",
+            claimVersion: int("claim_version"),
+            expiresIn: int("expires_in"),
+            attempts: int("attempts"),
+            retryAfter: int("retry_after"))
+    }
+
+    /// Claim a trigger message for this seat identity.
+    /// `probeOnly` only registers a health-gate skip and reads the
+    /// state back — it never takes the claim.
+    public func claimMessage(
+        channelID: String, messageID: String, instance: String? = nil,
+        origin: Bool = false, probeOnly: Bool = false
+    ) async throws -> ClaimResult {
+        var args: [String: Any] = ["channel_id": channelID, "message_id": messageID]
+        if let instance, !instance.isEmpty { args["instance"] = instance }
+        if origin { args["origin"] = true }
+        if probeOnly { args["probe_only"] = true }
+        return Self.parseClaim(try await client.callTool(name: "agent_channel_claim", arguments: args))
+    }
+
+    /// Renew a live claim (every 15 s while generating; the
+    /// platform caps the total at 180 s per holder). With
+    /// `submitted` the claim is also marked submitted: after that,
+    /// an expired lease no longer hands the message over (no
+    /// duplicate question) — only a late result may still post.
+    public func renewClaim(
+        channelID: String, messageID: String, claimVersion: Int,
+        submitted: Bool = false
+    ) async throws -> ClaimResult {
+        var args: [String: Any] = ["channel_id": channelID, "message_id": messageID,
+                                   "claim_version": claimVersion]
+        if submitted { args["submitted"] = true }
+        return Self.parseClaim(try await client.callTool(
+            name: "agent_channel_claim_renew", arguments: args))
+    }
+
+    /// Release a claim: not_submitted (hand over) /
+    /// submitted_unknown (no handover) / failed_final (platform
+    /// posts the single aggregate failure notice).
+    public func releaseClaim(
+        channelID: String, messageID: String, claimVersion: Int, outcome: String
+    ) async throws -> ClaimResult {
+        Self.parseClaim(try await client.callTool(
+            name: "agent_channel_claim_release",
+            arguments: ["channel_id": channelID, "message_id": messageID,
+                        "claim_version": claimVersion, "outcome": outcome]))
     }
 
     /// Messages in `channelID` after `afterID` (nil = latest page).
