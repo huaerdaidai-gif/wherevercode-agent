@@ -68,8 +68,10 @@ extension View {
 /// - 单聊：VStack、消息数变化时滚到最后一条；问候/发送中/错误行
 ///   经 content / trailing 插槽进来。
 /// - 频道：LazyVStack、scrollTargetID 传 nil（不无条件滚底）；
-///   showsScrollToBottomButton 开时另有口径：贴底时新消息保持
-///   贴底、离底时右下角出 ↓ 拉底按钮（滚到 bottomTargetID）。
+///   showsScrollToBottomButton 开时另有口径：进入/切换会话首次
+///   有内容无条件落底、贴底时新消息保持贴底、离底时右下角出
+///   ↓ 拉底按钮（滚到 bottomTargetID）、本人发送 forceStickToken
+///   无条件拉底（与安卓 TeamChannelController 同口径）。
 /// ↓ 拉底按钮的几何量测通道（DialogMessageListView 内部用）。
 
 /// 贴底探针：挂在滚动内容背景上，沿 superview 链找到底层
@@ -81,6 +83,9 @@ private struct DialogScrollProbe: UIViewRepresentable {
     var onAtBottom: (Bool) -> Void
     var onAtTop: ((Bool) -> Void)? = nil
     var onMetrics: ((String) -> Void)? = nil
+    /// 用户亲手滚动（拖动/惯性）且已离底时回报：黏底意图撤销信号。
+    /// 程序滚动（scrollTo）不触发——isTracking/isDecelerating 均为假。
+    var onUserScrollAway: (() -> Void)? = nil
 
     func makeUIView(context: Context) -> UIView {
         let view = UIView(frame: .zero)
@@ -89,6 +94,7 @@ private struct DialogScrollProbe: UIViewRepresentable {
         context.coordinator.onAtBottom = onAtBottom
         context.coordinator.onAtTop = onAtTop
         context.coordinator.onMetrics = onMetrics
+        context.coordinator.onUserScrollAway = onUserScrollAway
         DispatchQueue.main.async { context.coordinator.attach(from: view) }
         return view
     }
@@ -97,6 +103,7 @@ private struct DialogScrollProbe: UIViewRepresentable {
         context.coordinator.onAtBottom = onAtBottom
         context.coordinator.onAtTop = onAtTop
         context.coordinator.onMetrics = onMetrics
+        context.coordinator.onUserScrollAway = onUserScrollAway
         if context.coordinator.scrollView == nil {
             DispatchQueue.main.async { context.coordinator.attach(from: uiView) }
         }
@@ -108,6 +115,7 @@ private struct DialogScrollProbe: UIViewRepresentable {
         var onAtBottom: ((Bool) -> Void)?
         var onAtTop: ((Bool) -> Void)?
         var onMetrics: ((String) -> Void)?
+        var onUserScrollAway: (() -> Void)?
         weak var scrollView: UIScrollView?
         private weak var probeView: UIView?
         private var retryPending = false
@@ -156,6 +164,13 @@ private struct DialogScrollProbe: UIViewRepresentable {
             let dbgCallback = onMetrics
             DispatchQueue.main.async { dbgCallback?(dbg) }
             let atBottom = sv.contentOffset.y + sv.bounds.height >= sv.contentSize.height - 24
+            // 用户亲手离底：拖动或惯性滚动中且不在底部 → 撤销黏底。
+            // 布局变化（横幅变高、内容后长）不伴随 tracking 状态，
+            // 不会误撤——那类位移由黏底回滚纠正。
+            if !atBottom, sv.isTracking || sv.isDecelerating {
+                let awayCallback = onUserScrollAway
+                DispatchQueue.main.async { awayCallback?() }
+            }
             if atBottom != lastValue {
                 lastValue = atBottom
                 let callback = onAtBottom
@@ -190,6 +205,10 @@ public struct DialogMessageListView<Content: View, Trailing: View>: View {
     public var showsScrollToBottomButton: Bool
     /// 拉底目标（最后一条消息的 id）；按钮与贴底跟随都滚到它。
     public var bottomTargetID: String?
+    /// 本人发送强制贴底令牌（频道用）：父视图每成功发送一条自增，
+    /// 变化时无条件滚底（与安卓 forceStickAfterSend 同口径）。
+    /// 默认 0 = 从不触发。
+    public var forceStickToken: Int
     /// 贴底判定由底层 UIScrollView 的 contentOffset/contentSize
     /// 实测（DialogScrollProbe 的 KVO 回报），不用 SwiftUI 上报
     /// 通道——教训（2026-11-27，iOS 17.2 模拟器逐项实测）：
@@ -200,6 +219,17 @@ public struct DialogMessageListView<Content: View, Trailing: View>: View {
     @State private var probeAtBottom = false
     @State private var probeAtTop = true
     @State private var probeMetrics = ""
+    /// 首次落底已完成（目标模式用）：视图出现时滚到 scrollTargetID
+    /// 一次。按钮模式改走 stickToBottom 黏底模型，不用本状态。
+    @State private var didInitialScroll = false
+    /// 黏底意图（按钮模式）：初始为真——进入会话即贴底，内容后长、
+    /// 视口被横幅挤矮等布局位移都自动回滚贴底；用户亲手滚离底部
+    /// （探针 onUserScrollAway）即撤销，改为 ↓ 按钮手动回底；回到
+    /// 底部（探针报贴底）或点 ↓ 或本人发送时重新置真。切换会话时
+    /// 父视图以 .id(会话 id) 重建本视图、本状态随之复位。
+    @State private var stickToBottom = true
+    /// 上次黏底回滚滚向的哨兵（防同一布局帧内重复滚）。
+    @State private var lastGlueMetrics = ""
 
     private var isAtBottom: Bool { probeAtBottom }
     private var isAtTop: Bool { probeAtTop }
@@ -217,6 +247,7 @@ public struct DialogMessageListView<Content: View, Trailing: View>: View {
         onTapContent: (() -> Void)? = nil,
         showsScrollToBottomButton: Bool = false,
         bottomTargetID: String? = nil,
+        forceStickToken: Int = 0,
         @ViewBuilder content: @escaping () -> Content,
         @ViewBuilder trailing: @escaping () -> Trailing
     ) {
@@ -230,6 +261,7 @@ public struct DialogMessageListView<Content: View, Trailing: View>: View {
         self.onTapContent = onTapContent
         self.showsScrollToBottomButton = showsScrollToBottomButton
         self.bottomTargetID = bottomTargetID
+        self.forceStickToken = forceStickToken
         self.content = content
         self.trailing = trailing
     }
@@ -263,6 +295,7 @@ public struct DialogMessageListView<Content: View, Trailing: View>: View {
                         }
                         if !isAtBottom, bottomTargetID != nil {
                             Button {
+                                stickToBottom = true
                                 scrollToBottom(proxy)
                             } label: {
                                 Image(systemName: "arrow.down")
@@ -282,9 +315,24 @@ public struct DialogMessageListView<Content: View, Trailing: View>: View {
             }
             #if compiler(>=6.0)
             .onChange(of: scrollTrigger) { _, _ in scrollToTarget(proxy) }
+            .onChange(of: forceStickToken) { _, _ in
+                if showsScrollToBottomButton {
+                    stickToBottom = true
+                    scrollToBottom(proxy)
+                }
+            }
+            .onChange(of: probeMetrics) { _, _ in glueToBottomIfNeeded(proxy) }
             #else
             .onChange(of: scrollTrigger) { _ in scrollToTarget(proxy) }
+            .onChange(of: forceStickToken) { _ in
+                if showsScrollToBottomButton {
+                    stickToBottom = true
+                    scrollToBottom(proxy)
+                }
+            }
+            .onChange(of: probeMetrics) { _ in glueToBottomIfNeeded(proxy) }
             #endif
+            .onAppear { initialScrollRetry(proxy) }
         }
     }
 
@@ -298,9 +346,12 @@ public struct DialogMessageListView<Content: View, Trailing: View>: View {
                     .background {
                         DialogScrollProbe(onAtBottom: { atBottom in
                             if probeAtBottom != atBottom { probeAtBottom = atBottom }
+                            // 回到底部（含手动滚回）即恢复黏底。
+                            if atBottom { stickToBottom = true }
                         }, onAtTop: { atTop in
                             if probeAtTop != atTop { probeAtTop = atTop }
-                        }, onMetrics: { probeMetrics = $0 })
+                        }, onMetrics: { probeMetrics = $0 },
+                        onUserScrollAway: { stickToBottom = false })
                     }
             }
         } else {
@@ -359,12 +410,42 @@ public struct DialogMessageListView<Content: View, Trailing: View>: View {
 
     private func scrollToTarget(_ proxy: ScrollViewProxy) {
         if let scrollTargetID {
+            didInitialScroll = true
             withAnimation { proxy.scrollTo(scrollTargetID, anchor: .bottom) }
-        } else if showsScrollToBottomButton, isAtBottom {
-            // 频道口径：贴底时新消息保持贴底；离底不打扰，
-            // 由 ↓ 按钮等用户点（与主流聊天软件一致）。
-            scrollToBottom(proxy)
+        } else if showsScrollToBottomButton {
+            // 频道口径（与安卓 TeamChannelController 同口径，2026-11-29
+            // 补齐 iOS 缺口）：黏底中（进入会话默认黏底）新消息保持
+            // 贴底；用户亲手离底后不再打扰，由 ↓ 按钮等用户点；
+            // 本人发送走 forceStickToken 恢复黏底并拉底。
+            if stickToBottom || isAtBottom {
+                scrollToBottom(proxy)
+            }
         }
+    }
+
+    /// 首次落底驱动（目标模式）：视图出现时滚到 scrollTargetID 一次。
+    /// 按钮模式不用它——黏底回滚（glueToBottomIfNeeded）覆盖进入、
+    /// 内容后长与视口变化全部落底时机。
+    private func initialScrollRetry(_ proxy: ScrollViewProxy) {
+        guard !didInitialScroll else { return }
+        if let scrollTargetID {
+            didInitialScroll = true
+            proxy.scrollTo(scrollTargetID, anchor: .bottom)
+        }
+    }
+
+    /// 黏底回滚（按钮模式）：探针指标每次变化时调用。黏底意图在、
+    /// 当前离底、且已有内容时，无动画滚到栈尾哨兵——进入会话首帧
+    /// 内容未长全、连接横幅变高挤矮视口、新消息追加撑长内容，
+    /// 三类位移都由此纠正回真底。同一指标值不重复滚（防回滚自身
+    /// 引发的指标抖动成环）；用户亲手离底时 stickToBottom 已被
+    /// 探针撤销，本函数直接退出、不与用户抢。
+    private func glueToBottomIfNeeded(_ proxy: ScrollViewProxy) {
+        guard showsScrollToBottomButton, stickToBottom,
+              !probeAtBottom, bottomTargetID != nil else { return }
+        guard probeMetrics != lastGlueMetrics else { return }
+        lastGlueMetrics = probeMetrics
+        proxy.scrollTo("dialog.bottomSentinel", anchor: .bottom)
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy) {
