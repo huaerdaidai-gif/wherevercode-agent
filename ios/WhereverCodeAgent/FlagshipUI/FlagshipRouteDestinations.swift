@@ -5485,6 +5485,10 @@ public struct ChannelDetailWorkspaceView: View {
                         .font(.system(size: 14))
                         .foregroundStyle(Color(red: 0.18, green: 0.17, blue: 0.16))
                         .textSelection(.enabled)
+                        // 正文必须按全文高度排版：LazyVStack 行高在内容
+                        // 后变化（回复引用晚到）时可能停留在旧值，正文
+                        // 会被省略号截断（2026-11-29 真机实测）。
+                        .fixedSize(horizontal: false, vertical: true)
 
                     if let ref = msg.attachmentRef, !ref.isEmpty {
                         Text("附件：\(ref)")
