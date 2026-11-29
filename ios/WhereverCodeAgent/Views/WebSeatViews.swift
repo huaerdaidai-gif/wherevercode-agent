@@ -121,7 +121,10 @@ private struct WebSeatManagerContent: View {
                             Button("打开 / 登录") { loginSeat = seat }
                                 .font(.caption)
                             Button("重新检测") {
-                                Task { await engine.refreshLogin(seat) }
+                                Task {
+                                    await engine.refreshLogin(seat)
+                                    await engine.refreshInstances(seat)
+                                }
                             }
                             .font(.caption)
                             NavigationLink("服务的频道") {
@@ -133,7 +136,35 @@ private struct WebSeatManagerContent: View {
                             get: { seat.enabled },
                             set: { engine.setEnabled(seat, enabled: $0) }))
                             .font(.caption)
+                        if let list = engine.instances[seat.seatId], !list.isEmpty {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("在岗设备")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                ForEach(list, id: \.instanceId) { inst in
+                                    HStack(spacing: 6) {
+                                        Text(inst.alias.isEmpty ? inst.instanceId : inst.alias)
+                                            .font(.caption)
+                                        if inst.instanceId == seat.seatId {
+                                            Text("这台设备")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        if inst.answering {
+                                            Text("应答中")
+                                                .font(.caption2)
+                                                .foregroundStyle(.blue)
+                                        }
+                                        Text(inst.state == "online" ? "在线" : inst.state == "background" ? "后台休眠" : "离线")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
                     }
+                    .task { await engine.refreshInstances(seat) }
                     .swipeActions {
                         Button("删除", role: .destructive) { pendingDelete = seat }
                     }

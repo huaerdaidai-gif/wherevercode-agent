@@ -231,6 +231,8 @@ data class TeamChannelMember(
     val isSelf: Boolean = false,
     /** 平台口径的频道角色（owner / coordinator / member）；本地合成行默认 member。 */
     val role: String = "member",
+    /** 平台聚合在线状态（席位实例登记）：online / background / offline；无数据时为 null。 */
+    val presenceState: String? = null,
 )
 
 /** 频道角色的中文标签；成员档不加后缀返回空串。 */
@@ -408,6 +410,9 @@ fun mergePlatformChannelMembers(
             if (platformRole != null && entry.role != platformRole) {
                 entry = entry.copy(role = platformRole)
             }
+            if (participant.presenceState != null && entry.presenceState != participant.presenceState) {
+                entry = entry.copy(presenceState = participant.presenceState)
+            }
             merged[idx] = entry
             continue
         }
@@ -417,6 +422,7 @@ fun mergePlatformChannelMembers(
             displayName = participant.agentName,
             isLocalApp = false,
             isPlatformAgent = true,
+            presenceState = participant.presenceState,
             isSelf = participant.isSelf,
             role = participant.role?.takeIf { it.isNotBlank() } ?: "member",
         )

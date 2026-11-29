@@ -1771,8 +1771,9 @@ private struct CollaborationAndAgentsScreen: View {
 
     private func reload() {
         let all = (try? LocalData.shared.agents.listAgents()) ?? []
-        // 过滤掉纯设备记录与模型记录，确保 Agent 列表中只有纯正智能体，不与设备和模型混淆
-        agents = all.filter { !$0.isDeviceHost && $0.kind != .localModel }
+        // 过滤掉纯设备记录与模型记录，确保 Agent 列表中只有纯正智能体，不与设备和模型混淆；
+        // 网页席位的登记记录也滤掉——席位在本页有自己的行（WebSeatAddedRows），不双显。
+        agents = all.filter { !$0.isDeviceHost && $0.kind != .localModel && !$0.isWebSeat }
         webSeats = (try? appState.webSeatStore.listSeats()) ?? []
     }
 }
@@ -3357,9 +3358,16 @@ public struct V5ChannelMember: Identifiable, Codable, Equatable, Hashable, Senda
     }
 
     init(_ participant: ChannelParticipant) {
+        let status: String
+        switch participant.presenceState {
+        case "online": status = "在线"
+        case "background": status = "后台休眠"
+        case "offline": status = "离线"
+        default: status = "成员"
+        }
         self.init(id: participant.id, name: participant.name,
                   isAgent: participant.isAgent ?? false, role: participant.role ?? "平台参与者",
-                  status: "成员", agentRecordId: participant.id)
+                  status: status, agentRecordId: participant.id)
     }
 
 }
@@ -4473,7 +4481,13 @@ public struct ChannelDetailWorkspaceView: View {
     @State private var connectionError: String? = nil
     @State private var showConnectionDiagnostics = false
     @State private var feed: ChannelFeed? = nil
-    @State private var realOnlineAgentCount: Int? = nil
+    /// Real aggregate presence from the platform seat-instance
+    /// registry: members whose presence state is "online" right now.
+    private var realOnlineAgentCount: Int? {
+        let count = otherChannels.first(where: { $0.id == currentChannelId })?
+            .participantDetails.filter { $0.presenceState == "online" }.count ?? 0
+        return count > 0 ? count : nil
+    }
 
     // 交互状态
     @State private var replyingTo: V5ChannelMessage? = nil

@@ -29,11 +29,17 @@ public enum WebSeatStatus: Equatable, Sendable {
 public final class WebSeatEngine: ObservableObject {
     @Published public private(set) var statuses: [String: WebSeatStatus] = [:]
     @Published public private(set) var seats: [WebSeatRecord] = []
+    /// Platform-side device instances per seat (seat detail page):
+    /// every device currently registered for the seat identity.
+    @Published public private(set) var instances: [String: [ChannelTransport.SeatInstanceInfo]] = [:]
 
     private let store: WebSeatStore
     private let endpoint: URL
     private let ownerAgentId: String
     private let appClient: McpClient?
+    /// Agent registry the seats mirror into as conversation
+    /// partners (nil in tests / headless use).
+    private let agentRegistry: AgentRegistryStore?
 
     private var sessions: [String: WebSeatSession] = [:]
     private var loops: [String: Task<Void, Never>] = [:]
@@ -52,11 +58,12 @@ public final class WebSeatEngine: ObservableObject {
         var initializedChannels: Set<String> = []
     }
 
-    public init(store: WebSeatStore, endpoint: URL, ownerAgentId: String, appClient: McpClient?) {
+    public init(store: WebSeatStore, endpoint: URL, ownerAgentId: String, appClient: McpClient?, agentRegistry: AgentRegistryStore? = nil) {
         self.store = store
         self.endpoint = endpoint
         self.ownerAgentId = ownerAgentId
         self.appClient = appClient
+        self.agentRegistry = agentRegistry
     }
 
     // MARK: - Sessions (the UI attaches these web views)
@@ -90,6 +97,14 @@ public final class WebSeatEngine: ObservableObject {
         let seats = (try? store.listSeats()) ?? []
         for seat in seats where seat.enabled {
             statuses[seat.seatId] = store.hasToken(seatId: seat.seatId) ? .resting : .needsToken
+            if store.hasToken(seatId: seat.seatId) {
+                // One last heartbeat marked "background": the platform
+                // shows 后台休眠 until the lease lapses, then 离线.
+                let transport = self.transport(for: seat)
+                Task { try? await transport.seatHeartbeat(
+                    instance: seat.seatId, state: "background",
+                    healthy: false, accepting: false) }
+            }
         }
     }
 
@@ -115,6 +130,40 @@ public final class WebSeatEngine: ObservableObject {
 
     public func reloadSeats() {
         seats = (try? store.listSeats()) ?? []
+        reconcileAgentRecords()
+    }
+
+    /// Mirror every seat into the Agent registry as a conversation
+    /// partner （对话走席位自己的私聊通道） and prune records whose
+    /// seat is gone, so the partner picker and the registry never
+    /// drift from the seat list.
+    private func reconcileAgentRecords() {
+        guard let agentRegistry else { return }
+        let liveIds = Set(seats.map { "webseat:\($0.seatId)" })
+        if let existing = try? agentRegistry.listAgents() {
+            for record in existing where record.isWebSeat && !liveIds.contains(record.agentId) {
+                try? agentRegistry.deleteAgent(agentId: record.agentId)
+            }
+        }
+        for seat in seats {
+            var record = AgentRecord.webSeat(
+                seatId: seat.seatId, displayName: seat.displayName,
+                platformAgentId: seat.platformAgentId, enabled: seat.enabled)
+            if let old = try? agentRegistry.getAgent(agentId: record.agentId) {
+                record.createdAtEpochSeconds = old.createdAtEpochSeconds
+            }
+            try? agentRegistry.saveAgent(record)
+        }
+    }
+
+    /// Fetch this seat identity's registered device instances from
+    /// the platform (the seat detail list). Self-only on the server.
+    public func refreshInstances(_ seat: WebSeatRecord) async {
+        guard store.hasToken(seatId: seat.seatId) else { return }
+        let transport = self.transport(for: seat)
+        if let list = try? await transport.seatInstances() {
+            instances[seat.seatId] = list
+        }
     }
 
     // MARK: - Seat management
@@ -159,6 +208,13 @@ public final class WebSeatEngine: ObservableObject {
     }
 
     public func deleteSeat(_ seat: WebSeatRecord) {
+        // Deregister the platform instance while the token still
+        // exists (deleting the seat wipes the Keychain entry).
+        if let token = store.loadToken(seatId: seat.seatId) {
+            let client = McpClient(endpoint: endpoint, tokenProvider: { token })
+            let transport = ChannelTransport(client: client)
+            Task { try? await transport.seatUnregister(instance: seat.seatId) }
+        }
         loops[seat.seatId]?.cancel()
         loops.removeValue(forKey: seat.seatId)
         runtimes.removeValue(forKey: seat.seatId)
@@ -180,6 +236,10 @@ public final class WebSeatEngine: ObservableObject {
             loops[seat.seatId]?.cancel()
             loops.removeValue(forKey: seat.seatId)
             statuses[seat.seatId] = .off
+            if store.hasToken(seatId: seat.seatId) {
+                let transport = self.transport(for: seat)
+                Task { try? await transport.seatUnregister(instance: seat.seatId) }
+            }
         }
     }
 
@@ -258,6 +318,12 @@ public final class WebSeatEngine: ObservableObject {
         await discoverChannels(seat, runtime: runtime, transport: transport, watched: &watched)
         let loggedIn = await session(for: seat).probeLogin()
         statuses[seat.seatId] = loggedIn ? .online : .needsLogin
+        // Register this device as an instance of the seat identity
+        // (generic alias only — never the system device name, which
+        // usually carries the owner's real name).
+        try? await transport.seatRegister(
+            instance: seat.seatId, alias: "iPhone", platform: "ios",
+            state: "online", healthy: loggedIn, accepting: true)
         while !Task.isCancelled && running {
             await discoverChannels(seat, runtime: runtime, transport: transport, watched: &watched)
             for channelId in watched {
@@ -279,6 +345,9 @@ public final class WebSeatEngine: ObservableObject {
                     }
                 }
             }
+            try? await transport.seatHeartbeat(
+                instance: seat.seatId, state: "online",
+                healthy: statuses[seat.seatId] == .online, accepting: true)
             try? await Task.sleep(nanoseconds: 15_000_000_000)
         }
     }

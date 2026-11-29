@@ -76,6 +76,10 @@ data class ChannelParticipant(
     val role: String? = null,
     val isAgent: Boolean? = null,
     val isSelf: Boolean = false,
+    /** 平台聚合在线状态（席位实例登记）：online / background / offline；旧服务端无此字段时为 null。 */
+    val presenceState: String? = null,
+    val presenceLastSeen: Double? = null,
+    val presenceInstanceCount: Int? = null,
 )
 
 /** 一位成员对某条消息的已读状态（平台 agent_channel_readers 输出）。 */
@@ -139,6 +143,18 @@ fun parseChannelSummary(obj: JSONObject): ChannelSummary {
                             null
                         },
                         isSelf = item.optBoolean("is_self", false),
+                        presenceState = item.optJSONObject("presence")
+                            ?.optString("state", "")?.takeIf { it.isNotBlank() },
+                        presenceLastSeen = item.optJSONObject("presence")?.let {
+                            if (it.has("last_seen") && !it.isNull("last_seen")) {
+                                it.optDouble("last_seen")
+                            } else {
+                                null
+                            }
+                        },
+                        presenceInstanceCount = item.optJSONObject("presence")?.let {
+                            if (it.has("instance_count")) it.optInt("instance_count") else null
+                        },
                     )
                 }
                 // 容错：participants 也可能是纯字符串数组（iOS 同口径）。
@@ -487,6 +503,87 @@ class PlatformChannelMcpTransport(
             },
         ),
     )
+
+    /** 席位的一个设备实例（平台 agent_channel_seat_instances 输出；明细仅本人可见）。 */
+    data class SeatInstanceInfo(
+        val instanceId: String,
+        val alias: String = "",
+        val platform: String = "",
+        val state: String = "offline",
+        val healthy: Boolean = false,
+        val accepting: Boolean = false,
+        val lastSeen: Double = 0.0,
+        val answering: Boolean = false,
+    )
+
+    /** 登记本机为席位身份的一个实例（上岗）。alias 只传泛化标签，不传系统设备名（常含真名）。 */
+    fun seatRegister(
+        instance: String,
+        alias: String,
+        platform: String,
+        state: String = "online",
+        healthy: Boolean,
+        accepting: Boolean,
+    ) {
+        toolsCall(
+            "agent_channel_seat_register",
+            JSONObject().apply {
+                put("instance", instance)
+                put("alias", alias)
+                put("platform", platform)
+                put("state", state)
+                put("healthy", healthy)
+                put("accepting", accepting)
+            },
+        )
+    }
+
+    /** 实例心跳（建议 15 秒一次，45 秒无心跳判离线）；未登记时平台自动登记。 */
+    fun seatHeartbeat(
+        instance: String,
+        state: String = "online",
+        healthy: Boolean,
+        accepting: Boolean,
+    ) {
+        toolsCall(
+            "agent_channel_seat_heartbeat",
+            JSONObject().apply {
+                put("instance", instance)
+                put("state", state)
+                put("healthy", healthy)
+                put("accepting", accepting)
+            },
+        )
+    }
+
+    /** 实例下岗（主动下线时调，不干等心跳过期）。 */
+    fun seatUnregister(instance: String) {
+        toolsCall(
+            "agent_channel_seat_unregister",
+            JSONObject().apply { put("instance", instance) },
+        )
+    }
+
+    /** 本席位自己的全部设备实例（别名/状态/最后心跳/谁在应答）。 */
+    fun seatInstances(): List<SeatInstanceInfo> {
+        val result = toolsCall("agent_channel_seat_instances", JSONObject())
+        val raw = result.optJSONArray("instances") ?: return emptyList()
+        val out = mutableListOf<SeatInstanceInfo>()
+        for (i in 0 until raw.length()) {
+            val item = raw.optJSONObject(i) ?: continue
+            out += SeatInstanceInfo(
+                instanceId = item.optString("instance_id", ""),
+                alias = item.optString("alias", ""),
+                platform = item.optString("platform", ""),
+                state = item.optString("state", "offline"),
+                healthy = item.optBoolean("healthy", false),
+                accepting = item.optBoolean("accepting", false),
+                lastSeen = item.optDouble("last_seen", 0.0),
+                answering = item.optBoolean("answering", false),
+            )
+        }
+        return out
+    }
 
     override suspend fun pollMessages(
         channelId: String,

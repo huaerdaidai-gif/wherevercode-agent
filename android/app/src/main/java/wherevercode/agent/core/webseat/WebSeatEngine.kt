@@ -495,6 +495,8 @@ class WebSeatEngine(
     private val appTransportProvider: () -> PlatformChannelMcpTransport?,
     /** 机主在平台上的 Agent 编号（App 本体固定为 app）。 */
     private val ownerAgentId: String = "app",
+    /** Agent 登记表（席位镜像成可选对话方用）；未注入时不镜像。 */
+    private val agentStore: wherevercode.agent.core.agent.AgentStore? = null,
 ) {
     @Volatile
     var running: Boolean = false
@@ -507,6 +509,22 @@ class WebSeatEngine(
 
     val statuses = mutableMapOf<String, WebSeatStatus>()
     var onStatusesChanged: (() -> Unit)? = null
+
+    /** 席位详情用：每个席位身份在平台登记的设备实例（按 seatId 分组缓存）。 */
+    val instances = mutableMapOf<String, List<PlatformChannelMcpTransport.SeatInstanceInfo>>()
+
+    /** 拉取该席位身份的全部设备实例（平台仅允许看自己的）。 */
+    fun refreshInstances(seat: WebSeatRecord) {
+        if (!store.hasToken(seat.seatId)) return
+        val transport = transportFor(seat)
+        scope.launch {
+            val list = runCatching { transport.seatInstances() }.getOrNull() ?: return@launch
+            if (instances[seat.seatId] != list) {
+                instances[seat.seatId] = list
+                notifyChanged()
+            }
+        }
+    }
 
     private class SeatRuntime {
         val cursors = mutableMapOf<String, String?>()
@@ -522,6 +540,41 @@ class WebSeatEngine(
 
     fun seats(): List<WebSeatRecord> = store.listSeats()
 
+    // MARK: 登记表镜像（对话方选择器只读 Agent 登记表：席位在登记表
+    // 里有一条镜像记录才选得到、才能当对话方；与 iOS 同口径。镜像
+    // 失败只降级本功能，绝不抛进宿主。）
+
+    private fun syncAgentRecord(seat: WebSeatRecord) {
+        val registry = agentStore ?: return
+        val host = wherevercode.agent.core.agent.WebSeatAgent.hostOf(endpointProvider()) ?: return
+        runCatching {
+            registry.saveAgent(wherevercode.agent.core.agent.WebSeatAgent.recordFor(seat, host))
+        }
+    }
+
+    private fun removeAgentRecord(seat: WebSeatRecord) {
+        val registry = agentStore ?: return
+        runCatching {
+            registry.deleteAgent(wherevercode.agent.core.agent.WebSeatAgent.agentIdFor(seat.seatId))
+        }
+    }
+
+    private fun reconcileAgentRecords() {
+        val registry = agentStore ?: return
+        val live = seats().map {
+            wherevercode.agent.core.agent.WebSeatAgent.agentIdFor(it.seatId)
+        }.toSet()
+        runCatching {
+            registry.listAgents()
+                .filter {
+                    wherevercode.agent.core.agent.WebSeatAgent.isWebSeatRecord(it) &&
+                        it.agentId !in live
+                }
+                .forEach { registry.deleteAgent(it.agentId) }
+        }
+        seats().forEach { syncAgentRecord(it) }
+    }
+
     // MARK: 生命周期
 
     fun start() {
@@ -530,6 +583,7 @@ class WebSeatEngine(
         // 席位是外围功能：状态刷新要碰令牌仓库（Keystore），出任何问题
         // 只降级本功能，绝不能把异常抛进宿主 Activity 的生命周期。
         try {
+            reconcileAgentRecords()
             for (seat in seats()) {
                 refreshStatus(seat)
                 if (seat.enabled && store.hasToken(seat.seatId)) startLoop(seat)
@@ -544,6 +598,25 @@ class WebSeatEngine(
         running = false
         loops.values.forEach { it.cancel() }
         loops.clear()
+        // 最后一跳心跳标「后台休眠」：平台在租约内显示后台休眠，
+        // 过期后转离线（与 iOS 同口径，不冒充常驻）。
+        try {
+            for (seat in seats()) {
+                if (seat.enabled && store.hasToken(seat.seatId)) {
+                    val transport = transportFor(seat)
+                    scope.launch {
+                        runCatching {
+                            transport.seatHeartbeat(
+                                seat.seatId, state = "background",
+                                healthy = false, accepting = false,
+                            )
+                        }
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            // 令牌仓库不可用只影响登记，不抛进宿主（同 start/stop 口径）。
+        }
         try {
             for (seat in seats()) {
                 if (seat.enabled) {
@@ -605,6 +678,7 @@ class WebSeatEngine(
             channelIds = channelIds,
         )
         store.saveSeat(record)
+        syncAgentRecord(record)
         val error = provision(record)
         refreshStatus(record)
         if (running && error == null) startLoop(record)
@@ -627,23 +701,46 @@ class WebSeatEngine(
     }
 
     fun deleteSeat(seat: WebSeatRecord) {
+        // 先注销平台实例（删席位会清钥匙串里的令牌，之后就调不动了）。
+        val token = try {
+            store.loadToken(seat.seatId)
+        } catch (t: Throwable) {
+            null
+        }
+        if (!token.isNullOrBlank()) {
+            val transport = PlatformChannelMcpTransport(
+                tokenProvider = { token },
+                endpoint = endpointProvider(),
+            )
+            scope.launch {
+                runCatching { transport.seatUnregister(seat.seatId) }
+            }
+        }
         loops.remove(seat.seatId)?.cancel()
         runtimes.remove(seat.seatId)
         sessions.remove(seat.seatId)?.existingWebView()?.let { host.detach(it) }
         statuses.remove(seat.seatId)
         store.deleteSeat(seat.seatId)
+        removeAgentRecord(seat)
         notifyChanged()
     }
 
     fun setEnabled(seat: WebSeatRecord, enabled: Boolean) {
         seat.enabled = enabled
         store.saveSeat(seat)
+        syncAgentRecord(seat)
         if (enabled) {
             refreshStatus(seat)
             if (running && store.hasToken(seat.seatId)) startLoop(seat)
         } else {
             loops.remove(seat.seatId)?.cancel()
             statuses[seat.seatId] = WebSeatStatus.OFF
+            if (store.hasToken(seat.seatId)) {
+                val transport = transportFor(seat)
+                scope.launch {
+                    runCatching { transport.seatUnregister(seat.seatId) }
+                }
+            }
         }
         notifyChanged()
     }
@@ -749,6 +846,14 @@ class WebSeatEngine(
         val loggedIn = sessionFor(seat).probeLogin()
         statuses[seat.seatId] = if (loggedIn) WebSeatStatus.ONLINE else WebSeatStatus.NEEDS_LOGIN
         notifyChanged()
+        // 登记本机为该席位身份的一个实例（别名只用泛化标签，
+        // 绝不传系统设备名——常含机主真名）。
+        runCatching {
+            transport.seatRegister(
+                seat.seatId, alias = "Android 手机", platform = "android",
+                state = "online", healthy = loggedIn, accepting = true,
+            )
+        }
         while (running && loops[seat.seatId]?.isActive == true) {
             discoverChannels(seat, runtime, transport, watched)
             for (channelId in watched.toList()) {
@@ -772,6 +877,13 @@ class WebSeatEngine(
                         break
                     }
                 }
+            }
+            runCatching {
+                transport.seatHeartbeat(
+                    seat.seatId, state = "online",
+                    healthy = statuses[seat.seatId] == WebSeatStatus.ONLINE,
+                    accepting = true,
+                )
             }
             delay(15_000)
         }

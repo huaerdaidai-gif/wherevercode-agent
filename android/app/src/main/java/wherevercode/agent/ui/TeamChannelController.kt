@@ -766,7 +766,10 @@ class TeamChannelController(
                 " · 证书验证失败，安全连接未建立"
             } else {
                 ""
-            }
+            } +
+            // 聚合在线数（平台席位实例登记，与 iOS 顶栏同口径）。
+            snapshot.members.count { it.presenceState == "online" }
+                .takeIf { it > 0 }?.let { " · $it 位 Agent 在线" }.orEmpty()
         diagnosticLine.text = diagnostic.orEmpty()
         diagnosticToggle.text = "查看连接诊断"
         // 218：去掉「第 X/3 轮」计数呈现（与 iOS 统一）；到顶提示保留。

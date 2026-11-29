@@ -52,6 +52,14 @@ sealed class AgentChatRoute {
     data class UsePlatformAgent(val agent: AgentRecord) : AgentChatRoute()
 
     /**
+     * 网页席位：消息发进席位自己的私聊通道等它回复
+     * （[wherevercode.agent.core.webseat.WebSeatChatBridge]：打开
+     * 私聊 → 发消息 → 轮询私聊）。对话与私聊是同一条会话；
+     * 不走大脑、不走 Hand、不走群频道 @。
+     */
+    data class UseWebSeat(val agent: AgentRecord) : AgentChatRoute()
+
+    /**
      * 不要发送。[message] 是可直接展示给用户的中文原因；
      * 没有任何消息被发出，也没有任何大脑被调用。
      */
@@ -95,8 +103,26 @@ object AgentChatRouter {
          * 绝不发消息、绝不回落大脑）。
          */
         isPlatformAgentConfigured: (AgentRecord) -> Boolean = { false },
+        /**
+         * 网页席位：App 的平台连接是否已配好（调用方按平台凭证
+         * 有无值判定；席位对话要借 App 的平台连接发私聊，默认
+         * false，未配置时 NotRoutable，绝不发消息、绝不回落大脑）。
+         */
+        isWebSeatConfigured: (AgentRecord) -> Boolean = { false },
     ): AgentChatRoute {
         if (agent == null) return AgentChatRoute.UseGlobalBrain
+        // 网页席位（V5，2026-11-29）：登记记录是席位的镜像，第一关
+        // 先认标记——对话走它自己的私聊通道，不走平台 Agent 的群
+        // 频道 @ 路线，更不走任何大脑。平台没连好时诚实拒绝。
+        if (wherevercode.agent.core.agent.WebSeatAgent.isWebSeatRecord(agent)) {
+            return if (isWebSeatConfigured(agent)) {
+                AgentChatRoute.UseWebSeat(agent)
+            } else {
+                AgentChatRoute.NotRoutable(
+                    "平台未连接：先在设置里连好平台，网页席位才能对话。本次消息未发出。",
+                )
+            }
+        }
         // 平台 Agent（V5，2026-11-11）：走平台频道，不走任何大脑、
         // 不走 Hand、不走模型 API。未配平台凭证时诚实拒绝。
         if (wherevercode.agent.core.agent.PlatformAgent.isPlatformAgentRecord(agent)) {
@@ -313,6 +339,9 @@ object AgentChatRouter {
         is AgentChatRoute.UsePlatformAgent ->
             "与 ${agent.displayName} 的独立会话：消息经平台频道发往平台上的 Agent（${deviceLabel(agent)}），" +
                 "对方按自己的节奏回复；只发任务消息，不传代码。"
+        is AgentChatRoute.UseWebSeat ->
+            "与 ${agent.displayName} 的独立会话：消息发到它自己的私聊里，它在私聊里回复，" +
+                "对话与私聊是同一条会话；不走大脑。"
         is AgentChatRoute.UseBrain ->
             "与 ${agent.displayName} 的独立会话：消息走${route.brainLabel}（${deviceLabel(agent)}）。"
         is AgentChatRoute.NotRoutable ->

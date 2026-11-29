@@ -182,6 +182,31 @@ public struct ChannelParticipant: Equatable, Hashable, Codable, Sendable {
     public let role: String?
     public let isAgent: Bool?
     public let isSelf: Bool
+    /// Aggregate presence from the platform (seat-instance registry):
+    /// "online" / "background" / "offline"; nil when the server is old.
+    public let presenceState: String?
+    public let presenceLastSeen: Double?
+    public let presenceInstanceCount: Int?
+
+    public init(
+        id: String,
+        name: String,
+        role: String?,
+        isAgent: Bool?,
+        isSelf: Bool,
+        presenceState: String? = nil,
+        presenceLastSeen: Double? = nil,
+        presenceInstanceCount: Int? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.role = role
+        self.isAgent = isAgent
+        self.isSelf = isSelf
+        self.presenceState = presenceState
+        self.presenceLastSeen = presenceLastSeen
+        self.presenceInstanceCount = presenceInstanceCount
+    }
 
     public var canMentionAll: Bool {
         guard let role else { return false }
@@ -248,14 +273,18 @@ public struct ChannelInfo: Identifiable, Equatable, Hashable, Codable, Sendable 
         let ownerID = stringField(dict, keys: ["owner_agent_id", "owner_id"])
         let details: [ChannelParticipant]
         if let raw = dict["participants"] as? [[String: Any]] {
-            details = raw.compactMap { participant in
+            details = raw.compactMap { participant -> ChannelParticipant? in
                 guard let memberID = stringField(participant, keys: ["agent_id", "id"]), !memberID.isEmpty else { return nil }
+                let presence = participant["presence"] as? [String: Any]
                 return ChannelParticipant(
                     id: memberID,
                     name: stringField(participant, keys: ["agent_name", "name"]) ?? memberID,
                     role: memberID == ownerID ? "owner" : stringField(participant, keys: ["role"]),
                     isAgent: participant["is_agent"] as? Bool,
-                    isSelf: participant["is_self"] as? Bool ?? false
+                    isSelf: participant["is_self"] as? Bool ?? false,
+                    presenceState: presence?["state"] as? String,
+                    presenceLastSeen: (presence?["last_seen"] as? NSNumber)?.doubleValue,
+                    presenceInstanceCount: (presence?["instance_count"] as? NSNumber)?.intValue
                 )
             }
         } else {

@@ -719,6 +719,68 @@ public final class LocalChatModel: ObservableObject {
                     eventLog.append(conversationId: id, kind: "TASK_DISPATCH", detail: "已在本机 SQLite 登记任务 \(task.taskId)")
                 }
 
+                if agent.isWebSeat {
+                    // 网页席位：对话走它自己的私聊通道——消息以 App
+                    // 用户身份发进席位私聊，席位引擎在私聊里应答，
+                    // 这里轮询私聊把回复落回本会话。对话与私聊是
+                    // 同一条会话，两边记录一致。
+                    guard let seatAgentId = agent.platformAgentId,
+                          let transport = appState.makeChannelTransport() else {
+                        let errMsg = "平台未连接：先在设置里连好平台，网页席位才能对话。"
+                        self.error = errMsg
+                        if let tid = activeTaskId {
+                            _ = try? data.tasks.transition(taskId: tid, to: "failed", note: errMsg)
+                        }
+                        try? data.conversations.appendMessage(ConversationMessage(
+                            conversationId: id, role: "assistant", content: errMsg,
+                            source: agent.displayName, taskId: activeTaskId))
+                        reload()
+                        return
+                    }
+                    let userMsg = ConversationMessage(conversationId: id, role: "user", content: outgoing, source: "user", taskId: activeTaskId)
+                    try? data.conversations.appendMessage(userMsg)
+                    reload()
+                    do {
+                        let dm = try await transport.openDm(agentID: seatAgentId)
+                        guard let dmChannelId = dm["id"] as? String, !dmChannelId.isEmpty else {
+                            throw NSError(domain: "WebSeatChat", code: 1, userInfo: [NSLocalizedDescriptionKey: "打不开与该席位的私聊通道。"])
+                        }
+                        let postedId = try await transport.postMessage(channelID: dmChannelId, text: outgoing)
+                        self.streaming = "\(agent.displayName) 正在回复…"
+                        var replyText: String? = nil
+                        let deadline = Date().addingTimeInterval(180)
+                        while replyText == nil, Date() < deadline {
+                            try await Task.sleep(nanoseconds: 3_000_000_000)
+                            let incoming = try await transport.pollMessages(channelID: dmChannelId, afterID: postedId, limit: 20)
+                            if let reply = incoming.first(where: { $0.agentId == seatAgentId && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                                replyText = reply.text
+                            }
+                        }
+                        let timedOut = replyText == nil
+                        let assistantMsg = ConversationMessage(
+                            conversationId: id, role: "assistant",
+                            content: replyText ?? "消息已发到它的私聊，它还没回复——回复会出现在私聊里，去私聊就能看到。",
+                            source: agent.displayName, taskId: activeTaskId)
+                        try? data.conversations.appendMessage(assistantMsg)
+                        if let tid = activeTaskId {
+                            _ = try? data.tasks.transition(taskId: tid, to: "completed", note: timedOut ? "消息已送达席位私聊，等待回复" : "网页席位已在私聊回复")
+                        }
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        let errorText = SecretRedactor.redact(error.localizedDescription)
+                        self.error = errorText
+                        if let tid = activeTaskId {
+                            _ = try? data.tasks.transition(taskId: tid, to: "failed", note: errorText)
+                        }
+                        try? data.conversations.appendMessage(ConversationMessage(
+                            conversationId: id, role: "assistant",
+                            content: "发送失败：\(errorText)", source: agent.displayName, taskId: activeTaskId))
+                    }
+                    reload()
+                    return
+                }
+
                 guard agent.kind == .device else {
                     let errMsg = "当前选中的 Agent 类型「\(agent.kind.rawValue)」在 iOS 端尚未开放直接对话。"
                     self.error = errMsg

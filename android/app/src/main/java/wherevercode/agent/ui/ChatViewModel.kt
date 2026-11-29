@@ -343,6 +343,25 @@ class ChatViewModel : ViewModel() {
         this.platformConfiguredCheck = isPlatformAgentConfigured
     }
 
+    /**
+     * 网页席位聊天接线（attachWebSeatChat 注入，MainActivity 在组件
+     * 加载后接上）。与平台 Agent 共用轮次机器（startChannelBridgeTurn），
+     * 只是后端口与落库 source 不同：席位对话走它自己的私聊通道。
+     */
+    @Volatile
+    private var webSeatPort: PlatformChatPort? = null
+
+    @Volatile
+    private var webSeatConfiguredCheck: ((AgentRecord) -> Boolean)? = null
+
+    fun attachWebSeatChat(
+        port: PlatformChatPort,
+        isWebSeatConfigured: (AgentRecord) -> Boolean,
+    ) {
+        this.webSeatPort = port
+        this.webSeatConfiguredCheck = isWebSeatConfigured
+    }
+
     @Volatile
     private var conversationId: String? = null
 
@@ -977,6 +996,7 @@ class ChatViewModel : ViewModel() {
                     isRemoteAgent = remoteAgentCheck ?: { false },
                     isManusConfigured = manusConfiguredCheck ?: { false },
                     isPlatformAgentConfigured = platformConfiguredCheck ?: { false },
+                    isWebSeatConfigured = webSeatConfiguredCheck ?: { false },
                 )
             } catch (e: Exception) {
                 if (sessionLease != null && AgentBrainSessionGate.isOwner(sessionLease) &&
@@ -1130,6 +1150,9 @@ class ChatViewModel : ViewModel() {
                 // 侧按任务处理），不另建任务行——任务页指派暂不支持
                 // 平台 Agent 认领。
                 is AgentChatRoute.UsePlatformAgent -> startPlatformTurn(comps, agent, text)
+                // 网页席位：与平台 Agent 同一套轮次机器，后端口换成
+                // 席位私聊桥（消息进它自己的私聊、回复从私聊回）。
+                is AgentChatRoute.UseWebSeat -> startWebSeatTurn(comps, agent, text)
                 is AgentChatRoute.NotRoutable -> {
                     timeline.beginSystemTurn(route.message)
                     publish(true)
@@ -2262,9 +2285,35 @@ class ChatViewModel : ViewModel() {
         comps: BrainBootstrap.BrainComponents,
         agent: AgentRecord,
         prompt: String,
+    ): SendResult = startChannelBridgeTurn(
+        comps, agent, prompt,
+        portArg = platformPort,
+        source = "platform",
+        notAttachedMessage = "平台 Agent 聊天未接线：请重启 App 后重试。",
+    )
+
+    /** 网页席位轮次：与平台轮次同一套机器，后端口是席位私聊桥。 */
+    private fun startWebSeatTurn(
+        comps: BrainBootstrap.BrainComponents,
+        agent: AgentRecord,
+        prompt: String,
+    ): SendResult = startChannelBridgeTurn(
+        comps, agent, prompt,
+        portArg = webSeatPort,
+        source = "webseat",
+        notAttachedMessage = "网页席位聊天未接线：请重启 App 后重试。",
+    )
+
+    private fun startChannelBridgeTurn(
+        comps: BrainBootstrap.BrainComponents,
+        agent: AgentRecord,
+        prompt: String,
+        portArg: PlatformChatPort?,
+        source: String,
+        notAttachedMessage: String,
     ): SendResult {
-        val port = platformPort ?: run {
-            val message = "平台 Agent 聊天未接线：请重启 App 后重试。"
+        val port = portArg ?: run {
+            val message = notAttachedMessage
             timeline.beginSystemTurn(message)
             publish(true)
             return SendResult(false, message)
@@ -2372,7 +2421,7 @@ class ChatViewModel : ViewModel() {
                     error = if (resolvedStatus == TurnStatus.ERROR) resolutionMessage else null,
                     hadToolCalls = false,
                 )
-                persistRemoteTurn(convId, prompt, assistantText.toString(), taskId, source = "platform")
+                persistRemoteTurn(convId, prompt, assistantText.toString(), taskId, source = source)
                 pausedTurn = resolvedStatus == TurnStatus.PAUSED
                 platformTurnJob = null
                 platformTurnTaskId = null
