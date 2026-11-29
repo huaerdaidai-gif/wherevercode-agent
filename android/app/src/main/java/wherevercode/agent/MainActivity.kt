@@ -1038,6 +1038,7 @@ class MainActivity : AppCompatActivity() {
             appTransportProvider = {
                 if (platformCredentialStore.loadPlatformToken() != null) mcpPlatformTransport() else null
             },
+            agentStore = agentStore,
         )
     }
     private val webSeatManager: WebSeatManager by lazy {
@@ -1072,6 +1073,24 @@ class MainActivity : AppCompatActivity() {
     /** 该平台 Agent 是否已配置平台凭证（Keystore 里有 App 的平台凭证）。 */
     private fun isPlatformAgentConfigured(agent: AgentRecord): Boolean =
         PlatformAgent.isPlatformAgentRecord(agent) &&
+            platformCredentialStore.loadPlatformToken() != null
+
+    /**
+     * 网页席位聊天桥接（V5，2026-11-29）：对话消息借机主自己的平台
+     * 连接发进席位私聊、轮询私聊收回复。传输现取现用，平台没连好
+     * 时给 null，桥里如实失败。
+     */
+    private val webSeatChatPort: PlatformChatPort by lazy {
+        wherevercode.agent.core.webseat.WebSeatChatBridge(
+            transportProvider = {
+                if (platformCredentialStore.loadPlatformToken() != null) mcpPlatformTransport() else null
+            },
+        )
+    }
+
+    /** 该网页席位能否对话（App 平台连接已配好凭证）。 */
+    private fun isWebSeatConfigured(agent: AgentRecord): Boolean =
+        wherevercode.agent.core.agent.WebSeatAgent.isWebSeatRecord(agent) &&
             platformCredentialStore.loadPlatformToken() != null
 
     /**
@@ -11377,7 +11396,10 @@ class MainActivity : AppCompatActivity() {
                     } catch (e: Exception) {
                         emptyList()
                     }
-                    agentController.renderAddedAgents(added, seatRows) { webSeatManager.show() }
+                    agentController.renderAddedAgents(
+                        added.filter { !wherevercode.agent.core.agent.WebSeatAgent.isWebSeatRecord(it) },
+                        seatRows,
+                    ) { webSeatManager.show() }
                 }
             }
         }.start()
@@ -12415,6 +12437,8 @@ class MainActivity : AppCompatActivity() {
                             // Manus 任务执行，任务页指派暂不支持 Manus 认领。
                             val taskNote = if (route is AgentChatRoute.UseRemoteAgent) {
                                 "指派给它的任务会进入任务页 queued，由远端泵发到设备上执行。"
+                            } else if (route is AgentChatRoute.UseWebSeat) {
+                                "在对话里发消息会发到它的私聊，它在私聊里回复；任务页指派暂不支持网页席位。"
                             } else if (route is AgentChatRoute.UseManus) {
                                 "聊天里的任务型指令会直接创建 Manus 任务执行；任务页指派暂不支持 Manus 认领。"
                             } else if (route is AgentChatRoute.UsePlatformAgent) {
@@ -12621,6 +12645,7 @@ class MainActivity : AppCompatActivity() {
                 isRemoteAgent = ::isRemoteAgent,
                 isManusConfigured = ::isManusConfigured,
                 isPlatformAgentConfigured = ::isPlatformAgentConfigured,
+                isWebSeatConfigured = ::isWebSeatConfigured,
             )
         } finally {
             if (synth != null) BrainAdapterRegistry.unregisterConfig(synth.brainId)
@@ -13751,6 +13776,12 @@ class MainActivity : AppCompatActivity() {
                     chatViewModel.attachPlatformChat(
                         port = platformChatPort,
                         isPlatformAgentConfigured = ::isPlatformAgentConfigured,
+                    )
+                    // 网页席位：接上席位私聊聊天（消息进席位自己的
+                    // 私聊 → 轮询私聊收回复；对话与私聊同一条会话）。
+                    chatViewModel.attachWebSeatChat(
+                        port = webSeatChatPort,
+                        isWebSeatConfigured = ::isWebSeatConfigured,
                     )
                     // V5 C3 chat-bugfix：默认会话历史恢复优先走 Room（完整
                     // 历史，含助手正文）；快照是回退（修前建的对话没有 id）。
