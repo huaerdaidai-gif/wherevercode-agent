@@ -2287,7 +2287,7 @@ class ChatViewModel : ViewModel() {
         prompt: String,
     ): SendResult = startChannelBridgeTurn(
         comps, agent, prompt,
-        port = platformPort,
+        portArg = platformPort,
         source = "platform",
         notAttachedMessage = "平台 Agent 聊天未接线：请重启 App 后重试。",
     )
@@ -2299,7 +2299,7 @@ class ChatViewModel : ViewModel() {
         prompt: String,
     ): SendResult = startChannelBridgeTurn(
         comps, agent, prompt,
-        port = webSeatPort,
+        portArg = webSeatPort,
         source = "webseat",
         notAttachedMessage = "网页席位聊天未接线：请重启 App 后重试。",
     )
