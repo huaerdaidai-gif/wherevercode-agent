@@ -61,8 +61,8 @@ final class SupervisionSnapshotTests: XCTestCase {
     }
 
     func testStuckReasonPrefersDecisionReasonThenFeedbackThenVerdict() {
-        XCTAssertEqual("等审查", SupervisionSnapshotLogic.stuckReason(task(decisionReason: "等审查", feedback: "反馈", verdict: "结论")))
-        XCTAssertEqual("反馈", SupervisionSnapshotLogic.stuckReason(task(feedback: "反馈", verdict: "结论")))
+        XCTAssertEqual("等审查", SupervisionSnapshotLogic.stuckReason(task(verdict: "结论", feedback: "反馈", decisionReason: "等审查")))
+        XCTAssertEqual("反馈", SupervisionSnapshotLogic.stuckReason(task(verdict: "结论", feedback: "反馈")))
         XCTAssertEqual("结论", SupervisionSnapshotLogic.stuckReason(task(verdict: "结论")))
         XCTAssertEqual("", SupervisionSnapshotLogic.stuckReason(task()))
     }
