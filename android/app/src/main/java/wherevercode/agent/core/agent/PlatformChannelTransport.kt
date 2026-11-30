@@ -921,6 +921,20 @@ class PlatformChannelMcpTransport(
         }
     }
 
+    /**
+     * S3 只读监督快照（平台 supervision_snapshot，owner/协调者范围）。
+     * 返回的 JSONObject 交 SupervisionWireParser 解析；平台未部署该工具时
+     * toolsCall 抛 IOException，界面如实显示错误，不伪造空快照。
+     */
+    fun fetchSupervisionSnapshot(afterSeq: Long = 0, limit: Int = 100, projectId: String? = null): JSONObject = toolsCall(
+        "supervision_snapshot",
+        JSONObject().apply {
+            put("after_seq", afterSeq)
+            put("limit", limit)
+            if (projectId != null) put("project_id", projectId)
+        },
+    )
+
     /** 列出频道的入帖 Webhook（不含 secret，库里只存哈希）。 */
     fun listChannelWebhooks(channelId: String): JSONObject = toolsCall(
         "agent_channel_list_webhooks",
