@@ -589,6 +589,7 @@ class ConsoleScreenController(
                 ConsoleModule.APPROVALS -> renderApprovals(section, snapshot)
                 ConsoleModule.ARTIFACTS -> renderArtifacts(section, snapshot)
                 ConsoleModule.TASKS -> renderTasks(section, snapshot)
+                ConsoleModule.SUPERVISION -> renderSupervision(section, snapshot)
                 ConsoleModule.DEVICES_AGENTS -> renderDevicesAgents(section, snapshot)
                 ConsoleModule.LOGS -> renderLogs(section, snapshot)
             }
@@ -902,6 +903,73 @@ class ConsoleScreenController(
         }
 
     // ── 设备与 Agent ────────────────────────────────────────────────
+
+    /** S3 只读监督：平台 supervision_snapshot 的呈现页（数据由 MainActivity 组装，本控制器不发请求）。 */
+    private fun renderSupervision(section: LinearLayout, snapshot: Snapshot) {
+        when (val state = snapshot.supervision) {
+            ConsoleSnapshot.SupervisionConsoleState.NotLoaded ->
+                section.addView(noteText("平台未配置，暂无监督数据。"))
+            is ConsoleSnapshot.SupervisionConsoleState.Failed ->
+                section.addView(noteText("监督数据读取失败：${state.message}"))
+            is ConsoleSnapshot.SupervisionConsoleState.Loaded ->
+                renderSupervisionPage(section, state.page)
+        }
+    }
+
+    private fun renderSupervisionPage(section: LinearLayout, page: SupervisionPageModel) {
+        if (page.unauthorized) {
+            section.addView(noteText("无权查看该项目的监督数据。"))
+            return
+        }
+        if (page.tasks.isEmpty() && page.instances.isEmpty() && page.quotas.isEmpty()) {
+            section.addView(noteText("暂无监督数据。"))
+            return
+        }
+        if (page.tasks.isNotEmpty()) {
+            section.addView(supervisionSubHeader("任务"))
+            page.tasks.forEach { row ->
+                val line = buildString {
+                    append(row.stateLabel)
+                    if (row.ownerLine.isNotBlank()) append(" · ").append(row.ownerLine)
+                    if (row.reworkPending) append(" · 待返工")
+                    if (row.leaseText.isNotBlank()) append(" · ").append(row.leaseText)
+                    if (row.stuckReason.isNotBlank()) append("\n").append(row.stuckReason)
+                }
+                section.addView(supervisionBody(line))
+            }
+        }
+        if (page.instances.isNotEmpty()) {
+            section.addView(supervisionSubHeader("席位实例"))
+            page.instances.forEach { row ->
+                val name = row.alias?.takeIf { it.isNotBlank() } ?: row.agentId
+                val line = buildString {
+                    append(name).append(" · ").append(row.state).append(" · ").append(row.ageText)
+                    if (row.stale) append(" · 已失联")
+                }
+                section.addView(supervisionBody(line))
+            }
+        }
+        if (page.claimLines.isNotEmpty()) {
+            section.addView(supervisionSubHeader("认领"))
+            page.claimLines.forEach { section.addView(supervisionBody(it)) }
+        }
+        if (page.quotas.isNotEmpty()) {
+            section.addView(supervisionSubHeader("额度"))
+            page.quotas.forEach { row ->
+                section.addView(supervisionBody("${row.agentId} · ${row.label}"))
+            }
+        }
+    }
+
+    private fun supervisionSubHeader(text: String): TextView =
+        UiKit.text(context, text, 12f, R.color.text_primary, bold = true).apply {
+            setPadding(0, dp(8), 0, dp(2))
+        }
+
+    private fun supervisionBody(text: String): TextView =
+        UiKit.text(context, text, 12f, R.color.text_primary).apply {
+            setPadding(0, dp(2), 0, dp(2))
+        }
 
     private fun renderDevicesAgents(section: LinearLayout, snapshot: Snapshot) {
         section.addView(sectionLabel("Agent"))

@@ -6370,6 +6370,41 @@ class MainActivity : AppCompatActivity() {
      * 进签名，有待审批时每轮都刷新，倒计时不 stale。
      * 渲染后消费抽屉深链带入的 [consoleSection]（待审批/运行日志定位）。
      */
+    /** S3 监督缓存：控制台每 5 秒自动刷新，平台监督读最多每 30 秒一次。 */
+    private var supervisionCache: Pair<Long, ConsoleSnapshot.SupervisionConsoleState>? = null
+
+    /**
+     * S3 只读监督组装（后台线程调用）：平台未配 Token 时 NotLoaded；
+     * 读 supervision_snapshot 成功出呈现页；失败如实 Failed（不伪造空页）。
+     */
+    private fun loadSupervisionConsoleState(): ConsoleSnapshot.SupervisionConsoleState {
+        val nowMillis = System.currentTimeMillis()
+        supervisionCache?.let { (at, state) ->
+            if (nowMillis - at < 30_000) return state
+        }
+        val state: ConsoleSnapshot.SupervisionConsoleState =
+            if (platformCredentialStore.loadPlatformToken() == null) {
+                ConsoleSnapshot.SupervisionConsoleState.NotLoaded
+            } else {
+                try {
+                    val raw = mcpPlatformTransport().fetchSupervisionSnapshot()
+                    val parsed = wherevercode.agent.core.team.SupervisionWireParser.parse(
+                        raw,
+                        requestedProject = false,
+                    )
+                    val page = wherevercode.agent.ui.SupervisionPresentation.page(
+                        parsed,
+                        nowMillis / 1000.0,
+                    )
+                    ConsoleSnapshot.SupervisionConsoleState.Loaded(page)
+                } catch (e: Exception) {
+                    ConsoleSnapshot.SupervisionConsoleState.Failed(e.message ?: "读取失败")
+                }
+            }
+        supervisionCache = nowMillis to state
+        return state
+    }
+
     private fun refreshConsole() {
         val components = brainComponents
         if (components == null) {
@@ -6430,6 +6465,7 @@ class MainActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 emptyList()
             }
+            val supervisionState = loadSupervisionConsoleState()
             val snapshot = tasks?.let {
                 ConsoleSnapshot.build(
                     tasks = it,
@@ -6446,6 +6482,7 @@ class MainActivity : AppCompatActivity() {
                     // 只算一次，只有配对记录的也算一台）。
                     pairings = pairingRecords,
                     mcpTokenConfigured = platformCredentialStore.loadPlatformToken() != null,
+                    supervision = supervisionState,
                 )
             }
             runOnUiThread {
@@ -6893,6 +6930,15 @@ class MainActivity : AppCompatActivity() {
             append("|devices:").append(snapshot.devices.size)
             append("|agents:").append(snapshot.agents.size)
             append("|mcpToken:").append(snapshot.mcpTokenConfigured)
+            append("|supervision:").append(
+                when (val sup = snapshot.supervision) {
+                    ConsoleSnapshot.SupervisionConsoleState.NotLoaded -> "none"
+                    is ConsoleSnapshot.SupervisionConsoleState.Failed -> "failed:${sup.message}"
+                    is ConsoleSnapshot.SupervisionConsoleState.Loaded ->
+                        "u=${sup.page.unauthorized},t=${sup.page.tasks.size},i=${sup.page.instances.size}," +
+                            "q=${sup.page.quotas.size},c=${sup.page.claimLines.size}"
+                },
+            )
         }
     }
 

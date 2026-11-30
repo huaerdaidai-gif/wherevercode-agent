@@ -118,7 +118,10 @@ class ConsoleSnapshotTest {
     @Test
     fun `level two adds tasks`() {
         assertEquals(
-            listOf(ConsoleModule.OVERVIEW, ConsoleModule.APPROVALS, ConsoleModule.ARTIFACTS, ConsoleModule.TASKS),
+            listOf(
+                ConsoleModule.OVERVIEW, ConsoleModule.APPROVALS, ConsoleModule.ARTIFACTS,
+                ConsoleModule.TASKS, ConsoleModule.SUPERVISION,
+            ),
             ConsoleSnapshot.visibleModules(2, emptySet()),
         )
     }
@@ -128,7 +131,7 @@ class ConsoleSnapshotTest {
         assertEquals(
             listOf(
                 ConsoleModule.OVERVIEW, ConsoleModule.APPROVALS, ConsoleModule.ARTIFACTS,
-                ConsoleModule.TASKS, ConsoleModule.DEVICES_AGENTS,
+                ConsoleModule.TASKS, ConsoleModule.SUPERVISION, ConsoleModule.DEVICES_AGENTS,
             ),
             ConsoleSnapshot.visibleModules(3, emptySet()),
         )
@@ -144,7 +147,7 @@ class ConsoleSnapshotTest {
     @Test
     fun `hidden modules are excluded at any level`() {
         assertEquals(
-            listOf(ConsoleModule.OVERVIEW, ConsoleModule.APPROVALS, ConsoleModule.TASKS),
+            listOf(ConsoleModule.OVERVIEW, ConsoleModule.APPROVALS, ConsoleModule.TASKS, ConsoleModule.SUPERVISION),
             ConsoleSnapshot.visibleModules(5, setOf(ConsoleModule.ARTIFACTS, ConsoleModule.DEVICES_AGENTS, ConsoleModule.LOGS)),
         )
     }

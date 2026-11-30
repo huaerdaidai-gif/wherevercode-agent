@@ -143,6 +143,9 @@ object ConsoleSnapshot {
         /** 任务时间线：全部任务按状态分组，点按进任务详情。2 档。 */
         TASKS("任务", 2),
 
+        /** 平台监督（S3 只读）：平台任务/实例/认领/额度的监督面。2 档。 */
+        SUPERVISION("监督", 2),
+
         /** 设备与 Agent：App 自身 + 全部成员 Agent + 全部远程设备。3 档。 */
         DEVICES_AGENTS("设备与 Agent", 3),
 
@@ -193,6 +196,13 @@ object ConsoleSnapshot {
     )
 
     /** 全局快照：一次读全，供控制台渲染。全部字段来自现有 store，不编数据。 */
+    /** S3 监督模块数据状态：未读取（平台未配置）/ 已读取 / 读取失败（如实显示原因）。 */
+    sealed interface SupervisionConsoleState {
+        data object NotLoaded : SupervisionConsoleState
+        data class Loaded(val page: SupervisionPageModel) : SupervisionConsoleState
+        data class Failed(val message: String) : SupervisionConsoleState
+    }
+
     data class Snapshot(
         val tasks: List<TaskRecord>,
         val stepsByTask: Map<String, List<TaskStep>>,
@@ -219,6 +229,8 @@ object ConsoleSnapshot {
          * 不是写死的“已配置”。控制台 MCP 卡角标与概览卡按钮都以此为准。
          */
         val mcpTokenConfigured: Boolean = false,
+        /** S3 只读监督（平台 supervision_snapshot 页）：MainActivity 后台组装，缺省未读取。 */
+        val supervision: SupervisionConsoleState = SupervisionConsoleState.NotLoaded,
     ) {
         /** 进行中（assigned/working/blocked/review）：在手的工作。 */
         val activeTasks: List<TaskRecord>
@@ -288,6 +300,8 @@ object ConsoleSnapshot {
          * MCP 平台 Token 是否已配置（差异 6）：调用方（MainActivity）读真实凭证状态传入。
          */
         mcpTokenConfigured: Boolean = false,
+        /** S3 只读监督状态（MainActivity 后台读平台组装；缺省未读取）。 */
+        supervision: SupervisionConsoleState = SupervisionConsoleState.NotLoaded,
     ): Snapshot {
         val sortedTasks = tasks.sortedByDescending { it.updatedAt }
         val selfTasks = sortedTasks.filter { executorOf(it) is TaskExecutor.Self }
@@ -362,6 +376,7 @@ object ConsoleSnapshot {
             generatedAtEpochSeconds = generatedAtEpochSeconds,
             taskEvents = taskEvents,
             mcpTokenConfigured = mcpTokenConfigured,
+            supervision = supervision,
         )
     }
 }
