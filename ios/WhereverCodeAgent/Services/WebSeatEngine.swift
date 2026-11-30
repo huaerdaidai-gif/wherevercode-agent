@@ -480,6 +480,14 @@ public final class WebSeatEngine: ObservableObject {
                     claimVersion: claimVersion, outcome: "not_submitted")
                 return false
             }
+            // S1: claim_stale from the platform means the lease is
+            // terminally dead — never release for handover (that is
+            // the platform's lease decision); claim_completed means
+            // the reply already landed. Either way: stop here.
+            if PlatformToolError.isClaimStale(error) || PlatformToolError.isClaimCompleted(error) {
+                NSLog("WebSeatEngine: claim no longer valid, stop without handover")
+                return true
+            }
             // 阶段定界：CONFIRM/EXTRACT = 可能已提交，转交会造成
             // 重复提问，标结果未知、不转交；其余阶段 = 未提交，
             // 释放给其他席位接手（共享上限 3 次，最后一次由平台

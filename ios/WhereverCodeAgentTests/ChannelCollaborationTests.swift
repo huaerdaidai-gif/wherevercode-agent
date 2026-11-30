@@ -240,6 +240,98 @@ final class ChannelCollaborationTests: XCTestCase {
         _ = try await transport.setHistoryVisible(channelID: "ch-1", visible: false)
     }
 
+    // MARK: - S1 contract adaptation (S0 candidate 7c839bfd)
+
+    func testPostMessageExMentionsTriState() async throws {
+        var captured: [[String: Any]] = []
+        let transport = makeTransport { name, arguments in
+            XCTAssertEqual(name, "agent_channel_post")
+            captured.append(arguments)
+            return (200, #"{"id":"m1"}"#)
+        }
+        defer { StubURLProtocol.handler = nil }
+
+        _ = try await transport.postMessageEx(
+            channelID: "ch-1", text: "hi", mentions: ["a1", "a2"])
+        _ = try await transport.postMessageEx(
+            channelID: "ch-1", text: "hi", mentions: [])
+        _ = try await transport.postMessageEx(channelID: "ch-1", text: "hi")
+
+        XCTAssertEqual(captured.count, 3)
+        XCTAssertEqual(captured[0]["mentions"] as? [String], ["a1", "a2"])
+        XCTAssertEqual(captured[1]["mentions"] as? [String], [])
+        XCTAssertNil(captured[2]["mentions"])
+    }
+
+    func testOpenDmChannelIdUsesPlatformReturnedId() async throws {
+        let transport = makeTransport { name, _ in
+            XCTAssertEqual(name, "agent_channel_open_dm")
+            return (200, #"{"id":"dm-9","kind":"dm"}"#)
+        }
+        defer { StubURLProtocol.handler = nil }
+        let id = try await transport.openDmChannelId(agentID: "a2")
+        XCTAssertEqual(id, "dm-9")
+    }
+
+    func testOpenDmChannelIdThrowsWhenPlatformReturnsNoId() async throws {
+        let transport = makeTransport { _, _ in (200, #"{"kind":"dm"}"#) }
+        defer { StubURLProtocol.handler = nil }
+        do {
+            _ = try await transport.openDmChannelId(agentID: "a2")
+            XCTFail("expected a throw when the platform returns no DM id")
+        } catch let error as McpError {
+            XCTAssertTrue(error.message.contains("没有返回私聊频道"))
+        }
+    }
+
+    func testSeatInstancesParseS0FreshnessFields() async throws {
+        let transport = makeTransport { name, _ in
+            XCTAssertEqual(name, "agent_channel_seat_instances")
+            return (200, #"{"instances":[{"instance_id":"i1","state":"online","age_seconds":42,"fresh":true},{"instance_id":"i2","state":"offline"}]}"#)
+        }
+        defer { StubURLProtocol.handler = nil }
+        let list = try await transport.seatInstances()
+        XCTAssertEqual(list.count, 2)
+        XCTAssertEqual(list[0].ageSeconds, 42)
+        XCTAssertEqual(list[0].fresh, true)
+        XCTAssertNil(list[1].ageSeconds)
+        XCTAssertNil(list[1].fresh)
+    }
+
+    func testExtractMentionIdsFollowsContractBoundaries() {
+        let members: [(agentId: String, displayName: String)] = [
+            ("gpt-chat", "GPT Chat"), ("agy", "AGY"), ("grok-build", "Grok Build"),
+        ]
+        XCTAssertEqual(
+            ChannelExtras.extractMentionIds(text: "@GPT Chat 在吗", members: members),
+            ["gpt-chat"])
+        XCTAssertEqual(
+            ChannelExtras.extractMentionIds(text: "先 @AGY 再 @gpt-chat", members: members),
+            ["agy", "gpt-chat"])
+        XCTAssertEqual(
+            ChannelExtras.extractMentionIds(text: "@Grok Build 和 @Grok Build", members: members),
+            ["grok-build"])
+        XCTAssertEqual(
+            ChannelExtras.extractMentionIds(text: "@GPT ChatX 在吗", members: members),
+            [])
+        XCTAssertEqual(
+            ChannelExtras.extractMentionIds(text: "mail me@AGY.com", members: members),
+            [])
+        XCTAssertEqual(
+            ChannelExtras.extractMentionIds(text: "@所有人 看一下", members: members),
+            [])
+        XCTAssertEqual(
+            ChannelExtras.extractMentionIds(text: "@AGY 你好", members: []),
+            [])
+    }
+
+    func testClaimStaleClassificationFollowsContractTexts() {
+        XCTAssertTrue(PlatformToolError.isClaimStale(McpError.serverError("认领已失效")))
+        XCTAssertTrue(PlatformToolError.isClaimStale(McpError.serverError("认领版本已失效")))
+        XCTAssertTrue(PlatformToolError.isClaimCompleted(McpError.serverError("这条消息已被本席位回复")))
+        XCTAssertFalse(PlatformToolError.isClaimStale(McpError.serverError("频道不存在")))
+    }
+
     private func makeTransport(
         respond: @escaping (String, [String: Any]) -> (Int, String)
     ) -> ChannelTransport {

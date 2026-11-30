@@ -9,6 +9,8 @@ import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -681,5 +683,67 @@ class PlatformChannelTransportTest {
         val channels = t.listChannels()
         assertEquals(false, channels[0].historyVisible)
         assertEquals(true, channels[1].historyVisible) // 缺字段默认可见
+    }
+
+    @Test
+    fun `post ex mentions tri-state`() {
+        val http = ScriptedHttp(
+            mapOf("agent_channel_post" to envelope("""{"id":"m1"}""")),
+        )
+        val t = transport(http)
+        t.postMessageEx("chan-1", "hi", mentions = listOf("a1", "a2"))
+        t.postMessageEx("chan-1", "hi", mentions = emptyList())
+        t.postMessageEx("chan-1", "hi")
+        fun args(i: Int) = JSONObject(http.calls[i].bodyJson)
+            .optJSONObject("params")?.optJSONObject("arguments")
+        val first = args(0)?.optJSONArray("mentions")
+        assertEquals(2, first?.length())
+        assertEquals("a1", first?.optString(0))
+        assertEquals("a2", first?.optString(1))
+        assertEquals(0, args(1)?.optJSONArray("mentions")?.length())
+        assertEquals(false, args(2)?.has("mentions"))
+    }
+
+    @Test
+    fun `open dm channel id uses platform returned id`() {
+        val http = ScriptedHttp(
+            mapOf("agent_channel_open_dm" to envelope("""{"id":"dm-9","kind":"dm"}""")),
+        )
+        assertEquals("dm-9", transport(http).openDmChannelId("a2"))
+    }
+
+    @Test
+    fun `open dm channel id throws when platform returns no id`() {
+        val http = ScriptedHttp(
+            mapOf("agent_channel_open_dm" to envelope("""{"kind":"dm"}""")),
+        )
+        assertThrows(java.io.IOException::class.java) {
+            transport(http).openDmChannelId("a2")
+        }
+    }
+
+    @Test
+    fun `seat instances parse s0 freshness fields`() {
+        val http = ScriptedHttp(
+            mapOf(
+                "agent_channel_seat_instances" to envelope(
+                    """{"instances":[{"instance_id":"i1","state":"online","age_seconds":42,"fresh":true},{"instance_id":"i2","state":"offline"}]}""",
+                ),
+            ),
+        )
+        val list = transport(http).seatInstances()
+        assertEquals(42, list[0].ageSeconds)
+        assertEquals(true, list[0].fresh)
+        assertEquals(null, list[1].ageSeconds)
+        assertEquals(null, list[1].fresh)
+    }
+
+    @Test
+    fun `claim stale classification follows contract texts`() {
+        assertTrue(PlatformToolErrors.isClaimStale(PlatformToolException("认领已失效")))
+        assertTrue(PlatformToolErrors.isClaimStale(PlatformToolException("认领版本已失效")))
+        assertTrue(PlatformToolErrors.isClaimCompleted(PlatformToolException("这条消息已被本席位回复")))
+        assertFalse(PlatformToolErrors.isClaimStale(PlatformToolException("频道不存在")))
+        assertFalse(PlatformToolErrors.isClaimStale(null))
     }
 }

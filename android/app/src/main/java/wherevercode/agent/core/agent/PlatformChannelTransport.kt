@@ -404,12 +404,17 @@ class PlatformChannelMcpTransport(
         forwardOf: String? = null,
         claimMessageId: String? = null,
         claimVersion: Int? = null,
+        mentions: List<String>? = null,
     ): String {
         val result = toolsCall(
             "agent_channel_post",
             JSONObject().apply {
                 put("channel_id", channelId)
                 put("text", text)
+                // S1 mentions 三态（平台 S0 契约）：null 不带字段（平台
+                // 按正文解析兜底）；空列表显式「无提及」；非空为结构化
+                // 提及名单（平台校验成员资格，上限 32）。
+                if (mentions != null) put("mentions", JSONArray(mentions.take(32)))
                 if (!replyTo.isNullOrBlank()) put("reply_to", replyTo)
                 if (!effectKey.isNullOrBlank()) put("effect_key", effectKey)
                 if (!attachmentRef.isNullOrBlank()) put("attachment_ref", attachmentRef)
@@ -514,6 +519,10 @@ class PlatformChannelMcpTransport(
         val accepting: Boolean = false,
         val lastSeen: Double = 0.0,
         val answering: Boolean = false,
+        /** S1：平台 S0 起在实例明细里给的服务端新鲜度（秒）与 fresh 标记；
+         * 旧平台不给时为 null，界面回落到 lastSeen 本地推算。 */
+        val ageSeconds: Int? = null,
+        val fresh: Boolean? = null,
     )
 
     /** 登记本机为席位身份的一个实例（上岗）。alias 只传泛化标签，不传系统设备名（常含真名）。 */
@@ -580,6 +589,8 @@ class PlatformChannelMcpTransport(
                 accepting = item.optBoolean("accepting", false),
                 lastSeen = item.optDouble("last_seen", 0.0),
                 answering = item.optBoolean("answering", false),
+                ageSeconds = if (item.has("age_seconds")) item.optInt("age_seconds", 0) else null,
+                fresh = if (item.has("fresh")) item.optBoolean("fresh", false) else null,
             )
         }
         return out
@@ -752,6 +763,18 @@ class PlatformChannelMcpTransport(
         JSONObject().apply { put("agent_id", agentId) },
     )
 
+    /**
+     * S1：打开私聊并只认平台返回的频道 id（S0 私聊唯一：同一对成员
+     * 只有一个规范私聊，平台可能返回既有/被采用的旧私聊 id）。
+     * 调用方必须用返回值导航，不得用本地缓存的配对 id 假设频道。
+     * 平台没给 id 时如实抛错，不编造。
+     */
+    fun openDmChannelId(agentId: String): String {
+        val id = openDm(agentId).optString("id", "")
+        if (id.isBlank()) throw IOException("平台没有返回私聊频道。")
+        return id
+    }
+
     /** 给频道建一个入帖 Webhook（令牌只在本次返回里出现一次，用户自管）。 */
     fun createChannelWebhook(channelId: String): JSONObject = toolsCall(
         "agent_channel_create_webhook",
@@ -909,7 +932,7 @@ class PlatformChannelMcpTransport(
             val detail = result.optJSONArray("content")
                 ?.optJSONObject(0)?.optString("text", "")
                 ?.takeIf { it.isNotBlank() } ?: "平台调用失败"
-            throw IOException(detail.take(300))
+            throw PlatformToolException(detail.take(300))
         }
         val contentText = result.optJSONArray("content")
             ?.optJSONObject(0)?.optString("text", "").orEmpty()
@@ -935,4 +958,29 @@ class PlatformChannelMcpTransport(
             put("webhook_id", webhookId)
         },
     )
+}
+
+/** 平台工具调用失败（服务端 isError 结果的原文消息，不做任何加工）。 */
+class PlatformToolException(message: String) : IOException(message)
+
+/**
+ * S1 平台错误分类。平台 MCP 错误正文只带用户文案、不带机器码
+ * （claim_stale 等代码不出现在正文里），客户端只能按 S0 契约里
+ * 认领失效的原文文案识别：命中即视为该认领已终局失效——不得再
+ * release 转交（平台租约语义已定，接手与否归平台），只能停手。
+ * 文案对不上时一律不猜，调用方走原有通用失败路径。
+ */
+object PlatformToolErrors {
+    private val CLAIM_STALE_TEXTS = listOf("认领已失效", "认领版本已失效", "认领已过期")
+    private val CLAIM_COMPLETED_TEXTS = listOf("已被本席位回复")
+
+    fun isClaimStale(error: Throwable?): Boolean {
+        val message = error?.message ?: return false
+        return CLAIM_STALE_TEXTS.any { message.contains(it) }
+    }
+
+    fun isClaimCompleted(error: Throwable?): Boolean {
+        val message = error?.message ?: return false
+        return CLAIM_COMPLETED_TEXTS.any { message.contains(it) }
+    }
 }

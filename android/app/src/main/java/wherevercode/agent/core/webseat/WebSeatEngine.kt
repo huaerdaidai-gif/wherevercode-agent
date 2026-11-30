@@ -30,6 +30,7 @@ import org.json.JSONObject
 import org.json.JSONTokener
 import wherevercode.agent.core.agent.IssueTokenResult
 import wherevercode.agent.core.agent.PlatformChannelMcpTransport
+import wherevercode.agent.core.agent.PlatformToolErrors
 import wherevercode.agent.core.agent.PlatformTokenIssuer
 import kotlin.coroutines.resume
 
@@ -1029,6 +1030,13 @@ class WebSeatEngine(
             throw e
         } catch (e: Exception) {
             renewJob.cancel()
+            // S1：平台回 claim_stale = 认领租约已终局失效。不得再
+            // release 转交（接手与否归平台租约语义），停手即可；
+            // 已完成（claim_completed）同理——回复其实已经落了。
+            if (PlatformToolErrors.isClaimStale(e) || PlatformToolErrors.isClaimCompleted(e)) {
+                Log.w("WebSeatEngine", "claim no longer valid, stop without handover", e)
+                return true
+            }
             // 阶段定界：CONFIRM/EXTRACT = 可能已提交，转交会造成重复
             // 提问，标结果未知、不转交；其余阶段 = 未提交，释放给
             // 其他席位接手（共享上限 3 次，最后一次平台发汇总通知）。

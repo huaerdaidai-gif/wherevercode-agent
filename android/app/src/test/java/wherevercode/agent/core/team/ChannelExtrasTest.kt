@@ -257,4 +257,37 @@ class ChannelExtrasTest {
         // 无效时间 → 空串（不编造）
         assertEquals("", ChannelExtras.listTimeLabel(0.0, now))
     }
+
+    @Test
+    fun extractMentionIdsFollowsContractBoundaries() {
+        val members = listOf(
+            "gpt-chat" to "GPT Chat",
+            "agy" to "AGY",
+            "grok-build" to "Grok Build",
+        )
+        // 显示名与 agentId 都可命中，按正文顺序、去重
+        assertEquals(listOf("gpt-chat"), ChannelExtras.extractMentionIds("@GPT Chat 在吗", members))
+        assertEquals(
+            listOf("agy", "gpt-chat"),
+            ChannelExtras.extractMentionIds("先 @AGY 再 @gpt-chat", members),
+        )
+        assertEquals(
+            listOf("grok-build"),
+            ChannelExtras.extractMentionIds("@Grok Build 和 @Grok Build", members),
+        )
+        // 词尾紧跟 ASCII 词字符不算命中（防 @GPT ChatX 误报）
+        assertEquals(
+            emptyList<String>(),
+            ChannelExtras.extractMentionIds("@GPT ChatX 在吗", members),
+        )
+        // @ 前是词字符（邮箱形态）不算命中
+        assertEquals(
+            emptyList<String>(),
+            ChannelExtras.extractMentionIds("mail me@AGY.com", members),
+        )
+        // 广播不进结构化名单；正文无 @ 时为空
+        assertEquals(emptyList<String>(), ChannelExtras.extractMentionIds("@所有人 看一下", members))
+        assertEquals(emptyList<String>(), ChannelExtras.extractMentionIds("普通正文", members))
+        assertEquals(emptyList<String>(), ChannelExtras.extractMentionIds("@AGY 你好", emptyList()))
+    }
 }

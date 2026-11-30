@@ -218,6 +218,43 @@ object ChannelExtras {
     ): Boolean = mentionsAll(message) && message.agentId in privilegedSenderIds
 
     /**
+     * S1 结构化 mentions 提取（与平台 S0 契约对齐）：从正文里按频道
+     * 成员表提取被 @ 的 Agent id 列表，供发帖时显式带 `mentions`。
+     * 规则：匹配 `@显示名` 或 `@agentId`；`@` 前不得是 ASCII 词字符
+     * （防邮箱等误报），命中词尾不得紧跟 ASCII 词字符（与门铃的
+     * ASCII 边界口径一致，防 @GPT 命中 @GPTX）；`@所有人`/`@all`
+     * 是广播标记、不进列表（平台按发送者角色单独判定 mentions_all）。
+     * 按正文首次出现顺序去重，上限 32（平台上限）。成员表为空时
+     * 调用方应传 null 走平台正文解析兜底，不要传本函数的空结果。
+     */
+    fun extractMentionIds(
+        text: String,
+        members: List<Pair<String, String>>,
+    ): List<String> {
+        if (text.isBlank() || members.isEmpty()) return emptyList()
+        fun isWordChar(c: Char): Boolean =
+            c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c == '_'
+        val hits = mutableListOf<Pair<Int, String>>()
+        for ((agentId, displayName) in members) {
+            if (agentId.isBlank()) continue
+            for (token in listOf(displayName, agentId).filter { it.isNotBlank() }.distinct()) {
+                val needle = "@$token"
+                var from = 0
+                while (true) {
+                    val idx = text.indexOf(needle, from)
+                    if (idx < 0) break
+                    val beforeOk = idx == 0 || !isWordChar(text[idx - 1])
+                    val end = idx + needle.length
+                    val afterOk = end >= text.length || !isWordChar(text[end])
+                    if (beforeOk && afterOk) hits += idx to agentId
+                    from = idx + 1
+                }
+            }
+        }
+        return hits.sortedBy { it.first }.map { it.second }.distinct().take(32)
+    }
+
+    /**
      * 一次发送意图的重试：effect_key 只铸一次，失败重试复用同一键，
      * 平台按 (频道, 发送者, 键) 去重，不会双发。默认最多发 2 次
      * （首发 + 1 次重试）；全部失败时抛最后一次的异常。

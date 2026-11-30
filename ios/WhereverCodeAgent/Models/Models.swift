@@ -568,6 +568,53 @@ public enum ChannelExtras {
         return "ck_" + String(cleaned.prefix(100))
     }
 
+    /// S1 structured-mentions extraction (S0 contract; same rules as
+    /// Android's ChannelExtras.extractMentionIds): match `@displayName`
+    /// or `@agentId` against the channel member list; the `@` must not
+    /// be preceded by an ASCII word character and the token must not
+    /// be followed by one (doorbell ASCII-boundary discipline).
+    /// `@所有人` / `@all` are broadcast markers and never enter the
+    /// list. First-appearance order, deduped, capped at 32 (the
+    /// platform limit). When the member list is empty the caller
+    /// passes nil instead, keeping the platform's body-parse fallback.
+    public static func extractMentionIds(
+        text: String, members: [(agentId: String, displayName: String)]
+    ) -> [String] {
+        guard !text.isEmpty, !members.isEmpty else { return [] }
+        func isWordChar(_ c: Character) -> Bool {
+            c.isASCII && (c.isLetter || c.isNumber || c == "_")
+        }
+        let chars = Array(text)
+        var hits: [(index: Int, agentId: String)] = []
+        for member in members where !member.agentId.isEmpty {
+            for token in Set([member.displayName, member.agentId]) where !token.isEmpty {
+                let needle = Array("@" + token)
+                guard needle.count <= chars.count else { continue }
+                var start = 0
+                while start + needle.count <= chars.count {
+                    var matched = true
+                    for k in needle.indices where chars[start + k] != needle[k] {
+                        matched = false
+                        break
+                    }
+                    if matched {
+                        let beforeOk = start == 0 || !isWordChar(chars[start - 1])
+                        let end = start + needle.count
+                        let afterOk = end >= chars.count || !isWordChar(chars[end])
+                        if beforeOk && afterOk { hits.append((start, member.agentId)) }
+                    }
+                    start += 1
+                }
+            }
+        }
+        var seen = Set<String>()
+        return hits.sorted { $0.index < $1.index }
+            .map { $0.agentId }
+            .filter { seen.insert($0).inserted }
+            .prefix(32)
+            .map { $0 }
+    }
+
     /// AWM evidence grade label (phase-4 evidence display; same
     /// grades as server/awm/evidence.py). Display only — an
     /// observation never poses as an E3 authoritative receipt.

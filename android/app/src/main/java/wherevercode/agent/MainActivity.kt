@@ -9719,6 +9719,12 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val channelId = activeTeamChannelId()
+        // S1：成员表已加载时显式带结构化 mentions（三态契约）；成员表
+        // 为空（未加载）时传 null，走平台正文解析兜底，不拿空名单
+        // 压掉用户正文里的 @。在调用线程先算好，发送线程不碰 UI 状态。
+        val memberPairs = teamChannelMembers().map { it.agentId to it.displayName }
+        val mentions = if (memberPairs.isEmpty()) null
+            else ChannelExtras.extractMentionIds(text, memberPairs)
         Thread {
             try {
                 val transport = teamChannelTransport(host)
@@ -9733,6 +9739,7 @@ class MainActivity : AppCompatActivity() {
                         replyTo = replyToId,
                         effectKey = key,
                         attachmentRef = attachmentRef,
+                        mentions = mentions,
                     )
                 }
                 if (postedId.isNotBlank()) teamChannelOwnPostIds += postedId
@@ -9837,9 +9844,8 @@ class MainActivity : AppCompatActivity() {
         }
         Thread {
             try {
-                val result = teamChannelTransport(host).openDm(agentId)
-                val dmId = result.optString("id", "")
-                if (dmId.isBlank()) throw IllegalStateException("平台没有返回私聊频道。")
+                // S1：只认平台返回的规范私聊 id（S0 私聊唯一）。
+                val dmId = teamChannelTransport(host).openDmChannelId(agentId)
                 teamChannelDmMode = true
                 teamChannelActiveId = dmId
                 teamChannelNotice = null

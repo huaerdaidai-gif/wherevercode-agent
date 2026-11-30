@@ -63,12 +63,17 @@ public struct ChannelTransport {
         attachmentRef: String? = nil,
         forwardOf: String? = nil,
         claimMessageID: String? = nil,
-        claimVersion: Int? = nil
+        claimVersion: Int? = nil,
+        mentions: [String]? = nil
     ) async throws -> String {
         guard text.count <= Self.maxPostLength else {
             throw McpError.transport("消息超过 \(Self.maxPostLength) 字，无法发送。")
         }
         var args: [String: Any] = ["channel_id": channelID, "text": text]
+        // S1 mentions 三态（平台 S0 契约，与安卓同口径）：nil 不带字段
+        // （平台按正文解析兜底）；空数组显式「无提及」；非空为结构化
+        // 提及名单（平台校验成员资格，上限 32）。
+        if let mentions { args["mentions"] = Array(mentions.prefix(32)) }
         if let replyTo, !replyTo.isEmpty { args["reply_to"] = replyTo }
         if let effectKey, !effectKey.isEmpty { args["effect_key"] = effectKey }
         if let attachmentRef, !attachmentRef.isEmpty { args["attachment_ref"] = attachmentRef }
@@ -168,6 +173,11 @@ public struct ChannelTransport {
         public var accepting: Bool = false
         public var lastSeen: Double = 0
         public var answering: Bool = false
+        /// S1: server-side freshness from S0 (`age_seconds` / `fresh`);
+        /// nil when the server does not provide them (older platform),
+        /// in which case the UI falls back to lastSeen arithmetic.
+        public var ageSeconds: Int? = nil
+        public var fresh: Bool? = nil
     }
 
     public func seatRegister(instance: String, alias: String, platform: String,
@@ -201,7 +211,9 @@ public struct ChannelTransport {
                 healthy: (dict["healthy"] as? Bool) ?? false,
                 accepting: (dict["accepting"] as? Bool) ?? false,
                 lastSeen: (dict["last_seen"] as? NSNumber)?.doubleValue ?? 0,
-                answering: (dict["answering"] as? Bool) ?? false)
+                answering: (dict["answering"] as? Bool) ?? false,
+                ageSeconds: (dict["age_seconds"] as? NSNumber)?.intValue,
+                fresh: dict["fresh"] as? Bool)
         }
     }
 
@@ -357,6 +369,21 @@ public struct ChannelTransport {
             arguments: ["agent_id": agentID])
     }
 
+    /// S1: open a DM and return only the platform's canonical channel
+    /// id (S0 DM uniqueness: one DM per member pair; the platform may
+    /// return an existing or adopted legacy DM id). Callers must
+    /// navigate to the returned id, never to a locally assumed one.
+    /// Throws when the platform returns no id — never fabricates one.
+    public func openDmChannelId(agentID: String) async throws -> String {
+        let result = try await openDm(agentID: agentID)
+        let id = (result["id"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !id.isEmpty else {
+            throw McpError.transport("平台没有返回私聊频道。")
+        }
+        return id
+    }
+
     /// Create an inbound webhook for a channel; the secret is returned
     /// exactly once and is user-managed. The server requires a name.
     public func createChannelWebhook(channelID: String, name: String = "WhereverCode App") async throws -> [String: Any] {
@@ -377,5 +404,27 @@ public struct ChannelTransport {
         try await client.callTool(
             name: "agent_channel_delete_webhook",
             arguments: ["channel_id": channelID, "webhook_id": webhookID])
+    }
+}
+
+/// S1 platform error classification (same contract as Android's
+/// PlatformToolErrors). MCP error bodies carry only the user-facing
+/// message — the machine code (claim_stale) is not on the wire — so
+/// the client recognises the S0 stale-claim texts verbatim. A match
+/// means the claim is terminally dead: the caller must NOT release
+/// it for handover (lease semantics belong to the platform); it
+/// just stops. Unmatched errors are never guessed at.
+public enum PlatformToolError {
+    private static let claimStaleTexts = ["认领已失效", "认领版本已失效", "认领已过期"]
+    private static let claimCompletedTexts = ["已被本席位回复"]
+
+    public static func isClaimStale(_ error: Error) -> Bool {
+        let message = (error as? McpError)?.message ?? error.localizedDescription
+        return claimStaleTexts.contains { message.contains($0) }
+    }
+
+    public static func isClaimCompleted(_ error: Error) -> Bool {
+        let message = (error as? McpError)?.message ?? error.localizedDescription
+        return claimCompletedTexts.contains { message.contains($0) }
     }
 }

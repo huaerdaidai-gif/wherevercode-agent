@@ -6180,11 +6180,17 @@ public struct ChannelDetailWorkspaceView: View {
         // 失败重试把同一键再交给 postMessageEx，平台按 key 去重，
         // 不会双发。
         let effectKey = ChannelExtras.buildEffectKey(nonce: UUID().uuidString)
+        // S1：成员表已加载时显式带结构化 mentions（三态契约，与安卓
+        // 同口径）；成员表为空时传 nil，走平台正文解析兜底。
+        let memberPairs = channelParticipants.map { (agentId: $0.id, displayName: $0.name) }
+        let mentions: [String]? = memberPairs.isEmpty ? nil
+            : ChannelExtras.extractMentionIds(text: postText, members: memberPairs)
         Task {
             do {
                 let postedID = try await transport.postMessageEx(
                     channelID: channelID, text: postText, replyTo: replyTo,
-                    effectKey: effectKey, attachmentRef: attachmentRef)
+                    effectKey: effectKey, attachmentRef: attachmentRef,
+                    mentions: mentions)
                 recordChannelPost(postedID)
                 appendLocalEcho(id: postedID, text: postText, replyTo: replyTo, attachmentRef: attachmentRef)
                 composerText = ""
@@ -6197,7 +6203,8 @@ public struct ChannelDetailWorkspaceView: View {
                 do {
                     let postedID = try await transport.postMessageEx(
                         channelID: channelID, text: postText, replyTo: replyTo,
-                        effectKey: effectKey, attachmentRef: attachmentRef)
+                        effectKey: effectKey, attachmentRef: attachmentRef,
+                        mentions: mentions)
                     recordChannelPost(postedID)
                     appendLocalEcho(id: postedID, text: postText, replyTo: replyTo, attachmentRef: attachmentRef)
                     composerText = ""
