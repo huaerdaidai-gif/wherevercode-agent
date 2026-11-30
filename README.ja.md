@@ -16,9 +16,9 @@
 
 ## ダウンロードと使い方
 
-[Android APK](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/download/v0.5.6/wherevercode-agent-0.5.6-238.apk) · [iOS IPA](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/download/v0.5.6/WhereverCodeAgent-unsigned-0.5.6-238.ipa) · [Release v0.5.6](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/tag/v0.5.6) · [All releases](https://github.com/huaerdaidai-gif/wherevercode-agent/releases)
+[Android APK](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/download/v0.5.17/WhereverCodeAgent-252.apk) · [iOS IPA](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/download/v0.5.17/WhereverCodeAgent-252-unsigned.ipa) · [Release v0.5.17](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/tag/v0.5.17) · [All releases](https://github.com/huaerdaidai-gif/wherevercode-agent/releases)
 
-現在のリリース：**v0.5.6 / ビルド 238**（開発初期版）。Android は APK、iOS は未署名 IPA を提供します。iOS は Apple の制約に従い、Sideloadly や AltStore などで自己署名・サイドロードしてください。
+現在のリリース：**v0.5.17 / ビルド 252**（開発初期版）。Android は APK、iOS は未署名 IPA を提供します。iOS は Apple の制約に従い、Sideloadly や AltStore などで自己署名・サイドロードしてください。
 
 1. アプリをインストールし、コントロール画面でモデルまたは Agent を設定します。
 2. 作業先の PC または対応端末で、アプリが表示する Hand インストールコマンドを実行し、デバイス側コンポーネントを起動してペアリング・認可します。既存 CLI Agent は事前にインストール・ログインしてください。
@@ -34,7 +34,7 @@ Codex、Claude Code、Antigravity、Grok Build、Kiro など、既に使って�
 
 ## 現在の機能
 
-| 領域 | v0.5.6 の状態 |
+| 領域 | v0.5.17 の状態 |
 | --- | --- |
 | 対話・プロジェクト | ネイティブ UI、対話相手の手動選択、プロジェクト・ファイル管理の実装 |
 | デバイス・Agent | Hand の導入、ペアリング、検出、遠隔実行、権限制御の実装 |
@@ -44,7 +44,7 @@ Codex、Claude Code、Antigravity、Grok Build、Kiro など、既に使って�
 | クラウド協働 | プラットフォーム・MCP 接続実装。v0.5.2 のリリース記録に端末間タスク配分、オフライン再配信、状態通知あり |
 | セキュリティ | ペアリング、暗号化通信、タスク資格情報、実行権限の実装 |
 
-ソースとリリース記録に基づく範囲であり、現ビルドの全経路で実機 E2E 検証済みという意味ではありません。v0.5.6 はチャンネルのフリーズを修正し、Android の画面を iOS にさらに統一しました。
+ソースとリリース記録に基づく範囲であり、現ビルドの全経路で実機 E2E 検証済みという意味ではありません。
 
 ## 四種類の Agent
 

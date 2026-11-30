@@ -16,9 +16,9 @@ Open source · Native Android / iOS · Local-first
 
 ## Download and get started
 
-[Android APK](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/download/v0.5.6/wherevercode-agent-0.5.6-238.apk) · [iOS IPA](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/download/v0.5.6/WhereverCodeAgent-unsigned-0.5.6-238.ipa) · [Release v0.5.6](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/tag/v0.5.6) · [All releases](https://github.com/huaerdaidai-gif/wherevercode-agent/releases)
+[Android APK](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/download/v0.5.17/WhereverCodeAgent-252.apk) · [iOS IPA](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/download/v0.5.17/WhereverCodeAgent-252-unsigned.ipa) · [Release v0.5.17](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/tag/v0.5.17) · [All releases](https://github.com/huaerdaidai-gif/wherevercode-agent/releases)
 
-Current release: **v0.5.6 / build 238** (early development). Android provides an APK. The iOS IPA is unsigned and requires personal signing and sideloading, for example with Sideloadly or AltStore, subject to Apple's restrictions.
+Current release: **v0.5.17 / build 252** (early development). Android provides an APK. The iOS IPA is unsigned and requires personal signing and sideloading, for example with Sideloadly or AltStore, subject to Apple's restrictions.
 
 1. Install the app and configure a model or agent in Control.
 2. On the computer or compatible terminal where work should run, copy the Hand installation command from the app, start the device component, pair and authorize it. Existing CLI agents must be installed and signed in first.
@@ -34,7 +34,7 @@ Our goal: **you set objectives, make decisions and approve actions; agents dispa
 
 ## Current capabilities
 
-| Area | v0.5.6 status |
+| Area | v0.5.17 status |
 | --- | --- |
 | Chat and projects | Native mobile workspace, manual conversation-partner selection, project and file management implementation |
 | Devices and agents | Hand installation, pairing, discovery, remote execution and permission controls |
@@ -44,7 +44,7 @@ Our goal: **you set objectives, make decisions and approve actions; agents dispa
 | Cloud collaboration | Platform and MCP integration code; v0.5.2 release records describe cross-device seat dispatch, offline redelivery and status feedback |
 | Security | Pairing, encrypted communication, task credentials and execution permissions |
 
-These are capabilities supported by source and release records, not a claim that every path has passed real-device end-to-end acceptance in this build. v0.5.6 fixes a channel freeze and further aligns Android channel screens with iOS.
+These are capabilities supported by source and release records, not a claim that every path has passed real-device end-to-end acceptance in this build.
 
 ## Four kinds of agents, one workspace
 
