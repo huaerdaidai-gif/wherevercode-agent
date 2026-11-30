@@ -13,8 +13,10 @@ import Foundation
 ///   group 槽位存 channel_id，呈现文案据此读。
 /// - 额度：quota 恒为 "unknown"、真实自报在 last_report.quota_text；
 ///   有自报文本用文本，否则归 nil（呈现层显示“未知”）。
-/// - 无权：服务端对未授权 project 返回全空数组、无错误——调用方传了
-///   requestedProject 且四组皆空时标 unauthorized，与真空数据区分。
+/// - 无权：只认服务端显式 authorized 字段——未授权 project 返回
+///   authorized=false＋全空数组；字段缺失（旧服务端）不猜，按有权
+///   处理，避免把「有权但暂无数据」误报无权（S3 审查修正）。
+///   requestedProject 参数保留兼容调用点，不再参与无权判定。
 enum SupervisionWireParser {
 
     static func parse(_ root: [String: Any], requestedProject: Bool) -> SupervisionSnapshot {
@@ -22,8 +24,7 @@ enum SupervisionWireParser {
         let instances = parseInstances(root)
         let claims = parseClaims(root)
         let quotas = parseQuotas(root)
-        let unauthorized = requestedProject && tasks.isEmpty &&
-            instances.isEmpty && claims.isEmpty && quotas.isEmpty
+        let unauthorized = (root["authorized"] as? Bool) == false
         return SupervisionSnapshot(
             tasks: tasks,
             instances: instances,

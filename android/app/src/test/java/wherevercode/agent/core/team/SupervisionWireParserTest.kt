@@ -77,9 +77,14 @@ class SupervisionWireParserTest {
     }
 
     @Test
-    fun `all empty with requested project is unauthorized, without is just empty`() {
-        val empty = JSONObject("""{"tasks": [], "instances": [], "claims": [], "quotas": [], "next_after_seq": 0}""")
-        assertTrue(SupervisionWireParser.parse(empty, requestedProject = true).unauthorized)
-        assertFalse(SupervisionWireParser.parse(empty, requestedProject = false).unauthorized)
+    fun `unauthorized comes only from the explicit authorized field`() {
+        val denied = JSONObject("""{"authorized": false, "tasks": [], "instances": [], "claims": [], "quotas": [], "next_after_seq": 0}""")
+        assertTrue(SupervisionWireParser.parse(denied, requestedProject = true).unauthorized)
+        // authorized-but-empty must NOT be reported as unauthorized
+        val grantedEmpty = JSONObject("""{"authorized": true, "tasks": [], "instances": [], "claims": [], "quotas": [], "next_after_seq": 0}""")
+        assertFalse(SupervisionWireParser.parse(grantedEmpty, requestedProject = true).unauthorized)
+        // legacy server without the field: never guess unauthorized
+        val legacy = JSONObject("""{"tasks": [], "instances": [], "claims": [], "quotas": [], "next_after_seq": 0}""")
+        assertFalse(SupervisionWireParser.parse(legacy, requestedProject = true).unauthorized)
     }
 }

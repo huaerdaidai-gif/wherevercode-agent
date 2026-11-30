@@ -223,9 +223,14 @@ final class SupervisionWireParserTests: XCTestCase {
         XCTAssertNil(snap.quotas[1].quota)
     }
 
-    func testAllEmptyWithRequestedProjectIsUnauthorized() {
-        let empty: [String: Any] = ["tasks": [], "instances": [], "claims": [], "quotas": [], "next_after_seq": 0]
-        XCTAssertTrue(SupervisionWireParser.parse(empty, requestedProject: true).unauthorized)
-        XCTAssertFalse(SupervisionWireParser.parse(empty, requestedProject: false).unauthorized)
+    func testUnauthorizedComesOnlyFromExplicitAuthorizedField() {
+        let denied: [String: Any] = ["authorized": false, "tasks": [], "instances": [], "claims": [], "quotas": [], "next_after_seq": 0]
+        XCTAssertTrue(SupervisionWireParser.parse(denied, requestedProject: true).unauthorized)
+        // authorized-but-empty must NOT be reported as unauthorized
+        let grantedEmpty: [String: Any] = ["authorized": true, "tasks": [], "instances": [], "claims": [], "quotas": [], "next_after_seq": 0]
+        XCTAssertFalse(SupervisionWireParser.parse(grantedEmpty, requestedProject: true).unauthorized)
+        // legacy server without the field: never guess unauthorized
+        let legacy: [String: Any] = ["tasks": [], "instances": [], "claims": [], "quotas": [], "next_after_seq": 0]
+        XCTAssertFalse(SupervisionWireParser.parse(legacy, requestedProject: true).unauthorized)
     }
 }
