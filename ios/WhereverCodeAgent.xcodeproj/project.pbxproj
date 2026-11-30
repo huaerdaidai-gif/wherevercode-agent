@@ -72,6 +72,7 @@
 			A1B2C3D4E5F6000000000003,
 			892AEB362C95AAE0B8B13531,
 			F17729830897440A9E54F001,
+			DA0000000000000000005313,
 			47FFE0ECCF7C83A806454DF9,
 			DA000000000000000000F605,
 			00600EE2EA71EC2F6623B155,
@@ -95,8 +96,10 @@
 		DC0D1A100000000000000002 = {isa = PBXBuildFile; fileRef = DC0D1A100000000000000001; };
 		DA000000000000000000F608 = {isa = PBXBuildFile; fileRef = DA000000000000000000F607; };
 		F17729830897440A9E54F002 = {isa = PBXBuildFile; fileRef = F17729830897440A9E54F001; };
+		DA0000000000000000005314 = {isa = PBXBuildFile; fileRef = DA0000000000000000005313; };
 		2A3B9E2C913ADDDB16F1CD99 = {isa = PBXBuildFile; fileRef = 892AEB362C95AAE0B8B13531; };
 		2FAFA8646A910CE4490E1BBD = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelFeed.swift; sourceTree = "<group>"; };
+		DA0000000000000000005311 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupervisionSnapshot.swift; sourceTree = "<group>"; };
 		DA000000000000000000F601 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebSeat.swift; sourceTree = "<group>"; };
 		DA000000000000000000F603 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebSeatEngine.swift; sourceTree = "<group>"; };
 		1C0DE00000000000000000A1 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageCenterRules.swift; sourceTree = "<group>"; };
@@ -209,6 +212,7 @@
 			DA000000000000000000CACF,
 			1E69D22CB70873DDBFF041B3,
 			BB35B5B26176D7E09841F13F,
+			DA0000000000000000005312,
 			DA000000000000000000F602,
 			DA000000000000000000F604,
 			DA0000000000000000000C02,
@@ -304,6 +308,7 @@
 		DA0000000000000000000E12 = {isa = PBXBuildFile; fileRef = DA0000000000000000000E11; };
 		844C8F533FE271C19FE543DF = {isa = PBXBuildFile; fileRef = 00600EE2EA71EC2F6623B155; };
 		F17729830897440A9E54F001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelCollaborationTests.swift; sourceTree = "<group>"; };
+		DA0000000000000000005313 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupervisionSnapshotTests.swift; sourceTree = "<group>"; };
 		892AEB362C95AAE0B8B13531 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelParsingTests.swift; sourceTree = "<group>"; };
 		8AE3EE43D06F281BFB338F66 = {isa = PBXBuildFile; fileRef = 61F1002C04C602A200A9C2E1; };
 		8C1969BC5989E871C77EB3CC = {isa = PBXGroup; children = (
@@ -348,6 +353,7 @@
 			A1B2C3D4E5F6000000000004,
 			2A3B9E2C913ADDDB16F1CD99,
 			F17729830897440A9E54F002,
+			DA0000000000000000005314,
 			7F749415C58C7FDDBBA14398,
 			DA000000000000000000F606,
 			844C8F533FE271C19FE543DF,
@@ -372,6 +378,7 @@
 			DA0000000000000000000039,
 			1979B6204A28ED3B41351A82,
 			2FAFA8646A910CE4490E1BBD,
+			DA0000000000000000005311,
 			DA000000000000000000F601,
 			DA000000000000000000F603,
 			90A876B7A773B795F59F07C2,
@@ -393,6 +400,7 @@
 				DA0000000000000000000E07,
 		); name = Services; path = Services; sourceTree = "<group>"; };
 		BB35B5B26176D7E09841F13F = {isa = PBXBuildFile; fileRef = 2FAFA8646A910CE4490E1BBD; };
+		DA0000000000000000005312 = {isa = PBXBuildFile; fileRef = DA0000000000000000005311; };
 		DA000000000000000000F602 = {isa = PBXBuildFile; fileRef = DA000000000000000000F601; };
 		DA000000000000000000F604 = {isa = PBXBuildFile; fileRef = DA000000000000000000F603; };
 		BEB0DA9A7B8738232918BE47 = {isa = PBXGroup; children = (
