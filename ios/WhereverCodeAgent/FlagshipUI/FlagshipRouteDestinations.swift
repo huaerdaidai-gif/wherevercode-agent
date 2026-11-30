@@ -7579,6 +7579,7 @@ public struct ControlHomeView: View {
     @State private var modelsCount = 0
     @State private var pendingApprovals = 0
     @State private var showWebhookNotice = false
+    @State private var supervisionPhase: SupervisionPhase = .idle
 
     public init(
         appState: AppState,
@@ -7621,6 +7622,8 @@ public struct ControlHomeView: View {
                     )
 
                     dashboardQuickRowsCard
+
+                    supervisionCard
                 }
                 .padding(16)
             }
@@ -7966,6 +7969,149 @@ public struct ControlHomeView: View {
         .padding(14)
         .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color(red: 0.89, green: 0.88, blue: 0.85), lineWidth: 1))
+    }
+
+    /// S3 只读监督的数据相位（平台 supervision_snapshot；与安卓控制台监督模块同口径）。
+    private enum SupervisionPhase {
+        case idle
+        case loading
+        case notConfigured
+        case failed(String)
+        case loaded(SupervisionPageModel)
+    }
+
+    /// 读平台监督快照：未配远程平台 → notConfigured；失败如实显示原因，不伪造空页。
+    private func loadSupervision() async {
+        guard let client = appState.makeMcpClient() else {
+            supervisionPhase = .notConfigured
+            return
+        }
+        supervisionPhase = .loading
+        do {
+            let transport = ChannelTransport(client: client)
+            let raw = try await transport.fetchSupervisionSnapshot()
+            let snapshot = SupervisionWireParser.parse(raw, requestedProject: false)
+            supervisionPhase = .loaded(
+                SupervisionPresentation.page(snapshot, nowSeconds: Date().timeIntervalSince1970)
+            )
+        } catch let error as McpError {
+            supervisionPhase = .failed(error.message)
+        } catch {
+            supervisionPhase = .failed("读取失败")
+        }
+    }
+
+    /// S3 只读监督卡（控制台内嵌，不占新路由）：平台任务、席位实例、认领与额度。
+    @ViewBuilder
+    private var supervisionCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("平台监督")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("刷新") { Task { await loadSupervision() } }
+                    .font(.caption)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+
+            switch supervisionPhase {
+            case .idle, .loading:
+                Text("正在读取平台监督数据…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            case .notConfigured:
+                Text("平台未配置，暂无监督数据。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            case .failed(let message):
+                Text("监督数据读取失败：\(message)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            case .loaded(let page):
+                supervisionPageContent(page)
+            }
+        }
+        .padding(14)
+        .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color(red: 0.89, green: 0.88, blue: 0.85), lineWidth: 1))
+        .task { await loadSupervision() }
+    }
+
+    @ViewBuilder
+    private func supervisionPageContent(_ page: SupervisionPageModel) -> some View {
+        if page.unauthorized {
+            Text("无权查看该项目的监督数据。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else if page.tasks.isEmpty && page.instances.isEmpty && page.quotas.isEmpty {
+            Text("暂无监督数据。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else {
+            if !page.tasks.isEmpty {
+                Text("任务")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 4)
+                ForEach(page.tasks, id: \.id) { row in
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(supervisionTaskLine(row))
+                            .font(.caption)
+                        if !row.stuckReason.isEmpty {
+                            Text(row.stuckReason)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            if !page.instances.isEmpty {
+                Text("席位实例")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 4)
+                ForEach(page.instances, id: \.agentId) { row in
+                    Text(supervisionInstanceLine(row))
+                        .font(.caption)
+                }
+            }
+            if !page.claimLines.isEmpty {
+                Text("认领")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 4)
+                ForEach(page.claimLines, id: \.self) { line in
+                    Text(line).font(.caption)
+                }
+            }
+            if !page.quotas.isEmpty {
+                Text("额度")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 4)
+                ForEach(page.quotas, id: \.agentId) { row in
+                    Text("\(row.agentId) · \(row.label)")
+                        .font(.caption)
+                }
+            }
+        }
+    }
+
+    private func supervisionTaskLine(_ row: SupervisionTaskRow) -> String {
+        var parts = [row.stateLabel]
+        if !row.ownerLine.isEmpty { parts.append(row.ownerLine) }
+        if row.reworkPending { parts.append("待返工") }
+        if !row.leaseText.isEmpty { parts.append(row.leaseText) }
+        return parts.joined(separator: " · ")
+    }
+
+    private func supervisionInstanceLine(_ row: SupervisionInstanceRow) -> String {
+        let name = row.alias?.isEmpty == false ? row.alias! : row.agentId
+        var line = "\(name) · \(row.state) · \(row.ageText)"
+        if row.stale { line += " · 已失联" }
+        return line
     }
 
     @ViewBuilder
