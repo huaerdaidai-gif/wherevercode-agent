@@ -152,3 +152,80 @@ final class SupervisionPresentationTests: XCTestCase {
         XCTAssertEqual("未归属 · queued ×2", SupervisionPresentation.claimLine(SupervisionClaim(agentId: nil, state: "queued", count: 2)))
     }
 }
+
+/// S3 只读监督控制台 · 线格式解析单测（与安卓 SupervisionWireParserTest 同构）。
+final class SupervisionWireParserTests: XCTestCase {
+
+    private func wire() throws -> [String: Any] {
+        let json = """
+        {
+          "tasks": [{
+            "task_id": "t-1", "state": "claimed", "state_label": "执行中",
+            "assignee_id": "dev", "assignee_name": "Dev",
+            "claimed_by_id": "dev", "claimed_by_name": null,
+            "lease_until": 1796050000.0, "verdict": null, "feedback": "请补测试",
+            "decision_reason": null, "rework_pending": true,
+            "branch": "feat/x", "commit": "abc123", "pr_url": null,
+            "version": 3, "created_at": 1796040000.0, "updated_at": 1796045000.0
+          }],
+          "events": [], "next_after_seq": 42,
+          "instances": [{
+            "agent_id": "dev", "instance_id": "i-1", "alias": "Mac", "platform": "mac",
+            "state": "online", "healthy": 1, "accepting": 1,
+            "last_seen": 1796049000.0, "created_at": 1796000000.0, "updated_at": 1796049000.0
+          }],
+          "claims": [{"channel_id": "chan-1", "state": "claimed", "n": 2}],
+          "quotas": [
+            {"agent_id": "dev", "quota": "unknown",
+             "last_report": {"quota_text": "剩 120 次", "quota_reset_at": null, "reported_at": 1796048000.0}},
+            {"agent_id": "rev", "quota": "unknown", "last_report": null}
+          ]
+        }
+        """
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+    }
+
+    func testParsesOwnerViewTaskFieldsWithNameFallbacks() throws {
+        let snap = SupervisionWireParser.parse(try wire(), requestedProject: false)
+        let task = try XCTUnwrap(snap.tasks.first)
+        XCTAssertEqual("t-1", task.id)
+        XCTAssertEqual("执行中", task.stateLabel)
+        XCTAssertEqual("Dev", task.assignee)
+        XCTAssertEqual("dev", task.claimedBy)
+        XCTAssertEqual(1796050000.0, task.leaseUntilSeconds)
+        XCTAssertEqual("请补测试", task.feedback)
+        XCTAssertNil(task.verdict)
+        XCTAssertTrue(task.reworkPending)
+        XCTAssertEqual("abc123", task.commit)
+        XCTAssertEqual(3, task.version)
+        XCTAssertEqual(42, snap.nextAfterSeq)
+        XCTAssertFalse(snap.unauthorized)
+    }
+
+    func testInstancesCarryHeartbeatOnly() throws {
+        let snap = SupervisionWireParser.parse(try wire(), requestedProject: false)
+        let inst = try XCTUnwrap(snap.instances.first)
+        XCTAssertEqual("dev", inst.agentId)
+        XCTAssertEqual("Mac", inst.alias)
+        XCTAssertEqual(1796049000.0, inst.lastHeartbeatSeconds)
+        XCTAssertNil(inst.ageSeconds)
+        XCTAssertNil(inst.fresh)
+    }
+
+    func testClaimsByChannelAndQuotasPreferSelfReport() throws {
+        let snap = SupervisionWireParser.parse(try wire(), requestedProject: false)
+        let claim = try XCTUnwrap(snap.claims.first)
+        XCTAssertEqual("chan-1", claim.agentId)
+        XCTAssertEqual("claimed", claim.state)
+        XCTAssertEqual(2, claim.count)
+        XCTAssertEqual("剩 120 次", snap.quotas[0].quota)
+        XCTAssertEqual(1796048000.0, snap.quotas[0].lastReportSeconds)
+        XCTAssertNil(snap.quotas[1].quota)
+    }
+
+    func testAllEmptyWithRequestedProjectIsUnauthorized() {
+        let empty: [String: Any] = ["tasks": [], "instances": [], "claims": [], "quotas": [], "next_after_seq": 0]
+        XCTAssertTrue(SupervisionWireParser.parse(empty, requestedProject: true).unauthorized)
+        XCTAssertFalse(SupervisionWireParser.parse(empty, requestedProject: false).unauthorized)
+    }
+}

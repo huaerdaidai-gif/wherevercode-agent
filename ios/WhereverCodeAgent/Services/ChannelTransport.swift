@@ -38,6 +38,15 @@ public struct ChannelTransport {
 
     /// Post one message. Returns the posted message id (""
     /// when the server does not return one).
+    /// S3 只读监督快照（平台 supervision_snapshot，owner/协调者范围）。
+    /// 返回字典交 SupervisionWireParser 解析；平台未部署该工具时
+    /// callTool 抛错，界面如实显示错误，不伪造空快照。
+    public func fetchSupervisionSnapshot(afterSeq: Int64 = 0, limit: Int = 100, projectID: String? = nil) async throws -> [String: Any] {
+        var args: [String: Any] = ["after_seq": afterSeq, "limit": limit]
+        if let projectID { args["project_id"] = projectID }
+        return try await client.callTool(name: "supervision_snapshot", arguments: args)
+    }
+
     public func postMessage(channelID: String, text: String, replyTo: String? = nil) async throws -> String {
         guard text.count <= Self.maxPostLength else {
             throw McpError.transport("消息超过 \(Self.maxPostLength) 字，无法发送。")
