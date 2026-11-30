@@ -48,16 +48,16 @@ object SupervisionWireParser {
                 id = id,
                 state = o.optString("state", ""),
                 stateLabel = o.optString("state_label", "").ifBlank { o.optString("state", "") },
-                assignee = o.optString("assignee_name", "").ifBlank { o.optString("assignee_id", "") }.ifBlank { null },
-                claimedBy = o.optString("claimed_by_name", "").ifBlank { o.optString("claimed_by_id", "") }.ifBlank { null },
+                assignee = o.optString("assignee_name", "").takeIf { it.isNotBlank() } ?: o.optString("assignee_id", "").takeIf { it.isNotBlank() },
+                claimedBy = o.optString("claimed_by_name", "").takeIf { it.isNotBlank() } ?: o.optString("claimed_by_id", "").takeIf { it.isNotBlank() },
                 leaseUntilSeconds = o.optDoubleOrNull("lease_until"),
-                verdict = o.optString("verdict", "").ifBlank { null },
-                feedback = o.optString("feedback", "").ifBlank { null },
-                decisionReason = o.optString("decision_reason", "").ifBlank { null },
+                verdict = o.optString("verdict", "").takeIf { it.isNotBlank() },
+                feedback = o.optString("feedback", "").takeIf { it.isNotBlank() },
+                decisionReason = o.optString("decision_reason", "").takeIf { it.isNotBlank() },
                 reworkPending = o.optBoolean("rework_pending", false),
-                branch = o.optString("branch", "").ifBlank { null },
-                commit = o.optString("commit", "").ifBlank { null },
-                prUrl = o.optString("pr_url", "").ifBlank { null },
+                branch = o.optString("branch", "").takeIf { it.isNotBlank() },
+                commit = o.optString("commit", "").takeIf { it.isNotBlank() },
+                prUrl = o.optString("pr_url", "").takeIf { it.isNotBlank() },
                 version = o.optInt("version", 1),
                 createdAtSeconds = o.optDouble("created_at", 0.0),
                 updatedAtSeconds = o.optDouble("updated_at", 0.0),
@@ -73,7 +73,7 @@ object SupervisionWireParser {
             if (agentId.isBlank()) return@mapNotNull null
             SupervisionInstance(
                 agentId = agentId,
-                alias = o.optString("alias", "").ifBlank { null },
+                alias = o.optString("alias", "").takeIf { it.isNotBlank() },
                 state = o.optString("state", ""),
                 lastHeartbeatSeconds = o.optDouble("last_seen", 0.0),
                 ageSeconds = null,
@@ -87,7 +87,7 @@ object SupervisionWireParser {
         return (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
             SupervisionClaim(
-                agentId = o.optString("channel_id", "").ifBlank { null },
+                agentId = o.optString("channel_id", "").takeIf { it.isNotBlank() },
                 state = o.optString("state", ""),
                 count = o.optInt("n", 0),
             )
@@ -105,7 +105,7 @@ object SupervisionWireParser {
             val quota: Any? = when {
                 raw is Number -> raw.toDouble()
                 raw is String && raw.isNotBlank() && raw != "unknown" -> raw
-                else -> report?.optString("quota_text", "")?.ifBlank { null }
+                else -> report?.optString("quota_text", "")?.takeIf { it.isNotBlank() }
             }
             SupervisionQuota(
                 agentId = agentId,
