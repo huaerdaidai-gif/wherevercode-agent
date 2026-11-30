@@ -102,15 +102,15 @@ object SupervisionWireParser {
             if (agentId.isBlank()) return@mapNotNull null
             val report = o.optJSONObject("last_report")
             val raw = o.opt("quota")
-            val quota: Any? = when {
-                raw is Number -> raw.toDouble()
+            val quotaText: String? = when {
+                raw is Number -> "剩 ${raw.toLong()} 次"
                 raw is String && raw.isNotBlank() && raw != "unknown" -> raw
                 else -> report?.optString("quota_text", "")?.takeIf { it.isNotBlank() }
             }
             SupervisionQuota(
                 agentId = agentId,
-                quota = quota,
-                lastReportAtSeconds = report?.optDoubleOrNull("reported_at"),
+                quota = quotaText,
+                lastReportSeconds = report?.optDoubleOrNull("reported_at"),
             )
         }
     }

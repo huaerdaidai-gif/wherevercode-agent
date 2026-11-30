@@ -72,7 +72,7 @@ class SupervisionWireParserTest {
         assertEquals("claimed", claim.state)
         assertEquals(2, claim.count)
         assertEquals("剩 120 次", snap.quotas[0].quota)
-        assertEquals(1796048000.0, snap.quotas[0].lastReportAtSeconds!!, 0.0)
+        assertEquals(1796048000.0, snap.quotas[0].lastReportSeconds!!, 0.0)
         assertNull(snap.quotas[1].quota)
     }
 
