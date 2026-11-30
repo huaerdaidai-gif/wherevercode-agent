@@ -23,7 +23,7 @@ enum SupervisionWireParser {
         let claims = parseClaims(root)
         let quotas = parseQuotas(root)
         let unauthorized = requestedProject && tasks.isEmpty &&
-            instances.isEmpty() && claims.isEmpty() && quotas.isEmpty()
+            instances.isEmpty && claims.isEmpty && quotas.isEmpty
         return SupervisionSnapshot(
             tasks: tasks,
             instances: instances,
