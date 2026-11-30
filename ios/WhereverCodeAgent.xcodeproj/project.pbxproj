@@ -100,6 +100,7 @@
 		2A3B9E2C913ADDDB16F1CD99 = {isa = PBXBuildFile; fileRef = 892AEB362C95AAE0B8B13531; };
 		2FAFA8646A910CE4490E1BBD = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelFeed.swift; sourceTree = "<group>"; };
 		DA0000000000000000005311 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupervisionSnapshot.swift; sourceTree = "<group>"; };
+		DA0000000000000000005321 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupervisionPresentation.swift; sourceTree = "<group>"; };
 		DA000000000000000000F601 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebSeat.swift; sourceTree = "<group>"; };
 		DA000000000000000000F603 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebSeatEngine.swift; sourceTree = "<group>"; };
 		1C0DE00000000000000000A1 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageCenterRules.swift; sourceTree = "<group>"; };
@@ -213,6 +214,7 @@
 			1E69D22CB70873DDBFF041B3,
 			BB35B5B26176D7E09841F13F,
 			DA0000000000000000005312,
+			DA0000000000000000005322,
 			DA000000000000000000F602,
 			DA000000000000000000F604,
 			DA0000000000000000000C02,
@@ -379,6 +381,7 @@
 			1979B6204A28ED3B41351A82,
 			2FAFA8646A910CE4490E1BBD,
 			DA0000000000000000005311,
+			DA0000000000000000005321,
 			DA000000000000000000F601,
 			DA000000000000000000F603,
 			90A876B7A773B795F59F07C2,
@@ -401,6 +404,7 @@
 		); name = Services; path = Services; sourceTree = "<group>"; };
 		BB35B5B26176D7E09841F13F = {isa = PBXBuildFile; fileRef = 2FAFA8646A910CE4490E1BBD; };
 		DA0000000000000000005312 = {isa = PBXBuildFile; fileRef = DA0000000000000000005311; };
+		DA0000000000000000005322 = {isa = PBXBuildFile; fileRef = DA0000000000000000005321; };
 		DA000000000000000000F602 = {isa = PBXBuildFile; fileRef = DA000000000000000000F601; };
 		DA000000000000000000F604 = {isa = PBXBuildFile; fileRef = DA000000000000000000F603; };
 		BEB0DA9A7B8738232918BE47 = {isa = PBXGroup; children = (
