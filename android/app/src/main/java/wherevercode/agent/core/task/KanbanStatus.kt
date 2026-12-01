@@ -9,15 +9,16 @@ package wherevercode.agent.core.task
  *
  * V5 的规范状态（[TaskStates.CANONICAL_STATES]，源自老项目 task_states.py）
  * 是另一套名字；这里只做映射，不改状态机本身：
- * - queued（未领单）→ TODO
- * - assigned / working（已指派 / 进行中）→ IN_PROGRESS
+ * - queued / pending（未领单 / 待处理）→ TODO
+ * - assigned / claimed（已指派 / 已接收）、working / running（进行中）→ IN_PROGRESS
  * - review（待审核）→ IN_REVIEW
  * - rework（返工：审查打回，待重新认领）→ IN_REVIEW（审查结果，
  *   认领后进 IN_PROGRESS）
  * - requeued（已回队：租约过期，等再认领）→ TODO
- * - completed（已完成）→ DONE
+ * - completed / complete / done（已完成）→ DONE
  * - blocked（阻塞）→ BLOCKED（独立列，不是状态机之外的状态）
- * - failed / cancelled 是终态，不进看板列（显示为失败 / 已停止）。
+ * - failed / error / cancelled / canceled / stopped / paused /
+ *   cancel_requested / stopping 是终态或过渡态，不进看板列（返回 null）。
  *
  * 返工 = 反向流转：review → rework → assigned → working
  * （P0 之前是 review → working 直跳，无 rework 态）。
@@ -37,12 +38,16 @@ enum class KanbanColumn(val wire: String, val label: String) {
 
 object KanbanStatus {
 
-    /** 规范状态 → 看板列；failed / cancelled 是终态，不进看板列，返回 null。 */
+    /**
+     * 规范状态 → 看板列；终态与过渡态不进看板列，返回 null。
+     * 别名与 [labelOf] 对齐：pending 归入 queued；claimed 归入 assigned；
+     * running 归入 working；complete / done 归入 completed。
+     */
     fun columnOf(canonicalState: String): KanbanColumn? = when (canonicalState.lowercase()) {
-        "queued", "requeued" -> KanbanColumn.TODO
-        "assigned", "working" -> KanbanColumn.IN_PROGRESS
+        "queued", "requeued", "pending" -> KanbanColumn.TODO
+        "assigned", "claimed", "working", "running" -> KanbanColumn.IN_PROGRESS
         "review", "rework" -> KanbanColumn.IN_REVIEW
-        "completed" -> KanbanColumn.DONE
+        "completed", "complete", "done" -> KanbanColumn.DONE
         "blocked" -> KanbanColumn.BLOCKED
         else -> null
     }
