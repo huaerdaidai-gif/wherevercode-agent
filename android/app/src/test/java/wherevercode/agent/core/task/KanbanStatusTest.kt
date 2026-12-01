@@ -92,4 +92,25 @@ class KanbanStatusTest {
         assertEquals(KanbanColumn.TODO, TaskRecord(taskId = "t", state = "requeued").kanbanColumn)
         assertEquals(KanbanColumn.IN_REVIEW, TaskRecord(taskId = "t", state = "rework").kanbanColumn)
     }
+
+    @Test
+    fun `label aliases map to matching kanban columns`() {
+        assertEquals(KanbanColumn.TODO, KanbanStatus.columnOf("pending"))
+        assertEquals(KanbanColumn.IN_PROGRESS, KanbanStatus.columnOf("claimed"))
+        assertEquals(KanbanColumn.IN_PROGRESS, KanbanStatus.columnOf("running"))
+        assertEquals(KanbanColumn.DONE, KanbanStatus.columnOf("complete"))
+        assertEquals(KanbanColumn.DONE, KanbanStatus.columnOf("done"))
+    }
+
+    @Test
+    fun `terminal and transitional aliases remain outside kanban columns`() {
+        assertNull(KanbanStatus.columnOf("failed"))
+        assertNull(KanbanStatus.columnOf("error"))
+        assertNull(KanbanStatus.columnOf("cancelled"))
+        assertNull(KanbanStatus.columnOf("canceled"))
+        assertNull(KanbanStatus.columnOf("stopped"))
+        assertNull(KanbanStatus.columnOf("paused"))
+        assertNull(KanbanStatus.columnOf("cancel_requested"))
+        assertNull(KanbanStatus.columnOf("stopping"))
+    }
 }
