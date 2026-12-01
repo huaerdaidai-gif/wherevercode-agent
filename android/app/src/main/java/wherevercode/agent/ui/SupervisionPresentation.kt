@@ -60,19 +60,19 @@ object SupervisionPresentation {
 
     /** 一页快照 → 监督页行模型。无权/未知：标注为真且各行皆空。 */
     fun page(snapshot: SupervisionSnapshot, nowSeconds: Double): SupervisionPageModel {
-        if (snapshot.unauthorized) {
+        if (snapshot.authUnknown) {
             return SupervisionPageModel(
-                unauthorized = true,
+                unauthorized = false,
+                authUnknown = true,
                 tasks = emptyList(),
                 instances = emptyList(),
                 claimLines = emptyList(),
                 quotas = emptyList(),
             )
         }
-        if (snapshot.authUnknown) {
+        if (snapshot.unauthorized) {
             return SupervisionPageModel(
-                unauthorized = false,
-                authUnknown = true,
+                unauthorized = true,
                 tasks = emptyList(),
                 instances = emptyList(),
                 claimLines = emptyList(),

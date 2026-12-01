@@ -243,12 +243,25 @@ final class SupervisionWireParserTests: XCTestCase {
         XCTAssertTrue(snapMissing.authUnknown)
         XCTAssertFalse(snapMissing.unauthorized)
         XCTAssertTrue(snapMissing.tasks.isEmpty)
-        // string instead of boolean: unknown
-        let asString: [String: Any] = ["authorized": "false", "tasks": [], "instances": [], "claims": [], "quotas": [], "next_after_seq": 0]
-        XCTAssertTrue(SupervisionWireParser.parse(asString, requestedProject: true).authUnknown)
-        // number instead of boolean: unknown (NSNumber must not bridge)
-        let asNumber: [String: Any] = ["authorized": 0, "tasks": [], "instances": [], "claims": [], "quotas": [], "next_after_seq": 0]
-        XCTAssertTrue(SupervisionWireParser.parse(asNumber, requestedProject: true).authUnknown)
+        // string instead of boolean, WITH data in all four groups: unknown, all dropped
+        let dataGroups: [String: Any] = [
+            "tasks": [["task_id": "t-1", "state": "claimed"]],
+            "instances": [["agent_id": "a"]],
+            "claims": [["agent_id": "a", "state": "claimed", "count": 1]],
+            "quotas": [["agent_id": "a"]],
+            "next_after_seq": 0,
+        ]
+        var asString = dataGroups
+        asString["authorized"] = "false"
+        let snapString = SupervisionWireParser.parse(asString, requestedProject: true)
+        XCTAssertTrue(snapString.authUnknown)
+        XCTAssertTrue(snapString.tasks.isEmpty && snapString.instances.isEmpty && snapString.claims.isEmpty && snapString.quotas.isEmpty)
+        // number instead of boolean, WITH data: unknown, all dropped (NSNumber must not bridge)
+        var asNumber = dataGroups
+        asNumber["authorized"] = 0
+        let snapNumber = SupervisionWireParser.parse(asNumber, requestedProject: true)
+        XCTAssertTrue(snapNumber.authUnknown)
+        XCTAssertTrue(snapNumber.tasks.isEmpty && snapNumber.instances.isEmpty && snapNumber.claims.isEmpty && snapNumber.quotas.isEmpty)
     }
 
     func testUnknownSampleMapsToLabelledEmptyPage() {

@@ -97,12 +97,23 @@ class SupervisionWireParserTest {
         assertTrue(snapMissing.authUnknown)
         assertFalse(snapMissing.unauthorized)
         assertTrue(snapMissing.tasks.isEmpty())
-        // string instead of boolean: unknown
-        val asString = JSONObject("""{"authorized": "false", "tasks": [], "instances": [], "claims": [], "quotas": [], "next_after_seq": 0}""")
-        assertTrue(SupervisionWireParser.parse(asString, requestedProject = true).authUnknown)
-        // number instead of boolean: unknown
-        val asNumber = JSONObject("""{"authorized": 0, "tasks": [], "instances": [], "claims": [], "quotas": [], "next_after_seq": 0}""")
-        assertTrue(SupervisionWireParser.parse(asNumber, requestedProject = true).authUnknown)
+        // string instead of boolean, WITH data in all four groups: unknown, all dropped
+        val dataGroups = """"tasks": [{"task_id": "t-1", "state": "claimed"}], "instances": [{"agent_id": "a"}], "claims": [{"agent_id": "a", "state": "claimed", "count": 1}], "quotas": [{"agent_id": "a"}]"""
+        val snapString = SupervisionWireParser.parse(
+            JSONObject("""{"authorized": "false", $dataGroups, "next_after_seq": 0}"""),
+            requestedProject = true,
+        )
+        assertTrue(snapString.authUnknown)
+        assertTrue(snapString.tasks.isEmpty() && snapString.instances.isEmpty() &&
+            snapString.claims.isEmpty() && snapString.quotas.isEmpty())
+        // number instead of boolean, WITH data: unknown, all dropped
+        val snapNumber = SupervisionWireParser.parse(
+            JSONObject("""{"authorized": 0, $dataGroups, "next_after_seq": 0}"""),
+            requestedProject = true,
+        )
+        assertTrue(snapNumber.authUnknown)
+        assertTrue(snapNumber.tasks.isEmpty() && snapNumber.instances.isEmpty() &&
+            snapNumber.claims.isEmpty() && snapNumber.quotas.isEmpty())
         // explicit true with data: known, data kept
         val granted = SupervisionWireParser.parse(JSONObject(wire), requestedProject = false)
         assertFalse(granted.authUnknown)
