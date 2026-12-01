@@ -8041,7 +8041,11 @@ public struct ControlHomeView: View {
 
     @ViewBuilder
     private func supervisionPageContent(_ page: SupervisionPageModel) -> some View {
-        if page.unauthorized {
+        if page.authUnknown {
+            Text("授权状态未知：服务端未明确返回授权标记，不展示快照数据。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else if page.unauthorized {
             Text("无权查看该项目的监督数据。")
                 .font(.caption)
                 .foregroundStyle(.secondary)

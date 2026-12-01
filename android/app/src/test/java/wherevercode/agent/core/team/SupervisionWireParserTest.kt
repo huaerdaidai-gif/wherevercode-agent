@@ -11,6 +11,7 @@ class SupervisionWireParserTest {
 
     private val wire = """
     {
+      "authorized": true,
       "tasks": [{
         "task_id": "t-1", "state": "claimed", "state_label": "执行中",
         "assignee_id": "dev", "assignee_name": "Dev",
@@ -86,5 +87,25 @@ class SupervisionWireParserTest {
         // legacy server without the field: never guess unauthorized
         val legacy = JSONObject("""{"tasks": [], "instances": [], "claims": [], "quotas": [], "next_after_seq": 0}""")
         assertFalse(SupervisionWireParser.parse(legacy, requestedProject = true).unauthorized)
+    }
+
+    @Test
+    fun `missing or mistyped authorized is auth unknown and drops data`() {
+        // missing field, but payload carries data: unknown, data dropped
+        val missing = JSONObject("""{"tasks": [{"task_id": "t-1", "state": "claimed"}], "instances": [], "claims": [], "quotas": [], "next_after_seq": 0}""")
+        val snapMissing = SupervisionWireParser.parse(missing, requestedProject = true)
+        assertTrue(snapMissing.authUnknown)
+        assertFalse(snapMissing.unauthorized)
+        assertTrue(snapMissing.tasks.isEmpty())
+        // string instead of boolean: unknown
+        val asString = JSONObject("""{"authorized": "false", "tasks": [], "instances": [], "claims": [], "quotas": [], "next_after_seq": 0}""")
+        assertTrue(SupervisionWireParser.parse(asString, requestedProject = true).authUnknown)
+        // number instead of boolean: unknown
+        val asNumber = JSONObject("""{"authorized": 0, "tasks": [], "instances": [], "claims": [], "quotas": [], "next_after_seq": 0}""")
+        assertTrue(SupervisionWireParser.parse(asNumber, requestedProject = true).authUnknown)
+        // explicit true with data: known, data kept
+        val granted = SupervisionWireParser.parse(JSONObject(wire), requestedProject = false)
+        assertFalse(granted.authUnknown)
+        assertEquals(1, granted.tasks.size)
     }
 }

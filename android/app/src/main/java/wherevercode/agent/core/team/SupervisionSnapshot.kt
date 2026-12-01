@@ -100,6 +100,7 @@ object SupervisionSnapshotLogic {
         quotas = listOf(SupervisionQuota(agentId = "sample-agent", quota = "剩 120 次", lastReportSeconds = nowSeconds - 60)),
         nextAfterSeq = 1,
         unauthorized = false,
+        authUnknown = false,
     )
 
     /** 三态样本：陈旧（实例不新鲜、租约已过）。走查注入用，非线上数据。 */
@@ -138,6 +139,7 @@ object SupervisionSnapshotLogic {
         quotas = listOf(SupervisionQuota(agentId = "sample-agent", quota = null, lastReportSeconds = null)),
         nextAfterSeq = 2,
         unauthorized = false,
+        authUnknown = false,
     )
 
     /** 三态样本：无权（全空 + 无权标注，与“无数据”区分）。走查注入用，非线上数据。 */
@@ -148,6 +150,18 @@ object SupervisionSnapshotLogic {
         quotas = emptyList(),
         nextAfterSeq = 0,
         unauthorized = true,
+        authUnknown = false,
+    )
+
+    /** 样本：授权未知（服务端未明确返回 authorized，数据不展示）。走查注入用。 */
+    fun sampleUnknown(): SupervisionSnapshot = SupervisionSnapshot(
+        tasks = emptyList(),
+        instances = emptyList(),
+        claims = emptyList(),
+        quotas = emptyList(),
+        nextAfterSeq = 0,
+        unauthorized = false,
+        authUnknown = true,
     )
 }
 
@@ -160,6 +174,8 @@ data class SupervisionSnapshot(
     val nextAfterSeq: Long,
     /** 越权项目：全空 + true；正常空数据：全空 + false。 */
     val unauthorized: Boolean,
+    /** 授权未知：authorized 缺失/类型错误时 true，四组数据已被解析层丢弃。 */
+    val authUnknown: Boolean,
 )
 
 /** 快照内一项任务（平台 owner_view 的子集，只读呈现用）。 */

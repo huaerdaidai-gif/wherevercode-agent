@@ -13,25 +13,39 @@ import Foundation
 ///   group 槽位存 channel_id，呈现文案据此读。
 /// - 额度：quota 恒为 "unknown"、真实自报在 last_report.quota_text；
 ///   有自报文本用文本，否则归 nil（呈现层显示“未知”）。
-/// - 无权：只认服务端显式 authorized 字段——未授权 project 返回
-///   authorized=false＋全空数组；字段缺失（旧服务端）不猜，按有权
-///   处理，避免把「有权但暂无数据」误报无权（S3 审查修正）。
-///   requestedProject 参数保留兼容调用点，不再参与无权判定。
+/// - 授权三态（S3 复审修正）：只认服务端显式 authorized 字段且必须
+///   是真布尔——true＝有权（数据照常）；false＝无权；字段缺失或类型
+///   错误（字符串/数字）＝授权未知 authUnknown，解析层直接丢弃四组
+///   数据、呈现层只显示未知提示，绝不把未知当有权展示快照。
+///   requestedProject 参数保留兼容调用点，不再参与授权判定。
 enum SupervisionWireParser {
+
+    /// 严格布尔读取：JSONSerialization 的数字同为 NSNumber，须用
+    /// CFBoolean 类型号区分真布尔与数字 0/1；其余类型一律 nil。
+    private static func strictBool(_ value: Any?) -> Bool? {
+        guard let value = value else { return nil }
+        if let number = value as? NSNumber {
+            return CFGetTypeID(number) == CFBooleanGetTypeID() ? number.boolValue : nil
+        }
+        return value as? Bool
+    }
 
     static func parse(_ root: [String: Any], requestedProject: Bool) -> SupervisionSnapshot {
         let tasks = parseTasks(root)
         let instances = parseInstances(root)
         let claims = parseClaims(root)
         let quotas = parseQuotas(root)
-        let unauthorized = (root["authorized"] as? Bool) == false
+        let authorized = strictBool(root["authorized"])
+        let authUnknown = authorized == nil
+        let unauthorized = authorized == false
         return SupervisionSnapshot(
-            tasks: tasks,
-            instances: instances,
-            claims: claims,
-            quotas: quotas,
+            tasks: authUnknown ? [] : tasks,
+            instances: authUnknown ? [] : instances,
+            claims: authUnknown ? [] : claims,
+            quotas: authUnknown ? [] : quotas,
             nextAfterSeq: int64(root["next_after_seq"]),
-            unauthorized: unauthorized
+            unauthorized: unauthorized,
+            authUnknown: authUnknown
         )
     }
 

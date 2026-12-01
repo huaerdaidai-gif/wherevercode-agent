@@ -159,6 +159,7 @@ final class SupervisionWireParserTests: XCTestCase {
     private func wire() throws -> [String: Any] {
         let json = """
         {
+          "authorized": true,
           "tasks": [{
             "task_id": "t-1", "state": "claimed", "state_label": "执行中",
             "assignee_id": "dev", "assignee_name": "Dev",
@@ -232,5 +233,28 @@ final class SupervisionWireParserTests: XCTestCase {
         // legacy server without the field: never guess unauthorized
         let legacy: [String: Any] = ["tasks": [], "instances": [], "claims": [], "quotas": [], "next_after_seq": 0]
         XCTAssertFalse(SupervisionWireParser.parse(legacy, requestedProject: true).unauthorized)
+    }
+
+    func testMissingOrMistypedAuthorizedIsUnknownAndDropsData() {
+        // missing field, but payload carries data: unknown, data dropped
+        let task: [String: Any] = ["task_id": "t-1", "state": "claimed"]
+        let missing: [String: Any] = ["tasks": [task], "instances": [], "claims": [], "quotas": [], "next_after_seq": 0]
+        let snapMissing = SupervisionWireParser.parse(missing, requestedProject: true)
+        XCTAssertTrue(snapMissing.authUnknown)
+        XCTAssertFalse(snapMissing.unauthorized)
+        XCTAssertTrue(snapMissing.tasks.isEmpty)
+        // string instead of boolean: unknown
+        let asString: [String: Any] = ["authorized": "false", "tasks": [], "instances": [], "claims": [], "quotas": [], "next_after_seq": 0]
+        XCTAssertTrue(SupervisionWireParser.parse(asString, requestedProject: true).authUnknown)
+        // number instead of boolean: unknown (NSNumber must not bridge)
+        let asNumber: [String: Any] = ["authorized": 0, "tasks": [], "instances": [], "claims": [], "quotas": [], "next_after_seq": 0]
+        XCTAssertTrue(SupervisionWireParser.parse(asNumber, requestedProject: true).authUnknown)
+    }
+
+    func testUnknownSampleMapsToLabelledEmptyPage() {
+        let page = SupervisionPresentation.page(SupervisionSnapshotLogic.sampleUnknown(), nowSeconds: 1_796_048_000.0)
+        XCTAssertTrue(page.authUnknown)
+        XCTAssertFalse(page.unauthorized)
+        XCTAssertTrue(page.tasks.isEmpty)
     }
 }

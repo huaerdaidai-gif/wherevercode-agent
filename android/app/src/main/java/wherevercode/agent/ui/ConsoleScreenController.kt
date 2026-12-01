@@ -917,6 +917,10 @@ class ConsoleScreenController(
     }
 
     private fun renderSupervisionPage(section: LinearLayout, page: SupervisionPageModel) {
+        if (page.authUnknown) {
+            section.addView(noteText("授权状态未知：服务端未明确返回授权标记，不展示快照数据。"))
+            return
+        }
         if (page.unauthorized) {
             section.addView(noteText("无权查看该项目的监督数据。"))
             return

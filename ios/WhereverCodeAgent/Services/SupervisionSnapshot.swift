@@ -96,7 +96,8 @@ enum SupervisionSnapshotLogic {
             claims: [SupervisionClaim(agentId: "sample-agent", state: "claimed", count: 1)],
             quotas: [SupervisionQuota(agentId: "sample-agent", quota: "剩 120 次", lastReportSeconds: nowSeconds - 60)],
             nextAfterSeq: 1,
-            unauthorized: false
+            unauthorized: false,
+            authUnknown: false
         )
     }
 
@@ -136,7 +137,8 @@ enum SupervisionSnapshotLogic {
             claims: [SupervisionClaim(agentId: "sample-agent", state: "claimed", count: 1)],
             quotas: [SupervisionQuota(agentId: "sample-agent", quota: nil, lastReportSeconds: nil)],
             nextAfterSeq: 2,
-            unauthorized: false
+            unauthorized: false,
+            authUnknown: false
         )
     }
 
@@ -148,7 +150,21 @@ enum SupervisionSnapshotLogic {
             claims: [],
             quotas: [],
             nextAfterSeq: 0,
-            unauthorized: true
+            unauthorized: true,
+            authUnknown: false
+        )
+    }
+
+    /// 样本：授权未知（服务端未明确返回 authorized，数据不展示）。走查注入用。
+    static func sampleUnknown() -> SupervisionSnapshot {
+        SupervisionSnapshot(
+            tasks: [],
+            instances: [],
+            claims: [],
+            quotas: [],
+            nextAfterSeq: 0,
+            unauthorized: false,
+            authUnknown: true
         )
     }
 }
@@ -162,6 +178,8 @@ struct SupervisionSnapshot {
     let nextAfterSeq: Int64
     /// 越权项目：全空 + true；正常空数据：全空 + false。
     let unauthorized: Bool
+    /// 授权未知：authorized 缺失/类型错误时 true，四组数据已被解析层丢弃。
+    let authUnknown: Bool
 }
 
 /// 快照内一项任务（平台 owner_view 的子集，只读呈现用）。

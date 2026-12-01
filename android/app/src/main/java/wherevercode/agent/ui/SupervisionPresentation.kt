@@ -58,11 +58,21 @@ object SupervisionPresentation {
     fun claimLine(claim: SupervisionClaim): String =
         "${claim.agentId ?: "未归属"} · ${claim.state} ×${claim.count}"
 
-    /** 一页快照 → 监督页行模型。无权：unauthorized=true 且各行皆空。 */
+    /** 一页快照 → 监督页行模型。无权/未知：标注为真且各行皆空。 */
     fun page(snapshot: SupervisionSnapshot, nowSeconds: Double): SupervisionPageModel {
         if (snapshot.unauthorized) {
             return SupervisionPageModel(
                 unauthorized = true,
+                tasks = emptyList(),
+                instances = emptyList(),
+                claimLines = emptyList(),
+                quotas = emptyList(),
+            )
+        }
+        if (snapshot.authUnknown) {
+            return SupervisionPageModel(
+                unauthorized = false,
+                authUnknown = true,
                 tasks = emptyList(),
                 instances = emptyList(),
                 claimLines = emptyList(),
@@ -82,6 +92,7 @@ object SupervisionPresentation {
 /** 监督页一页的行模型（只读）。 */
 data class SupervisionPageModel(
     val unauthorized: Boolean,
+    val authUnknown: Boolean = false,
     val tasks: List<SupervisionTaskRow>,
     val instances: List<SupervisionInstanceRow>,
     val claimLines: List<String>,

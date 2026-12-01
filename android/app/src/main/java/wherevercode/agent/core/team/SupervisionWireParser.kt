@@ -16,10 +16,11 @@ import org.json.JSONObject
  *   group 槽位存 channel_id，呈现文案据此读。
  * - 额度：quota 恒为 "unknown" 字符串、真实自报在 last_report.quota_text；
  *   有自报文本用文本，否则归 null（呈现层显示“未知”）。
- * - 无权：只认服务端显式 authorized 字段——未授权 project 返回
- *   authorized=false＋全空数组；字段缺失（旧服务端）不猜，按有权
- *   处理，避免把「有权但暂无数据」误报无权（S3 审查修正）。
- *   requestedProject 参数保留兼容调用点，不再参与无权判定。
+ * - 授权三态（S3 复审修正）：只认服务端显式 authorized 字段且必须
+ *   是真布尔——true＝有权（数据照常）；false＝无权；字段缺失或类型
+ *   错误（字符串/数字）＝授权未知 authUnknown，解析层直接丢弃四组
+ *   数据、呈现层只显示未知提示，绝不把未知当有权展示快照。
+ *   requestedProject 参数保留兼容调用点，不再参与授权判定。
  */
 object SupervisionWireParser {
 
@@ -28,14 +29,19 @@ object SupervisionWireParser {
         val instances = parseInstances(root)
         val claims = parseClaims(root)
         val quotas = parseQuotas(root)
-        val unauthorized = !root.optBoolean("authorized", true)
+        // org.json: opt() 对真布尔返回 Boolean，缺失/NULL/字符串/数字
+        // 都不是 Boolean —— 据此严格区分三态，不做默认猜测。
+        val authorized = root.opt("authorized") as? Boolean
+        val authUnknown = authorized == null
+        val unauthorized = authorized == false
         return SupervisionSnapshot(
-            tasks = tasks,
+            tasks = if (authUnknown) emptyList() else tasks,
             nextAfterSeq = root.optLong("next_after_seq", 0),
-            instances = instances,
-            claims = claims,
-            quotas = quotas,
+            instances = if (authUnknown) emptyList() else instances,
+            claims = if (authUnknown) emptyList() else claims,
+            quotas = if (authUnknown) emptyList() else quotas,
             unauthorized = unauthorized,
+            authUnknown = authUnknown,
         )
     }
 

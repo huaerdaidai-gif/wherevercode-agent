@@ -51,10 +51,13 @@ enum SupervisionPresentation {
         "\(claim.agentId ?? "未归属") · \(claim.state) ×\(claim.count)"
     }
 
-    /// 一页快照 → 监督页行模型。无权：unauthorized=true 且各行皆空。
+    /// 一页快照 → 监督页行模型。无权/未知：标注为真且各行皆空。
     static func page(_ snapshot: SupervisionSnapshot, nowSeconds: Double) -> SupervisionPageModel {
         if snapshot.unauthorized {
             return SupervisionPageModel(unauthorized: true, tasks: [], instances: [], claimLines: [], quotas: [])
+        }
+        if snapshot.authUnknown {
+            return SupervisionPageModel(unauthorized: false, authUnknown: true, tasks: [], instances: [], claimLines: [], quotas: [])
         }
         return SupervisionPageModel(
             unauthorized: false,
@@ -69,6 +72,7 @@ enum SupervisionPresentation {
 /// 监督页一页的行模型（只读）。
 struct SupervisionPageModel {
     let unauthorized: Bool
+    var authUnknown: Bool = false
     let tasks: [SupervisionTaskRow]
     let instances: [SupervisionInstanceRow]
     let claimLines: [String]
