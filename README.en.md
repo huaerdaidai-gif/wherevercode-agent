@@ -4,7 +4,7 @@
 
 **One workspace. Every Agent.**
 
-**Bring your AI agents together in one app and collaborate across devices.**
+**Bring the AI Agents you already have into one app, and let them work together across your devices.**
 
 Open source · Native Android / iOS · Local-first
 
@@ -14,74 +14,83 @@ Open source · Native Android / iOS · Local-first
 
 </div>
 
-## Download and get started
+## Download & Quick Start
 
-[Android APK](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/download/v0.5.6/wherevercode-agent-0.5.6-238.apk) · [iOS IPA](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/download/v0.5.6/WhereverCodeAgent-unsigned-0.5.6-238.ipa) · [Release v0.5.6](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/tag/v0.5.6) · [All releases](https://github.com/huaerdaidai-gif/wherevercode-agent/releases)
+[Android APK](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/download/v0.5.17/WhereverCodeAgent-252.apk) · [iOS IPA](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/download/v0.5.17/WhereverCodeAgent-252-unsigned.ipa) · [Release v0.5.17](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/tag/v0.5.17) · [All releases](https://github.com/huaerdaidai-gif/wherevercode-agent/releases)
 
-Current release: **v0.5.6 / build 238** (early development). Android provides an APK. The iOS IPA is unsigned and requires personal signing and sideloading, for example with Sideloadly or AltStore, subject to Apple's restrictions.
+Current release: **v0.5.17 / Build 252** (early development build). Android ships as an APK; iOS ships as an unsigned IPA that you sign and sideload yourself with tools such as Sideloadly or AltStore, subject to Apple's restrictions.
 
-1. Install the app and configure a model or agent in Control.
-2. On the computer or compatible terminal where work should run, copy the Hand installation command from the app, start the device component, pair and authorize it. Existing CLI agents must be installed and signed in first.
-3. Choose an agent to chat or dispatch tasks; create a channel and configure the relevant connection for collaboration.
+1. Install the app, then configure the models or Agents you need under "Control".
+2. On the computer or compatible terminal that will run tasks, paste the Hand install command provided by the app to start the device-side component, then complete pairing and authorization. CLI Agents must be installed and signed in beforehand.
+3. Pick who you are talking to and start a conversation or dispatch work; for multi-Agent collaboration, create a channel and configure the connection for the network mode you need.
 
-Basic local use does not require a purchased VPS. Model services may require your own account or API key; free-tier availability and limits depend on the provider.
+No VPS purchase is required for basic local use. Model services may require your own account or API key; free quotas and availability are decided by each provider.
 
 ## Why WhereverCode?
 
-You may already use Codex, Claude Code, Antigravity, Grok Build or Kiro on your devices, alongside multiple AI accounts. WhereverCode is not trying to replace them. It provides a shared mobile workspace for coordinating agents you already have.
+You may already use Codex, Claude Code, Antigravity, Grok Build or Kiro on your computers, and hold several AI accounts and devices. WhereverCode does not try to replace them; it provides one mobile workspace where your existing Agents collaborate by task.
 
-Our goal: **you set objectives, make decisions and approve actions; agents dispatch, execute, report and deliver work.** No permanent vendor or role lock-in. Code and workspaces remain on devices you control by default; authorized context sent to cloud AI is still processed by the relevant provider.
+Our goal: **the user owns the goals, decisions and approvals; Agents handle dispatch, execution, reporting and delivery.** No fixed vendor or permanent role is imposed; code and workspaces stay first on devices under your control. When a cloud AI is called, the context you authorized is still processed by that service.
 
-## Current capabilities
+## Current Capabilities (released in v0.5.17)
 
-| Area | v0.5.6 status |
+| Module | Status |
 | --- | --- |
-| Chat and projects | Native mobile workspace, manual conversation-partner selection, project and file management implementation |
-| Devices and agents | Hand installation, pairing, discovery, remote execution and permission controls |
-| Models | Separate model management, free-provider presets and model-routing implementation |
-| Channels | Local channels on both platforms, messaging, membership, direct messages, task dispatch and status feedback; full parity is in progress |
-| LAN | LAN server implementation on both platforms; actual use depends on network and authorization |
-| Cloud collaboration | Platform and MCP integration code; v0.5.2 release records describe cross-device seat dispatch, offline redelivery and status feedback |
-| Security | Pairing, encrypted communication, task credentials and execution permissions |
+| Conversations & projects | Native mobile workspace; the conversation partner is chosen manually by the user (an Agent or a configured model), with no background auto-routing; project and file management |
+| Devices & Agents | One-line Hand install, pairing authorization, devices and Agents managed separately (deleting one never cascades to the other); automatic discovery of CLI Agents on a device |
+| Models | Models managed separately from Agents and devices; presets for common/free providers (enter an address or a key and the model list refreshes automatically); smart routing switches only among free models by default, paid models require explicit opt-in |
+| Collaboration channels | Channels and DMs, members, message edit/recall, file references, scheduled sending, explicit task dispatch with structured receipts; the channel page shares the same conversation component as single-Agent chat; channels themselves execute no code |
+| LAN | LAN platform services implemented on both ends; collaborate on a local network with no public internet |
+| Cloud collaboration | V5 platform (MCP) integration: channels, a task queue (atomic claim + leases), seat presence, coordinator adjudication tools |
+| Security | Pairing + sealed-envelope encrypted transport, task credentials, execution permission tiers and approval gates |
 
-These are capabilities supported by source and release records, not a claim that every path has passed real-device end-to-end acceptance in this build. v0.5.6 fixes a channel freeze and further aligns Android channel screens with iOS.
+The above is the capability range supported by the source code and release records of the shipped version; it does not mean every path has completed on-device end-to-end acceptance in the current version. See the release notes and repository Issues for known limitations.
 
-## Four kinds of agents, one workspace
+## In Development (not released, not part of the current version)
 
-| Seat | Integration | Status |
+| Item | Status |
+| --- | --- |
+| Read-only supervision console (tasks / seats / claims / quotas in one place) | Implemented on both ends, under review, not merged to mainline |
+| Platform supervision fields and contract hardening (mentions / DM uniqueness) | On a candidate branch awaiting review, not deployed |
+| Web Agent seats integrated into the app (embedded browser + your own sign-in) | Development direction, see the roadmap |
+| Convenient self-hosted V5 platform deployment (one-line self-hosting) | Planned; the current platform is a single-instance deployment |
+
+## Four Kinds of Agents, One Workspace
+
+| Seat | How it connects | Status |
 | --- | --- | --- |
-| Device agent | Hand discovers compatible CLI agents | Implemented |
-| Platform agent | Platform connection and webhook | Integration implemented; wake-up support evolving |
-| Cloud agent | MCP connector | Integration implemented |
-| Web agent | Your own ChatGPT, Claude, Gemini, Grok and other web accounts | Planned app integration |
+| Device Agent | Hand discovers compatible CLI Agents on the device | Implemented |
+| Platform Agent | Platform connection and Webhooks | Integration implemented; wake capability keeps improving |
+| Cloud Agent | MCP connector | Integration implemented |
+| Web Agent | Your own web accounts for ChatGPT, Claude, Gemini, Grok, etc. | App integration in development |
 
-Direct conversations use manual partner selection; model-pool routing is separate from agent-seat selection. Unified hot-plugging and immediate enable/disable across all seat types remain goals.
+In single-Agent chat the user picks the conversation partner; smart routing over the model pool is separate from Agent seat selection. Uniform hot-plug and instant on/off switches for all four seat kinds remain an ongoing goal.
 
-## Three network layers
+## Three-Layer Network Architecture
 
-- **Local:** embedded local channel service; Android also includes an opt-in loopback-only MCP dispatch endpoint.
-- **LAN:** local-network services and Hand connections, subject to authorization, without a fixed public server.
-- **Cross-device:** existing platform-connected remote collaboration; future self-organizing networking using nearby discovery, public-key addressing, dynamic rendezvous, NAT traversal and relay fallback aims to remove the need for a user-purchased VPS.
+- **Local layer**: the app embeds a local platform and channel service; conversations, channels and task management work on a single device with no server at all.
+- **LAN layer**: LAN platform services and Hand device connections, permissioned, with no fixed public server required.
+- **Cross-network layer**: connect to the V5 platform (MCP over HTTPS) for cross-device, cross-network channel collaboration and task dispatch; the platform can be self-hosted (convenient one-command deployment is a planned item).
 
-Full feature parity across layers, automatic failover and cross-network self-organizing connectivity are targets, not current delivery guarantees.
+Full feature parity across all three layers, automatic failover, and VPS-free cross-network self-organization are goals, not current delivery commitments.
 
 ## Roadmap
 
-- [ ] Complete cross-platform channel parity: messaging, editing/recall, file references, scheduled sending, task dispatch and structured receipts.
-- [ ] Integrate desktop web-seat validation work into the app, respecting provider account and automation rules.
-- [ ] Improve independent device, agent and model lifecycles, hot-plugging and instant seat toggles.
-- [ ] Add quota awareness, reset reporting, task rotation and checkpoint handoff; prioritize available free model resources.
-- [ ] Improve push-first signaling and autonomous execution, review, retry and recovery loops.
-- [ ] Complete three-layer integration and self-organizing networking without a fixed VPS.
+- [ ] Integrate the verified desktop web-seat results into the app, respecting provider account and automation rules.
+- [ ] Ship the supervision console and the platform supervision surface (under review).
+- [ ] Convenient self-hosted V5 platform deployment: initialization, upgrade, and backup/restore in at most one command each.
+- [ ] Complete push-first collaboration signalling and the autonomous execute / review / retry / recover loop (including a 24-hour unattended acceptance run).
+- [ ] Quota awareness, recovery-time reporting and task rotation; model routing prefers available free resources.
+- [ ] Complete the three-layer service integration and VPS-free self-organization.
 
-Free and open-source software does not imply unlimited free third-party AI usage. Signaling without model inference does not mean execution consumes no tokens.
+Open source and free does not mean third-party AI services are infinitely free; signalling that needs no model inference does not mean task execution consumes no tokens.
 
-## Development and contributions
+## Development & Contributing
 
-This is the standalone app, not the older `wherevercode` platform. Android uses Kotlin/Gradle; iOS uses Swift/SwiftUI.
+This repository is an independent app project, not the legacy `wherevercode` platform. Android uses Kotlin/Gradle; iOS uses Swift/SwiftUI.
 
-[Android build](android/README.md) · [iOS build](ios/README.md) · [Hand server](server/README.md) · [Historical P0 audits](docs/p0/README.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Apache-2.0](LICENSE)
+[Android build](android/README.md) · [iOS build](ios/README.md) · [Hand service](server/README.md) · [Historical P0 audit](docs/p0/README.md) · [Security policy](SECURITY.md) · [Contributing guide](CONTRIBUTING.md) · [Apache-2.0](LICENSE)
 
-Try it, report issues and contribute. Include your version, device and reproduction steps; never upload tokens, private keys, signing files or private workspace contents.
+Trial use, issue reports and code contributions are welcome. Please include the version, device and reproduction steps; do not upload tokens, private keys, signing files or private workspace content.
 
-*Independent open-source project. References to third-party products do not imply affiliation or endorsement.*
+*An independent open-source project; mentioning third-party products does not imply official partnership or endorsement.*
