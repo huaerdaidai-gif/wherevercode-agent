@@ -30,7 +30,7 @@ Copy `config/env.example` to `config/env` (the installer does this once). The te
 The intended health endpoint is:
 
 ```
-GET /api/open/v1/health
+GET /api/open/v1/mcp/health
 ```
 
 A healthy response means the process is accepting requests and can access its configured SQLite data. The endpoint should not return credentials or database contents. Until the service implementation is added, this endpoint is not available from this scaffold.
