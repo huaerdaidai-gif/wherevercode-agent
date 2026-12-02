@@ -25,10 +25,12 @@ class PlatformSupervisorProvider(
 
         val result = transport.callTool("supervision_card", JSONObject())
         val seats = SupervisorSeatJson.parseSeats(result)
+        val deviceGroups = SupervisorSeatJson.parseDeviceGroups(result)
 
         val now = System.currentTimeMillis() / 1000.0
         SupervisorSnapshot(
             seats = seats,
+            deviceGroups = deviceGroups,
             summary = SupervisorSummary(
                 totalSeats = seats.size,
                 workingTasks = seats.count { it.currentTask?.status == "claimed" || it.displayTurnState == "running" },

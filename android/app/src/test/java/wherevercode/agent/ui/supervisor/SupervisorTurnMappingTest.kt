@@ -27,8 +27,25 @@ class SupervisorTurnMappingTest {
         assertNull(seat("claimed", "\"steps_total\":4,\"steps_done\":5").verifiedProgressPercent)
     }
 
+    @Test
+    fun `reads the confirmed nested turn and device group contract`() {
+        val root = JSONObject(
+            """{"seats":[{"seat_id":"s1","turn":{"state":"running","stage":"tests","device_id":"d1","device_name":"Hand","steps_total":2,"steps_done":1,"current_step":"test","message":"halfway","last_activity_at":100,"last_report_at":101,"stale":false,"paused":false,"online":true,"healthy":true,"agent_kind":"cli"}}],"device_groups":[{"device_id":"d1","device_name":"Hand","online":true,"healthy":true,"agent_count":2,"active_agent_count":1,"last_report_at":101,"stale":false}]}""",
+        )
+        val seat = SupervisorSeatJson.parseSeats(root).single()
+        val group = SupervisorSeatJson.parseDeviceGroups(root).single()
+        assertEquals("running", seat.displayTurnState)
+        assertEquals("d1", seat.deviceId)
+        assertEquals("test", seat.currentStep)
+        assertEquals("halfway", seat.progressMessage)
+        assertEquals(50, seat.verifiedProgressPercent)
+        assertEquals(2, group.agentCount)
+        assertEquals(1, group.activeAgentCount)
+    }
+
     private fun seat(status: String, extra: String = ""): SupervisorSeat {
-        val task = """{"task_id":"t1","status":"$status"${if (extra.isNotEmpty()) ",$extra" else ""}}"""
-        return SupervisorSeatJson.parseSeats(JSONObject("""{"seats":[{"seat_id":"s1","current_task":$task}]}""")).single()
+        val task = """{"task_id":"t1","status":"$status"}"""
+        val turn = if (extra.isEmpty()) "{}" else "{$extra}"
+        return SupervisorSeatJson.parseSeats(JSONObject("""{"seats":[{"seat_id":"s1","current_task":$task,"turn":$turn}]}""")).single()
     }
 }

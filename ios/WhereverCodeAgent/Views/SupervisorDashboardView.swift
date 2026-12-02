@@ -37,6 +37,7 @@ public final class SupervisorDashboardViewModel: ObservableObject {
     }
 
     public var seats: [SupervisorSeat] { snapshot?.seats ?? [] }
+    public var deviceGroups: [SupervisorDeviceGroup] { snapshot?.deviceGroups ?? [] }
     public var summary: SupervisorSummary { snapshot?.summary ?? .empty }
 
     public var filteredSeats: [SupervisorSeat] {
@@ -117,6 +118,13 @@ public struct SupervisorDashboardView: View {
                 Section {
                     filterRow
                         .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
+                }
+                if !viewModel.deviceGroups.isEmpty {
+                    Section("设备") {
+                        ForEach(viewModel.deviceGroups) { group in
+                            SupervisorDeviceGroupRow(group: group)
+                        }
+                    }
                 }
             }
 
@@ -243,6 +251,21 @@ public struct SupervisorSummaryView: View {
 
 // MARK: - 席位详情
 
+private struct SupervisorDeviceGroupRow: View {
+    let group: SupervisorDeviceGroup
+
+    var body: some View {
+        let online = group.online.map { $0 ? "在线" : "离线" } ?? "在线未知"
+        let health = group.healthy.map { $0 ? "健康" : "异常" } ?? "健康未知"
+        VStack(alignment: .leading, spacing: 3) {
+            Text(group.name).font(.system(size: 13, weight: .semibold))
+            Text("\(online) · \(health) · Agent \(group.agentCount) · 活动 \(group.activeAgentCount)\(group.stale ? " · 报告滞后" : "")")
+                .font(.caption)
+                .foregroundStyle(group.stale || group.online == false || group.healthy == false ? Color.red : Color.secondary)
+        }
+    }
+}
+
 public struct SupervisorSeatDetailView: View {
     public let seat: SupervisorSeat
     @ObservedObject public var viewModel: SupervisorDashboardViewModel
@@ -279,12 +302,19 @@ public struct SupervisorSeatDetailView: View {
                 if let deviceId = seat.deviceId { dataRow("设备 ID", deviceId) }
                 if let deviceName = seat.deviceName { dataRow("设备名称", deviceName) }
                 if let lastReportAt = seat.lastReportAt { dataRow("最后报告", SupervisorTime.minutesAgo(lastReportAt)) }
+                if let agentKind = seat.agentKind { dataRow("Agent 类型", agentKind) }
+                if let online = seat.turnOnline { dataRow("设备在线", online ? "在线" : "离线") }
+                if let healthy = seat.turnHealthy { dataRow("设备健康", healthy ? "健康" : "异常") }
+                if seat.turnPaused { dataRow("轮次覆盖", "已暂停") }
+                if seat.turnStale { dataRow("轮次覆盖", "报告滞后") }
                 if let percent = seat.verifiedProgressPercent,
-                   let done = seat.stepsDone ?? seat.currentTask?.stepsDone,
-                   let total = seat.stepsTotal ?? seat.currentTask?.stepsTotal {
+                   let done = seat.stepsDone,
+                   let total = seat.stepsTotal {
                     dataRow("步骤进度", "\(done)/\(total) 步 · \(percent)%")
                 }
-                dataRow("最后进度", SupervisorTime.minutesAgo(seat.currentTask?.lastProgressAt))
+                if let currentStep = seat.currentStep, !currentStep.isEmpty { dataRow("当前步骤", currentStep) }
+                dataRow("最后活动", SupervisorTime.minutesAgo(seat.turnLastActivityAt ?? seat.currentTask?.lastProgressAt))
+                if let message = seat.progressMessage, !message.isEmpty { dataRow("进度说明", message) }
                 dataRow("租约剩余", leaseText)
                 dataRow("排队数", "\(seat.queuedCount)")
             }
@@ -416,12 +446,9 @@ public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecke
     }
 
     public func loadSnapshot() async throws -> SupervisorSnapshot {
-        let transport = ChannelTransport(client: client)
-        let channels = try await transport.listChannels()
-        let channel = channels.first { $0.id == channelID } ?? channels.first { !$0.isDM }
-
         let cardResult = try await client.callTool(name: "supervision_card", arguments: [:])
         let seats = SupervisorSeat.list(from: cardResult)
+        let deviceGroups = SupervisorSeat.deviceGroups(from: cardResult)
 
         let summary = SupervisorSummary(
             totalSeats: seats.count,
@@ -430,7 +457,7 @@ public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecke
             needsDecisionTasks: seats.filter { $0.currentTask?.status == "needs_decision" }.count,
             queuedTasks: seats.reduce(0) { $0 + $1.queuedCount },
             stalledSeats: seats.filter { $0.stalled }.count)
-        return SupervisorSnapshot(seats: seats, summary: summary)
+        return SupervisorSnapshot(seats: seats, summary: summary, deviceGroups: deviceGroups)
     }
 
     public func loadTaskEvents(taskID: String) async throws -> [SupervisorTaskEvent] {

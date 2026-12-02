@@ -10,7 +10,8 @@ final class TriadFeaturesTests: XCTestCase {
                 leaseExpiresAt: nil, lastProgressAt: nil,
                 stepsTotal: stepsTotal, stepsDone: stepsDone, currentStep: currentStep)
             return SupervisorSeat(id: "s1", name: "seat", presenceState: nil,
-                                  lastActionAt: nil, currentTask: task, queuedCount: 0)
+                                  lastActionAt: nil, currentTask: task, queuedCount: 0,
+                                  stepsTotal: stepsTotal, stepsDone: stepsDone, currentStep: currentStep)
         }
 
         XCTAssertEqual(seat(status: "queued").displayTurnState, "idle")
@@ -22,6 +23,34 @@ final class TriadFeaturesTests: XCTestCase {
         XCTAssertNil(seat(status: "claimed", stepsTotal: 0, stepsDone: 0).verifiedProgressPercent)
         XCTAssertEqual(seat(status: "claimed", stepsTotal: 8, stepsDone: 5).verifiedProgressPercent, 62)
         XCTAssertNil(seat(status: "claimed", stepsTotal: 4, stepsDone: 5).verifiedProgressPercent)
+    }
+
+    func testSupervisorParsesConfirmedNestedTurnAndDeviceGroups() {
+        let payload: [String: Any] = [
+            "seats": [[
+                "seat_id": "s1",
+                "turn": [
+                    "state": "running", "stage": "tests", "device_id": "d1", "device_name": "Hand",
+                    "steps_total": 2, "steps_done": 1, "current_step": "test", "message": "halfway",
+                    "last_activity_at": 100.0, "last_report_at": 101.0, "stale": false, "paused": false,
+                    "online": true, "healthy": true, "agent_kind": "cli", "percent": 99
+                ]
+            ]],
+            "device_groups": [[
+                "device_id": "d1", "device_name": "Hand", "online": true, "healthy": true,
+                "agent_count": 2, "active_agent_count": 1, "last_report_at": 101.0, "stale": false
+            ]]
+        ]
+
+        let seat = SupervisorSeat.list(from: payload).first!
+        let group = SupervisorSeat.deviceGroups(from: payload).first!
+        XCTAssertEqual(seat.displayTurnState, "running")
+        XCTAssertEqual(seat.deviceId, "d1")
+        XCTAssertEqual(seat.currentStep, "test")
+        XCTAssertEqual(seat.progressMessage, "halfway")
+        XCTAssertEqual(seat.verifiedProgressPercent, 50) // ignores untrusted `percent: 99`
+        XCTAssertEqual(group.agentCount, 2)
+        XCTAssertEqual(group.activeAgentCount, 1)
     }
 
     // MARK: - 1. FreeProviderPresets 测试

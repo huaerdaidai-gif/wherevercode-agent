@@ -58,6 +58,7 @@ interface SupervisorDataProvider {
 /** 监督仪表盘界面状态；错误文本必须是取数调用返回的真实错误，不允许用空态掩盖。 */
 data class SupervisorUiState(
     val seats: List<SupervisorSeat> = emptyList(),
+    val deviceGroups: List<SupervisorDeviceGroup> = emptyList(),
     val summary: SupervisorSummary = SupervisorSummary(),
     val errorText: String? = null,
     val isLoading: Boolean = false,
@@ -109,7 +110,7 @@ fun SupervisorRoot(
             state = state.copy(isLoading = true)
             state = try {
                 val snapshot = provider.loadSnapshot()
-                SupervisorUiState(seats = snapshot.seats, summary = snapshot.summary)
+                SupervisorUiState(seats = snapshot.seats, deviceGroups = snapshot.deviceGroups, summary = snapshot.summary)
             } catch (e: Exception) {
                 SupervisorUiState(errorText = e.message ?: "取数失败")
             }
@@ -173,6 +174,10 @@ fun SupervisorDashboardScreen(
             Spacer(Modifier.height(10.dp))
             FilterRow(filter = filter, onSelect = { filter = it })
             Spacer(Modifier.height(10.dp))
+            state.deviceGroups.forEach { group ->
+                SupervisorDeviceGroupCard(group)
+                Spacer(Modifier.height(6.dp))
+            }
         }
 
         when {
@@ -285,6 +290,23 @@ private fun SupervisorErrorCard(errorText: String?) {
 }
 
 @Composable
+private fun SupervisorDeviceGroupCard(group: SupervisorDeviceGroup) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(group.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            val online = group.online?.let { if (it) "在线" else "离线" } ?: "在线未知"
+            val health = group.healthy?.let { if (it) "健康" else "异常" } ?: "健康未知"
+            Text(
+                "设备 · $online · $health · Agent ${group.agentCount} · 活动 ${group.activeAgentCount}" +
+                    if (group.stale) " · 报告滞后" else "",
+                fontSize = 11.sp,
+                color = if (group.stale || group.online == false || group.healthy == false) Color(0xFFD93025) else TextSecondary,
+            )
+        }
+    }
+}
+
+@Composable
 private fun SupervisorSeatCard(seat: SupervisorSeat, now: Double, onClick: () -> Unit = {}) {
     val state = seat.displayState(now)
     Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
@@ -322,6 +344,7 @@ private fun SupervisorSeatCard(seat: SupervisorSeat, now: Double, onClick: () ->
                         buildString {
                             append("轮次 · ").append(turnLabel)
                             seat.displayStage?.takeIf { it.isNotBlank() }?.let { append(" · 阶段 · ").append(it) }
+                            if (seat.turnPaused) append(" · 已暂停")
                         },
                         fontSize = 11.sp,
                         color = TextSecondary,
@@ -352,16 +375,19 @@ private fun SupervisorSeatCard(seat: SupervisorSeat, now: Double, onClick: () ->
                             Spacer(Modifier.width(6.dp))
                             Text("$done/$total 步 · $percent%", fontSize = 11.sp, color = if (seat.isStalled(now)) Color(0xFFD93025) else TextSecondary)
                         }
-                        task.currentStep?.takeIf { it.isNotBlank() }?.let { step ->
+                        seat.currentStep?.takeIf { it.isNotBlank() }?.let { step ->
                             Text("当前步骤 · $step", fontSize = 11.sp, color = TextSecondary, maxLines = 2)
                         }
                     } else {
                         Text(
-                            "阶段 · ${seat.displayStage ?: "—"} · 最后活动 ${SupervisorTime.minutesAgo(seat.lastReportAt ?: task.lastProgressAt ?: seat.lastActionAt, now)}",
+                            "阶段 · ${seat.displayStage ?: "—"} · 最后活动 ${SupervisorTime.minutesAgo(seat.turnLastActivityAt ?: task.lastProgressAt ?: seat.lastActionAt, now)}",
                             fontSize = 11.sp,
                             color = TextSecondary,
                             maxLines = 2,
                         )
+                    }
+                    seat.progressMessage?.takeIf { it.isNotBlank() }?.let { message ->
+                        Text("进度说明 · $message", fontSize = 11.sp, color = TextSecondary, maxLines = 3)
                     }
                     task.lastProgressAt?.let { progressAt ->
                         Text(

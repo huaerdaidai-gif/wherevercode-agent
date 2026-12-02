@@ -69,11 +69,11 @@ public struct SupervisorCurrentTask: Identifiable, Equatable, Sendable {
         self.claimedAt = SupervisorJson.date(dict, keys: ["claimed_at", "claimed_at_epoch"])
         self.leaseExpiresAt = SupervisorJson.date(dict, keys: ["lease_expires_at", "lease_until", "lease_expires_at_epoch"])
         self.lastProgressAt = SupervisorJson.date(dict, keys: ["last_progress_at", "progress_at", "last_progress_at_epoch"])
-        self.turnState = SupervisorJson.string(dict, keys: ["turn_state"])
-        self.stage = SupervisorJson.string(dict, keys: ["stage"])
-        self.stepsTotal = SupervisorJson.optionalInt(dict, keys: ["steps_total"])
-        self.stepsDone = SupervisorJson.optionalInt(dict, keys: ["steps_done"])
-        self.currentStep = SupervisorJson.string(dict, keys: ["current_step"])
+        self.turnState = nil
+        self.stage = nil
+        self.stepsTotal = nil
+        self.stepsDone = nil
+        self.currentStep = nil
     }
 }
 
@@ -91,25 +91,32 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
     public let lastReportAt: Date?
     public let stepsTotal: Int?
     public let stepsDone: Int?
+    public let currentStep: String?
+    public let progressMessage: String?
+    public let turnLastActivityAt: Date?
+    public let turnStale: Bool
+    public let turnPaused: Bool
+    public let turnOnline: Bool?
+    public let turnHealthy: Bool?
+    public let agentKind: String?
 
     public var verifiedProgressPercent: Int? {
-        currentTask?.verifiedProgressPercent ?? {
-            guard let stepsTotal, stepsTotal > 0, let stepsDone, (0...stepsTotal).contains(stepsDone) else { return nil }
-            return Int((100.0 * Double(stepsDone) / Double(stepsTotal)).rounded(.toNearestOrEven))
-        }()
+        guard let stepsTotal, stepsTotal > 0, let stepsDone, (0...stepsTotal).contains(stepsDone) else { return nil }
+        return Int((100.0 * Double(stepsDone) / Double(stepsTotal)).rounded(.toNearestOrEven))
     }
 
     public var displayTurnState: String? {
+        if turnStale { return "stale" }
+        if turnPaused { return "paused" }
         if let turnState, !turnState.isEmpty { return turnState }
-        if let taskTurnState = currentTask?.turnState, !taskTurnState.isEmpty { return taskTurnState }
         guard let currentTask else { return "idle" }
         if currentTask.status.lowercased() == "claimed" {
-            return (currentTask.stepsDone ?? 0) > 0 || !(currentTask.currentStep ?? "").isEmpty ? "running" : "accepted"
+            return (stepsDone ?? 0) > 0 || !(currentStep ?? "").isEmpty ? "running" : "accepted"
         }
         return SupervisorTurnMapping.fromTaskStatus(currentTask.status.lowercased())
     }
 
-    public var displayStage: String? { stage?.isEmpty == false ? stage : currentTask?.stage }
+    public var displayStage: String? { stage?.isEmpty == false ? stage : nil }
 
     public init(
         id: String,
@@ -124,7 +131,15 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         deviceName: String? = nil,
         lastReportAt: Date? = nil,
         stepsTotal: Int? = nil,
-        stepsDone: Int? = nil
+        stepsDone: Int? = nil,
+        currentStep: String? = nil,
+        progressMessage: String? = nil,
+        turnLastActivityAt: Date? = nil,
+        turnStale: Bool = false,
+        turnPaused: Bool = false,
+        turnOnline: Bool? = nil,
+        turnHealthy: Bool? = nil,
+        agentKind: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -139,6 +154,14 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         self.lastReportAt = lastReportAt
         self.stepsTotal = stepsTotal
         self.stepsDone = stepsDone
+        self.currentStep = currentStep
+        self.progressMessage = progressMessage
+        self.turnLastActivityAt = turnLastActivityAt
+        self.turnStale = turnStale
+        self.turnPaused = turnPaused
+        self.turnOnline = turnOnline
+        self.turnHealthy = turnHealthy
+        self.agentKind = agentKind
     }
 
     /// 有当前任务，且最后进度时间距当前超过 900 秒。
@@ -161,6 +184,7 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         self.name = SupervisorJson.string(dict, keys: ["seat_name", "agent_name", "name"]) ?? id
 
         let presence = SupervisorJson.object(dict, keys: ["presence"])
+        let turn = SupervisorJson.object(dict, keys: ["turn"])
         self.presenceState = SupervisorJson.string(presence, keys: ["state", "status"])
         self.lastActionAt = SupervisorJson.date(presence, keys: ["last_action_at", "last_seen", "last_action_at_epoch"])
 
@@ -170,18 +194,54 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
             self.currentTask = nil
         }
         self.queuedCount = SupervisorJson.int(dict, keys: ["queued_count", "queued"])
-        self.turnState = SupervisorJson.string(dict, keys: ["turn_state"])
-        self.stage = SupervisorJson.string(dict, keys: ["stage"])
-        self.deviceId = SupervisorJson.string(dict, keys: ["device_id"])
-        self.deviceName = SupervisorJson.string(dict, keys: ["device_name"])
-        self.lastReportAt = SupervisorJson.date(dict, keys: ["last_report_at"])
-        self.stepsTotal = SupervisorJson.optionalInt(dict, keys: ["steps_total"])
-        self.stepsDone = SupervisorJson.optionalInt(dict, keys: ["steps_done"])
+        self.turnState = SupervisorJson.string(turn, keys: ["state"])
+        self.stage = SupervisorJson.string(turn, keys: ["stage"])
+        self.deviceId = SupervisorJson.string(turn, keys: ["device_id"])
+        self.deviceName = SupervisorJson.string(turn, keys: ["device_name"])
+        self.lastReportAt = SupervisorJson.date(turn, keys: ["last_report_at"])
+        self.stepsTotal = SupervisorJson.optionalInt(turn, keys: ["steps_total"])
+        self.stepsDone = SupervisorJson.optionalInt(turn, keys: ["steps_done"])
+        self.currentStep = SupervisorJson.string(turn, keys: ["current_step"])
+        self.progressMessage = SupervisorJson.string(turn, keys: ["message"])
+        self.turnLastActivityAt = SupervisorJson.date(turn, keys: ["last_activity_at"])
+        self.turnStale = SupervisorJson.bool(turn, key: "stale") ?? false
+        self.turnPaused = SupervisorJson.bool(turn, key: "paused") ?? false
+        self.turnOnline = SupervisorJson.bool(turn, key: "online")
+        self.turnHealthy = SupervisorJson.bool(turn, key: "healthy")
+        self.agentKind = SupervisorJson.string(turn, keys: ["agent_kind"])
     }
 
     public static func list(from dict: [String: Any]) -> [SupervisorSeat] {
         guard let raw = SupervisorJson.array(dict, keys: ["seats"]) else { return [] }
         return raw.compactMap(SupervisorSeat.init(dict:))
+    }
+
+    public static func deviceGroups(from dict: [String: Any]) -> [SupervisorDeviceGroup] {
+        guard let raw = SupervisorJson.array(dict, keys: ["device_groups"]) else { return [] }
+        return raw.compactMap(SupervisorDeviceGroup.init(dict:))
+    }
+}
+
+public struct SupervisorDeviceGroup: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let online: Bool?
+    public let healthy: Bool?
+    public let agentCount: Int
+    public let activeAgentCount: Int
+    public let lastReportAt: Date?
+    public let stale: Bool
+
+    public init?(dict: [String: Any]) {
+        guard let id = SupervisorJson.string(dict, keys: ["device_id"]), !id.isEmpty else { return nil }
+        self.id = id
+        self.name = SupervisorJson.string(dict, keys: ["device_name"]) ?? id
+        self.online = SupervisorJson.bool(dict, key: "online")
+        self.healthy = SupervisorJson.bool(dict, key: "healthy")
+        self.agentCount = SupervisorJson.int(dict, keys: ["agent_count"])
+        self.activeAgentCount = SupervisorJson.int(dict, keys: ["active_agent_count"])
+        self.lastReportAt = SupervisorJson.date(dict, keys: ["last_report_at"])
+        self.stale = SupervisorJson.bool(dict, key: "stale") ?? false
     }
 }
 
@@ -212,6 +272,13 @@ enum SupervisorJson {
             if let value = dict[key] as? String, let number = Double(value) { return Int(number) }
         }
         return 0
+    }
+
+    static func bool(_ dict: [String: Any]?, key: String) -> Bool? {
+        guard let dict, let value = dict[key] else { return nil }
+        if let value = value as? Bool { return value }
+        if let value = value as? NSNumber { return value.boolValue }
+        return nil
     }
 
     static func optionalInt(_ dict: [String: Any]?, keys: [String]) -> Int? {
@@ -411,10 +478,12 @@ public struct SupervisorSummary: Equatable, Sendable {
 public struct SupervisorSnapshot: Equatable, Sendable {
     public let seats: [SupervisorSeat]
     public let summary: SupervisorSummary
+    public let deviceGroups: [SupervisorDeviceGroup]
 
-    public init(seats: [SupervisorSeat], summary: SupervisorSummary) {
+    public init(seats: [SupervisorSeat], summary: SupervisorSummary, deviceGroups: [SupervisorDeviceGroup] = []) {
         self.seats = seats
         self.summary = summary
+        self.deviceGroups = deviceGroups
     }
 }
 

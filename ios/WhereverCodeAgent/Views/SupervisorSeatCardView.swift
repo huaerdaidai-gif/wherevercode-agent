@@ -104,6 +104,8 @@ public struct SupervisorSeatCardView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
+                if seat.turnPaused { Text("已暂停").font(.caption2).foregroundStyle(.secondary) }
+                if seat.turnStale { Text("轮次报告滞后").font(.caption2).foregroundStyle(.orange) }
                 Spacer(minLength: 0)
             }
         }
@@ -117,8 +119,8 @@ public struct SupervisorSeatCardView: View {
                 .lineLimit(1)
 
             if let percent = seat.verifiedProgressPercent,
-               let done = seat.stepsDone ?? task.stepsDone,
-               let total = seat.stepsTotal ?? task.stepsTotal {
+               let done = seat.stepsDone,
+               let total = seat.stepsTotal {
                 HStack(spacing: 6) {
                     SupervisorBar(fraction: Double(percent) / 100, color: seat.stalled ? Color.red : Color.green)
                     Text("\(done)/\(total) 步 · \(percent)%")
@@ -126,17 +128,24 @@ public struct SupervisorSeatCardView: View {
                         .foregroundStyle(seat.stalled ? Color.red : .secondary)
                         .lineLimit(1)
                 }
-                if let step = task.currentStep, !step.isEmpty {
+                if let step = seat.currentStep, !step.isEmpty {
                     Text("当前步骤 · \(step)")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                 }
             } else {
-                Text("阶段 · \(seat.displayStage ?? "—") · 最后活动 \(SupervisorTime.minutesAgo(seat.lastReportAt ?? task.lastProgressAt ?? seat.lastActionAt, now: now))")
+                Text("阶段 · \(seat.displayStage ?? "—") · 最后活动 \(SupervisorTime.minutesAgo(seat.turnLastActivityAt ?? task.lastProgressAt ?? seat.lastActionAt, now: now))")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
+            }
+
+            if let message = seat.progressMessage, !message.isEmpty {
+                Text("进度说明 · \(message)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
             }
 
             if let lastProgressAt = task.lastProgressAt {
