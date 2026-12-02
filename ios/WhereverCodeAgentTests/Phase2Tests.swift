@@ -459,9 +459,9 @@ final class P0DeviceAcceptanceTests: XCTestCase {
 final class EntryRegistryTests: XCTestCase {
     func testEntryRegistryValidatesWithNoErrors() {
         XCTAssertEqual(EntryRegistry.validate(), [])
-        XCTAssertEqual(EntryRegistry.ENTRIES.count, 89)
+        XCTAssertEqual(EntryRegistry.ENTRIES.count, 90)
         let uniqueIds = Set(EntryRegistry.ENTRIES.map { $0.id })
-        XCTAssertEqual(uniqueIds.count, 89)
+        XCTAssertEqual(uniqueIds.count, 90)
     }
 
     @MainActor

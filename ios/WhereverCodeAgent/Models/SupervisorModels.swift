@@ -172,3 +172,165 @@ enum SupervisorJson {
         return nil
     }
 }
+
+// MARK: - 派生态与汇总（定稿设计：GPT 信息架构 + 图形化卡面）
+
+/// 席位在看板上的展示态。优先级：停摆 > 租约将尽 > 任务状态 > 排队 > 闲置。
+public enum SupervisorSeatState: String, Equatable, Sendable {
+    case stalled
+    case leaseExpiring
+    case working
+    case reviewing
+    case needsDecision
+    case queued
+    case idle
+
+    public var label: String {
+        switch self {
+        case .stalled: return "停摆"
+        case .leaseExpiring: return "租约将尽"
+        case .working: return "执行中"
+        case .reviewing: return "待审"
+        case .needsDecision: return "待决"
+        case .queued: return "排队"
+        case .idle: return "闲置"
+        }
+    }
+
+    /// 列表排序权重：越小越靠前（异常先行）。
+    public var sortPriority: Int {
+        switch self {
+        case .stalled: return 0
+        case .leaseExpiring: return 1
+        case .needsDecision: return 2
+        case .reviewing: return 3
+        case .working: return 4
+        case .queued: return 5
+        case .idle: return 6
+        }
+    }
+
+    /// 是否属于「异常」筛选（停摆或租约将尽）。
+    public var isAbnormal: Bool { self == .stalled || self == .leaseExpiring }
+}
+
+public extension SupervisorSeat {
+    var displayState: SupervisorSeatState {
+        if stalled { return .stalled }
+        if leaseExpiring { return .leaseExpiring }
+        guard let task = currentTask else {
+            return queuedCount > 0 ? .queued : .idle
+        }
+        switch task.status {
+        case "reviewing": return .reviewing
+        case "needs_decision": return .needsDecision
+        case "queued": return .queued
+        default: return .working
+        }
+    }
+
+    /// 进度新鲜度 0...1：最后进度距今越久越低；900 秒归零（与停摆阈值同口径）。
+    /// 这是时间新鲜度，不是任务完成百分比——平台没有百分比数据源，不许冒充。
+    var progressFreshness: Double? {
+        guard let lastProgressAt = currentTask?.lastProgressAt else { return nil }
+        let age = Date().timeIntervalSince(lastProgressAt)
+        if age <= 0 { return 1 }
+        return max(0, 1 - age / SupervisorSpec.stalledAfterSeconds)
+    }
+
+    /// 租约剩余占整个租约窗口（领取→到期）的比例 0...1；缺领取时间返回 nil。
+    var leaseFraction: Double? {
+        guard let task = currentTask,
+              let claimedAt = task.claimedAt,
+              let leaseExpiresAt = task.leaseExpiresAt else { return nil }
+        let window = leaseExpiresAt.timeIntervalSince(claimedAt)
+        guard window > 0 else { return nil }
+        let remaining = leaseExpiresAt.timeIntervalSinceNow
+        return min(1, max(0, remaining / window))
+    }
+
+    static func sortedForBoard(_ seats: [SupervisorSeat]) -> [SupervisorSeat] {
+        seats.sorted {
+            if $0.displayState.sortPriority != $1.displayState.sortPriority {
+                return $0.displayState.sortPriority < $1.displayState.sortPriority
+            }
+            return $0.name.localizedCompare($1.name) == .orderedAscending
+        }
+    }
+}
+
+/// 看板汇总：席位总数 + 按任务状态计的任务数 + 停摆席位数。
+/// 任务状态口径与平台一致：claimed=执行中、reviewing=待审、
+/// needs_decision=待决、queued=排队。
+public struct SupervisorSummary: Equatable, Sendable {
+    public let totalSeats: Int
+    public let workingTasks: Int
+    public let reviewingTasks: Int
+    public let needsDecisionTasks: Int
+    public let queuedTasks: Int
+    public let stalledSeats: Int
+
+    public init(totalSeats: Int, workingTasks: Int, reviewingTasks: Int,
+                needsDecisionTasks: Int, queuedTasks: Int, stalledSeats: Int) {
+        self.totalSeats = totalSeats
+        self.workingTasks = workingTasks
+        self.reviewingTasks = reviewingTasks
+        self.needsDecisionTasks = needsDecisionTasks
+        self.queuedTasks = queuedTasks
+        self.stalledSeats = stalledSeats
+    }
+
+    public static let empty = SupervisorSummary(
+        totalSeats: 0, workingTasks: 0, reviewingTasks: 0,
+        needsDecisionTasks: 0, queuedTasks: 0, stalledSeats: 0)
+}
+
+/// provider 一次取回的完整快照。
+public struct SupervisorSnapshot: Equatable, Sendable {
+    public let seats: [SupervisorSeat]
+    public let summary: SupervisorSummary
+
+    public init(seats: [SupervisorSeat], summary: SupervisorSummary) {
+        self.seats = seats
+        self.summary = summary
+    }
+}
+
+/// 席位详情页的任务轨迹点：优先用 get_task 的真实事件，
+/// 取不到事件时由任务字段合成（领取/最后进度/租约到期），合成点会标明。
+public struct SupervisorTaskEvent: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let label: String
+    public let at: Date?
+    public let isAlert: Bool
+    public let synthesized: Bool
+
+    public init(id: String, label: String, at: Date?, isAlert: Bool = false, synthesized: Bool = false) {
+        self.id = id
+        self.label = label
+        self.at = at
+        self.isAlert = isAlert
+        self.synthesized = synthesized
+    }
+}
+
+public extension SupervisorTime {
+    /// 倒计时文案：65 秒 -> "01:05"，3661 秒 -> "1:01:01"，过期 -> "已过期"。
+    static func countdown(_ interval: TimeInterval) -> String {
+        if interval <= 0 { return "已过期" }
+        let total = Int(interval)
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let seconds = total % 60
+        if hours > 0 { return String(format: "%d:%02d:%02d", hours, minutes, seconds) }
+        return String(format: "%02d:%02d", minutes, seconds)
+    }
+
+    /// 完整时间文案（详情页轨迹用）：MM-dd HH:mm。
+    static func dateTime(_ date: Date?) -> String {
+        guard let date else { return "—" }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm"
+        return formatter.string(from: date)
+    }
+}

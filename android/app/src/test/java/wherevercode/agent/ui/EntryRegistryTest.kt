@@ -23,8 +23,8 @@ class EntryRegistryTest {
 
     @Test
     fun `registry has exactly the de-duplicated entries`() {
-        assertEquals(89, EntryRegistry.ENTRIES.size)
-        assertEquals(89, EntryRegistry.ENTRIES.map { it.id }.distinct().size)
+        assertEquals(90, EntryRegistry.ENTRIES.size)
+        assertEquals(90, EntryRegistry.ENTRIES.map { it.id }.distinct().size)
     }
 
     @Test

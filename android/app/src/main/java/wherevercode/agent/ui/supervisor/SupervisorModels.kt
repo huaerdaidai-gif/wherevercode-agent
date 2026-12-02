@@ -116,3 +116,95 @@ object SupervisorSeatJson {
         return null
     }
 }
+
+// MARK: - 派生态与汇总（与 iOS 同口径：GPT 信息架构 + 图形化卡面）
+
+/** 席位展示态。优先级：停摆 > 租约将尽 > 待决 > 待审 > 执行中 > 排队 > 闲置。 */
+enum class SupervisorSeatState(val label: String, val sortPriority: Int) {
+    STALLED("停摆", 0),
+    LEASE_EXPIRING("租约将尽", 1),
+    NEEDS_DECISION("待决", 2),
+    REVIEWING("待审", 3),
+    WORKING("执行中", 4),
+    QUEUED("排队", 5),
+    IDLE("闲置", 6);
+
+    val isAbnormal: Boolean get() = this == STALLED || this == LEASE_EXPIRING
+}
+
+fun SupervisorSeat.displayState(now: Double): SupervisorSeatState {
+    if (isStalled(now)) return SupervisorSeatState.STALLED
+    if (isLeaseExpiring(now)) return SupervisorSeatState.LEASE_EXPIRING
+    val task = currentTask ?: return if (queuedCount > 0) SupervisorSeatState.QUEUED else SupervisorSeatState.IDLE
+    return when (task.status) {
+        "reviewing" -> SupervisorSeatState.REVIEWING
+        "needs_decision" -> SupervisorSeatState.NEEDS_DECISION
+        "queued" -> SupervisorSeatState.QUEUED
+        else -> SupervisorSeatState.WORKING
+    }
+}
+
+/** 进度新鲜度 0..1：最后进度距今越久越低，900 秒归零。不是完成百分比。 */
+fun SupervisorSeat.progressFreshness(now: Double): Double? {
+    val progressAt = currentTask?.lastProgressAt ?: return null
+    val age = now - progressAt
+    if (age <= 0) return 1.0
+    return maxOf(0.0, 1.0 - age / SupervisorSpec.STALLED_AFTER_SECONDS)
+}
+
+/** 租约剩余占整个租约窗口（领取→到期）的比例；缺领取时间返回 null。 */
+fun SupervisorSeat.leaseFraction(): Double? {
+    val task = currentTask ?: return null
+    val claimedAt = task.claimedAt ?: return null
+    val leaseExpiresAt = task.leaseExpiresAt ?: return null
+    val window = leaseExpiresAt - claimedAt
+    if (window <= 0) return null
+    val remaining = leaseExpiresAt - (System.currentTimeMillis() / 1000.0)
+    return (remaining / window).coerceIn(0.0, 1.0)
+}
+
+fun sortedForBoard(seats: List<SupervisorSeat>, now: Double): List<SupervisorSeat> =
+    seats.sortedWith(compareBy({ it.displayState(now).sortPriority }, { it.name }))
+
+/** 看板汇总：席位总数 + 按任务状态计的任务数 + 停摆席位数。 */
+data class SupervisorSummary(
+    val totalSeats: Int = 0,
+    val workingTasks: Int = 0,
+    val reviewingTasks: Int = 0,
+    val needsDecisionTasks: Int = 0,
+    val queuedTasks: Int = 0,
+    val stalledSeats: Int = 0,
+)
+
+data class SupervisorSnapshot(
+    val seats: List<SupervisorSeat>,
+    val summary: SupervisorSummary,
+)
+
+/** 席位详情页的任务轨迹点；合成点（无事件流时由任务字段生成）会标明。 */
+data class SupervisorTaskEvent(
+    val id: String,
+    val label: String,
+    val at: Double?,
+    val isAlert: Boolean = false,
+    val synthesized: Boolean = false,
+)
+
+/** 倒计时文案：65 秒 -> "01:05"，3661 秒 -> "1:01:01"，过期 -> "已过期"。 */
+fun supervisorCountdown(intervalSeconds: Double): String {
+    if (intervalSeconds <= 0) return "已过期"
+    val total = intervalSeconds.toInt()
+    val hours = total / 3600
+    val minutes = (total % 3600) / 60
+    val seconds = total % 60
+    return if (hours > 0) "%d:%02d:%02d".format(hours, minutes, seconds)
+    else "%02d:%02d".format(minutes, seconds)
+}
+
+/** 完整时间文案（详情页轨迹用）：MM-dd HH:mm。 */
+fun supervisorDateTime(seconds: Double?): String {
+    if (seconds == null || seconds <= 0.0) return "—"
+    return java.time.Instant.ofEpochSecond(seconds.toLong())
+        .atZone(java.time.ZoneId.systemDefault())
+        .format(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm"))
+}

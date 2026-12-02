@@ -117,6 +117,8 @@ public struct FlagshipRouteDestinationView: View {
         // MARK: - 三、控制 · 系统与自动化 (17 路由)
         case "dashboard":
             ControlHomeView(appState: appState, onOpenDrawer: {}, onNavigateRoute: onNavigateRoute)
+        case "supervision":
+            SupervisorScreen(appState: appState, onNavigateRoute: onNavigateRoute)
         case "settings":
             AccountSettingsView(appState: appState, chatModel: chatModel, capabilities: capabilities, onNavigateRoute: onNavigateRoute, onDismiss: {})
         case "onboarding":
@@ -7579,6 +7581,7 @@ public struct ControlHomeView: View {
     @State private var modelsCount = 0
     @State private var pendingApprovals = 0
     @State private var showWebhookNotice = false
+    @State private var supervisionBadge = "看板"
 
     public init(
         appState: AppState,
@@ -7604,20 +7607,13 @@ public struct ControlHomeView: View {
 
             ScrollView {
                 VStack(spacing: 16) {
-                    statusOverviewCard(
-                        workingCount: workingCount,
-                        queuedCount: queuedCount,
-                        attentionCount: attentionCount,
-                        pendingApprovals: pendingApprovals,
-                        agentsCount: agentsCount
-                    )
-
                     controlModulesList(
                         devicesCount: devicesCount,
                         agentsCount: agentsCount,
                         modelsCount: modelsCount,
                         queuedCount: queuedCount,
-                        pendingApprovals: pendingApprovals
+                        pendingApprovals: pendingApprovals,
+                        supervisionBadge: supervisionBadge
                     )
 
                     dashboardQuickRowsCard
@@ -7636,8 +7632,24 @@ public struct ControlHomeView: View {
                 reloadLocalRecords()
             }
         }
+        .task {
+            await loadSupervisionBadge()
+        }
         .alert("【待开发】Webhook 尚未开发", isPresented: $showWebhookNotice) {
             Button("我知道了", role: .cancel) {}
+        }
+    }
+
+    /// 监督卡徽标：进控制页时取一次真实快照（席位数 + 停摆数）；
+    /// 取不到（未配置/离线）时保持中性文案，不编数字。
+    private func loadSupervisionBadge() async {
+        guard let client = appState.makeChannelMcpClient() else { return }
+        let provider = PlatformSupervisorProvider(client: client, channelID: appState.settings.channelID)
+        if let snapshot = try? await provider.loadSnapshot() {
+            let stalled = snapshot.summary.stalledSeats
+            supervisionBadge = stalled > 0
+                ? "\(snapshot.summary.totalSeats) 席 · \(stalled) 停摆"
+                : "\(snapshot.summary.totalSeats) 席"
         }
     }
 
@@ -7754,51 +7766,16 @@ public struct ControlHomeView: View {
     }
 
     @ViewBuilder
-    private func statusOverviewCard(workingCount: Int, queuedCount: Int, attentionCount: Int, pendingApprovals: Int, agentsCount: Int) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("服务连接与运行概览")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Text(overviewHostText)
-                        .font(.system(size: 15, weight: .bold, design: .monospaced))
-                        .foregroundStyle(Color(red: 0.16, green: 0.15, blue: 0.14))
-                }
-                Spacer()
-                Button {
-                    onNavigateRoute("connections")
-                } label: {
-                    Text(appState.hasToken ? "管理连接" : "配置 Token")
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color(red: 0.93, green: 0.92, blue: 0.89), in: Capsule())
-                        .foregroundStyle(Color(red: 0.25, green: 0.24, blue: 0.22))
-                }
-            }
-
-            Divider()
-                .padding(.vertical, 2)
-
-            HStack(spacing: 20) {
-                statusStatItem("已登记 Agent", value: "\(agentsCount)")
-                statusStatItem("执行中任务", value: "\(workingCount)")
-                statusStatItem("排队/待审", value: "\(queuedCount + attentionCount)")
-                statusStatItem("待决审批", value: "\(pendingApprovals)")
-            }
-        }
-        .padding(16)
-        .background(Color.white, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16)
-                .stroke(Color(red: 0.89, green: 0.88, blue: 0.85), lineWidth: 1)
-        )
-    }
-
-    @ViewBuilder
-    private func controlModulesList(devicesCount: Int, agentsCount: Int, modelsCount: Int, queuedCount: Int, pendingApprovals: Int) -> some View {
+    private func controlModulesList(devicesCount: Int, agentsCount: Int, modelsCount: Int, queuedCount: Int, pendingApprovals: Int, supervisionBadge: String) -> some View {
         VStack(spacing: 12) {
+            controlCard(
+                title: "服务连接",
+                subtitle: overviewHostText,
+                icon: "network",
+                badge: appState.hasToken ? "已连接" : "未配置",
+                routeId: "connections"
+            )
+
             controlCard(
                 title: "设备",
                 subtitle: "添加局域网电脑、远程设备、VPS 及授权工作目录",
@@ -7813,6 +7790,14 @@ public struct ControlHomeView: View {
                 icon: "person.2.badge.gearshape",
                 badge: "\(agentsCount) 个 Agent",
                 routeId: "agents"
+            )
+
+            controlCard(
+                title: "监督",
+                subtitle: "实时查看各席 Agent 的任务状态与健康度",
+                icon: "waveform.path.ecg",
+                badge: supervisionBadge,
+                routeId: "supervision"
             )
 
             controlCard(

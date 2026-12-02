@@ -1,6 +1,6 @@
 import Foundation
 
-// MARK: - 双端对齐 89 条唯一功能入口主清单 (EntryRegistry v1.0)
+// MARK: - 双端对齐 90 条唯一功能入口主清单 (EntryRegistry v1.0)
 // 依据 2026-11-15 谷歌网盘《WhereverCode V5 双端唯一功能主清单 v1.0（2026-11-15）.docx》
 // 融合 Muse Android 89 条审计 (5d66f471) 与 AGY iOS 70 屏旗舰独立审计 (5ecff306)
 
@@ -47,7 +47,7 @@ public enum EntryRegistry {
         }
     }
 
-    /// 双端唯一事实主清单：共 89 条核心条目 (去重去重不删功能，稳定ID全局唯一)
+    /// 双端唯一事实主清单：共 90 条核心条目 (去重去重不删功能，稳定ID全局唯一)
     public static let ENTRIES: [Entry] = [
         // MARK: - 一、对话分组 (15 条)
         Entry(id: "home_dev_app", title: "开发一个 App", group: .homeSuggestion, status: .implemented, parentId: nil, todoMessage: nil, routeId: "chat"),
@@ -132,6 +132,7 @@ public enum EntryRegistry {
         Entry(id: "feature_extension_manifest", title: "扩展 Manifest 导入", group: .feature, status: .todo, parentId: "nav_mcp_plugins", todoMessage: "扩展 Manifest 导入待开发（通过 Manifest 规范导入自定义能力）", routeId: "extensions"),
         Entry(id: "feature_skills_automation", title: "技能与自动化", group: .feature, status: .todo, parentId: "nav_models_skills", todoMessage: "技能与自动化待开发（技能记忆在任务流程内，独立页尚未开发）", routeId: "skills"),
         Entry(id: "feature_events_notifications", title: "事件与通知", group: .feature, status: .todo, parentId: "nav_control", todoMessage: "事件与通知待开发（事件在控制总览内，独立页尚未开发）", routeId: "activity"),
+        Entry(id: "feature_supervision", title: "监督", group: .feature, status: .implemented, parentId: "nav_control", todoMessage: nil, routeId: "supervision"),
         Entry(id: "feature_cross_sync", title: "跨端同步", group: .feature, status: .todo, parentId: "nav_control", todoMessage: "跨端同步待开发（尚未开发）", routeId: "sync"),
         Entry(id: "feature_recovery_rollback", title: "恢复与回滚", group: .feature, status: .todo, parentId: "nav_control", todoMessage: "恢复与回滚待开发（尚未开发）", routeId: "recovery"),
         Entry(id: "feature_skill_market", title: "技能市场", group: .feature, status: .todo, parentId: "nav_models_skills", todoMessage: "技能市场待开发（尚未开发）", routeId: "skillsmarket"),

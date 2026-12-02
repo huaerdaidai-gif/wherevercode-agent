@@ -1,6 +1,9 @@
 package wherevercode.agent.ui.supervisor
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -8,28 +11,137 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/**
+ * 监督看板取数口：快照（名册+任务组合）、详情轨迹、催办。
+ * 失败必须抛真实错误，由界面原样展示，不许用空态掩盖。
+ */
+interface SupervisorDataProvider {
+    suspend fun loadSnapshot(): SupervisorSnapshot
+
+    suspend fun loadTaskEvents(taskId: String): List<SupervisorTaskEvent> = emptyList()
+
+    suspend fun nudge(seat: SupervisorSeat) {
+        throw UnsupportedOperationException("当前数据源不支持催办")
+    }
+}
 
 /** 监督仪表盘界面状态；错误文本必须是取数调用返回的真实错误，不允许用空态掩盖。 */
 data class SupervisorUiState(
     val seats: List<SupervisorSeat> = emptyList(),
+    val summary: SupervisorSummary = SupervisorSummary(),
     val errorText: String? = null,
     val isLoading: Boolean = false,
 )
 
-fun interface SupervisorDataProvider {
-    suspend fun load(): List<SupervisorSeat>
+/** 看板筛选：全部 / 异常（停摆+租约将尽）/ 执行中 / 等待（待审+待决+排队）。 */
+enum class SupervisorFilter(val label: String) {
+    ALL("全部"),
+    ABNORMAL("异常"),
+    WORKING("执行中"),
+    WAITING("等待");
+
+    fun includes(state: SupervisorSeatState): Boolean = when (this) {
+        ALL -> true
+        ABNORMAL -> state.isAbnormal
+        WORKING -> state == SupervisorSeatState.WORKING || state == SupervisorSeatState.LEASE_EXPIRING
+        WAITING -> state == SupervisorSeatState.REVIEWING ||
+            state == SupervisorSeatState.NEEDS_DECISION ||
+            state == SupervisorSeatState.QUEUED
+    }
+}
+
+/** 状态语义色（与 iOS 同一套）。 */
+fun SupervisorSeatState.color(): Color = when (this) {
+    SupervisorSeatState.STALLED -> Color(0xFFD93025)
+    SupervisorSeatState.LEASE_EXPIRING -> Color(0xFFF29900)
+    SupervisorSeatState.WORKING -> Color(0xFF1E8E3E)
+    SupervisorSeatState.REVIEWING -> Color(0xFF1A73E8)
+    SupervisorSeatState.NEEDS_DECISION -> Color(0xFFB06000)
+    SupervisorSeatState.QUEUED -> Color(0xFF9334E6)
+    SupervisorSeatState.IDLE -> Color(0xFF80868B)
+}
+
+private val TextSecondary = Color(0xFF6B6B6B)
+private val TrackColor = Color(0xFFEBE9E6)
+
+/** 监督根界面：持有刷新节奏（30 秒）与列表/详情切换。 */
+@Composable
+fun SupervisorRoot(
+    provider: SupervisorDataProvider,
+    onOpenTasks: () -> Unit,
+) {
+    var state by remember { mutableStateOf(SupervisorUiState(isLoading = true)) }
+    var selectedId by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    fun refresh() {
+        scope.launch {
+            state = state.copy(isLoading = true)
+            state = try {
+                val snapshot = provider.loadSnapshot()
+                SupervisorUiState(seats = snapshot.seats, summary = snapshot.summary)
+            } catch (e: Exception) {
+                SupervisorUiState(errorText = e.message ?: "取数失败")
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        refresh()
+        while (true) {
+            delay(30_000)
+            refresh()
+        }
+    }
+
+    val now = System.currentTimeMillis() / 1000.0
+    val selectedSeat = selectedId?.let { id -> state.seats.firstOrNull { it.id == id } }
+    if (selectedSeat != null) {
+        SupervisorSeatDetailScreen(
+            seat = selectedSeat,
+            provider = provider,
+            now = now,
+            onBack = { selectedId = null },
+            onOpenTasks = onOpenTasks,
+        )
+    } else {
+        SupervisorDashboardScreen(
+            state = state,
+            onRefresh = { refresh() },
+            now = now,
+            onSeatClick = { selectedId = it.id },
+        )
+    }
 }
 
 @Composable
@@ -37,7 +149,9 @@ fun SupervisorDashboardScreen(
     state: SupervisorUiState,
     onRefresh: () -> Unit,
     now: Double = System.currentTimeMillis() / 1000.0,
+    onSeatClick: (SupervisorSeat) -> Unit = {},
 ) {
+    var filter by remember { mutableStateOf(SupervisorFilter.ALL) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -48,26 +162,114 @@ fun SupervisorDashboardScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("席位监督")
+            Text("席位监督", fontSize = 18.sp, fontWeight = FontWeight.Bold)
             Button(onClick = onRefresh) { Text("刷新") }
         }
 
         Spacer(Modifier.height(12.dp))
 
+        if (state.errorText == null && !state.isLoading || state.seats.isNotEmpty()) {
+            SupervisorSummaryView(summary = state.summary)
+            Spacer(Modifier.height(10.dp))
+            FilterRow(filter = filter, onSelect = { filter = it })
+            Spacer(Modifier.height(10.dp))
+        }
+
         when {
-            state.isLoading -> {
+            state.isLoading && state.seats.isEmpty() -> {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                     CircularProgressIndicator()
                 }
             }
             state.errorText != null -> SupervisorErrorCard(state.errorText)
-            state.seats.isEmpty() -> Text("暂无席位数据", color = Color(0xFF6B6B6B))
-            else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(state.seats, key = { it.id }) { seat ->
-                    SupervisorSeatCard(seat = seat, now = now)
+            state.seats.isEmpty() -> Text("暂无席位数据", color = TextSecondary)
+            else -> {
+                val visible = sortedForBoard(state.seats.filter { filter.includes(it.displayState(now)) }, now)
+                if (visible.isEmpty()) {
+                    Text("该筛选下暂无席位", color = TextSecondary)
+                } else {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(visible, key = { it.id }) { seat ->
+                            SupervisorSeatCard(seat = seat, now = now, onClick = { onSeatClick(seat) })
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FilterRow(filter: SupervisorFilter, onSelect: (SupervisorFilter) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SupervisorFilter.values().forEach { option ->
+            val selected = option == filter
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (selected) Color(0xFF292524) else Color.White)
+                    .clickable { onSelect(option) }
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    option.label,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (selected) Color.White else Color(0xFF292524),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SupervisorSummaryView(summary: SupervisorSummary) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth()) {
+                SummaryStat("总席位", summary.totalSeats, Color(0xFF202124), Modifier.weight(1f))
+                SummaryStat("执行中", summary.workingTasks, SupervisorSeatState.WORKING.color(), Modifier.weight(1f))
+                SummaryStat("待审", summary.reviewingTasks, SupervisorSeatState.REVIEWING.color(), Modifier.weight(1f))
+                SummaryStat("待决", summary.needsDecisionTasks, SupervisorSeatState.NEEDS_DECISION.color(), Modifier.weight(1f))
+                SummaryStat("排队", summary.queuedTasks, SupervisorSeatState.QUEUED.color(), Modifier.weight(1f))
+                SummaryStat("停摆", summary.stalledSeats, SupervisorSeatState.STALLED.color(), Modifier.weight(1f))
+            }
+            // 任务状态分段条（按任务数占比）。
+            val parts = listOf(
+                summary.workingTasks to SupervisorSeatState.WORKING.color(),
+                summary.reviewingTasks to SupervisorSeatState.REVIEWING.color(),
+                summary.needsDecisionTasks to SupervisorSeatState.NEEDS_DECISION.color(),
+                summary.queuedTasks to SupervisorSeatState.QUEUED.color(),
+            )
+            val total = parts.sumOf { it.first }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(TrackColor),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (total > 0) {
+                    parts.filter { it.first > 0 }.forEach { (count, color) ->
+                        Box(
+                            Modifier
+                                .weight(count.toFloat())
+                                .height(6.dp)
+                                .background(color),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SummaryStat(label: String, value: Int, color: Color, modifier: Modifier = Modifier) {
+    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("$value", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = color)
+        Text(label, fontSize = 11.sp, color = TextSecondary)
     }
 }
 
@@ -83,65 +285,258 @@ private fun SupervisorErrorCard(errorText: String?) {
 }
 
 @Composable
-private fun SupervisorSeatCard(seat: SupervisorSeat, now: Double) {
-    val stalled = seat.isStalled(now)
-    val leaseExpiring = seat.isLeaseExpiring(now)
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(seat.name, modifier = Modifier.weight(1f))
-                if (!seat.presenceState.isNullOrBlank()) {
-                    Text(seat.presenceState, color = Color(0xFF6B6B6B))
+private fun SupervisorSeatCard(seat: SupervisorSeat, now: Double, onClick: () -> Unit = {}) {
+    val state = seat.displayState(now)
+    Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(12.dp)) {
+            Box(
+                Modifier
+                    .width(4.dp)
+                    .height(64.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(state.color()),
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(presenceColor(seat.presenceState)),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(seat.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(state.color().copy(alpha = 0.12f))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    ) {
+                        Text(state.label, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = state.color())
+                    }
+                }
+
+                val task = seat.currentTask
+                if (task == null) {
+                    Text(
+                        "当前无任务",
+                        fontSize = 12.sp,
+                        color = TextSecondary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFFf7f7f5))
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
+                } else {
+                    Text(task.title.ifBlank { "未命名任务" }, fontSize = 13.sp, maxLines = 1)
+                    val freshness = seat.progressFreshness(now)
+                    if (freshness != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            SupervisorBar(freshness, if (seat.isStalled(now)) Color(0xFFD93025) else Color(0xFF1E8E3E), Modifier.weight(1f))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "最后进度 ${SupervisorTime.minutesAgo(task.lastProgressAt, now)}",
+                                fontSize = 11.sp,
+                                color = if (seat.isStalled(now)) Color(0xFFD93025) else TextSecondary,
+                            )
+                        }
+                    } else {
+                        Text("进度时间未知", fontSize = 11.sp, color = TextSecondary)
+                    }
+                    if (task.leaseExpiresAt != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("租约", fontSize = 11.sp, color = TextSecondary)
+                            Spacer(Modifier.width(6.dp))
+                            SupervisorBar(
+                                seat.leaseFraction() ?: 0.0,
+                                when {
+                                    seat.isStalled(now) -> Color(0xFFD93025)
+                                    seat.isLeaseExpiring(now) -> Color(0xFFF29900)
+                                    else -> Color(0xFF1E8E3E)
+                                },
+                                Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                supervisorCountdown(task.leaseExpiresAt - now),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (seat.isLeaseExpiring(now)) Color(0xFFF29900) else TextSecondary,
+                            )
+                        }
+                    }
+                }
+
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("在场：${SupervisorTime.minutesAgo(seat.lastActionAt, now)}", fontSize = 11.sp, color = TextSecondary)
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        "排队 ${seat.queuedCount}",
+                        fontSize = 11.sp,
+                        color = TextSecondary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color(0xFFf2f0ed))
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun presenceColor(presenceState: String?): Color = when (presenceState) {
+    "online" -> Color(0xFF1E8E3E)
+    "background" -> Color(0xFFF29900)
+    else -> Color(0xFFBDC1C6)
+}
+
+/** 细条形量表：底槽 + 按比例填充。 */
+@Composable
+private fun SupervisorBar(fraction: Double, color: Color, modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .height(5.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .background(TrackColor),
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth(fraction.coerceIn(0.0, 1.0).toFloat())
+                .height(5.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(color),
+        )
+    }
+}
+
+// MARK: - 席位详情
+
+@Composable
+fun SupervisorSeatDetailScreen(
+    seat: SupervisorSeat,
+    provider: SupervisorDataProvider,
+    now: Double,
+    onBack: () -> Unit,
+    onOpenTasks: () -> Unit,
+) {
+    var events by remember(seat.id) { mutableStateOf<List<SupervisorTaskEvent>?>(null) }
+    var nudgeText by remember(seat.id) { mutableStateOf<String?>(null) }
+    var nudgeIsError by remember(seat.id) { mutableStateOf(false) }
+    var nudging by remember(seat.id) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(seat.currentTask?.id) {
+        events = try {
+            seat.currentTask?.let { provider.loadTaskEvents(it.id) } ?: emptyList()
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(onClick = onBack) { Text("‹ 返回") }
+            Spacer(Modifier.width(10.dp))
+            Text(seat.name, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        }
+
+        SupervisorSeatCard(seat = seat, now = now)
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("运行数据", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextSecondary)
+                DataRow("在场", "${seat.presenceState ?: "未知"} · ${SupervisorTime.minutesAgo(seat.lastActionAt, now)}")
+                DataRow("最后进度", SupervisorTime.minutesAgo(seat.currentTask?.lastProgressAt, now))
+                DataRow(
+                    "租约剩余",
+                    seat.currentTask?.leaseExpiresAt?.let { supervisorCountdown(it - now) } ?: "—",
+                )
+                DataRow("排队数", "${seat.queuedCount}")
+            }
+        }
+
+        if (seat.currentTask != null) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("任务轨迹", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextSecondary)
+                    val loaded = events
+                    when {
+                        loaded == null -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                            CircularProgressIndicator()
+                        }
+                        loaded.isEmpty() -> Text("暂无轨迹记录", fontSize = 12.sp, color = TextSecondary)
+                        else -> {
+                            loaded.forEach { event ->
+                                Row(verticalAlignment = Alignment.Top) {
+                                    Box(
+                                        Modifier
+                                            .padding(top = 4.dp)
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(if (event.isAlert) Color(0xFFD93025) else Color(0xFF1E8E3E)),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Column {
+                                        Text(
+                                            event.label,
+                                            fontSize = 13.sp,
+                                            color = if (event.isAlert) Color(0xFFD93025) else Color(0xFF202124),
+                                        )
+                                        Text(supervisorDateTime(event.at), fontSize = 11.sp, color = TextSecondary)
+                                    }
+                                }
+                            }
+                            if (loaded.any { it.synthesized }) {
+                                Text("平台未返回事件流，以上为任务字段记录点。", fontSize = 11.sp, color = TextSecondary)
+                            }
+                        }
+                    }
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    "在场：${SupervisorTime.minutesAgo(seat.lastActionAt, now)}",
-                    color = Color(0xFF6B6B6B),
-                )
-                if (stalled) Text("停摆", color = Color(0xFFD93025))
-                if (leaseExpiring) Text("租约将尽", color = Color(0xFFF29900))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedButton(onClick = onOpenTasks, modifier = Modifier.weight(1f)) { Text("查看任务") }
+                Button(
+                    onClick = {
+                        nudging = true
+                        scope.launch {
+                            try {
+                                provider.nudge(seat)
+                                nudgeText = "催办已发出（频道 @ 帖）。"
+                                nudgeIsError = false
+                            } catch (e: Exception) {
+                                nudgeText = e.message ?: "催办失败"
+                                nudgeIsError = true
+                            } finally {
+                                nudging = false
+                            }
+                        }
+                    },
+                    enabled = !nudging,
+                    modifier = Modifier.weight(1f),
+                ) { Text(if (nudging) "发送中…" else "催办") }
             }
-
-            TaskSection(seat = seat, now = now)
-            Text("排队 ${seat.queuedCount}", color = Color(0xFF6B6B6B))
+            nudgeText?.let {
+                Text(it, fontSize = 12.sp, color = if (nudgeIsError) Color(0xFFD93025) else TextSecondary)
+            }
         }
     }
 }
 
 @Composable
-private fun TaskSection(seat: SupervisorSeat, now: Double) {
-    val task = seat.currentTask
-    if (task == null) {
-        Text("当前无任务", color = Color(0xFF6B6B6B))
-        return
+private fun DataRow(label: String, value: String) {
+    Row(Modifier.fillMaxWidth()) {
+        Text(label, fontSize = 13.sp, color = TextSecondary)
+        Spacer(Modifier.weight(1f))
+        Text(value, fontSize = 13.sp)
     }
-
-    val status = task.status.ifBlank { "未知状态" }
-    val meta = remember(task, now) { taskMeta(task, now) }
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(task.title.ifBlank { "未命名任务" }, modifier = Modifier.weight(1f))
-            Text(status, color = Color(0xFF6B6B6B))
-        }
-        Text(meta, color = Color(0xFF6B6B6B))
-    }
-}
-
-private fun taskMeta(task: SupervisorCurrentTask, now: Double): String {
-    val parts = mutableListOf<String>()
-    SupervisorTime.minutesAgo(task.claimedAt, now).takeIf { it != "—" }
-        ?.let { parts.add("领取：$it") }
-    task.leaseExpiresAt?.let { parts.add("租约：${formatEpochSeconds(it)}") }
-    SupervisorTime.minutesAgo(task.lastProgressAt, now).takeIf { it != "—" }
-        ?.let { parts.add("进度：$it") }
-    return if (parts.isEmpty()) "任务时间信息缺失" else parts.joinToString(" · ")
-}
-
-private fun formatEpochSeconds(seconds: Double): String {
-    if (seconds <= 0.0) return "—"
-    return java.time.Instant.ofEpochSecond(seconds.toLong())
-        .atZone(java.time.ZoneId.systemDefault())
-        .format(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm"))
 }
