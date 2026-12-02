@@ -60,6 +60,48 @@ class PlatformChannelTransportTest {
         )
     }
 
+    @Test
+    fun `platform message parsing preserves structured mentions states`() {
+        val legacy = parsePlatformChannelMessage(JSONObject("""{"id":"legacy","text":"@Claude"}"""))
+        assertEquals(null, legacy.mentions)
+        assertEquals(null, legacy.mentionsInvalidReason)
+        assertEquals(false, legacy.mentionsAll)
+
+        val explicitNull = parsePlatformChannelMessage(
+            JSONObject("""{"id":"null","mentions":null}"""),
+        )
+        assertEquals(null, explicitNull.mentions)
+        assertEquals(null, explicitNull.mentionsInvalidReason)
+
+        val explicitEmpty = parsePlatformChannelMessage(
+            JSONObject("""{"id":"empty","mentions":[]}"""),
+        )
+        assertEquals(emptyList<String>(), explicitEmpty.mentions)
+
+        val targeted = parsePlatformChannelMessage(
+            JSONObject("""{"id":"targeted","mentions":["claude-web"],"mentions_all":true}"""),
+        )
+        assertEquals(listOf("claude-web"), targeted.mentions)
+        assertTrue(targeted.mentionsAll)
+
+        val invalidType = parsePlatformChannelMessage(
+            JSONObject("""{"id":"invalid","mentions":"claude-web"}"""),
+        )
+        assertEquals(null, invalidType.mentions)
+        assertEquals("expected_array", invalidType.mentionsInvalidReason)
+
+        val invalidMember = parsePlatformChannelMessage(
+            JSONObject("""{"id":"mixed","mentions":["claude-web",123]}"""),
+        )
+        assertEquals(null, invalidMember.mentions)
+        assertEquals("invalid_member_id", invalidMember.mentionsInvalidReason)
+
+        val invalidBroadcast = parsePlatformChannelMessage(
+            JSONObject("""{"id":"invalid-broadcast","mentions_all":"true"}"""),
+        )
+        assertEquals("mentions_all_expected_boolean", invalidBroadcast.mentionsInvalidReason)
+    }
+
     private fun envelope(toolJson: String): String = JSONObject().apply {
         put("jsonrpc", "2.0")
         put("id", "1")

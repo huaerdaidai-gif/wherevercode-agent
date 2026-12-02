@@ -13,7 +13,15 @@ final class WebSeatTests: XCTestCase {
     private let claude = WebSeatSite.claude
 
     private func gate(
-        sender: String, text: String, root: String? = nil, isDM: Bool = false
+        sender: String,
+        text: String,
+        root: String? = nil,
+        isDM: Bool = false,
+        mentions: [String]? = nil,
+        mentionsInvalidReason: String? = nil,
+        mentionsAll: Bool = false,
+        channelMemberIds: Set<String>? = Set(["app", "claude-web", "gpt-chat", "agy", "muse"]),
+        diagnostic: ((String) -> Void)? = nil
     ) -> Bool {
         WebSeatGate.shouldRespond(
             senderId: sender,
@@ -23,7 +31,12 @@ final class WebSeatTests: XCTestCase {
             threadRoot: root,
             isDM: isDM,
             handles: claude.mentionHandles,
-            otherHandles: claude.otherHandles())
+            otherHandles: claude.otherHandles(),
+            mentions: mentions,
+            mentionsInvalidReason: mentionsInvalidReason,
+            mentionsAll: mentionsAll,
+            channelMemberIds: channelMemberIds,
+            diagnostic: diagnostic)
     }
 
     // MARK: Gate — @whoever is @'d answers; bots never trigger
@@ -71,6 +84,49 @@ final class WebSeatTests: XCTestCase {
     func testBotThreadReplyNeverContinues() {
         XCTAssertFalse(gate(sender: "gpt-chat", text: "我补充一句", root: "root1"))
         XCTAssertFalse(gate(sender: "gemini", text: "同上", root: "root1"))
+    }
+
+    func testStructuredMentionsOverrideTextAndOwnerFallback() {
+        XCTAssertTrue(gate(sender: "gpt-chat", text: "请查一下", mentions: ["claude-web"]))
+        XCTAssertFalse(gate(sender: "app", text: "@Claude（网页版）", mentions: []))
+        XCTAssertFalse(gate(sender: "app", text: "@Claude（网页版）", mentions: ["gpt-chat"]))
+        XCTAssertTrue(gate(sender: "app", text: "@Claude（网页版）", mentions: nil))
+        XCTAssertFalse(gate(sender: "app", text: "私聊正文", isDM: true, mentions: []))
+        XCTAssertTrue(gate(sender: "app", text: "私聊正文", isDM: true, mentions: nil))
+    }
+
+    func testBroadcastMarkerAndSelfMessagePrecedence() {
+        XCTAssertTrue(gate(sender: "muse", text: "@所有人", mentions: [], mentionsAll: true))
+        XCTAssertFalse(gate(sender: "claude-web", text: "@所有人", mentions: [], mentionsAll: true))
+    }
+
+    func testMalformedAndNonMemberMentionsFailClosedWithDiagnostics() {
+        var reasons: [String] = []
+        XCTAssertFalse(gate(
+            sender: "app",
+            text: "@Claude（网页版）",
+            mentionsInvalidReason: "expected_array",
+            diagnostic: { reasons.append($0) }))
+        XCTAssertFalse(gate(
+            sender: "app",
+            text: "@Claude（网页版）",
+            mentions: ["not-a-member"],
+            channelMemberIds: ["app", "claude-web"],
+            diagnostic: { reasons.append($0) }))
+        XCTAssertEqual(reasons, [
+            "invalid_mentions:expected_array",
+            "invalid_mentions:non_member_id",
+        ])
+    }
+
+    func testStructuredMentionRequiresMemberSnapshot() {
+        var reasons: [String] = []
+        XCTAssertFalse(gate(
+            sender: "gpt-chat",
+            text: "no body mention",
+            mentions: ["claude-web"],
+            diagnostic: { reasons.append($0) }))
+        XCTAssertEqual(reasons, ["invalid_mentions:member_snapshot_unavailable"])
     }
 
     func testOwnerThreadReplyAddressedElsewhereDoesNotTrigger() {

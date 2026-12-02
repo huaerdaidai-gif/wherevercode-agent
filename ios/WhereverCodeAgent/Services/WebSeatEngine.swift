@@ -53,6 +53,7 @@ public final class WebSeatEngine: ObservableObject {
         var attempts: [String: Int] = [:]
         var softRounds: [String: Int] = [:]
         var dmChannels: Set<String> = []
+        var channelMemberIds: [String: Set<String>] = [:]
         /// Channels whose cursor was initialised (a nil cursor is
         /// a valid "nothing seen yet" state, so track this apart).
         var initializedChannels: Set<String> = []
@@ -289,6 +290,14 @@ public final class WebSeatEngine: ObservableObject {
             $0.kind == "dm" && $0.participants.contains(ownerAgentId)
                 && $0.participants.contains(seat.platformAgentId)
         }.map { $0.id })
+        runtime.channelMemberIds.removeAll(keepingCapacity: true)
+        for channel in channels {
+            let memberIds = channel.participantDetails.isEmpty
+                ? channel.participants : channel.participantDetails.map(\.id)
+            if !memberIds.isEmpty {
+                runtime.channelMemberIds[channel.id] = Set(memberIds)
+            }
+        }
         for id in seat.channelIds where !watched.contains(id) { watched.append(id) }
         for dm in runtime.dmChannels where !watched.contains(dm) { watched.append(dm) }
         for channelId in watched where !runtime.initializedChannels.contains(channelId) {
@@ -374,7 +383,15 @@ public final class WebSeatEngine: ObservableObject {
             threadRoot: root,
             isDM: isDM,
             handles: site.mentionHandles,
-            otherHandles: site.otherHandles())
+            otherHandles: site.otherHandles(),
+            mentions: message.mentions,
+            mentionsInvalidReason: message.mentionsInvalidReason,
+            mentionsAll: message.mentionsAll,
+            channelMemberIds: runtime.channelMemberIds[channelId],
+            diagnostic: { reason in
+                NSLog("WebSeatEngine: ignored doorbell channel=%@ message=%@ reason=%@",
+                      channelId, message.id, reason)
+            })
         if let root, message.agentId == ownerAgentId {
             runtime.msgRoot[message.id] = root
         }

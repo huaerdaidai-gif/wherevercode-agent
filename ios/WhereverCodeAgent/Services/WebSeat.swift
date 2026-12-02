@@ -165,9 +165,40 @@ public enum WebSeatGate {
         threadRoot: String?,
         isDM: Bool,
         handles: [String],
-        otherHandles: [String]
+        otherHandles: [String],
+        mentions: [String]? = nil,
+        mentionsInvalidReason: String? = nil,
+        mentionsAll: Bool = false,
+        channelMemberIds: Set<String>? = nil,
+        diagnostic: ((String) -> Void)? = nil
     ) -> Bool {
         if senderId == seatAgentId { return false }
+        if let mentionsInvalidReason {
+            diagnostic?("invalid_mentions:\(mentionsInvalidReason)")
+            return false
+        }
+        if let mentions {
+            if mentions.contains(where: {
+                $0.isEmpty || $0 != $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            }) {
+                diagnostic?("invalid_mentions:invalid_member_id")
+                return false
+            }
+            if !mentions.isEmpty {
+                guard let channelMemberIds else {
+                    diagnostic?("invalid_mentions:member_snapshot_unavailable")
+                    return false
+                }
+                if mentions.contains(where: { !channelMemberIds.contains($0) }) {
+                    diagnostic?("invalid_mentions:non_member_id")
+                    return false
+                }
+            }
+            // A server-authorized broadcast is explicit and independent of
+            // the individual recipient array; otherwise the array wins over text.
+            return mentionsAll || mentions.contains(seatAgentId)
+        }
+        if mentionsAll { return true }
         let mentioned = handles.contains { handle in
             if handle == "@所有人" { return text.contains(handle) }
             return containsExactHandle(text, handle: handle)
