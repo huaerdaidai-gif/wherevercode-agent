@@ -109,6 +109,7 @@ public enum FlagshipRoutes {
         .init(id: "skills", title: "技能与自动化", parent: .projects, group: "连接", p0: false),
         .init(id: "connections", title: "账号与连接", parent: .projects, group: "连接", p0: false),
         .init(id: "dashboard", title: "全局工作台", parent: .control, group: "系统", p0: true),
+        .init(id: "supervision", title: "监督", parent: .control, group: "系统", p0: false),
         .init(id: "activity", title: "事件与通知", parent: .control, group: "系统", p0: false),
         .init(id: "settings", title: "设置", parent: .control, group: "系统", p0: true),
         .init(id: "onboarding", title: "首次使用", parent: .control, group: "系统", p0: true),

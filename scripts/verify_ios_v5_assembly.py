@@ -7,18 +7,18 @@ CONTRACTS_DIR = os.path.join(BASE_DIR, "contracts")
 
 def run_checks():
     results = []
-    # Check 1: FlagshipApp.swift has 70 unique routes and 4 drawer parents
+    # Check 1: FlagshipApp.swift has 71 unique routes and 4 drawer parents
     flagship_path = os.path.join(APP_DIR, "FlagshipUI", "FlagshipApp.swift")
     with open(flagship_path, encoding="utf-8") as f:
         flagship_src = f.read()
 
     route_matches = re.findall(r'\.init\(id:\s*"([^"]+)",\s*title:\s*"([^"]+)",\s*parent:\s*\.([a-z]+),\s*group:\s*"([^"]+)",\s*p0:\s*(true|false)\)', flagship_src)
-    assert len(route_matches) == 70, f"Expected 70 routes in FlagshipApp.swift, found {len(route_matches)}"
+    assert len(route_matches) == 71, f"Expected 71 routes in FlagshipApp.swift, found {len(route_matches)}"
     route_ids = [m[0] for m in route_matches]
-    assert len(set(route_ids)) == 70, "Duplicate route_id found in FlagshipApp.swift"
-    results.append(f"[PASS] FlagshipRoutes.all 路由完整性校验：70/70 唯一路由全部在位")
+    assert len(set(route_ids)) == 71, "Duplicate route_id found in FlagshipApp.swift"
+    results.append(f"[PASS] FlagshipRoutes.all 路由完整性校验：71/71 唯一路由全部在位")
 
-    # Check 2: 4 Drawer Menus + 70 routes in 4 functional domains
+    # Check 2: 4 Drawer Menus + 71 routes in 4 functional domains
     assert "enum FlagshipDrawerMenu" in flagship_src
     menu_block = flagship_src.split("enum FlagshipDrawerMenu")[1].split("}")[0]
     menu_matches = re.findall(r'case ([a-z]+) = "([^"]+)"', menu_block)
@@ -30,9 +30,9 @@ def run_checks():
     assert set(by_parent.keys()) == {"chat", "projects", "control", "settings"}, f"Unexpected parent keys: {by_parent.keys()}"
     assert len(by_parent["chat"]) == 5
     assert len(by_parent["projects"]) == 39
-    assert len(by_parent["control"]) == 17
+    assert len(by_parent["control"]) == 18
     assert len(by_parent["settings"]) == 9
-    results.append(f"[PASS] 抽屉四主入口(对话/项目/频道/控制)严格限定与 70 屏功能领域对齐：对话(5) + 项目(39) + 控制(17) + 设置(9) = 70 屏")
+    results.append(f"[PASS] 抽屉四主入口(对话/项目/频道/控制)严格限定与 71 屏功能领域对齐：对话(5) + 项目(39) + 控制(18) + 设置(9) = 71 屏")
 
     # Check 3: Zero bottom TabView in App/ and FlagshipUI/
     with open(os.path.join(APP_DIR, "App", "WhereverCodeAgentApp.swift"), encoding="utf-8") as f:
@@ -68,13 +68,13 @@ def run_checks():
     # Check 7: Contracts parity (routes_wiring.json & route_acceptance.csv)
     with open(os.path.join(CONTRACTS_DIR, "routes_wiring.json"), encoding="utf-8") as f:
         wiring = json.load(f)
-    assert len(wiring) == 70
+    assert len(wiring) == 71
     wiring_ids = [r["id"] for r in wiring]
     assert wiring_ids == route_ids, "Order/ID mismatch between FlagshipApp.swift and contracts/routes_wiring.json"
     with open(os.path.join(CONTRACTS_DIR, "route_acceptance.csv"), encoding="utf-8-sig") as f:
         rows = list(csv.reader(f))
-    assert len(rows) == 71, f"Expected 1 header + 70 rows in route_acceptance.csv, got {len(rows)}"
-    results.append(f"[PASS] 契约矩阵对齐校验：routes_wiring.json (70项) 与 route_acceptance.csv (70行) 100% 顺序一致")
+    assert len(rows) == 72, f"Expected 1 header + 71 rows in route_acceptance.csv, got {len(rows)}"
+    results.append(f"[PASS] 契约矩阵对齐校验：routes_wiring.json (71项) 与 route_acceptance.csv (71行) 100% 顺序一致")
 
     # Check 8: No hardcoded secrets/private keys across all Swift files
     secret_regex = re.compile(r"(sk-[A-Za-z0-9_-]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|v5_[A-Za-z0-9_-]{12,})")

@@ -410,8 +410,8 @@ final class LocalChatHomeTests: XCTestCase {
     }
 
     func testFeatureIndexRetainsSeventyRoutesWithoutSecondShell() {
-        XCTAssertEqual(FlagshipRoutes.all.count, 70)
-        XCTAssertEqual(Set(FlagshipRoutes.all.map(\.id)).count, 70)
+        XCTAssertEqual(FlagshipRoutes.all.count, 71)
+        XCTAssertEqual(Set(FlagshipRoutes.all.map(\.id)).count, 71)
         var opened: AppTab?
         let capabilities = AppFlagshipCapabilities { opened = $0 }
         XCTAssertTrue(capabilities.openExistingFeature("channels"))
