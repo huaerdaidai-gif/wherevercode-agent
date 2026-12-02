@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.wherevercode.v5</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>-m</string>
+    <string>wherevercode_v5</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/opt/wherevercode-v5/server/v5</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>V5_BIND_HOST</key>
+    <string>REPLACE_WITH_BIND_HOST</string>
+    <key>V5_PORT</key>
+    <string>8765</string>
+    <key>V5_DATA_DIR</key>
+    <string>/var/lib/wherevercode-v5</string>
+    <key>V5_PLATFORM_TOKEN</key>
+    <string>REPLACE_WITH_PLATFORM_TOKEN</string>
+    <key>V5_PUBLIC_BASE_URL</key>
+    <string>https://your-domain.example.invalid</string>
+    <key>V5_DB_PATH</key>
+    <string>/var/lib/wherevercode-v5/v5.db</string>
+    <key>V5_WAKE_DB_PATH</key>
+    <string>/var/lib/wherevercode-v5/wake.db</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>Umask</key>
+  <integer>63</integer>
+  <key>StandardOutPath</key>
+  <string>/var/lib/wherevercode-v5/service.log</string>
+  <key>StandardErrorPath</key>
+  <string>/var/lib/wherevercode-v5/service-error.log</string>
+</dict>
+</plist>

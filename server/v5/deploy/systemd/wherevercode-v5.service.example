@@ -1,0 +1,22 @@
+[Unit]
+Description=WhereverCode V5 self-hosted service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=wherevercode
+Group=wherevercode
+WorkingDirectory=/opt/wherevercode-v5/server/v5
+EnvironmentFile=/opt/wherevercode-v5/server/v5/config/env
+ExecStart=/usr/bin/python3 -m wherevercode_v5
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/wherevercode-v5
+
+[Install]
+WantedBy=multi-user.target
