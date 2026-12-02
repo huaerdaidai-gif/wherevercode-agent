@@ -31,7 +31,7 @@ public struct SupervisorCurrentTask: Identifiable, Equatable, Sendable {
 
     public var verifiedProgressPercent: Int? {
         guard let stepsTotal, stepsTotal > 0, let stepsDone, (0...stepsTotal).contains(stepsDone) else { return nil }
-        return Int((100.0 * Double(stepsDone) / Double(stepsTotal)).rounded())
+        return Int((100.0 * Double(stepsDone) / Double(stepsTotal))rounded(.toNearestOrEven))
     }
 
     public init(
@@ -102,8 +102,11 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
     public var displayTurnState: String? {
         if let turnState, !turnState.isEmpty { return turnState }
         if let taskTurnState = currentTask?.turnState, !taskTurnState.isEmpty { return taskTurnState }
-        guard let status = currentTask?.status.lowercased() else { return nil }
-        return SupervisorTurnMapping.fromTaskStatus(status)
+        guard let currentTask else { return "idle" }
+        if currentTask.status.lowercased() == "claimed" {
+            return (currentTask.stepsDone ?? 0) > 0 || !(currentTask.currentStep ?? "").isEmpty ? "running" : "accepted"
+        }
+        return SupervisorTurnMapping.fromTaskStatus(currentTask.status.lowercased())
     }
 
     public var displayStage: String? { stage?.isEmpty == false ? stage : currentTask?.stage }
