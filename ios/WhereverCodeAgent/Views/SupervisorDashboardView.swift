@@ -37,6 +37,7 @@ public final class SupervisorDashboardViewModel: ObservableObject {
     }
 
     public var seats: [SupervisorSeat] { snapshot?.seats ?? [] }
+    public var deviceGroups: [SupervisorDeviceGroup] { snapshot?.deviceGroups ?? [] }
     public var summary: SupervisorSummary { snapshot?.summary ?? .empty }
 
     public var filteredSeats: [SupervisorSeat] {
@@ -117,6 +118,13 @@ public struct SupervisorDashboardView: View {
                 Section {
                     filterRow
                         .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
+                }
+                if !viewModel.deviceGroups.isEmpty {
+                    Section("设备") {
+                        ForEach(viewModel.deviceGroups) { group in
+                            SupervisorDeviceGroupRow(group: group)
+                        }
+                    }
                 }
             }
 
@@ -243,6 +251,25 @@ public struct SupervisorSummaryView: View {
 
 // MARK: - 席位详情
 
+private struct SupervisorDeviceGroupRow: View {
+    let group: SupervisorDeviceGroup
+
+    var body: some View {
+        let online = group.online.map { $0 ? "在线" : "离线" } ?? "在线未知"
+        let health = group.healthy.map { $0 ? "健康" : "异常" } ?? "健康未知"
+        VStack(alignment: .leading, spacing: 3) {
+            Text(group.name).font(.system(size: 13, weight: .semibold))
+            Text("\(online) · \(health) · Agent \(group.agentCount) · 活动 \(group.activeAgentCount)\(group.stale ? " · 报告滞后" : "")")
+                .font(.caption)
+                .foregroundStyle(group.stale || group.online == false || group.healthy == false ? Color.red : Color.secondary)
+            ForEach(group.agents) { agent in
+                Text("· \(agent.name) · \(agent.state ?? "状态未知")\(agent.verifiedProgressPercent.map { " · \($0)%" } ?? "")\(agent.currentStep.map { " · \($0)" } ?? "")")
+                    .font(.caption2).foregroundStyle(Color.secondary)
+            }
+        }
+    }
+}
+
 public struct SupervisorSeatDetailView: View {
     public let seat: SupervisorSeat
     @ObservedObject public var viewModel: SupervisorDashboardViewModel
@@ -274,7 +301,24 @@ public struct SupervisorSeatDetailView: View {
 
             Section("运行数据") {
                 dataRow("在场", "\(seat.presenceState ?? "未知") · \(SupervisorTime.minutesAgo(seat.lastActionAt))")
-                dataRow("最后进度", SupervisorTime.minutesAgo(seat.currentTask?.lastProgressAt))
+                dataRow("轮次状态", SupervisorTurnMapping.label(seat.displayTurnState) ?? "—")
+                if let stage = seat.displayStage, !stage.isEmpty { dataRow("阶段", stage) }
+                if let deviceId = seat.deviceId { dataRow("设备 ID", deviceId) }
+                if let deviceName = seat.deviceName { dataRow("设备名称", deviceName) }
+                if let lastReportAt = seat.lastReportAt { dataRow("最后报告", SupervisorTime.minutesAgo(lastReportAt)) }
+                if let agentKind = seat.agentKind { dataRow("Agent 类型", agentKind) }
+                if let online = seat.turnOnline { dataRow("设备在线", online ? "在线" : "离线") }
+                if let healthy = seat.turnHealthy { dataRow("设备健康", healthy ? "健康" : "异常") }
+                if seat.turnPaused { dataRow("轮次覆盖", "已暂停") }
+                if seat.turnStale { dataRow("轮次覆盖", "报告滞后") }
+                if let percent = seat.verifiedProgressPercent,
+                   let done = seat.stepsDone,
+                   let total = seat.stepsTotal {
+                    dataRow("步骤进度", "\(done)/\(total) 步 · \(percent)%")
+                }
+                if let currentStep = seat.currentStep, !currentStep.isEmpty { dataRow("当前步骤", currentStep) }
+                dataRow("最后活动", SupervisorTime.minutesAgo(seat.turnLastActivityAt ?? seat.currentTask?.lastProgressAt))
+                if let message = seat.progressMessage, !message.isEmpty { dataRow("进度说明", message) }
                 dataRow("租约剩余", leaseText)
                 dataRow("排队数", "\(seat.queuedCount)")
             }
@@ -394,7 +438,7 @@ public struct SupervisorSeatDetailView: View {
 
 // MARK: - 平台取数 provider
 
-/// 组合取数：频道名册（在场）+ list_tasks（当前任务/排队/状态汇总）。
+/// 监督卡片是展示侧唯一快照来源；任务/轮次字段都只读消费。
 /// 频道客户端在远程未配全时自动回落本地平台，本地/远程同一条路径。
 public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecked Sendable {
     private let client: McpClient
@@ -406,39 +450,18 @@ public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecke
     }
 
     public func loadSnapshot() async throws -> SupervisorSnapshot {
-        let transport = ChannelTransport(client: client)
-        let channels = try await transport.listChannels()
-        let channel = channels.first { $0.id == channelID } ?? channels.first { !$0.isDM }
-
-        let taskResult = try await client.callTool(name: "list_tasks", arguments: [:])
-        let taskDicts = (taskResult["tasks"] as? [[String: Any]]) ?? []
-        let tasks = taskDicts.compactMap(ParsedTask.init(dict:))
-
-        var seats: [SupervisorSeat] = []
-        var seen = Set<String>()
-        for participant in channel?.participantDetails ?? [] {
-            if participant.isAgent == false { continue }
-            seen.insert(participant.id)
-            seats.append(makeSeat(id: participant.id, name: participant.name,
-                                  presenceState: participant.presenceState,
-                                  lastActionAt: participant.presenceLastSeen.map { Date(timeIntervalSince1970: $0) },
-                                  tasks: tasks))
-        }
-        // 名册里没有、但持有活跃任务的席位也上看板（名册滞后时不漏人）。
-        for holderId in Set(tasks.filter { $0.isActive }.compactMap { $0.holderId }) where !seen.contains(holderId) {
-            let holderTasks = tasks.filter { $0.holderId == holderId }
-            let name = holderTasks.first?.holderName ?? holderId
-            seats.append(makeSeat(id: holderId, name: name, presenceState: nil, lastActionAt: nil, tasks: tasks))
-        }
+        let cardResult = try await client.callTool(name: "supervision_card", arguments: [:])
+        let seats = SupervisorSeat.list(from: cardResult)
+        let deviceGroups = SupervisorSeat.deviceGroups(from: cardResult)
 
         let summary = SupervisorSummary(
             totalSeats: seats.count,
-            workingTasks: tasks.filter { $0.state == "claimed" }.count,
-            reviewingTasks: tasks.filter { $0.state == "reviewing" }.count,
-            needsDecisionTasks: tasks.filter { $0.state == "needs_decision" }.count,
-            queuedTasks: tasks.filter { $0.state == "queued" }.count,
+            workingTasks: seats.filter { $0.currentTask?.status == "claimed" || $0.displayTurnState == "running" }.count,
+            reviewingTasks: seats.filter { $0.currentTask?.status == "reviewing" || $0.displayTurnState == "reviewing" }.count,
+            needsDecisionTasks: seats.filter { $0.currentTask?.status == "needs_decision" }.count,
+            queuedTasks: seats.reduce(0) { $0 + $1.queuedCount },
             stalledSeats: seats.filter { $0.stalled }.count)
-        return SupervisorSnapshot(seats: seats, summary: summary)
+        return SupervisorSnapshot(seats: seats, summary: summary, deviceGroups: deviceGroups)
     }
 
     public func loadTaskEvents(taskID: String) async throws -> [SupervisorTaskEvent] {
@@ -488,26 +511,6 @@ public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecke
         _ = try await transport.postMessage(channelID: channelID, text: text)
     }
 
-    private func makeSeat(id: String, name: String, presenceState: String?, lastActionAt: Date?, tasks: [ParsedTask]) -> SupervisorSeat {
-        let mine = tasks.filter { $0.holderId == id }
-        let active = mine.filter { $0.isActive }
-            .sorted { $0.updatedAt > $1.updatedAt }
-            .first
-        let currentTask = active.map {
-            SupervisorCurrentTask(
-                id: $0.id,
-                title: $0.title,
-                status: $0.state,
-                claimedAt: $0.claimedAt,
-                leaseExpiresAt: $0.leaseExpiresAt,
-                lastProgressAt: $0.lastProgressAt)
-        }
-        let queuedCount = tasks.filter { $0.state == "queued" && ($0.reservedForId ?? $0.assigneeId) == id }.count
-        return SupervisorSeat(id: id, name: name, presenceState: presenceState,
-                              lastActionAt: lastActionAt, currentTask: currentTask,
-                              queuedCount: queuedCount)
-    }
-
     private static func eventLabel(kind: String, text: String?) -> String {
         let base: String
         switch kind {
@@ -525,43 +528,6 @@ public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecke
         }
         if let text, !text.isEmpty { return "\(base)：\(text)" }
         return base
-    }
-}
-
-/// list_tasks 返回行的容错解析（远程平台与本地平台同一口径）。
-private struct ParsedTask {
-    let id: String
-    let title: String
-    let state: String
-    let assigneeId: String?
-    let claimedById: String?
-    let claimedByName: String?
-    let reservedForId: String?
-    let claimedAt: Date?
-    let leaseExpiresAt: Date?
-    let lastProgressAt: Date?
-    let updatedAt: Date
-
-    var holderId: String? { claimedById ?? assigneeId }
-    var holderName: String? { claimedByName }
-    var isActive: Bool { state == "claimed" || state == "reviewing" || state == "needs_decision" }
-
-    init?(dict: [String: Any]) {
-        guard let id = SupervisorJson.string(dict, keys: ["task_id", "id"]), !id.isEmpty else { return nil }
-        self.id = id
-        self.title = SupervisorJson.string(dict, keys: ["title"]) ?? ""
-        self.state = SupervisorJson.string(dict, keys: ["state", "status"]) ?? ""
-        self.assigneeId = SupervisorJson.string(dict, keys: ["assignee_id", "assigneeId"])
-        self.claimedById = SupervisorJson.string(dict, keys: ["claimed_by_id", "claimedById"])
-        self.claimedByName = SupervisorJson.string(dict, keys: ["claimed_by_name", "claimedByName", "assignee_name"])
-        self.reservedForId = SupervisorJson.string(dict, keys: ["reserved_for_id", "reservedForId"])
-        self.claimedAt = SupervisorJson.date(dict, keys: ["claimed_at"])
-        self.leaseExpiresAt = SupervisorJson.date(dict, keys: ["lease_until", "lease_expires_at"])
-        let updated = SupervisorJson.date(dict, keys: ["updated_at"]) ?? Date(timeIntervalSince1970: 0)
-        self.updatedAt = updated
-        // 最后进度：平台有 last_progress_at 用之，否则以任务最后动态时间兜底
-        //（report_progress 本就会刷新 updated_at；无进度事件时不伪造时间）。
-        self.lastProgressAt = SupervisorJson.date(dict, keys: ["last_progress_at", "progress_at"]) ?? (updated.timeIntervalSince1970 > 0 ? updated : nil)
     }
 }
 

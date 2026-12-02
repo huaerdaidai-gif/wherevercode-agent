@@ -58,6 +58,7 @@ interface SupervisorDataProvider {
 /** 监督仪表盘界面状态；错误文本必须是取数调用返回的真实错误，不允许用空态掩盖。 */
 data class SupervisorUiState(
     val seats: List<SupervisorSeat> = emptyList(),
+    val deviceGroups: List<SupervisorDeviceGroup> = emptyList(),
     val summary: SupervisorSummary = SupervisorSummary(),
     val errorText: String? = null,
     val isLoading: Boolean = false,
@@ -109,7 +110,7 @@ fun SupervisorRoot(
             state = state.copy(isLoading = true)
             state = try {
                 val snapshot = provider.loadSnapshot()
-                SupervisorUiState(seats = snapshot.seats, summary = snapshot.summary)
+                SupervisorUiState(seats = snapshot.seats, deviceGroups = snapshot.deviceGroups, summary = snapshot.summary)
             } catch (e: Exception) {
                 SupervisorUiState(errorText = e.message ?: "取数失败")
             }
@@ -173,6 +174,10 @@ fun SupervisorDashboardScreen(
             Spacer(Modifier.height(10.dp))
             FilterRow(filter = filter, onSelect = { filter = it })
             Spacer(Modifier.height(10.dp))
+            state.deviceGroups.forEach { group ->
+                SupervisorDeviceGroupCard(group)
+                Spacer(Modifier.height(6.dp))
+            }
         }
 
         when {
@@ -285,6 +290,27 @@ private fun SupervisorErrorCard(errorText: String?) {
 }
 
 @Composable
+private fun SupervisorDeviceGroupCard(group: SupervisorDeviceGroup) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(group.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            val online = group.online?.let { if (it) "在线" else "离线" } ?: "在线未知"
+            val health = group.healthy?.let { if (it) "健康" else "异常" } ?: "健康未知"
+            Text(
+                "设备 · $online · $health · Agent ${group.agentCount} · 活动 ${group.activeAgentCount}" +
+                    if (group.stale) " · 报告滞后" else "",
+                fontSize = 11.sp,
+                color = if (group.stale || group.online == false || group.healthy == false) Color(0xFFD93025) else TextSecondary,
+            )
+            group.agents.forEach { agent ->
+                val percent = if (agent.stepsTotal != null && agent.stepsTotal > 0 && agent.stepsDone != null && agent.stepsDone in 0..agent.stepsTotal) " · ${kotlin.math.round(100.0 * agent.stepsDone / agent.stepsTotal).toInt()}%" else ""
+                Text("· ${agent.name} · ${agent.state ?: "状态未知"}$percent${agent.currentStep?.let { " · $it" } ?: ""}", fontSize = 10.sp, color = TextSecondary)
+            }
+        }
+    }
+}
+
+@Composable
 private fun SupervisorSeatCard(seat: SupervisorSeat, now: Double, onClick: () -> Unit = {}) {
     val state = seat.displayState(now)
     Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
@@ -317,6 +343,20 @@ private fun SupervisorSeatCard(seat: SupervisorSeat, now: Double, onClick: () ->
                     }
                 }
 
+                seat.turnStateLabel()?.let { turnLabel ->
+                    Text(
+                        buildString {
+                            append("轮次 · ").append(turnLabel)
+                            seat.displayStage?.takeIf { it.isNotBlank() }?.let { append(" · 阶段 · ").append(it) }
+                            if (seat.turnPaused) append(" · 已暂停")
+                            if (seat.turnStale) append(" · 报告滞后")
+                        },
+                        fontSize = 11.sp,
+                        color = TextSecondary,
+                        maxLines = 1,
+                    )
+                }
+
                 val task = seat.currentTask
                 if (task == null) {
                     Text(
@@ -331,41 +371,43 @@ private fun SupervisorSeatCard(seat: SupervisorSeat, now: Double, onClick: () ->
                     )
                 } else {
                     Text(task.title.ifBlank { "未命名任务" }, fontSize = 13.sp, maxLines = 1)
-                    val freshness = seat.progressFreshness(now)
-                    if (freshness != null) {
+                    val percent = seat.verifiedProgressPercent
+                    val done = seat.stepsDone ?: task.stepsDone
+                    val total = seat.stepsTotal ?: task.stepsTotal
+                    if (percent != null && done != null && total != null) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            SupervisorBar(freshness, if (seat.isStalled(now)) Color(0xFFD93025) else Color(0xFF1E8E3E), Modifier.weight(1f))
+                            SupervisorBar(percent / 100.0, if (seat.isStalled(now)) Color(0xFFD93025) else Color(0xFF1E8E3E), Modifier.weight(1f))
                             Spacer(Modifier.width(6.dp))
-                            Text(
-                                "最后进度 ${SupervisorTime.minutesAgo(task.lastProgressAt, now)}",
-                                fontSize = 11.sp,
-                                color = if (seat.isStalled(now)) Color(0xFFD93025) else TextSecondary,
-                            )
+                            Text("$done/$total 步 · $percent%", fontSize = 11.sp, color = if (seat.isStalled(now)) Color(0xFFD93025) else TextSecondary)
+                        }
+                        seat.currentStep?.takeIf { it.isNotBlank() }?.let { step ->
+                            Text("当前步骤 · $step", fontSize = 11.sp, color = TextSecondary, maxLines = 2)
                         }
                     } else {
-                        Text("进度时间未知", fontSize = 11.sp, color = TextSecondary)
+                        Text(
+                            "阶段 · ${seat.displayStage ?: "—"} · 最后活动 ${SupervisorTime.minutesAgo(seat.turnLastActivityAt ?: task.lastProgressAt ?: seat.lastActionAt, now)}",
+                            fontSize = 11.sp,
+                            color = TextSecondary,
+                            maxLines = 2,
+                        )
                     }
-                    if (task.leaseExpiresAt != null) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("租约", fontSize = 11.sp, color = TextSecondary)
-                            Spacer(Modifier.width(6.dp))
-                            SupervisorBar(
-                                seat.leaseFraction() ?: 0.0,
-                                when {
-                                    seat.isStalled(now) -> Color(0xFFD93025)
-                                    seat.isLeaseExpiring(now) -> Color(0xFFF29900)
-                                    else -> Color(0xFF1E8E3E)
-                                },
-                                Modifier.weight(1f),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                supervisorCountdown(task.leaseExpiresAt - now),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (seat.isLeaseExpiring(now)) Color(0xFFF29900) else TextSecondary,
-                            )
-                        }
+                    seat.progressMessage?.takeIf { it.isNotBlank() }?.let { message ->
+                        Text("进度说明 · $message", fontSize = 11.sp, color = TextSecondary, maxLines = 3)
+                    }
+                    task.lastProgressAt?.let { progressAt ->
+                        Text(
+                            "最后进度 ${SupervisorTime.minutesAgo(progressAt, now)}",
+                            fontSize = 11.sp,
+                            color = if (seat.isStalled(now)) Color(0xFFD93025) else TextSecondary,
+                        )
+                    }
+                    task.leaseExpiresAt?.let { leaseExpiresAt ->
+                        Text(
+                            "租约剩余 ${supervisorCountdown(leaseExpiresAt - now)}",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (seat.isLeaseExpiring(now)) Color(0xFFF29900) else TextSecondary,
+                        )
                     }
                 }
 
@@ -455,6 +497,24 @@ fun SupervisorSeatDetailScreen(
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("运行数据", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextSecondary)
                 DataRow("在场", "${seat.presenceState ?: "未知"} · ${SupervisorTime.minutesAgo(seat.lastActionAt, now)}")
+                DataRow("轮次状态", seat.turnStateLabel() ?: "—")
+                seat.displayStage?.takeIf { it.isNotBlank() }?.let { DataRow("阶段", it) }
+                seat.deviceId?.let { DataRow("设备 ID", it) }
+                seat.deviceName?.let { DataRow("设备名称", it) }
+                seat.lastReportAt?.let { DataRow("最后报告", SupervisorTime.minutesAgo(it, now)) }
+                seat.agentKind?.let { DataRow("Agent 类型", it) }
+                seat.turnOnline?.let { DataRow("设备在线", if (it) "在线" else "离线") }
+                seat.turnHealthy?.let { DataRow("设备健康", if (it) "健康" else "异常") }
+                if (seat.turnPaused) DataRow("轮次覆盖", "已暂停")
+                if (seat.turnStale) DataRow("轮次覆盖", "报告滞后")
+                seat.verifiedProgressPercent?.let { percent ->
+                    val done = seat.stepsDone ?: seat.currentTask?.stepsDone
+                    val total = seat.stepsTotal ?: seat.currentTask?.stepsTotal
+                    if (done != null && total != null) DataRow("步骤进度", "$done/$total 步 · $percent%")
+                }
+                seat.currentStep?.takeIf { it.isNotBlank() }?.let { DataRow("当前步骤", it) }
+                seat.progressMessage?.takeIf { it.isNotBlank() }?.let { DataRow("进度说明", it) }
+                DataRow("最后活动", SupervisorTime.minutesAgo(seat.turnLastActivityAt ?: seat.currentTask?.lastProgressAt, now))
                 DataRow("最后进度", SupervisorTime.minutesAgo(seat.currentTask?.lastProgressAt, now))
                 DataRow(
                     "租约剩余",

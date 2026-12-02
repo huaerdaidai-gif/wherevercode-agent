@@ -19,7 +19,17 @@ data class SupervisorCurrentTask(
     val claimedAt: Double?,
     val leaseExpiresAt: Double?,
     val lastProgressAt: Double?,
-)
+    val turnState: String? = null,
+    val stage: String? = null,
+    val stepsTotal: Int? = null,
+    val stepsDone: Int? = null,
+    val currentStep: String? = null,
+) {
+    val verifiedProgressPercent: Int?
+        get() = stepsTotal?.takeIf { it > 0 }?.let { total ->
+            stepsDone?.takeIf { it in 0..total }?.let { done -> kotlin.math.round(100.0 * done / total).toInt() }
+        }
+}
 
 data class SupervisorSeat(
     val id: String,
@@ -28,16 +38,50 @@ data class SupervisorSeat(
     val lastActionAt: Double?,
     val currentTask: SupervisorCurrentTask?,
     val queuedCount: Int,
+    val turnState: String? = null,
+    val stage: String? = null,
+    val deviceId: String? = null,
+    val deviceName: String? = null,
+    val lastReportAt: Double? = null,
+    val stepsTotal: Int? = null,
+    val stepsDone: Int? = null,
+    val currentStep: String? = null,
+    val progressMessage: String? = null,
+    val turnLastActivityAt: Double? = null,
+    val turnStale: Boolean = false,
+    val turnPaused: Boolean = false,
+    val turnOnline: Boolean? = null,
+    val turnHealthy: Boolean? = null,
+    val agentKind: String? = null,
+    val turnTaskId: String? = null,
+    val cardStalled: Boolean? = null,
+    val cardLeaseExpiring: Boolean? = null,
 ) {
+    val verifiedProgressPercent: Int?
+        get() = stepsTotal?.takeIf { it > 0 }?.let { total ->
+            stepsDone?.takeIf { it in 0..total }?.let { done -> kotlin.math.round(100.0 * done / total).toInt() }
+        }
+
+    val displayTurnState: String?
+        get() = (if (turnStale) "stale" else null) ?: (if (turnPaused) "paused" else null)
+            ?: turnState?.takeIf { it.isNotBlank() }
+            ?: currentTask?.let { mapTaskStatusToTurnState(it, stepsDone, currentStep) }
+            ?: if (currentTask == null) "idle" else null
+
+    val displayStage: String?
+        get() = stage?.takeIf { it.isNotBlank() }
+
     fun isStalled(now: Double): Boolean {
+        cardStalled?.let { return it }
         val progressAt = currentTask?.lastProgressAt ?: return false
         return now - progressAt > SupervisorSpec.STALLED_AFTER_SECONDS
     }
 
     fun isLeaseExpiring(now: Double): Boolean {
+        cardLeaseExpiring?.let { return it }
         val leaseExpiresAt = currentTask?.leaseExpiresAt ?: return false
         val remaining = leaseExpiresAt - now
-        return remaining > 0 && remaining <= SupervisorSpec.LEASE_EXPIRING_BEFORE_SECONDS
+        return remaining > 0 && remaining < SupervisorSpec.LEASE_EXPIRING_BEFORE_SECONDS
     }
 }
 
@@ -52,7 +96,7 @@ object SupervisorTime {
 
 object SupervisorSeatJson {
     fun parseSeats(root: JSONObject): List<SupervisorSeat> {
-        val raw: JSONArray = root.optJSONArray("seats") ?: return emptyList()
+        val raw: JSONArray = root.optJSONArray("cards") ?: return emptyList()
         val result = mutableListOf<SupervisorSeat>()
         for (index in 0 until raw.length()) {
             val item = raw.optJSONObject(index) ?: continue
@@ -65,16 +109,82 @@ object SupervisorSeatJson {
         val id = firstString(obj, listOf("seat_id", "agent_id", "id"))
         if (id.isBlank()) return null
         val presence = obj.optJSONObject("presence")
+        val turn = obj.optJSONObject("turn") ?: JSONObject()
+        // Only compute a percentage when both counts come from the same declared snapshot object.
+        val stepSource = listOf(turn).firstOrNull {
+            firstNullableInt(it, listOf("steps_total")) != null && firstNullableInt(it, listOf("steps_done")) != null
+        }
+        val stepsTotal = stepSource?.let { firstNullableInt(it, listOf("steps_total")) }
+        val stepsDone = stepSource?.let { firstNullableInt(it, listOf("steps_done")) }
+        val currentStep = firstString(turn, listOf("current_step")).ifBlank { null }
+        val progressMessage = firstString(turn, listOf("message")).ifBlank { null }
         val task = obj.optJSONObject("current_task")?.let(::parseTask)
+        val turnOnline = turn.optBoolean("online").takeIf { turn.has("online") && !turn.isNull("online") }
         return SupervisorSeat(
             id = id,
             name = firstString(obj, listOf("seat_name", "agent_name", "name")).ifBlank { id },
-            presenceState = presence?.let { firstString(it, listOf("state", "status")) }.takeIf { !it.isNullOrBlank() },
+            presenceState = presence?.let { firstString(it, listOf("state", "status")) }
+                .takeIf { !it.isNullOrBlank() } ?: turnOnline?.let { if (it) "online" else "offline" },
             lastActionAt = presence?.let { firstDouble(it, listOf("last_action_at", "last_seen", "last_action_at_epoch")) },
             currentTask = task,
             queuedCount = firstInt(obj, listOf("queued_count", "queued")),
+            turnState = firstString(turn, listOf("state")).ifBlank { null },
+            stage = firstString(turn, listOf("stage")).ifBlank { null },
+            deviceId = firstString(turn, listOf("device_id")).ifBlank { null },
+            deviceName = firstString(turn, listOf("device_name")).ifBlank { null },
+            lastReportAt = firstDouble(turn, listOf("last_report_at")),
+            stepsTotal = stepsTotal,
+            stepsDone = stepsDone,
+            currentStep = currentStep,
+            progressMessage = progressMessage,
+            turnLastActivityAt = firstDouble(turn, listOf("last_activity_at")),
+            turnStale = turn.optBoolean("stale", false),
+            turnPaused = turn.optBoolean("paused", false),
+            turnOnline = turnOnline,
+            turnHealthy = turn.optBoolean("healthy").takeIf { turn.has("healthy") && !turn.isNull("healthy") },
+            agentKind = firstString(turn, listOf("agent_kind")).ifBlank { null },
+            turnTaskId = firstString(turn, listOf("task_id")).ifBlank { null },
+            cardStalled = obj.optBoolean("stalled").takeIf { obj.has("stalled") && !obj.isNull("stalled") },
+            cardLeaseExpiring = obj.optBoolean("lease_expiring").takeIf { obj.has("lease_expiring") && !obj.isNull("lease_expiring") },
         )
     }
+
+    fun parseDeviceGroups(root: JSONObject): List<SupervisorDeviceGroup> {
+        val raw = root.optJSONArray("device_groups") ?: return emptyList()
+        return (0 until raw.length()).mapNotNull { index ->
+            val obj = raw.optJSONObject(index) ?: return@mapNotNull null
+            val id = firstString(obj, listOf("device_id"))
+            if (id.isBlank()) return@mapNotNull null
+            SupervisorDeviceGroup(
+                id = id,
+                name = firstString(obj, listOf("device_name")).ifBlank { id },
+                online = nullableBoolean(obj, "online"),
+                healthy = nullableBoolean(obj, "healthy"),
+                agentCount = firstInt(obj, listOf("agent_count")),
+                activeAgentCount = firstInt(obj, listOf("active_agent_count")),
+                lastReportAt = firstDouble(obj, listOf("last_report_at")),
+                stale = obj.optBoolean("stale", false),
+                agents = (0 until (obj.optJSONArray("agents")?.length() ?: 0)).mapNotNull { i ->
+                    val agent = obj.optJSONArray("agents")?.optJSONObject(i) ?: return@mapNotNull null
+                    val agentId = firstString(agent, listOf("agent_id", "id"))
+                    if (agentId.isBlank()) return@mapNotNull null
+                    SupervisorDeviceAgent(
+                        agentId, firstString(agent, listOf("agent_name", "name")).ifBlank { agentId },
+                        firstString(agent, listOf("state")).ifBlank { null }, firstString(agent, listOf("stage")).ifBlank { null },
+                        firstString(agent, listOf("device_id")).ifBlank { null }, firstString(agent, listOf("device_name")).ifBlank { null },
+                        firstNullableInt(agent, listOf("steps_total")), firstNullableInt(agent, listOf("steps_done")),
+                        firstString(agent, listOf("current_step")).ifBlank { null },
+                        firstString(agent, listOf("message")).ifBlank { null }, firstDouble(agent, listOf("last_report_at")),
+                        firstDouble(agent, listOf("last_activity_at")), agent.optBoolean("stale", false), agent.optBoolean("paused", false),
+                        nullableBoolean(agent, "online"), nullableBoolean(agent, "healthy"), firstString(agent, listOf("agent_kind")).ifBlank { null },
+                        firstString(agent, listOf("task_id")).ifBlank { null })
+                },
+            )
+        }
+    }
+
+    private fun nullableBoolean(obj: JSONObject, key: String): Boolean? =
+        obj.optBoolean(key).takeIf { obj.has(key) && !obj.isNull(key) }
 
     private fun parseTask(obj: JSONObject): SupervisorCurrentTask? {
         val id = firstString(obj, listOf("task_id", "id"))
@@ -86,6 +196,11 @@ object SupervisorSeatJson {
             claimedAt = firstDouble(obj, listOf("claimed_at", "claimed_at_epoch")),
             leaseExpiresAt = firstDouble(obj, listOf("lease_expires_at", "lease_until", "lease_expires_at_epoch")),
             lastProgressAt = firstDouble(obj, listOf("last_progress_at", "progress_at", "last_progress_at_epoch")),
+            turnState = null,
+            stage = null,
+            stepsTotal = null,
+            stepsDone = null,
+            currentStep = null,
         )
     }
 
@@ -106,6 +221,13 @@ object SupervisorSeatJson {
         return 0
     }
 
+    private fun firstNullableInt(obj: JSONObject, keys: List<String>): Int? {
+        for (key in keys) {
+            if (obj.has(key) && !obj.isNull(key)) return obj.optInt(key, Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE }
+        }
+        return null
+    }
+
     private fun firstDouble(obj: JSONObject, keys: List<String>): Double? {
         for (key in keys) {
             if (obj.has(key) && !obj.isNull(key)) {
@@ -115,6 +237,67 @@ object SupervisorSeatJson {
         }
         return null
     }
+}
+
+data class SupervisorDeviceGroup(
+    val id: String,
+    val name: String,
+    val online: Boolean?,
+    val healthy: Boolean?,
+    val agentCount: Int,
+    val activeAgentCount: Int,
+    val lastReportAt: Double?,
+    val stale: Boolean,
+    val agents: List<SupervisorDeviceAgent> = emptyList(),
+)
+
+data class SupervisorDeviceAgent(
+    val id: String, val name: String, val state: String?, val stage: String?, val deviceId: String?,
+    val deviceName: String?, val stepsTotal: Int?, val stepsDone: Int?, val currentStep: String?,
+    val message: String?, val lastReportAt: Double?, val lastActivityAt: Double?,
+    val stale: Boolean, val paused: Boolean, val online: Boolean?, val healthy: Boolean?,
+    val agentKind: String?, val taskId: String?,
+) {
+    val percent: Int? get() = stepsTotal?.takeIf { it > 0 }?.let { total ->
+        stepsDone?.takeIf { it in 0..total }?.let { kotlin.math.round(100.0 * it / total).toInt() }
+    }
+}
+
+/** V5 与本地 TaskStates 到监督轮次的只读展示映射。 */
+private fun mapTaskStatusToTurnState(task: SupervisorCurrentTask, stepsDone: Int?, currentStep: String?): String? = when (task.status.lowercase()) {
+    // A queued task is not known to be dispatched to this seat. Reserve
+    // "dispatched" for explicit assignment/requeue evidence.
+    "queued" -> "idle"
+    "claimed" -> if ((stepsDone ?: task.stepsDone ?: 0) > 0 || !currentStep.isNullOrBlank() || !task.currentStep.isNullOrBlank()) "running" else "accepted"
+    "submitted" -> "review_ready"
+    "reviewing", "review" -> "reviewing"
+    "approved" -> "approved"
+    "needs_decision", "rework" -> "review_ready"
+    "done", "completed" -> "completed"
+    "cancelled" -> "cancelled"
+    "failed" -> "failed"
+    "assigned", "requeued" -> "dispatched"
+    "working" -> "running"
+    "blocked" -> "waiting_blocked"
+    else -> null
+}
+
+fun SupervisorSeat.turnStateLabel(): String? = when (displayTurnState?.lowercase()) {
+    "idle" -> "空闲"
+    "dispatched" -> "已派发"
+    "accepted" -> "已认领"
+    "preparing" -> "准备中"
+    "running" -> "执行中"
+    "waiting_blocked" -> "阻塞等待"
+    "review_ready" -> "待审核/决策"
+    "reviewing" -> "审核中"
+    "approved" -> "审核通过"
+    "completed" -> "已完成"
+    "failed" -> "失败"
+    "cancelled" -> "已取消"
+    "paused" -> "已暂停"
+    "stale" -> "报告滞后"
+    else -> displayTurnState
 }
 
 // MARK: - 派生态与汇总（与 iOS 同口径：GPT 信息架构 + 图形化卡面）
@@ -179,6 +362,7 @@ data class SupervisorSummary(
 data class SupervisorSnapshot(
     val seats: List<SupervisorSeat>,
     val summary: SupervisorSummary,
+    val deviceGroups: List<SupervisorDeviceGroup> = emptyList(),
 )
 
 /** 席位详情页的任务轨迹点；合成点（无事件流时由任务字段生成）会标明。 */

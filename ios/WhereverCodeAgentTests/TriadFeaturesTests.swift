@@ -3,6 +3,92 @@ import XCTest
 
 final class TriadFeaturesTests: XCTestCase {
 
+    func testSupervisorTurnMappingAndVerifiedProgress() {
+        func seat(status: String, stepsTotal: Int? = nil, stepsDone: Int? = nil, currentStep: String? = nil) -> SupervisorSeat {
+            let task = SupervisorCurrentTask(
+                id: "t1", title: "", status: status, claimedAt: nil,
+                leaseExpiresAt: nil, lastProgressAt: nil,
+                stepsTotal: stepsTotal, stepsDone: stepsDone, currentStep: currentStep)
+            return SupervisorSeat(id: "s1", name: "seat", presenceState: nil,
+                                  lastActionAt: nil, currentTask: task, queuedCount: 0,
+                                  stepsTotal: stepsTotal, stepsDone: stepsDone, currentStep: currentStep)
+        }
+
+        XCTAssertEqual(seat(status: "queued").displayTurnState, "idle")
+        XCTAssertEqual(seat(status: "assigned").displayTurnState, "dispatched")
+        XCTAssertEqual(seat(status: "requeued").displayTurnState, "dispatched")
+        XCTAssertEqual(seat(status: "claimed").displayTurnState, "accepted")
+        XCTAssertEqual(seat(status: "claimed", currentStep: "compile").displayTurnState, "running")
+        XCTAssertNil(seat(status: "claimed").verifiedProgressPercent)
+        XCTAssertNil(seat(status: "claimed", stepsTotal: 0, stepsDone: 0).verifiedProgressPercent)
+        XCTAssertEqual(seat(status: "claimed", stepsTotal: 8, stepsDone: 5).verifiedProgressPercent, 62)
+        XCTAssertNil(seat(status: "claimed", stepsTotal: 4, stepsDone: 5).verifiedProgressPercent)
+    }
+
+    func testSupervisorParsesConfirmedNestedTurnAndDeviceGroups() {
+        let payload: [String: Any] = [
+            "cards": [[
+                "agent_id": "s1",
+                "name": "seat",
+                "current_task": ["task_id": "t1", "title": "test", "state": "claimed", "claimed_at": 90.0, "lease_expires_at": 200.0, "last_progress_at": 99.0],
+                "queued_count": 0,
+                "stalled": false,
+                "seconds_since_progress": 1,
+                "lease_expiring": false,
+                "turn": [
+                    "state": "running", "stage": "tests", "device_id": "d1", "device_name": "Hand",
+                    "steps_total": 2, "steps_done": 1, "current_step": "test", "message": "halfway",
+                    "last_activity_at": 100.0, "last_report_at": 101.0, "stale": false, "paused": false,
+                    "online": true, "healthy": true, "agent_kind": "cli", "task_id": "t1", "percent": 99
+                ]
+            ]],
+            "device_groups": [[
+                "device_id": "d1", "device_name": "Hand", "online": true, "healthy": true,
+                "agent_count": 2, "active_agent_count": 1, "last_report_at": 101.0, "stale": false,
+                "agents": [["agent_id": "s1", "state": "running", "steps_total": 2, "steps_done": 1, "task_id": "t1"]]
+            ]]
+        ]
+
+        let seat = SupervisorSeat.list(from: payload).first!
+        let group = SupervisorSeat.deviceGroups(from: payload).first!
+        XCTAssertEqual(seat.displayTurnState, "running")
+        XCTAssertEqual(seat.deviceId, "d1")
+        XCTAssertEqual(seat.currentStep, "test")
+        XCTAssertEqual(seat.progressMessage, "halfway")
+        XCTAssertEqual(seat.verifiedProgressPercent, 50) // ignores untrusted `percent: 99`
+        XCTAssertEqual(group.agentCount, 2)
+        XCTAssertEqual(group.activeAgentCount, 1)
+        XCTAssertEqual(seat.turnTaskId, "t1")
+        XCTAssertEqual(group.agents.first?.verifiedProgressPercent, 50)
+    }
+
+    func testSupervisorUsesConfirmedNestedTurnFieldsAndMapsLocalStates() {
+        let payload: [String: Any] = [
+            "cards": [[
+                "agent_id": "s1", "steps_total": 8, "turn": [
+                    "state": "running", "stage": "tests", "device_id": "d1",
+                    "steps_done": 5, "percent": 99, "last_activity_at": 120.0,
+                    "current_step": "suite", "message": "5 of 8"
+                ]
+            ]]
+        ]
+        let seat = SupervisorSeat.list(from: payload).first!
+        XCTAssertEqual(seat.displayTurnState, "running")
+        XCTAssertEqual(seat.displayStage, "tests")
+        XCTAssertEqual(seat.deviceId, "d1")
+        XCTAssertEqual(seat.currentStep, "suite")
+        XCTAssertEqual(seat.progressMessage, "5 of 8")
+        XCTAssertNil(seat.verifiedProgressPercent) // top-level steps_total is not part of the confirmed turn contract
+        XCTAssertEqual(SupervisorTurnMapping.fromTaskStatus("BLOCKED"), "waiting_blocked")
+        XCTAssertEqual(SupervisorTurnMapping.fromTaskStatus("submitted"), "review_ready")
+        XCTAssertEqual(SupervisorTurnMapping.fromTaskStatus("done"), "completed")
+
+        let mismatchedCounts: [String: Any] = [
+            "cards": [["agent_id": "s2", "steps_total": 8, "progress": ["steps_done": 5]]]
+        ]
+        XCTAssertNil(SupervisorSeat.list(from: mismatchedCounts).first?.verifiedProgressPercent)
+    }
+
     // MARK: - 1. FreeProviderPresets 测试
     func testFreeProviderPresetsExactSixProviders() {
         let presets = FreeProviderPresets.presets
