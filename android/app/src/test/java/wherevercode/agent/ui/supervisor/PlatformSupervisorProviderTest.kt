@@ -1,0 +1,543 @@
+package wherevercode.agent.ui.supervisor
+
+import java.io.IOException
+import kotlinx.coroutines.test.runTest
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import wherevercode.agent.core.agent.PlatformChannelMcpTransport
+import wherevercode.agent.core.agent.PlatformHttpClient
+
+/**
+ * 监督 provider 契约单测（审计跟进 F-1）：
+ * 1. mock MCP client 覆盖：工具名 `supervision_card`、空参数调用、返回快照到模型的映射；
+ * 2. scope 分支：owner/coordinator 可见、Agent 拒绝的响应在 App 侧的处理；
+ * 3. 催办前置条件：无当前任务的席位不允许发送催办；
+ * 4. 阈值边界：900 秒边界不判停摆/超过判停摆，600 秒边界不告急/低于告急；
+ * 5. `device_groups` 缺失或滞后时的兜底解析。
+ */
+class PlatformSupervisorProviderTest {
+
+    private data class RecordedCall(
+        val url: String,
+        val bearerToken: String,
+        val toolName: String,
+        val arguments: JSONObject,
+    )
+
+    private class FakeMcpHttpClient(
+        private val handler: (RecordedCall) -> String,
+    ) : PlatformHttpClient {
+        val calls = mutableListOf<RecordedCall>()
+
+        override fun postJson(url: String, bearerToken: String, bodyJson: String): String {
+            val req = JSONObject(bodyJson)
+            val params = req.optJSONObject("params") ?: JSONObject()
+            val call = RecordedCall(
+                url = url,
+                bearerToken = bearerToken,
+                toolName = params.optString("name", ""),
+                arguments = params.optJSONObject("arguments") ?: JSONObject(),
+            )
+            calls += call
+            return handler(call)
+        }
+    }
+
+    private fun toolSuccessEnvelope(payload: JSONObject): String =
+        JSONObject().apply {
+            put("jsonrpc", "2.0")
+            put("id", "1")
+            put(
+                "result",
+                JSONObject().apply {
+                    put(
+                        "content",
+                        JSONArray().put(
+                            JSONObject().apply {
+                                put("type", "text")
+                                put("text", payload.toString())
+                            },
+                        ),
+                    )
+                    put("isError", false)
+                },
+            )
+        }.toString()
+
+    private fun toolErrorEnvelope(message: String): String =
+        JSONObject().apply {
+            put("jsonrpc", "2.0")
+            put("id", "1")
+            put(
+                "result",
+                JSONObject().apply {
+                    put(
+                        "content",
+                        JSONArray().put(
+                            JSONObject().apply {
+                                put("type", "text")
+                                put("text", message)
+                            },
+                        ),
+                    )
+                    put("isError", true)
+                },
+            )
+        }.toString()
+
+    private fun defaultChannelListPayload(): JSONObject = JSONObject(
+        """{"channels":[{"id":"ch-dm","name":"DM","kind":"dm"},{"id":"ch-team","name":"Team","kind":"group"}]}""",
+    )
+
+    private fun makeProvider(
+        token: String = "owner-secret-token",
+        preferredChannelId: String = "",
+        handler: (RecordedCall) -> String,
+    ): Pair<PlatformSupervisorProvider, FakeMcpHttpClient> {
+        val http = FakeMcpHttpClient(handler)
+        val transport = PlatformChannelMcpTransport(
+            tokenProvider = { token },
+            httpClient = http,
+            endpoint = "https://v5.example.test/api/open/v1/mcp",
+        )
+        return PlatformSupervisorProvider(transport, preferredChannelId) to http
+    }
+
+    // 1. mock MCP client：工具名 supervision_card、空参数调用、返回快照到模型的映射
+    @Test
+    fun `loadSnapshot calls supervision_card with empty arguments and maps snapshot`() = runTest {
+        val now = 1_800_000_000.0
+        val cardPayload = JSONObject(
+            """
+            {
+              "cards": [
+                {
+                  "agent_id": "agy",
+                  "name": "AGY",
+                  "presence": {"state": "online", "last_action_at": 1799999950},
+                  "current_task": {
+                    "task_id": "task-1",
+                    "title": "F-1 单测",
+                    "state": "claimed",
+                    "claimed_at": 1799999000,
+                    "lease_expires_at": 1800003600,
+                    "last_progress_at": 1799999900
+                  },
+                  "queued_count": 2,
+                  "stalled": false,
+                  "lease_expiring": false,
+                  "turn": {
+                    "state": "running",
+                    "stage": "tests",
+                    "device_id": "xiaomi12",
+                    "device_name": "Xiaomi 12",
+                    "steps_total": 4,
+                    "steps_done": 3,
+                    "current_step": "run unit tests",
+                    "message": "3/4 done",
+                    "last_activity_at": 1799999980,
+                    "last_report_at": 1799999990,
+                    "stale": false,
+                    "paused": false,
+                    "online": true,
+                    "healthy": true,
+                    "agent_kind": "cli",
+                    "task_id": "task-1"
+                  }
+                },
+                {
+                  "agent_id": "muse",
+                  "name": "Muse",
+                  "presence": {"state": "online", "last_action_at": 1799999990},
+                  "current_task": {
+                    "task_id": "task-2",
+                    "title": "审查",
+                    "state": "reviewing",
+                    "claimed_at": 1799998000,
+                    "lease_expires_at": 1800005000,
+                    "last_progress_at": 1799999900
+                  },
+                  "queued_count": 1,
+                  "stalled": true,
+                  "lease_expiring": false
+                },
+                {
+                  "agent_id": "codex",
+                  "name": "Mac Codex",
+                  "current_task": {
+                    "task_id": "task-3",
+                    "title": "待拍板",
+                    "state": "needs_decision",
+                    "claimed_at": 1799998500,
+                    "lease_expires_at": 1800005000,
+                    "last_progress_at": 1799999950
+                  },
+                  "queued_count": 0,
+                  "stalled": false,
+                  "lease_expiring": false
+                }
+              ],
+              "device_groups": [
+                {
+                  "device_id": "xiaomi12",
+                  "device_name": "Xiaomi 12",
+                  "online": true,
+                  "healthy": true,
+                  "agent_count": 1,
+                  "active_agent_count": 1,
+                  "last_report_at": 1799999990,
+                  "stale": false,
+                  "agents": [
+                    {
+                      "agent_id": "agy",
+                      "agent_name": "AGY",
+                      "state": "running",
+                      "stage": "tests",
+                      "device_id": "xiaomi12",
+                      "device_name": "Xiaomi 12",
+                      "steps_total": 4,
+                      "steps_done": 3,
+                      "current_step": "run unit tests",
+                      "message": "3/4 done",
+                      "last_report_at": 1799999990,
+                      "last_activity_at": 1799999980,
+                      "stale": false,
+                      "paused": false,
+                      "online": true,
+                      "healthy": true,
+                      "agent_kind": "cli",
+                      "task_id": "task-1"
+                    }
+                  ]
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+
+        val (provider, http) = makeProvider(preferredChannelId = "ch-team") { call ->
+            when (call.toolName) {
+                "agent_channel_list" -> toolSuccessEnvelope(defaultChannelListPayload())
+                "supervision_card" -> toolSuccessEnvelope(cardPayload)
+                else -> fail("Unexpected tool call: ${call.toolName}") as Nothing
+            }
+        }
+
+        val snapshot = provider.loadSnapshot()
+
+        val cardCall = http.calls.firstOrNull { it.toolName == "supervision_card" }
+        assertNotNull("Expected supervision_card tool call", cardCall)
+        assertEquals(0, cardCall!!.arguments.length())
+
+        assertEquals(3, snapshot.seats.size)
+        val agy = snapshot.seats.first { it.id == "agy" }
+        assertEquals("AGY", agy.name)
+        assertEquals("online", agy.presenceState)
+        assertEquals("task-1", agy.currentTask?.id)
+        assertEquals("F-1 单测", agy.currentTask?.title)
+        assertEquals("claimed", agy.currentTask?.status)
+        assertEquals(2, agy.queuedCount)
+        assertEquals("running", agy.displayTurnState)
+        assertEquals("tests", agy.displayStage)
+        assertEquals("xiaomi12", agy.deviceId)
+        assertEquals("Xiaomi 12", agy.deviceName)
+        assertEquals(75, agy.verifiedProgressPercent)
+        assertEquals("run unit tests", agy.currentStep)
+        assertEquals("3/4 done", agy.progressMessage)
+        assertEquals("task-1", agy.turnTaskId)
+        assertFalse(agy.isStalled(now))
+
+        assertEquals(1, snapshot.deviceGroups.size)
+        val group = snapshot.deviceGroups.single()
+        assertEquals("xiaomi12", group.id)
+        assertEquals("Xiaomi 12", group.name)
+        assertEquals(true, group.online)
+        assertEquals(true, group.healthy)
+        assertEquals(1, group.agentCount)
+        assertEquals(1, group.activeAgentCount)
+        assertFalse(group.stale)
+        assertEquals("agy", group.agents.single().id)
+        assertEquals(75, group.agents.single().percent)
+
+        assertEquals(3, snapshot.summary.totalSeats)
+        assertEquals(1, snapshot.summary.workingTasks)
+        assertEquals(1, snapshot.summary.reviewingTasks)
+        assertEquals(1, snapshot.summary.needsDecisionTasks)
+        assertEquals(3, snapshot.summary.queuedTasks)
+        assertEquals(1, snapshot.summary.stalledSeats)
+    }
+
+    // 2. scope 分支：owner/coordinator 可见、Agent 拒绝的响应在 App 侧的处理
+    @Test
+    fun `owner and coordinator scopes receive supervision snapshot while agent scope error surfaces honestly`() = runTest {
+        val visiblePayload = JSONObject(
+            """{"cards":[{"agent_id":"agy","name":"AGY","queued_count":0}],"device_groups":[]}""",
+        )
+
+        for (scopeToken in listOf("v5_owner_tok", "v5_coordinator_tok")) {
+            val (provider, _) = makeProvider(token = scopeToken) { call ->
+                when (call.toolName) {
+                    "agent_channel_list" -> toolSuccessEnvelope(defaultChannelListPayload())
+                    "supervision_card" -> toolSuccessEnvelope(visiblePayload)
+                    else -> fail("Unexpected tool: ${call.toolName}") as Nothing
+                }
+            }
+            val snap = provider.loadSnapshot()
+            assertEquals("Scope $scopeToken should see seats", 1, snap.seats.size)
+            assertEquals("agy", snap.seats.single().id)
+        }
+
+        val agentToken = "v5_agent_secret_tok"
+        val (agentProvider, http) = makeProvider(token = agentToken) { call ->
+            when (call.toolName) {
+                "agent_channel_list" -> toolSuccessEnvelope(defaultChannelListPayload())
+                "supervision_card" -> toolErrorEnvelope("请求失败：未知工具")
+                else -> fail("Unexpected tool: ${call.toolName}") as Nothing
+            }
+        }
+
+        try {
+            agentProvider.loadSnapshot()
+            fail("Agent scope rejection must throw IOException instead of returning an empty snapshot")
+        } catch (e: IOException) {
+            val msg = e.message.orEmpty()
+            assertTrue("Expected server rejection text, got: $msg", msg.contains("未知工具"))
+            assertFalse("Bearer token must never leak into error message", msg.contains(agentToken))
+        }
+        assertTrue(http.calls.any { it.toolName == "supervision_card" && it.bearerToken == agentToken })
+    }
+
+    // 3. 催办前置条件：无当前任务的席位不允许发送催办；有任务时才允许发帖
+    @Test
+    fun `nudge rejects seats without current task and never posts to channel`() = runTest {
+        val (provider, http) = makeProvider { call ->
+            when (call.toolName) {
+                "agent_channel_list" -> toolSuccessEnvelope(defaultChannelListPayload())
+                "supervision_card" -> toolSuccessEnvelope(JSONObject("""{"cards":[],"device_groups":[]}"""))
+                "agent_channel_post" -> toolSuccessEnvelope(JSONObject("""{"id":"msg-1"}"""))
+                else -> fail("Unexpected tool: ${call.toolName}") as Nothing
+            }
+        }
+        provider.loadSnapshot()
+
+        val idleSeat = SupervisorSeat(
+            id = "idle-1",
+            name = "IdleBot",
+            presenceState = "online",
+            lastActionAt = null,
+            currentTask = null,
+            queuedCount = 2,
+        )
+
+        try {
+            provider.nudge(idleSeat)
+            fail("Seat without currentTask must not be allowed to nudge")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message.orEmpty().contains("无任务"))
+        }
+        assertFalse(
+            "No agent_channel_post may be sent for a seat with no current task",
+            http.calls.any { it.toolName == "agent_channel_post" },
+        )
+
+        val busySeat = SupervisorSeat(
+            id = "busy-1",
+            name = "BusyBot",
+            presenceState = "online",
+            lastActionAt = null,
+            currentTask = SupervisorCurrentTask(
+                id = "task-99",
+                title = "修复构建",
+                status = "claimed",
+                claimedAt = 1_799_999_000.0,
+                leaseExpiresAt = System.currentTimeMillis() / 1000.0 + 1800.0,
+                lastProgressAt = System.currentTimeMillis() / 1000.0 - 120.0,
+            ),
+            queuedCount = 0,
+        )
+        provider.nudge(busySeat)
+        val postCall = http.calls.singleOrNull { it.toolName == "agent_channel_post" }
+        assertNotNull("Expected agent_channel_post for seat with currentTask", postCall)
+        assertEquals("ch-team", postCall!!.arguments.optString("channel_id"))
+        assertTrue(postCall.arguments.optString("text").contains("@BusyBot"))
+        assertTrue(postCall.arguments.optString("text").contains("修复构建"))
+    }
+
+    @Test
+    fun `nudge rejects when no channel is configured`() = runTest {
+        val (provider, http) = makeProvider { call ->
+            fail("No MCP call should be made when channel is not configured: ${call.toolName}") as Nothing
+        }
+        val busySeat = SupervisorSeat(
+            id = "busy-1",
+            name = "BusyBot",
+            presenceState = "online",
+            lastActionAt = null,
+            currentTask = SupervisorCurrentTask(
+                id = "task-1",
+                title = "测试",
+                status = "claimed",
+                claimedAt = 1_799_999_000.0,
+                leaseExpiresAt = 1_800_005_000.0,
+                lastProgressAt = 1_799_999_900.0,
+            ),
+            queuedCount = 0,
+        )
+        try {
+            provider.nudge(busySeat)
+            fail("Expected IllegalStateException when chosenChannelId is blank")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message.orEmpty().contains("未配置频道"))
+        }
+        assertTrue(http.calls.isEmpty())
+    }
+
+    // 4. 阈值边界：900 秒边界不判停摆/超过判停摆，600 秒边界不告急/低于告急
+    @Test
+    fun `threshold boundaries are strict at 900s stalled and 600s lease expiring`() {
+        val now = 1_800_000_000.0
+        assertEquals(900.0, SupervisorSpec.STALLED_AFTER_SECONDS, 0.0)
+        assertEquals(600.0, SupervisorSpec.LEASE_EXPIRING_BEFORE_SECONDS, 0.0)
+
+        fun seatWithTimes(
+            lastProgressAt: Double?,
+            leaseExpiresAt: Double?,
+            cardStalled: Boolean? = null,
+            cardLeaseExpiring: Boolean? = null,
+        ) = SupervisorSeat(
+            id = "s1",
+            name = "Seat",
+            presenceState = "online",
+            lastActionAt = now,
+            currentTask = SupervisorCurrentTask(
+                id = "t1",
+                title = "Boundary",
+                status = "claimed",
+                claimedAt = now - 2000.0,
+                leaseExpiresAt = leaseExpiresAt,
+                lastProgressAt = lastProgressAt,
+            ),
+            queuedCount = 0,
+            cardStalled = cardStalled,
+            cardLeaseExpiring = cardLeaseExpiring,
+        )
+
+        // 900 秒整：不判停摆；超过 900 秒：判停摆
+        val exact900 = seatWithTimes(lastProgressAt = now - 900.0, leaseExpiresAt = now + 3600.0)
+        val over900 = seatWithTimes(lastProgressAt = now - 901.0, leaseExpiresAt = now + 3600.0)
+        val justOver900 = seatWithTimes(lastProgressAt = now - 900.1, leaseExpiresAt = now + 3600.0)
+        assertFalse("Exactly 900s since progress must NOT be stalled", exact900.isStalled(now))
+        assertTrue("901s since progress MUST be stalled", over900.isStalled(now))
+        assertTrue("900.1s since progress MUST be stalled", justOver900.isStalled(now))
+
+        // 600 秒整：不告急；低于 600 秒（且 > 0）：告急；已过期（<= 0）：不判将尽
+        val exact600 = seatWithTimes(lastProgressAt = now - 10.0, leaseExpiresAt = now + 600.0)
+        val under600 = seatWithTimes(lastProgressAt = now - 10.0, leaseExpiresAt = now + 599.0)
+        val expiredLease = seatWithTimes(lastProgressAt = now - 10.0, leaseExpiresAt = now)
+        assertFalse("Exactly 600s lease remaining must NOT be expiring", exact600.isLeaseExpiring(now))
+        assertTrue("599s lease remaining MUST be expiring", under600.isLeaseExpiring(now))
+        assertFalse("Expired lease (<= 0s) must NOT be leaseExpiring", expiredLease.isLeaseExpiring(now))
+
+        // 服务端显式下发 stalled / lease_expiring 标记时优先生效
+        val serverFlagged = seatWithTimes(
+            lastProgressAt = now - 10.0,
+            leaseExpiresAt = now + 3600.0,
+            cardStalled = true,
+            cardLeaseExpiring = true,
+        )
+        assertTrue(serverFlagged.isStalled(now))
+        assertTrue(serverFlagged.isLeaseExpiring(now))
+    }
+
+    // 5. device_groups 缺失或滞后时的兜底解析
+    @Test
+    fun `missing or stale device_groups fall back gracefully without fabricating online state`() = runTest {
+        // 5a: 旧服务端响应完全缺失 device_groups 字段
+        val legacyPayload = JSONObject(
+            """
+            {
+              "cards": [
+                {
+                  "agent_id": "agy",
+                  "name": "AGY",
+                  "queued_count": 1
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val (legacyProvider, _) = makeProvider { call ->
+            when (call.toolName) {
+                "agent_channel_list" -> toolSuccessEnvelope(defaultChannelListPayload())
+                "supervision_card" -> toolSuccessEnvelope(legacyPayload)
+                else -> fail("Unexpected tool: ${call.toolName}") as Nothing
+            }
+        }
+        val legacySnap = legacyProvider.loadSnapshot()
+        assertTrue("Missing device_groups must fall back to empty list", legacySnap.deviceGroups.isEmpty())
+        assertEquals(1, legacySnap.seats.size)
+        assertNull("Missing presence must remain null rather than fabricating online", legacySnap.seats.single().presenceState)
+        assertEquals("idle", legacySnap.seats.single().displayTurnState)
+
+        // 5b: device_groups 滞后（stale=true）、缺可选字段、含无效条目，且 turn.stale=true
+        val stalePayload = JSONObject(
+            """
+            {
+              "cards": [
+                {
+                  "agent_id": "agy",
+                  "name": "AGY",
+                  "turn": {
+                    "state": "running",
+                    "stale": true,
+                    "device_id": "dev-stale"
+                  }
+                }
+              ],
+              "device_groups": [
+                {"device_name": "missing id should be skipped"},
+                {
+                  "device_id": "dev-stale",
+                  "stale": true,
+                  "agent_count": 1,
+                  "active_agent_count": 0,
+                  "agents": [
+                    {"name": "missing agent_id skipped"},
+                    {"agent_id": "agy", "stale": true}
+                  ]
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val (staleProvider, _) = makeProvider { call ->
+            when (call.toolName) {
+                "agent_channel_list" -> toolSuccessEnvelope(defaultChannelListPayload())
+                "supervision_card" -> toolSuccessEnvelope(stalePayload)
+                else -> fail("Unexpected tool: ${call.toolName}") as Nothing
+            }
+        }
+        val staleSnap = staleProvider.loadSnapshot()
+        assertEquals("stale", staleSnap.seats.single().displayTurnState)
+        assertEquals(1, staleSnap.deviceGroups.size)
+        val group = staleSnap.deviceGroups.single()
+        assertEquals("dev-stale", group.id)
+        assertEquals("dev-stale", group.name)
+        assertTrue(group.stale)
+        assertNull(group.online)
+        assertNull(group.healthy)
+        assertNull(group.lastReportAt)
+        assertEquals(1, group.agents.size)
+        assertEquals("agy", group.agents.single().id)
+        assertEquals("agy", group.agents.single().name)
+        assertTrue(group.agents.single().stale)
+        assertNull(group.agents.single().online)
+    }
+}
