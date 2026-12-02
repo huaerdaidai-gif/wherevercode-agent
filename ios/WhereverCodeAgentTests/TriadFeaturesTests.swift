@@ -3,6 +3,27 @@ import XCTest
 
 final class TriadFeaturesTests: XCTestCase {
 
+    func testSupervisorTurnMappingAndVerifiedProgress() {
+        func seat(status: String, stepsTotal: Int? = nil, stepsDone: Int? = nil, currentStep: String? = nil) -> SupervisorSeat {
+            let task = SupervisorCurrentTask(
+                id: "t1", title: "", status: status, claimedAt: nil,
+                leaseExpiresAt: nil, lastProgressAt: nil,
+                stepsTotal: stepsTotal, stepsDone: stepsDone, currentStep: currentStep)
+            return SupervisorSeat(id: "s1", name: "seat", presenceState: nil,
+                                  lastActionAt: nil, currentTask: task, queuedCount: 0)
+        }
+
+        XCTAssertEqual(seat(status: "queued").displayTurnState, "idle")
+        XCTAssertEqual(seat(status: "assigned").displayTurnState, "dispatched")
+        XCTAssertEqual(seat(status: "requeued").displayTurnState, "dispatched")
+        XCTAssertEqual(seat(status: "claimed").displayTurnState, "accepted")
+        XCTAssertEqual(seat(status: "claimed", currentStep: "compile").displayTurnState, "running")
+        XCTAssertNil(seat(status: "claimed").verifiedProgressPercent)
+        XCTAssertNil(seat(status: "claimed", stepsTotal: 0, stepsDone: 0).verifiedProgressPercent)
+        XCTAssertEqual(seat(status: "claimed", stepsTotal: 8, stepsDone: 5).verifiedProgressPercent, 62)
+        XCTAssertNil(seat(status: "claimed", stepsTotal: 4, stepsDone: 5).verifiedProgressPercent)
+    }
+
     // MARK: - 1. FreeProviderPresets 测试
     func testFreeProviderPresetsExactSixProviders() {
         let presets = FreeProviderPresets.presets

@@ -95,7 +95,7 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
     public var verifiedProgressPercent: Int? {
         currentTask?.verifiedProgressPercent ?? {
             guard let stepsTotal, stepsTotal > 0, let stepsDone, (0...stepsTotal).contains(stepsDone) else { return nil }
-            return Int((100.0 * Double(stepsDone) / Double(stepsTotal)).rounded())
+            return Int((100.0 * Double(stepsDone) / Double(stepsTotal)).rounded(.toNearestOrEven))
         }()
     }
 
@@ -260,7 +260,8 @@ enum SupervisorJson {
 public enum SupervisorTurnMapping {
     public static func fromTaskStatus(_ status: String) -> String? {
         switch status {
-        case "queued": return "dispatched"
+        // Queued does not prove this seat has been assigned the task.
+        case "queued": return "idle"
         case "claimed": return "accepted"
         case "submitted", "needs_decision", "rework": return "review_ready"
         case "reviewing", "review": return "reviewing"

@@ -167,7 +167,9 @@ object SupervisorSeatJson {
 
 /** V5 与本地 TaskStates 到监督轮次的只读展示映射。 */
 private fun mapTaskStatusToTurnState(task: SupervisorCurrentTask): String? = when (task.status.lowercase()) {
-    "queued" -> "dispatched"
+    // A queued task is not known to be dispatched to this seat. Reserve
+    // "dispatched" for explicit assignment/requeue evidence.
+    "queued" -> "idle"
     "claimed" -> if ((task.stepsDone ?: 0) > 0 || !task.currentStep.isNullOrBlank()) "running" else "accepted"
     "submitted" -> "review_ready"
     "reviewing", "review" -> "reviewing"
