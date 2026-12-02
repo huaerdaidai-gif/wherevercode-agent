@@ -53,6 +53,8 @@ data class SupervisorSeat(
     val turnOnline: Boolean? = null,
     val turnHealthy: Boolean? = null,
     val agentKind: String? = null,
+    val cardStalled: Boolean? = null,
+    val cardLeaseExpiring: Boolean? = null,
 ) {
     val verifiedProgressPercent: Int?
         get() = stepsTotal?.takeIf { it > 0 }?.let { total ->
@@ -69,11 +71,13 @@ data class SupervisorSeat(
         get() = stage?.takeIf { it.isNotBlank() }
 
     fun isStalled(now: Double): Boolean {
+        cardStalled?.let { return it }
         val progressAt = currentTask?.lastProgressAt ?: return false
         return now - progressAt > SupervisorSpec.STALLED_AFTER_SECONDS
     }
 
     fun isLeaseExpiring(now: Double): Boolean {
+        cardLeaseExpiring?.let { return it }
         val leaseExpiresAt = currentTask?.leaseExpiresAt ?: return false
         val remaining = leaseExpiresAt - now
         return remaining > 0 && remaining < SupervisorSpec.LEASE_EXPIRING_BEFORE_SECONDS
@@ -91,7 +95,7 @@ object SupervisorTime {
 
 object SupervisorSeatJson {
     fun parseSeats(root: JSONObject): List<SupervisorSeat> {
-        val raw: JSONArray = root.optJSONArray("seats") ?: return emptyList()
+        val raw: JSONArray = root.optJSONArray("cards") ?: return emptyList()
         val result = mutableListOf<SupervisorSeat>()
         for (index in 0 until raw.length()) {
             val item = raw.optJSONObject(index) ?: continue
@@ -106,10 +110,12 @@ object SupervisorSeatJson {
         val presence = obj.optJSONObject("presence")
         val turn = obj.optJSONObject("turn") ?: JSONObject()
         val task = obj.optJSONObject("current_task")?.let(::parseTask)
+        val turnOnline = turn.optBoolean("online").takeIf { turn.has("online") && !turn.isNull("online") }
         return SupervisorSeat(
             id = id,
             name = firstString(obj, listOf("seat_name", "agent_name", "name")).ifBlank { id },
-            presenceState = presence?.let { firstString(it, listOf("state", "status")) }.takeIf { !it.isNullOrBlank() },
+            presenceState = presence?.let { firstString(it, listOf("state", "status")) }
+                .takeIf { !it.isNullOrBlank() } ?: turnOnline?.let { if (it) "online" else "offline" },
             lastActionAt = presence?.let { firstDouble(it, listOf("last_action_at", "last_seen", "last_action_at_epoch")) },
             currentTask = task,
             queuedCount = firstInt(obj, listOf("queued_count", "queued")),
@@ -125,9 +131,11 @@ object SupervisorSeatJson {
             turnLastActivityAt = firstDouble(turn, listOf("last_activity_at")),
             turnStale = turn.optBoolean("stale", false),
             turnPaused = turn.optBoolean("paused", false),
-            turnOnline = turn.optBoolean("online").takeIf { turn.has("online") && !turn.isNull("online") },
+            turnOnline = turnOnline,
             turnHealthy = turn.optBoolean("healthy").takeIf { turn.has("healthy") && !turn.isNull("healthy") },
             agentKind = firstString(turn, listOf("agent_kind")).ifBlank { null },
+            cardStalled = obj.optBoolean("stalled").takeIf { obj.has("stalled") && !obj.isNull("stalled") },
+            cardLeaseExpiring = obj.optBoolean("lease_expiring").takeIf { obj.has("lease_expiring") && !obj.isNull("lease_expiring") },
         )
     }
 

@@ -27,8 +27,14 @@ final class TriadFeaturesTests: XCTestCase {
 
     func testSupervisorParsesConfirmedNestedTurnAndDeviceGroups() {
         let payload: [String: Any] = [
-            "seats": [[
-                "seat_id": "s1",
+            "cards": [[
+                "agent_id": "s1",
+                "name": "seat",
+                "current_task": ["task_id": "t1", "title": "test", "state": "claimed", "claimed_at": 90.0, "lease_expires_at": 200.0, "last_progress_at": 99.0],
+                "queued_count": 0,
+                "stalled": false,
+                "seconds_since_progress": 1,
+                "lease_expiring": false,
                 "turn": [
                     "state": "running", "stage": "tests", "device_id": "d1", "device_name": "Hand",
                     "steps_total": 2, "steps_done": 1, "current_step": "test", "message": "halfway",

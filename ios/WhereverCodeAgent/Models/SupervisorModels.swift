@@ -99,6 +99,8 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
     public let turnOnline: Bool?
     public let turnHealthy: Bool?
     public let agentKind: String?
+    public let cardStalled: Bool?
+    public let cardLeaseExpiring: Bool?
 
     public var verifiedProgressPercent: Int? {
         guard let stepsTotal, stepsTotal > 0, let stepsDone, (0...stepsTotal).contains(stepsDone) else { return nil }
@@ -139,7 +141,9 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         turnPaused: Bool = false,
         turnOnline: Bool? = nil,
         turnHealthy: Bool? = nil,
-        agentKind: String? = nil
+        agentKind: String? = nil,
+        cardStalled: Bool? = nil,
+        cardLeaseExpiring: Bool? = nil
     ) {
         self.id = id
         self.name = name
@@ -162,16 +166,20 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         self.turnOnline = turnOnline
         self.turnHealthy = turnHealthy
         self.agentKind = agentKind
+        self.cardStalled = cardStalled
+        self.cardLeaseExpiring = cardLeaseExpiring
     }
 
     /// 有当前任务，且最后进度时间距当前超过 900 秒。
     public var stalled: Bool {
+        if let cardStalled { return cardStalled }
         guard let currentTask, let lastProgressAt = currentTask.lastProgressAt else { return false }
         return Date().timeIntervalSince(lastProgressAt) > SupervisorSpec.stalledAfterSeconds
     }
 
     /// 租约仍有效，但剩余时间不足 600 秒。
     public var leaseExpiring: Bool {
+        if let cardLeaseExpiring { return cardLeaseExpiring }
         guard let leaseExpiresAt = currentTask?.leaseExpiresAt else { return false }
         let remaining = leaseExpiresAt.timeIntervalSinceNow
         return remaining > 0 && remaining < SupervisorSpec.leaseExpiringBeforeSeconds
@@ -186,6 +194,7 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         let presence = SupervisorJson.object(dict, keys: ["presence"])
         let turn = SupervisorJson.object(dict, keys: ["turn"])
         self.presenceState = SupervisorJson.string(presence, keys: ["state", "status"])
+            ?? SupervisorJson.bool(turn, key: "online").map { $0 ? "online" : "offline" }
         self.lastActionAt = SupervisorJson.date(presence, keys: ["last_action_at", "last_seen", "last_action_at_epoch"])
 
         if let taskDict = SupervisorJson.object(dict, keys: ["current_task"]) {
@@ -209,10 +218,12 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         self.turnOnline = SupervisorJson.bool(turn, key: "online")
         self.turnHealthy = SupervisorJson.bool(turn, key: "healthy")
         self.agentKind = SupervisorJson.string(turn, keys: ["agent_kind"])
+        self.cardStalled = SupervisorJson.bool(dict, key: "stalled")
+        self.cardLeaseExpiring = SupervisorJson.bool(dict, key: "lease_expiring")
     }
 
     public static func list(from dict: [String: Any]) -> [SupervisorSeat] {
-        guard let raw = SupervisorJson.array(dict, keys: ["seats"]) else { return [] }
+        guard let raw = SupervisorJson.array(dict, keys: ["cards"]) else { return [] }
         return raw.compactMap(SupervisorSeat.init(dict:))
     }
 
