@@ -95,11 +95,11 @@ public struct SupervisorSeatCardView: View {
     private var roundOverlay: some View {
         if let state = SupervisorTurnMapping.label(seat.displayTurnState) {
             HStack(spacing: 6) {
-                Text("轮次 · \\(state)")
+                Text("轮次 · \(state)")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.primary)
                 if let stage = seat.displayStage, !stage.isEmpty {
-                    Text("阶段 · \\(stage)")
+                    Text("阶段 · \(stage)")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -116,34 +116,36 @@ public struct SupervisorSeatCardView: View {
                 .font(.system(size: 13))
                 .lineLimit(1)
 
-            if let percent = task.verifiedProgressPercent, let done = task.stepsDone, let total = task.stepsTotal {
+            if let percent = seat.verifiedProgressPercent,
+               let done = seat.stepsDone ?? task.stepsDone,
+               let total = seat.stepsTotal ?? task.stepsTotal {
                 HStack(spacing: 6) {
                     SupervisorBar(fraction: Double(percent) / 100, color: seat.stalled ? Color.red : Color.green)
-                    Text("\\(done)/\\(total) 步 · \\(percent)%")
+                    Text("\(done)/\(total) 步 · \(percent)%")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(seat.stalled ? Color.red : .secondary)
                         .lineLimit(1)
                 }
                 if let step = task.currentStep, !step.isEmpty {
-                    Text("当前步骤 · \\(step)")
+                    Text("当前步骤 · \(step)")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                 }
             } else {
-                Text("阶段 · \\(seat.displayStage ?? "—") · 最后活动 \\(SupervisorTime.minutesAgo(seat.lastReportAt ?? task.lastProgressAt ?? seat.lastActionAt, now: now))")
+                Text("阶段 · \(seat.displayStage ?? "—") · 最后活动 \(SupervisorTime.minutesAgo(seat.lastReportAt ?? task.lastProgressAt ?? seat.lastActionAt, now: now))")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             }
 
             if let lastProgressAt = task.lastProgressAt {
-                Text("最后进度 \\(SupervisorTime.minutesAgo(lastProgressAt, now: now))")
+                Text("最后进度 \(SupervisorTime.minutesAgo(lastProgressAt, now: now))")
                     .font(.caption2)
                     .foregroundStyle(seat.stalled ? Color.red : .secondary)
             }
             if let leaseExpiresAt = task.leaseExpiresAt {
-                Text("租约剩余 \\(SupervisorTime.countdown(leaseExpiresAt.timeIntervalSince(now)))")
+                Text("租约剩余 \(SupervisorTime.countdown(leaseExpiresAt.timeIntervalSince(now)))")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(seat.leaseExpiring ? Color.orange : .secondary)
             }
