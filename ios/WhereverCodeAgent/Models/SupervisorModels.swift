@@ -1,0 +1,336 @@
+// WhereverCode Agent — iOS
+//
+// 席位监督卡数据模型。字段口径与安卓 Compose 版本一致：
+// presence（last_action_at、实例状态）、current_task（标题/状态/领取时间/
+// 租约到期/最后进度时间）、queued_count，以及由时间阈值派生的
+// stalled（>900 秒无进度）和 lease_expiring（租约 <600 秒）。
+//
+// 本文件只做容错解析与派生状态，不直接调用平台工具；取数接线见集成说明。
+
+import Foundation
+
+public enum SupervisorSpec {
+    /// 超过该秒数没有进度视为停摆。
+    public static let stalledAfterSeconds: TimeInterval = 900
+    /// 租约剩余时间少于该秒数视为即将到期。
+    public static let leaseExpiringBeforeSeconds: TimeInterval = 600
+}
+
+public struct SupervisorCurrentTask: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let title: String
+    public let status: String
+    public let claimedAt: Date?
+    public let leaseExpiresAt: Date?
+    public let lastProgressAt: Date?
+
+    public init(
+        id: String,
+        title: String,
+        status: String,
+        claimedAt: Date?,
+        leaseExpiresAt: Date?,
+        lastProgressAt: Date?
+    ) {
+        self.id = id
+        self.title = title
+        self.status = status
+        self.claimedAt = claimedAt
+        self.leaseExpiresAt = leaseExpiresAt
+        self.lastProgressAt = lastProgressAt
+    }
+
+    public init?(dict: [String: Any]) {
+        let id = SupervisorJson.string(dict, keys: ["task_id", "id"])
+        guard let id, !id.isEmpty else { return nil }
+        self.id = id
+        self.title = SupervisorJson.string(dict, keys: ["title"]) ?? ""
+        self.status = SupervisorJson.string(dict, keys: ["status", "state", "state_label"]) ?? ""
+        self.claimedAt = SupervisorJson.date(dict, keys: ["claimed_at", "claimed_at_epoch"])
+        self.leaseExpiresAt = SupervisorJson.date(dict, keys: ["lease_expires_at", "lease_until", "lease_expires_at_epoch"])
+        self.lastProgressAt = SupervisorJson.date(dict, keys: ["last_progress_at", "progress_at", "last_progress_at_epoch"])
+    }
+}
+
+public struct SupervisorSeat: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let presenceState: String?
+    public let lastActionAt: Date?
+    public let currentTask: SupervisorCurrentTask?
+    public let queuedCount: Int
+
+    public init(
+        id: String,
+        name: String,
+        presenceState: String?,
+        lastActionAt: Date?,
+        currentTask: SupervisorCurrentTask?,
+        queuedCount: Int
+    ) {
+        self.id = id
+        self.name = name
+        self.presenceState = presenceState
+        self.lastActionAt = lastActionAt
+        self.currentTask = currentTask
+        self.queuedCount = queuedCount
+    }
+
+    /// 有当前任务，且最后进度时间距当前超过 900 秒。
+    public var stalled: Bool {
+        guard let currentTask, let lastProgressAt = currentTask.lastProgressAt else { return false }
+        return Date().timeIntervalSince(lastProgressAt) > SupervisorSpec.stalledAfterSeconds
+    }
+
+    /// 租约仍有效，但剩余时间不足 600 秒。
+    public var leaseExpiring: Bool {
+        guard let leaseExpiresAt = currentTask?.leaseExpiresAt else { return false }
+        let remaining = leaseExpiresAt.timeIntervalSinceNow
+        return remaining > 0 && remaining <= SupervisorSpec.leaseExpiringBeforeSeconds
+    }
+
+    public init?(dict: [String: Any]) {
+        let id = SupervisorJson.string(dict, keys: ["seat_id", "agent_id", "id"])
+        guard let id, !id.isEmpty else { return nil }
+        self.id = id
+        self.name = SupervisorJson.string(dict, keys: ["seat_name", "agent_name", "name"]) ?? id
+
+        let presence = SupervisorJson.object(dict, keys: ["presence"])
+        self.presenceState = SupervisorJson.string(presence, keys: ["state", "status"])
+        self.lastActionAt = SupervisorJson.date(presence, keys: ["last_action_at", "last_seen", "last_action_at_epoch"])
+
+        if let taskDict = SupervisorJson.object(dict, keys: ["current_task"]) {
+            self.currentTask = SupervisorCurrentTask(dict: taskDict)
+        } else {
+            self.currentTask = nil
+        }
+        self.queuedCount = SupervisorJson.int(dict, keys: ["queued_count", "queued"])
+    }
+
+    public static func list(from dict: [String: Any]) -> [SupervisorSeat] {
+        guard let raw = SupervisorJson.array(dict, keys: ["seats"]) else { return [] }
+        return raw.compactMap(SupervisorSeat.init(dict:))
+    }
+}
+
+public enum SupervisorTime {
+    public static func minutesAgo(_ date: Date?, now: Date = Date()) -> String {
+        guard let date else { return "—" }
+        let elapsed = max(0, now.timeIntervalSince(date))
+        let minutes = Int(elapsed / 60)
+        if minutes < 1 { return "刚刚" }
+        return "\(minutes) 分钟前"
+    }
+}
+
+/// 容错解析辅助：服务端缺字段时回落空值，不抛解析异常、不伪造默认在线状态。
+enum SupervisorJson {
+    static func string(_ dict: [String: Any]?, keys: [String]) -> String? {
+        guard let dict else { return nil }
+        for key in keys {
+            if let value = dict[key] as? String, !value.isEmpty { return value }
+        }
+        return nil
+    }
+
+    static func int(_ dict: [String: Any]?, keys: [String]) -> Int {
+        guard let dict else { return 0 }
+        for key in keys {
+            if let number = dict[key] as? NSNumber { return number.intValue }
+            if let value = dict[key] as? String, let number = Double(value) { return Int(number) }
+        }
+        return 0
+    }
+
+    static func object(_ dict: [String: Any]?, keys: [String]) -> [String: Any]? {
+        guard let dict else { return nil }
+        for key in keys {
+            if let value = dict[key] as? [String: Any] { return value }
+        }
+        return nil
+    }
+
+    static func array(_ dict: [String: Any]?, keys: [String]) -> [[String: Any]]? {
+        guard let dict else { return nil }
+        for key in keys {
+            if let value = dict[key] as? [[String: Any]] { return value }
+        }
+        return nil
+    }
+
+    static func date(_ dict: [String: Any]?, keys: [String]) -> Date? {
+        guard let dict else { return nil }
+        for key in keys {
+            if let number = dict[key] as? NSNumber {
+                let seconds = number.doubleValue
+                return seconds > 0 ? Date(timeIntervalSince1970: seconds) : nil
+            }
+            if let text = dict[key] as? String, let seconds = Double(text) {
+                return seconds > 0 ? Date(timeIntervalSince1970: seconds) : nil
+            }
+        }
+        return nil
+    }
+}
+
+// MARK: - 派生态与汇总（定稿设计：GPT 信息架构 + 图形化卡面）
+
+/// 席位在看板上的展示态。优先级：停摆 > 租约将尽 > 任务状态 > 排队 > 闲置。
+public enum SupervisorSeatState: String, Equatable, Sendable {
+    case stalled
+    case leaseExpiring
+    case working
+    case reviewing
+    case needsDecision
+    case queued
+    case idle
+
+    public var label: String {
+        switch self {
+        case .stalled: return "停摆"
+        case .leaseExpiring: return "租约将尽"
+        case .working: return "执行中"
+        case .reviewing: return "待审"
+        case .needsDecision: return "待决"
+        case .queued: return "排队"
+        case .idle: return "闲置"
+        }
+    }
+
+    /// 列表排序权重：越小越靠前（异常先行）。
+    public var sortPriority: Int {
+        switch self {
+        case .stalled: return 0
+        case .leaseExpiring: return 1
+        case .needsDecision: return 2
+        case .reviewing: return 3
+        case .working: return 4
+        case .queued: return 5
+        case .idle: return 6
+        }
+    }
+
+    /// 是否属于「异常」筛选（停摆或租约将尽）。
+    public var isAbnormal: Bool { self == .stalled || self == .leaseExpiring }
+}
+
+public extension SupervisorSeat {
+    var displayState: SupervisorSeatState {
+        if stalled { return .stalled }
+        if leaseExpiring { return .leaseExpiring }
+        guard let task = currentTask else {
+            return queuedCount > 0 ? .queued : .idle
+        }
+        switch task.status {
+        case "reviewing": return .reviewing
+        case "needs_decision": return .needsDecision
+        case "queued": return .queued
+        default: return .working
+        }
+    }
+
+    /// 进度新鲜度 0...1：最后进度距今越久越低；900 秒归零（与停摆阈值同口径）。
+    /// 这是时间新鲜度，不是任务完成百分比——平台没有百分比数据源，不许冒充。
+    var progressFreshness: Double? {
+        guard let lastProgressAt = currentTask?.lastProgressAt else { return nil }
+        let age = Date().timeIntervalSince(lastProgressAt)
+        if age <= 0 { return 1 }
+        return max(0, 1 - age / SupervisorSpec.stalledAfterSeconds)
+    }
+
+    /// 租约剩余占整个租约窗口（领取→到期）的比例 0...1；缺领取时间返回 nil。
+    var leaseFraction: Double? {
+        guard let task = currentTask,
+              let claimedAt = task.claimedAt,
+              let leaseExpiresAt = task.leaseExpiresAt else { return nil }
+        let window = leaseExpiresAt.timeIntervalSince(claimedAt)
+        guard window > 0 else { return nil }
+        let remaining = leaseExpiresAt.timeIntervalSinceNow
+        return min(1, max(0, remaining / window))
+    }
+
+    static func sortedForBoard(_ seats: [SupervisorSeat]) -> [SupervisorSeat] {
+        seats.sorted {
+            if $0.displayState.sortPriority != $1.displayState.sortPriority {
+                return $0.displayState.sortPriority < $1.displayState.sortPriority
+            }
+            return $0.name.localizedCompare($1.name) == .orderedAscending
+        }
+    }
+}
+
+/// 看板汇总：席位总数 + 按任务状态计的任务数 + 停摆席位数。
+/// 任务状态口径与平台一致：claimed=执行中、reviewing=待审、
+/// needs_decision=待决、queued=排队。
+public struct SupervisorSummary: Equatable, Sendable {
+    public let totalSeats: Int
+    public let workingTasks: Int
+    public let reviewingTasks: Int
+    public let needsDecisionTasks: Int
+    public let queuedTasks: Int
+    public let stalledSeats: Int
+
+    public init(totalSeats: Int, workingTasks: Int, reviewingTasks: Int,
+                needsDecisionTasks: Int, queuedTasks: Int, stalledSeats: Int) {
+        self.totalSeats = totalSeats
+        self.workingTasks = workingTasks
+        self.reviewingTasks = reviewingTasks
+        self.needsDecisionTasks = needsDecisionTasks
+        self.queuedTasks = queuedTasks
+        self.stalledSeats = stalledSeats
+    }
+
+    public static let empty = SupervisorSummary(
+        totalSeats: 0, workingTasks: 0, reviewingTasks: 0,
+        needsDecisionTasks: 0, queuedTasks: 0, stalledSeats: 0)
+}
+
+/// provider 一次取回的完整快照。
+public struct SupervisorSnapshot: Equatable, Sendable {
+    public let seats: [SupervisorSeat]
+    public let summary: SupervisorSummary
+
+    public init(seats: [SupervisorSeat], summary: SupervisorSummary) {
+        self.seats = seats
+        self.summary = summary
+    }
+}
+
+/// 席位详情页的任务轨迹点：优先用 get_task 的真实事件，
+/// 取不到事件时由任务字段合成（领取/最后进度/租约到期），合成点会标明。
+public struct SupervisorTaskEvent: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let label: String
+    public let at: Date?
+    public let isAlert: Bool
+    public let synthesized: Bool
+
+    public init(id: String, label: String, at: Date?, isAlert: Bool = false, synthesized: Bool = false) {
+        self.id = id
+        self.label = label
+        self.at = at
+        self.isAlert = isAlert
+        self.synthesized = synthesized
+    }
+}
+
+public extension SupervisorTime {
+    /// 倒计时文案：65 秒 -> "01:05"，3661 秒 -> "1:01:01"，过期 -> "已过期"。
+    static func countdown(_ interval: TimeInterval) -> String {
+        if interval <= 0 { return "已过期" }
+        let total = Int(interval)
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let seconds = total % 60
+        if hours > 0 { return String(format: "%d:%02d:%02d", hours, minutes, seconds) }
+        return String(format: "%02d:%02d", minutes, seconds)
+    }
+
+    /// 完整时间文案（详情页轨迹用）：MM-dd HH:mm。
+    static func dateTime(_ date: Date?) -> String {
+        guard let date else { return "—" }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm"
+        return formatter.string(from: date)
+    }
+}

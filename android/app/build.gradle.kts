@@ -130,6 +130,13 @@ android {
     buildFeatures {
         // V5 C1：新版 AGP 默认不生成 BuildConfig；打开它才能读 COMMIT_SHA / BUILD_TIME。
         buildConfig = true
+        // 监督卡（双端二期）：席位监督仪表盘用 Jetpack Compose 渲染。
+        compose = true
+    }
+
+    composeOptions {
+        // 与 Kotlin 1.9.0 对应的 Compose 编译器扩展版本。
+        kotlinCompilerExtensionVersion = "1.5.2"
     }
 
     // Production builds only use an explicitly supplied historical maintainer
@@ -193,6 +200,13 @@ chaquopy {
 dependencies {
     implementation("androidx.core:core-ktx:1.12.0")
     implementation("androidx.appcompat:appcompat:1.6.1")
+    // 监督卡（双端二期）：Compose BOM 统一版本；仅 ui/ui-graphics/
+    // foundation/material3 四件，不引 activity-compose（宿主接线另行处理）。
+    implementation(platform("androidx.compose:compose-bom:2024.02.00"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.material3:material3")
     // M3 (SIWC OAuth): Custom Tabs opens the ChatGPT sign-in page in the
     // user's browser for the SIWC authorization flow. No other new deps:
     // token storage reuses security-crypto, HTTP reuses HttpsURLConnection.

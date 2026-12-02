@@ -260,24 +260,25 @@ class ConsoleScreenControllerTest {
     }
 
     @Test
-    fun `mcp card badge and overview button follow the real token state`() {
-        // 差异 6（2026-11-19）：MCP 角标不再写死“已配置”——快照带真实凭证状态；
-        // 概览卡按钮随之切换。精确匹配整串文案（子串断言会被“已配置 Token”误触）。
+    fun `mcp card badge and service card badge follow the real token state`() {
+        // 差异 6（2026-11-19）：MCP 角标不再写死“已配置”——快照带真实凭证状态。
+        // 2026-12-02：服务连接与运行概览大面板降为列表内「服务连接」标准卡，
+        // 其角标随同一真实状态切换（已连接/未配置）。精确匹配整串文案。
         val c = controller()
         c.setLevel(3)
-        // 未配 Token：角标“未配 Token”，概览卡按钮“配置 Token”。
+        // 未配 Token：MCP 角标“未配 Token”，服务连接角标“未配置”。
         c.render(snapshot())
         val unconfigured = allTexts(c.root)
         assertTrue(unconfigured.contains("未配 Token"))
-        assertTrue(unconfigured.contains("配置 Token"))
+        assertTrue(unconfigured.contains("未配置"))
         assertFalse(unconfigured.contains("已配置 Token"))
-        // 已配 Token：角标“已配置 Token”，概览卡按钮“管理连接”。
+        assertFalse(unconfigured.contains("已连接"))
+        // 已配 Token：MCP 角标“已配置 Token”，服务连接角标“已连接”。
         c.render(snapshot(mcpTokenConfigured = true))
         val configured = allTexts(c.root)
         assertTrue(configured.contains("已配置 Token"))
-        assertTrue(configured.contains("管理连接"))
+        assertTrue(configured.contains("已连接"))
         assertFalse(configured.contains("未配 Token"))
-        assertFalse(configured.contains("配置 Token"))
     }
 
     @Test
@@ -319,15 +320,16 @@ class ConsoleScreenControllerTest {
         )
         withToken.renderLoading()
         val texts = allTexts(withToken.root)
+        // 规范化后的根地址落在「服务连接」标准卡副标题（2026-12-02 降卡后）。
         assertContains(texts, "https://platform.example.test")
         assertNotContains(texts, "/api/open/v1/mcp")
-        assertContains(texts, "管理连接")
+        assertContains(texts, "已连接")
         assertNotContains(texts, "配置 Token")
 
         val without = controller()
         without.renderLoading()
         val plain = allTexts(without.root)
-        assertContains(plain, "配置 Token")
+        assertContains(plain, "未配置")
         assertNotContains(plain, "管理连接")
     }
 

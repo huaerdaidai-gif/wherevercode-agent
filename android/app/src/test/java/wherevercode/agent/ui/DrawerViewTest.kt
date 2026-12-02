@@ -72,7 +72,7 @@ class DrawerViewTest {
         assertTrue(featureCenter != null)
         assertEquals("nav_feature_center", featureCenter?.id)
         assertTrue(featureCenter?.label?.contains("全部功能") == true)
-        assertTrue(featureCenter?.label?.contains("89") == true)
+        assertTrue(featureCenter?.label?.contains("90") == true)
     }
 
     @Test

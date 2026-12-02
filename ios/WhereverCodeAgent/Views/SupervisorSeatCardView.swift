@@ -1,0 +1,173 @@
+// WhereverCode Agent — iOS
+//
+// 单席位监督卡（定稿设计：GPT 信息架构 + 图形化卡面）。
+// 图形优先：左侧色条 + 在场点 + 状态药丸 + 进度新鲜度条 + 租约倒计时条，
+// 扫一眼就知道谁停摆、谁租约将尽；文字只作补充。
+// - 停摆（>900 秒无进度）红，租约将尽（<600 秒）橙；
+// - 新鲜度条是「距上次进度的时间」派生量，不是完成百分比（平台无此数据源）；
+// - 无当前任务显示空态；本视图只渲染模型，取数失败由外层显示真实错误。
+
+import SwiftUI
+
+public extension SupervisorSeatState {
+    /// 状态色：与安卓端同一套语义色。
+    var color: Color {
+        switch self {
+        case .stalled: return Color.red
+        case .leaseExpiring: return Color.orange
+        case .working: return Color.green
+        case .reviewing: return Color.blue
+        case .needsDecision: return Color(red: 0.85, green: 0.55, blue: 0.0)
+        case .queued: return Color.purple
+        case .idle: return Color.gray
+        }
+    }
+}
+
+public struct SupervisorSeatCardView: View {
+    public let seat: SupervisorSeat
+    private let now: Date
+
+    public init(seat: SupervisorSeat, now: Date = Date()) {
+        self.seat = seat
+        self.now = now
+    }
+
+    public var body: some View {
+        HStack(spacing: 10) {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(seat.displayState.color)
+                .frame(width: 4)
+
+            VStack(alignment: .leading, spacing: 7) {
+                header
+                if let task = seat.currentTask {
+                    taskBlock(task)
+                } else {
+                    Text("当前无任务")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 8)
+                        .background(Color(red: 0.97, green: 0.97, blue: 0.96), in: RoundedRectangle(cornerRadius: 8))
+                }
+                footer
+            }
+        }
+        .padding(12)
+        .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(seat.displayState == .stalled ? Color.red : Color(red: 0.90, green: 0.89, blue: 0.87),
+                        lineWidth: seat.displayState == .stalled ? 1.5 : 1)
+        )
+    }
+
+    private var header: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(presenceColor)
+                .frame(width: 8, height: 8)
+            Text(seat.name)
+                .font(.system(size: 14, weight: .semibold))
+                .lineLimit(1)
+            Spacer()
+            Text(seat.displayState.label)
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(seat.displayState.color)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(seat.displayState.color.opacity(0.12), in: Capsule())
+        }
+    }
+
+    private var presenceColor: Color {
+        switch seat.presenceState {
+        case "online": return Color.green
+        case "background": return Color.orange
+        default: return Color.gray.opacity(0.5)
+        }
+    }
+
+    @ViewBuilder
+    private func taskBlock(_ task: SupervisorCurrentTask) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(task.title.isEmpty ? "未命名任务" : task.title)
+                .font(.system(size: 13))
+                .lineLimit(1)
+
+            // 进度新鲜度条：越久无进度越短、越红；不是完成百分比。
+            if let freshness = seat.progressFreshness {
+                HStack(spacing: 6) {
+                    SupervisorBar(fraction: freshness, color: seat.stalled ? Color.red : Color.green)
+                    Text("最后进度 \(SupervisorTime.minutesAgo(task.lastProgressAt, now: now))")
+                        .font(.caption2)
+                        .foregroundStyle(seat.stalled ? Color.red : .secondary)
+                        .lineLimit(1)
+                }
+            } else {
+                Text("进度时间未知")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            // 租约倒计时条。
+            if let leaseExpiresAt = task.leaseExpiresAt {
+                HStack(spacing: 6) {
+                    Text("租约")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    SupervisorBar(fraction: seat.leaseFraction ?? 0, color: leaseBarColor)
+                    Text(SupervisorTime.countdown(leaseExpiresAt.timeIntervalSince(now)))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(leaseBarColor)
+                        .lineLimit(1)
+                }
+            }
+        }
+    }
+
+    private var leaseBarColor: Color {
+        if seat.stalled { return Color.red }
+        if seat.leaseExpiring { return Color.orange }
+        return Color.green
+    }
+
+    private var footer: some View {
+        HStack(spacing: 6) {
+            Text("在场：\(SupervisorTime.minutesAgo(seat.lastActionAt, now: now))")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text("排队 \(seat.queuedCount)")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Color(red: 0.95, green: 0.94, blue: 0.92), in: Capsule())
+        }
+    }
+}
+
+/// 细条形量表：底槽 + 按比例填充。
+public struct SupervisorBar: View {
+    public let fraction: Double
+    public let color: Color
+
+    public init(fraction: Double, color: Color) {
+        self.fraction = min(1, max(0, fraction))
+        self.color = color
+    }
+
+    public var body: some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color(red: 0.92, green: 0.91, blue: 0.89))
+                Capsule().fill(color)
+                    .frame(width: max(3, proxy.size.width * CGFloat(fraction)))
+            }
+        }
+        .frame(height: 5)
+    }
+}

@@ -54,6 +54,7 @@ class ConsoleScreenController(
     private val onOpenTasks: () -> Unit = {},
     private val onOpenMcp: () -> Unit = {},
     private val onOpenConnections: () -> Unit = {},
+    private val onOpenSupervision: () -> Unit = {},
     private val onToast: (String) -> Unit = {},
     private val onOpenModels: () -> Unit = {},
     private val onOpenUsage: () -> Unit = {},
@@ -193,7 +194,6 @@ class ConsoleScreenController(
         loadError = false
         snapshot = null
         modulesContainer.removeAllViews()
-        modulesContainer.addView(buildServiceOverviewCard(null))
         modulesContainer.addView(buildControlModulesList(null))
         modulesContainer.addView(note("大脑加载中，控制台暂不可读。"))
     }
@@ -205,7 +205,6 @@ class ConsoleScreenController(
         loadError = true
         snapshot = null
         modulesContainer.removeAllViews()
-        modulesContainer.addView(buildServiceOverviewCard(null))
         modulesContainer.addView(buildControlModulesList(null))
         modulesContainer.addView(note("读取持久任务库失败；详见运行事件/日志。"))
     }
@@ -258,8 +257,8 @@ class ConsoleScreenController(
         modulesContainer.removeAllViews()
         moduleHeaders.clear()
 
-        // V5 控制页对齐 iOS 控制页结构：服务连接与运行概览 + 控制模块入口列表（常驻）
-        modulesContainer.addView(buildServiceOverviewCard(current))
+        // V5 控制页对齐 iOS 控制页结构：控制模块入口列表（常驻）；
+        // 服务连接已降为列表内标准卡，运行概览数字并入监督看板汇总。
         modulesContainer.addView(buildControlModulesList(current))
 
         if (current == null) {
@@ -300,70 +299,6 @@ class ConsoleScreenController(
             }
             modulesContainer.addView(row)
         }
-    }
-
-    private fun buildServiceOverviewCard(snapshot: Snapshot?): View {
-        val card = UiKit.vertical(context).apply {
-            setBackgroundResource(R.drawable.bg_card)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { bottomMargin = dp(10) }
-        }
-        val topRow = UiKit.horizontal(context)
-        val titleGroup = UiKit.vertical(context).apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        titleGroup.addView(UiKit.text(context, "服务连接与运行概览", 11f, R.color.text_secondary, bold = true))
-        titleGroup.addView(UiKit.text(context, platformRoot().ifBlank { "未配置" }, 14f, R.color.text_primary, bold = true).apply {
-            setPadding(0, dp(2), 0, 0)
-        })
-        topRow.addView(titleGroup)
-
-        // 差异 6（B1）与 D 类文案（B4）的合并口径：概览卡按钮随 Token
-        // 真实状态切换——有快照时以快照的 mcpTokenConfigured 为准
-        // （快照由真实凭证状态构建），加载中（快照为空）时读实时
-        // hasPlatformToken。两路同源，不会互相矛盾。
-        val btnManage = UiKit.text(
-            context,
-            connectionActionLabel(snapshot?.mcpTokenConfigured ?: hasPlatformToken()),
-            11f, R.color.accent, bold = true,
-        ).apply {
-            setBackgroundResource(R.drawable.bg_chip_accent)
-            setPadding(dp(10), dp(5), dp(10), dp(5))
-            setOnClickListener { onOpenConnections() }
-        }
-        topRow.addView(btnManage)
-        card.addView(topRow)
-
-        val divider = View(context).apply {
-            setBackgroundColor(UiKit.color(context, R.color.divider))
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply {
-                topMargin = dp(8)
-                bottomMargin = dp(8)
-            }
-        }
-        card.addView(divider)
-
-        val statsRow = UiKit.horizontal(context)
-        fun stat(label: String, value: String): View {
-            val col = UiKit.vertical(context).apply {
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            col.addView(UiKit.text(context, label, 10f, R.color.text_tertiary))
-            col.addView(UiKit.text(context, value, 13f, R.color.text_primary, bold = true).apply {
-                setPadding(0, dp(2), 0, 0)
-            })
-            return col
-        }
-        statsRow.addView(stat("已登记 Agent", snapshot?.let { "${it.memberAgentCount}" } ?: "-"))
-        statsRow.addView(stat("执行中任务", snapshot?.let { "${it.activeTasks.size}" } ?: "-"))
-        statsRow.addView(stat("排队/待审", snapshot?.let { "${it.queuedTasks.size}" } ?: "-"))
-        statsRow.addView(stat("待决审批", snapshot?.let { if (it.pendingApproval != null) "1" else "0" } ?: "-"))
-        card.addView(statsRow)
-
-        return card
     }
 
     private fun buildControlModulesList(snapshot: Snapshot?): View {
@@ -431,6 +366,21 @@ class ConsoleScreenController(
             else -> "队列 ${snapshot.queuedTasks.size}"
         }
 
+        // 服务连接：由原概览大面板降为标准卡（与 iOS 同口径）；
+        // 概览四数字（已登记 Agent/执行中/排队待审/待决）并入监督看板汇总。
+        val serviceBadge = when {
+            snapshot == null -> if (hasPlatformToken()) "已连接" else "未配置"
+            snapshot.mcpTokenConfigured -> "已连接"
+            else -> "未配置"
+        }
+        container.addView(controlCard(
+            title = "服务连接",
+            subtitle = platformRoot().ifBlank { "未配置" },
+            iconRes = R.drawable.ic_dashboard,
+            badge = serviceBadge,
+            isTodo = serviceBadge == "未配置",
+            onClick = { onOpenConnections() },
+        ))
         container.addView(controlCard(
             title = "设备",
             subtitle = "添加局域网电脑、远程设备、VPS 及授权工作目录",
@@ -446,6 +396,14 @@ class ConsoleScreenController(
             badge = agentsBadge,
             isTodo = false,
             onClick = { onOpenAgents() },
+        ))
+        container.addView(controlCard(
+            title = "监督",
+            subtitle = "实时查看各席 Agent 的任务状态与健康度",
+            iconRes = R.drawable.ic_gauge,
+            badge = if (snapshot != null) "${snapshot.memberAgentCount} 席" else "看板",
+            isTodo = false,
+            onClick = { onOpenSupervision() },
         ))
         container.addView(controlCard(
             title = "模型",

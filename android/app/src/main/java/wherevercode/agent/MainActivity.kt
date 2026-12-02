@@ -1904,6 +1904,9 @@ class MainActivity : AppCompatActivity() {
             onOpenMcp = { openConsoleSubpage(DrawerController.ID_MCP_PLUGINS) },
             onOpenUsage = { showUsageScreen() },
             onOpenConnections = { showEntry(DrawerController.ID_TOOLS_CONNECTIONS) },
+            onOpenSupervision = {
+                startActivity(Intent(this, wherevercode.agent.ui.supervisor.SupervisorActivity::class.java))
+            },
             onToast = { msg -> toast(msg) },
             platformRoot = { normalizedConsolePlatformRoot() },
             hasPlatformToken = { hasSavedPlatformToken() },
