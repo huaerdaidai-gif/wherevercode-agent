@@ -149,16 +149,32 @@ final class TriadFeaturesTests: XCTestCase {
 
             func loadSnapshot() async throws -> SupervisorSnapshot {
                 snapshotCalls += 1
+                let now = Date()
                 let seat = SupervisorSeat(
                     id: "seat-1",
                     name: "AGY",
                     presenceState: "online",
-                    lastActionAt: Date(),
-                    currentTask: SupervisorCurrentTask(id: "t1", title: "Task", status: "claimed")
+                    lastActionAt: now,
+                    currentTask: SupervisorCurrentTask(
+                        id: "t1",
+                        title: "Task",
+                        status: "claimed",
+                        claimedAt: now,
+                        leaseExpiresAt: nil,
+                        lastProgressAt: now
+                    ),
+                    queuedCount: 0
                 )
                 return SupervisorSnapshot(
                     seats: [seat],
-                    summary: SupervisorSummary(totalSeats: 1, workingTasks: workingCount)
+                    summary: SupervisorSummary(
+                        totalSeats: 1,
+                        workingTasks: workingCount,
+                        reviewingTasks: 0,
+                        needsDecisionTasks: 0,
+                        queuedTasks: 0,
+                        stalledSeats: 0
+                    )
                 )
             }
 

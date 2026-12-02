@@ -103,7 +103,15 @@ class SupervisionEventStreamTest {
                             name = "AGY",
                             presenceState = "online",
                             lastActionAt = 1_000.0,
-                            currentTask = SupervisorCurrentTask("t1", "Task", "claimed"),
+                            currentTask = SupervisorCurrentTask(
+                                id = "t1",
+                                title = "Task",
+                                status = "claimed",
+                                claimedAt = 900.0,
+                                leaseExpiresAt = 5_000.0,
+                                lastProgressAt = 1_000.0,
+                            ),
+                            queuedCount = 0,
                         ),
                     ),
                     summary = SupervisorSummary(totalSeats = 1, workingTasks = workingCount),
@@ -198,7 +206,7 @@ class SupervisionEventStreamTest {
         val provider = object : SupervisorDataProvider {
             override suspend fun loadSnapshot(): SupervisorSnapshot {
                 snapshotCalls += 1
-                return SupervisorSnapshot(summary = SupervisorSummary(totalSeats = 1))
+                return SupervisorSnapshot(seats = emptyList(), summary = SupervisorSummary(totalSeats = 1))
             }
 
             override fun observeSupervisionEvents(afterSeq: Long, projectId: String?): Flow<SupervisionStreamSignal> {
@@ -262,7 +270,7 @@ class SupervisionEventStreamTest {
         val provider = object : SupervisorDataProvider {
             override suspend fun loadSnapshot(): SupervisorSnapshot {
                 snapshotCalls += 1
-                return SupervisorSnapshot(summary = SupervisorSummary(totalSeats = 1))
+                return SupervisorSnapshot(seats = emptyList(), summary = SupervisorSummary(totalSeats = 1))
             }
 
             override fun observeSupervisionEvents(afterSeq: Long, projectId: String?): Flow<SupervisionStreamSignal>? {
