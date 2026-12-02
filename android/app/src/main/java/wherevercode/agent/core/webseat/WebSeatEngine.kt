@@ -925,7 +925,7 @@ class WebSeatEngine(
             mentionsAll = message.mentionsAll,
             channelMemberIds = runtime.channelMemberIds[channelId],
             diagnostic = { reason ->
-                Log.w(TAG, "ignored doorbell channel=$channelId message=${message.id} reason=$reason")
+                Log.w("WebSeatEngine", "ignored doorbell channel=$channelId message=${message.id} reason=$reason")
             },
         )
         if (root != null && message.agentId == ownerAgentId) {
