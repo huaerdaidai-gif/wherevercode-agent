@@ -53,7 +53,7 @@ data class SupervisorSeat(
 
     val displayTurnState: String?
         get() = turnState?.takeIf { it.isNotBlank() } ?: currentTask?.turnState?.takeIf { it.isNotBlank() }
-            ?: currentTask?.status?.let(::mapTaskStatusToTurnState)
+            ?: currentTask?.let(::mapTaskStatusToTurnState) ?: if (currentTask == null) "idle" else null
 
     val displayStage: String?
         get() = stage?.takeIf { it.isNotBlank() } ?: currentTask?.stage?.takeIf { it.isNotBlank() }
@@ -166,9 +166,9 @@ object SupervisorSeatJson {
 }
 
 /** V5 与本地 TaskStates 到监督轮次的只读展示映射。 */
-private fun mapTaskStatusToTurnState(status: String): String? = when (status.lowercase()) {
+private fun mapTaskStatusToTurnState(task: SupervisorCurrentTask): String? = when (task.status.lowercase()) {
     "queued" -> "dispatched"
-    "claimed" -> "accepted"
+    "claimed" -> if ((task.stepsDone ?: 0) > 0 || !task.currentStep.isNullOrBlank()) "running" else "accepted"
     "submitted" -> "review_ready"
     "reviewing", "review" -> "reviewing"
     "approved" -> "approved"
