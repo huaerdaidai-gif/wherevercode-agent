@@ -41,6 +41,7 @@ public struct SupervisorSeatCardView: View {
 
             VStack(alignment: .leading, spacing: 7) {
                 header
+                roundOverlay
                 if let task = seat.currentTask {
                     taskBlock(task)
                 } else {
@@ -91,39 +92,60 @@ public struct SupervisorSeatCardView: View {
     }
 
     @ViewBuilder
+    private var roundOverlay: some View {
+        if let state = SupervisorTurnMapping.label(seat.displayTurnState) {
+            HStack(spacing: 6) {
+                Text("轮次 · \\(state)")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.primary)
+                if let stage = seat.displayStage, !stage.isEmpty {
+                    Text("阶段 · \\(stage)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    @ViewBuilder
     private func taskBlock(_ task: SupervisorCurrentTask) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(task.title.isEmpty ? "未命名任务" : task.title)
                 .font(.system(size: 13))
                 .lineLimit(1)
 
-            // 进度新鲜度条：越久无进度越短、越红；不是完成百分比。
-            if let freshness = seat.progressFreshness {
+            if let percent = task.verifiedProgressPercent, let done = task.stepsDone, let total = task.stepsTotal {
                 HStack(spacing: 6) {
-                    SupervisorBar(fraction: freshness, color: seat.stalled ? Color.red : Color.green)
-                    Text("最后进度 \(SupervisorTime.minutesAgo(task.lastProgressAt, now: now))")
-                        .font(.caption2)
+                    SupervisorBar(fraction: Double(percent) / 100, color: seat.stalled ? Color.red : Color.green)
+                    Text("\\(done)/\\(total) 步 · \\(percent)%")
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(seat.stalled ? Color.red : .secondary)
                         .lineLimit(1)
                 }
-            } else {
-                Text("进度时间未知")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-
-            // 租约倒计时条。
-            if let leaseExpiresAt = task.leaseExpiresAt {
-                HStack(spacing: 6) {
-                    Text("租约")
+                if let step = task.currentStep, !step.isEmpty {
+                    Text("当前步骤 · \\(step)")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
-                    SupervisorBar(fraction: seat.leaseFraction ?? 0, color: leaseBarColor)
-                    Text(SupervisorTime.countdown(leaseExpiresAt.timeIntervalSince(now)))
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(leaseBarColor)
-                        .lineLimit(1)
+                        .lineLimit(2)
                 }
+            } else {
+                Text("阶段 · \\(seat.displayStage ?? "—") · 最后活动 \\(SupervisorTime.minutesAgo(seat.lastReportAt ?? task.lastProgressAt ?? seat.lastActionAt, now: now))")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+
+            if let lastProgressAt = task.lastProgressAt {
+                Text("最后进度 \\(SupervisorTime.minutesAgo(lastProgressAt, now: now))")
+                    .font(.caption2)
+                    .foregroundStyle(seat.stalled ? Color.red : .secondary)
+            }
+            if let leaseExpiresAt = task.leaseExpiresAt {
+                Text("租约剩余 \\(SupervisorTime.countdown(leaseExpiresAt.timeIntervalSince(now)))")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(seat.leaseExpiring ? Color.orange : .secondary)
             }
         }
     }
