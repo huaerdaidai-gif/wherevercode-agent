@@ -194,9 +194,8 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
 
         let presence = SupervisorJson.object(dict, keys: ["presence"])
         let turn = SupervisorJson.object(dict, keys: ["turn"])
-        let progress = SupervisorJson.object(dict, keys: ["progress"])
         // Both counts must come from the same declared snapshot object before a percentage is shown.
-        let stepSource = [turn, progress, dict].compactMap { $0 }.first {
+        let stepSource = [turn].compactMap { $0 }.first {
             SupervisorJson.optionalInt($0, keys: ["steps_total"]) != nil
                 && SupervisorJson.optionalInt($0, keys: ["steps_done"]) != nil
         }
@@ -210,23 +209,21 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
             self.currentTask = nil
         }
         self.queuedCount = SupervisorJson.int(dict, keys: ["queued_count", "queued"])
-        self.turnState = SupervisorJson.string(turn, keys: ["state"]) ?? SupervisorJson.string(dict, keys: ["turn_state"])
-        self.stage = SupervisorJson.string(turn, keys: ["stage"]) ?? SupervisorJson.string(dict, keys: ["stage"])
-        self.deviceId = SupervisorJson.string(turn, keys: ["device_id"]) ?? SupervisorJson.string(dict, keys: ["device_id"])
-        self.deviceName = SupervisorJson.string(turn, keys: ["device_name"]) ?? SupervisorJson.string(dict, keys: ["device_name"])
-        self.lastReportAt = SupervisorJson.date(turn, keys: ["last_report_at"]) ?? SupervisorJson.date(dict, keys: ["last_report_at"])
+        self.turnState = SupervisorJson.string(turn, keys: ["state"])
+        self.stage = SupervisorJson.string(turn, keys: ["stage"])
+        self.deviceId = SupervisorJson.string(turn, keys: ["device_id"])
+        self.deviceName = SupervisorJson.string(turn, keys: ["device_name"])
+        self.lastReportAt = SupervisorJson.date(turn, keys: ["last_report_at"])
         self.stepsTotal = SupervisorJson.optionalInt(stepSource, keys: ["steps_total"])
         self.stepsDone = SupervisorJson.optionalInt(stepSource, keys: ["steps_done"])
         self.currentStep = SupervisorJson.string(turn, keys: ["current_step"])
-            ?? SupervisorJson.string(dict, keys: ["current_step"])
-            ?? SupervisorJson.string(progress, keys: ["current_step"])
-        self.progressMessage = SupervisorJson.string(turn, keys: ["message"]) ?? SupervisorJson.string(progress, keys: ["message"])
-        self.turnLastActivityAt = SupervisorJson.date(turn, keys: ["last_activity_at"]) ?? SupervisorJson.date(dict, keys: ["last_activity_at"])
-        self.turnStale = SupervisorJson.bool(turn, key: "stale") ?? SupervisorJson.bool(dict, key: "turn_stale") ?? false
-        self.turnPaused = SupervisorJson.bool(turn, key: "paused") ?? SupervisorJson.bool(dict, key: "turn_paused") ?? false
-        self.turnOnline = SupervisorJson.bool(turn, key: "online") ?? SupervisorJson.bool(dict, key: "online")
-        self.turnHealthy = SupervisorJson.bool(turn, key: "healthy") ?? SupervisorJson.bool(dict, key: "healthy")
-        self.agentKind = SupervisorJson.string(turn, keys: ["agent_kind"]) ?? SupervisorJson.string(dict, keys: ["agent_kind"])
+        self.progressMessage = SupervisorJson.string(turn, keys: ["message"])
+        self.turnLastActivityAt = SupervisorJson.date(turn, keys: ["last_activity_at"])
+        self.turnStale = SupervisorJson.bool(turn, key: "stale") ?? false
+        self.turnPaused = SupervisorJson.bool(turn, key: "paused") ?? false
+        self.turnOnline = SupervisorJson.bool(turn, key: "online")
+        self.turnHealthy = SupervisorJson.bool(turn, key: "healthy")
+        self.agentKind = SupervisorJson.string(turn, keys: ["agent_kind"])
         self.cardStalled = SupervisorJson.bool(dict, key: "stalled")
         self.cardLeaseExpiring = SupervisorJson.bool(dict, key: "lease_expiring")
     }

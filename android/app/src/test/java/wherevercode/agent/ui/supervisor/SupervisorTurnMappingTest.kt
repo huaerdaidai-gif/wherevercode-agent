@@ -44,9 +44,9 @@ class SupervisorTurnMappingTest {
     }
 
     @Test
-    fun `reads flat supervision fields and ignores reported percentage`() {
+    fun `does not combine uncontracted top level counts with turn fields`() {
         val root = JSONObject(
-            """{"cards":[{"agent_id":"s1","turn_state":"running","stage":"tests","device_id":"d1","steps_total":8,"steps_done":5,"percent":99,"last_activity_at":120,"current_step":"suite","progress":{"message":"5 of 8"}}]}""",
+            """{"cards":[{"agent_id":"s1","steps_total":8,"turn":{"state":"running","stage":"tests","device_id":"d1","steps_done":5,"percent":99,"last_activity_at":120,"current_step":"suite","message":"5 of 8"}}]}""",
         )
         val seat = SupervisorSeatJson.parseSeats(root).single()
         assertEquals("running", seat.displayTurnState)
@@ -54,7 +54,7 @@ class SupervisorTurnMappingTest {
         assertEquals("d1", seat.deviceId)
         assertEquals("suite", seat.currentStep)
         assertEquals("5 of 8", seat.progressMessage)
-        assertEquals(62, seat.verifiedProgressPercent)
+        assertNull(seat.verifiedProgressPercent)
     }
 
     @Test
@@ -69,13 +69,6 @@ class SupervisorTurnMappingTest {
     }
 
     @Test
-    fun `does not combine step counts from different sources`() {
-        val seat = SupervisorSeatJson.parseSeats(
-            JSONObject("""{"cards":[{"agent_id":"s1","steps_total":8,"progress":{"steps_done":5}}]}"""),
-        ).single()
-        assertNull(seat.verifiedProgressPercent)
-    }
-
     private fun seat(status: String, extra: String = ""): SupervisorSeat {
         val task = """{"task_id":"t1","state":"$status"}"""
         val turn = if (extra.isEmpty()) "{}" else "{$extra}"

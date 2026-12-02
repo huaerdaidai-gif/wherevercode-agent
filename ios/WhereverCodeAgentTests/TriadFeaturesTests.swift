@@ -59,13 +59,14 @@ final class TriadFeaturesTests: XCTestCase {
         XCTAssertEqual(group.activeAgentCount, 1)
     }
 
-    func testSupervisorParsesFlatTurnFieldsAndMapsLocalStates() {
+    func testSupervisorUsesConfirmedNestedTurnFieldsAndMapsLocalStates() {
         let payload: [String: Any] = [
             "cards": [[
-                "agent_id": "s1", "turn_state": "running", "stage": "tests",
-                "device_id": "d1", "steps_total": 8, "steps_done": 5,
-                "percent": 99, "last_activity_at": 120.0, "current_step": "suite",
-                "progress": ["message": "5 of 8"]
+                "agent_id": "s1", "steps_total": 8, "turn": [
+                    "state": "running", "stage": "tests", "device_id": "d1",
+                    "steps_done": 5, "percent": 99, "last_activity_at": 120.0,
+                    "current_step": "suite", "message": "5 of 8"
+                ]
             ]]
         ]
         let seat = SupervisorSeat.list(from: payload).first!
@@ -74,7 +75,7 @@ final class TriadFeaturesTests: XCTestCase {
         XCTAssertEqual(seat.deviceId, "d1")
         XCTAssertEqual(seat.currentStep, "suite")
         XCTAssertEqual(seat.progressMessage, "5 of 8")
-        XCTAssertEqual(seat.verifiedProgressPercent, 62)
+        XCTAssertNil(seat.verifiedProgressPercent) // top-level steps_total is not part of the confirmed turn contract
         XCTAssertEqual(SupervisorTurnMapping.fromTaskStatus("BLOCKED"), "waiting_blocked")
         XCTAssertEqual(SupervisorTurnMapping.fromTaskStatus("submitted"), "review_ready")
         XCTAssertEqual(SupervisorTurnMapping.fromTaskStatus("done"), "completed")
