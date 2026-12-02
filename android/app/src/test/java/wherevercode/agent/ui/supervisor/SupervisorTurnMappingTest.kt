@@ -68,7 +68,6 @@ class SupervisorTurnMappingTest {
         assertEquals("cancelled", seat("cancelled").displayTurnState)
     }
 
-    @Test
     private fun seat(status: String, extra: String = ""): SupervisorSeat {
         val task = """{"task_id":"t1","state":"$status"}"""
         val turn = if (extra.isEmpty()) "{}" else "{$extra}"
