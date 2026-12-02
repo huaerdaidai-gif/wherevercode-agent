@@ -189,6 +189,11 @@ final class TriadFeaturesTests: XCTestCase {
         XCTAssertEqual(vm.filter, .abnormal)
         XCTAssertEqual(Set(vm.filteredSeats.map(\.id)), Set(["s-stalled", "s-stalled-review", "s-lease"]))
 
+        // 筛选片切回全部/等待时，汇总行选中态双向同步
+        vm.filter = .waiting
+        XCTAssertTrue(SupervisorSummaryItem.queued.isSelected(for: vm.filter))
+        XCTAssertFalse(SupervisorSummaryItem.stalled.isSelected(for: vm.filter))
+
         // 排队 -> 等待筛选（待审 + 待决 + 排队）
         vm.selectSummaryItem(.queued)
         XCTAssertEqual(vm.filter, .waiting)
