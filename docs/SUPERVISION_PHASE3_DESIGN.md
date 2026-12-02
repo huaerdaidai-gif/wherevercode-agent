@@ -273,7 +273,7 @@ Hand 配对 / hello 发现 Agent
 ### 4.3 新设备 / 新 Agent 接入适配清单
 
 1. **设备配对**：Hand 完成现有配对与身份保存；设备稳定 ID 可被平台和看板引用。
-2. **Agent 发现**：设备 hello advertised 可用 Agent；Agent 记录绑定 `deviceId` 与工作文件夹；手工兜底记录保留现有规则。
+2. **Agent 发现**：设备 hello 上报可用 Agent；Agent 记录绑定 `deviceId` 与工作文件夹；手工兜底记录保留现有规则。
 3. **报告适配器**：设备侧汇总各 Agent 状态，输出第 2.3 节字段；包含 `report_id`、`sequence`、`reported_at`、设备与 Agent 标识。
 4. **执行链路不变**：Agent 执行仍调用现有认领、进度、心跳、交付工具；CLI 不单独申请状态直报令牌。
 5. **平台规范化**：报告落到监督快照；缺失步骤清单时进度百分比为空；离线/滞后状态单独标记。
