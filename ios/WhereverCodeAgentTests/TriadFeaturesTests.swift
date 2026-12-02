@@ -39,12 +39,13 @@ final class TriadFeaturesTests: XCTestCase {
                     "state": "running", "stage": "tests", "device_id": "d1", "device_name": "Hand",
                     "steps_total": 2, "steps_done": 1, "current_step": "test", "message": "halfway",
                     "last_activity_at": 100.0, "last_report_at": 101.0, "stale": false, "paused": false,
-                    "online": true, "healthy": true, "agent_kind": "cli", "percent": 99
+                    "online": true, "healthy": true, "agent_kind": "cli", "task_id": "t1", "percent": 99
                 ]
             ]],
             "device_groups": [[
                 "device_id": "d1", "device_name": "Hand", "online": true, "healthy": true,
-                "agent_count": 2, "active_agent_count": 1, "last_report_at": 101.0, "stale": false
+                "agent_count": 2, "active_agent_count": 1, "last_report_at": 101.0, "stale": false,
+                "agents": [["agent_id": "s1", "state": "running", "steps_total": 2, "steps_done": 1, "task_id": "t1"]]
             ]]
         ]
 
@@ -57,6 +58,8 @@ final class TriadFeaturesTests: XCTestCase {
         XCTAssertEqual(seat.verifiedProgressPercent, 50) // ignores untrusted `percent: 99`
         XCTAssertEqual(group.agentCount, 2)
         XCTAssertEqual(group.activeAgentCount, 1)
+        XCTAssertEqual(seat.turnTaskId, "t1")
+        XCTAssertEqual(group.agents.first?.verifiedProgressPercent, 50)
     }
 
     func testSupervisorUsesConfirmedNestedTurnFieldsAndMapsLocalStates() {

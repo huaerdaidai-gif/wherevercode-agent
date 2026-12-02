@@ -262,6 +262,10 @@ private struct SupervisorDeviceGroupRow: View {
             Text("\(online) · \(health) · Agent \(group.agentCount) · 活动 \(group.activeAgentCount)\(group.stale ? " · 报告滞后" : "")")
                 .font(.caption)
                 .foregroundStyle(group.stale || group.online == false || group.healthy == false ? Color.red : Color.secondary)
+            ForEach(group.agents) { agent in
+                Text("· \(agent.name) · \(agent.state ?? "状态未知")\(agent.verifiedProgressPercent.map { " · \($0)%" } ?? "")\(agent.currentStep.map { " · \($0)" } ?? "")")
+                    .font(.caption2).foregroundStyle(Color.secondary)
+            }
         }
     }
 }

@@ -302,6 +302,10 @@ private fun SupervisorDeviceGroupCard(group: SupervisorDeviceGroup) {
                 fontSize = 11.sp,
                 color = if (group.stale || group.online == false || group.healthy == false) Color(0xFFD93025) else TextSecondary,
             )
+            group.agents.forEach { agent ->
+                val percent = if (agent.stepsTotal != null && agent.stepsTotal > 0 && agent.stepsDone != null && agent.stepsDone in 0..agent.stepsTotal) " · ${kotlin.math.round(100.0 * agent.stepsDone / agent.stepsTotal).toInt()}%" else ""
+                Text("· ${agent.name} · ${agent.state ?: "状态未知"}$percent${agent.currentStep?.let { " · $it" } ?: ""}", fontSize = 10.sp, color = TextSecondary)
+            }
         }
     }
 }

@@ -53,6 +53,7 @@ data class SupervisorSeat(
     val turnOnline: Boolean? = null,
     val turnHealthy: Boolean? = null,
     val agentKind: String? = null,
+    val turnTaskId: String? = null,
     val cardStalled: Boolean? = null,
     val cardLeaseExpiring: Boolean? = null,
 ) {
@@ -142,6 +143,7 @@ object SupervisorSeatJson {
             turnOnline = turnOnline,
             turnHealthy = turn.optBoolean("healthy").takeIf { turn.has("healthy") && !turn.isNull("healthy") },
             agentKind = firstString(turn, listOf("agent_kind")).ifBlank { null },
+            turnTaskId = firstString(turn, listOf("task_id")).ifBlank { null },
             cardStalled = obj.optBoolean("stalled").takeIf { obj.has("stalled") && !obj.isNull("stalled") },
             cardLeaseExpiring = obj.optBoolean("lease_expiring").takeIf { obj.has("lease_expiring") && !obj.isNull("lease_expiring") },
         )
@@ -162,6 +164,21 @@ object SupervisorSeatJson {
                 activeAgentCount = firstInt(obj, listOf("active_agent_count")),
                 lastReportAt = firstDouble(obj, listOf("last_report_at")),
                 stale = obj.optBoolean("stale", false),
+                agents = (0 until (obj.optJSONArray("agents")?.length() ?: 0)).mapNotNull { i ->
+                    val agent = obj.optJSONArray("agents")?.optJSONObject(i) ?: return@mapNotNull null
+                    val agentId = firstString(agent, listOf("agent_id", "id"))
+                    if (agentId.isBlank()) return@mapNotNull null
+                    SupervisorDeviceAgent(
+                        agentId, firstString(agent, listOf("agent_name", "name")).ifBlank { agentId },
+                        firstString(agent, listOf("state")).ifBlank { null }, firstString(agent, listOf("stage")).ifBlank { null },
+                        firstString(agent, listOf("device_id")).ifBlank { null }, firstString(agent, listOf("device_name")).ifBlank { null },
+                        firstNullableInt(agent, listOf("steps_total")), firstNullableInt(agent, listOf("steps_done")),
+                        firstString(agent, listOf("current_step")).ifBlank { null },
+                        firstString(agent, listOf("message")).ifBlank { null }, firstDouble(agent, listOf("last_report_at")),
+                        firstDouble(agent, listOf("last_activity_at")), agent.optBoolean("stale", false), agent.optBoolean("paused", false),
+                        nullableBoolean(agent, "online"), nullableBoolean(agent, "healthy"), firstString(agent, listOf("agent_kind")).ifBlank { null },
+                        firstString(agent, listOf("task_id")).ifBlank { null })
+                },
             )
         }
     }
@@ -231,7 +248,20 @@ data class SupervisorDeviceGroup(
     val activeAgentCount: Int,
     val lastReportAt: Double?,
     val stale: Boolean,
+    val agents: List<SupervisorDeviceAgent> = emptyList(),
 )
+
+data class SupervisorDeviceAgent(
+    val id: String, val name: String, val state: String?, val stage: String?, val deviceId: String?,
+    val deviceName: String?, val stepsTotal: Int?, val stepsDone: Int?, val currentStep: String?,
+    val message: String?, val lastReportAt: Double?, val lastActivityAt: Double?,
+    val stale: Boolean, val paused: Boolean, val online: Boolean?, val healthy: Boolean?,
+    val agentKind: String?, val taskId: String?,
+) {
+    val percent: Int? get() = stepsTotal?.takeIf { it > 0 }?.let { total ->
+        stepsDone?.takeIf { it in 0..total }?.let { kotlin.math.round(100.0 * it / total).toInt() }
+    }
+}
 
 /** V5 与本地 TaskStates 到监督轮次的只读展示映射。 */
 private fun mapTaskStatusToTurnState(task: SupervisorCurrentTask, stepsDone: Int?, currentStep: String?): String? = when (task.status.lowercase()) {

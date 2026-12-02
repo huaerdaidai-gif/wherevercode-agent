@@ -30,7 +30,7 @@ class SupervisorTurnMappingTest {
     @Test
     fun `reads the confirmed nested turn and device group contract`() {
         val root = JSONObject(
-            """{"cards":[{"agent_id":"s1","name":"seat","current_task":{"task_id":"t1","title":"test","state":"claimed","claimed_at":90,"lease_expires_at":200,"last_progress_at":99},"queued_count":0,"stalled":false,"seconds_since_progress":1,"lease_expiring":false,"turn":{"state":"running","stage":"tests","device_id":"d1","device_name":"Hand","steps_total":2,"steps_done":1,"current_step":"test","message":"halfway","last_activity_at":100,"last_report_at":101,"stale":false,"paused":false,"online":true,"healthy":true,"agent_kind":"cli","percent":99}}],"device_groups":[{"device_id":"d1","device_name":"Hand","online":true,"healthy":true,"agent_count":2,"active_agent_count":1,"last_report_at":101,"stale":false}]}""",
+            """{"cards":[{"agent_id":"s1","name":"seat","current_task":{"task_id":"t1","title":"test","state":"claimed","claimed_at":90,"lease_expires_at":200,"last_progress_at":99},"queued_count":0,"stalled":false,"seconds_since_progress":1,"lease_expiring":false,"turn":{"state":"running","stage":"tests","device_id":"d1","device_name":"Hand","steps_total":2,"steps_done":1,"current_step":"test","message":"halfway","last_activity_at":100,"last_report_at":101,"stale":false,"paused":false,"online":true,"healthy":true,"agent_kind":"cli","task_id":"t1","percent":99}}],"device_groups":[{"device_id":"d1","device_name":"Hand","online":true,"healthy":true,"agent_count":2,"active_agent_count":1,"last_report_at":101,"stale":false,"agents":[{"agent_id":"s1","state":"running","stage":"tests","device_id":"d1","device_name":"Hand","steps_total":2,"steps_done":1,"current_step":"test","message":"halfway","last_activity_at":100,"last_report_at":101,"stale":false,"paused":false,"online":true,"healthy":true,"agent_kind":"cli","task_id":"t1"}]}]}""",
         )
         val seat = SupervisorSeatJson.parseSeats(root).single()
         val group = SupervisorSeatJson.parseDeviceGroups(root).single()
@@ -41,6 +41,9 @@ class SupervisorTurnMappingTest {
         assertEquals(50, seat.verifiedProgressPercent)
         assertEquals(2, group.agentCount)
         assertEquals(1, group.activeAgentCount)
+        assertEquals("t1", seat.turnTaskId)
+        assertEquals("s1", group.agents.single().id)
+        assertEquals(50, kotlin.math.round(100.0 * group.agents.single().stepsDone!! / group.agents.single().stepsTotal!!).toInt())
     }
 
     @Test
