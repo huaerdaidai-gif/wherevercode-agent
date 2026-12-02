@@ -221,6 +221,12 @@ final class TriadFeaturesTests: XCTestCase {
         XCTAssertEqual(zeroVM.filter, .reviewing)
         XCTAssertTrue(SupervisorSummaryItem.reviewing.isSelected(for: zeroVM.filter))
         XCTAssertTrue(zeroVM.filteredSeats.isEmpty)
+
+        // 从 0 计数筛选点回总席位，恢复完整席位列表
+        zeroVM.selectSummaryItem(.totalSeats)
+        XCTAssertEqual(zeroVM.filter, .all)
+        XCTAssertTrue(SupervisorSummaryItem.totalSeats.isSelected(for: zeroVM.filter))
+        XCTAssertEqual(zeroVM.filteredSeats.map(\.id), ["only-working"])
     }
 
     // MARK: - 1. FreeProviderPresets 测试
