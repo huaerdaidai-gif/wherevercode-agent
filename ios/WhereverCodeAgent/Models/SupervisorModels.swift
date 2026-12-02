@@ -31,7 +31,7 @@ public struct SupervisorCurrentTask: Identifiable, Equatable, Sendable {
 
     public var verifiedProgressPercent: Int? {
         guard let stepsTotal, stepsTotal > 0, let stepsDone, (0...stepsTotal).contains(stepsDone) else { return nil }
-        return Int((100.0 * Double(stepsDone) / Double(stepsTotal))rounded(.toNearestOrEven))
+        return Int((100.0 * Double(stepsDone) / Double(stepsTotal)).rounded(.toNearestOrEven))
     }
 
     public init(
