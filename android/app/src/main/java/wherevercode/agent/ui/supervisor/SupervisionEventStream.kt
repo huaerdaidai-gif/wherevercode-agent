@@ -304,6 +304,9 @@ object SupervisionEventStreamClient {
                             trySend(SupervisionStreamSignal.Event(event))
                         }
                     }
+                    if (isActive) {
+                        parser.flush()?.let { trySend(SupervisionStreamSignal.Event(it)) }
+                    }
                 }
                 if (isActive) {
                     trySend(SupervisionStreamSignal.Closed(SupervisionStreamCloseReason.DISCONNECTED))
@@ -457,6 +460,8 @@ class SupervisorRealtimeController(
         when (event.type) {
             SupervisionStreamEventType.SNAPSHOT -> {
                 if (!event.authorized) {
+                    streamJob?.cancel()
+                    streamJob = null
                     enterFallback(SupervisorConnectionState.FALLBACK_UNSUPPORTED, scheduleReconnect = false)
                     return
                 }

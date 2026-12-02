@@ -171,6 +171,8 @@ public final class SupervisorDashboardViewModel: ObservableObject {
         switch event.type {
         case .snapshot:
             if !event.authorized {
+                streamTask?.cancel()
+                streamTask = nil
                 enterFallback(.fallbackUnsupported, scheduleReconnect: false)
                 return
             }
