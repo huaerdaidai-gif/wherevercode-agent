@@ -66,7 +66,7 @@ data class SupervisorSeat(
     fun isLeaseExpiring(now: Double): Boolean {
         val leaseExpiresAt = currentTask?.leaseExpiresAt ?: return false
         val remaining = leaseExpiresAt - now
-        return remaining > 0 && remaining <= SupervisorSpec.LEASE_EXPIRING_BEFORE_SECONDS
+        return remaining > 0 && remaining < SupervisorSpec.LEASE_EXPIRING_BEFORE_SECONDS
     }
 }
 
