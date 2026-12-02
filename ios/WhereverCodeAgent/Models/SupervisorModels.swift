@@ -578,3 +578,229 @@ public extension SupervisorTime {
         return formatter.string(from: date)
     }
 }
+
+// MARK: - 监督实时事件流契约（docs/SUPERVISION_EVENT_STREAM.md, v=1）
+
+/// 监督页连接状态（诚实呈现，不许假装实时）。
+public enum SupervisorConnectionState: String, Equatable, Sendable {
+    case connecting
+    case live
+    case fallbackDisconnected
+    case fallbackUnsupported
+    case disconnected
+
+    public var label: String {
+        switch self {
+        case .connecting: return "连接中"
+        case .live: return "实时"
+        case .fallbackDisconnected, .fallbackUnsupported: return "已断线回退"
+        case .disconnected: return "已断开"
+        }
+    }
+
+    public var isLive: Bool { self == .live }
+
+    public var isFallback: Bool {
+        self == .fallbackDisconnected || self == .fallbackUnsupported
+    }
+}
+
+/// 平台监督事件流帧类型（v=1）。
+public enum SupervisionStreamEventType: String, Equatable, Sendable {
+    case snapshot = "snapshot"
+    case taskClaimed = "task.claimed"
+    case taskProgress = "task.progress"
+    case taskSubmitted = "task.submitted"
+    case taskVerdict = "task.verdict"
+    case taskRequeued = "task.requeued"
+    case seatPresence = "seat.presence"
+    case supervisionCounts = "supervision.counts"
+    case heartbeat = "heartbeat"
+    case unknown = "unknown"
+
+    public init(wire raw: String?) {
+        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        self = SupervisionStreamEventType(rawValue: trimmed) ?? .unknown
+    }
+
+    public var shouldRefreshSnapshot: Bool {
+        switch self {
+        case .snapshot,
+             .taskClaimed, .taskProgress, .taskSubmitted, .taskVerdict, .taskRequeued,
+             .seatPresence, .supervisionCounts:
+            return true
+        case .heartbeat, .unknown:
+            return false
+        }
+    }
+}
+
+/// 解析后的单条监督事件流帧。
+public struct SupervisionStreamEvent: Equatable, Sendable {
+    public let version: Int
+    public let type: SupervisionStreamEventType
+    public let seq: Int64
+    public let subjectID: String?
+    public let authorized: Bool
+
+    public init(
+        version: Int = 1,
+        type: SupervisionStreamEventType,
+        seq: Int64 = 0,
+        subjectID: String? = nil,
+        authorized: Bool = true
+    ) {
+        self.version = version
+        self.type = type
+        self.seq = seq
+        self.subjectID = subjectID
+        self.authorized = authorized
+    }
+}
+
+public enum SupervisionStreamCloseReason: Equatable, Sendable {
+    case unsupported
+    case unauthorized
+    case disconnected
+}
+
+public enum SupervisionStreamSignal: Equatable, Sendable {
+    case event(SupervisionStreamEvent)
+    case closed(SupervisionStreamCloseReason)
+}
+
+/// 增量 SSE 帧解析器（逐行喂入，支持 `\r\n`/`\n`、注释行、多行 data）。
+public struct SupervisionSseParser: Sendable {
+    private var currentID: String?
+    private var currentEvent: String?
+    private var dataLines: [String] = []
+
+    public init() {}
+
+    public mutating func feedLine(_ rawLine: String) -> SupervisionStreamEvent? {
+        let line = rawLine.hasSuffix("\r") ? String(rawLine.dropLast()) : rawLine
+        if line.isEmpty {
+            return flush()
+        }
+        if line.hasPrefix(":") {
+            return nil
+        }
+        let field: String
+        let value: String
+        if let colonIndex = line.firstIndex(of: ":") {
+            field = String(line[..<colonIndex])
+            let afterColon = line[line.index(after: colonIndex)...]
+            value = afterColon.hasPrefix(" ") ? String(afterColon.dropFirst()) : String(afterColon)
+        } else {
+            field = line
+            value = ""
+        }
+        switch field {
+        case "id":
+            currentID = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        case "event":
+            currentEvent = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        case "data":
+            dataLines.append(value)
+        default:
+            break
+        }
+        return nil
+    }
+
+    public mutating func flush() -> SupervisionStreamEvent? {
+        guard !dataLines.isEmpty else {
+            currentID = nil
+            currentEvent = nil
+            return nil
+        }
+        let payload = dataLines.joined(separator: "\n")
+        let idHint = currentID
+        let eventHint = currentEvent
+        dataLines.removeAll(keepingCapacity: true)
+        currentID = nil
+        currentEvent = nil
+        return Self.parseEventJSON(data: payload, eventHint: eventHint, idHint: idHint)
+    }
+
+    public static func parseEventJSON(
+        data: String,
+        eventHint: String? = nil,
+        idHint: String? = nil
+    ) -> SupervisionStreamEvent? {
+        let trimmed = data.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let rawData = trimmed.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any] else {
+            return nil
+        }
+        let version = (obj["v"] as? NSNumber)?.intValue ?? 1
+        let jsonType = (obj["type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawType = (jsonType?.isEmpty == false ? jsonType : eventHint)
+        let type = SupervisionStreamEventType(wire: rawType)
+
+        let snapshotObj = obj["snapshot"] as? [String: Any]
+        let seqFromJSON = (obj["seq"] as? NSNumber).flatMap {
+            CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.int64Value
+        }
+        let seqFromSnapshot = (snapshotObj?["next_after_seq"] as? NSNumber).flatMap {
+            CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.int64Value
+        }
+        let seqFromID = idHint.flatMap { Int64($0) }
+        let seq: Int64
+        if let s = seqFromJSON, s >= 0 {
+            seq = s
+        } else if let s = seqFromSnapshot, s >= 0 {
+            seq = s
+        } else if let s = seqFromID, s >= 0 {
+            seq = s
+        } else {
+            seq = 0
+        }
+
+        let subjectRaw = (obj["subject_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let subjectID = (subjectRaw?.isEmpty == false) ? subjectRaw : nil
+        let authorized = (snapshotObj?["authorized"] as? Bool) ?? true
+
+        return SupervisionStreamEvent(
+            version: version,
+            type: type,
+            seq: seq,
+            subjectID: subjectID,
+            authorized: authorized
+        )
+    }
+}
+
+/// 监督事件流 URL 推导：`GET /api/open/v1/supervision/events`。
+public enum SupervisionEventStreamURL {
+    public static let streamPath = "/api/open/v1/supervision/events"
+
+    public static func isLocalOnlyEndpoint(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased(), !host.isEmpty else { return true }
+        return host == "example.invalid" || host.hasSuffix(".invalid")
+    }
+
+    public static func build(
+        fromMCPEndpoint endpoint: URL,
+        afterSeq: Int64 = 0,
+        projectID: String? = nil
+    ) -> URL? {
+        guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false),
+              components.scheme != nil,
+              components.host != nil else {
+            return nil
+        }
+        components.path = streamPath
+        var items: [URLQueryItem] = []
+        if afterSeq > 0 {
+            items.append(URLQueryItem(name: "after_seq", value: String(afterSeq)))
+        }
+        let cleanProject = projectID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !cleanProject.isEmpty {
+            items.append(URLQueryItem(name: "project_id", value: cleanProject))
+        }
+        components.queryItems = items.isEmpty ? nil : items
+        return components.url
+    }
+}

@@ -115,6 +115,112 @@ public struct McpClient {
         return try Self.unwrapToolResult(data: data)
     }
 
+    /// 打开平台监督事件流（`GET /api/open/v1/supervision/events`，SSE）。
+    /// 本地平台或无效端点返回 nil，由监督页自动回退现行快照轮询。
+    public func openSupervisionEventStream(
+        afterSeq: Int64 = 0,
+        projectID: String? = nil
+    ) -> AsyncStream<SupervisionStreamSignal>? {
+        if localHandler != nil || SupervisionEventStreamURL.isLocalOnlyEndpoint(endpoint) {
+            return nil
+        }
+        guard let streamURL = SupervisionEventStreamURL.build(
+            fromMCPEndpoint: endpoint,
+            afterSeq: afterSeq,
+            projectID: projectID
+        ) else {
+            return nil
+        }
+        let session = self.session
+        let tokenProvider = self.tokenProvider
+        return AsyncStream { continuation in
+            let task = Task {
+                guard let token = tokenProvider(), !token.isEmpty else {
+                    continuation.yield(.closed(.unauthorized))
+                    continuation.finish()
+                    return
+                }
+                var request = URLRequest(url: streamURL)
+                request.httpMethod = "GET"
+                request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+                request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+                request.timeoutInterval = 45
+
+                do {
+                    let (bytes, response) = try await session.bytes(for: request)
+                    guard let http = response as? HTTPURLResponse else {
+                        continuation.yield(.closed(.disconnected))
+                        continuation.finish()
+                        return
+                    }
+                    switch http.statusCode {
+                    case 404, 405, 501:
+                        continuation.yield(.closed(.unsupported))
+                        continuation.finish()
+                        return
+                    case 401, 403:
+                        continuation.yield(.closed(.unauthorized))
+                        continuation.finish()
+                        return
+                    case 200:
+                        break
+                    default:
+                        continuation.yield(.closed(.disconnected))
+                        continuation.finish()
+                        return
+                    }
+                    let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+                    if !contentType.isEmpty && !contentType.contains("text/event-stream") {
+                        continuation.yield(.closed(.unsupported))
+                        continuation.finish()
+                        return
+                    }
+
+                    // 逐字节切行（保留空行以触发 SSE 帧边界；AsyncBytes.lines 会吞掉空行）。
+                    var parser = SupervisionSseParser()
+                    var lineBuffer: [UInt8] = []
+                    lineBuffer.reserveCapacity(256)
+                    for try await byte in bytes {
+                        if Task.isCancelled { break }
+                        if byte == 0x0A { // '\n'
+                            let line = String(decoding: lineBuffer, as: UTF8.self)
+                            lineBuffer.removeAll(keepingCapacity: true)
+                            if let event = parser.feedLine(line) {
+                                continuation.yield(.event(event))
+                            }
+                        } else {
+                            lineBuffer.append(byte)
+                        }
+                    }
+                    if !Task.isCancelled {
+                        if !lineBuffer.isEmpty {
+                            let tail = String(decoding: lineBuffer, as: UTF8.self)
+                            if let event = parser.feedLine(tail) {
+                                continuation.yield(.event(event))
+                            }
+                        }
+                        if let event = parser.flush() {
+                            continuation.yield(.event(event))
+                        }
+                        continuation.yield(.closed(.disconnected))
+                    }
+                } catch is CancellationError {
+                    // 页面不可见或主动取消，不发出断线信号。
+                } catch {
+                    if !Task.isCancelled {
+                        continuation.yield(.closed(.disconnected))
+                    }
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
+    }
+
     /// List the tools the server exposes (`tools/list`). Used by the
     /// Settings connection test; returns the tool names.
     public func listToolNames() async throws -> [String] {
