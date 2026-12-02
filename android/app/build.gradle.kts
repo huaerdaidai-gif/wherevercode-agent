@@ -136,7 +136,7 @@ android {
 
     composeOptions {
         // 与 Kotlin 1.9.0 对应的 Compose 编译器扩展版本。
-        kotlinCompilerExtensionVersion = "1.5.3"
+        kotlinCompilerExtensionVersion = "1.5.2"
     }
 
     // Production builds only use an explicitly supplied historical maintainer

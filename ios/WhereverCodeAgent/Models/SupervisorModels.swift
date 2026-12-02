@@ -78,7 +78,7 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
 
     /// 有当前任务，且最后进度时间距当前超过 900 秒。
     public var stalled: Bool {
-        guard let currentTask, let lastProgressAt else { return false }
+        guard let currentTask, let lastProgressAt = currentTask.lastProgressAt else { return false }
         return Date().timeIntervalSince(lastProgressAt) > SupervisorSpec.stalledAfterSeconds
     }
 
