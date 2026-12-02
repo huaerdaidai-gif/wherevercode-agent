@@ -100,15 +100,18 @@ public final class LocalChannelService {
         let mentionsAll: Bool
         let attachmentRef: String?
         let forwardOf: String?
+        let mentions: [String]?
         var pinned: Bool
         var recalled: Bool
         init(id: String, channelId: String, agentId: String, agentName: String, text: String,
              replyTo: String?, createdAt: Double, seq: Int64, mentionsAll: Bool,
-             attachmentRef: String?, forwardOf: String?, pinned: Bool = false, recalled: Bool = false) {
+             attachmentRef: String?, forwardOf: String?, mentions: [String]? = nil,
+             pinned: Bool = false, recalled: Bool = false) {
             self.id = id; self.channelId = channelId; self.agentId = agentId
             self.agentName = agentName; self.text = text; self.replyTo = replyTo
             self.createdAt = createdAt; self.seq = seq; self.mentionsAll = mentionsAll
             self.attachmentRef = attachmentRef; self.forwardOf = forwardOf
+            self.mentions = mentions
             self.pinned = pinned; self.recalled = recalled
         }
     }
@@ -708,6 +711,7 @@ public final class LocalChannelService {
         ]
         if let replyTo = message.replyTo { obj["reply_to"] = replyTo }
         if message.mentionsAll { obj["mentions_all"] = true }
+        if let mentions = message.mentions { obj["mentions"] = mentions }
         if let ref = message.attachmentRef, !ref.isEmpty { obj["attachment_ref"] = ref }
         if let fwd = message.forwardOf, !fwd.isEmpty { obj["forward_of"] = fwd }
         if message.recalled { obj["recalled"] = true }
@@ -739,6 +743,30 @@ public final class LocalChannelService {
         }
         let forwardRaw = optString(args, "forward_of").trimmingCharacters(in: .whitespacesAndNewlines)
         let forwardOf: String? = forwardRaw.isEmpty ? nil : forwardRaw
+        let parsedMentions: [String]?
+        if let rawMentions = args["mentions"], !(rawMentions is NSNull) {
+            guard let array = rawMentions as? [Any], array.count <= 32 else {
+                throw LocalServiceError("mentions 必须是 Agent id 数组（最多 32 个）")
+            }
+            var cleaned: [String] = []
+            for item in array {
+                guard let mid = item as? String,
+                      !mid.isEmpty,
+                      mid.utf16.count <= 120,
+                      mid == mid.trimmingCharacters(in: .whitespacesAndNewlines) else {
+                    throw LocalServiceError("mentions 含无效的 Agent id")
+                }
+                if !cleaned.contains(mid) { cleaned.append(mid) }
+            }
+            for mid in cleaned {
+                if memberOf(channel.id, mid) == nil {
+                    throw LocalServiceError("mentions 含非本频道成员：\(mid)")
+                }
+            }
+            parsedMentions = cleaned
+        } else {
+            parsedMentions = nil
+        }
         let effectKey = optString(args, "effect_key").trimmingCharacters(in: .whitespacesAndNewlines)
         if !effectKey.isEmpty {
             if !Self.isValidEffectKey(effectKey) {
@@ -771,7 +799,8 @@ public final class LocalChannelService {
             seq: seqCounter,
             mentionsAll: Self.detectMentionsAll(text) && isPrivileged(role),
             attachmentRef: attachmentRef,
-            forwardOf: forwardOf
+            forwardOf: forwardOf,
+            mentions: parsedMentions
         )
         messages[channel.id, default: []].append(message)
         if !effectKey.isEmpty {
@@ -1132,6 +1161,7 @@ public final class LocalChannelService {
                     "recalled": message.recalled,
                 ]
                 if let replyTo = message.replyTo { row["reply_to"] = replyTo }
+                if let mentions = message.mentions { row["mentions"] = mentions }
                 if let ref = message.attachmentRef { row["attachment_ref"] = ref }
                 if let fwd = message.forwardOf { row["forward_of"] = fwd }
                 messageRows.append(row)
@@ -1234,6 +1264,13 @@ public final class LocalChannelService {
             let attachmentRef = optString(row, "attachment_ref")
             let forwardOf = optString(row, "forward_of")
             let msgAgentId = optString(row, "agent_id")
+            let restoredMentions: [String]?
+            if let rawMentions = row["mentions"], !(rawMentions is NSNull),
+               let arr = rawMentions as? [Any] {
+                restoredMentions = arr.compactMap { ($0 as? String).flatMap { $0.isEmpty ? nil : $0 } }
+            } else {
+                restoredMentions = nil
+            }
             messages[channelId, default: []].append(Message(
                 id: id,
                 channelId: channelId,
@@ -1250,6 +1287,7 @@ public final class LocalChannelService {
                 mentionsAll: optBool(row, "mentions_all", false),
                 attachmentRef: attachmentRef.isEmpty ? nil : attachmentRef,
                 forwardOf: forwardOf.isEmpty ? nil : forwardOf,
+                mentions: restoredMentions,
                 pinned: optBool(row, "pinned", false),
                 recalled: optBool(row, "recalled", false)
             ))

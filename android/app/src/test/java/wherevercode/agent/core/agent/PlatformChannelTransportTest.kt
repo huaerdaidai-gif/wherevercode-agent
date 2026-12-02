@@ -9,6 +9,7 @@ import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -723,5 +724,39 @@ class PlatformChannelTransportTest {
         val channels = t.listChannels()
         assertEquals(false, channels[0].historyVisible)
         assertEquals(true, channels[1].historyVisible) // 缺字段默认可见
+    }
+
+    @Test
+    fun `postMessage and postMessageEx serialize structured mentions three states`() = runBlocking {
+        val http = ScriptedHttp(
+            mapOf("agent_channel_post" to envelope("""{"id":"m-mentions"}""")),
+        )
+        val t = transport(http)
+        // 1. Non-empty structured mentions -> serialized as JSON array of agent ids
+        t.postMessage("chan-1", "@Muse 请看", mentions = listOf("agent-muse", "agent-agy"))
+        val argsWithIds = JSONObject(http.calls[0].bodyJson)
+            .getJSONObject("params").getJSONObject("arguments")
+        val idsArr = argsWithIds.getJSONArray("mentions")
+        assertEquals(2, idsArr.length())
+        assertEquals("agent-muse", idsArr.getString(0))
+        assertEquals("agent-agy", idsArr.getString(1))
+
+        // 2. Empty list -> explicitly sent as [] (wake nobody, do not omit)
+        t.postMessageEx("chan-1", "@Muse 仅归档", mentions = emptyList())
+        val argsEmpty = JSONObject(http.calls[1].bodyJson)
+            .getJSONObject("params").getJSONObject("arguments")
+        assertTrue(argsEmpty.has("mentions"))
+        assertEquals(0, argsEmpty.getJSONArray("mentions").length())
+
+        // 3. Omitted / null -> key absent on the wire (legacy @Name text track)
+        t.postMessage("chan-1", "@Unknown 你好")
+        val argsOmitted = JSONObject(http.calls[2].bodyJson)
+            .getJSONObject("params").getJSONObject("arguments")
+        assertFalse(argsOmitted.has("mentions"))
+
+        t.postMessageEx("chan-1", "@Unknown 你好", mentions = null)
+        val argsNull = JSONObject(http.calls[3].bodyJson)
+            .getJSONObject("params").getJSONObject("arguments")
+        assertFalse(argsNull.has("mentions"))
     }
 }

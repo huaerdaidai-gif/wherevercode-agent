@@ -229,6 +229,18 @@ interface PlatformChannelTransport {
     suspend fun postMessage(channelId: String, text: String): String
 
     /**
+     * 往 [channelId] 发 [text]，可选带结构化收件人 [mentions]（Agent id 数组，与平台 C1 契约对齐）：
+     * - `null`（缺省）：不传 `mentions` 字段，走旧正文 `@Name` 文本轨；
+     * - 空列表 `emptyList()`：传 `"mentions": []`，显式不唤醒任何席位；
+     * - 非空列表：传 `"mentions": [...]`，数组内 Agent id 为唯一收件依据。
+     */
+    suspend fun postMessage(
+        channelId: String,
+        text: String,
+        mentions: List<String>?,
+    ): String = postMessage(channelId, text)
+
+    /**
      * [channelId] 里 [afterId] 之后的消息（null = 最新一页）。
      * [onlyUnread]：只返回已读标记之后的消息（服务端读到哪标到哪，
      * 读完即标为已读）；[markRead]：把已读标记推到本页最后一条。
@@ -409,10 +421,13 @@ class UrlConnectionPlatformHttpClient(
  * 令牌每次调用时向 [tokenProvider] 现取，只进 Authorization 请求头，
  * 永不进请求体、日志与错误消息。
  *
- * 参数口径（2026-11-11 实测 `tools/list` 的 inputSchema）：
+ * 参数口径（与平台 `v5_platform.py` / C1 契约对齐）：
  * - `agent_channel_post`：`channel_id` + `text`（最长 4000 字）+
- *   可选 `reply_to`——**没有收件方字段**，收件方只能写在正文里
- *   （见 [PlatformAgent.buildWireText] 的 `@<Agent> ` 前缀）。
+ *   可选 `reply_to` + 可选 `mentions`（结构化收件人 Agent id 数组）。
+ *   三态语义与接收侧 `WebSeatGate.shouldRespond` 严格一致：
+ *   - 缺省/`null`：不传 `mentions` 字段，走旧正文 `@Name` 文本轨（未知收件人 id 时保持不回归）；
+ *   - 空数组 `[]`：显式不唤醒任何席位，不回落文本轨；
+ *   - 非空数组：数组内 Agent id 为唯一收件依据，优先级高于正文 `@Name` 文本轨。
  * - `agent_channel_messages`：`channel_id`，可选 `limit` / `after_id` /
  *   `only_unread` / `mark_read`（已读标记，见 [pollMessages]）。
  * 响应形状：MCP 信封 `{"jsonrpc":"2.0","result":{"content":
@@ -429,10 +444,18 @@ class PlatformChannelMcpTransport(
     override suspend fun postMessage(channelId: String, text: String): String =
         postMessageEx(channelId, text)
 
+    override suspend fun postMessage(
+        channelId: String,
+        text: String,
+        mentions: List<String>?,
+    ): String = postMessageEx(channelId, text, mentions = mentions)
+
     /**
-     * 发帖（频道补全二/四期扩展）：[replyTo] 回复引用、[effectKey] 幂等键
-     * （同键重复发帖平台只落一条，返回原消息）、[attachmentRef] 附件引用
-     * （引用制：网盘/投递引用，不传二进制）、[forwardOf] 转发来源标注。
+     * 发帖（频道补全二/四期 + C1 结构化 mentions 扩展）：[replyTo] 回复引用、
+     * [effectKey] 幂等键（同键重复发帖平台只落一条，返回原消息）、[attachmentRef]
+     * 附件引用（引用制：网盘/投递引用，不传二进制）、[forwardOf] 转发来源标注、
+     * [mentions] 可选结构化收件人 Agent id 数组（`null` 省略走文本轨、`[]` 显式不唤醒、
+     * 非空数组为唯一收件依据）。
      */
     fun postMessageEx(
         channelId: String,
@@ -443,6 +466,7 @@ class PlatformChannelMcpTransport(
         forwardOf: String? = null,
         claimMessageId: String? = null,
         claimVersion: Int? = null,
+        mentions: List<String>? = null,
     ): String {
         val result = toolsCall(
             "agent_channel_post",
@@ -455,6 +479,7 @@ class PlatformChannelMcpTransport(
                 if (!forwardOf.isNullOrBlank()) put("forward_of", forwardOf)
                 if (!claimMessageId.isNullOrBlank()) put("claim_message_id", claimMessageId)
                 if (claimVersion != null) put("claim_version", claimVersion)
+                if (mentions != null) put("mentions", JSONArray(mentions))
             },
         )
         return result.optString("id", "").ifBlank {

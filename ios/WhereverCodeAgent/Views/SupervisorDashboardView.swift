@@ -508,7 +508,15 @@ public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecke
         let leaseText = task.leaseExpiresAt.map { "，租约剩 \(SupervisorTime.countdown($0.timeIntervalSinceNow))" } ?? ""
         let text = "@\(seat.name) 催办：任务「\(task.title.isEmpty ? task.id : task.title)」最后进度在 \(idleText)\(leaseText)，请汇报当前进度或说明阻塞。"
         let transport = ChannelTransport(client: client)
-        _ = try await transport.postMessage(channelID: channelID, text: text)
+        let seatID = seat.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        var mentions: [String]? = nil
+        if !seatID.isEmpty,
+           let channels = try? await transport.listChannels(),
+           let channel = channels.first(where: { $0.id == channelID }),
+           channel.participantDetails.contains(where: { $0.id == seatID }) {
+            mentions = [seatID]
+        }
+        _ = try await transport.postMessage(channelID: channelID, text: text, mentions: mentions)
     }
 
     private static func eventLabel(kind: String, text: String?) -> String {

@@ -16,6 +16,7 @@
 - 落库于 messages.mentions（JSON）；读回形状：未传 → 消息对象无 `mentions` 字段；传了 → 字段恒在（可为 `[]`）。
 - 与 `mentions_all`（@所有人）独立并行、互不换算；@all 仍仅 owner/coordinator 角色成员可触发。
 - 三种语义互不替代：私聊（DM）免 @ 必达、对象由频道本身确定；明确回复（reply_to）是对原作者的续话语义，不扩大收件人；@ 只认本契约。
+- **双端 App 发送侧优先级（F-3）**：结构化 `mentions` 轨严格优先于正文 `@Name` 文本轨；iOS `ChannelTransport` 与 Android `PlatformChannelTransport` 已知频道成员 Agent id 时发帖附带 `mentions` 数组，未知收件人或无 `@` 时省略 `mentions`（`null`/缺省）以保持旧文本轨不回归，绝不误发 `[]`（`[]` 仅用于显式不唤醒任何席位）。
 
 ## C6 私聊唯一性
 

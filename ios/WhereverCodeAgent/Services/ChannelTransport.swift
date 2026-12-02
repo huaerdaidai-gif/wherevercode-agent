@@ -5,10 +5,14 @@
 // (create/rename/archive/delete/members, phase-1 completion) live
 // in the marked section below. No task dispatch, no project access.
 //
-// Argument shapes verified against the live server, 2026-11-13:
+// Argument shapes aligned with server/v5/src/v5_platform.py (C1 contract):
 // - `agent_channel_post`: `channel_id` + `text` (max 4000 chars) +
-//   optional `reply_to`. There is NO recipient field; addressing an
-//   agent is done with an `@<Name> ` prefix inside the text.
+//   optional `reply_to` + optional `mentions` (structured recipient Agent ID
+//   array). Three-state semantics matching `WebSeatGate.shouldRespond`:
+//   - `nil` (omitted): legacy `@<Name>` text track (used when recipient IDs
+//     are unknown so behavior does not regress);
+//   - `[]`: explicitly wake nobody (does not fall back to text track);
+//   - non-empty `[id, ...]`: sole routing basis, taking precedence over text.
 // - `agent_channel_messages`: `channel_id`, optional `limit` /
 //   `after_id` / `before_id` / `q` / `only_unread` / `mark_read`.
 // - `agent_channel_list`: no arguments.
@@ -38,12 +42,21 @@ public struct ChannelTransport {
 
     /// Post one message. Returns the posted message id (""
     /// when the server does not return one).
-    public func postMessage(channelID: String, text: String, replyTo: String? = nil) async throws -> String {
+    /// - Parameter mentions: Optional structured recipient Agent IDs (C1 contract):
+    ///   `nil` omits the field (legacy `@Name` text track); `[]` explicitly wakes
+    ///   nobody; non-empty array is the sole routing basis.
+    public func postMessage(
+        channelID: String,
+        text: String,
+        replyTo: String? = nil,
+        mentions: [String]? = nil
+    ) async throws -> String {
         guard text.count <= Self.maxPostLength else {
             throw McpError.transport("消息超过 \(Self.maxPostLength) 字，无法发送。")
         }
         var args: [String: Any] = ["channel_id": channelID, "text": text]
         if let replyTo, !replyTo.isEmpty { args["reply_to"] = replyTo }
+        if let mentions { args["mentions"] = mentions }
         let result = try await client.callTool(name: "agent_channel_post", arguments: args)
         if let id = result["id"] as? String, !id.isEmpty { return id }
         if let message = result["message"] as? [String: Any],
@@ -51,10 +64,12 @@ public struct ChannelTransport {
         return ""
     }
 
-    /// Post with phase-2/4 extras: `effectKey` idempotency key (the
-    /// server dedupes retries on it), `attachmentRef` (reference
-    /// system — a Drive/delivery reference, never a binary) and
-    /// `forwardOf` forwarding provenance label.
+    /// Post with phase-2/4 extras and C1 structured `mentions`: `effectKey`
+    /// idempotency key (the server dedupes retries on it), `attachmentRef`
+    /// (reference system — a Drive/delivery reference, never a binary),
+    /// `forwardOf` forwarding provenance label, and optional `mentions`
+    /// (`nil` omits field for legacy text track; `[]` wakes nobody; non-empty
+    /// array is the sole routing basis).
     public func postMessageEx(
         channelID: String,
         text: String,
@@ -63,7 +78,8 @@ public struct ChannelTransport {
         attachmentRef: String? = nil,
         forwardOf: String? = nil,
         claimMessageID: String? = nil,
-        claimVersion: Int? = nil
+        claimVersion: Int? = nil,
+        mentions: [String]? = nil
     ) async throws -> String {
         guard text.count <= Self.maxPostLength else {
             throw McpError.transport("消息超过 \(Self.maxPostLength) 字，无法发送。")
@@ -75,6 +91,7 @@ public struct ChannelTransport {
         if let forwardOf, !forwardOf.isEmpty { args["forward_of"] = forwardOf }
         if let claimMessageID, !claimMessageID.isEmpty { args["claim_message_id"] = claimMessageID }
         if let claimVersion { args["claim_version"] = claimVersion }
+        if let mentions { args["mentions"] = mentions }
         let result = try await client.callTool(name: "agent_channel_post", arguments: args)
         if let id = result["id"] as? String, !id.isEmpty { return id }
         if let message = result["message"] as? [String: Any],

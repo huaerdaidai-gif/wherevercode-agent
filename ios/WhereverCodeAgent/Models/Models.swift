@@ -749,6 +749,94 @@ public enum ChannelExtras {
         }
         return AttributedString(text)
     }
+
+    private static let codeBlockRegex = try? NSRegularExpression(
+        pattern: "```[\\s\\S]*?(?:```|$)|`[^`\\n]*`"
+    )
+
+    /// Resolve structured recipient Agent IDs (`mentions`) from outgoing post text
+    /// and known channel participants (aligned with platform C1 contract & Android):
+    /// - Returns deduped, order-preserving Agent IDs (capped at `maxCount`, default 32)
+    ///   when one or more known channel members are explicitly `@`-mentioned;
+    /// - Returns `nil` when no known member matches (no `@`, `@all`/`@所有人` only, or
+    ///   unknown handles), keeping the legacy `@Name` text track and never emitting `[]`.
+    public static func resolveStructuredMentions(
+        text: String,
+        participants: [ChannelParticipant],
+        maxCount: Int = 32
+    ) -> [String]? {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !participants.isEmpty,
+              maxCount > 0 else { return nil }
+        let searchable: String
+        if let regex = codeBlockRegex {
+            let fullRange = NSRange(text.startIndex..<text.endIndex, in: text)
+            searchable = regex.stringByReplacingMatches(in: text, range: fullRange, withTemplate: " ")
+        } else {
+            searchable = text
+        }
+        guard searchable.contains("@") else { return nil }
+        var matched: [(String.Index, String)] = []
+        var seen: Set<String> = []
+        for participant in participants {
+            let id = participant.id
+            guard !id.isEmpty,
+                  id == id.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !seen.contains(id) else { continue }
+            var candidates: [String] = []
+            let name = participant.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty, name.lowercased() != "all", name != "所有人" {
+                candidates.append("@\(name)")
+            }
+            if id.lowercased() != "all", id != "所有人" {
+                let idHandle = "@\(id)"
+                if !candidates.contains(idHandle) { candidates.append(idHandle) }
+            }
+            var earliest: String.Index? = nil
+            for handle in candidates {
+                if let idx = firstIndexOfExactHandle(searchable, handle: handle) {
+                    if earliest == nil || idx < earliest! { earliest = idx }
+                }
+            }
+            if let earliest {
+                seen.insert(id)
+                matched.append((earliest, id))
+            }
+        }
+        guard !matched.isEmpty else { return nil }
+        return matched.sorted { $0.0 < $1.0 }.prefix(maxCount).map(\.1)
+    }
+
+    private static func firstIndexOfExactHandle(_ text: String, handle: String) -> String.Index? {
+        var searchRange = text.startIndex..<text.endIndex
+        while let range = text.range(of: handle, options: [.caseInsensitive], range: searchRange) {
+            let before = range.lowerBound == text.startIndex
+                ? nil : text[text.index(before: range.lowerBound)]
+            let after = range.upperBound == text.endIndex ? nil : text[range.upperBound]
+            let beforeIsBoundary = before.map { $0 != "@" && !isHandleNameChar($0) } ?? true
+            let parenthesized = handle.hasSuffix(")") || handle.hasSuffix("）")
+            let afterIsBoundary = after.map {
+                parenthesized ? !isASCIIHandleNameChar($0) : !isHandleNameChar($0)
+            } ?? true
+            if beforeIsBoundary && afterIsBoundary { return range.lowerBound }
+            searchRange = text.index(after: range.lowerBound)..<text.endIndex
+        }
+        return nil
+    }
+
+    private static func isHandleNameChar(_ character: Character) -> Bool {
+        if character == "_" || character == "-" { return true }
+        return character.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) }
+    }
+
+    private static func isASCIIHandleNameChar(_ character: Character) -> Bool {
+        guard character.unicodeScalars.count == 1,
+              let scalar = character.unicodeScalars.first,
+              scalar.value < 128 else { return false }
+        let value = scalar.value
+        return (48...57).contains(value) || (65...90).contains(value)
+            || (97...122).contains(value) || value == 45 || value == 95
+    }
 }
 
 /// Message-center aggregate (phase-3).
