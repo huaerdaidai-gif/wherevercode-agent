@@ -136,7 +136,7 @@ private fun taskMeta(task: SupervisorCurrentTask, now: Double): String {
     task.leaseExpiresAt?.let { parts.add("租约：${formatEpochSeconds(it)}") }
     SupervisorTime.minutesAgo(task.lastProgressAt, now).takeIf { it != "—" }
         ?.let { parts.add("进度：$it") }
-    return parts.ifEmpty { "任务时间信息缺失" }.joinToString(" · ")
+    return if (parts.isEmpty()) "任务时间信息缺失" else parts.joinToString(" · ")
 }
 
 private fun formatEpochSeconds(seconds: Double): String {
