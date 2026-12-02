@@ -98,6 +98,17 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import (
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
+try:
+    from .hand_turn_reporter import (
+        DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
+        HandTurnReporter,
+    )
+except ImportError:
+    from hand_turn_reporter import (
+        DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
+        HandTurnReporter,
+    )
+
 VERSION = 1
 HKDF_INFO = b"wherevercode-cross-device/v1"
 CREDENTIAL_SIGNING_INFO = b"wherevercode-credential-signing/v1"
@@ -463,7 +474,14 @@ def spawn_agent(argv, **kwargs):
 
 
 class HandServer:
-    def __init__(self, state_dir: str, device_id: str, display_name: str, port: int = DEFAULT_PORT):
+    def __init__(
+        self,
+        state_dir: str,
+        device_id: str,
+        display_name: str,
+        port: int = DEFAULT_PORT,
+        turn_reporter: HandTurnReporter | None = None,
+    ):
         self.state = StateStore(state_dir)
         self.device_id = device_id
         self.display_name = display_name
@@ -479,6 +497,7 @@ class HandServer:
         self.process_attempts: dict[str, str] = {}
         # pids killed because their attempt was superseded (not a user stop).
         self.superseded_pids: set[int] = set()
+        self.turn_reporter: HandTurnReporter | None = turn_reporter
 
     # -- 密钥与状态 -------------------------------------------------------
 
@@ -1004,6 +1023,31 @@ class HandServer:
             snap = json.loads(args.get("control") or "{}")
             meta.update(goal_version=int(snap.get("goal_version", 1)),
                         epoch=int(snap.get("epoch", 1)), control_stopped=False)
+        declared_steps = None
+        if args.get("steps"):
+            try:
+                parsed_steps = json.loads(args.get("steps", "[]"))
+                if isinstance(parsed_steps, list):
+                    declared_steps = parsed_steps
+            except (TypeError, ValueError):
+                declared_steps = None
+        lease_until = None
+        if args.get("lease_until"):
+            try:
+                lease_until = float(args.get("lease_until"))
+            except (TypeError, ValueError):
+                lease_until = None
+        if self.turn_reporter is not None:
+            self.turn_reporter.on_turn_accepted(
+                agent_id=run_agent_id,
+                task_id=task_id,
+                attempt_id=attempt_id or None,
+                lease_until=lease_until,
+                steps=declared_steps,
+                stage="preparing",
+                agent_name=cfg.get("display_name", run_agent_id),
+                agent_kind=cfg.get("kind", "cli"),
+            )
         full_argv = [
             part.replace("{prompt}", prompt).replace("{task_id}", task_id)
             for part in command
@@ -1023,15 +1067,31 @@ class HandServer:
                 self.starting_tasks.discard(task_id)
             if staging is not None:
                 staging.cleanup()
+            if self.turn_reporter is not None:
+                self.turn_reporter.on_state_transition(
+                    run_agent_id,
+                    "failed",
+                    task_id=task_id,
+                    stage="spawn_failed",
+                    message=f"无法启动 Agent：{e}",
+                )
             self._error(conn, session_key, envelope, seq + 1, ERR_AGENT_NOT_FOUND,
                         f"无法启动 Agent：{e}")
             return
         with self.process_lock:
             self.processes[task_id] = proc
             self.process_attempts[task_id] = attempt_id
-            if task_id in self.revoked_tasks:
+            revoked_before_start = task_id in self.revoked_tasks
+            if revoked_before_start:
                 self.task_meta[task_id]["control_stopped"] = True
                 self._kill_process(task_id)
+        if self.turn_reporter is not None and not revoked_before_start:
+            self.turn_reporter.on_state_transition(
+                run_agent_id,
+                "running",
+                task_id=task_id,
+                stage="executing",
+            )
         output_lines: list[str] = []
         next_seq = seq + 1
         try:
@@ -1065,11 +1125,15 @@ class HandServer:
                         line, buf = buf.split("\n", 1)
                         line += "\n"
                         output_lines.append(line)
+                        if self.turn_reporter is not None:
+                            self.turn_reporter.on_agent_output_line(run_agent_id, line)
                         self._send(conn, session_key, envelope, "cross_device_progress",
                                    {"message": line.rstrip("\n")[-1000:]}, next_seq)
                         next_seq += 1
             if buf:
                 output_lines.append(buf)
+                if self.turn_reporter is not None:
+                    self.turn_reporter.on_agent_output_line(run_agent_id, buf)
                 self._send(conn, session_key, envelope, "cross_device_progress",
                            {"message": buf[-1000:]}, next_seq)
                 next_seq += 1
@@ -1079,6 +1143,14 @@ class HandServer:
                     proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     proc.kill()
+                if self.turn_reporter is not None:
+                    self.turn_reporter.on_state_transition(
+                        run_agent_id,
+                        "failed",
+                        task_id=task_id,
+                        stage="timeout",
+                        message=f"Agent 执行超时（{int(timeout_s)} 秒）：已终止。",
+                    )
                 self._error(conn, session_key, envelope, next_seq, ERR_AGENT_TIMEOUT,
                             f"Agent 执行超时（{int(timeout_s)} 秒）：已终止。")
                 return
@@ -1087,6 +1159,14 @@ class HandServer:
             except subprocess.TimeoutExpired:
                 self._kill_proc(proc)
                 proc.wait(timeout=5)
+                if self.turn_reporter is not None:
+                    self.turn_reporter.on_state_transition(
+                        run_agent_id,
+                        "failed",
+                        task_id=task_id,
+                        stage="timeout",
+                        message="Agent 执行超时。",
+                    )
                 self._error(conn, session_key, envelope, next_seq, ERR_AGENT_TIMEOUT, "Agent 执行超时。")
                 return
             result = {"output": "".join(output_lines)[-MAX_OUTPUT_CHARS:]}
@@ -1096,12 +1176,28 @@ class HandServer:
                         result = self._save_artifact(envelope, client_id, attempt_id, staging.name, result["output"])
 
         except ValueError:
+            if self.turn_reporter is not None:
+                self.turn_reporter.on_state_transition(
+                    run_agent_id,
+                    "failed",
+                    task_id=task_id,
+                    stage="artifact_invalid",
+                    message="产物类型或大小不受支持。",
+                )
             self._error(conn, session_key, envelope, next_seq, "artifact_invalid", "产物类型或大小不受支持。")
             return
         except (BrokenPipeError, ConnectionError, OSError):
             # 客户端已断开：杀掉子进程，不再回包。只杀本次执行自己的进程。
             self._kill_proc(proc)
             proc.wait(timeout=5)
+            if self.turn_reporter is not None:
+                self.turn_reporter.on_state_transition(
+                    run_agent_id,
+                    "cancelled",
+                    task_id=task_id,
+                    stage="client_disconnected",
+                    message="客户端断开连接，已终止执行。",
+                )
             return
         finally:
             os.close(lease_fd)
@@ -1114,6 +1210,14 @@ class HandServer:
                 superseded = proc.pid in self.superseded_pids
                 self.superseded_pids.discard(proc.pid)
         if superseded:
+            if self.turn_reporter is not None:
+                self.turn_reporter.on_state_transition(
+                    run_agent_id,
+                    "cancelled",
+                    task_id=task_id,
+                    stage="superseded",
+                    message="此执行轮次已被新的轮次取代，已终止。",
+                )
             self._error(conn, session_key, envelope, next_seq, "stale_attempt",
                         "此执行轮次已被新的轮次取代，已终止。")
             return
@@ -1121,21 +1225,60 @@ class HandServer:
             # 负退出码 = 被信号杀死。SIGTERM/SIGKILL 且是控制停掉的，
             # 走 remote_controlled_stop；否则按失败。
             if self._was_control_stopped(task_id):
+                if self.turn_reporter is not None:
+                    self.turn_reporter.on_state_transition(
+                        run_agent_id,
+                        "cancelled",
+                        task_id=task_id,
+                        stage="control_stopped",
+                        message="已按控制指令停止。",
+                    )
                 self._error(conn, session_key, envelope, next_seq,
                             ERR_REMOTE_CONTROLLED_STOP, "已按控制指令停止。")
                 return
+            if self.turn_reporter is not None:
+                self.turn_reporter.on_state_transition(
+                    run_agent_id,
+                    "failed",
+                    task_id=task_id,
+                    stage="signaled",
+                    message=f"Agent 被信号终止（退出码 {proc.returncode}）。",
+                )
             self._error(conn, session_key, envelope, next_seq, ERR_AGENT_NOT_FOUND,
                         f"Agent 被信号终止（退出码 {proc.returncode}）。")
             return
         output = "".join(output_lines)
         if proc.returncode != 0:
+            if self.turn_reporter is not None:
+                self.turn_reporter.on_state_transition(
+                    run_agent_id,
+                    "failed",
+                    task_id=task_id,
+                    stage="nonzero_exit",
+                    message=f"Agent 执行失败（退出码 {proc.returncode}）",
+                )
             self._error(conn, session_key, envelope, next_seq, ERR_AGENT_NOT_FOUND,
                         f"Agent 执行失败（退出码 {proc.returncode}）："
                         + output[-2000:])
             return
         if self._was_control_stopped(task_id):
+            if self.turn_reporter is not None:
+                self.turn_reporter.on_state_transition(
+                    run_agent_id,
+                    "cancelled",
+                    task_id=task_id,
+                    stage="control_stopped",
+                    message="已按控制指令停止。",
+                )
             self._error(conn, session_key, envelope, next_seq, ERR_REMOTE_CONTROLLED_STOP, "已按控制指令停止。")
             return
+        if self.turn_reporter is not None:
+            self.turn_reporter.on_state_transition(
+                run_agent_id,
+                "completed",
+                task_id=task_id,
+                stage="completed",
+            )
         self._send(conn, session_key, envelope, "cross_device_result", result, next_seq)
 
     def _artifact_path(self, envelope, client_id, attempt_id):
@@ -1430,6 +1573,12 @@ class HandServer:
                     meta["paused_attempt"] = self.process_attempts.get(task_id, "")
                 else:
                     meta.pop("paused_attempt", None)
+                if self.turn_reporter is not None and running:
+                    self.turn_reporter.on_paused_changed(
+                        task_id,
+                        paused=(action == "pause"),
+                        message=message,
+                    )
             result = {"control": action, "confirmed": confirmed, "message": message}
         self._send(conn, session_key, envelope, "cross_device_result",
                    {"output": json.dumps(result, ensure_ascii=False)}, seq + 1)
@@ -1466,16 +1615,51 @@ class HandConnectionHandler(socketserver.BaseRequestHandler):
         self.server.hand_server.handle_connection(self.request, self.client_address)
 
 
-def serve(state_dir: str, device_id: str, display_name: str, host: str, port: int) -> None:
+def serve(
+    state_dir: str,
+    device_id: str,
+    display_name: str,
+    host: str,
+    port: int,
+    *,
+    platform_url: str = "",
+    device_token: str = "",
+    platform_ca_cert: str = "",
+    turn_heartbeat_interval: float = DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
+    allow_insecure_turn_report_http: bool = False,
+) -> None:
     hand = HandServer(state_dir, device_id, display_name, port)
-    with ThreadedHandServer((host, port), HandConnectionHandler, hand) as server:
-        print(f"hand server listening on {host}:{port} device={device_id}", flush=True)
-        print(f"fingerprint: {hand.fingerprint()}", flush=True)
-        print(f"state dir: {hand.state.dir}", flush=True)
-        try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            pass
+    if platform_url and device_token:
+        hand.turn_reporter = HandTurnReporter.from_endpoint(
+            state_dir=hand.state.dir,
+            device_id=hand.device_id,
+            device_name=hand.display_name,
+            platform_url=platform_url,
+            device_token=device_token,
+            agents_provider=hand.agents,
+            audit_fn=hand.state.audit,
+            ca_cert_path=platform_ca_cert or None,
+            allow_insecure_http=allow_insecure_turn_report_http,
+            heartbeat_interval=turn_heartbeat_interval,
+        )
+        hand.turn_reporter.start()
+    try:
+        with ThreadedHandServer((host, port), HandConnectionHandler, hand) as server:
+            print(f"hand server listening on {host}:{port} device={device_id}", flush=True)
+            print(f"fingerprint: {hand.fingerprint()}", flush=True)
+            print(f"state dir: {hand.state.dir}", flush=True)
+            if hand.turn_reporter is not None:
+                print(
+                    f"turn reporter enabled: interval={turn_heartbeat_interval}s",
+                    flush=True,
+                )
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+    finally:
+        if hand.turn_reporter is not None:
+            hand.turn_reporter.stop()
 
 
 # --------------------------------------------------------------------------
@@ -1493,6 +1677,32 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--display-name", default=socket.gethostname())
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument(
+        "--platform-url",
+        default=os.environ.get("WHEREVERCODE_PLATFORM_URL", ""),
+        help="平台基地址或轮次状态接收端完整 HTTPS URL（也可用环境变量 WHEREVERCODE_PLATFORM_URL）",
+    )
+    parser.add_argument(
+        "--device-token",
+        default=os.environ.get("WHEREVERCODE_DEVICE_TOKEN", ""),
+        help="设备上报令牌（也可用环境变量 WHEREVERCODE_DEVICE_TOKEN）",
+    )
+    parser.add_argument(
+        "--platform-ca-cert",
+        default=os.environ.get("WHEREVERCODE_PLATFORM_CA_CERT", ""),
+        help="平台自签 TLS CA 证书路径（自托管 HTTPS 演练用）",
+    )
+    parser.add_argument(
+        "--turn-heartbeat-interval",
+        type=float,
+        default=DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
+        help="轮次状态心跳上报周期（秒，默认 30）",
+    )
+    parser.add_argument(
+        "--allow-insecure-turn-report-http",
+        action="store_true",
+        help="仅允许环回地址（127.0.0.1/localhost）走明文 HTTP，供本地测试用",
+    )
     sub = parser.add_subparsers(dest="command")
 
     sub.add_parser("serve", help="启动 Hand 服务")
@@ -1512,7 +1722,18 @@ def main(argv: list[str] | None = None) -> int:
     hand = HandServer(args.state_dir, args.device_id, args.display_name, args.port)
 
     if args.command in (None, "serve"):
-        serve(args.state_dir, args.device_id, args.display_name, args.host, args.port)
+        serve(
+            args.state_dir,
+            args.device_id,
+            args.display_name,
+            args.host,
+            args.port,
+            platform_url=args.platform_url,
+            device_token=args.device_token,
+            platform_ca_cert=args.platform_ca_cert,
+            turn_heartbeat_interval=args.turn_heartbeat_interval,
+            allow_insecure_turn_report_http=args.allow_insecure_turn_report_http,
+        )
         return 0
     if args.command == "fingerprint":
         print(hand.fingerprint())
