@@ -317,6 +317,18 @@ private fun SupervisorSeatCard(seat: SupervisorSeat, now: Double, onClick: () ->
                     }
                 }
 
+                seat.turnStateLabel()?.let { turnLabel ->
+                    Text(
+                        buildString {
+                            append("轮次 · ").append(turnLabel)
+                            seat.displayStage?.takeIf { it.isNotBlank() }?.let { append(" · 阶段 · ").append(it) }
+                        },
+                        fontSize = 11.sp,
+                        color = TextSecondary,
+                        maxLines = 1,
+                    )
+                }
+
                 val task = seat.currentTask
                 if (task == null) {
                     Text(
@@ -331,41 +343,40 @@ private fun SupervisorSeatCard(seat: SupervisorSeat, now: Double, onClick: () ->
                     )
                 } else {
                     Text(task.title.ifBlank { "未命名任务" }, fontSize = 13.sp, maxLines = 1)
-                    val freshness = seat.progressFreshness(now)
-                    if (freshness != null) {
+                    val percent = seat.verifiedProgressPercent
+                    val done = seat.stepsDone ?: task.stepsDone
+                    val total = seat.stepsTotal ?: task.stepsTotal
+                    if (percent != null && done != null && total != null) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            SupervisorBar(freshness, if (seat.isStalled(now)) Color(0xFFD93025) else Color(0xFF1E8E3E), Modifier.weight(1f))
+                            SupervisorBar(percent / 100.0, if (seat.isStalled(now)) Color(0xFFD93025) else Color(0xFF1E8E3E), Modifier.weight(1f))
                             Spacer(Modifier.width(6.dp))
-                            Text(
-                                "最后进度 ${SupervisorTime.minutesAgo(task.lastProgressAt, now)}",
-                                fontSize = 11.sp,
-                                color = if (seat.isStalled(now)) Color(0xFFD93025) else TextSecondary,
-                            )
+                            Text("$done/$total 步 · $percent%", fontSize = 11.sp, color = if (seat.isStalled(now)) Color(0xFFD93025) else TextSecondary)
+                        }
+                        task.currentStep?.takeIf { it.isNotBlank() }?.let { step ->
+                            Text("当前步骤 · $step", fontSize = 11.sp, color = TextSecondary, maxLines = 2)
                         }
                     } else {
-                        Text("进度时间未知", fontSize = 11.sp, color = TextSecondary)
+                        Text(
+                            "阶段 · ${seat.displayStage ?: "—"} · 最后活动 ${SupervisorTime.minutesAgo(seat.lastReportAt ?: task.lastProgressAt ?: seat.lastActionAt, now)}",
+                            fontSize = 11.sp,
+                            color = TextSecondary,
+                            maxLines = 2,
+                        )
                     }
-                    if (task.leaseExpiresAt != null) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("租约", fontSize = 11.sp, color = TextSecondary)
-                            Spacer(Modifier.width(6.dp))
-                            SupervisorBar(
-                                seat.leaseFraction() ?: 0.0,
-                                when {
-                                    seat.isStalled(now) -> Color(0xFFD93025)
-                                    seat.isLeaseExpiring(now) -> Color(0xFFF29900)
-                                    else -> Color(0xFF1E8E3E)
-                                },
-                                Modifier.weight(1f),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                supervisorCountdown(task.leaseExpiresAt - now),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (seat.isLeaseExpiring(now)) Color(0xFFF29900) else TextSecondary,
-                            )
-                        }
+                    task.lastProgressAt?.let { progressAt ->
+                        Text(
+                            "最后进度 ${SupervisorTime.minutesAgo(progressAt, now)}",
+                            fontSize = 11.sp,
+                            color = if (seat.isStalled(now)) Color(0xFFD93025) else TextSecondary,
+                        )
+                    }
+                    task.leaseExpiresAt?.let { leaseExpiresAt ->
+                        Text(
+                            "租约剩余 ${supervisorCountdown(leaseExpiresAt - now)}",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (seat.isLeaseExpiring(now)) Color(0xFFF29900) else TextSecondary,
+                        )
                     }
                 }
 
@@ -455,6 +466,16 @@ fun SupervisorSeatDetailScreen(
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("运行数据", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextSecondary)
                 DataRow("在场", "${seat.presenceState ?: "未知"} · ${SupervisorTime.minutesAgo(seat.lastActionAt, now)}")
+                DataRow("轮次状态", seat.turnStateLabel() ?: "—")
+                seat.displayStage?.takeIf { it.isNotBlank() }?.let { DataRow("阶段", it) }
+                seat.deviceId?.let { DataRow("设备 ID", it) }
+                seat.deviceName?.let { DataRow("设备名称", it) }
+                seat.lastReportAt?.let { DataRow("最后报告", SupervisorTime.minutesAgo(it, now)) }
+                seat.verifiedProgressPercent?.let { percent ->
+                    val done = seat.stepsDone ?: seat.currentTask?.stepsDone
+                    val total = seat.stepsTotal ?: seat.currentTask?.stepsTotal
+                    if (done != null && total != null) DataRow("步骤进度", "$done/$total 步 · $percent%")
+                }
                 DataRow("最后进度", SupervisorTime.minutesAgo(seat.currentTask?.lastProgressAt, now))
                 DataRow(
                     "租约剩余",
