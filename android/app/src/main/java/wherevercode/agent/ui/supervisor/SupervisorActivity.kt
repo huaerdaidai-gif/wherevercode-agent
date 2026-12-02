@@ -28,11 +28,17 @@ class SupervisorActivity : ComponentActivity() {
         } catch (e: Exception) {
             PlatformAgent.DEFAULT_PLATFORM_HOST
         }
+        val endpoint = PlatformAgent.mcpEndpoint(host)
+        val tokenProvider: () -> String? = { credentialStore.loadPlatformToken() }
         val transport = PlatformChannelMcpTransport(
-            tokenProvider = { credentialStore.loadPlatformToken() },
-            endpoint = PlatformAgent.mcpEndpoint(host),
+            tokenProvider = tokenProvider,
+            endpoint = endpoint,
         )
-        val provider = PlatformSupervisorProvider(transport)
+        val provider = PlatformSupervisorProvider(
+            transport = transport,
+            streamEndpoint = endpoint,
+            tokenProvider = tokenProvider,
+        )
 
         val composeView = ComposeView(this)
         composeView.setContent {
