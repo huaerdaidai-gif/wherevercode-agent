@@ -19,7 +19,17 @@ data class SupervisorCurrentTask(
     val claimedAt: Double?,
     val leaseExpiresAt: Double?,
     val lastProgressAt: Double?,
-)
+    val turnState: String? = null,
+    val stage: String? = null,
+    val stepsTotal: Int? = null,
+    val stepsDone: Int? = null,
+    val currentStep: String? = null,
+) {
+    val verifiedProgressPercent: Int?
+        get() = stepsTotal?.takeIf { it > 0 }?.let { total ->
+            stepsDone?.takeIf { it in 0..total }?.let { done -> kotlin.math.round(100.0 * done / total).toInt() }
+        }
+}
 
 data class SupervisorSeat(
     val id: String,
@@ -28,7 +38,26 @@ data class SupervisorSeat(
     val lastActionAt: Double?,
     val currentTask: SupervisorCurrentTask?,
     val queuedCount: Int,
+    val turnState: String? = null,
+    val stage: String? = null,
+    val deviceId: String? = null,
+    val deviceName: String? = null,
+    val lastReportAt: Double? = null,
+    val stepsTotal: Int? = null,
+    val stepsDone: Int? = null,
 ) {
+    val verifiedProgressPercent: Int?
+        get() = currentTask?.verifiedProgressPercent ?: stepsTotal?.takeIf { it > 0 }?.let { total ->
+            stepsDone?.takeIf { it in 0..total }?.let { done -> kotlin.math.round(100.0 * done / total).toInt() }
+        }
+
+    val displayTurnState: String?
+        get() = turnState?.takeIf { it.isNotBlank() } ?: currentTask?.turnState?.takeIf { it.isNotBlank() }
+            ?: currentTask?.status?.let(::mapTaskStatusToTurnState)
+
+    val displayStage: String?
+        get() = stage?.takeIf { it.isNotBlank() } ?: currentTask?.stage?.takeIf { it.isNotBlank() }
+}
     fun isStalled(now: Double): Boolean {
         val progressAt = currentTask?.lastProgressAt ?: return false
         return now - progressAt > SupervisorSpec.STALLED_AFTER_SECONDS
@@ -73,6 +102,13 @@ object SupervisorSeatJson {
             lastActionAt = presence?.let { firstDouble(it, listOf("last_action_at", "last_seen", "last_action_at_epoch")) },
             currentTask = task,
             queuedCount = firstInt(obj, listOf("queued_count", "queued")),
+            turnState = firstString(obj, listOf("turn_state")).ifBlank { null },
+            stage = firstString(obj, listOf("stage")).ifBlank { null },
+            deviceId = firstString(obj, listOf("device_id")).ifBlank { null },
+            deviceName = firstString(obj, listOf("device_name")).ifBlank { null },
+            lastReportAt = firstDouble(obj, listOf("last_report_at")),
+            stepsTotal = firstNullableInt(obj, listOf("steps_total")),
+            stepsDone = firstNullableInt(obj, listOf("steps_done")),
         )
     }
 
@@ -86,6 +122,11 @@ object SupervisorSeatJson {
             claimedAt = firstDouble(obj, listOf("claimed_at", "claimed_at_epoch")),
             leaseExpiresAt = firstDouble(obj, listOf("lease_expires_at", "lease_until", "lease_expires_at_epoch")),
             lastProgressAt = firstDouble(obj, listOf("last_progress_at", "progress_at", "last_progress_at_epoch")),
+            turnState = firstString(obj, listOf("turn_state")).ifBlank { null },
+            stage = firstString(obj, listOf("stage")).ifBlank { null },
+            stepsTotal = firstNullableInt(obj, listOf("steps_total")),
+            stepsDone = firstNullableInt(obj, listOf("steps_done")),
+            currentStep = firstString(obj, listOf("current_step")).ifBlank { null },
         )
     }
 
@@ -106,6 +147,13 @@ object SupervisorSeatJson {
         return 0
     }
 
+    private fun firstNullableInt(obj: JSONObject, keys: List<String>): Int? {
+        for (key in keys) {
+            if (obj.has(key) && !obj.isNull(key)) return obj.optInt(key, Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE }
+        }
+        return null
+    }
+
     private fun firstDouble(obj: JSONObject, keys: List<String>): Double? {
         for (key in keys) {
             if (obj.has(key) && !obj.isNull(key)) {
@@ -115,6 +163,41 @@ object SupervisorSeatJson {
         }
         return null
     }
+}
+
+/** V5 与本地 TaskStates 到监督轮次的只读展示映射。 */
+private fun mapTaskStatusToTurnState(status: String): String? = when (status.lowercase()) {
+    "queued" -> "dispatched"
+    "claimed" -> "accepted"
+    "submitted" -> "review_ready"
+    "reviewing", "review" -> "reviewing"
+    "approved" -> "approved"
+    "needs_decision", "rework" -> "review_ready"
+    "done", "completed" -> "completed"
+    "cancelled" -> "cancelled"
+    "failed" -> "failed"
+    "assigned", "requeued" -> "dispatched"
+    "working" -> "running"
+    "blocked" -> "waiting_blocked"
+    else -> null
+}
+
+fun SupervisorSeat.turnStateLabel(): String? = when (displayTurnState?.lowercase()) {
+    "idle" -> "空闲"
+    "dispatched" -> "已派发"
+    "accepted" -> "已认领"
+    "preparing" -> "准备中"
+    "running" -> "执行中"
+    "waiting_blocked" -> "阻塞等待"
+    "review_ready" -> "待审核/决策"
+    "reviewing" -> "审核中"
+    "approved" -> "审核通过"
+    "completed" -> "已完成"
+    "failed" -> "失败"
+    "cancelled" -> "已取消"
+    "paused" -> "已暂停"
+    "stale" -> "报告滞后"
+    else -> displayTurnState
 }
 
 // MARK: - 派生态与汇总（与 iOS 同口径：GPT 信息架构 + 图形化卡面）
