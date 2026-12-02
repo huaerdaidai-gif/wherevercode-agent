@@ -1,39 +1,81 @@
 # WhereverCode V5 self-hosting
 
-This directory is the deployment scaffold for a self-hosted V5 service: a Python 3 process serves the HTTP API, with SQLite files kept in a separate data directory.
+This directory is the self-host package for the V5 platform service: the
+MCP endpoint, channel service, and task queue that the WhereverCode apps
+and agent seats connect to. It is a single Python process backed by
+SQLite files in a separate data directory, with **zero third-party
+Python dependencies** (standard library only).
 
-> **Scaffold status:** this change intentionally contains deployment documentation and examples only. It does not contain the server implementation or an executable Python module. The install and upgrade scripts stage this scaffold and initialize configuration/data paths; they do not start a service. Add the reviewed server package before enabling the example service units.
+The server source in `src/` is the production-verified baseline
+(private platform repository main `69b70322`, 2026-12-02) with the
+self-host adaptations listed below. Nothing in this package contains
+production addresses, credentials, or data.
+
+## Layout
+
+- `src/` — server implementation (`v5_platform.py`, `v5_oauth.py`,
+  `v5_seats.py`, `v5adm.py`, `awm/`), the full test suite (`test_*.py`),
+  contracts, docs, and the operations runbook.
+- `config/env.example` — every configuration key the code reads.
+- `scripts/` — `install.sh`, `upgrade.sh`, `backup.sh`, `restore.sh`.
+- `deploy/` — systemd and launchd service examples.
 
 ## Requirements
 
 - Linux with systemd, or macOS with launchd
-- Python 3.11 or newer, with the standard-library `sqlite3` module
+- Python 3.12 with the standard-library `sqlite3` module (the version
+  the bundled test suite is verified on)
 - POSIX-compatible `sh`; `cp`, `mkdir`, and `python3`
-- A writable install directory and a separate data directory
+- A writable install directory and a separate persistent data directory
 
-Keep the data directory on persistent storage with restrictive permissions. It contains `v5.db` and `wake.db`. Do not place it inside a temporary checkout.
+The data directory holds `v5.db` plus an `awm/` subdirectory with three
+small side databases (`arbiter.db`, `evidence.db`, `relay.db`). Keep it
+on persistent storage with restrictive permissions.
 
 ## Install
 
-From a release checkout, stage files and create the initial environment file and data directory:
+From a release checkout, stage files and create the initial environment
+file and data directory:
 
 ```sh
 sudo sh server/v5/scripts/install.sh
 ```
 
-The default install prefix is `/opt/wherevercode-v5/server/v5`; set `V5_INSTALL_DIR` and `V5_DATA_DIR` to use other paths. Review `config/env` and replace every placeholder before configuring or starting a service. The platform token must be supplied by the operator and kept private.
+The default install prefix is `/opt/wherevercode-v5/server/v5`; set
+`V5_INSTALL_DIR` and `V5_DATA_DIR` to use other paths. Review
+`config/env` and replace every placeholder before starting a service.
+
+Issue the first agent tokens with the bundled admin CLI (the plaintext
+token is printed exactly once — hand it to the token holder yourself):
+
+```sh
+cd /opt/wherevercode-v5/server/v5
+python3 src/v5adm.py issue-token --agent <agent-id> --scope agent
+```
+
+There is no single "platform token": every app or agent seat holds its
+own token, issued and revoked through `v5adm.py`.
 
 ## Configuration
 
-Copy `config/env.example` to `config/env` (the installer does this once). The template documents the supported environment variable names. Set the bind host, port, persistent data directory, platform token, and externally reachable base URL there. Never commit the populated file.
+Copy `config/env.example` to `config/env` (the installer does this
+once). Supported keys: `V5_BIND_HOST`, `V5_PORT`, `V5_DB_PATH`,
+`V5_TLS_CERT`, `V5_TLS_KEY`, `V5_PUBLIC_HOST`, `OAUTH_ISSUER`,
+`MCP_RESOURCE`, `V5_LEASE_SECONDS`. Command-line flags
+(`--host/--port/--db/--cert/--key/--no-tls/--lease-seconds`) override
+the environment. TLS requires both a certificate and a key unless the
+service is started with `--no-tls` (local testing only). Never commit
+the populated file.
 
-The intended health endpoint is:
+The health endpoint is:
 
 ```
 GET /api/open/v1/mcp/health
 ```
 
-A healthy response means the process is accepting requests and can access its configured SQLite data. The endpoint should not return credentials or database contents. Until the service implementation is added, this endpoint is not available from this scaffold.
+A healthy response means the process is accepting requests and can
+access its configured SQLite data. It returns no credentials or
+database contents.
 
 ## Upgrade
 
@@ -43,39 +85,78 @@ Extract the new release separately, review its notes, then run:
 sudo sh server/v5/scripts/upgrade.sh /opt/wherevercode-v5/server/v5
 ```
 
-The script stages package files while preserving the existing `config/env` and data directory. Back up the databases first, stop the service before replacing runtime files, then restart and check the health endpoint after the service implementation is installed.
+The script stages package files while preserving the existing
+`config/env` and data directory. Back up the databases first, stop the
+service before replacing runtime files, then restart and check the
+health endpoint.
 
 ## Backup and restore
 
-Stop the service before taking a backup for a consistent pair of databases:
+Stop the service before taking a backup for a consistent set:
 
 ```sh
 sudo sh server/v5/scripts/backup.sh /path/to/backup-directory
 ```
 
-The backup contains SQLite-consistent copies of `v5.db` and `wake.db`, plus the environment file. Treat the environment copy as secret material.
+The backup contains SQLite-consistent copies of `v5.db` and the three
+`awm/` databases, plus the environment file. Treat the environment copy
+as secret material.
 
-To restore both databases from a backup directory:
+To restore from a backup directory:
 
 ```sh
 sudo sh server/v5/scripts/restore.sh /path/to/backup-directory
 ```
 
-Restore validates both database files before replacing either destination. Stop the service first and confirm `V5_DATA_DIR` points to the intended data directory. Keep a separate backup before restoring.
+Restore validates every database file before replacing any
+destination. Stop the service first and confirm `V5_DATA_DIR` points to
+the intended data directory. Keep a separate backup before restoring.
 
 ## Service examples
 
 - `deploy/systemd/wherevercode-v5.service.example`
 - `deploy/launchd/com.wherevercode.v5.plist.example`
 
-Copy and adapt one example for the host. Do not enable it until the reviewed server implementation and its Python module are installed. Run the process as an unprivileged service account with read access to `config/env` and write access only to the data directory.
+Copy and adapt one example for the host. Both start
+`src/v5_platform.py` with configuration taken from `config/env`. Run
+the process as an unprivileged service account with read access to
+`config/env` and write access only to the data directory.
 
-## Uninstall
-
-Stop and disable the chosen service with the host's service manager, then remove the staged install directory. The scripts deliberately do not delete the data directory or backups:
+## Tests
 
 ```sh
-rm -rf /opt/wherevercode-v5/server/v5
+cd src
+python3 -m unittest discover
 ```
 
-Remove data separately only after verifying that retained records and backups are no longer needed.
+Two tests (`test_mcp_wake_real.py`, `test_owner_wake_chain.py`) skip
+unless `WC_WAKE_SOURCE` points at a wake-engine source file; the wake
+engine is not part of this package (see below).
+
+## Not included
+
+- **Wake engine** (`wake/`): the outbound agent-wake engine is a
+  separate component that the server process does not load. It is not
+  in this package yet; its inclusion is a separate decision.
+- TLS certificates: supply your own (self-signed is fine).
+- Any tunnel/reverse-proxy configuration for public reachability.
+
+## Self-host adaptations
+
+Relative to the production baseline, and only in this package:
+
+- OAuth `OAUTH_ISSUER` / `MCP_RESOURCE` and the discovery fallback host
+  (`V5_PUBLIC_HOST`) come from the environment instead of compiled-in
+  production values.
+- The database default is the relative path `data/v5.db` (or
+  `V5_DB_PATH`); certificate/key have no defaults and are required
+  unless `--no-tls` is given.
+- `v5adm.py` warns instead of refusing when run as a non-root user, so
+  the account that owns the database can administer a self-host
+  install directly.
+- Deployment-identifying comments and examples (production addresses,
+  host names, absolute paths) were removed or neutralized.
+
+## License
+
+Apache-2.0 — see the repository root `LICENSE`.

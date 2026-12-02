@@ -28,5 +28,5 @@ if [ ! -f "$CONFIG_FILE" ]; then
 fi
 chmod 700 "$DATA_DIR"
 chmod 600 "$CONFIG_FILE"
-printf 'Scaffold staged at %s; data directory: %s\n' "$INSTALL_DIR" "$DATA_DIR"
-printf 'Review %s and install the reviewed server implementation before starting a service.\n' "$CONFIG_FILE"
+printf 'Package staged at %s; data directory: %s\n' "$INSTALL_DIR" "$DATA_DIR"
+printf 'Review %s, then issue agent tokens with src/v5adm.py and enable one of the deploy/ service examples.\n' "$CONFIG_FILE"

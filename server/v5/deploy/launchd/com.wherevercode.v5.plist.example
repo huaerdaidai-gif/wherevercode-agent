@@ -7,27 +7,28 @@
   <key>ProgramArguments</key>
   <array>
     <string>/usr/local/bin/python3</string>
-    <string>-m</string>
-    <string>wherevercode_v5</string>
+    <string>/opt/wherevercode-v5/server/v5/src/v5_platform.py</string>
   </array>
   <key>WorkingDirectory</key>
   <string>/opt/wherevercode-v5/server/v5</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>V5_BIND_HOST</key>
-    <string>REPLACE_WITH_BIND_HOST</string>
+    <string>0.0.0.0</string>
     <key>V5_PORT</key>
     <string>8765</string>
-    <key>V5_DATA_DIR</key>
-    <string>/var/lib/wherevercode-v5</string>
-    <key>V5_PLATFORM_TOKEN</key>
-    <string>REPLACE_WITH_PLATFORM_TOKEN</string>
-    <key>V5_PUBLIC_BASE_URL</key>
-    <string>https://your-domain.example.invalid</string>
     <key>V5_DB_PATH</key>
     <string>/var/lib/wherevercode-v5/v5.db</string>
-    <key>V5_WAKE_DB_PATH</key>
-    <string>/var/lib/wherevercode-v5/wake.db</string>
+    <key>V5_TLS_CERT</key>
+    <string>/var/lib/wherevercode-v5/certs/cert.pem</string>
+    <key>V5_TLS_KEY</key>
+    <string>/var/lib/wherevercode-v5/certs/key.pem</string>
+    <key>V5_PUBLIC_HOST</key>
+    <string>your-domain.example.invalid</string>
+    <key>OAUTH_ISSUER</key>
+    <string>https://your-domain.example.invalid</string>
+    <key>MCP_RESOURCE</key>
+    <string>https://your-domain.example.invalid/api/open/v1/mcp</string>
   </dict>
   <key>RunAtLoad</key>
   <true/>
