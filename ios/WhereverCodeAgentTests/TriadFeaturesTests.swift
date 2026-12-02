@@ -250,6 +250,12 @@ final class TriadFeaturesTests: XCTestCase {
         try? await Task.sleep(nanoseconds: 120_000_000)
         XCTAssertEqual(provider.snapshotCalls, callsAfterHide)
 
+        // 重新进入页面后携带已保留的游标 after_seq = 14 续订
+        vm.setVisible(true)
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertEqual(provider.observedAfterSeqs, [0, 11, 14])
+        vm.setVisible(false)
+
         // 平台不支持事件流时直接回退轮询，不假装实时
         let unsupportedProvider = FakeRealtimeProvider()
         unsupportedProvider.supportStream = false
