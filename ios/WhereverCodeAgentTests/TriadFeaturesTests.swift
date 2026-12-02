@@ -89,6 +89,135 @@ final class TriadFeaturesTests: XCTestCase {
         XCTAssertNil(SupervisorSeat.list(from: mismatchedCounts).first?.verifiedProgressPercent)
     }
 
+    func testSupervisorSummaryItemMappingAndBidirectionalLinkage() {
+        XCTAssertEqual(SupervisorFilter.chipCases, [.all, .abnormal, .working, .waiting])
+
+        XCTAssertEqual(SupervisorSummaryItem.totalSeats.targetFilter, .all)
+        XCTAssertEqual(SupervisorSummaryItem.working.targetFilter, .working)
+        XCTAssertEqual(SupervisorSummaryItem.reviewing.targetFilter, .reviewing)
+        XCTAssertEqual(SupervisorSummaryItem.needsDecision.targetFilter, .needsDecision)
+        XCTAssertEqual(SupervisorSummaryItem.queued.targetFilter, .waiting)
+        XCTAssertEqual(SupervisorSummaryItem.stalled.targetFilter, .abnormal)
+
+        XCTAssertEqual(SupervisorSummaryItem.forFilter(.all), .totalSeats)
+        XCTAssertEqual(SupervisorSummaryItem.forFilter(.abnormal), .stalled)
+        XCTAssertEqual(SupervisorSummaryItem.forFilter(.working), .working)
+        XCTAssertEqual(SupervisorSummaryItem.forFilter(.waiting), .queued)
+        XCTAssertEqual(SupervisorSummaryItem.forFilter(.reviewing), .reviewing)
+        XCTAssertEqual(SupervisorSummaryItem.forFilter(.needsDecision), .needsDecision)
+
+        for item in SupervisorSummaryItem.allCases {
+            XCTAssertTrue(item.isSelected(for: item.targetFilter))
+            for other in SupervisorSummaryItem.allCases where other != item {
+                XCTAssertFalse(other.isSelected(for: item.targetFilter))
+            }
+        }
+    }
+
+    @MainActor
+    func testSupervisorSummaryFilterSelectionAndZeroCountEmptyState() async {
+        let now = Date()
+        let freshProgress = now.addingTimeInterval(-30)
+        let staleProgress = now.addingTimeInterval(-1800)
+        let safeLease = now.addingTimeInterval(3600)
+        let expiringLease = now.addingTimeInterval(200)
+
+        func makeSeat(
+            id: String,
+            name: String,
+            status: String?,
+            lastProgressAt: Date? = nil,
+            leaseExpiresAt: Date? = nil,
+            queuedCount: Int = 0
+        ) -> SupervisorSeat {
+            let task = status.map {
+                SupervisorCurrentTask(
+                    id: "t-\(id)", title: "Task \(id)", status: $0,
+                    claimedAt: now.addingTimeInterval(-600),
+                    leaseExpiresAt: leaseExpiresAt,
+                    lastProgressAt: lastProgressAt
+                )
+            }
+            return SupervisorSeat(
+                id: id, name: name, presenceState: "online", lastActionAt: now,
+                currentTask: task, queuedCount: queuedCount
+            )
+        }
+
+        let seats = [
+            makeSeat(id: "s-working", name: "Working", status: "claimed", lastProgressAt: freshProgress, leaseExpiresAt: safeLease),
+            makeSeat(id: "s-lease", name: "Lease", status: "claimed", lastProgressAt: freshProgress, leaseExpiresAt: expiringLease),
+            makeSeat(id: "s-stalled", name: "Stalled", status: "claimed", lastProgressAt: staleProgress, leaseExpiresAt: safeLease),
+            makeSeat(id: "s-review", name: "Review", status: "reviewing", lastProgressAt: freshProgress, leaseExpiresAt: safeLease),
+            makeSeat(id: "s-stalled-review", name: "StalledReview", status: "reviewing", lastProgressAt: staleProgress, leaseExpiresAt: safeLease),
+            makeSeat(id: "s-decision", name: "Decision", status: "needs_decision", lastProgressAt: freshProgress, leaseExpiresAt: safeLease),
+            makeSeat(id: "s-queued", name: "Queued", status: nil, queuedCount: 2),
+            makeSeat(id: "s-idle", name: "Idle", status: nil, queuedCount: 0),
+        ]
+
+        struct StubProvider: SupervisorDataProvider {
+            let snapshot: SupervisorSnapshot
+            func loadSnapshot() async throws -> SupervisorSnapshot { snapshot }
+        }
+
+        let snapshot = SupervisorSnapshot(
+            seats: seats,
+            summary: SupervisorSummary(
+                totalSeats: seats.count,
+                workingTasks: 2,
+                reviewingTasks: 2,
+                needsDecisionTasks: 1,
+                queuedTasks: 2,
+                stalledSeats: 2
+            )
+        )
+        let vm = SupervisorDashboardViewModel(provider: StubProvider(snapshot: snapshot))
+        await vm.refresh()
+
+        // 总席位 -> 全部
+        vm.selectSummaryItem(.totalSeats)
+        XCTAssertEqual(vm.filter, .all)
+        XCTAssertEqual(vm.filteredSeats.count, 8)
+
+        // 执行中 -> 执行中筛选（含租约将尽）
+        vm.selectSummaryItem(.working)
+        XCTAssertEqual(vm.filter, .working)
+        XCTAssertEqual(Set(vm.filteredSeats.map(\.id)), Set(["s-working", "s-lease"]))
+
+        // 停摆 -> 异常筛选（停摆 + 租约将尽）
+        vm.selectSummaryItem(.stalled)
+        XCTAssertEqual(vm.filter, .abnormal)
+        XCTAssertEqual(Set(vm.filteredSeats.map(\.id)), Set(["s-stalled", "s-stalled-review", "s-lease"]))
+
+        // 排队 -> 等待筛选（待审 + 待决 + 排队）
+        vm.selectSummaryItem(.queued)
+        XCTAssertEqual(vm.filter, .waiting)
+        XCTAssertEqual(Set(vm.filteredSeats.map(\.id)), Set(["s-review", "s-decision", "s-queued"]))
+
+        // 待审 -> 当前持有待审状态任务的席位（含停摆中的待审席位）
+        vm.selectSummaryItem(.reviewing)
+        XCTAssertEqual(vm.filter, .reviewing)
+        XCTAssertEqual(Set(vm.filteredSeats.map(\.id)), Set(["s-review", "s-stalled-review"]))
+
+        // 待决 -> 当前持有待决状态任务的席位
+        vm.selectSummaryItem(.needsDecision)
+        XCTAssertEqual(vm.filter, .needsDecision)
+        XCTAssertEqual(Set(vm.filteredSeats.map(\.id)), Set(["s-decision"]))
+
+        // 计数为 0 的项仍可点并给出空列表
+        let workingOnlySnapshot = SupervisorSnapshot(
+            seats: [makeSeat(id: "only-working", name: "OnlyWorking", status: "claimed", lastProgressAt: freshProgress, leaseExpiresAt: safeLease)],
+            summary: SupervisorSummary(totalSeats: 1, workingTasks: 1, reviewingTasks: 0, needsDecisionTasks: 0, queuedTasks: 0, stalledSeats: 0)
+        )
+        let zeroVM = SupervisorDashboardViewModel(provider: StubProvider(snapshot: workingOnlySnapshot))
+        await zeroVM.refresh()
+        XCTAssertEqual(SupervisorSummaryItem.reviewing.count(in: zeroVM.summary), 0)
+        zeroVM.selectSummaryItem(.reviewing)
+        XCTAssertEqual(zeroVM.filter, .reviewing)
+        XCTAssertTrue(SupervisorSummaryItem.reviewing.isSelected(for: zeroVM.filter))
+        XCTAssertTrue(zeroVM.filteredSeats.isEmpty)
+    }
+
     // MARK: - 1. FreeProviderPresets 测试
     func testFreeProviderPresetsExactSixProviders() {
         let presets = FreeProviderPresets.presets

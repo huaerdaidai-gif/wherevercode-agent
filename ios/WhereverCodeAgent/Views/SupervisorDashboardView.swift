@@ -41,7 +41,11 @@ public final class SupervisorDashboardViewModel: ObservableObject {
     public var summary: SupervisorSummary { snapshot?.summary ?? .empty }
 
     public var filteredSeats: [SupervisorSeat] {
-        SupervisorSeat.sortedForBoard(seats.filter { filter.includes($0.displayState) })
+        SupervisorSeat.sortedForBoard(seats.filter { filter.includes($0) })
+    }
+
+    public func selectSummaryItem(_ item: SupervisorSummaryItem) {
+        filter = item.targetFilter
     }
 
     public func refresh() async {
@@ -65,12 +69,17 @@ public final class SupervisorDashboardViewModel: ObservableObject {
     }
 }
 
-/// 看板筛选：全部 / 异常（停摆+租约将尽）/ 执行中 / 等待（待审+待决+排队）。
+/// 看板筛选：全部 / 异常（停摆+租约将尽）/ 执行中 / 等待（待审+待决+排队）/ 待审 / 待决。
 public enum SupervisorFilter: String, CaseIterable, Sendable {
     case all
     case abnormal
     case working
     case waiting
+    case reviewing
+    case needsDecision
+
+    /// 下方筛选片固定展示的 4 个选项，不改页面布局结构。
+    public static let chipCases: [SupervisorFilter] = [.all, .abnormal, .working, .waiting]
 
     public var label: String {
         switch self {
@@ -78,6 +87,8 @@ public enum SupervisorFilter: String, CaseIterable, Sendable {
         case .abnormal: return "异常"
         case .working: return "执行中"
         case .waiting: return "等待"
+        case .reviewing: return "待审"
+        case .needsDecision: return "待决"
         }
     }
 
@@ -87,6 +98,78 @@ public enum SupervisorFilter: String, CaseIterable, Sendable {
         case .abnormal: return state.isAbnormal
         case .working: return state == .working || state == .leaseExpiring
         case .waiting: return state == .reviewing || state == .needsDecision || state == .queued
+        case .reviewing: return state == .reviewing
+        case .needsDecision: return state == .needsDecision
+        }
+    }
+
+    public func includes(_ seat: SupervisorSeat) -> Bool {
+        switch self {
+        case .reviewing:
+            let status = seat.currentTask?.status.lowercased()
+            return status == "reviewing" || status == "review" || seat.displayTurnState?.lowercased() == "reviewing"
+        case .needsDecision:
+            return seat.currentTask?.status.lowercased() == "needs_decision"
+        default:
+            return includes(seat.displayState)
+        }
+    }
+}
+
+/// 顶部汇总行可点项与看板筛选的双向映射口径。
+public enum SupervisorSummaryItem: String, CaseIterable, Sendable {
+    case totalSeats
+    case working
+    case reviewing
+    case needsDecision
+    case queued
+    case stalled
+
+    public var label: String {
+        switch self {
+        case .totalSeats: return "总席位"
+        case .working: return "执行中"
+        case .reviewing: return "待审"
+        case .needsDecision: return "待决"
+        case .queued: return "排队"
+        case .stalled: return "停摆"
+        }
+    }
+
+    public var targetFilter: SupervisorFilter {
+        switch self {
+        case .totalSeats: return .all
+        case .working: return .working
+        case .reviewing: return .reviewing
+        case .needsDecision: return .needsDecision
+        case .queued: return .waiting
+        case .stalled: return .abnormal
+        }
+    }
+
+    public func count(in summary: SupervisorSummary) -> Int {
+        switch self {
+        case .totalSeats: return summary.totalSeats
+        case .working: return summary.workingTasks
+        case .reviewing: return summary.reviewingTasks
+        case .needsDecision: return summary.needsDecisionTasks
+        case .queued: return summary.queuedTasks
+        case .stalled: return summary.stalledSeats
+        }
+    }
+
+    public func isSelected(for activeFilter: SupervisorFilter) -> Bool {
+        activeFilter == targetFilter
+    }
+
+    public static func forFilter(_ filter: SupervisorFilter) -> SupervisorSummaryItem {
+        switch filter {
+        case .all: return .totalSeats
+        case .working: return .working
+        case .reviewing: return .reviewing
+        case .needsDecision: return .needsDecision
+        case .waiting: return .queued
+        case .abnormal: return .stalled
         }
     }
 }
@@ -112,7 +195,11 @@ public struct SupervisorDashboardView: View {
 
             if viewModel.snapshot != nil {
                 Section {
-                    SupervisorSummaryView(summary: viewModel.summary)
+                    SupervisorSummaryView(
+                        summary: viewModel.summary,
+                        selectedFilter: viewModel.filter,
+                        onSelectFilter: { viewModel.filter = $0 }
+                    )
                         .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
                 }
                 Section {
@@ -165,7 +252,7 @@ public struct SupervisorDashboardView: View {
 
     private var filterRow: some View {
         HStack(spacing: 8) {
-            ForEach(SupervisorFilter.allCases, id: \.self) { option in
+            ForEach(SupervisorFilter.chipCases, id: \.self) { option in
                 Button {
                     viewModel.filter = option
                 } label: {
@@ -184,23 +271,28 @@ public struct SupervisorDashboardView: View {
     }
 }
 
-/// 顶部汇总：六个数字 + 任务状态分段条（执行中/待审/待决/排队按任务数占比）。
+/// 顶部汇总：六个可点数字 + 任务状态分段条（执行中/待审/待决/排队按任务数占比）。
 public struct SupervisorSummaryView: View {
     public let summary: SupervisorSummary
+    public let selectedFilter: SupervisorFilter
+    public let onSelectFilter: (SupervisorFilter) -> Void
 
-    public init(summary: SupervisorSummary) {
+    public init(
+        summary: SupervisorSummary,
+        selectedFilter: SupervisorFilter = .all,
+        onSelectFilter: @escaping (SupervisorFilter) -> Void = { _ in }
+    ) {
         self.summary = summary
+        self.selectedFilter = selectedFilter
+        self.onSelectFilter = onSelectFilter
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 0) {
-                stat("总席位", summary.totalSeats, .primary)
-                stat("执行中", summary.workingTasks, SupervisorSeatState.working.color)
-                stat("待审", summary.reviewingTasks, SupervisorSeatState.reviewing.color)
-                stat("待决", summary.needsDecisionTasks, SupervisorSeatState.needsDecision.color)
-                stat("排队", summary.queuedTasks, SupervisorSeatState.queued.color)
-                stat("停摆", summary.stalledSeats, SupervisorSeatState.stalled.color)
+            HStack(alignment: .top, spacing: 4) {
+                ForEach(SupervisorSummaryItem.allCases, id: \.self) { item in
+                    stat(item)
+                }
             }
             segmentedBar
         }
@@ -209,16 +301,46 @@ public struct SupervisorSummaryView: View {
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(red: 0.90, green: 0.89, blue: 0.87), lineWidth: 1))
     }
 
-    private func stat(_ label: String, _ value: Int, _ color: Color) -> some View {
-        VStack(spacing: 2) {
-            Text("\(value)")
-                .font(.system(size: 17, weight: .bold))
-                .foregroundStyle(color)
-            Text(label)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+    private func accentColor(for item: SupervisorSummaryItem) -> Color {
+        switch item {
+        case .totalSeats: return .primary
+        case .working: return SupervisorSeatState.working.color
+        case .reviewing: return SupervisorSeatState.reviewing.color
+        case .needsDecision: return SupervisorSeatState.needsDecision.color
+        case .queued: return SupervisorSeatState.queued.color
+        case .stalled: return SupervisorSeatState.stalled.color
         }
-        .frame(maxWidth: .infinity)
+    }
+
+    private func stat(_ item: SupervisorSummaryItem) -> some View {
+        let isSelected = item.isSelected(for: selectedFilter)
+        let selectedBg = Color(red: 0.16, green: 0.15, blue: 0.14)
+        let unselectedBorder = Color(red: 0.88, green: 0.87, blue: 0.85)
+        let shape = RoundedRectangle(cornerRadius: 10)
+        return Button {
+            onSelectFilter(item.targetFilter)
+        } label: {
+            VStack(spacing: 2) {
+                Text("\(item.count(in: summary))")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(isSelected ? Color.white : accentColor(for: item))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Text(item.label)
+                    .font(.caption2)
+                    .foregroundStyle(isSelected ? Color.white.opacity(0.85) : Color.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .padding(.horizontal, 2)
+            .padding(.vertical, 6)
+            .background(isSelected ? selectedBg : Color.white, in: shape)
+            .overlay(shape.stroke(isSelected ? selectedBg : unselectedBorder, lineWidth: 1))
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private var segmentedBar: some View {

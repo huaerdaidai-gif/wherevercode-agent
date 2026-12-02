@@ -349,6 +349,82 @@ fun SupervisorSeat.leaseFraction(): Double? {
 fun sortedForBoard(seats: List<SupervisorSeat>, now: Double): List<SupervisorSeat> =
     seats.sortedWith(compareBy({ it.displayState(now).sortPriority }, { it.name }))
 
+/** 看板筛选：全部 / 异常（停摆+租约将尽）/ 执行中 / 等待（待审+待决+排队）/ 待审 / 待决。 */
+enum class SupervisorFilter(val label: String) {
+    ALL("全部"),
+    ABNORMAL("异常"),
+    WORKING("执行中"),
+    WAITING("等待"),
+    REVIEWING("待审"),
+    NEEDS_DECISION("待决");
+
+    fun includes(state: SupervisorSeatState): Boolean = when (this) {
+        ALL -> true
+        ABNORMAL -> state.isAbnormal
+        WORKING -> state == SupervisorSeatState.WORKING || state == SupervisorSeatState.LEASE_EXPIRING
+        WAITING -> state == SupervisorSeatState.REVIEWING ||
+            state == SupervisorSeatState.NEEDS_DECISION ||
+            state == SupervisorSeatState.QUEUED
+        REVIEWING -> state == SupervisorSeatState.REVIEWING
+        NEEDS_DECISION -> state == SupervisorSeatState.NEEDS_DECISION
+    }
+
+    fun includes(seat: SupervisorSeat, now: Double): Boolean = when (this) {
+        REVIEWING -> {
+            val status = seat.currentTask?.status?.lowercase()
+            status == "reviewing" || status == "review" || seat.displayTurnState?.lowercase() == "reviewing"
+        }
+        NEEDS_DECISION -> seat.currentTask?.status?.equals("needs_decision", ignoreCase = true) == true
+        else -> includes(seat.displayState(now))
+    }
+
+    companion object {
+        /** 下方筛选片固定展示的 4 个选项，不改页面布局结构。 */
+        val chipFilters: List<SupervisorFilter> = listOf(ALL, ABNORMAL, WORKING, WAITING)
+    }
+}
+
+/** 顶部汇总行可点项与看板筛选的双向映射口径。 */
+enum class SupervisorSummaryItem(
+    val label: String,
+    val targetFilter: SupervisorFilter,
+) {
+    TOTAL_SEATS("总席位", SupervisorFilter.ALL),
+    WORKING("执行中", SupervisorFilter.WORKING),
+    REVIEWING("待审", SupervisorFilter.REVIEWING),
+    NEEDS_DECISION("待决", SupervisorFilter.NEEDS_DECISION),
+    QUEUED("排队", SupervisorFilter.WAITING),
+    STALLED("停摆", SupervisorFilter.ABNORMAL);
+
+    fun count(summary: SupervisorSummary): Int = when (this) {
+        TOTAL_SEATS -> summary.totalSeats
+        WORKING -> summary.workingTasks
+        REVIEWING -> summary.reviewingTasks
+        NEEDS_DECISION -> summary.needsDecisionTasks
+        QUEUED -> summary.queuedTasks
+        STALLED -> summary.stalledSeats
+    }
+
+    fun isSelected(activeFilter: SupervisorFilter): Boolean = activeFilter == targetFilter
+
+    companion object {
+        fun forFilter(filter: SupervisorFilter): SupervisorSummaryItem = when (filter) {
+            SupervisorFilter.ALL -> TOTAL_SEATS
+            SupervisorFilter.WORKING -> WORKING
+            SupervisorFilter.REVIEWING -> REVIEWING
+            SupervisorFilter.NEEDS_DECISION -> NEEDS_DECISION
+            SupervisorFilter.WAITING -> QUEUED
+            SupervisorFilter.ABNORMAL -> STALLED
+        }
+    }
+}
+
+fun filterSeatsForBoard(
+    seats: List<SupervisorSeat>,
+    filter: SupervisorFilter,
+    now: Double,
+): List<SupervisorSeat> = sortedForBoard(seats.filter { filter.includes(it, now) }, now)
+
 /** 看板汇总：席位总数 + 按任务状态计的任务数 + 停摆席位数。 */
 data class SupervisorSummary(
     val totalSeats: Int = 0,
