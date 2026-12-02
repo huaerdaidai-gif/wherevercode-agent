@@ -168,3 +168,28 @@ VPS → App（同 type/version，另附设备名、公钥、agent 列表）：
    输出的 SHA-256）无误后确认配对。
 4. 之后该设备的密封调用才会被受理；未配对设备的密封调用直接断开，
    不回包、不泄露原因细节。
+
+## 设备侧轮次状态回报（监督三期）
+
+实现见 `server/hand_turn_reporter.py`，集成于 `server/hand_server.py`，
+遵循 `docs/SUPERVISION_PHASE3_DESIGN.md`：
+
+- **上报通道**：当 `serve` 配置了 `--platform-url` 与 `--device-token`
+  （或环境变量 `WHEREVERCODE_PLATFORM_URL` / `WHEREVERCODE_DEVICE_TOKEN`）
+  时，Hand 以设备令牌（`Authorization: Bearer <device_token>`、
+  `X-Device-Id`、`X-Idempotency-Key`）经 HTTPS POST 发往平台接收端
+  （默认路径 `/api/open/v1/hand/turn-reports`；自托管自签证书可通过
+  `--platform-ca-cert` 指定 CA）。
+- **报告模式**：按设计基线 §2.3 / §2.4 组装“设备汇总 + Agent 明细”
+  JSON（含 `schema_version`、`report_id`、每设备单调递增 `sequence`、
+  `reported_at`、`device`、`device_summary` 与 `reports[]` 中各 Agent
+  独立的 `agent`/`task`/`turn`/`progress`/`health`）。
+- **节奏与离线队列**：状态迁移立即报、可核验步骤完成逐步报、心跳默认
+  30 秒报；每设备 `sequence` 与未确认队列原子落盘于 `state-dir` 下的
+  `turn_reporter_state.json` 与 `turn_report_outbox.json`，断网指数退避
+  重试，重发保持原 `report_id` 与 `sequence`，不丢不重。
+- **硬口径**：轮次状态仅作监督视图展示叠加层，不回写任务状态机；
+  `progress.percent` 只在开工声明了可核验步骤清单（通过 `args["steps"]`
+  或 stdout 结构化行 `@@HAND_TURN@@ {"event":"steps_declare","steps":[...]}`
+  及 `step_done`）时按 `round(100 * steps_done / steps_total)` 计算，否则
+  必须为 `null`，严禁用耗时、租约比例或输出长度推算。
