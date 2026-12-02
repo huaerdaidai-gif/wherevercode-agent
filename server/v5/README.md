@@ -15,7 +15,8 @@ production addresses, credentials, or data.
 
 - `src/` — server implementation (`v5_platform.py`, `v5_oauth.py`,
   `v5_seats.py`, `v5adm.py`, `awm/`), the full test suite (`test_*.py`),
-  contracts, docs, and the operations runbook.
+  contracts, docs, the operations runbook, and the wake engine
+  (`src/wake/`, see below).
 - `config/env.example` — every configuration key the code reads.
 - `scripts/` — `install.sh`, `upgrade.sh`, `backup.sh`, `restore.sh`.
 - `deploy/` — systemd and launchd service examples.
@@ -130,14 +131,38 @@ python3 -m unittest discover
 ```
 
 Two tests (`test_mcp_wake_real.py`, `test_owner_wake_chain.py`) skip
-unless `WC_WAKE_SOURCE` points at a wake-engine source file; the wake
-engine is not part of this package (see below).
+unless `WC_WAKE_SOURCE` points at a wake-engine source file; the first
+also pins a different engine snapshot by hash, so it stays skipped
+against the packaged engine (see "Wake engine"). The wake engine has
+its own suite: `cd src/wake && python3 -m unittest discover`
+(70 tests, all passing).
+
+## Wake engine
+
+`src/wake/` holds the outbound wake engine: it proactively notifies
+webhook agents (for example Manus) when a task is assigned, with
+delivery slots, signed receipts, retries and an audit trail, in its
+own SQLite database (path chosen by the operator; see
+`src/wake/docs/AGENT_WAKE_CONFIG_RUNBOOK.md`).
+
+- The engine core (`agent_wake.py`, `wake_call_contract.py`,
+  `wake_adapters/`) is byte-identical to the code running in the
+  original production deployment. The producer/wire helpers
+  (`wake_producer.py`, `wake_wire.py`, `v5_task_wake_runtime.py`) come
+  from the same upstream branch; they were not part of that
+  deployment's disk tree, where wake events were ingested by operator
+  calls.
+- The server does not load the engine by itself; an operator (or a
+  small driver of your own) ingests events and pumps deliveries, per
+  the runbook. Without it, agents that poll or claim tasks work as
+  usual, but webhook-only agents are not woken automatically.
+- A few wake test files carry small, commented path adaptations for
+  this package layout (platform sources are looked up one directory
+  up, in `src/`); the engine sources are unmodified. The wake
+  database is operator-managed and is not part of the backup set.
 
 ## Not included
 
-- **Wake engine** (`wake/`): the outbound agent-wake engine is a
-  separate component that the server process does not load. It is not
-  in this package yet; its inclusion is a separate decision.
 - TLS certificates: supply your own (self-signed is fine).
 - Any tunnel/reverse-proxy configuration for public reachability.
 
@@ -156,6 +181,8 @@ Relative to the production baseline, and only in this package:
   install directly.
 - Deployment-identifying comments and examples (production addresses,
   host names, absolute paths) were removed or neutralized.
+- Wake engine test files carry commented path adaptations for the
+  package layout (see "Wake engine").
 
 ## License
 
