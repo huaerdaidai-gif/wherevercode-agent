@@ -57,7 +57,7 @@ data class SupervisorSeat(
 
     val displayStage: String?
         get() = stage?.takeIf { it.isNotBlank() } ?: currentTask?.stage?.takeIf { it.isNotBlank() }
-}
+
     fun isStalled(now: Double): Boolean {
         val progressAt = currentTask?.lastProgressAt ?: return false
         return now - progressAt > SupervisorSpec.STALLED_AFTER_SECONDS
