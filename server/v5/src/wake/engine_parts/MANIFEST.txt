@@ -1,0 +1,16 @@
+agent_wake.py transport chunks
+
+server/v5/src/wake/engine_parts/agent_wake.py.part1.txt
+bytes=29571
+git_blob_sha=2a458629d5358f39c29db920488d140140c14950
+sha256=640df7445ab4f8679a718b6a8b92ad14ab3b5915198cd0a714d6b80bd6c3f70e
+
+server/v5/src/wake/engine_parts/agent_wake.py.part2.txt
+bytes=29584
+git_blob_sha=798acd6685a2f3ab356c346c2397d00253704581
+sha256=058b5c30208d3011e961b0edc94daa50e8207f3668ade8c5a8badaeb8e746d42
+
+server/v5/src/wake/engine_parts/agent_wake.py.part3.txt
+bytes=29448
+git_blob_sha=ba32ae8a16d8c1b8174304d90ca9284cecfc6421
+sha256=39dd75254d7ef02a39315cc34364183d0f4b88bbce2d26874347d4b4584e473c
