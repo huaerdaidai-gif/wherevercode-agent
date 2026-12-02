@@ -18,7 +18,7 @@ Keep the data directory on persistent storage with restrictive permissions. It c
 From a release checkout, stage files and create the initial environment file and data directory:
 
 ```sh
-sh server/v5/scripts/install.sh
+sudo sh server/v5/scripts/install.sh
 ```
 
 The default install prefix is `/opt/wherevercode-v5/server/v5`; set `V5_INSTALL_DIR` and `V5_DATA_DIR` to use other paths. Review `config/env` and replace every placeholder before configuring or starting a service. The platform token must be supplied by the operator and kept private.
@@ -40,7 +40,7 @@ A healthy response means the process is accepting requests and can access its co
 Extract the new release separately, review its notes, then run:
 
 ```sh
-sh server/v5/scripts/upgrade.sh /opt/wherevercode-v5/server/v5
+sudo sh server/v5/scripts/upgrade.sh /opt/wherevercode-v5/server/v5
 ```
 
 The script stages package files while preserving the existing `config/env` and data directory. Back up the databases first, stop the service before replacing runtime files, then restart and check the health endpoint after the service implementation is installed.
@@ -50,7 +50,7 @@ The script stages package files while preserving the existing `config/env` and d
 Stop the service before taking a backup for a consistent pair of databases:
 
 ```sh
-sh server/v5/scripts/backup.sh /path/to/backup-directory
+sudo sh server/v5/scripts/backup.sh /path/to/backup-directory
 ```
 
 The backup contains SQLite-consistent copies of `v5.db` and `wake.db`, plus the environment file. Treat the environment copy as secret material.
@@ -58,7 +58,7 @@ The backup contains SQLite-consistent copies of `v5.db` and `wake.db`, plus the 
 To restore both databases from a backup directory:
 
 ```sh
-sh server/v5/scripts/restore.sh /path/to/backup-directory
+sudo sh server/v5/scripts/restore.sh /path/to/backup-directory
 ```
 
 Restore validates both database files before replacing either destination. Stop the service first and confirm `V5_DATA_DIR` points to the intended data directory. Keep a separate backup before restoring.

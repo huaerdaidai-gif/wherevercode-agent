@@ -6,7 +6,7 @@
   <string>com.wherevercode.v5</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/usr/bin/python3</string>
+    <string>/usr/local/bin/python3</string>
     <string>-m</string>
     <string>wherevercode_v5</string>
   </array>
