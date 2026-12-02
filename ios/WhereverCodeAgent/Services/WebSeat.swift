@@ -149,14 +149,15 @@ public final class WebSeatStore {
 // MARK: - Trigger gate (pure; unit-tested)
 
 public enum WebSeatGate {
-    /// Doorbell rule (Funk, 2026-11-28): seats may talk to each
-    /// other, but an inter-seat message must carry an explicit @ of
-    /// this seat — the @ is the doorbell, whoever sends it. A
-    /// message without an @ triggers only from the owner (the App's
-    /// own platform agent id): his DMs always count, and his reply
-    /// inside a thread the seat is part of continues the
-    /// conversation unless it @s only someone else. @-less messages
-    /// from other seats never trigger — no chain-talking.
+    /// A valid structured recipients array takes precedence over body
+    /// text; the platform broadcast marker is explicit. When both
+    /// structured fields are absent/null, use the legacy rules below:
+    /// seats may talk to each other, but an inter-seat message must carry
+    /// an explicit @ of this seat. A message without an @ triggers only
+    /// from the owner (the App's own platform agent id): his DMs always
+    /// count, and his reply inside a thread the seat is part of continues
+    /// unless it @s only someone else. @-less messages from other seats
+    /// never trigger — no chain-talking.
     public static func shouldRespond(
         senderId: String,
         ownerAgentId: String,
