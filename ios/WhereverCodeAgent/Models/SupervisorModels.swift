@@ -28,6 +28,12 @@ public struct SupervisorCurrentTask: Identifiable, Equatable, Sendable {
     public let stepsTotal: Int?
     public let stepsDone: Int?
     public let currentStep: String?
+    public let version: Int?
+    public let decisionReason: String?
+
+    public var isNeedsDecision: Bool {
+        status.lowercased() == "needs_decision"
+    }
 
     public var verifiedProgressPercent: Int? {
         guard let stepsTotal, stepsTotal > 0, let stepsDone, (0...stepsTotal).contains(stepsDone) else { return nil }
@@ -45,7 +51,9 @@ public struct SupervisorCurrentTask: Identifiable, Equatable, Sendable {
         stage: String? = nil,
         stepsTotal: Int? = nil,
         stepsDone: Int? = nil,
-        currentStep: String? = nil
+        currentStep: String? = nil,
+        version: Int? = nil,
+        decisionReason: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -58,6 +66,8 @@ public struct SupervisorCurrentTask: Identifiable, Equatable, Sendable {
         self.stepsTotal = stepsTotal
         self.stepsDone = stepsDone
         self.currentStep = currentStep
+        self.version = version
+        self.decisionReason = decisionReason
     }
 
     public init?(dict: [String: Any]) {
@@ -74,6 +84,8 @@ public struct SupervisorCurrentTask: Identifiable, Equatable, Sendable {
         self.stepsTotal = nil
         self.stepsDone = nil
         self.currentStep = nil
+        self.version = SupervisorJson.optionalInt(dict, keys: ["version"])
+        self.decisionReason = SupervisorJson.string(dict, keys: ["decision_reason"])
     }
 }
 
@@ -532,11 +544,270 @@ public struct SupervisorSnapshot: Equatable, Sendable {
     public let seats: [SupervisorSeat]
     public let summary: SupervisorSummary
     public let deviceGroups: [SupervisorDeviceGroup]
+    public let pendingDecisions: [SupervisorDecisionTask]
 
-    public init(seats: [SupervisorSeat], summary: SupervisorSummary, deviceGroups: [SupervisorDeviceGroup] = []) {
+    public init(
+        seats: [SupervisorSeat],
+        summary: SupervisorSummary,
+        deviceGroups: [SupervisorDeviceGroup] = [],
+        pendingDecisions: [SupervisorDecisionTask] = []
+    ) {
         self.seats = seats
         self.summary = summary
         self.deviceGroups = deviceGroups
+        self.pendingDecisions = pendingDecisions
+    }
+}
+
+/// 机主对 needs_decision 云端任务的裁定动作（与平台 decide_task action 字段一致）。
+public enum SupervisorDecisionAction: String, Equatable, Sendable {
+    case done
+    case cancel
+
+    public var label: String {
+        switch self {
+        case .done: return "确认完成"
+        case .cancel: return "取消任务"
+        }
+    }
+}
+
+/// 监督面待决/裁定云端任务模型（字段口径与平台 owner_view / 安卓端一致）。
+public struct SupervisorDecisionTask: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let title: String
+    public let state: String
+    public let stateLabel: String?
+    public let goal: String?
+    public let assigneeId: String?
+    public let assigneeName: String?
+    public let reviewerName: String?
+    public let round: Int?
+    public let maxRounds: Int?
+    public let decisionReason: String?
+    public let summary: String?
+    public let branch: String?
+    public let commit: String?
+    public let version: Int?
+    public let updatedAt: Date?
+
+    public var isNeedsDecision: Bool {
+        state.lowercased() == "needs_decision"
+    }
+
+    public var displayStateLabel: String {
+        switch state.lowercased() {
+        case "needs_decision": return "待决"
+        case "done": return "已完成"
+        case "cancelled": return "已取消"
+        case "claimed": return "执行中"
+        case "reviewing": return "待审"
+        case "approved": return "已通过"
+        case "queued": return "排队"
+        case "submitted": return "已提交"
+        default:
+            if let stateLabel, !stateLabel.isEmpty { return stateLabel }
+            return state.isEmpty ? "未知" : state
+        }
+    }
+
+    public var displayDecisionReason: String? {
+        guard let raw = decisionReason?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        switch raw.lowercased() {
+        case "no_reviewer": return "未指定审查者，等待机主决定"
+        case "rounds_exceeded": return "已达最大返工轮次，等待机主决定"
+        case "released": return "执行者已释放任务，等待机主决定"
+        default: return raw
+        }
+    }
+
+    public init(
+        id: String,
+        title: String,
+        state: String,
+        stateLabel: String? = nil,
+        goal: String? = nil,
+        assigneeId: String? = nil,
+        assigneeName: String? = nil,
+        reviewerName: String? = nil,
+        round: Int? = nil,
+        maxRounds: Int? = nil,
+        decisionReason: String? = nil,
+        summary: String? = nil,
+        branch: String? = nil,
+        commit: String? = nil,
+        version: Int? = nil,
+        updatedAt: Date? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.state = state
+        self.stateLabel = stateLabel
+        self.goal = goal
+        self.assigneeId = assigneeId
+        self.assigneeName = assigneeName
+        self.reviewerName = reviewerName
+        self.round = round
+        self.maxRounds = maxRounds
+        self.decisionReason = decisionReason
+        self.summary = summary
+        self.branch = branch
+        self.commit = commit
+        self.version = version
+        self.updatedAt = updatedAt
+    }
+
+    public init?(dict: [String: Any]) {
+        guard let id = SupervisorJson.string(dict, keys: ["task_id", "id"]), !id.isEmpty else { return nil }
+        self.id = id
+        self.title = SupervisorJson.string(dict, keys: ["title"]) ?? id
+        self.state = SupervisorJson.string(dict, keys: ["state", "status"]) ?? ""
+        self.stateLabel = SupervisorJson.string(dict, keys: ["state_label"])
+        self.goal = SupervisorJson.string(dict, keys: ["goal"])
+        self.assigneeId = SupervisorJson.string(dict, keys: ["assignee_id", "claimed_by_id"])
+        self.assigneeName = SupervisorJson.string(dict, keys: ["assignee_name", "claimed_by_name"])
+        self.reviewerName = SupervisorJson.string(dict, keys: ["reviewer_name", "reviewer_id"])
+        self.round = SupervisorJson.optionalInt(dict, keys: ["round"])
+        self.maxRounds = SupervisorJson.optionalInt(dict, keys: ["max_rounds"])
+        self.decisionReason = SupervisorJson.string(dict, keys: ["decision_reason"])
+        self.summary = SupervisorJson.string(dict, keys: ["summary"])
+        self.branch = SupervisorJson.string(dict, keys: ["branch"])
+        self.commit = SupervisorJson.string(dict, keys: ["commit", "commit_sha"])
+        self.version = SupervisorJson.optionalInt(dict, keys: ["version"])
+        self.updatedAt = SupervisorJson.date(dict, keys: ["updated_at", "created_at"])
+    }
+
+    public func withUpdatedState(_ newState: String) -> SupervisorDecisionTask {
+        SupervisorDecisionTask(
+            id: id,
+            title: title,
+            state: newState,
+            stateLabel: nil,
+            goal: goal,
+            assigneeId: assigneeId,
+            assigneeName: assigneeName,
+            reviewerName: reviewerName,
+            round: round,
+            maxRounds: maxRounds,
+            decisionReason: nil,
+            summary: summary,
+            branch: branch,
+            commit: commit,
+            version: version,
+            updatedAt: Date()
+        )
+    }
+
+    public static func list(from dict: [String: Any]) -> [SupervisorDecisionTask] {
+        guard let raw = SupervisorJson.array(dict, keys: ["tasks"]) else { return [] }
+        return raw.compactMap(SupervisorDecisionTask.init(dict:))
+    }
+
+    public static func mergePendingDecisions(
+        listed: [SupervisorDecisionTask],
+        seats: [SupervisorSeat]
+    ) -> [SupervisorDecisionTask] {
+        var seen = Set<String>()
+        var result: [SupervisorDecisionTask] = []
+        for task in listed where task.isNeedsDecision {
+            if seen.insert(task.id).inserted {
+                result.append(task)
+            }
+        }
+        for seat in seats {
+            guard let task = seat.currentTask, task.isNeedsDecision else { continue }
+            if seen.insert(task.id).inserted {
+                result.append(SupervisorDecisionTask(
+                    id: task.id,
+                    title: task.title.isEmpty ? task.id : task.title,
+                    state: task.status,
+                    assigneeId: seat.id,
+                    assigneeName: seat.name,
+                    decisionReason: task.decisionReason,
+                    version: task.version,
+                    updatedAt: task.lastProgressAt ?? task.claimedAt
+                ))
+            }
+        }
+        return result
+    }
+}
+
+/// 平台 decide_task 调用结果。
+public struct SupervisorDecisionResult: Equatable, Sendable {
+    public let taskId: String
+    public let state: String
+    public let task: SupervisorDecisionTask?
+
+    public init(taskId: String, state: String, task: SupervisorDecisionTask? = nil) {
+        self.taskId = taskId
+        self.state = state
+        self.task = task
+    }
+}
+
+/// 裁定参数校验与严格白名单构造（与平台 decide_task schema 对齐）。
+public enum SupervisorDecisionInput {
+    public static let maxReasonChars = 2000
+
+    public static func validateReason(_ rawReason: String) throws -> String {
+        let trimmed = rawReason.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw NSError(domain: "SupervisorDecision", code: -10,
+                          userInfo: [NSLocalizedDescriptionKey: "请填写裁定理由"])
+        }
+        guard trimmed.count <= maxReasonChars else {
+            throw NSError(domain: "SupervisorDecision", code: -11,
+                          userInfo: [NSLocalizedDescriptionKey: "裁定理由不能超过 \(maxReasonChars) 字"])
+        }
+        return trimmed
+    }
+
+    public static func buildArguments(
+        taskID: String,
+        action: SupervisorDecisionAction,
+        rawReason: String,
+        expectedVersion: Int? = nil
+    ) throws -> [String: Any] {
+        let cleanTaskID = taskID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTaskID.isEmpty else {
+            throw NSError(domain: "SupervisorDecision", code: -12,
+                          userInfo: [NSLocalizedDescriptionKey: "任务编号不能为空"])
+        }
+        let cleanReason = try validateReason(rawReason)
+        var args: [String: Any] = [
+            "task_id": cleanTaskID,
+            "action": action.rawValue,
+            "reason": cleanReason,
+        ]
+        if let expectedVersion, expectedVersion > 0 {
+            args["expected_version"] = expectedVersion
+        }
+        return args
+    }
+
+    public static func parseDecisionResult(
+        fallbackTaskID: String,
+        dict: [String: Any]
+    ) throws -> SupervisorDecisionResult {
+        if let ok = SupervisorJson.bool(dict, key: "ok"), !ok {
+            let detail = SupervisorJson.string(dict, keys: ["error", "message", "detail"]) ?? "平台拒绝了本次裁定"
+            throw NSError(domain: "SupervisorDecision", code: -13,
+                          userInfo: [NSLocalizedDescriptionKey: detail])
+        }
+        let task = SupervisorJson.object(dict, keys: ["task"]).flatMap(SupervisorDecisionTask.init(dict:))
+        let state = SupervisorJson.string(dict, keys: ["state"]) ?? task?.state ?? ""
+        guard !state.isEmpty else {
+            throw NSError(domain: "SupervisorDecision", code: -14,
+                          userInfo: [NSLocalizedDescriptionKey: "平台未返回裁定后的任务状态"])
+        }
+        return SupervisorDecisionResult(
+            taskId: task?.id ?? fallbackTaskID,
+            state: state,
+            task: task
+        )
     }
 }
 
