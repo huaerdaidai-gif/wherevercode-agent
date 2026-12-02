@@ -19,7 +19,7 @@ public enum FlagshipDrawerMenu: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// 70 屏功能领域分类（原「工作台」改为「项目」，原「控制台」改为「控制」，取消「设置」抽屉一级菜单并收纳至底部账号设置）
+/// 71 屏功能领域分类（原「工作台」改为「项目」，原「控制台」改为「控制」，取消「设置」抽屉一级菜单并收纳至底部账号设置）
 public enum FlagshipDrawerParent: String, CaseIterable, Identifiable, Sendable {
     case chat = "对话"
     case projects = "项目"
@@ -74,7 +74,7 @@ public struct FlagshipRoute: Identifiable, Hashable, Sendable {
 }
 
 public enum FlagshipRoutes {
-    /// 70 屏完整路由注册表（与 Android 及 contracts/routes_wiring.json 100% 对齐）
+    /// 71 屏完整路由注册表（与 Android 及 contracts/routes_wiring.json 100% 对齐）
     public static let all: [FlagshipRoute] = [
         .init(id: "chat", title: "对话首页", parent: .chat, group: "对话", p0: true),
         .init(id: "conversation", title: "执行中的对话", parent: .chat, group: "对话", p0: true),

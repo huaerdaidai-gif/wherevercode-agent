@@ -37,6 +37,7 @@ object FlagshipRoutes {
     FlagshipRoute("skills","技能与自动化","连接",false),
     FlagshipRoute("connections","账号与连接","连接",false),
     FlagshipRoute("dashboard","全局工作台","系统",true),
+    FlagshipRoute("supervision","监督","系统",false),
     FlagshipRoute("activity","事件与通知","系统",false),
     FlagshipRoute("settings","设置","系统",true),
     FlagshipRoute("onboarding","首次使用","系统",true),

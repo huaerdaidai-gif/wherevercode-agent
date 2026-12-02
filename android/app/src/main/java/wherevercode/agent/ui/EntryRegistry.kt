@@ -423,9 +423,32 @@ object EntryRegistry {
     fun homeSuggestions(): List<Entry> = byGroup(Group.HOME_SUGGESTION)
 
     /**
+     * `TargetKind.ACTION` 对应的真实应用内动作分发枚举（与 MainActivity.openRegistryEntry 一一对应）。
+     * 单测直接断言注册表里每条 IMPLEMENTED ACTION 都有非空解析结果，防止“标已实现却落进待开发 toast”的漂移。
+     */
+    enum class RegistryAction {
+        CYCLE_THEME,
+        CHANNEL_MANAGE,
+        QUICK_ACTIONS,
+        VOICE_DICTATION,
+        CREATE_TASK,
+        FEATURE_CENTER,
+    }
+
+    fun resolveAction(target: String): RegistryAction? = when (target) {
+        "cycle_theme" -> RegistryAction.CYCLE_THEME
+        "channel_manage" -> RegistryAction.CHANNEL_MANAGE
+        "quick_actions" -> RegistryAction.QUICK_ACTIONS
+        "voice" -> RegistryAction.VOICE_DICTATION
+        "create_task" -> RegistryAction.CREATE_TASK
+        "feature_center" -> RegistryAction.FEATURE_CENTER
+        else -> null
+    }
+
+    /**
      * 注册表自检：返回全部违规描述，空表 = 通过。
      * 规则：id 唯一（90 项）；TODO 必有含“待开发”的提示；
-     * 已实现必有非空目标；FEATURE 组必有已存在的父入口。
+     * 已实现必有非空目标；已实现 ACTION 必有已接线分发项；FEATURE 组必有已存在的父入口。
      */
     fun validate(): List<String> {
         val errors = mutableListOf<String>()
@@ -442,6 +465,9 @@ object EntryRegistry {
             } else {
                 if (entry.target.isBlank()) {
                     errors += "已实现入口缺目标：${entry.id}"
+                }
+                if (entry.targetKind == TargetKind.ACTION && resolveAction(entry.target) == null) {
+                    errors += "已实现动作入口未接线：${entry.id} -> ${entry.target}"
                 }
             }
             if (entry.group == Group.FEATURE) {

@@ -2734,13 +2734,7 @@ class MainActivity : AppCompatActivity() {
         buttonSend.setOnClickListener { sendPrompt() }
         buttonPlus.setOnClickListener { showPlusMenu() }
         screenChat.findViewById<View>(R.id.buttonDictateDraft).setOnClickListener {
-            val speech = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            try {
-                dictateDraft.launch(speech)
-            } catch (_: android.content.ActivityNotFoundException) {
-                toast("本机未安装语音识别服务")
-            }
+            launchVoiceDictation()
         }
         screenChat.findViewById<View>(R.id.buttonVoiceWaveform).setOnClickListener {
             toast("语音模式暂未开放")
@@ -5982,12 +5976,37 @@ class MainActivity : AppCompatActivity() {
         when (entry.targetKind) {
             EntryRegistry.TargetKind.DRAWER -> showEntry(entry.target)
             EntryRegistry.TargetKind.SUGGESTION -> applySuggestion(entry.target)
-            EntryRegistry.TargetKind.ACTION -> when (entry.target) {
-                "cycle_theme" -> cycleTheme()
-                "channel_manage" -> showChannelManagementList()
-                else -> toast("${entry.title}待开发")
+            EntryRegistry.TargetKind.ACTION -> when (EntryRegistry.resolveAction(entry.target)) {
+                EntryRegistry.RegistryAction.CYCLE_THEME -> cycleTheme()
+                EntryRegistry.RegistryAction.CHANNEL_MANAGE -> showChannelManagementList()
+                EntryRegistry.RegistryAction.QUICK_ACTIONS -> {
+                    showEntry(DrawerController.ID_NEW_CONVERSATION)
+                    showPlusMenu()
+                }
+                EntryRegistry.RegistryAction.VOICE_DICTATION -> {
+                    showEntry(DrawerController.ID_NEW_CONVERSATION)
+                    inputPrompt.requestFocus()
+                    launchVoiceDictation()
+                }
+                EntryRegistry.RegistryAction.CREATE_TASK -> showEntry(DrawerController.ID_TASKS)
+                EntryRegistry.RegistryAction.FEATURE_CENTER -> showFeatureCenterDialog()
+                null -> toast("${entry.title}待开发")
             }
             else -> toast("${entry.title}待开发")
+        }
+    }
+
+    /** 语音听写入口：输入框麦克风按钮与注册表 feature_voice_multimodal 共用同一系统语音识别链路。 */
+    private fun launchVoiceDictation() {
+        val speech = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(
+                android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
+            )
+        try {
+            dictateDraft.launch(speech)
+        } catch (_: android.content.ActivityNotFoundException) {
+            toast("本机未安装语音识别服务")
         }
     }
 
