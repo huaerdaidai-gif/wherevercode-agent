@@ -345,6 +345,7 @@ private fun SupervisorSeatCard(seat: SupervisorSeat, now: Double, onClick: () ->
                             append("轮次 · ").append(turnLabel)
                             seat.displayStage?.takeIf { it.isNotBlank() }?.let { append(" · 阶段 · ").append(it) }
                             if (seat.turnPaused) append(" · 已暂停")
+                            if (seat.turnStale) append(" · 报告滞后")
                         },
                         fontSize = 11.sp,
                         color = TextSecondary,
@@ -497,11 +498,19 @@ fun SupervisorSeatDetailScreen(
                 seat.deviceId?.let { DataRow("设备 ID", it) }
                 seat.deviceName?.let { DataRow("设备名称", it) }
                 seat.lastReportAt?.let { DataRow("最后报告", SupervisorTime.minutesAgo(it, now)) }
+                seat.agentKind?.let { DataRow("Agent 类型", it) }
+                seat.turnOnline?.let { DataRow("设备在线", if (it) "在线" else "离线") }
+                seat.turnHealthy?.let { DataRow("设备健康", if (it) "健康" else "异常") }
+                if (seat.turnPaused) DataRow("轮次覆盖", "已暂停")
+                if (seat.turnStale) DataRow("轮次覆盖", "报告滞后")
                 seat.verifiedProgressPercent?.let { percent ->
                     val done = seat.stepsDone ?: seat.currentTask?.stepsDone
                     val total = seat.stepsTotal ?: seat.currentTask?.stepsTotal
                     if (done != null && total != null) DataRow("步骤进度", "$done/$total 步 · $percent%")
                 }
+                seat.currentStep?.takeIf { it.isNotBlank() }?.let { DataRow("当前步骤", it) }
+                seat.progressMessage?.takeIf { it.isNotBlank() }?.let { DataRow("进度说明", it) }
+                DataRow("最后活动", SupervisorTime.minutesAgo(seat.turnLastActivityAt ?: seat.currentTask?.lastProgressAt, now))
                 DataRow("最后进度", SupervisorTime.minutesAgo(seat.currentTask?.lastProgressAt, now))
                 DataRow(
                     "租约剩余",

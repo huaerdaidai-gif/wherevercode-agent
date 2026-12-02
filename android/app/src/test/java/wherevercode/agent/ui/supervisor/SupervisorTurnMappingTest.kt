@@ -43,6 +43,39 @@ class SupervisorTurnMappingTest {
         assertEquals(1, group.activeAgentCount)
     }
 
+    @Test
+    fun `reads flat supervision fields and ignores reported percentage`() {
+        val root = JSONObject(
+            """{"cards":[{"agent_id":"s1","turn_state":"running","stage":"tests","device_id":"d1","steps_total":8,"steps_done":5,"percent":99,"last_activity_at":120,"current_step":"suite","progress":{"message":"5 of 8"}}]}""",
+        )
+        val seat = SupervisorSeatJson.parseSeats(root).single()
+        assertEquals("running", seat.displayTurnState)
+        assertEquals("tests", seat.displayStage)
+        assertEquals("d1", seat.deviceId)
+        assertEquals("suite", seat.currentStep)
+        assertEquals("5 of 8", seat.progressMessage)
+        assertEquals(62, seat.verifiedProgressPercent)
+    }
+
+    @Test
+    fun `maps v5 and local task states to read only round states`() {
+        assertEquals("review_ready", seat("submitted").displayTurnState)
+        assertEquals("reviewing", seat("review").displayTurnState)
+        assertEquals("approved", seat("approved").displayTurnState)
+        assertEquals("completed", seat("done").displayTurnState)
+        assertEquals("waiting_blocked", seat("blocked").displayTurnState)
+        assertEquals("failed", seat("failed").displayTurnState)
+        assertEquals("cancelled", seat("cancelled").displayTurnState)
+    }
+
+    @Test
+    fun `does not combine step counts from different sources`() {
+        val seat = SupervisorSeatJson.parseSeats(
+            JSONObject("""{"cards":[{"agent_id":"s1","steps_total":8,"progress":{"steps_done":5}}]}"""),
+        ).single()
+        assertNull(seat.verifiedProgressPercent)
+    }
+
     private fun seat(status: String, extra: String = ""): SupervisorSeat {
         val task = """{"task_id":"t1","state":"$status"}"""
         val turn = if (extra.isEmpty()) "{}" else "{$extra}"

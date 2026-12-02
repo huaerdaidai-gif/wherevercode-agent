@@ -109,6 +109,19 @@ object SupervisorSeatJson {
         if (id.isBlank()) return null
         val presence = obj.optJSONObject("presence")
         val turn = obj.optJSONObject("turn") ?: JSONObject()
+        val progress = obj.optJSONObject("progress")
+        // Only compute a percentage when both counts come from the same declared snapshot object.
+        val stepSource = listOfNotNull(turn, progress, obj).firstOrNull {
+            firstNullableInt(it, listOf("steps_total")) != null && firstNullableInt(it, listOf("steps_done")) != null
+        }
+        val stepsTotal = stepSource?.let { firstNullableInt(it, listOf("steps_total")) }
+        val stepsDone = stepSource?.let { firstNullableInt(it, listOf("steps_done")) }
+        val currentStep = firstString(turn, listOf("current_step")).ifBlank {
+            firstString(obj, listOf("current_step")).ifBlank { progress?.let { firstString(it, listOf("current_step")) }.orEmpty() }
+        }.ifBlank { null }
+        val progressMessage = firstString(turn, listOf("message")).ifBlank {
+            progress?.let { firstString(it, listOf("message")) }.orEmpty()
+        }.ifBlank { null }
         val task = obj.optJSONObject("current_task")?.let(::parseTask)
         val turnOnline = turn.optBoolean("online").takeIf { turn.has("online") && !turn.isNull("online") }
         return SupervisorSeat(
@@ -119,21 +132,22 @@ object SupervisorSeatJson {
             lastActionAt = presence?.let { firstDouble(it, listOf("last_action_at", "last_seen", "last_action_at_epoch")) },
             currentTask = task,
             queuedCount = firstInt(obj, listOf("queued_count", "queued")),
-            turnState = firstString(turn, listOf("state")).ifBlank { null },
-            stage = firstString(turn, listOf("stage")).ifBlank { null },
-            deviceId = firstString(turn, listOf("device_id")).ifBlank { null },
-            deviceName = firstString(turn, listOf("device_name")).ifBlank { null },
-            lastReportAt = firstDouble(turn, listOf("last_report_at")),
-            stepsTotal = firstNullableInt(turn, listOf("steps_total")),
-            stepsDone = firstNullableInt(turn, listOf("steps_done")),
-            currentStep = firstString(turn, listOf("current_step")).ifBlank { null },
-            progressMessage = firstString(turn, listOf("message")).ifBlank { null },
-            turnLastActivityAt = firstDouble(turn, listOf("last_activity_at")),
-            turnStale = turn.optBoolean("stale", false),
-            turnPaused = turn.optBoolean("paused", false),
-            turnOnline = turnOnline,
-            turnHealthy = turn.optBoolean("healthy").takeIf { turn.has("healthy") && !turn.isNull("healthy") },
-            agentKind = firstString(turn, listOf("agent_kind")).ifBlank { null },
+            turnState = firstString(turn, listOf("state")).ifBlank { firstString(obj, listOf("turn_state")).ifBlank { null } },
+            stage = firstString(turn, listOf("stage")).ifBlank { firstString(obj, listOf("stage")).ifBlank { null } },
+            deviceId = firstString(turn, listOf("device_id")).ifBlank { firstString(obj, listOf("device_id")).ifBlank { null } },
+            deviceName = firstString(turn, listOf("device_name")).ifBlank { firstString(obj, listOf("device_name")).ifBlank { null } },
+            lastReportAt = firstDouble(turn, listOf("last_report_at")) ?: firstDouble(obj, listOf("last_report_at")),
+            stepsTotal = stepsTotal,
+            stepsDone = stepsDone,
+            currentStep = currentStep,
+            progressMessage = progressMessage,
+            turnLastActivityAt = firstDouble(turn, listOf("last_activity_at")) ?: firstDouble(obj, listOf("last_activity_at")),
+            turnStale = turn.optBoolean("stale", obj.optBoolean("turn_stale", false)),
+            turnPaused = turn.optBoolean("paused", obj.optBoolean("turn_paused", false)),
+            turnOnline = turnOnline ?: nullableBoolean(obj, "online"),
+            turnHealthy = turn.optBoolean("healthy").takeIf { turn.has("healthy") && !turn.isNull("healthy") }
+                ?: nullableBoolean(obj, "healthy"),
+            agentKind = firstString(turn, listOf("agent_kind")).ifBlank { firstString(obj, listOf("agent_kind")).ifBlank { null } },
             cardStalled = obj.optBoolean("stalled").takeIf { obj.has("stalled") && !obj.isNull("stalled") },
             cardLeaseExpiring = obj.optBoolean("lease_expiring").takeIf { obj.has("lease_expiring") && !obj.isNull("lease_expiring") },
         )
@@ -230,7 +244,7 @@ private fun mapTaskStatusToTurnState(task: SupervisorCurrentTask, stepsDone: Int
     // A queued task is not known to be dispatched to this seat. Reserve
     // "dispatched" for explicit assignment/requeue evidence.
     "queued" -> "idle"
-    "claimed" -> if ((stepsDone ?: 0) > 0 || !currentStep.isNullOrBlank()) "running" else "accepted"
+    "claimed" -> if ((stepsDone ?: task.stepsDone ?: 0) > 0 || !currentStep.isNullOrBlank() || !task.currentStep.isNullOrBlank()) "running" else "accepted"
     "submitted" -> "review_ready"
     "reviewing", "review" -> "reviewing"
     "approved" -> "approved"

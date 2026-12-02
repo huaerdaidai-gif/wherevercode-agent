@@ -59,6 +59,32 @@ final class TriadFeaturesTests: XCTestCase {
         XCTAssertEqual(group.activeAgentCount, 1)
     }
 
+    func testSupervisorParsesFlatTurnFieldsAndMapsLocalStates() {
+        let payload: [String: Any] = [
+            "cards": [[
+                "agent_id": "s1", "turn_state": "running", "stage": "tests",
+                "device_id": "d1", "steps_total": 8, "steps_done": 5,
+                "percent": 99, "last_activity_at": 120.0, "current_step": "suite",
+                "progress": ["message": "5 of 8"]
+            ]]
+        ]
+        let seat = SupervisorSeat.list(from: payload).first!
+        XCTAssertEqual(seat.displayTurnState, "running")
+        XCTAssertEqual(seat.displayStage, "tests")
+        XCTAssertEqual(seat.deviceId, "d1")
+        XCTAssertEqual(seat.currentStep, "suite")
+        XCTAssertEqual(seat.progressMessage, "5 of 8")
+        XCTAssertEqual(seat.verifiedProgressPercent, 62)
+        XCTAssertEqual(SupervisorTurnMapping.fromTaskStatus("BLOCKED"), "waiting_blocked")
+        XCTAssertEqual(SupervisorTurnMapping.fromTaskStatus("submitted"), "review_ready")
+        XCTAssertEqual(SupervisorTurnMapping.fromTaskStatus("done"), "completed")
+
+        let mismatchedCounts: [String: Any] = [
+            "cards": [["agent_id": "s2", "steps_total": 8, "progress": ["steps_done": 5]]]
+        ]
+        XCTAssertNil(SupervisorSeat.list(from: mismatchedCounts).first?.verifiedProgressPercent)
+    }
+
     // MARK: - 1. FreeProviderPresets 测试
     func testFreeProviderPresetsExactSixProviders() {
         let presets = FreeProviderPresets.presets
