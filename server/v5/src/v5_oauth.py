@@ -1,0 +1,521 @@
+"""Small generic OAuth 2.1 authorization-code bridge for the V5 MCP endpoint.
+
+An existing V5 Agent credential authorizes a public MCP client once; the
+server then issues short-lived, resource-bound OAuth credentials that resolve
+back to that same Agent and its current permissions. It uses only the existing
+V5 SQLite database.
+"""
+
+import base64
+import hashlib
+import html
+import ipaddress
+import json
+import logging
+import os
+import re
+import secrets
+import threading
+import time
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+MCP_RESOURCE = os.environ.get("MCP_RESOURCE", "http://127.0.0.1:8765/api/open/v1/mcp")
+OAUTH_ISSUER = os.environ.get("OAUTH_ISSUER", "http://127.0.0.1:8765")
+RESOURCE_METADATA = OAUTH_ISSUER + "/.well-known/oauth-protected-resource"
+ACCESS_TOKEN_SECONDS = 3600
+REFRESH_TOKEN_SECONDS = 30 * 24 * 3600
+AUTH_CODE_SECONDS = 300
+AUTH_FORM_SECONDS = 300
+MAX_OAUTH_BODY = 65_536
+_PKCE_RE = re.compile(r"^[A-Za-z0-9._~-]{43,128}$")
+_URI_CONTROL_RE = re.compile(r"[\x00-\x20\x7f\\]")
+_oauth_log = logging.getLogger("v5-oauth-diagnostic")
+
+
+def _b64url(value):
+    return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
+
+
+def _digest(value):
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _first(params, name, default=""):
+    values = params.get(name) or []
+    return values[0] if values else default
+
+
+def _no_store(handler):
+    handler.send_header("Cache-Control", "no-store")
+    handler.send_header("Pragma", "no-cache")
+    handler.send_header("X-Content-Type-Options", "nosniff")
+    handler.send_header("Referrer-Policy", "no-referrer")
+
+
+def _write(handler, status, body, content_type, headers=()):
+    handler.send_response(status)
+    handler.send_header("Content-Type", content_type)
+    handler.send_header("Content-Length", str(len(body)))
+    _no_store(handler)
+    for name, value in headers:
+        handler.send_header(name, value)
+    handler.end_headers()
+    if body:
+        handler.wfile.write(body)
+
+
+def _json(handler, status, value, headers=()):
+    body = json.dumps(value, ensure_ascii=False).encode("utf-8")
+    _write(handler, status, body, "application/json; charset=utf-8", headers)
+
+
+def _form(handler):
+    try:
+        size = int(handler.headers.get("Content-Length") or 0)
+    except ValueError:
+        size = 0
+    if size <= 0 or size > MAX_OAUTH_BODY:
+        return None
+    raw = handler.rfile.read(size)
+    try:
+        return parse_qs(raw.decode("utf-8"), keep_blank_values=True,
+                        strict_parsing=True)
+    except (UnicodeDecodeError, ValueError):
+        return None
+
+
+def _redirect(handler, uri, params):
+    separator = "&" if "?" in uri else "?"
+    location = uri + separator + urlencode(params)
+    handler.send_response(302)
+    handler.send_header("Location", location)
+    handler.send_header("Content-Length", "0")
+    _no_store(handler)
+    handler.end_headers()
+
+
+class V5OAuth:
+    """OAuth endpoints bound to the existing V5 agent/token store."""
+
+    def __init__(self, store):
+        self.store = store
+        self._lock = threading.RLock()
+        self._forms = {}  # hashed, single-use form nonces -> validated request
+        self._expired_forms = {}  # hashed -> expiration time, diagnostics only
+        self._used_forms = {}  # hashed -> consumption time, diagnostics only
+        # A mobile OAuth webview may resubmit a form after its first 302. Keep
+        # the exact callback result briefly so that retry is idempotent.
+        self._form_results = {}  # hashed nonce -> (expires, redirect URI, code, state)
+        self._codes = {}  # hashed, single-use codes -> agent id + PKCE binding
+
+    @staticmethod
+    def challenge(error=None):
+        fields = [f'Bearer resource_metadata="{RESOURCE_METADATA}"', 'scope="v5"']
+        if error:
+            fields.append(f'error="{error}"')
+        return ", ".join(fields)
+
+    def get(self, handler, path, query_string):
+        if path in ("/.well-known/oauth-protected-resource",
+                    "/.well-known/oauth-protected-resource/api/open/v1/mcp"):
+            _json(handler, 200, {
+                "resource": MCP_RESOURCE,
+                "authorization_servers": [OAUTH_ISSUER],
+                "scopes_supported": ["v5"],
+            })
+            return True
+        if path == "/.well-known/oauth-authorization-server":
+            _json(handler, 200, {
+                "issuer": OAUTH_ISSUER,
+                "authorization_response_iss_parameter_supported": True,
+                "authorization_endpoint": OAUTH_ISSUER + "/oauth/authorize",
+                "token_endpoint": OAUTH_ISSUER + "/oauth/token",
+                "registration_endpoint": OAUTH_ISSUER + "/oauth/register",
+                "response_types_supported": ["code"],
+                "grant_types_supported": ["authorization_code", "refresh_token"],
+                "token_endpoint_auth_methods_supported": ["none"],
+                "code_challenge_methods_supported": ["S256"],
+                "scopes_supported": ["v5"],
+            })
+            return True
+        if path == "/oauth/authorize":
+            self._authorize_page(handler, parse_qs(query_string, keep_blank_values=True))
+            return True
+        return False
+
+    def post(self, handler, path):
+        if path == "/oauth/register":
+            self._register(handler)
+            return True
+        if path == "/oauth/authorize":
+            self._authorize_submit(handler)
+            return True
+        if path == "/oauth/token":
+            self._token(handler)
+            return True
+        return False
+
+    def _client_for(self, client_id, redirect_uri):
+        client = self.store.get_oauth_client(client_id)
+        if not client or not any(self._redirect_matches(registered, redirect_uri)
+                                 for registered in client["redirect_uris"]):
+            return None
+        return client
+
+    @staticmethod
+    def _valid_redirect(uri):
+        """Accept secure web callbacks and RFC 8252 loopback callbacks only.
+
+        Redirects are still compared as the original strings in the client's
+        exact DCR allow-list and again at the code exchange. No wildcard or
+        prefix matching is performed here.
+        """
+        if (not isinstance(uri, str) or not uri or len(uri) > 2048
+                or _URI_CONTROL_RE.search(uri) or "#" in uri):
+            return False
+        try:
+            parsed = urlsplit(uri)
+            scheme = parsed.scheme.lower()
+            host = parsed.hostname
+            port = parsed.port  # validates the numeric range
+        except ValueError:
+            return False
+        if not parsed.netloc or not host or parsed.username is not None or parsed.password is not None:
+            return False
+        if "*" in host or "*" in uri:
+            return False
+        if scheme == "https":
+            # HTTPS callbacks may be hosted by any client. The server never
+            # fetches the URL; exact string matching prevents redirect drift.
+            if "%" in host:
+                return False
+            try:
+                ipaddress.ip_address(host)
+                return True
+            except ValueError:
+                try:
+                    ascii_host = host.encode("idna").decode("ascii")
+                except UnicodeError:
+                    return False
+                label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+                return bool(re.fullmatch(rf"{label}(?:\.{label})*\.?", ascii_host))
+        if scheme != "http":
+            return False
+        host = host.rstrip(".").lower()
+        if host == "localhost":
+            return True
+        try:
+            return ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            return False
+
+    @classmethod
+    def _redirect_matches(cls, registered, requested):
+        """Exact match, with RFC 8252's variable-port loopback exception."""
+        if registered == requested:
+            return True
+        if not cls._valid_redirect(registered) or not cls._valid_redirect(requested):
+            return False
+        try:
+            original, actual = urlsplit(registered), urlsplit(requested)
+            original_host = (original.hostname or "").lower()
+            actual_host = (actual.hostname or "").lower()
+            loopback = (original.scheme.lower() == actual.scheme.lower() == "http"
+                        and original_host == actual_host
+                        and original.path == actual.path
+                        and original.query == actual.query)
+            if not loopback:
+                return False
+            return ipaddress.ip_address(original_host).is_loopback
+        except (ValueError, TypeError):
+            return False
+
+    def _register(self, handler):
+        try:
+            size = int(handler.headers.get("Content-Length") or 0)
+            payload = json.loads(handler.rfile.read(size)) if 0 < size <= MAX_OAUTH_BODY else None
+        except (ValueError, UnicodeDecodeError):
+            payload = None
+        if not isinstance(payload, dict):
+            _json(handler, 400, {"error": "invalid_client_metadata"})
+            return
+        redirects = payload.get("redirect_uris")
+        if (not isinstance(redirects, list) or not redirects or len(redirects) > 5
+                or not all(self._valid_redirect(uri) for uri in redirects)
+                or len(set(redirects)) != len(redirects)):
+            _json(handler, 400, {"error": "invalid_redirect_uri"})
+            return
+        if payload.get("token_endpoint_auth_method", "none") != "none":
+            _json(handler, 400, {"error": "invalid_client_metadata"})
+            return
+        grants = payload.get("grant_types", ["authorization_code", "refresh_token"])
+        responses = payload.get("response_types", ["code"])
+        if (not isinstance(grants, list) or "authorization_code" not in grants
+                or any(g not in ("authorization_code", "refresh_token") for g in grants)
+                or not isinstance(responses, list) or responses != ["code"]):
+            _json(handler, 400, {"error": "invalid_client_metadata"})
+            return
+        name = payload.get("client_name") or "MCP client"
+        if not isinstance(name, str) or not name.strip() or len(name) > 100:
+            _json(handler, 400, {"error": "invalid_client_metadata"})
+            return
+        client_id = self.store.register_oauth_client(name.strip(), redirects, grants)
+        _json(handler, 201, {
+            "client_id": client_id,
+            "client_id_issued_at": int(time.time()),
+            "client_name": name.strip(),
+            "redirect_uris": redirects,
+            "grant_types": grants,
+            "response_types": responses,
+            "token_endpoint_auth_method": "none",
+            "application_type": "web",
+        })
+
+    def _authorize_values(self, params):
+        client_id = _first(params, "client_id")
+        redirect_uri = _first(params, "redirect_uri")
+        client = self._client_for(client_id, redirect_uri)
+        if not client:
+            return None, None, "invalid_client"
+        if (_first(params, "response_type") != "code"
+                or _first(params, "code_challenge_method") != "S256"
+                or not _PKCE_RE.fullmatch(_first(params, "code_challenge"))
+                or not _first(params, "state")
+                or len(_first(params, "state")) > 512
+                or _first(params, "resource") != MCP_RESOURCE):
+            return client, None, "invalid_request"
+        requested_scopes = _first(params, "scope", "v5").split()
+        if requested_scopes != ["v5"]:
+            return client, None, "invalid_scope"
+        return client, {
+            "client_id": client_id,
+            "client_name": client["client_name"],
+            "redirect_uri": redirect_uri,
+            "state": _first(params, "state"),
+            "code_challenge": _first(params, "code_challenge"),
+            "resource": MCP_RESOURCE,
+            "scope": "v5",
+        }, None
+
+    def _authorize_page(self, handler, params):
+        started = time.monotonic()
+        client, request, error = self._authorize_values(params)
+        if error:
+            self._diag("authorize_get", error, started)
+            if client:
+                self._authorization_error(handler, _first(params, "redirect_uri"),
+                                          _first(params, "state"), error)
+            else:
+                _json(handler, 400, {"error": error})
+            return
+        nonce = secrets.token_urlsafe(32)
+        with self._lock:
+            self._expire_locked()
+            self._forms[_digest(nonce)] = (time.time() + AUTH_FORM_SECONDS, request)
+        self._diag("authorize_get", "form_created", started)
+        client_name = html.escape(request["client_name"])
+        nonce_html = html.escape(nonce, quote=True)
+        document = f"""<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Authorize V5 MCP</title>
+<style>body{{font:16px system-ui;max-width:34rem;margin:10vh auto;padding:1rem;color:#202124}}input{{box-sizing:border-box;width:100%;padding:.8rem;margin:.5rem 0 1rem}}button{{padding:.7rem 1rem}}.note{{color:#555}}</style>
+<h1>Authorize {client_name}</h1>
+<p class="note">Enter an existing V5 agent token. This grants only the permissions already assigned to that agent. The token is sent to V5 over HTTPS and is not placed in the URL.</p>
+<form method="post" action="/oauth/authorize" autocomplete="off">
+<input type="hidden" name="transaction" value="{nonce_html}">
+<label>V5 agent token<input type="password" name="v5_token" required autocomplete="current-password" spellcheck="false"></label>
+<button type="submit">Authorize V5 MCP</button></form></html>""".encode("utf-8")
+        _write(handler, 200, document, "text/html; charset=utf-8", (
+            ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"),
+            ("X-Frame-Options", "DENY"),
+        ))
+
+    def _authorize_submit(self, handler):
+        started = time.monotonic()
+        form = _form(handler)
+        if not form:
+            self._diag("authorize_post_parse", "invalid_form", started)
+            _json(handler, 400, {"error": "invalid_request"})
+            return
+        nonce = _first(form, "transaction")
+        token = _first(form, "v5_token")
+        if not nonce:
+            self._diag("authorize_post_fields", "transaction_missing", started)
+            _json(handler, 400, {"error": "authorization_request_expired"})
+            return
+        if not token:
+            self._diag("authorize_post_fields", "token_missing", started)
+            _json(handler, 400, {"error": "invalid_request"})
+            return
+        digest = _digest(nonce)
+        with self._lock:
+            self._expire_locked()
+            previous = self._form_results.get(digest)
+            if previous:
+                _, redirect_uri, previous_code, previous_state = previous
+                result = "duplicate_replay"
+            else:
+                result = ""
+            if previous:
+                transaction = None
+            else:
+                transaction = self._forms.pop(digest, None)
+                if transaction:
+                    self._used_forms[digest] = time.time() + AUTH_FORM_SECONDS
+                elif digest in self._expired_forms:
+                    result = "transaction_expired"
+                elif digest in self._used_forms:
+                    result = "duplicate_submission"
+                else:
+                    result = "transaction_not_found"
+        if previous:
+            self._diag("authorize_post_transaction", result, started)
+            _redirect(handler, redirect_uri, {
+                "code": previous_code, "state": previous_state, "iss": OAUTH_ISSUER,
+            })
+            self._diag("authorize_post", "duplicate_redirect_replayed", started)
+            return
+        if not transaction:
+            self._diag("authorize_post_transaction", result, started)
+            _json(handler, 400, {"error": "authorization_request_expired"})
+            return
+        if transaction[0] < time.time():
+            with self._lock:
+                self._expired_forms[digest] = time.time() + AUTH_FORM_SECONDS
+            self._diag("authorize_post_transaction", "transaction_expired", started)
+            _json(handler, 400, {"error": "authorization_request_expired"})
+            return
+        self._diag("authorize_post_transaction", "transaction_found", started)
+        request = transaction[1]
+        try:
+            agent, source_token_id = self.store.authenticate_credential(token)
+        except Exception:
+            self._diag("authorize_post_token", "invalid_token", started)
+            document = ("<!doctype html><html><meta charset=utf-8><title>V5 MCP</title>"
+                        "<p>V5 token is invalid or disabled. Start authorization again.</p></html>")
+            _write(handler, 401, document.encode("utf-8"), "text/html; charset=utf-8", (
+                ("Content-Security-Policy", "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"),
+                ("X-Frame-Options", "DENY"),
+            ))
+            return
+        self._diag("authorize_post_token", "valid_token", started)
+        # The original V5 token is not retained in the OAuth flow. Only the
+        # agent identity is recorded; newly issued OAuth tokens are separate.
+        code = "v5code_" + secrets.token_urlsafe(32)
+        code_record = {
+            **request,
+            "agent_id": agent["id"],
+            "source_token_id": source_token_id,
+            "expires_at": time.time() + AUTH_CODE_SECONDS,
+        }
+        with self._lock:
+            self._expire_locked()
+            if len(self._codes) >= 10_000:
+                _json(handler, 503, {"error": "temporarily_unavailable"})
+                return
+            self._codes[_digest(code)] = code_record
+            self._form_results[digest] = (
+                time.time() + AUTH_FORM_SECONDS,
+                request["redirect_uri"], code, request["state"])
+        _redirect(handler, request["redirect_uri"], {
+            "code": code, "state": request["state"], "iss": OAUTH_ISSUER,
+        })
+        self._diag("authorize_post", "redirect_sent", started)
+
+    def _authorization_error(self, handler, redirect_uri, state, error):
+        values = {"error": error, "iss": OAUTH_ISSUER}
+        if state:
+            values["state"] = state
+        _redirect(handler, redirect_uri, values)
+
+    def _token(self, handler):
+        started = time.monotonic()
+        self._diag("token_post", "request_received", started)
+        form = _form(handler)
+        if not form:
+            self._diag("token_post_parse", "invalid_form", started)
+            _json(handler, 400, {"error": "invalid_request"})
+            return
+        grant = _first(form, "grant_type")
+        client_id = _first(form, "client_id")
+        resource = _first(form, "resource")
+        client = self.store.get_oauth_client(client_id)
+        if not client or resource != MCP_RESOURCE:
+            self._diag("token_post", "invalid_client_or_resource", started)
+            _json(handler, 400, {"error": "invalid_client" if not client else "invalid_target"})
+            return
+        if grant not in client["grant_types"]:
+            self._diag("token_post", "unsupported_grant", started)
+            _json(handler, 400, {"error": "unsupported_grant_type"})
+            return
+        try:
+            if grant == "authorization_code":
+                code = _first(form, "code")
+                redirect_uri = _first(form, "redirect_uri")
+                verifier = _first(form, "code_verifier")
+                with self._lock:
+                    self._expire_locked()
+                    record = self._codes.pop(_digest(code), None) if code else None
+                if (not record or record["expires_at"] < time.time()
+                        or record["client_id"] != client_id
+                        or record["redirect_uri"] != redirect_uri
+                        or record["resource"] != resource
+                        or not _PKCE_RE.fullmatch(verifier)):
+                    self._diag("token_exchange", "invalid_grant", started)
+                    _json(handler, 400, {"error": "invalid_grant"})
+                    return
+                challenge = _b64url(hashlib.sha256(verifier.encode("ascii")).digest())
+                if not secrets.compare_digest(challenge, record["code_challenge"]):
+                    self._diag("token_exchange", "invalid_pkce", started)
+                    _json(handler, 400, {"error": "invalid_grant"})
+                    return
+                agent = self.store.get_agent(record["agent_id"])
+                if not agent or not agent["enabled"]:
+                    _json(handler, 400, {"error": "invalid_grant"})
+                    return
+                access, refresh, access_exp = self.store.issue_oauth_tokens(
+                    agent["id"], client_id, resource,
+                    allow_refresh="refresh_token" in client["grant_types"],
+                    source_token_id=record.get("source_token_id"))
+            elif grant == "refresh_token":
+                refresh_value = _first(form, "refresh_token")
+                access, refresh, access_exp = self.store.rotate_oauth_refresh(
+                    refresh_value, client_id, resource)
+            else:
+                _json(handler, 400, {"error": "unsupported_grant_type"})
+                return
+        except Exception:
+            self._diag("token_exchange", "failed", started)
+            _json(handler, 400, {"error": "invalid_grant"})
+            return
+        response = {
+            "access_token": access,
+            "token_type": "Bearer",
+            "expires_in": max(0, int(access_exp - time.time())),
+            "scope": "v5",
+        }
+        if refresh:
+            response["refresh_token"] = refresh
+        _json(handler, 200, response)
+        self._diag("token_exchange", "success", started)
+
+    @staticmethod
+    def _diag(stage, result, started):
+        _oauth_log.info("oauth_diag stage=%s result=%s duration_ms=%d pid=%d",
+                        stage, result,
+                        max(0, int((time.monotonic() - started) * 1000)), os.getpid())
+
+    def _expire_locked(self):
+        now = time.time()
+        expired = [key for key, value in self._forms.items() if value[0] < now]
+        for key in expired:
+            value = self._forms.pop(key)
+            self._expired_forms[key] = value[0] + AUTH_FORM_SECONDS
+        self._expired_forms = {key: value for key, value in self._expired_forms.items()
+                               if value >= now}
+        self._used_forms = {key: value for key, value in self._used_forms.items()
+                            if value >= now}
+        self._form_results = {key: value for key, value in self._form_results.items()
+                              if value[0] >= now}
+        self._codes = {key: value for key, value in self._codes.items()
+                       if value["expires_at"] >= now}
