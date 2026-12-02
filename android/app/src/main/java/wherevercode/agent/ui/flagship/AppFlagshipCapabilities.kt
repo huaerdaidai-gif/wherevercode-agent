@@ -5,7 +5,7 @@ import android.content.Intent
 import wherevercode.agent.MainActivity
 
 /**
- * 70 屏路由 → 既有真实能力的适配器（双端组装第一轮）。
+ * 71 屏路由 → 既有真实能力的适配器（双端组装第一轮）。
  *
  * 状态口径（与实施契约的状态机一致，只许由真实证据驱动）：
  * - READY_VERIFIED：route 背后是既有真实屏，且已有真机/模拟器实测证据
@@ -57,7 +57,7 @@ class AppFlagshipCapabilities(private val context: Context) : FlagshipCapability
         /** 已接线既有真实屏、缺本轮设备验收的 route。 */
         val UNVERIFIED: Set<String> = setOf(
             "approvals", "editor", "team", "agentdetail", "devicedetail",
-            "mcp", "connections", "dashboard", "activity", "onboarding",
+            "mcp", "connections", "dashboard", "supervision", "activity", "onboarding",
         )
 
         /** route → EntryRegistry 入口 id（深链目标）。onboarding 无入口：首次启动覆盖层，不可重开。 */
@@ -86,6 +86,7 @@ class AppFlagshipCapabilities(private val context: Context) : FlagshipCapability
             "mcp" to "nav_mcp_plugins",
             "connections" to "nav_tools",
             "dashboard" to "nav_console",
+            "supervision" to "feature_supervision",
             "activity" to "feature_run_logs",
         )
     }

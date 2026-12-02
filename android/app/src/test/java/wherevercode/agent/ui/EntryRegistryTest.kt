@@ -175,6 +175,37 @@ class EntryRegistryTest {
         assertEquals(Status.IMPLEMENTED, entry.status)
         assertEquals(EntryRegistry.TargetKind.ACTION, entry.targetKind)
         assertEquals("channel_manage", entry.target)
+        assertEquals(EntryRegistry.RegistryAction.CHANNEL_MANAGE, EntryRegistry.resolveAction(entry.target))
         assertTrue(entry.note!!.contains("owner"))
+    }
+
+    @Test
+    fun `quick_actions and voice are implemented and resolve to real actions`() {
+        val quickActions = EntryRegistry.find("feature_quick_actions")!!
+        assertEquals(Status.IMPLEMENTED, quickActions.status)
+        assertEquals(EntryRegistry.TargetKind.ACTION, quickActions.targetKind)
+        assertEquals("quick_actions", quickActions.target)
+        assertEquals(EntryRegistry.RegistryAction.QUICK_ACTIONS, EntryRegistry.resolveAction(quickActions.target))
+
+        val voice = EntryRegistry.find("feature_voice_multimodal")!!
+        assertEquals(Status.IMPLEMENTED, voice.status)
+        assertEquals(EntryRegistry.TargetKind.ACTION, voice.targetKind)
+        assertEquals("voice", voice.target)
+        assertEquals(EntryRegistry.RegistryAction.VOICE_DICTATION, EntryRegistry.resolveAction(voice.target))
+    }
+
+    @Test
+    fun `every implemented action entry resolves to a wired RegistryAction`() {
+        val actions = EntryRegistry.ENTRIES.filter {
+            it.status == Status.IMPLEMENTED && it.targetKind == EntryRegistry.TargetKind.ACTION
+        }
+        assertTrue(actions.isNotEmpty())
+        actions.forEach { entry ->
+            assertTrue(
+                "已实现 ACTION 入口必须有真实分发动作：${entry.id} -> ${entry.target}",
+                EntryRegistry.resolveAction(entry.target) != null,
+            )
+        }
+        assertEquals(null, EntryRegistry.resolveAction("unknown_action_id"))
     }
 }

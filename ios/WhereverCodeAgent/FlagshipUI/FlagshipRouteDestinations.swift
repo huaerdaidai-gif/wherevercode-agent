@@ -8506,7 +8506,7 @@ private struct ConsoleSystemSubScreen: View {
                 } header: { Text("任务暂停、恢复与回滚").textCase(nil) }
             case "baseline":
                 Section {
-                    LabeledContent("总路由数", value: "\(FlagshipRoutes.all.count) / 70")
+                    LabeledContent("总路由数", value: "\(FlagshipRoutes.all.count) / 71")
                     LabeledContent("一级导航", value: FlagshipDrawerMenu.allCases.map(\.rawValue).joined(separator: "、"))
                 } header: { Text("界面与功能基线对照").textCase(nil) }
             default:
