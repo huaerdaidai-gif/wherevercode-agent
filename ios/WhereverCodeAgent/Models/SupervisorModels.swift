@@ -151,7 +151,7 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
     public var leaseExpiring: Bool {
         guard let leaseExpiresAt = currentTask?.leaseExpiresAt else { return false }
         let remaining = leaseExpiresAt.timeIntervalSinceNow
-        return remaining > 0 && remaining <= SupervisorSpec.leaseExpiringBeforeSeconds
+        return remaining > 0 && remaining < SupervisorSpec.leaseExpiringBeforeSeconds
     }
 
     public init?(dict: [String: Any]) {
