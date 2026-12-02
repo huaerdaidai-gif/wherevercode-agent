@@ -125,6 +125,7 @@ final class WebSeatTests: XCTestCase {
             sender: "gpt-chat",
             text: "no body mention",
             mentions: ["claude-web"],
+            channelMemberIds: nil,
             diagnostic: { reasons.append($0) }))
         XCTAssertEqual(reasons, ["invalid_mentions:member_snapshot_unavailable"])
     }
