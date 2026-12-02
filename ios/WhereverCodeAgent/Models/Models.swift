@@ -87,6 +87,12 @@ public struct ChannelMessage: Identifiable, Equatable, Hashable, Codable, Sendab
     public let attachmentRef: String?
     /// Forwarding provenance label (phase-2).
     public let forwardOf: String?
+    /// Structured platform recipients. nil means the field was absent or JSON null.
+    public let mentions: [String]?
+    /// A malformed mentions field is distinct from legacy nil and must fail closed.
+    public let mentionsInvalidReason: String?
+    /// Server-authorized @all broadcast marker; absent on older servers means false.
+    public let mentionsAll: Bool
 
     public init(
         id: String,
@@ -100,7 +106,10 @@ public struct ChannelMessage: Identifiable, Equatable, Hashable, Codable, Sendab
         reactions: [ChannelReaction] = [],
         attachmentRef: String? = nil,
         forwardOf: String? = nil,
-        isAgent: Bool? = nil
+        isAgent: Bool? = nil,
+        mentions: [String]? = nil,
+        mentionsInvalidReason: String? = nil,
+        mentionsAll: Bool = false
     ) {
         self.id = id
         self.agentId = agentId
@@ -114,6 +123,9 @@ public struct ChannelMessage: Identifiable, Equatable, Hashable, Codable, Sendab
         self.reactions = reactions
         self.attachmentRef = attachmentRef
         self.forwardOf = forwardOf
+        self.mentions = mentions
+        self.mentionsInvalidReason = mentionsInvalidReason
+        self.mentionsAll = mentionsAll
     }
 
     public var createdAt: Date {
@@ -128,6 +140,7 @@ public struct ChannelMessage: Identifiable, Equatable, Hashable, Codable, Sendab
     private enum CodingKeys: String, CodingKey {
         case id, agentId, agentName, isAgent, text, replyTo, createdAtSeconds
         case recalled, pinned, reactions, attachmentRef, forwardOf
+        case mentions, mentionsInvalidReason, mentionsAll
     }
 
     /// Tolerant decoding: payloads/caches written before phase-2 lack
@@ -146,12 +159,53 @@ public struct ChannelMessage: Identifiable, Equatable, Hashable, Codable, Sendab
         reactions = try c.decodeIfPresent([ChannelReaction].self, forKey: .reactions) ?? []
         attachmentRef = try c.decodeIfPresent(String.self, forKey: .attachmentRef)
         forwardOf = try c.decodeIfPresent(String.self, forKey: .forwardOf)
+        mentions = try c.decodeIfPresent([String].self, forKey: .mentions)
+        mentionsInvalidReason = try c.decodeIfPresent(String.self, forKey: .mentionsInvalidReason)
+        mentionsAll = try c.decodeIfPresent(Bool.self, forKey: .mentionsAll) ?? false
     }
 
     /// Build from a decoded tool-result dictionary. Returns nil when the
     /// message has no usable id (such entries are dropped, never shown).
     public static func from(dict: [String: Any]) -> ChannelMessage? {
         guard let id = stringField(dict, keys: ["id"]), !id.isEmpty else { return nil }
+        let mentions: [String]?
+        var mentionsInvalidReason: String?
+        if let rawMentions = dict["mentions"], !(rawMentions is NSNull) {
+            if let rawValues = rawMentions as? [Any] {
+                let ids = rawValues.compactMap { $0 as? String }
+                let validIds = ids.count == rawValues.count && ids.allSatisfy {
+                    !$0.isEmpty && $0 == $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                if validIds {
+                    mentions = ids
+                    mentionsInvalidReason = nil
+                } else {
+                    mentions = nil
+                    mentionsInvalidReason = "invalid_member_id"
+                }
+            } else {
+                mentions = nil
+                mentionsInvalidReason = "expected_array"
+            }
+        } else {
+            mentions = nil
+            mentionsInvalidReason = nil
+        }
+        let mentionsAll: Bool
+        if let rawMentionsAll = dict["mentions_all"] {
+            if rawMentionsAll is NSNull {
+                mentionsAll = false
+            } else if let value = rawMentionsAll as? Bool {
+                mentionsAll = value
+            } else {
+                mentionsAll = false
+                if mentionsInvalidReason == nil {
+                    mentionsInvalidReason = "mentions_all_expected_boolean"
+                }
+            }
+        } else {
+            mentionsAll = false
+        }
         return ChannelMessage(
             id: id,
             agentId: stringField(dict, keys: ["agent_id"]) ?? "",
@@ -164,7 +218,10 @@ public struct ChannelMessage: Identifiable, Equatable, Hashable, Codable, Sendab
             reactions: ChannelReaction.list(from: dict["reactions"]),
             attachmentRef: stringField(dict, keys: ["attachment_ref"]),
             forwardOf: stringField(dict, keys: ["forward_of"]),
-            isAgent: dict["is_agent"] as? Bool
+            isAgent: dict["is_agent"] as? Bool,
+            mentions: mentions,
+            mentionsInvalidReason: mentionsInvalidReason,
+            mentionsAll: mentionsAll
         )
     }
 

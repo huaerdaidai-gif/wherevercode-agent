@@ -39,6 +39,12 @@ data class PlatformChannelMessage(
     val attachmentRef: String? = null,
     /** 转发来源标注（“来源频道 · 原发送者”）。 */
     val forwardOf: String? = null,
+    /** Structured recipients; null means absent or JSON null on the wire. */
+    val mentions: List<String>? = null,
+    /** Malformed wire type/member; the WebSeat gate must reject and log it. */
+    val mentionsInvalidReason: String? = null,
+    /** Server-authorized @all broadcast marker. */
+    val mentionsAll: Boolean = false,
 )
 
 /** 一条表情反应的聚合（平台 reactions 数组一项）。 */
@@ -91,6 +97,27 @@ data class ChannelReader(
 
 /** 平台消息 JSON → [PlatformChannelMessage]（含二/三期新字段；缺字段按旧形状容错）。 */
 fun parsePlatformChannelMessage(obj: JSONObject): PlatformChannelMessage {
+    var mentions: List<String>? = null
+    var mentionsInvalidReason: String? = null
+    if (obj.has("mentions") && !obj.isNull("mentions")) {
+        val rawMentions = obj.opt("mentions")
+        if (rawMentions !is JSONArray) {
+            mentionsInvalidReason = "expected_array"
+        } else {
+            val ids = mutableListOf<String>()
+            var invalidMember = false
+            for (index in 0 until rawMentions.length()) {
+                val value = rawMentions.opt(index)
+                if (value !is String || value.isBlank() || value != value.trim()) {
+                    invalidMember = true
+                    break
+                }
+                ids += value
+            }
+            if (invalidMember) mentionsInvalidReason = "invalid_member_id"
+            else mentions = ids
+        }
+    }
     val reactions = mutableListOf<ChannelReaction>()
     val rawReactions = obj.optJSONArray("reactions")
     if (rawReactions != null) {
@@ -105,6 +132,15 @@ fun parsePlatformChannelMessage(obj: JSONObject): PlatformChannelMessage {
             )
         }
     }
+    var mentionsAll = false
+    if (obj.has("mentions_all") && !obj.isNull("mentions_all")) {
+        val rawMentionsAll = obj.opt("mentions_all")
+        if (rawMentionsAll is Boolean) {
+            mentionsAll = rawMentionsAll
+        } else if (mentionsInvalidReason == null) {
+            mentionsInvalidReason = "mentions_all_expected_boolean"
+        }
+    }
     return PlatformChannelMessage(
         id = obj.optString("id", ""),
         agentId = obj.optString("agent_id", ""),
@@ -117,6 +153,9 @@ fun parsePlatformChannelMessage(obj: JSONObject): PlatformChannelMessage {
         reactions = reactions,
         attachmentRef = obj.optString("attachment_ref", "").takeIf { it.isNotBlank() },
         forwardOf = obj.optString("forward_of", "").takeIf { it.isNotBlank() },
+        mentions = mentions,
+        mentionsInvalidReason = mentionsInvalidReason,
+        mentionsAll = mentionsAll,
     )
 }
 

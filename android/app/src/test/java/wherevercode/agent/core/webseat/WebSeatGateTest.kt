@@ -21,6 +21,11 @@ class WebSeatGateTest {
         text: String,
         root: String? = null,
         dm: Boolean = false,
+        mentions: List<String>? = null,
+        mentionsInvalidReason: String? = null,
+        mentionsAll: Boolean = false,
+        channelMemberIds: Set<String>? = setOf("app", "claude-web", "gpt-chat", "agy", "muse"),
+        diagnostic: ((String) -> Unit)? = null,
     ): Boolean = WebSeatGate.shouldRespond(
         senderId = sender,
         ownerAgentId = "app",
@@ -30,6 +35,11 @@ class WebSeatGateTest {
         isDM = dm,
         handles = handles,
         otherHandles = others,
+        mentions = mentions,
+        mentionsInvalidReason = mentionsInvalidReason,
+        mentionsAll = mentionsAll,
+        channelMemberIds = channelMemberIds,
+        diagnostic = diagnostic,
     )
 
     @Test
@@ -78,6 +88,57 @@ class WebSeatGateTest {
     @Test
     fun botThreadReplyNeverContinues() {
         assertFalse(gate("gpt-chat", "我也说一句", root = "m1"))
+    }
+
+    @Test
+    fun structuredMentionsOverrideTextAndOwnerFallback() {
+        assertTrue(gate("gpt-chat", "请查一下", mentions = listOf("claude-web")))
+        assertFalse(gate("app", "@Claude（网页版）", mentions = emptyList()))
+        assertFalse(gate("app", "@Claude（网页版）", mentions = listOf("gpt-chat")))
+        assertTrue(gate("app", "@Claude（网页版）", mentions = null))
+        assertFalse(gate("app", "私聊正文", dm = true, mentions = emptyList()))
+        assertTrue(gate("app", "私聊正文", dm = true, mentions = null))
+    }
+
+    @Test
+    fun broadcastMarkerAndSelfMessagePrecedence() {
+        assertTrue(gate("muse", "@所有人", mentions = emptyList(), mentionsAll = true))
+        assertFalse(gate("claude-web", "@所有人", mentions = emptyList(), mentionsAll = true))
+    }
+
+    @Test
+    fun malformedAndNonMemberMentionsFailClosedWithDiagnostics() {
+        val reasons = mutableListOf<String>()
+        assertFalse(gate(
+            "app",
+            "@Claude（网页版）",
+            mentionsInvalidReason = "expected_array",
+            diagnostic = { reasons += it },
+        ))
+        assertFalse(gate(
+            "app",
+            "@Claude（网页版）",
+            mentions = listOf("not-a-member"),
+            channelMemberIds = setOf("app", "claude-web"),
+            diagnostic = { reasons += it },
+        ))
+        assertEquals(
+            listOf("invalid_mentions:expected_array", "invalid_mentions:non_member_id"),
+            reasons,
+        )
+    }
+
+    @Test
+    fun structuredMentionRequiresMemberSnapshot() {
+        val reasons = mutableListOf<String>()
+        assertFalse(gate(
+            "gpt-chat",
+            "no body mention",
+            mentions = listOf("claude-web"),
+            channelMemberIds = null,
+            diagnostic = { reasons += it },
+        ))
+        assertEquals(listOf("invalid_mentions:member_snapshot_unavailable"), reasons)
     }
 
     @Test

@@ -533,6 +533,7 @@ class WebSeatEngine(
         val attempts = mutableMapOf<String, Int>()
         val softRounds = mutableMapOf<String, Int>()
         var dmChannels: Set<String> = emptySet()
+        var channelMemberIds: Map<String, Set<String>> = emptyMap()
     }
 
     fun sessionFor(seat: WebSeatRecord): WebSeatSession =
@@ -795,6 +796,10 @@ class WebSeatEngine(
             }
             .map { it.id }
             .toSet()
+        runtime.channelMemberIds = channels.mapNotNull { channel ->
+            val memberIds = channel.participantIds.filter { it.isNotBlank() }.toSet()
+            if (memberIds.isEmpty()) null else channel.id to memberIds
+        }.toMap()
         for (id in seat.channelIds) {
             if (id !in watched) watched.add(id)
         }
@@ -915,6 +920,13 @@ class WebSeatEngine(
             isDM = isDM,
             handles = site.mentionHandles,
             otherHandles = site.otherHandles(),
+            mentions = message.mentions,
+            mentionsInvalidReason = message.mentionsInvalidReason,
+            mentionsAll = message.mentionsAll,
+            channelMemberIds = runtime.channelMemberIds[channelId],
+            diagnostic = { reason ->
+                Log.w("WebSeatEngine", "ignored doorbell channel=$channelId message=${message.id} reason=$reason")
+            },
         )
         if (root != null && message.agentId == ownerAgentId) {
             runtime.msgRoot[message.id] = root

@@ -54,6 +54,47 @@ final class ChannelParsingTests: XCTestCase {
         XCTAssertEqual(messages[1].displaySender, "b")
     }
 
+    func testMessageParsingPreservesStructuredMentionsStates() throws {
+        let legacy = try XCTUnwrap(ChannelMessage.from(dict: ["id": "legacy", "text": "@Claude"]))
+        XCTAssertNil(legacy.mentions)
+        XCTAssertNil(legacy.mentionsInvalidReason)
+        XCTAssertFalse(legacy.mentionsAll)
+
+        let explicitNull = try XCTUnwrap(ChannelMessage.from(dict: [
+            "id": "null", "mentions": NSNull(),
+        ]))
+        XCTAssertNil(explicitNull.mentions)
+        XCTAssertNil(explicitNull.mentionsInvalidReason)
+
+        let explicitEmpty = try XCTUnwrap(ChannelMessage.from(dict: [
+            "id": "empty", "mentions": [String](),
+        ]))
+        XCTAssertEqual(explicitEmpty.mentions, [])
+
+        let targeted = try XCTUnwrap(ChannelMessage.from(dict: [
+            "id": "targeted", "mentions": ["claude-web"], "mentions_all": true,
+        ]))
+        XCTAssertEqual(targeted.mentions, ["claude-web"])
+        XCTAssertTrue(targeted.mentionsAll)
+
+        let invalidType = try XCTUnwrap(ChannelMessage.from(dict: [
+            "id": "invalid", "mentions": "claude-web",
+        ]))
+        XCTAssertNil(invalidType.mentions)
+        XCTAssertEqual(invalidType.mentionsInvalidReason, "expected_array")
+
+        let invalidMember = try XCTUnwrap(ChannelMessage.from(dict: [
+            "id": "mixed", "mentions": ["claude-web", 123] as [Any],
+        ]))
+        XCTAssertNil(invalidMember.mentions)
+        XCTAssertEqual(invalidMember.mentionsInvalidReason, "invalid_member_id")
+
+        let invalidBroadcast = try XCTUnwrap(ChannelMessage.from(dict: [
+            "id": "invalid-broadcast", "mentions_all": "true",
+        ]))
+        XCTAssertEqual(invalidBroadcast.mentionsInvalidReason, "mentions_all_expected_boolean")
+    }
+
     func testChannelListDecoding() {
         let dict: [String: Any] = [
             "channels": [

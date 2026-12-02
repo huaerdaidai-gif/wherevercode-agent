@@ -192,8 +192,38 @@ object WebSeatGate {
         isDM: Boolean,
         handles: List<String>,
         otherHandles: List<String>,
+        mentions: List<String>? = null,
+        mentionsInvalidReason: String? = null,
+        mentionsAll: Boolean = false,
+        channelMemberIds: Set<String>? = null,
+        diagnostic: ((String) -> Unit)? = null,
     ): Boolean {
         if (senderId == seatAgentId) return false
+        if (mentionsInvalidReason != null) {
+            diagnostic?.invoke("invalid_mentions:$mentionsInvalidReason")
+            return false
+        }
+        if (mentions != null) {
+            if (mentions.any { it.isBlank() || it != it.trim() }) {
+                diagnostic?.invoke("invalid_mentions:invalid_member_id")
+                return false
+            }
+            if (mentions.isNotEmpty()) {
+                val members = channelMemberIds
+                if (members == null) {
+                    diagnostic?.invoke("invalid_mentions:member_snapshot_unavailable")
+                    return false
+                }
+                if (mentions.any { it !in members }) {
+                    diagnostic?.invoke("invalid_mentions:non_member_id")
+                    return false
+                }
+            }
+            // Server-authorized broadcasts are explicit; otherwise the array
+            // takes precedence over body text and owner-thread fallback.
+            return mentionsAll || seatAgentId in mentions
+        }
+        if (mentionsAll) return true
         val mentioned = handles.any { handle ->
             if (handle == "@所有人") text.contains(handle) else containsExactHandle(text, handle)
         }
