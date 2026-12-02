@@ -16,5 +16,5 @@ EVENT_KINDS = ("dispatch", "mention", "review", "rework")
 HELD_STATES = ("leased", "transport_accepted", "unknown")
 TERMINAL_STATES = ("completed", "not_started", "abandoned", "lease_expired", "rejected")
 
-class WakeEngine:
+class AgentWakeEngine:
     pass
