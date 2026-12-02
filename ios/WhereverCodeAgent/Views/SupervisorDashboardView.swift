@@ -274,6 +274,16 @@ public struct SupervisorSeatDetailView: View {
 
             Section("运行数据") {
                 dataRow("在场", "\(seat.presenceState ?? "未知") · \(SupervisorTime.minutesAgo(seat.lastActionAt))")
+                dataRow("轮次状态", SupervisorTurnMapping.label(seat.displayTurnState) ?? "—")
+                if let stage = seat.displayStage, !stage.isEmpty { dataRow("阶段", stage) }
+                if let deviceId = seat.deviceId { dataRow("设备 ID", deviceId) }
+                if let deviceName = seat.deviceName { dataRow("设备名称", deviceName) }
+                if let lastReportAt = seat.lastReportAt { dataRow("最后报告", SupervisorTime.minutesAgo(lastReportAt)) }
+                if let percent = seat.verifiedProgressPercent,
+                   let done = seat.stepsDone ?? seat.currentTask?.stepsDone,
+                   let total = seat.stepsTotal ?? seat.currentTask?.stepsTotal {
+                    dataRow("步骤进度", "\(done)/\(total) 步 · \(percent)%")
+                }
                 dataRow("最后进度", SupervisorTime.minutesAgo(seat.currentTask?.lastProgressAt))
                 dataRow("租约剩余", leaseText)
                 dataRow("排队数", "\(seat.queuedCount)")
