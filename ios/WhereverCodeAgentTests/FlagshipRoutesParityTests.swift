@@ -8,9 +8,9 @@ import UIKit
 final class FlagshipRoutesParityTests: XCTestCase {
     func testAll70RoutesPresentAndUnique() {
         let all = FlagshipRoutes.all
-        XCTAssertEqual(all.count, 70, "70 屏功能路由不得删减，必须严格为 70 个")
+        XCTAssertEqual(all.count, 71, "功能路由不得删减，必须严格为 71 个")
         let uniqueIds = Set(all.map(\.id))
-        XCTAssertEqual(uniqueIds.count, 70, "所有 route_id 必须全局唯一")
+        XCTAssertEqual(uniqueIds.count, 71, "所有 route_id 必须全局唯一")
     }
 
     func testDrawerPrimaryMenuAndRouteDomainsEnforced() {
@@ -20,7 +20,7 @@ final class FlagshipRoutesParityTests: XCTestCase {
         XCTAssertEqual(domains, ["对话", "项目", "控制", "设置"], "功能领域严格划分为：对话、项目、控制、设置")
         XCTAssertEqual(FlagshipRoutes.routes(for: .chat).count, 5)
         XCTAssertEqual(FlagshipRoutes.routes(for: .projects).count, 39)
-        XCTAssertEqual(FlagshipRoutes.routes(for: .control).count, 17)
+        XCTAssertEqual(FlagshipRoutes.routes(for: .control).count, 18)
         XCTAssertEqual(FlagshipRoutes.routes(for: .settings).count, 9)
     }
 
@@ -83,7 +83,7 @@ final class FlagshipRoutesParityTests: XCTestCase {
             return map
         }.value
 
-        XCTAssertEqual(bgResults.count, 70, "后台线程必须安全返回全部 70 个路由状态")
+        XCTAssertEqual(bgResults.count, 71, "后台线程必须安全返回全部 71 个路由状态")
         XCTAssertEqual(bgResults["terminal"], .unsupported)
         XCTAssertEqual(bgResults["harness"], .unsupported)
         XCTAssertEqual(bgResults["channels"], .disconnected)
