@@ -1,0 +1,298 @@
+"""Universal agent wake engine (WO-AGENT-WAKE).
+
+Agents are woken by a durable event, routed by exact agent id, and
+delivered through a transport adapter. The built-in adapter is a webhook.
+The default request is HMAC signed.
+A seat can instead send only the wake ids and attach an opaque
+header; that mode does not claim the receiver checks a signature.
+A target may set daily_budget. Zero leaves that counter off. The
+number is this engine's cap, not an outside balance.
+``http_api``, ``hand``, ``cli``, ``message_bridge``, and ``poll_claim``
+are reserved capability names. An adapter turns one on by calling
+``register_transport``. That call does not change lease, dedup, budget,
+unknown, or receipt code. MCP is not a wake transport.
+
+HTTP success is only transport acceptance. An execution slot stays
+held until a signed completion receipt, an audited abandon of an
+unknown outcome, or the slot lease. The lease defaults to 30 minutes
+and is configurable. When it ends with no signed receipt, the slot is
+released and an audit event is written. The same idempotency key is
+not sent again. Nothing in this module names a vendor.
+
+``pump`` moves through idle, running, and stopped. A crash while
+running reopens this wake file only: leased rows become unknown and
+are not sent again. ``daily_budget`` is a local cap, never a verified
+balance. The signed payload uses HMAC. An opaque header is a separate
+mode and is never attached to the same request.
+
+The platform core (v5_platform / v5_seats) is intentionally not
+imported. Wire-up is the caller's job: ingest_* for tasks and
+messages, as_awm_push_sender() for the existing AWM push path.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import sqlite3
+import threading
+import time
+import urllib.error
+import urllib.request
+from typing import Callable, Optional
+
+SCHEMA = 3
+EVENT_KINDS = ("dispatch", "mention", "review", "rework")
+HELD_STATES = ("leased", "transport_accepted", "unknown")
+TERMINAL_STATES = ("completed", "not_started", "abandoned", "lease_expired",
+                   "rejected")
+# Capability catalog. Names are delivery modes, not products.
+# built_in means the engine already has a sender. Everything else stays
+# closed until some adapter calls register_transport. live_default is
+# always false: registration never arms an outside trigger.
+TRANSPORT_CAPABILITIES = (
+    {
+        "name": "webhook",
+        "family": "http_webhook",
+        "built_in": True,
+        "summary": "HTTPS POST. A 2xx is transport acceptance, not an execution receipt.",
+    },
+    {
+        "name": "http_api",
+        "family": "http_api",
+        "built_in": False,
+        "summary": "Outbound HTTP API. Same lease, dedup, budget, unknown, and receipt rules.",
+    },
+    {
+        "name": "hand",
+        "family": "device_hand",
+        "built_in": False,
+        "summary": "Device hand. Name reserved until an adapter registers.",
+    },
+    {
+        "name": "cli",
+        "family": "device_cli",
+        "built_in": False,
+        "summary": "Device CLI. Name reserved until an adapter registers.",
+    },
+    {
+        "name": "message_bridge",
+        "family": "message_bridge",
+        "built_in": False,
+        "summary": "Message bridge. Name reserved until an adapter registers.",
+    },
+    {
+        "name": "poll_claim",
+        "family": "poll_claim",
+        "built_in": False,
+        "summary": "Target polls and claims. Name reserved until an adapter registers.",
+    },
+)
+RESERVED_TRANSPORTS = tuple(
+    row["name"] for row in TRANSPORT_CAPABILITIES if not row["built_in"]
+)
+# Inbound channel webhooks and our own wake echoes must not wake anyone.
+# MCP is a poll/tool channel, not a push wake.
+SILENT_SOURCE_PREFIXES = ("webhook:", "wake:", "mcp:")
+
+_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$")
+_FENCE_RE = re.compile(r"```.*?(?:```|\Z)|`[^`\n]*`", re.S)
+_QUOTE_ATTR_RE = re.compile(
+    r"^(?:On .+ wrote:|.+写道[:：]|引用[:：]|Quoted message:|转发自[:：])"
+)
+_EFFECT_KEY_RE = re.compile(r"^[A-Za-z0-9._:-]{1,200}$")
+_HTTP_URL_RE = re.compile(r"^https?://")
+_HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+_BLOCKED_HEADER_NAMES = frozenset((
+    "content-type", "x-webhook-signature", "x-webhook-timestamp", "x-webhook-event",
+))
+_MINIMAL_FIELDS = frozenset(("event_id", "channel_id", "message_id", "task_id", "target_id"))
+_PROFILE_FIELDS = frozenset((
+    "payload_mode", "auth_mode", "header_name", "header_value",
+    "rate_limit", "window_seconds", "daily_budget", "budget_window_seconds",
+    "structured_mentions", "allowlist",
+))
+
+DEFAULT_TIMEOUT_SECONDS = 120.0
+# No signed receipt within this long releases the execution slot.
+DEFAULT_SLOT_LEASE_SECONDS = 30 * 60
+RECEIPT_WINDOW_SECONDS = 300.0
+MAX_PAYLOAD_BYTES = 8000
+MAX_RECEIPT_BYTES = 8192
+
+PLATFORM_HOOKS = (
+    {
+        "site": "Store.create_task",
+        "call": "ingest_task",
+        "wakes": True,
+        "when": "after the platform transaction commits, and only when this call inserted a new task",
+    },
+    {
+        "site": "Store.post_message",
+        "call": "ingest_channel_message",
+        "wakes": True,
+        "when": "after the message transaction commits",
+    },
+    {
+        "site": "Store.post_webhook_message",
+        "call": None,
+        "wakes": False,
+        "reason": "inbound channel webhook writes a message and must not execute an agent",
+    },
+    {
+        "site": "MCPService.handle",
+        "call": None,
+        "wakes": False,
+        "reason": "MCP is not an active wake protocol",
+    },
+    {
+        "site": "PlatformAdapter.push_sender",
+        "call": "as_awm_push_sender",
+        "wakes": True,
+        "when": "AWM outbox handoff; same effect_key dedupes with ingest_task",
+    },
+    {
+        "site": "SeatRegistry.enqueue_task",
+        "call": None,
+        "wakes": False,
+        "reason": "app_seat_dispatches is the seat outbox; a webhook wake must not also be enqueued",
+    },
+    {
+        "site": "SeatRegistry.sweep_pending_dispatches",
+        "call": None,
+        "wakes": False,
+        "reason": "startup sweep only redelivers the seat outbox",
+    },
+    {
+        "site": "Store.request_rework",
+        "call": None,
+        "wakes": False,
+        "reason": "rework_pending is a flag, not a new round and not a wake",
+    },
+)
+
+
+class WakeError(Exception):
+    """Base error. Fail closed: callers do not retry blindly."""
+
+
+class WakeAuthError(WakeError):
+    pass
+
+
+class WakeRouteError(WakeError):
+    pass
+
+
+class WakeConfigError(WakeError):
+    pass
+
+
+class WakeStateError(WakeError):
+    pass
+
+
+HttpPoster = Callable[[str, bytes, dict], tuple]
+
+
+def sign_webhook(secret: str, timestamp: str, body: bytes) -> str:
+    mac = hmac.new(
+        secret.encode("utf-8"),
+        timestamp.encode("ascii") + b"." + body,
+        hashlib.sha256,
+    )
+    return "sha256=" + mac.hexdigest()
+
+
+def verify_webhook(secret: str, timestamp: str, body: bytes, signature: str,
+                   now: Optional[float] = None,
+                   window: float = RECEIPT_WINDOW_SECONDS) -> None:
+    if not isinstance(timestamp, str) or not timestamp.isdigit():
+        raise WakeAuthError("timestamp invalid")
+    ts = int(timestamp)
+    current = time.time() if now is None else float(now)
+    if abs(current - ts) > window:
+        raise WakeAuthError("timestamp outside window")
+    expected = sign_webhook(secret, timestamp, body)
+    if not isinstance(signature, str) or len(signature) != len(expected):
+        raise WakeAuthError("signature mismatch")
+    if not hmac.compare_digest(expected, signature.strip().lower()):
+        raise WakeAuthError("signature mismatch")
+
+
+def strip_untrusted_text(text: str) -> str:
+    """Drop code and quote lines so a mention inside them cannot wake."""
+    if not isinstance(text, str) or not text:
+        return ""
+    stripped = _FENCE_RE.sub(" ", text)
+    kept = []
+    for line in stripped.splitlines():
+        probe = line.lstrip()
+        if probe.startswith(">"):
+            continue
+        if _QUOTE_ATTR_RE.match(probe):
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
+def _mention_pattern(agent_id: str) -> re.Pattern:
+    return re.compile(
+        r"(?<![A-Za-z0-9_.+\-/@])@"
+        + re.escape(agent_id)
+        + r"(?![A-Za-z0-9._:-])"
+    )
+
+
+def directed_mentions(text: str, agent_ids) -> list:
+    visible = strip_untrusted_text(text)
+    found = []
+    for agent_id in sorted(set(agent_ids)):
+        if _mention_pattern(agent_id).search(visible):
+            found.append(agent_id)
+    return found
+
+
+def _check_id(value: str, field: str) -> str:
+    if not isinstance(value, str) or not _ID_RE.fullmatch(value):
+        raise WakeRouteError(f"{field} must be an exact agent id token")
+    return value
+
+
+def _refuse_platform_db(path: str) -> None:
+    if os.path.basename(os.path.realpath(path)) == "v5.db":
+        raise WakeConfigError("refusing platform database")
+
+
+def _webhook_host(url: str) -> str:
+    rest = url.split("://", 1)[1]
+    return rest.split("/", 1)[0].split("@")[-1].split(":")[0].lower()
+
+
+def _placeholder_host(url: str) -> bool:
+    host = _webhook_host(url)
+    return host == "example.invalid" or host.endswith(".invalid")
+
+
+def _check_webhook_url(url: str) -> str:
+    if not isinstance(url, str) or not _HTTP_URL_RE.match(url):
+        raise WakeConfigError("webhook_url must be http(s)")
+    if len(url) > 2000 or " " in url:
+        raise WakeConfigError("webhook_url invalid")
+    # userinfo would embed a credential in the target URL
+    rest = url.split("://", 1)[1]
+    hostport = rest.split("/", 1)[0]
+    if "@" in hostport or not hostport:
+        raise WakeConfigError("webhook_url must not carry userinfo")
+    return url
+
+
+def _canonical(payload: dict) -> bytes:
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                     separators=(",", ":")).encode("utf-8")
+    if len(raw) > MAX_PAYLOAD_BYTES:
+        raise W
