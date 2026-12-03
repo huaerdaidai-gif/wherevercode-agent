@@ -4,6 +4,7 @@ import json
 import time
 import unittest
 
+import v5_platform
 from test_v5_platform import ServerMixin
 
 
@@ -152,6 +153,28 @@ class TestClaimHardening(Base):
              "claim_message_id": mid, "claim_version": ver})
         self.assertTrue(is_err)
         self.assertIn("过期", self.msg(res))
+
+    def test_claim_lease_covers_cloud_turn_and_same_seat_can_take_over_expired(self):
+        self.assertEqual(v5_platform.CLAIM_LEASE_SECONDS, 180)
+        self.assertGreater(v5_platform.CLAIM_LEASE_SECONDS, 85)
+        mid, ver = self._post_and_claim()
+        # A different instance of the same seat cannot steal a live claim.
+        is_err, held = self.call(
+            self.dev, "agent_channel_claim",
+            {"channel_id": self.chan, "message_id": mid,
+             "instance": "inst-2", "origin": True})
+        self.assertFalse(is_err, self.msg(held))
+        self.assertEqual(held["state"], "held")
+        self._expire(mid)
+        # But once expired, the same seat can recover it with a new version.
+        is_err, recovered = self.call(
+            self.dev, "agent_channel_claim",
+            {"channel_id": self.chan, "message_id": mid,
+             "instance": "inst-2", "origin": True})
+        self.assertFalse(is_err, self.msg(recovered))
+        self.assertEqual(recovered["state"], "claimed")
+        self.assertEqual(recovered["claim_version"], ver + 1)
+        self.assertEqual(recovered["expires_in"], 180)
 
     def test_stale_renew_does_not_mutate_state(self):
         mid, ver = self._post_and_claim()

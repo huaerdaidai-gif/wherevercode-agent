@@ -121,28 +121,32 @@ class TestSeatActiveInstance(ServerMixin, unittest.TestCase):
         owner_names = {d["name"] for d in vp.OWNER_TOOL_DEFS}
         coord_names = {d["name"] for d in vp.COORDINATOR_TOOL_DEFS}
         self.assertIn("seat_get_active_instance", agent_names)
+        self.assertIn("submit_device_turn_report", agent_names)
         self.assertNotIn("seat_set_active_instance", agent_names)
         self.assertNotIn("seat_set_active_instance", coord_names)
         self.assertIn("seat_set_active_instance", owner_names)
         self.assertNotIn("seat_get_active_instance", owner_names)
-        self.assertEqual(len(agent_names), 40)
-        self.assertEqual(len(agent_names | coord_names), 56)
-        self.assertEqual(len(agent_names | coord_names | owner_names), 61)
+        self.assertEqual(len(agent_names), 41)
+        self.assertEqual(len(agent_names | coord_names), 57)
+        self.assertEqual(len(agent_names | coord_names | owner_names), 62)
         _, body = self.client.rpc("tools/list", token=self.seat_tok)
         seen = {t["name"] for t in body["result"]["tools"]}
         self.assertIn("seat_get_active_instance", seen)
+        self.assertIn("submit_device_turn_report", seen)
         self.assertNotIn("seat_set_active_instance", seen)
-        self.assertEqual(len(seen), 40)
+        self.assertEqual(len(seen), 41)
         _, body = self.client.rpc("tools/list", token=self.coord_tok)
         seen = {t["name"] for t in body["result"]["tools"]}
         self.assertIn("seat_get_active_instance", seen)
+        self.assertIn("submit_device_turn_report", seen)
         self.assertNotIn("seat_set_active_instance", seen)
-        self.assertEqual(len(seen), 56)
+        self.assertEqual(len(seen), 57)
         _, body = self.client.rpc("tools/list", token=self.owner_tok)
         seen = {t["name"] for t in body["result"]["tools"]}
         self.assertIn("seat_get_active_instance", seen)
+        self.assertIn("submit_device_turn_report", seen)
         self.assertIn("seat_set_active_instance", seen)
-        self.assertEqual(len(seen), 61)
+        self.assertEqual(len(seen), 62)
 
     def test_other_seat_cannot_read(self):
         self._register("iphone-1")

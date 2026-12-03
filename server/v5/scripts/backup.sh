@@ -2,7 +2,8 @@
 set -eu
 
 DATA_DIR=${V5_DATA_DIR:-/var/lib/wherevercode-v5}
-CONFIG_FILE=${V5_CONFIG_FILE:-/opt/wherevercode-v5/server/v5/config/env}
+INSTALL_DIR=${V5_INSTALL_DIR:-/opt/wherevercode-v5/server/v5}
+CONFIG_FILE=${V5_CONFIG_FILE:-$INSTALL_DIR/config/env}
 DEST=${1:-./wherevercode-v5-backup}
 
 if [ -e "$DEST" ]; then
@@ -47,5 +48,6 @@ then
 fi
 cp "$CONFIG_FILE" "$DEST/env"
 chmod 700 "$DEST"
-chmod 600 "$DEST/"*
+find "$DEST" -type d -exec chmod 700 {} +
+find "$DEST" -type f -exec chmod 600 {} +
 printf 'Backup created at %s (contains credentials; protect it accordingly).\n' "$DEST"

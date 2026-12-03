@@ -35,6 +35,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -44,6 +45,8 @@ import time
 import urllib.error
 import urllib.request
 from typing import Callable, Optional
+
+_log = logging.getLogger("wake.agent_wake")
 
 SCHEMA = 3
 EVENT_KINDS = ("dispatch", "mention", "review", "rework")
@@ -520,6 +523,44 @@ def _urllib_post(url: str, body: bytes, headers: dict, timeout: float) -> int:
         return int(exc.code)
 
 
+def _task_row_to_ingest(task, task_id, target_agent_id, kind,
+                        source_agent_id, payload):
+    """Map a platform task dict onto ingest_task's keyword contract.
+
+    The outbox passes the row as ``task=``. Platform kind ``work`` is a
+    dispatch wake. Explicit keyword arguments win over the row.
+    """
+    if not isinstance(task, dict):
+        raise WakeRouteError("task must be an object")
+    if task_id is None:
+        task_id = task.get("task_id")
+    if target_agent_id is None:
+        target_agent_id = task.get("assignee_id") or task.get("target_agent_id")
+    if kind is None:
+        raw = task.get("kind")
+        if raw in ("dispatch", "review", "rework"):
+            kind = raw
+        elif raw in ("work", None):
+            kind = "dispatch"
+        else:
+            raise WakeRouteError("task kind must be dispatch, review, or rework")
+    if source_agent_id == "system":
+        created_by = task.get("created_by")
+        if isinstance(created_by, str) and _ID_RE.fullmatch(created_by):
+            source_agent_id = created_by
+    if payload is None:
+        payload = {}
+        if isinstance(task_id, str):
+            payload["task_id"] = task_id
+        title = task.get("title")
+        if isinstance(title, str) and title:
+            payload["title"] = title[:200]
+        project_id = task.get("project_id")
+        if isinstance(project_id, str) and project_id:
+            payload["project_id"] = project_id[:200]
+    return task_id, target_agent_id, kind, source_agent_id, payload
+
+
 class AgentWakeEngine:
     """Durable queue, exact routing, slots, receipts. One SQLite file."""
 
@@ -541,6 +582,7 @@ class AgentWakeEngine:
         self._lock = threading.RLock()
         self._pumps_in_flight = 0
         self._recovered_unknown = 0
+        self._enqueue_listeners = []
         self._conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
@@ -882,11 +924,31 @@ class AgentWakeEngine:
 
     # -- ingest -----------------------------------------------------------
 
-    def ingest_task(self, *, task_id: str, target_agent_id: str, kind: str,
+    def ingest_task(self, *, task_id: Optional[str] = None,
+                    target_agent_id: Optional[str] = None,
+                    kind: Optional[str] = None,
                     source_agent_id: str = "system", round_no: int = 0,
                     payload: Optional[dict] = None,
                     effect_key: Optional[str] = None,
-                    now: Optional[float] = None) -> dict:
+                    now: Optional[float] = None,
+                    task: Optional[dict] = None) -> dict:
+        """Queue one task wake.
+
+        Callers inside this package pass ``task_id``, ``target_agent_id``
+        and ``kind``. The platform outbox calls ``ingest_task(task=row)``
+        with the platform task dict (kind ``work``). Both shapes enqueue
+        through the same idempotency key. A missing id still fails before
+        any event row is written.
+        """
+        if task is not None:
+            task_id, target_agent_id, kind, source_agent_id, payload = (
+                _task_row_to_ingest(
+                    task, task_id, target_agent_id, kind,
+                    source_agent_id, payload))
+        if (not isinstance(task_id, str) or not isinstance(target_agent_id, str)
+                or not isinstance(kind, str)):
+            raise WakeRouteError(
+                "task_id, target_agent_id, and kind are required")
         task_id = _check_id(task_id, "task_id")
         target_agent_id = _check_id(target_agent_id, "target_agent_id")
         if source_agent_id != "system":
@@ -1046,6 +1108,7 @@ class AgentWakeEngine:
                  source_agent_id, source_ref, payload, now) -> dict:
         stamp = time.time() if now is None else float(now)
         payload_json = _canonical(payload).decode("utf-8")
+        created_event_id = None
         with self._lock:
             self._begin()
             try:
@@ -1091,17 +1154,28 @@ class AgentWakeEngine:
                 self._audit_locked("enqueue", source_agent_id, target_agent_id, event_id,
                                    f"kind={kind}", stamp)
                 self._commit()
+                created_event_id = event_id
             except Exception:
                 self._conn.rollback()
                 raise
+        if created_event_id is not None:
+            # After the lock. A listener that calls pump() must not run
+            # under this RLock, or its release would drop the enqueue lock.
+            self._fire_enqueued(created_event_id)
         return {"accepted": True, "duplicate": False, "event_id": event_id,
                 "state": "queued", "target_agent_id": target_agent_id,
                 "reason": "accepted", "cursor": seq}
 
     # -- pump / sweep / receipt ------------------------------------------
 
-    def pump_status(self) -> dict:
-        """Lifecycle of this process's pump. Does not lease or send."""
+    def pump_status(self, now: Optional[float] = None) -> dict:
+        """Lifecycle of this process's pump. Does not lease or send.
+
+        ``oldest_queued_age_seconds`` is the age of the oldest event still
+        in ``queued``. ``heartbeat_at`` is the resident driver's last
+        round, or None when no driver has pulsed this file.
+        """
+        stamp = time.time() if now is None else float(now)
         with self._lock:
             phase = self._meta_locked("pump_phase", "idle") or "idle"
             raw_gen = self._meta_locked("pump_generation", "0") or "0"
@@ -1111,13 +1185,62 @@ class AgentWakeEngine:
                 generation = 0
             accepting = self._meta_locked("pump_stopped", "0") != "1"
             in_flight = self._pumps_in_flight
+            raw_hb = self._meta_locked("pump_heartbeat_at")
+            try:
+                heartbeat_at = float(raw_hb) if raw_hb not in (None, "") else None
+            except (TypeError, ValueError):
+                heartbeat_at = None
+            oldest = self._conn.execute(
+                "SELECT event_id, created_at FROM events WHERE state='queued' "
+                "ORDER BY created_at ASC, seq ASC LIMIT 1").fetchone()
+        oldest_id = None
+        oldest_age = None
+        if oldest is not None:
+            oldest_id = oldest["event_id"]
+            oldest_age = max(0.0, stamp - float(oldest["created_at"]))
         return {
             "phase": phase,
             "generation": generation,
             "accepting": accepting,
             "in_flight": in_flight,
             "posted": False,
+            "heartbeat_at": heartbeat_at,
+            "oldest_queued_event_id": oldest_id,
+            "oldest_queued_age_seconds": oldest_age,
         }
+
+    def note_driver_heartbeat(self, now: Optional[float] = None) -> float:
+        """Record the resident driver's pulse. Does not lease or send."""
+        stamp = time.time() if now is None else float(now)
+        with self._lock:
+            self._begin()
+            try:
+                self._set_meta_locked("pump_heartbeat_at", format(float(stamp), ".6f"))
+                self._commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return stamp
+
+    def add_enqueue_listener(self, callback) -> None:
+        """Call ``callback(event_id)`` after a new event commits.
+
+        Duplicate and rejected ingests do not notify. Exceptions in the
+        callback are logged and do not roll back the event.
+        """
+        if not callable(callback):
+            raise WakeError("enqueue listener must be callable")
+        with self._lock:
+            self._enqueue_listeners.append(callback)
+
+    def _fire_enqueued(self, event_id: str) -> None:
+        with self._lock:
+            listeners = list(self._enqueue_listeners)
+        for callback in listeners:
+            try:
+                callback(event_id)
+            except Exception:
+                _log.exception("wake enqueue listener failed event=%s", event_id)
 
     def stop_pump(self, *, actor: str = "operator", now: Optional[float] = None) -> dict:
         """Refuse new leases. Does not resend and does not drop a held slot."""
@@ -1192,18 +1315,22 @@ class AgentWakeEngine:
                 leased = self._lease_batch(stamp)
             for item in leased:
                 agent = item["agent"]
-                if agent["transport"] == "webhook":
-                    attempt = self._transport.send(
-                        agent["webhook_url"], agent["secret"], item["event"], stamp,
-                        item.get("profile"))
-                else:
-                    sender = self._extra_transports[agent["transport"]]
-                    try:
+                # A raised send must still reach _record_transport. The
+                # lease already inserted the delivery row; the error name
+                # is the reason on that row. One failure does not skip the
+                # rest of this batch.
+                try:
+                    if agent["transport"] == "webhook":
+                        attempt = self._transport.send(
+                            agent["webhook_url"], agent["secret"], item["event"], stamp,
+                            item.get("profile"))
+                    else:
+                        sender = self._extra_transports[agent["transport"]]
                         attempt = sender(item["event"], agent["webhook_url"])
-                        if not isinstance(attempt, dict):
-                            attempt = {"http_status": None, "error": "bad_attempt"}
-                    except Exception as exc:
-                        attempt = {"http_status": None, "error": type(exc).__name__}
+                    if not isinstance(attempt, dict):
+                        attempt = {"http_status": None, "error": "bad_attempt"}
+                except Exception as exc:
+                    attempt = {"http_status": None, "error": type(exc).__name__}
                 try:
                     recorded = self._record_transport(item["event"]["event_id"], attempt, stamp)
                 except Exception:

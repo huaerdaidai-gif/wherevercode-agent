@@ -63,15 +63,20 @@ class TestExecutionGeneration(ServerMixin, unittest.TestCase):
         tid = self.start_task()
         first = self.claim(tid, "open-1")
         self.assertEqual(first["execution_generation"], 1)
+        before = self.store._row(tid)
         second_err, second = self.call(self.dev, "claim_task", {
             "task_id": tid, "attempt_id": "open-2"})
-        self.assertFalse(second_err, self.msg(second))
-        self.assertEqual(second["execution_generation"], 1)
-        self.assertNotIn("execution_nonce", second)
-        self.assertIn("execution_nonce", first)
+        # Inside the silent period a same-seat reclaim does not mint,
+        # does not return a nonce, and does not renew the lease.
+        self.assertTrue(second_err)
+        self.assertIn("rotation_silent_period", self.msg(second))
+        self.assertNotIn(first["execution_nonce"], self.msg(second))
         row = self.store._row(tid)
         self.assertEqual(row["attempt"], 1)
         self.assertEqual(row["state"], "claimed")
+        self.assertEqual(row["lease_until"], before["lease_until"])
+        self.assertEqual(row["version"], before["version"])
+        self.assertEqual(row["generation_nonce"], before["generation_nonce"])
         # The idempotency key that opened the epoch stays. The second
         # request's attempt_id is not the generation.
         self.assertEqual(row["attempt_id"], "open-1")
@@ -291,12 +296,12 @@ class TestExecutionGeneration(ServerMixin, unittest.TestCase):
         self.assertNotIn(nonce, self.msg(res))
         err, again = self.call(self.dev, "claim_task", {
             "task_id": tid, "attempt_id": "cache-2"})
-        self.assertFalse(err, self.msg(again))
-        self.assertEqual(again["execution_generation"], gen)
-        self.assertNotIn("execution_nonce", again)
+        self.assertTrue(err)
+        self.assertIn("rotation_silent_period", self.msg(again))
+        self.assertNotIn(nonce, self.msg(again))
         err, res = self.call(self.dev, "heartbeat", {
             "task_id": tid,
-            "execution_generation": again["execution_generation"],
+            "execution_generation": gen,
             "attempt_id": "hb-reclaim"}, legacy=True)
         self.assertTrue(err)
         self.assertIn("必须带上 execution_nonce", self.msg(res))

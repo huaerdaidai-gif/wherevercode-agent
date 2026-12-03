@@ -35,6 +35,23 @@ scratch — see evidence/ for the reference files that were read, not copied):
   Omitting either fails closed. list_my_tasks is not a recovery source.
   A lost or conflicting credential stops the caller; it must not refresh
   the epoch and replay old artifacts. See docs/EXECUTION_GENERATION.md.
+  Same-seat reclaim does not mint a generation and does not renew the
+  lease by itself. After 15 minutes without a nonce-authenticated
+  report, submit, or release, and at most once per 30 minutes, reclaim
+  rotates generation_nonce and returns the new nonce once. The old
+  nonce then fails with nonce_rotated (audited, new nonce not included).
+  report_progress, heartbeat, release_task and attach_delivery_diff
+  do not reject on expected_version before their write transaction.
+  They re-read the row inside the same BEGIN IMMEDIATE transaction
+  and authorize in this order: a stored attempt_id, then the nonce,
+  then expected_version. A rotation that commits after the first
+  read cannot land. An old nonce is nonce_rotated even when the
+  caller also holds the pre-rotation version (rotation bumps
+  version); the task row is unchanged and the rejection is audited
+  inside that transaction. A completed attempt_id still replays,
+  ahead of both checks.
+  Submissions after a rotation are marked recovered. There is no
+  per-seat single-claim cap.
 - Channels: one seeded V5 channel ("V5"). Posting auto-joins the poster;
   reading (agent_channel_messages and the channel WS) requires channel
   membership since 2026-11-23: non-members get 403 not_a_channel_member.
@@ -94,6 +111,7 @@ from urllib.parse import parse_qs, urlparse
 
 from awm.webhook_wake_outbox import WebhookWakeOutbox
 from p4_dispatch import PersistentPlatformAdapter, TicketLookupError, effect_status
+import device_turn_report
 from v5_oauth import MCP_RESOURCE, OAUTH_ISSUER, V5OAuth
 from v5_seats import SeatError, SeatRegistry
 
@@ -102,8 +120,15 @@ SERVER_NAME = "V5-Platform"
 
 # --- limits (same as the old platform where it matters) -------------------
 LEASE_SECONDS = 7200            # 2-hour claim lease
-CLAIM_LEASE_SECONDS = 45        # web-seat claim lease
-CLAIM_MAX_TOTAL_SECONDS = 180   # web-seat claim renewal cap per holder
+CLAIM_LEASE_SECONDS = 180       # web-seat claim lease; exceeds typical cloud turns
+# Same-seat nonce rotation (task 1f10be4c, revised design). A reclaim
+# that does not present the persisted nonce never renews the lease.
+# Rotation is allowed only after this much silence since the last
+# nonce-authenticated report, submit, or release, and at most once
+# per task per interval. Heartbeats do not reset the silence clock.
+NONCE_SILENT_SECONDS = 15 * 60
+NONCE_ROTATION_INTERVAL = 30 * 60
+CLAIM_MAX_TOTAL_SECONDS = 600   # bounded renewal window per holder (10 minutes)
 PRESENCE_ONLINE_SECONDS = 45    # seat-instance heartbeat lease: fresh = online/background
 PRESENCE_HEARTBEAT_SECONDS = 15 # advised client heartbeat cadence
 # Supervision card stall facts. Strict inequalities: 900s is not stalled,
@@ -274,6 +299,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   attempt INTEGER NOT NULL DEFAULT 0, attempt_id TEXT,
   bound_generation INTEGER,
   generation_nonce TEXT,
+  last_nonce_activity_at REAL,
+  last_nonce_rotation_at REAL,
+  nonce_epoch INTEGER NOT NULL DEFAULT 0,
   cancel_pending INTEGER NOT NULL DEFAULT 0,
   created_at REAL NOT NULL, updated_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS task_events (
@@ -586,6 +614,7 @@ class Store:
         self.lease_seconds = lease_seconds
         self._lock = threading.RLock()
         self._txn_depth = 0
+        self._pending_nonce_audit = None
         # Optional auto-wake outbox for wake-engine-registered webhook
         # seats. None on existing call sites: App-seat dispatch rows in
         # app_seat_dispatches keep their unchanged behavior. Attached by
@@ -601,6 +630,7 @@ class Store:
         self._conn.execute("PRAGMA foreign_keys=ON")
         with self._lock:
             self._conn.executescript(_SCHEMA)
+            self._conn.executescript(device_turn_report.SCHEMA)
             self._conn.commit()
             # The coordinated-dispatch outbox is defined by the seats
             # layer (v5_seats.py); the Store ensures it too, so a
@@ -688,6 +718,23 @@ class Store:
             if "generation_nonce" not in cols:
                 self._conn.execute(
                     "ALTER TABLE tasks ADD COLUMN generation_nonce TEXT")
+                self._conn.commit()
+            # Same-seat rotation clocks (task 1f10be4c). NULL activity
+            # is not backfilled: the rotation gate falls back to the
+            # latest progress/submitted/released event, then the claim
+            # event. nonce_epoch stays 0 until a rotation actually happens.
+            if "last_nonce_activity_at" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN last_nonce_activity_at REAL")
+                self._conn.commit()
+            if "last_nonce_rotation_at" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN last_nonce_rotation_at REAL")
+                self._conn.commit()
+            if "nonce_epoch" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN nonce_epoch"
+                    " INTEGER NOT NULL DEFAULT 0")
                 self._conn.commit()
             # Event-level actor/generation binding (release task
             # 02548fcc): who acted, under which execution epoch. Old
@@ -1226,25 +1273,41 @@ class Store:
             " VALUES (?,?,?,?,?,?,?)",
             (task_id, _now(), who, kind, text, actor_id, generation))
 
-    def _update(self, task_id, **fields):
+    def _update(self, task_id, expected_version=None, **fields):
         fields["updated_at"] = _now()
-        fields["version"] = self._conn.execute(
-            "SELECT version FROM tasks WHERE task_id=?", (task_id,)).fetchone()["version"] + 1
+        if expected_version is None:
+            fields["version"] = self._conn.execute(
+                "SELECT version FROM tasks WHERE task_id=?", (task_id,)).fetchone()["version"] + 1
+            assignments = ", ".join(f"{k}=?" for k in fields)
+            self._conn.execute(
+                f"UPDATE tasks SET {assignments} WHERE task_id=?",
+                (*fields.values(), task_id))
+            return
+        if isinstance(expected_version, bool) or not isinstance(expected_version, int):
+            raise V5Error("expected_version 必须是整数")
+        fields["version"] = expected_version + 1
         assignments = ", ".join(f"{k}=?" for k in fields)
-        self._conn.execute(
-            f"UPDATE tasks SET {assignments} WHERE task_id=?",
-            (*fields.values(), task_id))
+        cur = self._conn.execute(
+            f"UPDATE tasks SET {assignments} WHERE task_id=? AND version=?",
+            (*fields.values(), task_id, expected_version))
+        if cur.rowcount != 1:
+            raise V5Error(
+                "版本已变：这次写入没有落上，任务保持原样。请重新读取后再试。",
+                409, "stale_version")
 
     def _check_fencing(self, task, expected_version, attempt_id, action):
-        """Optimistic lock + idempotency. Returns a stored result if this
-        attempt was already applied, else None. Raises on stale version."""
-        if expected_version is not None:
-            if not isinstance(expected_version, int) or isinstance(expected_version, bool):
-                raise V5Error("expected_version 必须是整数")
-            if expected_version != task["version"]:
-                raise V5Error(
-                    f"版本已变（当前 v{task['version']}，你给的是 v{expected_version}）："
-                    "请重新读取任务后再试", 409, "stale_version")
+        """Optimistic lock + idempotency.
+
+        A stored attempt is returned before the version compare. The
+        first success already moved the version, so a replay that still
+        carries that old expected_version gets the stored result, not
+        stale_version. This helper does not look at the nonce.
+        Nonce-bearing writes must not call it before BEGIN IMMEDIATE:
+        a stale version would surface as stale_version and skip the
+        in-transaction nonce_rotated audit. Those writes use
+        _authorize_fenced_write (stored attempt, then nonce, then
+        version) on the row re-read inside the write transaction.
+        """
         if attempt_id:
             if not isinstance(attempt_id, str) or len(attempt_id) > 120:
                 raise V5Error("attempt_id 格式无效")
@@ -1253,6 +1316,13 @@ class Store:
                 (task["task_id"], action, attempt_id)).fetchone()
             if row is not None:
                 return json.loads(row["result"])
+        if expected_version is not None:
+            if not isinstance(expected_version, int) or isinstance(expected_version, bool):
+                raise V5Error("expected_version 必须是整数")
+            if expected_version != task["version"]:
+                raise V5Error(
+                    f"版本已变（当前 v{task['version']}，你给的是 v{expected_version}）："
+                    "请重新读取任务后再试", 409, "stale_version")
         return None
 
     def _record_attempt(self, task_id, action, attempt_id, result):
@@ -1299,10 +1369,140 @@ class Store:
                 409, "execution_nonce_required")
         if not isinstance(stored, str) or len(stored) != len(execution_nonce) \
                 or not hmac.compare_digest(stored, execution_nonce):
+            if int(task.get("nonce_epoch") or 0) >= 1:
+                raise V5Error(
+                    "凭证已轮换（nonce_rotated）：这次用的是轮换前的旧凭证，"
+                    "已拒绝，没有改任务，也不会返回新凭证。停手对账。",
+                    409, "nonce_rotated")
             raise V5Error(
                 "执行代次凭证冲突：与本次领取或返工响应不一致，已拒绝，"
                 "没有改任务。停手对账，禁止刷新代次后重放旧产物。",
                 409, "execution_nonce_conflict")
+
+    def _stored_attempt(self, task_id, action, attempt_id):
+        if not attempt_id:
+            return None
+        if not isinstance(attempt_id, str) or len(attempt_id) > 120:
+            raise V5Error("attempt_id 格式无效")
+        row = self._conn.execute(
+            "SELECT result FROM idempotency WHERE task_id=? AND action=? AND attempt_id=?",
+            (task_id, action, attempt_id)).fetchone()
+        if row is None:
+            return None
+        return json.loads(row["result"])
+
+    def _audit_nonce_rotated(self, task_id, agent_id, agent_name, action, generation):
+        """Record a nonce_rotated rejection. The new nonce is not included."""
+        with self._lock:
+            self._event(
+                task_id, agent_name or "平台", "nonce_rotated_rejected",
+                f"{action} 使用了已轮换的旧凭证（nonce_rotated），已拒绝。"
+                "没有改任务，也没有返回新凭证。",
+                actor_id=agent_id, generation=generation)
+            self._conn.commit()
+
+    def _fence_execution(self, task, execution_generation, execution_nonce,
+                         agent_id, agent_name, action):
+        """Nonce fence plus the nonce_rotated audit.
+
+        Inside an open write transaction the audit is deferred until
+        that transaction rolls back, so the rejection record survives
+        without keeping the rejected mutation.
+        """
+        try:
+            self._require_execution_generation(
+                task, execution_generation, execution_nonce)
+        except V5Error as exc:
+            if exc.code != "nonce_rotated":
+                raise
+            payload = {
+                "task_id": task["task_id"],
+                "agent_id": agent_id,
+                "agent_name": agent_name,
+                "action": action,
+                "generation": int(task.get("attempt") or 0),
+            }
+            if not agent_name:
+                agent = self.get_agent(agent_id) if agent_id else None
+                payload["agent_name"] = (agent or {}).get("name") or agent_id or "平台"
+            if self._txn_depth:
+                self._pending_nonce_audit = payload
+                raise
+            self._audit_nonce_rotated(**payload)
+            raise
+
+    def _nonce_activity_anchor(self, row):
+        """Last report/submit/release that proved the nonce, else claim time.
+
+        Heartbeats are not activity. A NULL column is not treated as
+        'silent forever': that would rotate a live holder the moment
+        this column ships.
+        """
+        raw = row.get("last_nonce_activity_at")
+        if raw is not None:
+            return float(raw)
+        ev = self._conn.execute(
+            "SELECT MAX(at) AS at FROM task_events WHERE task_id=?"
+            " AND kind IN ('progress','submitted','released')",
+            (row["task_id"],)).fetchone()
+        if ev is not None and ev["at"] is not None:
+            return float(ev["at"])
+        ev = self._conn.execute(
+            "SELECT MAX(at) AS at FROM task_events WHERE task_id=?"
+            " AND kind IN ('claimed','rework_started')",
+            (row["task_id"],)).fetchone()
+        if ev is not None and ev["at"] is not None:
+            return float(ev["at"])
+        return float(row["created_at"])
+
+    def _rotation_block(self, row, now):
+        anchor = self._nonce_activity_anchor(row)
+        if now - anchor < NONCE_SILENT_SECONDS:
+            return "rotation_silent_period"
+        rotated = row.get("last_nonce_rotation_at")
+        if rotated is not None and now - float(rotated) < NONCE_ROTATION_INTERVAL:
+            return "rotation_rate_limited"
+        return None
+
+    def _rotate_or_refuse(self, row, agent_id, agent_name):
+        """Rotate this claimed epoch, or refuse without touching the lease.
+
+        Caller holds the write transaction and has re-read `row`.
+        Generation, attempt_id and bound_generation stay put.
+        """
+        now = _now()
+        block = self._rotation_block(row, now)
+        if block == "rotation_silent_period":
+            raise V5Error(
+                "静默期未满（rotation_silent_period）：最近一次带凭证的"
+                "汇报、提交或释放距今不足 15 分钟。同席重领不轮换凭证，"
+                "也不续租。持有原凭证请用 report_progress 或 heartbeat 续租。",
+                409, "rotation_silent_period")
+        if block == "rotation_rate_limited":
+            raise V5Error(
+                "轮换限频（rotation_rate_limited）：本任务 30 分钟内已经"
+                "轮换过一次。此次不轮换、不续租。",
+                409, "rotation_rate_limited")
+        if block:
+            raise V5Error("同席轮换被拒绝", 409, block)
+        nonce = secrets.token_hex(16)
+        epoch = int(row.get("nonce_epoch") or 0) + 1
+        self._update(
+            row["task_id"], expected_version=row["version"],
+            generation_nonce=nonce, nonce_epoch=epoch,
+            last_nonce_rotation_at=now, last_nonce_activity_at=now,
+            lease_until=now + self.lease_seconds)
+        self._event(
+            row["task_id"], agent_name, "claim_nonce_rotated",
+            f"{agent_name} 同席轮换了领取凭证（代次不变，旧凭证立即失效）",
+            actor_id=agent_id, generation=int(row["attempt"] or 0))
+        task = self._row(row["task_id"])
+        return {"task": agent_view(task, self),
+                "lease_seconds": self.lease_seconds,
+                "execution_generation": int(task["attempt"] or 0),
+                "execution_nonce": task["generation_nonce"],
+                "nonce_rotated": True,
+                "nonce_epoch": epoch}
 
     def _require_grant(self, task, what):
         if not self.creator_grant_active(task):
@@ -1404,12 +1604,18 @@ class Store:
             raise
 
     def _end_atomic(self, ok=True):
+        pending = None
         try:
             self._txn_depth -= 1
             if self._txn_depth == 0:
                 self._conn.execute("COMMIT" if ok else "ROLLBACK")
+                if not ok:
+                    pending = self._pending_nonce_audit
+                self._pending_nonce_audit = None
         finally:
             self._lock.release()
+        if pending:
+            self._audit_nonce_rotated(**pending)
 
     def attach_wake_outbox(self, wake_outbox):
         """Bind the webhook-seat auto-wake outbox.
@@ -2099,32 +2305,31 @@ class Store:
 
     def claim_task(self, task_id, agent_id, agent_name, expected_version=None, attempt_id=None):
         self.expire_leases()
-        with self._lock:
+        self._begin_atomic()
+        try:
             row = self._row(task_id)
             if row is None:
                 raise V5Error("任务不存在", 404, "task_not_found")
             stored = self._check_fencing(row, expected_version, attempt_id, "claim_task")
             if stored is not None:
+                self._end_atomic(ok=True)
                 return stored
             if not self.creator_grant_active(row):
                 raise V5Error("创建方 coordinator 授权已撤销，任务不可领取",
                               403, "grant_revoked")
             if row["state"] == CLAIMED:
                 if row["claimed_by_id"] == agent_id or row["assignee_id"] == agent_id:
-                    # Same seat, same round: refresh the lease only.
-                    # Do not mint a generation and do not overwrite the
-                    # attempt_id that opened this generation.
-                    self._update(task_id, lease_until=_now() + self.lease_seconds)
-                    self._conn.commit()
-                    task = self._row(task_id)
-                    # Same-seat refresh does not mint and does not return
-                    # the nonce. A caller who lost the opening response
-                    # cannot recover it by claiming again.
-                    result = {"task": agent_view(task, self),
-                              "lease_seconds": self.lease_seconds,
-                              "execution_generation": int(task["attempt"] or 0)}
+                    # Re-read under this write transaction so a submit
+                    # that committed first cannot be rotated from a
+                    # stale snapshot. Same generation, same attempt_id.
+                    row = self._row(task_id)
+                    if row["state"] != CLAIMED or (
+                            row["claimed_by_id"] != agent_id
+                            and row["assignee_id"] != agent_id):
+                        raise V5Error("任务已被别人领走", 409, "task_state_claimed")
+                    result = self._rotate_or_refuse(row, agent_id, agent_name)
                     self._record_attempt(task_id, "claim_task", attempt_id, result)
-                    self._conn.commit()
+                    self._end_atomic(ok=True)
                     return result
                 raise V5Error("任务已被别人领走", 409, "task_state_claimed")
             if row["state"] != QUEUED:
@@ -2137,22 +2342,27 @@ class Store:
                     raise V5Error("这轮返工只留给上次的实现方，租约到期后才回到队伍",
                                   409, "task_reserved")
             nonce = secrets.token_hex(16)
-            self._update(task_id, state=CLAIMED, lease_until=_now() + self.lease_seconds,
+            now = _now()
+            self._update(task_id, state=CLAIMED, lease_until=now + self.lease_seconds,
                          claimed_by_id=agent_id, claimed_by_name=agent_name,
                          attempt=row["attempt"] + 1, attempt_id=attempt_id,
-                         generation_nonce=nonce)
+                         generation_nonce=nonce, nonce_epoch=0,
+                         last_nonce_rotation_at=None,
+                         last_nonce_activity_at=now)
             self._event(task_id, agent_name, "claimed",
                         f"{agent_name} 接手了" + (f"（第 {row['round']} 轮）" if row["round"] > 1 else ""),
                         actor_id=agent_id, generation=row["attempt"] + 1)
-            self._conn.commit()
             task = self._row(task_id)
             result = {"task": agent_view(task, self),
                       "lease_seconds": self.lease_seconds,
                       "execution_generation": int(task["attempt"] or 0),
                       "execution_nonce": task["generation_nonce"]}
             self._record_attempt(task_id, "claim_task", attempt_id, result)
-            self._conn.commit()
+            self._end_atomic(ok=True)
             return result
+        except BaseException:
+            self._end_atomic(ok=False)
+            raise
 
     def start_rework(self, task_id, agent_id, agent_name,
                      expected_version=None, attempt_id=None):
@@ -2222,13 +2432,16 @@ class Store:
                 f"{k}={row[k]}" for k in ("branch", "commit_sha", "pr_url")
                 if row[k])
             nonce = secrets.token_hex(16)
+            now = _now()
             self._update(task_id, state=CLAIMED, rework_pending=0,
                          round=row["round"] + 1, verdict=None,
                          attempt=row["attempt"] + 1, attempt_id=attempt_id,
-                         generation_nonce=nonce,
+                         generation_nonce=nonce, nonce_epoch=0,
+                         last_nonce_rotation_at=None,
+                         last_nonce_activity_at=now,
                          decision_reason=None,
                          claimed_by_id=agent_id, claimed_by_name=agent_name,
-                         lease_until=_now() + self.lease_seconds,
+                         lease_until=now + self.lease_seconds,
                          reserved_for_id=None, reserved_until=None)
             self._event(task_id, agent_name, "rework_started",
                         f"{agent_name} 正式开启第 {row['round'] + 1} 轮返工"
@@ -2327,7 +2540,9 @@ class Store:
                     f"版本已变（当前 v{row['version']}，你给的是 "
                     f"v{expected_version}）：请重新读取任务后再试",
                     409, "stale_version")
-            self._require_execution_generation(row, execution_generation, execution_nonce)
+            self._fence_execution(
+                row, execution_generation, execution_nonce,
+                agent_id, agent_name, "rebind_submission")
             if row["kind"] != "work":
                 raise V5Error("只有开发任务可以补正交付证据",
                               409, "rebind_not_work_task")
@@ -2426,6 +2641,59 @@ class Store:
         self._end_atomic(ok=True)
         return result
 
+    def _authorize_fenced_write(self, row, expected_version, attempt_id,
+                                action, execution_generation,
+                                execution_nonce, agent_id, agent_name):
+        """Re-check a row just read inside the open write transaction.
+
+        A completed attempt_id replays even after the nonce rotated.
+        Anything else must present this row's generation and nonce.
+        The caller's version is checked after the nonce, so a rotation
+        that moved both is nonce_rotated (and audited), not a bare
+        stale_version. Returns the stored result, or None to proceed.
+        """
+        stored = self._stored_attempt(row["task_id"], action, attempt_id)
+        if stored is not None:
+            return stored
+        self._fence_execution(
+            row, execution_generation, execution_nonce,
+            agent_id, agent_name, action)
+        if expected_version is not None:
+            if isinstance(expected_version, bool) \
+                    or not isinstance(expected_version, int):
+                raise V5Error("expected_version 必须是整数")
+            if expected_version != row["version"]:
+                raise V5Error(
+                    f"版本已变（当前 v{row['version']}，你给的是 "
+                    f"v{expected_version}）：请重新读取任务后再试",
+                    409, "stale_version")
+        return None
+
+    def _load_delivery_target(self, task_id, agent_id):
+        """Pack row an attach_delivery_diff call is allowed to write."""
+        row = self._row(task_id)
+        if row is None:
+            raise V5Error("任务不存在", 404, "task_not_found")
+        if row["kind"] == "work":
+            pack = self._conn.execute(
+                "SELECT * FROM tasks WHERE parent_id=? AND kind='pack'"
+                " ORDER BY created_at DESC LIMIT 1", (task_id,)).fetchone()
+            if pack is None:
+                raise V5Error("任务不存在", 404, "task_not_found")
+            row = dict(pack)
+        if row["kind"] != "pack":
+            raise V5Error("只有递代码任务能递 diff", 409,
+                          "use_attach_for_pack_tasks")
+        agent = self.get_agent(agent_id)
+        if agent is None or "pack" not in agent["roles"]:
+            raise V5Error("只有带递代码角色的 Agent 能递 diff", 409,
+                          "pack_role_required")
+        if row["state"] != CLAIMED or (
+                row["assignee_id"] != agent_id
+                and row["claimed_by_id"] != agent_id):
+            raise V5Error("任务不存在", 404, "task_not_found")
+        return row
+
     def report_progress(self, task_id, agent_id, agent_name, text,
                         expected_version=None, attempt_id=None,
                         execution_generation=None, execution_nonce=None):
@@ -2435,17 +2703,43 @@ class Store:
             # Grant before the idempotent replay: a result cached before
             # revocation must not be replayed after it.
             self._require_grant(row, "不能报告进度")
-            stored = self._check_fencing(row, expected_version, attempt_id, "report_progress")
+            # Replay before version and nonce. Do not call
+            # _check_fencing here: it used to compare expected_version
+            # first, so an old version plus a rotated nonce came back
+            # as stale_version and never reached the audit below.
+            stored = self._stored_attempt(
+                task_id, "report_progress", attempt_id)
             if stored is not None:
                 return stored
-            self._require_execution_generation(row, execution_generation, execution_nonce)
-            self._update(task_id, lease_until=_now() + self.lease_seconds)
-            self._event(task_id, agent_name, "progress", text,
-                        actor_id=agent_id, generation=execution_generation)
-            self._conn.commit()
-            result = {"ok": True, "lease_seconds": self.lease_seconds}
-            self._record_attempt(task_id, "report_progress", attempt_id, result)
-            self._conn.commit()
+            # Another connection can rotate after this read. The
+            # write transaction re-reads and authorizes again.
+            self._begin_atomic()
+            try:
+                row = self._owned_open(task_id, agent_id, {CLAIMED})
+                self._require_grant(row, "不能报告进度")
+                stored = self._authorize_fenced_write(
+                    row, expected_version, attempt_id, "report_progress",
+                    execution_generation, execution_nonce,
+                    agent_id, agent_name)
+                if stored is None:
+                    opened_version = row["version"]
+                    self._update(
+                        task_id, expected_version=opened_version,
+                        lease_until=_now() + self.lease_seconds,
+                        last_nonce_activity_at=_now())
+                    self._event(task_id, agent_name, "progress", text,
+                                actor_id=agent_id,
+                                generation=execution_generation)
+                    result = {"ok": True, "lease_seconds": self.lease_seconds}
+                    self._record_attempt(
+                        task_id, "report_progress", attempt_id, result)
+                else:
+                    result = stored
+                self._commit()
+            except BaseException:
+                self._end_atomic(ok=False)
+                raise
+            self._end_atomic(ok=True)
             return result
 
     def heartbeat(self, task_id, agent_id, expected_version=None, attempt_id=None,
@@ -2454,15 +2748,32 @@ class Store:
         with self._lock:
             row = self._owned_open(task_id, agent_id, {CLAIMED})
             self._require_grant(row, "不能续租")
-            stored = self._check_fencing(row, expected_version, attempt_id, "heartbeat")
+            stored = self._stored_attempt(task_id, "heartbeat", attempt_id)
             if stored is not None:
                 return stored
-            self._require_execution_generation(row, execution_generation, execution_nonce)
-            self._update(task_id, lease_until=_now() + self.lease_seconds)
-            self._conn.commit()
-            result = {"ok": True, "lease_seconds": self.lease_seconds}
-            self._record_attempt(task_id, "heartbeat", attempt_id, result)
-            self._conn.commit()
+            self._begin_atomic()
+            try:
+                row = self._owned_open(task_id, agent_id, {CLAIMED})
+                self._require_grant(row, "不能续租")
+                stored = self._authorize_fenced_write(
+                    row, expected_version, attempt_id, "heartbeat",
+                    execution_generation, execution_nonce, agent_id, None)
+                if stored is None:
+                    # Heartbeats are not nonce activity. Do not touch
+                    # last_nonce_activity_at.
+                    self._update(
+                        task_id, expected_version=row["version"],
+                        lease_until=_now() + self.lease_seconds)
+                    result = {"ok": True, "lease_seconds": self.lease_seconds}
+                    self._record_attempt(
+                        task_id, "heartbeat", attempt_id, result)
+                else:
+                    result = stored
+                self._commit()
+            except BaseException:
+                self._end_atomic(ok=False)
+                raise
+            self._end_atomic(ok=True)
             return result
 
     def report_status(self, agent_id, quota_text=None, quota_reset_at=None):
@@ -2495,29 +2806,57 @@ class Store:
         with self._lock:
             row = self._owned_open(task_id, agent_id, {CLAIMED})
             self._require_grant(row, "不能放弃")
-            stored = self._check_fencing(row, expected_version, attempt_id, "release_task")
+            stored = self._stored_attempt(task_id, "release_task", attempt_id)
             if stored is not None:
                 return stored
-            self._require_execution_generation(row, execution_generation, execution_nonce)
-            if row["kind"] == "work":
-                self._update(task_id, state=NEEDS_DECISION, lease_until=None,
-                             claimed_by_id=None, claimed_by_name=None,
-                             decision_reason="released")
-            elif row["kind"] == "pack":
-                self._update(task_id, state=QUEUED, lease_until=None,
-                             claimed_by_id=None, claimed_by_name=None)
-            else:  # review
-                self._update(task_id, state=CANCELLED, lease_until=None,
-                             claimed_by_id=None, claimed_by_name=None)
-                if row["parent_id"]:
-                    self._update(row["parent_id"], state=NEEDS_DECISION,
-                                 decision_reason="review_released")
-            self._event(row["parent_id"] or task_id, agent_name, "released",
-                        f"{agent_name} 放弃了这个任务" + (f"：{reason}" if reason else ""))
-            self._conn.commit()
-            result = {"ok": True}
-            self._record_attempt(task_id, "release_task", attempt_id, result)
-            self._conn.commit()
+            self._begin_atomic()
+            try:
+                row = self._owned_open(task_id, agent_id, {CLAIMED})
+                self._require_grant(row, "不能放弃")
+                stored = self._authorize_fenced_write(
+                    row, expected_version, attempt_id, "release_task",
+                    execution_generation, execution_nonce,
+                    agent_id, agent_name)
+                if stored is None:
+                    activity = _now()
+                    opened_version = row["version"]
+                    if row["kind"] == "work":
+                        self._update(
+                            task_id, expected_version=opened_version,
+                            state=NEEDS_DECISION, lease_until=None,
+                            claimed_by_id=None, claimed_by_name=None,
+                            decision_reason="released",
+                            last_nonce_activity_at=activity)
+                    elif row["kind"] == "pack":
+                        self._update(
+                            task_id, expected_version=opened_version,
+                            state=QUEUED, lease_until=None,
+                            claimed_by_id=None, claimed_by_name=None,
+                            last_nonce_activity_at=activity)
+                    else:  # review
+                        self._update(
+                            task_id, expected_version=opened_version,
+                            state=CANCELLED, lease_until=None,
+                            claimed_by_id=None, claimed_by_name=None,
+                            last_nonce_activity_at=activity)
+                        if row["parent_id"]:
+                            self._update(
+                                row["parent_id"], state=NEEDS_DECISION,
+                                decision_reason="review_released")
+                    self._event(
+                        row["parent_id"] or task_id, agent_name, "released",
+                        f"{agent_name} 放弃了这个任务"
+                        + (f"：{reason}" if reason else ""))
+                    result = {"ok": True}
+                    self._record_attempt(
+                        task_id, "release_task", attempt_id, result)
+                else:
+                    result = stored
+                self._commit()
+            except BaseException:
+                self._end_atomic(ok=False)
+                raise
+            self._end_atomic(ok=True)
             return result
 
     def submit_work(self, task_id, agent_id, agent_name, summary, branch=None,
@@ -2533,19 +2872,46 @@ class Store:
             raise V5Error("交付需要证据：请带上 branch、commit 或 pr_url 其中至少一个",
                           422, "evidence_required")
         with self._lock:
-            row = self._owned_open(task_id, agent_id, {CLAIMED})
+            row = self._row(task_id)
+            if row is None or (row["assignee_id"] != agent_id
+                               and row["claimed_by_id"] != agent_id):
+                raise V5Error("任务不存在", 404, "task_not_found")
             if not self.creator_grant_active(row):
                 raise V5Error("创建方 coordinator 授权已撤销，结果不可提交",
                               403, "grant_revoked")
-            stored = self._check_fencing(row, expected_version, attempt_id, "submit_result")
-            if stored is not None:
-                return stored
+            # A request that already landed is replayed even if the nonce
+            # has since been rotated and even if the task has left
+            # claimed. There is no grace window for a new attempt_id.
+            replay = self._stored_attempt(task_id, "submit_result", attempt_id)
+            if replay is not None:
+                return replay
+            row = self._owned_open(task_id, agent_id, {CLAIMED})
             self._begin_atomic()
             try:
                 if not self.creator_grant_active(row):
                     raise V5Error("创建方 coordinator 授权已撤销，结果不可提交",
                                   403, "grant_revoked")
-                self._require_execution_generation(row, execution_generation, execution_nonce)
+                row = self._row(task_id)
+                if row is None or (row["assignee_id"] != agent_id
+                                   and row["claimed_by_id"] != agent_id):
+                    raise V5Error("任务不存在", 404, "task_not_found")
+                if row["state"] != CLAIMED:
+                    raise V5Error(
+                        f"任务当前状态是{STATE_LABELS.get(row['state'], row['state'])}，做不了这一步",
+                        409, "task_state_" + row["state"])
+                if row["lease_until"] is not None and row["lease_until"] <= _now():
+                    raise V5Error("租约已过期，请重新领取", 409, "stale_attempt")
+                # Nonce before version. A rotation bumps version, so the
+                # pre-rotation expected_version must not hide nonce_rotated.
+                stored = self._authorize_fenced_write(
+                    row, expected_version, attempt_id, "submit_result",
+                    execution_generation, execution_nonce,
+                    agent_id, agent_name)
+                if stored is not None:
+                    self._end_atomic(ok=True)
+                    return stored
+                opened_version = row["version"]
+                recovered = int(row.get("nonce_epoch") or 0) >= 1
                 if row["kind"] == "pack":
                     raise V5Error("递代码任务请用 attach_delivery_diff 递 diff，不用 submit_result",
                                   409, "use_attach_for_pack_tasks")
@@ -2574,17 +2940,20 @@ class Store:
                             "pr_url 不能替代固定 commit SHA：进入审查的交付"
                             "请带上完整 40 位 commit 重新提交",
                             409, "submit_unbound")
-                delivered = "交付" + (f"：分支 {branch}" if branch else "") \
+                delivered = ("recovered\n" if recovered else "") \
+                    + "交付" + (f"：分支 {branch}" if branch else "") \
                     + (f" 提交 {commit[:12]}" if commit else "")
                 self._event(task_id, agent_name, "submitted", delivered + "\n" + summary,
                             actor_id=agent_id, generation=execution_generation)
                 self._conn.execute("DELETE FROM delivery_pages WHERE task_id=?", (task_id,))
                 fields = dict(summary=summary, branch=branch, commit_sha=commit, pr_url=pr_url,
                               lease_until=None, delivery_total_pages=0, delivery_pages=0,
-                              delivery_truncated=0, delivery_files=None)
+                              delivery_truncated=0, delivery_files=None,
+                              last_nonce_activity_at=_now())
                 pack_agent = self._find_pack_agent()
                 if pack_agent is not None and branch:
-                    self._update(task_id, state=REVIEWING, **fields)
+                    self._update(task_id, expected_version=opened_version,
+                                 state=REVIEWING, **fields)
                     pack_id = _new_id()
                     now = _now()
                     self._conn.execute(
@@ -2600,17 +2969,25 @@ class Store:
                          row.get("channel_id"), row.get("source_message_id")))
                     self._event(task_id, "平台", "pack_opened", "已排递代码活，改动递到后自动开审查")
                 elif row["reviewer_id"]:
-                    self._update(task_id, state=REVIEWING, **fields)
+                    self._update(task_id, expected_version=opened_version,
+                                 state=REVIEWING, **fields)
                     self._open_review(row, summary=summary, branch=branch, commit=commit, pr_url=pr_url)
-                    self._event(task_id, "平台", "review_opened", f"已交给 {row['reviewer_name']} 审查")
+                    opened = f"已交给 {row['reviewer_name']} 审查"
+                    if recovered:
+                        opened += "（recovered）"
+                    self._event(task_id, "平台", "review_opened", opened)
                 else:
-                    self._update(task_id, state=NEEDS_DECISION, decision_reason="no_reviewer", **fields)
+                    self._update(task_id, expected_version=opened_version,
+                                 state=NEEDS_DECISION, decision_reason="no_reviewer", **fields)
                 self._commit()
                 task = self._row(task_id)
-                result = {"ok": True, "state": task["state"],
-                          "note": ("已排递代码，改动递到后自动交给审查方。" if pack_agent is not None and branch
-                                   else "已交给审查方，结论出来后会自动通知；要返工时这个任务会重新出现在 list_my_tasks。"
-                                   if task["state"] == REVIEWING else "已交付，等项目负责人查看。")}
+                note = ("已排递代码，改动递到后自动交给审查方。" if pack_agent is not None and branch
+                        else "已交给审查方，结论出来后会自动通知；要返工时这个任务会重新出现在 list_my_tasks。"
+                        if task["state"] == REVIEWING else "已交付，等项目负责人查看。")
+                if recovered:
+                    note += " 产物来源标记 recovered。"
+                result = {"ok": True, "state": task["state"], "note": note,
+                          "recovered": recovered}
                 self._record_attempt(task_id, "submit_result", attempt_id, result)
                 self._commit()
             except BaseException:
@@ -2626,18 +3003,22 @@ class Store:
             raise V5Error("verdict 只能是 approve 或 changes_requested")
         summary = _text(summary, "summary", MAX_SUMMARY_CHARS)
         with self._lock:
-            row = self._owned_open(task_id, agent_id, {CLAIMED})
+            row = self._row(task_id)
+            if row is None or (row["assignee_id"] != agent_id
+                               and row["claimed_by_id"] != agent_id):
+                raise V5Error("任务不存在", 404, "task_not_found")
             parent = self._row(row["parent_id"]) if row.get("parent_id") else None
             if parent is not None and not self.creator_grant_active(parent):
                 raise V5Error("创建方 coordinator 授权已撤销，审查结论不可提交",
                               403, "grant_revoked")
-            stored = self._check_fencing(row, expected_version, attempt_id, "submit_result")
-            if stored is not None:
-                return stored
+            replay = self._stored_attempt(task_id, "submit_result", attempt_id)
+            if replay is not None:
+                return replay
+            row = self._owned_open(task_id, agent_id, {CLAIMED})
+            parent = self._row(row["parent_id"]) if row.get("parent_id") else None
             if row["kind"] != "review":
                 raise V5Error("开发任务请用 submit_result 交 summary + branch/commit，不要用 verdict",
                               409, "use_submit_for_work_tasks")
-            self._require_execution_generation(row, execution_generation, execution_nonce)
             self._require_review_binding(row)
             # Stale-review guard (task 3a688455): a review is bound to
             # the submission commit it was opened against. If the work
@@ -2654,9 +3035,24 @@ class Store:
                     "拒绝迟到结论", 409, "stale_review")
             self._begin_atomic()
             try:
-                self._update(task_id, state=DONE, verdict=verdict, feedback=summary,
-                             lease_until=None, claimed_by_id=None, claimed_by_name=None)
-                self._event(task_id, agent_name, "verdict", f"审查结论：{verdict}\n" + summary,
+                row = self._row(task_id)
+                if row is None or row["state"] != CLAIMED:
+                    raise V5Error("任务不存在", 404, "task_not_found")
+                stored = self._authorize_fenced_write(
+                    row, expected_version, attempt_id, "submit_result",
+                    execution_generation, execution_nonce,
+                    agent_id, agent_name)
+                if stored is not None:
+                    self._end_atomic(ok=True)
+                    return stored
+                self._update(task_id, expected_version=row["version"],
+                             state=DONE, verdict=verdict, feedback=summary,
+                             lease_until=None, claimed_by_id=None, claimed_by_name=None,
+                             last_nonce_activity_at=_now())
+                verdict_text = f"审查结论：{verdict}\n" + summary
+                if int(row.get("nonce_epoch") or 0) >= 1:
+                    verdict_text = "recovered\n" + verdict_text
+                self._event(task_id, agent_name, "verdict", verdict_text,
                             actor_id=agent_id, generation=execution_generation)
                 work = self._row(row["parent_id"]) if row["parent_id"] else None
                 note = "结论已记录，团队流程会据此继续。"
@@ -2765,76 +3161,108 @@ class Store:
         if not isinstance(text, str) or len(text) > MAX_PAGE_CHARS:
             raise V5Error("一页 diff 不能超过 65536 个字符")
         with self._lock:
-            row = self._row(task_id)
-            if row is None:
-                raise V5Error("任务不存在", 404, "task_not_found")
-            if row["kind"] == "work":
-                pack = self._conn.execute(
-                    "SELECT * FROM tasks WHERE parent_id=? AND kind='pack'"
-                    " ORDER BY created_at DESC LIMIT 1", (task_id,)).fetchone()
-                if pack is None:
-                    raise V5Error("任务不存在", 404, "task_not_found")
-                row = dict(pack)
-            if row["kind"] != "pack":
-                raise V5Error("只有递代码任务能递 diff", 409, "use_attach_for_pack_tasks")
-            agent = self.get_agent(agent_id)
-            if agent is None or "pack" not in agent["roles"]:
-                raise V5Error("只有带递代码角色的 Agent 能递 diff", 409, "pack_role_required")
-            if row["state"] != CLAIMED or (row["assignee_id"] != agent_id
-                                           and row["claimed_by_id"] != agent_id):
-                raise V5Error("任务不存在", 404, "task_not_found")
+            row = self._load_delivery_target(task_id, agent_id)
             work_id = row["parent_id"]
             work = self._row(work_id)
             if work is not None:
                 self._require_grant(work, "不能递代码")
-            stored = self._check_fencing(row, expected_version, attempt_id, "attach_delivery_diff")
+            stored = self._stored_attempt(
+                task_id, "attach_delivery_diff", attempt_id)
             if stored is not None:
                 return stored
-            self._require_execution_generation(row, execution_generation, execution_nonce)
-            existing = self._conn.execute(
-                "SELECT page, total_pages, text FROM delivery_pages WHERE task_id=?",
-                (work_id,)).fetchall()
-            for old in existing:
-                if old["total_pages"] != total_pages:
-                    raise V5Error("total_pages 与前面几页不一致")
-            stored_bytes = sum(len(o["text"]) for o in existing if o["page"] != page) + len(text)
-            if stored_bytes > MAX_DELIVERY_BYTES:
-                raise V5Error("整份 diff 不能超过 2 MB")
-            self._conn.execute(
-                "INSERT OR REPLACE INTO delivery_pages (task_id, page, total_pages, text)"
-                " VALUES (?,?,?,?)", (work_id, page, total_pages, text))
-            pages = self._conn.execute(
-                "SELECT page, text FROM delivery_pages WHERE task_id=? ORDER BY page",
-                (work_id,)).fetchall()
-            received = len(pages)
-            files = _parse_diff_files("".join(p["text"] for p in pages))
-            self._update(work_id, delivery_total_pages=total_pages, delivery_pages=received,
-                         delivery_truncated=1 if truncated else work.get("delivery_truncated") or 0,
-                         delivery_files=json.dumps(files, ensure_ascii=False))
-            if received < total_pages:
-                self._event(work_id, agent_name, "pack_progress", f"递代码 {received}/{total_pages} 页")
-                self._conn.commit()
-                result = {"ok": True, "work_id": work_id, "pack_task_id": row["task_id"],
-                          "pages_received": received, "total_pages": total_pages, "complete": False}
-                self._record_attempt(task_id, "attach_delivery_diff", attempt_id, result)
-                self._conn.commit()
-                return result
-            self._update(row["task_id"], state=DONE, lease_until=None,
-                         claimed_by_id=None, claimed_by_name=None)
-            work = self._row(work_id)
-            if work["reviewer_id"]:
-                self._open_review(work, summary=work["summary"], branch=work["branch"],
-                                  commit=work["commit_sha"], pr_url=work["pr_url"])
-                self._event(work_id, "平台", "review_opened",
-                            f"递代码完成（{total_pages} 页），已交给 {work['reviewer_name']} 审查")
-            else:
-                self._update(work_id, state=NEEDS_DECISION, decision_reason="no_reviewer")
-                self._event(work_id, "平台", "pack_done", f"递代码完成（{total_pages} 页），等你查看")
-            self._conn.commit()
-            result = {"ok": True, "work_id": work_id, "pack_task_id": row["task_id"],
-                      "pages_received": received, "total_pages": total_pages, "complete": True}
-            self._record_attempt(task_id, "attach_delivery_diff", attempt_id, result)
-            self._conn.commit()
+            self._begin_atomic()
+            try:
+                row = self._load_delivery_target(task_id, agent_id)
+                work_id = row["parent_id"]
+                work = self._row(work_id)
+                if work is not None:
+                    self._require_grant(work, "不能递代码")
+                stored = self._authorize_fenced_write(
+                    row, expected_version, attempt_id, "attach_delivery_diff",
+                    execution_generation, execution_nonce,
+                    agent_id, agent_name)
+                if stored is None:
+                    opened_version = row["version"]
+                    existing = self._conn.execute(
+                        "SELECT page, total_pages, text FROM delivery_pages"
+                        " WHERE task_id=?", (work_id,)).fetchall()
+                    for old in existing:
+                        if old["total_pages"] != total_pages:
+                            raise V5Error("total_pages 与前面几页不一致")
+                    stored_bytes = sum(
+                        len(o["text"]) for o in existing if o["page"] != page
+                    ) + len(text)
+                    if stored_bytes > MAX_DELIVERY_BYTES:
+                        raise V5Error("整份 diff 不能超过 2 MB")
+                    self._conn.execute(
+                        "INSERT OR REPLACE INTO delivery_pages"
+                        " (task_id, page, total_pages, text) VALUES (?,?,?,?)",
+                        (work_id, page, total_pages, text))
+                    pages = self._conn.execute(
+                        "SELECT page, text FROM delivery_pages"
+                        " WHERE task_id=? ORDER BY page",
+                        (work_id,)).fetchall()
+                    received = len(pages)
+                    files = _parse_diff_files(
+                        "".join(p["text"] for p in pages))
+                    self._update(
+                        work_id, delivery_total_pages=total_pages,
+                        delivery_pages=received,
+                        delivery_truncated=(
+                            1 if truncated
+                            else work.get("delivery_truncated") or 0),
+                        delivery_files=json.dumps(files, ensure_ascii=False))
+                    if received < total_pages:
+                        # CAS the pack row without changing the claim.
+                        # A rotated nonce already failed above; a version
+                        # miss rolls the page back with the transaction.
+                        self._update(
+                            row["task_id"], expected_version=opened_version)
+                        self._event(
+                            work_id, agent_name, "pack_progress",
+                            f"递代码 {received}/{total_pages} 页")
+                        result = {
+                            "ok": True, "work_id": work_id,
+                            "pack_task_id": row["task_id"],
+                            "pages_received": received,
+                            "total_pages": total_pages, "complete": False}
+                    else:
+                        self._update(
+                            row["task_id"], expected_version=opened_version,
+                            state=DONE, lease_until=None,
+                            claimed_by_id=None, claimed_by_name=None)
+                        work = self._row(work_id)
+                        if work["reviewer_id"]:
+                            self._open_review(
+                                work, summary=work["summary"],
+                                branch=work["branch"],
+                                commit=work["commit_sha"],
+                                pr_url=work["pr_url"])
+                            self._event(
+                                work_id, "平台", "review_opened",
+                                f"递代码完成（{total_pages} 页），"
+                                f"已交给 {work['reviewer_name']} 审查")
+                        else:
+                            self._update(
+                                work_id, state=NEEDS_DECISION,
+                                decision_reason="no_reviewer")
+                            self._event(
+                                work_id, "平台", "pack_done",
+                                f"递代码完成（{total_pages} 页），等你查看")
+                        result = {
+                            "ok": True, "work_id": work_id,
+                            "pack_task_id": row["task_id"],
+                            "pages_received": received,
+                            "total_pages": total_pages, "complete": True}
+                    self._record_attempt(
+                        task_id, "attach_delivery_diff", attempt_id, result)
+                else:
+                    result = stored
+                self._commit()
+            except BaseException:
+                self._end_atomic(ok=False)
+                raise
+            self._end_atomic(ok=True)
             return result
 
     def get_delivery_page(self, task_id, page, agent_id):
@@ -4082,7 +4510,7 @@ class Store:
         empty = {"as_of": now, "bound": "visible_seats", "seat_count": 0,
                  "stall_after_seconds": SUPERVISION_STALL_SECONDS,
                  "lease_expiring_within_seconds": SUPERVISION_LEASE_EXPIRING_SECONDS,
-                 "cards": []}
+                 "cards": [], "device_groups": []}
         if not ids:
             return empty
         marks = ",".join("?" for _ in ids)
@@ -4177,11 +4605,50 @@ class Store:
                 "seconds_since_progress": flags["seconds_since_progress"],
                 "lease_expiring": flags["lease_expiring"],
             })
+        with self._lock:
+            turns, device_groups = device_turn_report.card_overlay(
+                self._conn, ids, now, PRESENCE_ONLINE_SECONDS)
+        for card in cards:
+            card["turn"] = turns.get(card["agent_id"]) or device_turn_report._empty_turn()
         return {"as_of": now, "bound": "visible_seats",
                 "seat_count": len(cards),
                 "stall_after_seconds": SUPERVISION_STALL_SECONDS,
                 "lease_expiring_within_seconds": SUPERVISION_LEASE_EXPIRING_SECONDS,
-                "cards": cards}
+                "cards": cards,
+                "device_groups": device_groups}
+
+    def submit_device_turn_report(self, reporter_id, report, now=None):
+        """Persist one device turn report. Does not write tasks.
+
+        The overlay is supervision-only. Task state, leases, and
+        progress events stay on their existing tools.
+        """
+        now = _now() if now is None else now
+        with self._lock:
+            try:
+                result = device_turn_report.apply(
+                    self._conn, reporter_id, report, now)
+                self._conn.commit()
+                return result
+            except device_turn_report.DeviceTurnError as exc:
+                try:
+                    self._conn.rollback()
+                except Exception:
+                    pass
+                raise V5Error(exc.message, exc.http_status, exc.code)
+            except Exception:
+                try:
+                    self._conn.rollback()
+                except Exception:
+                    pass
+                raise
+
+    def device_turn_page(self, agent_ids, after=None, limit=None, now=None):
+        now = _now() if now is None else now
+        with self._lock:
+            return device_turn_report.snapshot_page(
+                self._conn, agent_ids, after, limit, now,
+                PRESENCE_ONLINE_SECONDS)
 
     def quota_entry(self, agent_id, last_report, presence):
         found = presence.get(agent_id) or {}
@@ -4430,6 +4897,7 @@ class Store:
                                   400, "mention_not_member")
             mentions_json = json.dumps(cleaned)
         msg_id = _new_id()
+        broadcast_members = []
         with self._lock:
             claim_row = None
             if claim_message_id is not None:
@@ -4450,7 +4918,7 @@ class Store:
                         raise V5Error("认领已过期，结果未被接受，请重新认领后提交",
                                       409, "claim_stale")
             # @所有人：仅 owner/coordinator 成员的消息成为广播；其余按普通文本。
-            # 只是标记，不触发任何 Agent 执行。
+            # 标记与成员快照在同一事务里记下。提交成功后才按这份快照展开唤醒。
             is_all = int(detect_mentions_all(text)
                          and self.get_member_role(channel_id, agent_id)
                          in PRIVILEGED_CHANNEL_ROLES)
@@ -4469,18 +4937,50 @@ class Store:
                     "UPDATE message_claims SET state='completed', updated_at=?"
                     " WHERE channel_id=? AND message_id=? AND seat_id=?",
                     (_now(), channel_id, claim_message_id, agent_id))
+            if is_all:
+                # Snapshot after the sender upsert and before commit.
+                # A join or leave during fan-out must not change this set.
+                broadcast_members = [
+                    row[0] for row in self._conn.execute(
+                        "SELECT agent_id FROM channel_members WHERE channel_id=?"
+                        " ORDER BY agent_id",
+                        (channel_id,)).fetchall()]
             self._conn.commit()
-        if self.wake_outbox is not None and mentions is not None and cleaned:
-            # Structured mention targets only. Unregistered seats are
-            # skipped inside the outbox; the App-seat message path is
-            # unaffected.
+        seen = set()
+        fanout = []
+        if is_all:
+            for mid in broadcast_members:
+                if mid != agent_id and mid not in seen:
+                    seen.add(mid)
+                    fanout.append(mid)
+        targets = list(fanout)
+        if mentions is not None and cleaned:
+            for mid in cleaned:
+                if mid not in seen:
+                    seen.add(mid)
+                    targets.append(mid)
+        fanout_set = set(fanout)
+        if self.wake_outbox is not None and targets:
+            # Broadcast targets are recorded even when skipped or when the
+            # wake call raises. A structured mention that is not in the
+            # snapshot keeps the historical no-row skip.
             message = self._message_dict(msg_id, viewer_id=agent_id)
-            for target in cleaned:
+            for target in targets:
+                report = None
+                caught = None
                 try:
-                    self.wake_outbox.wake_for_message(
-                        message, target, source_agent_id=agent_id)
-                except Exception:
-                    pass
+                    report = self.wake_outbox.wake_for_message(
+                        message, target, source_agent_id=agent_id,
+                        broadcast=target in fanout_set)
+                except Exception as exc:
+                    caught = exc
+                if target not in fanout_set:
+                    continue
+                if caught is not None or not (
+                        WebhookWakeOutbox.broadcast_report_visible(report)):
+                    self.wake_outbox.ensure_broadcast_recorded(
+                        message, target, source_agent_id=agent_id,
+                        report=report, error=caught)
         return self._message_dict(msg_id, viewer_id=agent_id)
 
     def _message_dict(self, msg_id, viewer_id=None):
@@ -4906,12 +5406,15 @@ def agent_view(task, store):
             "assignee_name": task.get("assignee_name"),
             "claimed_by_name": task.get("claimed_by_name"),
             "lease_until": task.get("lease_until"),
+            "nonce_epoch": int(task.get("nonce_epoch") or 0),
             "created_at": task.get("created_at"), "updated_at": task.get("updated_at"),
             "summary": task.get("summary"), "branch": task.get("branch"),
             "commit": task.get("commit_sha"), "pr_url": task.get("pr_url"),
             "feedback": task.get("feedback"), "verdict": task.get("verdict")}
     view["messages"] = [e for e in store.task_events(task["task_id"], limit=50)
                         if e["kind"] == "input"]
+    if task["kind"] == "work" and int(task.get("nonce_epoch") or 0) >= 1:
+        view["recovered"] = True
     if task["kind"] == "work" and task["round"] > 1:
         view["previous_delivery"] = {"summary": task.get("summary"),
                                      "branch": task.get("branch"),
@@ -4947,6 +5450,11 @@ def agent_view(task, store):
                             "delivery_truncated": info.get("truncated", False)}
         if info.get("truncated"):
             view["delivery_note"] = f"改动过大，只给了前 {info.get('pages_received', 0)} 页"
+        parent_epoch = int((work or {}).get("nonce_epoch") or 0)
+        view["nonce_epoch"] = parent_epoch
+        if parent_epoch >= 1:
+            view["recovered"] = True
+            view["delivery"]["recovered"] = True
         view["instructions"] = ("审查这次交付是否满足 goal：读分支上的真实改动，按需运行相关测试。"
                                 "有递代码时用 get_delivery_diff(task_id, page) 按页读改动，"
                                 "task_id 可填审查任务或原开发任务的 task_id。"
@@ -5017,12 +5525,21 @@ AGENT_TOOL_DEFS = [
                     "不要用列表里的 attempt 当凭证重放旧产物。",
      "inputSchema": _schema({})},
     {"name": "claim_task",
-     "description": "领取一个任务。只领 list_my_tasks 给你的任务，同一时间只领一个。"
+     "description": "领取一个任务。只领 list_my_tasks 给你的任务。"
+                    "平台不限制同一席位同时领取多少任务；一次只领一个是调用方自己的纪律，不是平台上限。"
                     "领取后租约 2 小时，用 report_progress 或 heartbeat 续租。"
                     "expected_version 是从 list_my_tasks 拿到的任务版本号，"
                     "attempt_id 是你这一步的唯一编号，重复发送同一个 attempt_id 不会重复领。"
                     "新领取返回 execution_generation 与 execution_nonce，只此一次。"
-                    "同席同轮再领只续租，不换代次，也不再返回凭证，不能用来找回丢失的凭证。"
+                    "同席再领不换代次，也不改写打开这个代次的 attempt_id。"
+                    "未满 15 分钟静默（最近一次带凭证的汇报、提交或释放），"
+                    "或 30 分钟内已轮换过，则不轮换、不返回凭证、也不续租"
+                    "（rotation_silent_period / rotation_rate_limited）。"
+                    "静默满 15 分钟且未触限频时才轮换 generation_nonce："
+                    "旧凭证立即失效，响应返回新凭证一次，代次不变。"
+                    "无凭证的重领不能用来续租；持有原凭证请用 report_progress 或 heartbeat。"
+                    "轮换后的提交标 recovered。旧凭证再提交返回 nonce_rotated，"
+                    "不附带新凭证。与首次领取相同的 attempt_id 只重放首次结果，不会轮换。"
                     "attempt_id 不是执行代次。",
      "inputSchema": _schema({
          "task_id": _string("任务编号", 120),
@@ -5096,6 +5613,18 @@ AGENT_TOOL_DEFS = [
      "inputSchema": _schema({
          "quota_text": _string("额度或状态说明", 500),
          "quota_reset_at": _string("额度恢复时间或说明", 120)})},
+    {"name": "submit_device_turn_report",
+     "description": "设备（Hand）上报本机各 Agent 的轮次状态。report 为设计 2.3 的"
+                    "单 Agent 报告，或设计 2.4 的设备汇总（信封必须带 report_id 与"
+                    "本设备单调 sequence）。report_id 幂等；序号回退或重复不会覆盖"
+                    "当前快照；空 reports 不会清空旧快照。进度百分比只按可核验步骤"
+                    "清单计算，否则为 null。本工具不写任务状态、不续租、不代替"
+                    "report_progress 或 heartbeat。设备身份必须是调用方席位 id，"
+                    "或该席位已登记的 instance。",
+     "inputSchema": _schema({
+         "report": {"type": "object",
+                    "description": "设备轮次报告（schema_version=1）"}},
+        ["report"])},
     {"name": "submit_result",
      "description": "交活。开发任务：summary 写做了什么和怎么验证的，"
                     "必须同时给出 branch、commit 或 pr_url 其中至少一个作为证据，"
@@ -5507,7 +6036,8 @@ OWNER_TOOL_DEFS = [
         ["task_id", "reason"])},
     {"name": "supervision_snapshot",
      "description": "（项目负责人专用）监督聚合只读：任务、事件增量（after_seq 游标、"
-                    "有界分页）、席位实例、消息认领聚合、额度（自报，未报为 unknown）。",
+                    "有界分页）、席位实例、消息认领聚合、额度（自报，未报为 unknown），"
+                    "以及按设备+Agent 分行的轮次覆盖层 device_turns（不跨 Agent 平均进度）。",
      "inputSchema": _schema({
          "after_seq": _integer("事件增量游标：只返回 seq 大于此值的事件（默认 0，须为 0..2^63-1 的整数）"),
          "limit": _integer("事件最多返回多少条（默认 100，最多 200）"),
@@ -5515,12 +6045,15 @@ OWNER_TOOL_DEFS = [
          "instances_after": _string("实例续页游标：上一页回执的 next_instances_after（原样回传）", 260),
          "claims_after": _string("认领聚合续页游标：上一页回执的 next_claims_after（原样回传）", 260),
          "quotas_after": _string("额度续页游标：上一页回执的 next_quotas_after（原样回传）", 120),
+         "device_turns_after": _string("设备轮次续页游标：上一页回执的 next_device_turns_after（原样回传）", 260),
          "project_id": _string("只看某个项目（可选）", 120)})},
     {"name": "supervision_card",
      "description": "（项目负责人专用）监督卡只读：按席位给出在场 last_action_at、"
                     "已登记实例的库存状态、当前 claimed 任务、排队数，"
                     "以及停摆（距最后进度超过 900 秒）和租约剩余不足 600 秒。"
-                    "不改任何数据，也不重算席位在线判定。一张卡一个可见席位。",
+                    "turn 是设备回报的展示覆盖层（轮次、阶段、可核验步骤进度），"
+                    "device_groups 按设备列出各 Agent，不跨 Agent 平均进度。"
+                    "不改任何数据，也不重算席位在线判定，也不回写任务状态。一张卡一个可见席位。",
      "inputSchema": _schema({})},
     {"name": "coordinator_grant",
      "description": "（项目负责人专用）给一个带 coordinator scope 的 Agent 授权："
@@ -5646,7 +6179,8 @@ COORDINATOR_TOOL_DEFS = [
     {"name": "supervision_snapshot",
      "description": "（coordinator 专用，受授权限制）监督聚合只读：授权范围内的任务、"
                     "事件增量（after_seq 游标、有界分页）、席位实例、消息认领聚合、"
-                    "额度（自报，未报为 unknown）。",
+                    "额度（自报，未报为 unknown），以及按设备+Agent 分行的轮次覆盖层"
+                    "device_turns（不跨 Agent 平均进度）。",
      "inputSchema": _schema({
          "after_seq": _integer("事件增量游标：只返回 seq 大于此值的事件（默认 0，须为 0..2^63-1 的整数）"),
          "limit": _integer("事件最多返回多少条（默认 100，最多 200）"),
@@ -5654,12 +6188,14 @@ COORDINATOR_TOOL_DEFS = [
          "instances_after": _string("实例续页游标：上一页回执的 next_instances_after（原样回传）", 260),
          "claims_after": _string("认领聚合续页游标：上一页回执的 next_claims_after（原样回传）", 260),
          "quotas_after": _string("额度续页游标：上一页回执的 next_quotas_after（原样回传）", 120),
+         "device_turns_after": _string("设备轮次续页游标：上一页回执的 next_device_turns_after（原样回传）", 260),
          "project_id": _string("只看某个项目（可选，须在授权范围内）", 120)})},
     {"name": "supervision_card",
      "description": "（coordinator 专用，受授权限制）监督卡只读：按授权范围内的席位给出"
                     "在场 last_action_at、已登记实例的库存状态、当前 claimed 任务、"
                     "排队数，以及停摆（距最后进度超过 900 秒）和租约剩余不足 600 秒。"
-                    "不改任何数据，也不重算席位在线判定。一张卡一个可见席位。",
+                    "turn 是设备回报的展示覆盖层；device_groups 按设备列出各 Agent，"
+                    "不跨 Agent 平均进度。不改任何数据，也不回写任务状态。一张卡一个可见席位。",
      "inputSchema": _schema({})},
     {"name": "request_rework",
      "description": "（coordinator 专用，受授权限制）对授权项目内的任务请求返工。"
@@ -6188,6 +6724,8 @@ class MCPService:
                                execution_nonce=a.get("execution_nonce"))
         if name == "report_status":
             return s.report_status(agent_id, a.get("quota_text"), a.get("quota_reset_at"))
+        if name == "submit_device_turn_report":
+            return s.submit_device_turn_report(agent_id, a.get("report"))
         if name == "submit_result":
             verdict = a.get("verdict")
             if verdict is not None:
@@ -6743,6 +7281,7 @@ class MCPService:
                         or len(quotas_after) > 120):
                     raise V5Error("invalid pagination", 400,
                                   "invalid_pagination")
+                device_turns_after = _cursor_param(a.get("device_turns_after"))
                 wanted = a.get("project_id")
                 authorized = True
                 if "owner" in agent["scopes"]:
@@ -6795,18 +7334,37 @@ class MCPService:
                 presence = s.session_presence_map(agent_ids)
                 quotas = [s.quota_entry(aid, reports.get(aid), presence)
                           for aid in agent_ids]
+                if not authorized:
+                    turn_filter = []
+                elif "owner" in agent["scopes"]:
+                    turn_filter = None
+                else:
+                    turn_filter = set(visible_agents)
+                    turn_filter.add(agent_id)
+                    for task_row in task_rows:
+                        if task_row.get("assignee_id"):
+                            turn_filter.add(task_row["assignee_id"])
+                        if task_row.get("reviewer_id"):
+                            turn_filter.add(task_row["reviewer_id"])
+                    turn_filter = sorted(turn_filter)
+                turn_rows = s.device_turn_page(
+                    turn_filter, after=device_turns_after, limit=201)
+                turns_more = len(turn_rows) > 200
+                turn_rows = turn_rows[:200]
                 result = {"authorized": authorized,
                           "tasks": [owner_view(t, s) for t in task_rows],
                           "events": events,
                           "next_after_seq": raw_last_seq,
                           "instances": inst_rows, "claims": claim_rows,
-                          "quotas": quotas}
+                          "quotas": quotas,
+                          "device_turns": turn_rows}
                 _bound_snapshot(result, after_seq=after_seq,
                                 task_offset=task_offset,
                                 tasks_more=tasks_more,
                                 inst_more=inst_more,
                                 claim_more=claim_more,
-                                quotas_more=quotas_more)
+                                quotas_more=quotas_more,
+                                device_turns_more=turns_more)
                 return result
         if name == "cancel_task":
             result = s.coordinator_cancel_task(
@@ -7307,7 +7865,8 @@ def _coordinator_scope_union(s, agent_id, project_id):
 
 
 def _bound_snapshot(result, *, after_seq, task_offset, tasks_more,
-                    inst_more, claim_more, quotas_more):
+                    inst_more, claim_more, quotas_more,
+                    device_turns_more=False):
     """Bound one supervision_snapshot result in place (2cdb4ea2 r2).
 
     The endpoint's own contract, replacing the old blanket exemption
@@ -7325,6 +7884,8 @@ def _bound_snapshot(result, *, after_seq, task_offset, tasks_more,
     stubbed_fields - the same vocabulary as _bound_dict.
     """
     cols = ("tasks", "events", "instances", "claims", "quotas")
+    if "device_turns" in result:
+        cols = cols + ("device_turns",)
     totals = {k: len(result[k]) for k in cols}
     stubbed = []
     for k in cols:
@@ -7371,6 +7932,12 @@ def _bound_snapshot(result, *, after_seq, task_offset, tasks_more,
         result["next_quotas_after"] = (
             qu[-1]["agent_id"]
             if qu and (quotas_more or len(qu) < totals["quotas"]) else None)
+        if "device_turns" in result:
+            dt = result["device_turns"]
+            result["next_device_turns_after"] = (
+                f'{dt[-1]["device_id"]} {dt[-1]["agent_id"]}'
+                if dt and (device_turns_more
+                           or len(dt) < totals["device_turns"]) else None)
         if trimmed:
             result["truncated"] = True
             result["truncated_fields"] = {
@@ -7456,6 +8023,76 @@ def bounded_json(value, limit=None):
     if isinstance(value, str):
         return _dumps(_encoded_prefix(value, cap))
     return text
+
+
+HAND_TURN_REPORT_PATH = "/api/open/v1/hand/turn-reports"
+
+# AGY Hand (feat/hand-turn-report-20261202) posts the design 2.4 batch
+# plus a few fields the approved ingest contract does not store: trigger,
+# a sibling device object, full 2.3 objects inside reports[], and
+# turn.paused. Drop only that known surplus here. apply() still rejects
+# any other unknown field, and the stored overlay stays unchanged.
+_AGY_BATCH_EXTRA = frozenset({"trigger", "device"})
+_AGY_ITEM_EXTRA = frozenset({
+    "schema_version", "report_id", "reported_at", "sequence", "device",
+})
+_AGY_TURN_EXTRA = frozenset({"paused"})
+
+
+def project_hand_turn_report(body):
+    """Map a Hand POST body onto the envelope device_turn_report.apply accepts.
+
+    A body that is already a design 2.3 or 2.4 envelope is returned as-is,
+    except turn.paused, which is an overlay and not an authoritative field.
+    """
+    if not isinstance(body, dict):
+        return body
+    if "reports" in body or "device_summary" in body:
+        summary = body.get("device_summary")
+        device = body.get("device")
+        if isinstance(summary, dict) and isinstance(device, dict) \
+                and "agent_runtime_version" not in summary \
+                and device.get("agent_runtime_version") is not None:
+            summary = dict(summary)
+            summary["agent_runtime_version"] = device.get("agent_runtime_version")
+        out = {key: value for key, value in body.items()
+               if key not in _AGY_BATCH_EXTRA}
+        if summary is not body.get("device_summary"):
+            out["device_summary"] = summary
+        reports = out.get("reports")
+        if isinstance(reports, list):
+            out["reports"] = [_project_hand_item(item) for item in reports]
+        return out
+    return _strip_turn_paused(body)
+
+
+def _project_hand_item(item):
+    if not isinstance(item, dict):
+        return item
+    return _strip_turn_paused(
+        {key: value for key, value in item.items() if key not in _AGY_ITEM_EXTRA})
+
+
+def _strip_turn_paused(obj):
+    turn = obj.get("turn") if isinstance(obj, dict) else None
+    if not isinstance(turn, dict) or not any(key in turn for key in _AGY_TURN_EXTRA):
+        return obj
+    copied = dict(obj)
+    copied["turn"] = {key: value for key, value in turn.items()
+                      if key not in _AGY_TURN_EXTRA}
+    return copied
+
+
+def _hand_report_device_id(report):
+    if not isinstance(report, dict):
+        return None
+    summary = report.get("device_summary")
+    if isinstance(summary, dict) and isinstance(summary.get("device_id"), str):
+        return summary["device_id"].strip()
+    device = report.get("device")
+    if isinstance(device, dict) and isinstance(device.get("device_id"), str):
+        return device["device_id"].strip()
+    return None
 
 
 def _json_body(handler):
@@ -7888,7 +8525,9 @@ def make_handler(service, store, hub=None):
                                      "WS: GET /api/open/v1/seat "
                                      "(Bearer + Upgrade: websocket)\n"
                                      "WS: GET /api/open/v1/tasks/ws?task_id=... "
-                                     "(Bearer + Upgrade: websocket)\n")
+                                     "(Bearer + Upgrade: websocket)\n"
+                                     "Hand: POST /api/open/v1/hand/turn-reports "
+                                     "(Bearer device token)\n")
             else:
                 self._send_json(404, {"ok": False, "error": "not_found"})
 
@@ -8004,6 +8643,52 @@ def make_handler(service, store, hub=None):
                 raise V5Error(f"请求体超过 {MAX_BODY_BYTES} 字节", 413, "too_large")
             return self.rfile.read(length)
 
+        def _handle_hand_turn_report(self):
+            """POST /api/open/v1/hand/turn-reports.
+
+            Device-token auth, then the same apply path as
+            submit_device_turn_report. Error status, code, and message
+            stay on V5Error so the route and the tool reject the same way.
+            """
+            auth = self.headers.get("Authorization") or ""
+            token = auth[len("Bearer "):].strip() if auth.startswith("Bearer ") else ""
+            if not token:
+                self._send_json(401, {"ok": False, "error": "invalid_token",
+                                      "message": "需要先提供令牌"})
+                return
+            try:
+                agent = store.authenticate(token)
+            except V5Error as exc:
+                self._send_json(401, {"ok": False, "error": exc.code,
+                                      "message": exc.message})
+                return
+            wait = store.check_rate_limit(agent["id"])
+            if wait > 0:
+                self._send_json(429, {
+                    "ok": False, "error": "rate_limited",
+                    "message": f"调用太频繁，请 {wait} 秒后再试"})
+                return
+            try:
+                payload = _json_body(self)
+                if not isinstance(payload, dict):
+                    raise V5Error("请求体必须是 JSON 对象", 400, "bad_json")
+                report = project_hand_turn_report(payload)
+                header_device = (self.headers.get("X-Device-Id") or "").strip()
+                if header_device and _hand_report_device_id(report) != header_device:
+                    raise V5Error("X-Device-Id 与报告里的设备不一致", 403,
+                                  "device_not_owned")
+                idem = (self.headers.get("X-Idempotency-Key") or "").strip()
+                report_id = report.get("report_id") if isinstance(report, dict) else None
+                if idem and idem != report_id:
+                    raise V5Error("X-Idempotency-Key 与 report_id 不一致", 409,
+                                  "report_id_conflict")
+                result = store.submit_device_turn_report(agent["id"], report)
+            except V5Error as exc:
+                self._send_json(exc.http_status, {"ok": False, "error": exc.code,
+                                                  "message": exc.message})
+                return
+            self._send_json(200, result)
+
         def do_POST(self):
             path = urlparse(self.path).path
             if path.startswith(WEBHOOK_PATH_PREFIX) and "/" not in path[len(WEBHOOK_PATH_PREFIX):]:
@@ -8013,6 +8698,9 @@ def make_handler(service, store, hub=None):
                 return
             if path == "/api/open/v1/awm/simulated-round":
                 self._handle_awm_sim()
+                return
+            if path == HAND_TURN_REPORT_PATH:
+                self._handle_hand_turn_report()
                 return
             if path not in ("/api/open/v1/mcp", "/api/open/v1/a2a"):
                 self._send_json(404, {"ok": False, "error": "not_found"})
@@ -8133,7 +8821,15 @@ def main():
 
     adapter = PersistentPlatformAdapter(
         awm_dir, store, ticket_path, push_sender=_awm_push)
-    service = MCPService(store, hub, adapter=adapter)
+    from wake_assembly import build_wake_outbox, start_resident_pump
+
+    outbox = build_wake_outbox(store)
+    service = MCPService(store, hub, adapter=adapter, wake_outbox=outbox)
+    driver = None
+    try:
+        driver = start_resident_pump(outbox)
+    except Exception:
+        _log.exception("wake pump driver failed to start; serving without it")
     server = ThreadingHTTPServer((args.host, args.port), make_handler(service, store, hub))
     server.daemon_threads = True
     try:
@@ -8153,6 +8849,11 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        if driver is not None:
+            try:
+                driver.stop()
+            except Exception:
+                _log.exception("wake pump driver stop failed")
         adapter.close()
         store.close()
 

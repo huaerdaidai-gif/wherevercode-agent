@@ -206,6 +206,36 @@ class WebhookWakeAutofeedTests(unittest.TestCase):
         self.assertEqual(dispatched[0]["kind"], "mention")
         self.assertEqual(flaky.mention_calls[0][3], "manus")
 
+    def test_engine_rejection_is_recorded_and_retryable(self):
+        class RejectOnceEngine(FakeEngine):
+            def __init__(self):
+                super().__init__(registered=("manus",))
+                self.reject_once = True
+
+            def ingest_task(self, *, task):
+                self.task_calls.append(task)
+                if self.reject_once:
+                    self.reject_once = False
+                    return {"accepted": False, "error": "invalid payload"}
+                return {"accepted": True, "event_id": "ev-retried"}
+
+        engine = RejectOnceEngine()
+        retry_outbox = WebhookWakeOutbox(self.store, engine)
+        report = retry_outbox.wake_for_task(
+            {"task_id": "task-rejected", "assignee_id": "manus"})
+        self.assertEqual(report["state"], "rejected")
+        failed = self._wake_rows(target="manus", status="failed")
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(failed[0]["last_error"], "engine rejected the wake")
+        self.assertEqual(failed[0]["attempts"], 1)
+
+        retried = retry_outbox.retry_failed()
+        self.assertEqual(len(retried), 1)
+        self.assertEqual(retried[0]["state"], "dispatched")
+        done = self._wake_rows(target="manus", status="dispatched")
+        self.assertEqual(len(done), 1)
+        self.assertEqual(done[0]["engine_event_id"], "ev-retried")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
