@@ -10,8 +10,11 @@ if [ ! -d "$INSTALL_DIR" ]; then
     echo "upgrade: install directory does not exist: $INSTALL_DIR" >&2
     exit 1
 fi
-if [ "$PACKAGE_DIR" = "$INSTALL_DIR" ] || case "$INSTALL_DIR" in "$PACKAGE_DIR"/*) true ;; *) false ;; esac; then
-    echo "upgrade: run this script from an extracted release directory" >&2
+contains_path() {
+    case "$2" in "$1"/*) return 0 ;; *) return 1 ;; esac
+}
+if [ "$PACKAGE_DIR" = "$INSTALL_DIR" ] || contains_path "$PACKAGE_DIR" "$INSTALL_DIR" || contains_path "$INSTALL_DIR" "$PACKAGE_DIR"; then
+    echo "upgrade: package and install directories must not nest in either direction" >&2
     exit 1
 fi
 if [ ! -f "$CONFIG_FILE" ]; then

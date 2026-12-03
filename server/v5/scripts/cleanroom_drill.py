@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -72,6 +73,28 @@ def run(cmd, env, records, step, cwd=None, sensitive=()):
     })
     if proc.returncode != 0:
         raise DrillError(f"{step} failed with exit code {proc.returncode}")
+    return proc
+
+
+def run_expected_failure(cmd, env, records, step, cwd=None):
+    proc = subprocess.run(
+        cmd,
+        cwd=cwd,
+        env=env,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=120,
+    )
+    records.append({
+        "step": step,
+        "command": [scrub_paths(os.fspath(part)) for part in cmd],
+        "returncode": proc.returncode,
+        "stdout": sanitize(proc.stdout, ()),
+        "stderr": sanitize(proc.stderr, ()),
+    })
+    if proc.returncode == 0:
+        raise DrillError(f"{step} unexpectedly succeeded")
     return proc
 
 
@@ -222,6 +245,61 @@ def database_manifest(folder: Path):
     return manifest
 
 
+def restore_failure_preserves_targets(root: Path, records: list):
+    names = ["v5.db", "awm/arbiter.db", "awm/evidence.db", "awm/relay.db"]
+    data_dir = root / "data-restore-fail"
+    backup_dir = root / "backup-restore-fail"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    backup_dir.mkdir(parents=True, exist_ok=True)
+
+    for name in names:
+        target = data_dir / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(target) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS marker (id TEXT)")
+            db.execute("INSERT INTO marker VALUES (?)", (name,))
+        backup = backup_dir / name
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(target, backup)
+
+    # The third backup database is corrupt. Restore must fail before any
+    # live target database is deleted or replaced.
+    (backup_dir / names[2]).write_bytes(b"not a sqlite database")
+    before = database_manifest(data_dir)
+    env = make_env(root, root / "placeholder-install", data_dir)
+    run_expected_failure(
+        ["sh", os.fspath(PACKAGE_DIR / "scripts" / "restore.sh"), os.fspath(backup_dir)],
+        env, records, "restore-corrupt-third-preserves-targets", cwd=PACKAGE_DIR,
+    )
+    after = database_manifest(data_dir)
+    if before != after:
+        raise DrillError("restore failure modified the target databases")
+    for name in names:
+        with sqlite3.connect(data_dir / name) as db:
+            row = db.execute("SELECT id FROM marker").fetchone()
+            if row is None or row[0] != name:
+                raise DrillError(f"target database marker was lost: {name}")
+
+
+def nested_path_rejected(root: Path, records: list):
+    install_dir = root / "nested-install"
+    package_copy = install_dir / "package"
+    scripts_copy = package_copy / "scripts"
+    scripts_copy.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(PACKAGE_DIR / "scripts" / "install.sh", scripts_copy / "install.sh")
+    shutil.copyfile(PACKAGE_DIR / "scripts" / "upgrade.sh", scripts_copy / "upgrade.sh")
+
+    env = make_env(root, install_dir, root / "nested-data")
+    run_expected_failure(
+        ["sh", os.fspath(scripts_copy / "install.sh"), os.fspath(install_dir)],
+        env, records, "install-nested-package-in-install-rejected", cwd=PACKAGE_DIR,
+    )
+    run_expected_failure(
+        ["sh", os.fspath(scripts_copy / "upgrade.sh"), os.fspath(install_dir)],
+        env, records, "upgrade-nested-package-in-install-rejected", cwd=PACKAGE_DIR,
+    )
+
+
 def install_and_smoke(loop: int, root: Path, records: list, baseline_env: dict):
     install_dir = root / f"install-loop-{loop}"
     data_dir = root / f"data-loop-{loop}"
@@ -362,6 +440,8 @@ def main():
     results = []
     try:
         baseline_env = make_env(root, root / "placeholder-install", root / "placeholder-data")
+        restore_failure_preserves_targets(root, records)
+        nested_path_rejected(root, records)
         first = install_and_smoke(1, root, records, baseline_env)
 
         upgrade_cmd = ["sh", os.fspath(PACKAGE_DIR / "scripts" / "upgrade.sh"), first["install_dir"]]
