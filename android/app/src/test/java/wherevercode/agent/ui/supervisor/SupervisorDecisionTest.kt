@@ -236,6 +236,34 @@ class SupervisorDecisionTest {
         }
     }
 
+    @Test
+    fun `provider loadTaskDetail parses get_task envelope`() = runBlocking {
+        val fakeClient = object : PlatformHttpClient {
+            override fun postJson(url: String, bearerToken: String, bodyJson: String): String {
+                val req = JSONObject(bodyJson)
+                val toolName = req.getJSONObject("params").getString("name")
+                val payload = when (toolName) {
+                    "get_task" -> JSONObject(
+                        """{"task":{"task_id":"e298","title":"待裁定云端任务","state":"needs_decision","assignee_name":"AGY","version":9,"decision_reason":"rounds_exceeded"}}""",
+                    )
+                    else -> JSONObject("{}")
+                }
+                return wrapMcpOk(payload)
+            }
+        }
+        val transport = PlatformChannelMcpTransport(
+            tokenProvider = { "owner-test-token" },
+            httpClient = fakeClient,
+            endpoint = "https://example.invalid/api/open/v1/mcp",
+        )
+        val provider = PlatformSupervisorProvider(transport)
+        val detail = provider.loadTaskDetail("e298")
+        assertEquals("e298", detail?.id)
+        assertEquals(true, detail?.isNeedsDecision)
+        assertEquals(9, detail?.version)
+        assertEquals("已达最大返工轮次，等待机主决定", detail?.displayDecisionReason)
+    }
+
     private fun wrapMcpOk(payload: JSONObject): String {
         val text = payload.toString()
         return JSONObject()
