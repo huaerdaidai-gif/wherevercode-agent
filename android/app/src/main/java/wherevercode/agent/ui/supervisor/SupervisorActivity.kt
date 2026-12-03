@@ -36,7 +36,7 @@ class SupervisorActivity : ComponentActivity() {
             LocalPlatform.install(applicationContext)
             PlatformChannelMcpTransport(
                 tokenProvider = { LocalPlatform.LOCAL_TOKEN },
-                endpoint = LocalPlatform.LOCAL_ENDPOINT,
+                endpoint = PlatformAgent.mcpEndpoint(LocalPlatform.LOCAL_HOST),
             )
         } else {
             PlatformChannelMcpTransport(

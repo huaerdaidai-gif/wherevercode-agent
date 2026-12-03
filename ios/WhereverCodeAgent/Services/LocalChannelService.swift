@@ -1431,17 +1431,18 @@ public final class LocalChannelService {
         let roster = collectSupervisionRoster(visibleTasks: visibleTasks)
         let presenceMap = collectLocalLastActionAt()
 
+        func opt(_ value: Any?) -> Any { value ?? NSNull() }
         let quotas: [[String: Any]] = roster.map { aid, _ in
             var entry: [String: Any] = [
                 "agent_id": aid,
                 "quota": "unknown",
-                "last_action_at": presenceMap[aid] ?? NSNull(),
+                "last_action_at": opt(presenceMap[aid]),
                 "last_tool": NSNull(),
             ]
             if let report = store.statusReports[aid] {
                 entry["last_report"] = [
-                    "quota_text": report.quotaText ?? NSNull(),
-                    "quota_reset_at": report.quotaResetAt ?? NSNull(),
+                    "quota_text": opt(report.quotaText),
+                    "quota_reset_at": opt(report.quotaResetAt),
                     "reported_at": report.reportedAt,
                 ]
             } else {
@@ -1456,7 +1457,7 @@ public final class LocalChannelService {
                 "seq": ev.seq,
                 "task_id": ev.taskId,
                 "at": ev.at,
-                "who": ev.who ?? NSNull(),
+                "who": opt(ev.who),
                 "kind": ev.kind,
                 "text": ev.text,
             ]
@@ -1556,6 +1557,7 @@ public final class LocalChannelService {
             }
         }
 
+        func opt(_ value: Any?) -> Any { value ?? NSNull() }
         var cards: [[String: Any]] = []
         var stalledSeats = 0
 
@@ -1588,9 +1590,9 @@ public final class LocalChannelService {
                     "task_id": task.taskId,
                     "title": task.title,
                     "state": task.state,
-                    "claimed_at": claimedAt ?? NSNull(),
-                    "lease_expires_at": task.leaseUntil ?? NSNull(),
-                    "last_progress_at": lastProgressAt ?? NSNull(),
+                    "claimed_at": opt(claimedAt),
+                    "lease_expires_at": opt(task.leaseUntil),
+                    "last_progress_at": opt(lastProgressAt),
                     "version": task.version,
                     "updated_at": task.updatedAt,
                     "assignee_id": task.assigneeId,
@@ -1605,13 +1607,13 @@ public final class LocalChannelService {
                 "agent_id": seatId,
                 "name": seatName,
                 "presence": [
-                    "last_action_at": presenceMap[seatId] ?? NSNull(),
+                    "last_action_at": opt(presenceMap[seatId]),
                     "instances": [] as [[String: Any]],
                 ],
-                "current_task": currentTaskDict ?? NSNull(),
+                "current_task": opt(currentTaskDict),
                 "queued_count": queuedBySeat[seatId] ?? 0,
                 "stalled": stalled,
-                "seconds_since_progress": secondsSinceProgress ?? NSNull(),
+                "seconds_since_progress": opt(secondsSinceProgress),
                 "lease_expiring": leaseExpiring,
             ])
         }
