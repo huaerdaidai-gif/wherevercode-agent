@@ -1,0 +1,195 @@
+  self._audit_locked(
+                    "pump_stop", actor, None, None, "accepting=0", stamp)
+                self._commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return self.pump_status()
+
+    def resume_pump(self, *, actor: str = "operator", now: Optional[float] = None) -> dict:
+        """Allow leases again. Does not send by itself."""
+        actor = "operator" if actor == "operator" else _check_id(actor, "actor")
+        stamp = time.time() if now is None else float(now)
+        with self._lock:
+            self._begin()
+            try:
+                self._set_meta_locked("pump_stopped", "0")
+                if self._meta_locked("pump_phase", "idle") == "stopped":
+                    self._set_meta_locked("pump_phase", "idle")
+                self._audit_locked(
+                    "pump_resume", actor, None, None, "accepting=1", stamp)
+                self._commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return self.pump_status()
+
+    def recovery_report(self) -> dict:
+        """Counts after reopen. Does not POST and does not read another database."""
+        with self._lock:
+            queued = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM events WHERE state='queued'").fetchone()["n"]
+            unknown = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM events WHERE state='unknown'").fetchone()["n"]
+            leased = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM events WHERE state='leased'").fetchone()["n"]
+        return {
+            "queued": int(queued),
+            "unknown": int(unknown),
+            "leased": int(leased),
+            "recovered_unknown": self._recovered_unknown,
+            "pump": self.pump_status(),
+            "posted": False,
+            "platform_database": False,
+            "budget_is_verified_balance": False,
+        }
+
+    def pump(self, now: Optional[float] = None) -> list:
+        """Lease free slots and hand them to the transport.
+
+        A slot still inside its lease is not released. A lease that has
+        already ended with no signed receipt is released first, so the
+        same agent can take a new delivery. This does not resend.
+        """
+        stamp = time.time() if now is None else float(now)
+        with self._lock:
+            self._pumps_in_flight += 1
+        results = []
+        try:
+            with self._lock:
+                self._release_expired_slots_locked(stamp)
+                leased = self._lease_batch(stamp)
+            for item in leased:
+                agent = item["agent"]
+                if agent["transport"] == "webhook":
+                    attempt = self._transport.send(
+                        agent["webhook_url"], agent["secret"], item["event"], stamp,
+                        item.get("profile"))
+                else:
+                    sender = self._extra_transports[agent["transport"]]
+                    try:
+                        attempt = sender(item["event"], agent["webhook_url"])
+                        if not isinstance(attempt, dict):
+                            attempt = {"http_status": None, "error": "bad_attempt"}
+                    except Exception as exc:
+                        attempt = {"http_status": None, "error": type(exc).__name__}
+                try:
+                    recorded = self._record_transport(item["event"]["event_id"], attempt, stamp)
+                except Exception:
+                    recorded = {"event_id": item["event"]["event_id"],
+                                "state": "leased", "slot_held": True,
+                                "http_status": attempt.get("http_status"),
+                                "record_error": True}
+                results.append(recorded)
+            return results
+        finally:
+            self._finish_pump(stamp)
+
+    def sweep(self, now: Optional[float] = None) -> dict:
+        """Timeouts become unknown and stay held. An ended slot lease
+        with no signed receipt releases the slot. No resend."""
+        stamp = time.time() if now is None else float(now)
+        changed = []
+        released = []
+        with self._lock:
+            self._begin()
+            try:
+                released = self._release_expired_slots_locked(stamp, commit=False)
+                rows = self._conn.execute(
+                    "SELECT d.event_id, d.state, d.leased_at, d.transport_at, a.timeout_seconds "
+                    "FROM deliveries d JOIN agents a ON a.agent_id=d.agent_id "
+                    "WHERE d.state IN ('leased', 'transport_accepted')"
+                ).fetchall()
+                for row in rows:
+                    started = row["transport_at"] if row["state"] == "transport_accepted" else row["leased_at"]
+                    if started is None or stamp - float(started) < float(row["timeout_seconds"]):
+                        continue
+                    self._set_state_locked(
+                        row["event_id"], "unknown", stamp,
+                        detail="timeout", http_status=None, keep_http=True)
+                    self._audit_locked("timeout", "system", None, row["event_id"],
+                                       "unknown; slot held", stamp)
+                    changed.append(row["event_id"])
+                self._commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return {"unknown": changed, "released": released}
+
+    def accept_receipt(self, agent_id: str, body: bytes, timestamp: str,
+                       signature: str, now: Optional[float] = None) -> dict:
+        agent_id = _check_id(agent_id, "agent_id")
+        if not isinstance(body, (bytes, bytearray)) or len(body) > MAX_RECEIPT_BYTES:
+            raise WakeAuthError("receipt body invalid")
+        body = bytes(body)
+        stamp = time.time() if now is None else float(now)
+        with self._lock:
+            agent = self._conn.execute(
+                "SELECT secret, credits_mode, revoked FROM agents WHERE agent_id=?",
+                (agent_id,)).fetchone()
+            if agent is None:
+                raise WakeAuthError("unknown agent")
+            verify_webhook(agent["secret"], timestamp, body, signature, now=stamp)
+            try:
+                doc = json.loads(body.decode("utf-8"))
+            except (UnicodeError, json.JSONDecodeError) as exc:
+                raise WakeAuthError("receipt json invalid") from exc
+            if not isinstance(doc, dict):
+                raise WakeAuthError("receipt json invalid")
+            event_id = doc.get("event_id")
+            status = doc.get("status")
+            if not isinstance(event_id, str) or status not in ("completed", "not_started"):
+                raise WakeAuthError("receipt fields invalid")
+            result_ref = doc.get("result_ref")
+            if result_ref is not None and (not isinstance(result_ref, str) or len(result_ref) > 200):
+                raise WakeAuthError("result_ref invalid")
+            has_credits = "credits" in doc and doc.get("credits") is not None
+            credits = doc.get("credits") if has_credits else None
+            if has_credits and (not isinstance(credits, int) or isinstance(credits, bool)
+                                or credits < 0 or credits > 1_000_000_000):
+                raise WakeAuthError("credits invalid")
+            pending = None
+            duplicate = None
+            self._begin()
+            try:
+                event = self._conn.execute(
+                    "SELECT event_id, target_agent_id, state FROM events WHERE event_id=?",
+                    (event_id,)).fetchone()
+                if event is None or event["target_agent_id"] != agent_id:
+                    self._audit_locked("receipt_reject", agent_id, agent_id, None,
+                                       "event not owned", stamp)
+                    self._commit()
+                    pending = WakeAuthError("event not owned by this agent")
+                else:
+                    existing = self._conn.execute(
+                        "SELECT status FROM receipts WHERE event_id=?",
+                        (event_id,)).fetchone()
+                    if existing is not None:
+                        if existing["status"] != status:
+                            self._commit()
+                            pending = WakeStateError(
+                                "receipt conflicts with the stored receipt")
+                        else:
+                            self._commit()
+                            duplicate = {
+                                "event_id": event_id, "duplicate": True,
+                                "state": event["state"],
+                                "slot_held": event["state"] in HELD_STATES,
+                            }
+                    elif event["state"] not in ("leased", "transport_accepted", "unknown"):
+                        self._audit_locked("receipt_reject", agent_id, agent_id, event_id,
+                                           f"state={event['state']}", stamp)
+                        self._commit()
+                        pending = WakeStateError(
+                            f"event is {event['state']}; receipt refused")
+                    else:
+                        self._conn.execute(
+                            "INSERT INTO receipts (event_id, status, result_ref, credits,"
+                            " raw_has_credits, received_at) VALUES (?,?,?,?,?,?)",
+                            (event_id, status, result_ref,
+                             credits if agent["credits_mode"] == "metered" and has_credits else None,
+                             1 if has_credits else 0, stamp))
+                        if agent["credits_mode"] == "metered":
+                            if not has_credits:
+                                self._conn.execute(
+                                    "UPDATE agents SET credits_complete=0, updated_at=? "
