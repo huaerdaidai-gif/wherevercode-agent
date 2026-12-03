@@ -1,0 +1,212 @@
+,".join(scope_set),
+                         max_concurrency, max_calls, credits, credit_limit, armed, timeout,
+                         lease, stamp, agent_id))
+                    action = "reconfigure"
+                self._audit_locked(action, "operator", agent_id, None,
+                                   f"transport={transport} credits={credits}", stamp)
+                self._commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return self.quota(agent_id)
+
+    def register_transport(self, name: str, sender: Callable) -> None:
+        if name == "mcp":
+            raise WakeConfigError("MCP is not an active wake transport")
+        if name == "webhook":
+            raise WakeConfigError("webhook transport is built in")
+        if not isinstance(name, str) or not _ID_RE.fullmatch(name):
+            raise WakeConfigError("transport name invalid")
+        if not callable(sender):
+            raise WakeConfigError("transport sender must be callable")
+        self._extra_transports[name] = sender
+
+    def transport_capabilities(self) -> list:
+        """Catalog plus which names currently have a sender.
+
+        Does not lease, send, or change trigger authorization.
+        """
+        registered = set(self._extra_transports)
+        rows = []
+        known = set()
+        for spec in TRANSPORT_CAPABILITIES:
+            name = spec["name"]
+            known.add(name)
+            rows.append({
+                "name": name,
+                "family": spec["family"],
+                "built_in": spec["built_in"],
+                "summary": spec["summary"],
+                "registered": bool(spec["built_in"] or name in registered),
+                "live_default": False,
+            })
+        for name in sorted(registered - known):
+            rows.append({
+                "name": name,
+                "family": "custom",
+                "built_in": False,
+                "summary": "Adapter registered at runtime.",
+                "registered": True,
+                "live_default": False,
+            })
+        return rows
+
+    def revoke(self, agent_id: str, actor: str = "operator",
+               now: Optional[float] = None) -> dict:
+        agent_id = _check_id(agent_id, "agent_id")
+        actor = _check_id(actor, "actor") if actor != "operator" else actor
+        stamp = time.time() if now is None else float(now)
+        with self._lock:
+            self._begin()
+            try:
+                row = self._agent_locked(agent_id)
+                if row is None:
+                    raise WakeRouteError("unknown agent")
+                self._conn.execute(
+                    "UPDATE agents SET revoked=1, revoked_at=?, updated_at=? WHERE agent_id=?",
+                    (stamp, stamp, agent_id))
+                self._audit_locked("revoke", actor, agent_id, None,
+                                   "new wakes rejected; in-flight receipts still accepted", stamp)
+                self._commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return {"agent_id": agent_id, "revoked": True}
+
+    def authorize_trigger(self, agent_id: str, webhook_url: str, *,
+                          actor: str = "operator", now: Optional[float] = None) -> dict:
+        """Store a live trigger target. Does not POST."""
+        agent_id = _check_id(agent_id, "agent_id")
+        webhook_url = _check_webhook_url(webhook_url)
+        if _placeholder_host(webhook_url):
+            raise WakeConfigError("placeholder host is not a live trigger")
+        actor = actor if actor == "operator" else _check_id(actor, "actor")
+        stamp = time.time() if now is None else float(now)
+        with self._lock:
+            self._begin()
+            try:
+                row = self._agent_locked(agent_id)
+                if row is None:
+                    raise WakeRouteError("unknown agent")
+                if row["revoked"]:
+                    raise WakeStateError("revoked agent cannot be armed")
+                self._conn.execute(
+                    "UPDATE agents SET webhook_url=?, trigger_authorized=1, updated_at=? "
+                    "WHERE agent_id=?",
+                    (webhook_url, stamp, agent_id))
+                self._audit_locked(
+                    "authorize_trigger", actor, agent_id, None, "trigger_authorized=1", stamp)
+                self._commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return self.quota(agent_id)
+
+    def set_outbound_profile(self, agent_id: str, profile: dict,
+                             now: Optional[float] = None) -> dict:
+        """Store how this seat's webhook is shaped. Does not POST.
+
+        An opaque header value is kept in this wake database and is not
+        written into the audit line.
+        """
+        agent_id = _check_id(agent_id, "agent_id")
+        stamp = time.time() if now is None else float(now)
+        with self._lock:
+            self._begin()
+            try:
+                if self._agent_locked(agent_id) is None:
+                    raise WakeRouteError("unknown agent")
+                prior = self._read_profile_locked(agent_id)
+                clean = _clean_profile(profile, prior)
+                self._conn.execute(
+                    "INSERT INTO meta (k, v) VALUES (?, ?) "
+                    "ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                    (self._profile_key(agent_id), json.dumps(clean, sort_keys=True)))
+                self._audit_locked(
+                    "outbound_profile", "operator", agent_id, None,
+                    "payload={payload_mode} auth={auth_mode} structured={structured} "
+                    "rate={rate} daily={daily}".format(
+                        payload_mode=clean["payload_mode"],
+                        auth_mode=clean["auth_mode"],
+                        structured=int(clean["structured_mentions"]),
+                        rate=clean["rate_limit"],
+                        daily=clean["daily_budget"],
+                    ), stamp)
+                self._commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return self.outbound_status(agent_id)
+
+    def outbound_status(self, agent_id: str) -> dict:
+        agent_id = _check_id(agent_id, "agent_id")
+        with self._lock:
+            if self._agent_locked(agent_id) is None:
+                raise WakeRouteError("unknown agent")
+            view = _public_profile(self._read_profile_locked(agent_id))
+        view["agent_id"] = agent_id
+        return view
+
+    # -- ingest -----------------------------------------------------------
+
+    def ingest_task(self, *, task_id: str, target_agent_id: str, kind: str,
+                    source_agent_id: str = "system", round_no: int = 0,
+                    payload: Optional[dict] = None,
+                    effect_key: Optional[str] = None,
+                    now: Optional[float] = None) -> dict:
+        task_id = _check_id(task_id, "task_id")
+        target_agent_id = _check_id(target_agent_id, "target_agent_id")
+        if source_agent_id != "system":
+            source_agent_id = _check_id(source_agent_id, "source_agent_id")
+        if kind not in ("dispatch", "review", "rework"):
+            raise WakeRouteError("task kind must be dispatch, review, or rework")
+        body = _scrub_payload(payload)
+        if effect_key is not None:
+            if not isinstance(effect_key, str) or not _EFFECT_KEY_RE.fullmatch(effect_key):
+                raise WakeRouteError("effect_key invalid")
+            # Same key the AWM push sender uses, so the two planes cannot
+            # each start an execution for one effect.
+            idem = f"awm:{effect_key}:{target_agent_id}"
+            source_ref = f"effect:{effect_key}"
+            body.setdefault("effect_key", effect_key)
+        elif kind == "rework":
+            if not isinstance(round_no, int) or round_no < 1 or round_no > 99:
+                raise WakeRouteError("rework requires round_no 1..99")
+            idem = f"task:{task_id}:{target_agent_id}:rework:{round_no}"
+            source_ref = f"task:{task_id}:round:{round_no}"
+        else:
+            idem = f"task:{task_id}:{target_agent_id}:{kind}"
+            source_ref = f"task:{task_id}"
+        return self._enqueue(
+            idempotency_key=idem, kind=kind, target_agent_id=target_agent_id,
+            source_agent_id=source_agent_id, source_ref=source_ref,
+            payload=body, now=now)
+
+    def ingest_channel_message(self, *, message_id: str, channel_id: str,
+                               sender_id: str, text: str,
+                               source: Optional[str] = None,
+                               forward_of: Optional[str] = None,
+                               now: Optional[float] = None) -> list:
+        message_id = _check_id(message_id, "message_id")
+        channel_id = _check_id(channel_id, "channel_id")
+        sender_id = _check_id(sender_id, "sender_id")
+        stamp = time.time() if now is None else float(now)
+        if forward_of:
+            self._note("suppress_forward", sender_id, None,
+                       f"message={message_id}", stamp)
+            return [{"accepted": False, "reason": "suppressed_forward",
+                     "message_id": message_id}]
+        if isinstance(source, str) and source.startswith(SILENT_SOURCE_PREFIXES):
+            self._note("suppress_source", sender_id, None,
+                       f"message={message_id} source_prefix", stamp)
+            return [{"accepted": False, "reason": "suppressed_source",
+                     "message_id": message_id}]
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT agent_id FROM agents ORDER BY agent_id").fetchall()
+        mentioned = directed_mentions(text, [r["agent_id"] for r in rows])
+        if not mentioned:
+            return []
+        results = []
+        for agent_id in mentioned:
+        
