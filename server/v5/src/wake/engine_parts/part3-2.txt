@@ -1,0 +1,209 @@
+cutoff = now - window
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS n FROM deliveries WHERE agent_id=? AND leased_at IS NOT NULL "
+            "AND leased_at>?", (agent_id, cutoff)).fetchone()
+        return int(row["n"]) < limit
+
+    def _profile_ready_locked(self, agent, profile: dict, now: float) -> bool:
+        """Whitelist, opaque-header presence, and the rate window. No HTTP."""
+        agent_id = agent["agent_id"]
+        allow = profile.get("allowlist") or []
+        if allow and agent_id not in allow:
+            return False
+        if profile.get("payload_mode") == "minimal":
+            if profile.get("auth_mode") != "opaque_header":
+                return False
+            if not profile.get("header_name") or not profile.get("header_value"):
+                return False
+        if not self._rate_open_locked(agent_id, profile, now):
+            queued = self._conn.execute(
+                "SELECT event_id FROM events WHERE target_agent_id=? AND state='queued' LIMIT 1",
+                (agent_id,)).fetchone()
+            if queued is not None:
+                self._audit_locked(
+                    "rate_limited", "system", agent_id, queued["event_id"],
+                    "window held; not sent", now)
+            return False
+        if not self._budget_open_locked(agent_id, profile, now):
+            queued = self._conn.execute(
+                "SELECT event_id FROM events WHERE target_agent_id=? AND state='queued' LIMIT 1",
+                (agent_id,)).fetchone()
+            if queued is not None:
+                self._audit_locked(
+                    "rate_limited", "system", agent_id, queued["event_id"],
+                    "daily budget held; not sent", now)
+            return False
+        return True
+
+    def _credits_block_locked(self, agent) -> bool:
+        if agent["credits_mode"] != "metered" or not agent["credits_complete"]:
+            return False
+        if agent["credit_limit"] is None:
+            return False
+        return int(agent["credits_reported"]) >= int(agent["credit_limit"])
+
+    def _finish_pump(self, now: float) -> None:
+        try:
+            with self._lock:
+                self._pumps_in_flight = max(0, self._pumps_in_flight - 1)
+                if self._pumps_in_flight > 0:
+                    return
+                try:
+                    self._begin()
+                except sqlite3.Error:
+                    return
+                try:
+                    stopped = self._meta_locked("pump_stopped", "0") == "1"
+                    leased = self._conn.execute(
+                        "SELECT COUNT(*) AS n FROM deliveries WHERE state='leased'"
+                    ).fetchone()["n"]
+                    if leased:
+                        self._set_meta_locked("pump_phase", "running")
+                    else:
+                        self._set_meta_locked(
+                            "pump_phase", "stopped" if stopped else "idle")
+                    self._commit()
+                except Exception:
+                    try:
+                        self._conn.rollback()
+                    except sqlite3.Error:
+                        pass
+        except Exception:
+            return
+
+    def _meta_locked(self, key: str, default=None):
+        row = self._conn.execute(
+            "SELECT v FROM meta WHERE k=?", (key,)).fetchone()
+        if row is None:
+            return default
+        return row["v"]
+
+    def _set_meta_locked(self, key: str, value: str) -> None:
+        self._conn.execute(
+            "INSERT INTO meta (k, v) VALUES (?, ?) "
+            "ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+            (key, str(value)))
+
+    def _release_expired_slots_locked(self, stamp: float, commit: bool = True) -> list:
+        """Release held slots whose lease ended with no signed receipt.
+
+        The caller holds the engine lock. When commit is false, the caller
+        already has a transaction. Does not POST and does not requeue.
+        """
+        if commit:
+            self._begin()
+        released = []
+        try:
+            rows = self._conn.execute(
+                "SELECT d.event_id, d.agent_id, d.leased_at, d.transport_at, "
+                "a.slot_lease_seconds "
+                "FROM deliveries d JOIN agents a ON a.agent_id=d.agent_id "
+                "WHERE d.state IN ('leased', 'transport_accepted', 'unknown')"
+            ).fetchall()
+            for row in rows:
+                started = row["transport_at"] if row["transport_at"] is not None else row["leased_at"]
+                if started is None:
+                    continue
+                lease = float(row["slot_lease_seconds"])
+                if stamp - float(started) < lease:
+                    continue
+                receipt = self._conn.execute(
+                    "SELECT 1 AS n FROM receipts WHERE event_id=?",
+                    (row["event_id"],)).fetchone()
+                if receipt is not None:
+                    continue
+                self._set_state_locked(
+                    row["event_id"], "lease_expired", stamp,
+                    detail="no signed receipt", http_status=None, keep_http=True)
+                self._audit_locked(
+                    "slot_lease_release", "system", row["agent_id"], row["event_id"],
+                    "no signed receipt; slot released", stamp)
+                released.append(row["event_id"])
+            if commit:
+                self._commit()
+        except Exception:
+            if commit:
+                self._conn.rollback()
+            raise
+        return released
+
+    def _lease_batch(self, now: float) -> list:
+        leased = []
+        self._begin()
+        try:
+            if self._meta_locked("pump_stopped", "0") == "1":
+                self._commit()
+                return []
+            agents = self._conn.execute(
+                "SELECT * FROM agents WHERE revoked=0 ORDER BY agent_id").fetchall()
+            for agent in agents:
+                if not agent["trigger_authorized"] or not agent["webhook_url"]:
+                    continue
+                if _placeholder_host(agent["webhook_url"]):
+                    continue
+                profile = self._read_profile_locked(agent["agent_id"])
+                if not self._profile_ready_locked(agent, profile, now):
+                    continue
+                if agent["calls_started"] >= agent["max_calls"]:
+                    continue
+                if self._credits_block_locked(agent):
+                    continue
+                room = agent["max_concurrency"] - self._held_locked(agent["agent_id"])
+                if room < 1:
+                    continue
+                room = min(room, agent["max_calls"] - agent["calls_started"])
+                rows = self._conn.execute(
+                    "SELECT * FROM events WHERE target_agent_id=? AND state='queued' "
+                    "ORDER BY seq LIMIT ?", (agent["agent_id"], room)).fetchall()
+                for event in rows:
+                    if not self._rate_open_locked(agent["agent_id"], profile, now):
+                        self._audit_locked(
+                            "rate_limited", "system", agent["agent_id"], event["event_id"],
+                            "window held; not sent", now)
+                        break
+                    if not self._budget_open_locked(agent["agent_id"], profile, now):
+                        self._audit_locked(
+                            "rate_limited", "system", agent["agent_id"], event["event_id"],
+                            "daily budget held; not sent", now)
+                        break
+                    if event["kind"] == "dispatch" and profile.get("payload_mode") == "minimal":
+                        try:
+                            _minimal_body(dict(event))
+                        except (WakeError, json.JSONDecodeError) as exc:
+                            reason = (str(exc) or "minimal_payload_invalid")[:200]
+                            detail = f"minimal_payload_refused:{reason}"
+                            self._conn.execute(
+                                "UPDATE events SET state='rejected', updated_at=? "
+                                "WHERE event_id=? AND state='queued'",
+                                (now, event["event_id"]))
+                            self._audit_locked(
+                                "reject", "system", agent["agent_id"],
+                                event["event_id"], detail, now)
+                            continue
+                    self._conn.execute(
+                        "UPDATE events SET state='leased', updated_at=? WHERE event_id=? AND state='queued'",
+                        (now, event["event_id"]))
+                    self._conn.execute(
+                        "INSERT INTO deliveries (event_id, agent_id, state, attempt_count, leased_at)"
+                        " VALUES (?,?, 'leased', 1, ?)",
+                        (event["event_id"], agent["agent_id"], now))
+                    self._conn.execute(
+                        "UPDATE agents SET calls_started=calls_started+1, updated_at=? WHERE agent_id=?",
+                        (now, agent["agent_id"]))
+                    self._audit_locked("lease", "system", agent["agent_id"], event["event_id"],
+                                       "slot held before transport", now)
+                    fresh = self._conn.execute(
+                        "SELECT * FROM events WHERE event_id=?", (event["event_id"],)).fetchone()
+                    leased.append({"event": dict(fresh), "agent": dict(agent),
+                                   "profile": profile})
+            if leased:
+                generation = int(self._meta_locked("pump_generation", "0") or "0") + 1
+                self._set_meta_locked("pump_generation", str(generation))
+                self._set_meta_locked("pump_phase", "running")
+            self._commit()
+        except Exception:
+            self._conn.rollback()
+            raise
+        return leased
+
+    def _record_transport(s
