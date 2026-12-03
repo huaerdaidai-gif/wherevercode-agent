@@ -230,7 +230,8 @@ class TestSupervisionCard(ServerMixin, unittest.TestCase):
         self.assertIsNone(self._by_id(res)[self.idle_id]["current_task"])
 
         stalled_id = self._open(self.out_id, "outsider", "停摆")
-        self._times(stalled_id, progress_at=time.time() - 1000,
+        quiet_at = time.time() - 1000
+        self._times(stalled_id, progress_at=quiet_at, claim_at=quiet_at,
                     lease_until=time.time() + 100)
         _, is_error, res = self.client.tool_text(self.owner, "supervision_card", {})
         self.assertFalse(is_error, res)

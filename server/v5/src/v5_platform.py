@@ -112,6 +112,7 @@ from urllib.parse import parse_qs, urlparse
 from awm.webhook_wake_outbox import WebhookWakeOutbox
 from p4_dispatch import PersistentPlatformAdapter, TicketLookupError, effect_status
 import device_turn_report
+import supervision_stream
 from v5_oauth import MCP_RESOURCE, OAUTH_ISSUER, V5OAuth
 from v5_seats import SeatError, SeatRegistry
 
@@ -584,25 +585,63 @@ def _check_close_fence(row, expected_version, expected_commit_sha):
             409, "stale_commit")
 
 
-def supervision_stall_flags(now, claimed_at, last_progress_at, lease_until):
+def supervision_latest_at(now, *stamps):
+    """Latest activity stamp that is not after the snapshot clock.
+
+    A stamp later than ``now`` is ignored. Tests freeze ``now`` in the
+    past while wall-clock seat last-seen keeps moving; production clocks
+    stay aligned, so a genuine presence still counts.
+    """
+    latest = None
+    for stamp in stamps:
+        if stamp is None or stamp > now:
+            continue
+        if latest is None or stamp > latest:
+            latest = stamp
+    return latest
+
+
+def supervision_presence_last_seen(now, agent_last_seen, session_last_action,
+                                   instance_last_seens):
+    """席位在场 last-seen: seat row, session presence, or an instance."""
+    stamps = [agent_last_seen, session_last_action]
+    if instance_last_seens:
+        stamps.extend(instance_last_seens)
+    return supervision_latest_at(now, *stamps)
+
+
+def supervision_stall_flags(now, claimed_at, last_progress_at, lease_until,
+                            hand_activity_at=None, presence_last_seen=None):
     """Fact-only stall marks for one claimed task. No table access.
 
-    Clock is the latest progress event. With none, it starts at claimed_at.
-    stalled is strictly later than 900s. lease_expiring is strictly under
-    600s of lease remaining. A missing lease is not expiring.
+    ``seconds_since_progress`` stays the progress clock (claim time when
+    no progress event exists). The stall warning uses a wider activity
+    clock: the latest of claim time, progress, Hand turn activity, and
+    seat presence last-seen. stalled is strictly later than 900s.
+    Holding the claim is executing even when stalled; this function does
+    not clear that. lease_expiring is strictly under 600s of lease
+    remaining. A missing lease is not expiring.
     """
-    anchor = last_progress_at if last_progress_at is not None else claimed_at
-    if anchor is None:
+    progress_anchor = last_progress_at if last_progress_at is not None else claimed_at
+    if progress_anchor is None or progress_anchor > now:
         seconds = None
+    else:
+        seconds = now - progress_anchor
+    last_activity_at = supervision_latest_at(
+        now, claimed_at, last_progress_at, hand_activity_at, presence_last_seen)
+    if last_activity_at is None:
+        since_activity = None
         stalled = False
     else:
-        seconds = now - anchor
-        stalled = seconds > SUPERVISION_STALL_SECONDS
+        since_activity = now - last_activity_at
+        stalled = since_activity > SUPERVISION_STALL_SECONDS
     if lease_until is None:
         lease_expiring = False
     else:
         lease_expiring = (lease_until - now) < SUPERVISION_LEASE_EXPIRING_SECONDS
     return {"stalled": stalled, "seconds_since_progress": seconds,
+            "seconds_since_activity": since_activity,
+            "last_activity_at": last_activity_at,
             "lease_expiring": lease_expiring}
 
 
@@ -2275,6 +2314,26 @@ class Store:
             for cid in channels:
                 members.update(self.channel_member_ids(cid))
             return sorted(channels), sorted(members)
+
+    def project_roster_ids(self, project_id):
+        """Agent ids with a stake in one project: parties of its tasks
+        (assignee, claimant, reviewer) plus members of the channels
+        those tasks live in. Empty for a project with no tasks."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT assignee_id, claimed_by_id, reviewer_id, channel_id"
+                " FROM tasks WHERE project_id=?", (project_id,)).fetchall()
+        ids = set()
+        channels = set()
+        for r in rows:
+            for key in ("assignee_id", "claimed_by_id", "reviewer_id"):
+                if r[key]:
+                    ids.add(r[key])
+            if r["channel_id"]:
+                channels.add(r["channel_id"])
+        for cid in channels:
+            ids.update(self.channel_member_ids(cid))
+        return ids
 
     def coordinator_scope_channels(self, agent_id, visible_tasks,
                                    project_id=None):
@@ -4498,9 +4557,13 @@ class Store:
 
         One card per given agent row. The roster is the bound. A seat with
         several claimed tasks exposes only the latest claim (claim-event
-        time, then updated_at, then task_id). No progress event: the stall
-        clock starts at the claim event, else the task row's updated_at.
-        Instance fields are the stored seat_instances columns, not a
+        time, then updated_at, then task_id). Holding that claimed task is
+        executing, with or without a progress event. Activity time is the
+        latest of the claim, the progress event, the Hand turn report, and
+        seat presence last-seen. Stall is a warning on that executing seat
+        after 900s with none of those, and does not clear executing.
+        A task that has returned to the queue is not executing and not
+        stalled. Instance fields are the stored seat_instances columns, not a
         recomputed online state. task_visible, when set, drops tasks the
         caller must not see (coordinator grants) before the card is built.
         """
@@ -4510,14 +4573,12 @@ class Store:
         empty = {"as_of": now, "bound": "visible_seats", "seat_count": 0,
                  "stall_after_seconds": SUPERVISION_STALL_SECONDS,
                  "lease_expiring_within_seconds": SUPERVISION_LEASE_EXPIRING_SECONDS,
+                 "executing_count": 0, "stalled_count": 0,
                  "cards": [], "device_groups": []}
         if not ids:
             return empty
         marks = ",".join("?" for _ in ids)
         with self._lock:
-            presence_rows = self._conn.execute(
-                "SELECT agent_id, last_action_at FROM seat_session_presence"
-                " WHERE agent_id IN (%s)" % marks, tuple(ids)).fetchall()
             inst_rows = self._conn.execute(
                 "SELECT agent_id, instance_id, state, healthy, accepting,"
                 " last_seen FROM seat_instances WHERE agent_id IN (%s)"
@@ -4545,7 +4606,8 @@ class Store:
                     tuple(task_ids)).fetchall()
             for ev in evs:
                 event_at[(ev["task_id"], ev["kind"])] = ev["at"]
-        presence = {r["agent_id"]: r["last_action_at"] for r in presence_rows}
+        presence = {aid: p["last_action_at"] for aid, p in
+                    self.session_presence_map(ids).items()}
         instances = {}
         for r in inst_rows:
             instances.setdefault(r["agent_id"], []).append({
@@ -4572,18 +4634,37 @@ class Store:
             prev = chosen.get(seat)
             if prev is None or rank > prev[0]:
                 chosen[seat] = (rank, r, claimed_at)
+        with self._lock:
+            turns, device_groups = device_turn_report.card_overlay(
+                self._conn, ids, now, PRESENCE_ONLINE_SECONDS)
         cards = []
+        executing_count = 0
+        stalled_count = 0
+        idle_flags = {"stalled": False, "seconds_since_progress": None,
+                      "seconds_since_activity": None, "last_activity_at": None,
+                      "lease_expiring": False}
         for agent_row in rows:
             aid = agent_row["id"]
+            seat_instances = instances.get(aid, [])
             current = None
-            flags = {"stalled": False, "seconds_since_progress": None,
-                     "lease_expiring": False}
+            flags = idle_flags
+            executing = False
             picked = chosen.get(aid)
             if picked is not None:
                 _, task, claimed_at = picked
                 last_progress_at = event_at.get((task["task_id"], "progress"))
+                hand = turns.get(aid) or {}
+                presence_at = supervision_presence_last_seen(
+                    now, agent_row.get("last_seen"), presence.get(aid),
+                    [item.get("last_seen") for item in seat_instances])
                 flags = supervision_stall_flags(
-                    now, claimed_at, last_progress_at, task["lease_until"])
+                    now, claimed_at, last_progress_at, task["lease_until"],
+                    hand_activity_at=hand.get("last_activity_at"),
+                    presence_last_seen=presence_at)
+                executing = True
+                executing_count += 1
+                if flags["stalled"]:
+                    stalled_count += 1
                 current = {
                     "task_id": task["task_id"],
                     "title": task["title"],
@@ -4597,25 +4678,38 @@ class Store:
                 "name": agent_row.get("name") or aid,
                 "presence": {
                     "last_action_at": presence.get(aid),
-                    "instances": instances.get(aid, []),
+                    "instances": seat_instances,
                 },
                 "current_task": current,
                 "queued_count": queued.get(aid, 0),
+                "executing": executing,
                 "stalled": flags["stalled"],
                 "seconds_since_progress": flags["seconds_since_progress"],
+                "seconds_since_activity": flags["seconds_since_activity"],
+                "last_activity_at": flags["last_activity_at"],
                 "lease_expiring": flags["lease_expiring"],
+                "turn": turns.get(aid) or device_turn_report._empty_turn(),
             })
-        with self._lock:
-            turns, device_groups = device_turn_report.card_overlay(
-                self._conn, ids, now, PRESENCE_ONLINE_SECONDS)
-        for card in cards:
-            card["turn"] = turns.get(card["agent_id"]) or device_turn_report._empty_turn()
         return {"as_of": now, "bound": "visible_seats",
                 "seat_count": len(cards),
                 "stall_after_seconds": SUPERVISION_STALL_SECONDS,
                 "lease_expiring_within_seconds": SUPERVISION_LEASE_EXPIRING_SECONDS,
+                "executing_count": executing_count,
+                "stalled_count": stalled_count,
                 "cards": cards,
                 "device_groups": device_groups}
+
+    def supervision_activity_counts(self, agent_rows, now=None, task_visible=None):
+        """Executing and stall totals for one roster. Same clock as the cards.
+
+        Counts are the whole roster, not one snapshot page. A queued seat
+        is neither executing nor stalled.
+        """
+        cards = self.supervision_cards(
+            agent_rows, now=now, task_visible=task_visible)
+        return {"stall_after_seconds": cards["stall_after_seconds"],
+                "executing_count": cards["executing_count"],
+                "stalled_count": cards["stalled_count"]}
 
     def submit_device_turn_report(self, reporter_id, report, now=None):
         """Persist one device turn report. Does not write tasks.
@@ -6037,7 +6131,10 @@ OWNER_TOOL_DEFS = [
     {"name": "supervision_snapshot",
      "description": "（项目负责人专用）监督聚合只读：任务、事件增量（after_seq 游标、"
                     "有界分页）、席位实例、消息认领聚合、额度（自报，未报为 unknown），"
-                    "以及按设备+Agent 分行的轮次覆盖层 device_turns（不跨 Agent 平均进度）。",
+                    "以及按设备+Agent 分行的轮次覆盖层 device_turns（不跨 Agent 平均进度）。"
+                    "activity 是全量活动汇总（不是本页）：持有 claimed 任务即执行中；"
+                    "停摆只计超过 900 秒没有任何活动（领单、进度、Hand 轮次、席位在场）"
+                    "的执行中席位，不代替执行状态。",
      "inputSchema": _schema({
          "after_seq": _integer("事件增量游标：只返回 seq 大于此值的事件（默认 0，须为 0..2^63-1 的整数）"),
          "limit": _integer("事件最多返回多少条（默认 100，最多 200）"),
@@ -6049,8 +6146,12 @@ OWNER_TOOL_DEFS = [
          "project_id": _string("只看某个项目（可选）", 120)})},
     {"name": "supervision_card",
      "description": "（项目负责人专用）监督卡只读：按席位给出在场 last_action_at、"
-                    "已登记实例的库存状态、当前 claimed 任务、排队数，"
-                    "以及停摆（距最后进度超过 900 秒）和租约剩余不足 600 秒。"
+                    "已登记实例的库存状态、当前 claimed 任务、排队数。"
+                    "持有 claimed 任务即为执行中（executing），不以进度文本为条件。"
+                    "活动时刻取领单、最近进度、Hand 轮次回报、席位在场 last-seen 中最新者。"
+                    "停摆（stalled）只在持有 claimed 且距该活动超过 900 秒时出现，"
+                    "是执行中席位上的警告，不取消 executing。"
+                    "租约回到队列后既不是执行中也不是停摆。租约剩余不足 600 秒另计。"
                     "turn 是设备回报的展示覆盖层（轮次、阶段、可核验步骤进度），"
                     "device_groups 按设备列出各 Agent，不跨 Agent 平均进度。"
                     "不改任何数据，也不重算席位在线判定，也不回写任务状态。一张卡一个可见席位。",
@@ -6180,7 +6281,9 @@ COORDINATOR_TOOL_DEFS = [
      "description": "（coordinator 专用，受授权限制）监督聚合只读：授权范围内的任务、"
                     "事件增量（after_seq 游标、有界分页）、席位实例、消息认领聚合、"
                     "额度（自报，未报为 unknown），以及按设备+Agent 分行的轮次覆盖层"
-                    "device_turns（不跨 Agent 平均进度）。",
+                    "device_turns（不跨 Agent 平均进度）。"
+                    "activity 是授权范围内的全量活动汇总：持有 claimed 即执行中；"
+                    "停摆只计超过 900 秒无领单/进度/Hand 轮次/在场活动的执行中席位。",
      "inputSchema": _schema({
          "after_seq": _integer("事件增量游标：只返回 seq 大于此值的事件（默认 0，须为 0..2^63-1 的整数）"),
          "limit": _integer("事件最多返回多少条（默认 100，最多 200）"),
@@ -6193,9 +6296,12 @@ COORDINATOR_TOOL_DEFS = [
     {"name": "supervision_card",
      "description": "（coordinator 专用，受授权限制）监督卡只读：按授权范围内的席位给出"
                     "在场 last_action_at、已登记实例的库存状态、当前 claimed 任务、"
-                    "排队数，以及停摆（距最后进度超过 900 秒）和租约剩余不足 600 秒。"
-                    "turn 是设备回报的展示覆盖层；device_groups 按设备列出各 Agent，"
-                    "不跨 Agent 平均进度。不改任何数据，也不回写任务状态。一张卡一个可见席位。",
+                    "排队数。持有 claimed 即为执行中；活动时刻取领单、最近进度、"
+                    "Hand 轮次回报、席位在场 last-seen 的最新者。停摆只在超过 900 秒"
+                    "无上述活动时作为警告，不取消执行中。租约回到队列后不计。"
+                    "租约剩余不足 600 秒另计。turn 是设备回报的展示覆盖层；"
+                    "device_groups 按设备列出各 Agent，不跨 Agent 平均进度。"
+                    "不改任何数据，也不回写任务状态。一张卡一个可见席位。",
      "inputSchema": _schema({})},
     {"name": "request_rework",
      "description": "（coordinator 专用，受授权限制）对授权项目内的任务请求返工。"
@@ -7351,13 +7457,43 @@ class MCPService:
                     turn_filter, after=device_turns_after, limit=201)
                 turns_more = len(turn_rows) > 200
                 turn_rows = turn_rows[:200]
+                if not authorized:
+                    activity_rows = []
+                    activity_visible = None
+                elif "owner" in agent["scopes"]:
+                    activity_rows = s.list_agents()
+                    if wanted is None:
+                        activity_visible = None
+                    else:
+                        def activity_visible(task, project=wanted):
+                            return task.get("project_id") == project
+                else:
+                    scope_tasks = s.coordinator_visible_tasks(
+                        agent_id, wanted)
+                    scope_chans = s.coordinator_scope_channels(
+                        agent_id, scope_tasks, project_id=wanted)
+                    member_ids = {agent_id}
+                    for cid in scope_chans:
+                        member_ids.update(s.channel_member_ids(cid))
+                    for scope_task in scope_tasks:
+                        member_ids.add(scope_task["assignee_id"])
+                        if scope_task.get("reviewer_id"):
+                            member_ids.add(scope_task["reviewer_id"])
+                    activity_rows = [row for row in s.list_agents()
+                                     if row["id"] in member_ids]
+
+                    def activity_visible(task, caller=agent_id):
+                        return s.coordinator_task_visible(caller, task)
+                activity = s.supervision_activity_counts(
+                    activity_rows, task_visible=activity_visible)
                 result = {"authorized": authorized,
                           "tasks": [owner_view(t, s) for t in task_rows],
                           "events": events,
                           "next_after_seq": raw_last_seq,
                           "instances": inst_rows, "claims": claim_rows,
                           "quotas": quotas,
-                          "device_turns": turn_rows}
+                          "device_turns": turn_rows,
+                          "activity": activity}
                 _bound_snapshot(result, after_seq=after_seq,
                                 task_offset=task_offset,
                                 tasks_more=tasks_more,
@@ -8515,6 +8651,9 @@ def make_handler(service, store, hub=None):
                     self._send_json(400, {"ok": False, "error": "task_id_required"})
                     return
                 self._handle_task_ws(task_id)
+            elif path == supervision_stream.PATH:
+                # Read-only side path. Push failures stay in this handler.
+                supervision_stream.handle_get(self, service, store, parsed)
             elif path == "/":
                 self._send_text(200, f"{SERVER_NAME} {VERSION} — V5 platform endpoint\n"
                                      "MCP: POST /api/open/v1/mcp\n"
@@ -8526,6 +8665,8 @@ def make_handler(service, store, hub=None):
                                      "(Bearer + Upgrade: websocket)\n"
                                      "WS: GET /api/open/v1/tasks/ws?task_id=... "
                                      "(Bearer + Upgrade: websocket)\n"
+                                     "SSE: GET /api/open/v1/supervision/events "
+                                     "(Bearer owner or coordinator)\n"
                                      "Hand: POST /api/open/v1/hand/turn-reports "
                                      "(Bearer device token)\n")
             else:
