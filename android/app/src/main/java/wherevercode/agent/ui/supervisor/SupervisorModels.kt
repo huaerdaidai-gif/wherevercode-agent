@@ -183,6 +183,28 @@ object SupervisorSeatJson {
         }
     }
 
+    fun parseSummary(root: JSONObject): SupervisorSummary? {
+        val obj = root.optJSONObject("summary") ?: return null
+        return SupervisorSummary(
+            totalSeats = firstInt(obj, listOf("total_seats")),
+            workingTasks = firstInt(obj, listOf("working_tasks")),
+            reviewingTasks = firstInt(obj, listOf("reviewing_tasks")),
+            needsDecisionTasks = firstInt(obj, listOf("needs_decision_tasks")),
+            queuedTasks = firstInt(obj, listOf("queued_tasks")),
+            stalledSeats = firstInt(obj, listOf("stalled_seats")),
+        )
+    }
+
+    fun parseSourceMode(root: JSONObject, fallbackLocal: Boolean = false): SupervisorSourceMode {
+        val source = firstString(root, listOf("source")).lowercase()
+        return when {
+            source == "local" -> SupervisorSourceMode.LOCAL
+            source.isNotBlank() -> SupervisorSourceMode.PLATFORM
+            fallbackLocal -> SupervisorSourceMode.LOCAL
+            else -> SupervisorSourceMode.PLATFORM
+        }
+    }
+
     private fun nullableBoolean(obj: JSONObject, key: String): Boolean? =
         obj.optBoolean(key).takeIf { obj.has(key) && !obj.isNull(key) }
 
@@ -359,10 +381,17 @@ data class SupervisorSummary(
     val stalledSeats: Int = 0,
 )
 
+/** 监督数据源模式：如实区分平台连接（云端/自托管/局域网平台）与纯本地模式。 */
+enum class SupervisorSourceMode(val label: String) {
+    PLATFORM("平台连接"),
+    LOCAL("本地模式 · 仅本机任务库（未连平台）"),
+}
+
 data class SupervisorSnapshot(
     val seats: List<SupervisorSeat>,
     val summary: SupervisorSummary,
     val deviceGroups: List<SupervisorDeviceGroup> = emptyList(),
+    val sourceMode: SupervisorSourceMode = SupervisorSourceMode.PLATFORM,
 )
 
 /** 席位详情页的任务轨迹点；合成点（无事件流时由任务字段生成）会标明。 */

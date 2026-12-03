@@ -12,6 +12,7 @@ import wherevercode.agent.core.agent.PlatformChannelMcpTransport
 class PlatformSupervisorProvider(
     private val transport: PlatformChannelMcpTransport,
     private val preferredChannelId: String = "",
+    private val isLocalSource: Boolean = false,
 ) : SupervisorDataProvider {
 
     @Volatile
@@ -32,17 +33,20 @@ class PlatformSupervisorProvider(
         val deviceGroups = SupervisorSeatJson.parseDeviceGroups(result)
 
         val now = System.currentTimeMillis() / 1000.0
+        val parsedSummary = SupervisorSeatJson.parseSummary(result) ?: SupervisorSummary(
+            totalSeats = seats.size,
+            workingTasks = seats.count { it.currentTask?.status == "claimed" || it.displayTurnState == "running" },
+            reviewingTasks = seats.count { it.currentTask?.status == "reviewing" || it.displayTurnState == "reviewing" },
+            needsDecisionTasks = seats.count { it.currentTask?.status == "needs_decision" },
+            queuedTasks = seats.sumOf { it.queuedCount },
+            stalledSeats = seats.count { it.isStalled(now) },
+        )
+        val sourceMode = SupervisorSeatJson.parseSourceMode(result, fallbackLocal = isLocalSource)
         SupervisorSnapshot(
             seats = seats,
             deviceGroups = deviceGroups,
-            summary = SupervisorSummary(
-                totalSeats = seats.size,
-                workingTasks = seats.count { it.currentTask?.status == "claimed" || it.displayTurnState == "running" },
-                reviewingTasks = seats.count { it.currentTask?.status == "reviewing" || it.displayTurnState == "reviewing" },
-                needsDecisionTasks = seats.count { it.currentTask?.status == "needs_decision" },
-                queuedTasks = seats.sumOf { it.queuedCount },
-                stalledSeats = seats.count { it.isStalled(now) },
-            ),
+            summary = parsedSummary,
+            sourceMode = sourceMode,
         )
     }
 

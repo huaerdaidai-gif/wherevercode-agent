@@ -39,6 +39,7 @@ public final class SupervisorDashboardViewModel: ObservableObject {
     public var seats: [SupervisorSeat] { snapshot?.seats ?? [] }
     public var deviceGroups: [SupervisorDeviceGroup] { snapshot?.deviceGroups ?? [] }
     public var summary: SupervisorSummary { snapshot?.summary ?? .empty }
+    public var sourceMode: SupervisorSourceMode { snapshot?.sourceMode ?? .platform }
 
     public var filteredSeats: [SupervisorSeat] {
         SupervisorSeat.sortedForBoard(seats.filter { filter.includes($0.displayState) })
@@ -111,6 +112,13 @@ public struct SupervisorDashboardView: View {
             }
 
             if viewModel.snapshot != nil {
+                if viewModel.sourceMode == .local {
+                    Section {
+                        Text(viewModel.sourceMode.label)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Color(red: 0.69, green: 0.38, blue: 0.0))
+                    }
+                }
                 Section {
                     SupervisorSummaryView(summary: viewModel.summary)
                         .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
@@ -443,10 +451,12 @@ public struct SupervisorSeatDetailView: View {
 public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecked Sendable {
     private let client: McpClient
     private let channelID: String
+    private let isLocalSource: Bool
 
-    public init(client: McpClient, channelID: String) {
+    public init(client: McpClient, channelID: String, isLocalSource: Bool = false) {
         self.client = client
         self.channelID = channelID
+        self.isLocalSource = isLocalSource
     }
 
     public func loadSnapshot() async throws -> SupervisorSnapshot {
@@ -454,14 +464,15 @@ public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecke
         let seats = SupervisorSeat.list(from: cardResult)
         let deviceGroups = SupervisorSeat.deviceGroups(from: cardResult)
 
-        let summary = SupervisorSummary(
+        let summary = SupervisorSummary.from(dict: cardResult) ?? SupervisorSummary(
             totalSeats: seats.count,
             workingTasks: seats.filter { $0.currentTask?.status == "claimed" || $0.displayTurnState == "running" }.count,
             reviewingTasks: seats.filter { $0.currentTask?.status == "reviewing" || $0.displayTurnState == "reviewing" }.count,
             needsDecisionTasks: seats.filter { $0.currentTask?.status == "needs_decision" }.count,
             queuedTasks: seats.reduce(0) { $0 + $1.queuedCount },
             stalledSeats: seats.filter { $0.stalled }.count)
-        return SupervisorSnapshot(seats: seats, summary: summary, deviceGroups: deviceGroups)
+        let sourceMode = SupervisorSourceMode.from(dict: cardResult, fallbackLocal: isLocalSource)
+        return SupervisorSnapshot(seats: seats, summary: summary, deviceGroups: deviceGroups, sourceMode: sourceMode)
     }
 
     public func loadTaskEvents(taskID: String) async throws -> [SupervisorTaskEvent] {
@@ -551,7 +562,11 @@ public struct SupervisorScreen: View {
         self.onNavigateRoute = onNavigateRoute
         let provider: SupervisorDataProvider
         if let client = appState.makeChannelMcpClient() {
-            provider = PlatformSupervisorProvider(client: client, channelID: appState.settings.channelID)
+            provider = PlatformSupervisorProvider(
+                client: client,
+                channelID: appState.settings.channelID,
+                isLocalSource: appState.channelUsesLocalPlatform
+            )
         } else {
             provider = UnconfiguredSupervisorProvider()
         }

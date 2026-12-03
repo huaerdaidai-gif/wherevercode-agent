@@ -60,6 +60,7 @@ data class SupervisorUiState(
     val seats: List<SupervisorSeat> = emptyList(),
     val deviceGroups: List<SupervisorDeviceGroup> = emptyList(),
     val summary: SupervisorSummary = SupervisorSummary(),
+    val sourceMode: SupervisorSourceMode = SupervisorSourceMode.PLATFORM,
     val errorText: String? = null,
     val isLoading: Boolean = false,
 )
@@ -110,7 +111,12 @@ fun SupervisorRoot(
             state = state.copy(isLoading = true)
             state = try {
                 val snapshot = provider.loadSnapshot()
-                SupervisorUiState(seats = snapshot.seats, deviceGroups = snapshot.deviceGroups, summary = snapshot.summary)
+                SupervisorUiState(
+                    seats = snapshot.seats,
+                    deviceGroups = snapshot.deviceGroups,
+                    summary = snapshot.summary,
+                    sourceMode = snapshot.sourceMode,
+                )
             } catch (e: Exception) {
                 SupervisorUiState(errorText = e.message ?: "取数失败")
             }
@@ -163,7 +169,17 @@ fun SupervisorDashboardScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("席位监督", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("席位监督", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                if (state.sourceMode == SupervisorSourceMode.LOCAL) {
+                    Text(
+                        state.sourceMode.label,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFFB06000),
+                    )
+                }
+            }
             Button(onClick = onRefresh) { Text("刷新") }
         }
 
