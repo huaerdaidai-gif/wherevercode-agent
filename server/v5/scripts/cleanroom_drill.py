@@ -24,7 +24,6 @@ import urllib.request
 from pathlib import Path
 
 PACKAGE_DIR = Path(__file__).resolve().parent.parent
-SOURCE_SRC = PACKAGE_DIR / "src"
 
 
 class DrillError(RuntimeError):
@@ -43,11 +42,15 @@ def fingerprint(secret: str) -> str:
     return hashlib.sha256(secret.encode("utf-8")).hexdigest()[:12]
 
 
+def scrub_paths(text: str) -> str:
+    return text.replace(os.fspath(PACKAGE_DIR), "<package>")
+
+
 def sanitize(text: str, secrets) -> str:
     for secret in secrets:
         if secret:
             text = text.replace(secret, f"token:{fingerprint(secret)}")
-    return text
+    return scrub_paths(text)
 
 
 def run(cmd, env, records, step, cwd=None, sensitive=()):
@@ -62,7 +65,7 @@ def run(cmd, env, records, step, cwd=None, sensitive=()):
     )
     records.append({
         "step": step,
-        "command": [os.fspath(part) for part in cmd],
+        "command": [scrub_paths(os.fspath(part)) for part in cmd],
         "returncode": proc.returncode,
         "stdout": sanitize(proc.stdout, sensitive),
         "stderr": sanitize(proc.stderr, sensitive),
