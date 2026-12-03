@@ -1,0 +1,207 @@
+ None,
+                 slot_lease_seconds: float = DEFAULT_SLOT_LEASE_SECONDS):
+        _refuse_platform_db(path)
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, mode=0o700, exist_ok=True)
+        self._path = path
+        self._timeout = float(timeout_seconds)
+        self._slot_lease = float(slot_lease_seconds)
+        if self._slot_lease <= 0:
+            raise WakeConfigError("slot_lease_seconds invalid")
+        self._transport = transport or WebhookTransport()
+        self._extra_transports = {}
+        self._lock = threading.RLock()
+        self._pumps_in_flight = 0
+        self._recovered_unknown = 0
+        self._conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA synchronous=FULL")
+        self._conn.execute("PRAGMA foreign_keys=ON")
+        self._migrate()
+        self._recover(time.time() if now is None else float(now))
+
+    # -- durability -------------------------------------------------------
+
+    def _fsync(self) -> None:
+        for suffix in ("", "-wal"):
+            try:
+                fd = os.open(self._path + suffix, os.O_RDWR)
+            except OSError:
+                continue
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+
+    def _begin(self) -> None:
+        self._conn.execute("BEGIN IMMEDIATE")
+
+    def _commit(self) -> None:
+        try:
+            self._conn.commit()
+        except sqlite3.Error:
+            self._conn.rollback()
+            raise
+        self._fsync()
+
+    def _migrate(self) -> None:
+        self._begin()
+        try:
+            self._conn.executescript(_SCHEMA)
+            row = self._conn.execute("SELECT v FROM meta WHERE k='schema'").fetchone()
+            if row is None:
+                self._conn.execute(
+                    "INSERT INTO meta (k, v) VALUES ('schema', ?)", (str(SCHEMA),))
+            else:
+                version = int(row["v"])
+                if version == 1:
+                    cols = {item["name"] for item in self._conn.execute("PRAGMA table_info(agents)")}
+                    if "trigger_authorized" not in cols:
+                        self._conn.execute(
+                            "ALTER TABLE agents ADD COLUMN trigger_authorized "
+                            "INTEGER NOT NULL DEFAULT 1")
+                    version = 2
+                if version < SCHEMA:
+                    cols = {item["name"] for item in self._conn.execute("PRAGMA table_info(agents)")}
+                    if "slot_lease_seconds" not in cols:
+                        self._conn.execute(
+                            "ALTER TABLE agents ADD COLUMN slot_lease_seconds "
+                            "REAL NOT NULL DEFAULT " + str(int(DEFAULT_SLOT_LEASE_SECONDS)))
+                    self._conn.execute(
+                        "UPDATE meta SET v=? WHERE k='schema'", (str(SCHEMA),))
+                elif version != SCHEMA:
+                    raise WakeError(f"unsupported wake schema {row['v']}")
+            self._commit()
+        except Exception:
+            self._conn.rollback()
+            raise
+
+    def _recover(self, now: float) -> None:
+        """A crash mid-HTTP leaves the outcome unknown. Never resend it."""
+        self._begin()
+        try:
+            leased = self._conn.execute(
+                "SELECT event_id FROM deliveries WHERE state='leased'"
+            ).fetchall()
+            if leased:
+                self._conn.execute(
+                    "UPDATE deliveries SET state='unknown', detail='recovered_after_crash' "
+                    "WHERE state='leased'")
+                self._conn.execute(
+                    "UPDATE events SET state='unknown', updated_at=? WHERE state='leased'",
+                    (now,))
+                for row in leased:
+                    self._audit_locked(
+                        "recover", "system", None, row["event_id"],
+                        "leased delivery marked unknown; not resent", now)
+            phase = self._meta_locked("pump_phase", "idle")
+            if phase == "running":
+                stopped = self._meta_locked("pump_stopped", "0") == "1"
+                self._set_meta_locked("pump_phase", "stopped" if stopped else "idle")
+                self._audit_locked(
+                    "recover", "system", None, None,
+                    "pump phase running reset; in-flight not resent", now)
+            self._recovered_unknown = len(leased)
+            self._commit()
+        except Exception:
+            self._conn.rollback()
+            raise
+
+    def close(self) -> None:
+        with self._lock:
+            try:
+                self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except sqlite3.Error:
+                pass
+            self._conn.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    # -- agents -----------------------------------------------------------
+
+    def register_agent(self, agent_id: str, *, webhook_url: str, secret: str,
+                       scopes=EVENT_KINDS, max_concurrency: int = 1,
+                       max_calls: int = 100, credits: str = "unavailable",
+                       credit_limit: Optional[int] = None,
+                       timeout_seconds: Optional[float] = None,
+                       slot_lease_seconds: Optional[float] = None,
+                       transport: str = "webhook",
+                       trigger_authorized: bool = True,
+                       now: Optional[float] = None) -> dict:
+        agent_id = _check_id(agent_id, "agent_id")
+        if transport == "mcp":
+            raise WakeConfigError("MCP is not an active wake transport")
+        if transport in RESERVED_TRANSPORTS and transport not in self._extra_transports:
+            raise WakeConfigError(
+                f"transport {transport!r} is reserved and not implemented")
+        if transport != "webhook" and transport not in self._extra_transports:
+            raise WakeConfigError(f"unknown transport {transport!r}")
+        if not isinstance(trigger_authorized, bool):
+            raise WakeConfigError("trigger_authorized must be bool")
+        if transport == "webhook":
+            if webhook_url in (None, ""):
+                if trigger_authorized:
+                    raise WakeConfigError("webhook_url must be http(s)")
+                webhook_url = None
+            else:
+                webhook_url = _check_webhook_url(webhook_url)
+                if trigger_authorized and _placeholder_host(webhook_url):
+                    raise WakeConfigError("placeholder host is not a live trigger")
+        if not isinstance(secret, str) or len(secret) < 16 or len(secret) > 200:
+            raise WakeConfigError("secret length invalid")
+        scope_set = tuple(sorted(set(scopes)))
+        if not scope_set or any(s not in EVENT_KINDS for s in scope_set):
+            raise WakeConfigError("scopes must be a non-empty subset of event kinds")
+        if not isinstance(max_concurrency, int) or max_concurrency < 1 or max_concurrency > 100:
+            raise WakeConfigError("max_concurrency invalid")
+        if not isinstance(max_calls, int) or max_calls < 1 or max_calls > 1_000_000:
+            raise WakeConfigError("max_calls invalid")
+        if credits not in ("unavailable", "metered"):
+            raise WakeConfigError("credits must be unavailable or metered")
+        if credits == "metered":
+            if not isinstance(credit_limit, int) or credit_limit < 0:
+                raise WakeConfigError("metered agents need a credit_limit")
+        else:
+            credit_limit = None
+        timeout = self._timeout if timeout_seconds is None else float(timeout_seconds)
+        if timeout <= 0:
+            raise WakeConfigError("timeout_seconds invalid")
+        lease = self._slot_lease if slot_lease_seconds is None else float(slot_lease_seconds)
+        if lease <= 0:
+            raise WakeConfigError("slot_lease_seconds invalid")
+        stamp = time.time() if now is None else float(now)
+        with self._lock:
+            self._begin()
+            try:
+                existing = self._conn.execute(
+                    "SELECT agent_id, secret, calls_started, credits_reported, credits_complete, "
+                    "revoked FROM agents WHERE agent_id=?", (agent_id,)).fetchone()
+                armed = 1 if trigger_authorized else 0
+                if existing is None:
+                    self._conn.execute(
+                        "INSERT INTO agents (agent_id, transport, webhook_url, secret, scopes,"
+                        " max_concurrency, max_calls, calls_started, credits_mode, credit_limit,"
+                        " credits_reported, credits_complete, revoked, trigger_authorized,"
+                        " timeout_seconds, slot_lease_seconds, created_at, updated_at)"
+                        " VALUES (?,?,?,?,?,?,?,0,?,?,0,1,0,?,?,?,?,?)",
+                        (agent_id, transport, webhook_url, secret, ",".join(scope_set),
+                         max_concurrency, max_calls, credits, credit_limit, armed, timeout,
+                         lease, stamp, stamp))
+                    action = "register"
+                else:
+                    if (existing["secret"] != secret
+                            and self._held_locked(agent_id)):
+                        raise WakeConfigError(
+                            "cannot rotate secret while execution slots are held")
+                    self._conn.execute(
+                        "UPDATE agents SET transport=?, webhook_url=?, secret=?, scopes=?,"
+                        " max_concurrency=?, max_calls=?, credits_mode=?, credit_limit=?,"
+                        " trigger_authorized=?, timeout_seconds=?, slot_lease_seconds=?,"
+                        " updated_at=? WHERE agent_id=?",
+                        (transport, webhook_url, secret, "
