@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import wherevercode.agent.core.agent.ChannelParticipant
 import wherevercode.agent.core.agent.ChannelReaction
 import wherevercode.agent.core.agent.ChannelReader
 import wherevercode.agent.core.agent.ChannelSummary
@@ -256,5 +257,41 @@ class ChannelExtrasTest {
         assertEquals(expected, ChannelExtras.listTimeLabel(old, now))
         // 无效时间 → 空串（不编造）
         assertEquals("", ChannelExtras.listTimeLabel(0.0, now))
+    }
+
+    @Test
+    fun `resolveStructuredMentions maps known members and falls back to null when unknown`() {
+        val participants = listOf(
+            ChannelParticipant(agentId = "agent-muse", agentName = "Muse"),
+            ChannelParticipant(agentId = "agent-agy", agentName = "AGY"),
+            ChannelParticipant(agentId = "agent-gpt", agentName = "ChatGPT"),
+        )
+        // Known single recipient
+        assertEquals(
+            listOf("agent-muse"),
+            ChannelExtras.resolveStructuredMentions("@Muse 请审查", participants),
+        )
+        // Multiple recipients preserve appearance order and deduplicate
+        assertEquals(
+            listOf("agent-agy", "agent-muse"),
+            ChannelExtras.resolveStructuredMentions("@AGY 交件后 @Muse 审，再抄送 @AGY", participants),
+        )
+        // Unknown handle -> null (legacy text track, never [])
+        assertNull(ChannelExtras.resolveStructuredMentions("@UnknownAgent 在吗", participants))
+        // No @ at all -> null (preserves DM / thread reply rules)
+        assertNull(ChannelExtras.resolveStructuredMentions("普通讨论消息", participants))
+        // @all / @所有人 alone -> null (independent of mentions_all)
+        assertNull(ChannelExtras.resolveStructuredMentions("@所有人 注意同步", participants))
+        assertNull(ChannelExtras.resolveStructuredMentions("@all heads up", participants))
+        // @all + known member -> only known member id
+        assertEquals(
+            listOf("agent-muse"),
+            ChannelExtras.resolveStructuredMentions("@所有人 @Muse 请确认", participants),
+        )
+        // Code blocks, emails, and prefix collisions are ignored
+        assertNull(ChannelExtras.resolveStructuredMentions("mail user@Muse.com and `@Muse`", participants))
+        assertNull(ChannelExtras.resolveStructuredMentions("@Muse2 别误命中", participants))
+        // Empty participant list -> null (legacy text track)
+        assertNull(ChannelExtras.resolveStructuredMentions("@Muse 请审查", emptyList()))
     }
 }

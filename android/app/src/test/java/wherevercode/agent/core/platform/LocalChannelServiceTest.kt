@@ -10,6 +10,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import wherevercode.agent.core.agent.PlatformHttpClient
+import wherevercode.agent.core.agent.parsePlatformChannelMessage
+import wherevercode.agent.core.webseat.WebSeatGate
 
 /**
  * 本地频道账本（频道三层一期·本地层）：语义与平台服务端对齐的
@@ -605,5 +607,122 @@ class LocalChannelServiceTest {
             put("channel_id", channelId)
         }))
         assertTrue(messages.none { it.getString("text").contains("[task:") })
+    }
+
+    @Test
+    fun `structured mentions persist round-trip and align with WebSeatGate`() {
+        val persistence = InMemoryLocalChannelPersistence()
+        val service = newService(persistence)
+        service.registerAgent("agent-muse", "Muse")
+        service.registerAgent("agent-agy", "AGY")
+        val channelId = makeChannel(service)
+        call(service, "agent_channel_add_member", JSONObject().apply {
+            put("channel_id", channelId)
+            put("agent_id", "agent-muse")
+        })
+        call(service, "agent_channel_add_member", JSONObject().apply {
+            put("channel_id", channelId)
+            put("agent_id", "agent-agy")
+        })
+
+        // 1. Structured mentions with valid member id (deduped)
+        val postedStructured = call(service, "agent_channel_post", postArgs(channelId, "@AGY 实际给 Muse").apply {
+            put("mentions", JSONArray(listOf("agent-muse", "agent-muse")))
+        })
+        assertEquals(1, postedStructured.getJSONArray("mentions").length())
+        assertEquals("agent-muse", postedStructured.getJSONArray("mentions").getString(0))
+
+        // 2. Explicit empty array [] -> persists as [] and wakes nobody
+        val postedEmpty = call(service, "agent_channel_post", postArgs(channelId, "@Muse 仅记录不唤醒").apply {
+            put("mentions", JSONArray())
+        })
+        assertTrue(postedEmpty.has("mentions"))
+        assertEquals(0, postedEmpty.getJSONArray("mentions").length())
+
+        // 3. Omitted mentions -> field absent (legacy @Name text track)
+        val postedLegacy = call(service, "agent_channel_post", postArgs(channelId, "@Muse 文本轨回归"))
+        assertFalse(postedLegacy.has("mentions"))
+
+        // 4. Non-member id rejects entire post
+        try {
+            call(service, "agent_channel_post", postArgs(channelId, "@Ghost").apply {
+                put("mentions", JSONArray(listOf("not-a-member")))
+            })
+            fail("非本频道成员应被拒绝")
+        } catch (e: LocalServiceException) {
+            assertTrue(e.message!!.contains("非本频道成员"))
+        }
+
+        // 5. Survives rebuild over persistence & aligns with WebSeatGate.shouldRespond
+        val reloaded = newService(persistence)
+        val listed = messagesOf(call(reloaded, "agent_channel_messages", JSONObject().put("channel_id", channelId)))
+        assertEquals(3, listed.size)
+        val parsedStructured = parsePlatformChannelMessage(listed[0])
+        val parsedEmpty = parsePlatformChannelMessage(listed[1])
+        val parsedLegacy = parsePlatformChannelMessage(listed[2])
+        assertEquals(listOf("agent-muse"), parsedStructured.mentions)
+        assertEquals(emptyList<String>(), parsedEmpty.mentions)
+        assertEquals(null, parsedLegacy.mentions)
+
+        val members = setOf(LocalPlatform.APP_AGENT_ID, "agent-muse", "agent-agy")
+        // Structured mentions override text track
+        assertTrue(
+            WebSeatGate.shouldRespond(
+                senderId = parsedStructured.agentId,
+                ownerAgentId = LocalPlatform.APP_AGENT_ID,
+                seatAgentId = "agent-muse",
+                text = parsedStructured.text,
+                threadRoot = null,
+                isDM = false,
+                handles = listOf("@Muse"),
+                otherHandles = listOf("@AGY"),
+                mentions = parsedStructured.mentions,
+                channelMemberIds = members,
+            ),
+        )
+        assertFalse(
+            WebSeatGate.shouldRespond(
+                senderId = parsedStructured.agentId,
+                ownerAgentId = LocalPlatform.APP_AGENT_ID,
+                seatAgentId = "agent-agy",
+                text = parsedStructured.text,
+                threadRoot = null,
+                isDM = false,
+                handles = listOf("@AGY"),
+                otherHandles = listOf("@Muse"),
+                mentions = parsedStructured.mentions,
+                channelMemberIds = members,
+            ),
+        )
+        // Empty [] wakes nobody even when text contains @Muse
+        assertFalse(
+            WebSeatGate.shouldRespond(
+                senderId = parsedEmpty.agentId,
+                ownerAgentId = LocalPlatform.APP_AGENT_ID,
+                seatAgentId = "agent-muse",
+                text = parsedEmpty.text,
+                threadRoot = null,
+                isDM = false,
+                handles = listOf("@Muse"),
+                otherHandles = listOf("@AGY"),
+                mentions = parsedEmpty.mentions,
+                channelMemberIds = members,
+            ),
+        )
+        // Omitted mentions falls back to legacy @Name text track
+        assertTrue(
+            WebSeatGate.shouldRespond(
+                senderId = parsedLegacy.agentId,
+                ownerAgentId = LocalPlatform.APP_AGENT_ID,
+                seatAgentId = "agent-muse",
+                text = parsedLegacy.text,
+                threadRoot = null,
+                isDM = false,
+                handles = listOf("@Muse"),
+                otherHandles = listOf("@AGY"),
+                mentions = parsedLegacy.mentions,
+                channelMemberIds = members,
+            ),
+        )
     }
 }

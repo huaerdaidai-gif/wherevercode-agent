@@ -6125,9 +6125,14 @@ public struct ChannelDetailWorkspaceView: View {
             guard scheduledPosts.contains(where: { $0.id == item.id }),
                   !ChannelExtras.mentionsAllText(item.text) || localCanMentionAll(in: item.channelId) else { continue }
             do {
+                let targetParticipants = otherChannels
+                    .first(where: { $0.id == item.channelId })?.participantDetails ?? []
+                let mentions = ChannelExtras.resolveStructuredMentions(
+                    text: item.text, participants: targetParticipants)
                 let id = try await transport.postMessageEx(
                     channelID: item.channelId, text: item.text, replyTo: item.replyToId,
-                    effectKey: item.effectKey, attachmentRef: item.attachmentRef)
+                    effectKey: item.effectKey, attachmentRef: item.attachmentRef,
+                    mentions: mentions)
                 loadScheduled()
                 let updated = ChannelExtras.scheduledQueueAfterFlush(
                     items: scheduledPosts, itemID: item.id, postedID: id)
@@ -6178,6 +6183,8 @@ public struct ChannelDetailWorkspaceView: View {
         let replyTo = replyingTo?.id ?? activeTopicThreadRootId
         let attachmentRef = pendingAttachmentRef
         let channelID = currentChannelId
+        let mentions = ChannelExtras.resolveStructuredMentions(
+            text: postText, participants: channelParticipants)
         // 幂等（阻塞⑤修法）：一次发送意图只铸一次 effect_key，
         // 失败重试把同一键再交给 postMessageEx，平台按 key 去重，
         // 不会双发。
@@ -6186,7 +6193,8 @@ public struct ChannelDetailWorkspaceView: View {
             do {
                 let postedID = try await transport.postMessageEx(
                     channelID: channelID, text: postText, replyTo: replyTo,
-                    effectKey: effectKey, attachmentRef: attachmentRef)
+                    effectKey: effectKey, attachmentRef: attachmentRef,
+                    mentions: mentions)
                 recordChannelPost(postedID)
                 appendLocalEcho(id: postedID, text: postText, replyTo: replyTo, attachmentRef: attachmentRef)
                 composerText = ""
@@ -6199,7 +6207,8 @@ public struct ChannelDetailWorkspaceView: View {
                 do {
                     let postedID = try await transport.postMessageEx(
                         channelID: channelID, text: postText, replyTo: replyTo,
-                        effectKey: effectKey, attachmentRef: attachmentRef)
+                        effectKey: effectKey, attachmentRef: attachmentRef,
+                        mentions: mentions)
                     recordChannelPost(postedID)
                     appendLocalEcho(id: postedID, text: postText, replyTo: replyTo, attachmentRef: attachmentRef)
                     composerText = ""

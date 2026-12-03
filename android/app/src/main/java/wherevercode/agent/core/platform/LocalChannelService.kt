@@ -85,6 +85,7 @@ class LocalChannelService(
         val mentionsAll: Boolean,
         val attachmentRef: String?,
         val forwardOf: String?,
+        val mentions: List<String>? = null,
         var pinned: Boolean = false,
         var recalled: Boolean = false,
     )
@@ -619,6 +620,7 @@ class LocalChannelService(
             put("created_at", message.createdAt)
             if (message.replyTo != null) put("reply_to", message.replyTo)
             if (message.mentionsAll) put("mentions_all", true)
+            if (message.mentions != null) put("mentions", JSONArray(message.mentions))
             if (!message.attachmentRef.isNullOrBlank()) put("attachment_ref", message.attachmentRef)
             if (!message.forwardOf.isNullOrBlank()) put("forward_of", message.forwardOf)
             if (message.recalled) put("recalled", true)
@@ -648,6 +650,28 @@ class LocalChannelService(
             if (it.length > 120) throw LocalServiceException("reply_to 格式无效")
         }
         val forwardOf = args.optString("forward_of", "").trim().ifBlank { null }
+        val mentions: List<String>? = if (args.has("mentions") && !args.isNull("mentions")) {
+            val raw = args.opt("mentions")
+            if (raw !is JSONArray || raw.length() > 32) {
+                throw LocalServiceException("mentions 必须是 Agent id 数组（最多 32 个）")
+            }
+            val cleaned = ArrayList<String>()
+            for (i in 0 until raw.length()) {
+                val item = raw.opt(i)
+                if (item !is String || item.isEmpty() || item.length > 120 || item != item.trim()) {
+                    throw LocalServiceException("mentions 含无效的 Agent id")
+                }
+                if (item !in cleaned) cleaned.add(item)
+            }
+            for (mid in cleaned) {
+                if (memberOf(channel.id, mid) == null) {
+                    throw LocalServiceException("mentions 含非本频道成员：$mid")
+                }
+            }
+            cleaned
+        } else {
+            null
+        }
         val effectKey = args.optString("effect_key", "").trim()
         if (effectKey.isNotBlank()) {
             if (!EFFECT_KEY_RE.matches(effectKey)) {
@@ -679,6 +703,7 @@ class LocalChannelService(
             mentionsAll = detectMentionsAll(text) && isPrivileged(role),
             attachmentRef = attachmentRef,
             forwardOf = forwardOf,
+            mentions = mentions,
         )
         messages.getOrPut(channel.id) { mutableListOf() } += message
         if (effectKey.isNotBlank()) {
@@ -990,6 +1015,7 @@ class LocalChannelService(
                         put("created_at", message.createdAt)
                         put("seq", message.seq)
                         put("mentions_all", message.mentionsAll)
+                        if (message.mentions != null) put("mentions", JSONArray(message.mentions))
                         if (message.attachmentRef != null) put("attachment_ref", message.attachmentRef)
                         if (message.forwardOf != null) put("forward_of", message.forwardOf)
                         put("pinned", message.pinned)
@@ -1105,6 +1131,18 @@ class LocalChannelService(
             val channelId = row.optString("channel_id", "")
             val id = row.optString("id", "")
             if (channelId.isBlank() || id.isBlank() || !channels.containsKey(channelId)) continue
+            val restoredMentions: List<String>? = if (row.has("mentions") && !row.isNull("mentions")) {
+                val raw = row.optJSONArray("mentions")
+                if (raw != null) {
+                    (0 until raw.length()).mapNotNull { idx ->
+                        (raw.opt(idx) as? String)?.takeIf { it.isNotEmpty() }
+                    }
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
             messages.getOrPut(channelId) { mutableListOf() } += Message(
                 id = id,
                 channelId = channelId,
@@ -1117,6 +1155,7 @@ class LocalChannelService(
                 mentionsAll = row.optBoolean("mentions_all", false),
                 attachmentRef = row.optString("attachment_ref", "").ifBlank { null },
                 forwardOf = row.optString("forward_of", "").ifBlank { null },
+                mentions = restoredMentions,
                 pinned = row.optBoolean("pinned", false),
                 recalled = row.optBoolean("recalled", false),
             )

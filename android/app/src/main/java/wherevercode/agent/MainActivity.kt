@@ -9760,6 +9760,11 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val channelId = activeTeamChannelId()
+        val participants = teamChannelChannelsCache
+            .firstOrNull { it.id == channelId }
+            ?.participantDetails
+            .orEmpty()
+        val mentions = ChannelExtras.resolveStructuredMentions(text, participants)
         Thread {
             try {
                 val transport = teamChannelTransport(host)
@@ -9774,6 +9779,7 @@ class MainActivity : AppCompatActivity() {
                         replyTo = replyToId,
                         effectKey = key,
                         attachmentRef = attachmentRef,
+                        mentions = mentions,
                     )
                 }
                 if (postedId.isNotBlank()) teamChannelOwnPostIds += postedId
@@ -9860,7 +9866,18 @@ class MainActivity : AppCompatActivity() {
         val remaining = all.toMutableList()
         for (item in due) {
             try {
-                transport.postMessageEx(item.channelId, item.text, effectKey = item.effectKey, attachmentRef = item.attachmentRef)
+                val participants = teamChannelChannelsCache
+                    .firstOrNull { it.id == item.channelId }
+                    ?.participantDetails
+                    .orEmpty()
+                val mentions = ChannelExtras.resolveStructuredMentions(item.text, participants)
+                transport.postMessageEx(
+                    item.channelId,
+                    item.text,
+                    effectKey = item.effectKey,
+                    attachmentRef = item.attachmentRef,
+                    mentions = mentions,
+                )
                 remaining.removeAll { it.id == item.id }
             } catch (_: Exception) {
                 // 发失败保留在队列，下次刷新再试（effect_key 保证不重复落帖）。

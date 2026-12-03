@@ -340,4 +340,37 @@ final class ChannelParsingTests: XCTestCase {
         XCTAssertEqual(applyingMention("Alice", to: "hi @Al"), "hi @Alice ")
         XCTAssertEqual(applyingMention("Alice", to: "no token"), "no token")
     }
+
+    func testResolveStructuredMentionsMapsKnownMembersAndFallsBackToNilWhenUnknown() {
+        let participants = [
+            ChannelParticipant(id: "agent-muse", name: "Muse", role: nil, isAgent: true, isSelf: false),
+            ChannelParticipant(id: "agent-agy", name: "AGY", role: nil, isAgent: true, isSelf: false),
+            ChannelParticipant(id: "agent-gpt", name: "ChatGPT", role: nil, isAgent: true, isSelf: false),
+        ]
+        // Known single recipient
+        XCTAssertEqual(
+            ChannelExtras.resolveStructuredMentions(text: "@Muse 请审查", participants: participants),
+            ["agent-muse"])
+        // Multiple recipients preserve appearance order and deduplicate
+        XCTAssertEqual(
+            ChannelExtras.resolveStructuredMentions(
+                text: "@AGY 交件后 @Muse 审，再抄送 @AGY", participants: participants),
+            ["agent-agy", "agent-muse"])
+        // Unknown handle -> nil (legacy text track, never [])
+        XCTAssertNil(ChannelExtras.resolveStructuredMentions(text: "@UnknownAgent 在吗", participants: participants))
+        // No @ at all -> nil (preserves DM / thread reply rules)
+        XCTAssertNil(ChannelExtras.resolveStructuredMentions(text: "普通讨论消息", participants: participants))
+        // @all / @所有人 alone -> nil (independent of mentions_all)
+        XCTAssertNil(ChannelExtras.resolveStructuredMentions(text: "@所有人 注意同步", participants: participants))
+        XCTAssertNil(ChannelExtras.resolveStructuredMentions(text: "@all heads up", participants: participants))
+        // @all + known member -> only known member id
+        XCTAssertEqual(
+            ChannelExtras.resolveStructuredMentions(text: "@所有人 @Muse 请确认", participants: participants),
+            ["agent-muse"])
+        // Code blocks, emails, and prefix collisions are ignored
+        XCTAssertNil(ChannelExtras.resolveStructuredMentions(text: "mail user@Muse.com and `@Muse`", participants: participants))
+        XCTAssertNil(ChannelExtras.resolveStructuredMentions(text: "@Muse2 别误命中", participants: participants))
+        // Empty participant list -> nil (legacy text track)
+        XCTAssertNil(ChannelExtras.resolveStructuredMentions(text: "@Muse 请审查", participants: []))
+    }
 }

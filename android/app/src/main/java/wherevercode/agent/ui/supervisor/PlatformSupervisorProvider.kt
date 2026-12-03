@@ -17,11 +17,15 @@ class PlatformSupervisorProvider(
     @Volatile
     private var chosenChannelId: String = ""
 
+    @Volatile
+    private var chosenChannelMemberIds: Set<String> = emptySet()
+
     override suspend fun loadSnapshot(): SupervisorSnapshot = withContext(Dispatchers.IO) {
         val channels = transport.listChannels()
         val channel = channels.firstOrNull { it.id == preferredChannelId }
             ?: channels.firstOrNull { it.kind != "dm" }
         chosenChannelId = channel?.id ?: ""
+        chosenChannelMemberIds = channel?.participantIds?.toSet().orEmpty()
 
         val result = transport.callTool("supervision_card", JSONObject())
         val seats = SupervisorSeatJson.parseSeats(result)
@@ -86,8 +90,14 @@ class PlatformSupervisorProvider(
         val leaseText = task.leaseExpiresAt?.let { "，租约剩 ${supervisorCountdown(it - now)}" } ?: ""
         val title = task.title.ifBlank { task.id }
         val text = "@${seat.name} 催办：任务「$title」最后进度在 $idleText$leaseText，请汇报当前进度或说明阻塞。"
+        val seatId = seat.id.trim()
+        val mentions = if (seatId.isNotEmpty() && seatId in chosenChannelMemberIds) {
+            listOf(seatId)
+        } else {
+            null
+        }
         withContext(Dispatchers.IO) {
-            transport.postMessage(channelId, text)
+            transport.postMessage(channelId, text, mentions)
         }
     }
 

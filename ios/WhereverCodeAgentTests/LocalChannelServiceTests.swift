@@ -564,4 +564,105 @@ final class LocalChannelServiceTests: XCTestCase {
         ]))
         XCTAssertTrue(messages.allSatisfy { !str($0, "text").contains("[task:") })
     }
+
+    func testStructuredMentionsPersistRoundTripAndAlignWithWebSeatGate() throws {
+        let persistence = InMemoryLocalChannelPersistence()
+        let service = newService(persistence: persistence)
+        service.registerAgent(agentId: "agent-muse", agentName: "Muse")
+        service.registerAgent(agentId: "agent-agy", agentName: "AGY")
+        let channelId = try makeChannel(service)
+        _ = try call(service, "agent_channel_add_member", [
+            "channel_id": channelId, "agent_id": "agent-muse",
+        ])
+        _ = try call(service, "agent_channel_add_member", [
+            "channel_id": channelId, "agent_id": "agent-agy",
+        ])
+
+        // 1. Structured mentions with valid member id (deduped)
+        var argsStructured = postArgs(channelId, "@AGY 实际给 Muse")
+        argsStructured["mentions"] = ["agent-muse", "agent-muse"]
+        let postedStructured = try call(service, "agent_channel_post", argsStructured)
+        XCTAssertEqual(postedStructured["mentions"] as? [String], ["agent-muse"])
+
+        // 2. Explicit empty array [] -> persists as [] and wakes nobody
+        var argsEmpty = postArgs(channelId, "@Muse 仅记录不唤醒")
+        argsEmpty["mentions"] = [String]()
+        let postedEmpty = try call(service, "agent_channel_post", argsEmpty)
+        XCTAssertEqual(postedEmpty["mentions"] as? [String], [])
+
+        // 3. Omitted mentions -> field absent (legacy @Name text track)
+        let postedLegacy = try call(service, "agent_channel_post", postArgs(channelId, "@Muse 文本轨回归"))
+        XCTAssertNil(postedLegacy["mentions"])
+
+        // 4. Non-member id rejects entire post
+        var argsInvalid = postArgs(channelId, "@Ghost")
+        argsInvalid["mentions"] = ["not-a-member"]
+        XCTAssertThrowsError(try call(service, "agent_channel_post", argsInvalid))
+
+        // 5. Survives rebuild over persistence & aligns with WebSeatGate.shouldRespond
+        let reloaded = newService(persistence: persistence)
+        let listed = messagesOf(try call(reloaded, "agent_channel_messages", [
+            "channel_id": channelId,
+        ]))
+        XCTAssertEqual(listed.count, 3)
+        let parsedStructured = try XCTUnwrap(ChannelMessage.from(dict: listed[0]))
+        let parsedEmpty = try XCTUnwrap(ChannelMessage.from(dict: listed[1]))
+        let parsedLegacy = try XCTUnwrap(ChannelMessage.from(dict: listed[2]))
+        XCTAssertEqual(parsedStructured.mentions, ["agent-muse"])
+        XCTAssertEqual(parsedEmpty.mentions, [])
+        XCTAssertNil(parsedLegacy.mentions)
+
+        let members: Set<String> = [LocalPlatform.appAgentID, "agent-muse", "agent-agy"]
+        // Structured mentions override text track
+        XCTAssertTrue(WebSeatGate.shouldRespond(
+            senderId: parsedStructured.agentId,
+            ownerAgentId: LocalPlatform.appAgentID,
+            seatAgentId: "agent-muse",
+            text: parsedStructured.text,
+            threadRoot: nil,
+            isDM: false,
+            handles: ["@Muse"],
+            otherHandles: ["@AGY"],
+            mentions: parsedStructured.mentions,
+            channelMemberIds: members
+        ))
+        XCTAssertFalse(WebSeatGate.shouldRespond(
+            senderId: parsedStructured.agentId,
+            ownerAgentId: LocalPlatform.appAgentID,
+            seatAgentId: "agent-agy",
+            text: parsedStructured.text,
+            threadRoot: nil,
+            isDM: false,
+            handles: ["@AGY"],
+            otherHandles: ["@Muse"],
+            mentions: parsedStructured.mentions,
+            channelMemberIds: members
+        ))
+        // Empty [] wakes nobody even when text contains @Muse
+        XCTAssertFalse(WebSeatGate.shouldRespond(
+            senderId: parsedEmpty.agentId,
+            ownerAgentId: LocalPlatform.appAgentID,
+            seatAgentId: "agent-muse",
+            text: parsedEmpty.text,
+            threadRoot: nil,
+            isDM: false,
+            handles: ["@Muse"],
+            otherHandles: ["@AGY"],
+            mentions: parsedEmpty.mentions,
+            channelMemberIds: members
+        ))
+        // Omitted mentions falls back to legacy @Name text track
+        XCTAssertTrue(WebSeatGate.shouldRespond(
+            senderId: parsedLegacy.agentId,
+            ownerAgentId: LocalPlatform.appAgentID,
+            seatAgentId: "agent-muse",
+            text: parsedLegacy.text,
+            threadRoot: nil,
+            isDM: false,
+            handles: ["@Muse"],
+            otherHandles: ["@AGY"],
+            mentions: parsedLegacy.mentions,
+            channelMemberIds: members
+        ))
+    }
 }

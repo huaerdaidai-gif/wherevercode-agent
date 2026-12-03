@@ -1,5 +1,6 @@
 package wherevercode.agent.core.team
 
+import wherevercode.agent.core.agent.ChannelParticipant
 import wherevercode.agent.core.agent.ChannelReaction
 import wherevercode.agent.core.agent.ChannelReader
 import wherevercode.agent.core.agent.ChannelSummary
@@ -308,6 +309,76 @@ object ChannelExtras {
         delaySeconds < 86400 -> "约 ${delaySeconds / 3600} 小时后"
         else -> "约 ${delaySeconds / 86400} 天后"
     }
+
+    private val CODE_BLOCK_RE = Regex("```[\\s\\S]*?(?:```|\\z)|`[^`\\n]*`")
+
+    /**
+     * 从发帖正文与频道已知成员名单解析结构化收件人 `mentions`（Agent id 数组，与平台 C1 契约对齐）：
+     * - 命中已知频道成员时返回去重保序的 Agent id 列表（上限 32），结构化轨优先于文本轨；
+     * - 未命中任何已知成员（无 `@`、仅 `@所有人`/`@all`、或未知收件人）时返回 `null`，
+     *   发帖不带 `mentions` 字段，保持正文 `@Name` 旧文本轨且绝不误发 `[]`（`[]` 语义为显式不唤醒）。
+     */
+    fun resolveStructuredMentions(
+        text: String,
+        participants: Collection<ChannelParticipant>,
+        maxCount: Int = 32,
+    ): List<String>? {
+        if (text.isBlank() || participants.isEmpty() || maxCount <= 0) return null
+        val searchable = CODE_BLOCK_RE.replace(text, " ")
+        if (!searchable.contains('@')) return null
+        val matched = mutableListOf<Pair<Int, String>>()
+        val seen = HashSet<String>()
+        for (participant in participants) {
+            val id = participant.agentId
+            if (id.isBlank() || id != id.trim() || id in seen) continue
+            val candidates = LinkedHashSet<String>()
+            val name = participant.agentName.trim()
+            if (name.isNotEmpty() && !name.equals("all", ignoreCase = true) && name != "所有人") {
+                candidates += "@$name"
+            }
+            if (!id.equals("all", ignoreCase = true) && id != "所有人") {
+                candidates += "@$id"
+            }
+            var earliest = Int.MAX_VALUE
+            for (handle in candidates) {
+                val idx = indexOfExactHandle(searchable, handle)
+                if (idx in 0 until earliest) earliest = idx
+            }
+            if (earliest != Int.MAX_VALUE) {
+                seen += id
+                matched += earliest to id
+            }
+        }
+        if (matched.isEmpty()) return null
+        return matched.sortedBy { it.first }.map { it.second }.take(maxCount)
+    }
+
+    private fun indexOfExactHandle(text: String, handle: String): Int {
+        var searchFrom = 0
+        while (searchFrom <= text.length - handle.length) {
+            val start = text.indexOf(handle, startIndex = searchFrom, ignoreCase = true)
+            if (start < 0) return -1
+            val end = start + handle.length
+            val before = text.getOrNull(start - 1)
+            val after = text.getOrNull(end)
+            val beforeIsBoundary = before == null || (before != '@' && !isHandleNameChar(before))
+            val parenthesized = handle.endsWith(")") || handle.endsWith("）")
+            val afterIsBoundary = when {
+                after == null -> true
+                parenthesized -> !isAsciiHandleNameChar(after)
+                else -> !isHandleNameChar(after)
+            }
+            if (beforeIsBoundary && afterIsBoundary) return start
+            searchFrom = start + 1
+        }
+        return -1
+    }
+
+    private fun isHandleNameChar(char: Char): Boolean =
+        char.isLetterOrDigit() || char == '_' || char == '-'
+
+    private fun isAsciiHandleNameChar(char: Char): Boolean =
+        char.code < 128 && (char.isLetterOrDigit() || char == '_' || char == '-')
 }
 
 /** 消息中心聚合结果（频道补全三期）。 */

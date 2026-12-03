@@ -240,6 +240,35 @@ final class ChannelCollaborationTests: XCTestCase {
         _ = try await transport.setHistoryVisible(channelID: "ch-1", visible: false)
     }
 
+    func testPostMessageAndPostMessageExSerializeStructuredMentionsThreeStates() async throws {
+        var captured: [[String: Any]] = []
+        let transport = makeTransport { name, arguments in
+            XCTAssertEqual(name, "agent_channel_post")
+            captured.append(arguments)
+            return (200, #"{"id":"m-mentions"}"#)
+        }
+        defer { StubURLProtocol.handler = nil }
+
+        // 1. Non-empty structured mentions -> serialized as array of agent IDs
+        _ = try await transport.postMessage(
+            channelID: "ch-1", text: "@Muse 请看", mentions: ["agent-muse", "agent-agy"])
+        XCTAssertEqual(captured[0]["mentions"] as? [String], ["agent-muse", "agent-agy"])
+
+        // 2. Empty array -> explicitly sent as [] (wake nobody, do not omit)
+        _ = try await transport.postMessageEx(
+            channelID: "ch-1", text: "@Muse 仅归档", mentions: [])
+        XCTAssertNotNil(captured[1]["mentions"])
+        XCTAssertEqual(captured[1]["mentions"] as? [String], [])
+
+        // 3. Omitted / nil -> key absent on the wire (legacy @Name text track)
+        _ = try await transport.postMessage(channelID: "ch-1", text: "@Unknown 你好")
+        XCTAssertNil(captured[2]["mentions"])
+
+        _ = try await transport.postMessageEx(
+            channelID: "ch-1", text: "@Unknown 你好", mentions: nil)
+        XCTAssertNil(captured[3]["mentions"])
+    }
+
     private func makeTransport(
         respond: @escaping (String, [String: Any]) -> (Int, String)
     ) -> ChannelTransport {
