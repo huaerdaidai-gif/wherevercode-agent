@@ -1,0 +1,232 @@
+akeError("payload too large")
+    return raw
+
+
+def _scrub_payload(payload: Optional[dict]) -> dict:
+    if payload is None:
+        return {}
+    if not isinstance(payload, dict):
+        raise WakeError("payload must be an object")
+    clean = {}
+    for key, value in payload.items():
+        if not isinstance(key, str) or key.lower() in ("secret", "token", "password", "authorization"):
+            continue
+        if isinstance(value, (str, int, float, bool)) or value is None:
+            clean[key] = value
+        elif isinstance(value, list) and all(isinstance(x, str) for x in value):
+            clean[key] = list(value)
+        else:
+            raise WakeError("payload values must be scalars or string lists")
+    _canonical(clean)
+    return clean
+
+
+def _minimal_body(event: dict) -> dict:
+    """Ids only. Message text, titles, and credentials are not copied."""
+    payload = event.get("payload")
+    if isinstance(payload, str):
+        payload = json.loads(payload)
+    if not isinstance(payload, dict):
+        payload = {}
+    body = {
+        "event_id": event["event_id"],
+        "target_id": event["target_agent_id"],
+    }
+    channel_id = payload.get("channel_id")
+    if isinstance(channel_id, str) and channel_id:
+        body["channel_id"] = channel_id
+    if event.get("kind") == "mention":
+        message_id = payload.get("message_id")
+        if not isinstance(message_id, str) or not message_id:
+            raise WakeError("minimal payload missing message_id")
+        body["message_id"] = message_id
+    else:
+        task_id = payload.get("task_id")
+        if not isinstance(task_id, str) or not task_id:
+            raise WakeError("minimal payload missing task_id")
+        body["task_id"] = task_id
+    if set(body) - _MINIMAL_FIELDS:
+        raise WakeError("minimal payload expanded")
+    return body
+
+
+def _clean_profile(update: dict, prior: Optional[dict]) -> dict:
+    if not isinstance(update, dict):
+        raise WakeConfigError("profile must be an object")
+    unknown = set(update) - _PROFILE_FIELDS
+    if unknown:
+        raise WakeConfigError("profile field not allowed")
+    merged = dict(prior or {})
+    merged.update(update)
+    payload_mode = merged.get("payload_mode", "signed")
+    auth_mode = merged.get("auth_mode", "hmac")
+    if payload_mode not in ("signed", "minimal"):
+        raise WakeConfigError("payload_mode invalid")
+    if auth_mode not in ("hmac", "opaque_header"):
+        raise WakeConfigError("auth_mode invalid")
+    name = merged.get("header_name")
+    value = merged.get("header_value")
+    if name is not None:
+        if not isinstance(name, str) or not _HEADER_NAME_RE.fullmatch(name):
+            raise WakeConfigError("header name invalid")
+        if name.lower() in _BLOCKED_HEADER_NAMES:
+            raise WakeConfigError("header name collides with transport headers")
+    if value is not None:
+        if (not isinstance(value, str) or not value or len(value) > 500
+                or "\n" in value or "\r" in value):
+            raise WakeConfigError("header value invalid")
+    rate = merged.get("rate_limit", 0)
+    window = merged.get("window_seconds", 60)
+    daily = merged.get("daily_budget", 0)
+    budget_window = merged.get("budget_window_seconds", 86400)
+    if isinstance(rate, bool) or not isinstance(rate, int) or rate < 0 or rate > 1000:
+        raise WakeConfigError("rate_limit invalid")
+    if isinstance(window, bool) or not isinstance(window, int) or window < 1 or window > 86400:
+        raise WakeConfigError("window_seconds invalid")
+    if isinstance(daily, bool) or not isinstance(daily, int) or daily < 0 or daily > 100000:
+        raise WakeConfigError("daily_budget invalid")
+    if (isinstance(budget_window, bool) or not isinstance(budget_window, int)
+            or budget_window < 1 or budget_window > 604800):
+        raise WakeConfigError("budget_window_seconds invalid")
+    if auth_mode == "hmac":
+        if payload_mode != "signed":
+            raise WakeConfigError("hmac auth is only the signed payload")
+        if name is not None or value is not None:
+            raise WakeConfigError("hmac auth does not take an opaque header")
+    elif payload_mode != "minimal":
+        raise WakeConfigError("opaque header does not use the signature payload")
+    raw_structured = merged.get("structured_mentions", False)
+    if not isinstance(raw_structured, bool):
+        raise WakeConfigError("structured_mentions must be bool")
+    allow = merged.get("allowlist", [])
+    if not isinstance(allow, list) or any(not isinstance(item, str) for item in allow):
+        raise WakeConfigError("allowlist invalid")
+    allow = [_check_id(item, "allowlist") for item in allow]
+    return {
+        "payload_mode": payload_mode,
+        "auth_mode": auth_mode,
+        "header_name": name,
+        "header_value": value,
+        "rate_limit": rate,
+        "window_seconds": window,
+        "daily_budget": daily,
+        "budget_window_seconds": budget_window,
+        "structured_mentions": raw_structured,
+        "allowlist": allow,
+    }
+
+
+def _mixed_auth(profile: dict) -> bool:
+    """Signed HMAC and an opaque header must never share one request."""
+    payload_mode = profile.get("payload_mode", "signed")
+    auth_mode = profile.get("auth_mode", "hmac")
+    has_header = bool(profile.get("header_name") or profile.get("header_value"))
+    if auth_mode == "hmac" and (payload_mode == "minimal" or has_header):
+        return True
+    if auth_mode == "opaque_header" and payload_mode not in ("minimal",):
+        return True
+    if payload_mode != "minimal" and has_header:
+        return True
+    if payload_mode == "minimal" and auth_mode == "hmac":
+        return True
+    return False
+
+
+def _public_profile(profile: dict) -> dict:
+    """Operator view. The header value stays in the wake store."""
+    return {
+        "payload_mode": profile.get("payload_mode", "signed"),
+        "auth_mode": profile.get("auth_mode", "hmac"),
+        "structured_mentions": bool(profile.get("structured_mentions", False)),
+        "rate_limit": int(profile.get("rate_limit") or 0),
+        "window_seconds": int(profile.get("window_seconds") or 60),
+        "daily_budget": int(profile.get("daily_budget") or 0),
+        "budget_window_seconds": int(profile.get("budget_window_seconds") or 86400),
+        "allowlist": list(profile.get("allowlist") or []),
+        "auth_header_name": profile.get("header_name"),
+        "auth_header_set": bool(profile.get("header_value")),
+        # A configured cap is not an outside balance, whatever the number is.
+        "budget_is_verified_balance": False,
+    }
+
+
+class WebhookTransport:
+    """HTTP POST. A 2xx here is not an execution receipt.
+
+    The default body is HMAC signed. ``payload_mode=minimal`` sends only
+    wake ids and, when asked, one opaque header. It does not add a
+    signature header, because this mode is for receivers whose signature
+    support is not established.
+    """
+
+    transport_id = "webhook"
+
+    def __init__(self, poster: Optional[HttpPoster] = None, timeout: float = 5.0):
+        self._poster = poster
+        self._timeout = timeout
+
+    def send(self, url: str, secret: str, event: dict, now: float,
+             profile: Optional[dict] = None) -> dict:
+        profile = profile or {}
+        if _mixed_auth(profile):
+            return {"http_status": None, "error": "auth_mode_mismatch"}
+        if profile.get("payload_mode") == "minimal":
+            try:
+                body = _canonical(_minimal_body(event))
+            except (WakeError, json.JSONDecodeError):
+                return {"http_status": None, "error": "minimal_payload"}
+            name = profile.get("header_name")
+            value = profile.get("header_value")
+            if profile.get("auth_mode") != "opaque_header" or not name or not value:
+                return {"http_status": None, "error": "trigger_auth_unset"}
+            headers = {"Content-Type": "application/json", name: value}
+        else:
+            body_obj = {
+                "schema": SCHEMA,
+                "event_id": event["event_id"],
+                "kind": event["kind"],
+                "target_agent_id": event["target_agent_id"],
+                "source_agent_id": event["source_agent_id"],
+                "source_ref": event["source_ref"],
+                "cursor": event["seq"],
+                "created_at": event["created_at"],
+                "payload": json.loads(event["payload"]),
+            }
+            body = _canonical(body_obj)
+            timestamp = str(int(now))
+            signature = sign_webhook(secret, timestamp, body)
+            headers = {
+                "Content-Type": "application/json",
+                "X-Webhook-Timestamp": timestamp,
+                "X-Webhook-Signature": signature,
+                "X-Webhook-Event": event["kind"],
+            }
+        try:
+            if self._poster is not None:
+                status, _resp = self._poster(url, body, headers)
+            else:
+                status = _urllib_post(url, body, headers, self._timeout)
+        except Exception as exc:
+            return {"http_status": None, "error": type(exc).__name__}
+        try:
+            status_i = int(status)
+        except (TypeError, ValueError):
+            return {"http_status": None, "error": "bad_status"}
+        return {"http_status": status_i, "error": None}
+
+
+def _urllib_post(url: str, body: bytes, headers: dict, timeout: float) -> int:
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return int(resp.status)
+    except urllib.error.HTTPError as exc:
+        return int(exc.code)
+
+
+class AgentWakeEngine:
+    """Durable queue, exact routing, slots, receipts. One SQLite file."""
+
+    def __init__(self, path: str, timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+                 transport: Optional[WebhookTransport] = None,
+                 now: Optional[float] =
