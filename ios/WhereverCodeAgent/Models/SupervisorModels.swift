@@ -35,6 +35,10 @@ public struct SupervisorCurrentTask: Identifiable, Equatable, Sendable {
         status.lowercased() == "needs_decision"
     }
 
+    public var isReviewing: Bool {
+        status.lowercased() == "reviewing"
+    }
+
     public var verifiedProgressPercent: Int? {
         guard let stepsTotal, stepsTotal > 0, let stepsDone, (0...stepsTotal).contains(stepsDone) else { return nil }
         return Int((100.0 * Double(stepsDone) / Double(stepsTotal)).rounded(.toNearestOrEven))
@@ -545,17 +549,20 @@ public struct SupervisorSnapshot: Equatable, Sendable {
     public let summary: SupervisorSummary
     public let deviceGroups: [SupervisorDeviceGroup]
     public let pendingDecisions: [SupervisorDecisionTask]
+    public let pendingReviews: [SupervisorDecisionTask]
 
     public init(
         seats: [SupervisorSeat],
         summary: SupervisorSummary,
         deviceGroups: [SupervisorDeviceGroup] = [],
-        pendingDecisions: [SupervisorDecisionTask] = []
+        pendingDecisions: [SupervisorDecisionTask] = [],
+        pendingReviews: [SupervisorDecisionTask] = []
     ) {
         self.seats = seats
         self.summary = summary
         self.deviceGroups = deviceGroups
         self.pendingDecisions = pendingDecisions
+        self.pendingReviews = pendingReviews
     }
 }
 
@@ -593,6 +600,14 @@ public struct SupervisorDecisionTask: Identifiable, Equatable, Sendable {
 
     public var isNeedsDecision: Bool {
         state.lowercased() == "needs_decision"
+    }
+
+    public var isReviewing: Bool {
+        state.lowercased() == "reviewing"
+    }
+
+    public var isActionable: Bool {
+        isNeedsDecision || isReviewing
     }
 
     public var displayStateLabel: String {
@@ -733,6 +748,34 @@ public struct SupervisorDecisionTask: Identifiable, Equatable, Sendable {
         }
         return result
     }
+
+    public static func mergePendingReviews(
+        listed: [SupervisorDecisionTask],
+        seats: [SupervisorSeat]
+    ) -> [SupervisorDecisionTask] {
+        var seen = Set<String>()
+        var result: [SupervisorDecisionTask] = []
+        for task in listed where task.isReviewing {
+            if seen.insert(task.id).inserted {
+                result.append(task)
+            }
+        }
+        for seat in seats {
+            guard let task = seat.currentTask, task.isReviewing else { continue }
+            if seen.insert(task.id).inserted {
+                result.append(SupervisorDecisionTask(
+                    id: task.id,
+                    title: task.title.isEmpty ? task.id : task.title,
+                    state: task.status,
+                    assigneeId: seat.id,
+                    assigneeName: seat.name,
+                    version: task.version,
+                    updatedAt: task.lastProgressAt ?? task.claimedAt
+                ))
+            }
+        }
+        return result
+    }
 }
 
 /// 平台 decide_task 调用结果。
@@ -807,6 +850,277 @@ public enum SupervisorDecisionInput {
             taskId: task?.id ?? fallbackTaskID,
             state: state,
             task: task
+        )
+    }
+}
+
+/// 机主对 reviewing 云端任务的代审结论（与平台 submit_result verdict 字段一致）。
+public enum SupervisorReviewVerdict: String, Equatable, Sendable {
+    case approve
+    case changesRequested = "changes_requested"
+
+    public var label: String {
+        switch self {
+        case .approve: return "审查通过"
+        case .changesRequested: return "要求修改"
+        }
+    }
+}
+
+/// 平台审查子单（kind=review）快照。
+public struct SupervisorReviewSubtask: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let parentId: String?
+    public let kind: String
+    public let state: String
+    public let assigneeId: String?
+    public let assigneeName: String?
+    public let round: Int?
+    public let version: Int?
+    public let commit: String?
+
+    public var isQueued: Bool {
+        state.lowercased() == "queued"
+    }
+
+    public var isClaimed: Bool {
+        state.lowercased() == "claimed"
+    }
+
+    public var isActiveForReview: Bool {
+        (kind.isEmpty || kind.lowercased() == "review") && (isQueued || isClaimed)
+    }
+
+    public init(
+        id: String,
+        parentId: String? = nil,
+        kind: String = "review",
+        state: String = "",
+        assigneeId: String? = nil,
+        assigneeName: String? = nil,
+        round: Int? = nil,
+        version: Int? = nil,
+        commit: String? = nil
+    ) {
+        self.id = id
+        self.parentId = parentId
+        self.kind = kind
+        self.state = state
+        self.assigneeId = assigneeId
+        self.assigneeName = assigneeName
+        self.round = round
+        self.version = version
+        self.commit = commit
+    }
+
+    public init?(dict: [String: Any]) {
+        guard let id = SupervisorJson.string(dict, keys: ["task_id", "id"]), !id.isEmpty else { return nil }
+        self.id = id
+        self.parentId = SupervisorJson.string(dict, keys: ["parent_id", "parent_task_id"])
+        self.kind = SupervisorJson.string(dict, keys: ["kind"]) ?? "review"
+        self.state = SupervisorJson.string(dict, keys: ["state", "status"]) ?? ""
+        self.assigneeId = SupervisorJson.string(dict, keys: ["assignee_id", "reviewer_id"])
+        self.assigneeName = SupervisorJson.string(dict, keys: ["assignee_name", "reviewer_name"])
+        self.round = SupervisorJson.optionalInt(dict, keys: ["round"])
+        self.version = SupervisorJson.optionalInt(dict, keys: ["version"])
+        self.commit = SupervisorJson.string(dict, keys: ["commit", "commit_sha"])
+    }
+}
+
+/// 领取审查子单后获得的绑定凭证。
+public struct SupervisorReviewClaim: Equatable, Sendable {
+    public let reviewTaskId: String
+    public let executionGeneration: Int
+    public let executionNonce: String
+    public let version: Int?
+
+    public init(reviewTaskId: String, executionGeneration: Int, executionNonce: String, version: Int? = nil) {
+        self.reviewTaskId = reviewTaskId
+        self.executionGeneration = executionGeneration
+        self.executionNonce = executionNonce
+        self.version = version
+    }
+}
+
+/// 经审查子单提交审查结论的结果。
+public struct SupervisorReviewResult: Equatable, Sendable {
+    public let workTaskId: String
+    public let reviewTaskId: String
+    public let verdict: SupervisorReviewVerdict
+    public let state: String
+    public let note: String?
+    public let executionGeneration: Int?
+
+    public init(
+        workTaskId: String,
+        reviewTaskId: String,
+        verdict: SupervisorReviewVerdict,
+        state: String,
+        note: String? = nil,
+        executionGeneration: Int? = nil
+    ) {
+        self.workTaskId = workTaskId
+        self.reviewTaskId = reviewTaskId
+        self.verdict = verdict
+        self.state = state
+        self.note = note
+        self.executionGeneration = executionGeneration
+    }
+}
+
+/// 审查参数校验、白名单构造与响应解析（与平台 list_tasks / claim_task / submit_result 对齐）。
+public enum SupervisorReviewInput {
+    public static let maxFeedbackChars = 8000
+
+    public static func validateFeedback(_ rawFeedback: String) throws -> String {
+        let trimmed = rawFeedback.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw NSError(domain: "SupervisorReview", code: -20,
+                          userInfo: [NSLocalizedDescriptionKey: "请填写审查意见"])
+        }
+        guard trimmed.count <= maxFeedbackChars else {
+            throw NSError(domain: "SupervisorReview", code: -21,
+                          userInfo: [NSLocalizedDescriptionKey: "审查意见不能超过 \(maxFeedbackChars) 字"])
+        }
+        return trimmed
+    }
+
+    public static func buildListReviewSubtasksArguments(workTaskID: String) throws -> [String: Any] {
+        let cleanID = workTaskID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty else {
+            throw NSError(domain: "SupervisorReview", code: -22,
+                          userInfo: [NSLocalizedDescriptionKey: "任务编号不能为空"])
+        }
+        return [
+            "kind": "review",
+            "parent_task_id": cleanID,
+            "limit": 20,
+        ]
+    }
+
+    public static func buildClaimReviewArguments(
+        reviewTaskID: String,
+        expectedVersion: Int? = nil
+    ) throws -> [String: Any] {
+        let cleanID = reviewTaskID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty else {
+            throw NSError(domain: "SupervisorReview", code: -23,
+                          userInfo: [NSLocalizedDescriptionKey: "审查子单编号不能为空"])
+        }
+        var args: [String: Any] = ["task_id": cleanID]
+        if let expectedVersion, expectedVersion > 0 {
+            args["expected_version"] = expectedVersion
+        }
+        return args
+    }
+
+    public static func buildSubmitVerdictArguments(
+        reviewTaskID: String,
+        verdict: SupervisorReviewVerdict,
+        rawFeedback: String,
+        executionGeneration: Int,
+        executionNonce: String,
+        expectedVersion: Int? = nil
+    ) throws -> [String: Any] {
+        let cleanID = reviewTaskID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty else {
+            throw NSError(domain: "SupervisorReview", code: -24,
+                          userInfo: [NSLocalizedDescriptionKey: "审查子单编号不能为空"])
+        }
+        let cleanFeedback = try validateFeedback(rawFeedback)
+        guard executionGeneration > 0 else {
+            throw NSError(domain: "SupervisorReview", code: -25,
+                          userInfo: [NSLocalizedDescriptionKey: "缺少有效的审查子单执行代次（execution_generation）"])
+        }
+        let cleanNonce = executionNonce.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanNonce.isEmpty else {
+            throw NSError(domain: "SupervisorReview", code: -26,
+                          userInfo: [NSLocalizedDescriptionKey: "缺少有效的审查子单执行凭证（execution_nonce）"])
+        }
+        var args: [String: Any] = [
+            "task_id": cleanID,
+            "verdict": verdict.rawValue,
+            "summary": cleanFeedback,
+            "execution_generation": executionGeneration,
+            "execution_nonce": cleanNonce,
+        ]
+        if let expectedVersion, expectedVersion > 0 {
+            args["expected_version"] = expectedVersion
+        }
+        return args
+    }
+
+    public static func parseSubtasks(from dict: [String: Any]) -> [SupervisorReviewSubtask] {
+        guard let raw = SupervisorJson.array(dict, keys: ["tasks"]) else { return [] }
+        return raw.compactMap(SupervisorReviewSubtask.init(dict:))
+    }
+
+    /// 挑选当前活跃的审查子单：优先 queued，其次 claimed；同状态取轮次最新。
+    public static func pickActiveReviewSubtask(from subtasks: [SupervisorReviewSubtask]) throws -> SupervisorReviewSubtask {
+        let active = subtasks.filter { $0.isActiveForReview }
+        let queued = active.filter { $0.isQueued }.max { ($0.round ?? 0) < ($1.round ?? 0) }
+        if let queued { return queued }
+        let claimed = active.filter { $0.isClaimed }.max { ($0.round ?? 0) < ($1.round ?? 0) }
+        if let claimed { return claimed }
+        throw NSError(domain: "SupervisorReview", code: -27,
+                      userInfo: [NSLocalizedDescriptionKey: "未找到该任务的待审审查子单（可能已完成审查或已作废）"])
+    }
+
+    public static func parseClaim(
+        fallbackReviewTaskID: String,
+        dict: [String: Any]
+    ) throws -> SupervisorReviewClaim {
+        if let ok = SupervisorJson.bool(dict, key: "ok"), !ok {
+            let detail = SupervisorJson.string(dict, keys: ["error", "message", "detail"]) ?? "领取审查子单失败"
+            throw NSError(domain: "SupervisorReview", code: -28,
+                          userInfo: [NSLocalizedDescriptionKey: detail])
+        }
+        let taskDict = SupervisorJson.object(dict, keys: ["task"])
+        let reviewID = SupervisorJson.string(taskDict, keys: ["task_id", "id"]) ?? fallbackReviewTaskID
+        let generation = SupervisorJson.optionalInt(dict, keys: ["execution_generation"])
+            ?? SupervisorJson.optionalInt(taskDict, keys: ["execution_generation", "attempt"])
+            ?? 0
+        let nonce = SupervisorJson.string(dict, keys: ["execution_nonce"]) ?? ""
+        guard generation > 0, !nonce.isEmpty else {
+            throw NSError(
+                domain: "SupervisorReview",
+                code: -29,
+                userInfo: [
+                    NSLocalizedDescriptionKey: "平台未签发本次审查子单的执行凭证（execution_generation/execution_nonce），可能该审查子单已被其他会话领取；请等待租约过期或使用原会话提交"
+                ]
+            )
+        }
+        let version = SupervisorJson.optionalInt(taskDict, keys: ["version"])
+            ?? SupervisorJson.optionalInt(dict, keys: ["version"])
+        return SupervisorReviewClaim(
+            reviewTaskId: reviewID,
+            executionGeneration: generation,
+            executionNonce: nonce,
+            version: version
+        )
+    }
+
+    public static func parseSubmitResult(
+        workTaskID: String,
+        reviewTaskID: String,
+        verdict: SupervisorReviewVerdict,
+        executionGeneration: Int,
+        dict: [String: Any]
+    ) throws -> SupervisorReviewResult {
+        if let ok = SupervisorJson.bool(dict, key: "ok"), !ok {
+            let detail = SupervisorJson.string(dict, keys: ["error", "message", "detail"]) ?? "平台拒绝了本次审查结论"
+            throw NSError(domain: "SupervisorReview", code: -30,
+                          userInfo: [NSLocalizedDescriptionKey: detail])
+        }
+        let state = SupervisorJson.string(dict, keys: ["state"]) ?? "done"
+        let note = SupervisorJson.string(dict, keys: ["note"])
+        return SupervisorReviewResult(
+            workTaskId: workTaskID,
+            reviewTaskId: reviewTaskID,
+            verdict: verdict,
+            state: state,
+            note: note,
+            executionGeneration: executionGeneration
         )
     }
 }

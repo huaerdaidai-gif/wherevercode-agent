@@ -40,16 +40,28 @@ class PlatformSupervisorProvider(
             emptyList()
         }
         val pendingDecisions = SupervisorDecisionJson.mergePendingDecisions(listedDecisions, seats)
+        val listedReviews = try {
+            val listResult = transport.callTool(
+                "list_tasks",
+                JSONObject().put("state", "reviewing").put("limit", 50),
+            )
+            SupervisorDecisionJson.parseList(listResult)
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val pendingReviews = SupervisorDecisionJson.mergePendingReviews(listedReviews, seats)
 
         val now = System.currentTimeMillis() / 1000.0
+        val seatReviewingCount = seats.count { it.currentTask?.status == "reviewing" || it.displayTurnState == "reviewing" }
         SupervisorSnapshot(
             seats = seats,
             deviceGroups = deviceGroups,
             pendingDecisions = pendingDecisions,
+            pendingReviews = pendingReviews,
             summary = SupervisorSummary(
                 totalSeats = seats.size,
                 workingTasks = seats.count { it.currentTask?.status == "claimed" || it.displayTurnState == "running" },
-                reviewingTasks = seats.count { it.currentTask?.status == "reviewing" || it.displayTurnState == "reviewing" },
+                reviewingTasks = maxOf(seatReviewingCount, pendingReviews.size),
                 needsDecisionTasks = pendingDecisions.size,
                 queuedTasks = seats.sumOf { it.queuedCount },
                 stalledSeats = seats.count { it.isStalled(now) },
@@ -78,6 +90,42 @@ class PlatformSupervisorProvider(
         )
         val result = transport.callTool("decide_task", args)
         SupervisorDecisionJson.parseDecisionResult(fallbackTaskId = taskId, root = result)
+    }
+
+    override suspend fun submitReviewVerdict(
+        workTaskId: String,
+        verdict: SupervisorReviewVerdict,
+        feedback: String,
+    ): SupervisorReviewResult = withContext(Dispatchers.IO) {
+        val cleanFeedback = SupervisorReviewInput.validateFeedback(feedback)
+        val listArgs = SupervisorReviewInput.buildListReviewSubtasksArguments(workTaskId)
+        val listResult = transport.callTool("list_tasks", listArgs)
+        val subtasks = SupervisorReviewJson.parseSubtasks(listResult)
+        val subtask = SupervisorReviewJson.pickActiveReviewSubtask(subtasks)
+
+        val claimArgs = SupervisorReviewInput.buildClaimReviewArguments(
+            reviewTaskId = subtask.id,
+            expectedVersion = subtask.version,
+        )
+        val claimResult = transport.callTool("claim_task", claimArgs)
+        val claim = SupervisorReviewJson.parseClaim(fallbackReviewTaskId = subtask.id, root = claimResult)
+
+        val submitArgs = SupervisorReviewInput.buildSubmitVerdictArguments(
+            reviewTaskId = claim.reviewTaskId,
+            verdict = verdict,
+            rawFeedback = cleanFeedback,
+            executionGeneration = claim.executionGeneration,
+            executionNonce = claim.executionNonce,
+            expectedVersion = claim.version,
+        )
+        val submitResult = transport.callTool("submit_result", submitArgs)
+        SupervisorReviewJson.parseSubmitResult(
+            workTaskId = workTaskId.trim(),
+            reviewTaskId = claim.reviewTaskId,
+            verdict = verdict,
+            executionGeneration = claim.executionGeneration,
+            root = submitResult,
+        )
     }
 
     override suspend fun loadTaskEvents(taskId: String): List<SupervisorTaskEvent> =
@@ -141,7 +189,11 @@ class PlatformSupervisorProvider(
             "claimed" -> "任务领取"
             "progress" -> "进度更新"
             "submitted" -> "已提交交付"
+            "verdict" -> "审查结论"
             "approved" -> "审查通过"
+            "changes_requested" -> "要求修改"
+            "rounds_exceeded" -> "返工轮次用尽"
+            "review_invalidated" -> "审查子单已作废"
             "needs_decision" -> "等待决定"
             "decided" -> "已裁定"
             "task_closed" -> "已关闭收口"

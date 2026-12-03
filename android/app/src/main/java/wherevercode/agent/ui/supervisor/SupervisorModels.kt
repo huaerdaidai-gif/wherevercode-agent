@@ -30,6 +30,9 @@ data class SupervisorCurrentTask(
     val isNeedsDecision: Boolean
         get() = status.equals("needs_decision", ignoreCase = true)
 
+    val isReviewing: Boolean
+        get() = status.equals("reviewing", ignoreCase = true)
+
     val verifiedProgressPercent: Int?
         get() = stepsTotal?.takeIf { it > 0 }?.let { total ->
             stepsDone?.takeIf { it in 0..total }?.let { done -> kotlin.math.round(100.0 * done / total).toInt() }
@@ -371,6 +374,7 @@ data class SupervisorSnapshot(
     val summary: SupervisorSummary,
     val deviceGroups: List<SupervisorDeviceGroup> = emptyList(),
     val pendingDecisions: List<SupervisorDecisionTask> = emptyList(),
+    val pendingReviews: List<SupervisorDecisionTask> = emptyList(),
 )
 
 /** 机主对 needs_decision 云端任务的裁定动作（与平台 decide_task action 字段一致）。 */
@@ -400,6 +404,12 @@ data class SupervisorDecisionTask(
 ) {
     val isNeedsDecision: Boolean
         get() = state.equals("needs_decision", ignoreCase = true)
+
+    val isReviewing: Boolean
+        get() = state.equals("reviewing", ignoreCase = true)
+
+    val isActionable: Boolean
+        get() = isNeedsDecision || isReviewing
 
     val displayStateLabel: String
         get() = when (state.lowercase()) {
@@ -538,6 +548,29 @@ object SupervisorDecisionJson {
         return merged.values.toList()
     }
 
+    fun mergePendingReviews(
+        listed: List<SupervisorDecisionTask>,
+        seats: List<SupervisorSeat>,
+    ): List<SupervisorDecisionTask> {
+        val merged = linkedMapOf<String, SupervisorDecisionTask>()
+        listed.filter { it.isReviewing }.forEach { merged[it.id] = it }
+        seats.forEach { seat ->
+            val task = seat.currentTask ?: return@forEach
+            if (task.isReviewing && !merged.containsKey(task.id)) {
+                merged[task.id] = SupervisorDecisionTask(
+                    id = task.id,
+                    title = task.title.ifBlank { task.id },
+                    state = task.status,
+                    assigneeId = seat.id,
+                    assigneeName = seat.name,
+                    version = task.version,
+                    updatedAt = task.lastProgressAt ?: task.claimedAt,
+                )
+            }
+        }
+        return merged.values.toList()
+    }
+
     private fun firstString(obj: JSONObject, keys: List<String>): String {
         for (key in keys) {
             if (obj.has(key) && !obj.isNull(key)) {
@@ -563,6 +596,221 @@ object SupervisorDecisionJson {
             if (obj.has(key) && !obj.isNull(key)) {
                 val value = obj.optDouble(key, 0.0)
                 if (value > 0.0) return value
+            }
+        }
+        return null
+    }
+}
+
+/** 机主对 reviewing 云端任务的代审结论（与平台 submit_result verdict 字段一致）。 */
+enum class SupervisorReviewVerdict(val wireValue: String, val label: String) {
+    APPROVE("approve", "审查通过"),
+    CHANGES_REQUESTED("changes_requested", "要求修改"),
+}
+
+/** 平台审查子单（kind=review）快照。 */
+data class SupervisorReviewSubtask(
+    val id: String,
+    val parentId: String? = null,
+    val kind: String = "review",
+    val state: String = "",
+    val assigneeId: String? = null,
+    val assigneeName: String? = null,
+    val round: Int? = null,
+    val version: Int? = null,
+    val commit: String? = null,
+) {
+    val isQueued: Boolean
+        get() = state.equals("queued", ignoreCase = true)
+
+    val isClaimed: Boolean
+        get() = state.equals("claimed", ignoreCase = true)
+
+    val isActiveForReview: Boolean
+        get() = (kind.isBlank() || kind.equals("review", ignoreCase = true)) && (isQueued || isClaimed)
+}
+
+/** 领取审查子单后获得的绑定凭证。 */
+data class SupervisorReviewClaim(
+    val reviewTaskId: String,
+    val executionGeneration: Int,
+    val executionNonce: String,
+    val version: Int? = null,
+)
+
+/** 经审查子单提交审查结论的结果。 */
+data class SupervisorReviewResult(
+    val workTaskId: String,
+    val reviewTaskId: String,
+    val verdict: SupervisorReviewVerdict,
+    val state: String,
+    val note: String? = null,
+    val executionGeneration: Int? = null,
+)
+
+/** 审查参数校验与严格白名单构造（与平台 list_tasks / claim_task / submit_result schema 对齐）。 */
+object SupervisorReviewInput {
+    const val MAX_FEEDBACK_CHARS = 8000
+
+    fun validateFeedback(rawFeedback: String): String {
+        val trimmed = rawFeedback.trim()
+        require(trimmed.isNotEmpty()) { "请填写审查意见" }
+        require(trimmed.length <= MAX_FEEDBACK_CHARS) { "审查意见不能超过 $MAX_FEEDBACK_CHARS 字" }
+        return trimmed
+    }
+
+    fun buildListReviewSubtasksArguments(workTaskId: String): JSONObject {
+        val cleanId = workTaskId.trim()
+        require(cleanId.isNotEmpty()) { "任务编号不能为空" }
+        return JSONObject()
+            .put("kind", "review")
+            .put("parent_task_id", cleanId)
+            .put("limit", 20)
+    }
+
+    fun buildClaimReviewArguments(
+        reviewTaskId: String,
+        expectedVersion: Int? = null,
+    ): JSONObject {
+        val cleanId = reviewTaskId.trim()
+        require(cleanId.isNotEmpty()) { "审查子单编号不能为空" }
+        val args = JSONObject().put("task_id", cleanId)
+        if (expectedVersion != null && expectedVersion > 0) {
+            args.put("expected_version", expectedVersion)
+        }
+        return args
+    }
+
+    fun buildSubmitVerdictArguments(
+        reviewTaskId: String,
+        verdict: SupervisorReviewVerdict,
+        rawFeedback: String,
+        executionGeneration: Int,
+        executionNonce: String,
+        expectedVersion: Int? = null,
+    ): JSONObject {
+        val cleanId = reviewTaskId.trim()
+        require(cleanId.isNotEmpty()) { "审查子单编号不能为空" }
+        val cleanFeedback = validateFeedback(rawFeedback)
+        require(executionGeneration > 0) { "缺少有效的审查子单执行代次（execution_generation）" }
+        val cleanNonce = executionNonce.trim()
+        require(cleanNonce.isNotEmpty()) { "缺少有效的审查子单执行凭证（execution_nonce）" }
+        val args = JSONObject()
+            .put("task_id", cleanId)
+            .put("verdict", verdict.wireValue)
+            .put("summary", cleanFeedback)
+            .put("execution_generation", executionGeneration)
+            .put("execution_nonce", cleanNonce)
+        if (expectedVersion != null && expectedVersion > 0) {
+            args.put("expected_version", expectedVersion)
+        }
+        return args
+    }
+}
+
+/** 审查子单列表、领取凭证与提交结论的容错 JSON 解析。 */
+object SupervisorReviewJson {
+    fun parseSubtask(obj: JSONObject): SupervisorReviewSubtask? {
+        val id = firstString(obj, listOf("task_id", "id"))
+        if (id.isBlank()) return null
+        return SupervisorReviewSubtask(
+            id = id,
+            parentId = firstString(obj, listOf("parent_id", "parent_task_id")).ifBlank { null },
+            kind = firstString(obj, listOf("kind")).ifBlank { "review" },
+            state = firstString(obj, listOf("state", "status")),
+            assigneeId = firstString(obj, listOf("assignee_id", "reviewer_id")).ifBlank { null },
+            assigneeName = firstString(obj, listOf("assignee_name", "reviewer_name")).ifBlank { null },
+            round = firstNullableInt(obj, listOf("round")),
+            version = firstNullableInt(obj, listOf("version")),
+            commit = firstString(obj, listOf("commit", "commit_sha")).ifBlank { null },
+        )
+    }
+
+    fun parseSubtasks(root: JSONObject): List<SupervisorReviewSubtask> {
+        val raw = root.optJSONArray("tasks") ?: return emptyList()
+        val result = mutableListOf<SupervisorReviewSubtask>()
+        for (i in 0 until raw.length()) {
+            val item = raw.optJSONObject(i) ?: continue
+            parseSubtask(item)?.let(result::add)
+        }
+        return result
+    }
+
+    /** 挑选当前活跃的审查子单：优先 queued，其次 claimed；同状态取轮次最新。 */
+    fun pickActiveReviewSubtask(subtasks: List<SupervisorReviewSubtask>): SupervisorReviewSubtask {
+        val active = subtasks.filter { it.isActiveForReview }
+        val picked = active
+            .filter { it.isQueued }
+            .maxByOrNull { it.round ?: 0 }
+            ?: active.filter { it.isClaimed }.maxByOrNull { it.round ?: 0 }
+        return picked ?: throw IllegalStateException("未找到该任务的待审审查子单（可能已完成审查或已作废）")
+    }
+
+    fun parseClaim(fallbackReviewTaskId: String, root: JSONObject): SupervisorReviewClaim {
+        if (root.has("ok") && !root.isNull("ok") && !root.optBoolean("ok", true)) {
+            val detail = firstString(root, listOf("error", "message", "detail")).ifBlank { "领取审查子单失败" }
+            throw IllegalStateException(detail)
+        }
+        val taskObj = root.optJSONObject("task")
+        val reviewId = taskObj?.let { firstString(it, listOf("task_id", "id")) }?.ifBlank { null }
+            ?: fallbackReviewTaskId
+        val generation = firstNullableInt(root, listOf("execution_generation"))
+            ?: taskObj?.let { firstNullableInt(it, listOf("execution_generation", "attempt")) }
+            ?: 0
+        val nonce = firstString(root, listOf("execution_nonce"))
+        if (generation <= 0 || nonce.isBlank()) {
+            throw IllegalStateException(
+                "平台未签发本次审查子单的执行凭证（execution_generation/execution_nonce），可能该审查子单已被其他会话领取；请等待租约过期或使用原会话提交",
+            )
+        }
+        val version = taskObj?.let { firstNullableInt(it, listOf("version")) }
+            ?: firstNullableInt(root, listOf("version"))
+        return SupervisorReviewClaim(
+            reviewTaskId = reviewId,
+            executionGeneration = generation,
+            executionNonce = nonce,
+            version = version,
+        )
+    }
+
+    fun parseSubmitResult(
+        workTaskId: String,
+        reviewTaskId: String,
+        verdict: SupervisorReviewVerdict,
+        executionGeneration: Int,
+        root: JSONObject,
+    ): SupervisorReviewResult {
+        if (root.has("ok") && !root.isNull("ok") && !root.optBoolean("ok", true)) {
+            val detail = firstString(root, listOf("error", "message", "detail")).ifBlank { "平台拒绝了本次审查结论" }
+            throw IllegalStateException(detail)
+        }
+        val state = firstString(root, listOf("state")).ifBlank { "done" }
+        val note = firstString(root, listOf("note")).ifBlank { null }
+        return SupervisorReviewResult(
+            workTaskId = workTaskId,
+            reviewTaskId = reviewTaskId,
+            verdict = verdict,
+            state = state,
+            note = note,
+            executionGeneration = executionGeneration,
+        )
+    }
+
+    private fun firstString(obj: JSONObject, keys: List<String>): String {
+        for (key in keys) {
+            if (obj.has(key) && !obj.isNull(key)) {
+                val value = obj.optString(key, "")
+                if (value.isNotBlank()) return value
+            }
+        }
+        return ""
+    }
+
+    private fun firstNullableInt(obj: JSONObject, keys: List<String>): Int? {
+        for (key in keys) {
+            if (obj.has(key) && !obj.isNull(key)) {
+                val value = obj.optInt(key, Int.MIN_VALUE)
+                if (value != Int.MIN_VALUE) return value
             }
         }
         return null

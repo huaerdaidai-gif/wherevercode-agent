@@ -63,6 +63,14 @@ interface SupervisorDataProvider {
         throw UnsupportedOperationException("当前数据源不支持任务裁定")
     }
 
+    suspend fun submitReviewVerdict(
+        workTaskId: String,
+        verdict: SupervisorReviewVerdict,
+        feedback: String,
+    ): SupervisorReviewResult {
+        throw UnsupportedOperationException("当前数据源不支持任务审查")
+    }
+
     suspend fun nudge(seat: SupervisorSeat) {
         throw UnsupportedOperationException("当前数据源不支持催办")
     }
@@ -73,6 +81,7 @@ data class SupervisorUiState(
     val seats: List<SupervisorSeat> = emptyList(),
     val deviceGroups: List<SupervisorDeviceGroup> = emptyList(),
     val pendingDecisions: List<SupervisorDecisionTask> = emptyList(),
+    val pendingReviews: List<SupervisorDecisionTask> = emptyList(),
     val summary: SupervisorSummary = SupervisorSummary(),
     val errorText: String? = null,
     val isLoading: Boolean = false,
@@ -129,6 +138,7 @@ fun SupervisorRoot(
                     seats = snapshot.seats,
                     deviceGroups = snapshot.deviceGroups,
                     pendingDecisions = snapshot.pendingDecisions,
+                    pendingReviews = snapshot.pendingReviews,
                     summary = snapshot.summary,
                 )
             } catch (e: Exception) {
@@ -191,8 +201,16 @@ fun SupervisorDashboardScreen(
     onDecisionTaskClick: (SupervisorDecisionTask) -> Unit = {},
 ) {
     var filter by remember { mutableStateOf(SupervisorFilter.ALL) }
-    val showPendingDecisions = state.pendingDecisions.isNotEmpty() &&
+    val actionableTasks = remember(state.pendingDecisions, state.pendingReviews) {
+        val seen = hashSetOf<String>()
+        buildList {
+            state.pendingDecisions.forEach { if (seen.add(it.id)) add(it) }
+            state.pendingReviews.forEach { if (seen.add(it.id)) add(it) }
+        }
+    }
+    val showActionableTasks = actionableTasks.isNotEmpty() &&
         (filter == SupervisorFilter.ALL || filter == SupervisorFilter.WAITING)
+    val hasAnyContent = state.seats.isNotEmpty() || actionableTasks.isNotEmpty()
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -209,7 +227,7 @@ fun SupervisorDashboardScreen(
 
         Spacer(Modifier.height(12.dp))
 
-        if (state.errorText == null && !state.isLoading || state.seats.isNotEmpty() || state.pendingDecisions.isNotEmpty()) {
+        if (state.errorText == null && !state.isLoading || hasAnyContent) {
             SupervisorSummaryView(summary = state.summary)
             Spacer(Modifier.height(10.dp))
             FilterRow(filter = filter, onSelect = { filter = it })
@@ -221,29 +239,42 @@ fun SupervisorDashboardScreen(
         }
 
         when {
-            state.isLoading && state.seats.isEmpty() && state.pendingDecisions.isEmpty() -> {
+            state.isLoading && !hasAnyContent -> {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                     CircularProgressIndicator()
                 }
             }
             state.errorText != null -> SupervisorErrorCard(state.errorText)
-            state.seats.isEmpty() && state.pendingDecisions.isEmpty() -> Text("暂无席位数据", color = TextSecondary)
+            !hasAnyContent -> Text("暂无席位数据", color = TextSecondary)
             else -> {
                 val visible = sortedForBoard(state.seats.filter { filter.includes(it.displayState(now)) }, now)
-                if (visible.isEmpty() && !showPendingDecisions) {
+                if (visible.isEmpty() && !showActionableTasks) {
                     Text("该筛选下暂无席位", color = TextSecondary)
                 } else {
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (showPendingDecisions) {
-                            item(key = "pending_decisions_header") {
+                        if (showActionableTasks) {
+                            item(key = "actionable_tasks_header") {
+                                val headerTitle = when {
+                                    state.pendingDecisions.isNotEmpty() && state.pendingReviews.isNotEmpty() ->
+                                        "待处理任务（待决 ${state.pendingDecisions.size} · 待审 ${state.pendingReviews.size}）"
+                                    state.pendingDecisions.isNotEmpty() ->
+                                        "待决任务（${state.pendingDecisions.size}）"
+                                    else ->
+                                        "待审任务（${state.pendingReviews.size}）"
+                                }
+                                val headerColor = if (state.pendingDecisions.isNotEmpty()) {
+                                    SupervisorSeatState.NEEDS_DECISION.color()
+                                } else {
+                                    SupervisorSeatState.REVIEWING.color()
+                                }
                                 Text(
-                                    "待决任务（${state.pendingDecisions.size}）",
+                                    headerTitle,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = SupervisorSeatState.NEEDS_DECISION.color(),
+                                    color = headerColor,
                                 )
                             }
-                            items(state.pendingDecisions, key = { "decision_${it.id}" }) { task ->
+                            items(actionableTasks, key = { "actionable_${it.id}" }) { task ->
                                 SupervisorPendingDecisionCard(
                                     task = task,
                                     now = now,
@@ -625,6 +656,7 @@ fun SupervisorSeatDetailScreen(
 
             val currentTask = seat.currentTask
             val effectiveIsNeedsDecision = currentTask.isNeedsDecision && decidedState == null
+            val effectiveIsReviewing = currentTask.isReviewing && decidedState == null
             if (effectiveIsNeedsDecision) {
                 SupervisorDecisionSection(
                     taskId = currentTask.id,
@@ -633,6 +665,22 @@ fun SupervisorSeatDetailScreen(
                     onDecided = { result ->
                         decidedState = result.state
                         decisionBanner = if (result.state == "done") "裁定已生效：已确认完成。" else "裁定已生效：已取消任务。"
+                        onDecisionApplied()
+                    },
+                )
+            }
+            if (effectiveIsReviewing) {
+                SupervisorReviewSection(
+                    workTaskId = currentTask.id,
+                    provider = provider,
+                    onReviewed = { result ->
+                        decidedState = result.verdict.wireValue
+                        decisionBanner = result.note?.takeIf { it.isNotBlank() }
+                            ?: if (result.verdict == SupervisorReviewVerdict.APPROVE) {
+                                "审查已通过。"
+                            } else {
+                                "已提交修改意见。"
+                            }
                         onDecisionApplied()
                     },
                 )
@@ -695,7 +743,11 @@ private fun SupervisorPendingDecisionCard(
     now: Double,
     onClick: () -> Unit,
 ) {
-    val accent = SupervisorSeatState.NEEDS_DECISION.color()
+    val accent = if (task.isReviewing) {
+        SupervisorSeatState.REVIEWING.color()
+    } else {
+        SupervisorSeatState.NEEDS_DECISION.color()
+    }
     Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
         Row(Modifier.padding(12.dp)) {
             Box(
@@ -727,6 +779,12 @@ private fun SupervisorPendingDecisionCard(
                 }
                 val meta = buildString {
                     task.assigneeName?.takeIf { it.isNotBlank() }?.let { append(it) }
+                    if (task.isReviewing) {
+                        task.reviewerName?.takeIf { it.isNotBlank() }?.let {
+                            if (isNotEmpty()) append(" · ")
+                            append("审：$it")
+                        }
+                    }
                     if (task.round != null && task.maxRounds != null) {
                         if (isNotEmpty()) append(" · ")
                         append("第 ${task.round}/${task.maxRounds} 轮")
@@ -739,10 +797,17 @@ private fun SupervisorPendingDecisionCard(
                 if (meta.isNotBlank()) {
                     Text(meta, fontSize = 11.sp, color = TextSecondary, maxLines = 1)
                 }
-                task.displayDecisionReason?.let { reason ->
-                    Text(reason, fontSize = 12.sp, color = accent, maxLines = 2)
+                if (task.isNeedsDecision) {
+                    task.displayDecisionReason?.let { reason ->
+                        Text(reason, fontSize = 12.sp, color = accent, maxLines = 2)
+                    }
+                    Text("点进详情裁定 ›", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = accent)
+                } else if (task.isReviewing) {
+                    task.commit?.takeIf { it.isNotBlank() }?.let { sha ->
+                        Text("提交 ${sha.take(12)}", fontSize = 12.sp, color = TextSecondary, maxLines = 1)
+                    }
+                    Text("点进详情审查 ›", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = accent)
                 }
-                Text("点进详情裁定 ›", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = accent)
             }
         }
     }
@@ -836,7 +901,7 @@ fun SupervisorDecisionTaskDetailScreen(
             }
         }
 
-        // 仅 needs_decision 状态显示机主裁定区；非待决状态完全不显示。
+        // 按任务状态呈现对应操作区：待决走 decide，待审走 verdict，其他状态不显示。
         if (task.isNeedsDecision) {
             SupervisorDecisionSection(
                 taskId = task.id,
@@ -854,6 +919,32 @@ fun SupervisorDecisionTaskDetailScreen(
                         "裁定已生效：任务已取消。"
                     }
                     onDecisionApplied(updated)
+                },
+            )
+        } else if (task.isReviewing) {
+            val detailScope = rememberCoroutineScope()
+            SupervisorReviewSection(
+                workTaskId = task.id,
+                provider = provider,
+                onReviewed = { result ->
+                    decisionBanner = result.note?.takeIf { it.isNotBlank() }
+                        ?: if (result.verdict == SupervisorReviewVerdict.APPROVE) {
+                            "审查已通过。"
+                        } else {
+                            "已提交修改意见。"
+                        }
+                    detailScope.launch {
+                        val refreshed = try {
+                            provider.loadTaskDetail(task.id)
+                        } catch (_: Exception) {
+                            null
+                        }
+                        val updated = refreshed ?: task.copy(
+                            state = if (result.verdict == SupervisorReviewVerdict.APPROVE) "approved" else "queued",
+                        )
+                        task = updated
+                        onDecisionApplied(updated)
+                    }
                 },
             )
         }
@@ -973,6 +1064,91 @@ private fun SupervisorDecisionSection(
                     modifier = Modifier.weight(1f),
                 ) {
                     Text(if (submitting) "提交中…" else SupervisorDecisionAction.CANCEL.label)
+                }
+            }
+            errorText?.let { err ->
+                Text(err, fontSize = 12.sp, color = Color(0xFFD93025))
+            }
+        }
+    }
+}
+
+@Composable
+private fun SupervisorReviewSection(
+    workTaskId: String,
+    provider: SupervisorDataProvider,
+    onReviewed: (SupervisorReviewResult) -> Unit,
+) {
+    var feedback by remember(workTaskId) { mutableStateOf("") }
+    var submitting by remember(workTaskId) { mutableStateOf(false) }
+    var errorText by remember(workTaskId) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    fun submit(verdict: SupervisorReviewVerdict) {
+        val trimmed = feedback.trim()
+        if (trimmed.isEmpty()) {
+            errorText = "请填写审查意见"
+            return
+        }
+        submitting = true
+        errorText = null
+        scope.launch {
+            try {
+                val result = provider.submitReviewVerdict(
+                    workTaskId = workTaskId,
+                    verdict = verdict,
+                    feedback = trimmed,
+                )
+                onReviewed(result)
+            } catch (e: Exception) {
+                errorText = e.message?.takeIf { it.isNotBlank() } ?: "审查提交失败"
+            } finally {
+                submitting = false
+            }
+        }
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                "机主代审",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = SupervisorSeatState.REVIEWING.color(),
+            )
+            Text(
+                "经平台审查子单流程提交（自动领取审查子单并校验绑定凭证），失败原样报错。",
+                fontSize = 12.sp,
+                color = TextSecondary,
+            )
+            OutlinedTextField(
+                value = feedback,
+                onValueChange = {
+                    feedback = it
+                    if (errorText != null) errorText = null
+                },
+                label = { Text("审查意见（必填）") },
+                enabled = !submitting,
+                minLines = 2,
+                maxLines = 4,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = { submit(SupervisorReviewVerdict.APPROVE) },
+                    enabled = !submitting && feedback.trim().isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E8E3E)),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(if (submitting) "提交中…" else SupervisorReviewVerdict.APPROVE.label)
+                }
+                OutlinedButton(
+                    onClick = { submit(SupervisorReviewVerdict.CHANGES_REQUESTED) },
+                    enabled = !submitting && feedback.trim().isNotEmpty(),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFD93025)),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(if (submitting) "提交中…" else SupervisorReviewVerdict.CHANGES_REQUESTED.label)
                 }
             }
             errorText?.let { err ->

@@ -18,6 +18,11 @@ public protocol SupervisorDataProvider: Sendable {
         reason: String,
         expectedVersion: Int?
     ) async throws -> SupervisorDecisionResult
+    func submitReviewVerdict(
+        workTaskID: String,
+        verdict: SupervisorReviewVerdict,
+        feedback: String
+    ) async throws -> SupervisorReviewResult
     /// 催办：向席位所在频道发一条带 @ 的催办帖（门铃纪律：带 @ 才触发席位）。
     func nudge(seat: SupervisorSeat) async throws
 }
@@ -33,6 +38,14 @@ public extension SupervisorDataProvider {
     ) async throws -> SupervisorDecisionResult {
         throw NSError(domain: "Supervisor", code: -5,
                       userInfo: [NSLocalizedDescriptionKey: "当前数据源不支持任务裁定"])
+    }
+    func submitReviewVerdict(
+        workTaskID: String,
+        verdict: SupervisorReviewVerdict,
+        feedback: String
+    ) async throws -> SupervisorReviewResult {
+        throw NSError(domain: "Supervisor", code: -6,
+                      userInfo: [NSLocalizedDescriptionKey: "当前数据源不支持任务审查"])
     }
     func nudge(seat: SupervisorSeat) async throws {
         throw NSError(domain: "Supervisor", code: -1,
@@ -56,6 +69,18 @@ public final class SupervisorDashboardViewModel: ObservableObject {
     public var seats: [SupervisorSeat] { snapshot?.seats ?? [] }
     public var deviceGroups: [SupervisorDeviceGroup] { snapshot?.deviceGroups ?? [] }
     public var pendingDecisions: [SupervisorDecisionTask] { snapshot?.pendingDecisions ?? [] }
+    public var pendingReviews: [SupervisorDecisionTask] { snapshot?.pendingReviews ?? [] }
+    public var actionableTasks: [SupervisorDecisionTask] {
+        var seen = Set<String>()
+        var result: [SupervisorDecisionTask] = []
+        for task in pendingDecisions where seen.insert(task.id).inserted {
+            result.append(task)
+        }
+        for task in pendingReviews where seen.insert(task.id).inserted {
+            result.append(task)
+        }
+        return result
+    }
     public var summary: SupervisorSummary { snapshot?.summary ?? .empty }
 
     public var filteredSeats: [SupervisorSeat] {
@@ -93,6 +118,20 @@ public final class SupervisorDashboardViewModel: ObservableObject {
             action: action,
             reason: reason,
             expectedVersion: expectedVersion
+        )
+        await refresh()
+        return result
+    }
+
+    public func submitReviewVerdict(
+        workTaskID: String,
+        verdict: SupervisorReviewVerdict,
+        feedback: String
+    ) async throws -> SupervisorReviewResult {
+        let result = try await provider.submitReviewVerdict(
+            workTaskID: workTaskID,
+            verdict: verdict,
+            feedback: feedback
         )
         await refresh()
         return result
@@ -164,9 +203,9 @@ public struct SupervisorDashboardView: View {
                         }
                     }
                 }
-                if !viewModel.pendingDecisions.isEmpty && (viewModel.filter == .all || viewModel.filter == .waiting) {
-                    Section("待决任务（\(viewModel.pendingDecisions.count)）") {
-                        ForEach(viewModel.pendingDecisions) { task in
+                if !viewModel.actionableTasks.isEmpty && (viewModel.filter == .all || viewModel.filter == .waiting) {
+                    Section(actionableSectionTitle) {
+                        ForEach(viewModel.actionableTasks) { task in
                             NavigationLink {
                                 SupervisorDecisionTaskDetailView(initialTask: task, viewModel: viewModel)
                             } label: {
@@ -184,8 +223,8 @@ public struct SupervisorDashboardView: View {
                     ProgressView()
                     Spacer()
                 }
-            } else if viewModel.errorText == nil && viewModel.filteredSeats.isEmpty && !( !viewModel.pendingDecisions.isEmpty && (viewModel.filter == .all || viewModel.filter == .waiting) ) {
-                Text(viewModel.seats.isEmpty && viewModel.pendingDecisions.isEmpty ? "暂无席位数据" : "该筛选下暂无席位")
+            } else if viewModel.errorText == nil && viewModel.filteredSeats.isEmpty && !(!viewModel.actionableTasks.isEmpty && (viewModel.filter == .all || viewModel.filter == .waiting)) {
+                Text(viewModel.seats.isEmpty && viewModel.actionableTasks.isEmpty ? "暂无席位数据" : "该筛选下暂无席位")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {
@@ -211,6 +250,16 @@ public struct SupervisorDashboardView: View {
             }
         }
         .refreshable { await viewModel.refresh() }
+    }
+
+    private var actionableSectionTitle: String {
+        if !viewModel.pendingDecisions.isEmpty && !viewModel.pendingReviews.isEmpty {
+            return "待处理任务（待决 \(viewModel.pendingDecisions.count) · 待审 \(viewModel.pendingReviews.count)）"
+        }
+        if !viewModel.pendingDecisions.isEmpty {
+            return "待决任务（\(viewModel.pendingDecisions.count)）"
+        }
+        return "待审任务（\(viewModel.pendingReviews.count)）"
     }
 
     private var filterRow: some View {
@@ -391,6 +440,22 @@ public struct SupervisorSeatDetailView: View {
                             }
                         }
                     )
+                } else if task.isReviewing && decidedState == nil {
+                    SupervisorReviewSectionView(
+                        workTaskID: task.id,
+                        viewModel: viewModel,
+                        onReviewed: { result in
+                            decidedState = result.verdict.rawValue
+                            if let note = result.note, !note.isEmpty {
+                                decisionBanner = note
+                            } else {
+                                decisionBanner = result.verdict == .approve ? "审查已通过。" : "已提交修改意见。"
+                            }
+                            Task {
+                                events = (try? await viewModel.loadTaskEvents(taskID: task.id)) ?? events
+                            }
+                        }
+                    )
                 }
 
                 if let banner = decisionBanner {
@@ -519,7 +584,7 @@ private struct SupervisorPendingDecisionRow: View {
     let task: SupervisorDecisionTask
 
     var body: some View {
-        let accent = SupervisorSeatState.needsDecision.color
+        let accent = task.isReviewing ? SupervisorSeatState.reviewing.color : SupervisorSeatState.needsDecision.color
         HStack(alignment: .top, spacing: 10) {
             RoundedRectangle(cornerRadius: 2)
                 .fill(accent)
@@ -541,6 +606,7 @@ private struct SupervisorPendingDecisionRow: View {
 
                 let metaParts: [String] = [
                     task.assigneeName,
+                    task.isReviewing ? task.reviewerName.flatMap { $0.isEmpty ? nil : "审：\($0)" } : nil,
                     (task.round != nil && task.maxRounds != nil) ? "第 \(task.round!)/\(task.maxRounds!) 轮" : nil,
                     task.updatedAt.map { SupervisorTime.minutesAgo($0) },
                 ].compactMap { $0 }.filter { !$0.isEmpty }
@@ -551,16 +617,27 @@ private struct SupervisorPendingDecisionRow: View {
                         .lineLimit(1)
                 }
 
-                if let reason = task.displayDecisionReason {
-                    Text(reason)
-                        .font(.system(size: 12))
+                if task.isNeedsDecision {
+                    if let reason = task.displayDecisionReason {
+                        Text(reason)
+                            .font(.system(size: 12))
+                            .foregroundStyle(accent)
+                            .lineLimit(2)
+                    }
+                    Text("点进详情裁定 ›")
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(accent)
-                        .lineLimit(2)
+                } else if task.isReviewing {
+                    if let commit = task.commit, !commit.isEmpty {
+                        Text("提交 \(String(commit.prefix(12)))")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Text("点进详情审查 ›")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(accent)
                 }
-
-                Text("点进详情裁定 ›")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(accent)
             }
         }
         .padding(.vertical, 4)
@@ -630,7 +707,7 @@ public struct SupervisorDecisionTaskDetailView: View {
                 }
             }
 
-            // 仅 needs_decision 状态显示机主裁定区；非待决状态完全不显示。
+            // 按任务状态呈现对应操作区：待决走 decide，待审走 verdict，其他状态不显示。
             if task.isNeedsDecision {
                 SupervisorDecisionSectionView(
                     taskID: task.id,
@@ -642,6 +719,26 @@ public struct SupervisorDecisionTaskDetailView: View {
                             ? "裁定已生效：任务已确认完成。"
                             : "裁定已生效：任务已取消。"
                         Task {
+                            events = (try? await viewModel.loadTaskEvents(taskID: task.id)) ?? events
+                        }
+                    }
+                )
+            } else if task.isReviewing {
+                SupervisorReviewSectionView(
+                    workTaskID: task.id,
+                    viewModel: viewModel,
+                    onReviewed: { result in
+                        if let note = result.note, !note.isEmpty {
+                            decisionBanner = note
+                        } else {
+                            decisionBanner = result.verdict == .approve ? "审查已通过。" : "已提交修改意见。"
+                        }
+                        Task {
+                            if let refreshed = try? await viewModel.loadTaskDetail(taskID: task.id) {
+                                task = refreshed
+                            } else {
+                                task = task.withUpdatedState(result.verdict == .approve ? "approved" : "queued")
+                            }
                             events = (try? await viewModel.loadTaskEvents(taskID: task.id)) ?? events
                         }
                     }
@@ -787,6 +884,89 @@ private struct SupervisorDecisionSectionView: View {
     }
 }
 
+private struct SupervisorReviewSectionView: View {
+    let workTaskID: String
+    @ObservedObject var viewModel: SupervisorDashboardViewModel
+    let onReviewed: (SupervisorReviewResult) -> Void
+
+    @State private var feedback: String = ""
+    @State private var submitting = false
+    @State private var errorText: String?
+
+    private var trimmedFeedback: String {
+        feedback.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("机主代审")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(SupervisorSeatState.reviewing.color)
+                Text("经平台审查子单流程提交（自动领取审查子单并校验绑定凭证），失败原样报错。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                TextField("填写审查意见（必填）", text: $feedback, axis: .vertical)
+                    .lineLimit(2...4)
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(submitting)
+                    .onChange(of: feedback) { _, _ in
+                        if errorText != nil { errorText = nil }
+                    }
+
+                HStack(spacing: 10) {
+                    Button {
+                        Task { await submit(.approve) }
+                    } label: {
+                        Text(submitting ? "提交中…" : SupervisorReviewVerdict.approve.label)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color(red: 0.12, green: 0.56, blue: 0.24))
+                    .disabled(submitting || trimmedFeedback.isEmpty)
+
+                    Button(role: .destructive) {
+                        Task { await submit(.changesRequested) }
+                    } label: {
+                        Text(submitting ? "提交中…" : SupervisorReviewVerdict.changesRequested.label)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(submitting || trimmedFeedback.isEmpty)
+                }
+
+                if let errorText {
+                    Text(errorText)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    private func submit(_ verdict: SupervisorReviewVerdict) async {
+        guard !trimmedFeedback.isEmpty else {
+            errorText = "请填写审查意见"
+            return
+        }
+        submitting = true
+        errorText = nil
+        do {
+            let result = try await viewModel.submitReviewVerdict(
+                workTaskID: workTaskID,
+                verdict: verdict,
+                feedback: trimmedFeedback
+            )
+            onReviewed(result)
+        } catch {
+            errorText = (error as? McpError)?.message ?? error.localizedDescription
+        }
+        submitting = false
+    }
+}
+
 // MARK: - 平台取数 provider
 
 /// 监督卡片是展示侧唯一快照来源；任务/轮次字段都只读消费。
@@ -817,11 +997,25 @@ public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecke
             listed: listedDecisions,
             seats: seats
         )
+        let listedReviews: [SupervisorDecisionTask]
+        if let listResult = try? await client.callTool(
+            name: "list_tasks",
+            arguments: ["state": "reviewing", "limit": 50]
+        ) {
+            listedReviews = SupervisorDecisionTask.list(from: listResult)
+        } else {
+            listedReviews = []
+        }
+        let pendingReviews = SupervisorDecisionTask.mergePendingReviews(
+            listed: listedReviews,
+            seats: seats
+        )
 
+        let seatReviewingCount = seats.filter { $0.currentTask?.status == "reviewing" || $0.displayTurnState == "reviewing" }.count
         let summary = SupervisorSummary(
             totalSeats: seats.count,
             workingTasks: seats.filter { $0.currentTask?.status == "claimed" || $0.displayTurnState == "running" }.count,
-            reviewingTasks: seats.filter { $0.currentTask?.status == "reviewing" || $0.displayTurnState == "reviewing" }.count,
+            reviewingTasks: max(seatReviewingCount, pendingReviews.count),
             needsDecisionTasks: pendingDecisions.count,
             queuedTasks: seats.reduce(0) { $0 + $1.queuedCount },
             stalledSeats: seats.filter { $0.stalled }.count)
@@ -829,7 +1023,8 @@ public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecke
             seats: seats,
             summary: summary,
             deviceGroups: deviceGroups,
-            pendingDecisions: pendingDecisions
+            pendingDecisions: pendingDecisions,
+            pendingReviews: pendingReviews
         )
     }
 
@@ -853,6 +1048,42 @@ public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecke
         )
         let result = try await client.callTool(name: "decide_task", arguments: args)
         return try SupervisorDecisionInput.parseDecisionResult(fallbackTaskID: taskID, dict: result)
+    }
+
+    public func submitReviewVerdict(
+        workTaskID: String,
+        verdict: SupervisorReviewVerdict,
+        feedback: String
+    ) async throws -> SupervisorReviewResult {
+        let cleanFeedback = try SupervisorReviewInput.validateFeedback(feedback)
+        let listArgs = try SupervisorReviewInput.buildListReviewSubtasksArguments(workTaskID: workTaskID)
+        let listResult = try await client.callTool(name: "list_tasks", arguments: listArgs)
+        let subtasks = SupervisorReviewInput.parseSubtasks(from: listResult)
+        let subtask = try SupervisorReviewInput.pickActiveReviewSubtask(from: subtasks)
+
+        let claimArgs = try SupervisorReviewInput.buildClaimReviewArguments(
+            reviewTaskID: subtask.id,
+            expectedVersion: subtask.version
+        )
+        let claimResult = try await client.callTool(name: "claim_task", arguments: claimArgs)
+        let claim = try SupervisorReviewInput.parseClaim(fallbackReviewTaskID: subtask.id, dict: claimResult)
+
+        let submitArgs = try SupervisorReviewInput.buildSubmitVerdictArguments(
+            reviewTaskID: claim.reviewTaskId,
+            verdict: verdict,
+            rawFeedback: cleanFeedback,
+            executionGeneration: claim.executionGeneration,
+            executionNonce: claim.executionNonce,
+            expectedVersion: claim.version
+        )
+        let submitResult = try await client.callTool(name: "submit_result", arguments: submitArgs)
+        return try SupervisorReviewInput.parseSubmitResult(
+            workTaskID: workTaskID.trimmingCharacters(in: .whitespacesAndNewlines),
+            reviewTaskID: claim.reviewTaskId,
+            verdict: verdict,
+            executionGeneration: claim.executionGeneration,
+            dict: submitResult
+        )
     }
 
     public func loadTaskEvents(taskID: String) async throws -> [SupervisorTaskEvent] {
@@ -917,7 +1148,11 @@ public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecke
         case "claimed": base = "任务领取"
         case "progress": base = "进度更新"
         case "submitted": base = "已提交交付"
+        case "verdict": base = "审查结论"
         case "approved": base = "审查通过"
+        case "changes_requested": base = "要求修改"
+        case "rounds_exceeded": base = "返工轮次用尽"
+        case "review_invalidated": base = "审查子单已作废"
         case "needs_decision": base = "等待决定"
         case "decided": base = "已裁定"
         case "task_closed": base = "已关闭收口"
