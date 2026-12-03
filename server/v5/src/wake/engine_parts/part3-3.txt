@@ -1,0 +1,220 @@
+elf, event_id: str, attempt: dict, now: float) -> dict:
+        status = attempt.get("http_status")
+        with self._lock:
+            self._begin()
+            try:
+                row = self._conn.execute(
+                    "SELECT state FROM deliveries WHERE event_id=?", (event_id,)).fetchone()
+                if row is None:
+                    self._commit()
+                    raise WakeStateError("missing delivery")
+                if row["state"] != "leased":
+                    # Timed out, recovered, or lease-released while the POST
+                    # was in flight. Keep that state. Do not promote or resend.
+                    self._conn.execute(
+                        "UPDATE deliveries SET http_status=?, detail=? WHERE event_id=?",
+                        (status, "late_transport_ignored", event_id))
+                    self._audit_locked("late_transport", "system", None, event_id,
+                                       f"http={status} state_kept={row['state']}", now)
+                    self._commit()
+                    view = self._event_locked(event_id)
+                    view["slot_held"] = view["state"] in HELD_STATES
+                    return view
+                if isinstance(status, int) and 200 <= status < 300:
+                    new_state = "transport_accepted"
+                    detail = "http_accepted_not_complete"
+                else:
+                    new_state = "unknown"
+                    detail = attempt.get("error") or f"http_{status}"
+                self._set_state_locked(event_id, new_state, now, detail=detail,
+                                       http_status=status if isinstance(status, int) else None,
+                                       keep_http=False)
+                self._audit_locked("transport", "system", None, event_id,
+                                   f"state={new_state} http={status}", now)
+                self._commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+            view = self._event_locked(event_id)
+        view["slot_held"] = view["state"] in HELD_STATES
+        view["execution_complete"] = False
+        return view
+
+    def _set_state_locked(self, event_id: str, state: str, now: float, *,
+                          detail: str, http_status, keep_http: bool) -> None:
+        self._conn.execute(
+            "UPDATE events SET state=?, updated_at=? WHERE event_id=?",
+            (state, now, event_id))
+        if keep_http:
+            self._conn.execute(
+                "UPDATE deliveries SET state=?, detail=?, resolved_at=?,"
+                " transport_at=COALESCE(transport_at, leased_at) WHERE event_id=?",
+                (state, detail, now if state in TERMINAL_STATES or state == "unknown" else None,
+                 event_id))
+        else:
+            self._conn.execute(
+                "UPDATE deliveries SET state=?, http_status=?, detail=?, transport_at=? WHERE event_id=?",
+                (state, http_status, detail, now, event_id))
+
+    def _event_locked(self, event_id: str) -> dict:
+        row = self._conn.execute(
+            "SELECT e.*, d.http_status, d.detail AS delivery_detail "
+            "FROM events e LEFT JOIN deliveries d ON d.event_id=e.event_id "
+            "WHERE e.event_id=?", (event_id,)).fetchone()
+        return _public_event(row)
+
+    def _audit_locked(self, action, actor, agent_id, event_id, detail, now) -> None:
+        safe = str(detail)[:300]
+        self._conn.execute(
+            "INSERT INTO audit (at, actor, action, agent_id, event_id, detail) VALUES (?,?,?,?,?,?)",
+            (now, actor, action, agent_id, event_id, safe))
+
+    def _note(self, action, actor, agent_id, detail, now) -> None:
+        with self._lock:
+            self._begin()
+            try:
+                self._audit_locked(action, actor, agent_id, None, detail, now)
+                self._commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+
+
+def register_webhook_agent(engine: "AgentWakeEngine", config: dict, secret: str,
+                           now: Optional[float] = None) -> dict:
+    """Register one webhook agent from a generic document.
+
+    The document must not contain a secret. The caller resolves
+    ``secret_env`` (or any other store) and passes the secret in.
+    No vendor id is special.
+    """
+    if not isinstance(config, dict):
+        raise WakeConfigError("config must be an object")
+    if "secret" in config or "token" in config or "password" in config:
+        raise WakeConfigError("secret must not be stored in the config document")
+    scopes = config.get("scopes", EVENT_KINDS)
+    armed = config.get("trigger_authorized", False)
+    if not isinstance(armed, bool):
+        raise WakeConfigError("trigger_authorized must be bool")
+    return engine.register_agent(
+        config.get("agent_id"),
+        webhook_url=config.get("webhook_url"),
+        secret=secret,
+        scopes=scopes,
+        max_concurrency=int(config.get("max_concurrency", 1)),
+        max_calls=int(config.get("max_calls", 100)),
+        credits=config.get("credits", "unavailable"),
+        credit_limit=config.get("credit_limit"),
+        timeout_seconds=config.get("timeout_seconds"),
+        slot_lease_seconds=config.get("slot_lease_seconds"),
+        transport=config.get("transport", "webhook"),
+        trigger_authorized=armed,
+        now=now,
+    )
+
+
+def recover_independent_store(path: str, *, now: Optional[float] = None) -> dict:
+    """Reopen one wake file. Does not open the platform database and does not POST."""
+    _refuse_platform_db(path)
+    engine = AgentWakeEngine(path, now=now)
+    try:
+        report = engine.recovery_report()
+    finally:
+        engine.close()
+    report["reopened"] = True
+    return report
+
+
+def _public_event(row) -> dict:
+    payload = json.loads(row["payload"])
+    return {
+        "event_id": row["event_id"],
+        "cursor": row["seq"],
+        "kind": row["kind"],
+        "target_agent_id": row["target_agent_id"],
+        "source_agent_id": row["source_agent_id"],
+        "source_ref": row["source_ref"],
+        "state": row["state"],
+        "created_at": row["created_at"],
+        "payload": payload,
+        "http_status": row["http_status"],
+        "slot_held": row["state"] in HELD_STATES,
+        "execution_complete": row["state"] == "completed",
+    }
+
+
+_SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS meta (
+    k TEXT PRIMARY KEY,
+    v TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agents (
+    agent_id TEXT PRIMARY KEY,
+    transport TEXT NOT NULL,
+    webhook_url TEXT,
+    secret TEXT NOT NULL,
+    scopes TEXT NOT NULL,
+    max_concurrency INTEGER NOT NULL,
+    max_calls INTEGER NOT NULL,
+    calls_started INTEGER NOT NULL DEFAULT 0,
+    credits_mode TEXT NOT NULL,
+    credit_limit INTEGER,
+    credits_reported INTEGER NOT NULL DEFAULT 0,
+    credits_complete INTEGER NOT NULL DEFAULT 1,
+    revoked INTEGER NOT NULL DEFAULT 0,
+    revoked_at REAL,
+    trigger_authorized INTEGER NOT NULL DEFAULT 1,
+    timeout_seconds REAL NOT NULL,
+    slot_lease_seconds REAL NOT NULL DEFAULT {int(DEFAULT_SLOT_LEASE_SECONDS)},
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS events (
+    event_id TEXT PRIMARY KEY,
+    seq INTEGER NOT NULL UNIQUE,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL,
+    target_agent_id TEXT NOT NULL,
+    source_agent_id TEXT NOT NULL,
+    source_ref TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    state TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_events_target_seq ON events(target_agent_id, seq);
+CREATE TABLE IF NOT EXISTS deliveries (
+    event_id TEXT PRIMARY KEY,
+    agent_id TEXT NOT NULL,
+    state TEXT NOT NULL,
+    http_status INTEGER,
+    attempt_count INTEGER NOT NULL DEFAULT 0,
+    leased_at REAL,
+    transport_at REAL,
+    resolved_at REAL,
+    detail TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_deliveries_agent_state ON deliveries(agent_id, state);
+CREATE TABLE IF NOT EXISTS receipts (
+    event_id TEXT PRIMARY KEY,
+    status TEXT NOT NULL,
+    result_ref TEXT,
+    credits INTEGER,
+    raw_has_credits INTEGER NOT NULL,
+    received_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at REAL NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    agent_id TEXT,
+    event_id TEXT,
+    detail TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS read_cursors (
+    agent_id TEXT PRIMARY KEY,
+    cursor INTEGER NOT NULL,
+    updated_at REAL NOT NULL
+);
+"""
