@@ -1,0 +1,188 @@
+      if self._profile(agent_id).get("structured_mentions"):
+                self._note("suppress_body", sender_id, agent_id,
+                           f"message={message_id} structured_only", stamp)
+                results.append({"accepted": False, "reason": "body_not_authorization",
+                                "target_agent_id": agent_id, "message_id": message_id})
+                continue
+            if agent_id == sender_id:
+                self._note("suppress_self", sender_id, None,
+                           f"message={message_id}", stamp)
+                results.append({"accepted": False, "reason": "suppressed_self",
+                                "target_agent_id": agent_id, "message_id": message_id})
+                continue
+            results.append(self._enqueue(
+                idempotency_key=f"mention:{message_id}:{agent_id}",
+                kind="mention", target_agent_id=agent_id,
+                source_agent_id=sender_id,
+                source_ref=f"msg:{message_id}",
+                payload={"channel_id": channel_id, "message_id": message_id},
+                now=stamp))
+        return results
+
+    def ingest_structured_mention(self, *, message_id: str, channel_id: str,
+                                  sender_id: str, target_agent_id: str,
+                                  mentions, payload: Optional[dict] = None,
+                                  now: Optional[float] = None) -> dict:
+        """Wake one seat from a structured mention list. Text is not read."""
+        message_id = _check_id(message_id, "message_id")
+        channel_id = _check_id(channel_id, "channel_id")
+        sender_id = _check_id(sender_id, "sender_id")
+        target_agent_id = _check_id(target_agent_id, "target_agent_id")
+        if not isinstance(mentions, (list, tuple)) or not mentions:
+            return {"accepted": False, "duplicate": False, "event_id": None,
+                    "target_agent_id": target_agent_id,
+                    "reason": "body_not_authorization"}
+        cleaned = []
+        for item in mentions:
+            if not isinstance(item, str):
+                return {"accepted": False, "duplicate": False, "event_id": None,
+                        "target_agent_id": target_agent_id,
+                        "reason": "body_not_authorization"}
+            cleaned.append(_check_id(item, "mention"))
+        if target_agent_id not in cleaned:
+            return {"accepted": False, "duplicate": False, "event_id": None,
+                    "target_agent_id": target_agent_id, "reason": "not_mentioned"}
+        if target_agent_id == sender_id:
+            return {"accepted": False, "duplicate": False, "event_id": None,
+                    "target_agent_id": target_agent_id, "reason": "suppressed_self"}
+        return self._enqueue(
+            idempotency_key=f"mention:{message_id}:{target_agent_id}",
+            kind="mention", target_agent_id=target_agent_id,
+            source_agent_id=sender_id, source_ref=f"msg:{message_id}",
+            payload={"channel_id": channel_id, "message_id": message_id}, now=now)
+
+    def ingest_awm_envelope(self, envelope: dict, now: Optional[float] = None) -> dict:
+        """Accept an AWM dispatch or wake signal. Same effect+agent is one wake."""
+        if not isinstance(envelope, dict):
+            raise WakeError("envelope must be an object")
+        effect_key = envelope.get("effect_key")
+        if not isinstance(effect_key, str) or not effect_key or len(effect_key) > 200:
+            raise WakeRouteError("effect_key required")
+        assignee = envelope.get("assignee_id")
+        agent = envelope.get("agent_id")
+        if assignee and agent and assignee != agent:
+            raise WakeRouteError("assignee_id and agent_id disagree")
+        target = assignee or agent
+        target = _check_id(target, "target_agent_id")
+        hinted = envelope.get("task_kind")
+        kind = hinted if hinted in EVENT_KINDS else "dispatch"
+        payload = {
+            "effect_key": effect_key,
+            "awm_kind": str(envelope.get("kind") or ""),
+        }
+        if isinstance(envelope.get("task_id"), str):
+            payload["task_id"] = envelope["task_id"]
+        if isinstance(envelope.get("message_id"), str):
+            payload["awm_message_id"] = envelope["message_id"]
+        result = self._enqueue(
+            idempotency_key=f"awm:{effect_key}:{target}",
+            kind=kind, target_agent_id=target, source_agent_id="awm",
+            source_ref=f"effect:{effect_key}", payload=payload, now=now)
+        if not result["accepted"]:
+            raise WakeRouteError(result["reason"])
+        return result
+
+    def as_awm_push_sender(self):
+        """push_sender for PlatformAdapter. Returning is not execution, and
+        not even an agent-transport ack: it only durably queues a wake.
+        """
+
+        def _send(agent_id: str, envelope: dict) -> None:
+            if not isinstance(envelope, dict):
+                raise WakeError("envelope must be an object")
+            merged = dict(envelope)
+            merged.setdefault("agent_id", agent_id)
+            if "assignee_id" not in merged:
+                merged["assignee_id"] = agent_id
+            self.ingest_awm_envelope(merged)
+
+        return _send
+
+    def _enqueue(self, *, idempotency_key, kind, target_agent_id,
+                 source_agent_id, source_ref, payload, now) -> dict:
+        stamp = time.time() if now is None else float(now)
+        payload_json = _canonical(payload).decode("utf-8")
+        with self._lock:
+            self._begin()
+            try:
+                prior = self._conn.execute(
+                    "SELECT event_id, state, target_agent_id FROM events WHERE idempotency_key=?",
+                    (idempotency_key,)).fetchone()
+                if prior is not None:
+                    self._audit_locked("duplicate", source_agent_id, prior["target_agent_id"],
+                                       prior["event_id"], "idempotent replay", stamp)
+                    self._commit()
+                    return {"accepted": True, "duplicate": True,
+                            "event_id": prior["event_id"], "state": prior["state"],
+                            "target_agent_id": prior["target_agent_id"],
+                            "reason": "duplicate"}
+                agent = self._agent_locked(target_agent_id)
+                if agent is None:
+                    self._audit_locked("reject", source_agent_id, target_agent_id, None,
+                                       "unknown_agent", stamp)
+                    self._commit()
+                    return {"accepted": False, "duplicate": False, "event_id": None,
+                            "target_agent_id": target_agent_id, "reason": "unknown_agent"}
+                if agent["revoked"]:
+                    self._audit_locked("reject", source_agent_id, target_agent_id, None,
+                                       "revoked", stamp)
+                    self._commit()
+                    return {"accepted": False, "duplicate": False, "event_id": None,
+                            "target_agent_id": target_agent_id, "reason": "revoked"}
+                scopes = set(agent["scopes"].split(","))
+                if kind not in scopes:
+                    self._audit_locked("reject", source_agent_id, target_agent_id, None,
+                                       f"scope:{kind}", stamp)
+                    self._commit()
+                    return {"accepted": False, "duplicate": False, "event_id": None,
+                            "target_agent_id": target_agent_id, "reason": "scope"}
+                seq = self._next_seq_locked()
+                event_id = "wev_" + secrets.token_hex(12)
+                self._conn.execute(
+                    "INSERT INTO events (event_id, seq, idempotency_key, kind, target_agent_id,"
+                    " source_agent_id, source_ref, payload, state, created_at, updated_at)"
+                    " VALUES (?,?,?,?,?,?,?,?, 'queued', ?, ?)",
+                    (event_id, seq, idempotency_key, kind, target_agent_id,
+                     source_agent_id, source_ref, payload_json, stamp, stamp))
+                self._audit_locked("enqueue", source_agent_id, target_agent_id, event_id,
+                                   f"kind={kind}", stamp)
+                self._commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return {"accepted": True, "duplicate": False, "event_id": event_id,
+                "state": "queued", "target_agent_id": target_agent_id,
+                "reason": "accepted", "cursor": seq}
+
+    # -- pump / sweep / receipt ------------------------------------------
+
+    def pump_status(self) -> dict:
+        """Lifecycle of this process's pump. Does not lease or send."""
+        with self._lock:
+            phase = self._meta_locked("pump_phase", "idle") or "idle"
+            raw_gen = self._meta_locked("pump_generation", "0") or "0"
+            try:
+                generation = int(raw_gen)
+            except (TypeError, ValueError):
+                generation = 0
+            accepting = self._meta_locked("pump_stopped", "0") != "1"
+            in_flight = self._pumps_in_flight
+        return {
+            "phase": phase,
+            "generation": generation,
+            "accepting": accepting,
+            "in_flight": in_flight,
+            "posted": False,
+        }
+
+    def stop_pump(self, *, actor: str = "operator", now: Optional[float] = None) -> dict:
+        """Refuse new leases. Does not resend and does not drop a held slot."""
+        actor = "operator" if actor == "operator" else _check_id(actor, "actor")
+        stamp = time.time() if now is None else float(now)
+        with self._lock:
+            self._begin()
+            try:
+                self._set_meta_locked("pump_stopped", "1")
+                if self._meta_locked("pump_phase", "idle") != "running":
+                    self._set_meta_locked("pump_phase", "stopped")
+              
