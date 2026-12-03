@@ -24,6 +24,12 @@ data class SupervisorCurrentTask(
     val stepsTotal: Int? = null,
     val stepsDone: Int? = null,
     val currentStep: String? = null,
+    val version: Int? = null,
+    val decisionReason: String? = null,
+    val updatedAt: Double? = null,
+    val channelId: String? = null,
+    val assigneeId: String? = null,
+    val assigneeName: String? = null,
 ) {
     val verifiedProgressPercent: Int?
         get() = stepsTotal?.takeIf { it > 0 }?.let { total ->
@@ -186,7 +192,7 @@ object SupervisorSeatJson {
     private fun nullableBoolean(obj: JSONObject, key: String): Boolean? =
         obj.optBoolean(key).takeIf { obj.has(key) && !obj.isNull(key) }
 
-    private fun parseTask(obj: JSONObject): SupervisorCurrentTask? {
+    internal fun parseTask(obj: JSONObject): SupervisorCurrentTask? {
         val id = firstString(obj, listOf("task_id", "id"))
         if (id.isBlank()) return null
         return SupervisorCurrentTask(
@@ -201,6 +207,12 @@ object SupervisorSeatJson {
             stepsTotal = null,
             stepsDone = null,
             currentStep = null,
+            version = firstNullableInt(obj, listOf("version")),
+            decisionReason = firstString(obj, listOf("decision_reason")).ifBlank { null },
+            updatedAt = firstDouble(obj, listOf("updated_at")),
+            channelId = firstString(obj, listOf("channel_id")).ifBlank { null },
+            assigneeId = firstString(obj, listOf("assignee_id")).ifBlank { null },
+            assigneeName = firstString(obj, listOf("assignee_name")).ifBlank { null },
         )
     }
 
@@ -391,4 +403,132 @@ fun supervisorDateTime(seconds: Double?): String {
     return java.time.Instant.ofEpochSecond(seconds.toLong())
         .atZone(java.time.ZoneId.systemDefault())
         .format(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm"))
+}
+
+// MARK: - 监督页执行动作（重排 / 转派 / 取消；严格对齐平台既有协调工具）
+
+/** 频道成员候选（用于 reassign_task 改派选单，来自平台频道成员名单）。 */
+data class SupervisorChannelMember(
+    val id: String,
+    val name: String,
+    val role: String? = null,
+)
+
+/** 监督页对任务可执行的平台协调动作。 */
+enum class SupervisorTaskExecutionAction(
+    val toolName: String,
+    val label: String,
+    val isDangerous: Boolean = false,
+) {
+    REQUEUE("requeue_task", "重排入队", isDangerous = false),
+    REASSIGN("reassign_task", "转派席位", isDangerous = false),
+    CANCEL("cancel_task", "取消任务", isDangerous = true),
+}
+
+/** 详情页合并返回的最新任务字段与轨迹事件。 */
+data class SupervisorTaskDetail(
+    val task: SupervisorCurrentTask,
+    val events: List<SupervisorTaskEvent>,
+)
+
+/** 执行动作回显结果；成功与否均以平台真实返回为准。 */
+data class SupervisorTaskActionResult(
+    val ok: Boolean,
+    val action: SupervisorTaskExecutionAction,
+    val message: String,
+    val newState: String? = null,
+)
+
+/**
+ * 动作可用性矩阵（按任务状态与租约/裁定原因显隐，与 server/v5 coordinator_* 规则同口径）。
+ * 1) requeue_task：claimed 且租约已过期；或 dispatched 满 1 小时；或 needs_decision 且 decision_reason=released（须有 version）。
+ * 2) reassign_task：queued / dispatched / needs_decision。
+ * 3) cancel_task：queued / dispatched / claimed / needs_decision（危险动作，须二次确认）。
+ */
+object SupervisorTaskActionMatrix {
+    const val DISPATCHED_REQUEUE_MIN_AGE_SECONDS = 3600.0
+
+    fun canRequeue(task: SupervisorCurrentTask, now: Double): Boolean {
+        return when (task.status.trim().lowercase()) {
+            "claimed" -> {
+                val leaseExpiresAt = task.leaseExpiresAt ?: return false
+                leaseExpiresAt <= now
+            }
+            "dispatched" -> {
+                val updatedAt = task.updatedAt ?: return false
+                now - updatedAt >= DISPATCHED_REQUEUE_MIN_AGE_SECONDS
+            }
+            "needs_decision" -> {
+                task.decisionReason?.trim()?.lowercase() == "released" && task.version != null
+            }
+            else -> false
+        }
+    }
+
+    fun canReassign(task: SupervisorCurrentTask): Boolean =
+        when (task.status.trim().lowercase()) {
+            "queued", "dispatched", "needs_decision" -> true
+            else -> false
+        }
+
+    fun canCancel(task: SupervisorCurrentTask): Boolean =
+        when (task.status.trim().lowercase()) {
+            "queued", "dispatched", "claimed", "needs_decision" -> true
+            else -> false
+        }
+
+    fun availableActions(task: SupervisorCurrentTask, now: Double): List<SupervisorTaskExecutionAction> {
+        val actions = mutableListOf<SupervisorTaskExecutionAction>()
+        if (canRequeue(task, now)) actions.add(SupervisorTaskExecutionAction.REQUEUE)
+        if (canReassign(task)) actions.add(SupervisorTaskExecutionAction.REASSIGN)
+        if (canCancel(task)) actions.add(SupervisorTaskExecutionAction.CANCEL)
+        return actions
+    }
+}
+
+/** 构造严格符合平台 schema 的协调工具参数（不带未声明字段）。 */
+object SupervisorTaskActionPayload {
+    fun buildRequeueArgs(taskId: String, reason: String, expectedVersion: Int? = null): JSONObject {
+        val cleanTaskId = taskId.trim()
+        val cleanReason = reason.trim()
+        require(cleanTaskId.isNotEmpty()) { "task_id 不能为空" }
+        require(cleanReason.isNotEmpty()) { "重排理由不能为空" }
+        return JSONObject().apply {
+            put("task_id", cleanTaskId)
+            put("reason", cleanReason)
+            if (expectedVersion != null) put("expected_version", expectedVersion)
+        }
+    }
+
+    fun buildCancelArgs(taskId: String, reason: String, expectedVersion: Int? = null): JSONObject {
+        val cleanTaskId = taskId.trim()
+        val cleanReason = reason.trim()
+        require(cleanTaskId.isNotEmpty()) { "task_id 不能为空" }
+        require(cleanReason.isNotEmpty()) { "取消理由不能为空" }
+        return JSONObject().apply {
+            put("task_id", cleanTaskId)
+            put("reason", cleanReason)
+            if (expectedVersion != null) put("expected_version", expectedVersion)
+        }
+    }
+
+    fun buildReassignArgs(
+        taskId: String,
+        agentId: String,
+        reason: String,
+        expectedVersion: Int? = null,
+    ): JSONObject {
+        val cleanTaskId = taskId.trim()
+        val cleanAgentId = agentId.trim()
+        val cleanReason = reason.trim()
+        require(cleanTaskId.isNotEmpty()) { "task_id 不能为空" }
+        require(cleanAgentId.isNotEmpty()) { "新执行者不能为空" }
+        require(cleanReason.isNotEmpty()) { "转交理由不能为空" }
+        return JSONObject().apply {
+            put("task_id", cleanTaskId)
+            put("agent", cleanAgentId)
+            put("reason", cleanReason)
+            if (expectedVersion != null) put("expected_version", expectedVersion)
+        }
+    }
 }

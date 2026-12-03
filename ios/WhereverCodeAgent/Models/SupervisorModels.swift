@@ -28,6 +28,12 @@ public struct SupervisorCurrentTask: Identifiable, Equatable, Sendable {
     public let stepsTotal: Int?
     public let stepsDone: Int?
     public let currentStep: String?
+    public let version: Int?
+    public let decisionReason: String?
+    public let updatedAt: Date?
+    public let channelId: String?
+    public let assigneeId: String?
+    public let assigneeName: String?
 
     public var verifiedProgressPercent: Int? {
         guard let stepsTotal, stepsTotal > 0, let stepsDone, (0...stepsTotal).contains(stepsDone) else { return nil }
@@ -45,7 +51,13 @@ public struct SupervisorCurrentTask: Identifiable, Equatable, Sendable {
         stage: String? = nil,
         stepsTotal: Int? = nil,
         stepsDone: Int? = nil,
-        currentStep: String? = nil
+        currentStep: String? = nil,
+        version: Int? = nil,
+        decisionReason: String? = nil,
+        updatedAt: Date? = nil,
+        channelId: String? = nil,
+        assigneeId: String? = nil,
+        assigneeName: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -58,6 +70,12 @@ public struct SupervisorCurrentTask: Identifiable, Equatable, Sendable {
         self.stepsTotal = stepsTotal
         self.stepsDone = stepsDone
         self.currentStep = currentStep
+        self.version = version
+        self.decisionReason = decisionReason
+        self.updatedAt = updatedAt
+        self.channelId = channelId
+        self.assigneeId = assigneeId
+        self.assigneeName = assigneeName
     }
 
     public init?(dict: [String: Any]) {
@@ -74,6 +92,12 @@ public struct SupervisorCurrentTask: Identifiable, Equatable, Sendable {
         self.stepsTotal = nil
         self.stepsDone = nil
         self.currentStep = nil
+        self.version = SupervisorJson.optionalInt(dict, keys: ["version"])
+        self.decisionReason = SupervisorJson.string(dict, keys: ["decision_reason"])
+        self.updatedAt = SupervisorJson.date(dict, keys: ["updated_at"])
+        self.channelId = SupervisorJson.string(dict, keys: ["channel_id"])
+        self.assigneeId = SupervisorJson.string(dict, keys: ["assignee_id"])
+        self.assigneeName = SupervisorJson.string(dict, keys: ["assignee_name"])
     }
 }
 
@@ -576,5 +600,162 @@ public extension SupervisorTime {
         let formatter = DateFormatter()
         formatter.dateFormat = "MM-dd HH:mm"
         return formatter.string(from: date)
+    }
+}
+
+// MARK: - 监督页执行动作（重排 / 转派 / 取消；与安卓及 server/v5 协调工具同口径）
+
+public struct SupervisorChannelMember: Identifiable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let name: String
+    public let role: String?
+
+    public init(id: String, name: String, role: String? = nil) {
+        self.id = id
+        self.name = name
+        self.role = role
+    }
+}
+
+public enum SupervisorTaskExecutionAction: String, CaseIterable, Identifiable, Equatable, Sendable {
+    case requeue = "requeue_task"
+    case reassign = "reassign_task"
+    case cancel = "cancel_task"
+
+    public var id: String { rawValue }
+    public var toolName: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .requeue: return "重排入队"
+        case .reassign: return "转派席位"
+        case .cancel: return "取消任务"
+        }
+    }
+
+    public var isDangerous: Bool { self == .cancel }
+}
+
+public struct SupervisorTaskDetail: Equatable, Sendable {
+    public let task: SupervisorCurrentTask
+    public let events: [SupervisorTaskEvent]
+
+    public init(task: SupervisorCurrentTask, events: [SupervisorTaskEvent]) {
+        self.task = task
+        self.events = events
+    }
+}
+
+public struct SupervisorTaskActionResult: Equatable, Sendable {
+    public let ok: Bool
+    public let action: SupervisorTaskExecutionAction
+    public let message: String
+    public let newState: String?
+
+    public init(ok: Bool, action: SupervisorTaskExecutionAction, message: String, newState: String? = nil) {
+        self.ok = ok
+        self.action = action
+        self.message = message
+        self.newState = newState
+    }
+}
+
+/// 动作可用性矩阵（按任务状态与租约/裁定原因显隐，与安卓及 server/v5 coordinator_* 同口径）。
+public enum SupervisorTaskActionMatrix {
+    public static let dispatchedRequeueMinAgeSeconds: TimeInterval = 3600
+
+    public static func canRequeue(_ task: SupervisorCurrentTask, now: Date = Date()) -> Bool {
+        switch task.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "claimed":
+            guard let leaseExpiresAt = task.leaseExpiresAt else { return false }
+            return leaseExpiresAt <= now
+        case "dispatched":
+            guard let updatedAt = task.updatedAt else { return false }
+            return now.timeIntervalSince(updatedAt) >= dispatchedRequeueMinAgeSeconds
+        case "needs_decision":
+            let reason = task.decisionReason?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return reason == "released" && task.version != nil
+        default:
+            return false
+        }
+    }
+
+    public static func canReassign(_ task: SupervisorCurrentTask) -> Bool {
+        switch task.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "queued", "dispatched", "needs_decision":
+            return true
+        default:
+            return false
+        }
+    }
+
+    public static func canCancel(_ task: SupervisorCurrentTask) -> Bool {
+        switch task.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "queued", "dispatched", "claimed", "needs_decision":
+            return true
+        default:
+            return false
+        }
+    }
+
+    public static func availableActions(for task: SupervisorCurrentTask, now: Date = Date()) -> [SupervisorTaskExecutionAction] {
+        var actions: [SupervisorTaskExecutionAction] = []
+        if canRequeue(task, now: now) { actions.append(.requeue) }
+        if canReassign(task) { actions.append(.reassign) }
+        if canCancel(task) { actions.append(.cancel) }
+        return actions
+    }
+}
+
+public enum SupervisorTaskActionPayload {
+    public static func buildRequeueArgs(taskID: String, reason: String, expectedVersion: Int? = nil) throws -> [String: Any] {
+        let cleanTaskID = taskID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTaskID.isEmpty else {
+            throw NSError(domain: "Supervisor", code: -10, userInfo: [NSLocalizedDescriptionKey: "task_id 不能为空"])
+        }
+        guard !cleanReason.isEmpty else {
+            throw NSError(domain: "Supervisor", code: -11, userInfo: [NSLocalizedDescriptionKey: "重排理由不能为空"])
+        }
+        var args: [String: Any] = ["task_id": cleanTaskID, "reason": cleanReason]
+        if let expectedVersion { args["expected_version"] = expectedVersion }
+        return args
+    }
+
+    public static func buildCancelArgs(taskID: String, reason: String, expectedVersion: Int? = nil) throws -> [String: Any] {
+        let cleanTaskID = taskID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTaskID.isEmpty else {
+            throw NSError(domain: "Supervisor", code: -10, userInfo: [NSLocalizedDescriptionKey: "task_id 不能为空"])
+        }
+        guard !cleanReason.isEmpty else {
+            throw NSError(domain: "Supervisor", code: -12, userInfo: [NSLocalizedDescriptionKey: "取消理由不能为空"])
+        }
+        var args: [String: Any] = ["task_id": cleanTaskID, "reason": cleanReason]
+        if let expectedVersion { args["expected_version"] = expectedVersion }
+        return args
+    }
+
+    public static func buildReassignArgs(
+        taskID: String,
+        agentID: String,
+        reason: String,
+        expectedVersion: Int? = nil
+    ) throws -> [String: Any] {
+        let cleanTaskID = taskID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanAgentID = agentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTaskID.isEmpty else {
+            throw NSError(domain: "Supervisor", code: -10, userInfo: [NSLocalizedDescriptionKey: "task_id 不能为空"])
+        }
+        guard !cleanAgentID.isEmpty else {
+            throw NSError(domain: "Supervisor", code: -13, userInfo: [NSLocalizedDescriptionKey: "新执行者不能为空"])
+        }
+        guard !cleanReason.isEmpty else {
+            throw NSError(domain: "Supervisor", code: -14, userInfo: [NSLocalizedDescriptionKey: "转交理由不能为空"])
+        }
+        var args: [String: Any] = ["task_id": cleanTaskID, "agent": cleanAgentID, "reason": cleanReason]
+        if let expectedVersion { args["expected_version"] = expectedVersion }
+        return args
     }
 }

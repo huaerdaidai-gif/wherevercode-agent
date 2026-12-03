@@ -83,6 +83,7 @@
 			1C0DE00000000000000000A5,
 			A3F100000000000000000007,
 			DA0000000000000000000C05,
+			DA000000000000000000E301,
 			DA0000000000000000000E09,
 				DA0000000000000000000D07,
 				DA0000000000000000000D09,
@@ -367,6 +368,7 @@
 			DA000000000000000000F302,
 			DA000000000000000000F510,
 			DA0000000000000000000C06,
+			DA000000000000000000E302,
 			DA0000000000000000000E10,
 				DA0000000000000000000D08,
 				DA0000000000000000000D10,
@@ -606,6 +608,8 @@
 		DA0000000000000000000D12 = {isa = PBXBuildFile; fileRef = DA0000000000000000000D11; };
 		DA0000000000000000000C05 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalChannelServiceTests.swift; sourceTree = "<group>"; };
 		DA0000000000000000000C06 = {isa = PBXBuildFile; fileRef = DA0000000000000000000C05; };
+		DA000000000000000000E301 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupervisorExecutionActionTests.swift; sourceTree = "<group>"; };
+		DA000000000000000000E302 = {isa = PBXBuildFile; fileRef = DA000000000000000000E301; };
 		DA0000000000000000000E09 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskDispatchFixtureTests.swift; sourceTree = "<group>"; };
 		DA0000000000000000000E10 = {isa = PBXBuildFile; fileRef = DA0000000000000000000E09; };
 		DA0000000000000000000021 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrainTypes.swift; sourceTree = "<group>"; };

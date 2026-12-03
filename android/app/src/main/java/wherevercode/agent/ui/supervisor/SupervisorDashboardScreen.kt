@@ -19,11 +19,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -49,6 +54,35 @@ interface SupervisorDataProvider {
     suspend fun loadSnapshot(): SupervisorSnapshot
 
     suspend fun loadTaskEvents(taskId: String): List<SupervisorTaskEvent> = emptyList()
+
+    suspend fun loadTaskDetail(taskId: String): SupervisorTaskDetail? = null
+
+    suspend fun loadReassignCandidates(channelId: String? = null): List<SupervisorChannelMember> = emptyList()
+
+    suspend fun requeueTask(
+        taskId: String,
+        reason: String,
+        expectedVersion: Int? = null,
+    ): SupervisorTaskActionResult {
+        throw UnsupportedOperationException("当前数据源不支持重排任务")
+    }
+
+    suspend fun cancelTask(
+        taskId: String,
+        reason: String,
+        expectedVersion: Int? = null,
+    ): SupervisorTaskActionResult {
+        throw UnsupportedOperationException("当前数据源不支持取消任务")
+    }
+
+    suspend fun reassignTask(
+        taskId: String,
+        agentId: String,
+        reason: String,
+        expectedVersion: Int? = null,
+    ): SupervisorTaskActionResult {
+        throw UnsupportedOperationException("当前数据源不支持转派任务")
+    }
 
     suspend fun nudge(seat: SupervisorSeat) {
         throw UnsupportedOperationException("当前数据源不支持催办")
@@ -134,6 +168,7 @@ fun SupervisorRoot(
             now = now,
             onBack = { selectedId = null },
             onOpenTasks = onOpenTasks,
+            onRefresh = { refresh() },
         )
     } else {
         SupervisorDashboardScreen(
@@ -463,19 +498,50 @@ fun SupervisorSeatDetailScreen(
     now: Double,
     onBack: () -> Unit,
     onOpenTasks: () -> Unit,
+    onRefresh: () -> Unit = {},
 ) {
     var events by remember(seat.id) { mutableStateOf<List<SupervisorTaskEvent>?>(null) }
+    var detailTask by remember(seat.id) { mutableStateOf<SupervisorCurrentTask?>(null) }
+    var detailReloadNonce by remember(seat.id) { mutableStateOf(0) }
     var nudgeText by remember(seat.id) { mutableStateOf<String?>(null) }
     var nudgeIsError by remember(seat.id) { mutableStateOf(false) }
     var nudging by remember(seat.id) { mutableStateOf(false) }
+    var actionFeedback by remember(seat.id) { mutableStateOf<String?>(null) }
+    var actionFeedbackIsError by remember(seat.id) { mutableStateOf(false) }
+    var executingAction by remember(seat.id) { mutableStateOf<SupervisorTaskExecutionAction?>(null) }
+    var activeDialog by remember(seat.id) { mutableStateOf<SupervisorTaskExecutionAction?>(null) }
+    var actionReason by remember(seat.id) { mutableStateOf("") }
+    var reassignCandidates by remember(seat.id) { mutableStateOf<List<SupervisorChannelMember>>(emptyList()) }
+    var loadingCandidates by remember(seat.id) { mutableStateOf(false) }
+    var candidatesError by remember(seat.id) { mutableStateOf<String?>(null) }
+    var selectedReassignAgentId by remember(seat.id) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(seat.currentTask?.id) {
-        events = try {
-            seat.currentTask?.let { provider.loadTaskEvents(it.id) } ?: emptyList()
-        } catch (e: Exception) {
-            emptyList()
+    LaunchedEffect(seat.currentTask?.id, detailReloadNonce) {
+        val currentTask = seat.currentTask
+        if (currentTask == null) {
+            detailTask = null
+            events = emptyList()
+            return@LaunchedEffect
         }
+        try {
+            val detail = provider.loadTaskDetail(currentTask.id)
+            if (detail != null) {
+                detailTask = detail.task
+                events = detail.events
+            } else {
+                detailTask = null
+                events = provider.loadTaskEvents(currentTask.id)
+            }
+        } catch (e: Exception) {
+            detailTask = null
+            events = emptyList()
+        }
+    }
+
+    val effectiveTask = detailTask ?: seat.currentTask
+    val availableActions = remember(effectiveTask, now) {
+        effectiveTask?.let { SupervisorTaskActionMatrix.availableActions(it, now) }.orEmpty()
     }
 
     Column(
@@ -587,6 +653,277 @@ fun SupervisorSeatDetailScreen(
             }
             nudgeText?.let {
                 Text(it, fontSize = 12.sp, color = if (nudgeIsError) Color(0xFFD93025) else TextSecondary)
+            }
+
+            if (effectiveTask != null && availableActions.isNotEmpty()) {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("执行动作", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextSecondary)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (SupervisorTaskExecutionAction.REQUEUE in availableActions) {
+                                OutlinedButton(
+                                    onClick = {
+                                        actionReason = "监督页重排入队"
+                                        activeDialog = SupervisorTaskExecutionAction.REQUEUE
+                                    },
+                                    enabled = executingAction == null,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(
+                                        if (executingAction == SupervisorTaskExecutionAction.REQUEUE) "重排中…" else "重排入队",
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                            }
+                            if (SupervisorTaskExecutionAction.REASSIGN in availableActions) {
+                                OutlinedButton(
+                                    onClick = {
+                                        actionReason = "监督页转派席位"
+                                        selectedReassignAgentId = null
+                                        candidatesError = null
+                                        activeDialog = SupervisorTaskExecutionAction.REASSIGN
+                                        loadingCandidates = true
+                                        scope.launch {
+                                            try {
+                                                val list = provider.loadReassignCandidates(effectiveTask.channelId)
+                                                reassignCandidates = list
+                                                selectedReassignAgentId = list.firstOrNull {
+                                                    it.id != (effectiveTask.assigneeId ?: seat.id)
+                                                }?.id ?: list.firstOrNull()?.id
+                                            } catch (e: Exception) {
+                                                reassignCandidates = emptyList()
+                                                candidatesError = e.message ?: "读取频道成员名单失败"
+                                            } finally {
+                                                loadingCandidates = false
+                                            }
+                                        }
+                                    },
+                                    enabled = executingAction == null,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(
+                                        if (executingAction == SupervisorTaskExecutionAction.REASSIGN) "转派中…" else "转派席位",
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                            }
+                            if (SupervisorTaskExecutionAction.CANCEL in availableActions) {
+                                Button(
+                                    onClick = {
+                                        actionReason = "监督页取消任务"
+                                        activeDialog = SupervisorTaskExecutionAction.CANCEL
+                                    },
+                                    enabled = executingAction == null,
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD93025)),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(
+                                        if (executingAction == SupervisorTaskExecutionAction.CANCEL) "取消中…" else "取消任务",
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                            }
+                        }
+                        actionFeedback?.let { feedback ->
+                            Text(
+                                feedback,
+                                fontSize = 12.sp,
+                                color = if (actionFeedbackIsError) Color(0xFFD93025) else Color(0xFF1E8E3E),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val dialogAction = activeDialog
+    if (dialogAction != null && effectiveTask != null) {
+        val taskTitle = effectiveTask.title.ifBlank { effectiveTask.id }
+        when (dialogAction) {
+            SupervisorTaskExecutionAction.REQUEUE -> {
+                AlertDialog(
+                    onDismissRequest = { if (executingAction == null) activeDialog = null },
+                    title = { Text("重排入队") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("将任务「$taskTitle」重新放回排队（queued），清除当前过期租约或释放待裁定状态。", fontSize = 13.sp)
+                            OutlinedTextField(
+                                value = actionReason,
+                                onValueChange = { actionReason = it },
+                                label = { Text("重排理由") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                val reason = actionReason.trim()
+                                activeDialog = null
+                                executingAction = SupervisorTaskExecutionAction.REQUEUE
+                                scope.launch {
+                                    try {
+                                        val res = provider.requeueTask(
+                                            taskId = effectiveTask.id,
+                                            reason = reason,
+                                            expectedVersion = effectiveTask.version,
+                                        )
+                                        actionFeedback = res.message
+                                        actionFeedbackIsError = false
+                                        detailReloadNonce += 1
+                                        onRefresh()
+                                    } catch (e: Exception) {
+                                        actionFeedback = e.message ?: "重排失败"
+                                        actionFeedbackIsError = true
+                                    } finally {
+                                        executingAction = null
+                                    }
+                                }
+                            },
+                            enabled = actionReason.isNotBlank() && executingAction == null,
+                        ) { Text("确认重排") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { activeDialog = null }) { Text("返回") }
+                    },
+                )
+            }
+            SupervisorTaskExecutionAction.CANCEL -> {
+                AlertDialog(
+                    onDismissRequest = { if (executingAction == null) activeDialog = null },
+                    title = { Text("确认取消任务？", color = Color(0xFFD93025)) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "任务：「$taskTitle」\n影响：取消后任务将进入终态（cancelled），不可直接恢复；若当前正在执行，将清除认领与租约并作废待派发记录。",
+                                fontSize = 13.sp,
+                            )
+                            OutlinedTextField(
+                                value = actionReason,
+                                onValueChange = { actionReason = it },
+                                label = { Text("取消理由") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                val reason = actionReason.trim()
+                                activeDialog = null
+                                executingAction = SupervisorTaskExecutionAction.CANCEL
+                                scope.launch {
+                                    try {
+                                        val res = provider.cancelTask(
+                                            taskId = effectiveTask.id,
+                                            reason = reason,
+                                            expectedVersion = effectiveTask.version,
+                                        )
+                                        actionFeedback = res.message
+                                        actionFeedbackIsError = false
+                                        detailReloadNonce += 1
+                                        onRefresh()
+                                    } catch (e: Exception) {
+                                        actionFeedback = e.message ?: "取消任务失败"
+                                        actionFeedbackIsError = true
+                                    } finally {
+                                        executingAction = null
+                                    }
+                                }
+                            },
+                            enabled = actionReason.isNotBlank() && executingAction == null,
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD93025)),
+                        ) { Text("确认取消") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { activeDialog = null }) { Text("返回") }
+                    },
+                )
+            }
+            SupervisorTaskExecutionAction.REASSIGN -> {
+                AlertDialog(
+                    onDismissRequest = { if (executingAction == null) activeDialog = null },
+                    title = { Text("转派席位") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("为任务「$taskTitle」选择新的频道成员席位：", fontSize = 13.sp)
+                            when {
+                                loadingCandidates -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                                }
+                                candidatesError != null -> Text(candidatesError ?: "", fontSize = 12.sp, color = Color(0xFFD93025))
+                                reassignCandidates.isEmpty() -> Text("未获取到频道成员名单，无法转派。", fontSize = 12.sp, color = TextSecondary)
+                                else -> {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        reassignCandidates.forEach { member ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable { selectedReassignAgentId = member.id }
+                                                    .padding(vertical = 2.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                RadioButton(
+                                                    selected = selectedReassignAgentId == member.id,
+                                                    onClick = { selectedReassignAgentId = member.id },
+                                                )
+                                                Spacer(Modifier.width(6.dp))
+                                                val suffix = member.role?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+                                                Text("${member.name}$suffix", fontSize = 13.sp)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            OutlinedTextField(
+                                value = actionReason,
+                                onValueChange = { actionReason = it },
+                                label = { Text("转交理由") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                val targetAgent = selectedReassignAgentId ?: return@Button
+                                val reason = actionReason.trim()
+                                activeDialog = null
+                                executingAction = SupervisorTaskExecutionAction.REASSIGN
+                                scope.launch {
+                                    try {
+                                        val res = provider.reassignTask(
+                                            taskId = effectiveTask.id,
+                                            agentId = targetAgent,
+                                            reason = reason,
+                                            expectedVersion = effectiveTask.version,
+                                        )
+                                        actionFeedback = res.message
+                                        actionFeedbackIsError = false
+                                        detailReloadNonce += 1
+                                        onRefresh()
+                                    } catch (e: Exception) {
+                                        actionFeedback = e.message ?: "转派失败"
+                                        actionFeedbackIsError = true
+                                    } finally {
+                                        executingAction = null
+                                    }
+                                }
+                            },
+                            enabled = !selectedReassignAgentId.isNullOrBlank() && actionReason.isNotBlank() && executingAction == null,
+                        ) { Text("确认转派") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { activeDialog = null }) { Text("返回") }
+                    },
+                )
             }
         }
     }

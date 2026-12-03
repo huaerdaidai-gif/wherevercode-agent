@@ -11,12 +11,31 @@ import SwiftUI
 public protocol SupervisorDataProvider: Sendable {
     func loadSnapshot() async throws -> SupervisorSnapshot
     func loadTaskEvents(taskID: String) async throws -> [SupervisorTaskEvent]
+    func loadTaskDetail(taskID: String) async throws -> SupervisorTaskDetail?
+    func loadReassignCandidates(channelID: String?) async throws -> [SupervisorChannelMember]
+    func requeueTask(taskID: String, reason: String, expectedVersion: Int?) async throws -> SupervisorTaskActionResult
+    func cancelTask(taskID: String, reason: String, expectedVersion: Int?) async throws -> SupervisorTaskActionResult
+    func reassignTask(taskID: String, agentID: String, reason: String, expectedVersion: Int?) async throws -> SupervisorTaskActionResult
     /// 催办：向席位所在频道发一条带 @ 的催办帖（门铃纪律：带 @ 才触发席位）。
     func nudge(seat: SupervisorSeat) async throws
 }
 
 public extension SupervisorDataProvider {
     func loadTaskEvents(taskID: String) async throws -> [SupervisorTaskEvent] { [] }
+    func loadTaskDetail(taskID: String) async throws -> SupervisorTaskDetail? { nil }
+    func loadReassignCandidates(channelID: String?) async throws -> [SupervisorChannelMember] { [] }
+    func requeueTask(taskID: String, reason: String, expectedVersion: Int?) async throws -> SupervisorTaskActionResult {
+        throw NSError(domain: "Supervisor", code: -1,
+                      userInfo: [NSLocalizedDescriptionKey: "当前数据源不支持重排任务"])
+    }
+    func cancelTask(taskID: String, reason: String, expectedVersion: Int?) async throws -> SupervisorTaskActionResult {
+        throw NSError(domain: "Supervisor", code: -1,
+                      userInfo: [NSLocalizedDescriptionKey: "当前数据源不支持取消任务"])
+    }
+    func reassignTask(taskID: String, agentID: String, reason: String, expectedVersion: Int?) async throws -> SupervisorTaskActionResult {
+        throw NSError(domain: "Supervisor", code: -1,
+                      userInfo: [NSLocalizedDescriptionKey: "当前数据源不支持转派任务"])
+    }
     func nudge(seat: SupervisorSeat) async throws {
         throw NSError(domain: "Supervisor", code: -1,
                       userInfo: [NSLocalizedDescriptionKey: "当前数据源不支持催办"])
@@ -58,6 +77,32 @@ public final class SupervisorDashboardViewModel: ObservableObject {
 
     public func loadTaskEvents(taskID: String) async throws -> [SupervisorTaskEvent] {
         try await provider.loadTaskEvents(taskID: taskID)
+    }
+
+    public func loadTaskDetail(taskID: String) async throws -> SupervisorTaskDetail? {
+        try await provider.loadTaskDetail(taskID: taskID)
+    }
+
+    public func loadReassignCandidates(channelID: String?) async throws -> [SupervisorChannelMember] {
+        try await provider.loadReassignCandidates(channelID: channelID)
+    }
+
+    public func requeueTask(taskID: String, reason: String, expectedVersion: Int?) async throws -> SupervisorTaskActionResult {
+        let result = try await provider.requeueTask(taskID: taskID, reason: reason, expectedVersion: expectedVersion)
+        await refresh()
+        return result
+    }
+
+    public func cancelTask(taskID: String, reason: String, expectedVersion: Int?) async throws -> SupervisorTaskActionResult {
+        let result = try await provider.cancelTask(taskID: taskID, reason: reason, expectedVersion: expectedVersion)
+        await refresh()
+        return result
+    }
+
+    public func reassignTask(taskID: String, agentID: String, reason: String, expectedVersion: Int?) async throws -> SupervisorTaskActionResult {
+        let result = try await provider.reassignTask(taskID: taskID, agentID: agentID, reason: reason, expectedVersion: expectedVersion)
+        await refresh()
+        return result
     }
 
     public func nudge(seat: SupervisorSeat) async throws {
@@ -276,8 +321,27 @@ public struct SupervisorSeatDetailView: View {
     public var onNavigateRoute: (String) -> Void = { _ in }
 
     @State private var events: [SupervisorTaskEvent] = []
+    @State private var detailTask: SupervisorCurrentTask?
     @State private var eventsLoaded = false
     @State private var nudgeState: NudgeState = .idle
+    @State private var executingAction: SupervisorTaskExecutionAction?
+    @State private var activeActionSheet: SupervisorTaskExecutionAction?
+    @State private var actionReason = ""
+    @State private var actionFeedback: String?
+    @State private var actionFeedbackIsError = false
+    @State private var reassignCandidates: [SupervisorChannelMember] = []
+    @State private var loadingCandidates = false
+    @State private var candidatesError: String?
+    @State private var selectedReassignAgentID = ""
+
+    private var effectiveTask: SupervisorCurrentTask? {
+        detailTask ?? seat.currentTask
+    }
+
+    private var availableActions: [SupervisorTaskExecutionAction] {
+        guard let task = effectiveTask else { return [] }
+        return SupervisorTaskActionMatrix.availableActions(for: task)
+    }
 
     private enum NudgeState: Equatable {
         case idle
@@ -394,14 +458,202 @@ public struct SupervisorSeatDetailView: View {
                         EmptyView()
                     }
                 }
+
+                if !availableActions.isEmpty {
+                    Section("执行动作") {
+                        HStack(spacing: 8) {
+                            if availableActions.contains(.requeue) {
+                                Button {
+                                    actionReason = "监督页重排入队"
+                                    activeActionSheet = .requeue
+                                } label: {
+                                    Text(executingAction == .requeue ? "重排中…" : "重排入队")
+                                        .font(.caption.weight(.semibold))
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(executingAction != nil)
+                            }
+                            if availableActions.contains(.reassign) {
+                                Button {
+                                    actionReason = "监督页转派席位"
+                                    selectedReassignAgentID = ""
+                                    candidatesError = nil
+                                    activeActionSheet = .reassign
+                                    Task { await loadCandidates() }
+                                } label: {
+                                    Text(executingAction == .reassign ? "转派中…" : "转派席位")
+                                        .font(.caption.weight(.semibold))
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(executingAction != nil)
+                            }
+                            if availableActions.contains(.cancel) {
+                                Button(role: .destructive) {
+                                    actionReason = "监督页取消任务"
+                                    activeActionSheet = .cancel
+                                } label: {
+                                    Text(executingAction == .cancel ? "取消中…" : "取消任务")
+                                        .font(.caption.weight(.semibold))
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.red)
+                                .disabled(executingAction != nil)
+                            }
+                        }
+                        .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+
+                        if let actionFeedback {
+                            Text(actionFeedback)
+                                .font(.caption)
+                                .foregroundStyle(actionFeedbackIsError ? Color.red : Color.green)
+                        }
+                    }
+                }
             }
         }
         .navigationTitle(seat.name)
         .task {
-            if let task = seat.currentTask {
-                events = (try? await viewModel.loadTaskEvents(taskID: task.id)) ?? []
+            await reloadTaskDetail()
+        }
+        .sheet(item: $activeActionSheet) { action in
+            actionDialogSheet(for: action)
+        }
+    }
+
+    @ViewBuilder
+    private func actionDialogSheet(for action: SupervisorTaskExecutionAction) -> some View {
+        let taskTitle = (effectiveTask?.title.isEmpty == false ? effectiveTask?.title : effectiveTask?.id) ?? ""
+        NavigationStack {
+            Form {
+                switch action {
+                case .requeue:
+                    Section {
+                        Text("将任务「\(taskTitle)」重新放回排队（queued），清除当前过期租约或释放待裁定状态。")
+                            .font(.subheadline)
+                        TextField("重排理由", text: $actionReason)
+                    }
+                case .cancel:
+                    Section {
+                        Text("任务：「\(taskTitle)」")
+                            .font(.subheadline.weight(.semibold))
+                        Text("影响：取消后任务将进入终态（cancelled），不可直接恢复；若当前正在执行，将清除认领与租约并作废待派发记录。")
+                            .font(.subheadline)
+                            .foregroundStyle(.red)
+                        TextField("取消理由", text: $actionReason)
+                    }
+                case .reassign:
+                    Section("选择新的频道成员席位") {
+                        if loadingCandidates {
+                            HStack {
+                                Spacer()
+                                ProgressView()
+                                Spacer()
+                            }
+                        } else if let candidatesError {
+                            Text(candidatesError)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        } else if reassignCandidates.isEmpty {
+                            Text("未获取到频道成员名单，无法转派。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Picker("目标席位", selection: $selectedReassignAgentID) {
+                                ForEach(reassignCandidates) { member in
+                                    let suffix = (member.role?.isEmpty == false) ? " (\(member.role!))" : ""
+                                    Text("\(member.name)\(suffix)").tag(member.id)
+                                }
+                            }
+                            .pickerStyle(.inline)
+                        }
+                    }
+                    Section("转交理由") {
+                        TextField("转交理由", text: $actionReason)
+                    }
+                }
             }
+            .navigationTitle(action == .cancel ? "确认取消任务？" : action.label)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("返回") { activeActionSheet = nil }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(action == .cancel ? "确认取消" : "确认", role: action.isDangerous ? .destructive : nil) {
+                        Task { await runExecutionAction(action) }
+                    }
+                    .disabled(isConfirmDisabled(for: action))
+                }
+            }
+        }
+    }
+
+    private func isConfirmDisabled(for action: SupervisorTaskExecutionAction) -> Bool {
+        if executingAction != nil { return true }
+        if actionReason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        if action == .reassign && selectedReassignAgentID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return true
+        }
+        return false
+    }
+
+    private func reloadTaskDetail() async {
+        guard let task = seat.currentTask else {
+            detailTask = nil
+            events = []
             eventsLoaded = true
+            return
+        }
+        if let detail = try? await viewModel.loadTaskDetail(taskID: task.id) {
+            detailTask = detail.task
+            events = detail.events
+        } else {
+            detailTask = nil
+            events = (try? await viewModel.loadTaskEvents(taskID: task.id)) ?? []
+        }
+        eventsLoaded = true
+    }
+
+    private func loadCandidates() async {
+        loadingCandidates = true
+        defer { loadingCandidates = false }
+        do {
+            let members = try await viewModel.loadReassignCandidates(channelID: effectiveTask?.channelId)
+            reassignCandidates = members
+            let currentAssignee = effectiveTask?.assigneeId ?? seat.id
+            selectedReassignAgentID = members.first(where: { $0.id != currentAssignee })?.id ?? members.first?.id ?? ""
+        } catch {
+            reassignCandidates = []
+            candidatesError = error.localizedDescription
+        }
+    }
+
+    private func runExecutionAction(_ action: SupervisorTaskExecutionAction) async {
+        guard let task = effectiveTask else { return }
+        let reason = actionReason.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetAgent = selectedReassignAgentID
+        activeActionSheet = nil
+        executingAction = action
+        defer { executingAction = nil }
+        do {
+            let result: SupervisorTaskActionResult
+            switch action {
+            case .requeue:
+                result = try await viewModel.requeueTask(taskID: task.id, reason: reason, expectedVersion: task.version)
+            case .cancel:
+                result = try await viewModel.cancelTask(taskID: task.id, reason: reason, expectedVersion: task.version)
+            case .reassign:
+                result = try await viewModel.reassignTask(taskID: task.id, agentID: targetAgent, reason: reason, expectedVersion: task.version)
+            }
+            actionFeedback = result.message
+            actionFeedbackIsError = false
+            await reloadTaskDetail()
+        } catch {
+            actionFeedback = error.localizedDescription
+            actionFeedbackIsError = true
         }
     }
 
@@ -466,6 +718,71 @@ public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecke
 
     public func loadTaskEvents(taskID: String) async throws -> [SupervisorTaskEvent] {
         let result = try await client.callTool(name: "get_task", arguments: ["task_id": taskID])
+        return Self.parseTaskEvents(result: result)
+    }
+
+    public func loadTaskDetail(taskID: String) async throws -> SupervisorTaskDetail? {
+        let result = try await client.callTool(name: "get_task", arguments: ["task_id": taskID])
+        let taskDict = (result["task"] as? [String: Any]) ?? result
+        guard let task = SupervisorCurrentTask(dict: taskDict) else { return nil }
+        return SupervisorTaskDetail(task: task, events: Self.parseTaskEvents(result: result))
+    }
+
+    public func loadReassignCandidates(channelID: String?) async throws -> [SupervisorChannelMember] {
+        let transport = ChannelTransport(client: client)
+        let channels = try await transport.listChannels()
+        let targetID = (channelID?.isEmpty == false ? channelID : nil) ?? (self.channelID.isEmpty ? nil : self.channelID)
+        let channel = targetID.flatMap { id in channels.first(where: { $0.id == id }) }
+            ?? channels.first(where: { !$0.isDM })
+        guard let channel else { return [] }
+        if !channel.participantDetails.isEmpty {
+            return channel.participantDetails
+                .filter { !$0.id.isEmpty }
+                .map { SupervisorChannelMember(id: $0.id, name: $0.name.isEmpty ? $0.id : $0.name, role: $0.role) }
+        }
+        return channel.participants
+            .filter { !$0.isEmpty }
+            .map { SupervisorChannelMember(id: $0, name: $0, role: nil) }
+    }
+
+    public func requeueTask(taskID: String, reason: String, expectedVersion: Int?) async throws -> SupervisorTaskActionResult {
+        let args = try SupervisorTaskActionPayload.buildRequeueArgs(taskID: taskID, reason: reason, expectedVersion: expectedVersion)
+        let result = try await client.callTool(name: SupervisorTaskExecutionAction.requeue.toolName, arguments: args)
+        return try Self.parseActionResult(action: .requeue, result: result, successMessage: "任务已重新入队。")
+    }
+
+    public func cancelTask(taskID: String, reason: String, expectedVersion: Int?) async throws -> SupervisorTaskActionResult {
+        let args = try SupervisorTaskActionPayload.buildCancelArgs(taskID: taskID, reason: reason, expectedVersion: expectedVersion)
+        let result = try await client.callTool(name: SupervisorTaskExecutionAction.cancel.toolName, arguments: args)
+        return try Self.parseActionResult(action: .cancel, result: result, successMessage: "任务已取消。")
+    }
+
+    public func reassignTask(taskID: String, agentID: String, reason: String, expectedVersion: Int?) async throws -> SupervisorTaskActionResult {
+        let args = try SupervisorTaskActionPayload.buildReassignArgs(taskID: taskID, agentID: agentID, reason: reason, expectedVersion: expectedVersion)
+        let result = try await client.callTool(name: SupervisorTaskExecutionAction.reassign.toolName, arguments: args)
+        let taskDict = result["task"] as? [String: Any]
+        let newAssignee = SupervisorJson.string(taskDict, keys: ["assignee_name"]) ?? agentID
+        return try Self.parseActionResult(action: .reassign, result: result, successMessage: "任务已转派给 \(newAssignee)。")
+    }
+
+    private static func parseActionResult(
+        action: SupervisorTaskExecutionAction,
+        result: [String: Any],
+        successMessage: String
+    ) throws -> SupervisorTaskActionResult {
+        let ok = SupervisorJson.bool(result, key: "ok") ?? false
+        guard ok else {
+            let err = SupervisorJson.string(result, keys: ["error", "message", "detail"])
+                ?? "平台未确认 \(action.toolName) 执行成功"
+            throw NSError(domain: "Supervisor", code: -15, userInfo: [NSLocalizedDescriptionKey: err])
+        }
+        let taskDict = result["task"] as? [String: Any]
+        let newState = SupervisorJson.string(result, keys: ["state"])
+            ?? SupervisorJson.string(taskDict, keys: ["state", "status"])
+        return SupervisorTaskActionResult(ok: true, action: action, message: successMessage, newState: newState)
+    }
+
+    private static func parseTaskEvents(result: [String: Any]) -> [SupervisorTaskEvent] {
         let rawEvents = (result["events"] as? [[String: Any]])
             ?? ((result["task"] as? [String: Any])?["events"] as? [[String: Any]])
             ?? []
