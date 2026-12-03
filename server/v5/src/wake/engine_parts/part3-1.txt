@@ -1,0 +1,214 @@
+                                    "WHERE agent_id=?", (stamp, agent_id))
+                            else:
+                                self._conn.execute(
+                                    "UPDATE agents SET credits_reported=credits_reported+?,"
+                                    " updated_at=? WHERE agent_id=? AND credits_complete=1",
+                                    (credits, stamp, agent_id))
+                        self._set_state_locked(event_id, status, stamp, detail="receipt",
+                                               http_status=None, keep_http=True)
+                        self._audit_locked(
+                            "receipt", agent_id, agent_id, event_id,
+                            f"status={status} credits="
+                            f"{'unknown' if not has_credits else 'reported'}", stamp)
+                        self._commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+            if pending is not None:
+                raise pending
+            if duplicate is not None:
+                return duplicate
+        view = self.event(event_id)
+        view["duplicate"] = False
+        view["slot_held"] = False
+        return view
+
+    def abandon(self, event_id: str, actor: str, reason: str,
+                now: Optional[float] = None) -> dict:
+        """Operator release of an unknown or merely-transported slot.
+        Does not invent a result and does not requeue."""
+        if not isinstance(event_id, str) or not event_id.startswith("wev_"):
+            raise WakeStateError("event_id invalid")
+        if actor != "operator":
+            actor = _check_id(actor, "actor")
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > 200:
+            raise WakeStateError("reason required")
+        stamp = time.time() if now is None else float(now)
+        with self._lock:
+            self._begin()
+            try:
+                event = self._conn.execute(
+                    "SELECT state, target_agent_id FROM events WHERE event_id=?",
+                    (event_id,)).fetchone()
+                if event is None:
+                    raise WakeStateError("unknown event")
+                if event["state"] not in ("unknown", "transport_accepted"):
+                    raise WakeStateError(
+                        f"cannot abandon state {event['state']}; slot not force-released")
+                self._set_state_locked(event_id, "abandoned", stamp, detail="abandon",
+                                       http_status=None, keep_http=True)
+                self._audit_locked("abandon", actor, event["target_agent_id"], event_id,
+                                   reason.strip(), stamp)
+                self._commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return self.event(event_id)
+
+    # -- reads ------------------------------------------------------------
+
+    def quota(self, agent_id: str) -> dict:
+        agent_id = _check_id(agent_id, "agent_id")
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM agents WHERE agent_id=?",
+                                     (agent_id,)).fetchone()
+            if row is None:
+                raise WakeRouteError("unknown agent")
+            held = self._held_locked(agent_id)
+        credits_unknown = row["credits_mode"] != "metered" or not row["credits_complete"]
+        out = {
+            "agent_id": agent_id,
+            "revoked": bool(row["revoked"]),
+            "transport": row["transport"],
+            "scopes": row["scopes"].split(","),
+            "max_concurrency": row["max_concurrency"],
+            "slots_held": held,
+            "calls_started": row["calls_started"],
+            "calls_limit": row["max_calls"],
+            "trigger_authorized": bool(row["trigger_authorized"]),
+            "credits": "unknown" if credits_unknown else int(row["credits_reported"]),
+            "budget_is_verified_balance": False,
+        }
+        if not credits_unknown:
+            out["credits_source"] = "completion_receipts"
+            out["credit_limit"] = row["credit_limit"]
+        return out
+
+    def event(self, event_id: str) -> dict:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT e.*, d.http_status, d.detail AS delivery_detail "
+                "FROM events e LEFT JOIN deliveries d ON d.event_id=e.event_id "
+                "WHERE e.event_id=?", (event_id,)).fetchone()
+            if row is None:
+                raise WakeStateError("unknown event")
+            return _public_event(row)
+
+    def list_events(self, agent_id: str, secret: str, after_cursor: int = 0,
+                    limit: int = 50) -> dict:
+        """Permission-isolated read. Does not release slots or count a call."""
+        agent_id = _check_id(agent_id, "agent_id")
+        if not isinstance(after_cursor, int) or after_cursor < 0:
+            raise WakeError("cursor invalid")
+        if not isinstance(limit, int) or limit < 1 or limit > 100:
+            raise WakeError("limit invalid")
+        with self._lock:
+            self._require_secret(agent_id, secret)
+            rows = self._conn.execute(
+                "SELECT e.*, d.http_status, d.detail AS delivery_detail "
+                "FROM events e LEFT JOIN deliveries d ON d.event_id=e.event_id "
+                "WHERE e.target_agent_id=? AND e.seq>? ORDER BY e.seq LIMIT ?",
+                (agent_id, after_cursor, limit)).fetchall()
+        return {"agent_id": agent_id, "events": [_public_event(r) for r in rows]}
+
+    def ack_cursor(self, agent_id: str, secret: str, cursor: int,
+                   now: Optional[float] = None) -> dict:
+        agent_id = _check_id(agent_id, "agent_id")
+        if not isinstance(cursor, int) or cursor < 0:
+            raise WakeError("cursor invalid")
+        stamp = time.time() if now is None else float(now)
+        with self._lock:
+            self._require_secret(agent_id, secret)
+            self._begin()
+            try:
+                self._conn.execute(
+                    "INSERT INTO read_cursors (agent_id, cursor, updated_at) VALUES (?,?,?) "
+                    "ON CONFLICT(agent_id) DO UPDATE SET cursor=excluded.cursor, updated_at=excluded.updated_at "
+                    "WHERE excluded.cursor>=read_cursors.cursor",
+                    (agent_id, cursor, stamp))
+                self._commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+            row = self._conn.execute(
+                "SELECT cursor FROM read_cursors WHERE agent_id=?", (agent_id,)).fetchone()
+        return {"agent_id": agent_id, "cursor": row["cursor"]}
+
+    def audit(self, limit: int = 50) -> list:
+        if not isinstance(limit, int) or limit < 1 or limit > 200:
+            raise WakeError("limit invalid")
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, at, actor, action, agent_id, event_id, detail "
+                "FROM audit ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def held_slots(self, agent_id: str) -> int:
+        agent_id = _check_id(agent_id, "agent_id")
+        with self._lock:
+            return self._held_locked(agent_id)
+
+    # -- internals --------------------------------------------------------
+
+    def _agent_locked(self, agent_id: str):
+        return self._conn.execute(
+            "SELECT * FROM agents WHERE agent_id=?", (agent_id,)).fetchone()
+
+    def _require_secret(self, agent_id: str, secret: str) -> None:
+        row = self._conn.execute(
+            "SELECT secret FROM agents WHERE agent_id=?", (agent_id,)).fetchone()
+        if row is None or not isinstance(secret, str) or len(secret) != len(row["secret"]):
+            raise WakeAuthError("permission denied")
+        if not hmac.compare_digest(row["secret"], secret):
+            raise WakeAuthError("permission denied")
+
+    def _held_locked(self, agent_id: str) -> int:
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS n FROM deliveries WHERE agent_id=? AND state IN "
+            "('leased','transport_accepted','unknown')", (agent_id,)).fetchone()
+        return int(row["n"])
+
+    def _next_seq_locked(self) -> int:
+        row = self._conn.execute("SELECT v FROM meta WHERE k='seq'").fetchone()
+        current = 0 if row is None else int(row["v"])
+        nxt = current + 1
+        self._conn.execute(
+            "INSERT INTO meta (k, v) VALUES ('seq', ?) "
+            "ON CONFLICT(k) DO UPDATE SET v=excluded.v", (str(nxt),))
+        return nxt
+
+    def _profile_key(self, agent_id: str) -> str:
+        return "outbound:" + agent_id
+
+    def _read_profile_locked(self, agent_id: str) -> dict:
+        row = self._conn.execute(
+            "SELECT v FROM meta WHERE k=?", (self._profile_key(agent_id),)).fetchone()
+        if row is None:
+            return {}
+        try:
+            data = json.loads(row["v"])
+        except json.JSONDecodeError:
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _profile(self, agent_id: str) -> dict:
+        with self._lock:
+            return self._read_profile_locked(agent_id)
+
+    def _rate_open_locked(self, agent_id: str, profile: dict, now: float) -> bool:
+        limit = int(profile.get("rate_limit") or 0)
+        if limit < 1:
+            return True
+        window = int(profile.get("window_seconds") or 60)
+        cutoff = now - window
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS n FROM deliveries WHERE agent_id=? AND leased_at IS NOT NULL "
+            "AND leased_at>?", (agent_id, cutoff)).fetchone()
+        return int(row["n"]) < limit
+
+    def _budget_open_locked(self, agent_id: str, profile: dict, now: float) -> bool:
+        limit = int(profile.get("daily_budget") or 0)
+        if limit < 1:
+            return True
+        window = int(profile.get("budget_window_seconds") or 86400)
+        
