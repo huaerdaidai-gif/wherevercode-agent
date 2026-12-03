@@ -16,12 +16,15 @@ if ! python3 -c 'import sqlite3, sys; sys.exit(0 if sys.version_info[:2] >= (3, 
     echo "install: Python 3.12 with the standard-library sqlite3 module is required" >&2
     exit 1
 fi
-if [ ! -r "$PACKAGE_DIR/config/env.example" ]; then
-    echo "install: missing config/env.example in $PACKAGE_DIR" >&2
+contains_path() {
+    case "$2" in "$1"/*) return 0 ;; *) return 1 ;; esac
+}
+if [ "$PACKAGE_DIR" = "$INSTALL_DIR" ] || contains_path "$PACKAGE_DIR" "$INSTALL_DIR" || contains_path "$INSTALL_DIR" "$PACKAGE_DIR"; then
+    echo "install: package and install directories must not nest in either direction" >&2
     exit 1
 fi
-if [ "$PACKAGE_DIR" = "$INSTALL_DIR" ] || case "$INSTALL_DIR" in "$PACKAGE_DIR"/*) true ;; *) false ;; esac; then
-    echo "install: run this script from a release checkout, not from the install directory" >&2
+if [ ! -r "$PACKAGE_DIR/config/env.example" ]; then
+    echo "install: missing config/env.example in $PACKAGE_DIR" >&2
     exit 1
 fi
 
