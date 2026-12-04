@@ -90,6 +90,14 @@ class SafePathsTest {
     }
 
     @Test
+    fun `argsEscapingRoot flags relative symlink inside root pointing outside`() {
+        val secret = File(outside, "secret.txt").apply { writeText("top-secret") }
+        Files.createSymbolicLink(File(root, "leak").toPath(), secret.toPath())
+        val escaping = SafePaths.argsEscapingRoot(listOf("cat", "leak", "--file=leak", "nonexistent-word"), root)
+        assertEquals(listOf("leak", "--file=leak"), escaping)
+    }
+
+    @Test
     fun `hasPathLikeEscapeArgs is conservative`() {
         assertTrue(SafePaths.hasPathLikeEscapeArgs(listOf("cat", "/etc/passwd")))
         assertTrue(SafePaths.hasPathLikeEscapeArgs(listOf("grep", "-r", "x", "../..")))

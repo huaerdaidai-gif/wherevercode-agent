@@ -91,8 +91,24 @@ object SafePaths {
     fun argsEscapingRoot(argv: List<String>, root: File, cwd: File = root): List<String> {
         val out = mutableListOf<String>()
         for (arg in argv.drop(1)) {
-            val value = if (arg.startsWith("-") && '=' in arg) arg.substringAfter('=') else arg
-            if (!looksLikePath(value)) continue
+            val hasOptPrefix = arg.startsWith("-") && '=' in arg
+            val value = if (hasOptPrefix) arg.substringAfter('=') else arg
+            if (!looksLikePath(value)) {
+                // Even plain relative names (e.g. "leak" in `cat leak`) may be
+                // symlinks inside cwd pointing outside root (or dangling symlinks).
+                if (value.isNotEmpty() && (!arg.startsWith("-") || hasOptPrefix) && '\u0000' !in value) {
+                    val candidate = File(cwd, value)
+                    val existsNoFollow = try {
+                        Files.exists(candidate.toPath(), LinkOption.NOFOLLOW_LINKS)
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (existsNoFollow && resolveInside(root, candidate) == null) {
+                        out += arg
+                    }
+                }
+                continue
+            }
             if (value.startsWith("~")) {
                 out += arg
                 continue

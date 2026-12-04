@@ -639,7 +639,8 @@ class HandServer:
             "device_id": self.device_id,
             "display_name": self.display_name,
             "public_key_b64": b64e(self.public_key),
-            "agents": self.agents(),
+            "client_status": status,
+            "agents": self.agents() if status == "APPROVED" else [],
         }
         write_frame(conn, json.dumps(reply, ensure_ascii=False).encode("utf-8"))
         self.state.audit({"event": "hello", "client": client_id, "status": status})
@@ -783,19 +784,42 @@ class HandServer:
         else:
             self._do_run(conn, session_key, envelope, seq, task_id, agent_id, folder, args, client_id)
 
+    def _is_forbidden_grant_dir(self, canon: str) -> bool:
+        """Reject state_dir (and its ancestors/descendants) and sensitive system roots."""
+        if not canon or canon == os.path.abspath(os.sep):
+            return True
+        state_real = os.path.realpath(self.state.dir)
+        if (canon == state_real
+                or canon.startswith(state_real + os.sep)
+                or state_real.startswith(canon + os.sep)):
+            return True
+        sensitive = {
+            os.path.realpath(p)
+            for p in (
+                "/etc", "/proc", "/sys", "/dev", "/root",
+                "/var", "/usr", "/bin", "/sbin", "/lib", "/boot",
+                os.path.expanduser("~/.ssh"),
+            )
+            if os.path.exists(p)
+        }
+        for root in sensitive:
+            if canon == root or canon.startswith(root + os.sep):
+                return True
+        return False
+
     def _do_authorize_project_folder(
         self, conn, session_key, envelope, seq, agent_id, args, client_id,
     ) -> None:
         """Save a project grant for the authenticated device and Agent."""
         requested = args.get("folder", "")
-        if not isinstance(requested, str) or not requested or not os.path.isabs(requested):
+        if not isinstance(requested, str) or not requested or "\x00" in requested or not os.path.isabs(requested):
             self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
                         "授权目录必须是已存在的绝对路径。")
             return
         canonical = os.path.realpath(requested)
-        if canonical == os.path.abspath(os.sep) or not os.path.isdir(canonical):
+        if not os.path.isdir(canonical) or self._is_forbidden_grant_dir(canonical):
             self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
-                        "授权目录不存在或不是文件夹。")
+                        "授权目录不存在、不是文件夹，或属于受保护目录。")
             return
         with self.state.lock:
             grants = self.state.load_json("project_grants.json", {})
@@ -842,17 +866,29 @@ class HandServer:
 
     # -- list/read/write --------------------------------------------------------
 
+    @staticmethod
+    def _is_within_base(base: str, path: str) -> bool:
+        return path == base or path.startswith(base + os.sep)
+
     def _resolve_path(self, folder: str, rel: str) -> str | None:
-        """把相对路径解析到 folder 内；越界（.. 逃出）返回 None。"""
-        if not isinstance(rel, str) or os.path.isabs(rel) or ".." in rel.split(os.sep):
+        """把相对路径解析到 folder 内；越界（.. 或符号链接逃出）返回 None。"""
+        if not isinstance(folder, str) or not isinstance(rel, str):
+            return None
+        if "\x00" in folder or "\x00" in rel:
+            return None
+        if os.path.isabs(rel) or rel.startswith(("/", "\\")):
+            return None
+        if ".." in rel.replace("\\", "/").split("/"):
             return None
         base = os.path.realpath(folder)
-        target = os.path.realpath(os.path.join(base, rel or ""))
-        if target != base and not target.startswith(base + os.sep):
+        candidate = os.path.join(base, rel or "")
+        target = os.path.realpath(candidate)
+        if not self._is_within_base(base, target):
             return None
         return target
 
     def _do_list(self, conn, session_key, envelope, seq, folder, args) -> None:
+        base = os.path.realpath(folder)
         target = self._resolve_path(folder, args.get("path", ""))
         if target is None or not os.path.isdir(target):
             self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
@@ -867,7 +903,12 @@ class HandServer:
         out = []
         for name in entries:
             path = os.path.join(target, name)
-            out.append({"name": name, "is_dir": os.path.isdir(path)})
+            if os.path.islink(path):
+                resolved = os.path.realpath(path)
+                is_dir = self._is_within_base(base, resolved) and os.path.isdir(resolved)
+            else:
+                is_dir = os.path.isdir(path)
+            out.append({"name": name, "is_dir": is_dir})
         self._send(conn, session_key, envelope, "cross_device_result",
                    {"output": json.dumps(out, ensure_ascii=False)}, seq + 1)
 
@@ -878,18 +919,34 @@ class HandServer:
                         "读取需要指定 path。")
             return
         target = self._resolve_path(folder, rel)
-        if target is None or not os.path.isfile(target):
+        if target is None:
             self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
                         "不允许的路径：该路径不在授权文件夹内。")
             return
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         try:
-            size = os.path.getsize(target)
-            if size > MAX_TEXT_BYTES:
-                self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
-                            f"文件太大（{size} 字节，上限 {MAX_TEXT_BYTES} 字节），请分段读取。")
-                return
-            with open(target, "r", encoding="utf-8", errors="strict") as f:
-                content = f.read()
+            fd = os.open(target, flags)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
+                                "不允许的路径：只能读取普通文件。")
+                    return
+                if st.st_size > MAX_TEXT_BYTES:
+                    self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
+                                f"文件太大（{st.st_size} 字节，上限 {MAX_TEXT_BYTES} 字节），请分段读取。")
+                    return
+                with os.fdopen(fd, "rb") as f:
+                    fd = -1
+                    raw = f.read(MAX_TEXT_BYTES + 1)
+                if len(raw) > MAX_TEXT_BYTES:
+                    self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
+                                f"文件太大（上限 {MAX_TEXT_BYTES} 字节），请分段读取。")
+                    return
+                content = raw.decode("utf-8", errors="strict")
+            finally:
+                if fd >= 0:
+                    os.close(fd)
         except (OSError, UnicodeDecodeError) as e:
             self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
                         f"无法读取文件：{e}")
@@ -904,7 +961,8 @@ class HandServer:
             self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
                         "写入需要指定 path。")
             return
-        if len(content.encode("utf-8")) > MAX_TEXT_BYTES:
+        data = content.encode("utf-8")
+        if len(data) > MAX_TEXT_BYTES:
             self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
                         f"内容太大（上限 {MAX_TEXT_BYTES} 字节）。")
             return
@@ -914,9 +972,26 @@ class HandServer:
                         "不允许的路径：该路径不在授权文件夹内。")
             return
         try:
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            with open(target, "w", encoding="utf-8") as f:
-                f.write(content)
+            parent = os.path.dirname(target)
+            os.makedirs(parent, exist_ok=True)
+            if self._resolve_path(folder, rel) != target:
+                self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
+                            "不允许的路径：写入前路径发生变更。")
+                return
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(target, flags, 0o600)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
+                                "不允许的路径：只能写入普通文件。")
+                    return
+                with os.fdopen(fd, "wb") as f:
+                    fd = -1
+                    f.write(data)
+            finally:
+                if fd >= 0:
+                    os.close(fd)
         except OSError as e:
             self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
                         f"无法写入文件：{e}")
@@ -946,7 +1021,7 @@ class HandServer:
         if argv[0] == "__control__":
             self._do_control(conn, session_key, envelope, seq, task_id, argv, args)
             return
-        if argv[0] != "agent" or len(argv) < 3:
+        if argv[0] != "agent" or len(argv) != 3:
             self._error(conn, session_key, envelope, seq + 1, ERR_COMMAND_NOT_ALLOWED,
                         "不允许的命令：请使用白名单内的命令（构建、测试、查看类命令）。")
             return

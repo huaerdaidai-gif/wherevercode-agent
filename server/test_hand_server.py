@@ -821,8 +821,14 @@ class HandServerTest(unittest.TestCase):
     # -- hello / 配对 ------------------------------------------------------
 
     def test_hello_returns_agents_and_pending(self):
+        # Unpaired (PENDING) hello must not disclose agents; after approval, agents are returned.
+        pending = self.client.hello()
+        self.assertEqual(pending["device_id"], "test-vps")
+        self.assertEqual(pending.get("client_status"), "PENDING")
+        self.assertEqual(pending["agents"], [])
+        self.approve_client()
         reply = self.client.hello()
-        self.assertEqual(reply["device_id"], "test-vps")
+        self.assertEqual(reply.get("client_status"), "APPROVED")
         agent_ids = [a["agent_id"] for a in reply["agents"]]
         self.assertIn("fake-agent", agent_ids)
         self.assertTrue(reply["agents"][0]["available"])
@@ -860,6 +866,7 @@ class HandServerTest(unittest.TestCase):
             "command": [self.fake_agent, "{prompt}"], "env": {},
         }
         self.server.state.save_json("agents.json", agents)
+        self.approve_client()
         reply = self.client.hello()
         entry = next(a for a in reply["agents"] if a["agent_id"] == "repo-agent")
         self.assertEqual(entry["repos"], [
@@ -868,6 +875,7 @@ class HandServerTest(unittest.TestCase):
 
     def test_hello_agents_non_git_folder_repos_empty(self):
         # 工作文件夹不是 git 仓库：repos 为空数组，不编造。
+        self.approve_client()
         reply = self.client.hello()
         entry = next(a for a in reply["agents"] if a["agent_id"] == "fake-agent")
         self.assertEqual(entry["repos"], [])

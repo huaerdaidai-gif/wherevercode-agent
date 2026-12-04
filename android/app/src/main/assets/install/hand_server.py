@@ -1056,12 +1056,6 @@ class HandServer:
             raw_folders.extend(global_auth.get("folders", []) or [])
             raw_folders.extend(global_auth.get("authorized_project_folders", []) or [])
         folders = list(raw_folders)
-        reg = resolve_adapters(self.state.dir, self.device_id).get(agent_id)
-        if reg is not None and reg.get("folder"):
-            folders.append(reg["folder"])
-        cfg_folder = (self.agent_config(agent_id) or {}).get("folder", "")
-        if cfg_folder:
-            folders.append(cfg_folder)
         if client_id:
             grants = self.state.load_json("project_grants.json", {})
             client_grants = grants.get(client_id, {})
@@ -1165,24 +1159,17 @@ class HandServer:
             "device_id": self.device_id,
             "display_name": self.display_name,
             "public_key_b64": b64e(self.public_key),
-            "agents": self.agents(),
+            "agents": self.agents() if status == "APPROVED" else [],
             # V5 修复（2026-11-11，hello 通、run 就 reset）：
-            # 把调用方在本设备上的配对状态也告诉客户端。旧版 hello
-            # 不含这一项，App 只能凭“hello 有回包”就标“远端可用”，
-            # 但 PENDING 的客户端 hello 通、run 调用会被拒——hello 与
-            # run 的结论对不上，用户只看到 reset。App 凭此项在探测
-            # 时就能报“待批准”，不用等到 run 失败才知道。
+            # 把调用方在本设备上的配对状态也告诉客户端。未批准客户端
+            # 只拿到身份公钥与 client_status，绝不披露本机 Agent 清单、
+            # 工作路径、扩展摘要或版本号。
             "client_status": status,
-            # Hand 自更新（2026-11-12）：把本 Hand 的代码版本告诉 App，
-            # App 由此判断远端 Hand 落不落后（与 App 内置安装包的版本
-            # 同款定义：文件内容 SHA-256 前 12 位）。旧版 App 不识这
-            # 两个字段，直接忽略，hello 兼容不变。
-            "hand_version": hand_code_version(),
-            "update_supported": True,
-            # 可选字段：注册表摘要（App 由此列出七类扩展与自定义项；
-            # 不识该字段的旧版 App 直接忽略，hello 兼容不变）。
-            "extensions": registry_summary(self.state.dir, self.device_id),
         }
+        if status == "APPROVED":
+            reply["hand_version"] = hand_code_version()
+            reply["update_supported"] = True
+            reply["extensions"] = registry_summary(self.state.dir, self.device_id)
         write_frame(conn, json.dumps(reply, ensure_ascii=False).encode("utf-8"))
         self.state.audit({"event": "hello", "client": client_id, "status": status})
 
@@ -1211,18 +1198,9 @@ class HandServer:
         except Exception:
             return
         # 2026-11-15 幂等配对确认：已批准（APPROVED）客户端再次发送配对确认时，
-        # 直接回 cross_device_pair_approved，防止连接过早关闭导致「远端过早关闭连接」
+        # 直接回 cross_device_pair_approved，不消耗当前活跃配对码。
         if envelope.get("type") == "cross_device_pair_confirm" \
                 and envelope.get("version") == VERSION:
-            code = str(envelope.get("code", "")).strip()
-            if code:
-                ok, err_code, reason = self.check_pair_code(code, client_id)
-                if not ok and err_code == ERR_PAIR_CODE_LOCKED:
-                    self._send(
-                        conn, session_key, envelope, "cross_device_error",
-                        {"code": err_code, "message": reason}, 1,
-                    )
-                    return
             self.state.audit({"event": "pair_approved", "client": client_id, "via": "already_approved"})
             self._send(
                 conn, session_key, envelope, "cross_device_pair_approved",
@@ -1565,13 +1543,20 @@ class HandServer:
         except Exception:
             return  # 解不开：静默关闭
 
+        if status == "REVOKED":
+            try:
+                self._send(
+                    conn, session_key, envelope, "cross_device_error",
+                    {"code": ERR_PAIR_REVOKED,
+                     "message": "本设备在目标机上的访问权限已被撤销，须先在服务端运行 wherevercode-hand pair-approve 解除撤销。"}, 1,
+                )
+            except Exception:
+                pass
+            return
+
         if envelope.get("type") != "cross_device_pair_confirm" or envelope.get("version") != VERSION:
-            if status == "REVOKED":
-                err_code = ERR_PAIR_REVOKED
-                err_msg = "本设备在目标机上的访问权限已被撤销；如需重新使用，请在 App 中输入新的 5 分钟配对码完成重新配对。"
-            else:
-                err_code = ERR_NOT_AUTHORIZED
-                err_msg = "远端尚未批准此手机：请先在 App 里完成配对（核对指纹 + 输入 5 分钟配对码），或在服务端运行 wherevercode-hand pair-approve 批准。"
+            err_code = ERR_NOT_AUTHORIZED
+            err_msg = "远端尚未批准此手机：请先在 App 里完成配对（核对指纹 + 输入 5 分钟配对码），或在服务端运行 wherevercode-hand pair-approve 批准。"
             try:
                 self._send(
                     conn, session_key, envelope, "cross_device_error",
@@ -1759,18 +1744,41 @@ class HandServer:
 
     # -- 项目文件夹授权 --------------------------------------------------------
 
+    def _is_forbidden_grant_dir(self, canon: str) -> bool:
+        """Reject state_dir (and its ancestors/descendants) and sensitive system roots."""
+        if not canon or canon == os.path.abspath(os.sep):
+            return True
+        state_real = os.path.realpath(self.state.dir)
+        if (canon == state_real
+                or canon.startswith(state_real + os.sep)
+                or state_real.startswith(canon + os.sep)):
+            return True
+        sensitive = {
+            os.path.realpath(p)
+            for p in (
+                "/etc", "/proc", "/sys", "/dev", "/root",
+                "/var", "/usr", "/bin", "/sbin", "/lib", "/boot",
+                os.path.expanduser("~/.ssh"),
+            )
+            if os.path.exists(p)
+        }
+        for root in sensitive:
+            if canon == root or canon.startswith(root + os.sep):
+                return True
+        return False
+
     def _do_authorize_project_folder(self, conn, session_key, envelope, seq,
                                      task_id, agent_id, args, client_id) -> None:
         """Save a project grant for the authenticated device and Agent."""
         requested = args.get("folder", "") if isinstance(args, dict) else ""
-        if not isinstance(requested, str) or not os.path.isabs(requested):
+        if not isinstance(requested, str) or "\x00" in requested or not os.path.isabs(requested):
             self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
                         "项目文件夹必须是已存在的绝对路径")
             return
         canon = os.path.realpath(canonical_folder(requested))
-        if not canon or canon == "/" or not os.path.isdir(canon):
+        if not canon or not os.path.isdir(canon) or self._is_forbidden_grant_dir(canon):
             self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
-                        f"文件夹不存在或不是目录：{requested}")
+                        f"文件夹不存在、不是目录，或属于受保护目录：{requested}")
             return
         with self.state.lock:
             grants = self.state.load_json("project_grants.json", {})
@@ -2081,17 +2089,28 @@ class HandServer:
 
     # -- list/read/write --------------------------------------------------------
 
+    @staticmethod
+    def _is_within_base(base: str, path: str) -> bool:
+        return path == base or path.startswith(base + os.sep)
+
     def _resolve_path(self, folder: str, rel: str) -> str | None:
-        """把相对路径解析到 folder 内；越界（.. 逃出）返回 None。"""
-        if not isinstance(rel, str) or os.path.isabs(rel) or ".." in rel.split(os.sep):
+        """把相对路径解析到 folder 内；越界（.. 或符号链接逃出）返回 None。"""
+        if not isinstance(folder, str) or not isinstance(rel, str):
+            return None
+        if "\x00" in folder or "\x00" in rel:
+            return None
+        if os.path.isabs(rel) or rel.startswith(("/", "\\")):
+            return None
+        if ".." in rel.replace("\\", "/").split("/"):
             return None
         base = os.path.realpath(folder)
         target = os.path.realpath(os.path.join(base, rel or ""))
-        if target != base and not target.startswith(base + os.sep):
+        if not self._is_within_base(base, target):
             return None
         return target
 
     def _do_list(self, conn, session_key, envelope, seq, folder, args) -> None:
+        base = os.path.realpath(folder)
         target = self._resolve_path(folder, args.get("path", ""))
         if target is None or not os.path.isdir(target):
             self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
@@ -2106,7 +2125,12 @@ class HandServer:
         out = []
         for name in entries:
             path = os.path.join(target, name)
-            out.append({"name": name, "is_dir": os.path.isdir(path)})
+            if os.path.islink(path):
+                resolved = os.path.realpath(path)
+                is_dir = self._is_within_base(base, resolved) and os.path.isdir(resolved)
+            else:
+                is_dir = os.path.isdir(path)
+            out.append({"name": name, "is_dir": is_dir})
         self._send(conn, session_key, envelope, "cross_device_result",
                    {"output": json.dumps(out, ensure_ascii=False)}, seq + 1)
 
@@ -2117,18 +2141,34 @@ class HandServer:
                         "读取需要指定 path。")
             return
         target = self._resolve_path(folder, rel)
-        if target is None or not os.path.isfile(target):
+        if target is None:
             self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
                         "不允许的路径：该路径不在授权文件夹内。")
             return
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         try:
-            size = os.path.getsize(target)
-            if size > MAX_TEXT_BYTES:
-                self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
-                            f"文件太大（{size} 字节，上限 {MAX_TEXT_BYTES} 字节），请分段读取。")
-                return
-            with open(target, "r", encoding="utf-8", errors="strict") as f:
-                content = f.read()
+            fd = os.open(target, flags)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
+                                "不允许的路径：只能读取普通文件。")
+                    return
+                if st.st_size > MAX_TEXT_BYTES:
+                    self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
+                                f"文件太大（{st.st_size} 字节，上限 {MAX_TEXT_BYTES} 字节），请分段读取。")
+                    return
+                with os.fdopen(fd, "rb") as f:
+                    fd = -1
+                    raw = f.read(MAX_TEXT_BYTES + 1)
+                if len(raw) > MAX_TEXT_BYTES:
+                    self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
+                                f"文件太大（上限 {MAX_TEXT_BYTES} 字节），请分段读取。")
+                    return
+                content = raw.decode("utf-8", errors="strict")
+            finally:
+                if fd >= 0:
+                    os.close(fd)
         except (OSError, UnicodeDecodeError) as e:
             self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
                         f"无法读取文件：{e}")
@@ -2156,7 +2196,8 @@ class HandServer:
                             f"内容太大（上限 {MAX_TEXT_BYTES} 字节）。")
                 return
         else:
-            if len(content.encode("utf-8")) > MAX_TEXT_BYTES:
+            raw_bytes = content.encode("utf-8")
+            if len(raw_bytes) > MAX_TEXT_BYTES:
                 self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
                             f"内容太大（上限 {MAX_TEXT_BYTES} 字节）。")
                 return
@@ -2167,12 +2208,24 @@ class HandServer:
             return
         try:
             os.makedirs(os.path.dirname(target), exist_ok=True)
-            if encoding == "base64":
-                with open(target, "wb") as f:
+            if self._resolve_path(folder, rel) != target:
+                self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
+                            "不允许的路径：写入前路径发生变更。")
+                return
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(target, flags, 0o600)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
+                                "不允许的路径：只能写入普通文件。")
+                    return
+                with os.fdopen(fd, "wb") as f:
+                    fd = -1
                     f.write(raw_bytes)
-            else:
-                with open(target, "w", encoding="utf-8") as f:
-                    f.write(content)
+            finally:
+                if fd >= 0:
+                    os.close(fd)
         except OSError as e:
             self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
                         f"无法写入文件：{e}")
@@ -2202,7 +2255,7 @@ class HandServer:
         if argv[0] == "__control__":
             self._do_control(conn, session_key, envelope, seq, task_id, argv, args)
             return
-        if argv[0] != "agent" or len(argv) < 3:
+        if argv[0] != "agent" or len(argv) != 3:
             self._error(conn, session_key, envelope, seq + 1, ERR_COMMAND_NOT_ALLOWED,
                         "不允许的命令：请使用白名单内的命令（构建、测试、查看类命令）。")
             return
@@ -4208,8 +4261,9 @@ def _servable_folders(hand: "HandServer") -> list[str]:
 def _mcp_call_tool(hand: "HandServer", name: str, args: dict) -> dict:
     if name == "list":
         folder = str(args.get("folder", ""))
-        if canonical_folder(folder) not in _servable_folders(hand):
+        if not is_folder_authorized(folder, _servable_folders(hand)):
             return _mcp_error_text("该文件夹不在授权列表里", "wrong_folder")
+        base = os.path.realpath(folder)
         target = hand._resolve_path(folder, str(args.get("path", "")))
         if target is None or not os.path.isdir(target):
             return _mcp_error_text("不允许的路径：该路径不在授权文件夹内。",
@@ -4219,32 +4273,53 @@ def _mcp_call_tool(hand: "HandServer", name: str, args: dict) -> dict:
         except OSError as e:
             return _mcp_error_text(f"无法列出文件夹：{e.strerror or e}",
                                    "path_not_allowed")
-        out = [{"name": n, "is_dir": os.path.isdir(os.path.join(target, n))}
-               for n in entries]
+        out = []
+        for n in entries:
+            p = os.path.join(target, n)
+            if os.path.islink(p):
+                resolved = os.path.realpath(p)
+                is_dir = hand._is_within_base(base, resolved) and os.path.isdir(resolved)
+            else:
+                is_dir = os.path.isdir(p)
+            out.append({"name": n, "is_dir": is_dir})
         return _mcp_text(json.dumps(out, ensure_ascii=False))
     if name == "read":
         folder = str(args.get("folder", ""))
-        if canonical_folder(folder) not in _servable_folders(hand):
+        if not is_folder_authorized(folder, _servable_folders(hand)):
             return _mcp_error_text("该文件夹不在授权列表里", "wrong_folder")
         target = hand._resolve_path(folder, str(args.get("path", "")))
-        if target is None or not os.path.isfile(target):
+        if target is None:
             return _mcp_error_text("不允许的路径：该路径不在授权文件夹内。",
                                    "path_not_allowed")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         try:
-            if os.path.getsize(target) > MAX_TEXT_BYTES:
-                return _mcp_error_text("文件太大，请分段读取。", "path_not_allowed")
-            with open(target, "r", encoding="utf-8", errors="strict") as f:
-                return _mcp_text(f.read())
+            fd = os.open(target, flags)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    return _mcp_error_text("不允许的路径：只能读取普通文件。", "path_not_allowed")
+                if st.st_size > MAX_TEXT_BYTES:
+                    return _mcp_error_text("文件太大，请分段读取。", "path_not_allowed")
+                with os.fdopen(fd, "rb") as f:
+                    fd = -1
+                    raw = f.read(MAX_TEXT_BYTES + 1)
+                if len(raw) > MAX_TEXT_BYTES:
+                    return _mcp_error_text("文件太大，请分段读取。", "path_not_allowed")
+                return _mcp_text(raw.decode("utf-8", errors="strict"))
+            finally:
+                if fd >= 0:
+                    os.close(fd)
         except (OSError, UnicodeDecodeError) as e:
             return _mcp_error_text(f"无法读取文件：{e}", "path_not_allowed")
     if name == "write":
         folder = str(args.get("folder", ""))
-        if canonical_folder(folder) not in _servable_folders(hand):
+        if not is_folder_authorized(folder, _servable_folders(hand)):
             return _mcp_error_text("该文件夹不在授权列表里", "wrong_folder")
         rel, content = str(args.get("path", "")), str(args.get("content", ""))
         if not rel:
             return _mcp_error_text("写入需要指定 path。", "path_not_allowed")
-        if len(content.encode("utf-8")) > MAX_TEXT_BYTES:
+        raw_bytes = content.encode("utf-8")
+        if len(raw_bytes) > MAX_TEXT_BYTES:
             return _mcp_error_text("内容太大。", "path_not_allowed")
         target = hand._resolve_path(folder, rel)
         if target is None:
@@ -4252,8 +4327,20 @@ def _mcp_call_tool(hand: "HandServer", name: str, args: dict) -> dict:
                                    "path_not_allowed")
         try:
             os.makedirs(os.path.dirname(target), exist_ok=True)
-            with open(target, "w", encoding="utf-8") as f:
-                f.write(content)
+            if hand._resolve_path(folder, rel) != target:
+                return _mcp_error_text("不允许的路径：写入前路径发生变更。", "path_not_allowed")
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(target, flags, 0o600)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    return _mcp_error_text("不允许的路径：只能写入普通文件。", "path_not_allowed")
+                with os.fdopen(fd, "wb") as f:
+                    fd = -1
+                    f.write(raw_bytes)
+            finally:
+                if fd >= 0:
+                    os.close(fd)
         except OSError as e:
             return _mcp_error_text(f"无法写入文件：{e}", "path_not_allowed")
         return _mcp_text(f"已写入 {rel}")
@@ -4275,8 +4362,7 @@ def _mcp_call_tool(hand: "HandServer", name: str, args: dict) -> dict:
                 "该 Agent 在 App 内执行（BrainEngine + TaskScheduler + "
                 "ChatTaskDispatcher），不经过设备 Hand；请在 App 内直接指派。",
                 "agent_not_found")
-        if canonical_folder(folder) not in [
-                canonical_folder(f) for f in hand.authorized_folders(agent_id)]:
+        if not is_folder_authorized(folder, hand.authorized_folders(agent_id)):
             return _mcp_error_text("连接凭证不允许访问该项目文件夹。",
                                    "wrong_folder")
         command = cfg.get("command", [])
