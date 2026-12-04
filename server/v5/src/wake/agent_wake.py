@@ -48,10 +48,13 @@ from typing import Callable, Optional
 
 _log = logging.getLogger("wake.agent_wake")
 
-SCHEMA = 3
+SCHEMA = 4
 EVENT_KINDS = ("dispatch", "mention", "review", "rework")
 HELD_STATES = ("leased", "transport_accepted", "unknown")
-TERMINAL_STATES = ("completed", "not_started", "abandoned", "lease_expired")
+TERMINAL_STATES = ("completed", "not_started", "abandoned", "lease_expired", "rejected")
+# Permanent minimal-payload failures now migrate their own queue-head row to
+# terminal rejected state. The driver seam reports that migration as landed.
+REJECTED_ISOLATION_LANDED = True
 # Capability catalog. Names are delivery modes, not products.
 # built_in means the engine already has a sender. Everything else stays
 # closed until some adapter calls register_transport. live_default is
@@ -1818,10 +1821,12 @@ class AgentWakeEngine:
                 if room < 1:
                     continue
                 room = min(room, agent["max_calls"] - agent["calls_started"])
-                rows = self._conn.execute(
+                pending = self._conn.execute(
                     "SELECT * FROM events WHERE target_agent_id=? AND state='queued' "
                     "ORDER BY seq LIMIT ?", (agent["agent_id"], room)).fetchall()
-                for event in rows:
+                queue = list(pending)
+                while queue:
+                    event = queue.pop(0)
                     if not self._rate_open_locked(agent["agent_id"], profile, now):
                         self._audit_locked(
                             "rate_limited", "system", agent["agent_id"], event["event_id"],
@@ -1832,14 +1837,21 @@ class AgentWakeEngine:
                             "rate_limited", "system", agent["agent_id"], event["event_id"],
                             "daily budget held; not sent", now)
                         break
+                    rejected_event = False
                     if profile.get("payload_mode") == "minimal":
                         try:
                             _minimal_body(dict(event))
                         except (WakeError, json.JSONDecodeError):
-                            self._audit_locked(
-                                "reject", "system", agent["agent_id"], event["event_id"],
-                                "minimal_payload_refused", now)
-                            continue
+                            self._reject_invalid_event_locked(
+                                event, "minimal_payload_refused", now)
+                            rejected_event = True
+                    if rejected_event:
+                        nxt = self._conn.execute(
+                            "SELECT * FROM events WHERE target_agent_id=? AND state='queued' "
+                            "ORDER BY seq LIMIT 1", (agent["agent_id"],)).fetchone()
+                        if nxt is not None:
+                            queue.append(nxt)
+                        continue
                     self._conn.execute(
                         "UPDATE events SET state='leased', updated_at=? WHERE event_id=? AND state='queued'",
                         (now, event["event_id"]))
@@ -1907,6 +1919,27 @@ class AgentWakeEngine:
         view["slot_held"] = view["state"] in HELD_STATES
         view["execution_complete"] = False
         return view
+
+    def _reject_invalid_event_locked(self, event: sqlite3.Row, reason: str,
+                                    now: float) -> None:
+        """Atomically move a permanently invalid queued event to rejected.
+
+        The rejected row keeps its idempotency key, source reference, payload,
+        and receipt history. No delivery slot is inserted here. The audit row
+        carries the event id, event kind, reason, and timestamp.
+        """
+        event_id = event["event_id"]
+        target_agent_id = event["target_agent_id"]
+        kind = event["kind"]
+        updated = self._conn.execute(
+            "UPDATE events SET state='rejected', updated_at=? "
+            "WHERE event_id=? AND state='queued'",
+            (now, event_id))
+        if updated.rowcount != 1:
+            return
+        detail = f"kind={kind}; reason={reason}; rejected_at={now}"
+        self._audit_locked("rejected", "system", target_agent_id, event_id,
+                           detail, now)
 
     def _set_state_locked(self, event_id: str, state: str, now: float, *,
                           detail: str, http_status, keep_http: bool) -> None:
