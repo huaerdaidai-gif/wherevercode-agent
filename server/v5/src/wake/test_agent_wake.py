@@ -41,6 +41,8 @@ ALPHA = "agent-alpha"
 BETA = "agent-beta"
 ALPHA_SECRET = "alpha-test-secret-0001"
 BETA_SECRET = "beta-test-secret-00002"
+POISON = "agent-poison"
+POISON_SECRET = "poison-test-secret-0001"
 NOW = 1_700_000_000.0
 
 
@@ -92,6 +94,17 @@ class WakeEngineTest(unittest.TestCase):
         self.assertEqual(len(mine), 1, results)
         return mine[0]
 
+    def _register_poison_agent(self):
+        self.engine.register_agent(
+            POISON, webhook_url="http://poison.test/wake", secret=POISON_SECRET,
+            max_concurrency=1, max_calls=10, scopes=("dispatch",), now=NOW)
+        self.engine.set_outbound_profile(POISON, {
+            "payload_mode": "minimal",
+            "auth_mode": "opaque_header",
+            "header_name": "X-Wake-Token",
+            "header_value": "opaque-value",
+        }, now=NOW)
+
     def test_directed_mention_rules(self):
         ids = [ALPHA, BETA]
         self.assertEqual(directed_mentions(f"请 @{ALPHA} 处理", ids), [ALPHA])
@@ -135,6 +148,20 @@ class WakeEngineTest(unittest.TestCase):
         self.assertEqual(self.engine.pump(now=NOW), [])
         self.assertEqual(self.http.calls[0]["url"], "http://alpha.test/wake")
 
+    def test_mention_event_keeps_delivery_and_receipt_path(self):
+        message = self.engine.ingest_channel_message(
+            message_id="m-mention", channel_id="ch1", sender_id="owner-1",
+            text=f"@{ALPHA} 处理", now=NOW)
+        accepted = [row for row in message if row["accepted"]]
+        self.assertEqual(len(accepted), 1)
+        event_id = accepted[0]["event_id"]
+
+        pumped = self.engine.pump(now=NOW)
+        self.assertTrue(any(row["event_id"] == event_id for row in pumped))
+        body, ts, sig = receipt(ALPHA_SECRET, event_id)
+        done = self.engine.accept_receipt(ALPHA, body, ts, sig, now=NOW + 1)
+        self.assertEqual(done["state"], "completed")
+
     def test_task_kinds_dedup_and_exact_route(self):
         first = self.engine.ingest_task(
             task_id="task-1", target_agent_id=ALPHA, kind="dispatch", now=NOW)
@@ -162,6 +189,77 @@ class WakeEngineTest(unittest.TestCase):
         self.assertEqual(states["rework"], "queued")
         # reading is not completion
         self.assertEqual(self.engine.held_slots(ALPHA), 1)
+
+    def test_poison_head_rejected_audited_and_sibling_delivered(self):
+        self._register_poison_agent()
+        poison = self.engine.ingest_task(
+            task_id="poison-1", target_agent_id=POISON, kind="dispatch",
+            payload={}, now=NOW)
+        sibling = self.engine.ingest_task(
+            task_id="poison-2", target_agent_id=POISON, kind="dispatch",
+            payload={"task_id": "poison-2"}, now=NOW)
+
+        self.engine.pump(now=NOW)
+        self.assertEqual(self.engine.event(poison["event_id"])["state"], "rejected")
+        self.assertEqual(
+            self.engine.event(sibling["event_id"])["state"], "transport_accepted")
+        self.assertEqual(self.engine.held_slots(POISON), 1)
+
+        rejected = [a for a in self.engine.audit(20) if a["action"] == "rejected"]
+        self.assertEqual(len(rejected), 1)
+        row = rejected[0]
+        self.assertEqual(row["event_id"], poison["event_id"])
+        self.assertEqual(row["agent_id"], POISON)
+        self.assertIn("kind=dispatch", row["detail"])
+        self.assertIn("reason=minimal_payload_refused", row["detail"])
+        self.assertIn("rejected_at=", row["detail"])
+
+        delivery = self.engine._conn.execute(
+            "SELECT 1 AS n FROM deliveries WHERE event_id=?",
+            (poison["event_id"],)).fetchone()
+        self.assertIsNone(delivery)
+
+    def test_poison_duplicate_replay_keeps_one_event_and_original_row(self):
+        self._register_poison_agent()
+        first = self.engine.ingest_task(
+            task_id="poison-dup", target_agent_id=POISON, kind="dispatch",
+            payload={}, now=NOW)
+        second = self.engine.ingest_task(
+            task_id="poison-dup", target_agent_id=POISON, kind="dispatch",
+            payload={}, now=NOW)
+        self.assertTrue(second["duplicate"])
+        self.assertEqual(second["event_id"], first["event_id"])
+
+        self.engine.pump(now=NOW)
+        events = self.engine.list_events(POISON, POISON_SECRET)["events"]
+        self.assertEqual(len(events), 1)
+        row = self.engine.event(first["event_id"])
+        self.assertEqual(row["state"], "rejected")
+        self.assertEqual(row["payload"], {})
+
+    def test_rejected_event_consumes_no_slot_and_leaves_other_receipt_intact(self):
+        self._register_poison_agent()
+        poison = self.engine.ingest_task(
+            task_id="poison-3", target_agent_id=POISON, kind="dispatch",
+            payload={}, now=NOW)
+        normal = self.engine.ingest_task(
+            task_id="normal-1", target_agent_id=ALPHA, kind="dispatch", now=NOW)
+
+        self.engine.pump(now=NOW)
+        self.assertEqual(self.engine.event(poison["event_id"])["state"], "rejected")
+        self.assertEqual(
+            self.engine.event(normal["event_id"])["state"], "transport_accepted")
+        self.assertEqual(self.engine.held_slots(POISON), 0)
+        self.assertEqual(self.engine.held_slots(ALPHA), 1)
+
+        body, ts, sig = receipt(ALPHA_SECRET, normal["event_id"])
+        done = self.engine.accept_receipt(ALPHA, body, ts, sig, now=NOW + 1)
+        self.assertEqual(done["state"], "completed")
+        self.assertEqual(self.engine.event(poison["event_id"])["state"], "rejected")
+        poison_delivery = self.engine._conn.execute(
+            "SELECT 1 AS n FROM deliveries WHERE event_id=?",
+            (poison["event_id"],)).fetchone()
+        self.assertIsNone(poison_delivery)
 
     def test_http_success_does_not_release_slot_until_receipt(self):
         created = self.engine.ingest_task(
@@ -205,6 +303,7 @@ class WakeEngineTest(unittest.TestCase):
         self.assertEqual(swept["unknown"], [created["event_id"]])
         view = self.engine.event(created["event_id"])
         self.assertEqual(view["state"], "unknown")
+        self.assertNotEqual(view["state"], "rejected")
         self.assertTrue(view["slot_held"])
         self.assertFalse(view["execution_complete"])
         self.assertEqual(self.engine.pump(now=NOW + 32), [])
@@ -576,7 +675,7 @@ class WakeEngineTest(unittest.TestCase):
             self.assertIn("slot_lease_seconds", cols)
             stored = legacy._conn.execute(
                 "SELECT v FROM meta WHERE k='schema'").fetchone()["v"]
-            self.assertEqual(stored, "3")
+            self.assertEqual(stored, "4")
             lease = legacy._conn.execute(
                 "SELECT slot_lease_seconds FROM agents WHERE agent_id=?",
                 (BETA,)).fetchone()["slot_lease_seconds"]

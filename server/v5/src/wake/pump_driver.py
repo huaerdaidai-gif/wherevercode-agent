@@ -12,11 +12,10 @@ process switch ``V5_WAKE_PUMP`` (default on, ``off``/``0``/``no``/``false``
 skips the thread) only decides whether this caller is started. It does
 not replace ``pump_stopped``.
 
-Rejected-queue isolation (小豆 7ff68115) is not on this baseline. A
-permanently invalid minimal-payload event can still sit at its agent's
-queue head inside ``_lease_batch``. ``queue_head_seam`` is the only
-place a later change should turn that head into a terminal rejected
-state. Today the seam observes and does not mutate.
+Rejected-queue isolation (小豆 7ff68115) is now implemented in the engine.
+A permanently invalid minimal-payload event is moved to terminal rejected
+state before a delivery slot is inserted; the driver seam reports that
+migration as landed and only inspects the remaining queue.
 """
 
 from __future__ import annotations
@@ -31,9 +30,9 @@ _log = logging.getLogger("wake.pump_driver")
 DEFAULT_INTERVAL_SECONDS = 3.0
 STALE_QUEUED_SECONDS = 60.0
 _OFF = frozenset(("off", "0", "no", "false"))
-# 7ff68115 is not an ancestor of main 6edc8fa6. Do not flip this from a
-# driver round; the isolation change has to land in the engine first.
-REJECTED_ISOLATION_LANDED = False
+# The engine owns the rejected transition; this flag exposes that isolation
+# to driver status and seam callers.
+REJECTED_ISOLATION_LANDED = True
 
 
 def pump_driver_enabled(environ=None) -> bool:
@@ -65,17 +64,17 @@ def pump_interval_seconds(environ=None) -> float:
 
 
 def queue_head_seam(engine, now=None) -> dict:
-    """Observe the oldest queued event. Do not lease, send, or delete.
+    """Inspect the queue after the engine has isolated rejected events.
 
-    When rejected isolation lands, this function is the hook that should
-    move a permanently invalid head to a terminal state and write one
-    audit row. Until then it reports ``isolated`` false.
+    The engine performs the rejected transition inside its locked pump
+    batch; this seam reports the remaining oldest queued event and the
+    landed isolation status. It does not lease, send, or delete.
     """
     status = engine.pump_status(now=now)
     return {
-        "isolated": False,
+        "isolated": REJECTED_ISOLATION_LANDED,
         "landed": REJECTED_ISOLATION_LANDED,
-        "reason": "rejected_isolation_not_landed",
+        "reason": "rejected_isolation_landed",
         "oldest_queued_event_id": status.get("oldest_queued_event_id"),
         "oldest_queued_age_seconds": status.get("oldest_queued_age_seconds"),
     }
