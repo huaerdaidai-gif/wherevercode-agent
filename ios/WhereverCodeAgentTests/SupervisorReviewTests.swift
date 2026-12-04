@@ -151,8 +151,8 @@ final class SupervisorReviewTests: XCTestCase {
 
         let client = McpClient(
             endpoint: URL(string: "https://example.invalid/api/open/v1/mcp")!,
-            token: "owner-test-token",
-            transport: { body in
+            tokenProvider: { "owner-test-token" },
+            localHandler: { body, _ in
                 let req = try JSONSerialization.jsonObject(with: body) as! [String: Any]
                 let params = req["params"] as! [String: Any]
                 let name = params["name"] as! String
