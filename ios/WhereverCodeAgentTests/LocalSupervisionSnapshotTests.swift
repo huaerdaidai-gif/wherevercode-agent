@@ -19,8 +19,8 @@ final class LocalSupervisionSnapshotTests: XCTestCase {
     private func newService(_ clock: ClockBox) -> LocalChannelService {
         let service = LocalChannelService(
             persistence: InMemoryLocalChannelPersistence(),
-            taskPersistence: InMemoryTaskDispatchPersistence(),
-            clock: { clock.now }
+            clock: { clock.now },
+            taskPersistence: InMemoryTaskDispatchPersistence()
         )
         service.registerAgent(agentId: "dev_1", agentName: "Dev One", roles: ["dev"])
         service.registerAgent(agentId: "rev_1", agentName: "Reviewer One", roles: ["review"])
@@ -47,7 +47,7 @@ final class LocalSupervisionSnapshotTests: XCTestCase {
 
         let started = try callOwner(service, "start_task", [
             "project_id": "proj_local",
-            "assignee": "dev_1",
+            "agent": "dev_1",
             "title": "本地执行单",
             "goal": "验证本地监督口径",
         ])
@@ -110,14 +110,14 @@ final class LocalSupervisionSnapshotTests: XCTestCase {
 
         _ = try callOwner(service, "start_task", [
             "project_id": "p1",
-            "assignee": "dev_1",
+            "agent": "dev_1",
             "title": "排队单",
             "goal": "g1",
         ])
 
         let reviewStart = try callOwner(service, "start_task", [
             "project_id": "p1",
-            "assignee": "dev_1",
+            "agent": "dev_1",
             "reviewer": "rev_1",
             "title": "待审单",
             "goal": "g2",
@@ -132,7 +132,7 @@ final class LocalSupervisionSnapshotTests: XCTestCase {
 
         let decisionStart = try callOwner(service, "start_task", [
             "project_id": "p1",
-            "assignee": "dev_1",
+            "agent": "dev_1",
             "title": "待决单",
             "goal": "g3",
         ])

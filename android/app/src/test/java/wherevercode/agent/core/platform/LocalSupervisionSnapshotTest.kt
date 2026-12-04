@@ -53,7 +53,7 @@ class LocalSupervisionSnapshotTest {
             "start_task",
             JSONObject()
                 .put("project_id", "proj_local")
-                .put("assignee", "dev_1")
+                .put("agent", "dev_1")
                 .put("title", "本地执行单")
                 .put("goal", "验证本地监督口径"),
         )
@@ -120,7 +120,7 @@ class LocalSupervisionSnapshotTest {
         val tQueued = callOwner(
             service,
             "start_task",
-            JSONObject().put("project_id", "p1").put("assignee", "dev_1").put("title", "排队单").put("goal", "g1"),
+            JSONObject().put("project_id", "p1").put("agent", "dev_1").put("title", "排队单").put("goal", "g1"),
         ).getJSONObject("task").getString("task_id")
 
         val tReview = callOwner(
@@ -128,7 +128,7 @@ class LocalSupervisionSnapshotTest {
             "start_task",
             JSONObject()
                 .put("project_id", "p1")
-                .put("assignee", "dev_1")
+                .put("agent", "dev_1")
                 .put("reviewer", "rev_1")
                 .put("title", "待审单")
                 .put("goal", "g2"),
@@ -145,7 +145,7 @@ class LocalSupervisionSnapshotTest {
         val tDecision = callOwner(
             service,
             "start_task",
-            JSONObject().put("project_id", "p1").put("assignee", "dev_1").put("title", "待决单").put("goal", "g3"),
+            JSONObject().put("project_id", "p1").put("agent", "dev_1").put("title", "待决单").put("goal", "g3"),
         ).getJSONObject("task").getString("task_id")
         callAgent(service, "dev_1", "Dev One", "claim_task", JSONObject().put("task_id", tDecision))
         callAgent(
