@@ -1,0 +1,136 @@
+Poison isolation delivery MANIFEST — task 177f1c9eaf5e40aeaa1c0dcc01220715
+branch: feat/poison-isolation-20261204
+base_commit: 0b9b53f901910c0ded475165cc8385fbb039812f
+local_commit: 9bcd76bdf55b4345cdf2d562d9d55d7bb0d80d09
+max_part_bytes: 10000
+
+source: server/v5/src/test_wake_outbox_assembly.py
+bytes: 11015
+sha256: f6755f2d8b117e17e287cfb01554e60d253862c95f3a00d1a038d397fdec51d6
+blob_sha: 89b40f69c1f3866fadf1d17f71e6b8f580d89553
+  part: part1-1
+  file: part1-1.b64
+  bytes: 10000
+  sha256: c36eecc3706eb8b47a77d9d24068c63cbd31d98b5c9860d7d845c2cc657caa4b
+  blob_sha: 3b45f6d2db331011ece4b63ceb254a6bf45f2026
+  part: part1-2
+  file: part1-2.b64
+  bytes: 1015
+  sha256: 3a34ff7b7c43e2b630a2b5d6499ed9f8af795bcc479bfba6138b894a1f7cc536
+  blob_sha: 43ca91f136170a442c57ecf427bb23a6eda5d557
+
+source: server/v5/src/test_wake_pump_driver.py
+bytes: 16407
+sha256: 67d009b5990a8ea60deb8d5c92d7a24bed58c4e8174ffdc4f39c03fc66abe133
+blob_sha: f180e04fa66f5054af0e401c648b32d26acb5835
+  part: part2-1
+  file: part2-1.b64
+  bytes: 10000
+  sha256: 94d896b53f02bf7be7364a7e472ac5e5b819147a87bdb5a3142d6dc344f851a3
+  blob_sha: 7265f2001697895fda6d4c9b49999ae6ace8a348
+  part: part2-2
+  file: part2-2.b64
+  bytes: 6407
+  sha256: 2358bada40c6a5939e5d871c11cbf24f1ed02d7e29dae96f6e6c5257ca0d08af
+  blob_sha: 71497cb099d409a98b51dc148fdacfe38a0e18ff
+
+source: server/v5/src/wake/agent_wake.py
+bytes: 95278
+sha256: 54027804dce5601c0890ab5be2a58c37433c14cd5d9c7bd991b6ef5ebcd86f3f
+blob_sha: e173623c37e0995535d3ea340ec1a187e8f30bf7
+  part: part3-1
+  file: part3-1.b64
+  bytes: 10000
+  sha256: 3d62c752610c0a986699dc9c79028f25d4fa896a31363c0c328cd2440348cfe5
+  blob_sha: 8e73f6ea0e0055c7cbfa795fd88d923734c71865
+  part: part3-2
+  file: part3-2.b64
+  bytes: 10000
+  sha256: 94e96527d2ceaed0a21ed692e153004cc7bd597d28adf825b6a1d03c8a214890
+  blob_sha: d61a9678a6fc8954348c1968eedfa12747e7cdfb
+  part: part3-3
+  file: part3-3.b64
+  bytes: 10000
+  sha256: 5b9a4245e0573921b96c3a28cb3773f66eec7a533952cb8d422c581d17800064
+  blob_sha: 6a54a57b2534dffb52fa6bc4f5fc0f23967d2447
+  part: part3-4
+  file: part3-4.b64
+  bytes: 10000
+  sha256: 3756b14a924c06d2d322d38bb9c2563e21d51a4f446f8a9ec1f03e46c52e8d1b
+  blob_sha: d6cb65eb22dec767d914318e57fa364e53b3e4e5
+  part: part3-5
+  file: part3-5.b64
+  bytes: 10000
+  sha256: 99e5833c4325ec3b45280abe8fe7805c243a2f2676f01afd9c0e01acee4482a4
+  blob_sha: 8cac6beec68b71f591819769085c3e406e6f02b2
+  part: part3-6
+  file: part3-6.b64
+  bytes: 10000
+  sha256: acdf033db9c2ec3a07cecdcc9b8c030b3556ed2a13501b8b43dd26ae8fa9218b
+  blob_sha: 19540af9583b57a11f1efc02f14321c035c2f287
+  part: part3-7
+  file: part3-7.b64
+  bytes: 10000
+  sha256: 09ed00be9af68a80933ab5810251932869cad8a45fdc1d1afd0e78006fe97d6d
+  blob_sha: d51111fee3d48938d479dd24d800a91152a10098
+  part: part3-8
+  file: part3-8.b64
+  bytes: 10000
+  sha256: 006ca69407577cc222749110c6d6c994904e4cc4bea6739c7ef7e662f2d0931f
+  blob_sha: 859d2c4dd8c75611871db0e3676712edc27ca0f6
+  part: part3-9
+  file: part3-9.b64
+  bytes: 10000
+  sha256: 45c18ff17b5751dfb27ef52e198ab957fbb16536c98d7ad732050ca4965f5260
+  blob_sha: 64ec13c38f7e01280fff1db5da52a3f40d0c5ac5
+  part: part3-10
+  file: part3-10.b64
+  bytes: 5278
+  sha256: 219b8769cf1e6451a82053419acd99ca9c39e61c0b3125932bcf116ef16134c6
+  blob_sha: 4f4d4d22ce86fef34eb91a9ccf851646141c6521
+
+source: server/v5/src/wake/pump_driver.py
+bytes: 7524
+sha256: 6e2ebf2e262495f0b51289f3aaf47f3a9e312e7af6954033be343d408e49fc93
+blob_sha: 42d54b3c82751e0469aa051c3d894b19544fec7a
+  part: part4-1
+  file: part4-1.b64
+  bytes: 7524
+  sha256: 6e2ebf2e262495f0b51289f3aaf47f3a9e312e7af6954033be343d408e49fc93
+  blob_sha: 42d54b3c82751e0469aa051c3d894b19544fec7a
+
+source: server/v5/src/wake/test_agent_wake.py
+bytes: 51981
+sha256: 9feb0c1c8a1695b88ceedb76b958c18df064e6d9746f8dce1f3495cb5dbb67ce
+blob_sha: c06b701ffb667878c98b8077847fc7d4dd88d209
+  part: part5-1
+  file: part5-1.b64
+  bytes: 10000
+  sha256: e46d2b1d8d699d886b82ad5a592c0eeba7dc3afb9326c8058d6bf21aa8b1846a
+  blob_sha: d270c47acb7d204b9043281727ec616afe04d9c0
+  part: part5-2
+  file: part5-2.b64
+  bytes: 10000
+  sha256: ad75c6b0d8cf5bfcdf1308c90c9cf6b7448b0450e0cb356df7111581d38ba520
+  blob_sha: 96335e23f7de90f7fb3818b139bc32ac39ebf2cd
+  part: part5-3
+  file: part5-3.b64
+  bytes: 10000
+  sha256: 76b981d1be12b2fbb804096eb6d0c2ddcce0eb7ff1d0baed3a24dd02b309a39e
+  blob_sha: ba12a8569c098858e2cdb05391e3dea0e5133817
+  part: part5-4
+  file: part5-4.b64
+  bytes: 10000
+  sha256: cf6c6592c3083e7ff34795a72a33228fc5b1b5b4bebc5c207cd821c0154b2a11
+  blob_sha: 11e15e6d1212f2bb3f4baff0816122ba957e929c
+  part: part5-5
+  file: part5-5.b64
+  bytes: 10000
+  sha256: 07eae52945fe571be6b72f01860435a28ae434f69e0b7a7ee6a282c476f11b1a
+  blob_sha: b78b4a21ab35a1c8e8046c616a92fa953eee56db
+  part: part5-6
+  file: part5-6.b64
+  bytes: 1981
+  sha256: 52137d9f69eac283f84a86d8fdf3c876071478c9dfd779cf3f41da05ac9bd71e
+  blob_sha: 910cdf015562d3d31438d099068560c8eedea352
+
