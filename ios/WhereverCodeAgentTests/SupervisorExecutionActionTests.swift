@@ -132,4 +132,12 @@ final class SupervisorExecutionActionTests: XCTestCase {
         XCTAssertEqual(parsed?.assigneeName, "AGY")
         XCTAssertTrue(SupervisorTaskActionMatrix.canRequeue(parsed!, now: now))
     }
+
+    func testAvailabilityMatrixNormalizesStatusCaseAndWhitespace() {
+        let queued = makeTask(status: "  QUEUED  ")
+        XCTAssertEqual(SupervisorTaskActionMatrix.availableActions(for: queued, now: now), [.reassign, .cancel])
+
+        let released = makeTask(status: " NEEDS_DECISION ", version: 4, decisionReason: " RELEASED ")
+        XCTAssertEqual(SupervisorTaskActionMatrix.availableActions(for: released, now: now), [.requeue, .reassign, .cancel])
+    }
 }
