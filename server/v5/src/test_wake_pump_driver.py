@@ -7,9 +7,8 @@ The five regressions from the driver task:
 3. stop_pump holds delivery; resume_pump lets the next round post.
 4. A slot whose lease ended is released by a driver round (sweep).
 5. A transport failure is recorded and does not block the next event.
-   Poison-head isolation (7ff68115) is not on this baseline: the seam
-   reports that, the bad head stays queued, and another agent's event
-   is still delivered.
+   Permanently invalid poison-head events move to rejected state without
+   consuming a slot; another agent's event remains deliverable.
 """
 
 import os
@@ -231,7 +230,7 @@ class WakePumpDriverTest(unittest.TestCase):
         self.assertEqual(row["state"], "unknown")
         self.assertEqual(row["detail"], "ConnectionError")
 
-    def test_poison_head_seam_does_not_block_another_agent(self):
+    def test_poison_head_isolated_and_does_not_block_another_agent(self):
         self.engine.register_agent(
             "agent-poison", webhook_url="http://poison.test/wake", secret=SECRET,
             max_concurrency=1, max_calls=10, now=NOW)
@@ -250,17 +249,20 @@ class WakePumpDriverTest(unittest.TestCase):
         good = self.engine.ingest_task(
             task_id="good-2", target_agent_id=ALPHA, kind="dispatch", now=NOW)
         report = self._driver().run_round(now=NOW)
-        self.assertFalse(report["seam"]["isolated"])
-        self.assertFalse(report["seam"]["landed"])
-        self.assertEqual(report["seam"]["reason"], "rejected_isolation_not_landed")
-        # Same-agent head stays queued until rejected isolation lands.
-        self.assertEqual(self.engine.event(poison["event_id"])["state"], "queued")
-        self.assertEqual(self.engine.event(later["event_id"])["state"], "queued")
+        self.assertTrue(report["seam"]["isolated"])
+        self.assertTrue(report["seam"]["landed"])
+        self.assertEqual(report["seam"]["reason"], "rejected_isolation_landed")
+        self.assertEqual(self.engine.event(poison["event_id"])["state"], "rejected")
+        self.assertEqual(self.engine.event(later["event_id"])["state"], "transport_accepted")
         self.assertEqual(self.engine.event(good["event_id"])["state"], "transport_accepted")
-        self.assertEqual(len(self.http.calls), 1)
+        self.assertEqual(len(self.http.calls), 2)
+        poison_delivery = self.engine._conn.execute(
+            "SELECT 1 AS n FROM deliveries WHERE event_id=?",
+            (poison["event_id"],)).fetchone()
+        self.assertIsNone(poison_delivery)
         direct = queue_head_seam(self.engine, now=NOW)
-        self.assertEqual(direct["oldest_queued_event_id"], poison["event_id"])
-        self.assertFalse(direct["isolated"])
+        self.assertIsNone(direct["oldest_queued_event_id"])
+        self.assertTrue(direct["isolated"])
 
     def test_stale_queued_warns_only_while_accepting(self):
         self.engine.register_agent(

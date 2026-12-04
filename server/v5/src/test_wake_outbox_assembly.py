@@ -13,7 +13,7 @@ tests pin the assembly against the REAL engine, not a stub:
 1. V5_WAKE_OUTBOX=off disables assembly.
 2. A layout with no wake package degrades to None (server still starts).
 3. With the real package, the helper returns an outbox whose engine is a
-   live AgentWakeEngine on a real wake.db (SCHEMA 3); a broadcast post
+   live AgentWakeEngine on a real wake.db (SCHEMA 4); a broadcast post
    persists one dispatch row per other member, the engine-registered
    seat is actually enqueued (dispatched), and the unregistered member
    is recorded as skipped with its reason.
@@ -110,7 +110,7 @@ class WakeOutboxAssemblyTests(unittest.TestCase):
         conn = sqlite3.connect(db_path)
         self.assertEqual(
             conn.execute("SELECT v FROM meta WHERE k='schema'").fetchone()[0],
-            "3")
+            "4")
         conn.close()
 
         MCPService(self.store, wake_outbox=outbox)
