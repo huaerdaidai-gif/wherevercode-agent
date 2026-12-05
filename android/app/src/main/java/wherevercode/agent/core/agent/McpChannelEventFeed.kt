@@ -50,6 +50,8 @@ class McpChannelEventFeed(
     var onConnectionChange: ((ChannelConnectionState, String?) -> Unit)? = null,
     /** 输入中信令监听（零 token，不调模型）。 */
     var onTyping: ((ChannelTypingEvent) -> Unit)? = null,
+    /** 冷启动消息落盘缓存（频道推送修复，2026-12-06）：给了就透传内层 feed。 */
+    private val diskStore: ChannelMessageDiskStore? = null,
 ) {
     private val feed = ChannelFeed(
         channelId = channelId,
@@ -76,6 +78,7 @@ class McpChannelEventFeed(
             } catch (_: Exception) {
             }
         },
+        diskStore = diskStore,
     )
 
     val connectionState: ChannelConnectionState
@@ -137,6 +140,7 @@ class McpChannelEventFeed(
             tokenProvider: () -> String?,
             mcpClient: McpClient? = null,
             endpoint: String = PlatformAgent.mcpEndpoint(host),
+            diskStore: ChannelMessageDiskStore? = null,
         ): McpChannelEventFeed {
             val transport = PlatformChannelMcpTransport(
                 tokenProvider = tokenProvider,
@@ -170,6 +174,7 @@ class McpChannelEventFeed(
                     }
                 },
                 mcpClient = mcpClient,
+                diskStore = diskStore,
             )
         }
     }
