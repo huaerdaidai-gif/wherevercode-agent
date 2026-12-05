@@ -165,6 +165,39 @@ class McpChannelEventFeedTest {
     }
 
     @Test
+    fun `cold start delivers disk cache through the wrapper`() {
+        // 落盘缓存透传接线（2026-12-06 离线冷启动修复的回归锚）：
+        // diskStore 必须经包装层传到内层 ChannelFeed，冷启动先把
+        // 缓存交付到本地监听——这根线断了整个离线历史功能静默失效，
+        // 此前无任何测试覆盖透传，补上。
+        val dir = java.nio.file.Files.createTempDirectory("mcp-feed-tests").toFile()
+        ChannelMessageDiskStore("ch-1", dir)
+            .append(listOf(message("m1", "在吗"), message("m2", "在的")))
+        val heard = mutableListOf<PlatformChannelMessage>()
+        val latch = CountDownLatch(1)
+        val feed = McpChannelEventFeed(
+            channelId = "ch-1",
+            transport = FakeTransport(mutableListOf()),
+            wsFactory = { _, _ -> ScriptedWs(emptyList()) },
+            mcpClient = null,
+            diskStore = ChannelMessageDiskStore("ch-1", dir),
+        )
+        feed.onChannelMessage = { msg ->
+            synchronized(heard) {
+                heard += msg
+                if (heard.map { it.id } == listOf("m1", "m2")) latch.countDown()
+            }
+        }
+        try {
+            feed.start()
+            assertTrue("落盘缓存应经包装层交付到本地监听", latch.await(30, TimeUnit.SECONDS))
+            assertEquals(listOf("m1", "m2"), synchronized(heard) { heard.map { it.id } })
+        } finally {
+            feed.stop()
+        }
+    }
+
+    @Test
     fun `poll fallback delivers messages when ws closes at once`() {
         val heard = mutableListOf<PlatformChannelMessage>()
         val latch = CountDownLatch(1)

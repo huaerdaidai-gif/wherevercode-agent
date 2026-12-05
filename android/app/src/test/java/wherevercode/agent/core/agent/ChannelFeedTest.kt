@@ -466,6 +466,64 @@ class ChannelFeedTest {
     }
 
     @Test
+    fun `offline cold start still delivers disk cache`() {
+        // 全离线冷启动（2026-12-06 真机缺陷的 feed 侧锚点）：轮询
+        // 一律抛错、WS 一连就断时，落盘缓存仍须先交付，且游标仍
+        // 顶到缓存末尾——后续每轮轮询都带 after_id=m2，网络恢复
+        // 后只捡更新的，不重拉整页。
+        val dir = tempStoreDir()
+        ChannelMessageDiskStore("ch-1", dir)
+            .append(listOf(message("m1", "在吗"), message("m2", "在的")))
+        val pollAfterIds = mutableListOf<String?>()
+        val transport = object : PlatformChannelTransport {
+            override suspend fun postMessage(channelId: String, text: String): String = ""
+
+            override suspend fun pollMessages(
+                channelId: String,
+                afterId: String?,
+                limit: Int,
+                onlyUnread: Boolean,
+                markRead: Boolean,
+            ): List<PlatformChannelMessage> {
+                synchronized(pollAfterIds) { pollAfterIds += afterId }
+                throw java.io.IOException("offline")
+            }
+        }
+        val delivered = mutableListOf<PlatformChannelMessage>()
+        val latch = CountDownLatch(1)
+        val feed = ChannelFeed(
+            channelId = "ch-1",
+            transport = transport,
+            wsFactory = { _, _ -> ScriptedWs(emptyList()) },
+            onMessages = { batch ->
+                synchronized(delivered) {
+                    delivered += batch
+                    if (delivered.map { it.id } == listOf("m1", "m2")) latch.countDown()
+                }
+            },
+            pollIntervalMs = 100,
+            reconnectAfterMs = 300,
+            diskStore = ChannelMessageDiskStore("ch-1", dir),
+        )
+        feed.start()
+        try {
+            assertTrue("离线时落盘缓存仍应先交付", latch.await(30, TimeUnit.SECONDS))
+            assertEquals(
+                listOf("m1", "m2"),
+                synchronized(delivered) { delivered.map { it.id } },
+            )
+            assertTrue(
+                "游标应顶到缓存末尾（轮询带 after_id=m2）",
+                waitUntil(5_000) {
+                    synchronized(pollAfterIds) { pollAfterIds.any { it == "m2" } }
+                },
+            )
+        } finally {
+            feed.stop()
+        }
+    }
+
+    @Test
     fun `watchdog closes silent live ws and catches up missed messages`() {
         val transport = FakeTransport(mutableListOf(message("m1", "在吗")))
         val delivered = mutableListOf<PlatformChannelMessage>()
