@@ -219,6 +219,58 @@ class WakeEngineTest(unittest.TestCase):
             (poison["event_id"],)).fetchone()
         self.assertIsNone(delivery)
 
+    def test_poison_head_room_three_keeps_rejection_and_single_deliveries(self):
+        # Regression (3cfccb48 round 2): with room >= 2 the batch loads
+        # several queued events at once. The poison refill used to append
+        # the earliest still-queued event even though it was already in
+        # the loaded queue; the duplicate's second lease then inserted a
+        # second delivery, hit the deliveries primary key, and rolled
+        # back the whole batch -- including the poison rejection + audit.
+        self.engine.register_agent(
+            POISON, webhook_url="http://poison.test/wake", secret=POISON_SECRET,
+            max_concurrency=3, max_calls=10, scopes=("dispatch",), now=NOW)
+        self.engine.set_outbound_profile(POISON, {
+            "payload_mode": "minimal",
+            "auth_mode": "opaque_header",
+            "header_name": "X-Wake-Token",
+            "header_value": "opaque-value",
+        }, now=NOW)
+        poison = self.engine.ingest_task(
+            task_id="poison-wide-0", target_agent_id=POISON, kind="dispatch",
+            payload={}, now=NOW)
+        sib1 = self.engine.ingest_task(
+            task_id="poison-wide-1", target_agent_id=POISON, kind="dispatch",
+            payload={"task_id": "poison-wide-1"}, now=NOW)
+        sib2 = self.engine.ingest_task(
+            task_id="poison-wide-2", target_agent_id=POISON, kind="dispatch",
+            payload={"task_id": "poison-wide-2"}, now=NOW)
+
+        self.engine.pump(now=NOW)  # must not raise
+
+        # The poison rejection and its audit row survive the batch commit.
+        self.assertEqual(self.engine.event(poison["event_id"])["state"], "rejected")
+        rejected = [a for a in self.engine.audit(20)
+                    if a["action"] == "rejected"
+                    and a["event_id"] == poison["event_id"]]
+        self.assertEqual(len(rejected), 1)
+        self.assertIn("reason=minimal_payload_refused", rejected[0]["detail"])
+
+        # Each valid sibling is leased exactly once: one delivery row
+        # each, both transported; the poison event gets no delivery.
+        for sib in (sib1, sib2):
+            self.assertEqual(
+                self.engine.event(sib["event_id"])["state"], "transport_accepted")
+            count = self.engine._conn.execute(
+                "SELECT COUNT(*) AS n FROM deliveries WHERE event_id=?",
+                (sib["event_id"],)).fetchone()["n"]
+            self.assertEqual(count, 1)
+        poison_delivery = self.engine._conn.execute(
+            "SELECT 1 AS n FROM deliveries WHERE event_id=?",
+            (poison["event_id"],)).fetchone()
+        self.assertIsNone(poison_delivery)
+        self.assertEqual(self.engine.held_slots(POISON), 2)
+        self.assertEqual(self.engine.quota(POISON)["calls_started"], 2)
+
     def test_poison_duplicate_replay_keeps_one_event_and_original_row(self):
         self._register_poison_agent()
         first = self.engine.ingest_task(

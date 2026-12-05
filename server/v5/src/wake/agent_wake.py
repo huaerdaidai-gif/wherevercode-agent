@@ -1825,6 +1825,7 @@ class AgentWakeEngine:
                     "SELECT * FROM events WHERE target_agent_id=? AND state='queued' "
                     "ORDER BY seq LIMIT ?", (agent["agent_id"], room)).fetchall()
                 queue = list(pending)
+                queued_ids = {row["event_id"] for row in pending}
                 while queue:
                     event = queue.pop(0)
                     if not self._rate_open_locked(agent["agent_id"], profile, now):
@@ -1849,12 +1850,21 @@ class AgentWakeEngine:
                         nxt = self._conn.execute(
                             "SELECT * FROM events WHERE target_agent_id=? AND state='queued' "
                             "ORDER BY seq LIMIT 1", (agent["agent_id"],)).fetchone()
-                        if nxt is not None:
+                        if nxt is not None and nxt["event_id"] not in queued_ids:
+                            queued_ids.add(nxt["event_id"])
                             queue.append(nxt)
                         continue
-                    self._conn.execute(
+                    leased_update = self._conn.execute(
                         "UPDATE events SET state='leased', updated_at=? WHERE event_id=? AND state='queued'",
                         (now, event["event_id"]))
+                    if leased_update.rowcount != 1:
+                        # The event left 'queued' after this batch was
+                        # loaded (e.g. a duplicate refill entry for an
+                        # event already leased above). Skip it: inserting
+                        # a second delivery would collide on the
+                        # deliveries primary key and roll back the whole
+                        # batch, including poison rejections.
+                        continue
                     self._conn.execute(
                         "INSERT INTO deliveries (event_id, agent_id, state, attempt_count, leased_at)"
                         " VALUES (?,?, 'leased', 1, ?)",
