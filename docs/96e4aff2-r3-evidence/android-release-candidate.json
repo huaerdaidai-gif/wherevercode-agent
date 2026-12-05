@@ -1,0 +1,10 @@
+{
+  "packageName": "wherevercode.agent",
+  "versionCode": 261,
+  "versionName": "0.5.8-native.261+cc80258d.20261205214209",
+  "sourceCommit": "cc80258daf6fd1d84b935bcfd9fa45221255d6e1",
+  "signerSha256": "ee743f03d881ee239103bcbb8ba689ba55b29f5a76f0ed58235272d011a31f81",
+  "apkSha256": "3a920484a02b699316a47adfa0f2a50c3098c28001e99cd6a058748316c32ee4",
+  "updateSourceConfigured": false,
+  "physicalUpgradeVerified": false
+}
