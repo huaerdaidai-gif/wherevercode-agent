@@ -1844,6 +1844,8 @@ private struct AddAgentSheet: View {
     @State private var formRoleDeliver = false
     @State private var formCanDispatch = true
     @State private var formError: String? = nil
+    @State private var presetToAdd: CloudSeatPreset?
+    @State private var showPairingSheet = false
     @State private var didPrefill = false
 
     var body: some View {
@@ -1878,6 +1880,33 @@ private struct AddAgentSheet: View {
                         }
                     } header: { Text("网页版 Agent").textCase(nil) } footer: {
                         Text("席位住在 App 内嵌浏览器里，你登录自己的账号，打开 App 时在频道里应声。")
+                    }
+                }
+
+                if editing == nil {
+                    Section {
+                        ForEach(CloudSeatPreset.all) { preset in
+                            Button("＋ 一键添加 \(preset.displayName)（云端 MCP）") {
+                                presetToAdd = preset
+                            }
+                        }
+                    } header: { Text("云端 MCP 席位").textCase(nil) } footer: {
+                        Text("云端席（MCP 连接器）：对方 App 拿着钥匙自己来领单；新席位以未连接、未验证出生，App 不替它发送。角色与派活按预设口径，添加后可在「已添加的 Agent」里再编辑。")
+                    }
+
+                    Section {
+                        Button {
+                            showPairingSheet = true
+                        } label: {
+                            HStack {
+                                Label("扫码或粘贴配对内容", systemImage: "qrcode.viewfinder")
+                                    .font(.subheadline.weight(.semibold))
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                            }
+                        }
+                    } header: { Text("扫码 / 粘贴配对").textCase(nil) } footer: {
+                        Text("云端 MCP 席位可由配对链接/配对 JSON 直接落座；设备配对只解析预填，真配对在设备页核对指纹完成。")
                     }
                 }
 
@@ -2064,6 +2093,20 @@ private struct AddAgentSheet: View {
             }
             .sheet(isPresented: $showDiscoveredAgentsPicker) {
                 discoveredAgentsPickerSheet
+            }
+            .sheet(item: $presetToAdd) { preset in
+                CloudSeatPresetFormView(preset: preset, onSaved: { name in
+                    presetToAdd = nil
+                    dismiss()
+                    onSaved(name)
+                })
+            }
+            .sheet(isPresented: $showPairingSheet) {
+                SeatPairingView(onSaved: { name in
+                    showPairingSheet = false
+                    dismiss()
+                    onSaved(name)
+                })
             }
         }
     }

@@ -94,17 +94,20 @@ public enum CloudAgentForm {
 }
 
 /// 云端 MCP 席位预设：一键添加的现成席位（ChatGPT/Grok/Manus/Claude/Muse）。
+/// agentIdPrefix 与 setupHint 与安卓 CloudSeatPreset 同义同文。
 public struct CloudSeatPreset: Equatable, Sendable {
     public let presetId: String
     public let displayName: String
+    public let agentIdPrefix: String
     public let defaultRoles: [String]
     public let defaultCanDispatch: Bool
+    public let setupHint: String
 
-    public static let chatgpt = CloudSeatPreset(presetId: "chatgpt-mcp", displayName: "ChatGPT", defaultRoles: CloudAgent.defaultRoles, defaultCanDispatch: false)
-    public static let grok = CloudSeatPreset(presetId: "grok-mcp", displayName: "Grok", defaultRoles: CloudAgent.defaultRoles, defaultCanDispatch: false)
-    public static let manus = CloudSeatPreset(presetId: "manus-mcp", displayName: "Manus", defaultRoles: CloudAgent.defaultRoles, defaultCanDispatch: false)
-    public static let claude = CloudSeatPreset(presetId: "claude-mcp", displayName: "Claude", defaultRoles: CloudAgent.defaultRoles, defaultCanDispatch: false)
-    public static let muse = CloudSeatPreset(presetId: "muse-mcp", displayName: "Muse", defaultRoles: CloudAgent.allRoles, defaultCanDispatch: true)
+    public static let chatgpt = CloudSeatPreset(presetId: "chatgpt-mcp", displayName: "ChatGPT", agentIdPrefix: "chatgpt-mcp", defaultRoles: CloudAgent.defaultRoles, defaultCanDispatch: false, setupHint: "身份验证选“无”，填连接地址与 Bearer 钥匙；可建多个每天定时任务覆盖轮询时段。")
+    public static let grok = CloudSeatPreset(presetId: "grok-mcp", displayName: "Grok", agentIdPrefix: "grok-mcp", defaultRoles: CloudAgent.defaultRoles, defaultCanDispatch: false, setupHint: "身份验证选“无”，在 Grok 自定义连接器里填连接地址与 Authorization: Bearer 钥匙。")
+    public static let manus = CloudSeatPreset(presetId: "manus-mcp", displayName: "Manus", agentIdPrefix: "manus-mcp", defaultRoles: CloudAgent.defaultRoles, defaultCanDispatch: false, setupHint: "身份验证选“无”，填 Authorization: Bearer 钥匙并附加 User-Agent: WhereverCode-CloudAgent/1.0。")
+    public static let claude = CloudSeatPreset(presetId: "claude-mcp", displayName: "Claude", agentIdPrefix: "claude-mcp", defaultRoles: CloudAgent.defaultRoles, defaultCanDispatch: false, setupHint: "身份验证选“无”，在自定义 MCP 连接器里填连接地址与 Authorization: Bearer 钥匙。")
+    public static let muse = CloudSeatPreset(presetId: "muse-mcp", displayName: "Muse", agentIdPrefix: "muse-mcp", defaultRoles: CloudAgent.allRoles, defaultCanDispatch: true, setupHint: "身份验证选“无”，在 Muse 连接器设置里填连接地址与 Authorization: Bearer 钥匙。")
 
     public static let all: [CloudSeatPreset] = [chatgpt, grok, manus, claude, muse]
 
@@ -125,6 +128,37 @@ public struct CloudSeatPreset: Equatable, Sendable {
             knownLimits: nil,
             existing: nil
         )
+    }
+}
+
+
+/// 云端席位 Agent 标识生成：一键添加与配对落座共用。把任意显示名
+/// 压成 [a-z0-9-] 标识（压空了用 cloud-seat），与已有标识撞名时
+/// 依次加 -2、-3……纯函数，可单测。
+public enum CloudSeatIds {
+    public static func slug(_ raw: String) -> String {
+        var out = ""
+        var lastDash = false
+        for scalar in raw.lowercased().unicodeScalars {
+            if (scalar.value >= 97 && scalar.value <= 122)
+                || (scalar.value >= 48 && scalar.value <= 57) {
+                out.unicodeScalars.append(scalar)
+                lastDash = false
+            } else if !lastDash && !out.isEmpty {
+                out.append("-")
+                lastDash = true
+            }
+        }
+        while out.hasSuffix("-") { out.removeLast() }
+        return out.isEmpty ? "cloud-seat" : out
+    }
+
+    public static func uniqueAgentId(base: String, existing: [String]) -> String {
+        let root = slug(base)
+        if !existing.contains(root) { return root }
+        var n = 2
+        while existing.contains("\(root)-\(n)") { n += 1 }
+        return "\(root)-\(n)"
     }
 }
 

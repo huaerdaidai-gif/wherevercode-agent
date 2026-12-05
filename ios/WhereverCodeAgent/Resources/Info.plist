@@ -36,6 +36,8 @@
 	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>NSCameraUsageDescription</key>
+	<string>扫码配对：扫描 wherevercode 配对二维码，把云端 MCP 席位或设备配对信息读进来；不拍照、不录像。</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<!-- 频道三层二期内网层：只放行本地网络的明文 http（内网平台

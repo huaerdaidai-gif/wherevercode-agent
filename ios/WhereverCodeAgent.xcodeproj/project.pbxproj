@@ -104,6 +104,7 @@
 		DA000000000000000000F603 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebSeatEngine.swift; sourceTree = "<group>"; };
 		DA000000000000000000F610 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebSeatDriver.swift; sourceTree = "<group>"; };
 		DA000000000000000000F612 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SeatPairing.swift; sourceTree = "<group>"; };
+		DA000000000000000000F614 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SeatPairingViews.swift; sourceTree = "<group>"; };
 		1C0DE00000000000000000A1 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageCenterRules.swift; sourceTree = "<group>"; };
 		1C0DE00000000000000000A3 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageCenterView.swift; sourceTree = "<group>"; };
 		1C0DE00000000000000000A5 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageCenterTests.swift; sourceTree = "<group>"; };
@@ -222,6 +223,7 @@
 			DA000000000000000000F604,
 			DA000000000000000000F611,
 			DA000000000000000000F613,
+			DA000000000000000000F615,
 			DA0000000000000000000C02,
 			DA0000000000000000000C04,
 				DA0000000000000000000D02,
@@ -413,6 +415,7 @@
 		DA000000000000000000F604 = {isa = PBXBuildFile; fileRef = DA000000000000000000F603; };
 		DA000000000000000000F611 = {isa = PBXBuildFile; fileRef = DA000000000000000000F610; };
 		DA000000000000000000F613 = {isa = PBXBuildFile; fileRef = DA000000000000000000F612; };
+		DA000000000000000000F615 = {isa = PBXBuildFile; fileRef = DA000000000000000000F614; };
 		BEB0DA9A7B8738232918BE47 = {isa = PBXGroup; children = (
 			212B3758D9A02E43B3111A45,
 			537589441B76EA165F23EABC,
@@ -427,6 +430,7 @@
 		C3E649AE6FBC41A1C5956252 = {isa = PBXGroup; children = (
 			DC0D1A100000000000000001,
 			DA000000000000000000F607,
+			DA000000000000000000F614,
 			DA000000000000000000F60B,
 			DA000000000000000000F60D,
 			918CC59A2183C5FAA462994B,

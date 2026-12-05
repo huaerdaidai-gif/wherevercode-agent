@@ -555,3 +555,148 @@ final class WebSeatTests: XCTestCase {
         }
     }
 }
+
+// MARK: - Seat pairing UI view models (SeatPairingViews.swift)
+
+@MainActor
+final class SeatPairingUITests: XCTestCase {
+
+    private final class FakeRegistry {
+        var existing: [String] = []
+        var saved: [AgentRecord] = []
+    }
+
+    private func makePresetModel(preset: CloudSeatPreset, registry: FakeRegistry) -> CloudSeatAddViewModel {
+        CloudSeatAddViewModel(
+            preset: preset,
+            existingIds: { registry.existing },
+            saver: { record in registry.saved.append(record); return true })
+    }
+
+    private func makePairingModel(registry: FakeRegistry) -> SeatPairingViewModel {
+        SeatPairingViewModel(
+            existingIds: { registry.existing },
+            saver: { record in registry.saved.append(record); return true })
+    }
+
+    func testPresetViewModelDefaults() {
+        let registry = FakeRegistry()
+        let model = makePresetModel(preset: .chatgpt, registry: registry)
+        XCTAssertEqual(model.displayName, "ChatGPT")
+        XCTAssertEqual(model.agentId, "chatgpt-mcp")
+        XCTAssertEqual(model.keyRef, "key:chatgpt-mcp")
+        XCTAssertNil(model.errorText)
+    }
+
+    func testPresetViewModelAvoidsIdCollision() {
+        let registry = FakeRegistry()
+        registry.existing = ["chatgpt-mcp", "chatgpt-mcp-2"]
+        let model = makePresetModel(preset: .chatgpt, registry: registry)
+        XCTAssertEqual(model.agentId, "chatgpt-mcp-3")
+        XCTAssertEqual(model.keyRef, "key:chatgpt-mcp-3")
+    }
+
+    func testPresetViewModelSaveProducesUnverifiedCloudRecord() {
+        let registry = FakeRegistry()
+        let model = makePresetModel(preset: .grok, registry: registry)
+        let name = model.save()
+        XCTAssertEqual(name, "Grok")
+        XCTAssertEqual(registry.saved.count, 1)
+        let record = registry.saved[0]
+        XCTAssertEqual(record.kind, .cloud)
+        XCTAssertEqual(record.access, .connector)
+        XCTAssertEqual(record.adapterId, "cloud-agent")
+        XCTAssertEqual(record.authRef, "key:grok-mcp")
+        XCTAssertEqual(record.cloudRoles, ["dev", "review"])
+        XCTAssertFalse(record.canDispatch)
+        // 出生即未连接、未验证：App 不替云端席位发送任何东西。
+        XCTAssertEqual(record.loginState, .unknown)
+        XCTAssertEqual(record.memberConnectionState, "NOT_CONNECTED")
+        XCTAssertEqual(record.lastTestSummary, "本地已登记")
+    }
+
+    func testPresetViewModelRejectsTakenIdOnSave() {
+        let registry = FakeRegistry()
+        registry.existing = ["claude-mcp"]
+        let model = makePresetModel(preset: .claude, registry: registry)
+        model.agentId = "claude-mcp"
+        XCTAssertNil(model.save())
+        XCTAssertNotNil(model.errorText)
+        XCTAssertTrue(registry.saved.isEmpty)
+    }
+
+    func testPairingViewModelCloudSeatConfirmSavesRecord() {
+        let registry = FakeRegistry()
+        let model = makePairingModel(registry: registry)
+        model.input = "{\"type\":\"cloud_mcp\",\"name\":\"远端席\",\"roles\":[\"dev\"],\"dispatch\":false,\"endpoint\":\"https://mcp.example.com/sse\"}"
+        model.parseInput()
+        XCTAssertNil(model.errorText)
+        guard let payload = model.payload, case .cloudMcpSeat = payload else {
+            return XCTFail("expected cloud payload")
+        }
+        XCTAssertTrue(model.confirmCloudSeat())
+        XCTAssertEqual(registry.saved.count, 1)
+        let record = registry.saved[0]
+        XCTAssertEqual(record.displayName, "远端席")
+        XCTAssertEqual(record.agentId, "cloud-seat")
+        XCTAssertEqual(record.authRef, "key:cloud-seat")
+        XCTAssertEqual(record.cloudRoles, ["dev"])
+        XCTAssertFalse(record.canDispatch)
+        XCTAssertEqual(record.baseUrl, "https://mcp.example.com/sse")
+        XCTAssertEqual(record.loginState, .unknown)
+        XCTAssertEqual(record.memberConnectionState, "NOT_CONNECTED")
+        XCTAssertEqual(model.savedAgentName, "远端席")
+    }
+
+    func testPairingViewModelHandPairNeverSavesAgent() {
+        let registry = FakeRegistry()
+        let model = makePairingModel(registry: registry)
+        model.input = "wherevercode://pair?host=192.168.1.4&port=18743&code=123456&name=我的 Mac"
+        model.parseInput()
+        guard let payload = model.payload, case .handDevicePair = payload else {
+            return XCTFail("expected hand payload")
+        }
+        XCTAssertFalse(model.confirmCloudSeat())
+        XCTAssertTrue(registry.saved.isEmpty)
+        let lines = model.summaryLines(for: payload)
+        XCTAssertTrue(lines.contains("地址：192.168.1.4:18743"))
+    }
+
+    func testPairingViewModelRejectsSecretBearingInput() {
+        let registry = FakeRegistry()
+        let model = makePairingModel(registry: registry)
+        model.input = "wherevercode://seat?kind=cloud_mcp&name=X&token=abc"
+        model.parseInput()
+        XCTAssertNil(model.payload)
+        XCTAssertNotNil(model.errorText)
+        XCTAssertTrue(registry.saved.isEmpty)
+    }
+
+    func testPairingViewModelScannedTextUsesSameParsePath() {
+        let registry = FakeRegistry()
+        let model = makePairingModel(registry: registry)
+        model.applyScannedText("wherevercode://seat?kind=cloud_mcp&name=GPT 席")
+        guard let payload = model.payload,
+              case .cloudMcpSeat(let name, let roles, let dispatch, _) = payload else {
+            return XCTFail("expected cloud payload")
+        }
+        XCTAssertEqual(name, "GPT 席")
+        XCTAssertEqual(roles, ["dev", "review"])
+        XCTAssertFalse(dispatch)
+    }
+
+    func testCloudSeatIdsSlugAndUnique() {
+        XCTAssertEqual(CloudSeatIds.slug("ChatGPT 席"), "chatgpt")
+        XCTAssertEqual(CloudSeatIds.slug("我的席位"), "cloud-seat")
+        XCTAssertEqual(CloudSeatIds.slug("  Grok--MCP "), "grok-mcp")
+        XCTAssertEqual(CloudSeatIds.uniqueAgentId(base: "grok-mcp", existing: []), "grok-mcp")
+        XCTAssertEqual(CloudSeatIds.uniqueAgentId(base: "grok-mcp", existing: ["grok-mcp"]), "grok-mcp-2")
+    }
+
+    func testAllPresetsCarryHintAndPrefix() {
+        for preset in CloudSeatPreset.all {
+            XCTAssertFalse(preset.setupHint.isEmpty, preset.presetId)
+            XCTAssertEqual(preset.agentIdPrefix, preset.presetId)
+        }
+    }
+}
