@@ -594,6 +594,9 @@ class MainActivity : AppCompatActivity() {
     /** 频道刷新在后台运行，期间收到的刷新请求合并为下一轮。 */
     private var teamChannelRefreshRunning = false
     private var teamChannelRefreshPending = false
+    /** 频道网络预拉在跑（渲染投递后执行，与刷新门分开：离线堵住不挡渲染）。 */
+    @Volatile
+    private var teamChannelPrefetchRunning = false
 
     /** V5 C2-3-R4 (v4.3-01)：顶栏是品牌行，不再有会话标题/大脑 pill；
      * 会话状态在聊天屏内，大脑状态在设置页大脑分节。 */
@@ -2319,8 +2322,11 @@ class MainActivity : AppCompatActivity() {
                     teamChannelListMode = !hasResolvableChannelConversation()
                 }
                 teamChannelKeepConversation = false
-                refreshTeamChannel()
+                // 先起 feed 再刷新（与切频道/重连同一顺序）：首轮快照
+                // 组装时 feed 已在（CONNECTING），落盘缓存有机会先进
+                // 缓冲，且 STOPPED 直读回填不会抢在渲染前堵网络。
                 startTeamChannelFeed()
+                refreshTeamChannel()
             }
             EntryScreen.MESSAGE_CENTER -> refreshMessageCenter()
         }
@@ -9198,28 +9204,13 @@ class MainActivity : AppCompatActivity() {
         }
         teamChannelRefreshRunning = true
         Thread {
-            // 频道补全二/三期前置：补发到期定时消息 + 预拉频道列表
-            // （失败静默，快照用上一份缓存，不造假列表）。
-            try {
-                flushDueScheduledPosts()
-            } catch (_: Exception) {
-            }
-            try {
-                val endpoint = teamChannelEndpoint()
-                if (endpoint != null) {
-                    teamChannelChannelsCache = teamChannelTransport(endpoint.first).listChannels()
-                    teamChannelListLoaded = true
-                    if (!LocalPlatform.isLocalHost(endpoint.first)) {
-                        teamChannelCloudCache = teamChannelChannelsCache
-                    }
-                }
-            } catch (_: Exception) {
-            }
-            // 218 深链：列表就绪后消费待打开频道（切换在快照组装前生效）。
-            try {
-                consumePendingChannelLink()
-            } catch (_: Exception) {
-            }
+            // 先用现有缓冲（feed 的落盘缓存交付）与上一份频道列表组
+            // 快照渲染；网络预拉（补发定时帖/拉列表/消费深链）已移
+            // 到渲染投递之后的 prefetchTeamChannelList()。2026-12-06
+            // 离线冷启动频道页全空的根因正是预拉排在组快照之前：
+            // 离线时 listChannels 被黑洞网络堵住几十秒起步，刷新又
+            // 是单飞门，落盘缓存虽已交付进缓冲，却一次快照都组不
+            // 出来、一次渲染都完不成，联网后才随预拉成功一起恢复。
             var snapshot = try {
                 buildTeamChannelSnapshot()
             } catch (e: Exception) {
@@ -9261,6 +9252,21 @@ class MainActivity : AppCompatActivity() {
                                     ).clear()
                                 }
                             }
+                            // 直读回填的历史同样落盘（与 feed 交付共用
+                            // 同一份缓存）：在线显示过的整页历史，离线
+                            // 冷启动时也要能从盘上渲染——此前回填只进
+                            // 缓冲不落盘，盘上只剩 feed 零星交付的几
+                            // 条，离线缓存远少于实际历史。回填只在 feed
+                            // 未订阅本频道（STOPPED）时发生，与 feed 的
+                            // 落盘写入不会并发同一文件。
+                            try {
+                                ChannelMessageDiskStore(
+                                    snap0.activeChannelId,
+                                    File(filesDir, "channel-messages"),
+                                ).append(fetched)
+                            } catch (_: Exception) {
+                                // 落盘失败不挡渲染（缓存只是冷启动加速）。
+                            }
                             snapshot = try {
                                 buildTeamChannelSnapshot()
                             } catch (_: Exception) {
@@ -9296,7 +9302,61 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (refreshPending) refreshTeamChannel()
             }
+            // 渲染已投递（完成块在 UI 线程独立执行并释放刷新门），
+            // 本线程再做网络预拉；预拉堵住只拖它自己，不挡后续刷新。
+            prefetchTeamChannelList()
         }.start()
+    }
+
+    /**
+     * 频道刷新网络预拉（渲染投递后执行，2026-12-06 离线冷启动修复）：
+     * 补发到期定时消息 + 拉频道列表 + 消费待打开深链，全部失败静默
+     * （快照用上一份缓存，不造假列表，与原预拉口径一致）。列表缓存
+     * 照旧每轮更新；只有频道集合（id/类型/归档）真变了或有定时帖发
+     * 出时才补一轮刷新把新数据带进下一份快照——成员在线状态这类
+     * 每轮都变的字段不触发补刷，靠后续自然刷新带入，避免自激循环。
+     * 同一时刻只跑一份（[teamChannelPrefetchRunning]），跳过的那份
+     * 由在跑的那份顺带完成（深链消费也在其中）。
+     */
+    private fun prefetchTeamChannelList() {
+        if (teamChannelPrefetchRunning) return
+        teamChannelPrefetchRunning = true
+        try {
+            var changed = false
+            try {
+                if (flushDueScheduledPosts()) changed = true
+            } catch (_: Exception) {
+            }
+            try {
+                val endpoint = teamChannelEndpoint()
+                if (endpoint != null) {
+                    val fetched = teamChannelTransport(endpoint.first).listChannels()
+                    val shapeBefore = teamChannelChannelsCache.map {
+                        "${it.id}|${it.kind}|${it.archived}"
+                    }
+                    val shapeAfter = fetched.map {
+                        "${it.id}|${it.kind}|${it.archived}"
+                    }
+                    teamChannelChannelsCache = fetched
+                    teamChannelListLoaded = true
+                    if (!LocalPlatform.isLocalHost(endpoint.first)) {
+                        teamChannelCloudCache = fetched
+                    }
+                    if (shapeAfter != shapeBefore) changed = true
+                }
+            } catch (_: Exception) {
+            }
+            // 218 深链：列表就绪后消费待打开频道。命中时它自己起
+            // feed 并跳频道页（落点比原顺序晚一轮渲染，可接受）；
+            // 未命中/不定性的提示由它自己经刷新呈现。
+            try {
+                consumePendingChannelLink()
+            } catch (_: Exception) {
+            }
+            if (changed) refreshTeamChannel()
+        } finally {
+            teamChannelPrefetchRunning = false
+        }
     }
 
     /**
@@ -9864,15 +9924,16 @@ class MainActivity : AppCompatActivity() {
         refreshTeamChannel()
     }
 
-    /** 到期定时消息补发（在频道刷新线程里调；带原 effect_key，重复补发不重复落帖）。 */
-    private fun flushDueScheduledPosts() {
-        val (host, _) = teamChannelEndpoint() ?: return
+    /** 到期定时消息补发（在频道预拉里调；带原 effect_key，重复补发不重复落帖）。返回是否真发出过至少一条（预拉据此决定要不要补一轮刷新）。 */
+    private fun flushDueScheduledPosts(): Boolean {
+        val (host, _) = teamChannelEndpoint() ?: return false
         val now = System.currentTimeMillis() / 1000.0
         val all = loadScheduledPosts()
         val due = ChannelExtras.dueScheduled(all, now)
-        if (due.isEmpty()) return
+        if (due.isEmpty()) return false
         val transport = teamChannelTransport(host)
         val remaining = all.toMutableList()
+        var sentAny = false
         for (item in due) {
             try {
                 val participants = teamChannelChannelsCache
@@ -9888,11 +9949,13 @@ class MainActivity : AppCompatActivity() {
                     mentions = mentions,
                 )
                 remaining.removeAll { it.id == item.id }
+                sentAny = true
             } catch (_: Exception) {
                 // 发失败保留在队列，下次刷新再试（effect_key 保证不重复落帖）。
             }
         }
         if (remaining.size != all.size) saveScheduledPosts(remaining)
+        return sentAny
     }
 
     /** 发起私聊：向平台 open_dm，成功后切到私聊分段并打开该私聊频道。 */
