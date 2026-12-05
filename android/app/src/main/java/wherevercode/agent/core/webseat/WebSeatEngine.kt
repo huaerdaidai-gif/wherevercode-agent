@@ -12,6 +12,7 @@ package wherevercode.agent.core.webseat
 import android.annotation.SuppressLint
 import android.util.Log
 import android.view.KeyEvent
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlinx.coroutines.CancellationException
@@ -35,13 +36,19 @@ import kotlin.coroutines.resume
 
 enum class WebSeatStatus(val label: String) {
     OFF("已停用"),
+    KILL_SWITCHED("已停机"),
+    MANUAL_HANDOFF("人工接管"),
+    OBSERVE_ONLY("仅观察"),
     NEEDS_TOKEN("未签发令牌"),
     NEEDS_LOGIN("未登录"),
     ONLINE("在线"),
     RESTING("休息中"),
 }
 
-class WebSeatException(message: String) : Exception(message)
+open class WebSeatException(message: String) : Exception(message)
+
+/** 发送提交结果不确定：禁止自动重发，须锁定该话题线等待人工核实（f916285d §0.4）。 */
+class WebSeatSubmissionUnknownException(message: String) : WebSeatException(message)
 
 /** UI 层提供 WebView 的出处与后台挂载点（引擎不直接碰界面树）。 */
 interface WebSeatWebViewHost {
@@ -52,18 +59,27 @@ interface WebSeatWebViewHost {
 
     /** 把席位 WebView 从当前父容器摘下（打开登录页前调用）。 */
     fun detach(webView: WebView)
+
+    /**
+     * Google OAuth 外跳到系统受信浏览器（Custom Tabs / OS 浏览器，f916285d §0.5、§2.4）。
+     * 不得在嵌入式 WebView 内承载 Google OAuth，也不回拷 Cookie/token。
+     */
+    fun openExternalTrustedBrowser(url: String) {}
 }
 
 /**
- * 一个席位的浏览器会话：持有它的 WebView，提问流程与 Mac 桥已
- * 验证的 v2.2 纪律一致——打字前先校验页面确实是目标对话（新对
- * 话须消息列表为空、续话须网址对上，连过两次探针），回复只认
- * 发送后新出现的那行 assistant 行。
+ * 一个席位的浏览器会话：持有它的 WebView，通过可插拔 [WebSeatDriver]
+ * 驱动页面探测与交互，严格执行 origin 白名单、Google OAuth 外跳与
+ * 至多一次发送守卫（f916285d）。
  */
 class WebSeatSession(
     val seat: WebSeatRecord,
     private val host: WebSeatWebViewHost,
+    private val registry: WebSeatDriverRegistry = WebSeatDriverRegistry.DEFAULT,
 ) {
+    val driver: WebSeatDriver?
+        get() = registry.driverFor(seat.driverId)
+
     // WebView 只能在主线程创建：懒创建，首次用到时在主线程建并挂保活容器。
     private var webViewRef: WebView? = null
 
@@ -76,8 +92,38 @@ class WebSeatSession(
         created.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
         }
-        created.webViewClient = WebViewClient()
+        created.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?,
+            ): Boolean {
+                val url = request?.url?.toString() ?: return false
+                return handleNavigation(url)
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                if (url.isNullOrBlank()) return false
+                return handleNavigation(url)
+            }
+
+            private fun handleNavigation(url: String): Boolean {
+                if (SiteOriginPolicy.isExternalGoogleOAuthUrl(url)) {
+                    Log.i(TAG, "redirecting Google OAuth to external trusted browser: ${SafeUrl.sanitize(url)}")
+                    host.openExternalTrustedBrowser(url)
+                    return true
+                }
+                val scheme = SafeUrl.schemeOf(url)
+                if (scheme != "https") {
+                    Log.w(TAG, "blocked non-https navigation: ${SafeUrl.sanitize(url)}")
+                    return true
+                }
+                return false
+            }
+        }
         webViewRef = created
         host.attachBackground(created)
         return created
@@ -87,7 +133,8 @@ class WebSeatSession(
     fun existingWebView(): WebView? = webViewRef
 
     fun loadHome() {
-        webViewOnMain().loadUrl(seat.site?.homeUrl ?: "https://claude.ai/new")
+        val home = driver?.site?.homeUrl ?: seat.site?.homeUrl ?: WebSeatSite.CLAUDE.homeUrl
+        webViewOnMain().loadUrl(home)
     }
 
     private suspend fun evalString(script: String): String? {
@@ -128,7 +175,8 @@ class WebSeatSession(
 
     /** 读最后一行 assistant 回复的正文（没有回复行时为空串）。 */
     private suspend fun lastAssistantText(): String {
-        val raw = evalString(ClaudeSeatScripts.EXTRACT_LAST) ?: return ""
+        val script = driver?.extractLastScript() ?: return ""
+        val raw = evalString(script) ?: return ""
         val obj = try {
             JSONObject(raw)
         } catch (e: Exception) {
@@ -149,7 +197,8 @@ class WebSeatSession(
     )
 
     suspend fun probe(): Probe? {
-        val raw = evalString(ClaudeSeatScripts.PROBE) ?: return null
+        val script = driver?.probeScript() ?: ObserveOnlyScripts.PROBE
+        val raw = evalString(script) ?: return null
         val obj = try {
             JSONObject(raw)
         } catch (e: Exception) {
@@ -167,14 +216,19 @@ class WebSeatSession(
         )
     }
 
-    /** 当前浏览器登录态是否已登录 claude.ai（与 iOS 同判据）。 */
+    /** 当前浏览器登录态是否已登录目标站点（经驱动判据分类，不以首页可打开推断）。 */
     suspend fun probeLogin(): Boolean {
-        withContext(Dispatchers.Main) { webViewOnMain().loadUrl("https://claude.ai/new") }
+        val d = driver
+        val home = d?.site?.homeUrl ?: seat.site?.homeUrl ?: return false
+        withContext(Dispatchers.Main) { webViewOnMain().loadUrl(home) }
         repeat(10) {
             delay(2000)
             val st = probe() ?: return@repeat
-            if (st.href.contains("/login")) return false
-            if (ClaudeSeatScripts.probeLooksLoggedIn(st.href, st.composer)) return true
+            val state = d?.classifyLoginState(st.href, st.composer) ?: LoginStateKind.UNKNOWN
+            if (state == LoginStateKind.LOGIN_REQUIRED || state == LoginStateKind.CHALLENGE || state == LoginStateKind.RESTRICTED) {
+                return false
+            }
+            if (state == LoginStateKind.AUTHENTICATED) return true
         }
         return false
     }
@@ -188,28 +242,26 @@ class WebSeatSession(
      * 硬伤（登录页 / 地区不可用页 / 视口为零），本轮直接让路。
      */
     suspend fun healthGate(): Health {
+        val d = driver ?: return Health.HARD_BLOCKED
         var st = probe() ?: return Health.SOFT
-        // 视口为零可能只是瞬时态（冻结刚恢复、分屏切换、键盘弹起）：
-        // 隔 1.5 秒复采一次再定硬伤，防误杀慢设备（Claude 审查意见）。
-        if ((st.href.startsWith("https://claude.ai") || st.href.startsWith("https://claude.com"))
-            && !st.href.contains("app-unavailable-in-region")
-            && !st.href.contains("/login")
+        if (d.isUrlAllowed(st.href)
+            && d.classifyLoginState(st.href, st.composer) == LoginStateKind.AUTHENTICATED
             && (st.innerWidth <= 0 || st.innerHeight <= 0)
         ) {
             delay(1500)
             st = probe() ?: return Health.SOFT
         }
-        val href = st.href
-        return when {
-            href.contains("app-unavailable-in-region") -> Health.HARD_BLOCKED
-            href.contains("/login") -> Health.HARD_LOGIN
-            href.startsWith("https://claude.ai") || href.startsWith("https://claude.com") ->
+        val state = d.classifyLoginState(st.href, st.composer)
+        return when (state) {
+            LoginStateKind.RESTRICTED, LoginStateKind.CHALLENGE -> Health.HARD_BLOCKED
+            LoginStateKind.LOGIN_REQUIRED -> Health.HARD_LOGIN
+            LoginStateKind.AUTHENTICATED ->
                 if (st.innerWidth <= 0 || st.innerHeight <= 0) {
                     Health.HARD_BLOCKED
                 } else {
                     Health.OK
                 }
-            else -> Health.SOFT
+            LoginStateKind.UNKNOWN -> Health.SOFT
         }
     }
 
@@ -264,11 +316,16 @@ class WebSeatSession(
             if (ok) {
                 streak += 1
                 if (streak >= 2) {
-                    val f = evalString(ClaudeSeatScripts.FOCUS_PROBE)
-                    val focusOk = try {
-                        f != null && JSONObject(f).optBoolean("ok", false)
-                    } catch (e: Exception) {
-                        false
+                    val focusScript = driver?.focusProbeScript()
+                    val focusOk = if (focusScript == null) {
+                        true
+                    } else {
+                        val f = evalString(focusScript)
+                        try {
+                            f != null && JSONObject(f).optBoolean("ok", false)
+                        } catch (e: Exception) {
+                            false
+                        }
                     }
                     if (focusOk) return true
                     streak = 0
@@ -294,9 +351,18 @@ class WebSeatSession(
     suspend fun ask(
         question: String,
         target: String,
+        threadKey: String? = null,
         onSubmitted: (suspend () -> Unit)? = null,
     ): Pair<String, String> {
-        val want = if (target == "new") "https://claude.ai/new" else target
+        val d = driver ?: throw WebSeatException("未找到对应站点驱动：${seat.driverId}")
+        when (val decision = WebSeatSendGuard.evaluate(seat, d, threadKey)) {
+            is SendGuardDecision.Allowed -> Unit
+            is SendGuardDecision.Blocked -> throw WebSeatException("[GUARD:${decision.code}] ${decision.reason}")
+        }
+        val want = if (target == "new") d.site.homeUrl else target
+        if (!d.isUrlAllowed(want)) {
+            throw WebSeatException("[NAV:${DriverErrorCode.INVALID_ORIGIN}] 目标地址不在该站点的允许 origin 白名单内：${SafeUrl.sanitize(want)}")
+        }
         var phase = "NAV"
         val started = System.currentTimeMillis()
         fun trace(message: String) {
@@ -311,9 +377,9 @@ class WebSeatSession(
                 view.resumeTimers()
             }
             val navStamp = "n" + System.currentTimeMillis()
-            evalString(ClaudeSeatScripts.navToken(navStamp))
+            evalString(d.navTokenScript(navStamp))
             withContext(Dispatchers.Main) { webViewOnMain().loadUrl(want) }
-            trace("loaded $want")
+            trace("loaded ${SafeUrl.sanitize(want)}")
 
             // READY：新文档 + 目标页特征 + 输入框真能拿到焦点。
             phase = "READY"
@@ -325,36 +391,34 @@ class WebSeatSession(
             }
             trace("page verified")
 
-            val beforeUsers = evalInt(ClaudeSeatScripts.USER_COUNT)
-            val beforeCount = evalInt(ClaudeSeatScripts.ASSISTANT_COUNT)
-            // 发送前最后一行回复的快照：新回复的判定以「最后一行变了」
-            // 为准，而不是「第 N 行」——新对话导航落定前行数会瞬时变化，
-            // 按下标取行会读错行甚至永远读不到（私聊不回的实测根因）。
+            val beforeUsers = d.userCountScript()?.let { evalInt(it) } ?: 0
+            val beforeCount = d.assistantCountScript()?.let { evalInt(it) } ?: 0
             val beforeLast = lastAssistantText()
 
             // TYPE：可见输入框 + 选区置末尾 + insertText，读回核对。
             phase = "TYPE"
-            val insRaw = evalString(ClaudeSeatScripts.insert(question))
+            val insertScript = d.insertScript(question)
+                ?: throw WebSeatException("驱动处于仅观察模式，未提供已验证输入脚本。")
+            val insRaw = evalString(insertScript)
                 ?: throw WebSeatException("打字无回值（页面无响应）。")
             val ins = try {
                 JSONObject(insRaw)
             } catch (e: Exception) {
-                throw WebSeatException("打字回值异常（$insRaw）。")
+                throw WebSeatException("打字回值异常。")
             }
             if (!ins.optBoolean("ok", false)) {
-                throw WebSeatException("打字未生效（$insRaw）。")
+                throw WebSeatException("打字未生效（err=${ins.optString("err", "unknown")}）。")
             }
             trace("typed ${ins.optInt("typed", 0)} chars")
 
-            // SEND：轮询等发送按钮出现且可用再点（按钮要在编辑器
-            // 状态被页面接受后才亮）；实在没有按钮，用原生真实
-            // 回车事件兜底——合成 KeyboardEvent 是 untrusted，
-            // 站点可以忽略，245 版正是拿它当唯一兜底。
+            // SEND：至多一次提交。轮询等发送按钮出现且可用再点一次。
             phase = "SEND"
+            val sendScript = d.sendScript()
+                ?: throw WebSeatException("驱动处于仅观察模式，未提供已验证发送脚本。")
             var sent = false
             var tries = 0
             while (!sent && tries < 10) {
-                val r = evalString(ClaudeSeatScripts.SEND)
+                val r = evalString(sendScript)
                 if (r != null) {
                     val obj = try {
                         JSONObject(r)
@@ -383,32 +447,29 @@ class WebSeatSession(
                 trace("send fell back to native enter")
             }
 
-            // CONFIRM：发送成功的硬证据——新对话网址变 /chat/…、
-            // 用户消息多一条、或输入框被清空，三者居一。都没有就
-            // 重发一次，再没有就如实报「发送未确认」，与 EXTRACT
-            // 的「发出去了但没取回」彻底分开。
+            // CONFIRM：至多一次纪律（f916285d §0.4）——未确认绝不二次重发，
+            // 立即抛出 WebSeatSubmissionUnknownException 锁住该话题线。
             phase = "CONFIRM"
             if (!confirmSent(beforeUsers, expectPathChange = target == "new")) {
-                evalString(ClaudeSeatScripts.SEND)
-                if (!confirmSent(beforeUsers, expectPathChange = target == "new")) {
-                    throw WebSeatException("发送未确认（网址未变、用户消息未增加、输入框未清空）。")
-                }
+                throw WebSeatSubmissionUnknownException(
+                    "发送结果不确定（${DriverErrorCode.SUBMISSION_UNKNOWN}）：已冻结该话题线自动发送，禁止自动重发，请人工核对。",
+                )
             }
             trace("send confirmed")
-            // 已确认提交：立刻通知平台落「已提交」标记——之后本机
-            // 就算被冻结、租约过期，别的设备也不许接手重复提问。
             onSubmitted?.invoke()
 
             // EXTRACT：新回复 = 发送后新出现的 assistant 行（行数
             // 变多或最后一行与快照不同），且停止按钮消失、正文
             // 连续两次轮询不变。
             phase = "EXTRACT"
+            val extractScript = d.extractLastScript()
+                ?: throw WebSeatException("驱动未提供已验证回复抽取脚本。")
             var lastText = ""
             var stable = 0
             var href = want
             repeat(80) {
                 delay(3000)
-                val raw = evalString(ClaudeSeatScripts.EXTRACT_LAST) ?: return@repeat
+                val raw = evalString(extractScript) ?: return@repeat
                 val obj = try {
                     JSONObject(raw)
                 } catch (e: Exception) {
@@ -418,7 +479,7 @@ class WebSeatSession(
                 val rowText = obj.optString("text", "")
                 val stop = obj.optBoolean("stop", false)
                 val h = obj.optString("href", "")
-                if (h.isNotEmpty()) href = h
+                if (h.isNotEmpty() && d.isUrlAllowed(h)) href = SafeUrl.sanitize(h)
                 val candidate =
                     if (rowText.isNotEmpty() && (count > beforeCount || rowText != beforeLast)) rowText else ""
                 if (candidate.isNotEmpty() && candidate == lastText && !stop) {
@@ -433,6 +494,10 @@ class WebSeatSession(
             throw WebSeatException("等待回复超时。")
         } catch (e: CancellationException) {
             throw e
+        } catch (e: WebSeatSubmissionUnknownException) {
+            val health = healthSummary()
+            Log.e(TAG, "ask submission_unknown phase=$phase health=$health")
+            throw WebSeatSubmissionUnknownException("[$phase] ${e.message}｜页面：$health")
         } catch (e: Exception) {
             val health = healthSummary()
             Log.e(TAG, "ask failed phase=$phase health=$health", e)
@@ -443,11 +508,12 @@ class WebSeatSession(
         }
     }
 
-    /** 发送确认探针轮询（见 ClaudeSeatScripts.CONFIRM 的判据）。 */
+    /** 发送确认探针轮询。 */
     private suspend fun confirmSent(beforeUsers: Int, expectPathChange: Boolean): Boolean {
+        val script = driver?.confirmScript() ?: return false
         repeat(6) {
             delay(1500)
-            val raw = evalString(ClaudeSeatScripts.CONFIRM) ?: return@repeat
+            val raw = evalString(script) ?: return@repeat
             val obj = try {
                 JSONObject(raw)
             } catch (e: Exception) {
@@ -460,21 +526,22 @@ class WebSeatSession(
         return false
     }
 
-    /** 失败时的页面体检摘要（一行；进日志，也进失败通知）。 */
+    /** 失败时的脱敏页面体检摘要（不含正文、query/fragment 或凭证，f916285d §5）。 */
     private suspend fun healthSummary(): String {
+        val script = driver?.healthScript() ?: ObserveOnlyScripts.HEALTH
         val raw = try {
-            evalString(ClaudeSeatScripts.HEALTH)
+            evalString(script)
         } catch (e: Exception) {
             null
         } ?: return "体检无回值"
         val obj = try {
             JSONObject(raw)
         } catch (e: Exception) {
-            return raw.take(160)
+            return "体检回值不可解析"
         }
-        return "href=${obj.optString("href", "?")} vis=${obj.optString("vis", "?")} " +
+        return "href=${SafeUrl.sanitize(obj.optString("href", ""))} vis=${obj.optString("vis", "?")} " +
             "focus=${obj.optBoolean("focus", false)} ${obj.optInt("iw", 0)}x${obj.optInt("ih", 0)} " +
-            "eds=${obj.optInt("eds", 0)} body=${obj.optString("body", "").take(80)}"
+            "eds=${obj.optInt("eds", 0)}"
     }
 
     companion object {
@@ -537,7 +604,7 @@ class WebSeatEngine(
     }
 
     fun sessionFor(seat: WebSeatRecord): WebSeatSession =
-        sessions.getOrPut(seat.seatId) { WebSeatSession(seat, host) }
+        sessions.getOrPut(seat.seatId) { WebSeatSession(seat, host, WebSeatDriverRegistry.DEFAULT) }
 
     fun seats(): List<WebSeatRecord> = store.listSeats()
 
@@ -639,7 +706,10 @@ class WebSeatEngine(
     private fun refreshStatus(seat: WebSeatRecord) {
         statuses[seat.seatId] = when {
             !seat.enabled -> WebSeatStatus.OFF
+            seat.killSwitch -> WebSeatStatus.KILL_SWITCHED
+            seat.manualHandoff -> WebSeatStatus.MANUAL_HANDOFF
             !store.hasToken(seat.seatId) -> WebSeatStatus.NEEDS_TOKEN
+            seat.driverGate != DriverGate.READY -> WebSeatStatus.OBSERVE_ONLY
             !running -> WebSeatStatus.RESTING
             else -> statuses[seat.seatId] ?: WebSeatStatus.RESTING
         }
@@ -668,15 +738,29 @@ class WebSeatEngine(
     /**
      * 新建席位并用机主凭证签发它的平台令牌。返回记录与可读错误
      * （null 表示成功）。须在后台线程调用（签发是阻塞 HTTP）。
+     * 按 f916285d 规格：所有站点默认以 observe_only（ready=false）起步，
+     * 授权范围默认仅观察，须逐站独立 Opt-in。
      */
-    fun addSeat(site: WebSeatSite, channelIds: List<String>): Pair<WebSeatRecord, String?> {
+    fun addSeat(
+        site: WebSeatSite,
+        channelIds: List<String>,
+        consentScope: WebSeatConsentScope = WebSeatConsentScope.OBSERVE_ONLY,
+        grantConsent: Boolean = true,
+    ): Pair<WebSeatRecord, String?> {
         val suffix = java.util.UUID.randomUUID().toString().substring(0, 4).lowercase()
+        val grantId = if (grantConsent) "grant-${java.util.UUID.randomUUID().toString().substring(0, 8)}" else null
         val record = WebSeatRecord(
             seatId = "${site.driverId}-$suffix",
             driverId = site.driverId,
             displayName = site.displayName,
             platformAgentId = site.platformAgentId,
             channelIds = channelIds,
+            driverGate = WebSeatDriverRegistry.DEFAULT.driverFor(site.driverId)?.capabilities?.defaultGate
+                ?: DriverGate.OBSERVE_ONLY,
+            killSwitch = false,
+            manualHandoff = false,
+            consentGrantId = grantId,
+            consentScope = consentScope,
         )
         store.saveSeat(record)
         syncAgentRecord(record)
@@ -685,6 +769,70 @@ class WebSeatEngine(
         if (running && error == null) startLoop(record)
         notifyChanged()
         return Pair(record, error)
+    }
+
+    /** 逐站 Kill Switch（f916285d §2.6）：停机并保留 submissionUnknownThreads 锁。 */
+    fun setKillSwitch(seat: WebSeatRecord, active: Boolean) {
+        seat.killSwitch = active
+        store.saveSeat(seat)
+        if (active) {
+            loops.remove(seat.seatId)?.cancel()
+            statuses[seat.seatId] = WebSeatStatus.KILL_SWITCHED
+        } else {
+            refreshStatus(seat)
+            if (running && seat.enabled && !seat.manualHandoff && store.hasToken(seat.seatId)) {
+                startLoop(seat)
+            }
+        }
+        notifyChanged()
+    }
+
+    /** 人工接管（f916285d §2.6）：停止自动动作，交还当前站点页面控制权给用户。 */
+    fun pauseAndHandoff(seat: WebSeatRecord) {
+        seat.manualHandoff = true
+        store.saveSeat(seat)
+        loops.remove(seat.seatId)?.cancel()
+        statuses[seat.seatId] = WebSeatStatus.MANUAL_HANDOFF
+        notifyChanged()
+    }
+
+    /** 用户核实页面状态后恢复自动轮询（不自动清除 submissionUnknownThreads 锁）。 */
+    fun resumeFromHandoff(seat: WebSeatRecord) {
+        seat.manualHandoff = false
+        store.saveSeat(seat)
+        refreshStatus(seat)
+        if (running && seat.enabled && !seat.killSwitch && store.hasToken(seat.seatId)) {
+            startLoop(seat)
+        }
+        notifyChanged()
+    }
+
+    /** 更新该站点的独立 Opt-in 授权范围（仅观察 / 允许发送）。 */
+    fun grantConsent(seat: WebSeatRecord, scope: WebSeatConsentScope) {
+        if (seat.consentGrantId.isNullOrBlank()) {
+            seat.consentGrantId = "grant-${java.util.UUID.randomUUID().toString().substring(0, 8)}"
+        }
+        seat.consentScope = scope
+        store.saveSeat(seat)
+        refreshStatus(seat)
+        notifyChanged()
+    }
+
+    /** 用户人工核对站点对话后，显式解除某话题线的 SUBMISSION_UNKNOWN 锁。 */
+    fun resolveSubmissionUnknown(seat: WebSeatRecord, threadKey: String) {
+        if (threadKey in seat.submissionUnknownThreads) {
+            seat.submissionUnknownThreads = seat.submissionUnknownThreads.filter { it != threadKey }
+            store.saveSeat(seat)
+            notifyChanged()
+        }
+    }
+
+    private fun lockSubmissionUnknown(seat: WebSeatRecord, threadKey: String) {
+        if (threadKey !in seat.submissionUnknownThreads) {
+            seat.submissionUnknownThreads = seat.submissionUnknownThreads + threadKey
+            store.saveSeat(seat)
+            notifyChanged()
+        }
     }
 
     /** 签发（或重签）席位令牌：明文只过内存，直存 Keystore。 */
@@ -933,6 +1081,14 @@ class WebSeatEngine(
         }
         if (!hit) return true
         val effectiveRoot = root ?: (message.replyTo ?: message.id)
+        val driver = WebSeatDriverRegistry.DEFAULT.driverFor(seat.driverId)
+        val guardDecision = WebSeatSendGuard.evaluate(seat, driver, effectiveRoot)
+        if (guardDecision is SendGuardDecision.Blocked) {
+            Log.i("WebSeatEngine", "skipping auto-send seat=${seat.seatId} code=${guardDecision.code}")
+            refreshStatus(seat)
+            notifyChanged()
+            return true
+        }
         val stripped = WebSeatGate.stripMentions(message.text, site.mentionHandles)
         val question = stripped.ifEmpty { message.text }
         val session = sessionFor(seat)
@@ -1003,6 +1159,7 @@ class WebSeatEngine(
             val (reply, href) = session.ask(
                 question = question,
                 target = runtime.threads[effectiveRoot] ?: "new",
+                threadKey = effectiveRoot,
                 onSubmitted = {
                     try {
                         transport.renewClaim(
@@ -1046,7 +1203,10 @@ class WebSeatEngine(
             // 其他席位接手（共享上限 3 次，最后一次平台发汇总通知）。
             val phase = (e as? WebSeatException)?.message
                 ?.substringAfter("[", "")?.substringBefore("]", "") ?: ""
-            val submitted = phase == "CONFIRM" || phase == "EXTRACT"
+            val submitted = e is WebSeatSubmissionUnknownException || phase == "CONFIRM" || phase == "EXTRACT"
+            if (submitted) {
+                lockSubmissionUnknown(seat, effectiveRoot)
+            }
             val outcome = when {
                 submitted -> "submitted_unknown"
                 sharedAttempts >= 3 -> "failed_final"

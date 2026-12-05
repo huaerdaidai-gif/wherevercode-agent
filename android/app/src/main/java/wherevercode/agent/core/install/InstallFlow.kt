@@ -74,7 +74,7 @@ object InstallFlow {
             InstallMethod.QR_PAIR -> InstallStep.Guidance(
                 os = os,
                 method = method,
-                text = "已装 V5 App 的 Android 设备走局域网发现或直接配对；Termux 里跑 Hand 的设备用“已装 Hand，直接配对”。扫码配对暂未实现。",
+                text = "在设备页点“＋ 添加设备 → 扫码 / 粘贴配对码…”，扫描或粘贴 wherevercode://pair?... 配对码即可直接核对指纹并完成配对；局域网内设备也可直接通过“添加设备”发现。",
             )
             InstallMethod.GUIDANCE -> InstallStep.Guidance(
                 os = os,

@@ -14,6 +14,8 @@ package wherevercode.agent.ui
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
+import android.content.Intent
+import android.net.Uri
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.WebView
@@ -23,8 +25,13 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import androidx.browser.customtabs.CustomTabsIntent
 import wherevercode.agent.R
 import wherevercode.agent.core.agent.PlatformChannelMcpTransport
+import wherevercode.agent.core.webseat.DriverGate
+import wherevercode.agent.core.webseat.WebSeatConsent
+import wherevercode.agent.core.webseat.WebSeatConsentScope
+import wherevercode.agent.core.webseat.WebSeatDriverRegistry
 import wherevercode.agent.core.webseat.WebSeatEngine
 import wherevercode.agent.core.webseat.WebSeatRecord
 import wherevercode.agent.core.webseat.WebSeatSite
@@ -70,6 +77,24 @@ class WebSeatHost(private val activity: Activity) : WebSeatWebViewHost {
 
     override fun detach(webView: WebView) {
         (webView.parent as? ViewGroup)?.removeView(webView)
+    }
+
+    override fun openExternalTrustedBrowser(url: String) {
+        activity.runOnUiThread {
+            val uri = Uri.parse(url)
+            try {
+                CustomTabsIntent.Builder().build().launchUrl(activity, uri)
+            } catch (_: Exception) {
+                runCatching {
+                    activity.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                }
+            }
+            Toast.makeText(
+                activity,
+                "Google 登录已转至系统受信浏览器，完成后请手动返回；App 不读取或回拷 Cookie。",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
     }
 }
 
@@ -131,13 +156,17 @@ class WebSeatManager(
                 12f, R.color.text_secondary,
             ).apply { setPadding(0, dp(6), 0, 0) },
         )
-        root.addView(sectionTitle("添加席位"))
-        for (site in WebSeatSite.ALL) {
+        root.addView(sectionTitle("添加席位（8 站可插拔驱动）"))
+        for (site in WebSeatDriverRegistry.DEFAULT.allSites()) {
             val existing = seats.firstOrNull { it.driverId == site.driverId }
             if (existing != null) {
                 val row = UiKit.horizontal(activity).apply {
                     setBackgroundResource(R.drawable.bg_card)
                     setPadding(dp(14), dp(12), dp(14), dp(12))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { bottomMargin = dp(6) }
                 }
                 row.addView(
                     UiKit.text(activity, site.displayName, 15f, R.color.text_primary),
@@ -147,11 +176,15 @@ class WebSeatManager(
                 root.addView(row)
             } else {
                 val add = UiKit.text(
-                    activity, "＋ 添加 ${site.displayName}", 15f, R.color.accent, bold = true,
+                    activity, "＋ 一键添加 ${site.displayName}", 15f, R.color.accent, bold = true,
                 ).apply {
                     setBackgroundResource(R.drawable.bg_card)
                     setPadding(dp(14), dp(12), dp(14), dp(12))
-                    setOnClickListener { addSeat(site) }
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { bottomMargin = dp(6) }
+                    setOnClickListener { confirmOptInAndAddSeat(site) }
                 }
                 root.addView(add)
             }
@@ -159,7 +192,7 @@ class WebSeatManager(
         root.addView(
             UiKit.text(
                 activity,
-                "登录在官网页面里完成，密码只输在网页里，不经过 App。添加后席位会加入你现有的全部频道，可在「服务的频道」里改。",
+                "登录在官网页面里完成，密码只输在网页里，不经过 App；Google 登录外跳系统浏览器且不回拷 Cookie。驱动默认「仅观察」，未通过实测门前不会自动发送。",
                 12f, R.color.text_secondary,
             ).apply { setPadding(0, dp(6), 0, 0) },
         )
@@ -183,6 +216,28 @@ class WebSeatManager(
             UiKit.text(activity, statusLabel(seat), 13f, R.color.text_secondary),
         )
         card.addView(header)
+        card.addView(
+            UiKit.text(
+                activity,
+                "驱动门：${seat.driverGate.label} · 授权：${seat.consentScope.label}",
+                12f, R.color.text_secondary,
+            ).apply { setPadding(0, dp(4), 0, 0) },
+        )
+        if (seat.submissionUnknownThreads.isNotEmpty()) {
+            val lockRow = UiKit.vertical(activity).apply { setPadding(0, dp(6), 0, 0) }
+            lockRow.addView(
+                UiKit.text(
+                    activity,
+                    "存在 ${seat.submissionUnknownThreads.size} 条未确认发送锁（SUBMISSION_UNKNOWN），已禁止自动重发。",
+                    12f, R.color.text_secondary,
+                ),
+            )
+            lockRow.addView(actionButton("已人工核对，解除锁定") {
+                seat.submissionUnknownThreads.toList().forEach { engine.resolveSubmissionUnknown(seat, it) }
+                render()
+            })
+            card.addView(lockRow)
+        }
         val actions = UiKit.horizontal(activity).apply { setPadding(0, dp(8), 0, 0) }
         actions.addView(actionButton("打开 / 登录") { openBrowser(seat) })
         actions.addView(actionButton("重新检测") {
@@ -190,9 +245,22 @@ class WebSeatManager(
             engine.refreshInstances(seat)
             toast("正在重新检测登录状态…")
         })
-        actions.addView(actionButton("服务的频道") { pickChannels(seat) })
-        actions.addView(actionButton("删除") { confirmDelete(seat) })
+        if (seat.manualHandoff) {
+            actions.addView(actionButton("恢复自动") {
+                engine.resumeFromHandoff(seat)
+                render()
+            })
+        } else {
+            actions.addView(actionButton("暂停并接管") {
+                engine.pauseAndHandoff(seat)
+                openBrowser(seat)
+            })
+        }
         card.addView(actions)
+        val actions2 = UiKit.horizontal(activity).apply { setPadding(0, dp(6), 0, 0) }
+        actions2.addView(actionButton("服务的频道") { pickChannels(seat) })
+        actions2.addView(actionButton("删除") { confirmDelete(seat) })
+        card.addView(actions2)
         val toggleRow = UiKit.horizontal(activity).apply { setPadding(0, dp(6), 0, 0) }
         toggleRow.addView(
             UiKit.text(activity, "启用", 14f, R.color.text_primary),
@@ -204,6 +272,17 @@ class WebSeatManager(
         }
         toggleRow.addView(toggle)
         card.addView(toggleRow)
+        val killRow = UiKit.horizontal(activity).apply { setPadding(0, dp(4), 0, 0) }
+        killRow.addView(
+            UiKit.text(activity, "安全停机（Kill Switch）", 13f, R.color.text_secondary),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        val killToggle = Switch(activity).apply {
+            isChecked = seat.killSwitch
+            setOnCheckedChangeListener { _, checked -> engine.setKillSwitch(seat, checked) }
+        }
+        killRow.addView(killToggle)
+        card.addView(killRow)
         // 在岗设备（平台席位实例登记）：这个身份现在在哪些设备上岗。
         val instanceList = engine.instances[seat.seatId].orEmpty()
         if (instanceList.isNotEmpty()) {
@@ -231,11 +310,32 @@ class WebSeatManager(
 
     private fun statusLabel(seat: WebSeatRecord): String {
         if (!seat.enabled) return WebSeatStatus.OFF.label
+        if (seat.killSwitch) return WebSeatStatus.KILL_SWITCHED.label
+        if (seat.manualHandoff) return WebSeatStatus.MANUAL_HANDOFF.label
         if (!store.hasToken(seat.seatId)) return WebSeatStatus.NEEDS_TOKEN.label
+        if (seat.driverGate != DriverGate.READY) return WebSeatStatus.OBSERVE_ONLY.label
         return engine.statuses[seat.seatId]?.label ?: WebSeatStatus.RESTING.label
     }
 
-    private fun addSeat(site: WebSeatSite) {
+    /** 逐站首次 Opt-in 授权确认（f916285d §2.5），默认「仅观察」。 */
+    private fun confirmOptInAndAddSeat(site: WebSeatSite) {
+        AlertDialog.Builder(activity)
+            .setTitle("授权添加 ${site.displayName}")
+            .setMessage(WebSeatConsent.baselineNotice(site))
+            .setPositiveButton("仅观察（默认）") { _, _ ->
+                addSeat(site, WebSeatConsentScope.OBSERVE_ONLY)
+            }
+            .setNeutralButton("允许发送") { _, _ ->
+                addSeat(site, WebSeatConsentScope.ALLOW_SEND)
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun addSeat(
+        site: WebSeatSite,
+        consentScope: WebSeatConsentScope = WebSeatConsentScope.OBSERVE_ONLY,
+    ) {
         toast("正在添加席位并签发令牌…")
         Thread {
             val channelIds = try {
@@ -246,7 +346,12 @@ class WebSeatManager(
             } catch (e: Exception) {
                 emptyList()
             }
-            val (record, error) = engine.addSeat(site, channelIds)
+            val (record, error) = engine.addSeat(
+                site = site,
+                channelIds = channelIds,
+                consentScope = consentScope,
+                grantConsent = true,
+            )
             activity.runOnUiThread {
                 render()
                 if (error != null) {
@@ -277,6 +382,10 @@ class WebSeatManager(
             UiKit.text(activity, seat.displayName, 16f, R.color.text_primary, bold = true),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
+        bar.addView(actionButton("暂停并接管") {
+            engine.pauseAndHandoff(seat)
+            toast("已暂停自动驱动，当前页面交由你人工接管。")
+        })
         bar.addView(actionButton("检测登录") {
             engine.refreshLogin(seat)
             toast("正在检测登录状态…")
@@ -330,7 +439,7 @@ class WebSeatManager(
     private fun confirmDelete(seat: WebSeatRecord) {
         AlertDialog.Builder(activity)
             .setTitle("删除 ${seat.displayName}？")
-            .setMessage("席位记录与它的平台令牌会一并删除；网页登录态是 App 全局共享的，不会因此清除。")
+            .setMessage("仅删除此网页席位记录与它的平台令牌，不影响设备、项目、模型或其他 Agent；网页登录态不会因此清除。")
             .setPositiveButton("删除") { _, _ ->
                 engine.deleteSeat(seat)
                 render()

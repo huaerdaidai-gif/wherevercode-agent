@@ -24,7 +24,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import wherevercode.agent.core.agent.AgentSecretStore
 
-/** 一个网页席位站点。驱动按站点写死一小段页面脚本；加站点 = 加一条目录 + 一份脚本。 */
+/** 一个网页席位站点。驱动经 [WebSeatDriverRegistry] 插拔；加站点 = 加一条目录 + 注册一个驱动。 */
 data class WebSeatSite(
     val driverId: String,
     val shortName: String,
@@ -34,6 +34,8 @@ data class WebSeatSite(
     val mentionHandles: List<String>,
     /** 席位在平台上发帖用的 Agent 编号（平台上须已存在；令牌由 App 用机主凭证签发）。 */
     val platformAgentId: String,
+    /** 官方 origin（用于 Opt-in 授权展示与 origin 白名单校验）。 */
+    val officialOrigin: String = SafeUrl.sanitize(homeUrl).substringBeforeLast('/', homeUrl),
 ) {
     companion object {
         val CLAUDE = WebSeatSite(
@@ -45,11 +47,101 @@ data class WebSeatSite(
                 "@Claude（网页版）", "@Claude(网页版)", "@claude-web", "@所有人",
             ),
             platformAgentId = "claude-web",
+            officialOrigin = "https://claude.ai",
         )
 
-        val ALL: List<WebSeatSite> = listOf(CLAUDE)
+        val CHATGPT = WebSeatSite(
+            driverId = "chatgpt-web",
+            shortName = "ChatGPT",
+            displayName = "ChatGPT（网页版）",
+            homeUrl = "https://chatgpt.com/",
+            mentionHandles = listOf(
+                "@ChatGPT（网页版）", "@ChatGPT(网页版)", "@chatgpt-web", "@所有人",
+            ),
+            platformAgentId = "chatgpt-web",
+            officialOrigin = "https://chatgpt.com",
+        )
 
-        fun site(driverId: String): WebSeatSite? = ALL.firstOrNull { it.driverId == driverId }
+        val GEMINI = WebSeatSite(
+            driverId = "gemini-web",
+            shortName = "Gemini",
+            displayName = "Gemini（网页版）",
+            homeUrl = "https://gemini.google.com/",
+            mentionHandles = listOf(
+                "@Gemini（网页版）", "@Gemini(网页版)", "@gemini-web", "@所有人",
+            ),
+            platformAgentId = "gemini-web",
+            officialOrigin = "https://gemini.google.com",
+        )
+
+        val GROK = WebSeatSite(
+            driverId = "grok-web",
+            shortName = "Grok",
+            displayName = "Grok（网页版）",
+            homeUrl = "https://grok.com/",
+            mentionHandles = listOf(
+                "@Grok（网页版）", "@Grok(网页版)", "@grok-web", "@所有人",
+            ),
+            platformAgentId = "grok-web",
+            officialOrigin = "https://grok.com",
+        )
+
+        val DOUBAO = WebSeatSite(
+            driverId = "doubao-web",
+            shortName = "豆包",
+            displayName = "豆包（网页版）",
+            homeUrl = "https://www.doubao.com/",
+            mentionHandles = listOf(
+                "@豆包（网页版）", "@豆包(网页版)", "@doubao-web", "@所有人",
+            ),
+            platformAgentId = "doubao-web",
+            officialOrigin = "https://www.doubao.com",
+        )
+
+        val DEEPSEEK = WebSeatSite(
+            driverId = "deepseek-web",
+            shortName = "DeepSeek",
+            displayName = "DeepSeek（网页版）",
+            homeUrl = "https://chat.deepseek.com/",
+            mentionHandles = listOf(
+                "@DeepSeek（网页版）", "@DeepSeek(网页版)", "@deepseek-web", "@所有人",
+            ),
+            platformAgentId = "deepseek-web",
+            officialOrigin = "https://chat.deepseek.com",
+        )
+
+        val QIANWEN = WebSeatSite(
+            driverId = "qianwen-web",
+            shortName = "千问",
+            displayName = "千问（网页版）",
+            homeUrl = "https://tongyi.aliyun.com/",
+            mentionHandles = listOf(
+                "@千问（网页版）", "@千问(网页版)", "@qianwen-web", "@所有人",
+            ),
+            platformAgentId = "qianwen-web",
+            officialOrigin = "https://tongyi.aliyun.com",
+        )
+
+        val KIMI = WebSeatSite(
+            driverId = "kimi-web",
+            shortName = "Kimi",
+            displayName = "Kimi（网页版）",
+            homeUrl = "https://www.kimi.com/",
+            mentionHandles = listOf(
+                "@Kimi（网页版）", "@Kimi(网页版)", "@kimi-web", "@所有人",
+            ),
+            platformAgentId = "kimi-web",
+            officialOrigin = "https://www.kimi.com",
+        )
+
+        val ALL: List<WebSeatSite> = listOf(
+            CLAUDE, CHATGPT, GEMINI, GROK,
+            DOUBAO, DEEPSEEK, QIANWEN, KIMI,
+        )
+
+        fun site(driverId: String): WebSeatSite? =
+            WebSeatDriverRegistry.DEFAULT.driverFor(driverId)?.site
+                ?: ALL.firstOrNull { it.driverId == driverId }
 
         /** 其他已知席位的 @ 写法（触发闸判「叫的是别人」用），与 iOS 同一份名单。 */
         val KNOWN_HANDLES: List<String> = listOf(
@@ -58,7 +150,7 @@ data class WebSeatSite(
             "@Grok Chat", "@grok-chat", "@Grok",
             "@Claude Chat", "@claude-chat", "@Claude",
             "@Codex", "@Muse", "@Kimi", "@AGY", "@Manus", "@LeChat",
-            "@千问", "@Qwen", "@豆包", "@Kiro", "@Cursor",
+            "@千问", "@Qwen", "@豆包", "@Kiro", "@Cursor", "@DeepSeek",
         )
     }
 
@@ -77,6 +169,12 @@ data class WebSeatRecord(
     var channelIds: List<String> = emptyList(),
     var enabled: Boolean = true,
     var createdAtEpochSeconds: Long = 0,
+    var driverGate: DriverGate = DriverGate.OBSERVE_ONLY,
+    var killSwitch: Boolean = false,
+    var manualHandoff: Boolean = false,
+    var consentGrantId: String? = null,
+    var consentScope: WebSeatConsentScope = WebSeatConsentScope.OBSERVE_ONLY,
+    var submissionUnknownThreads: List<String> = emptyList(),
 ) {
     val site: WebSeatSite? get() = WebSeatSite.site(driverId)
 
@@ -88,6 +186,12 @@ data class WebSeatRecord(
         put("channelIds", JSONArray(channelIds))
         put("enabled", enabled)
         put("createdAtEpochSeconds", createdAtEpochSeconds)
+        put("driverGate", driverGate.wireValue)
+        put("killSwitch", killSwitch)
+        put("manualHandoff", manualHandoff)
+        if (consentGrantId != null) put("consentGrantId", consentGrantId)
+        put("consentScope", consentScope.wireValue)
+        put("submissionUnknownThreads", JSONArray(submissionUnknownThreads))
     }
 
     companion object {
@@ -99,6 +203,14 @@ data class WebSeatRecord(
                     arr.optString(i).takeIf { it.isNotBlank() }?.let { channels.add(it) }
                 }
             }
+            val unknownThreads = mutableListOf<String>()
+            val uArr = obj.optJSONArray("submissionUnknownThreads")
+            if (uArr != null) {
+                for (i in 0 until uArr.length()) {
+                    uArr.optString(i).takeIf { it.isNotBlank() }?.let { unknownThreads.add(it) }
+                }
+            }
+            val grantId = obj.optString("consentGrantId", "").takeIf { it.isNotBlank() }
             return WebSeatRecord(
                 seatId = obj.optString("seatId"),
                 driverId = obj.optString("driverId"),
@@ -107,6 +219,12 @@ data class WebSeatRecord(
                 channelIds = channels,
                 enabled = obj.optBoolean("enabled", true),
                 createdAtEpochSeconds = obj.optLong("createdAtEpochSeconds", 0),
+                driverGate = DriverGate.fromWire(obj.optString("driverGate", "")),
+                killSwitch = obj.optBoolean("killSwitch", false),
+                manualHandoff = obj.optBoolean("manualHandoff", false),
+                consentGrantId = grantId,
+                consentScope = WebSeatConsentScope.fromWire(obj.optString("consentScope", "")),
+                submissionUnknownThreads = unknownThreads,
             )
         }
     }

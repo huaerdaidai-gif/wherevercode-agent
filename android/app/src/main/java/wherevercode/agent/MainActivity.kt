@@ -105,6 +105,10 @@ import wherevercode.agent.core.agent.CloudAgentCredentialStore
 import wherevercode.agent.core.agent.CloudAgentForm
 import wherevercode.agent.core.agent.CloudAgentMcpEndpoint
 import wherevercode.agent.core.agent.CloudAgentSetupSheet
+import wherevercode.agent.core.agent.CloudSeatPreset
+import wherevercode.agent.core.agent.PairingParseResult
+import wherevercode.agent.core.agent.PairingQrPayload
+import wherevercode.agent.core.agent.SeatPairingParser
 import wherevercode.agent.core.agent.DeviceAgentDiscovery
 import wherevercode.agent.core.agent.DeviceAgentForm
 import wherevercode.agent.core.agent.AgentLoginState
@@ -3252,6 +3256,8 @@ class MainActivity : AppCompatActivity() {
                 toast("局域网内没有发现 Hand 设备：请确认目标设备与手机在同一 Wi-Fi、Hand 在运行；或用下面的“手输 IP 地址”。")
             }
         }
+        rows += "扫码 / 粘贴配对码…"
+        actions += { showQrOrCodePairingDialog(expectKind = "hand_pair") }
         rows += "手输 IP 地址…"
         actions += { showManualRemoteDeviceForm() }
         rows += "在新设备上安装 Hand…"
@@ -3336,7 +3342,145 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun probeAndAddRemoteDevice(displayName: String, host: String, port: Int, publicHost: String = "") {
+    /** 扫码或粘贴配对码（608150d2）：支持设备 Hand 配对与云端 MCP 席位导入。 */
+    private fun showQrOrCodePairingDialog(expectKind: String) {
+        val input = EditText(this).apply {
+            hint = if (expectKind == "cloud_mcp") {
+                "粘贴 wherevercode://seat?kind=cloud_mcp&name=... 或配对 JSON"
+            } else {
+                "粘贴 wherevercode://pair?host=...&port=18743&code=123456 或配对 JSON"
+            }
+            minLines = 3
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(10), dp(20), dp(4))
+            addView(
+                TextView(this@MainActivity).apply {
+                    text = "配对码只包含连接坐标或席位元数据，严禁包含密码、Cookie 或 API 钥匙；钥匙会在本机 Keystore 现生成。"
+                    setPadding(0, 0, 0, dp(8))
+                },
+            )
+            addView(input)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(if (expectKind == "cloud_mcp") "扫码 / 粘贴导入云端 MCP 席位" else "扫码 / 粘贴配对码")
+            .setView(box)
+            .setPositiveButton("解析并继续") { _, _ ->
+                when (val parsed = SeatPairingParser.parse(input.text.toString())) {
+                    is PairingParseResult.Rejected -> toast(parsed.message)
+                    is PairingParseResult.Ok -> when (val payload = parsed.payload) {
+                        is PairingQrPayload.HandDevicePair -> {
+                            probeAndAddRemoteDevice(
+                                displayName = payload.displayName,
+                                host = payload.host,
+                                port = payload.port,
+                                publicHost = payload.publicHost.orEmpty(),
+                                prefillCode = payload.pairCode,
+                                expectedFingerprintPrefix = payload.fingerprintPrefix,
+                            )
+                        }
+                        is PairingQrPayload.CloudMcpSeat -> {
+                            addCloudMcpSeatOneClick(
+                                displayName = payload.displayName,
+                                roles = payload.roles,
+                                canDispatch = payload.canDispatch,
+                                endpointOverride = payload.endpointUrl,
+                            )
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    /** 一键添加云端席（MCP 连接器预设 + 扫码/粘贴导入）。 */
+    private fun showQuickAddCloudSeatSheet() {
+        val rows = mutableListOf<String>()
+        val actions = mutableListOf<() -> Unit>()
+        CloudSeatPreset.ALL.forEach { preset ->
+            rows += "＋ ${preset.displayName}"
+            actions += {
+                addCloudMcpSeatOneClick(
+                    displayName = preset.displayName,
+                    roles = preset.defaultRoles,
+                    canDispatch = preset.defaultCanDispatch,
+                    idPrefix = preset.defaultAgentIdPrefix,
+                )
+            }
+        }
+        rows += "扫码 / 粘贴云端 MCP 配对码…"
+        actions += { showQrOrCodePairingDialog(expectKind = "cloud_mcp") }
+        AlertDialog.Builder(this)
+            .setTitle("一键添加云端席（MCP）")
+            .setItems(rows.toTypedArray()) { _, which -> actions[which]() }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun addCloudMcpSeatOneClick(
+        displayName: String,
+        roles: List<String>,
+        canDispatch: Boolean,
+        idPrefix: String? = null,
+        endpointOverride: String? = null,
+    ) {
+        var finalId = idPrefix ?: slugAgentId(displayName)
+        if (agentStore.getAgent(finalId) != null) {
+            var suffix = 2
+            while (agentStore.getAgent("$finalId-$suffix") != null) suffix += 1
+            finalId = "$finalId-$suffix"
+        }
+        val built = CloudAgentForm.buildRecord(
+            name = displayName,
+            agentId = finalId,
+            cloudHomeDeviceId = null,
+            roles = roles,
+            canDispatch = canDispatch,
+            keyRef = CloudAgentCredentialStore.keyRefFor(finalId),
+            capabilities = listOf("mcp", "cloud-seat"),
+            dispatchable = true,
+            knownLimits = null,
+            existing = null,
+        )
+        when (built) {
+            is CloudAgentForm.Result.Rejected -> toast(built.message)
+            is CloudAgentForm.Result.Ok -> {
+                try {
+                    val key = cloudCredentialStore.loadKey(finalId)
+                        ?: CloudAgentCredentialStore.generateKey().also {
+                            cloudCredentialStore.saveKey(finalId, it)
+                        }
+                    agentStore.saveAgent(built.record)
+                    toast("已一键添加云端席：$displayName（钥匙已存本机 Keystore）")
+                    refreshAgents()
+                    AlertDialog.Builder(this)
+                        .setTitle("设置说明：$displayName")
+                        .setMessage(
+                            CloudAgentSetupSheet.build(
+                                built.record,
+                                key,
+                                endpointOverride ?: CloudAgentMcpEndpoint.publicUrl(),
+                            ),
+                        )
+                        .setPositiveButton("知道了", null)
+                        .show()
+                } catch (e: Exception) {
+                    toast("保存失败：${e.message}")
+                }
+            }
+        }
+    }
+
+    private fun probeAndAddRemoteDevice(
+        displayName: String,
+        host: String,
+        port: Int,
+        publicHost: String = "",
+        prefillCode: String? = null,
+        expectedFingerprintPrefix: String? = null,
+    ) {
         // agy 拦截（控制对齐批一，2026-11-27，与 iOS 同口径）：agy 是
         // Agent，不得登记为设备——名字填 agy 或对方 hello 自报 agy
         // 都当场拦下，指引去 Agent 页添加。
@@ -3372,7 +3516,15 @@ class MainActivity : AppCompatActivity() {
                         toast("agy 是 Agent，不得登记为设备。请在 Agent 页面添加。")
                         return@runOnUiThread
                     }
-                    showPairingDialog(displayName, host, port, hello, publicHost)
+                    showPairingDialog(
+                        displayName,
+                        host,
+                        port,
+                        hello,
+                        publicHost,
+                        prefillCode = prefillCode,
+                        expectedFingerprintPrefix = expectedFingerprintPrefix,
+                    )
                 }
             } catch (e: Exception) {
                 runOnUiThread { toast("连接失败：${e.message}") }
@@ -3398,9 +3550,17 @@ class MainActivity : AppCompatActivity() {
         port: Int,
         hello: RemoteHello,
         publicHost: String = "",
+        prefillCode: String? = null,
+        expectedFingerprintPrefix: String? = null,
     ) {
         val fingerprint = MessageDigest.getInstance("SHA-256").digest(hello.publicKey)
             .joinToString("") { "%02x".format(it) }
+        if (!expectedFingerprintPrefix.isNullOrBlank() &&
+            !fingerprint.startsWith(expectedFingerprintPrefix.lowercase())
+        ) {
+            toast("安全拦截：设备指纹与配对码中的指纹前缀不匹配，已中止配对。")
+            return
+        }
         val agentsText = if (hello.agents.isEmpty()) {
             "该设备上没有可用的 Agent。"
         } else {
@@ -3412,6 +3572,7 @@ class MainActivity : AppCompatActivity() {
             setSingleLine(true)
             inputType = InputType.TYPE_CLASS_NUMBER
             filters = arrayOf(InputFilter.LengthFilter(PairingClient.PAIR_CODE_LENGTH))
+            if (!prefillCode.isNullOrBlank()) setText(prefillCode)
         }
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -3573,7 +3734,15 @@ class MainActivity : AppCompatActivity() {
                         is PairConfirmResult.Rejected -> {
                             // 码错/锁定：服务端原话就是原因，留在配对对话框里重填。
                             toast(result.reason)
-                            showPairingDialog(displayName, host, port, hello, publicHost)
+                            showPairingDialog(
+                        displayName,
+                        host,
+                        port,
+                        hello,
+                        publicHost,
+                        prefillCode = prefillCode,
+                        expectedFingerprintPrefix = expectedFingerprintPrefix,
+                    )
                         }
                         is PairConfirmResult.Failed -> {
                             toast(result.reason)
@@ -11961,9 +12130,14 @@ class MainActivity : AppCompatActivity() {
         refreshVisibility()
 
         if (existing == null) {
-            // 网页版 Agent 入口并进本对话框（Funk 2026-11-28 纠正：全 App
-            // 只此一个添加入口，Agent 页不再单独分节）：点行关本框、开席位管理。
-            val webSeatEntry = UiKit.text(this, "网页版 Agent（Claude 等）", 15f, R.color.accent, bold = true).apply {
+            // 网页版 Agent（8 站内嵌浏览器）+ 一键添加云端席（MCP 连接器 / 扫码导入）
+            val webSeatEntry = UiKit.text(
+                this,
+                "网页版 Agent（8 站内嵌浏览器：Claude / ChatGPT / Gemini / Grok / 豆包 / DeepSeek / 千问 / Kimi）",
+                15f,
+                R.color.accent,
+                bold = true,
+            ).apply {
                 setBackgroundResource(R.drawable.bg_card)
                 setPadding(dp(14), dp(12), dp(14), dp(12))
                 setOnClickListener {
@@ -11971,14 +12145,29 @@ class MainActivity : AppCompatActivity() {
                     webSeatManager.show()
                 }
             }
+            val cloudQuickEntry = UiKit.text(
+                this,
+                "一键添加云端席（MCP 连接器 / 扫码导入）",
+                15f,
+                R.color.accent,
+                bold = true,
+            ).apply {
+                setBackgroundResource(R.drawable.bg_card)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                setOnClickListener {
+                    agentFormDialog?.dismiss()
+                    showQuickAddCloudSeatSheet()
+                }
+            }
+            form.addView(cloudQuickEntry, 0)
             form.addView(webSeatEntry, 0)
             form.addView(
                 UiKit.text(
                     this,
-                    "席位住在 App 内嵌浏览器里，你登录自己的账号，打开 App 时在频道里应声。",
+                    "网页席住在 App 内嵌浏览器里（密码只在官网输）；云端席走 MCP 连接器，支持一键预设与扫码/粘贴配对。",
                     12f, R.color.text_secondary,
                 ).apply { setPadding(0, dp(6), 0, dp(10)) },
-                1,
+                2,
             )
         }
         val scroll = ScrollView(this).apply { addView(form) }
