@@ -228,6 +228,18 @@ object WebSeatSendGuard {
                 "尚未获得该站点的发送授权（当前为仅观察或未授权）",
             )
         }
+        val caps = driver.capabilities
+        if (!caps.canPromoteToReady) {
+            val missing = buildList {
+                if (!caps.verifiedSend) add("verifiedSend")
+                if (!caps.verifiedExtract) add("verifiedExtract")
+                if (!caps.verifiedCompletion) add("verifiedCompletion")
+            }.joinToString("/")
+            return SendGuardDecision.Blocked(
+                DriverErrorCode.UNSUPPORTED_HOST,
+                "该站点驱动尚未完成实测验证（未验证项：$missing），禁止自动发送",
+            )
+        }
         if (driver.insertScript("ping") == null || driver.sendScript() == null) {
             return SendGuardDecision.Blocked(
                 DriverErrorCode.UNSUPPORTED_HOST,
