@@ -213,4 +213,345 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(decoded, record)
         XCTAssertEqual(decoded.site?.driverId, "claude-web")
     }
+
+    // MARK: Site catalog & driver registry (public-version seats)
+
+    func testSiteCatalogHasEightSites() {
+        XCTAssertEqual(WebSeatSite.all.count, 8)
+        XCTAssertEqual(
+            Set(WebSeatSite.all.map { $0.driverId }),
+            ["claude-web", "chatgpt-web", "gemini-web", "grok-web",
+             "doubao-web", "deepseek-web", "qianwen-web", "kimi-web"])
+        for site in WebSeatSite.all {
+            XCTAssertEqual(WebSeatSite.site(driverId: site.driverId)?.driverId, site.driverId)
+            XCTAssertFalse(site.officialOrigin.isEmpty)
+        }
+    }
+
+    func testRegistryHasDriverForEverySite() {
+        let registry = WebSeatDriverRegistry.shared
+        XCTAssertEqual(registry.allDrivers().count, 8)
+        for site in WebSeatSite.all {
+            let driver = registry.driverFor(site.driverId)
+            XCTAssertNotNil(driver, site.driverId)
+            XCTAssertEqual(driver?.capabilities.driverId, site.driverId)
+            // No built-in driver may claim verified send on day one:
+            // promotion requires real-device evidence per site.
+            XCTAssertFalse(driver?.capabilities.canPromoteToReady ?? true, site.driverId)
+        }
+    }
+
+    func testObserveOnlyDriversHaveNoSendScripts() {
+        let registry = WebSeatDriverRegistry.shared
+        for site in WebSeatSite.all where site.driverId != "claude-web" {
+            let driver = registry.driverFor(site.driverId)
+            XCTAssertNil(driver?.insertScript(question: "q"), site.driverId)
+            XCTAssertNil(driver?.sendScript(), site.driverId)
+            XCTAssertNil(driver?.extractLastScript(), site.driverId)
+            XCTAssertNotNil(driver?.probeScript(), site.driverId)
+        }
+    }
+
+    // MARK: Record — driver/consent fields
+
+    func testRecordNewFieldsRoundTrip() throws {
+        var record = WebSeatRecord(
+            seatId: "claude-web-ab12", site: .claude, dataStoreId: "UUID-1")
+        record.driverGate = .ready
+        record.killSwitch = true
+        record.manualHandoff = true
+        record.consentGrantId = "grant-1234abcd"
+        record.consentScope = .allowSend
+        record.submissionUnknownThreads = ["root-1", "root-2"]
+        let data = try JSONEncoder().encode(record)
+        let json = String(data: data, encoding: .utf8) ?? ""
+        XCTAssertTrue(json.contains("\"driverGate\":\"ready\""), json)
+        XCTAssertTrue(json.contains("\"consentScope\":\"allow_send\""), json)
+        let decoded = try JSONDecoder().decode(WebSeatRecord.self, from: data)
+        XCTAssertEqual(decoded, record)
+    }
+
+    func testRecordDecodesLegacyJSONWithSafeDefaults() throws {
+        // A record written before the driver/consent fields existed.
+        let legacy = """
+        {"seatId":"claude-web-old1","driverId":"claude-web","displayName":"Claude（网页版）",
+         "platformAgentId":"claude-web","dataStoreId":"UUID-0","channelIds":["c1"],
+         "enabled":true,"createdAtEpochSeconds":1700000000}
+        """
+        let decoded = try JSONDecoder().decode(
+            WebSeatRecord.self, from: Data(legacy.utf8))
+        XCTAssertEqual(decoded.driverGate, .observeOnly)
+        XCTAssertFalse(decoded.killSwitch)
+        XCTAssertFalse(decoded.manualHandoff)
+        XCTAssertNil(decoded.consentGrantId)
+        XCTAssertEqual(decoded.consentScope, .observeOnly)
+        XCTAssertEqual(decoded.submissionUnknownThreads, [])
+        XCTAssertEqual(decoded.channelIds, ["c1"])
+    }
+
+    func testGateAndConsentWireParsing() {
+        XCTAssertEqual(DriverGate.fromWire(nil), .observeOnly)
+        XCTAssertEqual(DriverGate.fromWire("READY"), .ready)
+        XCTAssertEqual(DriverGate.fromWire("garbage"), .observeOnly)
+        XCTAssertEqual(WebSeatConsentScope.fromWire("allow_send"), .allowSend)
+        XCTAssertEqual(WebSeatConsentScope.fromWire(nil), .observeOnly)
+    }
+
+    // MARK: SafeUrl & origin policy
+
+    func testSafeUrlStripsSecrets() {
+        XCTAssertEqual(
+            SafeUrl.sanitize("https://user:pass@claude.ai:8443/chat/abc?token=xyz#frag"),
+            "https://claude.ai:8443/chat/abc")
+        XCTAssertEqual(SafeUrl.sanitize("https://chatgpt.com/"), "https://chatgpt.com/")
+        XCTAssertEqual(SafeUrl.sanitize(nil), "<invalid-url>")
+        XCTAssertEqual(SafeUrl.sanitize("not a url"), "<invalid-url>")
+        XCTAssertEqual(SafeUrl.sanitize(""), "<invalid-url>")
+    }
+
+    func testOriginPolicy() {
+        let hosts: Set<String> = ["claude.ai", "claude.com"]
+        XCTAssertTrue(SiteOriginPolicy.isAllowedOrigin("https://claude.ai/new", allowedHosts: hosts))
+        XCTAssertTrue(SiteOriginPolicy.isAllowedOrigin("https://sub.claude.ai/x", allowedHosts: hosts))
+        XCTAssertFalse(SiteOriginPolicy.isAllowedOrigin("http://claude.ai/new", allowedHosts: hosts))
+        XCTAssertFalse(SiteOriginPolicy.isAllowedOrigin("https://claude.ai.evil.com/", allowedHosts: hosts))
+        XCTAssertFalse(SiteOriginPolicy.isAllowedOrigin("https://evilclaude.ai/", allowedHosts: hosts))
+        XCTAssertTrue(SiteOriginPolicy.isExternalGoogleOAuthURL("https://accounts.google.com/signin"))
+        XCTAssertFalse(SiteOriginPolicy.isExternalGoogleOAuthURL("https://gemini.google.com/"))
+    }
+
+    func testLoginClassification() {
+        let registry = WebSeatDriverRegistry.shared
+        let claudeDriver = registry.driverFor("claude-web")!
+        XCTAssertEqual(
+            claudeDriver.classifyLoginState(href: "https://claude.ai/login", composerPresent: false, bodyHint: ""),
+            .loginRequired)
+        XCTAssertEqual(
+            claudeDriver.classifyLoginState(href: "https://claude.ai/new", composerPresent: true, bodyHint: ""),
+            .authenticated)
+        XCTAssertEqual(
+            claudeDriver.classifyLoginState(href: "https://claude.ai/app-unavailable-in-region", composerPresent: false, bodyHint: ""),
+            .restricted)
+        let geminiDriver = registry.driverFor("gemini-web")!
+        XCTAssertEqual(
+            geminiDriver.classifyLoginState(href: "https://accounts.google.com/signin", composerPresent: false, bodyHint: ""),
+            .challenge)
+        XCTAssertEqual(
+            geminiDriver.classifyLoginState(href: "https://gemini.google.com/", composerPresent: true, bodyHint: ""),
+            .authenticated)
+    }
+
+    // MARK: Send guard
+
+    private struct VerifiedTestDriver: WebSeatDriver {
+        let site: WebSeatSite = .claude
+        let capabilities = WebSeatDriverCapabilities(
+            siteId: .claude, driverId: "claude-web",
+            allowedHosts: ["claude.ai", "claude.com"],
+            officialOrigin: "https://claude.ai",
+            verifiedSend: true, verifiedExtract: true, verifiedCompletion: true)
+        func insertScript(question: String) -> String? { "insert" }
+        func sendScript() -> String? { "send" }
+    }
+
+    private func guardSeat(
+        gate: DriverGate = .ready,
+        scope: WebSeatConsentScope = .allowSend,
+        grant: String? = "grant-1",
+        kill: Bool = false,
+        handoff: Bool = false,
+        locked: [String] = []
+    ) -> WebSeatRecord {
+        var record = WebSeatRecord(
+            seatId: "claude-web-t1", site: .claude, dataStoreId: "UUID-T")
+        record.driverGate = gate
+        record.consentScope = scope
+        record.consentGrantId = grant
+        record.killSwitch = kill
+        record.manualHandoff = handoff
+        record.submissionUnknownThreads = locked
+        return record
+    }
+
+    func testSendGuardAllowsVerifiedReadyConsentedSeat() {
+        let decision = WebSeatSendGuard.evaluate(
+            seat: guardSeat(), driver: VerifiedTestDriver(), threadKey: "root-9")
+        XCTAssertEqual(decision, .allowed)
+    }
+
+    func testSendGuardBlocksUnverifiedDriverEvenWhenGateReady() {
+        // The Android round-1 review finding: a READY gate must not
+        // bypass verifiedSend/verifiedExtract/verifiedCompletion.
+        let claudeDriver = WebSeatDriverRegistry.shared.driverFor("claude-web")!
+        let decision = WebSeatSendGuard.evaluate(
+            seat: guardSeat(), driver: claudeDriver, threadKey: nil)
+        guard case .blocked(let code, _) = decision else {
+            return XCTFail("expected blocked, got \(decision)")
+        }
+        XCTAssertEqual(code, .unsupportedHost)
+    }
+
+    func testSendGuardBlocksObserveOnlyGate() {
+        let decision = WebSeatSendGuard.evaluate(
+            seat: guardSeat(gate: .observeOnly), driver: VerifiedTestDriver(), threadKey: nil)
+        guard case .blocked = decision else { return XCTFail("expected blocked") }
+    }
+
+    func testSendGuardBlocksKillSwitchAndHandoff() {
+        guard case .blocked(let killCode, _) = WebSeatSendGuard.evaluate(
+            seat: guardSeat(kill: true), driver: VerifiedTestDriver(), threadKey: nil)
+        else { return XCTFail("expected blocked") }
+        XCTAssertEqual(killCode, .accessRestricted)
+        guard case .blocked(let handoffCode, _) = WebSeatSendGuard.evaluate(
+            seat: guardSeat(handoff: true), driver: VerifiedTestDriver(), threadKey: nil)
+        else { return XCTFail("expected blocked") }
+        XCTAssertEqual(handoffCode, .cancelled)
+    }
+
+    func testSendGuardBlocksLockedThread() {
+        guard case .blocked(let code, _) = WebSeatSendGuard.evaluate(
+            seat: guardSeat(locked: ["root-1"]), driver: VerifiedTestDriver(), threadKey: "root-1")
+        else { return XCTFail("expected blocked") }
+        XCTAssertEqual(code, .submissionUnknown)
+        // A different thread is not locked.
+        XCTAssertEqual(
+            WebSeatSendGuard.evaluate(
+                seat: guardSeat(locked: ["root-1"]), driver: VerifiedTestDriver(), threadKey: "root-2"),
+            .allowed)
+    }
+
+    func testSendGuardBlocksMissingConsent() {
+        guard case .blocked(let code, _) = WebSeatSendGuard.evaluate(
+            seat: guardSeat(scope: .observeOnly), driver: VerifiedTestDriver(), threadKey: nil)
+        else { return XCTFail("expected blocked") }
+        XCTAssertEqual(code, .accessRestricted)
+        guard case .blocked = WebSeatSendGuard.evaluate(
+            seat: guardSeat(grant: nil), driver: VerifiedTestDriver(), threadKey: nil)
+        else { return XCTFail("expected blocked") }
+    }
+
+    func testSendGuardBlocksMissingDriver() {
+        guard case .blocked(let code, _) = WebSeatSendGuard.evaluate(
+            seat: guardSeat(), driver: nil, threadKey: nil)
+        else { return XCTFail("expected blocked") }
+        XCTAssertEqual(code, .unsupportedHost)
+    }
+
+    // MARK: Seat pairing (SeatPairing.swift)
+
+    func testPairingHandUriRoundTrip() {
+        let uri = SeatPairingParser.formatHandPairingUri(
+            host: "192.168.1.4", port: 18743, displayName: "我的 Mac",
+            pairCode: "123456", fingerprintPrefix: "AB:CD", publicHost: nil)
+        XCTAssertTrue(uri.hasPrefix("wherevercode://pair?"), uri)
+        guard case .ok(.handDevicePair(let name, let host, let port, let code, let fp, _)) =
+            SeatPairingParser.parse(uri) else {
+            return XCTFail("expected hand pair payload")
+        }
+        XCTAssertEqual(name, "我的 Mac")
+        XCTAssertEqual(host, "192.168.1.4")
+        XCTAssertEqual(port, 18743)
+        XCTAssertEqual(code, "123456")
+        XCTAssertEqual(fp, "AB:CD")
+    }
+
+    func testPairingRejectsSecretFields() {
+        guard case .rejected = SeatPairingParser.parse(
+            "wherevercode://pair?host=1.2.3.4&token=abc") else {
+            return XCTFail("expected rejection for token param")
+        }
+        guard case .rejected = SeatPairingParser.parse(
+            "{\"type\":\"hand_pair\",\"host\":\"h\",\"api_key\":\"x\"}") else {
+            return XCTFail("expected rejection for api_key field")
+        }
+    }
+
+    func testPairingRejectsBadHandCodeAndPort() {
+        guard case .rejected = SeatPairingParser.parse(
+            "{\"type\":\"hand_pair\",\"host\":\"h\",\"code\":\"12345\"}") else {
+            return XCTFail("expected rejection for 5-digit code")
+        }
+        guard case .rejected = SeatPairingParser.parse(
+            "{\"type\":\"hand_pair\",\"host\":\"h\",\"port\":70000}") else {
+            return XCTFail("expected rejection for bad port")
+        }
+        guard case .rejected = SeatPairingParser.parse(
+            "{\"type\":\"hand_pair\",\"port\":18743}") else {
+            return XCTFail("expected rejection for missing host")
+        }
+    }
+
+    func testPairingCloudSeatJson() {
+        guard case .ok(.cloudMcpSeat(let name, let roles, let dispatch, let endpoint)) =
+            SeatPairingParser.parse(
+                "{\"type\":\"cloud_mcp\",\"name\":\"ChatGPT 席\",\"roles\":[\"dev\",\"review\"],\"dispatch\":true}")
+        else { return XCTFail("expected cloud seat payload") }
+        XCTAssertEqual(name, "ChatGPT 席")
+        XCTAssertEqual(roles, ["dev", "review"])
+        XCTAssertTrue(dispatch)
+        XCTAssertNil(endpoint)
+    }
+
+    func testPairingRejectsBadCloudSeat() {
+        guard case .rejected = SeatPairingParser.parse(
+            "{\"type\":\"cloud_mcp\",\"name\":\"X\",\"roles\":[\"hack\"]}") else {
+            return XCTFail("expected rejection for unknown role")
+        }
+        guard case .rejected = SeatPairingParser.parse(
+            "{\"type\":\"cloud_mcp\",\"name\":\"X\",\"endpoint\":\"http://example.com/mcp\"}") else {
+            return XCTFail("expected rejection for http endpoint")
+        }
+        guard case .rejected = SeatPairingParser.parse(
+            "{\"type\":\"cloud_mcp\",\"name\":\"X\",\"endpoint\":\"https://localhost/mcp\"}") else {
+            return XCTFail("expected rejection for loopback endpoint")
+        }
+        guard case .rejected = SeatPairingParser.parse("hello") else {
+            return XCTFail("expected rejection for unrecognized content")
+        }
+    }
+
+    // MARK: Cloud seat presets & form
+
+    func testCloudSeatPresetBuildsCloudRecord() {
+        guard case .ok(let record) = CloudSeatPreset.chatgpt.buildRecord(
+            agentId: "chatgpt", keyRef: "key:chatgpt") else {
+            return XCTFail("expected ok record")
+        }
+        XCTAssertEqual(record.kind, .cloud)
+        XCTAssertEqual(record.access, .connector)
+        XCTAssertEqual(record.brainKind, "CLOUD_AGENT")
+        XCTAssertEqual(record.adapterId, "cloud-agent")
+        XCTAssertEqual(record.cloudRoles, ["dev", "review"])
+        XCTAssertFalse(record.canDispatch)
+        XCTAssertEqual(record.capabilities, ["mcp", "cloud-seat"])
+        XCTAssertEqual(record.authRef, "key:chatgpt")
+    }
+
+    func testMusePresetHasAllRolesAndDispatch() {
+        XCTAssertEqual(CloudSeatPreset.muse.defaultRoles, ["dev", "review", "deliver"])
+        XCTAssertTrue(CloudSeatPreset.muse.defaultCanDispatch)
+        XCTAssertEqual(CloudSeatPreset.all.count, 5)
+        XCTAssertEqual(CloudSeatPreset.byId("manus-mcp")?.displayName, "Manus")
+    }
+
+    func testCloudAgentFormRejectsInvalidInput() {
+        guard case .rejected = CloudAgentForm.buildRecord(
+            name: " ", agentId: "x", cloudHomeDeviceId: nil, roles: ["dev"],
+            canDispatch: false, keyRef: "key:x", capabilities: [],
+            dispatchable: true, knownLimits: nil, existing: nil) else {
+            return XCTFail("expected rejection for blank name")
+        }
+        guard case .rejected = CloudAgentForm.buildRecord(
+            name: "X", agentId: "x", cloudHomeDeviceId: nil, roles: [],
+            canDispatch: false, keyRef: "key:x", capabilities: [],
+            dispatchable: true, knownLimits: nil, existing: nil) else {
+            return XCTFail("expected rejection for empty roles")
+        }
+        guard case .rejected = CloudAgentForm.buildRecord(
+            name: "X", agentId: "x", cloudHomeDeviceId: nil, roles: ["dev"],
+            canDispatch: false, keyRef: "  ", capabilities: [],
+            dispatchable: true, knownLimits: nil, existing: nil) else {
+            return XCTFail("expected rejection for blank key ref")
+        }
+    }
 }

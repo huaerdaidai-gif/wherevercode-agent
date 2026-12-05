@@ -7,6 +7,9 @@
 //
 // 本文件：站点目录、席位记录与存储、触发闸（纯函数）、Claude 驱动
 // 的页面脚本与 WebView 会话。频道轮询与回帖在 WebSeatEngine.swift。
+// 可插拔驱动框架（8 站目录、发送守卫、origin 规则）在
+// WebSeatDriver.swift；云端 MCP 席位预设与配对载荷解析在
+// SeatPairing.swift（与安卓实现等价，公开版席位住 App 本体）。
 //
 // 触发纪律与 Mac 上的网页腿桥一致（Funk 2026-11-28 立规）：席位
 // 之间可以交流，但必须带 @——@ 相当于按门铃，谁按都算数；不带 @
@@ -14,6 +17,7 @@
 // 的发言永不触发，杜绝机器人互接话。
 
 import Foundation
+import UIKit
 import WebKit
 
 // MARK: - Site catalog
@@ -25,6 +29,9 @@ public struct WebSeatSite: Equatable, Sendable {
     public let shortName: String
     public let displayName: String
     public let homeURL: URL
+    /// The site's official origin (scheme + host), the root of the
+    /// driver's origin allowlist.
+    public let officialOrigin: String
     /// Handles that address this seat in channel text.
     public let mentionHandles: [String]
     /// Platform agent id the seat posts as. The agent must exist on
@@ -32,18 +39,105 @@ public struct WebSeatSite: Equatable, Sendable {
     /// credential (PlatformTokenIssuer) and keeps it in the Keychain.
     public let platformAgentId: String
 
+    public init(
+        driverId: String,
+        shortName: String,
+        displayName: String,
+        homeURL: URL,
+        officialOrigin: String,
+        mentionHandles: [String],
+        platformAgentId: String
+    ) {
+        self.driverId = driverId
+        self.shortName = shortName
+        self.displayName = displayName
+        self.homeURL = homeURL
+        self.officialOrigin = officialOrigin
+        self.mentionHandles = mentionHandles
+        self.platformAgentId = platformAgentId
+    }
+
     public static let claude = WebSeatSite(
         driverId: "claude-web",
         shortName: "Claude",
         displayName: "Claude（网页版）",
         homeURL: URL(string: "https://claude.ai/new")!,
+        officialOrigin: "https://claude.ai",
         mentionHandles: ["@Claude（网页版）", "@Claude(网页版)", "@claude-web", "@所有人"],
         platformAgentId: "claude-web")
 
-    public static let all: [WebSeatSite] = [.claude]
+    public static let chatgpt = WebSeatSite(
+        driverId: "chatgpt-web",
+        shortName: "ChatGPT",
+        displayName: "ChatGPT（网页版）",
+        homeURL: URL(string: "https://chatgpt.com/")!,
+        officialOrigin: "https://chatgpt.com",
+        mentionHandles: ["@ChatGPT（网页版）", "@ChatGPT(网页版)", "@chatgpt-web", "@所有人"],
+        platformAgentId: "chatgpt-web")
+
+    public static let gemini = WebSeatSite(
+        driverId: "gemini-web",
+        shortName: "Gemini",
+        displayName: "Gemini（网页版）",
+        homeURL: URL(string: "https://gemini.google.com/")!,
+        officialOrigin: "https://gemini.google.com",
+        mentionHandles: ["@Gemini（网页版）", "@Gemini(网页版)", "@gemini-web", "@所有人"],
+        platformAgentId: "gemini-web")
+
+    public static let grok = WebSeatSite(
+        driverId: "grok-web",
+        shortName: "Grok",
+        displayName: "Grok（网页版）",
+        homeURL: URL(string: "https://grok.com/")!,
+        officialOrigin: "https://grok.com",
+        mentionHandles: ["@Grok（网页版）", "@Grok(网页版)", "@grok-web", "@所有人"],
+        platformAgentId: "grok-web")
+
+    public static let doubao = WebSeatSite(
+        driverId: "doubao-web",
+        shortName: "豆包",
+        displayName: "豆包（网页版）",
+        homeURL: URL(string: "https://www.doubao.com/")!,
+        officialOrigin: "https://www.doubao.com",
+        mentionHandles: ["@豆包（网页版）", "@豆包(网页版)", "@doubao-web", "@所有人"],
+        platformAgentId: "doubao-web")
+
+    public static let deepseek = WebSeatSite(
+        driverId: "deepseek-web",
+        shortName: "DeepSeek",
+        displayName: "DeepSeek（网页版）",
+        homeURL: URL(string: "https://chat.deepseek.com/")!,
+        officialOrigin: "https://chat.deepseek.com",
+        mentionHandles: ["@DeepSeek（网页版）", "@DeepSeek(网页版)", "@deepseek-web", "@所有人"],
+        platformAgentId: "deepseek-web")
+
+    public static let qianwen = WebSeatSite(
+        driverId: "qianwen-web",
+        shortName: "千问",
+        displayName: "千问（网页版）",
+        homeURL: URL(string: "https://tongyi.aliyun.com/")!,
+        officialOrigin: "https://tongyi.aliyun.com",
+        mentionHandles: ["@千问（网页版）", "@千问(网页版)", "@qianwen-web", "@所有人"],
+        platformAgentId: "qianwen-web")
+
+    public static let kimi = WebSeatSite(
+        driverId: "kimi-web",
+        shortName: "Kimi",
+        displayName: "Kimi（网页版）",
+        homeURL: URL(string: "https://www.kimi.com/")!,
+        officialOrigin: "https://www.kimi.com",
+        mentionHandles: ["@Kimi（网页版）", "@Kimi(网页版)", "@kimi-web", "@所有人"],
+        platformAgentId: "kimi-web")
+
+    /// The built-in catalog: 8 sites, each with a pluggable driver
+    /// in WebSeatDriverRegistry. Order matches Android's catalog.
+    public static let all: [WebSeatSite] = [
+        .claude, .chatgpt, .gemini, .grok, .doubao, .deepseek, .qianwen, .kimi,
+    ]
 
     public static func site(driverId: String) -> WebSeatSite? {
-        all.first { $0.driverId == driverId }
+        WebSeatDriverRegistry.shared.driverFor(driverId)?.site
+            ?? all.first { $0.driverId == driverId }
     }
 
     /// Handles of every other known seat (web seats plus the
@@ -55,7 +149,7 @@ public struct WebSeatSite: Equatable, Sendable {
         "@Grok Chat", "@grok-chat", "@Grok",
         "@Claude Chat", "@claude-chat", "@Claude",
         "@Codex", "@Muse", "@Kimi", "@AGY", "@Manus", "@LeChat",
-        "@千问", "@Qwen", "@豆包", "@Kiro", "@Cursor",
+        "@千问", "@Qwen", "@豆包", "@Kiro", "@Cursor", "@DeepSeek",
     ]
 
     public func otherHandles() -> [String] {
@@ -79,6 +173,21 @@ public struct WebSeatRecord: Codable, Equatable, Identifiable, Sendable {
     public var channelIds: [String] = []
     public var enabled: Bool = true
     public var createdAtEpochSeconds: Int64 = 0
+    /// Driver release gate for this seat (persisted as the wire
+    /// string, e.g. "observe_only"); defaults to observe-only.
+    public var driverGate: DriverGate = .observeOnly
+    /// Emergency stop: when on, the seat never auto-sends.
+    public var killSwitch: Bool = false
+    /// The owner took over manually in the browser; auto-send pauses
+    /// until they hand it back.
+    public var manualHandoff: Bool = false
+    /// The owner's consent grant for this seat (id + scope). Sending
+    /// requires scope == allowSend; see WebSeatSendGuard.
+    public var consentGrantId: String? = nil
+    public var consentScope: WebSeatConsentScope = .observeOnly
+    /// Thread keys whose send outcome is unknown (SUBMISSION_UNKNOWN):
+    /// locked against auto-resend until the owner confirms manually.
+    public var submissionUnknownThreads: [String] = []
 
     public init(seatId: String, site: WebSeatSite, dataStoreId: String) {
         self.seatId = seatId
@@ -89,6 +198,52 @@ public struct WebSeatRecord: Codable, Equatable, Identifiable, Sendable {
     }
 
     public var site: WebSeatSite? { WebSeatSite.site(driverId: driverId) }
+
+    private enum CodingKeys: String, CodingKey {
+        case seatId, driverId, displayName, platformAgentId, dataStoreId
+        case channelIds, enabled, createdAtEpochSeconds
+        case driverGate, killSwitch, manualHandoff
+        case consentGrantId, consentScope, submissionUnknownThreads
+    }
+
+    /// Lenient decoding: records written before the driver/consent
+    /// fields existed decode with safe defaults (observe-only, no
+    /// grant, no locks) — same contract as Android's fromJson.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        seatId = try c.decode(String.self, forKey: .seatId)
+        driverId = try c.decode(String.self, forKey: .driverId)
+        displayName = try c.decode(String.self, forKey: .displayName)
+        platformAgentId = try c.decode(String.self, forKey: .platformAgentId)
+        dataStoreId = try c.decode(String.self, forKey: .dataStoreId)
+        channelIds = try c.decodeIfPresent([String].self, forKey: .channelIds) ?? []
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        createdAtEpochSeconds = try c.decodeIfPresent(Int64.self, forKey: .createdAtEpochSeconds) ?? 0
+        driverGate = DriverGate.fromWire(try c.decodeIfPresent(String.self, forKey: .driverGate))
+        killSwitch = try c.decodeIfPresent(Bool.self, forKey: .killSwitch) ?? false
+        manualHandoff = try c.decodeIfPresent(Bool.self, forKey: .manualHandoff) ?? false
+        consentGrantId = try c.decodeIfPresent(String.self, forKey: .consentGrantId)
+        consentScope = WebSeatConsentScope.fromWire(try c.decodeIfPresent(String.self, forKey: .consentScope))
+        submissionUnknownThreads = try c.decodeIfPresent([String].self, forKey: .submissionUnknownThreads) ?? []
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(seatId, forKey: .seatId)
+        try c.encode(driverId, forKey: .driverId)
+        try c.encode(displayName, forKey: .displayName)
+        try c.encode(platformAgentId, forKey: .platformAgentId)
+        try c.encode(dataStoreId, forKey: .dataStoreId)
+        try c.encode(channelIds, forKey: .channelIds)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encode(createdAtEpochSeconds, forKey: .createdAtEpochSeconds)
+        try c.encode(driverGate.wireValue, forKey: .driverGate)
+        try c.encode(killSwitch, forKey: .killSwitch)
+        try c.encode(manualHandoff, forKey: .manualHandoff)
+        try c.encodeIfPresent(consentGrantId, forKey: .consentGrantId)
+        try c.encode(consentScope.wireValue, forKey: .consentScope)
+        try c.encode(submissionUnknownThreads, forKey: .submissionUnknownThreads)
+    }
 }
 
 /// Seat persistence: records as one JSON list in the kv table
@@ -405,6 +560,14 @@ public enum WebSeatError: Error, Equatable {
     /// in its failure notice, so a failure names its cause instead
     /// of the old generic "temporarily unavailable".
     case phaseFailed(phase: String, reason: String, health: String)
+    /// The send guard refused before anything was typed (kill
+    /// switch, handoff, observe-only gate, missing consent, locked
+    /// thread): nothing was submitted, retrying later is safe.
+    case guardBlocked(code: DriverErrorCode, reason: String)
+    /// The send may or may not have landed (confirm phase could not
+    /// prove it): the thread is locked against auto-resend and the
+    /// owner must check manually — never auto-retry.
+    case submissionUnknown(phase: String, reason: String, health: String)
 
     public var message: String {
         switch self {
@@ -413,6 +576,10 @@ public enum WebSeatError: Error, Equatable {
         case .timeoutNoReply: return "等待回复超时。"
         case .notLoggedIn: return "尚未登录。"
         case .phaseFailed(let phase, let reason, let health):
+            return "[\(phase)] \(reason)｜页面：\(health)"
+        case .guardBlocked(let code, let reason):
+            return "[GUARD:\(code.rawValue)] \(reason)"
+        case .submissionUnknown(let phase, let reason, let health):
             return "[\(phase)] \(reason)｜页面：\(health)"
         }
     }
@@ -432,17 +599,26 @@ public enum WebSeatError: Error, Equatable {
 /// probes), and accept the reply only from the NEW assistant row
 /// that appears after sending.
 @MainActor
-public final class WebSeatSession {
-    public let seat: WebSeatRecord
+public final class WebSeatSession: NSObject {
+    /// Mutable: the engine syncs gate/kill-switch/handoff/consent
+    /// changes into the live session so the send guard in ask()
+    /// always judges the current record.
+    public var seat: WebSeatRecord
     public let webView: WKWebView
+    /// The site's pluggable driver (scripts, origin policy, login
+    /// classification). Nil only for a driverId nobody registered.
+    public let driver: (any WebSeatDriver)?
 
-    public init(seat: WebSeatRecord) {
+    public init(seat: WebSeatRecord, registry: WebSeatDriverRegistry = .shared) {
         self.seat = seat
+        self.driver = registry.driverFor(seat.driverId)
         let config = WKWebViewConfiguration()
         config.websiteDataStore = WKWebsiteDataStore(
             forIdentifier: UUID(uuidString: seat.dataStoreId) ?? UUID())
         self.webView = WKWebView(
             frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
+        super.init()
+        self.webView.navigationDelegate = self
     }
 
     public func loadHome() {
@@ -463,7 +639,7 @@ public final class WebSeatSession {
     }
 
     public func probe() async -> WebSeatProbe? {
-        guard let raw = await evalString(ClaudeSeatScripts.probe),
+        guard let raw = await evalString(driver?.probeScript() ?? ObserveOnlyScripts.probe),
               let data = raw.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data),
               let dict = obj as? [String: Any] else { return nil }
@@ -479,48 +655,71 @@ public final class WebSeatSession {
     }
 
     private func focusOK() async -> Bool {
-        guard let raw = await evalString(ClaudeSeatScripts.focusProbe),
+        // Drivers without a focus probe (observe-only) do not gate
+        // on focus — same contract as Android's verifyPage.
+        guard let script = driver?.focusProbeScript() else { return true }
+        guard let raw = await evalString(script),
               let data = raw.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data),
               let dict = obj as? [String: Any] else { return false }
         return dict["ok"] as? Bool ?? false
     }
 
-    private func userCountNow() async -> Int {
-        let value = try? await evalRaw(ClaudeSeatScripts.userCount)
+    private func evalCount(_ script: String?) async -> Int {
+        guard let script else { return 0 }
+        let value = try? await evalRaw(script)
         return (value as? NSNumber)?.intValue ?? 0
     }
 
-    /// One-line page health summary for failure messages.
+    private func userCountNow() async -> Int {
+        await evalCount(driver?.userCountScript())
+    }
+
+    /// One-line page health summary for failure messages: href is
+    /// sanitized (scheme/host/path only — never query or userinfo),
+    /// and no page body text is ever included. Same shape as Android.
     public func healthSummary() async -> String {
-        guard let raw = await evalString(ClaudeSeatScripts.health) else { return "(页面无响应)" }
-        return raw.replacingOccurrences(of: "\n", with: " ")
+        guard let raw = await evalString(driver?.healthScript() ?? ObserveOnlyScripts.health),
+              let data = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data),
+              let dict = obj as? [String: Any] else { return "体检无回值" }
+        let href = SafeUrl.sanitize(dict["href"] as? String)
+        let vis = dict["vis"] as? String ?? "?"
+        let focus = dict["focus"] as? Bool ?? false
+        let iw = (dict["iw"] as? NSNumber)?.intValue ?? 0
+        let ih = (dict["ih"] as? NSNumber)?.intValue ?? 0
+        let eds = (dict["eds"] as? NSNumber)?.intValue ?? 0
+        return "href=\(href) vis=\(vis) focus=\(focus) \(iw)x\(ih) eds=\(eds)"
     }
 
     private func assistantCount() async -> Int {
-        let value = try? await evalRaw(ClaudeSeatScripts.assistantCount)
-        return (value as? NSNumber)?.intValue ?? 0
+        await evalCount(driver?.assistantCountScript())
     }
 
     /// Body text of the last assistant row ("" when there is none).
     private func lastAssistantText() async -> String {
-        guard let raw = await evalString(ClaudeSeatScripts.extractLast),
+        guard let script = driver?.extractLastScript(),
+              let raw = await evalString(script),
               let data = raw.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data),
               let dict = obj as? [String: Any] else { return "" }
         return dict["text"] as? String ?? ""
     }
 
-    /// True when the seat's browser profile is logged in at
-    /// claude.ai (composer reachable on /new, no login bounce).
+    /// True when the seat's browser profile is logged in at the
+    /// site (the driver classifies the home page as authenticated;
+    /// login/challenge/restricted pages settle it as false).
     public func probeLogin() async -> Bool {
-        load("https://claude.ai/new")
+        loadHome()
         for _ in 0..<10 {
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             guard let st = await probe() else { continue }
-            if st.href.contains("/login") { return false }
-            if ClaudeSeatScripts.probeLooksLoggedIn(href: st.href, composer: st.composer) {
-                return true
+            let state = driver?.classifyLoginState(
+                href: st.href, composerPresent: st.composer, bodyHint: "") ?? .unknown
+            switch state {
+            case .loginRequired, .challenge, .restricted: return false
+            case .authenticated: return true
+            case .unknown: continue
             }
         }
         return false
@@ -538,26 +737,26 @@ public final class WebSeatSession {
     /// briefly and re-checks; hard* = login page / region-blocked
     /// page / zero viewport — yield immediately.
     public func healthGate() async -> Health {
+        guard let d = driver else { return .hardBlocked }
         guard var st = await probe() else { return .soft }
         // A zero viewport can be a transient state (just unfrozen,
         // split-view change, keyboard up): sample again after
         // 1.5 s before calling it a hard failure, so slow devices
         // are not falsely gated out (Claude review point).
-        if (st.href.hasPrefix("https://claude.ai") || st.href.hasPrefix("https://claude.com"))
-            && !st.href.contains("app-unavailable-in-region")
-            && !st.href.contains("/login")
+        if d.isUrlAllowed(st.href)
+            && d.classifyLoginState(href: st.href, composerPresent: st.composer, bodyHint: "") == .authenticated
             && (st.innerWidth <= 0 || st.innerHeight <= 0) {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             guard let again = await probe() else { return .soft }
             st = again
         }
-        let href = st.href
-        if href.contains("app-unavailable-in-region") { return .hardBlocked }
-        if href.contains("/login") { return .hardLogin }
-        if href.hasPrefix("https://claude.ai") || href.hasPrefix("https://claude.com") {
+        switch d.classifyLoginState(href: st.href, composerPresent: st.composer, bodyHint: "") {
+        case .restricted, .challenge: return .hardBlocked
+        case .loginRequired: return .hardLogin
+        case .authenticated:
             return (st.innerWidth <= 0 || st.innerHeight <= 0) ? .hardBlocked : .ok
+        case .unknown: return .soft
         }
-        return .soft
     }
 
     /// Verify the page really is the intended conversation — same
@@ -613,10 +812,28 @@ public final class WebSeatSession {
     /// conversation URL to continue it. Returns the reply text and
     /// the conversation URL it belongs to.
     public func ask(
-        question: String, target: String,
+        question: String, target: String, threadKey: String? = nil,
         onSubmitted: (() async -> Void)? = nil
     ) async throws -> (text: String, href: String) {
-        let want = (target == "new") ? "https://claude.ai/new" : target
+        guard let d = driver else {
+            throw WebSeatError.phaseFailed(
+                phase: "NAV", reason: "未找到对应站点驱动：\(seat.driverId)",
+                health: await healthSummary())
+        }
+        // Send guard first: a blocked seat (kill switch, handoff,
+        // observe-only gate, missing consent, locked thread) must
+        // not even navigate, let alone type.
+        if case .blocked(let code, let reason) = WebSeatSendGuard.evaluate(
+            seat: seat, driver: d, threadKey: threadKey) {
+            throw WebSeatError.guardBlocked(code: code, reason: reason)
+        }
+        let want = (target == "new") ? d.site.homeURL.absoluteString : target
+        if target != "new" && !d.isUrlAllowed(want) {
+            throw WebSeatError.phaseFailed(
+                phase: "NAV",
+                reason: "[\(DriverErrorCode.invalidOrigin.rawValue)] 目标地址不在该站点的允许 origin 白名单内：\(SafeUrl.sanitize(want))",
+                health: await healthSummary())
+        }
         let started = Date()
         func trace(_ phase: String, _ what: String) {
             let ms = Int(Date().timeIntervalSince(started) * 1000)
@@ -624,7 +841,7 @@ public final class WebSeatSession {
         }
         // NAV — stamp the old document, then load.
         let stamp = "n\(Int(Date().timeIntervalSince1970 * 1000))"
-        _ = await evalString(ClaudeSeatScripts.navToken(stamp: stamp))
+        _ = await evalString(d.navTokenScript(stamp: stamp))
         load(want)
         trace("NAV", "loaded \(want)")
         // READY — one reload-and-retry, then give up with health.
@@ -646,7 +863,12 @@ public final class WebSeatSession {
         let beforeLast = await lastAssistantText()
         let usersBefore = await userCountNow()
         // TYPE
-        let insertRaw = await evalString(ClaudeSeatScripts.insert(question: question))
+        guard let insertScript = d.insertScript(question: question) else {
+            throw WebSeatError.phaseFailed(
+                phase: "TYPE", reason: "驱动处于仅观察模式，未提供已验证输入脚本。",
+                health: await healthSummary())
+        }
+        let insertRaw = await evalString(insertScript)
         let insertOK: Bool = {
             guard let raw = insertRaw, let data = raw.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data),
@@ -663,22 +885,32 @@ public final class WebSeatSession {
         // Enter event is only the fallback (iOS has no native key
         // dispatch into a WKWebView page; CONFIRM judges honestly
         // whether anything actually left).
+        guard let sendScript = d.sendScript() else {
+            throw WebSeatError.phaseFailed(
+                phase: "SEND", reason: "驱动处于仅观察模式，未提供已验证发送脚本。",
+                health: await healthSummary())
+        }
         var clicked = false
         for _ in 0..<10 {
-            if await evalString(ClaudeSeatScripts.send) == "clicked" { clicked = true; break }
+            let result = await evalString(sendScript)
+            if result == "clicked" || (result?.contains("\"ok\":true") ?? false) {
+                clicked = true
+                break
+            }
             try? await Task.sleep(nanoseconds: 600_000_000)
         }
-        if !clicked {
-            _ = await evalString(ClaudeSeatScripts.sendByEnter)
+        if !clicked, let enterScript = d.enterFallbackScript() {
+            _ = await evalString(enterScript)
             trace("SEND", "no send button — fell back to synthetic Enter")
         }
         // CONFIRM — the question must visibly leave: the path moves
         // off /new (new conversations only), a user row appears,
         // or the composer clears.
+        let confirmScript = d.confirmScript()
         var confirmed = false
         for _ in 0..<6 {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
-            guard let raw = await evalString(ClaudeSeatScripts.confirm),
+            guard let confirmScript, let raw = await evalString(confirmScript),
                   let data = raw.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data),
                   let dict = obj as? [String: Any] else { continue }
@@ -691,8 +923,12 @@ public final class WebSeatSession {
             }
         }
         guard confirmed else {
-            throw WebSeatError.phaseFailed(
-                phase: "CONFIRM", reason: "发送未确认（网址未变、无新用户消息行、输入框未清空）。",
+            // The question may or may not have left: this is not a
+            // plain failure — the thread locks as SUBMISSION_UNKNOWN
+            // and the owner checks manually. Never auto-resend.
+            throw WebSeatError.submissionUnknown(
+                phase: "CONFIRM",
+                reason: "发送结果不确定（SUBMISSION_UNKNOWN）：已冻结该话题线自动发送，禁止自动重发，请人工核对。",
                 health: await healthSummary())
         }
         trace("CONFIRM", "send confirmed")
@@ -703,19 +939,26 @@ public final class WebSeatSession {
         await onSubmitted?()
         // EXTRACT — the new reply, from the last row, once the
         // stop button is gone and the text is stable twice.
+        guard let extractScript = d.extractLastScript() else {
+            throw WebSeatError.phaseFailed(
+                phase: "EXTRACT", reason: "驱动未提供已验证回复抽取脚本。",
+                health: await healthSummary())
+        }
         var lastText = ""
         var stable = 0
         var href = want
         for _ in 0..<80 {
             try? await Task.sleep(nanoseconds: 3_000_000_000)
-            guard let raw = await evalString(ClaudeSeatScripts.extractLast),
+            guard let raw = await evalString(extractScript),
                   let data = raw.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data),
                   let dict = obj as? [String: Any] else { continue }
             let count = (dict["count"] as? NSNumber)?.intValue ?? 0
             let rowText = dict["text"] as? String ?? ""
             let stop = dict["stop"] as? Bool ?? false
-            if let h = dict["href"] as? String, !h.isEmpty { href = h }
+            if let h = dict["href"] as? String, !h.isEmpty, d.isUrlAllowed(h) {
+                href = SafeUrl.sanitize(h)
+            }
             let candidate =
                 (!rowText.isEmpty && (count > beforeCount || rowText != beforeLast)) ? rowText : ""
             if !candidate.isEmpty && candidate == lastText && !stop {
@@ -732,5 +975,37 @@ public final class WebSeatSession {
         if !lastText.isEmpty { return (lastText, href) }
         throw WebSeatError.phaseFailed(
             phase: "EXTRACT", reason: "等待回复超时。", health: await healthSummary())
+    }
+}
+
+// MARK: - Navigation policy
+
+/// Origin policy at navigation time (same rules as Android's
+/// WebViewClient): Google OAuth hosts leave the embedded WebView
+/// for the system browser (Google blocks embedded sign-in), and
+/// main-frame navigations must stay on https. The one iOS-specific
+/// exception is about:blank, which WKWebView uses internally.
+extension WebSeatSession: WKNavigationDelegate {
+    nonisolated public func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.allow)
+            return
+        }
+        if SiteOriginPolicy.isExternalGoogleOAuthURL(url.absoluteString) {
+            decisionHandler(.cancel)
+            Task { @MainActor in UIApplication.shared.open(url) }
+            return
+        }
+        let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+        let scheme = url.scheme?.lowercased() ?? ""
+        if isMainFrame && scheme != "https" && scheme != "about" {
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
     }
 }

@@ -8,11 +8,14 @@
 import Foundation
 
 public enum WebSeatStatus: Equatable, Sendable {
-    case off        // 未启用
-    case needsToken // 平台令牌未签发
-    case needsLogin // 网页未登录
-    case online     // 在线
-    case resting    // 休息中（App 不在前台）
+    case off          // 未启用
+    case needsToken   // 平台令牌未签发
+    case needsLogin   // 网页未登录
+    case online       // 在线
+    case resting      // 休息中（App 不在前台）
+    case killSwitched // 安全停机
+    case manualHandoff // 人工接管中
+    case observeOnly  // 仅观察（驱动门未开放发送）
 
     public var label: String {
         switch self {
@@ -21,6 +24,9 @@ public enum WebSeatStatus: Equatable, Sendable {
         case .needsLogin: return "未登录"
         case .online: return "在线"
         case .resting: return "休息中"
+        case .killSwitched: return "已停机"
+        case .manualHandoff: return "人工接管"
+        case .observeOnly: return "仅观察"
         }
     }
 }
@@ -85,7 +91,8 @@ public final class WebSeatEngine: ObservableObject {
         let seats = self.seats
         for seat in seats {
             refreshStatus(seat)
-            if seat.enabled && store.hasToken(seatId: seat.seatId) {
+            if seat.enabled && !seat.killSwitch && !seat.manualHandoff
+                && store.hasToken(seatId: seat.seatId) {
                 startLoop(seat)
             }
         }
@@ -97,7 +104,13 @@ public final class WebSeatEngine: ObservableObject {
         loops.removeAll()
         let seats = (try? store.listSeats()) ?? []
         for seat in seats where seat.enabled {
-            statuses[seat.seatId] = store.hasToken(seatId: seat.seatId) ? .resting : .needsToken
+            if seat.killSwitch {
+                statuses[seat.seatId] = .killSwitched
+            } else if seat.manualHandoff {
+                statuses[seat.seatId] = .manualHandoff
+            } else {
+                statuses[seat.seatId] = store.hasToken(seatId: seat.seatId) ? .resting : .needsToken
+            }
             if store.hasToken(seatId: seat.seatId) {
                 // One last heartbeat marked "background": the platform
                 // shows 后台休眠 until the lease lapses, then 离线.
@@ -112,11 +125,30 @@ public final class WebSeatEngine: ObservableObject {
     private func refreshStatus(_ seat: WebSeatRecord) {
         if !seat.enabled {
             statuses[seat.seatId] = .off
+        } else if seat.killSwitch {
+            statuses[seat.seatId] = .killSwitched
+        } else if seat.manualHandoff {
+            statuses[seat.seatId] = .manualHandoff
         } else if !store.hasToken(seatId: seat.seatId) {
             statuses[seat.seatId] = .needsToken
+        } else if seat.driverGate != .ready {
+            statuses[seat.seatId] = .observeOnly
         } else if !running {
             statuses[seat.seatId] = .resting
         }
+    }
+
+    /// The freshest stored copy of a seat (loops and sessions hold
+    /// snapshots; gate/consent/lock decisions must judge the
+    /// current record).
+    private func freshSeat(_ seatId: String) -> WebSeatRecord? {
+        (try? store.listSeats())?.first { $0.seatId == seatId }
+    }
+
+    /// Keep a live session's record in step with a mutation, so the
+    /// send guard inside ask() judges current gate/consent state.
+    private func syncSessionSeat(_ record: WebSeatRecord) {
+        sessions[record.seatId]?.seat = record
     }
 
     /// Re-probe the login state and update the published status.
@@ -170,14 +202,26 @@ public final class WebSeatEngine: ObservableObject {
     // MARK: - Seat management
 
     /// Create a seat for a site and issue its platform token with
-    /// the owner's credential. Returns the record and an optional
-    /// user-readable provisioning error.
-    public func addSeat(site: WebSeatSite, channelIds: [String]) async -> (WebSeatRecord, String?) {
+    /// the owner's credential. The seat is born with the driver's
+    /// default gate (observe-only until the driver is verified) and
+    /// the consent scope the owner picked in the opt-in dialog.
+    /// Returns the record and an optional user-readable
+    /// provisioning error.
+    public func addSeat(
+        site: WebSeatSite, channelIds: [String],
+        consentScope: WebSeatConsentScope = .observeOnly,
+        grantConsent: Bool = true
+    ) async -> (WebSeatRecord, String?) {
         let suffix = String(UUID().uuidString.prefix(4)).lowercased()
         var record = WebSeatRecord(
             seatId: "\(site.driverId)-\(suffix)", site: site,
             dataStoreId: UUID().uuidString)
         record.channelIds = channelIds
+        record.driverGate = WebSeatDriverRegistry.shared.driverFor(site.driverId)?
+            .capabilities.defaultGate ?? .observeOnly
+        record.consentGrantId = grantConsent
+            ? "grant-" + String(UUID().uuidString.prefix(8)).lowercased() : nil
+        record.consentScope = consentScope
         try? store.saveSeat(record)
         reloadSeats()
         let error = await provision(record)
@@ -253,6 +297,89 @@ public final class WebSeatEngine: ObservableObject {
             loops[seat.seatId]?.cancel()
             startLoop(updated)
         }
+    }
+
+    /// Emergency stop for one seat: cancels its loop at once and
+    /// blocks every future auto-send until the owner turns it off.
+    public func setKillSwitch(_ seat: WebSeatRecord, active: Bool) {
+        guard var updated = freshSeat(seat.seatId) else { return }
+        updated.killSwitch = active
+        try? store.saveSeat(updated)
+        reloadSeats()
+        syncSessionSeat(updated)
+        if active {
+            loops[seat.seatId]?.cancel()
+            loops.removeValue(forKey: seat.seatId)
+            statuses[seat.seatId] = .killSwitched
+        } else {
+            refreshStatus(updated)
+            if running && updated.enabled && !updated.manualHandoff
+                && store.hasToken(seatId: seat.seatId) {
+                startLoop(updated)
+            }
+        }
+    }
+
+    /// The owner takes over in the browser: auto work pauses until
+    /// they hand the seat back with resumeFromHandoff.
+    public func pauseAndHandoff(_ seat: WebSeatRecord) {
+        guard var updated = freshSeat(seat.seatId) else { return }
+        updated.manualHandoff = true
+        try? store.saveSeat(updated)
+        reloadSeats()
+        syncSessionSeat(updated)
+        loops[seat.seatId]?.cancel()
+        loops.removeValue(forKey: seat.seatId)
+        statuses[seat.seatId] = .manualHandoff
+    }
+
+    public func resumeFromHandoff(_ seat: WebSeatRecord) {
+        guard var updated = freshSeat(seat.seatId) else { return }
+        updated.manualHandoff = false
+        try? store.saveSeat(updated)
+        reloadSeats()
+        syncSessionSeat(updated)
+        refreshStatus(updated)
+        if running && updated.enabled && !updated.killSwitch
+            && store.hasToken(seatId: seat.seatId) {
+            startLoop(updated)
+        }
+    }
+
+    /// Record (or change) the owner's consent scope for this seat.
+    public func grantConsent(_ seat: WebSeatRecord, scope: WebSeatConsentScope) {
+        guard var updated = freshSeat(seat.seatId) else { return }
+        if (updated.consentGrantId ?? "").trimmingCharacters(in: .whitespaces).isEmpty {
+            updated.consentGrantId = "grant-" + String(UUID().uuidString.prefix(8)).lowercased()
+        }
+        updated.consentScope = scope
+        try? store.saveSeat(updated)
+        reloadSeats()
+        syncSessionSeat(updated)
+        refreshStatus(updated)
+    }
+
+    /// The owner checked a SUBMISSION_UNKNOWN thread by hand:
+    /// clear all of this seat's thread locks so it may send again.
+    public func resolveSubmissionUnknown(_ seat: WebSeatRecord) {
+        guard var updated = freshSeat(seat.seatId) else { return }
+        guard !updated.submissionUnknownThreads.isEmpty else { return }
+        updated.submissionUnknownThreads = []
+        try? store.saveSeat(updated)
+        reloadSeats()
+        syncSessionSeat(updated)
+    }
+
+    /// Lock a thread after a possibly-submitted failure: the seat
+    /// must never auto-resend into it (the question may already
+    /// have been asked — a resend would double-ask).
+    private func lockSubmissionUnknown(seatId: String, threadKey: String) {
+        guard !threadKey.isEmpty, var updated = freshSeat(seatId) else { return }
+        guard !updated.submissionUnknownThreads.contains(threadKey) else { return }
+        updated.submissionUnknownThreads.append(threadKey)
+        try? store.saveSeat(updated)
+        reloadSeats()
+        syncSessionSeat(updated)
     }
 
     // MARK: - Poll loop
@@ -452,6 +579,21 @@ public final class WebSeatEngine: ObservableObject {
         let claimVersion = claim.claimVersion
         let sharedAttempts = claim.attempts
 
+        // 发送守卫（按存储里的最新记录判定）：停机/人工接管/仅观察
+        // 门/未授权/话题线已锁定时不自动发送——这条消息不归本席位
+        // 处理，放行给其他席位，绝不先打字再说。
+        let currentSeat = freshSeat(seat.seatId) ?? seat
+        if case .blocked(let code, _) = WebSeatSendGuard.evaluate(
+            seat: currentSeat,
+            driver: WebSeatDriverRegistry.shared.driverFor(seat.driverId),
+            threadKey: effectiveRoot) {
+            NSLog("WebSeatEngine: send guard blocked seat=%@ code=%@",
+                  seat.seatId, code.rawValue)
+            refreshStatus(currentSeat)
+            return true
+        }
+        seatSession.seat = currentSeat
+
         // 生成期间每 15 秒续租一次（平台侧总封顶 180 秒）。
         let renewTask = Task {
             while !Task.isCancelled {
@@ -469,6 +611,7 @@ public final class WebSeatEngine: ObservableObject {
         do {
             let (reply, href) = try await seatSession.ask(
                 question: question, target: runtime.threads[effectiveRoot] ?? "new",
+                threadKey: effectiveRoot,
                 onSubmitted: {
                     _ = try? await transport.renewClaim(
                         channelID: channelId, messageID: message.id,
@@ -506,11 +649,18 @@ public final class WebSeatEngine: ObservableObject {
                 switch seatError {
                 case .phaseFailed(let phase, _, _):
                     submitted = phase == "CONFIRM" || phase == "EXTRACT"
+                case .submissionUnknown:
+                    submitted = true
                 case .timeoutNoReply:
                     submitted = true
                 default:
                     submitted = false
                 }
+            }
+            if submitted {
+                // 结果未知的话题线就地锁定：本席位永不自动重发，
+                // 等机主在管理页人工核对后解除。
+                lockSubmissionUnknown(seatId: seat.seatId, threadKey: effectiveRoot)
             }
             let outcome = submitted ? "submitted_unknown"
                 : (sharedAttempts >= 3 ? "failed_final" : "not_submitted")

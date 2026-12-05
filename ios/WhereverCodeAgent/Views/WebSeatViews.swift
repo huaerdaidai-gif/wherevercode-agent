@@ -90,6 +90,7 @@ private struct WebSeatManagerContent: View {
     @Binding var loginSeat: WebSeatRecord?
     @State private var errorText: String?
     @State private var pendingDelete: WebSeatRecord?
+    @State private var pendingConsentSite: WebSeatSite?
 
     var body: some View {
         List {
@@ -117,6 +118,20 @@ private struct WebSeatManagerContent: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
+                        Text("驱动门：\(seat.driverGate.label) · 授权：\(seat.consentScope.label)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        if !seat.submissionUnknownThreads.isEmpty {
+                            HStack(spacing: 10) {
+                                Text("发送结果待核对（已锁定 \(seat.submissionUnknownThreads.count) 条话题线）")
+                                    .font(.caption2)
+                                    .foregroundStyle(.orange)
+                                Button("已人工核对，解除锁定") {
+                                    engine.resolveSubmissionUnknown(seat)
+                                }
+                                .font(.caption2)
+                            }
+                        }
                         HStack(spacing: 14) {
                             Button("打开 / 登录") { loginSeat = seat }
                                 .font(.caption)
@@ -136,6 +151,22 @@ private struct WebSeatManagerContent: View {
                             get: { seat.enabled },
                             set: { engine.setEnabled(seat, enabled: $0) }))
                             .font(.caption)
+                        Toggle("安全停机（Kill Switch）", isOn: Binding(
+                            get: { seat.killSwitch },
+                            set: { engine.setKillSwitch(seat, active: $0) }))
+                            .font(.caption)
+                        HStack(spacing: 14) {
+                            if seat.manualHandoff {
+                                Button("恢复自动") { engine.resumeFromHandoff(seat) }
+                                    .font(.caption)
+                            } else {
+                                Button("暂停并接管") {
+                                    engine.pauseAndHandoff(seat)
+                                    loginSeat = seat
+                                }
+                                .font(.caption)
+                            }
+                        }
                         if let list = engine.instances[seat.seatId], !list.isEmpty {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("在岗设备")
@@ -186,28 +217,19 @@ private struct WebSeatManagerContent: View {
                                 .foregroundStyle(.secondary)
                         }
                     } else {
-                        Button("＋ 添加 \(site.displayName)") {
-                            Task {
-                                let (record, error) = await engine.addSeat(
-                                    site: site,
-                                    channelIds: appState.availableChannels.map { $0.id })
-                                if let error {
-                                    errorText = error
-                                } else {
-                                    loginSeat = record
-                                }
-                            }
+                        Button("＋ 一键添加 \(site.displayName)") {
+                            pendingConsentSite = site
                         }
                     }
                 }
             } header: {
-                Text("添加席位").textCase(nil)
+                Text("添加席位（8 站可插拔驱动）").textCase(nil)
             } footer: {
-                Text("登录在官网页面里完成，密码只输在网页里，不经过 App。添加后席位会加入你现有的全部频道，可在「服务的频道」里改。")
+                Text("席位住在 App 里：登录只在官网页面完成，密码不经过 App；每站一个可插拔驱动，未实测通过的站点默认仅观察、不会自动发言。添加后席位会加入你现有的全部频道，可在「服务的频道」里改。")
             }
         }
         .confirmationDialog(
-            "删除这个席位？它的登录状态会一并清掉。",
+            "删除这个席位？",
             isPresented: Binding(
                 get: { pendingDelete != nil },
                 set: { if !$0 { pendingDelete = nil } }),
@@ -218,6 +240,36 @@ private struct WebSeatManagerContent: View {
                 pendingDelete = nil
             }
             Button("取消", role: .cancel) { pendingDelete = nil }
+        } message: { _ in
+            Text("仅删除此网页席位记录与它的平台令牌，不影响设备、项目、模型或其他 Agent；网页登录态不会因此清除。")
+        }
+        .confirmationDialog(
+            "添加网页席位",
+            isPresented: Binding(
+                get: { pendingConsentSite != nil },
+                set: { if !$0 { pendingConsentSite = nil } }),
+            presenting: pendingConsentSite
+        ) { site in
+            Button("仅观察（默认）") { addSeat(site, scope: .observeOnly) }
+            Button("允许发送") { addSeat(site, scope: .allowSend) }
+            Button("取消", role: .cancel) { pendingConsentSite = nil }
+        } message: { site in
+            Text(WebSeatConsent.baselineNotice(site: site))
+        }
+    }
+
+    private func addSeat(_ site: WebSeatSite, scope: WebSeatConsentScope) {
+        pendingConsentSite = nil
+        Task {
+            let (record, error) = await engine.addSeat(
+                site: site,
+                channelIds: appState.availableChannels.map { $0.id },
+                consentScope: scope)
+            if let error {
+                errorText = error
+            } else {
+                loginSeat = record
+            }
         }
     }
 }
@@ -270,7 +322,13 @@ private struct WebSeatBrowserView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("完成") { dismiss() }
+                        Button("完成") {
+                            Task { await engine.refreshLogin(seat) }
+                            dismiss()
+                        }
+                    }
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("暂停并接管") { engine.pauseAndHandoff(seat) }
                     }
                     ToolbarItem(placement: .primaryAction) {
                         Button("检测登录") {
