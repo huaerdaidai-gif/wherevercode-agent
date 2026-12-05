@@ -421,7 +421,7 @@ public final class ChannelFeed {
                 try? await Task.sleep(nanoseconds: 15_000_000_000)
                 guard let self, self.running else { return }
                 guard self.stateMachine.state == .live else { continue }
-                guard self.silenceWatchdog.shouldCatchUp(now: Date(), lastMessageAt: self.lastMessageAt) else { continue }
+                guard self.silenceWatchdog.shouldCatchUp(now: Date(), lastMessageAt: self.lastMessageAt, isLive: self.stateMachine.state == .live) else { continue }
                 let (_, fresh) = await self.pollOnce()
                 if fresh > 0 {
                     task.cancel(with: .abnormalClosure, reason: nil)
