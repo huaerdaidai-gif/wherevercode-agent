@@ -94,4 +94,97 @@ final class ChannelFeedTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - Silence watchdog (channel-push fix 2026-12-06)
+
+    func testSilenceWatchdogLiveSilentPastThreshold() {
+        let watchdog = SilenceWatchdog(threshold: 60)
+        let now = Date()
+        XCTAssertTrue(watchdog.shouldCatchUp(
+            now: now, lastMessageAt: now.addingTimeInterval(-61), isLive: true))
+    }
+
+    func testSilenceWatchdogLiveRecentFrame() {
+        let watchdog = SilenceWatchdog(threshold: 60)
+        let now = Date()
+        XCTAssertFalse(watchdog.shouldCatchUp(
+            now: now, lastMessageAt: now.addingTimeInterval(-10), isLive: true))
+    }
+
+    func testSilenceWatchdogNeverLive() {
+        let watchdog = SilenceWatchdog(threshold: 60)
+        XCTAssertFalse(watchdog.shouldCatchUp(
+            now: Date(), lastMessageAt: Date().addingTimeInterval(-3600), isLive: false))
+    }
+
+    func testSilenceWatchdogLiveNeverDelivered() {
+        let watchdog = SilenceWatchdog(threshold: 60)
+        XCTAssertTrue(watchdog.shouldCatchUp(
+            now: Date(), lastMessageAt: nil, isLive: true))
+    }
+
+    // MARK: - Disk store (channel-push fix 2026-12-06)
+
+    private func tempStoreDir() -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("channel-feed-tests-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    func testDiskStoreRoundTrip() {
+        let dir = tempStoreDir()
+        guard let store = ChannelMessageDiskStore(channelID: "ab6379bf", directory: dir) else {
+            XCTFail("store must be created in a writable temp dir")
+            return
+        }
+        XCTAssertEqual(store.load(), [])
+        let first = ChannelMessage(id: "m1", agentId: "a", agentName: "A", text: "hello")
+        let second = ChannelMessage(id: "m2", agentId: "b", agentName: "B", text: "world")
+        store.append([first, second])
+        store.append([first]) // duplicate: must not be stored twice
+        XCTAssertEqual(store.load().map(\.id), ["m1", "m2"])
+    }
+
+    func testDiskStoreCapsAt200() {
+        let dir = tempStoreDir()
+        guard let store = ChannelMessageDiskStore(channelID: "ab6379bf", directory: dir) else {
+            XCTFail("store must be created in a writable temp dir")
+            return
+        }
+        let batch = (0..<210).map {
+            ChannelMessage(id: "m\($0)", agentId: "", agentName: "", text: "")
+        }
+        store.append(batch)
+        let loaded = store.load()
+        XCTAssertEqual(loaded.count, ChannelMessageDiskStore.maxStoredMessages)
+        XCTAssertEqual(loaded.first?.id, "m10")
+        XCTAssertEqual(loaded.last?.id, "m209")
+    }
+
+    func testDiskStoreIsolatesChannels() {
+        let dir = tempStoreDir()
+        guard let storeA = ChannelMessageDiskStore(channelID: "aaaa", directory: dir),
+              let storeB = ChannelMessageDiskStore(channelID: "bbbb", directory: dir) else {
+            XCTFail("stores must be created in a writable temp dir")
+            return
+        }
+        storeA.append([ChannelMessage(id: "m1", agentId: "", agentName: "", text: "a")])
+        XCTAssertEqual(storeB.load(), [])
+        XCTAssertEqual(storeA.load().map(\.id), ["m1"])
+    }
+
+    func testDiskStoreCorruptFileReadsEmpty() {
+        let dir = tempStoreDir()
+        guard let store = ChannelMessageDiskStore(channelID: "ab6379bf", directory: dir) else {
+            XCTFail("store must be created in a writable temp dir")
+            return
+        }
+        store.append([ChannelMessage(id: "m1", agentId: "", agentName: "", text: "a")])
+        XCTAssertEqual(store.load().count, 1)
+        // Overwrite the file with garbage: load must degrade to empty.
+        let file = dir.appendingPathComponent("channel-ab6379bf.json")
+        try? "not json".write(to: file, atomically: true, encoding: .utf8)
+        XCTAssertEqual(store.load(), [])
+    }
 }
