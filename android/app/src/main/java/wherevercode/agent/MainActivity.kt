@@ -130,6 +130,7 @@ import wherevercode.agent.core.agent.ChannelSummary
 import wherevercode.agent.core.agent.parseChannelSummary
 import wherevercode.agent.core.agent.channelFeedRebindNeeded
 import wherevercode.agent.core.agent.McpChannelEventFeed
+import wherevercode.agent.core.agent.ChannelMessageDiskStore
 import wherevercode.agent.core.agent.PlatformAgent
 import wherevercode.agent.core.agent.PlatformAgentChatBridge
 import wherevercode.agent.core.agent.PlatformAgentCredentialStore
@@ -9492,6 +9493,12 @@ class MainActivity : AppCompatActivity() {
     private fun startTeamChannelFeed() {
         val (host, _) = teamChannelEndpoint() ?: return
         val channelId = activeTeamChannelId()
+        // 频道推送修复（2026-12-06）：每频道一份消息落盘缓存，冷启动
+        // 先渲染缓存、再游标补齐；按 channelId 分文件，切换不串扰。
+        val channelDiskStore = ChannelMessageDiskStore(
+            channelId,
+            File(filesDir, "channel-messages"),
+        )
         if (teamChannelFeed != null &&
             !channelFeedRebindNeeded(teamChannelFeedChannelId, channelId)
         ) {
@@ -9512,6 +9519,7 @@ class MainActivity : AppCompatActivity() {
                 transport = teamChannelTransport(host),
                 wsFactory = { _, _ -> LocalChannelWsConnection(channelId) },
                 mcpClient = null,
+                diskStore = channelDiskStore,
             )
         } else {
             McpChannelEventFeed.forPlatformChannel(
@@ -9519,6 +9527,7 @@ class MainActivity : AppCompatActivity() {
                 channelId = channelId,
                 tokenProvider = { platformCredentialStore.loadPlatformToken() },
                 mcpClient = null,
+                diskStore = channelDiskStore,
             )
         }
         feed.onChannelMessage = onChannelMessage@{ message ->

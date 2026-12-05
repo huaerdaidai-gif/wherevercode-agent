@@ -22,3 +22,6 @@ secrets/
 *.log
 # Local verification deliverables (APKs, reports, logs)
 /artifacts/
+# Wake engine runtime database: never commit it, and never let it ride into test fixtures
+**/wake/wake.db
+**/wake/wake.db-*

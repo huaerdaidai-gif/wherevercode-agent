@@ -77,6 +77,27 @@ class ChannelFeedTest {
         override val isOpen: Boolean get() = true
     }
 
+    /** 先发一帧 hello（feed 随之 LIVE）然后挂起的 WS：模拟「连着却不推消息」的套接字。 */
+    private class HelloThenHangWs : WsConnection {
+        private val latch = CountDownLatch(1)
+
+        @Volatile
+        var closed = false
+            private set
+
+        override fun run(onText: (String) -> Unit) {
+            onText("""{"type":"hello"}""")
+            latch.await(30, TimeUnit.SECONDS)
+        }
+
+        override fun close() {
+            closed = true
+            latch.countDown()
+        }
+
+        override val isOpen: Boolean get() = !closed
+    }
+
     private fun eventJson(id: String, text: String): String =
         """{"type":"message","channel_id":"ch-1","message":{"id":"$id","agent_id":"example-agent","agent_name":"Example Agent","text":"$text","created_at":1794390000.0}}"""
 
@@ -324,6 +345,185 @@ class ChannelFeedTest {
         assertEquals("○ 正在连接频道…", channelConnectionStateLabel(ChannelConnectionState.CONNECTING))
         assertEquals("○ 轮询兜底（每 15 秒补读；约 45 秒后重连推送）", channelConnectionStateLabel(ChannelConnectionState.POLLING))
         assertEquals("○ 频道未连接", channelConnectionStateLabel(ChannelConnectionState.STOPPED))
+    }
+    // —— 静默看门狗（频道推送修复 2026-12-06，与 iOS SilenceWatchdog 同口径）
+
+    @Test
+    fun `silence watchdog fires when live and silent past threshold`() {
+        val watchdog = SilenceWatchdog(thresholdMs = 60_000L)
+        val now = 1_000_000L
+        assertTrue(watchdog.shouldCatchUp(nowMs = now, lastMessageAtMs = now - 61_000L, isLive = true))
+    }
+
+    @Test
+    fun `silence watchdog stays quiet when a frame arrived recently`() {
+        val watchdog = SilenceWatchdog(thresholdMs = 60_000L)
+        val now = 1_000_000L
+        assertTrue(!watchdog.shouldCatchUp(nowMs = now, lastMessageAtMs = now - 10_000L, isLive = true))
+    }
+
+    @Test
+    fun `silence watchdog never fires when not live`() {
+        val watchdog = SilenceWatchdog(thresholdMs = 60_000L)
+        assertTrue(
+            !watchdog.shouldCatchUp(
+                nowMs = 1_000_000L,
+                lastMessageAtMs = 1_000L,
+                isLive = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `silence watchdog fires when live and nothing ever delivered`() {
+        val watchdog = SilenceWatchdog(thresholdMs = 60_000L)
+        assertTrue(watchdog.shouldCatchUp(nowMs = 1_000_000L, lastMessageAtMs = null, isLive = true))
+    }
+
+    // —— 落盘缓存（频道推送修复 2026-12-06，与 iOS ChannelMessageDiskStore 同口径）
+
+    private fun tempStoreDir(): java.io.File =
+        java.nio.file.Files.createTempDirectory("channel-feed-tests").toFile()
+
+    @Test
+    fun `disk store round trip dedups by id`() {
+        val store = ChannelMessageDiskStore("ab6379bf", tempStoreDir())
+        assertEquals(emptyList<PlatformChannelMessage>(), store.load())
+        val first = message("m1", "hello")
+        val second = message("m2", "world")
+        store.append(listOf(first, second))
+        store.append(listOf(first)) // 重复追加：不能存两份
+        assertEquals(listOf("m1", "m2"), store.load().map { it.id })
+        assertEquals(listOf("hello", "world"), store.load().map { it.text })
+    }
+
+    @Test
+    fun `disk store caps at 200 keeping the newest`() {
+        val store = ChannelMessageDiskStore("ab6379bf", tempStoreDir())
+        store.append((0 until 210).map { message("m$it", "") })
+        val loaded = store.load()
+        assertEquals(ChannelMessageDiskStore.MAX_STORED_MESSAGES, loaded.size)
+        assertEquals("m10", loaded.first().id)
+        assertEquals("m209", loaded.last().id)
+    }
+
+    @Test
+    fun `disk store isolates channels`() {
+        val dir = tempStoreDir()
+        val storeA = ChannelMessageDiskStore("aaaa", dir)
+        val storeB = ChannelMessageDiskStore("bbbb", dir)
+        storeA.append(listOf(message("m1", "a")))
+        assertEquals(emptyList<PlatformChannelMessage>(), storeB.load())
+        assertEquals(listOf("m1"), storeA.load().map { it.id })
+    }
+
+    @Test
+    fun `disk store corrupt file reads empty`() {
+        val dir = tempStoreDir()
+        val store = ChannelMessageDiskStore("ab6379bf", dir)
+        store.append(listOf(message("m1", "a")))
+        assertEquals(1, store.load().size)
+        // 把文件写坏：load 必须降级为空，不能抛。
+        java.io.File(dir, "channel-ab6379bf.json").writeText("not json")
+        assertEquals(emptyList<PlatformChannelMessage>(), store.load())
+    }
+
+    // —— feed 级集成（冷启动渲染 + 看门狗补读/不误杀）
+
+    @Test
+    fun `cold start renders disk cache then cursor picks up newer`() {
+        val dir = tempStoreDir()
+        // 上一会话落盘了 m1、m2；服务端现有 m1、m2、m3。
+        ChannelMessageDiskStore("ch-1", dir).append(listOf(message("m1", "在吗"), message("m2", "在的")))
+        val transport = FakeTransport(
+            mutableListOf(message("m1", "在吗"), message("m2", "在的"), message("m3", "新来的")),
+        )
+        val delivered = mutableListOf<PlatformChannelMessage>()
+        val latch = CountDownLatch(1)
+        val feed = ChannelFeed(
+            channelId = "ch-1",
+            transport = transport,
+            wsFactory = { _, _ -> HangingWs() },
+            onMessages = { batch ->
+                synchronized(delivered) {
+                    delivered += batch
+                    if (delivered.map { it.id } == listOf("m1", "m2", "m3")) latch.countDown()
+                }
+            },
+            pollIntervalMs = 100,
+            reconnectAfterMs = 300,
+            diskStore = ChannelMessageDiskStore("ch-1", dir),
+        )
+        feed.start()
+        try {
+            assertTrue("冷启动应先渲染缓存、再由游标捡回 m3", latch.await(30, TimeUnit.SECONDS))
+            assertEquals(listOf("m1", "m2", "m3"), delivered.map { it.id })
+            // 游标确实顶到了缓存末尾（首轮轮询带 after_id=m2），不是从头重拉。
+            assertTrue(transport.pollCalls.any { it.afterId == "m2" })
+        } finally {
+            feed.stop()
+        }
+    }
+
+    @Test
+    fun `watchdog closes silent live ws and catches up missed messages`() {
+        val transport = FakeTransport(mutableListOf(message("m1", "在吗")))
+        val delivered = mutableListOf<PlatformChannelMessage>()
+        val latch = CountDownLatch(1)
+        val ws = HelloThenHangWs()
+        val feed = ChannelFeed(
+            channelId = "ch-1",
+            transport = transport,
+            wsFactory = { _, _ -> ws },
+            onMessages = { batch ->
+                synchronized(delivered) {
+                    delivered += batch
+                    if (delivered.any { it.id == "m2" }) latch.countDown()
+                }
+            },
+            pollIntervalMs = 100,
+            reconnectAfterMs = 300,
+            silenceThresholdMs = 300,
+            watchdogCheckMs = 50,
+        )
+        feed.start()
+        try {
+            assertTrue(waitUntil(30_000) { feed.connectionState == ChannelConnectionState.LIVE })
+            // WS 连着（hello 已到、状态 LIVE）却不推这条新消息。
+            transport.messages += message("m2", "刚到的")
+            assertTrue("看门狗应补读到 WS 漏推的消息", latch.await(30, TimeUnit.SECONDS))
+            assertTrue("补到新消息后应关掉漏推的套接字以便重连", waitUntil(30_000) { ws.closed })
+        } finally {
+            feed.stop()
+        }
+    }
+
+    @Test
+    fun `watchdog leaves quiet live ws connected`() {
+        val transport = FakeTransport(mutableListOf(message("m1", "在吗")))
+        val ws = HelloThenHangWs()
+        val feed = ChannelFeed(
+            channelId = "ch-1",
+            transport = transport,
+            wsFactory = { _, _ -> ws },
+            onMessages = {},
+            pollIntervalMs = 100,
+            reconnectAfterMs = 300,
+            silenceThresholdMs = 300,
+            watchdogCheckMs = 50,
+        )
+        feed.start()
+        try {
+            assertTrue(waitUntil(30_000) { feed.connectionState == ChannelConnectionState.LIVE })
+            // 安静频道：看门狗会周期性补读验证（pollCalls 增长），
+            // 但补不到新消息就不许动套接字。
+            assertTrue(waitUntil(30_000) { transport.pollCalls.size >= 3 })
+            Thread.sleep(500)
+            assertTrue("频道安静时不许关套接字", !ws.closed)
+            assertEquals(ChannelConnectionState.LIVE, feed.connectionState)
+        } finally {
+            feed.stop()
+        }
     }
 }
 
