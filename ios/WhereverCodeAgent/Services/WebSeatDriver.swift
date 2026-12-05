@@ -397,7 +397,7 @@ public struct ClaudeWebDriver: WebSeatDriver {
         if href.contains("app-unavailable-in-region") {
             return .restricted
         }
-        if WebSeatProbe.probeLooksLoggedIn(href: href, composerPresent: composerPresent) && isUrlAllowed(href) {
+        if ClaudeSeatScripts.probeLooksLoggedIn(href: href, composer: composerPresent) && isUrlAllowed(href) {
             return .authenticated
         }
         return WebSeatLoginClassification.classify(driver: self, href: href, composerPresent: composerPresent, bodyHint: bodyHint)
