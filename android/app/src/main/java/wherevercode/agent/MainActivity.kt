@@ -3734,15 +3734,7 @@ class MainActivity : AppCompatActivity() {
                         is PairConfirmResult.Rejected -> {
                             // 码错/锁定：服务端原话就是原因，留在配对对话框里重填。
                             toast(result.reason)
-                            showPairingDialog(
-                        displayName,
-                        host,
-                        port,
-                        hello,
-                        publicHost,
-                        prefillCode = prefillCode,
-                        expectedFingerprintPrefix = expectedFingerprintPrefix,
-                    )
+                            showPairingDialog(displayName, host, port, hello, publicHost)
                         }
                         is PairConfirmResult.Failed -> {
                             toast(result.reason)
