@@ -230,6 +230,8 @@ dependencies {
     // 维护分支，支持 curve25519/chacha20/rsa-sha2；POM 无运行时依赖、
     // 自包含，不带 BouncyCastle）。只用于安装流程，密码/私钥只放内存。
     implementation("com.github.mwiede:jsch:0.2.21")
+    // 扫码配对：ZXing core 二维码解码（Camera2 取帧，本模块只用 core）。
+    implementation("com.google.zxing:core:3.5.3")
     // NOTE: no BouncyCastle dependency. DeviceKeys uses a pure-Kotlin
     // RFC 7748 X25519 ladder instead (minSdk 26; JCA "XDH" needs API 31+),
     // so the crypto works identically in JVM unit tests and on the phone.

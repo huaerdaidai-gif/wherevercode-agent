@@ -52,7 +52,18 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="wherevercode" android:host="channel" />
             </intent-filter>
+            <!-- 扫码配对深链：wherevercode://pair?u=<base64url>&c=<code> -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="wherevercode" android:host="pair" />
+            </intent-filter>
         </activity>
+        <activity
+            android:name=".ui.PairingScanActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
         <activity
             android:name=".ui.flagship.FlagshipActivity"
             android:exported="false"

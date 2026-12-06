@@ -11,7 +11,12 @@ class PlatformConnectionStore(
     private val preferences: SharedPreferences = context.applicationContext
         .getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
 
-    /** Stored app value wins, then the first platform Agent record, then the build default. */
+    /**
+     * Stored app value wins, then the first platform Agent record, then the build default.
+     *
+     * App 级地址的唯一写入方是本类（[savePlatformHost]）；Agent 记录里的
+     * platformHost 是旧版本遗留，只读回落，不再写入（迁移兼容）。
+     */
     fun platformHost(firstPlatformAgentHost: String?, buildDefaultHost: String): String =
         preferences.getString(KEY_PLATFORM_HOST, null)?.trim()?.takeIf { it.isNotEmpty() }
             ?: firstPlatformAgentHost?.trim()?.takeIf { it.isNotEmpty() }

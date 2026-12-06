@@ -134,6 +134,11 @@ import wherevercode.agent.core.agent.PlatformAgent
 import wherevercode.agent.core.agent.PlatformAgentChatBridge
 import wherevercode.agent.core.agent.PlatformAgentCredentialStore
 import wherevercode.agent.core.agent.PlatformConnectionStore
+import wherevercode.agent.core.agent.PairingPayload
+import wherevercode.agent.core.agent.PairingRedeemClient
+import wherevercode.agent.core.agent.PairingRedeemResult
+import wherevercode.agent.core.agent.PlatformConnectionSummary
+import wherevercode.agent.ui.PairingScanActivity
 import wherevercode.agent.core.agent.PlatformAgentForm
 import wherevercode.agent.core.agent.PlatformChannelMessage
 import wherevercode.agent.core.agent.PlatformChannelMcpTransport
@@ -613,6 +618,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val pairingScanLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == RESULT_OK) {
+            val text = result.data?.getStringExtra(PairingScanActivity.EXTRA_PAIRING_TEXT)
+            if (!text.isNullOrBlank()) redeemPairingText(text)
+        }
+    }
+
     private lateinit var buttonPlus: View
     /** V5 按主流改（maintainer 2026-11-11）：“+”菜单附件——待发送的附件与输入框上方条带。 */
     private val pendingAttachments = mutableListOf<ChatAttachment>()
@@ -697,8 +709,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var platformConnectionChannelState: TextView
     private lateinit var platformManualChannelId: EditText
     private lateinit var platformConnectionSummaryAddress: TextView
-    private lateinit var platformConnectionSummaryAddressState: TextView
-    private lateinit var platformConnectionSummaryPlatformState: TextView
     private lateinit var platformConnectionSummaryConnectionState: TextView
     private lateinit var platformConnectionSummaryCredentialState: TextView
 
@@ -1348,6 +1358,7 @@ class MainActivity : AppCompatActivity() {
         // 要打开的既有入口；等首帧后再分发，保证各屏控制器已绑定完成。
         window.decorView.post { handleFlagshipEntryIntent(intent) }
         window.decorView.post { handleChannelDeepLink(intent) }
+        window.decorView.post { handlePairingDeepLink(intent) }
         // V5 按主流改（maintainer 2026-11-11）：“+”菜单附件选择器与相机权限。
         // 必须在 onCreate 里注册（Activity 结果回调的注册点）。
         registerAttachmentLaunchers()
@@ -5951,6 +5962,7 @@ class MainActivity : AppCompatActivity() {
         setIntent(intent)
         window.decorView.post { handleFlagshipEntryIntent(intent) }
         window.decorView.post { handleChannelDeepLink(intent) }
+        window.decorView.post { handlePairingDeepLink(intent) }
     }
 
     private fun handleFlagshipEntryIntent(intent: Intent?) {
@@ -13368,11 +13380,15 @@ class MainActivity : AppCompatActivity() {
         platformConnectionChannelState = screenSettings.findViewById(R.id.platformConnectionChannelState)
         platformManualChannelId = screenSettings.findViewById(R.id.platformManualChannelId)
         platformConnectionSummaryAddress = screenSettings.findViewById(R.id.platformConnectionSummaryAddress)
-        platformConnectionSummaryAddressState = screenSettings.findViewById(R.id.platformConnectionSummaryAddressState)
-        platformConnectionSummaryPlatformState = screenSettings.findViewById(R.id.platformConnectionSummaryPlatformState)
         platformConnectionSummaryConnectionState = screenSettings.findViewById(R.id.platformConnectionSummaryConnectionState)
         platformConnectionSummaryCredentialState = screenSettings.findViewById(R.id.platformConnectionSummaryCredentialState)
 
+        screenSettings.findViewById<View>(R.id.buttonPairingScan)
+            .setOnClickListener {
+                pairingScanLauncher.launch(Intent(this, PairingScanActivity::class.java))
+            }
+        screenSettings.findViewById<View>(R.id.buttonPairingPaste)
+            .setOnClickListener { showPairingPasteDialog() }
         screenSettings.findViewById<View>(R.id.buttonSavePlatformAddress)
             .setOnClickListener { savePlatformConnectionAddress() }
         screenSettings.findViewById<View>(R.id.buttonSavePlatformCredential)
@@ -13417,7 +13433,6 @@ class MainActivity : AppCompatActivity() {
             return
         }
         try {
-            firstPlatformAgentRecord()?.let { agentStore.saveAgent(it.copy(platformHost = host)) }
             platformConnectionStore.savePlatformHost(host)
         } catch (e: Exception) {
             platformConnectionAddressState.text = "地址状态　保存失败"
@@ -13532,18 +13547,8 @@ class MainActivity : AppCompatActivity() {
         return "当前频道　${name?.takeIf { it.isNotBlank() }?.let { "$it · " }.orEmpty()}$id"
     }
 
-    private fun refreshPlatformConnectionSummary() {
-        if (!::platformConnectionSummaryAddress.isInitialized) return
-        val address = normalizedConsolePlatformRoot()
-        val hasCredential = hasSavedPlatformToken()
-        platformConnectionSummaryAddress.text = "平台地址　" + address.ifBlank { "未配置" }
-        platformConnectionSummaryAddressState.text =
-            "地址状态　" + if (address.isBlank()) "未配置" else "已配置"
-        platformConnectionSummaryPlatformState.text = if (hasCredential) {
-            "平台状态　平台已配置（凭证已存本机）"
-        } else {
-            "平台状态　平台未配置（本地优先）"
-        }
+    /** 「连接平台」组连接状态行文案：频道名/ID · feed 状态（与频道页同一口径）。 */
+    private fun platformConnectionLabel(): String {
         val activeId = activeTeamChannelId().trim()
         val channelName = teamChannelChannelsCache.firstOrNull { it.id == activeId }?.name
         val channelLabel = when {
@@ -13552,15 +13557,81 @@ class MainActivity : AppCompatActivity() {
             else -> "$channelName · $activeId"
         }
         val feed = if (activeId.isBlank()) null else teamChannelFeedSnapshot(activeId).second
-        // 与频道页同一口径：优先当前 feed 的实时状态；feed 因离开频道页停订时，
-        // 用它最后上报的状态（同一文案函数），不把"离开页面停订"显示成"未连接"。
+        // 与频道页同一口径：优先当前 feed 的实时状态；fallback 到最后上报状态，不把离开页面停订显示成未连接。
         val feedState = feed?.connectionState
             ?: teamChannelLastConnectionState?.takeIf { teamChannelLastConnectionChannelId == activeId }
             ?: ChannelConnectionState.STOPPED
-        platformConnectionSummaryConnectionState.text =
-            "连接状态　$channelLabel · ${channelConnectionStateLabel(feedState)}"
-        platformConnectionSummaryCredentialState.text =
-            "凭证状态　" + if (hasCredential) "已保存" else "未保存"
+        return "$channelLabel · ${channelConnectionStateLabel(feedState)}"
+    }
+
+    private fun refreshPlatformConnectionSummary() {
+        if (!::platformConnectionSummaryAddress.isInitialized) return
+        val lines = PlatformConnectionSummary.lines(
+            address = normalizedConsolePlatformRoot(),
+            hasCredential = hasSavedPlatformToken(),
+            connectionLabel = platformConnectionLabel(),
+        )
+        platformConnectionSummaryAddress.text = lines[0]
+        platformConnectionSummaryConnectionState.text = lines[1]
+        platformConnectionSummaryCredentialState.text = lines[2]
+    }
+
+    /** 粘贴配对链接：解析 -> 后台 redeem -> 成功收尾（与扫码/深链共用）。 */
+    private fun showPairingPasteDialog() {
+        val input = EditText(this).apply {
+            hint = "粘贴配对链接（wherevercode://pair?...）或配对 JSON"
+            setSingleLine(false)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("粘贴配对链接连接")
+            .setView(input)
+            .setPositiveButton("连接") { _, _ -> redeemPairingText(input.text?.toString().orEmpty()) }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun redeemPairingText(raw: String) {
+        val parsed = PairingPayload.parse(raw)
+        if (parsed == null) {
+            toast("配对链接无效：请确认链接完整、配对码未过期。")
+            return
+        }
+        toast("正在连接平台…")
+        Thread {
+            val result = PairingRedeemClient.redeem(parsed.baseUrl, parsed.code)
+            runOnUiThread {
+                when (result) {
+                    is PairingRedeemResult.Success -> {
+                        try {
+                            platformConnectionStore.savePlatformHost(parsed.host)
+                            platformCredentialStore.savePlatformToken(result.token)
+                            LocalPlatform.armSeatUplink(applicationContext)
+                        } catch (e: Exception) {
+                            toast("连接成功但保存失败：${(e.message ?: e.javaClass.simpleName).take(120)}")
+                            return@runOnUiThread
+                        }
+                        if (::platformConnectionAddressField.isInitialized) {
+                            platformConnectionAddressField.setText(
+                                if (PlatformAgent.isLanAddress(parsed.host)) "http://${parsed.host}" else "https://${parsed.host}",
+                            )
+                        }
+                        refreshPlatformConnectionFormStatus()
+                        refreshPlatformConnectionSummary()
+                        refreshPlatformTokenStatus()
+                        toast("已连接平台")
+                    }
+                    is PairingRedeemResult.Failure -> toast(result.message)
+                }
+            }
+        }.start()
+    }
+
+    /** 配对深链 wherevercode://pair?u=...&c=...：与频道深链并列处理。 */
+    private fun handlePairingDeepLink(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme == "wherevercode" && data.host == "pair") {
+            redeemPairingText(data.toString())
+        }
     }
 
     /** 平台令牌分节的状态行：有没有平台凭证、签发走哪个端点。 */

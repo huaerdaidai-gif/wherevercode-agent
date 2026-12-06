@@ -148,37 +148,69 @@ struct RepoAuthorizationView: View {
 /// the same repo authorization blocks as the 仓库授权 page.
 struct ConnectionManagementView: View {
     @ObservedObject private var appState: AppState
+    @State private var showPairing = false
+    @State private var showLocalUse = false
 
     init(appState: AppState) {
         self.appState = appState
     }
 
+    private var isConnectedConfigured: Bool {
+        !appState.settings.platformBaseURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && appState.hasToken
+    }
+
+    private var repoSummary: String {
+        let gh = KeychainStore(service: "wherevercode.agent", account: "github-token").hasToken
+        let gl = KeychainStore(service: "wherevercode.agent", account: "gitlab-token").hasToken
+        let gt = KeychainStore(service: "wherevercode.agent", account: "gitee-token").hasToken
+        return "GitHub \(gh ? "已配" : "未配") · GitLab \(gl ? "已配" : "未配") · Gitee \(gt ? "已配" : "未配")"
+    }
+
     var body: some View {
         Form {
             Section {
-                LabeledContent("平台地址", value: platformAddressText)
-                LabeledContent("地址状态", value: platformAddressStateText)
-                LabeledContent("平台状态", value: appState.hasToken ? "平台已配置（凭证已存本机）" : "平台未配置（本地优先）")
-                LabeledContent("连接状态", value: appState.connectionStatus.displayText)
-                LabeledContent("凭证状态", value: appState.hasToken ? "已保存" : "未保存")
+                let summary = appState.connectionSummary
+                Text(summary.whereLine)
+                Text(summary.reachLine)
+                Text(summary.credentialLine)
+                if !isConnectedConfigured {
+                    Button("扫码连接已有平台") { showPairing = true }
+                        .buttonStyle(.borderedProminent)
+                    Button("在本机使用") { showLocalUse = true }
+                        .buttonStyle(.bordered)
+                } else {
+                    Button("重新检查连接") {
+                        Task { await appState.refreshConnectionStatus() }
+                    }
+                    LabeledContent("当前频道", value: appState.settings.channelID.isEmpty ? "未选择频道" : appState.settings.channelID)
+                }
+            } header: { Text("连接平台").textCase(nil) }
+            Section {
+                Text(repoSummary)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                NavigationLink {
+                    RepoAuthorizationView()
+                } label: { Text("仓库授权") }
+            } header: { Text("代码仓授权").textCase(nil) }
+            Section {
                 NavigationLink {
                     SettingsView(appState: appState)
-                } label: {
-                    Text("平台连接与令牌签发")
+                } label: { Text("手动地址、凭证与令牌签发") }
+                if let mcpRoute = FlagshipRoutes.route(for: "mcp") {
+                    NavigationLink {
+                        FlagshipRouteDestinationView(route: mcpRoute, appState: appState, chatModel: appState.chat, capabilities: AppFlagshipCapabilities(appState: appState), onNavigateRoute: { _ in })
+                    } label: { Text("MCP 工具") }
                 }
-            } header: { Text("平台连接状态").textCase(nil) }
-            RepoAuthorizationSections()
+            } header: { Text("高级设置").textCase(nil) }
         }
         .navigationTitle("连接管理")
-    }
-
-    private var platformAddressText: String {
-        let address = appState.settings.platformBaseURLString
-        return address.isEmpty ? "未配置" : address
-    }
-
-    private var platformAddressStateText: String {
-        appState.settings.platformBaseURLString.isEmpty ? "未配置" : "已配置"
+        .sheet(isPresented: $showPairing) {
+            NavigationStack { PairingScanView(appState: appState) }
+        }
+        .sheet(isPresented: $showLocalUse) {
+            NavigationStack { LocalUseInfoView() }
+        }
     }
 }
 
