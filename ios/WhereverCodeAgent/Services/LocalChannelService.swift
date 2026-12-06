@@ -486,6 +486,10 @@ public final class LocalChannelService {
             return try reactMessage(args, callerId: callerId)
         case "agent_channel_readers":
             return try channelReaders(args, callerId: callerId)
+        case "supervision_card":
+            return try supervisionCard(args)
+        case "supervision_snapshot":
+            return supervisionSnapshot(args)
         default:
             throw LocalServiceError("本地平台没有这个工具：\(tool)")
         }
@@ -1370,6 +1374,324 @@ public final class LocalChannelService {
         let range = NSRange(key.startIndex..<key.endIndex, in: key)
         guard let match = effectKeyRegex.firstMatch(in: key, range: range) else { return false }
         return match.range.location == 0 && match.range.length == range.length
+    }
+
+    // ---- 本地模式监督快照与席位卡片（与安卓及 server/v5 同结构同口径） ----
+
+    public static let supervisionStallSeconds: Double = 900.0
+    public static let supervisionLeaseExpiringSeconds: Double = 600.0
+    private static let supervisionPageCap: Int = 200
+
+    private func supervisionCard(_ args: [String: Any]) throws -> [String: Any] {
+        if !args.isEmpty {
+            let keys = args.keys.sorted().joined(separator: ", ")
+            throw LocalServiceError("supervision_card 不接受参数：[\(keys)]")
+        }
+        return buildLocalSupervisionCards(projectId: nil, now: clock())
+    }
+
+    private func supervisionSnapshot(_ args: [String: Any]) -> [String: Any] {
+        let now = clock()
+        let rawProject = (args["project_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let projectId = (rawProject?.isEmpty == false) ? rawProject : nil
+        let afterSeq: Int64 = {
+            if let num = args["after_seq"] as? NSNumber { return max(0, num.int64Value) }
+            return 0
+        }()
+        let limit: Int = {
+            if let num = args["limit"] as? NSNumber {
+                return max(1, min(num.intValue, Self.supervisionPageCap))
+            }
+            return 100
+        }()
+        let taskOffset: Int = {
+            if let num = args["task_offset"] as? NSNumber { return max(0, num.intValue) }
+            return 0
+        }()
+
+        let store = taskDispatch.store
+        let visibleTasks = store.orderedTasks
+            .filter { $0.deletedAt == nil && (projectId == nil || $0.projectId == projectId) }
+            .sorted { lhs, rhs in
+                if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+                return lhs.taskId < rhs.taskId
+            }
+        let pagedTasks = Array(visibleTasks.dropFirst(taskOffset).prefix(Self.supervisionPageCap))
+        let tasksMore = visibleTasks.count > taskOffset + pagedTasks.count
+
+        let visibleTaskIds = Set(visibleTasks.map { $0.taskId })
+        let matchedEvents = Array(
+            store.events
+                .filter { $0.seq > afterSeq && (projectId == nil || visibleTaskIds.contains($0.taskId)) }
+                .prefix(limit)
+        )
+        let nextAfterSeq = matchedEvents.last?.seq ?? afterSeq
+
+        let cardEnvelope = buildLocalSupervisionCards(projectId: projectId, now: now)
+        let roster = collectSupervisionRoster(visibleTasks: visibleTasks)
+        let presenceMap = collectLocalLastActionAt()
+
+        func opt(_ value: Any?) -> Any { value ?? NSNull() }
+        let quotas: [[String: Any]] = roster.map { aid, _ in
+            var entry: [String: Any] = [
+                "agent_id": aid,
+                "quota": "unknown",
+                "last_action_at": opt(presenceMap[aid]),
+                "last_tool": NSNull(),
+            ]
+            if let report = store.statusReports[aid] {
+                entry["last_report"] = [
+                    "quota_text": opt(report.quotaText),
+                    "quota_reset_at": opt(report.quotaResetAt),
+                    "reported_at": report.reportedAt,
+                ]
+            } else {
+                entry["last_report"] = NSNull()
+            }
+            return entry
+        }
+
+        let tasksPayload = pagedTasks.map { TaskDispatchStore.taskToObject($0) }
+        let eventsPayload: [[String: Any]] = matchedEvents.map { ev in
+            [
+                "seq": ev.seq,
+                "task_id": ev.taskId,
+                "at": ev.at,
+                "who": opt(ev.who),
+                "kind": ev.kind,
+                "text": ev.text,
+            ]
+        }
+
+        return [
+            "authorized": true,
+            "source": "local",
+            "as_of": now,
+            "tasks": tasksPayload,
+            "tasks_more": tasksMore,
+            "events": eventsPayload,
+            "next_after_seq": nextAfterSeq,
+            "instances": [] as [[String: Any]],
+            "claims": [] as [[String: Any]],
+            "quotas": quotas,
+            "cards": cardEnvelope["cards"] ?? ([] as [[String: Any]]),
+            "summary": cardEnvelope["summary"] ?? ([:] as [String: Any]),
+            "device_groups": [] as [[String: Any]],
+            "seat_count": cardEnvelope["seat_count"] ?? 0,
+            "stall_after_seconds": Self.supervisionStallSeconds,
+            "lease_expiring_within_seconds": Self.supervisionLeaseExpiringSeconds,
+        ]
+    }
+
+    private func buildLocalSupervisionCards(projectId: String?, now: Double) -> [String: Any] {
+        let store = taskDispatch.store
+        let visibleTasks = store.orderedTasks.filter {
+            $0.deletedAt == nil && (projectId == nil || $0.projectId == projectId)
+        }
+        let roster = collectSupervisionRoster(visibleTasks: visibleTasks)
+        let presenceMap = collectLocalLastActionAt()
+
+        var claimedEventAt: [String: Double] = [:]
+        var progressEventAt: [String: Double] = [:]
+        for ev in store.events {
+            if ev.kind == "claimed" {
+                if let prev = claimedEventAt[ev.taskId] {
+                    if ev.at > prev { claimedEventAt[ev.taskId] = ev.at }
+                } else {
+                    claimedEventAt[ev.taskId] = ev.at
+                }
+            } else if ev.kind == "progress" {
+                if let prev = progressEventAt[ev.taskId] {
+                    if ev.at > prev { progressEventAt[ev.taskId] = ev.at }
+                } else {
+                    progressEventAt[ev.taskId] = ev.at
+                }
+            }
+        }
+
+        var queuedBySeat: [String: Int] = [:]
+        var claimedBySeat: [String: (Double, String, TaskRecord)] = [:]
+        var waitingBySeat: [String: (Double, String, TaskRecord)] = [:]
+
+        var workingTasks = 0
+        var reviewingTasks = 0
+        var needsDecisionTasks = 0
+        var queuedTasks = 0
+
+        for task in visibleTasks {
+            switch task.state {
+            case TaskDispatchSpec.claimed:
+                workingTasks += 1
+                let seatId = (task.claimedById?.isEmpty == false ? task.claimedById! : task.assigneeId)
+                let claimedAt = claimedEventAt[task.taskId] ?? task.updatedAt
+                if let prev = claimedBySeat[seatId] {
+                    if claimedAt > prev.0 || (claimedAt == prev.0 && task.taskId > prev.1) {
+                        claimedBySeat[seatId] = (claimedAt, task.taskId, task)
+                    }
+                } else {
+                    claimedBySeat[seatId] = (claimedAt, task.taskId, task)
+                }
+            case TaskDispatchSpec.queued:
+                queuedTasks += 1
+                queuedBySeat[task.assigneeId] = (queuedBySeat[task.assigneeId] ?? 0) + 1
+            case TaskDispatchSpec.reviewing:
+                reviewingTasks += 1
+                if let prev = waitingBySeat[task.assigneeId] {
+                    if task.updatedAt > prev.0 || (task.updatedAt == prev.0 && task.taskId > prev.1) {
+                        waitingBySeat[task.assigneeId] = (task.updatedAt, task.taskId, task)
+                    }
+                } else {
+                    waitingBySeat[task.assigneeId] = (task.updatedAt, task.taskId, task)
+                }
+            case TaskDispatchSpec.needsDecision:
+                needsDecisionTasks += 1
+                if let prev = waitingBySeat[task.assigneeId] {
+                    if task.updatedAt > prev.0 || (task.updatedAt == prev.0 && task.taskId > prev.1) {
+                        waitingBySeat[task.assigneeId] = (task.updatedAt, task.taskId, task)
+                    }
+                } else {
+                    waitingBySeat[task.assigneeId] = (task.updatedAt, task.taskId, task)
+                }
+            default:
+                break
+            }
+        }
+
+        func opt(_ value: Any?) -> Any { value ?? NSNull() }
+        var cards: [[String: Any]] = []
+        var stalledSeats = 0
+
+        for (seatId, seatName) in roster {
+            let pickedTask = claimedBySeat[seatId]?.2 ?? waitingBySeat[seatId]?.2
+
+            var stalled = false
+            var secondsSinceProgress: Double? = nil
+            var leaseExpiring = false
+            var currentTaskDict: [String: Any]? = nil
+
+            if let task = pickedTask {
+                let isClaimed = task.state == TaskDispatchSpec.claimed
+                let claimedAt = isClaimed ? (claimedEventAt[task.taskId] ?? task.updatedAt) : claimedEventAt[task.taskId]
+                let lastProgressAt = progressEventAt[task.taskId]
+                if isClaimed {
+                    if let anchor = lastProgressAt ?? claimedAt {
+                        let elapsed = max(0.0, now - anchor)
+                        secondsSinceProgress = elapsed
+                        stalled = elapsed > Self.supervisionStallSeconds
+                    }
+                    if let leaseUntil = task.leaseUntil {
+                        let remaining = leaseUntil - now
+                        leaseExpiring = remaining > 0.0 && remaining < Self.supervisionLeaseExpiringSeconds
+                    }
+                }
+                if stalled { stalledSeats += 1 }
+
+                var taskPayload: [String: Any] = [
+                    "task_id": task.taskId,
+                    "title": task.title,
+                    "state": task.state,
+                    "claimed_at": opt(claimedAt),
+                    "lease_expires_at": opt(task.leaseUntil),
+                    "last_progress_at": opt(lastProgressAt),
+                    "version": task.version,
+                    "updated_at": task.updatedAt,
+                    "assignee_id": task.assigneeId,
+                    "assignee_name": task.assigneeName,
+                ]
+                if let decisionReason = task.decisionReason { taskPayload["decision_reason"] = decisionReason }
+                if let channelId = task.channelId { taskPayload["channel_id"] = channelId }
+                currentTaskDict = taskPayload
+            }
+
+            cards.append([
+                "agent_id": seatId,
+                "name": seatName,
+                "presence": [
+                    "last_action_at": opt(presenceMap[seatId]),
+                    "instances": [] as [[String: Any]],
+                ],
+                "current_task": opt(currentTaskDict),
+                "queued_count": queuedBySeat[seatId] ?? 0,
+                "stalled": stalled,
+                "seconds_since_progress": opt(secondsSinceProgress),
+                "lease_expiring": leaseExpiring,
+            ])
+        }
+
+        let summary: [String: Any] = [
+            "total_seats": roster.count,
+            "working_tasks": workingTasks,
+            "reviewing_tasks": reviewingTasks,
+            "needs_decision_tasks": needsDecisionTasks,
+            "queued_tasks": queuedTasks,
+            "stalled_seats": stalledSeats,
+        ]
+
+        return [
+            "as_of": now,
+            "bound": "local_seats",
+            "source": "local",
+            "seat_count": roster.count,
+            "stall_after_seconds": Self.supervisionStallSeconds,
+            "lease_expiring_within_seconds": Self.supervisionLeaseExpiringSeconds,
+            "cards": cards,
+            "summary": summary,
+            "device_groups": [] as [[String: Any]],
+        ]
+    }
+
+    private func collectSupervisionRoster(visibleTasks: [TaskRecord]) -> [(String, String)] {
+        var order: [String] = []
+        var names: [String: String] = [:]
+        for id in agentOrder {
+            guard let agent = agents[id], !agent.id.isEmpty else { continue }
+            if names[agent.id] == nil { order.append(agent.id) }
+            let displayName = agent.id == LocalPlatform.appAgentID
+                ? LocalPlatform.appAgentName
+                : (agent.name.isEmpty ? agent.id : agent.name)
+            names[agent.id] = displayName
+        }
+        for task in visibleTasks {
+            if !task.assigneeId.isEmpty && names[task.assigneeId] == nil {
+                order.append(task.assigneeId)
+                names[task.assigneeId] = task.assigneeName.isEmpty ? task.assigneeId : task.assigneeName
+            }
+            if let claimedId = task.claimedById, !claimedId.isEmpty, names[claimedId] == nil {
+                order.append(claimedId)
+                let cname = task.claimedByName ?? ""
+                names[claimedId] = cname.isEmpty ? claimedId : cname
+            }
+        }
+        return order.map { ($0, names[$0] ?? $0) }
+    }
+
+    private func collectLocalLastActionAt() -> [String: Double] {
+        var lastAt: [String: Double] = [:]
+        for ev in taskDispatch.store.events {
+            guard let who = ev.who, !who.isEmpty else { continue }
+            if let prev = lastAt[who] {
+                if ev.at > prev { lastAt[who] = ev.at }
+            } else {
+                lastAt[who] = ev.at
+            }
+        }
+        for (aid, report) in taskDispatch.store.statusReports {
+            if let prev = lastAt[aid] {
+                if report.reportedAt > prev { lastAt[aid] = report.reportedAt }
+            } else {
+                lastAt[aid] = report.reportedAt
+            }
+        }
+        for msgList in messages.values {
+            for msg in msgList {
+                if let prev = lastAt[msg.agentId] {
+                    if msg.createdAt > prev { lastAt[msg.agentId] = msg.createdAt }
+                } else {
+                    lastAt[msg.agentId] = msg.createdAt
+                }
+            }
+        }
+        return lastAt
     }
 
     /// @所有人 检测（与服务端同规则：先剥代码段，大小写敏感）。

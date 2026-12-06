@@ -395,6 +395,8 @@ class LocalChannelService(
             "agent_channel_pin" -> pinMessage(args, callerId)
             "agent_channel_react" -> reactMessage(args, callerId)
             "agent_channel_readers" -> channelReaders(args, callerId)
+            "supervision_card" -> supervisionCard(args)
+            "supervision_snapshot" -> supervisionSnapshot(args)
             else -> throw LocalServiceException("本地平台没有这个工具：$tool")
         }
     }
@@ -1203,10 +1205,309 @@ class LocalChannelService(
         }
     }
 
+    // ---- 本地模式监督快照与席位卡片（与 server/v5 同结构同口径） ------------
+
+    /**
+     * 只读席位监督卡（与平台 `supervision_card` 同结构）：
+     * 以本地任务库 [taskDispatch.store] 为数据源；不改任务状态、不清理租约；
+     * 本地无远程实例注册表与在线探针，对应字段如实置空/空数组，不编造在线。
+     */
+    private fun supervisionCard(args: JSONObject): JSONObject {
+        val unknownKeys = args.keys().asSequence().toList()
+        if (unknownKeys.isNotEmpty()) {
+            throw LocalServiceException("supervision_card 不接受参数：$unknownKeys")
+        }
+        return buildLocalSupervisionCards(projectId = null, now = clock())
+    }
+
+    /**
+     * 只读监督全量快照（与平台 `supervision_snapshot` 同结构，附 cards/summary）：
+     * 显式标注 `source = "local"`，本地无对应概念的 `instances` / `claims` 如实返回空数组。
+     */
+    private fun supervisionSnapshot(args: JSONObject): JSONObject {
+        val now = clock()
+        val projectId = args.optString("project_id", "").takeIf { args.has("project_id") && !args.isNull("project_id") && it.isNotBlank() }
+        val afterSeq = if (args.has("after_seq") && !args.isNull("after_seq")) args.optLong("after_seq", 0L).coerceAtLeast(0L) else 0L
+        val rawLimit = if (args.has("limit") && !args.isNull("limit")) args.optInt("limit", 100) else 100
+        val limit = rawLimit.coerceIn(1, SUPERVISION_PAGE_CAP)
+        val taskOffset = if (args.has("task_offset") && !args.isNull("task_offset")) args.optInt("task_offset", 0).coerceAtLeast(0) else 0
+
+        val store = taskDispatch.store
+        val visibleTasks = store.tasks.values
+            .filter { it.deletedAt == null && (projectId == null || it.projectId == projectId) }
+            .sortedWith(compareByDescending<TaskRecord> { it.updatedAt }.thenBy { it.taskId })
+        val pagedTasks = visibleTasks.drop(taskOffset).take(SUPERVISION_PAGE_CAP)
+        val tasksMore = visibleTasks.size > taskOffset + pagedTasks.size
+
+        val visibleTaskIds = visibleTasks.map { it.taskId }.toSet()
+        val matchedEvents = store.events
+            .filter { it.seq > afterSeq && (projectId == null || it.taskId in visibleTaskIds) }
+            .take(limit)
+        val nextAfterSeq = matchedEvents.lastOrNull()?.seq ?: afterSeq
+
+        val cardEnvelope = buildLocalSupervisionCards(projectId = projectId, now = now)
+        val seatRoster = collectSupervisionRoster(visibleTasks)
+        val presenceMap = collectLocalLastActionAt()
+
+        val quotasJson = JSONArray()
+        for ((aid, _) in seatRoster) {
+            val report = store.statusReports[aid]
+            quotasJson.put(JSONObject().apply {
+                put("agent_id", aid)
+                put("quota", "unknown")
+                if (report != null) {
+                    put("last_report", JSONObject().apply {
+                        put("quota_text", report.quotaText ?: JSONObject.NULL)
+                        put("quota_reset_at", report.quotaResetAt ?: JSONObject.NULL)
+                        put("reported_at", report.reportedAt)
+                    })
+                } else {
+                    put("last_report", JSONObject.NULL)
+                }
+                put("last_action_at", presenceMap[aid] ?: JSONObject.NULL)
+                put("last_tool", JSONObject.NULL)
+            })
+        }
+
+        val tasksJson = JSONArray()
+        for (task in pagedTasks) {
+            tasksJson.put(TaskDispatchStore.taskToJson(task))
+        }
+        val eventsJson = JSONArray()
+        for (ev in matchedEvents) {
+            eventsJson.put(JSONObject().apply {
+                put("seq", ev.seq)
+                put("task_id", ev.taskId)
+                put("at", ev.at)
+                put("who", ev.who ?: JSONObject.NULL)
+                put("kind", ev.kind)
+                put("text", ev.text)
+            })
+        }
+
+        return JSONObject().apply {
+            put("authorized", true)
+            put("source", "local")
+            put("as_of", now)
+            put("tasks", tasksJson)
+            put("tasks_more", tasksMore)
+            put("events", eventsJson)
+            put("next_after_seq", nextAfterSeq)
+            put("instances", JSONArray())
+            put("claims", JSONArray())
+            put("quotas", quotasJson)
+            put("cards", cardEnvelope.getJSONArray("cards"))
+            put("summary", cardEnvelope.getJSONObject("summary"))
+            put("device_groups", JSONArray())
+            put("seat_count", cardEnvelope.getInt("seat_count"))
+            put("stall_after_seconds", SUPERVISION_STALL_SECONDS)
+            put("lease_expiring_within_seconds", SUPERVISION_LEASE_EXPIRING_SECONDS)
+        }
+    }
+
+    private fun buildLocalSupervisionCards(projectId: String?, now: Double): JSONObject {
+        val store = taskDispatch.store
+        val visibleTasks = store.tasks.values.filter {
+            it.deletedAt == null && (projectId == null || it.projectId == projectId)
+        }
+        val roster = collectSupervisionRoster(visibleTasks)
+        val presenceMap = collectLocalLastActionAt()
+
+        // 最新 claimed / progress 事件时间戳（按 task_id 聚合）
+        val claimedEventAt = HashMap<String, Double>()
+        val progressEventAt = HashMap<String, Double>()
+        for (ev in store.events) {
+            when (ev.kind) {
+                "claimed" -> {
+                    val prev = claimedEventAt[ev.taskId]
+                    if (prev == null || ev.at > prev) claimedEventAt[ev.taskId] = ev.at
+                }
+                "progress" -> {
+                    val prev = progressEventAt[ev.taskId]
+                    if (prev == null || ev.at > prev) progressEventAt[ev.taskId] = ev.at
+                }
+            }
+        }
+
+        val queuedBySeat = HashMap<String, Int>()
+        val claimedBySeat = HashMap<String, Pair<Pair<Double, String>, TaskRecord>>()
+        val waitingBySeat = HashMap<String, Pair<Pair<Double, String>, TaskRecord>>()
+
+        var workingTasks = 0
+        var reviewingTasks = 0
+        var needsDecisionTasks = 0
+        var queuedTasks = 0
+
+        for (task in visibleTasks) {
+            when (task.state) {
+                TaskDispatchSpec.CLAIMED -> {
+                    workingTasks += 1
+                    val seatId = task.claimedById?.takeIf { it.isNotBlank() } ?: task.assigneeId
+                    val claimedAt = claimedEventAt[task.taskId] ?: task.updatedAt
+                    val rank = claimedAt to task.taskId
+                    val prev = claimedBySeat[seatId]
+                    if (prev == null || rank.first > prev.first.first || (rank.first == prev.first.first && rank.second > prev.first.second)) {
+                        claimedBySeat[seatId] = rank to task
+                    }
+                }
+                TaskDispatchSpec.QUEUED -> {
+                    queuedTasks += 1
+                    queuedBySeat[task.assigneeId] = (queuedBySeat[task.assigneeId] ?: 0) + 1
+                }
+                TaskDispatchSpec.REVIEWING -> {
+                    reviewingTasks += 1
+                    val rank = task.updatedAt to task.taskId
+                    val prev = waitingBySeat[task.assigneeId]
+                    if (prev == null || rank.first > prev.first.first || (rank.first == prev.first.first && rank.second > prev.first.second)) {
+                        waitingBySeat[task.assigneeId] = rank to task
+                    }
+                }
+                TaskDispatchSpec.NEEDS_DECISION -> {
+                    needsDecisionTasks += 1
+                    val rank = task.updatedAt to task.taskId
+                    val prev = waitingBySeat[task.assigneeId]
+                    if (prev == null || rank.first > prev.first.first || (rank.first == prev.first.first && rank.second > prev.first.second)) {
+                        waitingBySeat[task.assigneeId] = rank to task
+                    }
+                }
+            }
+        }
+
+        val cardsJson = JSONArray()
+        var stalledSeats = 0
+
+        for ((seatId, seatName) in roster) {
+            val pickedClaimed = claimedBySeat[seatId]?.second
+            val pickedTask = pickedClaimed ?: waitingBySeat[seatId]?.second
+
+            var stalled = false
+            var secondsSinceProgress: Double? = null
+            var leaseExpiring = false
+            var currentTaskJson: JSONObject? = null
+
+            if (pickedTask != null) {
+                val isClaimed = pickedTask.state == TaskDispatchSpec.CLAIMED
+                val claimedAt = if (isClaimed) (claimedEventAt[pickedTask.taskId] ?: pickedTask.updatedAt) else claimedEventAt[pickedTask.taskId]
+                val lastProgressAt = progressEventAt[pickedTask.taskId]
+                if (isClaimed) {
+                    val anchor = lastProgressAt ?: claimedAt
+                    if (anchor != null) {
+                        val elapsed = maxOf(0.0, now - anchor)
+                        secondsSinceProgress = elapsed
+                        stalled = elapsed > SUPERVISION_STALL_SECONDS
+                    }
+                    val leaseUntil = pickedTask.leaseUntil
+                    if (leaseUntil != null) {
+                        val remaining = leaseUntil - now
+                        leaseExpiring = remaining > 0.0 && remaining < SUPERVISION_LEASE_EXPIRING_SECONDS
+                    }
+                }
+                if (stalled) stalledSeats += 1
+
+                currentTaskJson = JSONObject().apply {
+                    put("task_id", pickedTask.taskId)
+                    put("title", pickedTask.title)
+                    put("state", pickedTask.state)
+                    put("claimed_at", claimedAt ?: JSONObject.NULL)
+                    put("lease_expires_at", pickedTask.leaseUntil ?: JSONObject.NULL)
+                    put("last_progress_at", lastProgressAt ?: JSONObject.NULL)
+                    put("version", pickedTask.version)
+                    put("updated_at", pickedTask.updatedAt)
+                    if (pickedTask.decisionReason != null) put("decision_reason", pickedTask.decisionReason)
+                    if (pickedTask.channelId != null) put("channel_id", pickedTask.channelId)
+                    put("assignee_id", pickedTask.assigneeId)
+                    put("assignee_name", pickedTask.assigneeName)
+                }
+            }
+
+            cardsJson.put(JSONObject().apply {
+                put("agent_id", seatId)
+                put("name", seatName)
+                put("presence", JSONObject().apply {
+                    put("last_action_at", presenceMap[seatId] ?: JSONObject.NULL)
+                    put("instances", JSONArray())
+                })
+                put("current_task", currentTaskJson ?: JSONObject.NULL)
+                put("queued_count", queuedBySeat[seatId] ?: 0)
+                put("stalled", stalled)
+                put("seconds_since_progress", secondsSinceProgress ?: JSONObject.NULL)
+                put("lease_expiring", leaseExpiring)
+            })
+        }
+
+        val summaryJson = JSONObject().apply {
+            put("total_seats", roster.size)
+            put("working_tasks", workingTasks)
+            put("reviewing_tasks", reviewingTasks)
+            put("needs_decision_tasks", needsDecisionTasks)
+            put("queued_tasks", queuedTasks)
+            put("stalled_seats", stalledSeats)
+        }
+
+        return JSONObject().apply {
+            put("as_of", now)
+            put("bound", "local_seats")
+            put("source", "local")
+            put("seat_count", roster.size)
+            put("stall_after_seconds", SUPERVISION_STALL_SECONDS)
+            put("lease_expiring_within_seconds", SUPERVISION_LEASE_EXPIRING_SECONDS)
+            put("cards", cardsJson)
+            put("summary", summaryJson)
+            put("device_groups", JSONArray())
+        }
+    }
+
+    private fun collectSupervisionRoster(visibleTasks: List<TaskRecord>): List<Pair<String, String>> {
+        val roster = LinkedHashMap<String, String>()
+        for (agent in agents.values) {
+            if (agent.id.isNotBlank()) {
+                val displayName = if (agent.id == LocalPlatform.APP_AGENT_ID) {
+                    LocalPlatform.APP_AGENT_NAME
+                } else {
+                    agent.name.ifBlank { agent.id }
+                }
+                roster[agent.id] = displayName
+            }
+        }
+        for (task in visibleTasks) {
+            if (task.assigneeId.isNotBlank() && !roster.containsKey(task.assigneeId)) {
+                roster[task.assigneeId] = task.assigneeName.ifBlank { task.assigneeId }
+            }
+            val claimedId = task.claimedById
+            if (!claimedId.isNullOrBlank() && !roster.containsKey(claimedId)) {
+                roster[claimedId] = task.claimedByName?.ifBlank { claimedId } ?: claimedId
+            }
+        }
+        return roster.entries.map { it.key to it.value }
+    }
+
+    private fun collectLocalLastActionAt(): Map<String, Double> {
+        val lastAt = HashMap<String, Double>()
+        for (ev in taskDispatch.store.events) {
+            val who = ev.who?.takeIf { it.isNotBlank() } ?: continue
+            val prev = lastAt[who]
+            if (prev == null || ev.at > prev) lastAt[who] = ev.at
+        }
+        for ((aid, report) in taskDispatch.store.statusReports) {
+            val prev = lastAt[aid]
+            if (prev == null || report.reportedAt > prev) lastAt[aid] = report.reportedAt
+        }
+        for (msgList in messages.values) {
+            for (msg in msgList) {
+                val prev = lastAt[msg.agentId]
+                if (prev == null || msg.createdAt > prev) lastAt[msg.agentId] = msg.createdAt
+            }
+        }
+        return lastAt
+    }
+
     companion object {
         const val DEFAULT_CHANNEL_NAME: String = "本地频道"
         const val MAX_POST_CHARS: Int = 4000
         const val WEBHOOK_PATH_PREFIX: String = "/api/open/v1/channel-webhooks/"
+        const val SUPERVISION_STALL_SECONDS: Double = 900.0
+        const val SUPERVISION_LEASE_EXPIRING_SECONDS: Double = 600.0
+        private const val SUPERVISION_PAGE_CAP: Int = 200
 
         private val ROLES = setOf("owner", "coordinator", "member")
         private val PRIVILEGED_ROLES = setOf("owner", "coordinator")

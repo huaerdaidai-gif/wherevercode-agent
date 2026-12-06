@@ -525,6 +525,38 @@ public struct SupervisorSummary: Equatable, Sendable {
     public static let empty = SupervisorSummary(
         totalSeats: 0, workingTasks: 0, reviewingTasks: 0,
         needsDecisionTasks: 0, queuedTasks: 0, stalledSeats: 0)
+
+    public static func from(dict: [String: Any]) -> SupervisorSummary? {
+        guard let obj = SupervisorJson.object(dict, keys: ["summary"]) else { return nil }
+        return SupervisorSummary(
+            totalSeats: SupervisorJson.int(obj, keys: ["total_seats"]),
+            workingTasks: SupervisorJson.int(obj, keys: ["working_tasks"]),
+            reviewingTasks: SupervisorJson.int(obj, keys: ["reviewing_tasks"]),
+            needsDecisionTasks: SupervisorJson.int(obj, keys: ["needs_decision_tasks"]),
+            queuedTasks: SupervisorJson.int(obj, keys: ["queued_tasks"]),
+            stalledSeats: SupervisorJson.int(obj, keys: ["stalled_seats"])
+        )
+    }
+}
+
+/// 监督数据源模式：如实区分平台连接（云端/自托管/局域网平台）与纯本地模式。
+public enum SupervisorSourceMode: String, Equatable, Sendable {
+    case platform
+    case local
+
+    public var label: String {
+        switch self {
+        case .platform: return "平台连接"
+        case .local: return "本地模式 · 仅本机任务库（未连平台）"
+        }
+    }
+
+    public static func from(dict: [String: Any], fallbackLocal: Bool = false) -> SupervisorSourceMode {
+        if let source = SupervisorJson.string(dict, keys: ["source"])?.lowercased() {
+            return source == "local" ? .local : .platform
+        }
+        return fallbackLocal ? .local : .platform
+    }
 }
 
 /// provider 一次取回的完整快照。
@@ -532,11 +564,18 @@ public struct SupervisorSnapshot: Equatable, Sendable {
     public let seats: [SupervisorSeat]
     public let summary: SupervisorSummary
     public let deviceGroups: [SupervisorDeviceGroup]
+    public let sourceMode: SupervisorSourceMode
 
-    public init(seats: [SupervisorSeat], summary: SupervisorSummary, deviceGroups: [SupervisorDeviceGroup] = []) {
+    public init(
+        seats: [SupervisorSeat],
+        summary: SupervisorSummary,
+        deviceGroups: [SupervisorDeviceGroup] = [],
+        sourceMode: SupervisorSourceMode = .platform
+    ) {
         self.seats = seats
         self.summary = summary
         self.deviceGroups = deviceGroups
+        self.sourceMode = sourceMode
     }
 }
 

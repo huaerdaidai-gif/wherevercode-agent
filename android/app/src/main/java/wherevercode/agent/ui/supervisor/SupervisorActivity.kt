@@ -8,10 +8,12 @@ import wherevercode.agent.core.agent.PlatformAgent
 import wherevercode.agent.core.agent.PlatformAgentCredentialStore
 import wherevercode.agent.core.agent.PlatformChannelMcpTransport
 import wherevercode.agent.core.agent.PlatformConnectionStore
+import wherevercode.agent.core.platform.LocalPlatform
 
 /**
  * 席位监督看板宿主（控制页「监督」卡进入）。
- * 取数走 [PlatformSupervisorProvider]：频道名册 + list_tasks 组合，
+ * 取数走 [PlatformSupervisorProvider]：有远程平台凭证时连云端/自托管/局域网平台，
+ * 纯本地模式（未配平台凭证或指向本机伪主机）自动走内嵌 [LocalPlatform]，
  * 凭证只从本机凭证库现取，不落日志、不进代码。
  */
 class SupervisorActivity : ComponentActivity() {
@@ -20,7 +22,8 @@ class SupervisorActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         val credentialStore = PlatformAgentCredentialStore.create(applicationContext)
-        val host = try {
+        val savedToken = credentialStore.loadPlatformToken()?.takeIf { it.isNotBlank() }
+        val configuredHost = try {
             PlatformConnectionStore(applicationContext).platformHost(
                 firstPlatformAgentHost = null,
                 buildDefaultHost = PlatformAgent.DEFAULT_PLATFORM_HOST,
@@ -28,11 +31,23 @@ class SupervisorActivity : ComponentActivity() {
         } catch (e: Exception) {
             PlatformAgent.DEFAULT_PLATFORM_HOST
         }
-        val transport = PlatformChannelMcpTransport(
-            tokenProvider = { credentialStore.loadPlatformToken() },
-            endpoint = PlatformAgent.mcpEndpoint(host),
+        val useLocal = savedToken == null || LocalPlatform.isLocalHost(configuredHost)
+        val transport = if (useLocal) {
+            LocalPlatform.install(applicationContext)
+            PlatformChannelMcpTransport(
+                tokenProvider = { LocalPlatform.LOCAL_TOKEN },
+                endpoint = PlatformAgent.mcpEndpoint(LocalPlatform.LOCAL_HOST),
+            )
+        } else {
+            PlatformChannelMcpTransport(
+                tokenProvider = { credentialStore.loadPlatformToken() },
+                endpoint = PlatformAgent.mcpEndpoint(configuredHost),
+            )
+        }
+        val provider = PlatformSupervisorProvider(
+            transport = transport,
+            isLocalSource = useLocal,
         )
-        val provider = PlatformSupervisorProvider(transport)
 
         val composeView = ComposeView(this)
         composeView.setContent {
