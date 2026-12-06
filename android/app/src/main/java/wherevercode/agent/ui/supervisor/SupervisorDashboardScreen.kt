@@ -1,6 +1,7 @@
 package wherevercode.agent.ui.supervisor
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,6 +37,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -65,23 +70,6 @@ data class SupervisorUiState(
     val isLoading: Boolean = false,
 )
 
-/** 看板筛选：全部 / 异常（停摆+租约将尽）/ 执行中 / 等待（待审+待决+排队）。 */
-enum class SupervisorFilter(val label: String) {
-    ALL("全部"),
-    ABNORMAL("异常"),
-    WORKING("执行中"),
-    WAITING("等待");
-
-    fun includes(state: SupervisorSeatState): Boolean = when (this) {
-        ALL -> true
-        ABNORMAL -> state.isAbnormal
-        WORKING -> state == SupervisorSeatState.WORKING || state == SupervisorSeatState.LEASE_EXPIRING
-        WAITING -> state == SupervisorSeatState.REVIEWING ||
-            state == SupervisorSeatState.NEEDS_DECISION ||
-            state == SupervisorSeatState.QUEUED
-    }
-}
-
 /** 状态语义色（与 iOS 同一套）。 */
 fun SupervisorSeatState.color(): Color = when (this) {
     SupervisorSeatState.STALLED -> Color(0xFFD93025)
@@ -95,6 +83,8 @@ fun SupervisorSeatState.color(): Color = when (this) {
 
 private val TextSecondary = Color(0xFF6B6B6B)
 private val TrackColor = Color(0xFFEBE9E6)
+private val ChipSelectedBg = Color(0xFF292524)
+private val ChipBorder = Color(0xFFE0DDD9)
 
 /** 监督根界面：持有刷新节奏（30 秒）与列表/详情切换。 */
 @Composable
@@ -186,7 +176,11 @@ fun SupervisorDashboardScreen(
         Spacer(Modifier.height(12.dp))
 
         if (state.errorText == null && !state.isLoading || state.seats.isNotEmpty()) {
-            SupervisorSummaryView(summary = state.summary)
+            SupervisorSummaryView(
+                summary = state.summary,
+                selectedFilter = filter,
+                onSelectFilter = { filter = it },
+            )
             Spacer(Modifier.height(10.dp))
             FilterRow(filter = filter, onSelect = { filter = it })
             Spacer(Modifier.height(10.dp))
@@ -205,7 +199,7 @@ fun SupervisorDashboardScreen(
             state.errorText != null -> SupervisorErrorCard(state.errorText)
             state.seats.isEmpty() -> Text("暂无席位数据", color = TextSecondary)
             else -> {
-                val visible = sortedForBoard(state.seats.filter { filter.includes(it.displayState(now)) }, now)
+                val visible = filterSeatsForBoard(state.seats, filter, now)
                 if (visible.isEmpty()) {
                     Text("该筛选下暂无席位", color = TextSecondary)
                 } else {
@@ -222,38 +216,61 @@ fun SupervisorDashboardScreen(
 
 @Composable
 private fun FilterRow(filter: SupervisorFilter, onSelect: (SupervisorFilter) -> Unit) {
+    val shape = RoundedCornerShape(50)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        SupervisorFilter.values().forEach { option ->
-            val selected = option == filter
+        SupervisorFilter.chipFilters.forEach { option ->
+            val isSelected = option == filter
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(if (selected) Color(0xFF292524) else Color.White)
-                    .clickable { onSelect(option) }
+                    .clip(shape)
+                    .background(if (isSelected) ChipSelectedBg else Color.White)
+                    .border(1.dp, if (isSelected) ChipSelectedBg else ChipBorder, shape)
+                    .semantics { selected = isSelected }
+                    .clickable(role = Role.Button) { onSelect(option) }
                     .padding(horizontal = 12.dp, vertical = 6.dp),
             ) {
                 Text(
                     option.label,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (selected) Color.White else Color(0xFF292524),
+                    color = if (isSelected) Color.White else ChipSelectedBg,
                 )
             }
         }
     }
 }
 
+private fun SupervisorSummaryItem.accentColor(): Color = when (this) {
+    SupervisorSummaryItem.TOTAL_SEATS -> Color(0xFF202124)
+    SupervisorSummaryItem.WORKING -> SupervisorSeatState.WORKING.color()
+    SupervisorSummaryItem.REVIEWING -> SupervisorSeatState.REVIEWING.color()
+    SupervisorSummaryItem.NEEDS_DECISION -> SupervisorSeatState.NEEDS_DECISION.color()
+    SupervisorSummaryItem.QUEUED -> SupervisorSeatState.QUEUED.color()
+    SupervisorSummaryItem.STALLED -> SupervisorSeatState.STALLED.color()
+}
+
 @Composable
-private fun SupervisorSummaryView(summary: SupervisorSummary) {
+private fun SupervisorSummaryView(
+    summary: SupervisorSummary,
+    selectedFilter: SupervisorFilter,
+    onSelectFilter: (SupervisorFilter) -> Unit,
+) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(Modifier.fillMaxWidth()) {
-                SummaryStat("总席位", summary.totalSeats, Color(0xFF202124), Modifier.weight(1f))
-                SummaryStat("执行中", summary.workingTasks, SupervisorSeatState.WORKING.color(), Modifier.weight(1f))
-                SummaryStat("待审", summary.reviewingTasks, SupervisorSeatState.REVIEWING.color(), Modifier.weight(1f))
-                SummaryStat("待决", summary.needsDecisionTasks, SupervisorSeatState.NEEDS_DECISION.color(), Modifier.weight(1f))
-                SummaryStat("排队", summary.queuedTasks, SupervisorSeatState.QUEUED.color(), Modifier.weight(1f))
-                SummaryStat("停摆", summary.stalledSeats, SupervisorSeatState.STALLED.color(), Modifier.weight(1f))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                SupervisorSummaryItem.values().forEach { item ->
+                    SummaryStat(
+                        label = item.label,
+                        value = item.count(summary),
+                        color = item.accentColor(),
+                        isSelected = item.isSelected(selectedFilter),
+                        onClick = { onSelectFilter(item.targetFilter) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
             // 任务状态分段条（按任务数占比）。
             val parts = listOf(
@@ -287,10 +304,33 @@ private fun SupervisorSummaryView(summary: SupervisorSummary) {
 }
 
 @Composable
-private fun SummaryStat(label: String, value: Int, color: Color, modifier: Modifier = Modifier) {
-    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("$value", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = color)
-        Text(label, fontSize = 11.sp, color = TextSecondary)
+private fun SummaryStat(
+    label: String,
+    value: Int,
+    color: Color,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(10.dp)
+    val containerColor = if (isSelected) ChipSelectedBg else Color.White
+    val borderColor = if (isSelected) ChipSelectedBg else ChipBorder
+    val valueColor = if (isSelected) Color.White else color
+    val labelColor = if (isSelected) Color.White.copy(alpha = 0.85f) else TextSecondary
+    Column(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(shape)
+            .background(containerColor)
+            .border(1.dp, borderColor, shape)
+            .semantics { selected = isSelected }
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 2.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text("$value", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = valueColor, maxLines = 1)
+        Text(label, fontSize = 11.sp, color = labelColor, maxLines = 1)
     }
 }
 
