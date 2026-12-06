@@ -27,6 +27,7 @@ enum class SiteId(val wireId: String) {
     DEEPSEEK("deepseek"),
     QIANWEN("qianwen"),
     KIMI("kimi"),
+    TRAE("trae"),
     ;
 
     companion object {
@@ -271,6 +272,14 @@ interface WebSeatDriver {
     fun confirmScript(): String? = null
     fun extractLastScript(): String? = null
 
+    /** 新会话就绪判据（默认沿用 Claude 的 /new + 0 消息；不同站点可覆写）。 */
+    fun isNewConversationReady(probe: WebSeatSession.Probe): Boolean =
+        probe.path == "/new" && probe.messageCount == 0
+
+    /** 发送后会话 URL 路径变化判据（默认沿用 Claude 的 /chat/；不同站点可覆写）。 */
+    fun isConversationPathChanged(path: String): Boolean =
+        path.startsWith("/chat/")
+
     fun isUrlAllowed(url: String?): Boolean =
         SiteOriginPolicy.isAllowedOrigin(url, capabilities.allowedHosts)
 
@@ -453,6 +462,7 @@ class WebSeatDriverRegistry(initialDrivers: List<WebSeatDriver> = defaultDrivers
                 siteId = SiteId.KIMI,
                 allowedHosts = setOf("www.kimi.com", "kimi.com", "kimi.moonshot.cn"),
             ),
+            TraeWebDriver(),
         )
     }
 }

@@ -18,6 +18,50 @@ import WebKit
 
 // MARK: - Site catalog
 
+/// Driver gate mirroring Android's `DriverGate`: unverified sites start in
+/// `observeOnly` and must not auto-send until real-device send/extract/completion
+/// verification succeeds.
+public enum WebSeatDriverGate: String, Codable, Equatable, Sendable {
+    case observeOnly = "observe_only"
+    case ready = "ready"
+    case disabled = "disabled"
+}
+
+public struct WebSeatDriverCapabilities: Equatable, Sendable {
+    public let driverId: String
+    public let allowedHosts: Set<String>
+    public let officialOrigin: String
+    public let requiresExternalGoogleOAuth: Bool
+    public let defaultGate: WebSeatDriverGate
+    public let verifiedSend: Bool
+    public let verifiedExtract: Bool
+    public let verifiedCompletion: Bool
+
+    public var canPromoteToReady: Bool {
+        verifiedSend && verifiedExtract && verifiedCompletion
+    }
+
+    public init(
+        driverId: String,
+        allowedHosts: Set<String>,
+        officialOrigin: String,
+        requiresExternalGoogleOAuth: Bool = false,
+        defaultGate: WebSeatDriverGate = .observeOnly,
+        verifiedSend: Bool = false,
+        verifiedExtract: Bool = false,
+        verifiedCompletion: Bool = false
+    ) {
+        self.driverId = driverId
+        self.allowedHosts = allowedHosts
+        self.officialOrigin = officialOrigin
+        self.requiresExternalGoogleOAuth = requiresExternalGoogleOAuth
+        self.defaultGate = defaultGate
+        self.verifiedSend = verifiedSend
+        self.verifiedExtract = verifiedExtract
+        self.verifiedCompletion = verifiedCompletion
+    }
+}
+
 /// One web-seat site. Drivers are per-site and small; adding a site
 /// is one catalog entry plus one driver implementation.
 public struct WebSeatSite: Equatable, Sendable {
@@ -25,12 +69,42 @@ public struct WebSeatSite: Equatable, Sendable {
     public let shortName: String
     public let displayName: String
     public let homeURL: URL
+    /// Optional official login page URL (opened inside the embedded WebView;
+    /// credentials stay in the web page and never pass through the App).
+    public let loginURL: URL?
     /// Handles that address this seat in channel text.
     public let mentionHandles: [String]
     /// Platform agent id the seat posts as. The agent must exist on
     /// the platform; the App issues its token with the owner's
     /// credential (PlatformTokenIssuer) and keeps it in the Keychain.
     public let platformAgentId: String
+    /// Per-site driver capability flags (unverified sites stay observe-only).
+    public let capabilities: WebSeatDriverCapabilities
+
+    public init(
+        driverId: String,
+        shortName: String,
+        displayName: String,
+        homeURL: URL,
+        loginURL: URL? = nil,
+        mentionHandles: [String],
+        platformAgentId: String,
+        capabilities: WebSeatDriverCapabilities? = nil
+    ) {
+        self.driverId = driverId
+        self.shortName = shortName
+        self.displayName = displayName
+        self.homeURL = homeURL
+        self.loginURL = loginURL
+        self.mentionHandles = mentionHandles
+        self.platformAgentId = platformAgentId
+        let origin = "\(homeURL.scheme ?? "https")://\(homeURL.host ?? "")"
+        let host = homeURL.host.map { Set([$0.lowercased()]) } ?? []
+        self.capabilities = capabilities ?? WebSeatDriverCapabilities(
+            driverId: driverId,
+            allowedHosts: host,
+            officialOrigin: origin)
+    }
 
     public static let claude = WebSeatSite(
         driverId: "claude-web",
@@ -38,9 +112,40 @@ public struct WebSeatSite: Equatable, Sendable {
         displayName: "Claude（网页版）",
         homeURL: URL(string: "https://claude.ai/new")!,
         mentionHandles: ["@Claude（网页版）", "@Claude(网页版)", "@claude-web", "@所有人"],
-        platformAgentId: "claude-web")
+        platformAgentId: "claude-web",
+        capabilities: WebSeatDriverCapabilities(
+            driverId: "claude-web",
+            allowedHosts: ["claude.ai", "claude.com"],
+            officialOrigin: "https://claude.ai",
+            requiresExternalGoogleOAuth: false,
+            defaultGate: .ready,
+            verifiedSend: true,
+            verifiedExtract: true,
+            verifiedCompletion: true))
 
-    public static let all: [WebSeatSite] = [.claude]
+    /// TRAE official web workspace (TRAE Work):
+    /// - Home: https://work.trae.ai/
+    /// - Login: https://www.trae.ai/login
+    /// Starts in observe_only with verified=false until real-device verification passes.
+    public static let trae = WebSeatSite(
+        driverId: "trae-web",
+        shortName: "TRAE",
+        displayName: "TRAE（网页版）",
+        homeURL: URL(string: "https://work.trae.ai/")!,
+        loginURL: URL(string: "https://www.trae.ai/login")!,
+        mentionHandles: ["@TRAE（网页版）", "@TRAE(网页版)", "@trae-web", "@所有人"],
+        platformAgentId: "trae-web",
+        capabilities: WebSeatDriverCapabilities(
+            driverId: "trae-web",
+            allowedHosts: ["work.trae.ai", "www.trae.ai", "trae.ai", "work.trae.cn", "www.trae.cn", "trae.cn"],
+            officialOrigin: "https://work.trae.ai",
+            requiresExternalGoogleOAuth: true,
+            defaultGate: .observeOnly,
+            verifiedSend: false,
+            verifiedExtract: false,
+            verifiedCompletion: false))
+
+    public static let all: [WebSeatSite] = [.claude, .trae]
 
     public static func site(driverId: String) -> WebSeatSite? {
         all.first { $0.driverId == driverId }
@@ -55,7 +160,7 @@ public struct WebSeatSite: Equatable, Sendable {
         "@Grok Chat", "@grok-chat", "@Grok",
         "@Claude Chat", "@claude-chat", "@Claude",
         "@Codex", "@Muse", "@Kimi", "@AGY", "@Manus", "@LeChat",
-        "@千问", "@Qwen", "@豆包", "@Kiro", "@Cursor",
+        "@千问", "@Qwen", "@豆包", "@Kiro", "@Cursor", "@TRAE",
     ]
 
     public func otherHandles() -> [String] {
@@ -447,6 +552,11 @@ public final class WebSeatSession {
 
     public func loadHome() {
         webView.load(URLRequest(url: seat.site?.homeURL ?? URL(string: "https://claude.ai/new")!))
+    }
+
+    public func loadLogin() {
+        let target = seat.site?.loginURL ?? seat.site?.homeURL ?? URL(string: "https://claude.ai/new")!
+        webView.load(URLRequest(url: target))
     }
 
     private func load(_ urlString: String) {

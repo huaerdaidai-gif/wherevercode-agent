@@ -137,6 +137,13 @@ class WebSeatSession(
         webViewOnMain().loadUrl(home)
     }
 
+    /** 打开站点官方登录页（若未单独配置 loginUrl 则回落到 homeUrl），密码只在官网页内输入。 */
+    fun loadLogin() {
+        val site = driver?.site ?: seat.site
+        val target = site?.loginUrl ?: site?.homeUrl ?: WebSeatSite.CLAUDE.homeUrl
+        webViewOnMain().loadUrl(target)
+    }
+
     private suspend fun evalString(script: String): String? {
         // 后台 WebView 渲染进程被冻结时 evaluateJavascript 的回调可能
         // 永不触发：加 10 秒超时，让调用方拿到 null 走重试，而不是
@@ -309,7 +316,7 @@ class WebSeatSession(
                 return@repeat
             }
             val ok = if (target == "new") {
-                st.path == "/new" && st.messageCount == 0
+                driver?.isNewConversationReady(st) ?: (st.path == "/new" && st.messageCount == 0)
             } else {
                 st.href.startsWith(target)
             }
@@ -519,7 +526,9 @@ class WebSeatSession(
             } catch (e: Exception) {
                 return@repeat
             }
-            if (expectPathChange && obj.optString("path", "").startsWith("/chat/")) return true
+            val path = obj.optString("path", "")
+            val pathChanged = driver?.isConversationPathChanged(path) ?: path.startsWith("/chat/")
+            if (expectPathChange && pathChanged) return true
             if (obj.optInt("users", 0) > beforeUsers) return true
             if (obj.optBoolean("composerEmpty", false)) return true
         }

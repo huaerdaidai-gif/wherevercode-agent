@@ -213,4 +213,42 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(decoded, record)
         XCTAssertEqual(decoded.site?.driverId, "claude-web")
     }
+
+    // MARK: TRAE web seat preset
+
+    func testTraePresetIsInCatalogAndStartsObserveOnlyUnverified() {
+        XCTAssertTrue(WebSeatSite.all.contains(.claude))
+        XCTAssertTrue(WebSeatSite.all.contains(.trae))
+        XCTAssertEqual(WebSeatSite.trae.driverId, "trae-web")
+        XCTAssertEqual(WebSeatSite.trae.homeURL.absoluteString, "https://work.trae.ai/")
+        XCTAssertEqual(WebSeatSite.trae.loginURL?.absoluteString, "https://www.trae.ai/login")
+        XCTAssertEqual(WebSeatSite.trae.capabilities.defaultGate, .observeOnly)
+        XCTAssertFalse(WebSeatSite.trae.capabilities.verifiedSend)
+        XCTAssertFalse(WebSeatSite.trae.capabilities.verifiedExtract)
+        XCTAssertFalse(WebSeatSite.trae.capabilities.verifiedCompletion)
+        XCTAssertFalse(WebSeatSite.trae.capabilities.canPromoteToReady)
+        XCTAssertTrue(WebSeatSite.trae.capabilities.requiresExternalGoogleOAuth)
+    }
+
+    func testTraeMentionTriggersDoorbell() {
+        let trae = WebSeatSite.trae
+        XCTAssertTrue(WebSeatGate.shouldRespond(
+            senderId: "app",
+            ownerAgentId: "app",
+            seatAgentId: trae.platformAgentId,
+            text: "@TRAE（网页版）帮我看看",
+            threadRoot: nil,
+            isDM: false,
+            handles: trae.mentionHandles,
+            otherHandles: trae.otherHandles()))
+        XCTAssertFalse(WebSeatGate.shouldRespond(
+            senderId: "trae-web",
+            ownerAgentId: "app",
+            seatAgentId: trae.platformAgentId,
+            text: "@TRAE（网页版）自问自答",
+            threadRoot: nil,
+            isDM: false,
+            handles: trae.mentionHandles,
+            otherHandles: trae.otherHandles()))
+    }
 }

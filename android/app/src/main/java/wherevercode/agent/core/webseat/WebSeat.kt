@@ -36,6 +36,8 @@ data class WebSeatSite(
     val platformAgentId: String,
     /** 官方 origin（用于 Opt-in 授权展示与 origin 白名单校验）。 */
     val officialOrigin: String = SafeUrl.sanitize(homeUrl).substringBeforeLast('/', homeUrl),
+    /** 官方登录页地址（可选；据实填写，内嵌浏览器提供直达入口，密码只在官网页内输入）。 */
+    val loginUrl: String? = null,
 ) {
     companion object {
         val CLAUDE = WebSeatSite(
@@ -134,9 +136,29 @@ data class WebSeatSite(
             officialOrigin = "https://www.kimi.com",
         )
 
+        /**
+         * TRAE 官方网页工作台（TRAE Work）：
+         * - 网页入口：https://work.trae.ai/（实测 HTTP 200，标题 TRAE - Ship Faster With TRAE）
+         * - 登录页：https://www.trae.ai/login（实测 HTTP 200，标题 Log In | TRAE - Collaborate with Intelligence）
+         * 国内镜像 work.trae.cn / www.trae.cn/login 亦纳入驱动允许域。
+         */
+        val TRAE = WebSeatSite(
+            driverId = "trae-web",
+            shortName = "TRAE",
+            displayName = "TRAE（网页版）",
+            homeUrl = "https://work.trae.ai/",
+            mentionHandles = listOf(
+                "@TRAE（网页版）", "@TRAE(网页版)", "@trae-web", "@所有人",
+            ),
+            platformAgentId = "trae-web",
+            officialOrigin = "https://work.trae.ai",
+            loginUrl = "https://www.trae.ai/login",
+        )
+
         val ALL: List<WebSeatSite> = listOf(
             CLAUDE, CHATGPT, GEMINI, GROK,
             DOUBAO, DEEPSEEK, QIANWEN, KIMI,
+            TRAE,
         )
 
         fun site(driverId: String): WebSeatSite? =
@@ -150,7 +172,7 @@ data class WebSeatSite(
             "@Grok Chat", "@grok-chat", "@Grok",
             "@Claude Chat", "@claude-chat", "@Claude",
             "@Codex", "@Muse", "@Kimi", "@AGY", "@Manus", "@LeChat",
-            "@千问", "@Qwen", "@豆包", "@Kiro", "@Cursor", "@DeepSeek",
+            "@千问", "@Qwen", "@豆包", "@Kiro", "@Cursor", "@DeepSeek", "@TRAE",
         )
     }
 

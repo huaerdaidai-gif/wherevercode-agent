@@ -14,9 +14,9 @@ import org.junit.Test
 class WebSeatDriverFrameworkTest {
 
     @Test
-    fun defaultRegistryContainsAllEightSitesInObserveOnlyMode() {
+    fun defaultRegistryContainsAllNineSitesInObserveOnlyMode() {
         val drivers = WebSeatDriverRegistry.DEFAULT.allDrivers()
-        assertEquals(8, drivers.size)
+        assertEquals(9, drivers.size)
         val expectedIds = setOf(
             "claude-web",
             "chatgpt-web",
@@ -26,6 +26,7 @@ class WebSeatDriverFrameworkTest {
             "deepseek-web",
             "qianwen-web",
             "kimi-web",
+            "trae-web",
         )
         assertEquals(expectedIds, drivers.map { it.site.driverId }.toSet())
         assertEquals(expectedIds, WebSeatSite.ALL.map { it.driverId }.toSet())
@@ -36,6 +37,18 @@ class WebSeatDriverFrameworkTest {
         val gemini = WebSeatDriverRegistry.DEFAULT.driverFor("gemini-web")
         assertNotNull(gemini)
         assertTrue(gemini!!.capabilities.requiresExternalGoogleOAuth)
+
+        val trae = WebSeatDriverRegistry.DEFAULT.driverFor("trae-web")
+        assertNotNull(trae)
+        assertEquals("TRAE", trae!!.site.shortName)
+        assertEquals("https://work.trae.ai/", trae.site.homeUrl)
+        assertEquals("https://www.trae.ai/login", trae.site.loginUrl)
+        assertEquals("https://work.trae.ai", trae.site.officialOrigin)
+        assertTrue(trae.capabilities.requiresExternalGoogleOAuth)
+        assertFalse(trae.capabilities.verifiedSend)
+        assertFalse(trae.capabilities.verifiedExtract)
+        assertFalse(trae.capabilities.verifiedCompletion)
+        assertFalse(trae.capabilities.canPromoteToReady)
     }
 
     @Test
@@ -266,5 +279,92 @@ class WebSeatDriverFrameworkTest {
         assertTrue(notice.contains("Cookie"))
         assertTrue(notice.contains("Google"))
         assertTrue(notice.contains("人工接管"))
+    }
+
+    @Test
+    fun traeDriverEnforcesOriginAllowlistLoginClassificationAndObserveOnlyGuard() {
+        val trae = TraeWebDriver()
+        assertEquals(SiteId.TRAE, trae.capabilities.siteId)
+        assertEquals(DriverGate.OBSERVE_ONLY, trae.capabilities.defaultGate)
+        assertFalse(trae.capabilities.canPromoteToReady)
+
+        // Official origins allowed (global + CN mirrors); untrusted / non-HTTPS rejected
+        assertTrue(trae.isUrlAllowed("https://work.trae.ai/"))
+        assertTrue(trae.isUrlAllowed("https://www.trae.ai/login"))
+        assertTrue(trae.isUrlAllowed("https://work.trae.cn/"))
+        assertTrue(trae.isUrlAllowed("https://www.trae.cn/login"))
+        assertFalse(trae.isUrlAllowed("http://work.trae.ai/"))
+        assertFalse(trae.isUrlAllowed("https://evil-trae.ai/"))
+
+        // Login state classification
+        assertEquals(
+            LoginStateKind.LOGIN_REQUIRED,
+            trae.classifyLoginState("https://www.trae.ai/login", composerPresent = false),
+        )
+        assertEquals(
+            LoginStateKind.LOGIN_REQUIRED,
+            trae.classifyLoginState("https://work.trae.ai/login", composerPresent = true),
+        )
+        assertEquals(
+            LoginStateKind.RESTRICTED,
+            trae.classifyLoginState("https://www.trae.cn/login", composerPresent = false, bodyHint = "抱歉，您当前区域不支持访问"),
+        )
+        assertEquals(
+            LoginStateKind.CHALLENGE,
+            trae.classifyLoginState("https://accounts.google.com/o/oauth2/v2/auth", composerPresent = false),
+        )
+        assertEquals(
+            LoginStateKind.AUTHENTICATED,
+            trae.classifyLoginState("https://work.trae.ai/project/1", composerPresent = true),
+        )
+        assertEquals(
+            LoginStateKind.UNKNOWN,
+            trae.classifyLoginState("https://work.trae.ai/", composerPresent = false),
+        )
+
+        // Message read/write scripts are implemented, but unverified guard still blocks auto-send
+        assertNotNull(trae.insertScript("你好 TRAE"))
+        assertNotNull(trae.sendScript())
+        assertNotNull(trae.confirmScript())
+        assertNotNull(trae.extractLastScript())
+
+        val readyTraeSeat = WebSeatRecord(
+            seatId = "trae-web-0001",
+            driverId = "trae-web",
+            displayName = "TRAE（网页版）",
+            platformAgentId = "trae-web",
+            enabled = true,
+            driverGate = DriverGate.READY,
+            killSwitch = false,
+            manualHandoff = false,
+            consentGrantId = "grant-trae",
+            consentScope = WebSeatConsentScope.ALLOW_SEND,
+        )
+        val unverifiedDecision = WebSeatSendGuard.evaluate(readyTraeSeat, trae, "t-trae")
+        assertTrue(unverifiedDecision is SendGuardDecision.Blocked)
+        assertEquals(DriverErrorCode.UNSUPPORTED_HOST, (unverifiedDecision as SendGuardDecision.Blocked).code)
+
+        // Pluggable replacement: once a verified TraeWebDriver instance is registered, SendGuard allows sending
+        val verifiedTrae = TraeWebDriver(
+            verifiedSend = true,
+            verifiedExtract = true,
+            verifiedCompletion = true,
+        )
+        assertTrue(verifiedTrae.capabilities.canPromoteToReady)
+        assertTrue(WebSeatSendGuard.evaluate(readyTraeSeat, verifiedTrae, "t-trae") is SendGuardDecision.Allowed)
+
+        // Trigger gate recognizes @TRAE（网页版） / @trae-web
+        assertTrue(
+            WebSeatGate.shouldRespond(
+                senderId = "app",
+                ownerAgentId = "app",
+                seatAgentId = "trae-web",
+                text = "@TRAE（网页版）请帮我看看这个问题",
+                threadRoot = null,
+                isDM = false,
+                handles = WebSeatSite.TRAE.mentionHandles,
+                otherHandles = WebSeatSite.TRAE.otherHandles(),
+            ),
+        )
     }
 }

@@ -272,6 +272,13 @@ private struct WebSeatBrowserView: View {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("完成") { dismiss() }
                     }
+                    if seat.site?.loginURL != nil {
+                        ToolbarItem(placement: .automatic) {
+                            Button("登录页") {
+                                engine.session(for: seat).loadLogin()
+                            }
+                        }
+                    }
                     ToolbarItem(placement: .primaryAction) {
                         Button("检测登录") {
                             Task { await engine.refreshLogin(seat) }
