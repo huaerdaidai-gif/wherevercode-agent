@@ -432,7 +432,14 @@ final class TriadFeaturesTests: XCTestCase {
                 }
                 return SupervisorSnapshot(
                     seats: [],
-                    summary: SupervisorSummary(totalSeats: 1),
+                    summary: SupervisorSummary(
+                        totalSeats: 1,
+                        workingTasks: 0,
+                        reviewingTasks: 0,
+                        needsDecisionTasks: 0,
+                        queuedTasks: 0,
+                        stalledSeats: 0
+                    ),
                     sourceMode: mode
                 )
             }
