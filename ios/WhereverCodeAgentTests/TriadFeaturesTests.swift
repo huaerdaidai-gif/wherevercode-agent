@@ -417,6 +417,51 @@ final class TriadFeaturesTests: XCTestCase {
 
     }
 
+    @MainActor
+    func testSupervisorViewModelPropagatesSnapshotSourceMode() async {
+        XCTAssertEqual(SupervisorSourceMode.from(dict: ["sourceMode": "local"]), .local)
+        XCTAssertEqual(SupervisorSourceMode.from(dict: ["source_mode": "platform"]), .platform)
+
+        final class MutableSourceModeProvider: SupervisorDataProvider, @unchecked Sendable {
+            var mode: SupervisorSourceMode = .local
+            var shouldThrow = false
+
+            func loadSnapshot() async throws -> SupervisorSnapshot {
+                if shouldThrow {
+                    throw NSError(domain: "SupervisorTest", code: 1, userInfo: [NSLocalizedDescriptionKey: "network down"])
+                }
+                return SupervisorSnapshot(
+                    seats: [],
+                    summary: SupervisorSummary(totalSeats: 1),
+                    sourceMode: mode
+                )
+            }
+        }
+
+        let provider = MutableSourceModeProvider()
+        let vm = SupervisorDashboardViewModel(provider: provider, eventRefreshDebounceNs: 0)
+
+        await vm.refresh()
+        XCTAssertEqual(vm.sourceMode, .local)
+        XCTAssertEqual(vm.sourceMode.label, "本地模式 · 仅本机任务库（未连平台）")
+
+        provider.mode = .platform
+        await vm.refresh()
+        XCTAssertEqual(vm.sourceMode, .platform)
+        XCTAssertEqual(vm.sourceMode.label, "平台连接")
+
+        provider.mode = .local
+        vm.setVisible(true)
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertEqual(vm.sourceMode, .local)
+
+        provider.shouldThrow = true
+        await vm.refresh()
+        XCTAssertEqual(vm.sourceMode, .platform)
+        XCTAssertEqual(vm.errorText, "network down")
+        vm.setVisible(false)
+    }
+
     // MARK: - 1. FreeProviderPresets 测试
     func testFreeProviderPresetsExactSixProviders() {
         let presets = FreeProviderPresets.presets

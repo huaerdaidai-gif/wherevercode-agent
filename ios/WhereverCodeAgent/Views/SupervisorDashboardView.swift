@@ -65,6 +65,7 @@ public extension SupervisorDataProvider {
 @MainActor
 public final class SupervisorDashboardViewModel: ObservableObject {
     @Published public private(set) var snapshot: SupervisorSnapshot?
+    @Published public private(set) var sourceMode: SupervisorSourceMode = .platform
     @Published public private(set) var errorText: String?
     @Published public private(set) var isLoading = false
     @Published public private(set) var connectionState: SupervisorConnectionState = .connecting
@@ -114,7 +115,6 @@ public final class SupervisorDashboardViewModel: ObservableObject {
     public var deviceGroups: [SupervisorDeviceGroup] { snapshot?.deviceGroups ?? [] }
     public var pendingDecisions: [SupervisorDecisionTask] { snapshot?.pendingDecisions ?? [] }
     public var summary: SupervisorSummary { snapshot?.summary ?? .empty }
-    public var sourceMode: SupervisorSourceMode { snapshot?.sourceMode ?? .platform }
 
     public var filteredSeats: [SupervisorSeat] {
         SupervisorSeat.sortedForBoard(seats.filter { filter.includes($0) })
@@ -149,11 +149,14 @@ public final class SupervisorDashboardViewModel: ObservableObject {
     public func refresh() async {
         isLoading = true
         do {
-            snapshot = try await provider.loadSnapshot()
+            let loaded = try await provider.loadSnapshot()
+            snapshot = loaded
+            sourceMode = loaded.sourceMode
             errorText = nil
         } catch {
             errorText = (error as? McpError)?.message ?? error.localizedDescription
             snapshot = nil
+            sourceMode = .platform
         }
         isLoading = false
     }
@@ -343,13 +346,16 @@ public final class SupervisorDashboardViewModel: ObservableObject {
                     self.isLoading = true
                 }
                 do {
-                    self.snapshot = try await self.provider.loadSnapshot()
+                    let loaded = try await self.provider.loadSnapshot()
+                    self.snapshot = loaded
+                    self.sourceMode = loaded.sourceMode
                     self.errorText = nil
                 } catch is CancellationError {
                     return
                 } catch {
                     self.errorText = error.localizedDescription
                     self.snapshot = nil
+                    self.sourceMode = .platform
                 }
                 self.isLoading = false
             } while self.pendingRefresh && self.visible && !Task.isCancelled
@@ -484,12 +490,14 @@ public struct SupervisorDashboardView: View {
             }
 
             if viewModel.snapshot != nil {
-                if viewModel.sourceMode == .local {
-                    Section {
-                        Text(viewModel.sourceMode.label)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(Color(red: 0.69, green: 0.38, blue: 0.0))
-                    }
+                Section {
+                    Text(viewModel.sourceMode.label)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(
+                            viewModel.sourceMode == .local
+                                ? Color(red: 0.69, green: 0.38, blue: 0.0)
+                                : Color.secondary
+                        )
                 }
                 Section {
                     SupervisorSummaryView(

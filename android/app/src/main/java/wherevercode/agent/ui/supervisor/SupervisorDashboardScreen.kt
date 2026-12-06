@@ -256,12 +256,16 @@ fun SupervisorDashboardScreen(
                     Text("席位监督", fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     SupervisorConnectionBadge(connectionState = state.connectionState)
                 }
-                if (state.sourceMode == SupervisorSourceMode.LOCAL) {
+                if (state.sourceMode == SupervisorSourceMode.LOCAL || (!state.isLoading && state.errorText == null)) {
                     Text(
                         state.sourceMode.label,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
-                        color = Color(0xFFB06000),
+                        color = if (state.sourceMode == SupervisorSourceMode.LOCAL) {
+                            Color(0xFFB06000)
+                        } else {
+                            TextSecondary
+                        },
                     )
                 }
 
