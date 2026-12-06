@@ -11,6 +11,13 @@ import SwiftUI
 public protocol SupervisorDataProvider: Sendable {
     func loadSnapshot() async throws -> SupervisorSnapshot
     func loadTaskEvents(taskID: String) async throws -> [SupervisorTaskEvent]
+    func loadTaskDetail(taskID: String) async throws -> SupervisorDecisionTask?
+    func decideTask(
+        taskID: String,
+        action: SupervisorDecisionAction,
+        reason: String,
+        expectedVersion: Int?
+    ) async throws -> SupervisorDecisionResult
     /// 催办：向席位所在频道发一条带 @ 的催办帖（门铃纪律：带 @ 才触发席位）。
     func nudge(seat: SupervisorSeat) async throws
     /// 订阅平台监督事件流；返回 nil 表示不支持，视图自动回退现行快照轮询。
@@ -19,6 +26,16 @@ public protocol SupervisorDataProvider: Sendable {
 
 public extension SupervisorDataProvider {
     func loadTaskEvents(taskID: String) async throws -> [SupervisorTaskEvent] { [] }
+    func loadTaskDetail(taskID: String) async throws -> SupervisorDecisionTask? { nil }
+    func decideTask(
+        taskID: String,
+        action: SupervisorDecisionAction,
+        reason: String,
+        expectedVersion: Int?
+    ) async throws -> SupervisorDecisionResult {
+        throw NSError(domain: "Supervisor", code: -5,
+                      userInfo: [NSLocalizedDescriptionKey: "当前数据源不支持任务裁定"])
+    }
     func nudge(seat: SupervisorSeat) async throws {
         throw NSError(domain: "Supervisor", code: -1,
                       userInfo: [NSLocalizedDescriptionKey: "当前数据源不支持催办"])
@@ -76,6 +93,7 @@ public final class SupervisorDashboardViewModel: ObservableObject {
 
     public var seats: [SupervisorSeat] { snapshot?.seats ?? [] }
     public var deviceGroups: [SupervisorDeviceGroup] { snapshot?.deviceGroups ?? [] }
+    public var pendingDecisions: [SupervisorDecisionTask] { snapshot?.pendingDecisions ?? [] }
     public var summary: SupervisorSummary { snapshot?.summary ?? .empty }
     public var sourceMode: SupervisorSourceMode { snapshot?.sourceMode ?? .platform }
 
@@ -115,7 +133,7 @@ public final class SupervisorDashboardViewModel: ObservableObject {
             snapshot = try await provider.loadSnapshot()
             errorText = nil
         } catch {
-            errorText = error.localizedDescription
+            errorText = (error as? McpError)?.message ?? error.localizedDescription
             snapshot = nil
         }
         isLoading = false
@@ -123,6 +141,26 @@ public final class SupervisorDashboardViewModel: ObservableObject {
 
     public func loadTaskEvents(taskID: String) async throws -> [SupervisorTaskEvent] {
         try await provider.loadTaskEvents(taskID: taskID)
+    }
+
+    public func loadTaskDetail(taskID: String) async throws -> SupervisorDecisionTask? {
+        try await provider.loadTaskDetail(taskID: taskID)
+    }
+
+    public func decideTask(
+        taskID: String,
+        action: SupervisorDecisionAction,
+        reason: String,
+        expectedVersion: Int? = nil
+    ) async throws -> SupervisorDecisionResult {
+        let result = try await provider.decideTask(
+            taskID: taskID,
+            action: action,
+            reason: reason,
+            expectedVersion: expectedVersion
+        )
+        await refresh()
+        return result
     }
 
     public func nudge(seat: SupervisorSeat) async throws {
@@ -427,6 +465,18 @@ public struct SupervisorDashboardView: View {
                         }
                     }
                 }
+                if !viewModel.pendingDecisions.isEmpty && (viewModel.filter == .all || viewModel.filter == .waiting) {
+                    Section("待决任务（\(viewModel.pendingDecisions.count)）") {
+                        ForEach(viewModel.pendingDecisions) { task in
+                            NavigationLink {
+                                SupervisorDecisionTaskDetailView(initialTask: task, viewModel: viewModel)
+                            } label: {
+                                SupervisorPendingDecisionRow(task: task)
+                            }
+                            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                        }
+                    }
+                }
             }
 
             if viewModel.isLoading && viewModel.snapshot == nil {
@@ -435,8 +485,8 @@ public struct SupervisorDashboardView: View {
                     ProgressView()
                     Spacer()
                 }
-            } else if viewModel.errorText == nil && viewModel.filteredSeats.isEmpty {
-                Text(viewModel.seats.isEmpty ? "暂无席位数据" : "该筛选下暂无席位")
+            } else if viewModel.errorText == nil && viewModel.filteredSeats.isEmpty && !( !viewModel.pendingDecisions.isEmpty && (viewModel.filter == .all || viewModel.filter == .waiting) ) {
+                Text(viewModel.seats.isEmpty && viewModel.pendingDecisions.isEmpty ? "暂无席位数据" : "该筛选下暂无席位")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {
@@ -657,6 +707,8 @@ public struct SupervisorSeatDetailView: View {
     @State private var events: [SupervisorTaskEvent] = []
     @State private var eventsLoaded = false
     @State private var nudgeState: NudgeState = .idle
+    @State private var decidedState: String?
+    @State private var decisionBanner: String?
 
     private enum NudgeState: Equatable {
         case idle
@@ -703,6 +755,31 @@ public struct SupervisorSeatDetailView: View {
             }
 
             if let task = seat.currentTask {
+                if task.isNeedsDecision && decidedState == nil {
+                    SupervisorDecisionSectionView(
+                        taskID: task.id,
+                        expectedVersion: task.version,
+                        viewModel: viewModel,
+                        onDecided: { result in
+                            decidedState = result.state
+                            decisionBanner = result.state == "done"
+                                ? "裁定已生效：已确认完成。"
+                                : "裁定已生效：已取消任务。"
+                            Task {
+                                events = (try? await viewModel.loadTaskEvents(taskID: task.id)) ?? events
+                            }
+                        }
+                    )
+                }
+
+                if let banner = decisionBanner {
+                    Section {
+                        Text(banner)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Color(red: 0.12, green: 0.56, blue: 0.24))
+                    }
+                }
+
                 Section("任务轨迹") {
                     if !eventsLoaded {
                         HStack {
@@ -810,8 +887,282 @@ public struct SupervisorSeatDetailView: View {
             try await viewModel.nudge(seat: seat)
             nudgeState = .sent
         } catch {
-            nudgeState = .failed(error.localizedDescription)
+            nudgeState = .failed((error as? McpError)?.message ?? error.localizedDescription)
         }
+    }
+}
+
+// MARK: - 云端待决任务卡、详情与机主裁定
+
+private struct SupervisorPendingDecisionRow: View {
+    let task: SupervisorDecisionTask
+
+    var body: some View {
+        let accent = SupervisorSeatState.needsDecision.color
+        HStack(alignment: .top, spacing: 10) {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(accent)
+                .frame(width: 4, height: 56)
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .center, spacing: 6) {
+                    Text(task.title.isEmpty ? task.id : task.title)
+                        .font(.system(size: 14, weight: .semibold))
+                        .lineLimit(1)
+                    Spacer()
+                    Text(task.displayStateLabel)
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(accent)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(accent.opacity(0.14), in: Capsule())
+                }
+
+                let metaParts: [String] = [
+                    task.assigneeName,
+                    (task.round != nil && task.maxRounds != nil) ? "第 \(task.round!)/\(task.maxRounds!) 轮" : nil,
+                    task.updatedAt.map { SupervisorTime.minutesAgo($0) },
+                ].compactMap { $0 }.filter { !$0.isEmpty }
+                if !metaParts.isEmpty {
+                    Text(metaParts.joined(separator: " · "))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                if let reason = task.displayDecisionReason {
+                    Text(reason)
+                        .font(.system(size: 12))
+                        .foregroundStyle(accent)
+                        .lineLimit(2)
+                }
+
+                Text("点进详情裁定 ›")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(accent)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+public struct SupervisorDecisionTaskDetailView: View {
+    public let initialTask: SupervisorDecisionTask
+    @ObservedObject public var viewModel: SupervisorDashboardViewModel
+
+    @State private var task: SupervisorDecisionTask
+    @State private var events: [SupervisorTaskEvent] = []
+    @State private var eventsLoaded = false
+    @State private var decisionBanner: String?
+
+    public init(initialTask: SupervisorDecisionTask, viewModel: SupervisorDashboardViewModel) {
+        self.initialTask = initialTask
+        self.viewModel = viewModel
+        _task = State(initialValue: initialTask)
+    }
+
+    public var body: some View {
+        List {
+            Section("任务信息") {
+                Text(task.title.isEmpty ? task.id : task.title)
+                    .font(.system(size: 15, weight: .semibold))
+                detailRow("任务编号", task.id)
+                detailRow("当前状态", task.displayStateLabel)
+                if let assignee = task.assigneeName, !assignee.isEmpty {
+                    detailRow("执行席位", assignee)
+                }
+                if let reviewer = task.reviewerName, !reviewer.isEmpty {
+                    detailRow("审查席位", reviewer)
+                }
+                if let round = task.round, let maxRounds = task.maxRounds {
+                    detailRow("轮次", "\(round)/\(maxRounds)")
+                }
+                if let reason = task.displayDecisionReason {
+                    detailRow("待决原因", reason)
+                }
+                if let branch = task.branch, !branch.isEmpty {
+                    detailRow("分支", branch)
+                }
+                if let commit = task.commit, !commit.isEmpty {
+                    detailRow("提交", String(commit.prefix(12)))
+                }
+                if let updatedAt = task.updatedAt {
+                    detailRow("更新时间", SupervisorTime.dateTime(updatedAt))
+                }
+                if let summary = task.summary, !summary.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("交付摘要")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Text(summary)
+                            .font(.system(size: 13))
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+
+            if let banner = decisionBanner {
+                Section {
+                    Text(banner)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Color(red: 0.12, green: 0.56, blue: 0.24))
+                }
+            }
+
+            // 仅 needs_decision 状态显示机主裁定区；非待决状态完全不显示。
+            if task.isNeedsDecision {
+                SupervisorDecisionSectionView(
+                    taskID: task.id,
+                    expectedVersion: task.version,
+                    viewModel: viewModel,
+                    onDecided: { result in
+                        task = result.task ?? task.withUpdatedState(result.state)
+                        decisionBanner = result.state == "done"
+                            ? "裁定已生效：任务已确认完成。"
+                            : "裁定已生效：任务已取消。"
+                        Task {
+                            events = (try? await viewModel.loadTaskEvents(taskID: task.id)) ?? events
+                        }
+                    }
+                )
+            }
+
+            Section("任务轨迹") {
+                if !eventsLoaded {
+                    HStack {
+                        Spacer()
+                        ProgressView()
+                        Spacer()
+                    }
+                } else if events.isEmpty {
+                    Text("暂无轨迹记录")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(events) { event in
+                        HStack(alignment: .top, spacing: 8) {
+                            Circle()
+                                .fill(event.isAlert ? Color.red : Color.green)
+                                .frame(width: 8, height: 8)
+                                .padding(.top, 4)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(event.label)
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(event.isAlert ? Color.red : .primary)
+                                Text(SupervisorTime.dateTime(event.at))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("任务详情")
+        .task {
+            if let refreshed = try? await viewModel.loadTaskDetail(taskID: initialTask.id) {
+                task = refreshed
+            }
+            events = (try? await viewModel.loadTaskEvents(taskID: initialTask.id)) ?? []
+            eventsLoaded = true
+        }
+    }
+
+    private func detailRow(_ label: String, _ value: String) -> some View {
+        HStack {
+            Text(label)
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(value)
+                .font(.system(size: 13))
+                .multilineTextAlignment(.trailing)
+        }
+    }
+}
+
+private struct SupervisorDecisionSectionView: View {
+    let taskID: String
+    let expectedVersion: Int?
+    @ObservedObject var viewModel: SupervisorDashboardViewModel
+    let onDecided: (SupervisorDecisionResult) -> Void
+
+    @State private var reason: String = ""
+    @State private var submitting = false
+    @State private var errorText: String?
+
+    private var trimmedReason: String {
+        reason.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("机主裁定")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(SupervisorSeatState.needsDecision.color)
+                Text("直接提交至云端平台，裁定后看板与详情状态即时刷新。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                TextField("填写裁定理由（必填）", text: $reason, axis: .vertical)
+                    .lineLimit(2...4)
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(submitting)
+                    .onChange(of: reason) { _, _ in
+                        if errorText != nil { errorText = nil }
+                    }
+
+                HStack(spacing: 10) {
+                    Button {
+                        Task { await submit(.done) }
+                    } label: {
+                        Text(submitting ? "提交中…" : SupervisorDecisionAction.done.label)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color(red: 0.12, green: 0.56, blue: 0.24))
+                    .disabled(submitting || trimmedReason.isEmpty)
+
+                    Button(role: .destructive) {
+                        Task { await submit(.cancel) }
+                    } label: {
+                        Text(submitting ? "提交中…" : SupervisorDecisionAction.cancel.label)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(submitting || trimmedReason.isEmpty)
+                }
+
+                if let errorText {
+                    Text(errorText)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    private func submit(_ action: SupervisorDecisionAction) async {
+        guard !trimmedReason.isEmpty else {
+            errorText = "请填写裁定理由"
+            return
+        }
+        submitting = true
+        errorText = nil
+        do {
+            let result = try await viewModel.decideTask(
+                taskID: taskID,
+                action: action,
+                reason: trimmedReason,
+                expectedVersion: expectedVersion
+            )
+            onDecided(result)
+        } catch {
+            errorText = (error as? McpError)?.message ?? error.localizedDescription
+        }
+        submitting = false
     }
 }
 
@@ -841,16 +1192,57 @@ public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecke
         let cardResult = try await client.callTool(name: "supervision_card", arguments: [:])
         let seats = SupervisorSeat.list(from: cardResult)
         let deviceGroups = SupervisorSeat.deviceGroups(from: cardResult)
+        let listedDecisions: [SupervisorDecisionTask]
+        if let listResult = try? await client.callTool(
+            name: "list_tasks",
+            arguments: ["state": "needs_decision", "limit": 50]
+        ) {
+            listedDecisions = SupervisorDecisionTask.list(from: listResult)
+        } else {
+            listedDecisions = []
+        }
+        let pendingDecisions = SupervisorDecisionTask.mergePendingDecisions(
+            listed: listedDecisions,
+            seats: seats
+        )
 
         let summary = SupervisorSummary.from(dict: cardResult) ?? SupervisorSummary(
             totalSeats: seats.count,
             workingTasks: seats.filter { $0.currentTask?.status == "claimed" || $0.displayTurnState == "running" }.count,
             reviewingTasks: seats.filter { $0.currentTask?.status == "reviewing" || $0.displayTurnState == "reviewing" }.count,
-            needsDecisionTasks: seats.filter { $0.currentTask?.status == "needs_decision" }.count,
+            needsDecisionTasks: pendingDecisions.count,
             queuedTasks: seats.reduce(0) { $0 + $1.queuedCount },
             stalledSeats: seats.filter { $0.stalled }.count)
         let sourceMode = SupervisorSourceMode.from(dict: cardResult, fallbackLocal: isLocalSource)
-        return SupervisorSnapshot(seats: seats, summary: summary, deviceGroups: deviceGroups, sourceMode: sourceMode)
+        return SupervisorSnapshot(
+            seats: seats,
+            summary: summary,
+            deviceGroups: deviceGroups,
+            sourceMode: sourceMode,
+            pendingDecisions: pendingDecisions
+        )
+    }
+
+    public func loadTaskDetail(taskID: String) async throws -> SupervisorDecisionTask? {
+        let result = try await client.callTool(name: "get_task", arguments: ["task_id": taskID])
+        let taskDict = (result["task"] as? [String: Any]) ?? result
+        return SupervisorDecisionTask(dict: taskDict)
+    }
+
+    public func decideTask(
+        taskID: String,
+        action: SupervisorDecisionAction,
+        reason: String,
+        expectedVersion: Int?
+    ) async throws -> SupervisorDecisionResult {
+        let args = try SupervisorDecisionInput.buildArguments(
+            taskID: taskID,
+            action: action,
+            rawReason: reason,
+            expectedVersion: expectedVersion
+        )
+        let result = try await client.callTool(name: "decide_task", arguments: args)
+        return try SupervisorDecisionInput.parseDecisionResult(fallbackTaskID: taskID, dict: result)
     }
 
     public func loadTaskEvents(taskID: String) async throws -> [SupervisorTaskEvent] {
@@ -917,6 +1309,8 @@ public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecke
         case "submitted": base = "已提交交付"
         case "approved": base = "审查通过"
         case "needs_decision": base = "等待决定"
+        case "decided": base = "已裁定"
+        case "task_closed": base = "已关闭收口"
         case "requeued": base = "已重排"
         case "released": base = "已释放"
         case "cancelled": base = "已取消"

@@ -551,6 +551,7 @@ class SupervisorRealtimeController(
                     uiState.copy(
                         seats = snapshot.seats,
                         deviceGroups = snapshot.deviceGroups,
+                        pendingDecisions = snapshot.pendingDecisions,
                         summary = snapshot.summary,
                         errorText = null,
                         isLoading = false,
@@ -561,6 +562,7 @@ class SupervisorRealtimeController(
                     uiState.copy(
                         seats = emptyList(),
                         deviceGroups = emptyList(),
+                        pendingDecisions = emptyList(),
                         summary = SupervisorSummary(),
                         errorText = e.message ?: "取数失败",
                         isLoading = false,

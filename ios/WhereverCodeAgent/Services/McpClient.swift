@@ -24,7 +24,7 @@
 
 import Foundation
 
-public enum McpError: Error, Equatable {
+public enum McpError: Error, LocalizedError, Equatable {
     case notConfigured(String)
     case transport(String)
     case serverError(String)
@@ -38,6 +38,8 @@ public enum McpError: Error, Equatable {
         case .unparsableResponse: return "平台返回了无法解析的响应。"
         }
     }
+
+    public var errorDescription: String? { message }
 }
 
 /// Builds and executes MCP `tools/call` requests. The token is supplied

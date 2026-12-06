@@ -50,6 +50,16 @@ class PlatformSupervisorProvider(
         val result = transport.callTool("supervision_card", JSONObject())
         val seats = SupervisorSeatJson.parseSeats(result)
         val deviceGroups = SupervisorSeatJson.parseDeviceGroups(result)
+        val listedDecisions = try {
+            val listResult = transport.callTool(
+                "list_tasks",
+                JSONObject().put("state", "needs_decision").put("limit", 50),
+            )
+            SupervisorDecisionJson.parseList(listResult)
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val pendingDecisions = SupervisorDecisionJson.mergePendingDecisions(listedDecisions, seats)
 
         val now = System.currentTimeMillis() / 1000.0
         val parsedSummary = SupervisorSeatJson.parseSummary(result) ?: SupervisorSummary(
@@ -64,9 +74,33 @@ class PlatformSupervisorProvider(
         SupervisorSnapshot(
             seats = seats,
             deviceGroups = deviceGroups,
+            pendingDecisions = pendingDecisions,
             summary = parsedSummary,
             sourceMode = sourceMode,
         )
+    }
+
+    override suspend fun loadTaskDetail(taskId: String): SupervisorDecisionTask? =
+        withContext(Dispatchers.IO) {
+            val result = transport.callTool("get_task", JSONObject().put("task_id", taskId))
+            val taskDict = result.optJSONObject("task") ?: result
+            SupervisorDecisionJson.parseTask(taskDict)
+        }
+
+    override suspend fun decideTask(
+        taskId: String,
+        action: SupervisorDecisionAction,
+        reason: String,
+        expectedVersion: Int?,
+    ): SupervisorDecisionResult = withContext(Dispatchers.IO) {
+        val args = SupervisorDecisionInput.buildArguments(
+            taskId = taskId,
+            action = action,
+            rawReason = reason,
+            expectedVersion = expectedVersion,
+        )
+        val result = transport.callTool("decide_task", args)
+        SupervisorDecisionJson.parseDecisionResult(fallbackTaskId = taskId, root = result)
     }
 
     override suspend fun loadTaskEvents(taskId: String): List<SupervisorTaskEvent> =
@@ -132,6 +166,8 @@ class PlatformSupervisorProvider(
             "submitted" -> "已提交交付"
             "approved" -> "审查通过"
             "needs_decision" -> "等待决定"
+            "decided" -> "已裁定"
+            "task_closed" -> "已关闭收口"
             "requeued" -> "已重排"
             "released" -> "已释放"
             "cancelled" -> "已取消"

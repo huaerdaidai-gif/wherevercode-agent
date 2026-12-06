@@ -24,7 +24,12 @@ data class SupervisorCurrentTask(
     val stepsTotal: Int? = null,
     val stepsDone: Int? = null,
     val currentStep: String? = null,
+    val version: Int? = null,
+    val decisionReason: String? = null,
 ) {
+    val isNeedsDecision: Boolean
+        get() = status.equals("needs_decision", ignoreCase = true)
+
     val verifiedProgressPercent: Int?
         get() = stepsTotal?.takeIf { it > 0 }?.let { total ->
             stepsDone?.takeIf { it in 0..total }?.let { done -> kotlin.math.round(100.0 * done / total).toInt() }
@@ -223,6 +228,8 @@ object SupervisorSeatJson {
             stepsTotal = null,
             stepsDone = null,
             currentStep = null,
+            version = firstNullableInt(obj, listOf("version")),
+            decisionReason = firstString(obj, listOf("decision_reason")).ifBlank { null },
         )
     }
 
@@ -467,8 +474,205 @@ data class SupervisorSnapshot(
     val seats: List<SupervisorSeat>,
     val summary: SupervisorSummary,
     val deviceGroups: List<SupervisorDeviceGroup> = emptyList(),
+    val pendingDecisions: List<SupervisorDecisionTask> = emptyList(),
     val sourceMode: SupervisorSourceMode = SupervisorSourceMode.PLATFORM,
 )
+
+/** 机主对 needs_decision 云端任务的裁定动作（与平台 decide_task action 字段一致）。 */
+enum class SupervisorDecisionAction(val wireValue: String, val label: String) {
+    DONE("done", "确认完成"),
+    CANCEL("cancel", "取消任务"),
+}
+
+/** 监督面待决/裁定云端任务模型（字段口径与平台 owner_view / iOS 端一致）。 */
+data class SupervisorDecisionTask(
+    val id: String,
+    val title: String,
+    val state: String,
+    val stateLabel: String? = null,
+    val goal: String? = null,
+    val assigneeId: String? = null,
+    val assigneeName: String? = null,
+    val reviewerName: String? = null,
+    val round: Int? = null,
+    val maxRounds: Int? = null,
+    val decisionReason: String? = null,
+    val summary: String? = null,
+    val branch: String? = null,
+    val commit: String? = null,
+    val version: Int? = null,
+    val updatedAt: Double? = null,
+) {
+    val isNeedsDecision: Boolean
+        get() = state.equals("needs_decision", ignoreCase = true)
+
+    val displayStateLabel: String
+        get() = when (state.lowercase()) {
+            "needs_decision" -> "待决"
+            "done" -> "已完成"
+            "cancelled" -> "已取消"
+            "claimed" -> "执行中"
+            "reviewing" -> "待审"
+            "approved" -> "已通过"
+            "queued" -> "排队"
+            "submitted" -> "已提交"
+            else -> stateLabel?.takeIf { it.isNotBlank() } ?: state.ifBlank { "未知" }
+        }
+
+    val displayDecisionReason: String?
+        get() = when (decisionReason?.trim()?.lowercase()) {
+            null, "" -> null
+            "no_reviewer" -> "未指定审查者，等待机主决定"
+            "rounds_exceeded" -> "已达最大返工轮次，等待机主决定"
+            "released" -> "执行者已释放任务，等待机主决定"
+            else -> decisionReason.trim()
+        }
+}
+
+/** 平台 decide_task 调用结果。 */
+data class SupervisorDecisionResult(
+    val taskId: String,
+    val state: String,
+    val task: SupervisorDecisionTask? = null,
+)
+
+/** 裁定参数校验与严格白名单构造（与平台 decide_task schema 对齐）。 */
+object SupervisorDecisionInput {
+    const val MAX_REASON_CHARS = 2000
+
+    fun validateReason(rawReason: String): String {
+        val trimmed = rawReason.trim()
+        require(trimmed.isNotEmpty()) { "请填写裁定理由" }
+        require(trimmed.length <= MAX_REASON_CHARS) { "裁定理由不能超过 $MAX_REASON_CHARS 字" }
+        return trimmed
+    }
+
+    fun buildArguments(
+        taskId: String,
+        action: SupervisorDecisionAction,
+        rawReason: String,
+        expectedVersion: Int? = null,
+    ): JSONObject {
+        val cleanTaskId = taskId.trim()
+        require(cleanTaskId.isNotEmpty()) { "任务编号不能为空" }
+        val cleanReason = validateReason(rawReason)
+        val args = JSONObject()
+            .put("task_id", cleanTaskId)
+            .put("action", action.wireValue)
+            .put("reason", cleanReason)
+        if (expectedVersion != null && expectedVersion > 0) {
+            args.put("expected_version", expectedVersion)
+        }
+        return args
+    }
+}
+
+/** 待决云端任务与裁定响应的容错 JSON 解析。 */
+object SupervisorDecisionJson {
+    fun parseTask(obj: JSONObject): SupervisorDecisionTask? {
+        val id = firstString(obj, listOf("task_id", "id"))
+        if (id.isBlank()) return null
+        return SupervisorDecisionTask(
+            id = id,
+            title = firstString(obj, listOf("title")).ifBlank { id },
+            state = firstString(obj, listOf("state", "status")),
+            stateLabel = firstString(obj, listOf("state_label")).ifBlank { null },
+            goal = firstString(obj, listOf("goal")).ifBlank { null },
+            assigneeId = firstString(obj, listOf("assignee_id", "claimed_by_id")).ifBlank { null },
+            assigneeName = firstString(obj, listOf("assignee_name", "claimed_by_name")).ifBlank { null },
+            reviewerName = firstString(obj, listOf("reviewer_name", "reviewer_id")).ifBlank { null },
+            round = firstNullableInt(obj, listOf("round")),
+            maxRounds = firstNullableInt(obj, listOf("max_rounds")),
+            decisionReason = firstString(obj, listOf("decision_reason")).ifBlank { null },
+            summary = firstString(obj, listOf("summary")).ifBlank { null },
+            branch = firstString(obj, listOf("branch")).ifBlank { null },
+            commit = firstString(obj, listOf("commit", "commit_sha")).ifBlank { null },
+            version = firstNullableInt(obj, listOf("version")),
+            updatedAt = firstDouble(obj, listOf("updated_at", "created_at")),
+        )
+    }
+
+    fun parseList(root: JSONObject): List<SupervisorDecisionTask> {
+        val raw = root.optJSONArray("tasks") ?: return emptyList()
+        val result = mutableListOf<SupervisorDecisionTask>()
+        for (i in 0 until raw.length()) {
+            val item = raw.optJSONObject(i) ?: continue
+            parseTask(item)?.let(result::add)
+        }
+        return result
+    }
+
+    fun parseDecisionResult(fallbackTaskId: String, root: JSONObject): SupervisorDecisionResult {
+        if (root.has("ok") && !root.isNull("ok") && !root.optBoolean("ok", true)) {
+            val detail = firstString(root, listOf("error", "message", "detail")).ifBlank { "平台拒绝了本次裁定" }
+            throw IllegalStateException(detail)
+        }
+        val task = root.optJSONObject("task")?.let(::parseTask)
+        val state = firstString(root, listOf("state")).ifBlank { task?.state.orEmpty() }
+        if (state.isBlank()) {
+            throw IllegalStateException("平台未返回裁定后的任务状态")
+        }
+        return SupervisorDecisionResult(
+            taskId = task?.id ?: fallbackTaskId,
+            state = state,
+            task = task,
+        )
+    }
+
+    fun mergePendingDecisions(
+        listed: List<SupervisorDecisionTask>,
+        seats: List<SupervisorSeat>,
+    ): List<SupervisorDecisionTask> {
+        val merged = linkedMapOf<String, SupervisorDecisionTask>()
+        listed.filter { it.isNeedsDecision }.forEach { merged[it.id] = it }
+        seats.forEach { seat ->
+            val task = seat.currentTask ?: return@forEach
+            if (task.isNeedsDecision && !merged.containsKey(task.id)) {
+                merged[task.id] = SupervisorDecisionTask(
+                    id = task.id,
+                    title = task.title.ifBlank { task.id },
+                    state = task.status,
+                    assigneeId = seat.id,
+                    assigneeName = seat.name,
+                    decisionReason = task.decisionReason,
+                    version = task.version,
+                    updatedAt = task.lastProgressAt ?: task.claimedAt,
+                )
+            }
+        }
+        return merged.values.toList()
+    }
+
+    private fun firstString(obj: JSONObject, keys: List<String>): String {
+        for (key in keys) {
+            if (obj.has(key) && !obj.isNull(key)) {
+                val value = obj.optString(key, "")
+                if (value.isNotBlank()) return value
+            }
+        }
+        return ""
+    }
+
+    private fun firstNullableInt(obj: JSONObject, keys: List<String>): Int? {
+        for (key in keys) {
+            if (obj.has(key) && !obj.isNull(key)) {
+                val value = obj.optInt(key, Int.MIN_VALUE)
+                if (value != Int.MIN_VALUE) return value
+            }
+        }
+        return null
+    }
+
+    private fun firstDouble(obj: JSONObject, keys: List<String>): Double? {
+        for (key in keys) {
+            if (obj.has(key) && !obj.isNull(key)) {
+                val value = obj.optDouble(key, 0.0)
+                if (value > 0.0) return value
+            }
+        }
+        return null
+    }
+}
 
 /** 席位详情页的任务轨迹点；合成点（无事件流时由任务字段生成）会标明。 */
 data class SupervisorTaskEvent(
