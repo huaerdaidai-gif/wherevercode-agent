@@ -721,3 +721,4 @@ final class TriadFeaturesTests: XCTestCase {
         XCTAssertEqual(store.listConfigs().count, 2)
     }
 }
+}
