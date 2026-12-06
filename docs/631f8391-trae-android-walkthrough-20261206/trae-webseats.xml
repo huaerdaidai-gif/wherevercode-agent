@@ -1,0 +1,4 @@
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <string name="webseats.records.v1">[{&quot;seatId&quot;:&quot;trae-web-b951&quot;,&quot;driverId&quot;:&quot;trae-web&quot;,&quot;displayName&quot;:&quot;TRAE（网页版）&quot;,&quot;platformAgentId&quot;:&quot;trae-web&quot;,&quot;channelIds&quot;:[],&quot;enabled&quot;:true,&quot;createdAtEpochSeconds&quot;:1796549739,&quot;driverGate&quot;:&quot;observe_only&quot;,&quot;killSwitch&quot;:false,&quot;manualHandoff&quot;:false,&quot;consentGrantId&quot;:&quot;grant-1723f139&quot;,&quot;consentScope&quot;:&quot;observe_only&quot;,&quot;submissionUnknownThreads&quot;:[]}]</string>
+</map>
