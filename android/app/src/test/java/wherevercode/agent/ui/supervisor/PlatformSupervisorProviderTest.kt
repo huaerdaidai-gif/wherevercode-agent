@@ -226,6 +226,7 @@ class PlatformSupervisorProviderTest {
             when (call.toolName) {
                 "agent_channel_list" -> toolSuccessEnvelope(defaultChannelListPayload())
                 "supervision_card" -> toolSuccessEnvelope(cardPayload)
+                "list_tasks" -> toolSuccessEnvelope(JSONObject("""{"tasks":[]}"""))
                 else -> fail("Unexpected tool call: ${call.toolName}") as Nothing
             }
         }
@@ -286,6 +287,7 @@ class PlatformSupervisorProviderTest {
                 when (call.toolName) {
                     "agent_channel_list" -> toolSuccessEnvelope(defaultChannelListPayload())
                     "supervision_card" -> toolSuccessEnvelope(visiblePayload)
+                    "list_tasks" -> toolSuccessEnvelope(JSONObject("""{"tasks":[]}"""))
                     else -> fail("Unexpected tool: ${call.toolName}") as Nothing
                 }
             }
@@ -321,6 +323,7 @@ class PlatformSupervisorProviderTest {
             when (call.toolName) {
                 "agent_channel_list" -> toolSuccessEnvelope(defaultChannelListPayload())
                 "supervision_card" -> toolSuccessEnvelope(JSONObject("""{"cards":[],"device_groups":[]}"""))
+                "list_tasks" -> toolSuccessEnvelope(JSONObject("""{"tasks":[]}"""))
                 "agent_channel_post" -> toolSuccessEnvelope(JSONObject("""{"id":"msg-1"}"""))
                 else -> fail("Unexpected tool: ${call.toolName}") as Nothing
             }
@@ -477,6 +480,7 @@ class PlatformSupervisorProviderTest {
             when (call.toolName) {
                 "agent_channel_list" -> toolSuccessEnvelope(defaultChannelListPayload())
                 "supervision_card" -> toolSuccessEnvelope(legacyPayload)
+                "list_tasks" -> toolSuccessEnvelope(JSONObject("""{"tasks":[]}"""))
                 else -> fail("Unexpected tool: ${call.toolName}") as Nothing
             }
         }
@@ -521,6 +525,7 @@ class PlatformSupervisorProviderTest {
             when (call.toolName) {
                 "agent_channel_list" -> toolSuccessEnvelope(defaultChannelListPayload())
                 "supervision_card" -> toolSuccessEnvelope(stalePayload)
+                "list_tasks" -> toolSuccessEnvelope(JSONObject("""{"tasks":[]}"""))
                 else -> fail("Unexpected tool: ${call.toolName}") as Nothing
             }
         }

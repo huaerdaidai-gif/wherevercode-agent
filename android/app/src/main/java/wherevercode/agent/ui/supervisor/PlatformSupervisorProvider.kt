@@ -70,7 +70,7 @@ class PlatformSupervisorProvider(
             totalSeats = seats.size,
             workingTasks = seats.count { it.currentTask?.status == "claimed" || it.displayTurnState == "running" },
             reviewingTasks = seats.count { it.currentTask?.status == "reviewing" || it.displayTurnState == "reviewing" },
-            needsDecisionTasks = seats.count { it.currentTask?.status == "needs_decision" },
+            needsDecisionTasks = pendingDecisions.size,
             queuedTasks = seats.sumOf { it.queuedCount },
             stalledSeats = seats.count { it.isStalled(now) },
         )
