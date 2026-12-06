@@ -13,6 +13,8 @@ public protocol SupervisorDataProvider: Sendable {
     func loadTaskEvents(taskID: String) async throws -> [SupervisorTaskEvent]
     /// 催办：向席位所在频道发一条带 @ 的催办帖（门铃纪律：带 @ 才触发席位）。
     func nudge(seat: SupervisorSeat) async throws
+    /// 订阅平台监督事件流；返回 nil 表示不支持，视图自动回退现行快照轮询。
+    func observeSupervisionEvents(afterSeq: Int64, projectID: String?) -> AsyncStream<SupervisionStreamSignal>?
 }
 
 public extension SupervisorDataProvider {
@@ -21,6 +23,7 @@ public extension SupervisorDataProvider {
         throw NSError(domain: "Supervisor", code: -1,
                       userInfo: [NSLocalizedDescriptionKey: "当前数据源不支持催办"])
     }
+    func observeSupervisionEvents(afterSeq: Int64, projectID: String?) -> AsyncStream<SupervisionStreamSignal>? { nil }
 }
 
 @MainActor
@@ -28,12 +31,47 @@ public final class SupervisorDashboardViewModel: ObservableObject {
     @Published public private(set) var snapshot: SupervisorSnapshot?
     @Published public private(set) var errorText: String?
     @Published public private(set) var isLoading = false
+    @Published public private(set) var connectionState: SupervisorConnectionState = .connecting
     @Published public var filter: SupervisorFilter = .all
 
-    private let provider: SupervisorDataProvider
+    public private(set) var lastSeq: Int64 = 0
 
-    public init(provider: SupervisorDataProvider) {
+    private let provider: SupervisorDataProvider
+    private let pollIntervalNs: UInt64
+    private let reconnectDelaysNs: [UInt64]
+    private let eventRefreshDebounceNs: UInt64
+
+    private var visible = false
+    private var reconnectAttempt = 0
+    private var streamTask: Task<Void, Never>?
+    private var pollTask: Task<Void, Never>?
+    private var reconnectTask: Task<Void, Never>?
+    private var refreshTask: Task<Void, Never>?
+    private var pendingRefresh = false
+
+    public init(
+        provider: SupervisorDataProvider,
+        pollIntervalNs: UInt64 = 30_000_000_000,
+        reconnectDelaysNs: [UInt64] = [
+            2_000_000_000,
+            4_000_000_000,
+            8_000_000_000,
+            15_000_000_000,
+            30_000_000_000,
+        ],
+        eventRefreshDebounceNs: UInt64 = 150_000_000
+    ) {
         self.provider = provider
+        self.pollIntervalNs = pollIntervalNs
+        self.reconnectDelaysNs = reconnectDelaysNs
+        self.eventRefreshDebounceNs = eventRefreshDebounceNs
+    }
+
+    deinit {
+        streamTask?.cancel()
+        pollTask?.cancel()
+        reconnectTask?.cancel()
+        refreshTask?.cancel()
     }
 
     public var seats: [SupervisorSeat] { snapshot?.seats ?? [] }
@@ -47,6 +85,28 @@ public final class SupervisorDashboardViewModel: ObservableObject {
 
     public func selectSummaryItem(_ item: SupervisorSummaryItem) {
         filter = item.targetFilter
+    }
+
+    public func setVisible(_ isVisible: Bool) {
+        guard visible != isVisible else { return }
+        visible = isVisible
+        if isVisible {
+            reconnectAttempt = 0
+            requestRefresh(showLoading: snapshot == nil)
+            startStream()
+        } else {
+            stopAllActiveTasks()
+            connectionState = .disconnected
+        }
+    }
+
+    public func manualRefresh() async {
+        await refresh()
+        if visible && connectionState == .fallbackDisconnected {
+            reconnectTask?.cancel()
+            reconnectAttempt = 0
+            startStream()
+        }
     }
 
     public func refresh() async {
@@ -67,6 +127,150 @@ public final class SupervisorDashboardViewModel: ObservableObject {
 
     public func nudge(seat: SupervisorSeat) async throws {
         try await provider.nudge(seat: seat)
+    }
+
+    private func stopAllActiveTasks() {
+        streamTask?.cancel()
+        streamTask = nil
+        pollTask?.cancel()
+        pollTask = nil
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        refreshTask?.cancel()
+        refreshTask = nil
+        pendingRefresh = false
+    }
+
+    private func startStream() {
+        guard visible else { return }
+        streamTask?.cancel()
+        reconnectTask?.cancel()
+        guard let stream = provider.observeSupervisionEvents(afterSeq: lastSeq, projectID: nil) else {
+            enterFallback(.fallbackUnsupported, scheduleReconnect: false)
+            return
+        }
+        connectionState = .connecting
+        streamTask = Task { [weak self] in
+            var endedExplicitly = false
+            for await signal in stream {
+                guard let self, self.visible, !Task.isCancelled else { return }
+                switch signal {
+                case .event(let event):
+                    self.handleStreamEvent(event)
+                case .closed(let reason):
+                    endedExplicitly = true
+                    self.handleStreamClosed(reason)
+                }
+            }
+            guard let self, self.visible, !Task.isCancelled else { return }
+            if !endedExplicitly {
+                self.handleStreamClosed(.disconnected)
+            }
+        }
+    }
+
+    private func handleStreamEvent(_ event: SupervisionStreamEvent) {
+        if event.seq > lastSeq {
+            lastSeq = event.seq
+        }
+        switch event.type {
+        case .snapshot:
+            if !event.authorized {
+                streamTask?.cancel()
+                streamTask = nil
+                enterFallback(.fallbackUnsupported, scheduleReconnect: false)
+                return
+            }
+            reconnectAttempt = 0
+            pollTask?.cancel()
+            pollTask = nil
+            reconnectTask?.cancel()
+            reconnectTask = nil
+            connectionState = .live
+            requestRefresh(showLoading: false)
+        case .heartbeat:
+            // 心跳只保活，不触发快照拉取。
+            break
+        default:
+            if event.type.shouldRefreshSnapshot {
+                requestRefresh(showLoading: false, debounce: true)
+            }
+        }
+    }
+
+    private func handleStreamClosed(_ reason: SupervisionStreamCloseReason) {
+        streamTask = nil
+        switch reason {
+        case .unsupported, .unauthorized:
+            enterFallback(.fallbackUnsupported, scheduleReconnect: false)
+        case .disconnected:
+            enterFallback(.fallbackDisconnected, scheduleReconnect: true)
+        }
+    }
+
+    private func enterFallback(_ state: SupervisorConnectionState, scheduleReconnect: Bool) {
+        guard visible else { return }
+        connectionState = state
+        ensureFallbackPolling()
+        if scheduleReconnect {
+            scheduleStreamReconnect()
+        }
+    }
+
+    private func ensureFallbackPolling() {
+        guard visible, pollTask == nil else { return }
+        let interval = pollIntervalNs
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: interval)
+                guard let self, self.visible, !Task.isCancelled else { break }
+                self.requestRefresh(showLoading: false)
+            }
+        }
+    }
+
+    private func scheduleStreamReconnect() {
+        guard visible else { return }
+        reconnectTask?.cancel()
+        let idx = min(reconnectAttempt, max(0, reconnectDelaysNs.count - 1))
+        let waitNs = reconnectDelaysNs.isEmpty ? 30_000_000_000 : reconnectDelaysNs[idx]
+        reconnectAttempt += 1
+        reconnectTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: waitNs)
+            guard let self, self.visible, !Task.isCancelled else { return }
+            self.startStream()
+        }
+    }
+
+    private func requestRefresh(showLoading: Bool, debounce: Bool = false) {
+        if let existing = refreshTask, !existing.isCancelled {
+            pendingRefresh = true
+            return
+        }
+        let debounceNs = eventRefreshDebounceNs
+        refreshTask = Task { [weak self] in
+            defer { self?.refreshTask = nil }
+            if debounce && debounceNs > 0 {
+                try? await Task.sleep(nanoseconds: debounceNs)
+            }
+            guard let self, self.visible, !Task.isCancelled else { return }
+            repeat {
+                self.pendingRefresh = false
+                if showLoading {
+                    self.isLoading = true
+                }
+                do {
+                    self.snapshot = try await self.provider.loadSnapshot()
+                    self.errorText = nil
+                } catch is CancellationError {
+                    return
+                } catch {
+                    self.errorText = error.localizedDescription
+                    self.snapshot = nil
+                }
+                self.isLoading = false
+            } while self.pendingRefresh && self.visible && !Task.isCancelled
+        }
     }
 }
 
@@ -178,6 +382,8 @@ public enum SupervisorSummaryItem: String, CaseIterable, Sendable {
 public struct SupervisorDashboardView: View {
     @ObservedObject public var viewModel: SupervisorDashboardViewModel
     public var onNavigateRoute: (String) -> Void = { _ in }
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var isViewVisible = false
 
     public init(viewModel: SupervisorDashboardViewModel, onNavigateRoute: @escaping (String) -> Void = { _ in }) {
         self.viewModel = viewModel
@@ -246,16 +452,23 @@ public struct SupervisorDashboardView: View {
             }
         }
         .navigationTitle("席位监督")
-        .task {
-            await viewModel.refresh()
-            // 在页期间每 30 秒自动刷新一次；离页自动取消，不留后台轮询。
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 30_000_000_000)
-                if Task.isCancelled { break }
-                await viewModel.refresh()
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                SupervisorConnectionBadgeView(state: viewModel.connectionState)
             }
         }
-        .refreshable { await viewModel.refresh() }
+        .onAppear {
+            isViewVisible = true
+            viewModel.setVisible(scenePhase == .active)
+        }
+        .onDisappear {
+            isViewVisible = false
+            viewModel.setVisible(false)
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            viewModel.setVisible(isViewVisible && newPhase == .active)
+        }
+        .refreshable { await viewModel.manualRefresh() }
     }
 
     private var filterRow: some View {
@@ -279,7 +492,43 @@ public struct SupervisorDashboardView: View {
     }
 }
 
+
+/// 顶部连接状态标签（诚实标注：实时 / 已断线回退 / 连接中）。
+public struct SupervisorConnectionBadgeView: View {
+    public let state: SupervisorConnectionState
+
+    public init(state: SupervisorConnectionState) {
+        self.state = state
+    }
+
+    private var dotColor: Color {
+        switch state {
+        case .live:
+            return Color(red: 0.12, green: 0.56, blue: 0.24)
+        case .fallbackDisconnected, .fallbackUnsupported:
+            return Color(red: 0.95, green: 0.60, blue: 0.0)
+        case .connecting, .disconnected:
+            return Color(red: 0.50, green: 0.53, blue: 0.55)
+        }
+    }
+
+    public var body: some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 6, height: 6)
+            Text(state.label)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(dotColor)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(dotColor.opacity(0.12), in: Capsule())
+    }
+}
+
 /// 顶部汇总：六个可点数字 + 任务状态分段条（执行中/待审/待决/排队按任务数占比）。
+
 public struct SupervisorSummaryView: View {
     public let summary: SupervisorSummary
     public let selectedFilter: SupervisorFilter
@@ -579,6 +828,13 @@ public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecke
         self.client = client
         self.channelID = channelID
         self.isLocalSource = isLocalSource
+    }
+
+    public func observeSupervisionEvents(
+        afterSeq: Int64,
+        projectID: String?
+    ) -> AsyncStream<SupervisionStreamSignal>? {
+        client.openSupervisionEventStream(afterSeq: afterSeq, projectID: projectID)
     }
 
     public func loadSnapshot() async throws -> SupervisorSnapshot {

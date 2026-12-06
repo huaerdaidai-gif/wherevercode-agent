@@ -89,6 +89,7 @@ final class TriadFeaturesTests: XCTestCase {
         XCTAssertNil(SupervisorSeat.list(from: mismatchedCounts).first?.verifiedProgressPercent)
     }
 
+
     func testSupervisorSummaryItemMappingAndBidirectionalLinkage() {
         XCTAssertEqual(SupervisorFilter.chipCases, [.all, .abnormal, .working, .waiting])
 
@@ -227,6 +228,193 @@ final class TriadFeaturesTests: XCTestCase {
         XCTAssertEqual(zeroVM.filter, .all)
         XCTAssertTrue(SupervisorSummaryItem.totalSeats.isSelected(for: zeroVM.filter))
         XCTAssertEqual(zeroVM.filteredSeats.map(\.id), ["only-working"])
+
+    func testSupervisionEventStreamURLAndSseParserContract() {
+        let remote = URL(string: "https://platform.example.com/api/open/v1/mcp")!
+        XCTAssertEqual(
+            SupervisionEventStreamURL.build(fromMCPEndpoint: remote)?.absoluteString,
+            "https://platform.example.com/api/open/v1/supervision/events"
+        )
+        XCTAssertEqual(
+            SupervisionEventStreamURL.build(fromMCPEndpoint: remote, afterSeq: 42)?.absoluteString,
+            "https://platform.example.com/api/open/v1/supervision/events?after_seq=42"
+        )
+        let lan = URL(string: "http://192.168.1.7:18744/api/open/v1/mcp")!
+        XCTAssertEqual(
+            SupervisionEventStreamURL.build(fromMCPEndpoint: lan, afterSeq: 9, projectID: "proj-1")?.absoluteString,
+            "http://192.168.1.7:18744/api/open/v1/supervision/events?after_seq=9&project_id=proj-1"
+        )
+        XCTAssertTrue(SupervisionEventStreamURL.isLocalOnlyEndpoint(URL(string: "https://example.invalid/api/open/v1/mcp")!))
+        XCTAssertFalse(SupervisionEventStreamURL.isLocalOnlyEndpoint(remote))
+
+        var parser = SupervisionSseParser()
+        XCTAssertNil(parser.feedLine(": comment"))
+        XCTAssertNil(parser.feedLine("id: 12"))
+        XCTAssertNil(parser.feedLine("event: snapshot"))
+        XCTAssertNil(parser.feedLine(#"data: {"v":1,"type":"snapshot","seq":12,"snapshot":{"authorized":true,"next_after_seq":12}}"#))
+        let snap = parser.feedLine("")
+        XCTAssertEqual(snap?.type, .snapshot)
+        XCTAssertEqual(snap?.seq, 12)
+        XCTAssertEqual(snap?.authorized, true)
+        XCTAssertEqual(snap?.type.shouldRefreshSnapshot, true)
+
+        XCTAssertNil(parser.feedLine("id: 13\r"))
+        XCTAssertNil(parser.feedLine("event: task.progress\r"))
+        XCTAssertNil(parser.feedLine("data: {\"v\":1,\"type\":\"task.progress\",\"seq\":13,\"subject_id\":\"task-abc\"}\r"))
+        let prog = parser.feedLine("\r")
+        XCTAssertEqual(prog?.type, .taskProgress)
+        XCTAssertEqual(prog?.seq, 13)
+        XCTAssertEqual(prog?.subjectID, "task-abc")
+        XCTAssertEqual(prog?.type.shouldRefreshSnapshot, true)
+
+        XCTAssertNil(parser.feedLine("id: 13"))
+        XCTAssertNil(parser.feedLine("event: heartbeat"))
+        XCTAssertNil(parser.feedLine(#"data: {"v":1,"type":"heartbeat","seq":13}"#))
+        let beat = parser.feedLine("")
+        XCTAssertEqual(beat?.type, .heartbeat)
+        XCTAssertEqual(beat?.type.shouldRefreshSnapshot, false)
+
+        XCTAssertNil(parser.feedLine("data: not-json"))
+        XCTAssertNil(parser.feedLine(""))
+    }
+
+    @MainActor
+    func testSupervisorRealtimeSubscriptionLifecycleAndFallback() async {
+        final class FakeRealtimeProvider: SupervisorDataProvider, @unchecked Sendable {
+            var snapshotCalls = 0
+            var workingCount = 1
+            var observedAfterSeqs: [Int64] = []
+            var continuations: [AsyncStream<SupervisionStreamSignal>.Continuation] = []
+            var supportStream = true
+
+            func loadSnapshot() async throws -> SupervisorSnapshot {
+                snapshotCalls += 1
+                let now = Date()
+                let seat = SupervisorSeat(
+                    id: "seat-1",
+                    name: "AGY",
+                    presenceState: "online",
+                    lastActionAt: now,
+                    currentTask: SupervisorCurrentTask(
+                        id: "t1",
+                        title: "Task",
+                        status: "claimed",
+                        claimedAt: now,
+                        leaseExpiresAt: nil,
+                        lastProgressAt: now
+                    ),
+                    queuedCount: 0
+                )
+                return SupervisorSnapshot(
+                    seats: [seat],
+                    summary: SupervisorSummary(
+                        totalSeats: 1,
+                        workingTasks: workingCount,
+                        reviewingTasks: 0,
+                        needsDecisionTasks: 0,
+                        queuedTasks: 0,
+                        stalledSeats: 0
+                    )
+                )
+            }
+
+            func observeSupervisionEvents(afterSeq: Int64, projectID: String?) -> AsyncStream<SupervisionStreamSignal>? {
+                observedAfterSeqs.append(afterSeq)
+                guard supportStream else { return nil }
+                return AsyncStream { continuation in
+                    self.continuations.append(continuation)
+                }
+            }
+        }
+
+        let provider = FakeRealtimeProvider()
+        let vm = SupervisorDashboardViewModel(
+            provider: provider,
+            pollIntervalNs: 80_000_000,
+            reconnectDelaysNs: [120_000_000],
+            eventRefreshDebounceNs: 0
+        )
+
+        vm.setVisible(true)
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        // 未收到 snapshot 帧前不假装实时
+        XCTAssertEqual(vm.connectionState, .connecting)
+        XCTAssertEqual(provider.observedAfterSeqs, [0])
+        XCTAssertEqual(provider.snapshotCalls, 1)
+
+        // 收到 snapshot 帧 -> 实时 + 全量快照对齐
+        provider.continuations[0].yield(.event(SupervisionStreamEvent(type: .snapshot, seq: 10)))
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertEqual(vm.connectionState, .live)
+        XCTAssertEqual(vm.connectionState.label, "实时")
+        XCTAssertEqual(vm.lastSeq, 10)
+        XCTAssertEqual(provider.snapshotCalls, 2)
+
+        // 心跳保活不触发额外快照刷新
+        provider.continuations[0].yield(.event(SupervisionStreamEvent(type: .heartbeat, seq: 10)))
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertEqual(vm.connectionState, .live)
+        XCTAssertEqual(provider.snapshotCalls, 2)
+
+        // 增量事件刷新快照并更新计数
+        provider.workingCount = 2
+        provider.continuations[0].yield(.event(SupervisionStreamEvent(type: .supervisionCounts, seq: 11, subjectID: "*")))
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertEqual(provider.snapshotCalls, 3)
+        XCTAssertEqual(vm.summary.workingTasks, 2)
+        XCTAssertEqual(vm.lastSeq, 11)
+
+        // 断线 -> 诚实标注已断线回退 + 轮询 + 带游标重连
+        provider.continuations[0].yield(.closed(.disconnected))
+        provider.continuations[0].finish()
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertEqual(vm.connectionState, .fallbackDisconnected)
+        XCTAssertEqual(vm.connectionState.label, "已断线回退")
+        XCTAssertFalse(vm.connectionState.isLive)
+
+        // 等待重连触发（带 after_seq = 11）
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertEqual(provider.observedAfterSeqs, [0, 11])
+        XCTAssertGreaterThanOrEqual(provider.continuations.count, 2)
+
+        provider.continuations[1].yield(.event(SupervisionStreamEvent(type: .snapshot, seq: 14)))
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertEqual(vm.connectionState, .live)
+        XCTAssertEqual(vm.lastSeq, 14)
+
+        // 离页断开订阅，保留游标
+        vm.setVisible(false)
+        XCTAssertEqual(vm.connectionState, .disconnected)
+        XCTAssertEqual(vm.lastSeq, 14)
+        let callsAfterHide = provider.snapshotCalls
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertEqual(provider.snapshotCalls, callsAfterHide)
+
+        // 重新进入页面后携带已保留的游标 after_seq = 14 续订
+        vm.setVisible(true)
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertEqual(provider.observedAfterSeqs, [0, 11, 14])
+        vm.setVisible(false)
+
+        // 平台不支持事件流时直接回退轮询，不假装实时
+        let unsupportedProvider = FakeRealtimeProvider()
+        unsupportedProvider.supportStream = false
+        let fallbackVM = SupervisorDashboardViewModel(
+            provider: unsupportedProvider,
+            pollIntervalNs: 60_000_000,
+            reconnectDelaysNs: [50_000_000],
+            eventRefreshDebounceNs: 0
+        )
+        fallbackVM.setVisible(true)
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertEqual(fallbackVM.connectionState, .fallbackUnsupported)
+        XCTAssertEqual(fallbackVM.connectionState.label, "已断线回退")
+        XCTAssertEqual(unsupportedProvider.observedAfterSeqs.count, 1)
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(unsupportedProvider.observedAfterSeqs.count, 1)
+        XCTAssertGreaterThanOrEqual(unsupportedProvider.snapshotCalls, 2)
+        fallbackVM.setVisible(false)
+
     }
 
     // MARK: - 1. FreeProviderPresets 测试

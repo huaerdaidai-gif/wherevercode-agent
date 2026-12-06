@@ -27,6 +27,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,10 +41,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalLifecycleOwner
+
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.delay
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 
 /**
@@ -58,6 +63,15 @@ interface SupervisorDataProvider {
     suspend fun nudge(seat: SupervisorSeat) {
         throw UnsupportedOperationException("当前数据源不支持催办")
     }
+
+    /**
+     * 订阅平台监督事件流（契约：`GET /api/open/v1/supervision/events`）。
+     * 返回 null 表示当前数据源不支持事件流，界面自动回退为现行快照轮询。
+     */
+    fun observeSupervisionEvents(
+        afterSeq: Long,
+        projectId: String? = null,
+    ): Flow<SupervisionStreamSignal>? = null
 }
 
 /** 监督仪表盘界面状态；错误文本必须是取数调用返回的真实错误，不允许用空态掩盖。 */
@@ -68,6 +82,7 @@ data class SupervisorUiState(
     val sourceMode: SupervisorSourceMode = SupervisorSourceMode.PLATFORM,
     val errorText: String? = null,
     val isLoading: Boolean = false,
+    val connectionState: SupervisorConnectionState = SupervisorConnectionState.CONNECTING,
 )
 
 /** 状态语义色（与 iOS 同一套）。 */
@@ -86,7 +101,7 @@ private val TrackColor = Color(0xFFEBE9E6)
 private val ChipSelectedBg = Color(0xFF292524)
 private val ChipBorder = Color(0xFFE0DDD9)
 
-/** 监督根界面：持有刷新节奏（30 秒）与列表/详情切换。 */
+/** 监督根界面：可见时订阅实时事件流（断线/不支持自动回退 30 秒轮询），不可见时断开省电省流量。 */
 @Composable
 fun SupervisorRoot(
     provider: SupervisorDataProvider,
@@ -96,28 +111,31 @@ fun SupervisorRoot(
     var selectedId by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
-    fun refresh() {
-        scope.launch {
-            state = state.copy(isLoading = true)
-            state = try {
-                val snapshot = provider.loadSnapshot()
-                SupervisorUiState(
-                    seats = snapshot.seats,
-                    deviceGroups = snapshot.deviceGroups,
-                    summary = snapshot.summary,
-                    sourceMode = snapshot.sourceMode,
-                )
-            } catch (e: Exception) {
-                SupervisorUiState(errorText = e.message ?: "取数失败")
-            }
-        }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val controller = remember(provider, scope) {
+        SupervisorRealtimeController(
+            provider = provider,
+            scope = scope,
+            onStateChange = { state = it },
+        )
+
     }
 
-    LaunchedEffect(Unit) {
-        refresh()
-        while (true) {
-            delay(30_000)
-            refresh()
+    DisposableEffect(lifecycleOwner, controller) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> controller.setVisible(true)
+                Lifecycle.Event.ON_STOP -> controller.setVisible(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            controller.setVisible(true)
+        }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            controller.dispose()
         }
     }
 
@@ -134,7 +152,7 @@ fun SupervisorRoot(
     } else {
         SupervisorDashboardScreen(
             state = state,
-            onRefresh = { refresh() },
+            onRefresh = { controller.manualRefresh() },
             now = now,
             onSeatClick = { selectedId = it.id },
         )
@@ -160,7 +178,13 @@ fun SupervisorDashboardScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("席位监督", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("席位监督", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    SupervisorConnectionBadge(connectionState = state.connectionState)
+                }
                 if (state.sourceMode == SupervisorSourceMode.LOCAL) {
                     Text(
                         state.sourceMode.label,
@@ -169,6 +193,7 @@ fun SupervisorDashboardScreen(
                         color = Color(0xFFB06000),
                     )
                 }
+
             }
             Button(onClick = onRefresh) { Text("刷新") }
         }
@@ -211,6 +236,40 @@ fun SupervisorDashboardScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+fun SupervisorConnectionBadge(connectionState: SupervisorConnectionState) {
+    val dotColor = when (connectionState) {
+        SupervisorConnectionState.LIVE -> Color(0xFF1E8E3E)
+        SupervisorConnectionState.FALLBACK_DISCONNECTED,
+        SupervisorConnectionState.FALLBACK_UNSUPPORTED,
+        -> Color(0xFFF29900)
+        SupervisorConnectionState.CONNECTING,
+        SupervisorConnectionState.DISCONNECTED,
+        -> Color(0xFF80868B)
+    }
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(dotColor.copy(alpha = 0.12f))
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(dotColor),
+        )
+        Text(
+            text = connectionState.label,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            color = dotColor,
+        )
     }
 }
 

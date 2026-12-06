@@ -32,21 +32,27 @@ class SupervisorActivity : ComponentActivity() {
             PlatformAgent.DEFAULT_PLATFORM_HOST
         }
         val useLocal = savedToken == null || LocalPlatform.isLocalHost(configuredHost)
-        val transport = if (useLocal) {
+        if (useLocal) {
             LocalPlatform.install(applicationContext)
-            PlatformChannelMcpTransport(
-                tokenProvider = { LocalPlatform.LOCAL_TOKEN },
-                endpoint = PlatformAgent.mcpEndpoint(LocalPlatform.LOCAL_HOST),
-            )
-        } else {
-            PlatformChannelMcpTransport(
-                tokenProvider = { credentialStore.loadPlatformToken() },
-                endpoint = PlatformAgent.mcpEndpoint(configuredHost),
-            )
         }
+        val endpoint = PlatformAgent.mcpEndpoint(
+            if (useLocal) LocalPlatform.LOCAL_HOST else configuredHost,
+        )
+        val tokenProvider: () -> String? = if (useLocal) {
+            { LocalPlatform.LOCAL_TOKEN }
+        } else {
+            { credentialStore.loadPlatformToken() }
+        }
+        val transport = PlatformChannelMcpTransport(
+            tokenProvider = tokenProvider,
+            endpoint = endpoint,
+        )
         val provider = PlatformSupervisorProvider(
             transport = transport,
             isLocalSource = useLocal,
+            streamEndpoint = endpoint,
+            tokenProvider = tokenProvider,
+
         )
 
         val composeView = ComposeView(this)

@@ -1,6 +1,7 @@
 package wherevercode.agent.ui.supervisor
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import wherevercode.agent.core.agent.PlatformChannelMcpTransport
@@ -13,6 +14,9 @@ class PlatformSupervisorProvider(
     private val transport: PlatformChannelMcpTransport,
     private val preferredChannelId: String = "",
     private val isLocalSource: Boolean = false,
+    private val streamEndpoint: String = "",
+    private val tokenProvider: () -> String? = { null },
+
 ) : SupervisorDataProvider {
 
     @Volatile
@@ -20,6 +24,21 @@ class PlatformSupervisorProvider(
 
     @Volatile
     private var chosenChannelMemberIds: Set<String> = emptySet()
+
+    override fun observeSupervisionEvents(
+        afterSeq: Long,
+        projectId: String?,
+    ): Flow<SupervisionStreamSignal>? {
+        if (SupervisionEventStreamClient.isLocalOnlyEndpoint(streamEndpoint)) {
+            return null
+        }
+        return SupervisionEventStreamClient.openStream(
+            mcpEndpoint = streamEndpoint,
+            tokenProvider = tokenProvider,
+            afterSeq = afterSeq,
+            projectId = projectId,
+        )
+    }
 
     override suspend fun loadSnapshot(): SupervisorSnapshot = withContext(Dispatchers.IO) {
         val channels = transport.listChannels()
