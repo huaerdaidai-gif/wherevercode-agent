@@ -396,6 +396,12 @@ public final class WebSeatEngine: ObservableObject {
             runtime.msgRoot[message.id] = root
         }
         guard hit else { return true }
+        // Observe-only / unverified drivers (such as AWS Quick before real-device verification)
+        // must never auto-send messages.
+        guard site.capabilities.defaultGate == .ready, site.capabilities.canPromoteToReady else {
+            NSLog("WebSeatEngine: skipped auto-send for observe-only/unverified driver=%@", site.driverId)
+            return true
+        }
         let effectiveRoot = root ?? (message.replyTo ?? message.id)
         let stripped = WebSeatGate.stripMentions(message.text, handles: site.mentionHandles)
         let question = stripped.isEmpty ? message.text : stripped

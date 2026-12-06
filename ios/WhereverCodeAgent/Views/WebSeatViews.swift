@@ -264,23 +264,41 @@ private struct WebSeatBrowserView: View {
 
     var body: some View {
         NavigationStack {
-            WebViewBox(webView: engine.session(for: seat).webView)
-                .ignoresSafeArea(edges: .bottom)
-                .navigationTitle(seat.displayName)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("完成") { dismiss() }
-                    }
-                    ToolbarItem(placement: .primaryAction) {
-                        Button("检测登录") {
-                            Task { await engine.refreshLogin(seat) }
+            VStack(spacing: 0) {
+                if let guidance = seat.site?.loginGuidance, !guidance.isEmpty {
+                    Text(guidance)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color(.secondarySystemBackground))
+                }
+                WebViewBox(webView: engine.session(for: seat).webView)
+                    .ignoresSafeArea(edges: .bottom)
+            }
+            .navigationTitle(seat.displayName)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("完成") { dismiss() }
+                }
+                if seat.site?.loginURL != nil {
+                    ToolbarItem(placement: .automatic) {
+                        Button("登录页") {
+                            engine.session(for: seat).loadLogin()
                         }
                     }
                 }
-                .onAppear {
-                    engine.session(for: seat).loadHome()
+                ToolbarItem(placement: .primaryAction) {
+                    Button("检测登录") {
+                        Task { await engine.refreshLogin(seat) }
+                    }
                 }
+            }
+            .onAppear {
+                engine.session(for: seat).loadHome()
+            }
         }
     }
 }

@@ -156,8 +156,9 @@ class WebSeatManager(
                 12f, R.color.text_secondary,
             ).apply { setPadding(0, dp(6), 0, 0) },
         )
-        root.addView(sectionTitle("添加席位（8 站可插拔驱动）"))
-        for (site in WebSeatDriverRegistry.DEFAULT.allSites()) {
+        val availableSites = WebSeatDriverRegistry.DEFAULT.allSites()
+        root.addView(sectionTitle("添加席位（${availableSites.size} 站可插拔驱动）"))
+        for (site in availableSites) {
             val existing = seats.firstOrNull { it.driverId == site.driverId }
             if (existing != null) {
                 val row = UiKit.horizontal(activity).apply {
@@ -382,6 +383,12 @@ class WebSeatManager(
             UiKit.text(activity, seat.displayName, 16f, R.color.text_primary, bold = true),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
+        if (!seat.site?.loginUrl.isNullOrBlank()) {
+            bar.addView(actionButton("登录页") {
+                session.loadLogin()
+                toast("已打开官方登录页，请按指引完成登录。")
+            })
+        }
         bar.addView(actionButton("暂停并接管") {
             engine.pauseAndHandoff(seat)
             toast("已暂停自动驱动，当前页面交由你人工接管。")
@@ -391,6 +398,15 @@ class WebSeatManager(
             toast("正在检测登录状态…")
         })
         root.addView(bar)
+        val loginGuidance = seat.site?.loginGuidance?.trim()
+        if (!loginGuidance.isNullOrEmpty()) {
+            root.addView(
+                UiKit.text(activity, loginGuidance, 12f, R.color.text_secondary).apply {
+                    setBackgroundResource(R.drawable.bg_card)
+                    setPadding(dp(12), dp(8), dp(12), dp(8))
+                },
+            )
+        }
         root.addView(
             webView,
             LinearLayout.LayoutParams(

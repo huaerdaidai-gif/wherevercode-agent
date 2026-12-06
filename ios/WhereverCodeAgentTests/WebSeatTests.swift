@@ -213,4 +213,45 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(decoded, record)
         XCTAssertEqual(decoded.site?.driverId, "claude-web")
     }
+
+    // MARK: AWS Quick web seat preset
+
+    func testAwsQuickPresetIsInCatalogWithEmailGuidanceAndObserveOnlyUnverified() {
+        XCTAssertTrue(WebSeatSite.all.contains(.claude))
+        XCTAssertTrue(WebSeatSite.all.contains(.awsQuick))
+        XCTAssertEqual(WebSeatSite.awsQuick.driverId, "aws-quick-web")
+        XCTAssertEqual(WebSeatSite.awsQuick.entryURL?.absoluteString, "https://aws.com/quick")
+        XCTAssertEqual(WebSeatSite.awsQuick.homeURL.absoluteString, "https://quick.aws.com/")
+        XCTAssertEqual(WebSeatSite.awsQuick.loginURL?.absoluteString, "https://quick.aws.com/sn")
+        XCTAssertTrue(WebSeatSite.awsQuick.loginGuidance?.contains("邮箱＋密码") == true)
+        XCTAssertTrue(WebSeatSite.awsQuick.loginGuidance?.contains("Google") == true)
+        XCTAssertEqual(WebSeatSite.awsQuick.capabilities.defaultGate, .observeOnly)
+        XCTAssertFalse(WebSeatSite.awsQuick.capabilities.requiresExternalGoogleOAuth)
+        XCTAssertFalse(WebSeatSite.awsQuick.capabilities.verifiedSend)
+        XCTAssertFalse(WebSeatSite.awsQuick.capabilities.verifiedExtract)
+        XCTAssertFalse(WebSeatSite.awsQuick.capabilities.verifiedCompletion)
+        XCTAssertFalse(WebSeatSite.awsQuick.capabilities.canPromoteToReady)
+    }
+
+    func testAwsQuickMentionTriggersDoorbell() {
+        let quick = WebSeatSite.awsQuick
+        XCTAssertTrue(WebSeatGate.shouldRespond(
+            senderId: "app",
+            ownerAgentId: "app",
+            seatAgentId: quick.platformAgentId,
+            text: "@AWS Quick（网页版）帮我看看",
+            threadRoot: nil,
+            isDM: false,
+            handles: quick.mentionHandles,
+            otherHandles: quick.otherHandles()))
+        XCTAssertFalse(WebSeatGate.shouldRespond(
+            senderId: "aws-quick-web",
+            ownerAgentId: "app",
+            seatAgentId: quick.platformAgentId,
+            text: "@AWS Quick（网页版）自问自答",
+            threadRoot: nil,
+            isDM: false,
+            handles: quick.mentionHandles,
+            otherHandles: quick.otherHandles()))
+    }
 }

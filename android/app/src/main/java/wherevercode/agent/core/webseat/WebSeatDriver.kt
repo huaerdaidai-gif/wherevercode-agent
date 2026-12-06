@@ -27,6 +27,7 @@ enum class SiteId(val wireId: String) {
     DEEPSEEK("deepseek"),
     QIANWEN("qianwen"),
     KIMI("kimi"),
+    AWS_QUICK("aws-quick"),
     ;
 
     companion object {
@@ -159,12 +160,16 @@ object SiteOriginPolicy {
 
 /** 首次授权 Opt-in 基线文案（f916285d §2.5）。 */
 object WebSeatConsent {
-    fun baselineNotice(site: WebSeatSite): String =
-        "启用后，App 仅在你选择的 ${site.displayName}（${site.officialOrigin}）当前聊天页读取可见对话，" +
-            "并在你触发指定任务时代表你输入和发送消息。请自行登录；App 不接触密码、验证码或 Cookie。" +
-            "Google 登录会外跳到系统受信浏览器，App 不回拷 Cookie。" +
-            "站点可能要求验证或限制账号。若页面变化或发送状态不确定，App 会停止，不会重发。" +
-            "你可随时暂停此站点并人工接管。请确认你有权授权处理该对话，并确认此用途符合站点及组织规则。"
+    fun baselineNotice(site: WebSeatSite): String {
+        val base =
+            "启用后，App 仅在你选择的 ${site.displayName}（${site.officialOrigin}）当前聊天页读取可见对话，" +
+                "并在你触发指定任务时代表你输入和发送消息。请自行登录；App 不接触密码、验证码或 Cookie。" +
+                "Google 登录会外跳到系统受信浏览器，App 不回拷 Cookie。" +
+                "站点可能要求验证或限制账号。若页面变化或发送状态不确定，App 会停止，不会重发。" +
+                "你可随时暂停此站点并人工接管。请确认你有权授权处理该对话，并确认此用途符合站点及组织规则。"
+        val guidance = site.loginGuidance?.trim()
+        return if (guidance.isNullOrEmpty()) base else "$base\n\n$guidance"
+    }
 }
 
 /** 驱动能力声明（未实测项必须标 false，不得默认全支持）。 */
@@ -270,6 +275,14 @@ interface WebSeatDriver {
     fun sendScript(): String? = null
     fun confirmScript(): String? = null
     fun extractLastScript(): String? = null
+
+    /** 新会话就绪判据（默认沿用 Claude 的 /new + 0 消息；不同站点可覆写）。 */
+    fun isNewConversationReady(probe: WebSeatSession.Probe): Boolean =
+        probe.path == "/new" && probe.messageCount == 0
+
+    /** 发送后会话 URL 路径变化判据（默认沿用 Claude 的 /chat/；不同站点可覆写）。 */
+    fun isConversationPathChanged(path: String): Boolean =
+        path.startsWith("/chat/")
 
     fun isUrlAllowed(url: String?): Boolean =
         SiteOriginPolicy.isAllowedOrigin(url, capabilities.allowedHosts)
@@ -453,6 +466,7 @@ class WebSeatDriverRegistry(initialDrivers: List<WebSeatDriver> = defaultDrivers
                 siteId = SiteId.KIMI,
                 allowedHosts = setOf("www.kimi.com", "kimi.com", "kimi.moonshot.cn"),
             ),
+            AwsQuickWebDriver(),
         )
     }
 }

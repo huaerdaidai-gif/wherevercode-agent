@@ -36,6 +36,12 @@ data class WebSeatSite(
     val platformAgentId: String,
     /** 官方 origin（用于 Opt-in 授权展示与 origin 白名单校验）。 */
     val officialOrigin: String = SafeUrl.sanitize(homeUrl).substringBeforeLast('/', homeUrl),
+    /** 官方入口页地址（可选；例如 aws.com/quick，用于目录展示与回溯）。 */
+    val entryUrl: String? = null,
+    /** 官方登录页地址（可选；据实填写，内嵌浏览器提供直达入口，密码只在官网页内输入）。 */
+    val loginUrl: String? = null,
+    /** 站点专属登录引导文案（可选；例如明确提示优先走邮箱＋密码路径、避免默认 Google 登录）。 */
+    val loginGuidance: String? = null,
 ) {
     companion object {
         val CLAUDE = WebSeatSite(
@@ -134,9 +140,32 @@ data class WebSeatSite(
             officialOrigin = "https://www.kimi.com",
         )
 
+        /**
+         * AWS Quick 官方网页席位：
+         * - 网页版入口：https://aws.com/quick（302 -> https://aws.amazon.com/quick/，免费档可用）
+         * - 应用体：https://quick.aws.com/（未登录时 302 -> https://quick.aws.com/sn）
+         * - 登录路径：优先走邮箱＋密码登录（对 Android WebView UA 正常返回无拦截）；
+         *   不要默认使用 Google 社交登录（内嵌 WebView 易被 Google 拦截）。
+         */
+        val AWS_QUICK = WebSeatSite(
+            driverId = "aws-quick-web",
+            shortName = "AWS Quick",
+            displayName = "AWS Quick（网页版）",
+            homeUrl = "https://quick.aws.com/",
+            mentionHandles = listOf(
+                "@AWS Quick（网页版）", "@AWS Quick(网页版)", "@AWS Quick", "@Quick", "@aws-quick-web", "@所有人",
+            ),
+            platformAgentId = "aws-quick-web",
+            officialOrigin = "https://quick.aws.com",
+            entryUrl = "https://aws.com/quick",
+            loginUrl = "https://quick.aws.com/sn",
+            loginGuidance = "请使用「邮箱＋密码」登录 AWS Quick（免费档可用，入口 aws.com/quick，应用 quick.aws.com）。请勿默认点击 Google 社交登录——内嵌浏览器中 Google 登录大概率被拦截。",
+        )
+
         val ALL: List<WebSeatSite> = listOf(
             CLAUDE, CHATGPT, GEMINI, GROK,
             DOUBAO, DEEPSEEK, QIANWEN, KIMI,
+            AWS_QUICK,
         )
 
         fun site(driverId: String): WebSeatSite? =
@@ -150,7 +179,7 @@ data class WebSeatSite(
             "@Grok Chat", "@grok-chat", "@Grok",
             "@Claude Chat", "@claude-chat", "@Claude",
             "@Codex", "@Muse", "@Kimi", "@AGY", "@Manus", "@LeChat",
-            "@千问", "@Qwen", "@豆包", "@Kiro", "@Cursor", "@DeepSeek",
+            "@千问", "@Qwen", "@豆包", "@Kiro", "@Cursor", "@DeepSeek", "@AWS Quick", "@Quick",
         )
     }
 

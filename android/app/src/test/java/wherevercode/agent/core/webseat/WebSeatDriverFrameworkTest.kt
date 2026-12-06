@@ -14,9 +14,9 @@ import org.junit.Test
 class WebSeatDriverFrameworkTest {
 
     @Test
-    fun defaultRegistryContainsAllEightSitesInObserveOnlyMode() {
+    fun defaultRegistryContainsAllNineSitesInObserveOnlyMode() {
         val drivers = WebSeatDriverRegistry.DEFAULT.allDrivers()
-        assertEquals(8, drivers.size)
+        assertEquals(9, drivers.size)
         val expectedIds = setOf(
             "claude-web",
             "chatgpt-web",
@@ -26,6 +26,7 @@ class WebSeatDriverFrameworkTest {
             "deepseek-web",
             "qianwen-web",
             "kimi-web",
+            "aws-quick-web",
         )
         assertEquals(expectedIds, drivers.map { it.site.driverId }.toSet())
         assertEquals(expectedIds, WebSeatSite.ALL.map { it.driverId }.toSet())
@@ -36,6 +37,22 @@ class WebSeatDriverFrameworkTest {
         val gemini = WebSeatDriverRegistry.DEFAULT.driverFor("gemini-web")
         assertNotNull(gemini)
         assertTrue(gemini!!.capabilities.requiresExternalGoogleOAuth)
+
+        val quick = WebSeatDriverRegistry.DEFAULT.driverFor("aws-quick-web")
+        assertNotNull(quick)
+        assertEquals("AWS Quick", quick!!.site.shortName)
+        assertEquals("https://aws.com/quick", quick.site.entryUrl)
+        assertEquals("https://quick.aws.com/", quick.site.homeUrl)
+        assertEquals("https://quick.aws.com/sn", quick.site.loginUrl)
+        assertEquals("https://quick.aws.com", quick.site.officialOrigin)
+        assertFalse(quick.capabilities.requiresExternalGoogleOAuth)
+        assertFalse(quick.capabilities.verifiedSend)
+        assertFalse(quick.capabilities.verifiedExtract)
+        assertFalse(quick.capabilities.verifiedCompletion)
+        assertFalse(quick.capabilities.canPromoteToReady)
+        val guidance = quick.site.loginGuidance.orEmpty()
+        assertTrue(guidance.contains("邮箱＋密码"))
+        assertTrue(guidance.contains("Google"))
     }
 
     @Test
@@ -266,5 +283,117 @@ class WebSeatDriverFrameworkTest {
         assertTrue(notice.contains("Cookie"))
         assertTrue(notice.contains("Google"))
         assertTrue(notice.contains("人工接管"))
+    }
+
+    @Test
+    fun awsQuickDriverEnforcesEmailGuidanceOriginAllowlistLoginClassificationAndObserveOnlyGuard() {
+        val quick = AwsQuickWebDriver()
+        assertEquals(SiteId.AWS_QUICK, quick.capabilities.siteId)
+        assertEquals(DriverGate.OBSERVE_ONLY, quick.capabilities.defaultGate)
+        assertFalse(quick.capabilities.requiresExternalGoogleOAuth)
+        assertFalse(quick.capabilities.canPromoteToReady)
+
+        // Opt-in consent notice explicitly instructs email+password login and warns against Google default
+        val consentNotice = WebSeatConsent.baselineNotice(WebSeatSite.AWS_QUICK)
+        assertTrue(consentNotice.contains("邮箱＋密码"))
+        assertTrue(consentNotice.contains("Google"))
+        assertTrue(consentNotice.contains("quick.aws.com"))
+
+        // Official origins allowed (entry, app, regional quicksight, AWS sign-in); untrusted / non-HTTPS rejected
+        assertTrue(quick.isUrlAllowed("https://aws.com/quick"))
+        assertTrue(quick.isUrlAllowed("https://aws.amazon.com/quick/"))
+        assertTrue(quick.isUrlAllowed("https://quick.aws.com/"))
+        assertTrue(quick.isUrlAllowed("https://quick.aws.com/sn"))
+        assertTrue(quick.isUrlAllowed("https://us-east-1.quicksight.aws.amazon.com/sn/start"))
+        assertTrue(quick.isUrlAllowed("https://signin.aws.amazon.com/oauth"))
+        assertFalse(quick.isUrlAllowed("http://quick.aws.com/"))
+        assertFalse(quick.isUrlAllowed("https://evil-quick.aws.example.com/"))
+
+        // Login state classification
+        assertEquals(
+            LoginStateKind.LOGIN_REQUIRED,
+            quick.classifyLoginState("https://quick.aws.com/sn", composerPresent = false),
+        )
+        assertEquals(
+            LoginStateKind.LOGIN_REQUIRED,
+            quick.classifyLoginState("https://quick.aws.com/sn/start", composerPresent = true),
+        )
+        assertEquals(
+            LoginStateKind.LOGIN_REQUIRED,
+            quick.classifyLoginState("https://aws.amazon.com/quick/", composerPresent = true),
+        )
+        assertEquals(
+            LoginStateKind.CHALLENGE,
+            quick.classifyLoginState("https://accounts.google.com/o/oauth2/v2/auth", composerPresent = false),
+        )
+        assertEquals(
+            LoginStateKind.RESTRICTED,
+            quick.classifyLoginState("https://quick.aws.com/", composerPresent = false, bodyHint = "Service not available in your region"),
+        )
+        assertEquals(
+            LoginStateKind.AUTHENTICATED,
+            quick.classifyLoginState("https://quick.aws.com/chat/123", composerPresent = true),
+        )
+        assertEquals(
+            LoginStateKind.UNKNOWN,
+            quick.classifyLoginState("https://quick.aws.com/", composerPresent = false),
+        )
+
+        // Message read/write scripts are implemented, but unverified guard still blocks auto-send
+        assertNotNull(quick.insertScript("你好 AWS Quick"))
+        assertNotNull(quick.sendScript())
+        assertNotNull(quick.confirmScript())
+        assertNotNull(quick.extractLastScript())
+
+        val readyQuickSeat = WebSeatRecord(
+            seatId = "aws-quick-web-0001",
+            driverId = "aws-quick-web",
+            displayName = "AWS Quick（网页版）",
+            platformAgentId = "aws-quick-web",
+            enabled = true,
+            driverGate = DriverGate.READY,
+            killSwitch = false,
+            manualHandoff = false,
+            consentGrantId = "grant-aws-quick",
+            consentScope = WebSeatConsentScope.ALLOW_SEND,
+        )
+        val unverifiedDecision = WebSeatSendGuard.evaluate(readyQuickSeat, quick, "t-quick")
+        assertTrue(unverifiedDecision is SendGuardDecision.Blocked)
+        assertEquals(DriverErrorCode.UNSUPPORTED_HOST, (unverifiedDecision as SendGuardDecision.Blocked).code)
+
+        // Pluggable replacement: once a verified AwsQuickWebDriver instance is registered, SendGuard allows sending
+        val verifiedQuick = AwsQuickWebDriver(
+            verifiedSend = true,
+            verifiedExtract = true,
+            verifiedCompletion = true,
+        )
+        assertTrue(verifiedQuick.capabilities.canPromoteToReady)
+        assertTrue(WebSeatSendGuard.evaluate(readyQuickSeat, verifiedQuick, "t-quick") is SendGuardDecision.Allowed)
+
+        // Trigger gate recognizes @AWS Quick（网页版） / @Quick / @aws-quick-web
+        assertTrue(
+            WebSeatGate.shouldRespond(
+                senderId = "app",
+                ownerAgentId = "app",
+                seatAgentId = "aws-quick-web",
+                text = "@AWS Quick（网页版）请帮我看看这个问题",
+                threadRoot = null,
+                isDM = false,
+                handles = WebSeatSite.AWS_QUICK.mentionHandles,
+                otherHandles = WebSeatSite.AWS_QUICK.otherHandles(),
+            ),
+        )
+        assertFalse(
+            WebSeatGate.shouldRespond(
+                senderId = "aws-quick-web",
+                ownerAgentId = "app",
+                seatAgentId = "aws-quick-web",
+                text = "@AWS Quick（网页版）自问自答",
+                threadRoot = null,
+                isDM = false,
+                handles = WebSeatSite.AWS_QUICK.mentionHandles,
+                otherHandles = WebSeatSite.AWS_QUICK.otherHandles(),
+            ),
+        )
     }
 }

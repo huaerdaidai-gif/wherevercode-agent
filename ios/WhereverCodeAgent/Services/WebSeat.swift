@@ -18,6 +18,50 @@ import WebKit
 
 // MARK: - Site catalog
 
+/// Driver gate mirroring Android's `DriverGate`: unverified sites start in
+/// `observeOnly` and must not auto-send until real-device send/extract/completion
+/// verification succeeds.
+public enum WebSeatDriverGate: String, Codable, Equatable, Sendable {
+    case observeOnly = "observe_only"
+    case ready = "ready"
+    case disabled = "disabled"
+}
+
+public struct WebSeatDriverCapabilities: Equatable, Sendable {
+    public let driverId: String
+    public let allowedHosts: Set<String>
+    public let officialOrigin: String
+    public let requiresExternalGoogleOAuth: Bool
+    public let defaultGate: WebSeatDriverGate
+    public let verifiedSend: Bool
+    public let verifiedExtract: Bool
+    public let verifiedCompletion: Bool
+
+    public var canPromoteToReady: Bool {
+        verifiedSend && verifiedExtract && verifiedCompletion
+    }
+
+    public init(
+        driverId: String,
+        allowedHosts: Set<String>,
+        officialOrigin: String,
+        requiresExternalGoogleOAuth: Bool = false,
+        defaultGate: WebSeatDriverGate = .observeOnly,
+        verifiedSend: Bool = false,
+        verifiedExtract: Bool = false,
+        verifiedCompletion: Bool = false
+    ) {
+        self.driverId = driverId
+        self.allowedHosts = allowedHosts
+        self.officialOrigin = officialOrigin
+        self.requiresExternalGoogleOAuth = requiresExternalGoogleOAuth
+        self.defaultGate = defaultGate
+        self.verifiedSend = verifiedSend
+        self.verifiedExtract = verifiedExtract
+        self.verifiedCompletion = verifiedCompletion
+    }
+}
+
 /// One web-seat site. Drivers are per-site and small; adding a site
 /// is one catalog entry plus one driver implementation.
 public struct WebSeatSite: Equatable, Sendable {
@@ -25,12 +69,50 @@ public struct WebSeatSite: Equatable, Sendable {
     public let shortName: String
     public let displayName: String
     public let homeURL: URL
+    /// Optional official entry URL (e.g. https://aws.com/quick).
+    public let entryURL: URL?
+    /// Optional official login page URL (opened inside the embedded WebView;
+    /// credentials stay in the web page and never pass through the App).
+    public let loginURL: URL?
+    /// Optional per-site login guidance shown in the browser UI.
+    public let loginGuidance: String?
     /// Handles that address this seat in channel text.
     public let mentionHandles: [String]
     /// Platform agent id the seat posts as. The agent must exist on
     /// the platform; the App issues its token with the owner's
     /// credential (PlatformTokenIssuer) and keeps it in the Keychain.
     public let platformAgentId: String
+    /// Per-site driver capability flags (unverified sites stay observe-only).
+    public let capabilities: WebSeatDriverCapabilities
+
+    public init(
+        driverId: String,
+        shortName: String,
+        displayName: String,
+        homeURL: URL,
+        entryURL: URL? = nil,
+        loginURL: URL? = nil,
+        loginGuidance: String? = nil,
+        mentionHandles: [String],
+        platformAgentId: String,
+        capabilities: WebSeatDriverCapabilities? = nil
+    ) {
+        self.driverId = driverId
+        self.shortName = shortName
+        self.displayName = displayName
+        self.homeURL = homeURL
+        self.entryURL = entryURL
+        self.loginURL = loginURL
+        self.loginGuidance = loginGuidance
+        self.mentionHandles = mentionHandles
+        self.platformAgentId = platformAgentId
+        let origin = "\(homeURL.scheme ?? "https")://\(homeURL.host ?? "")"
+        let host = homeURL.host.map { Set([$0.lowercased()]) } ?? []
+        self.capabilities = capabilities ?? WebSeatDriverCapabilities(
+            driverId: driverId,
+            allowedHosts: host,
+            officialOrigin: origin)
+    }
 
     public static let claude = WebSeatSite(
         driverId: "claude-web",
@@ -38,9 +120,46 @@ public struct WebSeatSite: Equatable, Sendable {
         displayName: "Claude（网页版）",
         homeURL: URL(string: "https://claude.ai/new")!,
         mentionHandles: ["@Claude（网页版）", "@Claude(网页版)", "@claude-web", "@所有人"],
-        platformAgentId: "claude-web")
+        platformAgentId: "claude-web",
+        capabilities: WebSeatDriverCapabilities(
+            driverId: "claude-web",
+            allowedHosts: ["claude.ai", "claude.com"],
+            officialOrigin: "https://claude.ai",
+            requiresExternalGoogleOAuth: false,
+            defaultGate: .ready,
+            verifiedSend: true,
+            verifiedExtract: true,
+            verifiedCompletion: true))
 
-    public static let all: [WebSeatSite] = [.claude]
+    /// AWS Quick official web seat:
+    /// - Entry: https://aws.com/quick (free tier available)
+    /// - App: https://quick.aws.com/ (redirects to /sn for email+password sign-in)
+    /// Starts in observe_only with verified=false until real-device verification passes.
+    public static let awsQuick = WebSeatSite(
+        driverId: "aws-quick-web",
+        shortName: "AWS Quick",
+        displayName: "AWS Quick（网页版）",
+        homeURL: URL(string: "https://quick.aws.com/")!,
+        entryURL: URL(string: "https://aws.com/quick")!,
+        loginURL: URL(string: "https://quick.aws.com/sn")!,
+        loginGuidance: "请使用「邮箱＋密码」登录 AWS Quick（免费档可用，入口 aws.com/quick，应用 quick.aws.com）。请勿默认点击 Google 社交登录——内嵌浏览器中 Google 登录大概率被拦截。",
+        mentionHandles: ["@AWS Quick（网页版）", "@AWS Quick(网页版)", "@AWS Quick", "@Quick", "@aws-quick-web", "@所有人"],
+        platformAgentId: "aws-quick-web",
+        capabilities: WebSeatDriverCapabilities(
+            driverId: "aws-quick-web",
+            allowedHosts: [
+                "quick.aws.com", "aws.com", "www.aws.com", "aws.amazon.com",
+                "quicksight.aws.amazon.com", "signin.aws.amazon.com", "awsapps.com",
+                "account.global.app.aws",
+            ],
+            officialOrigin: "https://quick.aws.com",
+            requiresExternalGoogleOAuth: false,
+            defaultGate: .observeOnly,
+            verifiedSend: false,
+            verifiedExtract: false,
+            verifiedCompletion: false))
+
+    public static let all: [WebSeatSite] = [.claude, .awsQuick]
 
     public static func site(driverId: String) -> WebSeatSite? {
         all.first { $0.driverId == driverId }
@@ -55,7 +174,7 @@ public struct WebSeatSite: Equatable, Sendable {
         "@Grok Chat", "@grok-chat", "@Grok",
         "@Claude Chat", "@claude-chat", "@Claude",
         "@Codex", "@Muse", "@Kimi", "@AGY", "@Manus", "@LeChat",
-        "@千问", "@Qwen", "@豆包", "@Kiro", "@Cursor",
+        "@千问", "@Qwen", "@豆包", "@Kiro", "@Cursor", "@AWS Quick", "@Quick",
     ]
 
     public func otherHandles() -> [String] {
@@ -447,6 +566,11 @@ public final class WebSeatSession {
 
     public func loadHome() {
         webView.load(URLRequest(url: seat.site?.homeURL ?? URL(string: "https://claude.ai/new")!))
+    }
+
+    public func loadLogin() {
+        let target = seat.site?.loginURL ?? seat.site?.homeURL ?? URL(string: "https://claude.ai/new")!
+        webView.load(URLRequest(url: target))
     }
 
     private func load(_ urlString: String) {
