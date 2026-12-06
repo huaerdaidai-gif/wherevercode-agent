@@ -50,6 +50,17 @@ public struct PairingPayload: Equatable {
     }
 }
 
+/// Pairing-code input validation (typed code, not scanned/pasted link).
+/// Returns a plain-language error, or nil when the code looks usable.
+public enum PairingCodeInput {
+    public static func validate(_ code: String) -> String? {
+        let c = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        if c.isEmpty { return "请先输入配对码。" }
+        if !c.hasPrefix("v5pair_") { return "配对码格式不对：应以 v5pair_ 开头，请向管理员确认。" }
+        return nil
+    }
+}
+
 public struct PairingError: Error, Equatable {
     public let message: String
     public init(message: String) { self.message = message }

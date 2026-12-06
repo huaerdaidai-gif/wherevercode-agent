@@ -512,6 +512,29 @@ public final class AppState: ObservableObject {
         }
     }
 
+    /// Redeem a typed pairing code against a discovered platform.
+    /// Same endpoint and token handling as redeemPairing (scan/link).
+    public func redeemPairingCode(baseURLString: String, code: String) async -> String? {
+        if let err = PairingCodeInput.validate(code) { return err }
+        let client = PairingRedeemClient()
+        let result = await client.redeem(baseURLString: baseURLString, code: code.trimmingCharacters(in: .whitespacesAndNewlines))
+        switch result {
+        case .failure(let err):
+            return err.message
+        case .success(let value):
+            var newSettings = settings
+            newSettings.platformBaseURLString = baseURLString
+            settings = newSettings
+            do {
+                try saveToken(value.token)
+            } catch {
+                return "平台已发凭证，但存入本机失败，请重试。"
+            }
+            await refreshConnectionStatus()
+            return nil
+        }
+    }
+
     public func refreshConnectionStatus() async {
         guard settings.validation == .ok else {
             switch settings.validation {

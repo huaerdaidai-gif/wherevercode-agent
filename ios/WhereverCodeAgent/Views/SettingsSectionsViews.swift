@@ -148,8 +148,14 @@ struct RepoAuthorizationView: View {
 /// the same repo authorization blocks as the 仓库授权 page.
 struct ConnectionManagementView: View {
     @ObservedObject private var appState: AppState
-    @State private var showPairing = false
+    @State private var showMoreWays = false
     @State private var showLocalUse = false
+    @State private var showCodeEntry = false
+    @State private var codePlatforms: [DiscoveredPlatform] = []
+    @State private var selectedPlatform: DiscoveredPlatform?
+    @State private var discovered: [DiscoveredPlatform] = []
+    @State private var isDiscovering = false
+    @State private var discoveryDone = false
 
     init(appState: AppState) {
         self.appState = appState
@@ -174,8 +180,34 @@ struct ConnectionManagementView: View {
                 Text(summary.reachLine)
                 Text(summary.credentialLine)
                 if !isConnectedConfigured {
-                    Button("扫码连接已有平台") { showPairing = true }
+                    Button("发现附近的平台") { Task { await runDiscovery() } }
                         .buttonStyle(.borderedProminent)
+                        .disabled(isDiscovering)
+                    if isDiscovering {
+                        HStack {
+                            ProgressView()
+                            Text("正在搜索同一 Wi-Fi 下的平台…").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                    ForEach(discovered) { platform in
+                        Button {
+                            selectedPlatform = platform
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(platform.name).font(.subheadline)
+                                Text(platform.baseURLString).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    if discoveryDone && discovered.isEmpty && !isDiscovering {
+                        Text("同一 Wi-Fi 下没有发现平台：请确认平台已启动、手机与平台在同一网络，或用下方「更多方式」/高级设置连接。")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    Button("输入配对码") {
+                        codePlatforms = discovered
+                        showCodeEntry = true
+                    }
+                    .buttonStyle(.bordered)
                     Button("在本机使用") { showLocalUse = true }
                         .buttonStyle(.bordered)
                 } else {
@@ -194,6 +226,10 @@ struct ConnectionManagementView: View {
                 } label: { Text("仓库授权") }
             } header: { Text("代码仓授权").textCase(nil) }
             Section {
+                Button("扫码连接") { showMoreWays = true }
+                Button("粘贴配对链接") { showMoreWays = true }
+            } header: { Text("更多方式").textCase(nil) }
+            Section {
                 NavigationLink {
                     SettingsView(appState: appState)
                 } label: { Text("手动地址、凭证与令牌签发") }
@@ -205,12 +241,30 @@ struct ConnectionManagementView: View {
             } header: { Text("高级设置").textCase(nil) }
         }
         .navigationTitle("连接管理")
-        .sheet(isPresented: $showPairing) {
+        .task {
+            if !isConnectedConfigured && !discoveryDone && !isDiscovering {
+                await runDiscovery()
+            }
+        }
+        .sheet(isPresented: $showMoreWays) {
             NavigationStack { PairingScanView(appState: appState) }
+        }
+        .sheet(isPresented: $showCodeEntry) {
+            NavigationStack { PairingCodeView(appState: appState, platforms: codePlatforms) }
+        }
+        .sheet(item: $selectedPlatform) { platform in
+            NavigationStack { PairingCodeView(appState: appState, platforms: [platform]) }
         }
         .sheet(isPresented: $showLocalUse) {
             NavigationStack { LocalUseInfoView() }
         }
+    }
+
+    private func runDiscovery() async {
+        guard !isDiscovering else { return }
+        isDiscovering = true
+        defer { isDiscovering = false; discoveryDone = true }
+        discovered = await PlatformDiscovery().discover()
     }
 }
 

@@ -42,7 +42,7 @@ struct PairingScanView: View {
                 }
             } header: { Text("其他方式").textCase(nil) }
         }
-        .navigationTitle("扫码连接已有平台")
+        .navigationTitle("更多连接方式")
     }
 
     private func handle(_ raw: String) async {
@@ -62,13 +62,84 @@ struct PairingScanView: View {
     }
 }
 
+/// Type-a-pairing-code sheet: the platform is picked from LAN discovery
+/// (or preselected by tapping a discovered row); the code itself is the
+/// only thing the user types. Redeems through the same endpoint as scan.
+struct PairingCodeView: View {
+    @ObservedObject var appState: AppState
+    @Environment(\.dismiss) private var dismiss
+    let platforms: [DiscoveredPlatform]
+    @State private var selectedBaseURL: String
+    @State private var code = ""
+    @State private var isWorking = false
+    @State private var errorText: String?
+    @State private var successText: String?
+
+    init(appState: AppState, platforms: [DiscoveredPlatform]) {
+        self.appState = appState
+        self.platforms = platforms
+        _selectedBaseURL = State(initialValue: platforms.first?.baseURLString ?? "")
+    }
+
+    private var selectedPlatform: DiscoveredPlatform? {
+        platforms.first { $0.baseURLString == selectedBaseURL }
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                if platforms.count > 1 {
+                    Picker("平台", selection: $selectedBaseURL) {
+                        ForEach(platforms) { p in
+                            Text("\(p.name) · \(p.baseURLString)").tag(p.baseURLString)
+                        }
+                    }
+                } else if let p = platforms.first {
+                    LabeledContent("平台", value: "\(p.name) · \(p.baseURLString)")
+                } else {
+                    Text("还没发现平台：请确认手机与平台在同一 Wi-Fi，或用「更多方式」里的粘贴配对链接、高级设置连接。")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                TextField("配对码（v5pair_…）", text: $code)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                if isWorking { HStack { ProgressView(); Text("正在连接平台…").font(.subheadline).foregroundStyle(.secondary) } }
+                if let successText { Text(successText).font(.subheadline).foregroundStyle(.green) }
+                if let errorText { Text(errorText).font(.subheadline).foregroundStyle(.red) }
+                Button("连接") { Task { await connect() } }
+                    .disabled(selectedPlatform == nil || isWorking)
+            } header: { Text("输入配对码").textCase(nil) }
+            Section {
+                Text("配对码由平台管理员签发，10 分钟内有效、用一次就作废。")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            } header: { Text("说明").textCase(nil) }
+        }
+        .navigationTitle("输入配对码连接")
+    }
+
+    private func connect() async {
+        guard let platform = selectedPlatform, !isWorking else { return }
+        if let err = PairingCodeInput.validate(code) {
+            errorText = err
+            return
+        }
+        isWorking = true; errorText = nil
+        defer { isWorking = false }
+        if let err = await appState.redeemPairingCode(baseURLString: platform.baseURLString, code: code) {
+            errorText = err
+        } else {
+            successText = "已连接平台。"
+            dismiss()
+        }
+    }
+}
+
 struct LocalUseInfoView: View {
     var body: some View {
         Form {
             Section {
                 Text("本机平台（App 内置服务）尚在开发中，目前还不能在这里直接开启。")
                     .font(.subheadline)
-                Text("当前可用的是：扫码连接已有平台，或在高级设置里手动填写地址与凭证。")
+                Text("当前可用的是：发现附近的平台点选连接、输入配对码，或在高级设置里手动填写地址与凭证。")
                     .font(.subheadline).foregroundStyle(.secondary)
                 Text("本地对话与频道不依赖平台连接：没有连接平台时，你仍可以在本机使用本地对话与频道。")
                     .font(.subheadline).foregroundStyle(.secondary)

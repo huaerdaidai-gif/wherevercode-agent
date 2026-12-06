@@ -134,10 +134,12 @@ import wherevercode.agent.core.agent.PlatformAgent
 import wherevercode.agent.core.agent.PlatformAgentChatBridge
 import wherevercode.agent.core.agent.PlatformAgentCredentialStore
 import wherevercode.agent.core.agent.PlatformConnectionStore
+import wherevercode.agent.core.agent.DiscoveredPlatform
 import wherevercode.agent.core.agent.PairingPayload
 import wherevercode.agent.core.agent.PairingRedeemClient
 import wherevercode.agent.core.agent.PairingRedeemResult
 import wherevercode.agent.core.agent.PlatformConnectionSummary
+import wherevercode.agent.core.agent.PlatformDiscovery
 import wherevercode.agent.ui.PairingScanActivity
 import wherevercode.agent.core.agent.PlatformAgentForm
 import wherevercode.agent.core.agent.PlatformChannelMessage
@@ -711,6 +713,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var platformConnectionSummaryAddress: TextView
     private lateinit var platformConnectionSummaryConnectionState: TextView
     private lateinit var platformConnectionSummaryCredentialState: TextView
+    private lateinit var buttonDiscoverPlatforms: Button
+    private lateinit var discoveredPlatformsContainer: LinearLayout
+    private lateinit var discoveredPlatformsEmpty: TextView
+    private lateinit var buttonPairingCode: Button
+    private var discoveredPlatforms: List<DiscoveredPlatform> = emptyList()
+    private var discoveryRunning: Boolean = false
 
     // V5 C3-C：设置页大脑多模式登陆（统一列表 / SIWC 模型选择 /
     // 通用 MODEL_API 表单 / CLI 行 / 换号·取消）。
@@ -2374,7 +2382,10 @@ class MainActivity : AppCompatActivity() {
         settingsHomeController.root.visibility = View.GONE
         SettingsSections.apply(settingsRootLayout(), section)
         setSettingsHeaderTitle(section.title)
-        if (section == SettingsSections.Section.CONNECTIONS) refreshPlatformConnectionSummary()
+        if (section == SettingsSections.Section.CONNECTIONS) {
+            refreshPlatformConnectionSummary()
+            runPlatformDiscovery()
+        }
         if (section == SettingsSections.Section.TOKEN) refreshPlatformConnectionForm()
         (screenSettings as ScrollView).scrollTo(0, 0)
     }
@@ -13383,6 +13394,13 @@ class MainActivity : AppCompatActivity() {
         platformConnectionSummaryConnectionState = screenSettings.findViewById(R.id.platformConnectionSummaryConnectionState)
         platformConnectionSummaryCredentialState = screenSettings.findViewById(R.id.platformConnectionSummaryCredentialState)
 
+        buttonDiscoverPlatforms = screenSettings.findViewById(R.id.buttonDiscoverPlatforms)
+        discoveredPlatformsContainer = screenSettings.findViewById(R.id.discoveredPlatformsContainer)
+        discoveredPlatformsEmpty = screenSettings.findViewById(R.id.discoveredPlatformsEmpty)
+        buttonPairingCode = screenSettings.findViewById(R.id.buttonPairingCode)
+        buttonDiscoverPlatforms.setOnClickListener { runPlatformDiscovery() }
+        buttonPairingCode.setOnClickListener { showPairingCodeDialog(null) }
+
         screenSettings.findViewById<View>(R.id.buttonPairingScan)
             .setOnClickListener {
                 pairingScanLauncher.launch(Intent(this, PairingScanActivity::class.java))
@@ -13576,6 +13594,118 @@ class MainActivity : AppCompatActivity() {
         platformConnectionSummaryCredentialState.text = lines[2]
     }
 
+    /** 局域网发现：广播探测，点选结果行即进配对码输入。 */
+    private fun runPlatformDiscovery() {
+        if (discoveryRunning) return
+        discoveryRunning = true
+        discoveredPlatformsEmpty.visibility = View.VISIBLE
+        discoveredPlatformsEmpty.text = "正在搜索同一 Wi-Fi 下的平台…"
+        discoveredPlatformsContainer.removeAllViews()
+        Thread {
+            val found = PlatformDiscovery.discover()
+            runOnUiThread {
+                discoveryRunning = false
+                discoveredPlatforms = found
+                renderDiscoveredPlatforms()
+            }
+        }.start()
+    }
+
+    private fun renderDiscoveredPlatforms() {
+        discoveredPlatformsContainer.removeAllViews()
+        if (discoveredPlatforms.isEmpty()) {
+            discoveredPlatformsEmpty.visibility = View.VISIBLE
+            discoveredPlatformsEmpty.text = "同一 Wi-Fi 下没有发现平台：请确认平台已启动、手机与平台在同一网络，或用下方「更多方式」/高级设置连接。"
+            return
+        }
+        discoveredPlatformsEmpty.visibility = View.GONE
+        for (platform in discoveredPlatforms) {
+            val row = TextView(this).apply {
+                text = "${platform.name}\n${platform.baseUrl}"
+                setTextColor(getColor(R.color.text_primary))
+                textSize = 11f
+                setPadding(0, 12, 0, 12)
+                setOnClickListener { showPairingCodeDialog(platform) }
+            }
+            discoveredPlatformsContainer.addView(row)
+        }
+    }
+
+    /** 输入配对码：平台默认取点选/唯一发现结果；多平台时先选平台。 */
+    private fun showPairingCodeDialog(preselected: DiscoveredPlatform?) {
+        if (discoveredPlatforms.isEmpty() && preselected == null) {
+            toast("还没发现平台：请先点「发现附近的平台」，或用粘贴配对链接。")
+            return
+        }
+        val platforms = if (preselected != null) listOf(preselected) else discoveredPlatforms
+        var selectedIndex = 0
+        val codeInput = EditText(this).apply {
+            hint = "配对码（v5pair_…）"
+        }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 16, 48, 0)
+            addView(codeInput)
+        }
+        val builder = AlertDialog.Builder(this)
+            .setTitle("输入配对码连接")
+            .setView(container)
+            .setPositiveButton("连接") { _, _ ->
+                val platform = platforms[selectedIndex]
+                redeemPairingCode(platform, codeInput.text?.toString().orEmpty())
+            }
+            .setNegativeButton("取消", null)
+        if (platforms.size > 1) {
+            builder.setSingleChoiceItems(
+                platforms.map { "${it.name} · ${it.baseUrl}" }.toTypedArray(),
+                0,
+            ) { _, which -> selectedIndex = which }
+        } else {
+            builder.setMessage("平台：${platforms[0].name} · ${platforms[0].baseUrl}")
+        }
+        builder.show()
+    }
+
+    /** 输码兑换：与扫码/粘贴同一 redeem 端点，成功收尾共用。 */
+    private fun redeemPairingCode(platform: DiscoveredPlatform, code: String) {
+        val trimmed = code.trim()
+        if (!trimmed.startsWith("v5pair_")) {
+            toast("配对码格式不对：应以 v5pair_ 开头，请向管理员确认。")
+            return
+        }
+        toast("正在连接平台…")
+        Thread {
+            val result = PairingRedeemClient.redeem(platform.baseUrl, trimmed)
+            runOnUiThread {
+                when (result) {
+                    is PairingRedeemResult.Success -> onPairingRedeemed(platform.host, result.token)
+                    is PairingRedeemResult.Failure -> toast(result.message)
+                }
+            }
+        }.start()
+    }
+
+    /** 配对成功收尾（扫码/粘贴/输码共用）：存地址+凭证、刷新三处状态。 */
+    private fun onPairingRedeemed(host: String, token: String) {
+        try {
+            platformConnectionStore.savePlatformHost(host)
+            platformCredentialStore.savePlatformToken(token)
+            LocalPlatform.armSeatUplink(applicationContext)
+        } catch (e: Exception) {
+            toast("连接成功但保存失败：${(e.message ?: e.javaClass.simpleName).take(120)}")
+            return
+        }
+        if (::platformConnectionAddressField.isInitialized) {
+            platformConnectionAddressField.setText(
+                if (PlatformAgent.isLanAddress(host)) "http://$host" else "https://$host",
+            )
+        }
+        refreshPlatformConnectionFormStatus()
+        refreshPlatformConnectionSummary()
+        refreshPlatformTokenStatus()
+        toast("已连接平台")
+    }
+
     /** 粘贴配对链接：解析 -> 后台 redeem -> 成功收尾（与扫码/深链共用）。 */
     private fun showPairingPasteDialog() {
         val input = EditText(this).apply {
@@ -13601,25 +13731,7 @@ class MainActivity : AppCompatActivity() {
             val result = PairingRedeemClient.redeem(parsed.baseUrl, parsed.code)
             runOnUiThread {
                 when (result) {
-                    is PairingRedeemResult.Success -> {
-                        try {
-                            platformConnectionStore.savePlatformHost(parsed.host)
-                            platformCredentialStore.savePlatformToken(result.token)
-                            LocalPlatform.armSeatUplink(applicationContext)
-                        } catch (e: Exception) {
-                            toast("连接成功但保存失败：${(e.message ?: e.javaClass.simpleName).take(120)}")
-                            return@runOnUiThread
-                        }
-                        if (::platformConnectionAddressField.isInitialized) {
-                            platformConnectionAddressField.setText(
-                                if (PlatformAgent.isLanAddress(parsed.host)) "http://${parsed.host}" else "https://${parsed.host}",
-                            )
-                        }
-                        refreshPlatformConnectionFormStatus()
-                        refreshPlatformConnectionSummary()
-                        refreshPlatformTokenStatus()
-                        toast("已连接平台")
-                    }
+                    is PairingRedeemResult.Success -> onPairingRedeemed(parsed.host, result.token)
                     is PairingRedeemResult.Failure -> toast(result.message)
                 }
             }

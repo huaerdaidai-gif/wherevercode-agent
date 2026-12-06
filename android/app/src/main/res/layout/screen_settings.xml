@@ -1169,14 +1169,61 @@
             android:textSize="11sp" />
 
         <Button
-            android:id="@+id/buttonPairingScan"
+            android:id="@+id/buttonDiscoverPlatforms"
             android:layout_width="match_parent"
             android:layout_height="42dp"
             android:layout_marginTop="8dp"
             android:background="@drawable/bg_chip_accent"
-            android:text="扫码连接已有平台"
+            android:text="发现附近的平台"
             android:textAllCaps="false"
             android:textColor="@color/accent"
+            android:textSize="11sp" />
+
+        <LinearLayout
+            android:id="@+id/discoveredPlatformsContainer"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:orientation="vertical" />
+
+        <TextView
+            android:id="@+id/discoveredPlatformsEmpty"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="正在搜索同一 Wi-Fi 下的平台…"
+            android:textColor="@color/text_tertiary"
+            android:textSize="10sp"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/buttonPairingCode"
+            android:layout_width="match_parent"
+            android:layout_height="42dp"
+            android:layout_marginTop="6dp"
+            android:background="@drawable/bg_chip"
+            android:text="输入配对码连接"
+            android:textAllCaps="false"
+            android:textColor="@color/text_secondary"
+            android:textSize="11sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="更多方式"
+            android:textColor="@color/text_tertiary"
+            android:textSize="10sp" />
+
+        <Button
+            android:id="@+id/buttonPairingScan"
+            android:layout_width="match_parent"
+            android:layout_height="42dp"
+            android:layout_marginTop="6dp"
+            android:background="@drawable/bg_chip"
+            android:text="扫码连接"
+            android:textAllCaps="false"
+            android:textColor="@color/text_secondary"
             android:textSize="11sp" />
 
         <Button
@@ -1194,7 +1241,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:text="在本机使用：本机平台（App 内置服务）尚在开发中；本地对话与频道不依赖平台连接，可直接使用；要跨设备协作请连接已有平台。"
+            android:text="在本机使用：本机平台（App 内置服务）尚在开发中；本地对话与频道不依赖平台连接，可直接使用；要跨设备协作请先发现附近的平台或输入配对码。"
             android:textColor="@color/text_tertiary"
             android:textSize="10sp" />
 
