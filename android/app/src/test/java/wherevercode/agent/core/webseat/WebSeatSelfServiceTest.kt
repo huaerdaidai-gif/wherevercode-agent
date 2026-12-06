@@ -1,0 +1,232 @@
+package wherevercode.agent.core.webseat
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 自助加站一期（与 iOS WebSeatCustomSiteTests /
+ * WebSeatGenericDriverTests / WebSeatScriptPackageTests 同一组
+ * 用例）：自定义条目校验与记录兼容、通用驱动挑选器、脚本包
+ * 校验和（含双端固定测试向量）与安装门。
+ */
+class WebSeatSelfServiceTest {
+
+    // MARK: 自定义条目校验
+
+    @Test
+    fun customSiteValidation() {
+        val blank = WebSeatCustomSite.validate("c1", "  ", "https://example.com", "")
+        assertNull(blank.first)
+        assertNotNull(blank.second)
+
+        val noScheme = WebSeatCustomSite.validate("c1", "测试站", "example.com/chat", "")
+        assertNull(noScheme.first)
+
+        val badScheme = WebSeatCustomSite.validate("c1", "测试站", "ftp://example.com/chat", "")
+        assertNull(badScheme.first)
+
+        val ok = WebSeatCustomSite.validate("c1", " 测试站 ", " https://example.com/chat ", "")
+        assertNotNull(ok.first)
+        assertEquals("测试站", ok.first!!.name)
+        assertEquals("https://example.com/chat", ok.first!!.homeUrl)
+        // 登录网址留空 = 用入口网址。
+        assertEquals(ok.first!!.homeUrl, ok.first!!.loginUrl)
+        assertEquals("测试站（网页版）", ok.first!!.displayName)
+    }
+
+    @Test
+    fun customSiteJsonRoundTrip() {
+        val site = WebSeatCustomSite(
+            id = "custom-1", name = "测试站",
+            homeUrl = "https://example.com/chat",
+            loginUrl = "https://example.com/login",
+            createdAtEpochSeconds = 42,
+        )
+        val back = WebSeatCustomSite.fromJson(JSONObject(site.toJson().toString()))
+        assertEquals(site, back)
+    }
+
+    @Test
+    fun recordWithoutSelfServiceFieldsDecodesWithDefaults() {
+        // 旧版本写下的记录 JSON（没有 customSiteId / verified*）
+        // 必须能读出且取默认值，不能升级即丢席位。
+        val legacy = JSONObject(
+            """{"seatId":"claude-web-ab12","driverId":"claude-web","displayName":"Claude（网页版）","platformAgentId":"claude-web","channelIds":["c1"],"enabled":true,"createdAtEpochSeconds":5}""",
+        )
+        val record = WebSeatRecord.fromJson(legacy)
+        assertNull(record.customSiteId)
+        assertFalse(record.verifiedSend)
+        assertFalse(record.verifiedExtract)
+        assertFalse(record.verifiedCompletion)
+        // 内置驱动按构造已验证：verificationReady 对内置恒为 true。
+        assertTrue(record.verificationReady)
+        assertFalse(record.isGenericDriver)
+    }
+
+    @Test
+    fun genericSeatVerificationGatesDerive() {
+        var record = WebSeatRecord(
+            seatId = "generic-web-1",
+            driverId = WebSeatDriverKind.GENERIC,
+            displayName = "测试站（网页版）",
+            platformAgentId = "web-custom-1",
+            customSiteId = "custom-1",
+        )
+        assertTrue(record.isGenericDriver)
+        assertFalse(record.verificationReady)
+        record.verifiedSend = true
+        record.verifiedExtract = true
+        assertFalse(record.verificationReady)
+        record.verifiedCompletion = true
+        assertTrue(record.verificationReady)
+    }
+
+    @Test
+    fun resolvedCustomSite() {
+        val site = WebSeatCustomSite(
+            id = "custom-1", name = "测试站",
+            homeUrl = "https://example.com/chat",
+            loginUrl = "https://example.com/login",
+        )
+        val resolved = ResolvedWebSeatSite.custom(site, "web-custom-0001")
+        assertEquals(WebSeatDriverKind.GENERIC, resolved.driverId)
+        assertTrue(resolved.usesGenericDriver)
+        assertTrue(resolved.isCustom)
+        assertEquals("测试站（网页版）", resolved.displayName)
+        assertEquals("https://example.com/chat", resolved.homeUrl)
+        assertEquals("https://example.com/login", resolved.loginUrl)
+        assertTrue(resolved.mentionHandles.contains("@测试站（网页版）"))
+        assertTrue(resolved.mentionHandles.contains("@web-custom-0001"))
+
+        val builtin = ResolvedWebSeatSite.builtin(WebSeatSite.CLAUDE, "claude-web")
+        assertFalse(builtin.usesGenericDriver)
+        assertFalse(builtin.isCustom)
+    }
+
+    // MARK: 通用驱动挑选器
+
+    @Test
+    fun pickerFindsNewReplyAfterQuestion() {
+        val before = listOf("你好", "旧回复")
+        val after = listOf("你好", "旧回复", "在吗？", "新回复内容")
+        assertEquals("新回复内容", GenericReplyPicker.pickReply(before, after, "在吗？"))
+    }
+
+    @Test
+    fun pickerReturnsNullWhileOnlyQuestionEchoed() {
+        val before = listOf("你好")
+        val after = listOf("你好", "在吗？")
+        assertNull(GenericReplyPicker.pickReply(before, after, "在吗？"))
+    }
+
+    @Test
+    fun pickerCountsRepeatedBlocks() {
+        val before = listOf("好的")
+        val after = listOf("好的", "问题", "好的")
+        assertEquals("好的", GenericReplyPicker.pickReply(before, after, "问题"))
+    }
+
+    @Test
+    fun pickerIgnoresEmptyCandidates() {
+        assertNull(GenericReplyPicker.pickReply(emptyList(), listOf("", "  "), "q"))
+    }
+
+    @Test
+    fun settledRule() {
+        assertTrue(GenericReplyPicker.isSettled("答", "答", false))
+        assertFalse(GenericReplyPicker.isSettled("答", "答", true))
+        assertFalse(GenericReplyPicker.isSettled("答", "答案", false))
+        assertFalse(GenericReplyPicker.isSettled("", "答", false))
+    }
+
+    @Test
+    fun genericScriptsCoverSamplePageShapes() {
+        assertTrue(GenericSeatScripts.PROBE.contains("textarea"))
+        assertTrue(GenericSeatScripts.PROBE.contains("contenteditable"))
+        assertTrue(GenericSeatScripts.INSERT_TEMPLATE.contains("contenteditable"))
+        assertTrue(GenericSeatScripts.INSERT_TEMPLATE.contains("execCommand"))
+        assertTrue(GenericSeatScripts.SEND.contains("发送"))
+        assertTrue(GenericSeatScripts.SEND.contains("send"))
+        assertTrue(GenericSeatScripts.EXTRACT.contains("candidates"))
+        assertTrue(GenericSeatScripts.EXTRACT.contains("message"))
+    }
+
+    @Test
+    fun genericInsertEscapesQuestion() {
+        val script = GenericSeatScripts.insert("你好 \"世界\"")
+        assertFalse(script.contains(WebSeatScriptSet.QUESTION_PLACEHOLDER))
+        assertTrue(script.contains("你好"))
+        assertTrue(script.contains("\\\""))
+    }
+
+    // MARK: 脚本包校验与安装门
+
+    /** 双端固定测试向量：两端必须算出完全相同的校验和。 */
+    private fun vectorPackage(checksum: String): WebSeatScriptPackage =
+        WebSeatScriptPackage(
+            version = 7,
+            checksum = checksum,
+            drivers = mapOf(
+                "claude-web" to WebSeatScriptOverrides(extract = "E"),
+                "generic-web" to WebSeatScriptOverrides(probe = "P", send = "S"),
+            ),
+        )
+
+    @Test
+    fun checksumTestVector() {
+        val pkg = vectorPackage("9f3c3dc3efb99404fa0b28a94c65f61ffb9e29ea202d4c072b679c6728b3199e")
+        assertTrue(WebSeatScriptPackageVerifier.isValid(pkg))
+    }
+
+    @Test
+    fun tamperedPackageFailsChecksum() {
+        var pkg = vectorPackage("9f3c3dc3efb99404fa0b28a94c65f61ffb9e29ea202d4c072b679c6728b3199e")
+        pkg = pkg.copy(
+            drivers = mapOf(
+                "claude-web" to WebSeatScriptOverrides(extract = "E"),
+                "generic-web" to WebSeatScriptOverrides(probe = "PX", send = "S"),
+            ),
+        )
+        assertFalse(WebSeatScriptPackageVerifier.isValid(pkg))
+    }
+
+    @Test
+    fun installGating() {
+        val v2 = WebSeatScriptPackage(
+            version = 2, checksum = "",
+            drivers = mapOf("generic-web" to WebSeatScriptOverrides(probe = "OVERRIDE-PROBE")),
+        )
+        val signed = v2.copy(checksum = WebSeatScriptPackageVerifier.checksum(v2))
+        // 比内置版（1）新且校验通过 → 可装。
+        assertTrue(WebSeatScriptPackageRules.shouldInstall(signed, 1))
+        // 同版本不重装、旧版本不装。
+        assertFalse(WebSeatScriptPackageRules.shouldInstall(signed, 2))
+        assertFalse(WebSeatScriptPackageRules.shouldInstall(signed, 3))
+        // 篡改过的包哪怕版本号更高也不装。
+        val tampered = signed.copy(version = 3)
+        assertFalse(WebSeatScriptPackageRules.shouldInstall(tampered, 2))
+    }
+
+    @Test
+    fun overrideMergesOnlyGivenFields() {
+        val base = WebSeatScriptLibrary.builtinSet(WebSeatDriverKind.GENERIC)
+        val merged = WebSeatScriptOverrides(probe = "OVERRIDE-PROBE").mergedInto(base)
+        assertEquals("OVERRIDE-PROBE", merged.probe)
+        assertEquals(base.send, merged.send)
+        assertEquals(base.extract, merged.extract)
+        assertEquals(base.insertTemplate, merged.insertTemplate)
+    }
+
+    @Test
+    fun packageJsonRoundTrip() {
+        val pkg = vectorPackage("9f3c3dc3efb99404fa0b28a94c65f61ffb9e29ea202d4c072b679c6728b3199e")
+        val back = WebSeatScriptPackage.fromJson(JSONObject(pkg.toJson().toString()))
+        assertEquals(pkg, back)
+        assertTrue(WebSeatScriptPackageVerifier.isValid(back))
+    }
+}

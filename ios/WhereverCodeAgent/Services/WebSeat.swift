@@ -13,6 +13,7 @@
 // 的消息只有机主发的能触发（私聊与话题内跟进），其他席位不带 @
 // 的发言永不触发，杜绝机器人互接话。
 
+import CryptoKit
 import Foundation
 import WebKit
 
@@ -64,6 +65,103 @@ public struct WebSeatSite: Equatable, Sendable {
     }
 }
 
+// MARK: - Custom sites & resolved sites (self-service add-a-site)
+
+/// Driver ids. Built-in sites carry their own driver id; every
+/// user-defined site is driven by the generic fallback driver.
+public enum WebSeatDriverKind {
+    public static let generic = "generic-web"
+}
+
+/// A user-defined web-seat site (self-service add-a-site): the
+/// user types a name plus the entry and login URLs in the App.
+/// Custom entries live on-device, stored separately from the
+/// built-in catalog, and are marked 「自定义」 in the UI.
+public struct WebSeatCustomSite: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var name: String
+    public var homeURL: URL
+    public var loginURL: URL
+    public var createdAtEpochSeconds: Int64 = 0
+
+    public init(id: String, name: String, homeURL: URL, loginURL: URL) {
+        self.id = id
+        self.name = name
+        self.homeURL = homeURL
+        self.loginURL = loginURL
+    }
+
+    public var displayName: String { "\(name)（网页版）" }
+
+    /// Validate raw form input. Returns the site, or a
+    /// user-readable error. Only http/https URLs with a host are
+    /// accepted — anything else can never load in the seat's
+    /// embedded browser anyway.
+    public static func validated(
+        id: String, name: String, homeText: String, loginText: String
+    ) -> (site: WebSeatCustomSite?, error: String?) {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else { return (nil, "先给站点起个名字。") }
+        guard let home = webURL(homeText) else {
+            return (nil, "入口网址不对：要以 http:// 或 https:// 开头、带域名。")
+        }
+        let loginRaw = loginText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let login = loginRaw.isEmpty ? home : webURL(loginRaw)
+        guard let login else {
+            return (nil, "登录网址不对：要以 http:// 或 https:// 开头、带域名。")
+        }
+        return (WebSeatCustomSite(id: id, name: trimmedName, homeURL: home, loginURL: login), nil)
+    }
+
+    private static func webURL(_ text: String) -> URL? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty else { return nil }
+        return url
+    }
+}
+
+/// What a seat actually points at — built-in or custom. The
+/// engine and the WebView session consume only this shape.
+public struct WebSeatResolvedSite: Equatable, Sendable {
+    public let driverId: String
+    public let displayName: String
+    public let homeURL: URL
+    public let loginURL: URL
+    public let mentionHandles: [String]
+    public let platformAgentId: String
+    public let isCustom: Bool
+
+    public var usesGenericDriver: Bool { driverId == WebSeatDriverKind.generic }
+
+    public init(builtin site: WebSeatSite) {
+        self.driverId = site.driverId
+        self.displayName = site.displayName
+        self.homeURL = site.homeURL
+        self.loginURL = site.homeURL
+        self.mentionHandles = site.mentionHandles
+        self.platformAgentId = site.platformAgentId
+        self.isCustom = false
+    }
+
+    public init(custom site: WebSeatCustomSite, platformAgentId: String) {
+        self.driverId = WebSeatDriverKind.generic
+        self.displayName = site.displayName
+        self.homeURL = site.homeURL
+        self.loginURL = site.loginURL
+        self.mentionHandles = ["@\(site.displayName)", "@\(platformAgentId)", "@所有人"]
+        self.platformAgentId = platformAgentId
+        self.isCustom = true
+    }
+
+    public func otherHandles() -> [String] {
+        let own = Set(mentionHandles)
+        return WebSeatSite.knownHandles.filter { !own.contains($0) && $0 != "@所有人" }
+    }
+}
+
 // MARK: - Seat record & store
 
 public struct WebSeatRecord: Codable, Equatable, Identifiable, Sendable {
@@ -79,6 +177,17 @@ public struct WebSeatRecord: Codable, Equatable, Identifiable, Sendable {
     public var channelIds: [String] = []
     public var enabled: Bool = true
     public var createdAtEpochSeconds: Int64 = 0
+    /// Set when this seat belongs to a user-defined site; the
+    /// entry itself lives in the store's separate custom list.
+    public var customSiteId: String? = nil
+    /// Live-verification gates for generic-driver seats. A custom
+    /// seat is born with all three false (observe-only) and is
+    /// promoted only by a real in-App test round — never by
+    /// editing the record. Built-in drivers are verified by
+    /// construction and ignore these flags.
+    public var verifiedSend: Bool = false
+    public var verifiedExtract: Bool = false
+    public var verifiedCompletion: Bool = false
 
     public init(seatId: String, site: WebSeatSite, dataStoreId: String) {
         self.seatId = seatId
@@ -88,7 +197,48 @@ public struct WebSeatRecord: Codable, Equatable, Identifiable, Sendable {
         self.dataStoreId = dataStoreId
     }
 
+    public init(seatId: String, customSite: WebSeatCustomSite, platformAgentId: String, dataStoreId: String) {
+        self.seatId = seatId
+        self.driverId = WebSeatDriverKind.generic
+        self.displayName = customSite.displayName
+        self.platformAgentId = platformAgentId
+        self.dataStoreId = dataStoreId
+        self.customSiteId = customSite.id
+    }
+
     public var site: WebSeatSite? { WebSeatSite.site(driverId: driverId) }
+
+    public var isGenericDriver: Bool { driverId == WebSeatDriverKind.generic }
+
+    /// All three live-verification gates passed — only then may a
+    /// generic-driver seat answer channel messages on its own.
+    /// 内置驱动按构造已验证（恒 true）；通用驱动须三项实测全过。
+    /// 与 Android WebSeatRecord.verificationReady 同一口径。
+    public var verificationReady: Bool {
+        !isGenericDriver || (verifiedSend && verifiedExtract && verifiedCompletion)
+    }
+}
+
+extension WebSeatRecord {
+    /// Tolerant decoding: records written by older App versions
+    /// lack the self-service fields (customSiteId, verified*) —
+    /// they must decode with defaults instead of wiping the
+    /// seat list on upgrade. Encoding stays synthesized.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        seatId = try c.decode(String.self, forKey: .seatId)
+        driverId = try c.decode(String.self, forKey: .driverId)
+        displayName = try c.decode(String.self, forKey: .displayName)
+        platformAgentId = try c.decode(String.self, forKey: .platformAgentId)
+        dataStoreId = try c.decode(String.self, forKey: .dataStoreId)
+        channelIds = try c.decodeIfPresent([String].self, forKey: .channelIds) ?? []
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        createdAtEpochSeconds = try c.decodeIfPresent(Int64.self, forKey: .createdAtEpochSeconds) ?? 0
+        customSiteId = try c.decodeIfPresent(String.self, forKey: .customSiteId)
+        verifiedSend = try c.decodeIfPresent(Bool.self, forKey: .verifiedSend) ?? false
+        verifiedExtract = try c.decodeIfPresent(Bool.self, forKey: .verifiedExtract) ?? false
+        verifiedCompletion = try c.decodeIfPresent(Bool.self, forKey: .verifiedCompletion) ?? false
+    }
 }
 
 /// Seat persistence: records as one JSON list in the kv table
@@ -125,6 +275,90 @@ public final class WebSeatStore {
         seats.removeAll { $0.seatId == seatId }
         try kv.setJSON(storageKey, seats)
         try? tokenStore(seatId: seatId).deleteToken()
+    }
+
+    // MARK: Custom sites (separate storage from built-in catalog)
+
+    private let customSitesKey = "webseats.custom-sites.v1"
+
+    public func listCustomSites() throws -> [WebSeatCustomSite] {
+        try kv.getJSON(customSitesKey, as: [WebSeatCustomSite].self) ?? []
+    }
+
+    public func saveCustomSite(_ site: WebSeatCustomSite) throws {
+        var site = site
+        if site.createdAtEpochSeconds == 0 {
+            site.createdAtEpochSeconds = Int64(Date().timeIntervalSince1970)
+        }
+        var sites = try listCustomSites()
+        if let index = sites.firstIndex(where: { $0.id == site.id }) {
+            sites[index] = site
+        } else {
+            sites.append(site)
+        }
+        try kv.setJSON(customSitesKey, sites)
+    }
+
+    /// Remove only the catalog entry. Seats bound to it are the
+    /// engine's concern (it deletes them first); built-in seats
+    /// and other custom entries are never touched here.
+    public func deleteCustomSite(id: String) throws {
+        var sites = try listCustomSites()
+        sites.removeAll { $0.id == id }
+        try kv.setJSON(customSitesKey, sites)
+    }
+
+    /// Resolve a seat record to the site it points at: built-in
+    /// by driver id, custom by its entry id. Nil when the target
+    /// is gone (e.g. the custom entry was deleted).
+    public func resolvedSite(for record: WebSeatRecord) -> WebSeatResolvedSite? {
+        if let customId = record.customSiteId {
+            guard let custom = (try? listCustomSites())?.first(where: { $0.id == customId })
+            else { return nil }
+            return WebSeatResolvedSite(custom: custom, platformAgentId: record.platformAgentId)
+        }
+        guard let site = WebSeatSite.site(driverId: record.driverId) else { return nil }
+        return WebSeatResolvedSite(builtin: site)
+    }
+
+    // MARK: Driver script package (refreshable drivers, phase 1 minimal)
+
+    private let driverPackageKey = "webseats.driver-package.v1"
+
+    /// The installed override package, if any — re-verified on
+    /// every read, so a corrupted store can never activate bad
+    /// scripts.
+    public func activeDriverPackage() -> WebSeatScriptPackage? {
+        guard let package = try? kv.getJSON(driverPackageKey, as: WebSeatScriptPackage.self),
+              WebSeatScriptPackageVerifier.isValid(package) else { return nil }
+        return package
+    }
+
+    /// Install a fetched package. Only a checksum-valid package
+    /// strictly newer than the active one (and than the built-in
+    /// version) takes effect; anything else is rejected and the
+    /// current scripts stay.
+    @discardableResult
+    public func installDriverPackage(_ package: WebSeatScriptPackage) -> Bool {
+        guard WebSeatScriptPackageVerifier.isValid(package) else { return false }
+        let current = activeDriverPackage()?.version ?? WebSeatScriptLibrary.builtinVersion
+        guard package.version > current else { return false }
+        do {
+            try kv.setJSON(driverPackageKey, package)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// The script set a driver runs with: built-in defaults with
+    /// the installed package's overrides merged over them.
+    public func scriptSet(driverId: String) -> WebSeatScriptSet {
+        var set = WebSeatScriptLibrary.builtinSet(driverId: driverId)
+        if let package = activeDriverPackage(), let overrides = package.drivers[driverId] {
+            set = overrides.applied(to: set)
+        }
+        return set
     }
 
     // MARK: Token (Keychain only)
@@ -322,24 +556,29 @@ public enum ClaudeSeatScripts {
     /// top fast-failure suspect). Fall back to a paste event
     /// (ProseMirror handles it), then read the text back and
     /// report honestly instead of pretending it landed.
+    /// The insert script as data: the question goes where
+    /// __WC_QUESTION_JSON__ sits (a JSON string literal). This is
+    /// the shape driver script packages override.
+    public static let insertTemplate = """
+        (() => { const eds = Array.from(document.querySelectorAll('div[contenteditable="true"]')); \
+        const ce = eds.find(e => e.offsetWidth > 0 && e.offsetHeight > 0) || eds[0]; \
+        if (!ce) return JSON.stringify({ok: false, err: 'no-ce'}); \
+        ce.focus(); \
+        const sel = window.getSelection(); const range = document.createRange(); \
+        range.selectNodeContents(ce); range.collapse(false); \
+        sel.removeAllRanges(); sel.addRange(range); \
+        let ok = false; try { ok = document.execCommand('insertText', false, __WC_QUESTION_JSON__); } catch (e) { ok = false; } \
+        let got = (ce.innerText || ''); \
+        if (!ok || got.trim().length === 0) { \
+        try { const dt = new DataTransfer(); dt.setData('text/plain', __WC_QUESTION_JSON__); \
+        ce.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); } catch (e) {} \
+        got = (ce.innerText || ''); } \
+        return JSON.stringify({ok: got.trim().length > 0, typed: got.length}); })()
+        """
+
     public static func insert(question: String) -> String {
-        let json = jsonStringLiteral(question)
-        return """
-            (() => { const eds = Array.from(document.querySelectorAll('div[contenteditable="true"]')); \
-            const ce = eds.find(e => e.offsetWidth > 0 && e.offsetHeight > 0) || eds[0]; \
-            if (!ce) return JSON.stringify({ok: false, err: 'no-ce'}); \
-            ce.focus(); \
-            const sel = window.getSelection(); const range = document.createRange(); \
-            range.selectNodeContents(ce); range.collapse(false); \
-            sel.removeAllRanges(); sel.addRange(range); \
-            let ok = false; try { ok = document.execCommand('insertText', false, \(json)); } catch (e) { ok = false; } \
-            let got = (ce.innerText || ''); \
-            if (!ok || got.trim().length === 0) { \
-            try { const dt = new DataTransfer(); dt.setData('text/plain', \(json)); \
-            ce.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); } catch (e) {} \
-            got = (ce.innerText || ''); } \
-            return JSON.stringify({ok: got.trim().length > 0, typed: got.length}); })()
-            """
+        insertTemplate.replacingOccurrences(
+            of: "__WC_QUESTION_JSON__", with: jsonStringLiteral(question))
     }
 
     public static let send = """
@@ -381,6 +620,294 @@ public enum ClaudeSeatScripts {
         let data = try! JSONSerialization.data(withJSONObject: [value], options: [])
         let text = String(data: data, encoding: .utf8) ?? "[\"\"]"
         return String(text.dropFirst().dropLast())
+    }
+}
+
+// MARK: - Generic fallback driver scripts
+
+/// Heuristic page scripts for sites nobody wrote a driver for.
+/// The composer is the first visible, enabled textarea or
+/// contenteditable; send is a button whose label/aria matches
+/// send-like words (falling back to Enter); replies are picked
+/// from candidate message blocks by the native-side picker
+/// (GenericReplyPicker) — the page only reports candidates.
+public enum GenericSeatScripts {
+    /// Candidate message blocks, in document order. Broad
+    /// selectors first; a leaf-block sweep of <main> as fallback.
+    private static let candidatesFn = """
+        const wcCands = () => { const out = []; \
+        const sels = '[data-testid*="message" i], [data-message], [class*="message" i], [class*="markdown" i], [class*="prose" i]'; \
+        document.querySelectorAll(sels).forEach(el => { const t = (el.innerText || '').trim(); if (t) out.push(t); }); \
+        if (out.length === 0) { const main = document.querySelector('main') || document.body; \
+        if (main) { main.querySelectorAll('p, li, pre, blockquote').forEach(el => { const t = (el.innerText || '').trim(); if (t.length > 1) out.push(t); }); } } \
+        return out; };
+        """
+
+    private static let pickComposer = """
+        const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly; \
+        const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]')); \
+        const wcComposer = () => { const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; };
+        """
+
+    public static let probe = """
+        (() => { \(pickComposer) \
+        const ce = wcComposer(); \
+        return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), msgs: document.querySelectorAll('[data-testid*="message" i], [data-message]').length, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()
+        """
+
+    public static let focusProbe = """
+        (() => { \(pickComposer) \
+        const ce = wcComposer(); \
+        if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); \
+        ce.focus(); \
+        return JSON.stringify({ok: document.activeElement === ce}); })()
+        """
+
+    public static let insertTemplate = """
+        (() => { \(pickComposer) \
+        const ce = wcComposer(); \
+        if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); \
+        const q = __WC_QUESTION_JSON__; \
+        ce.focus(); \
+        let ok = false; \
+        if (ce.tagName === 'TEXTAREA' || ce.tagName === 'INPUT') { \
+        const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ce), 'value').set; \
+        setter.call(ce, q); \
+        ce.dispatchEvent(new Event('input', {bubbles: true})); \
+        ok = ce.value === q; \
+        } else { \
+        const sel = window.getSelection(); const range = document.createRange(); \
+        range.selectNodeContents(ce); range.collapse(false); \
+        sel.removeAllRanges(); sel.addRange(range); \
+        try { ok = document.execCommand('insertText', false, q); } catch (e) { ok = false; } \
+        if (!ok || (ce.innerText || '').trim().length === 0) { \
+        try { const dt = new DataTransfer(); dt.setData('text/plain', q); \
+        ce.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); } catch (e) {} } \
+        ok = (ce.innerText || '').indexOf(q.slice(0, 20)) >= 0; } \
+        return JSON.stringify({ok: ok, typed: q.length}); })()
+        """
+
+    public static func insert(question: String) -> String {
+        insertTemplate.replacingOccurrences(
+            of: "__WC_QUESTION_JSON__", with: WebSeatScriptSet.jsonStringLiteral(question))
+    }
+
+    public static let send = """
+        (() => { const vis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0; \
+        const btns = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"]')); \
+        const b = btns.find(x => vis(x) && !x.disabled && /send|发送|提交|submit/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.textContent || '') + ' ' + (x.value || ''))); \
+        if (b) { b.click(); return 'clicked'; } return 'no-send-btn'; })()
+        """
+
+    public static let sendByEnter = """
+        (() => { \(pickComposer) \
+        const ce = wcComposer(); \
+        if (!ce) return 'no-composer'; ce.focus(); \
+        ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); \
+        return 'enter'; })()
+        """
+
+    public static let confirm = """
+        (() => { \(pickComposer) \(candidatesFn) \
+        const ce = wcComposer(); \
+        const txt = ce ? ((ce.value !== undefined ? ce.value : ce.innerText) || '').trim() : ''; \
+        return JSON.stringify({path: location.pathname, blocks: wcCands().length, composerEmpty: txt.length === 0}); })()
+        """
+
+    /// All candidate blocks plus the generating/stop flag — the
+    /// native picker decides what the reply is.
+    public static let extract = """
+        (() => { \(candidatesFn) \
+        const stop = Array.from(document.querySelectorAll('button, [role="button"]')) \
+        .some(x => /stop|停止/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.textContent || ''))); \
+        return JSON.stringify({stop: stop, candidates: wcCands(), href: location.href}); })()
+        """
+
+    public static let health = """
+        (() => { try { return JSON.stringify({href: location.href, title: document.title, \
+        vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, \
+        eds: document.querySelectorAll('textarea, [contenteditable="true"], [contenteditable=""]').length, \
+        body: (document.body ? document.body.innerText : '').slice(0, 200)}); } \
+        catch (e) { return JSON.stringify({err: '' + e}); } })()
+        """
+
+    /// Logged-in heuristic for an unknown site: a composer is
+    /// reachable and the URL does not look like a login bounce.
+    public static func probeLooksLoggedIn(href: String, composer: Bool) -> Bool {
+        let lower = href.lowercased()
+        return composer && !lower.contains("/login") && !lower.contains("/signin")
+            && !lower.contains("/auth") && !lower.contains("登录")
+    }
+}
+
+// MARK: - Generic reply picking (pure; unit-tested)
+
+public enum GenericReplyPicker {
+    /// The reply is the LAST candidate that is new relative to
+    /// the pre-send snapshot (occurrence counts, so repeated
+    /// blocks work). Scanning from the end, the first new block
+    /// that is the question itself means "no reply yet" — the
+    /// user's own message always precedes its reply in document
+    /// order.
+    public static func pickReply(before: [String], after: [String], question: String) -> String? {
+        let own = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        var beforeCounts: [String: Int] = [:]
+        for c in before { beforeCounts[c, default: 0] += 1 }
+        for i in stride(from: after.count - 1, through: 0, by: -1) {
+            let candidate = after[i]
+            if candidate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
+            // Occurrences of candidate in after[0...i]:
+            let total = after.prefix(i + 1).filter { $0 == candidate }.count
+            if total > (beforeCounts[candidate] ?? 0) {
+                return candidate == own ? nil : candidate
+            }
+        }
+        return nil
+    }
+
+    /// Generation is complete when a stop control is absent and
+    /// the picked reply is identical across two polls.
+    public static func isSettled(previous: String?, current: String, stopVisible: Bool) -> Bool {
+        !stopVisible && !current.isEmpty && previous == current
+    }
+}
+
+// MARK: - Driver script sets & refreshable packages
+
+/// One driver's page scripts as DATA. Sessions run a script
+/// set, never hard-coded strings, so a fetched package can
+/// override individual scripts without an App release.
+public struct WebSeatScriptSet: Codable, Equatable, Sendable {
+    public var probe: String
+    public var focusProbe: String
+    public var insertTemplate: String
+    public var send: String
+    public var sendEnter: String
+    public var confirm: String
+    public var extract: String
+    public var health: String
+
+    public func insert(question: String) -> String {
+        insertTemplate.replacingOccurrences(
+            of: "__WC_QUESTION_JSON__", with: Self.jsonStringLiteral(question))
+    }
+
+    public static func jsonStringLiteral(_ value: String) -> String {
+        let data = try! JSONSerialization.data(withJSONObject: [value], options: [])
+        let text = String(data: data, encoding: .utf8) ?? "[\"\"]"
+        return String(text.dropFirst().dropLast())
+    }
+}
+
+/// Field-wise optional overrides for one driver in a package.
+public struct WebSeatScriptOverrides: Codable, Equatable, Sendable {
+    public var probe: String?
+    public var insert: String?
+    public var send: String?
+    public var sendEnter: String?
+    public var confirm: String?
+    public var extract: String?
+    public var focusProbe: String?
+    public var health: String?
+
+    public init(probe: String? = nil, insert: String? = nil, send: String? = nil,
+                sendEnter: String? = nil, confirm: String? = nil, extract: String? = nil,
+                focusProbe: String? = nil, health: String? = nil) {
+        self.probe = probe
+        self.insert = insert
+        self.send = send
+        self.sendEnter = sendEnter
+        self.confirm = confirm
+        self.extract = extract
+        self.focusProbe = focusProbe
+        self.health = health
+    }
+
+    public func applied(to base: WebSeatScriptSet) -> WebSeatScriptSet {
+        var out = base
+        if let probe { out.probe = probe }
+        if let insert { out.insertTemplate = insert }
+        if let send { out.send = send }
+        if let sendEnter { out.sendEnter = sendEnter }
+        if let confirm { out.confirm = confirm }
+        if let extract { out.extract = extract }
+        if let focusProbe { out.focusProbe = focusProbe }
+        if let health { out.health = health }
+        return out
+    }
+}
+
+/// A downloadable driver script package: a version, per-driver
+/// script overrides, and a SHA-256 checksum over the canonical
+/// payload (see WebSeatScriptPackageVerifier). The checksum is
+/// an integrity check against corruption/tampering in transit;
+/// it is NOT a publisher signature (v1 boundary, documented in
+/// docs/webseat-self-service-add-site.md).
+public struct WebSeatScriptPackage: Codable, Equatable, Sendable {
+    public var version: Int
+    public var checksum: String
+    public var drivers: [String: WebSeatScriptOverrides]
+}
+
+public enum WebSeatScriptPackageVerifier {
+    /// Canonical payload, byte-identical on iOS and Android:
+    /// "v=<version>\n", then per driver (sorted by id):
+    /// "<driverId>\n" and the eight fields in fixed order as
+    /// "<field>=<value>\n" (empty when the override is absent).
+    public static func canonicalPayload(version: Int, drivers: [String: WebSeatScriptOverrides]) -> String {
+        var out = "v=\(version)\n"
+        for driverId in drivers.keys.sorted() {
+            let o = drivers[driverId]!
+            out += "\(driverId)\n"
+            out += "probe=\(o.probe ?? "")\n"
+            out += "insert=\(o.insert ?? "")\n"
+            out += "send=\(o.send ?? "")\n"
+            out += "sendEnter=\(o.sendEnter ?? "")\n"
+            out += "confirm=\(o.confirm ?? "")\n"
+            out += "extract=\(o.extract ?? "")\n"
+            out += "focusProbe=\(o.focusProbe ?? "")\n"
+            out += "health=\(o.health ?? "")\n"
+        }
+        return out
+    }
+
+    public static func checksum(version: Int, drivers: [String: WebSeatScriptOverrides]) -> String {
+        let digest = SHA256.hash(data: Data(canonicalPayload(version: version, drivers: drivers).utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    public static func isValid(_ package: WebSeatScriptPackage) -> Bool {
+        package.checksum.lowercased() == checksum(version: package.version, drivers: package.drivers)
+    }
+}
+
+/// The script sets that ship inside the App (package version 1).
+public enum WebSeatScriptLibrary {
+    public static let builtinVersion = 1
+
+    public static func builtinSet(driverId: String) -> WebSeatScriptSet {
+        switch driverId {
+        case WebSeatDriverKind.generic:
+            return WebSeatScriptSet(
+                probe: GenericSeatScripts.probe,
+                focusProbe: GenericSeatScripts.focusProbe,
+                insertTemplate: GenericSeatScripts.insertTemplate,
+                send: GenericSeatScripts.send,
+                sendEnter: GenericSeatScripts.sendByEnter,
+                confirm: GenericSeatScripts.confirm,
+                extract: GenericSeatScripts.extract,
+                health: GenericSeatScripts.health)
+        default:
+            return WebSeatScriptSet(
+                probe: ClaudeSeatScripts.probe,
+                focusProbe: ClaudeSeatScripts.focusProbe,
+                insertTemplate: ClaudeSeatScripts.insertTemplate,
+                send: ClaudeSeatScripts.send,
+                sendEnter: ClaudeSeatScripts.sendByEnter,
+                confirm: ClaudeSeatScripts.confirm,
+                extract: ClaudeSeatScripts.extractLast,
+                health: ClaudeSeatScripts.health)
+        }
     }
 }
 
@@ -435,9 +962,18 @@ public enum WebSeatError: Error, Equatable {
 public final class WebSeatSession {
     public let seat: WebSeatRecord
     public let webView: WKWebView
+    /// The site this session points at (built-in or custom).
+    public let resolved: WebSeatResolvedSite
+    /// The page scripts this session runs (built-in defaults
+    /// plus any installed driver package overrides).
+    public let scripts: WebSeatScriptSet
 
-    public init(seat: WebSeatRecord) {
+    public init(seat: WebSeatRecord, resolved: WebSeatResolvedSite? = nil, scripts: WebSeatScriptSet? = nil) {
         self.seat = seat
+        self.resolved = resolved
+            ?? seat.site.map { WebSeatResolvedSite(builtin: $0) }
+            ?? WebSeatResolvedSite(builtin: .claude)
+        self.scripts = scripts ?? WebSeatScriptLibrary.builtinSet(driverId: seat.driverId)
         let config = WKWebViewConfiguration()
         config.websiteDataStore = WKWebsiteDataStore(
             forIdentifier: UUID(uuidString: seat.dataStoreId) ?? UUID())
@@ -446,7 +982,7 @@ public final class WebSeatSession {
     }
 
     public func loadHome() {
-        webView.load(URLRequest(url: seat.site?.homeURL ?? URL(string: "https://claude.ai/new")!))
+        webView.load(URLRequest(url: resolved.homeURL))
     }
 
     private func load(_ urlString: String) {
@@ -463,7 +999,7 @@ public final class WebSeatSession {
     }
 
     public func probe() async -> WebSeatProbe? {
-        guard let raw = await evalString(ClaudeSeatScripts.probe),
+        guard let raw = await evalString(scripts.probe),
               let data = raw.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data),
               let dict = obj as? [String: Any] else { return nil }
@@ -479,7 +1015,7 @@ public final class WebSeatSession {
     }
 
     private func focusOK() async -> Bool {
-        guard let raw = await evalString(ClaudeSeatScripts.focusProbe),
+        guard let raw = await evalString(scripts.focusProbe),
               let data = raw.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data),
               let dict = obj as? [String: Any] else { return false }
@@ -493,7 +1029,7 @@ public final class WebSeatSession {
 
     /// One-line page health summary for failure messages.
     public func healthSummary() async -> String {
-        guard let raw = await evalString(ClaudeSeatScripts.health) else { return "(页面无响应)" }
+        guard let raw = await evalString(scripts.health) else { return "(页面无响应)" }
         return raw.replacingOccurrences(of: "\n", with: " ")
     }
 
@@ -504,7 +1040,7 @@ public final class WebSeatSession {
 
     /// Body text of the last assistant row ("" when there is none).
     private func lastAssistantText() async -> String {
-        guard let raw = await evalString(ClaudeSeatScripts.extractLast),
+        guard let raw = await evalString(scripts.extract),
               let data = raw.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data),
               let dict = obj as? [String: Any] else { return "" }
@@ -514,6 +1050,17 @@ public final class WebSeatSession {
     /// True when the seat's browser profile is logged in at
     /// claude.ai (composer reachable on /new, no login bounce).
     public func probeLogin() async -> Bool {
+        if resolved.usesGenericDriver {
+            load(resolved.loginURL.absoluteString)
+            for _ in 0..<10 {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard let st = await probe() else { continue }
+                if GenericSeatScripts.probeLooksLoggedIn(href: st.href, composer: st.composer) {
+                    return true
+                }
+            }
+            return false
+        }
         load("https://claude.ai/new")
         for _ in 0..<10 {
             try? await Task.sleep(nanoseconds: 2_000_000_000)
@@ -538,6 +1085,7 @@ public final class WebSeatSession {
     /// briefly and re-checks; hard* = login page / region-blocked
     /// page / zero viewport — yield immediately.
     public func healthGate() async -> Health {
+        if resolved.usesGenericDriver { return await genericHealthGate() }
         guard var st = await probe() else { return .soft }
         // A zero viewport can be a transient state (just unfrozen,
         // split-view change, keyboard up): sample again after
@@ -555,6 +1103,26 @@ public final class WebSeatSession {
         if href.contains("app-unavailable-in-region") { return .hardBlocked }
         if href.contains("/login") { return .hardLogin }
         if href.hasPrefix("https://claude.ai") || href.hasPrefix("https://claude.com") {
+            return (st.innerWidth <= 0 || st.innerHeight <= 0) ? .hardBlocked : .ok
+        }
+        return .soft
+    }
+
+    /// Health gate for a generic-driver seat: same host as the
+    /// site's entry URL, a composer present, a real viewport, and
+    /// no login bounce. Anything else is soft (page still
+    /// loading / navigated away) except the login bounce and the
+    /// zero viewport, which are hard.
+    private func genericHealthGate() async -> Health {
+        guard var st = await probe() else { return .soft }
+        if (st.innerWidth <= 0 || st.innerHeight <= 0) && !st.href.contains("/login") {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard let again = await probe() else { return .soft }
+            st = again
+        }
+        let href = st.href
+        if href.contains("/login") || href.contains("/signin") { return .hardLogin }
+        if URL(string: href)?.host == resolved.homeURL.host && st.composer {
             return (st.innerWidth <= 0 || st.innerHeight <= 0) ? .hardBlocked : .ok
         }
         return .soft
@@ -587,9 +1155,16 @@ public final class WebSeatSession {
                 NSLog("WebSeatAsk: verifyPage poll \(attempt): path=\(st.path) msgs=\(st.messageCount) visComposer=\(st.visibleComposer) iw=\(st.innerWidth) ih=\(st.innerHeight)")
             }
             if st.navTok == navStamp { streak = 0; continue }
-            let ok = (target == "new")
-                ? (st.path == "/new" && st.messageCount == 0)
-                : st.href.hasPrefix(target)
+            let ok: Bool
+            if resolved.usesGenericDriver {
+                ok = (target == "new")
+                    ? (URL(string: st.href)?.host == resolved.homeURL.host && st.composer)
+                    : st.href.hasPrefix(target)
+            } else {
+                ok = (target == "new")
+                    ? (st.path == "/new" && st.messageCount == 0)
+                    : st.href.hasPrefix(target)
+            }
             if ok {
                 streak += 1
                 if streak >= 2 {
@@ -616,7 +1191,11 @@ public final class WebSeatSession {
         question: String, target: String,
         onSubmitted: (() async -> Void)? = nil
     ) async throws -> (text: String, href: String) {
-        let want = (target == "new") ? "https://claude.ai/new" : target
+        if resolved.usesGenericDriver {
+            let outcome = try await askGeneric(question: question, target: target, onSubmitted: onSubmitted)
+            return (outcome.text, outcome.href)
+        }
+        let want = (target == "new") ? resolved.homeURL.absoluteString : target
         let started = Date()
         func trace(_ phase: String, _ what: String) {
             let ms = Int(Date().timeIntervalSince(started) * 1000)
@@ -646,7 +1225,7 @@ public final class WebSeatSession {
         let beforeLast = await lastAssistantText()
         let usersBefore = await userCountNow()
         // TYPE
-        let insertRaw = await evalString(ClaudeSeatScripts.insert(question: question))
+        let insertRaw = await evalString(scripts.insert(question: question))
         let insertOK: Bool = {
             guard let raw = insertRaw, let data = raw.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data),
@@ -665,11 +1244,11 @@ public final class WebSeatSession {
         // whether anything actually left).
         var clicked = false
         for _ in 0..<10 {
-            if await evalString(ClaudeSeatScripts.send) == "clicked" { clicked = true; break }
+            if await evalString(scripts.send) == "clicked" { clicked = true; break }
             try? await Task.sleep(nanoseconds: 600_000_000)
         }
         if !clicked {
-            _ = await evalString(ClaudeSeatScripts.sendByEnter)
+            _ = await evalString(scripts.sendEnter)
             trace("SEND", "no send button — fell back to synthetic Enter")
         }
         // CONFIRM — the question must visibly leave: the path moves
@@ -678,7 +1257,7 @@ public final class WebSeatSession {
         var confirmed = false
         for _ in 0..<6 {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
-            guard let raw = await evalString(ClaudeSeatScripts.confirm),
+            guard let raw = await evalString(scripts.confirm),
                   let data = raw.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data),
                   let dict = obj as? [String: Any] else { continue }
@@ -708,7 +1287,7 @@ public final class WebSeatSession {
         var href = want
         for _ in 0..<80 {
             try? await Task.sleep(nanoseconds: 3_000_000_000)
-            guard let raw = await evalString(ClaudeSeatScripts.extractLast),
+            guard let raw = await evalString(scripts.extract),
                   let data = raw.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data),
                   let dict = obj as? [String: Any] else { continue }
@@ -733,4 +1312,143 @@ public final class WebSeatSession {
         throw WebSeatError.phaseFailed(
             phase: "EXTRACT", reason: "等待回复超时。", health: await healthSummary())
     }
+
+    // MARK: - Generic-driver ask flow
+
+    /// One generic ask round, in the same six phases as the
+    /// Claude flow, but driven by candidate blocks + the native
+    /// picker instead of site-specific row selectors.
+    public func askGeneric(
+        question: String, target: String,
+        onSubmitted: (() async -> Void)? = nil,
+        marks: GenericAskMarks? = nil
+    ) async throws -> GenericAskOutcome {
+        let want = (target == "new") ? resolved.homeURL.absoluteString : target
+        let stamp = "n\(Int(Date().timeIntervalSince1970 * 1000))"
+        _ = await evalString(ClaudeSeatScripts.navToken(stamp: stamp))
+        load(want)
+        // READY
+        if await verifyPage(target: target, navStamp: stamp) == false {
+            load(want)
+            if await verifyPage(target: target, navStamp: stamp) == false {
+                throw WebSeatError.phaseFailed(
+                    phase: "READY", reason: "页面未就绪（新文档/目标页/焦点校验未通过）。",
+                    health: await healthSummary())
+            }
+        }
+        let before = await extractCandidates()?.candidates ?? []
+        // TYPE
+        let insertRaw = await evalString(scripts.insert(question: question))
+        let insertOK: Bool = {
+            guard let raw = insertRaw, let data = raw.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data),
+                  let dict = obj as? [String: Any] else { return false }
+            return dict["ok"] as? Bool ?? false
+        }()
+        guard insertOK else {
+            throw WebSeatError.phaseFailed(
+                phase: "TYPE", reason: "输入问题失败（\(insertRaw ?? "nil")）。",
+                health: await healthSummary())
+        }
+        // SEND
+        var clicked = false
+        for _ in 0..<10 {
+            if await evalString(scripts.send) == "clicked" { clicked = true; break }
+            try? await Task.sleep(nanoseconds: 600_000_000)
+        }
+        if !clicked { _ = await evalString(scripts.sendEnter) }
+        // CONFIRM — new candidate blocks appeared, or the
+        // composer cleared.
+        var confirmed = false
+        for _ in 0..<6 {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard let raw = await evalString(scripts.confirm),
+                  let data = raw.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data),
+                  let dict = obj as? [String: Any] else { continue }
+            let blocks = (dict["blocks"] as? NSNumber)?.intValue ?? 0
+            let cleared = dict["composerEmpty"] as? Bool ?? false
+            if blocks > before.count || cleared { confirmed = true; break }
+        }
+        guard confirmed else {
+            throw WebSeatError.phaseFailed(
+                phase: "CONFIRM", reason: "发送未确认（无新消息块、输入框未清空）。",
+                health: await healthSummary())
+        }
+        marks?.sendConfirmed = true
+        await onSubmitted?()
+        // EXTRACT — pick the new reply from the candidates; the
+        // round completes when the stop control is gone and the
+        // picked text is stable twice in a row.
+        var lastPick = ""
+        var stable = 0
+        var href = want
+        for _ in 0..<40 {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard let snap = await extractCandidates() else { continue }
+            if !snap.href.isEmpty { href = snap.href }
+            guard let pick = GenericReplyPicker.pickReply(
+                before: before, after: snap.candidates, question: question) else { continue }
+            marks?.replyExtracted = true
+            if GenericReplyPicker.isSettled(previous: lastPick, current: pick, stopVisible: snap.stop) {
+                stable += 1
+                if stable >= 2 {
+                    marks?.completionObserved = true
+                    return GenericAskOutcome(
+                        text: pick, href: href,
+                        sendConfirmed: true, extractOk: true, completionOk: true)
+                }
+            } else {
+                stable = 0
+            }
+            lastPick = pick
+        }
+        if !lastPick.isEmpty {
+            return GenericAskOutcome(
+                text: lastPick, href: href,
+                sendConfirmed: true, extractOk: true, completionOk: false)
+        }
+        throw WebSeatError.phaseFailed(
+            phase: "EXTRACT", reason: "等待回复超时。", health: await healthSummary())
+    }
+
+    /// The guided live-verification round: one real ask whose
+    /// phase marks the engine records as the seat's three
+    /// verification gates.
+    public func runGenericVerification(
+        question: String, marks: GenericAskMarks
+    ) async throws -> GenericAskOutcome {
+        try await askGeneric(question: question, target: "new", marks: marks)
+    }
+
+    private func extractCandidates() async -> (stop: Bool, candidates: [String], href: String)? {
+        guard let raw = await evalString(scripts.extract),
+              let data = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data),
+              let dict = obj as? [String: Any] else { return nil }
+        return (
+            stop: dict["stop"] as? Bool ?? false,
+            candidates: dict["candidates"] as? [String] ?? [],
+            href: dict["href"] as? String ?? "")
+    }
+}
+
+/// Phase marks of a generic ask round, shared by reference so a
+/// verification run can read the gates it reached even when a
+/// later phase throws.
+public final class GenericAskMarks: @unchecked Sendable {
+    public var sendConfirmed = false
+    public var replyExtracted = false
+    public var completionObserved = false
+    public init() {}
+}
+
+/// The outcome of a generic ask round: the reply plus which of
+/// the three verification gates the round proved.
+public struct GenericAskOutcome: Equatable, Sendable {
+    public var text: String
+    public var href: String
+    public var sendConfirmed: Bool
+    public var extractOk: Bool
+    public var completionOk: Bool
 }

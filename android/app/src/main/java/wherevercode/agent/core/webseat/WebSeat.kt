@@ -77,8 +77,20 @@ data class WebSeatRecord(
     var channelIds: List<String> = emptyList(),
     var enabled: Boolean = true,
     var createdAtEpochSeconds: Long = 0,
+    /** 自定义站点条目编号（自助加站）；内置站为 null。与条目分开存，删席位不动条目。 */
+    val customSiteId: String? = null,
+    /** 通用驱动三项实测门（与 iOS 同口径）：出生全 false，只观察不自动应答。 */
+    var verifiedSend: Boolean = false,
+    var verifiedExtract: Boolean = false,
+    var verifiedCompletion: Boolean = false,
 ) {
     val site: WebSeatSite? get() = WebSeatSite.site(driverId)
+
+    val isGenericDriver: Boolean get() = driverId == WebSeatDriverKind.GENERIC
+
+    /** 内置驱动按构造已验证；通用驱动须三项实测全过才算就绪。 */
+    val verificationReady: Boolean
+        get() = !isGenericDriver || (verifiedSend && verifiedExtract && verifiedCompletion)
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("seatId", seatId)
@@ -88,6 +100,10 @@ data class WebSeatRecord(
         put("channelIds", JSONArray(channelIds))
         put("enabled", enabled)
         put("createdAtEpochSeconds", createdAtEpochSeconds)
+        put("customSiteId", customSiteId ?: JSONObject.NULL)
+        put("verifiedSend", verifiedSend)
+        put("verifiedExtract", verifiedExtract)
+        put("verifiedCompletion", verifiedCompletion)
     }
 
     companion object {
@@ -107,6 +123,10 @@ data class WebSeatRecord(
                 channelIds = channels,
                 enabled = obj.optBoolean("enabled", true),
                 createdAtEpochSeconds = obj.optLong("createdAtEpochSeconds", 0),
+                customSiteId = obj.optString("customSiteId").ifEmpty { null },
+                verifiedSend = obj.optBoolean("verifiedSend", false),
+                verifiedExtract = obj.optBoolean("verifiedExtract", false),
+                verifiedCompletion = obj.optBoolean("verifiedCompletion", false),
             )
         }
     }
@@ -169,9 +189,88 @@ class WebSeatStore(
 
     fun hasToken(seatId: String): Boolean = secrets.contains(tokenRef(seatId))
 
+    // MARK: 自定义站点（自助加站：与内置目录分开存储，删除互不影响）
+
+    fun listCustomSites(): List<WebSeatCustomSite> {
+        val raw = prefs.getString(KEY_CUSTOM_SITES, null) ?: return emptyList()
+        val arr = try {
+            JSONArray(raw)
+        } catch (e: Exception) {
+            return emptyList()
+        }
+        val out = mutableListOf<WebSeatCustomSite>()
+        for (i in 0 until arr.length()) {
+            arr.optJSONObject(i)?.let {
+                try {
+                    out.add(WebSeatCustomSite.fromJson(it))
+                } catch (ignored: Exception) {
+                }
+            }
+        }
+        return out
+    }
+
+    fun saveCustomSite(site: WebSeatCustomSite) {
+        val sites = listCustomSites().toMutableList()
+        val index = sites.indexOfFirst { it.id == site.id }
+        if (index >= 0) sites[index] = site else sites.add(site)
+        persistCustomSites(sites)
+    }
+
+    fun deleteCustomSite(id: String) {
+        persistCustomSites(listCustomSites().filter { it.id != id })
+    }
+
+    fun customSite(id: String?): WebSeatCustomSite? =
+        id?.let { wanted -> listCustomSites().firstOrNull { it.id == wanted } }
+
+    private fun persistCustomSites(sites: List<WebSeatCustomSite>) {
+        val arr = JSONArray()
+        sites.forEach { arr.put(it.toJson()) }
+        prefs.edit().putString(KEY_CUSTOM_SITES, arr.toString()).apply()
+    }
+
+    /** 记录 → 生效站点：内置按 driverId、自定义按条目编号解析。 */
+    fun resolvedSite(record: WebSeatRecord): ResolvedWebSeatSite? {
+        record.site?.let { return ResolvedWebSeatSite.builtin(it, record.platformAgentId) }
+        val custom = customSite(record.customSiteId) ?: return null
+        return ResolvedWebSeatSite.custom(custom, record.platformAgentId)
+    }
+
+    // MARK: 驱动脚本包（③ 最小可用版：版本 + 校验和，失败回退内置）
+
+    /** 当前生效的脚本包；存储内容每次读都复验校验和，坏包视为没有。 */
+    fun activeDriverPackage(): WebSeatScriptPackage? {
+        val raw = prefs.getString(KEY_DRIVER_PACKAGE, null) ?: return null
+        val parsed = try {
+            WebSeatScriptPackage.fromJson(JSONObject(raw))
+        } catch (e: Exception) {
+            return null
+        }
+        return if (WebSeatScriptPackageVerifier.isValid(parsed)) parsed else null
+    }
+
+    /** 只装校验通过且版本更新的包；其余一律拒绝、保持现状。 */
+    fun installDriverPackage(candidate: WebSeatScriptPackage): Boolean {
+        val activeVersion = activeDriverPackage()?.version
+            ?: WebSeatDriverKind.BUILTIN_PACKAGE_VERSION
+        if (!WebSeatScriptPackageRules.shouldInstall(candidate, activeVersion)) return false
+        prefs.edit().putString(KEY_DRIVER_PACKAGE, candidate.toJson().toString()).apply()
+        return true
+    }
+
+    /** 某驱动当前生效的脚本集：内置版被已装包按字段覆盖。 */
+    fun scriptSet(driverId: String): WebSeatScriptSet {
+        val base = WebSeatScriptLibrary.builtinSet(driverId)
+        val overrides = activeDriverPackage()?.drivers?.get(driverId) ?: return base
+        return overrides.mergedInto(base)
+    }
+
     companion object {
         private const val PREFS_NAME = "webseats"
         private const val KEY_RECORDS = "webseats.records.v1"
+        private const val KEY_CUSTOM_SITES = "webseats.custom-sites.v1"
+        private const val KEY_DRIVER_PACKAGE = "webseats.driver-package.v1"
         fun tokenRef(seatId: String): String = "webseat:$seatId:token"
     }
 }
@@ -363,6 +462,10 @@ object ClaudeSeatScripts {
             """return JSON.stringify({ok: hit && got.trim().length > 0, typed: got.length}); })()"""
     }
 
+    /** 回车兜底发送（与 iOS ClaudeSeatScripts.sendByEnter 同一份脚本）。 */
+    const val SEND_BY_ENTER: String =
+        """(() => { const ce = document.querySelector('div[contenteditable="true"]');         if (!ce) return 'no-ce'; ce.focus();         ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true}));         return 'enter'; })()"""
+
     const val SEND: String =
         """(() => { const b = Array.from(document.querySelectorAll('button'))""" +
             """.find(x => /发送消息|send message/i.test(x.getAttribute('aria-label') || '')); """ +
@@ -389,3 +492,362 @@ object ClaudeSeatScripts {
     fun probeLooksLoggedIn(href: String, composer: Boolean): Boolean =
         composer && !href.contains("/login") && !href.contains("auth")
 }
+
+// MARK: - 自助加站（公开版一期，与 iOS 同构）
+
+/** 驱动编号。generic = 通用兜底驱动（目录外站点共用一份启发式脚本）。 */
+object WebSeatDriverKind {
+    const val GENERIC = "generic-web"
+
+    /** 内置脚本包的版本号：平台下发的包必须比它新才装。 */
+    const val BUILTIN_PACKAGE_VERSION = 1
+}
+
+/**
+ * 用户自定义站点条目：只存名称与两个网址，存本机、标「自定义」，
+ * 与内置目录分开存储——删条目不动内置席位，删席位不动车目条目。
+ */
+data class WebSeatCustomSite(
+    val id: String,
+    val name: String,
+    val homeUrl: String,
+    val loginUrl: String,
+    val createdAtEpochSeconds: Long = 0,
+) {
+    val displayName: String get() = "$name（网页版）"
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("name", name)
+        put("homeUrl", homeUrl)
+        put("loginUrl", loginUrl)
+        put("createdAtEpochSeconds", createdAtEpochSeconds)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): WebSeatCustomSite = WebSeatCustomSite(
+            id = obj.getString("id"),
+            name = obj.getString("name"),
+            homeUrl = obj.getString("homeUrl"),
+            loginUrl = obj.optString("loginUrl").ifEmpty { obj.getString("homeUrl") },
+            createdAtEpochSeconds = obj.optLong("createdAtEpochSeconds", 0),
+        )
+
+        /** 表单校验（纯函数，可单测）：名称非空、网址须是带主机的 http(s)。 */
+        fun validate(
+            id: String,
+            name: String,
+            homeText: String,
+            loginText: String,
+        ): Pair<WebSeatCustomSite?, String?> {
+            val trimmedName = name.trim()
+            if (trimmedName.isEmpty()) return Pair(null, "请填写站点名称。")
+            val home = parseHttpUrl(homeText)
+                ?: return Pair(null, "入口网址不对：需要完整的 http(s) 网址。")
+            val loginRaw = loginText.trim()
+            val login = if (loginRaw.isEmpty()) {
+                home
+            } else {
+                parseHttpUrl(loginRaw)
+                    ?: return Pair(null, "登录网址不对：需要完整的 http(s) 网址。")
+            }
+            return Pair(WebSeatCustomSite(id, trimmedName, home, login), null)
+        }
+
+        private fun parseHttpUrl(text: String): String? {
+            val trimmed = text.trim()
+            if (trimmed.isEmpty() || trimmed.contains(' ')) return null
+            val uri = try {
+                java.net.URI(trimmed)
+            } catch (e: Exception) {
+                return null
+            }
+            val scheme = uri.scheme?.lowercase()
+            if (scheme != "http" && scheme != "https") return null
+            if (uri.host.isNullOrEmpty()) return null
+            return trimmed
+        }
+    }
+}
+
+/** 生效站点：引擎与会话只认这一种形态，内置与自定义同路。 */
+class ResolvedWebSeatSite(
+    val driverId: String,
+    val displayName: String,
+    val homeUrl: String,
+    val loginUrl: String,
+    val mentionHandles: List<String>,
+    val platformAgentId: String,
+    val isCustom: Boolean,
+) {
+    val usesGenericDriver: Boolean get() = driverId == WebSeatDriverKind.GENERIC
+
+    fun otherHandles(): List<String> {
+        val own = mentionHandles.toSet()
+        return WebSeatSite.KNOWN_HANDLES.filter { it !in own && it != "@所有人" }
+    }
+
+    companion object {
+        fun builtin(site: WebSeatSite, platformAgentId: String): ResolvedWebSeatSite =
+            ResolvedWebSeatSite(
+                driverId = site.driverId,
+                displayName = site.displayName,
+                homeUrl = site.homeUrl,
+                loginUrl = site.homeUrl,
+                mentionHandles = site.mentionHandles,
+                platformAgentId = platformAgentId,
+                isCustom = false,
+            )
+
+        fun custom(site: WebSeatCustomSite, platformAgentId: String): ResolvedWebSeatSite =
+            ResolvedWebSeatSite(
+                driverId = WebSeatDriverKind.GENERIC,
+                displayName = site.displayName,
+                homeUrl = site.homeUrl,
+                loginUrl = site.loginUrl,
+                mentionHandles = listOf("@${site.displayName}", "@$platformAgentId", "@所有人"),
+                platformAgentId = platformAgentId,
+                isCustom = true,
+            )
+    }
+}
+/** 通用兜底驱动的页面脚本（与 iOS GenericSeatScripts 逐字一致）。 */
+object GenericSeatScripts {
+    const val PROBE: String = """(() => { const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;         const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));         const wcComposer = () => { const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; }; const ce = wcComposer();         return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), msgs: document.querySelectorAll('[data-testid*="message" i], [data-message]').length, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"""
+
+    const val FOCUS_PROBE: String = """(() => { const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;         const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));         const wcComposer = () => { const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; }; const ce = wcComposer();         if (!ce) return JSON.stringify({ok: false, err: 'no-composer'});         ce.focus();         return JSON.stringify({ok: document.activeElement === ce}); })()"""
+
+    const val INSERT_TEMPLATE: String = """(() => { const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;         const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));         const wcComposer = () => { const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; }; const ce = wcComposer();         if (!ce) return JSON.stringify({ok: false, err: 'no-composer'});         const q = __WC_QUESTION_JSON__;         ce.focus();         let ok = false;         if (ce.tagName === 'TEXTAREA' || ce.tagName === 'INPUT') {         const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ce), 'value').set;         setter.call(ce, q);         ce.dispatchEvent(new Event('input', {bubbles: true}));         ok = ce.value === q;         } else {         const sel = window.getSelection(); const range = document.createRange();         range.selectNodeContents(ce); range.collapse(false);         sel.removeAllRanges(); sel.addRange(range);         try { ok = document.execCommand('insertText', false, q); } catch (e) { ok = false; }         if (!ok || (ce.innerText || '').trim().length === 0) {         try { const dt = new DataTransfer(); dt.setData('text/plain', q);         ce.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); } catch (e) {} }         ok = (ce.innerText || '').indexOf(q.slice(0, 20)) >= 0; }         return JSON.stringify({ok: ok, typed: q.length}); })()"""
+
+    const val SEND: String = """(() => { const vis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0;         const btns = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"]'));         const b = btns.find(x => vis(x) && !x.disabled && /send|发送|提交|submit/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.textContent || '') + ' ' + (x.value || '')));         if (b) { b.click(); return 'clicked'; } return 'no-send-btn'; })()"""
+
+    const val SEND_BY_ENTER: String = """(() => { const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;         const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));         const wcComposer = () => { const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; }; const ce = wcComposer();         if (!ce) return 'no-composer'; ce.focus();         ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true}));         return 'enter'; })()"""
+
+    const val CONFIRM: String = """(() => { const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;         const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));         const wcComposer = () => { const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; }; const wcCands = () => { const out = [];         const sels = '[data-testid*="message" i], [data-message], [class*="message" i], [class*="markdown" i], [class*="prose" i]';         document.querySelectorAll(sels).forEach(el => { const t = (el.innerText || '').trim(); if (t) out.push(t); });         if (out.length === 0) { const main = document.querySelector('main') || document.body;         if (main) { main.querySelectorAll('p, li, pre, blockquote').forEach(el => { const t = (el.innerText || '').trim(); if (t.length > 1) out.push(t); }); } }         return out; }; const ce = wcComposer();         const txt = ce ? ((ce.value !== undefined ? ce.value : ce.innerText) || '').trim() : '';         return JSON.stringify({path: location.pathname, blocks: wcCands().length, composerEmpty: txt.length === 0}); })()"""
+
+    const val EXTRACT: String = """(() => { const wcCands = () => { const out = [];         const sels = '[data-testid*="message" i], [data-message], [class*="message" i], [class*="markdown" i], [class*="prose" i]';         document.querySelectorAll(sels).forEach(el => { const t = (el.innerText || '').trim(); if (t) out.push(t); });         if (out.length === 0) { const main = document.querySelector('main') || document.body;         if (main) { main.querySelectorAll('p, li, pre, blockquote').forEach(el => { const t = (el.innerText || '').trim(); if (t.length > 1) out.push(t); }); } }         return out; }; const stop = Array.from(document.querySelectorAll('button, [role="button"]'))         .some(x => /stop|停止/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.textContent || '')));         return JSON.stringify({stop: stop, candidates: wcCands(), href: location.href}); })()"""
+
+    const val HEALTH: String = """(() => { try { return JSON.stringify({href: location.href, title: document.title,         vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight,         eds: document.querySelectorAll('textarea, [contenteditable="true"], [contenteditable=""]').length,         body: (document.body ? document.body.innerText : '').slice(0, 200)}); }         catch (e) { return JSON.stringify({err: '' + e}); } })()"""
+
+    fun insert(question: String): String = INSERT_TEMPLATE.replace(
+        WebSeatScriptSet.QUESTION_PLACEHOLDER,
+        WebSeatScriptSet.jsonStringLiteral(question),
+    )
+
+    /** 通用登录判据：有输入框、且不在登录/授权路径上（与 iOS 同口径）。 */
+    fun probeLooksLoggedIn(href: String, composer: Boolean): Boolean {
+        val lower = href.lowercase()
+        return composer && !lower.contains("/login") && !lower.contains("/signin") &&
+            !lower.contains("/auth") && !href.contains("登录")
+    }
+}
+
+/** 通用驱动回复挑选（纯函数，与 iOS GenericReplyPicker 同逻辑）。 */
+object GenericReplyPicker {
+    fun pickReply(before: List<String>, after: List<String>, question: String): String? {
+        val own = question.trim()
+        val beforeCounts = before.groupingBy { it }.eachCount()
+        for (i in after.indices.reversed()) {
+            val candidate = after[i]
+            if (candidate.isBlank()) continue
+            val total = after.subList(0, i + 1).count { it == candidate }
+            if (total > (beforeCounts[candidate] ?: 0)) {
+                return if (candidate == own) null else candidate
+            }
+        }
+        return null
+    }
+
+    fun isSettled(previous: String?, current: String, stopVisible: Boolean): Boolean =
+        !stopVisible && current.isNotEmpty() && previous == current
+}
+
+/** 一份驱动的完整脚本集（数据形态：可被脚本包按字段覆盖）。 */
+data class WebSeatScriptSet(
+    val probe: String,
+    val focusProbe: String,
+    val insertTemplate: String,
+    val send: String,
+    val sendEnter: String,
+    val confirm: String,
+    val extract: String,
+    val health: String,
+) {
+    fun insert(question: String): String = insertTemplate.replace(
+        QUESTION_PLACEHOLDER,
+        jsonStringLiteral(question),
+    )
+
+    companion object {
+        const val QUESTION_PLACEHOLDER = "__WC_QUESTION_JSON__"
+
+        /** 问题文本 → JS 字符串字面量（含引号），与 ClaudeSeatScripts.insert 同法。 */
+        fun jsonStringLiteral(value: String): String {
+            val arr = JSONArray(listOf(value)).toString()
+            return arr.substring(1, arr.length - 1)
+        }
+    }
+}
+
+/** 脚本包里对某驱动的覆盖：只给要换的字段，其余沿用内置。 */
+data class WebSeatScriptOverrides(
+    val probe: String? = null,
+    val insert: String? = null,
+    val send: String? = null,
+    val sendEnter: String? = null,
+    val confirm: String? = null,
+    val extract: String? = null,
+    val focusProbe: String? = null,
+    val health: String? = null,
+) {
+    fun mergedInto(base: WebSeatScriptSet): WebSeatScriptSet = WebSeatScriptSet(
+        probe = probe ?: base.probe,
+        focusProbe = focusProbe ?: base.focusProbe,
+        insertTemplate = insert ?: base.insertTemplate,
+        send = send ?: base.send,
+        sendEnter = sendEnter ?: base.sendEnter,
+        confirm = confirm ?: base.confirm,
+        extract = extract ?: base.extract,
+        health = health ?: base.health,
+    )
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        probe?.let { put("probe", it) }
+        insert?.let { put("insert", it) }
+        send?.let { put("send", it) }
+        sendEnter?.let { put("sendEnter", it) }
+        confirm?.let { put("confirm", it) }
+        extract?.let { put("extract", it) }
+        focusProbe?.let { put("focusProbe", it) }
+        health?.let { put("health", it) }
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): WebSeatScriptOverrides = WebSeatScriptOverrides(
+            probe = obj.optString("probe").ifEmpty { null },
+            insert = obj.optString("insert").ifEmpty { null },
+            send = obj.optString("send").ifEmpty { null },
+            sendEnter = obj.optString("sendEnter").ifEmpty { null },
+            confirm = obj.optString("confirm").ifEmpty { null },
+            extract = obj.optString("extract").ifEmpty { null },
+            focusProbe = obj.optString("focusProbe").ifEmpty { null },
+            health = obj.optString("health").ifEmpty { null },
+        )
+    }
+}
+
+/** 可刷新驱动脚本包：版本号 + SHA-256 校验和 + 按驱动分的覆盖表。 */
+data class WebSeatScriptPackage(
+    val version: Int,
+    val checksum: String,
+    val drivers: Map<String, WebSeatScriptOverrides>,
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("version", version)
+        put("checksum", checksum)
+        val map = JSONObject()
+        for ((id, overrides) in drivers) map.put(id, overrides.toJson())
+        put("drivers", map)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): WebSeatScriptPackage {
+            val map = mutableMapOf<String, WebSeatScriptOverrides>()
+            val driversObj = obj.optJSONObject("drivers")
+            if (driversObj != null) {
+                val keys = driversObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    driversObj.optJSONObject(key)?.let { map[key] = WebSeatScriptOverrides.fromJson(it) }
+                }
+            }
+            return WebSeatScriptPackage(
+                version = obj.optInt("version", 0),
+                checksum = obj.optString("checksum", ""),
+                drivers = map,
+            )
+        }
+    }
+}
+
+/**
+ * 脚本包完整性校验：校验和覆盖一份双端逐字一致的规范串（版本 +
+ * 驱动编号排序 + 八个字段定序）。注意：校验和只防传输损坏/误装，
+ * 不是发布者签名——边界写在 docs/webseat-self-service-add-site.md。
+ */
+object WebSeatScriptPackageVerifier {
+    fun canonicalPayload(pkg: WebSeatScriptPackage): String {
+        val sb = StringBuilder()
+        sb.append("v=").append(pkg.version).append('\n')
+        for (driverId in pkg.drivers.keys.sorted()) {
+            sb.append(driverId).append('\n')
+            val o = pkg.drivers.getValue(driverId)
+            sb.append("probe=").append(o.probe ?: "").append('\n')
+            sb.append("insert=").append(o.insert ?: "").append('\n')
+            sb.append("send=").append(o.send ?: "").append('\n')
+            sb.append("sendEnter=").append(o.sendEnter ?: "").append('\n')
+            sb.append("confirm=").append(o.confirm ?: "").append('\n')
+            sb.append("extract=").append(o.extract ?: "").append('\n')
+            sb.append("focusProbe=").append(o.focusProbe ?: "").append('\n')
+            sb.append("health=").append(o.health ?: "").append('\n')
+        }
+        return sb.toString()
+    }
+
+    fun checksum(of: WebSeatScriptPackage): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(canonicalPayload(of).toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    }
+
+    fun isValid(pkg: WebSeatScriptPackage): Boolean =
+        pkg.version > 0 && pkg.checksum == checksum(pkg)
+}
+
+/** 安装门（纯函数，可单测）：校验通过且版本严格更新才装。 */
+object WebSeatScriptPackageRules {
+    fun shouldInstall(candidate: WebSeatScriptPackage, activeVersion: Int): Boolean =
+        WebSeatScriptPackageVerifier.isValid(candidate) && candidate.version > activeVersion
+}
+
+/** 内置脚本集（脚本包未装/拉取失败时的回退版，版本 1）。 */
+object WebSeatScriptLibrary {
+    fun builtinSet(driverId: String): WebSeatScriptSet = when (driverId) {
+        WebSeatDriverKind.GENERIC -> WebSeatScriptSet(
+            probe = GenericSeatScripts.PROBE,
+            focusProbe = GenericSeatScripts.FOCUS_PROBE,
+            insertTemplate = GenericSeatScripts.INSERT_TEMPLATE,
+            send = GenericSeatScripts.SEND,
+            sendEnter = GenericSeatScripts.SEND_BY_ENTER,
+            confirm = GenericSeatScripts.CONFIRM,
+            extract = GenericSeatScripts.EXTRACT,
+            health = GenericSeatScripts.HEALTH,
+        )
+        else -> WebSeatScriptSet(
+            probe = ClaudeSeatScripts.PROBE,
+            focusProbe = ClaudeSeatScripts.FOCUS_PROBE,
+            insertTemplate = ClaudeSeatScripts.insert(WebSeatScriptSet.QUESTION_PLACEHOLDER),
+            send = ClaudeSeatScripts.SEND,
+            sendEnter = ClaudeSeatScripts.SEND_BY_ENTER,
+            confirm = ClaudeSeatScripts.CONFIRM,
+            extract = ClaudeSeatScripts.EXTRACT_LAST,
+            health = ClaudeSeatScripts.HEALTH,
+        )
+    }
+}
+
+/** 通用一轮的阶段标记（引用传递：后段失败也能读到已达成的门）。 */
+class GenericAskMarks {
+    @Volatile var sendConfirmed: Boolean = false
+    @Volatile var replyExtracted: Boolean = false
+    @Volatile var completionObserved: Boolean = false
+}
+
+/** 通用一轮的结果：回复正文 + 本轮证明了哪几项实测门。 */
+data class GenericAskOutcome(
+    val text: String,
+    val href: String,
+    val sendConfirmed: Boolean,
+    val extractOk: Boolean,
+    val completionOk: Boolean,
+)

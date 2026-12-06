@@ -214,3 +214,242 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(decoded.site?.driverId, "claude-web")
     }
 }
+
+// MARK: - Self-service add-a-site (custom catalog entries)
+
+final class WebSeatCustomSiteTests: XCTestCase {
+
+    func testCustomSiteValidation() {
+        let blank = WebSeatCustomSite.validated(id: "c1", name: "  ", homeText: "https://example.com", loginText: "")
+        XCTAssertNil(blank.site)
+        XCTAssertNotNil(blank.error)
+
+        let noScheme = WebSeatCustomSite.validated(id: "c1", name: "测试站", homeText: "example.com/chat", loginText: "")
+        XCTAssertNil(noScheme.site)
+
+        let badScheme = WebSeatCustomSite.validated(id: "c1", name: "测试站", homeText: "ftp://example.com/chat", loginText: "")
+        XCTAssertNil(badScheme.site)
+
+        let ok = WebSeatCustomSite.validated(id: "c1", name: " 测试站 ", homeText: " https://example.com/chat ", loginText: "")
+        XCTAssertNotNil(ok.site)
+        XCTAssertEqual(ok.site?.name, "测试站")
+        XCTAssertEqual(ok.site?.homeURL.absoluteString, "https://example.com/chat")
+        // Empty login URL falls back to the home URL.
+        XCTAssertEqual(ok.site?.loginURL, ok.site?.homeURL)
+        XCTAssertEqual(ok.site?.displayName, "测试站（网页版）")
+    }
+
+    func testCustomStoreCRUDAndSeparation() throws {
+        let data = try LocalData.inMemory()
+        let store = WebSeatStore(kv: data.kv)
+        let builtin = WebSeatRecord(
+            seatId: "claude-web-ab12", site: .claude, dataStoreId: "DS-1")
+        try store.saveSeat(builtin)
+
+        let (site, error) = WebSeatCustomSite.validated(
+            id: "custom-1", name: "测试站",
+            homeText: "https://example.com/chat", loginText: "https://example.com/login")
+        XCTAssertNil(error)
+        try store.saveCustomSite(site!)
+        XCTAssertEqual(try store.listCustomSites().map { $0.id }, ["custom-1"])
+
+        var customSeat = WebSeatRecord(
+            seatId: "generic-web-cd34", customSite: site!,
+            platformAgentId: "web-custom-0001", dataStoreId: "DS-2")
+        customSeat.channelIds = ["chan-1"]
+        try store.saveSeat(customSeat)
+        XCTAssertEqual(try store.listSeats().count, 2)
+
+        // The custom record resolves through the store to a
+        // generic-driver resolved site; the built-in resolves to
+        // its own driver, untouched.
+        let resolved = store.resolvedSite(for: customSeat)
+        XCTAssertEqual(resolved?.driverId, WebSeatDriverKind.generic)
+        XCTAssertTrue(resolved?.usesGenericDriver ?? false)
+        XCTAssertEqual(resolved?.displayName, "测试站（网页版）")
+        XCTAssertEqual(resolved?.homeURL.absoluteString, "https://example.com/chat")
+        XCTAssertTrue(resolved?.mentionHandles.contains("@测试站（网页版）") ?? false)
+        XCTAssertEqual(store.resolvedSite(for: builtin)?.driverId, WebSeatSite.claude.driverId)
+
+        // Deleting the seat leaves the catalog entry in place.
+        try store.deleteSeat(seatId: customSeat.seatId)
+        XCTAssertEqual(try store.listSeats().count, 1)
+        XCTAssertEqual(try store.listCustomSites().count, 1)
+
+        // Deleting the entry leaves the built-in seat in place,
+        // and a custom record bound to it no longer resolves.
+        try store.deleteCustomSite(id: "custom-1")
+        XCTAssertEqual(try store.listCustomSites().count, 0)
+        XCTAssertEqual(try store.listSeats().map { $0.seatId }, ["claude-web-ab12"])
+        XCTAssertNil(store.resolvedSite(for: customSeat))
+    }
+
+    func testRecordWithoutSelfServiceFieldsDecodesWithDefaults() throws {
+        // JSON as written by an older App version (no
+        // customSiteId / verified* keys) must still decode.
+        let legacy = """
+        {"seatId":"claude-web-ab12","driverId":"claude-web","displayName":"Claude（网页版）","platformAgentId":"claude-web","dataStoreId":"DS-1","channelIds":["c1"],"enabled":true,"createdAtEpochSeconds":5}
+        """
+        let decoded = try JSONDecoder().decode(WebSeatRecord.self, from: Data(legacy.utf8))
+        XCTAssertNil(decoded.customSiteId)
+        XCTAssertFalse(decoded.verifiedSend)
+        XCTAssertFalse(decoded.verifiedExtract)
+        XCTAssertFalse(decoded.verifiedCompletion)
+        // 内置驱动按构造已验证：verificationReady 对内置恒为 true。
+        XCTAssertTrue(decoded.verificationReady)
+        XCTAssertFalse(decoded.isGenericDriver)
+    }
+
+    func testGenericSeatVerificationGatesDerive() {
+        var record = WebSeatRecord(
+            seatId: "generic-web-1", customSite: WebSeatCustomSite(
+                id: "custom-1", name: "测试站",
+                homeURL: URL(string: "https://example.com")!,
+                loginURL: URL(string: "https://example.com")!),
+            platformAgentId: "web-custom-1", dataStoreId: "DS")
+        XCTAssertTrue(record.isGenericDriver)
+        XCTAssertFalse(record.verificationReady)
+        record.verifiedSend = true
+        record.verifiedExtract = true
+        XCTAssertFalse(record.verificationReady)
+        record.verifiedCompletion = true
+        XCTAssertTrue(record.verificationReady)
+    }
+}
+
+// MARK: - Generic driver (picker + script contracts)
+
+final class WebSeatGenericDriverTests: XCTestCase {
+
+    func testPickerFindsNewReplyAfterQuestion() {
+        let before = ["你好", "旧回复"]
+        let after = ["你好", "旧回复", "在吗？", "新回复内容"]
+        XCTAssertEqual(
+            GenericReplyPicker.pickReply(before: before, after: after, question: "在吗？"),
+            "新回复内容")
+    }
+
+    func testPickerReturnsNilWhileOnlyQuestionEchoed() {
+        let before = ["你好"]
+        let after = ["你好", "在吗？"]
+        XCTAssertNil(GenericReplyPicker.pickReply(before: before, after: after, question: "在吗？"))
+    }
+
+    func testPickerCountsRepeatedBlocks() {
+        // A reply identical to an older block is still new when
+        // its occurrence count grew.
+        let before = ["好的"]
+        let after = ["好的", "问题", "好的"]
+        XCTAssertEqual(
+            GenericReplyPicker.pickReply(before: before, after: after, question: "问题"),
+            "好的")
+    }
+
+    func testPickerIgnoresEmptyCandidates() {
+        XCTAssertNil(GenericReplyPicker.pickReply(before: [], after: ["", "  "], question: "q"))
+    }
+
+    func testSettledRule() {
+        XCTAssertTrue(GenericReplyPicker.isSettled(previous: "答", current: "答", stopVisible: false))
+        XCTAssertFalse(GenericReplyPicker.isSettled(previous: "答", current: "答", stopVisible: true))
+        XCTAssertFalse(GenericReplyPicker.isSettled(previous: "答", current: "答案", stopVisible: false))
+        XCTAssertFalse(GenericReplyPicker.isSettled(previous: "", current: "答", stopVisible: false))
+    }
+
+    func testGenericScriptsCoverSamplePageShapes() {
+        // The sample page contract: a textarea composer, a
+        // contenteditable composer, a 发送/Submit send control and
+        // message blocks must all be reachable by the heuristics.
+        XCTAssertTrue(GenericSeatScripts.probe.contains("textarea"))
+        XCTAssertTrue(GenericSeatScripts.probe.contains("contenteditable"))
+        XCTAssertTrue(GenericSeatScripts.insertTemplate.contains("contenteditable"))
+        XCTAssertTrue(GenericSeatScripts.insertTemplate.contains("execCommand"))
+        XCTAssertTrue(GenericSeatScripts.send.contains("发送"))
+        XCTAssertTrue(GenericSeatScripts.send.contains("send"))
+        XCTAssertTrue(GenericSeatScripts.extract.contains("candidates"))
+        XCTAssertTrue(GenericSeatScripts.extract.contains("message"))
+    }
+
+    func testGenericInsertEscapesQuestion() {
+        let script = GenericSeatScripts.insert(question: "你好 \"世界\"")
+        XCTAssertFalse(script.contains("__WC_QUESTION_JSON__"))
+        XCTAssertTrue(script.contains("你好"))
+        XCTAssertTrue(script.contains("\\\""))
+    }
+}
+
+// MARK: - Driver script package (checksum + install/fallback)
+
+final class WebSeatScriptPackageTests: XCTestCase {
+
+    /// Fixed cross-platform test vector: both ends must produce
+    /// exactly this checksum for this package body.
+    private func vectorPackage(checksum: String) -> WebSeatScriptPackage {
+        WebSeatScriptPackage(
+            version: 7, checksum: checksum,
+            drivers: [
+                "claude-web": WebSeatScriptOverrides(extract: "E"),
+                "generic-web": WebSeatScriptOverrides(probe: "P", send: "S"),
+            ])
+    }
+
+    func testChecksumTestVector() {
+        let package = vectorPackage(
+            checksum: "9f3c3dc3efb99404fa0b28a94c65f61ffb9e29ea202d4c072b679c6728b3199e")
+        XCTAssertTrue(WebSeatScriptPackageVerifier.isValid(package))
+    }
+
+    func testTamperedPackageFailsChecksum() {
+        var package = vectorPackage(
+            checksum: "9f3c3dc3efb99404fa0b28a94c65f61ffb9e29ea202d4c072b679c6728b3199e")
+        package.drivers["generic-web"] = WebSeatScriptOverrides(probe: "PX", send: "S")
+        XCTAssertFalse(WebSeatScriptPackageVerifier.isValid(package))
+    }
+
+    func testInstallGatingAndFallback() throws {
+        let data = try LocalData.inMemory()
+        let store = WebSeatStore(kv: data.kv)
+
+        // Built-in fallback before any package is installed.
+        XCTAssertEqual(store.scriptSet(driverId: WebSeatDriverKind.generic).probe,
+                       GenericSeatScripts.probe)
+
+        let v2 = WebSeatScriptPackage(
+            version: 2, checksum: "",
+            drivers: ["generic-web": WebSeatScriptOverrides(probe: "OVERRIDE-PROBE")])
+        let signed = WebSeatScriptPackage(
+            version: v2.version,
+            checksum: WebSeatScriptPackageVerifier.checksum(version: v2.version, drivers: v2.drivers),
+            drivers: v2.drivers)
+        XCTAssertTrue(store.installDriverPackage(signed))
+        let merged = store.scriptSet(driverId: WebSeatDriverKind.generic)
+        XCTAssertEqual(merged.probe, "OVERRIDE-PROBE")
+        // Fields the package does not override stay built-in.
+        XCTAssertEqual(merged.send, GenericSeatScripts.send)
+        XCTAssertEqual(merged.extract, GenericSeatScripts.extract)
+
+        // Same or older version never replaces the active one.
+        XCTAssertFalse(store.installDriverPackage(signed))
+        // A tampered newer package is rejected wholesale.
+        var v3 = signed
+        v3.version = 3
+        XCTAssertFalse(store.installDriverPackage(v3))
+        XCTAssertEqual(store.scriptSet(driverId: WebSeatDriverKind.generic).probe, "OVERRIDE-PROBE")
+        XCTAssertEqual(store.activeDriverPackage()?.version, 2)
+    }
+
+    func testUnknownDriverOverrideIsIgnored() throws {
+        let data = try LocalData.inMemory()
+        let store = WebSeatStore(kv: data.kv)
+        let package = WebSeatScriptPackage(
+            version: 5, checksum: "",
+            drivers: ["no-such-driver": WebSeatScriptOverrides(probe: "X")])
+        let signed = WebSeatScriptPackage(
+            version: package.version,
+            checksum: WebSeatScriptPackageVerifier.checksum(version: package.version, drivers: package.drivers),
+            drivers: package.drivers)
+        XCTAssertTrue(store.installDriverPackage(signed))
+        XCTAssertEqual(store.scriptSet(driverId: WebSeatDriverKind.generic).probe,
+                       GenericSeatScripts.probe)
+    }
+}

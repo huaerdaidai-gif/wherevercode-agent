@@ -11,6 +11,7 @@ public enum WebSeatStatus: Equatable, Sendable {
     case off        // 未启用
     case needsToken // 平台令牌未签发
     case needsLogin // 网页未登录
+    case needsVerify // 自定义站点待实测（只观察、不自动应答）
     case online     // 在线
     case resting    // 休息中（App 不在前台）
 
@@ -19,6 +20,7 @@ public enum WebSeatStatus: Equatable, Sendable {
         case .off: return "已停用"
         case .needsToken: return "未签发令牌"
         case .needsLogin: return "未登录"
+        case .needsVerify: return "待实测"
         case .online: return "在线"
         case .resting: return "休息中"
         }
@@ -29,6 +31,9 @@ public enum WebSeatStatus: Equatable, Sendable {
 public final class WebSeatEngine: ObservableObject {
     @Published public private(set) var statuses: [String: WebSeatStatus] = [:]
     @Published public private(set) var seats: [WebSeatRecord] = []
+    /// User-defined sites (self-service add-a-site), stored
+    /// separately from the built-in catalog.
+    @Published public private(set) var customSites: [WebSeatCustomSite] = []
     /// Platform-side device instances per seat (seat detail page):
     /// every device currently registered for the seat identity.
     @Published public private(set) var instances: [String: [ChannelTransport.SeatInstanceInfo]] = [:]
@@ -71,7 +76,10 @@ public final class WebSeatEngine: ObservableObject {
 
     public func session(for seat: WebSeatRecord) -> WebSeatSession {
         if let existing = sessions[seat.seatId] { return existing }
-        let created = WebSeatSession(seat: seat)
+        let created = WebSeatSession(
+            seat: seat,
+            resolved: store.resolvedSite(for: seat),
+            scripts: store.scriptSet(driverId: seat.driverId))
         sessions[seat.seatId] = created
         return created
     }
@@ -82,6 +90,7 @@ public final class WebSeatEngine: ObservableObject {
         guard !running else { return }
         running = true
         reloadSeats()
+        refreshDriverPackages()
         let seats = self.seats
         for seat in seats {
             refreshStatus(seat)
@@ -114,6 +123,8 @@ public final class WebSeatEngine: ObservableObject {
             statuses[seat.seatId] = .off
         } else if !store.hasToken(seatId: seat.seatId) {
             statuses[seat.seatId] = .needsToken
+        } else if seat.isGenericDriver && !seat.verificationReady {
+            statuses[seat.seatId] = .needsVerify
         } else if !running {
             statuses[seat.seatId] = .resting
         }
@@ -131,6 +142,7 @@ public final class WebSeatEngine: ObservableObject {
 
     public func reloadSeats() {
         seats = (try? store.listSeats()) ?? []
+        customSites = (try? store.listCustomSites()) ?? []
         reconcileAgentRecords()
     }
 
@@ -184,6 +196,102 @@ public final class WebSeatEngine: ObservableObject {
         refreshStatus(record)
         if running && error == nil { startLoop(record) }
         return (record, error)
+    }
+
+    /// Create a seat for a user-defined site (the entry must
+    /// already be saved). Same provisioning as a built-in seat.
+    public func addSeatForCustomSite(_ custom: WebSeatCustomSite, channelIds: [String]) async -> (WebSeatRecord, String?) {
+        let suffix = String(UUID().uuidString.prefix(4)).lowercased()
+        let agentSuffix = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8))
+        var record = WebSeatRecord(
+            seatId: "\(WebSeatDriverKind.generic)-\(suffix)",
+            customSite: custom,
+            platformAgentId: "web-custom-\(agentSuffix)",
+            dataStoreId: UUID().uuidString)
+        record.channelIds = channelIds
+        try? store.saveSeat(record)
+        reloadSeats()
+        let error = await provision(record)
+        refreshStatus(record)
+        if running && error == nil { startLoop(record) }
+        return (record, error)
+    }
+
+    /// Self-service add-a-site: validate the form, save the
+    /// custom entry (marked 「自定义」, stored separately), then
+    /// create its seat. The seat is born observe-only; it starts
+    /// answering only after the live verification round.
+    public func addCustomSite(name: String, homeText: String, loginText: String, channelIds: [String]) async -> (WebSeatRecord?, String?) {
+        let id = "custom-" + String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8))
+        let (site, error) = WebSeatCustomSite.validated(id: id, name: name, homeText: homeText, loginText: loginText)
+        guard let site else { return (nil, error) }
+        do {
+            try store.saveCustomSite(site)
+        } catch {
+            return (nil, "保存自定义站点失败。")
+        }
+        reloadSeats()
+        let (record, seatError) = await addSeatForCustomSite(site, channelIds: channelIds)
+        return (record, seatError)
+    }
+
+    /// Delete a custom catalog entry and every seat bound to it.
+    /// Built-in seats and other custom entries are untouched.
+    public func deleteCustomSite(_ site: WebSeatCustomSite) {
+        for seat in seats where seat.customSiteId == site.id {
+            deleteSeat(seat)
+        }
+        try? store.deleteCustomSite(id: site.id)
+        reloadSeats()
+    }
+
+    /// One guided live-verification round for a generic-driver
+    /// seat: a real question is asked on the site's own page and
+    /// each phase the round reaches is recorded as a gate on
+    /// the record (gates reached before a later failure are
+    /// kept — they were really observed). All three gates =
+    /// the seat is promoted and may answer on its own.
+    public func verifyGenericSeat(_ seat: WebSeatRecord) async -> String? {
+        guard seat.isGenericDriver else { return "只有自定义站点需要实测验证。" }
+        let marks = GenericAskMarks()
+        var failure: String? = nil
+        do {
+            _ = try await session(for: seat).runGenericVerification(
+                question: "请用一句话回复：自助加站实测验证。", marks: marks)
+        } catch let error as WebSeatError {
+            failure = error.message
+        } catch {
+            failure = "\(error)"
+        }
+        var updated = seat
+        if marks.sendConfirmed { updated.verifiedSend = true }
+        if marks.replyExtracted { updated.verifiedExtract = true }
+        if marks.completionObserved { updated.verifiedCompletion = true }
+        try? store.saveSeat(updated)
+        reloadSeats()
+        refreshStatus(updated)
+        return failure
+    }
+
+    /// Fetch the newest driver script package published next to
+    /// the platform's MCP endpoint. Any failure — offline, not
+    /// published yet (404), bad checksum, older version —
+    /// silently keeps the current scripts (built-in fallback).
+    public func refreshDriverPackages() {
+        Task { [weak self] in
+            guard let self else { return }
+            var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)
+            components?.path = "/api/open/v1/webseat-drivers.json"
+            components?.query = nil
+            guard let url = components?.url else { return }
+            guard let (data, response) = try? await URLSession.shared.data(from: url),
+                  (response as? HTTPURLResponse)?.statusCode == 200,
+                  let package = try? JSONDecoder().decode(WebSeatScriptPackage.self, from: data)
+            else { return }
+            if store.installDriverPackage(package) {
+                NSLog("WebSeatEngine: driver package v\(package.version) installed")
+            }
+        }
     }
 
     /// Issue (or re-issue) the seat's platform token. The token
@@ -321,18 +429,23 @@ public final class WebSeatEngine: ObservableObject {
     }
 
     private func runSeat(_ seat: WebSeatRecord, runtime: SeatRuntime) async {
-        guard let site = seat.site else { return }
+        guard let site = store.resolvedSite(for: seat) else { return }
         let transport = self.transport(for: seat)
         var watched: [String] = []
         await discoverChannels(seat, runtime: runtime, transport: transport, watched: &watched)
         let loggedIn = await session(for: seat).probeLogin()
-        statuses[seat.seatId] = loggedIn ? .online : .needsLogin
+        // An unverified generic-driver seat registers as
+        // not-accepting: it observes only, until the live
+        // verification round promotes it.
+        let accepting = !(seat.isGenericDriver && !seat.verificationReady)
+        statuses[seat.seatId] = loggedIn
+            ? (accepting ? .online : .needsVerify) : .needsLogin
         // Register this device as an instance of the seat identity
         // (generic alias only — never the system device name, which
         // usually carries the owner's real name).
         try? await transport.seatRegister(
             instance: seat.seatId, alias: "iPhone", platform: "ios",
-            state: "online", healthy: loggedIn, accepting: true)
+            state: "online", healthy: loggedIn, accepting: accepting)
         while !Task.isCancelled && running {
             await discoverChannels(seat, runtime: runtime, transport: transport, watched: &watched)
             for channelId in watched {
@@ -370,7 +483,7 @@ public final class WebSeatEngine: ObservableObject {
     /// identity at a time), failures release the claim by phase;
     /// the failure notice is the platform's single aggregate one.
     private func handle(
-        _ seat: WebSeatRecord, site: WebSeatSite, runtime: SeatRuntime,
+        _ seat: WebSeatRecord, site: WebSeatResolvedSite, runtime: SeatRuntime,
         transport: ChannelTransport, channelId: String, message: ChannelMessage
     ) async -> Bool {
         let root = message.replyTo.flatMap { runtime.msgRoot[$0] }
@@ -401,6 +514,17 @@ public final class WebSeatEngine: ObservableObject {
         let question = stripped.isEmpty ? message.text : stripped
         let seatSession = session(for: seat)
         let instance = seat.seatId
+
+        // 实测门：通用驱动席位未过三项实测前只观察、不自动应答。
+        // 与健康门同纪律——只登记跳过、把消息留给其他席位，
+        // 状态如实标「待实测」，绝不抢答。
+        if seat.isGenericDriver && !seat.verificationReady {
+            _ = try? await transport.claimMessage(
+                channelID: channelId, messageID: message.id,
+                instance: instance, probeOnly: true)
+            statuses[seat.seatId] = .needsVerify
+            return true
+        }
 
         // 健康门：不健康的席位只登记跳过（平台据此在总期限后发一条
         // 汇总通知），把消息留给其他健康席位，绝不抢答后只回失败。

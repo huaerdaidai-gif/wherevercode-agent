@@ -37,6 +37,7 @@ enum class WebSeatStatus(val label: String) {
     OFF("已停用"),
     NEEDS_TOKEN("未签发令牌"),
     NEEDS_LOGIN("未登录"),
+    NEEDS_VERIFY("待实测"),
     ONLINE("在线"),
     RESTING("休息中"),
 }
@@ -63,6 +64,10 @@ interface WebSeatWebViewHost {
 class WebSeatSession(
     val seat: WebSeatRecord,
     private val host: WebSeatWebViewHost,
+    /** 生效站点（内置或自定义条目解析后的形态）。 */
+    val resolved: ResolvedWebSeatSite,
+    /** 当前生效的驱动脚本集（内置或脚本包覆盖后）。 */
+    private val scripts: WebSeatScriptSet,
 ) {
     // WebView 只能在主线程创建：懒创建，首次用到时在主线程建并挂保活容器。
     private var webViewRef: WebView? = null
@@ -87,7 +92,7 @@ class WebSeatSession(
     fun existingWebView(): WebView? = webViewRef
 
     fun loadHome() {
-        webViewOnMain().loadUrl(seat.site?.homeUrl ?: "https://claude.ai/new")
+        webViewOnMain().loadUrl(resolved.homeUrl)
     }
 
     private suspend fun evalString(script: String): String? {
@@ -128,7 +133,7 @@ class WebSeatSession(
 
     /** 读最后一行 assistant 回复的正文（没有回复行时为空串）。 */
     private suspend fun lastAssistantText(): String {
-        val raw = evalString(ClaudeSeatScripts.EXTRACT_LAST) ?: return ""
+        val raw = evalString(scripts.extract) ?: return ""
         val obj = try {
             JSONObject(raw)
         } catch (e: Exception) {
@@ -149,7 +154,7 @@ class WebSeatSession(
     )
 
     suspend fun probe(): Probe? {
-        val raw = evalString(ClaudeSeatScripts.PROBE) ?: return null
+        val raw = evalString(scripts.probe) ?: return null
         val obj = try {
             JSONObject(raw)
         } catch (e: Exception) {
@@ -167,14 +172,19 @@ class WebSeatSession(
         )
     }
 
-    /** 当前浏览器登录态是否已登录 claude.ai（与 iOS 同判据）。 */
+    /** 当前浏览器登录态是否已登录本站（判据与 iOS 同口径）。 */
     suspend fun probeLogin(): Boolean {
-        withContext(Dispatchers.Main) { webViewOnMain().loadUrl("https://claude.ai/new") }
+        withContext(Dispatchers.Main) { webViewOnMain().loadUrl(resolved.loginUrl) }
         repeat(10) {
             delay(2000)
             val st = probe() ?: return@repeat
-            if (st.href.contains("/login")) return false
-            if (ClaudeSeatScripts.probeLooksLoggedIn(st.href, st.composer)) return true
+            val ok = if (resolved.usesGenericDriver) {
+                GenericSeatScripts.probeLooksLoggedIn(st.href, st.composer)
+            } else {
+                if (st.href.contains("/login")) return false
+                ClaudeSeatScripts.probeLooksLoggedIn(st.href, st.composer)
+            }
+            if (ok) return true
         }
         return false
     }
@@ -188,6 +198,7 @@ class WebSeatSession(
      * 硬伤（登录页 / 地区不可用页 / 视口为零），本轮直接让路。
      */
     suspend fun healthGate(): Health {
+        if (resolved.usesGenericDriver) return genericHealthGate()
         var st = probe() ?: return Health.SOFT
         // 视口为零可能只是瞬时态（冻结刚恢复、分屏切换、键盘弹起）：
         // 隔 1.5 秒复采一次再定硬伤，防误杀慢设备（Claude 审查意见）。
@@ -211,6 +222,46 @@ class WebSeatSession(
                 }
             else -> Health.SOFT
         }
+    }
+
+    /** 通用驱动健康门：同主机 + 有输入框 + 真实视口 = OK；登录路径 = 硬伤。 */
+    private suspend fun genericHealthGate(): Health {
+        fun hostOf(href: String): String = try {
+            java.net.URI(href).host ?: ""
+        } catch (e: Exception) {
+            ""
+        }
+        val homeHost = hostOf(resolved.homeUrl)
+        var st = probe() ?: return Health.SOFT
+        fun loginish(href: String): Boolean =
+            href.contains("/login") || href.contains("/signin") || href.contains("/auth")
+        if (!loginish(st.href) && hostOf(st.href) == homeHost && st.composer &&
+            (st.innerWidth <= 0 || st.innerHeight <= 0)
+        ) {
+            delay(1500)
+            st = probe() ?: return Health.SOFT
+        }
+        val href = st.href
+        return when {
+            loginish(href) -> Health.HARD_LOGIN
+            hostOf(href) == homeHost && st.composer ->
+                if (st.innerWidth <= 0 || st.innerHeight <= 0) {
+                    Health.HARD_BLOCKED
+                } else {
+                    Health.OK
+                }
+            else -> Health.SOFT
+        }
+    }
+
+    private fun sameHost(a: String, b: String): Boolean {
+        fun hostOf(href: String): String = try {
+            java.net.URI(href).host ?: ""
+        } catch (e: Exception) {
+            ""
+        }
+        val ha = hostOf(a)
+        return ha.isNotEmpty() && ha == hostOf(b)
     }
 
     /**
@@ -257,14 +308,18 @@ class WebSeatSession(
                 return@repeat
             }
             val ok = if (target == "new") {
-                st.path == "/new" && st.messageCount == 0
+                if (resolved.usesGenericDriver) {
+                    sameHost(st.href, resolved.homeUrl) && st.composer
+                } else {
+                    st.path == "/new" && st.messageCount == 0
+                }
             } else {
                 st.href.startsWith(target)
             }
             if (ok) {
                 streak += 1
                 if (streak >= 2) {
-                    val f = evalString(ClaudeSeatScripts.FOCUS_PROBE)
+                    val f = evalString(scripts.focusProbe)
                     val focusOk = try {
                         f != null && JSONObject(f).optBoolean("ok", false)
                     } catch (e: Exception) {
@@ -296,7 +351,11 @@ class WebSeatSession(
         target: String,
         onSubmitted: (suspend () -> Unit)? = null,
     ): Pair<String, String> {
-        val want = if (target == "new") "https://claude.ai/new" else target
+        if (resolved.usesGenericDriver) {
+            val outcome = askGeneric(question, target, onSubmitted, null)
+            return Pair(outcome.text, outcome.href)
+        }
+        val want = if (target == "new") resolved.homeUrl else target
         var phase = "NAV"
         val started = System.currentTimeMillis()
         fun trace(message: String) {
@@ -334,7 +393,7 @@ class WebSeatSession(
 
             // TYPE：可见输入框 + 选区置末尾 + insertText，读回核对。
             phase = "TYPE"
-            val insRaw = evalString(ClaudeSeatScripts.insert(question))
+            val insRaw = evalString(scripts.insert(question))
                 ?: throw WebSeatException("打字无回值（页面无响应）。")
             val ins = try {
                 JSONObject(insRaw)
@@ -354,7 +413,7 @@ class WebSeatSession(
             var sent = false
             var tries = 0
             while (!sent && tries < 10) {
-                val r = evalString(ClaudeSeatScripts.SEND)
+                val r = evalString(scripts.send)
                 if (r != null) {
                     val obj = try {
                         JSONObject(r)
@@ -389,7 +448,7 @@ class WebSeatSession(
             // 的「发出去了但没取回」彻底分开。
             phase = "CONFIRM"
             if (!confirmSent(beforeUsers, expectPathChange = target == "new")) {
-                evalString(ClaudeSeatScripts.SEND)
+                evalString(scripts.send)
                 if (!confirmSent(beforeUsers, expectPathChange = target == "new")) {
                     throw WebSeatException("发送未确认（网址未变、用户消息未增加、输入框未清空）。")
                 }
@@ -408,7 +467,7 @@ class WebSeatSession(
             var href = want
             repeat(80) {
                 delay(3000)
-                val raw = evalString(ClaudeSeatScripts.EXTRACT_LAST) ?: return@repeat
+                val raw = evalString(scripts.extract) ?: return@repeat
                 val obj = try {
                     JSONObject(raw)
                 } catch (e: Exception) {
@@ -447,7 +506,7 @@ class WebSeatSession(
     private suspend fun confirmSent(beforeUsers: Int, expectPathChange: Boolean): Boolean {
         repeat(6) {
             delay(1500)
-            val raw = evalString(ClaudeSeatScripts.CONFIRM) ?: return@repeat
+            val raw = evalString(scripts.confirm) ?: return@repeat
             val obj = try {
                 JSONObject(raw)
             } catch (e: Exception) {
@@ -463,7 +522,7 @@ class WebSeatSession(
     /** 失败时的页面体检摘要（一行；进日志，也进失败通知）。 */
     private suspend fun healthSummary(): String {
         val raw = try {
-            evalString(ClaudeSeatScripts.HEALTH)
+            evalString(scripts.health)
         } catch (e: Exception) {
             null
         } ?: return "体检无回值"
@@ -476,6 +535,153 @@ class WebSeatSession(
             "focus=${obj.optBoolean("focus", false)} ${obj.optInt("iw", 0)}x${obj.optInt("ih", 0)} " +
             "eds=${obj.optInt("eds", 0)} body=${obj.optString("body", "").take(80)}"
     }
+
+    /** 抽取当前页面的候选消息块（通用驱动）。 */
+    private suspend fun extractCandidates(): Triple<Boolean, List<String>, String>? {
+        val raw = evalString(scripts.extract) ?: return null
+        val obj = try {
+            JSONObject(raw)
+        } catch (e: Exception) {
+            return null
+        }
+        val arr = obj.optJSONArray("candidates")
+        val list = mutableListOf<String>()
+        if (arr != null) {
+            for (i in 0 until arr.length()) list.add(arr.optString(i))
+        }
+        return Triple(obj.optBoolean("stop", false), list, obj.optString("href", ""))
+    }
+
+    /**
+     * 通用驱动提问：与 Claude 流程同为六阶段纪律，回复靠候选
+     * 块 + 挑选器判定（新出现的那块），完成靠「停止控件消失 +
+     * 正文连稳两次」。阶段标记经 [marks] 读回给实测门。
+     */
+    suspend fun askGeneric(
+        question: String,
+        target: String,
+        onSubmitted: (suspend () -> Unit)? = null,
+        marks: GenericAskMarks? = null,
+    ): GenericAskOutcome {
+        val want = if (target == "new") resolved.homeUrl else target
+        var phase = "NAV"
+        try {
+            withContext(Dispatchers.Main) {
+                val view = webViewOnMain()
+                view.onResume()
+                view.resumeTimers()
+            }
+            val navStamp = "n" + System.currentTimeMillis()
+            evalString(ClaudeSeatScripts.navToken(navStamp))
+            withContext(Dispatchers.Main) { webViewOnMain().loadUrl(want) }
+
+            phase = "READY"
+            if (!verifyPage(target, navStamp)) {
+                withContext(Dispatchers.Main) { webViewOnMain().loadUrl(want) }
+                if (!verifyPage(target, navStamp)) {
+                    throw WebSeatException("页面未就绪（新文档/目标页/焦点校验未通过）。")
+                }
+            }
+            val before = extractCandidates()?.second ?: emptyList()
+
+            phase = "TYPE"
+            val insRaw = evalString(scripts.insert(question))
+                ?: throw WebSeatException("打字无回值（页面无响应）。")
+            val ins = try {
+                JSONObject(insRaw)
+            } catch (e: Exception) {
+                throw WebSeatException("打字回值异常（$insRaw）。")
+            }
+            if (!ins.optBoolean("ok", false)) {
+                throw WebSeatException("打字未生效（$insRaw）。")
+            }
+
+            phase = "SEND"
+            var clicked = false
+            var sendTries = 0
+            while (!clicked && sendTries < 10) {
+                if (evalString(scripts.send) == "clicked") {
+                    clicked = true
+                    break
+                }
+                sendTries += 1
+                delay(600)
+            }
+            if (!clicked) evalString(scripts.sendEnter)
+
+            phase = "CONFIRM"
+            var confirmed = false
+            var confirmPolls = 0
+            while (!confirmed && confirmPolls < 6) {
+                delay(1500)
+                confirmPolls += 1
+                val raw = evalString(scripts.confirm) ?: continue
+                val obj = try {
+                    JSONObject(raw)
+                } catch (e: Exception) {
+                    continue
+                }
+                if (obj.optInt("blocks", 0) > before.size ||
+                    obj.optBoolean("composerEmpty", false)
+                ) {
+                    confirmed = true
+                }
+            }
+            if (!confirmed) {
+                throw WebSeatException("发送未确认（无新消息块、输入框未清空）。")
+            }
+            marks?.sendConfirmed = true
+            onSubmitted?.invoke()
+
+            phase = "EXTRACT"
+            var lastPick = ""
+            var stable = 0
+            var href = want
+            repeat(40) {
+                delay(3000)
+                val snap = extractCandidates() ?: return@repeat
+                if (snap.third.isNotEmpty()) href = snap.third
+                val pick = GenericReplyPicker.pickReply(before, snap.second, question)
+                    ?: return@repeat
+                marks?.replyExtracted = true
+                if (GenericReplyPicker.isSettled(lastPick, pick, snap.first)) {
+                    stable += 1
+                    if (stable >= 2) {
+                        marks?.completionObserved = true
+                        return GenericAskOutcome(
+                            text = pick, href = href,
+                            sendConfirmed = true, extractOk = true, completionOk = true,
+                        )
+                    }
+                } else {
+                    stable = 0
+                }
+                lastPick = pick
+            }
+            if (lastPick.isNotEmpty()) {
+                return GenericAskOutcome(
+                    text = lastPick, href = href,
+                    sendConfirmed = true, extractOk = true, completionOk = false,
+                )
+            }
+            throw WebSeatException("等待回复超时。")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val health = healthSummary()
+            Log.e(TAG, "askGeneric failed phase=$phase health=$health", e)
+            if (e is WebSeatException) {
+                throw WebSeatException("[$phase] ${e.message}｜页面：$health")
+            }
+            throw WebSeatException("[$phase] ${e.javaClass.simpleName}：${e.message}｜页面：$health")
+        }
+    }
+
+    /** 实测验证一轮：一次真实提问，阶段标记即三项实测门。 */
+    suspend fun runGenericVerification(
+        question: String,
+        marks: GenericAskMarks,
+    ): GenericAskOutcome = askGeneric(question, "new", null, marks)
 
     companion object {
         private const val TAG = "WebSeatAsk"
@@ -537,7 +743,20 @@ class WebSeatEngine(
     }
 
     fun sessionFor(seat: WebSeatRecord): WebSeatSession =
-        sessions.getOrPut(seat.seatId) { WebSeatSession(seat, host) }
+        sessions.getOrPut(seat.seatId) {
+            val resolved = store.resolvedSite(seat) ?: ResolvedWebSeatSite(
+                driverId = seat.driverId,
+                displayName = seat.displayName,
+                homeUrl = seat.site?.homeUrl ?: "about:blank",
+                loginUrl = seat.site?.homeUrl ?: "about:blank",
+                mentionHandles = listOf(
+                    "@${seat.displayName}", "@${seat.platformAgentId}", "@所有人",
+                ),
+                platformAgentId = seat.platformAgentId,
+                isCustom = seat.customSiteId != null,
+            )
+            WebSeatSession(seat, host, resolved, store.scriptSet(seat.driverId))
+        }
 
     fun seats(): List<WebSeatRecord> = store.listSeats()
 
@@ -581,6 +800,7 @@ class WebSeatEngine(
     fun start() {
         if (running) return
         running = true
+        refreshDriverPackage()
         // 席位是外围功能：状态刷新要碰令牌仓库（Keystore），出任何问题
         // 只降级本功能，绝不能把异常抛进宿主 Activity 的生命周期。
         try {
@@ -640,6 +860,7 @@ class WebSeatEngine(
         statuses[seat.seatId] = when {
             !seat.enabled -> WebSeatStatus.OFF
             !store.hasToken(seat.seatId) -> WebSeatStatus.NEEDS_TOKEN
+            seat.isGenericDriver && !seat.verificationReady -> WebSeatStatus.NEEDS_VERIFY
             !running -> WebSeatStatus.RESTING
             else -> statuses[seat.seatId] ?: WebSeatStatus.RESTING
         }
@@ -658,7 +879,11 @@ class WebSeatEngine(
         }
         scope.launch {
             val ok = sessionFor(seat).probeLogin()
-            statuses[seat.seatId] = if (ok) WebSeatStatus.ONLINE else WebSeatStatus.NEEDS_LOGIN
+            statuses[seat.seatId] = when {
+                !ok -> WebSeatStatus.NEEDS_LOGIN
+                seat.isGenericDriver && !seat.verificationReady -> WebSeatStatus.NEEDS_VERIFY
+                else -> WebSeatStatus.ONLINE
+            }
             notifyChanged()
         }
     }
@@ -685,6 +910,118 @@ class WebSeatEngine(
         if (running && error == null) startLoop(record)
         notifyChanged()
         return Pair(record, error)
+    }
+
+    fun customSites(): List<WebSeatCustomSite> = store.listCustomSites()
+
+    /** 给已保存的自定义条目建席位：与内置席位同一条签发路径。 */
+    fun addSeatForCustomSite(
+        site: WebSeatCustomSite,
+        channelIds: List<String>,
+    ): Pair<WebSeatRecord, String?> {
+        val suffix = java.util.UUID.randomUUID().toString().substring(0, 4).lowercase()
+        val agentSuffix = java.util.UUID.randomUUID().toString()
+            .replace("-", "").substring(0, 8)
+        val record = WebSeatRecord(
+            seatId = "${WebSeatDriverKind.GENERIC}-$suffix",
+            driverId = WebSeatDriverKind.GENERIC,
+            displayName = site.displayName,
+            platformAgentId = "web-custom-$agentSuffix",
+            channelIds = channelIds,
+            customSiteId = site.id,
+        )
+        store.saveSeat(record)
+        syncAgentRecord(record)
+        val error = provision(record)
+        refreshStatus(record)
+        if (running && error == null) startLoop(record)
+        notifyChanged()
+        return Pair(record, error)
+    }
+
+    /**
+     * 自助加站：校验表单 → 存条目（标「自定义」、与内置分开存）
+     * → 建席位。新席位出生只观察，实测三项全过才开始自动应答。
+     */
+    fun addCustomSite(
+        name: String,
+        homeText: String,
+        loginText: String,
+        channelIds: List<String>,
+    ): Pair<WebSeatRecord?, String?> {
+        val id = "custom-" + java.util.UUID.randomUUID().toString()
+            .replace("-", "").substring(0, 8)
+        val (site, error) = WebSeatCustomSite.validate(id, name, homeText, loginText)
+        if (site == null) return Pair(null, error)
+        store.saveCustomSite(site)
+        val (record, seatError) = addSeatForCustomSite(site, channelIds)
+        return Pair(record, seatError)
+    }
+
+    /** 删自定义条目及其绑定席位；内置席位与其他条目不受影响。 */
+    fun deleteCustomSite(site: WebSeatCustomSite) {
+        for (seat in seats()) {
+            if (seat.customSiteId == site.id) deleteSeat(seat)
+        }
+        store.deleteCustomSite(site.id)
+        notifyChanged()
+    }
+
+    /**
+     * 实测验证：对本站真实问一轮，达到的阶段逐项记成实测门
+     * （后段失败也保留已达成的门——都是真观察到的）。三项全过
+     * 即晋升；回调回错误原文（null = 整轮走完）。
+     */
+    fun verifyGenericSeat(seat: WebSeatRecord, onDone: (String?) -> Unit) {
+        scope.launch {
+            if (!seat.isGenericDriver) {
+                onDone("只有自定义站点需要实测验证。")
+                return@launch
+            }
+            val marks = GenericAskMarks()
+            var failure: String? = null
+            try {
+                sessionFor(seat).runGenericVerification(
+                    "请用一句话回复：自助加站实测验证。", marks,
+                )
+            } catch (e: Exception) {
+                failure = e.message
+            }
+            val fresh = seats().firstOrNull { it.seatId == seat.seatId } ?: seat
+            if (marks.sendConfirmed) fresh.verifiedSend = true
+            if (marks.replyExtracted) fresh.verifiedExtract = true
+            if (marks.completionObserved) fresh.verifiedCompletion = true
+            store.saveSeat(fresh)
+            refreshStatus(fresh)
+            notifyChanged()
+            onDone(failure)
+        }
+    }
+
+    /**
+     * 从平台拉最新驱动脚本包（端点旁的静态 JSON，与 iOS 同址）。
+     * 任何失败——离线、未发布（404）、校验不过、版本不够新——
+     * 都静默保持当前脚本（内置回退），绝不打扰宿主。
+     */
+    fun refreshDriverPackage() {
+        scope.launch {
+            runCatching {
+                val base = java.net.URI(endpointProvider())
+                val url = java.net.URI(
+                    base.scheme, base.authority,
+                    "/api/open/v1/webseat-drivers.json", null,
+                ).toURL()
+                val connection = url.openConnection() as java.net.HttpURLConnection
+                connection.connectTimeout = 10_000
+                connection.readTimeout = 10_000
+                if (connection.responseCode != 200) return@runCatching
+                val text = connection.inputStream.bufferedReader().use { it.readText() }
+                val pkg = WebSeatScriptPackage.fromJson(JSONObject(text))
+                if (store.installDriverPackage(pkg)) {
+                    Log.i("WebSeatEngine", "driver package v${pkg.version} installed")
+                }
+            }
+        }
     }
 
     /** 签发（或重签）席位令牌：明文只过内存，直存 Keystore。 */
@@ -844,19 +1181,25 @@ class WebSeatEngine(
     }
 
     private suspend fun runSeat(seat: WebSeatRecord, runtime: SeatRuntime) {
-        val site = seat.site ?: return
+        val site = store.resolvedSite(seat) ?: return
         val transport = transportFor(seat)
         val watched = mutableListOf<String>()
         discoverChannels(seat, runtime, transport, watched)
         val loggedIn = sessionFor(seat).probeLogin()
-        statuses[seat.seatId] = if (loggedIn) WebSeatStatus.ONLINE else WebSeatStatus.NEEDS_LOGIN
+        // 未过实测的通用驱动席位登记为不接单：只观察，不自动应答。
+        val accepting = !(seat.isGenericDriver && !seat.verificationReady)
+        statuses[seat.seatId] = when {
+            !loggedIn -> WebSeatStatus.NEEDS_LOGIN
+            !accepting -> WebSeatStatus.NEEDS_VERIFY
+            else -> WebSeatStatus.ONLINE
+        }
         notifyChanged()
         // 登记本机为该席位身份的一个实例（别名只用泛化标签，
         // 绝不传系统设备名——常含机主真名）。
         runCatching {
             transport.seatRegister(
                 seat.seatId, alias = "Android 手机", platform = "android",
-                state = "online", healthy = loggedIn, accepting = true,
+                state = "online", healthy = loggedIn, accepting = accepting,
             )
         }
         while (running && loops[seat.seatId]?.isActive == true) {
@@ -887,7 +1230,7 @@ class WebSeatEngine(
                 transport.seatHeartbeat(
                     seat.seatId, state = "online",
                     healthy = statuses[seat.seatId] == WebSeatStatus.ONLINE,
-                    accepting = true,
+                    accepting = accepting,
                 )
             }
             delay(15_000)
@@ -903,7 +1246,7 @@ class WebSeatEngine(
      */
     private suspend fun handle(
         seat: WebSeatRecord,
-        site: WebSeatSite,
+        site: ResolvedWebSeatSite,
         runtime: SeatRuntime,
         transport: PlatformChannelMcpTransport,
         channelId: String,
@@ -937,6 +1280,20 @@ class WebSeatEngine(
         val question = stripped.ifEmpty { message.text }
         val session = sessionFor(seat)
         val instance = seat.seatId
+
+        // 实测门：通用驱动席位未过三项实测前只观察、不自动应答。
+        // 与健康门同纪律——只登记跳过、把消息留给其他席位，
+        // 状态如实标「待实测」，绝不抢答。
+        if (seat.isGenericDriver && !seat.verificationReady) {
+            try {
+                transport.claimMessage(channelId, message.id, instance, probeOnly = true)
+            } catch (ignored: Exception) {
+                // 登记失败不致命：下一条消息继续，汇总通知最多迟到。
+            }
+            statuses[seat.seatId] = WebSeatStatus.NEEDS_VERIFY
+            notifyChanged()
+            return true
+        }
 
         // 健康门：不健康的席位只登记跳过（平台据此在总期限后发一条
         // 汇总通知），把消息留给其他健康席位，绝不抢答后只回失败。
