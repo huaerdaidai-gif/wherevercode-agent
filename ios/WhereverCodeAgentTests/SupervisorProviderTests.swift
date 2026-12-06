@@ -187,17 +187,29 @@ final class SupervisorProviderTests: XCTestCase {
 
         let client = makeMockClient(recorder: recorder) { call in
             XCTAssertEqual(call.method, "tools/call")
-            XCTAssertEqual(call.toolName, "supervision_card")
-            XCTAssertTrue(call.arguments.isEmpty, "supervision_card must be called with empty arguments")
-            return try self.toolSuccessEnvelope(payload)
+            switch call.toolName {
+            case "supervision_card":
+                XCTAssertTrue(call.arguments.isEmpty, "supervision_card must be called with empty arguments")
+                return try self.toolSuccessEnvelope(payload)
+            case "list_tasks":
+                XCTAssertEqual(call.arguments["state"] as? String, "needs_decision")
+                XCTAssertEqual(call.arguments["limit"] as? Int, 50)
+                return try self.toolSuccessEnvelope(["tasks": []])
+            default:
+                XCTFail("Unexpected tool call: \(call.toolName)")
+                return try self.toolSuccessEnvelope([:])
+            }
         }
         let provider = PlatformSupervisorProvider(client: client, channelID: "ch-team")
         let snapshot = try await provider.loadSnapshot()
 
         let calls = recorder.calls
-        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(calls.count, 2)
         XCTAssertEqual(calls[0].toolName, "supervision_card")
         XCTAssertTrue(calls[0].arguments.isEmpty)
+        XCTAssertEqual(calls[1].toolName, "list_tasks")
+        XCTAssertEqual(calls[1].arguments["state"] as? String, "needs_decision")
+        XCTAssertEqual(calls[1].arguments["limit"] as? Int, 50)
 
         XCTAssertEqual(snapshot.seats.count, 3)
         let agy = try XCTUnwrap(snapshot.seats.first(where: { $0.id == "agy" }))
@@ -282,9 +294,22 @@ final class SupervisorProviderTests: XCTestCase {
     // 3. 催办前置条件：无当前任务的席位不允许发送催办；有任务才发帖
     func testNudgePreconditionBlocksSeatWithoutCurrentTask() async throws {
         let recorder = CallRecorder()
+        let channelListPayload: [String: Any] = [
+            "channels": [
+                ["id": "ch-dm", "name": "DM", "kind": "dm"],
+                ["id": "ch-team", "name": "Team", "kind": "group"],
+            ] as [[String: Any]],
+        ]
         let client = makeMockClient(recorder: recorder) { call in
-            XCTAssertEqual(call.toolName, "agent_channel_post")
-            return try self.toolSuccessEnvelope(["id": "msg-1"])
+            switch call.toolName {
+            case "agent_channel_list":
+                return try self.toolSuccessEnvelope(channelListPayload)
+            case "agent_channel_post":
+                return try self.toolSuccessEnvelope(["id": "msg-1"])
+            default:
+                XCTFail("Unexpected tool call: \(call.toolName)")
+                return try self.toolSuccessEnvelope([:])
+            }
         }
         let provider = PlatformSupervisorProvider(client: client, channelID: "ch-team")
 
@@ -324,10 +349,9 @@ final class SupervisorProviderTests: XCTestCase {
         )
         try await provider.nudge(seat: busySeat)
         let calls = recorder.calls
-        XCTAssertEqual(calls.count, 1)
-        XCTAssertEqual(calls[0].toolName, "agent_channel_post")
-        XCTAssertEqual(calls[0].arguments["channel_id"] as? String, "ch-team")
-        let postedText = calls[0].arguments["text"] as? String ?? ""
+        let postCall = try XCTUnwrap(calls.first(where: { $0.toolName == "agent_channel_post" }))
+        XCTAssertEqual(postCall.arguments["channel_id"] as? String, "ch-team")
+        let postedText = postCall.arguments["text"] as? String ?? ""
         XCTAssertTrue(postedText.contains("@BusyBot"))
         XCTAssertTrue(postedText.contains("修复构建"))
 
