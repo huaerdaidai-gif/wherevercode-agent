@@ -2550,7 +2550,6 @@ private struct McpToolsInspectorScreen: View {
     @State private var toolNames: [String] = []
     @State private var isLoading = false
     @State private var errorMsg: String?
-    @State private var tokenInput = ""
     @State private var issueAgentId = PlatformTokenIssuer.defaultAgentID
     @State private var issueTokenName = PlatformTokenIssuer.defaultName
     @State private var isIssuing = false
@@ -2611,35 +2610,10 @@ private struct McpToolsInspectorScreen: View {
             } header: { Text("MCP 能力与状态边界（严格区分四态）").textCase(nil) }
 
             Section {
-                LabeledContent("服务地址", value: appState.settings.platformBaseURLString)
-                Button("复制服务地址") {
-                    UIPasteboard.general.string = appState.settings.platformBaseURLString
-                }
-                LabeledContent("凭证状态", value: appState.hasToken ? "已保存 Token (已授权)" : "未配置 Token (未授权)")
-                SecureField("粘贴平台 Token（v5_ 开头，仅存本机钥匙串）", text: $tokenInput)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                HStack {
-                    Button("保存 Token 并探测工具") {
-                        let clean = tokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !clean.isEmpty else { return }
-                        try? appState.saveToken(clean)
-                        tokenInput = ""
-                        statusBanner = "Token 已安全保存，正在拉取远端 MCP 工具列表…"
-                        Task { await fetchTools() }
-                    }
-                    .disabled(tokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Spacer()
-                    if appState.hasToken {
-                        Button("清除凭证", role: .destructive) {
-                            try? appState.deleteToken()
-                            toolNames = []
-                            toolCallResult = nil
-                            toolCallSuccess = nil
-                            statusBanner = "已清除本机保存的平台 Token。"
-                        }
-                    }
-                }
+                Text(appState.connectionSummary.whereLine)
+                Text(appState.connectionSummary.reachLine)
+                Text(appState.connectionSummary.credentialLine)
+                Button("去连接管理") { onNavigateRoute("connections") }
             } header: { Text("平台连接与 Token 配置").textCase(nil) }
 
             Section {

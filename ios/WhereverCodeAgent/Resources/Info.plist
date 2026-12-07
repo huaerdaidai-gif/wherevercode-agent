@@ -44,6 +44,10 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>需要使用相机扫描配对二维码连接平台。</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>发现同一 Wi-Fi 下的 WhereverCode 平台，点一下就能连接，不用手动输入地址。</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UILaunchScreen</key>

@@ -107,6 +107,17 @@ final class ScreenshotRenderTests: XCTestCase {
         attach(image, name: "page-08-selector-agent-only")
     }
 
+    func testScreenshotConnectionManagement() async {
+        let state = AppState()
+        let image = await snapshot(
+            NavigationStack {
+                ConnectionManagementView(appState: state)
+            }
+            .environmentObject(state)
+        )
+        attach(image, name: "page-conn-manage-unconfigured")
+    }
+
     func testScreenshotTasksNotConnected() async {
         let image = await snapshot(
             NavigationStack {

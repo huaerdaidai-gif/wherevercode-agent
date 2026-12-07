@@ -49,7 +49,27 @@ struct WhereverCodeAgentApp: App {
                     if url.scheme == "wherevercode", url.host == "channel" {
                         let id = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
                         if !id.isEmpty { appState.requestOpenChannel(id) }
+                    } else if url.scheme == "wherevercode", url.host == "pair" {
+                        if let payload = PairingPayload.parse(url.absoluteString) {
+                            Task {
+                                if let err = await appState.redeemPairing(payload: payload) {
+                                    appState.pairingNotice = err
+                                } else {
+                                    appState.pairingNotice = "已连接平台。"
+                                }
+                            }
+                        } else {
+                            appState.pairingNotice = "这不是有效的配对链接，请向管理员确认后重试。"
+                        }
                     }
+                }
+                .alert("配对连接", isPresented: Binding(
+                    get: { appState.pairingNotice != nil },
+                    set: { if !$0 { appState.pairingNotice = nil } }
+                )) {
+                    Button("好", role: .cancel) { appState.pairingNotice = nil }
+                } message: {
+                    Text(appState.pairingNotice ?? "")
                 }
                 .task {
                     appState.armSeatUplink()
@@ -84,6 +104,7 @@ public final class AppState: ObservableObject {
 
     @Published public var selectedTab: AppTab = .chat
     @Published public private(set) var connectionStatus: PlatformConnectionStatus = .unknown
+    @Published public var pairingNotice: String?
     @Published public private(set) var availableChannels: [ChannelInfo] = []
     @Published public private(set) var channelListError: String?
     @Published public private(set) var isLoadingChannels = false
@@ -465,6 +486,53 @@ public final class AppState: ObservableObject {
     public func makeTaskService() -> TaskService? {
         guard let client = makeMcpClient() else { return nil }
         return TaskService(client: client)
+    }
+
+    public var connectionSummary: PlatformConnectionSummary {
+        PlatformConnectionSummary(address: settings.platformBaseURLString, hasToken: hasToken, status: connectionStatus)
+    }
+
+    public func redeemPairing(payload: PairingPayload) async -> String? {
+        let client = PairingRedeemClient()
+        let result = await client.redeem(baseURLString: payload.baseURLString, code: payload.code)
+        switch result {
+        case .failure(let err):
+            return err.message
+        case .success(let value):
+            var newSettings = settings
+            newSettings.platformBaseURLString = payload.baseURLString
+            settings = newSettings
+            do {
+                try saveToken(value.token)
+            } catch {
+                return "平台已发凭证，但存入本机失败，请重试扫码连接。"
+            }
+            await refreshConnectionStatus()
+            return nil
+        }
+    }
+
+    /// Redeem a typed pairing code against a discovered platform.
+    /// Same endpoint and token handling as redeemPairing (scan/link).
+    public func redeemPairingCode(baseURLString: String, code: String) async -> String? {
+        if let err = PairingCodeInput.validate(code) { return err }
+        let client = PairingRedeemClient()
+        let result = await client.redeem(baseURLString: baseURLString, code: code.trimmingCharacters(in: .whitespacesAndNewlines))
+        switch result {
+        case .failure(let err):
+            return err.message
+        case .success(let value):
+            var newSettings = settings
+            newSettings.platformBaseURLString = baseURLString
+            settings = newSettings
+            do {
+                try saveToken(value.token)
+            } catch {
+                return "平台已发凭证，但存入本机失败，请重试。"
+            }
+            await refreshConnectionStatus()
+            return nil
+        }
     }
 
     public func refreshConnectionStatus() async {

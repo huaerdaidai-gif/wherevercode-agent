@@ -148,37 +148,123 @@ struct RepoAuthorizationView: View {
 /// the same repo authorization blocks as the 仓库授权 page.
 struct ConnectionManagementView: View {
     @ObservedObject private var appState: AppState
+    @State private var showMoreWays = false
+    @State private var showLocalUse = false
+    @State private var showCodeEntry = false
+    @State private var codePlatforms: [DiscoveredPlatform] = []
+    @State private var selectedPlatform: DiscoveredPlatform?
+    @State private var discovered: [DiscoveredPlatform] = []
+    @State private var isDiscovering = false
+    @State private var discoveryDone = false
 
     init(appState: AppState) {
         self.appState = appState
     }
 
+    private var isConnectedConfigured: Bool {
+        !appState.settings.platformBaseURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && appState.hasToken
+    }
+
+    private var repoSummary: String {
+        let gh = KeychainStore(service: "wherevercode.agent", account: "github-token").hasToken
+        let gl = KeychainStore(service: "wherevercode.agent", account: "gitlab-token").hasToken
+        let gt = KeychainStore(service: "wherevercode.agent", account: "gitee-token").hasToken
+        return "GitHub \(gh ? "已配" : "未配") · GitLab \(gl ? "已配" : "未配") · Gitee \(gt ? "已配" : "未配")"
+    }
+
     var body: some View {
         Form {
             Section {
-                LabeledContent("平台地址", value: platformAddressText)
-                LabeledContent("地址状态", value: platformAddressStateText)
-                LabeledContent("平台状态", value: appState.hasToken ? "平台已配置（凭证已存本机）" : "平台未配置（本地优先）")
-                LabeledContent("连接状态", value: appState.connectionStatus.displayText)
-                LabeledContent("凭证状态", value: appState.hasToken ? "已保存" : "未保存")
+                let summary = appState.connectionSummary
+                Text(summary.whereLine)
+                Text(summary.reachLine)
+                Text(summary.credentialLine)
+                if !isConnectedConfigured {
+                    Button("发现附近的平台") { Task { await runDiscovery() } }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(isDiscovering)
+                    if isDiscovering {
+                        HStack {
+                            ProgressView()
+                            Text("正在搜索同一 Wi-Fi 下的平台…").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                    ForEach(discovered) { platform in
+                        Button {
+                            selectedPlatform = platform
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(platform.name).font(.subheadline)
+                                Text(platform.baseURLString).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    if discoveryDone && discovered.isEmpty && !isDiscovering {
+                        Text("同一 Wi-Fi 下没有发现平台：请确认平台已启动、手机与平台在同一网络，或用下方「更多方式」/高级设置连接。")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    Button("输入配对码") {
+                        codePlatforms = discovered
+                        showCodeEntry = true
+                    }
+                    .buttonStyle(.bordered)
+                    Button("在本机使用") { showLocalUse = true }
+                        .buttonStyle(.bordered)
+                } else {
+                    Button("重新检查连接") {
+                        Task { await appState.refreshConnectionStatus() }
+                    }
+                    LabeledContent("当前频道", value: appState.settings.channelID.isEmpty ? "未选择频道" : appState.settings.channelID)
+                }
+            } header: { Text("连接平台").textCase(nil) }
+            Section {
+                Text(repoSummary)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                NavigationLink {
+                    RepoAuthorizationView()
+                } label: { Text("仓库授权") }
+            } header: { Text("代码仓授权").textCase(nil) }
+            Section {
+                Button("扫码连接") { showMoreWays = true }
+                Button("粘贴配对链接") { showMoreWays = true }
+            } header: { Text("更多方式").textCase(nil) }
+            Section {
                 NavigationLink {
                     SettingsView(appState: appState)
-                } label: {
-                    Text("平台连接与令牌签发")
+                } label: { Text("手动地址、凭证与令牌签发") }
+                if let mcpRoute = FlagshipRoutes.route(for: "mcp") {
+                    NavigationLink {
+                        FlagshipRouteDestinationView(route: mcpRoute, appState: appState, chatModel: appState.chat, capabilities: AppFlagshipCapabilities(appState: appState), onNavigateRoute: { _ in })
+                    } label: { Text("MCP 工具") }
                 }
-            } header: { Text("平台连接状态").textCase(nil) }
-            RepoAuthorizationSections()
+            } header: { Text("高级设置").textCase(nil) }
         }
         .navigationTitle("连接管理")
+        .task {
+            if !isConnectedConfigured && !discoveryDone && !isDiscovering {
+                await runDiscovery()
+            }
+        }
+        .sheet(isPresented: $showMoreWays) {
+            NavigationStack { PairingScanView(appState: appState) }
+        }
+        .sheet(isPresented: $showCodeEntry) {
+            NavigationStack { PairingCodeView(appState: appState, platforms: codePlatforms) }
+        }
+        .sheet(item: $selectedPlatform) { platform in
+            NavigationStack { PairingCodeView(appState: appState, platforms: [platform]) }
+        }
+        .sheet(isPresented: $showLocalUse) {
+            NavigationStack { LocalUseInfoView() }
+        }
     }
 
-    private var platformAddressText: String {
-        let address = appState.settings.platformBaseURLString
-        return address.isEmpty ? "未配置" : address
-    }
-
-    private var platformAddressStateText: String {
-        appState.settings.platformBaseURLString.isEmpty ? "未配置" : "已配置"
+    private func runDiscovery() async {
+        guard !isDiscovering else { return }
+        isDiscovering = true
+        defer { isDiscovering = false; discoveryDone = true }
+        discovered = await PlatformDiscovery().discover()
     }
 }
 

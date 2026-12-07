@@ -36,9 +36,9 @@ object SettingsSections {
 
     private val ANCHORS: List<Pair<Block, String>> = listOf(
         Block.BRAIN to "大脑",
-        Block.CONNECTION_STATUS to "平台连接状态",
+        Block.CONNECTION_STATUS to "连接平台",
         Block.REPOS to "GitHub 授权",
-        Block.TOKEN to "平台地址",
+        Block.TOKEN to "高级设置",
         Block.WORKSPACE to "工作区",
         Block.AUTONOMY to "自主度（大脑总管）",
         Block.HAND to "Hand 同步",
