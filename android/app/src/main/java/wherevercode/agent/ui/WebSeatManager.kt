@@ -20,11 +20,13 @@ import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.EditText
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import wherevercode.agent.R
 import wherevercode.agent.core.agent.PlatformChannelMcpTransport
+import wherevercode.agent.core.webseat.WebSeatCustomSite
 import wherevercode.agent.core.webseat.WebSeatEngine
 import wherevercode.agent.core.webseat.WebSeatRecord
 import wherevercode.agent.core.webseat.WebSeatSite
@@ -156,10 +158,42 @@ class WebSeatManager(
                 root.addView(add)
             }
         }
+        for (custom in engine.customSites()) {
+            val existing = seats.firstOrNull { it.customSiteId == custom.id }
+            val row = UiKit.horizontal(activity).apply {
+                setBackgroundResource(R.drawable.bg_card)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+            }
+            if (existing != null) {
+                row.addView(
+                    UiKit.text(activity, custom.displayName, 15f, R.color.text_primary),
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+                )
+                row.addView(UiKit.text(activity, "自定义 · 已添加", 13f, R.color.text_secondary))
+                row.addView(actionButton("删条目") { confirmDeleteCustom(custom) })
+            } else {
+                row.addView(
+                    UiKit.text(activity, "＋ 添加 ${custom.displayName}", 15f, R.color.accent, bold = true)
+                        .apply { setOnClickListener { addCustomSeat(custom) } },
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+                )
+                row.addView(UiKit.text(activity, "自定义", 13f, R.color.text_secondary))
+                row.addView(actionButton("删除") { confirmDeleteCustom(custom) })
+            }
+            root.addView(row)
+        }
+        val customAdd = UiKit.text(
+            activity, "＋ 自定义站点（填网址添加）", 15f, R.color.accent, bold = true,
+        ).apply {
+            setBackgroundResource(R.drawable.bg_card)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setOnClickListener { showCustomSiteForm() }
+        }
+        root.addView(customAdd)
         root.addView(
             UiKit.text(
                 activity,
-                "登录在官网页面里完成，密码只输在网页里，不经过 App。添加后席位会加入你现有的全部频道，可在「服务的频道」里改。",
+                "登录在官网页面里完成，密码只输在网页里，不经过 App。添加后席位会加入你现有的全部频道，可在「服务的频道」里改。自定义站点用通用驱动：先只观察，在 App 里实测一轮真实收发通过后才开始自动应答。",
                 12f, R.color.text_secondary,
             ).apply { setPadding(0, dp(6), 0, 0) },
         )
@@ -204,6 +238,41 @@ class WebSeatManager(
         }
         toggleRow.addView(toggle)
         card.addView(toggleRow)
+        if (seat.isGenericDriver) {
+            val gates = "发送 ${if (seat.verifiedSend) "✓" else "…"} · " +
+                "抽取 ${if (seat.verifiedExtract) "✓" else "…"} · " +
+                "完成 ${if (seat.verifiedCompletion) "✓" else "…"}"
+            card.addView(
+                UiKit.text(
+                    activity, "自定义站点 · 通用驱动 · 实测门：$gates",
+                    12f, R.color.text_secondary,
+                ).apply { setPadding(0, dp(8), 0, 0) },
+            )
+            if (seat.verificationReady) {
+                card.addView(
+                    UiKit.text(activity, "已通过实测，可以自动应答。", 12f, R.color.text_secondary),
+                )
+            } else {
+                val verifyRow = UiKit.horizontal(activity).apply { setPadding(0, dp(6), 0, 0) }
+                verifyRow.addView(actionButton("实测验证（一轮真实收发）") {
+                    toast("正在实测：会向本站真实发送一条验证消息…")
+                    engine.verifyGenericSeat(seat) { failure ->
+                        activity.runOnUiThread {
+                            render()
+                            toast(failure ?: "实测完成，三项全过")
+                        }
+                    }
+                })
+                card.addView(verifyRow)
+                card.addView(
+                    UiKit.text(
+                        activity,
+                        "先在上面「打开 / 登录」里登录，再点实测。未通过实测前只观察、不自动应答。",
+                        12f, R.color.text_secondary,
+                    ),
+                )
+            }
+        }
         // 在岗设备（平台席位实例登记）：这个身份现在在哪些设备上岗。
         val instanceList = engine.instances[seat.seatId].orEmpty()
         if (instanceList.isNotEmpty()) {
@@ -235,18 +304,19 @@ class WebSeatManager(
         return engine.statuses[seat.seatId]?.label ?: WebSeatStatus.RESTING.label
     }
 
+    private fun fetchChannelIds(): List<String> = try {
+        appTransportProvider()?.listChannels()
+            ?.filter { !it.archived }
+            ?.map { it.id }
+            ?: emptyList()
+    } catch (e: Exception) {
+        emptyList()
+    }
+
     private fun addSeat(site: WebSeatSite) {
         toast("正在添加席位并签发令牌…")
         Thread {
-            val channelIds = try {
-                appTransportProvider()?.listChannels()
-                    ?.filter { !it.archived }
-                    ?.map { it.id }
-                    ?: emptyList()
-            } catch (e: Exception) {
-                emptyList()
-            }
-            val (record, error) = engine.addSeat(site, channelIds)
+            val (record, error) = engine.addSeat(site, fetchChannelIds())
             activity.runOnUiThread {
                 render()
                 if (error != null) {
@@ -256,6 +326,71 @@ class WebSeatManager(
                 }
             }
         }.start()
+    }
+
+    private fun addCustomSeat(site: WebSeatCustomSite) {
+        toast("正在添加席位并签发令牌…")
+        Thread {
+            val (record, error) = engine.addSeatForCustomSite(site, fetchChannelIds())
+            activity.runOnUiThread {
+                render()
+                if (error != null) {
+                    toast(error)
+                } else {
+                    openBrowser(record)
+                }
+            }
+        }.start()
+    }
+
+    /** 自助加站表单：站名 + 入口网址 + 登录网址（可空）。 */
+    private fun showCustomSiteForm() {
+        val nameInput = EditText(activity).apply { hint = "站点名称（如：我的助手站）" }
+        val homeInput = EditText(activity).apply { hint = "入口网址 https://example.com/chat" }
+        val loginInput = EditText(activity).apply { hint = "登录网址（可空，空着就用入口网址）" }
+        val form = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            addView(nameInput)
+            addView(homeInput)
+            addView(loginInput)
+        }
+        AlertDialog.Builder(activity)
+            .setTitle("自定义站点")
+            .setView(form)
+            .setPositiveButton("添加") { _, _ ->
+                toast("正在添加站点并签发令牌…")
+                Thread {
+                    val (record, error) = engine.addCustomSite(
+                        nameInput.text.toString(),
+                        homeInput.text.toString(),
+                        loginInput.text.toString(),
+                        fetchChannelIds(),
+                    )
+                    activity.runOnUiThread {
+                        render()
+                        if (error != null) {
+                            toast(error)
+                        } else if (record != null) {
+                            openBrowser(record)
+                        }
+                    }
+                }.start()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun confirmDeleteCustom(site: WebSeatCustomSite) {
+        AlertDialog.Builder(activity)
+            .setTitle("删除 ${site.displayName}？")
+            .setMessage("自定义条目与绑定它的席位会一并删除；内置席位不受影响。")
+            .setPositiveButton("删除") { _, _ ->
+                engine.deleteCustomSite(site)
+                render()
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     /** 席位浏览器页：把席位 WebView 搬进对话框，用户在官网登录。 */

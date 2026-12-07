@@ -90,6 +90,8 @@ private struct WebSeatManagerContent: View {
     @Binding var loginSeat: WebSeatRecord?
     @State private var errorText: String?
     @State private var pendingDelete: WebSeatRecord?
+    @State private var pendingDeleteCustom: WebSeatCustomSite?
+    @State private var showCustomForm = false
 
     var body: some View {
         List {
@@ -136,6 +138,33 @@ private struct WebSeatManagerContent: View {
                             get: { seat.enabled },
                             set: { engine.setEnabled(seat, enabled: $0) }))
                             .font(.caption)
+                        if seat.isGenericDriver {
+                            HStack(spacing: 10) {
+                                Text("自定义站点 · 通用驱动")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                Text("发送 \(seat.verifiedSend ? "✓" : "…")").font(.caption2)
+                                Text("抽取 \(seat.verifiedExtract ? "✓" : "…")").font(.caption2)
+                                Text("完成 \(seat.verifiedCompletion ? "✓" : "…")").font(.caption2)
+                            }
+                            if seat.verificationReady {
+                                Text("已通过实测，可以自动应答。")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Button("实测验证（一轮真实收发）") {
+                                    Task {
+                                        if let error = await engine.verifyGenericSeat(seat) {
+                                            errorText = error
+                                        }
+                                    }
+                                }
+                                .font(.caption)
+                                Text("先在上面「打开 / 登录」里登录，再点实测。未通过实测前只观察、不自动应答。")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                         if let list = engine.instances[seat.seatId], !list.isEmpty {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("在岗设备")
@@ -200,11 +229,77 @@ private struct WebSeatManagerContent: View {
                         }
                     }
                 }
+                ForEach(engine.customSites) { custom in
+                    if engine.seats.contains(where: { $0.customSiteId == custom.id }) {
+                        HStack {
+                            Text(custom.displayName)
+                            Text("自定义")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text("已添加")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .swipeActions {
+                            Button("删除条目", role: .destructive) { pendingDeleteCustom = custom }
+                        }
+                    } else {
+                        HStack {
+                            Button("＋ 添加 \(custom.displayName)") {
+                                Task {
+                                    let (record, error) = await engine.addSeatForCustomSite(
+                                        custom,
+                                        channelIds: appState.availableChannels.map { $0.id })
+                                    if let error {
+                                        errorText = error
+                                    } else {
+                                        loginSeat = record
+                                    }
+                                }
+                            }
+                            Text("自定义")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("删除", role: .destructive) { pendingDeleteCustom = custom }
+                                .font(.caption)
+                        }
+                    }
+                }
+                Button("＋ 自定义站点（填网址添加）") { showCustomForm = true }
             } header: {
                 Text("添加席位").textCase(nil)
             } footer: {
-                Text("登录在官网页面里完成，密码只输在网页里，不经过 App。添加后席位会加入你现有的全部频道，可在「服务的频道」里改。")
+                Text("登录在官网页面里完成，密码只输在网页里，不经过 App。添加后席位会加入你现有的全部频道，可在「服务的频道」里改。自定义站点用通用驱动：先只观察，在 App 里实测一轮真实收发通过后才开始自动应答。")
             }
+        }
+        .sheet(isPresented: $showCustomForm) {
+            WebSeatCustomSiteForm { name, home, login in
+                Task {
+                    let (record, error) = await engine.addCustomSite(
+                        name: name, homeText: home, loginText: login,
+                        channelIds: appState.availableChannels.map { $0.id })
+                    if let error {
+                        errorText = error
+                    } else if let record {
+                        loginSeat = record
+                    }
+                }
+            }
+        }
+        .confirmationDialog(
+            "删除这个自定义站点？绑定它的席位会一并删除。",
+            isPresented: Binding(
+                get: { pendingDeleteCustom != nil },
+                set: { if !$0 { pendingDeleteCustom = nil } }),
+            presenting: pendingDeleteCustom
+        ) { custom in
+            Button("删除", role: .destructive) {
+                engine.deleteCustomSite(custom)
+                pendingDeleteCustom = nil
+            }
+            Button("取消", role: .cancel) { pendingDeleteCustom = nil }
         }
         .confirmationDialog(
             "删除这个席位？它的登录状态会一并清掉。",
@@ -311,6 +406,67 @@ public struct WebSeatAddedRows: View {
                     set: { engine.setEnabled(seat, enabled: $0) }
                 )).labelsHidden()
                 Button("管理") { onOpen() }.font(.caption)
+            }
+        }
+    }
+}
+
+/// Self-service add-a-site form: name + entry URL + login URL.
+/// Validation lives in WebSeatCustomSite.validated; the error
+/// surfaces in the manager's error row after submit.
+private struct WebSeatCustomSiteForm: View {
+    var onSubmit: (String, String, String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var home = ""
+    @State private var login = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("站点名称（如：我的助手站）", text: $name)
+                } header: {
+                    Text("名称").textCase(nil)
+                }
+                Section {
+                    TextField("https://example.com/chat", text: $home)
+                        .keyboardType(.URL)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                } header: {
+                    Text("入口网址").textCase(nil)
+                } footer: {
+                    Text("席位打开后进入的聊天页面网址。")
+                }
+                Section {
+                    TextField("可空，空着就用入口网址", text: $login)
+                        .keyboardType(.URL)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                } header: {
+                    Text("登录网址").textCase(nil)
+                } footer: {
+                    Text("登录在网页里完成，密码只输在网页里，不经过 App。")
+                }
+                Section {
+                    Text("新站点用通用驱动：添加后先只观察，你实测一轮真实收发通过后才开始自动应答。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("自定义站点")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("添加") {
+                        onSubmit(name, home, login)
+                        dismiss()
+                    }
+                }
             }
         }
     }
