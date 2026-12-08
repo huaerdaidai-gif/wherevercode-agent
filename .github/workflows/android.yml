@@ -1,13 +1,16 @@
-# Android — WhereverCode Agent CI (split gate + release packaging + non-blocking capture)
+# Android — WhereverCode Agent CI (speed phase 2: fast gate + parallel lint + path-aware summary)
 #
 # Line 1 (Daily Gate — push/PR):
-#   - Runs only JVM compile + unit tests (:app:testDebugUnitTest) with Gradle caching.
+#   - Always triggers without top-level `paths:` so required checks never stall pending.
+#   - `changes` detects Android-relevant diffs; `gate-run` runs :app:testDebugUnitTest + :app:assembleDebug
+#     with KSP, Gradle build/configuration cache (main write, PR read-only), -Xmx4g, and parallel test forks.
+#   - `lint` runs :app:lintDebug in parallel (non-blocking).
+#   - `gate` ("Android Gate (Compile & Unit Tests)") summarizes result for branch protection.
 #   - Target runtime: 3-6 min (20-min hard cap preserved).
 #
 # Line 2 (Release Packaging & Non-blocking Emulator Capture — main / tag / workflow_dispatch):
 #   - package-apk: builds debug + compat APKs and uploads artifacts.
-#   - emulator-capture: independent non-blocking job (not a required check); capture step has
-#     timeout-minutes: 5 and continue-on-error: true.
+#   - emulator-capture: independent non-blocking job (not a required check).
 
 name: Android CI
 
@@ -15,13 +18,7 @@ on:
   push:
     branches: ["**"]
     tags: ["v*"]
-    paths:
-      - "android/**"
-      - ".github/workflows/android.yml"
   pull_request:
-    paths:
-      - "android/**"
-      - ".github/workflows/android.yml"
   workflow_dispatch:
 
 concurrency:
@@ -32,9 +29,40 @@ permissions:
   contents: read
 
 jobs:
-  gate:
-    name: Android Gate (Compile & Unit Tests)
+  changes:
+    name: Detect Android Changes
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      android: ${{ steps.filter.outputs.android }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check changed paths
+        id: filter
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ github.ref }}" = "refs/heads/main" ] || [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            echo "android=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          BASE="${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}"
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            BASE="origin/main"
+            git fetch --no-tags --depth=1 origin main >/dev/null 2>&1 || true
+          fi
+          if git diff --name-only "$BASE"...HEAD 2>/dev/null | grep -qE '^(android/|\.github/workflows/android\.yml$)'; then
+            echo "android=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "android=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  gate-run:
+    name: Android Compile & Unit Tests
+    needs: [changes]
+    if: ${{ needs.changes.outputs.android == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -52,24 +80,31 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.0"
-      - name: Run JVM compile & unit tests
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+      - name: Run JVM unit tests & assembleDebug
         run: |
-          gradle -p android :app:testDebugUnitTest --build-cache --parallel --profile --stacktrace
+          gradle -p android :app:testDebugUnitTest :app:assembleDebug --build-cache --parallel --profile --stacktrace
       - name: Print Gradle profile summary
         if: always()
         run: |
           python3 - << 'PYEOF'
-          import glob, re
+          import glob, os, re
           files = sorted(glob.glob("android/build/reports/profile/profile-*.html"))
           if not files:
               print("No gradle profile report found.")
           else:
               html = open(files[-1], encoding="utf-8", errors="ignore").read()
-              print(f"=== Profile report: {files[-1]} ===")
+              lines = [f"### Gradle Profile Summary (`{os.path.basename(files[-1])}`)", ""]
               rows = re.findall(r"<tr>\s*<td[^>]*>(.*?)</td>\s*<td[^>]*class=\"numeric\">(.*?)</td>", html, re.S)
-              for name, dur in rows[:40]:
+              for name, dur in rows[:30]:
                   clean = re.sub(r"<[^>]+>", "", name).strip()
-                  print(f"  {dur.strip():>10s}  {clean}")
+                  lines.append(f"- `{dur.strip():>8s}` {clean}")
+              text = "\n".join(lines)
+              print(text)
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as sf:
+                      sf.write(text + "\n")
           PYEOF
       - name: Upload unit test reports
         if: ${{ !cancelled() }}
@@ -81,6 +116,58 @@ jobs:
             android/app/build/test-results/testDebugUnitTest/**
           if-no-files-found: warn
           retention-days: 14
+
+  lint:
+    name: Android Lint (Parallel)
+    needs: [changes]
+    if: ${{ needs.changes.outputs.android == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.0"
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+      - name: Run Android lintDebug (non-blocking)
+        continue-on-error: true
+        run: |
+          gradle -p android :app:lintDebug --build-cache --parallel --stacktrace
+      - name: Upload lint report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-lint-report-${{ github.sha }}
+          path: android/app/build/reports/lint-results-debug.*
+          if-no-files-found: ignore
+          retention-days: 7
+
+  gate:
+    name: Android Gate (Compile & Unit Tests)
+    needs: [changes, gate-run]
+    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Evaluate Android Gate
+        run: |
+          if [ "${{ needs.changes.result }}" != "success" ]; then
+            echo "Change detection failed (${{ needs.changes.result }})."
+            exit 1
+          fi
+          if [ "${{ needs.changes.outputs.android }}" != "true" ]; then
+            echo "No Android paths changed; Android Gate passed without running Gradle."
+            exit 0
+          fi
+          if [ "${{ needs.gate-run.result }}" != "success" ]; then
+            echo "Android Gate compile/unit tests failed (${{ needs.gate-run.result }})."
+            exit 1
+          fi
+          echo "Android Gate passed."
 
   package-apk:
     name: Android Package APKs
@@ -100,10 +187,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.0"
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - name: Build debug and compatibility APKs
         run: |
-          gradle -p android :app:assembleDebug --build-cache --stacktrace
-          gradle -p android :app:assembleCompat --build-cache --stacktrace
+          gradle -p android :app:assembleDebug :app:assembleCompat --build-cache --parallel --stacktrace
       - name: Upload debug APK
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -139,6 +226,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.0"
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -146,7 +234,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           ls -la /dev/kvm
       - name: Build debug APK for smoke capture
-        run: gradle -p android :app:assembleDebug -PandroidAbis=x86_64 --build-cache --stacktrace
+        run: gradle -p android :app:assembleDebug -PandroidAbis=x86_64 --build-cache --parallel --stacktrace
       - name: Capture launch smoke on API 34 emulator (non-blocking)
         timeout-minutes: 5
         continue-on-error: true

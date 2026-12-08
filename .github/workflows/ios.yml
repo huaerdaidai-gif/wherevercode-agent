@@ -1,15 +1,18 @@
-# iOS — WhereverCode Agent CI (split gate + release packaging + non-blocking capture)
+# iOS — WhereverCode Agent CI (speed phase 2: ubuntu contract checks + SPM swift test + slim Xcode simulator gate)
 #
 # Line 1 (Daily Gate — push/PR):
-#   - Runs only contract checks + Debug Simulator build + unit tests (WhereverCodeAgentTests).
-#   - Headless simulator pre-boot overlaps with compilation; SPM SourcePackages cached.
+#   - Always triggers without top-level `paths:` so required checks never stall pending.
+#   - `changes`: detects iOS-relevant diffs on ubuntu-latest.
+#   - `contract-checks`: runs Python 70-screen & E2E wiring verification on ubuntu-latest (no macOS minutes).
+#   - `spm-tests`: runs 20 pure-logic Swift test files via `swift test` on macOS without booting a simulator.
+#   - `gate-run`: slimmed Xcode build-for-testing (dwarf, no index store, skip plugin/macro validation) overlapped
+#     with background simulator selection + headless boot, then runs only the 17 UIKit/Keychain/AppState test files.
+#   - `gate` ("iOS Gate (Build & Unit Tests)"): summary job for branch protection.
 #   - Target runtime: 4-8 min (20-min hard cap preserved; macOS runner queue excluded).
 #
 # Line 2 (Release Packaging & Non-blocking Simulator Capture — main / tag / workflow_dispatch):
 #   - package-ipa: builds Release unsigned .app, packages IPA, runs D5 version gate, uploads artifact.
-#   - simulator-capture: independent non-blocking job (not a required check); capture step has
-#     timeout-minutes: 5 and continue-on-error: true; runs minimal XCUITest launch smoke with
-#     headless simulator pre-boot and -retry-tests-on-failure -test-iterations 2.
+#   - simulator-capture: independent non-blocking job (not a required check).
 
 name: iOS
 
@@ -17,13 +20,7 @@ on:
   push:
     branches: ["**"]
     tags: ["v*"]
-    paths:
-      - "ios/**"
-      - ".github/workflows/ios.yml"
   pull_request:
-    paths:
-      - "ios/**"
-      - ".github/workflows/ios.yml"
   workflow_dispatch:
 
 concurrency:
@@ -31,35 +28,106 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
-  gate:
-    name: iOS Gate (Build & Unit Tests)
-    # Same-repository pushes already test the exact source SHA. Avoid a
-    # duplicate PR run cancelling its still-starting macOS worker. Forks
-    # still need the pull_request build because their pushes do not run here.
+  changes:
+    name: Detect iOS Changes
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
-    runs-on: macos-15
-    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ios: ${{ steps.filter.outputs.ios }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check changed paths
+        id: filter
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ github.ref }}" = "refs/heads/main" ] || [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            echo "ios=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          BASE="${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}"
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            BASE="origin/main"
+            git fetch --no-tags --depth=1 origin main >/dev/null 2>&1 || true
+          fi
+          if git diff --name-only "$BASE"...HEAD 2>/dev/null | grep -qE '^(ios/|contracts/|scripts/verify_ios_v5_assembly\.py$|scripts/run_e2e_wiring_tests\.py$|\.github/workflows/ios\.yml$)'; then
+            echo "ios=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ios=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  contract-checks:
+    name: iOS Contract & Wiring Checks (Ubuntu)
+    needs: [changes]
+    if: ${{ needs.changes.outputs.ios == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Check out
         uses: actions/checkout@v4
-
       - name: Verify 70-Screen Contract & E2E Wiring
         run: |
           set -euo pipefail
           python3 scripts/verify_ios_v5_assembly.py
           python3 scripts/run_e2e_wiring_tests.py
 
-      - name: Cache SPM SourcePackages
+  spm-tests:
+    name: iOS Pure Logic SPM Tests (No Simulator)
+    needs: [changes]
+    if: ${{ needs.changes.outputs.ios == 'true' }}
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Select latest stable Xcode on the runner
+        id: xcode
+        run: |
+          set -euo pipefail
+          XCODE="$(ls -d /Applications/Xcode*.app 2>/dev/null | grep -v -i beta | sort -V | tail -1 || true)"
+          if [ -n "$XCODE" ]; then
+            CURRENT="$(xcode-select -p 2>/dev/null || true)"
+            if [ "$CURRENT" != "$XCODE/Contents/Developer" ]; then
+              sudo xcode-select -s "$XCODE"
+            fi
+          fi
+          XVER="$(xcodebuild -version | tr '\n' '-' | tr -cs 'A-Za-z0-9._-' '-' | sed 's/-$//')"
+          echo "version=$XVER" >> "$GITHUB_OUTPUT"
+          xcodebuild -version
+
+      - name: Cache SPM build artifacts
         uses: actions/cache@v4
         with:
           path: |
-            .build/SourcePackages
+            ios/.build
             ~/Library/Caches/org.swift.swiftpm
-          key: ios-spm-${{ runner.os }}-${{ hashFiles('ios/Package.swift', 'ios/**/Package.resolved', 'ios/WhereverCodeAgent.xcodeproj/project.pbxproj') }}
+          key: ios-spm-test-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('ios/Package.swift', 'ios/**/Package.resolved') }}
           restore-keys: |
-            ios-spm-${{ runner.os }}-
+            ios-spm-test-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
+            ios-spm-test-${{ runner.os }}-
+
+      - name: Run pure-logic swift test (20 test files, no simulator)
+        run: |
+          set -euo pipefail
+          t0=$(date +%s)
+          swift test --package-path ios --parallel
+          echo "Pure-logic SPM swift test finished in $(( $(date +%s) - t0 ))s"
+
+  gate-run:
+    name: iOS Xcode Build & Simulator Tests
+    needs: [changes]
+    if: ${{ needs.changes.outputs.ios == 'true' }}
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
 
       - name: Select latest stable Xcode on the runner
+        id: xcode
         run: |
           set -euo pipefail
           ls -d /Applications/Xcode*.app || true
@@ -75,13 +143,42 @@ jobs:
           else
             echo "No Xcode_*.app found; using the runner default."
           fi
+          XVER="$(xcodebuild -version | tr '\n' '-' | tr -cs 'A-Za-z0-9._-' '-' | sed 's/-$//')"
+          echo "version=$XVER" >> "$GITHUB_OUTPUT"
           xcodebuild -version
 
-      - name: Pick an available iPhone simulator
-        id: sim
+      - name: Cache SPM SourcePackages
+        uses: actions/cache@v4
+        with:
+          path: |
+            .build/SourcePackages
+            ~/Library/Caches/org.swift.swiftpm
+          key: ios-spm-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('ios/Package.swift', 'ios/**/Package.resolved', 'ios/WhereverCodeAgent.xcodeproj/project.pbxproj') }}
+          restore-keys: |
+            ios-spm-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
+            ios-spm-${{ runner.os }}-
+
+      - name: Cache DerivedData Intermediates (measured vs cold build)
+        id: dd-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            .build/derived/Build/Intermediates.noindex
+            .build/derived/ModuleCache.noindex
+          key: ios-dd-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('ios/WhereverCodeAgent.xcodeproj/project.pbxproj', 'ios/Package.swift') }}
+          restore-keys: |
+            ios-dd-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
+
+      - name: Pre-boot simulator in background & build for unit testing
+        id: build
         run: |
           set -euo pipefail
-          UDID="$(xcrun simctl list devices available -j | python3 -c "
+          mkdir -p .build/SourcePackages
+          # Overlap CoreSimulator cold-start (`simctl list` + headless `simctl boot`, ~48-67s)
+          # with xcodebuild compilation in the same step so it adds zero wall-clock time.
+          (
+            t_sim=$(date +%s)
+            UDID="$(xcrun simctl list devices available -j | python3 -c "
           import json, sys
           data = json.load(sys.stdin)
           phones = [d for runtimes in data['devices'].values() for d in runtimes
@@ -89,24 +186,20 @@ jobs:
           phones.sort(key=lambda d: ('iPhone 17' not in d['name'], d['name']))
           print(phones[0]['udid'] if phones else '')
           ")"
-          if [ -z "$UDID" ]; then
-            echo "No available iPhone simulator on this runner."
-            xcrun simctl list devices available
-            exit 1
-          fi
-          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
-          echo "Using simulator $UDID"
-
-      - name: Pre-boot simulator headless & build for unit testing
-        run: |
-          set -euo pipefail
-          UDID='${{ steps.sim.outputs.udid }}'
-          mkdir -p .build/SourcePackages
-          # Headless pre-boot only (never open -a Simulator), overlapped with compilation in the same step
-          # so the runner never kills the background boot at a step boundary.
-          xcrun simctl boot "$UDID" >/tmp/sim-preboot.log 2>&1 &
+            echo "$UDID" > /tmp/sim-udid.txt
+            if [ -n "$UDID" ]; then
+              echo "Selected simulator $UDID in $(( $(date +%s) - t_sim ))s; starting headless boot..."
+              xcrun simctl boot "$UDID" || true
+            else
+              echo "ERROR: No available iPhone simulator on this runner."
+            fi
+          ) >/tmp/sim-preboot.log 2>&1 &
           BOOT_PID=$!
-          echo "Dispatched headless simctl boot for $UDID (pid=$BOOT_PID)"
+
+          t_build=$(date +%s)
+          # Ad-hoc signed ("Sign to Run Locally", identity "-"): the simulator Keychain
+          # refuses CODE_SIGNING_ALLOWED=NO apps with -34018 (errSecMissingEntitlement),
+          # which would fail SettingsKeychainTests.
           xcodebuild build-for-testing \
             -project ios/WhereverCodeAgent.xcodeproj \
             -scheme WhereverCodeAgent \
@@ -115,29 +208,52 @@ jobs:
             -derivedDataPath .build/derived \
             -clonedSourcePackagesDirPath .build/SourcePackages \
             -only-testing:WhereverCodeAgentTests \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
             -showBuildTimingSummary \
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=YES \
+            DEBUG_INFORMATION_FORMAT=dwarf \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=YES \
             CODE_SIGN_IDENTITY="-"
+          echo "xcodebuild build-for-testing finished in $(( $(date +%s) - t_build ))s (dd-cache-hit=${{ steps.dd-cache.outputs.cache-hit }})"
+          du -sh .build/derived/Build/Intermediates.noindex .build/derived/ModuleCache.noindex 2>/dev/null || true
+
           if kill -0 "$BOOT_PID" 2>/dev/null; then
-            echo "simctl boot still running after build; waiting up to 15s..."
-            for _ in 1 2 3 4 5; do
+            echo "Background simulator pick/boot still running after build; waiting up to 20s..."
+            for _ in 1 2 3 4 5 6 7; do
               kill -0 "$BOOT_PID" 2>/dev/null || break
               sleep 3
             done
           fi
           cat /tmp/sim-preboot.log || true
+          UDID="$(cat /tmp/sim-udid.txt 2>/dev/null || true)"
+          if [ -z "$UDID" ]; then
+            echo "Simulator selection did not produce a UDID; selecting synchronously..."
+            UDID="$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          data = json.load(sys.stdin)
+          phones = [d for runtimes in data['devices'].values() for d in runtimes
+                    if d.get('isAvailable') and 'iPhone' in d.get('name', '')]
+          phones.sort(key=lambda d: ('iPhone 17' not in d['name'], d['name']))
+          print(phones[0]['udid'] if phones else '')
+          ")"
+            if [ -z "$UDID" ]; then
+              echo "No available iPhone simulator on this runner."
+              exit 1
+            fi
+            xcrun simctl boot "$UDID" >/dev/null 2>&1 || true
+          fi
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          echo "Using simulator $UDID"
 
-      - name: Join pre-booted simulator & run unit tests
-        timeout-minutes: 13
-        # Ad-hoc signed ("Sign to Run Locally", identity "-"): the
-        # simulator Keychain refuses unsigned apps with -34018
-        # (errSecMissingEntitlement), which would fail the Keychain
-        # tests for an environment reason, not a code reason.
+      - name: Join pre-booted simulator & run simulator-only unit tests
+        timeout-minutes: 10
         run: |
           set -euo pipefail
-          UDID='${{ steps.sim.outputs.udid }}'
+          UDID='${{ steps.build.outputs.udid }}'
           wait_bootstatus() {
             local cap="$1"
             xcrun simctl bootstatus "$UDID" -b &
@@ -209,8 +325,6 @@ jobs:
             rm -f "$logf"
             return "$rc"
           }
-          # Always join via bootstatus -b (returns immediately when already ready;
-          # simctl list "(Booted)" alone can be true before SpringBoard/testmanagerd is ready).
           t_boot=$(date +%s)
           if ! wait_bootstatus 90; then
             echo "Pre-booted simulator did not reach bootstatus ready within 90s; resetting..."
@@ -218,23 +332,58 @@ jobs:
           fi
           echo "Simulator ready in $(( $(date +%s) - t_boot ))s"
           xcrun simctl list devices available | grep "$UDID" || true
+          # Only run the 17 simulator-dependent test files (29 XCTestCase classes);
+          # the other 20 pure-logic test files run in parallel via `swift test` in `spm-tests`.
           run_unit_tests() {
             rm -rf .build/TestResults.xcresult
-            run_with_idle_cap 240 390 xcodebuild test-without-building \
+            run_with_idle_cap 180 300 xcodebuild test-without-building \
               -project ios/WhereverCodeAgent.xcodeproj \
               -scheme WhereverCodeAgent \
               -configuration Debug \
               -destination "platform=iOS Simulator,id=$UDID" \
               -derivedDataPath .build/derived \
               -clonedSourcePackagesDirPath .build/SourcePackages \
+              -skipPackagePluginValidation \
+              -skipMacroValidation \
               -parallel-testing-enabled NO \
               -test-timeouts-enabled YES \
               -default-test-execution-time-allowance 60 \
               -maximum-test-execution-time-allowance 120 \
               -resultBundlePath .build/TestResults.xcresult \
-              -only-testing:WhereverCodeAgentTests \
+              -only-testing:WhereverCodeAgentTests/BrainBootstrapTests \
+              -only-testing:WhereverCodeAgentTests/BrainLayerTests \
+              -only-testing:WhereverCodeAgentTests/CloudflareTests \
+              -only-testing:WhereverCodeAgentTests/DataLayerTests \
+              -only-testing:WhereverCodeAgentTests/DeviceCodeLoginTests \
+              -only-testing:WhereverCodeAgentTests/FlagshipRoutesParityTests \
+              -only-testing:WhereverCodeAgentTests/GenericOpenAiTests \
+              -only-testing:WhereverCodeAgentTests/HandClientTests \
+              -only-testing:WhereverCodeAgentTests/ModelDecoupleTests \
+              -only-testing:WhereverCodeAgentTests/PairingTests \
+              -only-testing:WhereverCodeAgentTests/TabNavigationTests \
+              -only-testing:WhereverCodeAgentTests/ConnectionStatusTests \
+              -only-testing:WhereverCodeAgentTests/BlockedFeatureLabelTests \
+              -only-testing:WhereverCodeAgentTests/HttpErrorBodyTests \
+              -only-testing:WhereverCodeAgentTests/ChannelFeedInitialPollTests \
+              -only-testing:WhereverCodeAgentTests/PlatformTokenIssuerTests \
+              -only-testing:WhereverCodeAgentTests/ChannelSelectionTests \
+              -only-testing:WhereverCodeAgentTests/LocalChatHomeTests \
+              -only-testing:WhereverCodeAgentTests/P0DeviceAcceptanceTests \
+              -only-testing:WhereverCodeAgentTests/EntryRegistryTests \
+              -only-testing:WhereverCodeAgentTests/ScreenshotRenderTests \
+              -only-testing:WhereverCodeAgentTests/SettingsKeychainTests \
+              -only-testing:WhereverCodeAgentTests/SupervisorDecisionTests \
+              -only-testing:WhereverCodeAgentTests/SupervisorProviderTests \
+              -only-testing:WhereverCodeAgentTests/TriadFeaturesTests \
+              -only-testing:WhereverCodeAgentTests/WebSeatTests \
+              -only-testing:WhereverCodeAgentTests/WebSeatCustomSiteTests \
+              -only-testing:WhereverCodeAgentTests/WebSeatGenericDriverTests \
+              -only-testing:WhereverCodeAgentTests/WebSeatScriptPackageTests \
               ARCHS=arm64 \
               ONLY_ACTIVE_ARCH=YES \
+              DEBUG_INFORMATION_FORMAT=dwarf \
+              COMPILER_INDEX_STORE_ENABLE=NO \
+              CODE_SIGNING_REQUIRED=NO \
               CODE_SIGNING_ALLOWED=YES \
               CODE_SIGN_IDENTITY="-"
           }
@@ -247,8 +396,33 @@ jobs:
             rc=0
             run_unit_tests || rc=$?
           fi
-          echo "Unit tests finished with rc=$rc in $(( $(date +%s) - t_test ))s"
+          echo "Simulator unit tests finished with rc=$rc in $(( $(date +%s) - t_test ))s"
           exit "$rc"
+
+  gate:
+    name: iOS Gate (Build & Unit Tests)
+    needs: [changes, contract-checks, spm-tests, gate-run]
+    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Evaluate iOS Gate
+        run: |
+          if [ "${{ needs.changes.result }}" != "success" ]; then
+            echo "Change detection failed (${{ needs.changes.result }})."
+            exit 1
+          fi
+          if [ "${{ needs.changes.outputs.ios }}" != "true" ]; then
+            echo "No iOS paths changed; iOS Gate passed without running macOS jobs."
+            exit 0
+          fi
+          for res in "${{ needs.contract-checks.result }}" "${{ needs.spm-tests.result }}" "${{ needs.gate-run.result }}"; do
+            if [ "$res" != "success" ]; then
+              echo "iOS Gate failed: contract-checks=${{ needs.contract-checks.result }}, spm-tests=${{ needs.spm-tests.result }}, gate-run=${{ needs.gate-run.result }}"
+              exit 1
+            fi
+          done
+          echo "iOS Gate passed (contract-checks + spm-tests + xcode simulator tests)."
 
   package-ipa:
     name: iOS Package Unsigned IPA
@@ -260,17 +434,8 @@ jobs:
       - name: Check out
         uses: actions/checkout@v4
 
-      - name: Cache SPM SourcePackages
-        uses: actions/cache@v4
-        with:
-          path: |
-            .build/SourcePackages
-            ~/Library/Caches/org.swift.swiftpm
-          key: ios-spm-${{ runner.os }}-${{ hashFiles('ios/Package.swift', 'ios/**/Package.resolved', 'ios/WhereverCodeAgent.xcodeproj/project.pbxproj') }}
-          restore-keys: |
-            ios-spm-${{ runner.os }}-
-
       - name: Select latest stable Xcode on the runner
+        id: xcode
         run: |
           set -euo pipefail
           XCODE="$(ls -d /Applications/Xcode*.app 2>/dev/null | grep -v -i beta | sort -V | tail -1 || true)"
@@ -278,7 +443,20 @@ jobs:
             echo "Using $XCODE"
             sudo xcode-select -s "$XCODE"
           fi
+          XVER="$(xcodebuild -version | tr '\n' '-' | tr -cs 'A-Za-z0-9._-' '-' | sed 's/-$//')"
+          echo "version=$XVER" >> "$GITHUB_OUTPUT"
           xcodebuild -version
+
+      - name: Cache SPM SourcePackages
+        uses: actions/cache@v4
+        with:
+          path: |
+            .build/SourcePackages
+            ~/Library/Caches/org.swift.swiftpm
+          key: ios-spm-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('ios/Package.swift', 'ios/**/Package.resolved', 'ios/WhereverCodeAgent.xcodeproj/project.pbxproj') }}
+          restore-keys: |
+            ios-spm-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
+            ios-spm-${{ runner.os }}-
 
       - name: Build (unsigned, generic iOS device)
         run: |
@@ -291,6 +469,9 @@ jobs:
             -destination 'generic/platform=iOS' \
             -derivedDataPath .build/derived \
             -clonedSourcePackagesDirPath .build/SourcePackages \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            COMPILER_INDEX_STORE_ENABLE=NO \
             CODE_SIGNING_ALLOWED=NO \
             build
 
@@ -353,17 +534,8 @@ jobs:
       - name: Check out
         uses: actions/checkout@v4
 
-      - name: Cache SPM SourcePackages
-        uses: actions/cache@v4
-        with:
-          path: |
-            .build/SourcePackages
-            ~/Library/Caches/org.swift.swiftpm
-          key: ios-spm-${{ runner.os }}-${{ hashFiles('ios/Package.swift', 'ios/**/Package.resolved', 'ios/WhereverCodeAgent.xcodeproj/project.pbxproj') }}
-          restore-keys: |
-            ios-spm-${{ runner.os }}-
-
       - name: Select latest stable Xcode on the runner
+        id: xcode
         run: |
           set -euo pipefail
           XCODE="$(ls -d /Applications/Xcode*.app 2>/dev/null | grep -v -i beta | sort -V | tail -1 || true)"
@@ -371,7 +543,20 @@ jobs:
             echo "Using $XCODE"
             sudo xcode-select -s "$XCODE"
           fi
+          XVER="$(xcodebuild -version | tr '\n' '-' | tr -cs 'A-Za-z0-9._-' '-' | sed 's/-$//')"
+          echo "version=$XVER" >> "$GITHUB_OUTPUT"
           xcodebuild -version
+
+      - name: Cache SPM SourcePackages
+        uses: actions/cache@v4
+        with:
+          path: |
+            .build/SourcePackages
+            ~/Library/Caches/org.swift.swiftpm
+          key: ios-spm-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('ios/Package.swift', 'ios/**/Package.resolved', 'ios/WhereverCodeAgent.xcodeproj/project.pbxproj') }}
+          restore-keys: |
+            ios-spm-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
+            ios-spm-${{ runner.os }}-
 
       - name: Pick an available iPhone simulator
         id: sim
@@ -397,7 +582,6 @@ jobs:
           set -euo pipefail
           UDID='${{ steps.sim.outputs.udid }}'
           mkdir -p .build/SourcePackages
-          # Headless pre-boot only (never open -a Simulator), overlapped with compilation in the same step.
           xcrun simctl boot "$UDID" >/tmp/sim-capture-preboot.log 2>&1 &
           BOOT_PID=$!
           echo "Dispatched headless simctl boot for $UDID (pid=$BOOT_PID)"
@@ -409,8 +593,13 @@ jobs:
             -derivedDataPath .build/derived \
             -clonedSourcePackagesDirPath .build/SourcePackages \
             -only-testing:WhereverCodeAgentUITests \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=YES \
+            DEBUG_INFORMATION_FORMAT=dwarf \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=YES \
             CODE_SIGN_IDENTITY="-"
           if kill -0 "$BOOT_PID" 2>/dev/null; then
@@ -459,6 +648,8 @@ jobs:
             -destination "platform=iOS Simulator,id=$UDID" \
             -derivedDataPath .build/derived \
             -clonedSourcePackagesDirPath .build/SourcePackages \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
             -parallel-testing-enabled NO \
             -retry-tests-on-failure \
             -test-iterations 2 \
@@ -469,6 +660,9 @@ jobs:
             -only-testing:WhereverCodeAgentUITests/WhereverCodeAgentUITests/testLaunchSmoke \
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=YES \
+            DEBUG_INFORMATION_FORMAT=dwarf \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=YES \
             CODE_SIGN_IDENTITY="-"
 

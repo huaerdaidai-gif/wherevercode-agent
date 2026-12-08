@@ -7,7 +7,7 @@ import java.security.MessageDigest
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
-    id("org.jetbrains.kotlin.kapt")
+    id("com.google.devtools.ksp")
     id("com.chaquo.python")
 }
 
@@ -17,14 +17,11 @@ plugins {
 // 注意：不能写 java.io.ByteArrayOutputStream / java.time.Instant——
 // Kotlin DSL 脚本里 `java` 会被 Project.java 扩展遮住，必须用 import。
 val commitSha: String = try {
-    val gitOut = ByteArrayOutputStream()
-    exec {
+    providers.exec {
         commandLine("git", "rev-parse", "HEAD")
-        standardOutput = gitOut
         isIgnoreExitValue = true
-    }
-    gitOut.toString(Charsets.UTF_8).trim()
-        .takeIf { it.matches(Regex("[0-9a-f]{40}")) } ?: "unknown"
+    }.standardOutput.asText.orNull?.trim()
+        ?.takeIf { it.matches(Regex("[0-9a-f]{40}")) } ?: "unknown"
 } catch (_: Exception) {
     "unknown"
 }
@@ -187,6 +184,10 @@ android {
             // UI V2 Robolectric tests inflate real views/drawables; this
             // makes AGP package the app resources for unit tests.
             isIncludeAndroidResources = true
+            all {
+                it.maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
+                it.forkEvery = 100
+            }
         }
     }
 }
@@ -224,7 +225,7 @@ dependencies {
     // 之前没引这个包，CI 编译曾因此报 Unresolved reference）。
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.5.1")
     implementation("androidx.room:room-runtime:2.6.1")
-    kapt("androidx.room:room-compiler:2.6.1")
+    ksp("androidx.room:room-compiler:2.6.1")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     // V5 一键安装（SSH 一键装 Hand）：mwiede JSch 0.2.21（JSch 0.1.55 的
     // 维护分支，支持 curve25519/chacha20/rsa-sha2；POM 无运行时依赖、
