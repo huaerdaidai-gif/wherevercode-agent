@@ -65,13 +65,17 @@ jobs:
           ls -d /Applications/Xcode*.app || true
           XCODE="$(ls -d /Applications/Xcode*.app 2>/dev/null | grep -v -i beta | sort -V | tail -1 || true)"
           if [ -n "$XCODE" ]; then
-            echo "Using $XCODE"
-            sudo xcode-select -s "$XCODE"
+            CURRENT="$(xcode-select -p 2>/dev/null || true)"
+            if [ "$CURRENT" != "$XCODE/Contents/Developer" ]; then
+              echo "Switching Xcode from $CURRENT to $XCODE"
+              sudo xcode-select -s "$XCODE"
+            else
+              echo "Already using $XCODE"
+            fi
           else
             echo "No Xcode_*.app found; using the runner default."
           fi
           xcodebuild -version
-          xcrun simctl list runtimes
 
       - name: Pick an available iPhone simulator
         id: sim
@@ -93,18 +97,16 @@ jobs:
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
           echo "Using simulator $UDID"
 
-      - name: Pre-boot simulator headless in background
+      - name: Pre-boot simulator headless & build for unit testing
         run: |
           set -euo pipefail
           UDID='${{ steps.sim.outputs.udid }}'
           mkdir -p .build/SourcePackages
-          # Headless pre-boot only (never open -a Simulator).
-          nohup xcrun simctl boot "$UDID" >/tmp/sim-preboot.log 2>&1 </dev/null &
-          echo "Dispatched headless simctl boot for $UDID (pid=$!)"
-
-      - name: Build for unit testing (iOS Simulator)
-        run: |
-          set -euo pipefail
+          # Headless pre-boot only (never open -a Simulator), overlapped with compilation in the same step
+          # so the runner never kills the background boot at a step boundary.
+          xcrun simctl boot "$UDID" >/tmp/sim-preboot.log 2>&1 &
+          BOOT_PID=$!
+          echo "Dispatched headless simctl boot for $UDID (pid=$BOOT_PID)"
           xcodebuild build-for-testing \
             -project ios/WhereverCodeAgent.xcodeproj \
             -scheme WhereverCodeAgent \
@@ -113,11 +115,18 @@ jobs:
             -derivedDataPath .build/derived \
             -clonedSourcePackagesDirPath .build/SourcePackages \
             -only-testing:WhereverCodeAgentTests \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
             CODE_SIGNING_ALLOWED=YES \
             CODE_SIGN_IDENTITY="-"
+          if kill -0 "$BOOT_PID" 2>/dev/null; then
+            echo "simctl boot still running after build; waiting briefly..."
+            sleep 3
+          fi
+          cat /tmp/sim-preboot.log || true
 
       - name: Join pre-booted simulator & run unit tests
-        timeout-minutes: 10
+        timeout-minutes: 8
         # Ad-hoc signed ("Sign to Run Locally", identity "-"): the
         # simulator Keychain refuses unsigned apps with -34018
         # (errSecMissingEntitlement), which would fail the Keychain
@@ -125,7 +134,37 @@ jobs:
         run: |
           set -euo pipefail
           UDID='${{ steps.sim.outputs.udid }}'
-          xcrun simctl bootstatus "$UDID" -b
+          wait_bootstatus() {
+            local cap="$1"
+            xcrun simctl bootstatus "$UDID" -b &
+            local pid=$!
+            local elapsed=0
+            while kill -0 "$pid" 2>/dev/null; do
+              if [ "$elapsed" -ge "$cap" ]; then
+                echo "bootstatus exceeded ${cap}s; terminating monitor"
+                kill "$pid" 2>/dev/null || true
+                sleep 1
+                kill -9 "$pid" 2>/dev/null || true
+                wait "$pid" 2>/dev/null || true
+                return 124
+              fi
+              sleep 5
+              elapsed=$((elapsed + 5))
+            done
+            wait "$pid"
+          }
+          if ! xcrun simctl list devices available | grep "$UDID" | grep -q "(Booted)"; then
+            if ! wait_bootstatus 90; then
+              if ! xcrun simctl list devices available | grep "$UDID" | grep -q "(Booted)"; then
+                echo "Pre-booted simulator wedged; resetting (shutdown + erase + boot)..."
+                xcrun simctl shutdown "$UDID" || true
+                xcrun simctl erase "$UDID" || true
+                xcrun simctl boot "$UDID" || true
+                wait_bootstatus 120 || true
+              fi
+            fi
+          fi
+          xcrun simctl list devices available | grep "$UDID" || true
           rm -rf .build/TestResults.xcresult
           xcodebuild test-without-building \
             -project ios/WhereverCodeAgent.xcodeproj \
@@ -135,15 +174,21 @@ jobs:
             -derivedDataPath .build/derived \
             -clonedSourcePackagesDirPath .build/SourcePackages \
             -parallel-testing-enabled NO \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 60 \
+            -maximum-test-execution-time-allowance 120 \
             -resultBundlePath .build/TestResults.xcresult \
             -only-testing:WhereverCodeAgentTests \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
             CODE_SIGNING_ALLOWED=YES \
             CODE_SIGN_IDENTITY="-"
 
   package-ipa:
     name: iOS Package Unsigned IPA
     needs: [gate]
-    if: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) || github.event_name == 'workflow_dispatch' }}
+    # TEMP VERIFY: include feat/ci-split-20261209 to prove full release packaging flow green
+    if: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/feat/ci-split-20261209')) || github.event_name == 'workflow_dispatch' }}
     runs-on: macos-15
     timeout-minutes: 20
     steps:
@@ -236,7 +281,8 @@ jobs:
   simulator-capture:
     name: iOS Simulator Smoke Capture (Non-blocking)
     # Independent non-blocking job (must NOT be added to required checks).
-    if: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) || github.event_name == 'workflow_dispatch' }}
+    # TEMP VERIFY: include feat/ci-split-20261209 to prove non-blocking XCUITest smoke green
+    if: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/feat/ci-split-20261209')) || github.event_name == 'workflow_dispatch' }}
     runs-on: macos-15
     timeout-minutes: 20
     steps:
@@ -282,18 +328,15 @@ jobs:
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
           echo "Using simulator $UDID"
 
-      - name: Pre-boot simulator headless in background
+      - name: Pre-boot simulator headless & build for XCUITest launch smoke
         run: |
           set -euo pipefail
           UDID='${{ steps.sim.outputs.udid }}'
           mkdir -p .build/SourcePackages
-          # Headless pre-boot only (never open -a Simulator).
-          nohup xcrun simctl boot "$UDID" >/tmp/sim-capture-preboot.log 2>&1 </dev/null &
-          echo "Dispatched headless simctl boot for $UDID (pid=$!)"
-
-      - name: Build for XCUITest launch smoke
-        run: |
-          set -euo pipefail
+          # Headless pre-boot only (never open -a Simulator), overlapped with compilation in the same step.
+          xcrun simctl boot "$UDID" >/tmp/sim-capture-preboot.log 2>&1 &
+          BOOT_PID=$!
+          echo "Dispatched headless simctl boot for $UDID (pid=$BOOT_PID)"
           xcodebuild build-for-testing \
             -project ios/WhereverCodeAgent.xcodeproj \
             -scheme WhereverCodeAgent \
@@ -302,8 +345,14 @@ jobs:
             -derivedDataPath .build/derived \
             -clonedSourcePackagesDirPath .build/SourcePackages \
             -only-testing:WhereverCodeAgentUITests \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
             CODE_SIGNING_ALLOWED=YES \
             CODE_SIGN_IDENTITY="-"
+          if kill -0 "$BOOT_PID" 2>/dev/null; then
+            sleep 3
+          fi
+          cat /tmp/sim-capture-preboot.log || true
 
       - name: Capture launch smoke via XCUITest (non-blocking)
         timeout-minutes: 5
@@ -311,12 +360,34 @@ jobs:
         run: |
           set -euo pipefail
           UDID='${{ steps.sim.outputs.udid }}'
-          if ! xcrun simctl bootstatus "$UDID" -b; then
-            echo "Pre-booted simulator not ready; resetting simulator state before smoke test..."
-            xcrun simctl shutdown "$UDID" || true
-            xcrun simctl erase "$UDID" || true
-            xcrun simctl boot "$UDID" || true
-            xcrun simctl bootstatus "$UDID" -b
+          wait_bootstatus() {
+            local cap="$1"
+            xcrun simctl bootstatus "$UDID" -b &
+            local pid=$!
+            local elapsed=0
+            while kill -0 "$pid" 2>/dev/null; do
+              if [ "$elapsed" -ge "$cap" ]; then
+                kill "$pid" 2>/dev/null || true
+                sleep 1
+                kill -9 "$pid" 2>/dev/null || true
+                wait "$pid" 2>/dev/null || true
+                return 124
+              fi
+              sleep 5
+              elapsed=$((elapsed + 5))
+            done
+            wait "$pid"
+          }
+          if ! xcrun simctl list devices available | grep "$UDID" | grep -q "(Booted)"; then
+            if ! wait_bootstatus 60; then
+              if ! xcrun simctl list devices available | grep "$UDID" | grep -q "(Booted)"; then
+                echo "Pre-booted simulator not ready; resetting simulator state before smoke test..."
+                xcrun simctl shutdown "$UDID" || true
+                xcrun simctl erase "$UDID" || true
+                xcrun simctl boot "$UDID" || true
+                wait_bootstatus 90 || true
+              fi
+            fi
           fi
           rm -rf .build/SmokeUIResults.xcresult
           xcodebuild test-without-building \
@@ -329,8 +400,13 @@ jobs:
             -parallel-testing-enabled NO \
             -retry-tests-on-failure \
             -test-iterations 2 \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 60 \
+            -maximum-test-execution-time-allowance 90 \
             -resultBundlePath .build/SmokeUIResults.xcresult \
             -only-testing:WhereverCodeAgentUITests/WhereverCodeAgentUITests/testLaunchSmoke \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
             CODE_SIGNING_ALLOWED=YES \
             CODE_SIGN_IDENTITY="-"
 
