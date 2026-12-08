@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// ContextManager: assemble the message list for one brain call,
 /// ported from the Android baseline `brain/ContextManager.kt` on
@@ -58,6 +59,66 @@ public final class ContextManager {
         self.charsPerToken = charsPerToken
     }
 
+    /// Fold old read results in provider context only; full redacted results remain in local history.
+    public static func foldOldReadResults(_ history: [ConversationMessage]) -> [ConversationMessage] {
+        let toolRounds = history.indices.filter { history[$0].role == "assistant" && !history[$0].toolCalls.isEmpty }
+        guard toolRounds.count >= 8 else { return history }
+        return history.enumerated().map { index, message in
+            guard message.role == "tool", message.source.hasPrefix("tool:read_file"), message.content.unicodeScalars.count > oldReadFoldChars,
+                  toolRounds.filter({ $0 > index }).count >= oldReadRounds else { return message }
+            let parsed = (try? JSONSerialization.jsonObject(with: Data(message.content.utf8))) as? [String: Any]
+            let body = parsed?["data"] as? String ?? message.content
+            guard body.unicodeScalars.count > oldReadFoldChars else { return message }
+            let sha = SHA256.hash(data: Data(body.utf8)).map { String(format: "%02x", $0) }.joined()
+            let path = parsed?["path"] as? String ?? "unknown"
+            let explicitRange = body.range(of: #"(?i)(?:line(?:s)?\\s*)?(\\d+)\\s*[-–:]\\s*(\\d+)"#, options: .regularExpression).map { String(body[$0]) }
+            let numberRegex = try? NSRegularExpression(pattern: #"(?m)^\\s*(?:\\[L)?(\\d+)(?:\\])?\\s*[:|]"#)
+            let numberedLines = numberRegex?.matches(in: body, range: NSRange(body.startIndex..., in: body)).compactMap { match -> Int? in
+                guard let range = Range(match.range(at: 1), in: body) else { return nil }
+                return Int(body[range])
+            } ?? []
+            let lineRange = explicitRange ?? (numberedLines.isEmpty ? "unknown" : "\\(numberedLines.first!)-\\(numberedLines.last!)")
+            var folded = message
+            folded.content = "[旧 read_file 结果已折叠；原文保存在本地历史，可按 SHA-256 \\(sha) 回取。path=\\(path); lines=\\(lineRange); chars=\\(body.unicodeScalars.count)] 请求 read_file 时使用该 SHA-256 定位原文，或按 path/行号范围分段重读。"
+            return folded
+        }
+    }
+
+    /// Keep full outputs within a round cap; overflow is represented by stable retrieval metadata.
+    public static func budgetedToolResult(
+        fullText: String, tool: String, body: String, path: String?, summary: String,
+        errorCode: String?, remainingChars: Int
+    ) -> String {
+        guard body.unicodeScalars.count > max(0, remainingChars) else { return fullText }
+        let safeBody = SecretRedactor.redact(body, limit: Int.max)
+        let sha = SHA256.hash(data: Data(safeBody.utf8)).map { String(format: "%02x", $0) }.joined()
+        var metadata: [String: Any] = [
+            "tool": tool, "originalChars": safeBody.unicodeScalars.count, "sha256": sha,
+            "summary": SecretRedactor.redact(summary, limit: 500),
+            "notice": "本轮 App 工具结果预算已满；正文保留在本地历史，可按 SHA-256 \\(sha) 回取，或下一轮按 path/行号分段读取。",
+        ]
+        if let path { metadata["path"] = path }
+        if let errorCode { metadata["errorCode"] = errorCode }
+        guard let data = try? JSONSerialization.data(withJSONObject: metadata),
+              let text = String(data: data, encoding: .utf8) else { return "[工具结果超出本轮预算；SHA-256: \\(sha)]" }
+        return text
+    }
+
+    /// Look up an archived, redacted read result by the SHA-256 of its body.
+    public static func readResultBySHA256(_ history: [ConversationMessage], sha256: String) -> String? {
+        for message in history.reversed() where message.role == "tool" && message.source.hasPrefix("tool:read_file") {
+            let parsed = (try? JSONSerialization.jsonObject(with: Data(message.content.utf8))) as? [String: Any]
+            let body = parsed?["data"] as? String ?? message.content
+            let digest = SHA256.hash(data: Data(body.utf8)).map { String(format: "%02x", $0) }.joined()
+            if digest.caseInsensitiveCompare(sha256) == .orderedSame { return body }
+        }
+        return nil
+    }
+
+    public static let defaultToolResultCharsPerRound = 100_000
+    public static let oldReadFoldChars = 15_000
+    public static let oldReadRounds = 7
+
     /// Conservative character-based estimate. Never provider usage.
     public func estimateTokens(_ text: String) -> Int {
         if text.isEmpty { return 0 }
@@ -108,7 +169,8 @@ public final class ContextManager {
             systemMessages.append(ChatMessage(role: "system", content: "可用工具：\n\(toolText)"))
         }
 
-        var roundMessages: [ChatMessage] = history
+        let foldedHistory = Self.foldOldReadResults(history)
+        var roundMessages: [ChatMessage] = foldedHistory
             .filter { $0.role != "system" }
             .map {
                 ChatMessage(
