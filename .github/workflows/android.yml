@@ -161,28 +161,6 @@ jobs:
                   print(f"::error::{e}")
           sys.exit(rc)
           PYEOF
-      - name: Print Gradle profile summary
-        if: always()
-        run: |
-          python3 - << 'PYEOF'
-          import glob, os, re
-          files = sorted(glob.glob("android/build/reports/profile/profile-*.html"))
-          if not files:
-              print("No gradle profile report found.")
-          else:
-              html = open(files[-1], encoding="utf-8", errors="ignore").read()
-              lines = [f"### Gradle Profile Summary (`{os.path.basename(files[-1])}`)", ""]
-              rows = re.findall(r"<tr>\s*<td[^>]*>(.*?)</td>\s*<td[^>]*class=\"numeric\">(.*?)</td>", html, re.S)
-              for name, dur in rows[:30]:
-                  clean = re.sub(r"<[^>]+>", "", name).strip()
-                  lines.append(f"- `{dur.strip():>8s}` {clean}")
-              text = "\n".join(lines)
-              print(text)
-              summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-              if summary_path:
-                  with open(summary_path, "a", encoding="utf-8") as sf:
-                      sf.write(text + "\n")
-          PYEOF
       - name: Upload unit test reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4

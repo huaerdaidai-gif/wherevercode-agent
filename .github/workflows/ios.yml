@@ -4,9 +4,9 @@
 #   - Always triggers without top-level `paths:` so required checks never stall pending.
 #   - `changes`: detects iOS-relevant diffs on ubuntu-latest.
 #   - `contract-checks`: runs Python 70-screen & E2E wiring verification on ubuntu-latest (no macOS minutes).
-#   - `spm-tests`: runs 20 pure-logic Swift test files via `swift test` on macOS without booting a simulator.
+#   - `spm-tests`: runs 18 pure-logic Swift test files via `swift test` on macOS without booting a simulator.
 #   - `gate-run`: slimmed Xcode build-for-testing (dwarf, no index store, skip plugin/macro validation) overlapped
-#     with background simulator selection + headless boot, then runs only the 17 UIKit/Keychain/AppState test files.
+#     with background simulator selection + headless boot, then runs only the 19 UIKit/Keychain/AppState test files.
 #   - `gate` ("iOS Gate (Build & Unit Tests)"): summary job for branch protection.
 #   - Target runtime: 4-8 min (20-min hard cap preserved; macOS runner queue excluded).
 #
