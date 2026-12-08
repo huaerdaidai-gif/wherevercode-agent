@@ -370,6 +370,38 @@ final class SupervisorDecisionTests: XCTestCase {
         XCTAssertEqual(submitCall?.1["execution_nonce"] as? String, "nonce-xyz")
     }
 
+    func testReviewVerdictInputValidationAndUnavailableDiff() throws {
+        XCTAssertThrowsError(try SupervisorReviewVerdictInput.validateSummary("   \n  "))
+        let approveArgs = try SupervisorReviewVerdictInput.buildSubmitVerdictArgs(
+            reviewTaskID: "r-ok",
+            verdict: .approve,
+            rawSummary: "  LGTM，双端对齐  "
+        )
+        XCTAssertEqual(approveArgs["task_id"] as? String, "r-ok")
+        XCTAssertEqual(approveArgs["verdict"] as? String, "approve")
+        XCTAssertEqual(approveArgs["summary"] as? String, "LGTM，双端对齐")
+
+        let reworkArgs = try SupervisorReviewVerdictInput.buildRequestReworkArgs(
+            taskID: "t-rework",
+            rawReason: "请补全空态提示",
+            expectedVersion: 5
+        )
+        XCTAssertEqual(reworkArgs["task_id"] as? String, "t-rework")
+        XCTAssertEqual(reworkArgs["reason"] as? String, "请补全空态提示")
+        XCTAssertEqual(reworkArgs["expected_version"] as? Int, 5)
+
+        let emptyDiff = try SupervisorTaskDiff.parse(fallbackTaskID: "t-empty", dict: [
+            "ok": true,
+            "task_id": "t-empty",
+            "source": "unavailable",
+            "fallback_reason": "平台未存本地 Patch",
+            "files": [],
+        ])
+        XCTAssertEqual(emptyDiff.source, .unavailable)
+        XCTAssertEqual(emptyDiff.files.count, 0)
+        XCTAssertFalse(emptyDiff.truncated)
+    }
+
     private static func envelope(json: [String: Any]) -> Data {
         let textData = try! JSONSerialization.data(withJSONObject: json)
         let text = String(data: textData, encoding: .utf8)!
