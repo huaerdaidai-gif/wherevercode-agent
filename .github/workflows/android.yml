@@ -92,17 +92,62 @@ jobs:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - name: Run JVM unit tests & assembleDebug
         run: |
-          set -o pipefail
-          t0=$(date +%s)
-          rc=0
-          gradle -p android :app:testDebugUnitTest :app:assembleDebug --build-cache --parallel --stacktrace 2>&1 | tee /tmp/gradle-gate.log || rc=$?
-          echo "::notice::Android gradle gate finished (rc=$rc) in $(( $(date +%s) - t0 ))s"
-          if [ "$rc" -ne 0 ]; then
-            grep -E '(^e:|FAILURE:|What went wrong:|> |Caused by:|Configuration cache)' /tmp/gradle-gate.log | head -n 15 | while IFS= read -r line; do
-              echo "::error::$line"
-            done
-          fi
-          exit "$rc"
+          python3 - << 'PYEOF'
+          import os, re, subprocess, sys, time
+
+          commit_time = subprocess.check_output(
+              ["git", "show", "-s", "--format=%cI", "HEAD"], text=True
+          ).strip() or "1970-01-01T00:00:00Z"
+
+          cmd = [
+              "gradle", "-p", "android",
+              ":app:testDebugUnitTest", ":app:assembleDebug",
+              f"-PciBuildTimeUtc={commit_time}",
+              "--build-cache", "--parallel", "--console=plain", "--stacktrace",
+          ]
+          t0 = time.monotonic()
+          proc = subprocess.Popen(
+              cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+              text=True, bufsize=1, errors="replace",
+          )
+          task_start = {}
+          task_dur = {}
+          cur_task = None
+          cur_t = t0
+          errors = []
+          with open("/tmp/gradle-gate.log", "w", encoding="utf-8") as logf:
+              for line in proc.stdout:
+                  sys.stdout.write(line)
+                  logf.write(line)
+                  now = time.monotonic()
+                  m = re.match(r"^> Task (\S+)(.*)", line)
+                  if m:
+                      if cur_task is not None:
+                          task_dur[cur_task] = task_dur.get(cur_task, 0.0) + (now - cur_t)
+                      cur_task = m.group(1) + m.group(2).strip()
+                      cur_t = now
+                  if re.search(r"(^e:|FAILURE:|What went wrong:|Caused by:|Configuration cache)", line):
+                      if len(errors) < 15:
+                          errors.append(line.strip())
+          rc = proc.wait()
+          now = time.monotonic()
+          if cur_task is not None:
+              task_dur[cur_task] = task_dur.get(cur_task, 0.0) + (now - cur_t)
+          total = int(now - t0)
+          print(f"::notice::Android gradle gate finished (rc={rc}) in {total}s")
+          top = sorted(task_dur.items(), key=lambda x: -x[1])[:12]
+          if top:
+              summary = "; ".join(f"{k}={v:.1f}s" for k, v in top)
+              print(f"::notice::Gradle top tasks: {summary}")
+              sp = os.environ.get("GITHUB_STEP_SUMMARY")
+              if sp:
+                  with open(sp, "a", encoding="utf-8") as sf:
+                      sf.write("### Gradle Top Tasks\n" + "\n".join(f"- `{v:6.1f}s` {k}" for k, v in top) + "\n")
+          if rc != 0:
+              for e in errors:
+                  print(f"::error::{e}")
+          sys.exit(rc)
+          PYEOF
       - name: Print Gradle profile summary
         if: always()
         run: |

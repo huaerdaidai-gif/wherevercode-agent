@@ -207,6 +207,7 @@ jobs:
           # Ad-hoc signed ("Sign to Run Locally", identity "-"): the simulator Keychain
           # refuses CODE_SIGNING_ALLOWED=NO apps with -34018 (errSecMissingEntitlement),
           # which would fail SettingsKeychainTests.
+          set +e
           xcodebuild build-for-testing \
             -project ios/WhereverCodeAgent.xcodeproj \
             -scheme WhereverCodeAgent \
@@ -224,8 +225,20 @@ jobs:
             COMPILER_INDEX_STORE_ENABLE=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=YES \
-            CODE_SIGN_IDENTITY="-"
-          echo "::notice::xcodebuild build-for-testing finished in $(( $(date +%s) - t_build ))s (dd-cache-hit=${{ steps.dd-cache.outputs.cache-hit }})"
+            CODE_SIGN_IDENTITY="-" 2>&1 | tee /tmp/xcode-build.log
+          build_rc=${PIPESTATUS[0]}
+          set -e
+          echo "::notice::xcodebuild build-for-testing finished (rc=$build_rc) in $(( $(date +%s) - t_build ))s (dd-cache-hit=${{ steps.dd-cache.outputs.cache-hit }})"
+          TIMING_LINE="$(awk '/Build Timing Summary/{flag=1; next} flag && NF{print}' /tmp/xcode-build.log | head -n 12 | tr '\n' ';' | sed 's/;*$//')"
+          if [ -n "$TIMING_LINE" ]; then
+            echo "::notice::Xcode Build Timing Summary: $TIMING_LINE"
+          fi
+          if [ "$build_rc" -ne 0 ]; then
+            grep -E '(: error:|fatal error:|\*\* TEST BUILD FAILED \*\*)' /tmp/xcode-build.log | head -n 12 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit "$build_rc"
+          fi
           du -sh .build/derived/Build/Intermediates.noindex .build/derived/ModuleCache.noindex 2>/dev/null || true
 
           if kill -0 "$BOOT_PID" 2>/dev/null; then
@@ -329,6 +342,7 @@ jobs:
             if [ "$size" -gt "$shown" ]; then
               tail -c +$((shown + 1)) "$logf"
             fi
+            cp "$logf" /tmp/ios-sim-test.log 2>/dev/null || true
             rm -f "$logf"
             return "$rc"
           }
@@ -406,6 +420,11 @@ jobs:
             run_unit_tests || rc=$?
           fi
           echo "::notice::Simulator unit tests finished with rc=$rc in $(( $(date +%s) - t_test ))s"
+          if [ "$rc" -ne 0 ] && [ -f /tmp/ios-sim-test.log ]; then
+            grep -E "(Test Case .* failed|failed \([0-9]|error:|Fatal error|Restarting after|Signal|CRASH|Testing failed|\*\* TEST EXECUTE FAILED \*\*)" /tmp/ios-sim-test.log | head -n 15 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+          fi
           exit "$rc"
 
   gate:

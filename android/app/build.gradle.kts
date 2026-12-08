@@ -25,7 +25,10 @@ val commitSha: String = try {
 } catch (_: Exception) {
     "unknown"
 }
-val buildTimeUtc: String = Instant.now().toString()
+val buildTimeUtc: String = providers.gradleProperty("ciBuildTimeUtc")
+    .orElse(providers.environmentVariable("CI_BUILD_TIME_UTC"))
+    .orNull?.trim()?.takeIf { it.isNotEmpty() }
+    ?: Instant.now().toString()
 fun releaseConfigValue(property: String, environment: String): String =
     providers.gradleProperty(property).orElse(providers.environmentVariable(environment)).getOrElse("")
 fun buildConfigString(value: String): String =
