@@ -115,4 +115,60 @@ class ContextManagerTest {
         )
         assertEquals(withoutImages.estimatedTokens + 2 * 1000, assembled.estimatedTokens)
     }
+
+    private fun longReadHistory(roundCount: Int = 8): List<Message> {
+        val body = "line 1\n" + "x".repeat(15_100)
+        val toolJson = org.json.JSONObject().put("tool", "read_file").put("ok", true)
+            .put("path", "src/Example.kt").put("data", body).toString()
+        val result = mutableListOf<Message>()
+        repeat(roundCount) { index ->
+            result += Message(
+                id = "assistant-$index", conversationId = "conv-1", role = "assistant",
+                content = "", source = "test", createdAtEpochSeconds = index.toLong(),
+                toolCalls = listOf(ChatToolCall("call-$index", "read_file", "{}")),
+            )
+            if (index == 0) result += Message(
+                id = "read-result", conversationId = "conv-1", role = "tool",
+                content = toolJson, source = "tool:read_file", createdAtEpochSeconds = index.toLong(),
+                toolCallId = "call-0",
+            )
+        }
+        return result
+    }
+
+    @Test
+    fun `tool output budget returns compact SHA metadata and preserves small legacy result`() {
+        val manager = ContextManager()
+        val full = "{\"data\":\"" + "payload".repeat(100) + "\"}"
+        val overflow = manager.budgetedToolResult(full, "read_file", "payload".repeat(100), "a.kt", "read", null, 20)
+        val meta = org.json.JSONObject(overflow)
+        assertTrue(meta.has("sha256"))
+        assertTrue(meta.getString("notice").contains("SHA-256"))
+        assertEquals(700, meta.getInt("originalChars"))
+        assertEquals(full, manager.budgetedToolResult(full, "read_file", "data", null, "", null, 1000))
+    }
+
+    @Test
+    fun `old large read folds after seven later rounds and remains retrievable by SHA`() {
+        val manager = ContextManager()
+        val history = longReadHistory()
+        val folded = manager.foldOldReadResults(history)
+        val result = folded.first { it.id == "read-result" }
+        assertTrue(result.content.contains("SHA-256"))
+        assertTrue(result.content.contains("src/Example.kt"))
+        val body = org.json.JSONObject(history.first { it.id == "read-result" }.content).getString("data")
+        val sha = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(body.toByteArray()).joinToString("") { "%02x".format(it) }
+        assertEquals(body, manager.readResultBySha256(history, sha))
+    }
+
+    @Test
+    fun `read fold leaves recent or short legacy history untouched`() {
+        val manager = ContextManager()
+        assertEquals(longReadHistory(7), manager.foldOldReadResults(longReadHistory(7)))
+        val short = longReadHistory().map { message ->
+            if (message.id == "read-result") message.copy(content = "{\"data\":\"short\"}") else message
+        }
+        assertEquals("{\"data\":\"short\"}", manager.foldOldReadResults(short).first { it.id == "read-result" }.content)
+    }
 }
