@@ -400,6 +400,7 @@ final class SupervisorDecisionTests: XCTestCase {
         XCTAssertEqual(emptyDiff.source, .unavailable)
         XCTAssertEqual(emptyDiff.files.count, 0)
         XCTAssertFalse(emptyDiff.truncated)
+        XCTAssertEqual(emptyDiff.fallbackReason, "平台未存本地 Patch")
     }
 
     private static func envelope(json: [String: Any]) -> Data {

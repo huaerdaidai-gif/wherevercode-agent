@@ -370,6 +370,53 @@ class SupervisorDecisionTest {
         assertEquals("nonce-xyz", submitCall.second.getString("execution_nonce"))
     }
 
+    @Test
+    fun reviewVerdictInputValidationAndUnavailableDiff() {
+        var threw = false
+        try {
+            SupervisorReviewVerdictInput.validateSummary("   \n  ")
+        } catch (_: IllegalArgumentException) {
+            threw = true
+        }
+        assertTrue(threw)
+
+        val approveArgs = SupervisorReviewVerdictInput.buildSubmitVerdictArgs(
+            reviewTaskId = "r-ok",
+            verdict = SupervisorReviewVerdict.APPROVE,
+            rawSummary = "  LGTM，双端对齐  ",
+        )
+        assertEquals("r-ok", approveArgs.getString("task_id"))
+        assertEquals("approve", approveArgs.getString("verdict"))
+        assertEquals("LGTM，双端对齐", approveArgs.getString("summary"))
+
+        val reworkArgs = SupervisorReviewVerdictInput.buildRequestReworkArgs(
+            taskId = "t-rework",
+            rawReason = "请补全空态提示",
+            expectedVersion = 5,
+        )
+        assertEquals("t-rework", reworkArgs.getString("task_id"))
+        assertEquals("请补全空态提示", reworkArgs.getString("reason"))
+        assertEquals(5, reworkArgs.getInt("expected_version"))
+
+        val emptyDiff = SupervisorTaskDiffJson.parse(
+            fallbackTaskId = "t-empty",
+            root = JSONObject(
+                """
+                {
+                  "ok": true,
+                  "task_id": "t-empty",
+                  "source": "unavailable",
+                  "fallback_reason": "平台未存本地 Patch",
+                  "files": []
+                }
+                """.trimIndent(),
+            ),
+        )
+        assertEquals(SupervisorDiffSource.UNAVAILABLE, emptyDiff.source)
+        assertEquals(0, emptyDiff.files.size)
+        assertFalse(emptyDiff.truncated)
+    }
+
     private fun wrapMcpOk(payload: JSONObject): String {
         val text = payload.toString()
         return JSONObject()
