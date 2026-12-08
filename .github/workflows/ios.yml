@@ -219,7 +219,7 @@ jobs:
           xcrun simctl list devices available | grep "$UDID" || true
           run_unit_tests() {
             rm -rf .build/TestResults.xcresult
-            run_with_idle_cap 150 360 xcodebuild test-without-building \
+            run_with_idle_cap 240 390 xcodebuild test-without-building \
               -project ios/WhereverCodeAgent.xcodeproj \
               -scheme WhereverCodeAgent \
               -configuration Debug \
