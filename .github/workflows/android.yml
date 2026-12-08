@@ -83,7 +83,15 @@ jobs:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - name: Run JVM unit tests & assembleDebug
         run: |
-          gradle -p android :app:testDebugUnitTest :app:assembleDebug --build-cache --parallel --profile --stacktrace
+          set -o pipefail
+          rc=0
+          gradle -p android :app:testDebugUnitTest :app:assembleDebug --build-cache --parallel --profile --stacktrace 2>&1 | tee /tmp/gradle-gate.log || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            grep -E '(^e:|FAILURE:|What went wrong:|> |Caused by:|Configuration cache)' /tmp/gradle-gate.log | head -n 15 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+          fi
+          exit "$rc"
       - name: Print Gradle profile summary
         if: always()
         run: |

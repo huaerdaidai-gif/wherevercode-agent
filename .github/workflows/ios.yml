@@ -111,10 +111,17 @@ jobs:
 
       - name: Run pure-logic swift test (20 test files, no simulator)
         run: |
-          set -euo pipefail
+          set -o pipefail
           t0=$(date +%s)
-          swift test --package-path ios --parallel
-          echo "Pure-logic SPM swift test finished in $(( $(date +%s) - t0 ))s"
+          rc=0
+          swift test --package-path ios --parallel 2>&1 | tee /tmp/spm-test.log || rc=$?
+          echo "Pure-logic SPM swift test finished (rc=$rc) in $(( $(date +%s) - t0 ))s"
+          if [ "$rc" -ne 0 ]; then
+            grep -iE '(error:|failed)' /tmp/spm-test.log | head -n 15 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+          fi
+          exit "$rc"
 
   gate-run:
     name: iOS Xcode Build & Simulator Tests

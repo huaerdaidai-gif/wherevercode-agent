@@ -185,8 +185,8 @@ android {
             // makes AGP package the app resources for unit tests.
             isIncludeAndroidResources = true
             all {
-                it.maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
-                it.forkEvery = 100
+                maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
+                forkEvery = 100
             }
         }
     }
