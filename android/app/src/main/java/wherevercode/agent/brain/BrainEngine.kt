@@ -209,6 +209,8 @@ class BrainEngine(
      * 开关开了才用。默认走 Bing 网页搜索（无 Key），测试可注入假实现。
      */
     private val webSearch: WebSearchClient = WebSearchClient(),
+    /** Configurable App-internal tool-result character cap per model round. */
+    private val maxToolResultCharsPerRound: Int = ContextManager.DEFAULT_TOOL_RESULT_CHARS_PER_ROUND,
 ) {
     /**
      * One user turn. Returns a cold Flow of BrainEvents (text deltas,
@@ -667,6 +669,7 @@ class BrainEngine(
          * [appendAssistantToolCalls] 在整轮执行前一次性追加。
          * 返回 true = 回填后护栏 3 触发，本轮必须停。
          */
+        var toolResultCharsThisRound = 0
         suspend fun appendFeedback(
             call: BrainEvent.ToolCall,
             outcome: ToolOutcome,
@@ -703,7 +706,19 @@ class BrainEngine(
             if (outcome.path != null) toolJson.put("path", outcome.path)
             if (outcome.workspaceLabel != null) toolJson.put("workspace", outcome.workspaceLabel)
             if (outcome.host != null) toolJson.put("host", outcome.host)
-            val toolText = toolJson.toString()
+            val archivedToolText = toolJson.toString()
+            val remainingChars = (maxToolResultCharsPerRound - toolResultCharsThisRound).coerceAtLeast(0)
+            val body = runCatching { JSONObject(SecretRedactor.redact(archivedToolText, Int.MAX_VALUE)).optString("data") }
+                .getOrNull()?.takeIf { it.isNotEmpty() } ?: outcome.summary
+            val toolText = contextManager.budgetedToolResult(
+                archivedToolText, call.name, body, outcome.path, outcome.summary,
+                outcome.errorCode, remainingChars,
+            )
+            toolResultCharsThisRound += if (body.codePointCount(0, body.length) <= remainingChars) {
+                body.codePointCount(0, body.length)
+            } else {
+                remainingChars
+            }
             messages += ChatMessage(
                 role = "tool",
                 content = toolText,
@@ -715,7 +730,7 @@ class BrainEngine(
                     id = newId(),
                     conversationId = conversation.id,
                     role = "tool",
-                    content = SecretRedactor.redact(toolText, 2000),
+                    content = SecretRedactor.redact(archivedToolText, Int.MAX_VALUE),
                     source = "tool:${call.name}",
                     createdAtEpochSeconds = nowSeconds(),
                     toolCallId = call.id,
@@ -764,6 +779,7 @@ class BrainEngine(
         }
 
         outer@ while (!finished) {
+            toolResultCharsThisRound = 0
             // P1 §8 #11：工具结果丢失守卫——上一轮有 ToolCall，但本轮请求里
             // 缺对应的 tool 消息时，不得继续执行新调用，直接停（不得让模型
             // 在没有结果的情况下编造“已读取…”的文字）。

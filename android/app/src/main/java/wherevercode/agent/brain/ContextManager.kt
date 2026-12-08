@@ -1,5 +1,8 @@
 package wherevercode.agent.brain
 
+import java.security.MessageDigest
+import wherevercode.agent.core.security.SecretRedactor
+
 /**
  * ContextManager: assemble the message list for one brain call (stage 2).
  *
@@ -41,7 +44,57 @@ class ContextManager(
          * BrainEvent.Usage（厂商返回的数字），估算永不对外宣称用量。
          */
         const val ESTIMATED_TOKENS_PER_IMAGE: Int = 1000
+        const val DEFAULT_TOOL_RESULT_CHARS_PER_ROUND = 100_000
+        const val OLD_READ_FOLD_CHARS = 15_000
+        const val OLD_READ_ROUNDS = 7
     }
+
+    /** Replace read results older than seven tool rounds only in model context. Full, redacted text remains in local history for SHA lookup. */
+    fun foldOldReadResults(history: List<Message>): List<Message> {
+        val toolRounds = history.indices.filter { i -> history[i].role == "assistant" && history[i].toolCalls.isNotEmpty() }
+        if (toolRounds.size < 8) return history
+        return history.mapIndexed { index, message ->
+            if (message.role != "tool" || !message.source.startsWith("tool:read_file") || charCount(message.content) <= OLD_READ_FOLD_CHARS) return@mapIndexed message
+            val laterRounds = toolRounds.count { it > index }
+            if (laterRounds < OLD_READ_ROUNDS) return@mapIndexed message
+            val parsed = runCatching { org.json.JSONObject(message.content) }.getOrNull()
+            val body = parsed?.optString("data")?.takeIf { it.isNotEmpty() } ?: message.content
+            if (charCount(body) <= OLD_READ_FOLD_CHARS) return@mapIndexed message
+            val sha = sha256(body)
+            val path = parsed?.optString("path")?.takeIf { !it.isNullOrBlank() && it != "null" } ?: "unknown"
+            val explicitRange = Regex("""(?i)(?:line(?:s)?\\s*)?(\\d+)\\s*[-–:]\\s*(\\d+)""").find(body)?.let { "${it.groupValues[1]}-${it.groupValues[2]}" }
+            val numberedLines = Regex("""(?m)^\\s*(?:\\[L)?(\\d+)(?:\\])?\\s*[:|]""").findAll(body).mapNotNull { it.groupValues[1].toIntOrNull() }.toList()
+            val lineRange = explicitRange ?: if (numberedLines.isNotEmpty()) "${numberedLines.first()}-${numberedLines.last()}" else "unknown"
+            message.copy(content = "[旧 read_file 结果已折叠；原文保存在本地历史，可按 SHA-256 $sha 回取。path=$path; lines=$lineRange; chars=${charCount(body)}] 请求 read_file 时使用该 SHA-256 定位原文，或按 path/行号范围分段重读。")
+        }
+    }
+
+    /** Keep full outputs within a round cap; overflow is represented by stable retrieval metadata. */
+    fun budgetedToolResult(fullText: String, tool: String, body: String, path: String?, summary: String, errorCode: String?, remainingChars: Int): String {
+        if (charCount(body) <= remainingChars.coerceAtLeast(0)) return fullText
+        val safeBody = SecretRedactor.redact(body, Int.MAX_VALUE)
+        val sha = sha256(safeBody)
+        val metadata = org.json.JSONObject()
+            .put("tool", tool).put("originalChars", charCount(safeBody)).put("sha256", sha)
+            .put("summary", SecretRedactor.redact(summary, 500))
+            .put("notice", "本轮 App 工具结果预算已满；正文保留在本地历史，可按 SHA-256 $sha 回取，或下一轮按 path/行号分段读取。")
+        if (path != null) metadata.put("path", path)
+        if (errorCode != null) metadata.put("errorCode", errorCode)
+        return metadata.toString()
+    }
+
+    /** Resolve an exact archived result by SHA-256 without adding a tool or changing storage. */
+    fun readResultBySha256(history: List<Message>, expectedSha256: String): String? = history.asReversed().firstNotNullOfOrNull { message ->
+        if (message.role != "tool" || !message.source.startsWith("tool:read_file")) return@firstNotNullOfOrNull null
+        val parsed = runCatching { org.json.JSONObject(message.content) }.getOrNull()
+        val body = parsed?.optString("data")?.takeIf { it.isNotEmpty() } ?: message.content
+        body.takeIf { sha256(body).equals(expectedSha256, ignoreCase = true) }
+    }
+
+    private fun charCount(value: String): Int = value.codePointCount(0, value.length)
+
+    private fun sha256(value: String): String = MessageDigest.getInstance("SHA-256")
+        .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
     /** Conservative character-based estimate. Never provider usage. */
     fun estimateTokens(text: String): Int {
@@ -95,7 +148,8 @@ class ContextManager(
             systemMessages += ChatMessage(role = "system", content = "可用工具：\n$toolText")
         }
 
-        var roundMessages: List<ChatMessage> = history
+        val foldedHistory = foldOldReadResults(history)
+        var roundMessages: List<ChatMessage> = foldedHistory
             .filter { it.role != "system" }
             .map {
                 ChatMessage(

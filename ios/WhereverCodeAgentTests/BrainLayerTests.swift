@@ -1,4 +1,5 @@
 import XCTest
+import CryptoKit
 @testable import WhereverCodeAgent
 
 /// B-group brain layer tests: config validation + persistence,
@@ -777,5 +778,55 @@ final class BrainLayerTests: XCTestCase {
         XCTAssertTrue(BrainEngine.looksActionOriented("读一下这个文件"))
         XCTAssertTrue(BrainEngine.looksActionOriented("please run the tests"))
         XCTAssertTrue(BrainEngine.looksActionOriented("派给 Codex 做"))
+    }
+
+    private func longReadHistory(roundCount: Int = 8) -> [ConversationMessage] {
+        let body = "line 1\n" + String(repeating: "x", count: 15_100)
+        let data = try! JSONSerialization.data(withJSONObject: ["tool": "read_file", "ok": true, "path": "src/Example.swift", "data": body])
+        let toolJson = String(data: data, encoding: .utf8)!
+        var history: [ConversationMessage] = []
+        for index in 0..<roundCount {
+            history.append(ConversationMessage(
+                id: "assistant-\(index)", conversationId: "conv", role: "assistant", content: "", source: "test",
+                createdAtEpochSeconds: Int64(index), toolCalls: [ChatToolCall(id: "call-\(index)", name: "read_file", argumentsJson: "{}")]))
+            if index == 0 {
+                history.append(ConversationMessage(id: "read-result", conversationId: "conv", role: "tool", content: toolJson,
+                    source: "tool:read_file", createdAtEpochSeconds: Int64(index), toolCallId: "call-0"))
+            }
+        }
+        return history
+    }
+
+    func testAppToolResultBudgetAndLegacyPayload() throws {
+        let full = "{\"data\":\"" + String(repeating: "payload", count: 100) + "\"}"
+        let overflow = ContextManager.budgetedToolResult(fullText: full, tool: "read_file", body: String(repeating: "payload", count: 100),
+            path: "a.swift", summary: "read", errorCode: nil, remainingChars: 20)
+        let metadata = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(overflow.utf8)) as? [String: Any])
+        XCTAssertNotNil(metadata["sha256"])
+        XCTAssertTrue((metadata["notice"] as? String)?.contains("SHA-256") == true)
+        XCTAssertEqual(metadata["originalChars"] as? Int, 700)
+        XCTAssertEqual(ContextManager.budgetedToolResult(fullText: full, tool: "read_file", body: "data", path: nil,
+            summary: "", errorCode: nil, remainingChars: 1000), full)
+    }
+
+    func testOldReadFoldThresholdAndSHARecovery() throws {
+        let history = longReadHistory()
+        let folded = ContextManager.foldOldReadResults(history)
+        let placeholder = try XCTUnwrap(folded.first(where: { $0.id == "read-result" }))
+        XCTAssertTrue(placeholder.content.contains("SHA-256"))
+        XCTAssertTrue(placeholder.content.contains("src/Example.swift"))
+        let original = try XCTUnwrap(history.first(where: { $0.id == "read-result" }))
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(original.content.utf8)) as? [String: Any])
+        let body = try XCTUnwrap(object["data"] as? String)
+        let sha = SHA256.hash(data: Data(body.utf8)).map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(ContextManager.readResultBySHA256(history, sha256: sha), body)
+        XCTAssertEqual(ContextManager.foldOldReadResults(longReadHistory(roundCount: 7)).first(where: { $0.id == "read-result" })?.content, original.content)
+    }
+
+    func testShortOldReadAndLegacyMessagesAreNotFolded() throws {
+        var history = longReadHistory()
+        let index = try XCTUnwrap(history.firstIndex(where: { $0.id == "read-result" }))
+        history[index].content = "{\"data\":\"short\"}"
+        XCTAssertEqual(ContextManager.foldOldReadResults(history)[index].content, history[index].content)
     }
 }
