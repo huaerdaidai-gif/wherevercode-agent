@@ -39,6 +39,19 @@ final class WhereverCodeAgentUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    /// Minimal launch smoke test for CI startup verification:
+    /// launches the app, waits up to 15s for the fixed home screen input
+    /// element (`chat.input`), and attaches a screenshot.
+    func testLaunchSmoke() {
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(
+            app.descendants(matching: .any)["chat.input"].waitForExistence(timeout: 15),
+            "First-screen chat.input must appear within 15s"
+        )
+        snap(app, "ui-smoke-home")
+    }
+
     func testTabNavigationAndRealErrorStates() {
         let app = XCUIApplication()
         app.launch()
