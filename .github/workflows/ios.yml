@@ -210,10 +210,12 @@ jobs:
           }
           # Always join via bootstatus -b (returns immediately when already ready;
           # simctl list "(Booted)" alone can be true before SpringBoard/testmanagerd is ready).
+          t_boot=$(date +%s)
           if ! wait_bootstatus 90; then
             echo "Pre-booted simulator did not reach bootstatus ready within 90s; resetting..."
             reset_simulator
           fi
+          echo "Simulator ready in $(( $(date +%s) - t_boot ))s"
           xcrun simctl list devices available | grep "$UDID" || true
           run_unit_tests() {
             rm -rf .build/TestResults.xcresult
@@ -235,6 +237,7 @@ jobs:
               CODE_SIGNING_ALLOWED=YES \
               CODE_SIGN_IDENTITY="-"
           }
+          t_test=$(date +%s)
           rc=0
           run_unit_tests || rc=$?
           if [ "$rc" -eq 124 ]; then
@@ -243,6 +246,7 @@ jobs:
             rc=0
             run_unit_tests || rc=$?
           fi
+          echo "Unit tests finished with rc=$rc in $(( $(date +%s) - t_test ))s"
           exit "$rc"
 
   package-ipa:
