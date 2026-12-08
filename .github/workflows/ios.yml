@@ -249,6 +249,14 @@ jobs:
           if-no-files-found: error
 
       - name: Test navigation on iOS Simulator
+        # Fail fast on a sick simulator host (2026-12-08, runs
+        # 48043696452/48047161988): launch capture wedged at simctl
+        # install (exit 124 by design), then the test steps still ran
+        # against the wedged simulator with no timeout and hung to
+        # the 20-min hard line. Default success() gating skips tests
+        # when launch already failed; the timeout caps a test-step
+        # wedge when launch succeeded.
+        timeout-minutes: 10
         run: |
           set -euo pipefail
           xcodebuild test \
@@ -264,7 +272,7 @@ jobs:
             CODE_SIGN_IDENTITY="-"
 
       - name: Test on iOS Simulator
-        if: ${{ !cancelled() }}
+        timeout-minutes: 12
         # Ad-hoc signed ("Sign to Run Locally", identity "-"): the
         # simulator Keychain refuses unsigned apps with -34018
         # (errSecMissingEntitlement), which would fail the Keychain
