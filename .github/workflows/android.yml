@@ -68,8 +68,7 @@ jobs:
   package-apk:
     name: Android Package APKs
     needs: [gate]
-    # TEMP VERIFY: include feat/ci-split-20261209 to prove packaging + non-blocking sleep timeout
-    if: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/feat/ci-split-20261209')) || github.event_name == 'workflow_dispatch' }}
+    if: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -108,8 +107,7 @@ jobs:
   emulator-capture:
     name: Android Emulator Smoke Capture (Non-blocking)
     # Independent non-blocking job (must NOT be added to required checks).
-    # TEMP VERIFY: include feat/ci-split-20261209 to prove 5m timeout + continue-on-error
-    if: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/feat/ci-split-20261209')) || github.event_name == 'workflow_dispatch' }}
+    if: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
