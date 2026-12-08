@@ -418,6 +418,13 @@ final class SupervisorDecisionTests: XCTestCase {
         XCTAssertEqual(binaryDiff.files.count, 1)
         XCTAssertTrue(binaryDiff.files[0].binaryOrOmitted)
         XCTAssertTrue(binaryDiff.files[0].parsedLines.isEmpty)
+
+        XCTAssertThrowsError(try SupervisorTaskDiff.parse(fallbackTaskID: "t-denied", dict: [
+            "ok": false,
+            "error": "权限不足：仅审查方或协调者可查看 diff",
+        ])) { error in
+            XCTAssertEqual(error.localizedDescription, "权限不足：仅审查方或协调者可查看 diff")
+        }
     }
 
     private static func envelope(json: [String: Any]) -> Data {
