@@ -71,8 +71,8 @@ public final class ContextManager {
             guard body.unicodeScalars.count > oldReadFoldChars else { return message }
             let sha = SHA256.hash(data: Data(body.utf8)).map { String(format: "%02x", $0) }.joined()
             let path = parsed?["path"] as? String ?? "unknown"
-            let explicitRange = body.range(of: #"(?i)(?:line(?:s)?\\s*)?(\\d+)\\s*[-–:]\\s*(\\d+)"#, options: .regularExpression).map { String(body[$0]) }
-            let numberRegex = try? NSRegularExpression(pattern: #"(?m)^\\s*(?:\\[L)?(\\d+)(?:\\])?\\s*[:|]"#)
+            let explicitRange = body.range(of: #"(?i)(?:line(?:s)?\s*)?(\d+)\s*[-–:]\s*(\d+)"#, options: .regularExpression).map { String(body[$0]) }
+            let numberRegex = try? NSRegularExpression(pattern: #"(?m)^\s*(?:\[L)?(\d+)(?:\])?\s*[:|]"#)
             let numberedLines = numberRegex?.matches(in: body, range: NSRange(body.startIndex..., in: body)).compactMap { match -> Int? in
                 guard let range = Range(match.range(at: 1), in: body) else { return nil }
                 return Int(body[range])
