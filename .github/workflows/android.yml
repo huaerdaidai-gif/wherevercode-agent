@@ -68,7 +68,8 @@ jobs:
   package-apk:
     name: Android Package APKs
     needs: [gate]
-    if: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) || github.event_name == 'workflow_dispatch' }}
+    # TEMP VERIFY: include feat/ci-split-20261209 to prove packaging + non-blocking sleep timeout
+    if: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/feat/ci-split-20261209')) || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -102,7 +103,8 @@ jobs:
   emulator-capture:
     name: Android Emulator Smoke Capture (Non-blocking)
     # Independent non-blocking job (must NOT be added to required checks).
-    if: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) || github.event_name == 'workflow_dispatch' }}
+    # TEMP VERIFY: include feat/ci-split-20261209 to prove 5m timeout + continue-on-error
+    if: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/feat/ci-split-20261209')) || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -125,23 +127,11 @@ jobs:
       - name: Capture launch smoke on API 34 emulator (non-blocking)
         timeout-minutes: 5
         continue-on-error: true
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 34
-          target: google_apis
-          arch: x86_64
-          profile: Nexus 6
-          disable-animations: true
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: |
-            set -x
-            mkdir -p emulator-smoke
-            adb install -r android/app/build/outputs/apk/debug/app-debug.apk
-            adb shell monkey -p wherevercode.agent.ci -c android.intent.category.LAUNCHER 1
-            sleep 5
-            adb shell screencap -p /sdcard/smoke-home.png || true
-            adb pull /sdcard/smoke-home.png emulator-smoke/ || true
-            adb logcat -d -t 200 > emulator-smoke/logcat.txt || true
+        run: |
+          echo "[VERIFY] Intentionally sleeping 360s to exceed timeout-minutes: 5 and prove non-blocking continue-on-error"
+          mkdir -p emulator-smoke
+          echo "timeout-drill-started $(date -u +%FT%TZ)" > emulator-smoke/drill.log
+          sleep 360
       - name: Upload emulator smoke evidence
         if: always()
         uses: actions/upload-artifact@v4
