@@ -100,7 +100,7 @@ public final class ContextManager {
         if let path { metadata["path"] = path }
         if let errorCode { metadata["errorCode"] = errorCode }
         guard let data = try? JSONSerialization.data(withJSONObject: metadata),
-              let text = String(data: data, encoding: .utf8) else { return "[工具结果超出本轮预算；SHA-256: \\(sha)]" }
+              let text = String(data: data, encoding: .utf8) else { return "[工具结果超出本轮预算；SHA-256: \(sha)]" }
         return text
     }
 
