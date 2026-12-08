@@ -40,4 +40,72 @@ fi
 chmod 700 "$DATA_DIR" "$DATA_DIR/awm"
 chmod 600 "$CONFIG_FILE"
 printf 'Package staged at %s; data directory: %s\n' "$INSTALL_DIR" "$DATA_DIR"
-printf 'Review %s, then issue agent tokens with src/v5adm.py and enable one of the deploy/ service examples.\n' "$CONFIG_FILE"
+
+SERVICE_ENABLED="none"
+if [ "${V5_SKIP_SERVICE_ENABLE:-0}" != "1" ]; then
+    OS_NAME=$(uname -s 2>/dev/null || echo "")
+    case "$OS_NAME" in
+        Linux)
+            SYSTEMD_SRC="$INSTALL_DIR/deploy/systemd/wherevercode-v5.service.example"
+            if [ "$(id -u)" = "0" ] && [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1 \
+                && [ -w /etc/systemd/system ] && [ -r "$SYSTEMD_SRC" ]; then
+                PYTHON_PATH=$(command -v python3)
+                python3 - "$SYSTEMD_SRC" /etc/systemd/system/wherevercode-v5.service "$INSTALL_DIR" "$DATA_DIR" "$PYTHON_PATH" <<'PY'
+import sys
+src, dst, install_dir, data_dir, py_bin = sys.argv[1:]
+text = open(src, "r", encoding="utf-8").read()
+text = text.replace("/opt/wherevercode-v5/server/v5", install_dir)
+text = text.replace("/var/lib/wherevercode-v5", data_dir)
+text = text.replace("/usr/bin/python3", py_bin)
+with open(dst, "w", encoding="utf-8") as f:
+    f.write(text)
+PY
+                chmod 644 /etc/systemd/system/wherevercode-v5.service
+                if systemctl daemon-reload >/dev/null 2>&1 && systemctl enable --now wherevercode-v5.service >/dev/null 2>&1; then
+                    SERVICE_ENABLED="systemd"
+                    printf 'Enabled and started systemd service: wherevercode-v5.service\n'
+                else
+                    printf 'Warning: installed /etc/systemd/system/wherevercode-v5.service, but systemctl enable --now failed; inspect with journalctl.\n' >&2
+                fi
+            fi
+            ;;
+        Darwin)
+            PLIST_SRC="$INSTALL_DIR/deploy/launchd/com.wherevercode.v5.plist.example"
+            if [ "$(id -u)" = "0" ]; then
+                PLIST_DIR="/Library/LaunchDaemons"
+                LAUNCH_DOMAIN="system"
+            else
+                PLIST_DIR="$HOME/Library/LaunchAgents"
+                LAUNCH_DOMAIN="gui/$(id -u)"
+            fi
+            if command -v launchctl >/dev/null 2>&1 && [ -r "$PLIST_SRC" ] && mkdir -p "$PLIST_DIR" 2>/dev/null && [ -w "$PLIST_DIR" ]; then
+                PLIST_DST="$PLIST_DIR/com.wherevercode.v5.plist"
+                PYTHON_PATH=$(command -v python3)
+                python3 - "$PLIST_SRC" "$PLIST_DST" "$INSTALL_DIR" "$DATA_DIR" "$PYTHON_PATH" <<'PY'
+import sys
+src, dst, install_dir, data_dir, py_bin = sys.argv[1:]
+text = open(src, "r", encoding="utf-8").read()
+text = text.replace("/opt/wherevercode-v5/server/v5", install_dir)
+text = text.replace("/var/lib/wherevercode-v5", data_dir)
+text = text.replace("/usr/local/bin/python3", py_bin)
+with open(dst, "w", encoding="utf-8") as f:
+    f.write(text)
+PY
+                chmod 644 "$PLIST_DST"
+                launchctl bootout "$LAUNCH_DOMAIN/com.wherevercode.v5" >/dev/null 2>&1 || true
+                if launchctl bootstrap "$LAUNCH_DOMAIN" "$PLIST_DST" >/dev/null 2>&1 || launchctl load "$PLIST_DST" >/dev/null 2>&1; then
+                    SERVICE_ENABLED="launchd"
+                    printf 'Enabled and loaded launchd service: %s\n' "$PLIST_DST"
+                else
+                    printf 'Warning: installed %s, but launchctl load failed; review config/env and reload.\n' "$PLIST_DST" >&2
+                fi
+            fi
+            ;;
+    esac
+fi
+
+if [ "$SERVICE_ENABLED" = "none" ]; then
+    printf 'Review %s, then issue agent tokens with src/v5adm.py and enable one of the deploy/ service examples.\n' "$CONFIG_FILE"
+else
+    printf 'Review %s and issue agent tokens with src/v5adm.py (service auto-enabled via %s).\n' "$CONFIG_FILE" "$SERVICE_ENABLED"
+fi

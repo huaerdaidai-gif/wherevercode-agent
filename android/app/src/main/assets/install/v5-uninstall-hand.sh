@@ -60,6 +60,10 @@ Linux)
     rm -f "$UNIT_FILE"
   fi;;
 esac
+if [ -f "$HOST_DIR/watchdog.pid" ]; then
+  WD_PID=$(cat "$HOST_DIR/watchdog.pid" 2>/dev/null || true)
+  case "$WD_PID" in ''|*[!0-9]*) :;; *) kill -TERM "$WD_PID" 2>/dev/null || true; sleep 1;; esac
+fi
 if [ -f "$HOST_DIR/hand.pid" ]; then
   PID=$(cat "$HOST_DIR/hand.pid" 2>/dev/null || true)
   case "$PID" in ''|*[!0-9]*) :;; *) kill -TERM "$PID" 2>/dev/null || true;; esac
@@ -91,10 +95,13 @@ done
 command -v termux-wake-unlock >/dev/null 2>&1 && termux-wake-unlock 2>/dev/null || true
 # server_key.json（设备身份）与 audit.jsonl（日志）也删掉：卸载即干净断开，
 # 重装是新身份、须重新配对（与上方备份说明一致）。
-for path in "$HOST_DIR/wherevercode-hand" "$HOST_DIR/.wherevercode-v5-hand-state" \
-  "$HOST_DIR/v5-hand.log" "$HOST_DIR/current" "$HOST_DIR/current.new" \
-  "$HOST_DIR/host.json" "$HOST_DIR/hand.pid" \
-  "$HOST_DIR/server_key.json" "$HOST_DIR/audit.jsonl"; do
+for path in "$HOST_DIR/wherevercode-hand" "$HOST_DIR/wherevercode-hand-watchdog.sh" \
+  "$HOST_DIR/.wherevercode-v5-hand-state" \
+  "$HOST_DIR/v5-hand.log" "$HOST_DIR/v5-hand.log.1" \
+  "$HOST_DIR/watchdog.log" "$HOST_DIR/watchdog.log.1" \
+  "$HOST_DIR/current" "$HOST_DIR/current.new" \
+  "$HOST_DIR/host.json" "$HOST_DIR/hand.pid" "$HOST_DIR/watchdog.pid" \
+  "$HOST_DIR/server_key.json" "$HOST_DIR/audit.jsonl" "$HOST_DIR/discovered_agents.json"; do
   [ -f "$path" ] || [ -L "$path" ] || continue; rm -f "$path"
 done
 if [ -d "$HOST_DIR/releases" ] && [ ! -L "$HOST_DIR/releases" ]; then
