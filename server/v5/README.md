@@ -18,7 +18,7 @@ production addresses, credentials, or data.
   contracts, docs, the operations runbook, and the wake engine
   (`src/wake/`, see below).
 - `config/env.example` — every configuration key the code reads.
-- `scripts/` — `install.sh`, `upgrade.sh`, `backup.sh`, `restore.sh`.
+- `scripts/` — `install.sh`, `upgrade.sh`, `backup.sh`, `restore.sh`, and the clean-room drill harness.
 - `deploy/` — systemd and launchd service examples.
 
 ## Requirements
@@ -43,8 +43,11 @@ sudo sh server/v5/scripts/install.sh
 ```
 
 The default install prefix is `/opt/wherevercode-v5/server/v5`; set
-`V5_INSTALL_DIR` and `V5_DATA_DIR` to use other paths. Review
-`config/env` and replace every placeholder before starting a service.
+`V5_INSTALL_DIR`, `V5_DATA_DIR`, and optionally `V5_CONFIG_FILE` to use
+other paths. Review `config/env` and replace every placeholder before
+starting a service. The installer stages only the package tree; it removes
+any copied `.git` directory and Python bytecode caches, and pre-creates
+the `awm` data subdirectory.
 
 Issue the first agent tokens with the bundled admin CLI (the plaintext
 token is printed exactly once — hand it to the token holder yourself):
@@ -110,8 +113,11 @@ sudo sh server/v5/scripts/restore.sh /path/to/backup-directory
 ```
 
 Restore validates every database file before replacing any
-destination. Stop the service first and confirm `V5_DATA_DIR` points to
-the intended data directory. Keep a separate backup before restoring.
+destination. Stale `-wal` and `-shm` SQLite sidecar files are removed
+before the database files are replaced; the backed-up environment file is
+also restored when present. Stop the service first and confirm
+`V5_DATA_DIR` and `V5_CONFIG_FILE` point to the intended paths. Keep a
+separate backup before restoring.
 
 ## Service examples
 
@@ -136,6 +142,21 @@ also pins a different engine snapshot by hash, so it stays skipped
 against the packaged engine (see "Wake engine"). The wake engine has
 its own suite: `cd src/wake && python3 -m unittest discover`
 (70 tests, all passing).
+
+## Clean-room deployment drill
+
+The bundled harness exercises two closed loops in temporary localhost-only
+directories: install, smoke round trip, backup, clear data, restore,
+post-restore smoke. It also runs the upgrade script once between loops.
+
+```sh
+python3 server/v5/scripts/cleanroom_drill.py
+```
+
+The harness writes its command records, health/MCP results, database byte
+counts and SHA-256 fingerprints to
+`docs/deploy-cleanroom-drill-20261203.md`. Locally issued agent tokens are
+recorded only as fingerprints; plaintext tokens are not persisted.
 
 ## Wake engine
 
@@ -183,6 +204,9 @@ Relative to the production baseline, and only in this package:
   host names, absolute paths) were removed or neutralized.
 - Wake engine test files carry commented path adaptations for the
   package layout (see "Wake engine").
+- Deployment hardening changes are limited to `scripts/`, this README, and
+  the drill report/harness; platform implementation files under `src/` are
+  not modified by that work.
 
 ## License
 
