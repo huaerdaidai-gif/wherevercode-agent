@@ -1,5 +1,8 @@
 package wherevercode.agent.core.task
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -47,11 +50,14 @@ class DispatchClaimExecuteTest {
         }
     }
 
-    private class HangingExecutor : TaskExecutor {
+    private class HangingExecutor(
+        private val started: CompletableDeferred<Unit> = CompletableDeferred(),
+    ) : TaskExecutor {
         override suspend fun execute(
             task: TaskRecord,
             onStep: (TaskStepEvent) -> Unit,
         ): TaskExecutionResult {
+            started.complete(Unit)
             delay(60_000)
             return TaskExecutionResult(success = true, summary = "不应到达")
         }
@@ -161,25 +167,25 @@ class DispatchClaimExecuteTest {
 
     @Test
     fun `cancel stops an in-flight execution and marks it cancelled`() = runBlocking {
+        // Deterministic: latch on the executor actually starting and
+        // join the pump, instead of polling state against a wall
+        // clock (the poll version timed out on slow CI runners).
+        val started = CompletableDeferred<Unit>()
         runner = LocalTaskRunner(
             taskStore,
             scheduler,
             stepStore,
-            HangingExecutor(),
+            HangingExecutor(started),
             pollIntervalMs = 60_000,
             leaseRenewIntervalMs = 60_000,
         )
         queuedDispatched("t1")
-        runner.start()
-        withTimeout(30_000) {
-            while (!runner.isExecuting("t1")) delay(100)
-        }
+        val pump = async(Dispatchers.IO) { runner.pumpOnce() }
+        withTimeout(30_000) { started.await() }
+        assertTrue(runner.isExecuting("t1"))
         assertTrue(runner.cancel("t1"))
-        withTimeout(30_000) {
-            while (taskStore.getTask("t1")?.state != "cancelled") delay(100)
-        }
+        withTimeout(30_000) { pump.await() }
         assertEquals("cancelled", taskStore.getTask("t1")?.state)
         assertEquals("任务被用户停止。", taskStore.getTask("t1")?.result)
-        runner.stop()
     }
 }
