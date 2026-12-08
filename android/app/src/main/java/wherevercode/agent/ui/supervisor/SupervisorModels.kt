@@ -205,7 +205,7 @@ object SupervisorSeatJson {
     }
 
     fun parseSourceMode(root: JSONObject, fallbackLocal: Boolean = false): SupervisorSourceMode {
-        val source = firstString(root, listOf("source")).lowercase()
+        val source = firstString(root, listOf("source", "source_mode", "sourceMode")).lowercase()
         return when {
             source == "local" -> SupervisorSourceMode.LOCAL
             source.isNotBlank() -> SupervisorSourceMode.PLATFORM

@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -306,6 +307,63 @@ class SupervisionEventStreamTest {
         advanceTimeBy(20_000L)
         runCurrent()
         assertEquals(3, snapshotCalls)
+        controller.dispose()
+    }
+
+    @Test
+    fun controllerPropagatesSnapshotSourceModeToUiState() = runTest {
+        assertEquals(
+            SupervisorSourceMode.LOCAL,
+            SupervisorSeatJson.parseSourceMode(JSONObject().put("sourceMode", "local")),
+        )
+        assertEquals(
+            SupervisorSourceMode.PLATFORM,
+            SupervisorSeatJson.parseSourceMode(JSONObject().put("source_mode", "platform")),
+        )
+
+        var mode = SupervisorSourceMode.LOCAL
+        var shouldThrow = false
+        val provider = object : SupervisorDataProvider {
+            override suspend fun loadSnapshot(): SupervisorSnapshot {
+                if (shouldThrow) throw IllegalStateException("network down")
+                return SupervisorSnapshot(
+                    seats = emptyList(),
+                    summary = SupervisorSummary(totalSeats = 1),
+                    sourceMode = mode,
+                )
+            }
+        }
+
+        val controller = SupervisorRealtimeController(
+            provider = provider,
+            scope = backgroundScope,
+            onStateChange = {},
+            pollIntervalMs = 30_000L,
+            reconnectDelaysMs = listOf(1_000L),
+            eventRefreshDebounceMs = 0L,
+        )
+
+        controller.setVisible(true)
+        runCurrent()
+        assertEquals(SupervisorSourceMode.LOCAL, controller.currentState.sourceMode)
+        assertEquals("本地模式 · 仅本机任务库（未连平台）", controller.currentState.sourceMode.label)
+
+        mode = SupervisorSourceMode.PLATFORM
+        controller.manualRefresh()
+        runCurrent()
+        assertEquals(SupervisorSourceMode.PLATFORM, controller.currentState.sourceMode)
+        assertEquals("平台连接", controller.currentState.sourceMode.label)
+
+        mode = SupervisorSourceMode.LOCAL
+        controller.manualRefresh()
+        runCurrent()
+        assertEquals(SupervisorSourceMode.LOCAL, controller.currentState.sourceMode)
+
+        shouldThrow = true
+        controller.manualRefresh()
+        runCurrent()
+        assertEquals(SupervisorSourceMode.PLATFORM, controller.currentState.sourceMode)
+        assertEquals("network down", controller.currentState.errorText)
         controller.dispose()
     }
 }

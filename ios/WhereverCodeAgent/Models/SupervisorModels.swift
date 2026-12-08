@@ -580,7 +580,7 @@ public enum SupervisorSourceMode: String, Equatable, Sendable {
     }
 
     public static func from(dict: [String: Any], fallbackLocal: Bool = false) -> SupervisorSourceMode {
-        if let source = SupervisorJson.string(dict, keys: ["source"])?.lowercased() {
+        if let source = SupervisorJson.string(dict, keys: ["source", "source_mode", "sourceMode"])?.lowercased() {
             return source == "local" ? .local : .platform
         }
         return fallbackLocal ? .local : .platform

@@ -553,6 +553,7 @@ class SupervisorRealtimeController(
                         deviceGroups = snapshot.deviceGroups,
                         pendingDecisions = snapshot.pendingDecisions,
                         summary = snapshot.summary,
+                        sourceMode = snapshot.sourceMode,
                         errorText = null,
                         isLoading = false,
                     )
@@ -564,6 +565,7 @@ class SupervisorRealtimeController(
                         deviceGroups = emptyList(),
                         pendingDecisions = emptyList(),
                         summary = SupervisorSummary(),
+                        sourceMode = SupervisorSourceMode.PLATFORM,
                         errorText = e.message ?: "取数失败",
                         isLoading = false,
                     )
