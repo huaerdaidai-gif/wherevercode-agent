@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
 
-SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-PACKAGE_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+PACKAGE_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd -P)
 INSTALL_DIR=${1:-${V5_INSTALL_DIR:-/opt/wherevercode-v5/server/v5}}
 CONFIG_DIR=$INSTALL_DIR/config
 CONFIG_FILE=$CONFIG_DIR/env
@@ -16,6 +16,11 @@ if ! python3 -c 'import sqlite3, sys; sys.exit(0 if sys.version_info[:2] >= (3, 
     echo "install: Python 3.12 with the standard-library sqlite3 module is required" >&2
     exit 1
 fi
+# Canonicalize before the nesting check below: a relative path or a
+# symlinked prefix must not bypass it. realpath resolves relative
+# paths against the current directory and follows symlinks in the
+# existing prefix, even when the install directory does not exist yet.
+INSTALL_DIR=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$INSTALL_DIR")
 if [ ! -r "$PACKAGE_DIR/config/env.example" ]; then
     echo "install: missing config/env.example in $PACKAGE_DIR" >&2
     exit 1

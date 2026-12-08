@@ -1,11 +1,20 @@
 #!/bin/sh
 set -eu
 
-SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-PACKAGE_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+PACKAGE_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd -P)
 INSTALL_DIR=${1:-${V5_INSTALL_DIR:-/opt/wherevercode-v5/server/v5}}
 CONFIG_FILE=$INSTALL_DIR/config/env
 
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "upgrade: python3 is required but was not found in PATH" >&2
+    exit 1
+fi
+# Canonicalize before the nesting check below: a relative path or a
+# symlinked prefix must not bypass it. realpath resolves relative
+# paths against the current directory and follows symlinks in the
+# existing prefix, even when the install directory does not exist yet.
+INSTALL_DIR=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$INSTALL_DIR")
 if [ ! -d "$INSTALL_DIR" ]; then
     echo "upgrade: install directory does not exist: $INSTALL_DIR" >&2
     exit 1
