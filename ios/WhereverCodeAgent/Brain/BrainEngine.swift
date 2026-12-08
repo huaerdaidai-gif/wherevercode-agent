@@ -222,6 +222,7 @@ public final class BrainEngine {
     /// and total-duration cap. Defaults 8 / 120 s; maxTurnMillis = 0
     /// means unlimited (tests only).
     private let maxToolCallsPerTurn: Int
+    private let maxToolResultCharsPerRound: Int
     private let maxTurnMillis: Int64
     /// Control-state snapshot provider. Default: always running;
     /// production wiring maps the control plane / cancellation token.
@@ -263,6 +264,7 @@ public final class BrainEngine {
         maxToolRounds: Int = 8,
         maxToolCallsPerTurn: Int = 8,
         maxTurnMillis: Int64 = 120_000,
+        maxToolResultCharsPerRound: Int = ContextManager.defaultToolResultCharsPerRound,
         controlState: @escaping () -> TurnControlState = { .running },
         nowMillis: @escaping () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) },
         failoverPolicy: FailoverPolicy = FailoverPolicy(),
@@ -282,6 +284,7 @@ public final class BrainEngine {
         self.currentBrainIdProvider = currentBrainId
         self.maxToolRounds = maxToolRounds
         self.maxToolCallsPerTurn = maxToolCallsPerTurn
+        self.maxToolResultCharsPerRound = maxToolResultCharsPerRound
         self.maxTurnMillis = maxTurnMillis
         self.controlStateProvider = controlState
         self.nowMillisProvider = nowMillis
@@ -803,6 +806,7 @@ public final class BrainEngine {
         /// The assistant echo was appended once for the whole round
         /// by appendAssistantToolCalls. Returns true = guard 3 fired
         /// while feeding back; this turn must stop.
+        var toolResultCharsThisRound = 0
         func appendFeedback(
             _ call: BrainToolCall,
             _ outcome: ToolOutcome,
@@ -846,7 +850,15 @@ public final class BrainEngine {
             if let path = outcome.path { toolJson["path"] = .string(path) }
             if let label = outcome.workspaceLabel { toolJson["workspace"] = .string(label) }
             if let host = outcome.host { toolJson["host"] = .string(host) }
-            let toolText = JSONValue.stringify(toolJson)
+            let archivedToolText = JSONValue.stringify(toolJson)
+            let remainingChars = max(0, maxToolResultCharsPerRound - toolResultCharsThisRound)
+            let safeArchive = SecretRedactor.redact(archivedToolText, limit: Int.max)
+            let safeObject = (try? JSONSerialization.jsonObject(with: Data(safeArchive.utf8))) as? [String: Any]
+            let body = safeObject?["data"] as? String ?? SecretRedactor.redact(outcome.summary, limit: Int.max)
+            let toolText = ContextManager.budgetedToolResult(
+                fullText: archivedToolText, tool: call.name, body: body, path: outcome.path,
+                summary: outcome.summary, errorCode: outcome.errorCode, remainingChars: remainingChars)
+            toolResultCharsThisRound += min(body.unicodeScalars.count, remainingChars)
             messages.append(ChatMessage(
                 role: "tool", content: toolText, toolCallId: call.id, name: call.name))
             _ = try? conversations.addMessage(
@@ -854,7 +866,7 @@ public final class BrainEngine {
                     id: newId(),
                     conversationId: conversation.id,
                     role: "tool",
-                    content: SecretRedactor.redact(toolText, limit: 2000),
+                    content: SecretRedactor.redact(archivedToolText, limit: Int.max),
                     source: "tool:\(call.name)",
                     createdAtEpochSeconds: nowSeconds(),
                     toolCallId: call.id))
@@ -905,6 +917,7 @@ public final class BrainEngine {
         }
 
         outer: while !finished {
+            toolResultCharsThisRound = 0
             // Tool-result-loss guard: the previous round had tool
             // calls, but this round's messages lack the matching tool
             // messages — never execute new calls; stop instead of
