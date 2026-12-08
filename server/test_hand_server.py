@@ -1952,6 +1952,95 @@ print("LEGACY_OK:" + " ".join(sys.argv[1:]))
             tcp.shutdown()
             tcp.server_close()
 
+    def test_dual_fake_clis_different_version_formats_and_path_only_custom_provider(self):
+        # 1. Fake CLI #1: prefixed banner with semver + prerelease tag
+        fake_alpha = self._write_script(
+            "alpha-coder",
+            """
+import sys
+if sys.argv[1:] == ["-V"]:
+    print("AlphaCoder CLI v3.14.1-beta.2 (build 20261208)")
+    sys.exit(0)
+print("ALPHA_OUT:" + " ".join(sys.argv[1:]))
+""",
+        )
+        # 2. Fake CLI #2: pure path-only custom provider with multi-line version output
+        fake_omega = self._write_script(
+            "omega-helper",
+            """
+import sys
+if sys.argv[1:] == ["--version"]:
+    print("Omega Helper Tool\\nrelease 2026.12.8")
+    sys.exit(0)
+print("OMEGA_OUT:" + " ".join(sys.argv[1:]))
+""",
+        )
+
+        # Register via non_acp_adapters.json:
+        # - alpha-coder uses minimal dict (command + custom probe flag)
+        # - omega-custom uses path-only string (user fills ONLY the command path)
+        adapters_path = os.path.join(self.state_dir, "non_acp_adapters.json")
+        with open(adapters_path, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "alpha-coder": {
+                        "display_name": "Alpha Coder",
+                        "command": [fake_alpha, "run", "{prompt}"],
+                        "probe": {"args": ["-V"]},
+                    },
+                    "omega-custom": fake_omega,
+                },
+                f,
+            )
+
+        store = hs.StateStore(self.state_dir)
+        mgr = hs.AgentDiscoveryManager(
+            store,
+            acp_registry={"version": "1.0.0", "agents": []},
+            search_dirs=(self.bin_dir,),
+            retry_backoff=(0.01,),
+            sleep_fn=lambda _: None,
+        )
+        probes = mgr.probe_all()
+        self.assertIn("alpha-coder", probes)
+        self.assertIn("omega-custom", probes)
+
+        self.assertTrue(probes["alpha-coder"]["available"])
+        self.assertEqual(probes["alpha-coder"]["protocol"], "adapter")
+        self.assertEqual(probes["alpha-coder"]["probe_status"], hs.PROBE_STATUS_AVAILABLE)
+        self.assertEqual(probes["alpha-coder"]["version"], "3.14.1-beta.2")
+
+        self.assertTrue(probes["omega-custom"]["available"])
+        self.assertEqual(probes["omega-custom"]["protocol"], "adapter")
+        self.assertEqual(probes["omega-custom"]["probe_status"], hs.PROBE_STATUS_AVAILABLE)
+        self.assertEqual(probes["omega-custom"]["version"], "2026.12.8")
+
+        server, tcp, port = self._start_server(mgr)
+        try:
+            server.state.save_json("auth.json", {"omega-custom": [self.work]})
+            client = Client("127.0.0.1", port, "test-hand-acp")
+            hello = client.hello()
+            by_id = {a["agent_id"]: a for a in hello["agents"]}
+            self.assertIn("alpha-coder", by_id)
+            self.assertIn("omega-custom", by_id)
+
+            clients = server.state.load_json("paired_clients.json", {})
+            clients[client.device_id]["status"] = "APPROVED"
+            server.state.save_json("paired_clients.json", clients)
+
+            events = client.tool_call(
+                "task-omega-1",
+                "omega-custom",
+                self.work,
+                "run",
+                {"argv": json.dumps(["agent", "omega-custom", "ping-custom"]), "timeout": "30"},
+            )
+            self.assertEqual(events[-1]["type"], "cross_device_result")
+            self.assertIn("OMEGA_OUT:ping-custom", events[-1]["args"]["output"])
+        finally:
+            tcp.shutdown()
+            tcp.server_close()
+
     def test_real_agy_acp_initialize_handshake_if_installed(self):
         agy_bin = hs.resolve_cli_binary(["agy"])
         if not agy_bin:

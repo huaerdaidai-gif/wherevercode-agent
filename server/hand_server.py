@@ -524,7 +524,7 @@ _LOG_NOISE_PREFIXES = (
     "DEBUG:",
 )
 
-_SEMVER_RE = re.compile(r"\b(\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9._-]+)?)\b")
+_SEMVER_RE = re.compile(r"(?:\b[vV]|(?<![A-Za-z0-9.]))(\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9._-]+)?)\b")
 
 _NOT_LOGGED_IN_PATTERNS = (
     re.compile(r"\bnot\s+logged\s+in\b", re.IGNORECASE),
@@ -538,7 +538,7 @@ _NOT_LOGGED_IN_PATTERNS = (
     re.compile(r"\bcredentials?\s+(?:missing|expired|invalid)\b", re.IGNORECASE),
     re.compile(r"\btoken\s+expired\b", re.IGNORECASE),
     re.compile(r"\b(?:missing|invalid)\s+api[_\s-]?key\b", re.IGNORECASE),
-    re.compile(r"\brun\s+[`'\"]?(?:agy|codex|claude)\s+login[`'\"]?\b", re.IGNORECASE),
+    re.compile(r"\brun\s+[`'\"]?[a-z0-9._-]+\s+login[`'\"]?\b", re.IGNORECASE),
     re.compile(r"\b401\b.*\bunauthorized\b", re.IGNORECASE),
 )
 
@@ -777,12 +777,25 @@ def _capabilities_from_acp(agent_caps: dict | None) -> list[str]:
     return caps
 
 
-def _normalize_adapter_config(agent_id: str, raw: dict) -> dict:
-    """Normalize a minimal non-ACP adapter config (launch command + probe method)."""
-    cfg = dict(raw)
+def _normalize_adapter_config(agent_id: str, raw: dict | str) -> dict:
+    """Normalize a minimal non-ACP adapter config (command path or launch command + probe)."""
+    if isinstance(raw, str):
+        path = raw.strip()
+        cfg: dict = {"command": [path, "{prompt}"], "binary_names": [path]} if path else {}
+    else:
+        cfg = dict(raw)
     probe_cfg = cfg.get("probe") if isinstance(cfg.get("probe"), dict) else {}
-    command = list(cfg.get("command") or cfg.get("command_template") or [])
+    raw_cmd = cfg.get("command") or cfg.get("command_template")
+    if isinstance(raw_cmd, str) and raw_cmd.strip():
+        command = [raw_cmd.strip(), "{prompt}"]
+    elif isinstance(raw_cmd, (list, tuple)):
+        command = [str(x) for x in raw_cmd]
+    else:
+        command = []
+    path_hint = str(cfg.get("path") or "").strip()
     binary_names = list(cfg.get("binary_names") or [])
+    if path_hint and path_hint not in binary_names:
+        binary_names.insert(0, path_hint)
     if not binary_names and command:
         first = str(command[0])
         if first != "{binary}":
@@ -790,7 +803,7 @@ def _normalize_adapter_config(agent_id: str, raw: dict) -> dict:
     if not binary_names:
         binary_names = [agent_id]
     if not command:
-        command = ["{binary}", "{prompt}"]
+        command = [path_hint or "{binary}", "{prompt}"]
     return {
         "display_name": cfg.get("display_name", agent_id),
         "kind": cfg.get("kind", "cli"),
@@ -885,7 +898,7 @@ class AgentDiscoveryManager:
         self.non_acp_adapters: dict[str, dict] = {
             k: _normalize_adapter_config(k, v)
             for k, v in adapters_source.items()
-            if isinstance(v, dict)
+            if isinstance(v, (dict, str))
         }
         # Compatibility alias for callers inspecting adapter specs.
         self.specs = self.non_acp_adapters

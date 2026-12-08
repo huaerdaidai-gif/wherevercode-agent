@@ -222,6 +222,11 @@ if [ -f "$HAND_SRC_DIR/hand_turn_reporter.py" ]; then
   chmod 600 "$RELEASE_DIR/hand_turn_reporter.py.tmp"
   mv -f "$RELEASE_DIR/hand_turn_reporter.py.tmp" "$RELEASE_DIR/hand_turn_reporter.py"
 fi
+if [ -f "$HAND_SRC_DIR/acp_client.py" ]; then
+  cp "$HAND_SRC_DIR/acp_client.py" "$RELEASE_DIR/acp_client.py.tmp"
+  chmod 600 "$RELEASE_DIR/acp_client.py.tmp"
+  mv -f "$RELEASE_DIR/acp_client.py.tmp" "$RELEASE_DIR/acp_client.py"
+fi
 
 OLD_RELEASE=""
 if [ -L "$HOST_DIR/current" ]; then
