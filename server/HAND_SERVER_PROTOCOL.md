@@ -34,7 +34,9 @@ VPS → App（同 type/version，另附设备名、公钥、agent 列表）：
      "commit": "a1b2c3d4e5f6"}]}]}
 ```
 
-- `available` = 服务端检查过该 agent 的入口命令存在。
+- `available` = 服务端检查过该 agent 可用（动态发现的 CLI Agent 经重试退避与四态判定，避免瞬态失败或版本升级误判）。
+- 动态发现扩展字段（可选，向后兼容）：`source`（`agents-json` / `discovered` / `discovered+override`）、`binary`、`version`、`previous_version`、`probe_status`（`available` / `not_installed` / `not_logged_in` / `transient_failure` / `version_changed`）、`probe_reason`、`probed_at`、`models`、`selected_model`、`model_probe_source`。hello 顶层另附 `provider_probes` 列表汇报全部已知 CLI 探测目标状态。
+- 应用层探活帧（明文 JSON，不写入 `paired_clients.json`）：客户端发 `{"type":"wherevercode_health","version":1}`，服务端回 `{"type":"wherevercode_health_ok","version":1,"device_id":…,"pid":…,"uptime_seconds":…,"agents_count":…}`，供看门狗检测进程假死。
 - `repos`（P1 能力卡，2026-11-11）= 该 agent 工作文件夹的 git 检出
   信息（`[{path, branch, commit}]`，commit 为 12 位短哈希，只读
   `git rev-parse` 得来）；不是 git 仓库时为空数组；旧版服务端不发

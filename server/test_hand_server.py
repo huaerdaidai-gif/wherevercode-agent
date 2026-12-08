@@ -1207,5 +1207,358 @@ time.sleep(30)
         self.assertEqual(events[-1]["type"], "cross_device_result")
 
 
+class HandDynamicDiscoveryTest(unittest.TestCase):
+    """覆盖动态发现、防误判探测（四态区分+重试退避+模型自动探测切换）与应用层 health 探活。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.state_dir = os.path.join(self.tmp.name, "state")
+        self.fake_home = os.path.join(self.tmp.name, "home")
+        self.local_bin = os.path.join(self.fake_home, ".local", "bin")
+        self.work = os.path.join(self.tmp.name, "work")
+        os.makedirs(self.local_bin, exist_ok=True)
+        os.makedirs(self.work, exist_ok=True)
+        self.sleeps: list[float] = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _write_fake_cli(self, name: str, body: str) -> str:
+        path = os.path.join(self.local_bin, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(f"#!{sys.executable}\n" + body)
+        os.chmod(path, 0o755)
+        return path
+
+    def _isolated_specs(self) -> dict[str, dict]:
+        # 只扫描临时 fake_home 下的 ~/.local/bin，避免被宿主机真实安装的 agy/codex/claude 干扰。
+        return {
+            "agy": {
+                "display_name": "Antigravity (agy)",
+                "kind": "cli",
+                "capabilities": ["dev", "code", "agent"],
+                "binary_names": ["agy"],
+                "extra_paths": ["~/.local/bin/agy"],
+                "command_template": ["{binary}", "--print", "{prompt}"],
+                "model_flag": "--model",
+                "version_args": ["--version"],
+                "models_args": ["models"],
+                "model_probe_args": ["--model", "{model}", "--print", "ping"],
+                "candidate_models": ["cand-model-broken", "cand-model-ok", "cand-model-backup"],
+            },
+            "codex": {
+                "display_name": "Codex CLI",
+                "kind": "cli",
+                "capabilities": ["dev", "code", "agent"],
+                "binary_names": ["codex"],
+                "extra_paths": ["~/.local/bin/codex"],
+                "command_template": ["{binary}", "exec", "{prompt}"],
+                "version_args": ["--version"],
+            },
+            "claude": {
+                "display_name": "Claude Code",
+                "kind": "cli",
+                "capabilities": ["dev", "code", "agent"],
+                "binary_names": ["claude"],
+                "extra_paths": ["~/.local/bin/claude"],
+                "command_template": ["{binary}", "-p", "{prompt}"],
+                "version_args": ["--version"],
+            },
+        }
+
+    def _make_manager(self, *, specs=None, empty_path=True) -> hs.AgentDiscoveryManager:
+        store = hs.StateStore(self.state_dir)
+
+        def _env():
+            return {
+                "HOME": self.fake_home,
+                "PATH": "" if empty_path else self.local_bin,
+            }
+
+        return hs.AgentDiscoveryManager(
+            store,
+            specs=self._isolated_specs() if specs is None else specs,
+            probe_timeout=5.0,
+            max_retries=3,
+            retry_backoff=(0.01, 0.02),
+            transient_failure_threshold=3,
+            env_provider=_env,
+            sleep_fn=lambda d: self.sleeps.append(d),
+        )
+
+    def _start_server(self, mgr: hs.AgentDiscoveryManager):
+        server = hs.HandServer(
+            self.state_dir,
+            "test-hand-dyn",
+            "Dynamic Hand",
+            0,
+            discovery_manager=mgr,
+            auto_discover=True,
+        )
+        tcp = hs.ThreadedHandServer(("127.0.0.1", 0), hs.HandConnectionHandler, server)
+        port = tcp.server_address[1]
+        server.port = port
+        thread = threading.Thread(target=tcp.serve_forever, daemon=True)
+        thread.start()
+        return server, tcp, port
+
+    def test_dynamic_discovery_finds_agy_outside_path_and_exposes_via_hello(self):
+        agy_path = self._write_fake_cli(
+            "agy",
+            """
+import sys
+if sys.argv[1:] == ["--version"]:
+    print("ERROR: logging before google.Init: Android tz", file=sys.stderr)
+    print("1.5.26")
+elif sys.argv[1:] == ["models"]:
+    print("gemini-4-neon-high    Gemini 4 Neon (High)")
+    print("gemini-4-carbon-medium Gemini 4 Carbon (Medium)")
+""",
+        )
+        mgr = self._make_manager(empty_path=True)
+        server, tcp, port = self._start_server(mgr)
+        try:
+            client = Client("127.0.0.1", port, "test-hand-dyn")
+            reply = client.hello()
+            agent_map = {a["agent_id"]: a for a in reply["agents"]}
+            self.assertIn("agy", agent_map)
+            self.assertNotIn("codex", agent_map)
+            self.assertNotIn("claude", agent_map)
+
+            agy = agent_map["agy"]
+            self.assertTrue(agy["available"])
+            self.assertEqual(agy["binary"], os.path.abspath(agy_path))
+            self.assertEqual(agy["version"], "1.5.26")
+            self.assertEqual(agy["probe_status"], hs.PROBE_STATUS_AVAILABLE)
+            self.assertTrue(agy["probed_at"].endswith("Z"))
+            self.assertEqual(agy["models"], ["gemini-4-neon-high", "gemini-4-carbon-medium"])
+            self.assertEqual(agy["selected_model"], "gemini-4-neon-high")
+            self.assertEqual(agy["model_probe_source"], "cli_models_list")
+
+            probes = {p["agent_id"]: p for p in reply["provider_probes"]}
+            self.assertEqual(probes["codex"]["probe_status"], hs.PROBE_STATUS_NOT_INSTALLED)
+            self.assertFalse(probes["codex"]["available"])
+            self.assertEqual(probes["claude"]["probe_status"], hs.PROBE_STATUS_NOT_INSTALLED)
+        finally:
+            tcp.shutdown()
+            tcp.server_close()
+
+    def test_probe_not_logged_in_distinguished_from_not_installed(self):
+        self._write_fake_cli(
+            "agy",
+            """
+import sys
+if sys.argv[1:] == ["--version"]:
+    print("1.5.26")
+elif sys.argv[1:] == ["models"]:
+    print("Error: not logged in. Please run 'agy login'.", file=sys.stderr)
+    sys.exit(1)
+""",
+        )
+        mgr = self._make_manager(empty_path=True)
+        rec = mgr.probe_agent("agy")
+        self.assertTrue(rec["installed"])
+        self.assertFalse(rec["available"])
+        self.assertEqual(rec["probe_status"], hs.PROBE_STATUS_NOT_LOGGED_IN)
+        self.assertEqual(rec["version"], "1.5.26")
+        self.assertEqual(self.sleeps, [], "明确未登录不应盲目重试")
+
+    def test_probe_transient_failure_retries_and_does_not_kill_healthy_provider(self):
+        counter_file = os.path.join(self.tmp.name, "agy_counter.txt")
+        mode_file = os.path.join(self.tmp.name, "agy_mode.txt")
+        with open(mode_file, "w", encoding="utf-8") as f:
+            f.write("ok")
+        self._write_fake_cli(
+            "agy",
+            f"""
+import pathlib, sys
+mode = pathlib.Path({mode_file!r}).read_text().strip()
+counter_p = pathlib.Path({counter_file!r})
+n = int(counter_p.read_text()) + 1 if counter_p.exists() else 1
+counter_p.write_text(str(n))
+if sys.argv[1:] == ["--version"]:
+    if mode == "flaky" and n < 3:
+        print("temporary network error", file=sys.stderr)
+        sys.exit(1)
+    if mode == "down":
+        print("503 service temporarily unavailable", file=sys.stderr)
+        sys.exit(1)
+    print("1.5.25")
+elif sys.argv[1:] == ["models"]:
+    print("gemini-4-neon-medium Gemini 4 Neon (Medium)")
+""",
+        )
+        mgr = self._make_manager(empty_path=True)
+        # 1. 首次健康探测
+        r0 = mgr.probe_agent("agy")
+        self.assertTrue(r0["available"])
+        self.assertEqual(r0["version"], "1.5.25")
+
+        # 2. 瞬态抖动但重试第 3 次内自愈
+        if os.path.exists(counter_file):
+            os.remove(counter_file)
+        with open(mode_file, "w", encoding="utf-8") as f:
+            f.write("flaky")
+        r1 = mgr.probe_agent("agy")
+        self.assertTrue(r1["available"])
+        self.assertEqual(r1["probe_status"], hs.PROBE_STATUS_AVAILABLE)
+        self.assertEqual(r1["probe_attempts"], 3)
+        self.assertGreaterEqual(len(self.sleeps), 2)
+
+        # 3. 重试耗尽的暂时失败：前 2 轮不把已健康 provider 判死，第 3 轮达阈值才置 False
+        with open(mode_file, "w", encoding="utf-8") as f:
+            f.write("down")
+        f1 = mgr.probe_agent("agy")
+        self.assertEqual(f1["probe_status"], hs.PROBE_STATUS_TRANSIENT_FAILURE)
+        self.assertTrue(f1["available"], "单次瞬态失败不应直接判 unavailable")
+        self.assertEqual(f1["version"], "1.5.25")
+        f2 = mgr.probe_agent("agy")
+        self.assertEqual(f2["probe_status"], hs.PROBE_STATUS_TRANSIENT_FAILURE)
+        self.assertTrue(f2["available"], "连续失败未达阈值不应判 unavailable")
+        f3 = mgr.probe_agent("agy")
+        self.assertEqual(f3["probe_status"], hs.PROBE_STATUS_TRANSIENT_FAILURE)
+        self.assertFalse(f3["available"], "连续失败达阈值后才置 unavailable")
+
+        # 4. 恢复正常后立即回 available
+        with open(mode_file, "w", encoding="utf-8") as f:
+            f.write("ok")
+        recovered = mgr.probe_agent("agy")
+        self.assertTrue(recovered["available"])
+        self.assertEqual(recovered["probe_status"], hs.PROBE_STATUS_AVAILABLE)
+
+    def test_probe_version_change_refreshes_models_without_killing_provider(self):
+        ver_file = os.path.join(self.tmp.name, "agy_ver.txt")
+        models_file = os.path.join(self.tmp.name, "agy_models.txt")
+        with open(ver_file, "w", encoding="utf-8") as f:
+            f.write("1.5.25")
+        with open(models_file, "w", encoding="utf-8") as f:
+            f.write("gemini-3-old Legacy Model\n")
+        self._write_fake_cli(
+            "agy",
+            f"""
+import pathlib, sys
+if sys.argv[1:] == ["--version"]:
+    print(pathlib.Path({ver_file!r}).read_text().strip())
+elif sys.argv[1:] == ["models"]:
+    print(pathlib.Path({models_file!r}).read_text(), end="")
+""",
+        )
+        mgr = self._make_manager(empty_path=True)
+        r1 = mgr.probe_agent("agy")
+        self.assertEqual(r1["version"], "1.5.25")
+        self.assertEqual(r1["selected_model"], "gemini-3-old")
+        self.assertEqual(r1["probe_status"], hs.PROBE_STATUS_AVAILABLE)
+
+        # 模拟 agy 升级且模型目录整体更换（Paseo 踩坑场景）
+        with open(ver_file, "w", encoding="utf-8") as f:
+            f.write("1.5.26")
+        with open(models_file, "w", encoding="utf-8") as f:
+            f.write("gemini-4-neon-high Gemini 4 Neon (High)\ngemini-4-carbon-medium Gemini 4 Carbon\n")
+        r2 = mgr.probe_agent("agy")
+        self.assertTrue(r2["available"], "版本升级绝不能把 provider 判死")
+        self.assertEqual(r2["probe_status"], hs.PROBE_STATUS_VERSION_CHANGED)
+        self.assertEqual(r2["previous_version"], "1.5.25")
+        self.assertEqual(r2["version"], "1.5.26")
+        self.assertEqual(r2["selected_model"], "gemini-4-neon-high")
+        self.assertEqual(r2["models"], ["gemini-4-neon-high", "gemini-4-carbon-medium"])
+
+        # 版本稳定后下一次探测恢复 available
+        r3 = mgr.probe_agent("agy")
+        self.assertEqual(r3["probe_status"], hs.PROBE_STATUS_AVAILABLE)
+        self.assertTrue(r3["available"])
+
+    def test_model_probe_candidate_fallback_when_cli_lacks_models_subcommand(self):
+        self._write_fake_cli(
+            "agy",
+            """
+import sys
+if sys.argv[1:] == ["--version"]:
+    print("1.5.20")
+elif sys.argv[1:] == ["models"]:
+    print("unknown subcommand: models", file=sys.stderr)
+    sys.exit(2)
+elif "--model" in sys.argv:
+    idx = sys.argv.index("--model")
+    model = sys.argv[idx + 1]
+    if model == "cand-model-broken":
+        print("Error: unknown model cand-model-broken", file=sys.stderr)
+        sys.exit(1)
+    if model == "cand-model-ok":
+        print("pong")
+        sys.exit(0)
+    sys.exit(1)
+""",
+        )
+        mgr = self._make_manager(empty_path=True)
+        rec = mgr.probe_agent("agy")
+        self.assertTrue(rec["available"])
+        self.assertEqual(rec["selected_model"], "cand-model-ok")
+        self.assertEqual(rec["models"], ["cand-model-ok"])
+        self.assertEqual(rec["model_probe_source"], "candidate_fallback")
+
+    def test_run_auto_reprobes_and_retries_on_model_catalog_change(self):
+        models_file = os.path.join(self.tmp.name, "live_models.txt")
+        with open(models_file, "w", encoding="utf-8") as f:
+            f.write("old-model-v1 Old Model\n")
+        self._write_fake_cli(
+            "agy",
+            f"""
+import pathlib, sys
+mf = pathlib.Path({models_file!r})
+if sys.argv[1:] == ["--version"]:
+    print("1.5.26")
+elif sys.argv[1:] == ["models"]:
+    print(mf.read_text(), end="")
+elif "--model" in sys.argv:
+    model = sys.argv[sys.argv.index("--model") + 1]
+    prompt = sys.argv[-1]
+    if model == "old-model-v1":
+        # 运行瞬间发现旧模型下线，模型目录已换成 new-model-v2
+        mf.write_text("new-model-v2 New Model\\n")
+        print("Error: unknown model old-model-v1")
+        sys.exit(1)
+    print(f"OK:{{model}}:{{prompt}}")
+""",
+        )
+        mgr = self._make_manager(empty_path=True)
+        server, tcp, port = self._start_server(mgr)
+        try:
+            server.state.save_json("auth.json", {"agy": [self.work]})
+            client = Client("127.0.0.1", port, "test-hand-dyn")
+            client.hello()
+            clients = server.state.load_json("paired_clients.json", {})
+            clients[client.device_id]["status"] = "APPROVED"
+            server.state.save_json("paired_clients.json", clients)
+
+            events = client.tool_call(
+                "task-model-switch",
+                "agy",
+                self.work,
+                "run",
+                {"argv": json.dumps(["agent", "agy", "hello-agy"]), "timeout": "30"},
+            )
+            self.assertEqual(events[-1]["type"], "cross_device_result")
+            self.assertIn("OK:new-model-v2:hello-agy", events[-1]["args"]["output"])
+            self.assertEqual(mgr.snapshot()["agy"]["selected_model"], "new-model-v2")
+        finally:
+            tcp.shutdown()
+            tcp.server_close()
+
+    def test_health_probe_application_liveness_and_no_pairing_pollution(self):
+        mgr = self._make_manager(empty_path=True)
+        server, tcp, port = self._start_server(mgr)
+        try:
+            reply = hs.probe_hand_health("127.0.0.1", port, timeout=5.0)
+            self.assertEqual(reply["type"], "wherevercode_health_ok")
+            self.assertEqual(reply["device_id"], "test-hand-dyn")
+            self.assertEqual(reply["pid"], os.getpid())
+            self.assertGreaterEqual(reply["uptime_seconds"], 0.0)
+            clients = server.state.load_json("paired_clients.json", {})
+            self.assertEqual(clients, {}, "health 探活绝不能污染 paired_clients.json")
+        finally:
+            tcp.shutdown()
+            tcp.server_close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -75,10 +75,14 @@ from __future__ import annotations
 
 import argparse
 import base64
+from datetime import datetime, timezone
+import glob
 import hashlib
 import hmac
 import json
 import os
+import re
+import shutil
 import signal
 import socket
 import socketserver
@@ -119,6 +123,78 @@ MAX_ARTIFACT_BYTES = 1024 * 1024
 DEFAULT_PORT = 18743
 DEFAULT_TIMEOUT_SECONDS = 600
 CREDENTIAL_TTL_SECONDS = 900
+DEFAULT_PROBE_INTERVAL_SECONDS = 60.0
+DEFAULT_PROBE_TIMEOUT_SECONDS = 8.0
+DEFAULT_PROBE_MAX_RETRIES = 3
+DEFAULT_PROBE_RETRY_BACKOFF = (0.5, 1.0, 2.0)
+DEFAULT_TRANSIENT_FAILURE_THRESHOLD = 3
+
+PROBE_STATUS_AVAILABLE = "available"
+PROBE_STATUS_NOT_INSTALLED = "not_installed"
+PROBE_STATUS_NOT_LOGGED_IN = "not_logged_in"
+PROBE_STATUS_TRANSIENT_FAILURE = "transient_failure"
+PROBE_STATUS_VERSION_CHANGED = "version_changed"
+
+DEFAULT_CLI_AGENT_SPECS: dict[str, dict] = {
+    "agy": {
+        "display_name": "Antigravity (agy)",
+        "kind": "cli",
+        "capabilities": ["dev", "code", "agent"],
+        "binary_names": ["agy"],
+        "extra_paths": [
+            "~/.local/bin/agy",
+            "~/.antigravity/bin/agy",
+            "/usr/local/bin/agy",
+            "/opt/homebrew/bin/agy",
+            "$PREFIX/bin/agy",
+        ],
+        "command_template": ["{binary}", "--print", "{prompt}"],
+        "model_flag": "--model",
+        "version_args": ["--version"],
+        "models_args": ["models"],
+        "model_probe_args": ["--model", "{model}", "--print", "ping"],
+        "candidate_models": [
+            "gemini-4-neon-medium",
+            "gemini-4-neon-high",
+            "gemini-4-carbon-medium",
+            "claude-sonnet-5-5-medium",
+            "gemini-3-pro",
+            "gemini-2.5-pro",
+        ],
+    },
+    "codex": {
+        "display_name": "Codex CLI",
+        "kind": "cli",
+        "capabilities": ["dev", "code", "agent"],
+        "binary_names": ["codex"],
+        "extra_paths": [
+            "~/.local/bin/codex",
+            "~/.npm-global/bin/codex",
+            "~/.nvm/versions/node/*/bin/codex",
+            "/usr/local/bin/codex",
+            "/opt/homebrew/bin/codex",
+            "$PREFIX/bin/codex",
+        ],
+        "command_template": ["{binary}", "exec", "{prompt}"],
+        "version_args": ["--version"],
+    },
+    "claude": {
+        "display_name": "Claude Code",
+        "kind": "cli",
+        "capabilities": ["dev", "code", "agent"],
+        "binary_names": ["claude"],
+        "extra_paths": [
+            "~/.local/bin/claude",
+            "~/.npm-global/bin/claude",
+            "~/.nvm/versions/node/*/bin/claude",
+            "/usr/local/bin/claude",
+            "/opt/homebrew/bin/claude",
+            "$PREFIX/bin/claude",
+        ],
+        "command_template": ["{binary}", "-p", "{prompt}"],
+        "version_args": ["--version"],
+    },
+}
 
 ERR_NOT_AUTHORIZED = "cross_device_not_authorized"
 ERR_INVALID_CREDENTIAL = "invalid_credential"
@@ -473,6 +549,718 @@ def spawn_agent(argv, **kwargs):
     return proc, lease_fd
 
 
+# --------------------------------------------------------------------------
+# 动态 CLI Agent 发现与 provider 防误判探测
+# --------------------------------------------------------------------------
+
+_LOG_NOISE_PREFIXES = (
+    "ERROR: logging before google.Init:",
+    "WARNING:",
+    "WARN:",
+    "INFO:",
+    "DEBUG:",
+)
+
+_SEMVER_RE = re.compile(r"\b(\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9._-]+)?)\b")
+
+_NOT_LOGGED_IN_PATTERNS = (
+    re.compile(r"\bnot\s+logged\s+in\b", re.IGNORECASE),
+    re.compile(r"\blogin\s+required\b", re.IGNORECASE),
+    re.compile(r"\bplease\s+(?:log\s*in|sign\s*in)\b", re.IGNORECASE),
+    re.compile(r"\bsign\s+in\s+required\b", re.IGNORECASE),
+    re.compile(r"\bunauthenticated\b", re.IGNORECASE),
+    re.compile(r"\bunauthorized\b", re.IGNORECASE),
+    re.compile(r"\bauth(?:entication)?\s+(?:required|failed|expired)\b", re.IGNORECASE),
+    re.compile(r"\bno\s+credentials\b", re.IGNORECASE),
+    re.compile(r"\bcredentials?\s+(?:missing|expired|invalid)\b", re.IGNORECASE),
+    re.compile(r"\btoken\s+expired\b", re.IGNORECASE),
+    re.compile(r"\b(?:missing|invalid)\s+api[_\s-]?key\b", re.IGNORECASE),
+    re.compile(r"\brun\s+[`'\"]?(?:agy|codex|claude)\s+login[`'\"]?\b", re.IGNORECASE),
+    re.compile(r"\b401\b.*\bunauthorized\b", re.IGNORECASE),
+)
+
+_MODEL_ERROR_PATTERNS = (
+    re.compile(r"\bunknown\s+model\b", re.IGNORECASE),
+    re.compile(r"\bmodel\s+not\s+found\b", re.IGNORECASE),
+    re.compile(r"\binvalid\s+model\b", re.IGNORECASE),
+    re.compile(r"\bunsupported\s+model\b", re.IGNORECASE),
+    re.compile(r"\bno\s+such\s+model\b", re.IGNORECASE),
+    re.compile(r"\bdeprecated\s+model\b", re.IGNORECASE),
+    re.compile(r"\bnot\s+a\s+valid\s+model\b", re.IGNORECASE),
+    re.compile(r"\bmodel\b[^\n]{0,80}\b(?:not\s+available|does\s+not\s+exist|unavailable)\b", re.IGNORECASE),
+)
+
+_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{1,127}$")
+_MODEL_HEADER_WORDS = {"id", "model", "models", "name", "available", "usage", "usage:", "error:", "warning:"}
+
+
+def _utc_iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _expand_path_with_env(raw_path: str, env: dict[str, str]) -> str:
+    home = env.get("HOME", os.path.expanduser("~"))
+    expanded = raw_path
+    if expanded.startswith("~/"):
+        expanded = os.path.join(home, expanded[2:])
+    elif expanded == "~":
+        expanded = home
+
+    def _repl(match: re.Match) -> str:
+        key = match.group(1) or match.group(2)
+        return env.get(key, "")
+
+    expanded = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)", _repl, expanded)
+    return expanded
+
+
+def _is_executable_file(path: str) -> bool:
+    try:
+        return bool(path) and os.path.isfile(path) and os.access(path, os.X_OK)
+    except OSError:
+        return False
+
+
+def _default_search_dirs(env: dict[str, str]) -> list[str]:
+    home = env.get("HOME", os.path.expanduser("~"))
+    prefix = env.get("PREFIX", "")
+    extra_env = env.get("WHEREVERCODE_AGENT_SEARCH_DIRS", "")
+    dirs: list[str] = []
+    if extra_env:
+        for item in extra_env.split(os.pathsep):
+            item = item.strip()
+            if item:
+                dirs.append(_expand_path_with_env(item, env))
+    path_val = env.get("PATH", "")
+    if path_val:
+        for item in path_val.split(os.pathsep):
+            item = item.strip()
+            if item:
+                dirs.append(item)
+    for fallback in (
+        os.path.join(home, ".local", "bin"),
+        os.path.join(home, ".antigravity", "bin"),
+        os.path.join(home, ".npm-global", "bin"),
+        "/usr/local/bin",
+        "/opt/homebrew/bin",
+    ):
+        dirs.append(fallback)
+    if prefix:
+        dirs.append(os.path.join(prefix, "bin"))
+    seen: set[str] = set()
+    out: list[str] = []
+    for d in dirs:
+        if d and d not in seen:
+            seen.add(d)
+            out.append(d)
+    return out
+
+
+def resolve_cli_binary(
+    binary_names: list[str] | tuple[str, ...],
+    extra_paths: list[str] | tuple[str, ...] = (),
+    search_dirs: list[str] | tuple[str, ...] = (),
+    env: dict[str, str] | None = None,
+) -> str | None:
+    """Resolve a CLI binary even when ~/.local/bin is not on PATH."""
+    effective_env = dict(os.environ) if env is None else dict(env)
+    candidate_dirs = [_expand_path_with_env(d, effective_env) for d in search_dirs if d]
+    candidate_dirs.extend(_default_search_dirs(effective_env))
+    seen_dirs: set[str] = set()
+    ordered_dirs: list[str] = []
+    for d in candidate_dirs:
+        if d and d not in seen_dirs:
+            seen_dirs.add(d)
+            ordered_dirs.append(d)
+
+    for name in binary_names:
+        if not name:
+            continue
+        for directory in ordered_dirs:
+            candidate = os.path.join(directory, name)
+            if _is_executable_file(candidate):
+                return os.path.abspath(candidate)
+
+    for raw in extra_paths:
+        if not raw:
+            continue
+        expanded = _expand_path_with_env(raw, effective_env)
+        if not expanded:
+            continue
+        if any(ch in expanded for ch in ("*", "?", "[")):
+            matches = sorted(glob.glob(expanded), reverse=True)
+            for match in matches:
+                if _is_executable_file(match):
+                    return os.path.abspath(match)
+        elif _is_executable_file(expanded):
+            return os.path.abspath(expanded)
+    return None
+
+
+def _clean_output_lines(text: str) -> list[str]:
+    lines: list[str] = []
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if any(line.startswith(prefix) for prefix in _LOG_NOISE_PREFIXES):
+            continue
+        lines.append(line)
+    return lines
+
+
+def parse_version_output(stdout: str, stderr: str = "") -> str | None:
+    """Extract a clean version string while ignoring google.Init/log noise."""
+    for source in (stdout, stderr):
+        lines = _clean_output_lines(source)
+        for line in lines:
+            m = _SEMVER_RE.search(line)
+            if m:
+                return m.group(1)
+        if lines:
+            return lines[0][:64]
+    return None
+
+
+def is_not_logged_in_output(text: str) -> bool:
+    if not text:
+        return False
+    return any(pat.search(text) for pat in _NOT_LOGGED_IN_PATTERNS)
+
+
+def is_model_error_output(text: str) -> bool:
+    if not text:
+        return False
+    return any(pat.search(text) for pat in _MODEL_ERROR_PATTERNS)
+
+
+def parse_models_output(stdout: str) -> list[str]:
+    """Parse CLI model list output (JSON array/object or aligned table like `agy models`)."""
+    raw = (stdout or "").strip()
+    if not raw:
+        return []
+    models: list[str] = []
+    seen: set[str] = set()
+
+    def _add(mid: str) -> None:
+        mid = mid.strip()
+        if not mid or mid in seen:
+            return
+        if mid.lower() in _MODEL_HEADER_WORDS:
+            return
+        if set(mid) <= {"-", "=", "_"}:
+            return
+        if _MODEL_ID_RE.match(mid):
+            seen.add(mid)
+            models.append(mid)
+
+    # 1. JSON format
+    if raw.startswith("[") or raw.startswith("{"):
+        try:
+            parsed = json.loads(raw)
+            items = parsed if isinstance(parsed, list) else parsed.get("models", []) if isinstance(parsed, dict) else []
+            if isinstance(items, list):
+                for item in items:
+                    if isinstance(item, str):
+                        _add(item)
+                    elif isinstance(item, dict):
+                        for key in ("id", "model", "name"):
+                            val = item.get(key)
+                            if isinstance(val, str) and val.strip():
+                                _add(val)
+                                break
+                if models:
+                    return models
+        except Exception:
+            pass
+
+    # 2. Line / aligned-column format (e.g. `agy models`)
+    for line in _clean_output_lines(raw):
+        tokens = line.split()
+        if not tokens:
+            continue
+        _add(tokens[0])
+    return models
+
+
+def _choose_preferred_model(models: list[str], previous_model: str | None = None) -> str | None:
+    if not models:
+        return None
+    if previous_model and previous_model in models:
+        return previous_model
+    for mid in models:
+        if "orchestrator" not in mid.lower():
+            return mid
+    return models[0]
+
+
+class AgentDiscoveryManager:
+    """Dynamic local CLI Agent discovery & anti-false-negative provider probing."""
+
+    def __init__(
+        self,
+        state: StateStore,
+        *,
+        specs: dict[str, dict] | None = None,
+        probe_interval: float = DEFAULT_PROBE_INTERVAL_SECONDS,
+        probe_timeout: float = DEFAULT_PROBE_TIMEOUT_SECONDS,
+        max_retries: int = DEFAULT_PROBE_MAX_RETRIES,
+        retry_backoff: tuple[float, ...] = DEFAULT_PROBE_RETRY_BACKOFF,
+        transient_failure_threshold: int = DEFAULT_TRANSIENT_FAILURE_THRESHOLD,
+        search_dirs: tuple[str, ...] = (),
+        env_provider=None,
+        sleep_fn=time.sleep,
+        now_fn=time.time,
+    ):
+        self.state = state
+        self.specs: dict[str, dict] = {
+            k: dict(v) for k, v in (DEFAULT_CLI_AGENT_SPECS if specs is None else specs).items()
+        }
+        self.probe_interval = max(1.0, float(probe_interval))
+        self.probe_timeout = max(0.5, float(probe_timeout))
+        self.max_retries = max(1, int(max_retries))
+        self.retry_backoff = tuple(float(x) for x in retry_backoff) if retry_backoff else (0.5,)
+        self.transient_failure_threshold = max(1, int(transient_failure_threshold))
+        self.search_dirs = tuple(search_dirs)
+        self._env_provider = env_provider
+        self._sleep = sleep_fn
+        self._now = now_fn
+        self._lock = threading.RLock()
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        loaded = self.state.load_json("discovered_agents.json", {})
+        self._records: dict[str, dict] = loaded if isinstance(loaded, dict) else {}
+
+    def _effective_env(self) -> dict[str, str]:
+        env = dict(self._env_provider()) if self._env_provider is not None else dict(os.environ)
+        # Ensure standard bin dirs are on PATH for child CLI invocations too.
+        dirs = _default_search_dirs(env)
+        if self.search_dirs:
+            dirs = [*self.search_dirs, *dirs]
+        seen: set[str] = set()
+        merged: list[str] = []
+        for d in dirs:
+            if d and d not in seen:
+                seen.add(d)
+                merged.append(d)
+        env["PATH"] = os.pathsep.join(merged)
+        return env
+
+    def _run_probe_cmd(
+        self,
+        argv: list[str],
+        env: dict[str, str],
+        *,
+        retries: int | None = None,
+    ) -> tuple[bool, int | None, str, str, int, str]:
+        """Run a probe subprocess with retry + backoff.
+
+        Returns (ok, returncode, stdout, stderr, attempts, failure_kind)
+        where failure_kind is '', 'not_logged_in', or 'transient'.
+        """
+        max_attempts = self.max_retries if retries is None else max(1, int(retries))
+        last_rc: int | None = None
+        last_out = ""
+        last_err = ""
+        for attempt in range(1, max_attempts + 1):
+            try:
+                proc = subprocess.run(
+                    argv,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    timeout=self.probe_timeout,
+                    env=env,
+                )
+                last_rc = proc.returncode
+                last_out = proc.stdout or ""
+                last_err = proc.stderr or ""
+                combined = f"{last_out}\n{last_err}"
+                if proc.returncode == 0:
+                    if is_not_logged_in_output(combined):
+                        return False, proc.returncode, last_out, last_err, attempt, "not_logged_in"
+                    return True, 0, last_out, last_err, attempt, ""
+                if is_not_logged_in_output(combined):
+                    return False, proc.returncode, last_out, last_err, attempt, "not_logged_in"
+            except subprocess.TimeoutExpired as exc:
+                last_rc = None
+                last_out = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
+                last_err = f"probe timeout after {self.probe_timeout}s"
+            except OSError as exc:
+                last_rc = None
+                last_out = ""
+                last_err = str(exc)
+            if attempt < max_attempts:
+                delay_idx = min(attempt - 1, len(self.retry_backoff) - 1)
+                delay = self.retry_backoff[delay_idx]
+                if delay > 0:
+                    self._sleep(delay)
+        return False, last_rc, last_out, last_err, max_attempts, "transient"
+
+    def _probe_models(
+        self,
+        agent_id: str,
+        binary: str,
+        spec: dict,
+        prev: dict,
+        env: dict[str, str],
+    ) -> dict:
+        prev_models = list(prev.get("models") or [])
+        prev_selected = prev.get("selected_model")
+        models_args = spec.get("models_args")
+        if models_args:
+            ok, _rc, out, err, _attempts, failure_kind = self._run_probe_cmd(
+                [binary, *models_args], env
+            )
+            if failure_kind == "not_logged_in":
+                return {
+                    "auth_error": (err or out or "not logged in").strip()[:200],
+                    "models": prev_models,
+                    "selected_model": prev_selected,
+                    "model_probe_source": "auth_failed",
+                }
+            if ok:
+                parsed = parse_models_output(out)
+                if parsed:
+                    selected = _choose_preferred_model(parsed, prev_selected)
+                    return {
+                        "auth_error": None,
+                        "models": parsed,
+                        "selected_model": selected,
+                        "model_probe_source": "cli_models_list",
+                    }
+
+        # Fallback: try candidate models when CLI lacks `models` or `models` failed/returned empty.
+        env_candidates = env.get(f"WHEREVERCODE_{agent_id.upper()}_CANDIDATE_MODELS", "")
+        if env_candidates.strip():
+            candidates = [c.strip() for c in env_candidates.split(",") if c.strip()]
+        else:
+            candidates = list(spec.get("candidate_models") or [])
+        probe_template = spec.get("model_probe_args")
+        if candidates and probe_template:
+            for candidate in candidates:
+                argv = [binary, *(part.replace("{model}", candidate) for part in probe_template)]
+                ok, _rc, out, err, _attempts, failure_kind = self._run_probe_cmd(
+                    argv, env, retries=1
+                )
+                combined = f"{out}\n{err}"
+                if failure_kind == "not_logged_in":
+                    return {
+                        "auth_error": (err or out or "not logged in").strip()[:200],
+                        "models": prev_models,
+                        "selected_model": prev_selected,
+                        "model_probe_source": "auth_failed",
+                    }
+                if ok and not is_model_error_output(combined):
+                    return {
+                        "auth_error": None,
+                        "models": [candidate],
+                        "selected_model": candidate,
+                        "model_probe_source": "candidate_fallback",
+                    }
+
+        return {
+            "auth_error": None,
+            "models": prev_models,
+            "selected_model": prev_selected,
+            "model_probe_source": prev.get("model_probe_source", "none"),
+        }
+
+    def probe_agent(self, agent_id: str, spec: dict | None = None) -> dict:
+        spec_obj = spec if spec is not None else self.specs.get(agent_id)
+        if spec_obj is None:
+            raise KeyError(f"unknown CLI agent spec: {agent_id}")
+        now = float(self._now())
+        now_iso = _utc_iso(now)
+        env = self._effective_env()
+
+        with self._lock:
+            prev = dict(self._records.get(agent_id) or {})
+
+        binary = resolve_cli_binary(
+            spec_obj.get("binary_names", [agent_id]),
+            extra_paths=spec_obj.get("extra_paths", ()),
+            search_dirs=self.search_dirs,
+            env=env,
+        )
+        if not binary:
+            record = {
+                "agent_id": agent_id,
+                "display_name": spec_obj.get("display_name", agent_id),
+                "kind": spec_obj.get("kind", "cli"),
+                "capabilities": list(spec_obj.get("capabilities", ["dev"])),
+                "binary": None,
+                "installed": False,
+                "available": False,
+                "version": None,
+                "previous_version": prev.get("version"),
+                "probe_status": PROBE_STATUS_NOT_INSTALLED,
+                "probe_reason": "未在 PATH 及常见安装路径找到可执行文件",
+                "probed_at": now_iso,
+                "probed_at_ts": now,
+                "consecutive_transient_failures": 0,
+                "models": [],
+                "selected_model": None,
+                "model_probe_source": "none",
+            }
+            self._save_record(agent_id, record, prev)
+            return record
+
+        version_args = list(spec_obj.get("version_args", ["--version"]))
+        ok, _rc, out, err, attempts, failure_kind = self._run_probe_cmd(
+            [binary, *version_args], env
+        )
+        if not ok:
+            if failure_kind == "not_logged_in":
+                record = {
+                    "agent_id": agent_id,
+                    "display_name": spec_obj.get("display_name", agent_id),
+                    "kind": spec_obj.get("kind", "cli"),
+                    "capabilities": list(spec_obj.get("capabilities", ["dev"])),
+                    "binary": binary,
+                    "installed": True,
+                    "available": False,
+                    "version": prev.get("version"),
+                    "previous_version": prev.get("previous_version"),
+                    "probe_status": PROBE_STATUS_NOT_LOGGED_IN,
+                    "probe_reason": (err or out or "CLI 尚未登录或凭证已失效").strip()[:200],
+                    "probed_at": now_iso,
+                    "probed_at_ts": now,
+                    "probe_attempts": attempts,
+                    "consecutive_transient_failures": 0,
+                    "models": list(prev.get("models") or []),
+                    "selected_model": prev.get("selected_model"),
+                    "model_probe_source": prev.get("model_probe_source", "none"),
+                }
+                self._save_record(agent_id, record, prev)
+                return record
+
+            # Transient failure: retry already exhausted; avoid immediately marking
+            # a previously healthy provider unavailable until threshold is reached.
+            fails = int(prev.get("consecutive_transient_failures", 0)) + 1
+            was_healthy = bool(prev.get("available")) and prev.get("probe_status") in (
+                PROBE_STATUS_AVAILABLE,
+                PROBE_STATUS_VERSION_CHANGED,
+                PROBE_STATUS_TRANSIENT_FAILURE,
+            )
+            keep_available = was_healthy and fails < self.transient_failure_threshold
+            record = {
+                "agent_id": agent_id,
+                "display_name": spec_obj.get("display_name", agent_id),
+                "kind": spec_obj.get("kind", "cli"),
+                "capabilities": list(spec_obj.get("capabilities", ["dev"])),
+                "binary": binary,
+                "installed": True,
+                "available": keep_available,
+                "version": prev.get("version"),
+                "previous_version": prev.get("previous_version"),
+                "probe_status": PROBE_STATUS_TRANSIENT_FAILURE,
+                "probe_reason": (
+                    f"暂时探测失败（重试 {attempts} 次，连续失败 {fails}/{self.transient_failure_threshold}）："
+                    f"{(err or out or 'exit non-zero').strip()[:160]}"
+                ),
+                "probed_at": now_iso,
+                "probed_at_ts": now,
+                "probe_attempts": attempts,
+                "consecutive_transient_failures": fails,
+                "models": list(prev.get("models") or []),
+                "selected_model": prev.get("selected_model"),
+                "model_probe_source": prev.get("model_probe_source", "none"),
+            }
+            self._save_record(agent_id, record, prev)
+            return record
+
+        version = parse_version_output(out, err)
+        prev_version = prev.get("version")
+        version_changed = bool(prev_version and version and prev_version != version)
+
+        model_info = {
+            "auth_error": None,
+            "models": list(prev.get("models") or []),
+            "selected_model": prev.get("selected_model"),
+            "model_probe_source": prev.get("model_probe_source", "none"),
+        }
+        if spec_obj.get("models_args") or spec_obj.get("candidate_models"):
+            model_info = self._probe_models(agent_id, binary, spec_obj, prev, env)
+
+        if model_info.get("auth_error"):
+            record = {
+                "agent_id": agent_id,
+                "display_name": spec_obj.get("display_name", agent_id),
+                "kind": spec_obj.get("kind", "cli"),
+                "capabilities": list(spec_obj.get("capabilities", ["dev"])),
+                "binary": binary,
+                "installed": True,
+                "available": False,
+                "version": version,
+                "previous_version": prev_version if version_changed else prev.get("previous_version"),
+                "probe_status": PROBE_STATUS_NOT_LOGGED_IN,
+                "probe_reason": str(model_info["auth_error"])[:200],
+                "probed_at": now_iso,
+                "probed_at_ts": now,
+                "probe_attempts": attempts,
+                "consecutive_transient_failures": 0,
+                "models": list(model_info.get("models") or []),
+                "selected_model": model_info.get("selected_model"),
+                "model_probe_source": model_info.get("model_probe_source", "none"),
+            }
+            self._save_record(agent_id, record, prev)
+            return record
+
+        status = PROBE_STATUS_VERSION_CHANGED if version_changed else PROBE_STATUS_AVAILABLE
+        reason = (
+            f"版本变化：{prev_version} -> {version}（已自动刷新可用性与模型目录）"
+            if version_changed
+            else "探测正常"
+        )
+        record = {
+            "agent_id": agent_id,
+            "display_name": spec_obj.get("display_name", agent_id),
+            "kind": spec_obj.get("kind", "cli"),
+            "capabilities": list(spec_obj.get("capabilities", ["dev"])),
+            "binary": binary,
+            "installed": True,
+            "available": True,
+            "version": version,
+            "previous_version": prev_version if version_changed else None,
+            "probe_status": status,
+            "probe_reason": reason,
+            "probed_at": now_iso,
+            "probed_at_ts": now,
+            "probe_attempts": attempts,
+            "consecutive_transient_failures": 0,
+            "models": list(model_info.get("models") or []),
+            "selected_model": model_info.get("selected_model"),
+            "model_probe_source": model_info.get("model_probe_source", "none"),
+        }
+        self._save_record(agent_id, record, prev)
+        return record
+
+    def reprobe_models_for(self, agent_id: str) -> str | None:
+        """Re-probe available models for an installed agent (e.g. after a model error)."""
+        spec_obj = self.specs.get(agent_id)
+        if spec_obj is None:
+            return None
+        with self._lock:
+            prev = dict(self._records.get(agent_id) or {})
+        binary = prev.get("binary") or resolve_cli_binary(
+            spec_obj.get("binary_names", [agent_id]),
+            extra_paths=spec_obj.get("extra_paths", ()),
+            search_dirs=self.search_dirs,
+            env=self._effective_env(),
+        )
+        if not binary:
+            return None
+        prev_for_reprobe = dict(prev)
+        prev_for_reprobe["selected_model"] = None
+        info = self._probe_models(agent_id, binary, spec_obj, prev_for_reprobe, self._effective_env())
+        if info.get("auth_error"):
+            return None
+        selected = info.get("selected_model")
+        if selected:
+            now = float(self._now())
+            updated = dict(prev)
+            updated.update({
+                "models": list(info.get("models") or []),
+                "selected_model": selected,
+                "model_probe_source": info.get("model_probe_source", "none"),
+                "probed_at": _utc_iso(now),
+                "probed_at_ts": now,
+            })
+            self._save_record(agent_id, updated, prev)
+        return selected
+
+    def _save_record(self, agent_id: str, record: dict, prev: dict) -> None:
+        with self._lock:
+            self._records[agent_id] = record
+            self.state.save_json("discovered_agents.json", self._records)
+        if (
+            prev.get("probe_status") != record.get("probe_status")
+            or prev.get("version") != record.get("version")
+            or prev.get("selected_model") != record.get("selected_model")
+        ):
+            self.state.audit({
+                "event": "agent_probe",
+                "agent_id": agent_id,
+                "probe_status": record.get("probe_status"),
+                "available": record.get("available"),
+                "version": record.get("version"),
+                "selected_model": record.get("selected_model"),
+            })
+
+    def probe_all(self) -> dict[str, dict]:
+        results: dict[str, dict] = {}
+        for agent_id, spec in list(self.specs.items()):
+            results[agent_id] = self.probe_agent(agent_id, spec)
+        return results
+
+    def snapshot(self) -> dict[str, dict]:
+        with self._lock:
+            return {k: dict(v) for k, v in self._records.items()}
+
+    def build_command(self, agent_id: str, record: dict) -> list[str]:
+        spec = self.specs.get(agent_id, {})
+        binary = record.get("binary")
+        if not binary:
+            return []
+        template = list(spec.get("command_template") or ["{binary}", "{prompt}"])
+        cmd = [part.replace("{binary}", binary) for part in template]
+        model_flag = spec.get("model_flag")
+        selected_model = record.get("selected_model")
+        if model_flag and selected_model and model_flag not in cmd:
+            # Insert model flag right after binary so prompt stays last.
+            cmd = [cmd[0], model_flag, selected_model, *cmd[1:]]
+        return cmd
+
+    def start(self, *, sync_initial: bool = False) -> None:
+        if sync_initial:
+            self.probe_all()
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop_event.clear()
+            self._thread = threading.Thread(
+                target=self._loop,
+                args=(not sync_initial,),
+                name="hand-agent-discovery",
+                daemon=True,
+            )
+            self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)
+        self._thread = None
+
+    def _loop(self, probe_immediately: bool = False) -> None:
+        if probe_immediately and not self._stop_event.is_set():
+            try:
+                self.probe_all()
+            except Exception as exc:
+                self.state.audit({"event": "agent_probe_error", "error": str(exc)[:200]})
+        while not self._stop_event.wait(self.probe_interval):
+            try:
+                self.probe_all()
+            except Exception as exc:
+                self.state.audit({"event": "agent_probe_error", "error": str(exc)[:200]})
+
+
+def probe_hand_health(host: str = "127.0.0.1", port: int = DEFAULT_PORT, timeout: float = 5.0) -> dict:
+    """Application-level liveness check against a running HandServer."""
+    with socket.create_connection((host, port), timeout=timeout) as conn:
+        conn.settimeout(timeout)
+        req = json.dumps({"type": "wherevercode_health", "version": VERSION}).encode("utf-8")
+        write_frame(conn, req)
+        raw = read_frame(conn, timeout=timeout)
+        reply = json.loads(raw.decode("utf-8"))
+        if reply.get("type") != "wherevercode_health_ok" or reply.get("version") != VERSION:
+            raise ValueError(f"unexpected health reply: {reply!r}")
+        return reply
+
+
 class HandServer:
     def __init__(
         self,
@@ -481,11 +1269,19 @@ class HandServer:
         display_name: str,
         port: int = DEFAULT_PORT,
         turn_reporter: HandTurnReporter | None = None,
+        *,
+        auto_discover: bool = False,
+        discovery_specs: dict[str, dict] | None = None,
+        probe_interval: float = DEFAULT_PROBE_INTERVAL_SECONDS,
+        probe_timeout: float = DEFAULT_PROBE_TIMEOUT_SECONDS,
+        search_dirs: tuple[str, ...] = (),
+        discovery_manager: AgentDiscoveryManager | None = None,
     ):
         self.state = StateStore(state_dir)
         self.device_id = device_id
         self.display_name = display_name
         self.port = port
+        self.started_at = time.time()
         self.private_key, self.public_key = self._load_or_create_key()
         self.processes: dict[str, subprocess.Popen] = {}  # task_id → 进程
         self.process_lock = threading.RLock()
@@ -498,6 +1294,19 @@ class HandServer:
         # pids killed because their attempt was superseded (not a user stop).
         self.superseded_pids: set[int] = set()
         self.turn_reporter: HandTurnReporter | None = turn_reporter
+        self.discovery: AgentDiscoveryManager = (
+            discovery_manager
+            if discovery_manager is not None
+            else AgentDiscoveryManager(
+                self.state,
+                specs=discovery_specs,
+                probe_interval=probe_interval,
+                probe_timeout=probe_timeout,
+                search_dirs=search_dirs,
+            )
+        )
+        if auto_discover:
+            self.discovery.probe_all()
 
     # -- 密钥与状态 -------------------------------------------------------
 
@@ -528,29 +1337,107 @@ class HandServer:
     def fingerprint(self) -> str:
         return hashlib.sha256(self.public_key).hexdigest()
 
+    def provider_probes(self) -> list[dict]:
+        """Return full probe records for all known CLI providers (including not_installed)."""
+        snap = self.discovery.snapshot()
+        return [snap[k] for k in sorted(snap.keys())]
+
     def agents(self) -> list[dict]:
         raw = self.state.load_json("agents.json", {})
-        out = []
+        if not isinstance(raw, dict):
+            raw = {}
+        discovered = self.discovery.snapshot()
+        out: list[dict] = []
+        seen: set[str] = set()
+
+        # 1. Explicit entries in agents.json (enriched with probe metadata if also discovered).
         for agent_id, cfg in raw.items():
+            if not isinstance(cfg, dict):
+                continue
+            probe = discovered.get(agent_id)
             command = cfg.get("command", [])
-            available = bool(command) and os.path.exists(command[0])
-            out.append({
+            if not command and probe and probe.get("installed"):
+                command = self.discovery.build_command(agent_id, probe)
+            if probe and probe.get("installed"):
+                available = bool(probe.get("available"))
+            else:
+                available = bool(command) and os.path.exists(command[0])
+            entry = {
                 "agent_id": agent_id,
-                "display_name": cfg.get("display_name", agent_id),
-                "kind": cfg.get("kind", "agent"),
-                "capabilities": cfg.get("capabilities", []),
+                "display_name": cfg.get("display_name", probe.get("display_name", agent_id) if probe else agent_id),
+                "kind": cfg.get("kind", probe.get("kind", "agent") if probe else "agent"),
+                "capabilities": cfg.get("capabilities", probe.get("capabilities", []) if probe else []),
                 "folder": cfg.get("folder", ""),
                 "available": available,
                 # P1 能力卡：工作文件夹的 git 检出（分支/commit），不是
                 # git 仓库时为空数组。
                 "repos": git_repos_for_folder(cfg.get("folder", "")),
+                "source": "discovered+override" if probe and probe.get("installed") else "agents-json",
+            }
+            if probe:
+                entry.update({
+                    "binary": probe.get("binary"),
+                    "version": probe.get("version"),
+                    "previous_version": probe.get("previous_version"),
+                    "probe_status": probe.get("probe_status"),
+                    "probe_reason": probe.get("probe_reason"),
+                    "probed_at": probe.get("probed_at"),
+                    "models": probe.get("models", []),
+                    "selected_model": probe.get("selected_model"),
+                    "model_probe_source": probe.get("model_probe_source", "none"),
+                })
+            out.append(entry)
+            seen.add(agent_id)
+
+        # 2. Dynamically discovered local CLI agents (only installed ones are registered).
+        for agent_id, probe in discovered.items():
+            if agent_id in seen or not probe.get("installed"):
+                continue
+            folder = os.path.expanduser("~")
+            out.append({
+                "agent_id": agent_id,
+                "display_name": probe.get("display_name", agent_id),
+                "kind": probe.get("kind", "cli"),
+                "capabilities": list(probe.get("capabilities", ["dev"])),
+                "folder": folder,
+                "available": bool(probe.get("available")),
+                "repos": git_repos_for_folder(folder),
+                "source": "discovered",
+                "binary": probe.get("binary"),
+                "version": probe.get("version"),
+                "previous_version": probe.get("previous_version"),
+                "probe_status": probe.get("probe_status"),
+                "probe_reason": probe.get("probe_reason"),
+                "probed_at": probe.get("probed_at"),
+                "models": list(probe.get("models") or []),
+                "selected_model": probe.get("selected_model"),
+                "model_probe_source": probe.get("model_probe_source", "none"),
             })
+            seen.add(agent_id)
+
         return out
 
     def agent_config(self, agent_id: str) -> dict | None:
         raw = self.state.load_json("agents.json", {})
-        cfg = raw.get(agent_id)
-        return cfg if isinstance(cfg, dict) else None
+        cfg = raw.get(agent_id) if isinstance(raw, dict) else None
+        probe = self.discovery.snapshot().get(agent_id)
+        if isinstance(cfg, dict):
+            merged = dict(cfg)
+            if not merged.get("command") and probe and probe.get("installed"):
+                merged["command"] = self.discovery.build_command(agent_id, probe)
+            return merged
+        if probe and probe.get("installed"):
+            return {
+                "display_name": probe.get("display_name", agent_id),
+                "kind": probe.get("kind", "cli"),
+                "capabilities": list(probe.get("capabilities", ["dev"])),
+                "folder": os.path.expanduser("~"),
+                "command": self.discovery.build_command(agent_id, probe),
+                "env": {},
+                "_discovered": True,
+                "_selected_model": probe.get("selected_model"),
+            }
+        return None
 
     def authorized_folders(self, agent_id: str, client_id: str | None = None) -> list[str]:
         """Host-configured folders are shared; project grants belong to a paired client."""
@@ -620,6 +1507,17 @@ class HandServer:
             hello = json.loads(hello_raw.decode("utf-8"))
         except Exception:
             return
+        if hello.get("type") == "wherevercode_health" and hello.get("version") == VERSION:
+            health_reply = {
+                "type": "wherevercode_health_ok",
+                "version": VERSION,
+                "device_id": self.device_id,
+                "pid": os.getpid(),
+                "uptime_seconds": round(max(0.0, time.time() - self.started_at), 3),
+                "agents_count": len(self.agents()),
+            }
+            write_frame(conn, json.dumps(health_reply, ensure_ascii=False).encode("utf-8"))
+            return
         if hello.get("type") != "wherevercode_hello" or hello.get("version") != VERSION:
             return
         client_id = str(hello.get("device_id", ""))
@@ -640,6 +1538,7 @@ class HandServer:
             "display_name": self.display_name,
             "public_key_b64": b64e(self.public_key),
             "agents": self.agents(),
+            "provider_probes": self.provider_probes(),
         }
         write_frame(conn, json.dumps(reply, ensure_ascii=False).encode("utf-8"))
         self.state.audit({"event": "hello", "client": client_id, "status": status})
@@ -966,7 +1865,7 @@ class HandServer:
             self._error(conn, session_key, envelope, seq + 1, ERR_AGENT_NOT_FOUND,
                         f"Agent 入口不存在（{run_agent_id}）：请先在设备上确认 Agent 已安装。")
             return
-        env = dict(os.environ)
+        env = self.discovery._effective_env() if cfg.get("_discovered") else dict(os.environ)
         env.update(cfg.get("env", {}) or {})
         attempt_id = args.get("attempt", "")
         if not isinstance(attempt_id, str) or len(attempt_id) > 64:
@@ -1249,6 +2148,42 @@ class HandServer:
             return
         output = "".join(output_lines)
         if proc.returncode != 0:
+            if cfg.get("_discovered") and is_model_error_output(output):
+                old_model = cfg.get("_selected_model")
+                new_model = self.discovery.reprobe_models_for(run_agent_id)
+                if new_model and new_model != old_model:
+                    retry_cfg = self.agent_config(run_agent_id) or {}
+                    retry_cmd = retry_cfg.get("command", [])
+                    if retry_cmd and os.path.exists(retry_cmd[0]):
+                        retry_argv = [
+                            part.replace("{prompt}", prompt).replace("{task_id}", task_id)
+                            for part in retry_cmd
+                        ]
+                        try:
+                            retry_proc = subprocess.run(
+                                retry_argv,
+                                cwd=folder,
+                                stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT,
+                                text=True,
+                                timeout=min(timeout_s, 120.0),
+                                env=env,
+                            )
+                            if retry_proc.returncode == 0:
+                                retry_output = (retry_proc.stdout or "")[-MAX_OUTPUT_CHARS:]
+                                if self.turn_reporter is not None:
+                                    self.turn_reporter.on_state_transition(
+                                        run_agent_id,
+                                        "succeeded",
+                                        task_id=task_id,
+                                        stage="completed",
+                                    )
+                                self._send(conn, session_key, envelope, "cross_device_result",
+                                           {"output": retry_output}, next_seq)
+                                return
+                        except Exception:
+                            pass
             if self.turn_reporter is not None:
                 self.turn_reporter.on_state_transition(
                     run_agent_id,
@@ -1627,8 +2562,16 @@ def serve(
     platform_ca_cert: str = "",
     turn_heartbeat_interval: float = DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
     allow_insecure_turn_report_http: bool = False,
+    probe_interval: float = DEFAULT_PROBE_INTERVAL_SECONDS,
 ) -> None:
-    hand = HandServer(state_dir, device_id, display_name, port)
+    hand = HandServer(
+        state_dir,
+        device_id,
+        display_name,
+        port,
+        probe_interval=probe_interval,
+    )
+    hand.discovery.start()
     if platform_url and device_token:
         hand.turn_reporter = HandTurnReporter.from_endpoint(
             state_dir=hand.state.dir,
@@ -1648,6 +2591,10 @@ def serve(
             print(f"hand server listening on {host}:{port} device={device_id}", flush=True)
             print(f"fingerprint: {hand.fingerprint()}", flush=True)
             print(f"state dir: {hand.state.dir}", flush=True)
+            print(
+                f"agent discovery enabled: interval={probe_interval}s discovered={len(hand.agents())}",
+                flush=True,
+            )
             if hand.turn_reporter is not None:
                 print(
                     f"turn reporter enabled: interval={turn_heartbeat_interval}s",
@@ -1660,6 +2607,7 @@ def serve(
     finally:
         if hand.turn_reporter is not None:
             hand.turn_reporter.stop()
+        hand.discovery.stop()
 
 
 # --------------------------------------------------------------------------
@@ -1703,6 +2651,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="仅允许环回地址（127.0.0.1/localhost）走明文 HTTP，供本地测试用",
     )
+    parser.add_argument(
+        "--probe-interval",
+        type=float,
+        default=float(os.environ.get("WHEREVERCODE_PROBE_INTERVAL", DEFAULT_PROBE_INTERVAL_SECONDS)),
+        help="本机 CLI Agent 周期探测间隔（秒，默认 60）",
+    )
     sub = parser.add_subparsers(dest="command")
 
     sub.add_parser("serve", help="启动 Hand 服务")
@@ -1715,11 +2669,30 @@ def main(argv: list[str] | None = None) -> int:
     grant = sub.add_parser("grant", help="授权某 agent 访问某文件夹")
     grant.add_argument("agent_id")
     grant.add_argument("folder")
-    sub.add_parser("agents", help="列出已注册的 agent 及其可用性")
+    sub.add_parser("agents", help="动态探测并列出已注册的 agent 及其可用性")
+    sub.add_parser("discover", help="立即执行一次本机 CLI Agent 探测并输出完整状态")
+    health_cmd = sub.add_parser("health", help="对运行中的 Hand 服务执行应用层探活检查")
+    health_cmd.add_argument("--target-host", default="127.0.0.1")
+    health_cmd.add_argument("--timeout", type=float, default=5.0)
     sub.add_parser("init-agents", help="写入默认 agents.json（example-agent）")
 
     args = parser.parse_args(argv)
-    hand = HandServer(args.state_dir, args.device_id, args.display_name, args.port)
+    if args.command == "health":
+        try:
+            reply = probe_hand_health(args.target_host, args.port, timeout=args.timeout)
+            print(json.dumps(reply, ensure_ascii=False))
+            return 0
+        except Exception as exc:
+            print(f"health check failed: {exc}", file=sys.stderr)
+            return 1
+
+    hand = HandServer(
+        args.state_dir,
+        args.device_id,
+        args.display_name,
+        args.port,
+        probe_interval=args.probe_interval,
+    )
 
     if args.command in (None, "serve"):
         serve(
@@ -1733,6 +2706,7 @@ def main(argv: list[str] | None = None) -> int:
             platform_ca_cert=args.platform_ca_cert,
             turn_heartbeat_interval=args.turn_heartbeat_interval,
             allow_insecure_turn_report_http=args.allow_insecure_turn_report_http,
+            probe_interval=args.probe_interval,
         )
         return 0
     if args.command == "fingerprint":
@@ -1774,7 +2748,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"已授权：{args.agent_id} → {args.folder}")
         return 0
     if args.command == "agents":
+        hand.discovery.probe_all()
         print(json.dumps(hand.agents(), ensure_ascii=False, indent=2))
+        return 0
+    if args.command == "discover":
+        probes = hand.discovery.probe_all()
+        print(json.dumps(probes, ensure_ascii=False, indent=2))
         return 0
     if args.command == "init-agents":
         path = default_agents_path(args.state_dir)

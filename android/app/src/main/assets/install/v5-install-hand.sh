@@ -194,7 +194,7 @@ fi
 
 # --- 完整性与安全语法验证 ---
 [ -f "$HAND_SERVER_SRC" ] || { echo "无法读取 hand_server.py：$HAND_SERVER_SRC" >&2; exit 1; }
-FILE_SIZE=$(wc -c < "$HAND_SERVER_SRC" | tr -d ' ')
+FILE_SIZE=$("$HAND_PYTHON" -c 'import os, sys; print(os.path.getsize(sys.argv[1]))' "$HAND_SERVER_SRC")
 [ "$FILE_SIZE" -gt 50000 ] || { echo "hand_server.py 文件不完整（大小仅 $FILE_SIZE 字节）。" >&2; exit 1; }
 
 "$HAND_PYTHON" -m py_compile "$HAND_SERVER_SRC" || { echo "hand_server.py 语法校验失败。" >&2; exit 1; }
@@ -216,6 +216,12 @@ mkdir -p "$RELEASE_DIR"; chmod 700 "$HOST_DIR/releases" "$RELEASE_DIR"
 cp "$HAND_SERVER_SRC" "$RELEASE_DIR/hand_server.py.tmp"
 chmod 600 "$RELEASE_DIR/hand_server.py.tmp"
 mv -f "$RELEASE_DIR/hand_server.py.tmp" "$RELEASE_DIR/hand_server.py"
+HAND_SRC_DIR=$(dirname -- "$HAND_SERVER_SRC")
+if [ -f "$HAND_SRC_DIR/hand_turn_reporter.py" ]; then
+  cp "$HAND_SRC_DIR/hand_turn_reporter.py" "$RELEASE_DIR/hand_turn_reporter.py.tmp"
+  chmod 600 "$RELEASE_DIR/hand_turn_reporter.py.tmp"
+  mv -f "$RELEASE_DIR/hand_turn_reporter.py.tmp" "$RELEASE_DIR/hand_turn_reporter.py"
+fi
 
 OLD_RELEASE=""
 if [ -L "$HOST_DIR/current" ]; then
@@ -260,6 +266,17 @@ mkdir -p "$HOME/.local/bin"
 ln -sf "$HOST_DIR/wherevercode-hand" "$HOME/.local/bin/wherevercode-hand"
 
 # --- 端口冲突预防与清理 ---
+if [ -f "$HOST_DIR/watchdog.pid" ]; then
+  OLD_WD_PID=$(cat "$HOST_DIR/watchdog.pid" 2>/dev/null || true)
+  case "$OLD_WD_PID" in ''|*[!0-9]*) :;; *) kill -TERM "$OLD_WD_PID" 2>/dev/null || true; sleep 1;; esac
+  rm -f "$HOST_DIR/watchdog.pid"
+fi
+if [ -f "$HOST_DIR/hand.pid" ]; then
+  OLD_HAND_PID=$(cat "$HOST_DIR/hand.pid" 2>/dev/null || true)
+  case "$OLD_HAND_PID" in ''|*[!0-9]*) :;; *) kill -TERM "$OLD_HAND_PID" 2>/dev/null || true; sleep 1;; esac
+  rm -f "$HOST_DIR/hand.pid"
+fi
+
 case "$(uname -s)" in
 Darwin)
   for old_label in com.wherevercode.hand com.wherevercode.v5-hand; do
@@ -296,7 +313,7 @@ Darwin)
   PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
   CLI_PATH="$(dirname "$HAND_PYTHON"):/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
   cat > "$PLIST.new" <<EOF2
-<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>$LABEL</string><key>ProgramArguments</key><array><string>$HAND_PYTHON</string><string>$HOST_DIR/current/hand_server.py</string><string>--state-dir</string><string>$HOST_DIR</string><string>--device-id</string><string>$DEVICE_ID</string><string>--display-name</string><string>$DISPLAY_NAME</string><string>--host</string><string>0.0.0.0</string><string>--port</string><string>$PORT</string><string>serve</string></array><key>EnvironmentVariables</key><dict><key>PATH</key><string>$CLI_PATH</string><key>WHEREVERCODE_V5_HAND_STATE_DIR</key><string>$HOST_DIR</string></dict><key>StandardOutPath</key><string>$HOST_DIR/v5-hand.log</string><key>StandardErrorPath</key><string>$HOST_DIR/v5-hand.log</string><key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>
+<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>$LABEL</string><key>ProgramArguments</key><array><string>$HAND_PYTHON</string><string>$HOST_DIR/current/hand_server.py</string><string>--state-dir</string><string>$HOST_DIR</string><string>--device-id</string><string>$DEVICE_ID</string><string>--display-name</string><string>$DISPLAY_NAME</string><string>--host</string><string>0.0.0.0</string><string>--port</string><string>$PORT</string><string>serve</string></array><key>EnvironmentVariables</key><dict><key>PATH</key><string>$CLI_PATH</string><key>WHEREVERCODE_V5_HAND_STATE_DIR</key><string>$HOST_DIR</string></dict><key>StandardOutPath</key><string>$HOST_DIR/v5-hand.log</string><key>StandardErrorPath</key><string>$HOST_DIR/v5-hand.log</string><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>5</integer></dict></plist>
 EOF2
   chmod 600 "$PLIST.new"
   mv -f "$PLIST.new" "$PLIST"
@@ -307,33 +324,195 @@ EOF2
 Linux)
   if [ "$IS_TERMUX" = 1 ]; then
     if command -v termux-wake-lock >/dev/null 2>&1; then
-      termux-wake-lock
+      termux-wake-lock 2>/dev/null || true
       echo "已申请 Termux 唤醒锁 (termux-wake-lock)，防止手机锁屏休眠断网。"
+    else
+      echo "提示：未找到 termux-wake-lock（可安装 Termux:API 或升级 termux-tools 以防休眠断网）。" >&2
     fi
-    if [ -d "$HOME/.termux" ]; then
-      mkdir -p "$HOME/.termux/boot"
-      cat > "$HOME/.termux/boot/25-wherevercode-v5-hand" <<EOF2
+
+    # 生成 Termux 产品化看门狗：进程死了自拉起 + 周期应用层 health 探活，连续失败重启
+    WATCHDOG_SCRIPT="$HOST_DIR/wherevercode-hand-watchdog.sh"
+    cat > "$WATCHDOG_SCRIPT" <<EOF2
 #!/data/data/com.termux/files/usr/bin/sh
-termux-wake-lock 2>/dev/null || true
-nohup "$HOST_DIR/wherevercode-hand" serve >>"$HOST_DIR/v5-hand.log" 2>&1 &
-echo \$! > "$HOST_DIR/hand.pid"
-EOF2
-      chmod 700 "$HOME/.termux/boot/25-wherevercode-v5-hand"
-      echo "已注册 Termux Boot 自启动脚本（~/.termux/boot/25-wherevercode-v5-hand）。"
+# WhereverCode V5 Hand Termux 看门狗：进程崩溃自拉起 + 周期 health 假死探活重启 + wake-lock 保持
+set -u
+HOST_DIR='$HOST_DIR'
+HAND_PYTHON='$HAND_PYTHON'
+PORT='$PORT'
+HEALTH_INTERVAL="\${WHEREVERCODE_HAND_HEALTH_INTERVAL:-30}"
+HEALTH_FAIL_THRESHOLD="\${WHEREVERCODE_HAND_HEALTH_FAIL_THRESHOLD:-3}"
+HEALTH_TIMEOUT="\${WHEREVERCODE_HAND_HEALTH_TIMEOUT:-5}"
+MAX_LOG_BYTES="\${WHEREVERCODE_HAND_MAX_LOG_BYTES:-5242880}"
+PID_FILE="\$HOST_DIR/hand.pid"
+WD_PID_FILE="\$HOST_DIR/watchdog.pid"
+LOG_FILE="\$HOST_DIR/v5-hand.log"
+WD_LOG_FILE="\$HOST_DIR/watchdog.log"
+
+log_wd() {
+  printf '%s [watchdog] %s\n' "\$(date '+%Y-%m-%d %H:%M:%S')" "\$1" >>"\$WD_LOG_FILE"
+}
+
+rotate_log_if_needed() {
+  f="\$1"
+  if [ -f "\$f" ]; then
+    sz=\$("\$HAND_PYTHON" -c 'import os, sys; print(os.path.getsize(sys.argv[1]))' "\$f" 2>/dev/null || echo 0)
+    case "\$sz" in ''|*[!0-9]*) sz=0;; esac
+    if [ "\$sz" -gt "\$MAX_LOG_BYTES" ]; then
+      mv -f "\$f" "\$f.1" 2>/dev/null || true
     fi
-    nohup "$HOST_DIR/wherevercode-hand" serve >>"$HOST_DIR/v5-hand.log" 2>&1 &
-    echo $! > "$HOST_DIR/hand.pid"; chmod 600 "$HOST_DIR/hand.pid"
-    SERVICE="termux-nohup"
+  fi
+}
+
+# 单实例保护：已有存活看门狗时直接退出
+if [ -f "\$WD_PID_FILE" ]; then
+  EXISTING_WD=\$(cat "\$WD_PID_FILE" 2>/dev/null || true)
+  case "\$EXISTING_WD" in
+    ''|*[!0-9]*) :;;
+    *)
+      if [ "\$EXISTING_WD" != "\$\$" ] && kill -0 "\$EXISTING_WD" 2>/dev/null; then
+        exit 0
+      fi
+      ;;
+  esac
+fi
+echo "\$\$" > "\$WD_PID_FILE"
+chmod 600 "\$WD_PID_FILE" 2>/dev/null || true
+
+cleanup() {
+  log_wd "收到退出信号，停止看门狗与 Hand 进程。"
+  if [ -f "\$PID_FILE" ]; then
+    HPID=\$(cat "\$PID_FILE" 2>/dev/null || true)
+    case "\$HPID" in ''|*[!0-9]*) :;; *) kill -TERM "\$HPID" 2>/dev/null || true;; esac
+  fi
+  rm -f "\$WD_PID_FILE"
+  exit 0
+}
+trap cleanup TERM INT
+
+if command -v termux-wake-lock >/dev/null 2>&1; then
+  termux-wake-lock 2>/dev/null || true
+fi
+
+start_hand() {
+  rotate_log_if_needed "\$LOG_FILE"
+  rotate_log_if_needed "\$WD_LOG_FILE"
+  export PATH="\$HOME/.local/bin:/data/data/com.termux/files/usr/bin:\$PATH"
+  nohup "\$HOST_DIR/wherevercode-hand" serve >>"\$LOG_FILE" 2>&1 &
+  NEW_PID=\$!
+  echo "\$NEW_PID" > "\$PID_FILE"
+  chmod 600 "\$PID_FILE" 2>/dev/null || true
+  log_wd "已拉起 Hand 进程 pid=\$NEW_PID port=\$PORT"
+}
+
+check_health() {
+  "\$HAND_PYTHON" - "\$PORT" "\$HEALTH_TIMEOUT" <<'PY' >/dev/null 2>&1
+import json, socket, struct, sys
+port = int(sys.argv[1])
+timeout = float(sys.argv[2])
+with socket.create_connection(("127.0.0.1", port), timeout=timeout) as conn:
+    conn.settimeout(timeout)
+    payload = json.dumps({"type": "wherevercode_health", "version": 1}).encode("utf-8")
+    conn.sendall(struct.pack(">I", len(payload)) + payload)
+    hdr = b""
+    while len(hdr) < 4:
+        chunk = conn.recv(4 - len(hdr))
+        if not chunk:
+            sys.exit(0)  # 旧版 hand_server 收到未知帧后静默关闭，TCP 接通即视为兼容存活
+        hdr += chunk
+    length = struct.unpack(">I", hdr)[0]
+    body = b""
+    while len(body) < length:
+        chunk = conn.recv(length - len(body))
+        if not chunk:
+            sys.exit(1)
+        body += chunk
+    reply = json.loads(body.decode("utf-8"))
+    sys.exit(0 if reply.get("type") == "wherevercode_health_ok" else 1)
+PY
+}
+
+FAIL_COUNT=0
+log_wd "看门狗启动（interval=\${HEALTH_INTERVAL}s threshold=\${HEALTH_FAIL_THRESHOLD}）"
+
+while true; do
+  HPID=""
+  if [ -f "\$PID_FILE" ]; then
+    HPID=\$(cat "\$PID_FILE" 2>/dev/null || true)
+  fi
+  ALIVE=0
+  case "\$HPID" in
+    ''|*[!0-9]*) ALIVE=0;;
+    *)
+      if kill -0 "\$HPID" 2>/dev/null; then
+        ALIVE=1
+      fi
+      ;;
+  esac
+
+  if [ "\$ALIVE" -ne 1 ]; then
+    log_wd "检测到 Hand 进程未运行，自动拉起……"
+    FAIL_COUNT=0
+    start_hand
+    sleep 3
+    continue
+  fi
+
+  if check_health; then
+    if [ "\$FAIL_COUNT" -gt 0 ]; then
+      log_wd "Hand 探活恢复正常（pid=\$HPID）"
+    fi
+    FAIL_COUNT=0
+  else
+    FAIL_COUNT=\$((FAIL_COUNT + 1))
+    log_wd "Hand 探活失败（\$FAIL_COUNT/\$HEALTH_FAIL_THRESHOLD，pid=\$HPID）"
+    if [ "\$FAIL_COUNT" -ge "\$HEALTH_FAIL_THRESHOLD" ]; then
+      log_wd "连续探活失败达阈值，判定假死，重启 Hand（pid=\$HPID）"
+      kill -TERM "\$HPID" 2>/dev/null || true
+      sleep 3
+      if kill -0 "\$HPID" 2>/dev/null; then
+        kill -KILL "\$HPID" 2>/dev/null || true
+        sleep 1
+      fi
+      FAIL_COUNT=0
+      start_hand
+      sleep 3
+      continue
+    fi
+  fi
+
+  sleep "\$HEALTH_INTERVAL"
+done
+EOF2
+    chmod 700 "$WATCHDOG_SCRIPT"
+
+    # 注册 Termux:Boot 开机自启脚本（自动建目录，装好即用）
+    mkdir -p "$HOME/.termux/boot"
+    BOOT_SCRIPT="$HOME/.termux/boot/25-wherevercode-v5-hand"
+    cat > "$BOOT_SCRIPT" <<EOF2
+#!/data/data/com.termux/files/usr/bin/sh
+# WhereverCode V5 Hand Termux:Boot 开机自启脚本
+export PATH="\$HOME/.local/bin:/data/data/com.termux/files/usr/bin:\$PATH"
+command -v termux-wake-lock >/dev/null 2>&1 && termux-wake-lock 2>/dev/null || true
+nohup "$WATCHDOG_SCRIPT" >>"$HOST_DIR/watchdog.log" 2>&1 &
+EOF2
+    chmod 700 "$BOOT_SCRIPT"
+    echo "已注册 Termux:Boot 自启动脚本（~/.termux/boot/25-wherevercode-v5-hand）与看门狗（$WATCHDOG_SCRIPT）。"
+
+    nohup "$WATCHDOG_SCRIPT" >>"$HOST_DIR/watchdog.log" 2>&1 &
+    SERVICE="termux-watchdog"
   elif command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
     UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"; mkdir -p "$UNIT_DIR"
     cat > "$UNIT_DIR/wherevercode-v5-hand.service" <<EOF2
 [Unit]
 Description=WhereverCode V5 Hand
+After=network-online.target
 [Service]
 ExecStart=$HAND_PYTHON $HOST_DIR/current/hand_server.py --state-dir "$HOST_DIR" --device-id "$DEVICE_ID" --display-name "$DISPLAY_NAME" --host 0.0.0.0 --port $PORT serve
 Environment=WHEREVERCODE_V5_HAND_STATE_DIR=$HOST_DIR
-Environment=PATH=$HOME/.local/bin:$PATH
+Environment=PATH=$HOME/.local/bin:/usr/local/bin:$PATH
 Restart=always
+RestartSec=5
+StartLimitIntervalSec=0
 UMask=0077
 [Install]
 WantedBy=default.target
@@ -364,7 +543,7 @@ done
 [ "$OK" = 1 ] || { echo "Hand 服务未在 20 秒内监听端口 $PORT；请看 $HOST_DIR/v5-hand.log。" >&2; exit 1; }
 FINGERPRINT=$("$HAND_PYTHON" "$HOST_DIR/current/hand_server.py" --state-dir "$HOST_DIR" fingerprint 2>/dev/null | tr -d ' \n\r' | tail -c 64)
 [ -n "$FINGERPRINT" ] || { echo "读不到 Hand 指纹；请看 $HOST_DIR/v5-hand.log。" >&2; exit 1; }
-PAIR_CODE=$("$HAND_PYTHON" "$HOST_DIR/current/hand_server.py" --state-dir "$HOST_DIR" pair-code --raw 2>/dev/null | tr -d ' \n\r')
+PAIR_CODE=$("$HAND_PYTHON" "$HOST_DIR/current/hand_server.py" --state-dir "$HOST_DIR" pair-code --raw 2>/dev/null | tr -d ' \n\r' || true)
 echo "V5_HAND_INSTALLED device_id=${DEVICE_ID} fingerprint=${FINGERPRINT} pair_code=${PAIR_CODE} port=${PORT} version=${VERSION} state_dir=${HOST_DIR} python=${HAND_PYTHON} service=${SERVICE}"
 echo "V5 Hand 已安装并启动（${SERVICE}）。App 里核对指纹一致、填入配对码 ${PAIR_CODE}（5 分钟有效，一次性）后确认配对。"
 
