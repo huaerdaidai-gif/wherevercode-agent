@@ -193,7 +193,7 @@ android {
 
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
     maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
-    jvmArgs("-Xmx1536m")
+    jvmArgs("-Xmx1536m", "-XX:+TieredCompilation", "-XX:TieredStopAtLevel=1")
 }
 
 chaquopy {

@@ -93,10 +93,12 @@ jobs:
       - name: Run JVM unit tests & assembleDebug
         run: |
           python3 - << 'PYEOF'
-          import os, re, subprocess, sys, time
+          import glob, os, re, subprocess, sys, time, xml.etree.ElementTree as ET
 
+          env_utc = dict(os.environ, TZ="UTC")
           commit_time = subprocess.check_output(
-              ["git", "show", "-s", "--format=%cI", "HEAD"], text=True
+              ["git", "show", "-s", "--format=%cd", "--date=format-local:%Y-%m-%dT%H:%M:%SZ", "HEAD"],
+              text=True, env=env_utc,
           ).strip() or "1970-01-01T00:00:00Z"
 
           cmd = [
@@ -144,6 +146,17 @@ jobs:
                   with open(sp, "a", encoding="utf-8") as sf:
                       sf.write("### Gradle Top Tasks\n" + "\n".join(f"- `{v:6.1f}s` {k}" for k, v in top) + "\n")
           if rc != 0:
+              for xml_path in sorted(glob.glob("android/app/build/test-results/testDebugUnitTest/TEST-*.xml")):
+                  try:
+                      root = ET.parse(xml_path).getroot()
+                      for tc in root.findall("testcase"):
+                          fail = tc.find("failure") or tc.find("error")
+                          if fail is not None:
+                              msg = (fail.attrib.get("message") or (fail.text or "")).strip().splitlines()[:1]
+                              detail = msg[0] if msg else "failed"
+                              print(f"::error::FAILED TEST {tc.attrib.get('classname')}.{tc.attrib.get('name')}: {detail[:200]}")
+                  except Exception:
+                      pass
               for e in errors:
                   print(f"::error::{e}")
           sys.exit(rc)

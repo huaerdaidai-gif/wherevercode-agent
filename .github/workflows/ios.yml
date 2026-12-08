@@ -239,7 +239,8 @@ jobs:
             done
             exit "$build_rc"
           fi
-          du -sh .build/derived/Build/Intermediates.noindex .build/derived/ModuleCache.noindex 2>/dev/null || true
+          DD_SIZE="$(du -sh .build/derived/Build/Intermediates.noindex .build/derived/ModuleCache.noindex 2>/dev/null | tr '\n' '; ' || true)"
+          echo "::notice::DerivedData cache size: $DD_SIZE"
 
           if kill -0 "$BOOT_PID" 2>/dev/null; then
             echo "Background simulator pick/boot still running after build; waiting up to 20s..."
