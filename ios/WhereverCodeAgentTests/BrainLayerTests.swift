@@ -778,6 +778,7 @@ final class BrainLayerTests: XCTestCase {
         XCTAssertTrue(BrainEngine.looksActionOriented("读一下这个文件"))
         XCTAssertTrue(BrainEngine.looksActionOriented("please run the tests"))
         XCTAssertTrue(BrainEngine.looksActionOriented("派给 Codex 做"))
+    }
 
     private func longReadHistory(roundCount: Int = 8) -> [ConversationMessage] {
         let body = "line 1\n" + String(repeating: "x", count: 15_100)
@@ -827,6 +828,5 @@ final class BrainLayerTests: XCTestCase {
         let index = try XCTUnwrap(history.firstIndex(where: { $0.id == "read-result" }))
         history[index].content = "{\"data\":\"short\"}"
         XCTAssertEqual(ContextManager.foldOldReadResults(history)[index].content, history[index].content)
-    }
     }
 }
