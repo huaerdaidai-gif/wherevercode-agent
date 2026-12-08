@@ -107,10 +107,28 @@ try:
         DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
         HandTurnReporter,
     )
+    from .acp_client import (
+        ACP_PROTOCOL_VERSION,
+        AcpClient,
+        AcpError,
+        DEFAULT_ACP_REGISTRY,
+        load_acp_registry_entries,
+        probe_acp_initialize,
+        resolve_acp_launch_spec,
+    )
 except ImportError:
     from hand_turn_reporter import (
         DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
         HandTurnReporter,
+    )
+    from acp_client import (
+        ACP_PROTOCOL_VERSION,
+        AcpClient,
+        AcpError,
+        DEFAULT_ACP_REGISTRY,
+        load_acp_registry_entries,
+        probe_acp_initialize,
+        resolve_acp_launch_spec,
     )
 
 VERSION = 1
@@ -135,66 +153,11 @@ PROBE_STATUS_NOT_LOGGED_IN = "not_logged_in"
 PROBE_STATUS_TRANSIENT_FAILURE = "transient_failure"
 PROBE_STATUS_VERSION_CHANGED = "version_changed"
 
-DEFAULT_CLI_AGENT_SPECS: dict[str, dict] = {
-    "agy": {
-        "display_name": "Antigravity (agy)",
-        "kind": "cli",
-        "capabilities": ["dev", "code", "agent"],
-        "binary_names": ["agy"],
-        "extra_paths": [
-            "~/.local/bin/agy",
-            "~/.antigravity/bin/agy",
-            "/usr/local/bin/agy",
-            "/opt/homebrew/bin/agy",
-            "$PREFIX/bin/agy",
-        ],
-        "command_template": ["{binary}", "--print", "{prompt}"],
-        "model_flag": "--model",
-        "version_args": ["--version"],
-        "models_args": ["models"],
-        "model_probe_args": ["--model", "{model}", "--print", "ping"],
-        "candidate_models": [
-            "gemini-4-neon-medium",
-            "gemini-4-neon-high",
-            "gemini-4-carbon-medium",
-            "claude-sonnet-5-5-medium",
-            "gemini-3-pro",
-            "gemini-2.5-pro",
-        ],
-    },
-    "codex": {
-        "display_name": "Codex CLI",
-        "kind": "cli",
-        "capabilities": ["dev", "code", "agent"],
-        "binary_names": ["codex"],
-        "extra_paths": [
-            "~/.local/bin/codex",
-            "~/.npm-global/bin/codex",
-            "~/.nvm/versions/node/*/bin/codex",
-            "/usr/local/bin/codex",
-            "/opt/homebrew/bin/codex",
-            "$PREFIX/bin/codex",
-        ],
-        "command_template": ["{binary}", "exec", "{prompt}"],
-        "version_args": ["--version"],
-    },
-    "claude": {
-        "display_name": "Claude Code",
-        "kind": "cli",
-        "capabilities": ["dev", "code", "agent"],
-        "binary_names": ["claude"],
-        "extra_paths": [
-            "~/.local/bin/claude",
-            "~/.npm-global/bin/claude",
-            "~/.nvm/versions/node/*/bin/claude",
-            "/usr/local/bin/claude",
-            "/opt/homebrew/bin/claude",
-            "$PREFIX/bin/claude",
-        ],
-        "command_template": ["{binary}", "-p", "{prompt}"],
-        "version_args": ["--version"],
-    },
-}
+# Non-ACP fallback adapter table (empty by default: ACP Registry is primary).
+# Entries only declare launch command and probe method, e.g.:
+#   {"my-cli": {"display_name": "My CLI", "command": ["my-cli", "--prompt", "{prompt}"],
+#               "probe": {"args": ["--version"], "models_args": ["models"]}}}
+DEFAULT_NON_ACP_ADAPTERS: dict[str, dict] = {}
 
 ERR_NOT_AUTHORIZED = "cross_device_not_authorized"
 ERR_INVALID_CREDENTIAL = "invalid_credential"
@@ -794,14 +757,79 @@ def _choose_preferred_model(models: list[str], previous_model: str | None = None
     return models[0]
 
 
+def _capabilities_from_acp(agent_caps: dict | None) -> list[str]:
+    """Derive unified Hand capability tags from standard ACP agentCapabilities."""
+    caps = ["acp", "dev", "code", "agent"]
+    if not isinstance(agent_caps, dict):
+        return caps
+    if agent_caps.get("loadSession") or agent_caps.get("load_session"):
+        caps.append("loadSession")
+    prompt_caps = agent_caps.get("promptCapabilities") or agent_caps.get("prompt_capabilities") or {}
+    if isinstance(prompt_caps, dict):
+        for k, v in prompt_caps.items():
+            if v:
+                caps.append(f"prompt.{k}")
+    mcp_caps = agent_caps.get("mcpCapabilities") or agent_caps.get("mcp_capabilities") or {}
+    if isinstance(mcp_caps, dict):
+        for k, v in mcp_caps.items():
+            if v:
+                caps.append(f"mcp.{k}")
+    return caps
+
+
+def _normalize_adapter_config(agent_id: str, raw: dict) -> dict:
+    """Normalize a minimal non-ACP adapter config (launch command + probe method)."""
+    cfg = dict(raw)
+    probe_cfg = cfg.get("probe") if isinstance(cfg.get("probe"), dict) else {}
+    command = list(cfg.get("command") or cfg.get("command_template") or [])
+    binary_names = list(cfg.get("binary_names") or [])
+    if not binary_names and command:
+        first = str(command[0])
+        if first != "{binary}":
+            binary_names = [first]
+    if not binary_names:
+        binary_names = [agent_id]
+    if not command:
+        command = ["{binary}", "{prompt}"]
+    return {
+        "display_name": cfg.get("display_name", agent_id),
+        "kind": cfg.get("kind", "cli"),
+        "capabilities": list(cfg.get("capabilities") or ["dev", "code", "agent"]),
+        "binary_names": binary_names,
+        "extra_paths": list(cfg.get("extra_paths") or []),
+        "command": command,
+        "env": dict(cfg.get("env") or {}) if isinstance(cfg.get("env"), dict) else {},
+        "version_args": list(probe_cfg.get("args") or cfg.get("version_args") or ["--version"]),
+        "models_args": list(probe_cfg.get("models_args") or cfg.get("models_args") or []),
+        "model_flag": probe_cfg.get("model_flag") or cfg.get("model_flag"),
+        "model_probe_args": list(probe_cfg.get("model_probe_args") or cfg.get("model_probe_args") or []),
+        "candidate_models": list(probe_cfg.get("candidate_models") or cfg.get("candidate_models") or []),
+    }
+
+
 class AgentDiscoveryManager:
-    """Dynamic local CLI Agent discovery & anti-false-negative provider probing."""
+    """ACP-first local Agent discovery & anti-false-negative probing.
+
+    Primary route: consumes official ACP Registry JSON (plus optional standard
+    acp.json `agent_servers`) and probes each installed agent via an ACP
+    JSON-RPC 2.0 `initialize` handshake over stdio.
+
+    Fallback route: non-ACP CLI adapters configured via `non_acp_adapters.json`
+    (only launch command + probe method), normalized into the exact same
+    registration and status model.
+    """
 
     def __init__(
         self,
         state: StateStore,
         *,
+        acp_registry: dict | list | None = None,
+        acp_registry_path: str | None = None,
+        acp_config_path: str | None = None,
+        non_acp_adapters: dict[str, dict] | None = None,
         specs: dict[str, dict] | None = None,
+        allow_npx: bool = False,
+        allow_uvx: bool = False,
         probe_interval: float = DEFAULT_PROBE_INTERVAL_SECONDS,
         probe_timeout: float = DEFAULT_PROBE_TIMEOUT_SECONDS,
         max_retries: int = DEFAULT_PROBE_MAX_RETRIES,
@@ -813,9 +841,55 @@ class AgentDiscoveryManager:
         now_fn=time.time,
     ):
         self.state = state
-        self.specs: dict[str, dict] = {
-            k: dict(v) for k, v in (DEFAULT_CLI_AGENT_SPECS if specs is None else specs).items()
+        self.acp_registry_path = (
+            acp_registry_path
+            or os.environ.get("WHEREVERCODE_ACP_REGISTRY")
+            or os.path.join(self.state.dir, "acp_registry.json")
+        )
+        self.acp_config_path = (
+            acp_config_path
+            or os.environ.get("WHEREVERCODE_ACP_CONFIG")
+            or os.path.join(self.state.dir, "acp.json")
+        )
+        self.allow_npx = bool(allow_npx)
+        self.allow_uvx = bool(allow_uvx)
+        self.acp_entries: dict[str, dict] = {}
+        if acp_registry is not None or specs is None:
+            for entry in load_acp_registry_entries(
+                acp_registry,
+                registry_path=self.acp_registry_path,
+                acp_config_path=self.acp_config_path,
+            ):
+                self.acp_entries[str(entry["id"])] = entry
+
+        # Non-ACP fallback adapter layer (config table: launch command + probe method).
+        adapters_source: dict[str, dict] = {}
+        if non_acp_adapters is not None:
+            adapters_source.update(non_acp_adapters)
+        elif specs is not None:
+            adapters_source.update(specs)
+        else:
+            adapters_source.update(DEFAULT_NON_ACP_ADAPTERS)
+            disk_adapters = self.state.load_json("non_acp_adapters.json", {})
+            if isinstance(disk_adapters, dict):
+                adapters_source.update(disk_adapters)
+            env_adapters_path = os.environ.get("WHEREVERCODE_NON_ACP_ADAPTERS", "").strip()
+            if env_adapters_path and os.path.isfile(env_adapters_path):
+                try:
+                    with open(env_adapters_path, "r", encoding="utf-8") as f:
+                        extra_adapters = json.load(f)
+                    if isinstance(extra_adapters, dict):
+                        adapters_source.update(extra_adapters)
+                except (OSError, json.JSONDecodeError):
+                    pass
+        self.non_acp_adapters: dict[str, dict] = {
+            k: _normalize_adapter_config(k, v)
+            for k, v in adapters_source.items()
+            if isinstance(v, dict)
         }
+        # Compatibility alias for callers inspecting adapter specs.
+        self.specs = self.non_acp_adapters
+
         self.probe_interval = max(1.0, float(probe_interval))
         self.probe_timeout = max(0.5, float(probe_timeout))
         self.max_retries = max(1, int(max_retries))
@@ -853,7 +927,7 @@ class AgentDiscoveryManager:
         *,
         retries: int | None = None,
     ) -> tuple[bool, int | None, str, str, int, str]:
-        """Run a probe subprocess with retry + backoff.
+        """Run a non-ACP probe subprocess with retry + backoff.
 
         Returns (ok, returncode, stdout, stderr, attempts, failure_kind)
         where failure_kind is '', 'not_logged_in', or 'transient'.
@@ -897,6 +971,41 @@ class AgentDiscoveryManager:
                 if delay > 0:
                     self._sleep(delay)
         return False, last_rc, last_out, last_err, max_attempts, "transient"
+
+    def _run_acp_initialize_probe(
+        self,
+        argv: list[str],
+        env: dict[str, str],
+        *,
+        retries: int | None = None,
+    ) -> tuple[bool, dict | None, str, int, str]:
+        """Run ACP `initialize` handshake with retry + backoff.
+
+        Returns (ok, init_info, error_text, attempts, failure_kind)
+        where failure_kind is '', 'not_logged_in', or 'transient'.
+        """
+        max_attempts = self.max_retries if retries is None else max(1, int(retries))
+        last_err = ""
+        for attempt in range(1, max_attempts + 1):
+            try:
+                info = probe_acp_initialize(argv, env=env, timeout=self.probe_timeout)
+                return True, info, "", attempt, ""
+            except AcpError as exc:
+                combined = f"{exc}\n{exc.stderr}"
+                last_err = combined.strip()
+                # ACP auth_required (-32000) or explicit login/auth error text
+                if exc.code == -32000 or is_not_logged_in_output(combined):
+                    return False, None, last_err, attempt, "not_logged_in"
+            except TimeoutError:
+                last_err = f"ACP initialize timeout after {self.probe_timeout}s"
+            except OSError as exc:
+                last_err = str(exc)
+            if attempt < max_attempts:
+                delay_idx = min(attempt - 1, len(self.retry_backoff) - 1)
+                delay = self.retry_backoff[delay_idx]
+                if delay > 0:
+                    self._sleep(delay)
+        return False, None, last_err, max_attempts, "transient"
 
     def _probe_models(
         self,
@@ -967,10 +1076,182 @@ class AgentDiscoveryManager:
             "model_probe_source": prev.get("model_probe_source", "none"),
         }
 
-    def probe_agent(self, agent_id: str, spec: dict | None = None) -> dict:
-        spec_obj = spec if spec is not None else self.specs.get(agent_id)
-        if spec_obj is None:
-            raise KeyError(f"unknown CLI agent spec: {agent_id}")
+    def probe_acp_agent(self, agent_id: str, entry: dict | None = None) -> dict:
+        """Probe an ACP Registry agent using JSON-RPC `initialize` over stdio."""
+        entry_obj = entry if entry is not None else self.acp_entries.get(agent_id)
+        if entry_obj is None:
+            raise KeyError(f"unknown ACP registry entry: {agent_id}")
+        now = float(self._now())
+        now_iso = _utc_iso(now)
+        env = self._effective_env()
+
+        with self._lock:
+            prev = dict(self._records.get(agent_id) or {})
+
+        display_name = str(entry_obj.get("name") or agent_id)
+        registry_version = str(entry_obj.get("version") or "") or None
+        search_dirs = tuple([*self.search_dirs, *_default_search_dirs(env)])
+        launch_argv, extra_env = resolve_acp_launch_spec(
+            entry_obj,
+            search_dirs=search_dirs,
+            env=env,
+            allow_npx=self.allow_npx,
+            allow_uvx=self.allow_uvx,
+        )
+        if not launch_argv:
+            record = {
+                "agent_id": agent_id,
+                "display_name": display_name,
+                "kind": "acp",
+                "protocol": "acp",
+                "capabilities": ["acp", "dev", "code", "agent"],
+                "binary": None,
+                "launch_argv": [],
+                "extra_env": {},
+                "installed": False,
+                "available": False,
+                "version": None,
+                "previous_version": prev.get("version"),
+                "probe_status": PROBE_STATUS_NOT_INSTALLED,
+                "probe_reason": "未在 PATH 及常见安装路径找到 ACP Agent 可执行文件",
+                "probed_at": now_iso,
+                "probed_at_ts": now,
+                "consecutive_transient_failures": 0,
+                "models": [],
+                "selected_model": None,
+                "model_probe_source": "acp",
+                "acp": {
+                    "registry_id": agent_id,
+                    "registry_version": registry_version,
+                },
+            }
+            self._save_record(agent_id, record, prev)
+            return record
+
+        run_env = dict(env)
+        run_env.update(extra_env)
+        ok, info, err_text, attempts, failure_kind = self._run_acp_initialize_probe(
+            launch_argv, run_env
+        )
+        if not ok:
+            if failure_kind == "not_logged_in":
+                record = {
+                    "agent_id": agent_id,
+                    "display_name": display_name,
+                    "kind": "acp",
+                    "protocol": "acp",
+                    "capabilities": list(prev.get("capabilities") or ["acp", "dev", "code", "agent"]),
+                    "binary": launch_argv[0],
+                    "launch_argv": launch_argv,
+                    "extra_env": extra_env,
+                    "installed": True,
+                    "available": False,
+                    "version": prev.get("version"),
+                    "previous_version": prev.get("previous_version"),
+                    "probe_status": PROBE_STATUS_NOT_LOGGED_IN,
+                    "probe_reason": (err_text or "ACP Agent 尚未登录或凭证已失效")[:200],
+                    "probed_at": now_iso,
+                    "probed_at_ts": now,
+                    "probe_attempts": attempts,
+                    "consecutive_transient_failures": 0,
+                    "models": list(prev.get("models") or []),
+                    "selected_model": prev.get("selected_model"),
+                    "model_probe_source": "acp",
+                    "acp": dict(prev.get("acp") or {"registry_id": agent_id, "registry_version": registry_version}),
+                }
+                self._save_record(agent_id, record, prev)
+                return record
+
+            fails = int(prev.get("consecutive_transient_failures", 0)) + 1
+            was_healthy = bool(prev.get("available")) and prev.get("probe_status") in (
+                PROBE_STATUS_AVAILABLE,
+                PROBE_STATUS_VERSION_CHANGED,
+                PROBE_STATUS_TRANSIENT_FAILURE,
+            )
+            keep_available = was_healthy and fails < self.transient_failure_threshold
+            record = {
+                "agent_id": agent_id,
+                "display_name": display_name,
+                "kind": "acp",
+                "protocol": "acp",
+                "capabilities": list(prev.get("capabilities") or ["acp", "dev", "code", "agent"]),
+                "binary": launch_argv[0],
+                "launch_argv": launch_argv,
+                "extra_env": extra_env,
+                "installed": True,
+                "available": keep_available,
+                "version": prev.get("version"),
+                "previous_version": prev.get("previous_version"),
+                "probe_status": PROBE_STATUS_TRANSIENT_FAILURE,
+                "probe_reason": (
+                    f"ACP initialize 暂时失败（重试 {attempts} 次，连续失败 {fails}/{self.transient_failure_threshold}）："
+                    f"{(err_text or 'handshake failed')[:160]}"
+                ),
+                "probed_at": now_iso,
+                "probed_at_ts": now,
+                "probe_attempts": attempts,
+                "consecutive_transient_failures": fails,
+                "models": list(prev.get("models") or []),
+                "selected_model": prev.get("selected_model"),
+                "model_probe_source": "acp",
+                "acp": dict(prev.get("acp") or {"registry_id": agent_id, "registry_version": registry_version}),
+            }
+            self._save_record(agent_id, record, prev)
+            return record
+
+        assert info is not None
+        agent_info = info.get("agentInfo") or {}
+        agent_caps = info.get("agentCapabilities") or {}
+        version = str(agent_info.get("version") or registry_version or "") or None
+        resolved_name = str(agent_info.get("name") or display_name)
+        prev_version = prev.get("version")
+        version_changed = bool(prev_version and version and prev_version != version)
+        status = PROBE_STATUS_VERSION_CHANGED if version_changed else PROBE_STATUS_AVAILABLE
+        reason = (
+            f"ACP 版本变化：{prev_version} -> {version}（已通过 initialize 刷新能力）"
+            if version_changed
+            else f"ACP initialize 握手成功（protocolVersion={info.get('protocolVersion')}）"
+        )
+        record = {
+            "agent_id": agent_id,
+            "display_name": resolved_name,
+            "kind": "acp",
+            "protocol": "acp",
+            "capabilities": _capabilities_from_acp(agent_caps),
+            "binary": launch_argv[0],
+            "launch_argv": launch_argv,
+            "extra_env": extra_env,
+            "installed": True,
+            "available": True,
+            "version": version,
+            "previous_version": prev_version if version_changed else None,
+            "probe_status": status,
+            "probe_reason": reason,
+            "probed_at": now_iso,
+            "probed_at_ts": now,
+            "probe_attempts": attempts,
+            "consecutive_transient_failures": 0,
+            "models": list(prev.get("models") or []),
+            "selected_model": prev.get("selected_model"),
+            "model_probe_source": "acp",
+            "acp": {
+                "registry_id": agent_id,
+                "registry_version": registry_version,
+                "protocolVersion": info.get("protocolVersion"),
+                "agentInfo": agent_info,
+                "agentCapabilities": agent_caps,
+                "authMethods": info.get("authMethods") or [],
+            },
+        }
+        self._save_record(agent_id, record, prev)
+        return record
+
+    def probe_adapter_agent(self, agent_id: str, spec: dict | None = None) -> dict:
+        """Probe a non-ACP fallback adapter agent into the unified status model."""
+        raw_spec = spec if spec is not None else self.non_acp_adapters.get(agent_id)
+        if raw_spec is None:
+            raise KeyError(f"unknown non-ACP adapter: {agent_id}")
+        spec_obj = _normalize_adapter_config(agent_id, raw_spec)
         now = float(self._now())
         now_iso = _utc_iso(now)
         env = self._effective_env()
@@ -985,12 +1266,19 @@ class AgentDiscoveryManager:
             env=env,
         )
         if not binary:
+            first_cmd = spec_obj.get("command", [""])[0] if spec_obj.get("command") else ""
+            if first_cmd and os.path.isabs(first_cmd) and _is_executable_file(first_cmd):
+                binary = first_cmd
+        if not binary:
             record = {
                 "agent_id": agent_id,
                 "display_name": spec_obj.get("display_name", agent_id),
                 "kind": spec_obj.get("kind", "cli"),
+                "protocol": "adapter",
                 "capabilities": list(spec_obj.get("capabilities", ["dev"])),
                 "binary": None,
+                "launch_argv": [],
+                "extra_env": dict(spec_obj.get("env") or {}),
                 "installed": False,
                 "available": False,
                 "version": None,
@@ -1007,9 +1295,11 @@ class AgentDiscoveryManager:
             self._save_record(agent_id, record, prev)
             return record
 
+        run_env = dict(env)
+        run_env.update(spec_obj.get("env") or {})
         version_args = list(spec_obj.get("version_args", ["--version"]))
         ok, _rc, out, err, attempts, failure_kind = self._run_probe_cmd(
-            [binary, *version_args], env
+            [binary, *version_args], run_env
         )
         if not ok:
             if failure_kind == "not_logged_in":
@@ -1017,8 +1307,11 @@ class AgentDiscoveryManager:
                     "agent_id": agent_id,
                     "display_name": spec_obj.get("display_name", agent_id),
                     "kind": spec_obj.get("kind", "cli"),
+                    "protocol": "adapter",
                     "capabilities": list(spec_obj.get("capabilities", ["dev"])),
                     "binary": binary,
+                    "launch_argv": self._build_adapter_command(spec_obj, binary, prev.get("selected_model")),
+                    "extra_env": dict(spec_obj.get("env") or {}),
                     "installed": True,
                     "available": False,
                     "version": prev.get("version"),
@@ -1036,8 +1329,6 @@ class AgentDiscoveryManager:
                 self._save_record(agent_id, record, prev)
                 return record
 
-            # Transient failure: retry already exhausted; avoid immediately marking
-            # a previously healthy provider unavailable until threshold is reached.
             fails = int(prev.get("consecutive_transient_failures", 0)) + 1
             was_healthy = bool(prev.get("available")) and prev.get("probe_status") in (
                 PROBE_STATUS_AVAILABLE,
@@ -1049,8 +1340,11 @@ class AgentDiscoveryManager:
                 "agent_id": agent_id,
                 "display_name": spec_obj.get("display_name", agent_id),
                 "kind": spec_obj.get("kind", "cli"),
+                "protocol": "adapter",
                 "capabilities": list(spec_obj.get("capabilities", ["dev"])),
                 "binary": binary,
+                "launch_argv": self._build_adapter_command(spec_obj, binary, prev.get("selected_model")),
+                "extra_env": dict(spec_obj.get("env") or {}),
                 "installed": True,
                 "available": keep_available,
                 "version": prev.get("version"),
@@ -1082,15 +1376,18 @@ class AgentDiscoveryManager:
             "model_probe_source": prev.get("model_probe_source", "none"),
         }
         if spec_obj.get("models_args") or spec_obj.get("candidate_models"):
-            model_info = self._probe_models(agent_id, binary, spec_obj, prev, env)
+            model_info = self._probe_models(agent_id, binary, spec_obj, prev, run_env)
 
         if model_info.get("auth_error"):
             record = {
                 "agent_id": agent_id,
                 "display_name": spec_obj.get("display_name", agent_id),
                 "kind": spec_obj.get("kind", "cli"),
+                "protocol": "adapter",
                 "capabilities": list(spec_obj.get("capabilities", ["dev"])),
                 "binary": binary,
+                "launch_argv": self._build_adapter_command(spec_obj, binary, model_info.get("selected_model")),
+                "extra_env": dict(spec_obj.get("env") or {}),
                 "installed": True,
                 "available": False,
                 "version": version,
@@ -1112,14 +1409,17 @@ class AgentDiscoveryManager:
         reason = (
             f"版本变化：{prev_version} -> {version}（已自动刷新可用性与模型目录）"
             if version_changed
-            else "探测正常"
+            else "适配层探测正常"
         )
         record = {
             "agent_id": agent_id,
             "display_name": spec_obj.get("display_name", agent_id),
             "kind": spec_obj.get("kind", "cli"),
+            "protocol": "adapter",
             "capabilities": list(spec_obj.get("capabilities", ["dev"])),
             "binary": binary,
+            "launch_argv": self._build_adapter_command(spec_obj, binary, model_info.get("selected_model")),
+            "extra_env": dict(spec_obj.get("env") or {}),
             "installed": True,
             "available": True,
             "version": version,
@@ -1137,9 +1437,14 @@ class AgentDiscoveryManager:
         self._save_record(agent_id, record, prev)
         return record
 
+    def probe_agent(self, agent_id: str, spec: dict | None = None) -> dict:
+        if spec is None and agent_id in self.acp_entries:
+            return self.probe_acp_agent(agent_id)
+        return self.probe_adapter_agent(agent_id, spec)
+
     def reprobe_models_for(self, agent_id: str) -> str | None:
-        """Re-probe available models for an installed agent (e.g. after a model error)."""
-        spec_obj = self.specs.get(agent_id)
+        """Re-probe available models for an installed non-ACP adapter agent."""
+        spec_obj = self.non_acp_adapters.get(agent_id)
         if spec_obj is None:
             return None
         with self._lock:
@@ -1164,6 +1469,7 @@ class AgentDiscoveryManager:
             updated.update({
                 "models": list(info.get("models") or []),
                 "selected_model": selected,
+                "launch_argv": self._build_adapter_command(spec_obj, binary, selected),
                 "model_probe_source": info.get("model_probe_source", "none"),
                 "probed_at": _utc_iso(now),
                 "probed_at_ts": now,
@@ -1183,6 +1489,7 @@ class AgentDiscoveryManager:
             self.state.audit({
                 "event": "agent_probe",
                 "agent_id": agent_id,
+                "protocol": record.get("protocol", "adapter"),
                 "probe_status": record.get("probe_status"),
                 "available": record.get("available"),
                 "version": record.get("version"),
@@ -1191,27 +1498,38 @@ class AgentDiscoveryManager:
 
     def probe_all(self) -> dict[str, dict]:
         results: dict[str, dict] = {}
-        for agent_id, spec in list(self.specs.items()):
-            results[agent_id] = self.probe_agent(agent_id, spec)
+        for agent_id, entry in list(self.acp_entries.items()):
+            results[agent_id] = self.probe_acp_agent(agent_id, entry)
+        for agent_id, spec in list(self.non_acp_adapters.items()):
+            if agent_id in results:
+                continue
+            results[agent_id] = self.probe_adapter_agent(agent_id, spec)
         return results
 
     def snapshot(self) -> dict[str, dict]:
         with self._lock:
             return {k: dict(v) for k, v in self._records.items()}
 
+    @staticmethod
+    def _build_adapter_command(spec: dict, binary: str, selected_model: str | None = None) -> list[str]:
+        template = list(spec.get("command") or ["{binary}", "{prompt}"])
+        if template and template[0] != "{binary}":
+            cmd = [binary, *template[1:]]
+        else:
+            cmd = [part.replace("{binary}", binary) for part in template]
+        model_flag = spec.get("model_flag")
+        if model_flag and selected_model and model_flag not in cmd:
+            cmd = [cmd[0], model_flag, selected_model, *cmd[1:]]
+        return cmd
+
     def build_command(self, agent_id: str, record: dict) -> list[str]:
-        spec = self.specs.get(agent_id, {})
+        if record.get("protocol") == "acp":
+            return list(record.get("launch_argv") or [])
+        spec = self.non_acp_adapters.get(agent_id, {})
         binary = record.get("binary")
         if not binary:
             return []
-        template = list(spec.get("command_template") or ["{binary}", "{prompt}"])
-        cmd = [part.replace("{binary}", binary) for part in template]
-        model_flag = spec.get("model_flag")
-        selected_model = record.get("selected_model")
-        if model_flag and selected_model and model_flag not in cmd:
-            # Insert model flag right after binary so prompt stays last.
-            cmd = [cmd[0], model_flag, selected_model, *cmd[1:]]
-        return cmd
+        return self._build_adapter_command(spec, binary, record.get("selected_model"))
 
     def start(self, *, sync_initial: bool = False) -> None:
         if sync_initial:
@@ -1271,6 +1589,9 @@ class HandServer:
         turn_reporter: HandTurnReporter | None = None,
         *,
         auto_discover: bool = False,
+        acp_registry: dict | list | None = None,
+        acp_registry_path: str | None = None,
+        non_acp_adapters: dict[str, dict] | None = None,
         discovery_specs: dict[str, dict] | None = None,
         probe_interval: float = DEFAULT_PROBE_INTERVAL_SECONDS,
         probe_timeout: float = DEFAULT_PROBE_TIMEOUT_SECONDS,
@@ -1299,6 +1620,9 @@ class HandServer:
             if discovery_manager is not None
             else AgentDiscoveryManager(
                 self.state,
+                acp_registry=acp_registry,
+                acp_registry_path=acp_registry_path,
+                non_acp_adapters=non_acp_adapters,
                 specs=discovery_specs,
                 probe_interval=probe_interval,
                 probe_timeout=probe_timeout,
@@ -1376,6 +1700,7 @@ class HandServer:
             }
             if probe:
                 entry.update({
+                    "protocol": probe.get("protocol", "adapter"),
                     "binary": probe.get("binary"),
                     "version": probe.get("version"),
                     "previous_version": probe.get("previous_version"),
@@ -1386,23 +1711,28 @@ class HandServer:
                     "selected_model": probe.get("selected_model"),
                     "model_probe_source": probe.get("model_probe_source", "none"),
                 })
+                if "acp" in probe:
+                    entry["acp"] = probe["acp"]
+            else:
+                entry["protocol"] = cfg.get("protocol", "adapter")
             out.append(entry)
             seen.add(agent_id)
 
-        # 2. Dynamically discovered local CLI agents (only installed ones are registered).
+        # 2. Dynamically discovered local agents (ACP Registry primary + non-ACP adapters fallback).
         for agent_id, probe in discovered.items():
             if agent_id in seen or not probe.get("installed"):
                 continue
             folder = os.path.expanduser("~")
-            out.append({
+            discovered_entry = {
                 "agent_id": agent_id,
                 "display_name": probe.get("display_name", agent_id),
                 "kind": probe.get("kind", "cli"),
+                "protocol": probe.get("protocol", "adapter"),
                 "capabilities": list(probe.get("capabilities", ["dev"])),
                 "folder": folder,
                 "available": bool(probe.get("available")),
                 "repos": git_repos_for_folder(folder),
-                "source": "discovered",
+                "source": "acp-registry" if probe.get("protocol") == "acp" else "non-acp-adapter",
                 "binary": probe.get("binary"),
                 "version": probe.get("version"),
                 "previous_version": probe.get("previous_version"),
@@ -1412,7 +1742,10 @@ class HandServer:
                 "models": list(probe.get("models") or []),
                 "selected_model": probe.get("selected_model"),
                 "model_probe_source": probe.get("model_probe_source", "none"),
-            })
+            }
+            if "acp" in probe:
+                discovered_entry["acp"] = probe["acp"]
+            out.append(discovered_entry)
             seen.add(agent_id)
 
         return out
@@ -1425,15 +1758,18 @@ class HandServer:
             merged = dict(cfg)
             if not merged.get("command") and probe and probe.get("installed"):
                 merged["command"] = self.discovery.build_command(agent_id, probe)
+            if "protocol" not in merged and probe:
+                merged["protocol"] = probe.get("protocol", "adapter")
             return merged
         if probe and probe.get("installed"):
             return {
                 "display_name": probe.get("display_name", agent_id),
                 "kind": probe.get("kind", "cli"),
+                "protocol": probe.get("protocol", "adapter"),
                 "capabilities": list(probe.get("capabilities", ["dev"])),
                 "folder": os.path.expanduser("~"),
                 "command": self.discovery.build_command(agent_id, probe),
-                "env": {},
+                "env": dict(probe.get("extra_env") or {}),
                 "_discovered": True,
                 "_selected_model": probe.get("selected_model"),
             }
@@ -1947,6 +2283,24 @@ class HandServer:
                 agent_name=cfg.get("display_name", run_agent_id),
                 agent_kind=cfg.get("kind", "cli"),
             )
+        if cfg.get("protocol") == "acp":
+            self._do_run_acp(
+                conn,
+                session_key,
+                envelope,
+                seq,
+                task_id,
+                run_agent_id,
+                folder,
+                prompt,
+                command,
+                env,
+                timeout_s,
+                attempt_id,
+                client_id,
+                staging,
+            )
+            return
         full_argv = [
             part.replace("{prompt}", prompt).replace("{task_id}", task_id)
             for part in command
@@ -2206,6 +2560,209 @@ class HandServer:
                     message="已按控制指令停止。",
                 )
             self._error(conn, session_key, envelope, next_seq, ERR_REMOTE_CONTROLLED_STOP, "已按控制指令停止。")
+            return
+        if self.turn_reporter is not None:
+            self.turn_reporter.on_state_transition(
+                run_agent_id,
+                "completed",
+                task_id=task_id,
+                stage="completed",
+            )
+        self._send(conn, session_key, envelope, "cross_device_result", result, next_seq)
+
+    def _do_run_acp(
+        self,
+        conn,
+        session_key,
+        envelope,
+        seq: int,
+        task_id: str,
+        run_agent_id: str,
+        folder: str,
+        prompt: str,
+        command: list[str],
+        env: dict[str, str],
+        timeout_s: float,
+        attempt_id: str,
+        client_id: str,
+        staging,
+    ) -> None:
+        """Dispatch a prompt turn via ACP (initialize -> session/new -> session/prompt)."""
+        client = AcpClient(command, cwd=folder, env=env, start_new_session=True)
+        try:
+            proc = client.start()
+        except OSError as e:
+            with self.process_lock:
+                self.starting_tasks.discard(task_id)
+            if staging is not None:
+                staging.cleanup()
+            if self.turn_reporter is not None:
+                self.turn_reporter.on_state_transition(
+                    run_agent_id,
+                    "failed",
+                    task_id=task_id,
+                    stage="spawn_failed",
+                    message=f"无法启动 ACP Agent：{e}",
+                )
+            self._error(conn, session_key, envelope, seq + 1, ERR_AGENT_NOT_FOUND,
+                        f"无法启动 ACP Agent：{e}")
+            return
+
+        with self.process_lock:
+            self.processes[task_id] = proc
+            self.process_attempts[task_id] = attempt_id
+            revoked_before_start = task_id in self.revoked_tasks
+            if revoked_before_start:
+                self.task_meta[task_id]["control_stopped"] = True
+                self._kill_process(task_id)
+        if self.turn_reporter is not None and not revoked_before_start:
+            self.turn_reporter.on_state_transition(
+                run_agent_id,
+                "running",
+                task_id=task_id,
+                stage="executing",
+            )
+
+        next_seq = seq + 1
+        output_chunks: list[str] = []
+        deadline = time.time() + timeout_s
+        try:
+            if revoked_before_start:
+                raise AcpError("revoked before start")
+            client.initialize(timeout=min(15.0, max(1.0, deadline - time.time())))
+            sess = client.session_new(
+                cwd=folder,
+                timeout=min(30.0, max(1.0, deadline - time.time())),
+                watch_conn=conn,
+            )
+            session_id = str(sess.get("sessionId") or "")
+            if not session_id:
+                raise AcpError("ACP session/new returned empty sessionId")
+
+            def _on_update(text: str, _raw: dict) -> None:
+                nonlocal next_seq
+                if not text:
+                    return
+                output_chunks.append(text)
+                if self.turn_reporter is not None:
+                    self.turn_reporter.on_agent_output_line(run_agent_id, text)
+                self._send(
+                    conn,
+                    session_key,
+                    envelope,
+                    "cross_device_progress",
+                    {"message": text[-1000:]},
+                    next_seq,
+                )
+                next_seq += 1
+
+            prompt_res = client.session_prompt(
+                session_id,
+                prompt,
+                timeout=max(1.0, deadline - time.time()),
+                on_update=_on_update,
+                watch_conn=conn,
+            )
+            final_output = prompt_res.get("output") or "".join(output_chunks)
+            result = {"output": final_output[-MAX_OUTPUT_CHARS:]}
+            if staging is not None:
+                with self.process_lock:
+                    if not self._was_control_stopped(task_id):
+                        result = self._save_artifact(
+                            envelope, client_id, attempt_id, staging.name, result["output"]
+                        )
+        except TimeoutError:
+            if self.turn_reporter is not None:
+                self.turn_reporter.on_state_transition(
+                    run_agent_id,
+                    "failed",
+                    task_id=task_id,
+                    stage="timeout",
+                    message=f"ACP Agent 执行超时（{int(timeout_s)} 秒）：已终止。",
+                )
+            self._error(conn, session_key, envelope, next_seq, ERR_AGENT_TIMEOUT,
+                        f"ACP Agent 执行超时（{int(timeout_s)} 秒）：已终止。")
+            return
+        except ValueError:
+            if self.turn_reporter is not None:
+                self.turn_reporter.on_state_transition(
+                    run_agent_id,
+                    "failed",
+                    task_id=task_id,
+                    stage="artifact_invalid",
+                    message="产物类型或大小不受支持。",
+                )
+            self._error(conn, session_key, envelope, next_seq, "artifact_invalid", "产物类型或大小不受支持。")
+            return
+        except (BrokenPipeError, ConnectionError, OSError):
+            if self.turn_reporter is not None:
+                self.turn_reporter.on_state_transition(
+                    run_agent_id,
+                    "cancelled",
+                    task_id=task_id,
+                    stage="client_disconnected",
+                    message="客户端断开连接，已终止执行。",
+                )
+            return
+        except AcpError as exc:
+            with self.process_lock:
+                superseded = proc.pid in self.superseded_pids
+                control_stopped = self._was_control_stopped(task_id)
+            if superseded:
+                if self.turn_reporter is not None:
+                    self.turn_reporter.on_state_transition(
+                        run_agent_id, "cancelled", task_id=task_id, stage="superseded",
+                        message="此执行轮次已被新的轮次取代，已终止。",
+                    )
+                self._error(conn, session_key, envelope, next_seq, "stale_attempt",
+                            "此执行轮次已被新的轮次取代，已终止。")
+                return
+            if control_stopped:
+                if self.turn_reporter is not None:
+                    self.turn_reporter.on_state_transition(
+                        run_agent_id, "cancelled", task_id=task_id, stage="control_stopped",
+                        message="已按控制指令停止。",
+                    )
+                self._error(conn, session_key, envelope, next_seq,
+                            ERR_REMOTE_CONTROLLED_STOP, "已按控制指令停止。")
+                return
+            if self.turn_reporter is not None:
+                self.turn_reporter.on_state_transition(
+                    run_agent_id,
+                    "failed",
+                    task_id=task_id,
+                    stage="acp_error",
+                    message=f"ACP 执行失败：{exc}"[:300],
+                )
+            self._error(conn, session_key, envelope, next_seq, ERR_AGENT_NOT_FOUND,
+                        f"ACP 执行失败：{exc}"[:2000])
+            return
+        finally:
+            client.close()
+            if staging is not None:
+                staging.cleanup()
+            with self.process_lock:
+                self._release_if_owned(task_id, proc)
+                superseded_after = proc.pid in self.superseded_pids
+                self.superseded_pids.discard(proc.pid)
+
+        if superseded_after:
+            if self.turn_reporter is not None:
+                self.turn_reporter.on_state_transition(
+                    run_agent_id, "cancelled", task_id=task_id, stage="superseded",
+                    message="此执行轮次已被新的轮次取代，已终止。",
+                )
+            self._error(conn, session_key, envelope, next_seq, "stale_attempt",
+                        "此执行轮次已被新的轮次取代，已终止。")
+            return
+        if self._was_control_stopped(task_id):
+            if self.turn_reporter is not None:
+                self.turn_reporter.on_state_transition(
+                    run_agent_id, "cancelled", task_id=task_id, stage="control_stopped",
+                    message="已按控制指令停止。",
+                )
+            self._error(conn, session_key, envelope, next_seq,
+                        ERR_REMOTE_CONTROLLED_STOP, "已按控制指令停止。")
             return
         if self.turn_reporter is not None:
             self.turn_reporter.on_state_transition(
@@ -2563,6 +3120,7 @@ def serve(
     turn_heartbeat_interval: float = DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
     allow_insecure_turn_report_http: bool = False,
     probe_interval: float = DEFAULT_PROBE_INTERVAL_SECONDS,
+    acp_registry_path: str = "",
 ) -> None:
     hand = HandServer(
         state_dir,
@@ -2570,6 +3128,7 @@ def serve(
         display_name,
         port,
         probe_interval=probe_interval,
+        acp_registry_path=acp_registry_path or None,
     )
     hand.discovery.start()
     if platform_url and device_token:
@@ -2655,7 +3214,12 @@ def main(argv: list[str] | None = None) -> int:
         "--probe-interval",
         type=float,
         default=float(os.environ.get("WHEREVERCODE_PROBE_INTERVAL", DEFAULT_PROBE_INTERVAL_SECONDS)),
-        help="本机 CLI Agent 周期探测间隔（秒，默认 60）",
+        help="本机 Agent 周期探测间隔（秒，默认 60）",
+    )
+    parser.add_argument(
+        "--acp-registry",
+        default=os.environ.get("WHEREVERCODE_ACP_REGISTRY", ""),
+        help="官方 ACP Registry JSON 文件路径（默认消费内置标准种子或 state-dir/acp_registry.json）",
     )
     sub = parser.add_subparsers(dest="command")
 
@@ -2692,6 +3256,7 @@ def main(argv: list[str] | None = None) -> int:
         args.display_name,
         args.port,
         probe_interval=args.probe_interval,
+        acp_registry_path=args.acp_registry or None,
     )
 
     if args.command in (None, "serve"):
@@ -2707,6 +3272,7 @@ def main(argv: list[str] | None = None) -> int:
             turn_heartbeat_interval=args.turn_heartbeat_interval,
             allow_insecure_turn_report_http=args.allow_insecure_turn_report_http,
             probe_interval=args.probe_interval,
+            acp_registry_path=args.acp_registry,
         )
         return 0
     if args.command == "fingerprint":

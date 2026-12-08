@@ -1560,5 +1560,419 @@ elif "--model" in sys.argv:
             tcp.server_close()
 
 
+class HandAcpProtocolTest(unittest.TestCase):
+    """ACP primary path (official Registry + JSON-RPC 2.0 stdio) + non-ACP adapter fallback."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.state_dir = os.path.join(self.tmp.name, "state")
+        self.work = os.path.join(self.tmp.name, "work")
+        self.bin_dir = os.path.join(self.tmp.name, "bin")
+        os.makedirs(self.state_dir, exist_ok=True)
+        os.makedirs(self.work, exist_ok=True)
+        os.makedirs(self.bin_dir, exist_ok=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _write_script(self, name: str, body: str) -> str:
+        path = os.path.join(self.bin_dir, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("#!" + sys.executable + "\n" + body)
+        os.chmod(path, 0o755)
+        return path
+
+    def _start_server(self, mgr: hs.AgentDiscoveryManager):
+        server = hs.HandServer(
+            self.state_dir,
+            "test-hand-acp",
+            "Test Hand ACP",
+            0,
+            discovery_manager=mgr,
+        )
+        tcp = hs.ThreadedHandServer(("127.0.0.1", 0), hs.HandConnectionHandler, server)
+        port = tcp.server_address[1]
+        t = threading.Thread(target=tcp.serve_forever, daemon=True)
+        t.start()
+        return server, tcp, port
+
+    def test_acp_registry_consumer_and_initialize_handshake_and_session_prompt(self):
+        import acp_client
+
+        fake_acp = self._write_script(
+            "fake-acp-server",
+            """
+import json, sys
+
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        resp = {
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "protocolVersion": 1,
+                "agentInfo": {"name": "Fake ACP Agent", "version": "2.3.4"},
+                "agentCapabilities": {
+                    "loadSession": True,
+                    "promptCapabilities": {"image": True, "embeddedContext": True},
+                    "mcpCapabilities": {"http": True},
+                },
+                "authMethods": [],
+            },
+        }
+        print(json.dumps(resp), flush=True)
+    elif method == "session/new":
+        cwd = params.get("cwd", "")
+        resp = {
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {"sessionId": f"sess:{cwd}"},
+        }
+        print(json.dumps(resp), flush=True)
+    elif method == "session/prompt":
+        sid = params.get("sessionId", "")
+        prompt_items = params.get("prompt") or []
+        prompt_text = prompt_items[0].get("text", "") if prompt_items else ""
+        # Emit a permission request to verify client handles bidirectional RPC without deadlock
+        perm_req = {
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": sid,
+                "options": [{"optionId": "allow-once", "kind": "allow_once"}],
+            },
+        }
+        print(json.dumps(perm_req), flush=True)
+        perm_reply = json.loads(sys.stdin.readline())
+        outcome = perm_reply.get("result", {}).get("outcome", {}).get("optionId", "none")
+
+        # Stream two ACP session/update notifications
+        for chunk in (f"ACP_ACK:{prompt_text}|", f"PERM:{outcome}"):
+            notif = {
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": chunk},
+                    },
+                },
+            }
+            print(json.dumps(notif), flush=True)
+        resp = {
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {"stopReason": "end_turn"},
+        }
+        print(json.dumps(resp), flush=True)
+""",
+        )
+
+        # Official ACP Registry schema (zero custom fields)
+        plat_key = acp_client.current_acp_platform_keys()[0]
+        registry_path = os.path.join(self.state_dir, "acp_registry.json")
+        with open(registry_path, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "version": "1.0.0",
+                    "agents": [
+                        {
+                            "id": "fake-acp",
+                            "name": "Fake ACP Registry Entry",
+                            "version": "2.0.0",
+                            "description": "Fake ACP agent for protocol verification",
+                            "distribution": {
+                                "binary": {
+                                    plat_key: {"cmd": fake_acp, "args": ["--acp"]},
+                                }
+                            },
+                        },
+                        {
+                            "id": "missing-acp",
+                            "name": "Missing ACP Agent",
+                            "version": "1.0.0",
+                            "description": "Not installed on host",
+                            "distribution": {
+                                "binary": {
+                                    plat_key: {"cmd": "./definitely-not-installed-acp-bin"},
+                                }
+                            },
+                        },
+                    ],
+                },
+                f,
+            )
+
+        store = hs.StateStore(self.state_dir)
+        mgr = hs.AgentDiscoveryManager(
+            store,
+            acp_registry_path=registry_path,
+            non_acp_adapters={},
+            search_dirs=(self.bin_dir,),
+            retry_backoff=(0.01,),
+            sleep_fn=lambda _: None,
+        )
+        probes = mgr.probe_all()
+        self.assertEqual(probes["fake-acp"]["protocol"], "acp")
+        self.assertTrue(probes["fake-acp"]["installed"])
+        self.assertTrue(probes["fake-acp"]["available"])
+        self.assertEqual(probes["fake-acp"]["probe_status"], hs.PROBE_STATUS_AVAILABLE)
+        self.assertEqual(probes["fake-acp"]["version"], "2.3.4")
+        self.assertEqual(probes["fake-acp"]["display_name"], "Fake ACP Agent")
+        self.assertEqual(probes["fake-acp"]["acp"]["protocolVersion"], 1)
+        self.assertIn("loadSession", probes["fake-acp"]["capabilities"])
+
+        self.assertEqual(probes["missing-acp"]["probe_status"], hs.PROBE_STATUS_NOT_INSTALLED)
+        self.assertFalse(probes["missing-acp"]["installed"])
+
+        # End-to-end HandServer dispatch via ACP session/prompt
+        server, tcp, port = self._start_server(mgr)
+        try:
+            server.state.save_json("auth.json", {"fake-acp": [self.work]})
+            client = Client("127.0.0.1", port, "test-hand-acp")
+            hello = client.hello()
+            by_id = {a["agent_id"]: a for a in hello["agents"]}
+            self.assertIn("fake-acp", by_id)
+            self.assertNotIn("missing-acp", by_id)
+            self.assertEqual(by_id["fake-acp"]["protocol"], "acp")
+            self.assertEqual(by_id["fake-acp"]["source"], "acp-registry")
+
+            clients = server.state.load_json("paired_clients.json", {})
+            clients[client.device_id]["status"] = "APPROVED"
+            server.state.save_json("paired_clients.json", clients)
+
+            events = client.tool_call(
+                "task-acp-1",
+                "fake-acp",
+                self.work,
+                "run",
+                {"argv": json.dumps(["agent", "fake-acp", "hello-acp-world"]), "timeout": "30"},
+            )
+            progress_msgs = [e["args"]["message"] for e in events if e["type"] == "cross_device_progress"]
+            self.assertTrue(any("ACP_ACK:hello-acp-world" in m for m in progress_msgs))
+            self.assertEqual(events[-1]["type"], "cross_device_result")
+            self.assertIn("ACP_ACK:hello-acp-world|PERM:allow-once", events[-1]["args"]["output"])
+        finally:
+            tcp.shutdown()
+            tcp.server_close()
+
+    def test_acp_transient_failure_and_version_change_anti_false_negative(self):
+        import acp_client
+
+        mode_file = os.path.join(self.tmp.name, "acp_mode.txt")
+        with open(mode_file, "w", encoding="utf-8") as f:
+            f.write("ok:1.0.0")
+
+        flaky_acp = self._write_script(
+            "flaky-acp-server",
+            f"""
+import json, pathlib, sys
+mode = pathlib.Path({mode_file!r}).read_text().strip()
+if mode == "fail":
+    print("temporary connection error", file=sys.stderr)
+    sys.exit(1)
+ver = mode.split(":", 1)[1]
+line = sys.stdin.readline()
+msg = json.loads(line)
+print(json.dumps({{
+    "jsonrpc": "2.0",
+    "id": msg["id"],
+    "result": {{
+        "protocolVersion": 1,
+        "agentInfo": {{"name": "Flaky ACP", "version": ver}},
+        "agentCapabilities": {{}},
+    }},
+}}), flush=True)
+""",
+        )
+        plat_key = acp_client.current_acp_platform_keys()[0]
+        reg = {
+            "version": "1.0.0",
+            "agents": [
+                {
+                    "id": "flaky-acp",
+                    "name": "Flaky ACP",
+                    "version": "1.0.0",
+                    "distribution": {"binary": {plat_key: {"cmd": flaky_acp}}},
+                }
+            ],
+        }
+        store = hs.StateStore(self.state_dir)
+        mgr = hs.AgentDiscoveryManager(
+            store,
+            acp_registry=reg,
+            non_acp_adapters={},
+            max_retries=2,
+            transient_failure_threshold=3,
+            retry_backoff=(0.01,),
+            sleep_fn=lambda _: None,
+        )
+        r1 = mgr.probe_acp_agent("flaky-acp")
+        self.assertTrue(r1["available"])
+        self.assertEqual(r1["version"], "1.0.0")
+
+        # Transient failure once -> still available (anti-false-negative)
+        with open(mode_file, "w", encoding="utf-8") as f:
+            f.write("fail")
+        r2 = mgr.probe_acp_agent("flaky-acp")
+        self.assertEqual(r2["probe_status"], hs.PROBE_STATUS_TRANSIENT_FAILURE)
+        self.assertTrue(r2["available"])
+
+        # Version change -> available + version_changed
+        with open(mode_file, "w", encoding="utf-8") as f:
+            f.write("ok:1.1.0")
+        r3 = mgr.probe_acp_agent("flaky-acp")
+        self.assertTrue(r3["available"])
+        self.assertEqual(r3["probe_status"], hs.PROBE_STATUS_VERSION_CHANGED)
+        self.assertEqual(r3["previous_version"], "1.0.0")
+        self.assertEqual(r3["version"], "1.1.0")
+
+    def test_non_acp_fake_cli_adapter_registration_and_unified_model(self):
+        import acp_client
+
+        # 1. Fake ACP agent (primary route)
+        fake_acp = self._write_script(
+            "primary-acp-bin",
+            """
+import json, sys
+msg = json.loads(sys.stdin.readline())
+print(json.dumps({
+    "jsonrpc": "2.0",
+    "id": msg["id"],
+    "result": {
+        "protocolVersion": 1,
+        "agentInfo": {"name": "Primary ACP", "version": "3.0.0"},
+        "agentCapabilities": {"loadSession": True},
+    },
+}), flush=True)
+""",
+        )
+        # 2. Fake non-ACP CLI (fallback adapter route: config only has launch command + probe)
+        fake_legacy = self._write_script(
+            "legacy-non-acp-cli",
+            """
+import sys
+if sys.argv[1:] == ["--version"]:
+    print("legacy-cli 0.9.5")
+    sys.exit(0)
+print("LEGACY_OK:" + " ".join(sys.argv[1:]))
+""",
+        )
+
+        plat_key = acp_client.current_acp_platform_keys()[0]
+        registry_path = os.path.join(self.state_dir, "acp_registry.json")
+        with open(registry_path, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "version": "1.0.0",
+                    "agents": [
+                        {
+                            "id": "primary-acp",
+                            "name": "Primary ACP",
+                            "version": "3.0.0",
+                            "distribution": {"binary": {plat_key: {"cmd": fake_acp}}},
+                        }
+                    ],
+                },
+                f,
+            )
+
+        # Fallback adapter config table: only launch command & probe method
+        adapters_path = os.path.join(self.state_dir, "non_acp_adapters.json")
+        with open(adapters_path, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "legacy-cli": {
+                        "display_name": "Legacy Non-ACP CLI",
+                        "command": [fake_legacy, "--prompt", "{prompt}"],
+                        "probe": {"args": ["--version"]},
+                    }
+                },
+                f,
+            )
+
+        store = hs.StateStore(self.state_dir)
+        mgr = hs.AgentDiscoveryManager(
+            store,
+            acp_registry_path=registry_path,
+            search_dirs=(self.bin_dir,),
+            retry_backoff=(0.01,),
+            sleep_fn=lambda _: None,
+        )
+        probes = mgr.probe_all()
+        self.assertIn("primary-acp", probes)
+        self.assertIn("legacy-cli", probes)
+
+        # Both share the exact same unified registration & status model fields
+        unified_keys = {
+            "agent_id", "display_name", "kind", "protocol", "capabilities",
+            "binary", "installed", "available", "version", "probe_status",
+            "probe_reason", "probed_at",
+        }
+        self.assertTrue(unified_keys.issubset(probes["primary-acp"].keys()))
+        self.assertTrue(unified_keys.issubset(probes["legacy-cli"].keys()))
+        self.assertEqual(probes["primary-acp"]["protocol"], "acp")
+        self.assertEqual(probes["legacy-cli"]["protocol"], "adapter")
+        self.assertTrue(probes["legacy-cli"]["available"])
+        self.assertEqual(probes["legacy-cli"]["version"], "0.9.5")
+
+        server, tcp, port = self._start_server(mgr)
+        try:
+            server.state.save_json("auth.json", {"legacy-cli": [self.work]})
+            client = Client("127.0.0.1", port, "test-hand-acp")
+            hello = client.hello()
+            by_id = {a["agent_id"]: a for a in hello["agents"]}
+            self.assertEqual(by_id["primary-acp"]["source"], "acp-registry")
+            self.assertEqual(by_id["legacy-cli"]["source"], "non-acp-adapter")
+            self.assertEqual(by_id["legacy-cli"]["protocol"], "adapter")
+
+            clients = server.state.load_json("paired_clients.json", {})
+            clients[client.device_id]["status"] = "APPROVED"
+            server.state.save_json("paired_clients.json", clients)
+
+            events = client.tool_call(
+                "task-legacy-1",
+                "legacy-cli",
+                self.work,
+                "run",
+                {"argv": json.dumps(["agent", "legacy-cli", "hello-legacy"]), "timeout": "30"},
+            )
+            self.assertEqual(events[-1]["type"], "cross_device_result")
+            self.assertIn("LEGACY_OK:--prompt hello-legacy", events[-1]["args"]["output"])
+        finally:
+            tcp.shutdown()
+            tcp.server_close()
+
+    def test_real_agy_acp_initialize_handshake_if_installed(self):
+        agy_bin = hs.resolve_cli_binary(["agy"])
+        if not agy_bin:
+            self.skipTest("agy CLI not installed on this host")
+        store = hs.StateStore(self.state_dir)
+        mgr = hs.AgentDiscoveryManager(
+            store,
+            acp_registry=hs.DEFAULT_ACP_REGISTRY,
+            non_acp_adapters={},
+            probe_timeout=15.0,
+            max_retries=2,
+            retry_backoff=(0.2,),
+        )
+        rec = mgr.probe_acp_agent("antigravity-acp")
+        self.assertEqual(rec["protocol"], "acp")
+        self.assertTrue(rec["installed"])
+        self.assertTrue(rec["available"], f"real agy ACP handshake failed: {rec}")
+        self.assertEqual(rec["probe_status"], hs.PROBE_STATUS_AVAILABLE)
+        self.assertEqual(rec["acp"]["protocolVersion"], 1)
+        self.assertTrue(rec["version"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

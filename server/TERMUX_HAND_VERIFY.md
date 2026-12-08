@@ -48,7 +48,7 @@ wherevercode-hand pair-list
   ```
 - `pair-list` 仍为 `{}`（或仅含已配对设备），无探活产生的脏记录。
 
-## 4. 验证动态发现 AGY（即使 `~/.local/bin` 不在 `PATH`）
+## 4. 验证 ACP 优先发现（即使 `~/.local/bin` 不在 `PATH`）与非 ACP 适配层
 
 ```sh
 PATH="/data/data/com.termux/files/usr/bin:/usr/bin:/bin" wherevercode-hand discover
@@ -56,9 +56,14 @@ wherevercode-hand agents
 ```
 
 **预期输出**：
-- `discover` 输出包含 `agy`、`codex`、`claude`：
-  - `agy`：`installed: true`，`available: true`，`binary` 指向 `.../.local/bin/agy`（或实际安装路径），`version` 为实际版本号（无 `google.Init` 日志杂音），`probe_status: "available"`，`probed_at` 为 UTC ISO 时间，`models` 为非空模型数组，`selected_model` 非空，`model_probe_source: "cli_models_list"`。
-  - 未安装的 CLI 明确上报 `probe_status: "not_installed"`、`available: false`，且不出现在 `agents` 登记列表中。
+- `discover` 直接消费官方 ACP Registry 条目格式（内置标准种子，或通过 `--acp-registry <registry.json>` / `state-dir/acp_registry.json` 载入官方 `registry.json`）：
+  - `antigravity-acp`（本机 `~/.local/bin/agy` 原生支持 `agy acp --stdio`）：`protocol: "acp"`、`installed: true`、`available: true`、`version` 为 ACP `initialize` 返回的 `agentInfo.version`（如 `1.5.26`）、`probe_status: "available"`、`acp.protocolVersion: 1`、`acp.agentCapabilities` 非空。
+  - 其他未安装的 ACP Registry Agent（`claude-acp`、`codex-acp`、`gemini`、`github-copilot-cli`、`opencode`、`qwen-code`、`grok-build` 等）明确上报 `probe_status: "not_installed"`、`available: false`，且不出现在 `agents` 登记列表中。
+- 若需接入不讲 ACP 的私有/旧版 CLI，可在 `~/.wherevercode/hand-server/non_acp_adapters.json` 中仅填写启动命令与探测方式（`command` + `probe.args`），Hand 会将其转为与 ACP 相同的统一登记/状态模型（`protocol: "adapter"`、`source: "non-acp-adapter"`）。
+
+> **核实结论**：
+> - `agy`（Google Antigravity CLI）：**原生支持 ACP**（`agy acp --stdio`，且已收录于官方 ACP Registry `id: "antigravity-acp"`），实机 `initialize` 握手成功。
+> - `grok build`（xAI Grok Build CLI）：**原生支持 ACP**（`grok agent stdio` / `@xai-official/grok`，且已收录于官方 ACP Registry `id: "grok-build"`）。
 
 ## 5. 验证看门狗：进程强杀自拉起
 
