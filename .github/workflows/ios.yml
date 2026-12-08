@@ -105,12 +105,11 @@ jobs:
       - name: Build for unit testing (iOS Simulator)
         run: |
           set -euo pipefail
-          UDID='${{ steps.sim.outputs.udid }}'
           xcodebuild build-for-testing \
             -project ios/WhereverCodeAgent.xcodeproj \
             -scheme WhereverCodeAgent \
             -configuration Debug \
-            -destination "platform=iOS Simulator,id=$UDID" \
+            -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath .build/derived \
             -clonedSourcePackagesDirPath .build/SourcePackages \
             -only-testing:WhereverCodeAgentTests \
@@ -295,12 +294,11 @@ jobs:
       - name: Build for XCUITest launch smoke
         run: |
           set -euo pipefail
-          UDID='${{ steps.sim.outputs.udid }}'
           xcodebuild build-for-testing \
             -project ios/WhereverCodeAgent.xcodeproj \
             -scheme WhereverCodeAgent \
             -configuration Debug \
-            -destination "platform=iOS Simulator,id=$UDID" \
+            -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath .build/derived \
             -clonedSourcePackagesDirPath .build/SourcePackages \
             -only-testing:WhereverCodeAgentUITests \
