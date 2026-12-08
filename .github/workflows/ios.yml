@@ -115,6 +115,7 @@ jobs:
             -derivedDataPath .build/derived \
             -clonedSourcePackagesDirPath .build/SourcePackages \
             -only-testing:WhereverCodeAgentTests \
+            -showBuildTimingSummary \
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=YES \
             CODE_SIGNING_ALLOWED=YES \

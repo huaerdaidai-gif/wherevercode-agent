@@ -53,7 +53,24 @@ jobs:
         with:
           gradle-version: "8.0"
       - name: Run JVM compile & unit tests
-        run: gradle -p android :app:testDebugUnitTest --build-cache --parallel --stacktrace
+        run: |
+          gradle -p android :app:testDebugUnitTest --build-cache --parallel --profile --stacktrace
+      - name: Print Gradle profile summary
+        if: always()
+        run: |
+          python3 - << 'PYEOF'
+          import glob, re
+          files = sorted(glob.glob("android/build/reports/profile/profile-*.html"))
+          if not files:
+              print("No gradle profile report found.")
+          else:
+              html = open(files[-1], encoding="utf-8", errors="ignore").read()
+              print(f"=== Profile report: {files[-1]} ===")
+              rows = re.findall(r"<tr>\s*<td[^>]*>(.*?)</td>\s*<td[^>]*class=\"numeric\">(.*?)</td>", html, re.S)
+              for name, dur in rows[:40]:
+                  clean = re.sub(r"<[^>]+>", "", name).strip()
+                  print(f"  {dur.strip():>10s}  {clean}")
+          PYEOF
       - name: Upload unit test reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
