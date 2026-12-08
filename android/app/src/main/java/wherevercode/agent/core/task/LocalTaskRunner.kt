@@ -3,6 +3,7 @@ package wherevercode.agent.core.task
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -269,9 +270,14 @@ class LocalTaskRunner(
         val claimed = scheduler.claimTask(candidate.taskId, LOCAL_AGENT_ID) ?: return
         val started = scheduler.startTask(claimed.taskId) ?: return
         onTasksChanged?.invoke()
-        val job = scope.launch { runTask(started) }
+        // Publish job + task id BEFORE the execution can run: with a
+        // plain launch, runTask could start (and a user cancel could
+        // land) before executingJob/executingTaskId were assigned,
+        // silently losing the cancel. LAZY start closes that window.
+        val job = scope.launch(start = CoroutineStart.LAZY) { runTask(started) }
         executingJob = job
         executingTaskId = started.taskId
+        job.start()
         try {
             job.join()
         } catch (_: CancellationException) {
