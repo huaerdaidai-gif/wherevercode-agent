@@ -109,7 +109,7 @@ jobs:
             ios-spm-test-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
             ios-spm-test-${{ runner.os }}-
 
-      - name: Run pure-logic swift test (19 test files, no simulator)
+      - name: Run pure-logic swift test (18 test files, no simulator)
         run: |
           set -o pipefail
           t0=$(date +%s)
@@ -360,6 +360,7 @@ jobs:
               -only-testing:WhereverCodeAgentTests/BrainBootstrapTests \
               -only-testing:WhereverCodeAgentTests/BrainLayerTests \
               -only-testing:WhereverCodeAgentTests/ChannelCollaborationTests \
+              -only-testing:WhereverCodeAgentTests/ChannelParsingTests \
               -only-testing:WhereverCodeAgentTests/CloudflareTests \
               -only-testing:WhereverCodeAgentTests/DataLayerTests \
               -only-testing:WhereverCodeAgentTests/DeviceCodeLoginTests \

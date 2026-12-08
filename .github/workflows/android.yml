@@ -70,6 +70,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Cache Robolectric ~/.m2 and pip wheels
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.cache/pip
+          key: android-m2-pip-${{ runner.os }}-${{ hashFiles('android/app/build.gradle.kts', 'android/build.gradle.kts') }}
+          restore-keys: |
+            android-m2-pip-${{ runner.os }}-
       - name: Install Python cryptography for Hand E2E JVM tests
         run: |
           python -m pip install --only-binary=:all: 'cryptography>=41,<47'

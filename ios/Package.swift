@@ -41,6 +41,7 @@ let package = Package(
                 "BrainBootstrapTests.swift",
                 "BrainLayerTests.swift",
                 "ChannelCollaborationTests.swift",
+                "ChannelParsingTests.swift",
                 "CloudflareTests.swift",
                 "DataLayerTests.swift",
                 "DeviceCodeLoginTests.swift",

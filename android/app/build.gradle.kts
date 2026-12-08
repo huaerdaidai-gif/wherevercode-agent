@@ -190,7 +190,7 @@ android {
 
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
     maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
-    setForkEvery(100L)
+    jvmArgs("-Xmx1536m")
 }
 
 chaquopy {
