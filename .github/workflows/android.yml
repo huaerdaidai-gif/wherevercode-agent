@@ -39,6 +39,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python cryptography for Hand E2E JVM tests
+        run: python -m pip install --only-binary=:all: 'cryptography>=41,<47'
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -67,6 +72,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python cryptography for Hand E2E JVM tests
+        run: python -m pip install --only-binary=:all: 'cryptography>=41,<47'
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -101,6 +111,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python cryptography for Hand E2E JVM tests
+        run: python -m pip install --only-binary=:all: 'cryptography>=41,<47'
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
