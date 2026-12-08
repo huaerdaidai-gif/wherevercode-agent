@@ -43,6 +43,9 @@ class ContextManager(
          * BrainEvent.Usage（厂商返回的数字），估算永不对外宣称用量。
          */
         const val ESTIMATED_TOKENS_PER_IMAGE: Int = 1000
+        const val DEFAULT_TOOL_RESULT_CHARS_PER_ROUND = 100_000
+        const val OLD_READ_FOLD_CHARS = 15_000
+        const val OLD_READ_ROUNDS = 7
     }
 
     /** Replace read results older than seven tool rounds only in model context. Full, redacted text remains in local history for SHA lookup. */
@@ -91,12 +94,6 @@ class ContextManager(
 
     private fun sha256(value: String): String = MessageDigest.getInstance("SHA-256")
         .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
-
-    companion object {
-        const val DEFAULT_TOOL_RESULT_CHARS_PER_ROUND = 100_000
-        const val OLD_READ_FOLD_CHARS = 15_000
-        const val OLD_READ_ROUNDS = 7
-    }
 
     /** Conservative character-based estimate. Never provider usage. */
     fun estimateTokens(text: String): Int {
