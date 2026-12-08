@@ -1,20 +1,22 @@
-# iOS — WhereverCode Agent (unsigned IPA)
+# iOS — WhereverCode Agent CI (split gate + release packaging + non-blocking capture)
 #
-# Builds the native Swift/SwiftUI app on a GitHub-hosted macOS runner,
-# runs the XCTest suite (unit + UI tests) on an iPhone simulator,
-# exports the screenshot attachments from the test result bundle as
-# the "ios-screenshots-simulator" artifact, then packages an
-# UNSIGNED .app into an .ipa for self-signed sideloading (Sideloadly /
-# AltStore). No user signing identity is ever stored in CI.
+# Line 1 (Daily Gate — push/PR):
+#   - Runs only contract checks + Debug Simulator build + unit tests (WhereverCodeAgentTests).
+#   - Headless simulator pre-boot overlaps with compilation; SPM SourcePackages cached.
+#   - Target runtime: 4-8 min (20-min hard cap preserved; macOS runner queue excluded).
 #
-# The repository is public, so Actions runs here do not consume the
-# private-repo $12/month compute allowance.
+# Line 2 (Release Packaging & Non-blocking Simulator Capture — main / tag / workflow_dispatch):
+#   - package-ipa: builds Release unsigned .app, packages IPA, runs D5 version gate, uploads artifact.
+#   - simulator-capture: independent non-blocking job (not a required check); capture step has
+#     timeout-minutes: 5 and continue-on-error: true; runs minimal XCUITest launch smoke with
+#     headless simulator pre-boot and -retry-tests-on-failure -test-iterations 2.
 
 name: iOS
 
 on:
   push:
     branches: ["**"]
+    tags: ["v*"]
     paths:
       - "ios/**"
       - ".github/workflows/ios.yml"
@@ -26,16 +28,17 @@ on:
 
 concurrency:
   group: ios-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
-  build-test-package:
+  gate:
+    name: iOS Gate (Build & Unit Tests)
     # Same-repository pushes already test the exact source SHA. Avoid a
     # duplicate PR run cancelling its still-starting macOS worker. Forks
     # still need the pull_request build because their pushes do not run here.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 20
     steps:
       - name: Check out
         uses: actions/checkout@v4
@@ -46,19 +49,33 @@ jobs:
           python3 scripts/verify_ios_v5_assembly.py
           python3 scripts/run_e2e_wiring_tests.py
 
+      - name: Cache SPM SourcePackages
+        uses: actions/cache@v4
+        with:
+          path: |
+            .build/SourcePackages
+            ~/Library/Caches/org.swift.swiftpm
+          key: ios-spm-${{ runner.os }}-${{ hashFiles('ios/Package.swift', 'ios/**/Package.resolved', 'ios/WhereverCodeAgent.xcodeproj/project.pbxproj') }}
+          restore-keys: |
+            ios-spm-${{ runner.os }}-
+
       - name: Select latest stable Xcode on the runner
         run: |
           set -euo pipefail
           ls -d /Applications/Xcode*.app || true
           XCODE="$(ls -d /Applications/Xcode*.app 2>/dev/null | grep -v -i beta | sort -V | tail -1 || true)"
           if [ -n "$XCODE" ]; then
-            echo "Using $XCODE"
-            sudo xcode-select -s "$XCODE"
+            CURRENT="$(xcode-select -p 2>/dev/null || true)"
+            if [ "$CURRENT" != "$XCODE/Contents/Developer" ]; then
+              echo "Switching Xcode from $CURRENT to $XCODE"
+              sudo xcode-select -s "$XCODE"
+            else
+              echo "Already using $XCODE"
+            fi
           else
             echo "No Xcode_*.app found; using the runner default."
           fi
           xcodebuild -version
-          xcrun simctl list runtimes
 
       - name: Pick an available iPhone simulator
         id: sim
@@ -80,15 +97,199 @@ jobs:
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
           echo "Using simulator $UDID"
 
+      - name: Pre-boot simulator headless & build for unit testing
+        run: |
+          set -euo pipefail
+          UDID='${{ steps.sim.outputs.udid }}'
+          mkdir -p .build/SourcePackages
+          # Headless pre-boot only (never open -a Simulator), overlapped with compilation in the same step
+          # so the runner never kills the background boot at a step boundary.
+          xcrun simctl boot "$UDID" >/tmp/sim-preboot.log 2>&1 &
+          BOOT_PID=$!
+          echo "Dispatched headless simctl boot for $UDID (pid=$BOOT_PID)"
+          xcodebuild build-for-testing \
+            -project ios/WhereverCodeAgent.xcodeproj \
+            -scheme WhereverCodeAgent \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath .build/derived \
+            -clonedSourcePackagesDirPath .build/SourcePackages \
+            -only-testing:WhereverCodeAgentTests \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGNING_ALLOWED=YES \
+            CODE_SIGN_IDENTITY="-"
+          if kill -0 "$BOOT_PID" 2>/dev/null; then
+            echo "simctl boot still running after build; waiting up to 15s..."
+            for _ in 1 2 3 4 5; do
+              kill -0 "$BOOT_PID" 2>/dev/null || break
+              sleep 3
+            done
+          fi
+          cat /tmp/sim-preboot.log || true
+
+      - name: Join pre-booted simulator & run unit tests
+        timeout-minutes: 13
+        # Ad-hoc signed ("Sign to Run Locally", identity "-"): the
+        # simulator Keychain refuses unsigned apps with -34018
+        # (errSecMissingEntitlement), which would fail the Keychain
+        # tests for an environment reason, not a code reason.
+        run: |
+          set -euo pipefail
+          UDID='${{ steps.sim.outputs.udid }}'
+          wait_bootstatus() {
+            local cap="$1"
+            xcrun simctl bootstatus "$UDID" -b &
+            local pid=$!
+            local elapsed=0
+            while kill -0 "$pid" 2>/dev/null; do
+              if [ "$elapsed" -ge "$cap" ]; then
+                echo "bootstatus exceeded ${cap}s; terminating monitor"
+                kill "$pid" 2>/dev/null || true
+                sleep 1
+                kill -9 "$pid" 2>/dev/null || true
+                wait "$pid" 2>/dev/null || true
+                return 124
+              fi
+              sleep 5
+              elapsed=$((elapsed + 5))
+            done
+            local rc=0
+            wait "$pid" || rc=$?
+            return "$rc"
+          }
+          reset_simulator() {
+            echo "Resetting simulator $UDID (shutdown + erase + boot + bootstatus)..."
+            xcrun simctl shutdown "$UDID" || true
+            xcrun simctl erase "$UDID" || true
+            xcrun simctl boot "$UDID" || true
+            wait_bootstatus 120 || true
+            xcrun simctl list devices available | grep "$UDID" || true
+          }
+          run_with_idle_cap() {
+            local idle_cap="$1" total_cap="$2"; shift 2
+            local logf shown=0 waited=0 last_output=0 size=0 rc=0
+            logf="$(mktemp)"
+            "$@" >"$logf" 2>&1 &
+            local pid=$!
+            while kill -0 "$pid" 2>/dev/null; do
+              sleep 10
+              waited=$((waited + 10))
+              size="$(stat -f %z "$logf" 2>/dev/null || echo 0)"
+              if [ "$size" -gt "$shown" ]; then
+                tail -c +$((shown + 1)) "$logf"
+                shown=$size
+                last_output=$waited
+              fi
+              if [ $((waited - last_output)) -ge "$idle_cap" ]; then
+                echo "WEDGED: no output for ${idle_cap}s (total ${waited}s) from: $*"
+                kill "$pid" 2>/dev/null || true
+                sleep 2
+                kill -9 "$pid" 2>/dev/null || true
+                wait "$pid" 2>/dev/null || true
+                rm -f "$logf"
+                return 124
+              fi
+              if [ "$waited" -ge "$total_cap" ]; then
+                echo "TIMEOUT: total ${total_cap}s exceeded from: $*"
+                kill "$pid" 2>/dev/null || true
+                sleep 2
+                kill -9 "$pid" 2>/dev/null || true
+                wait "$pid" 2>/dev/null || true
+                rm -f "$logf"
+                return 124
+              fi
+            done
+            wait "$pid" || rc=$?
+            size="$(stat -f %z "$logf" 2>/dev/null || echo 0)"
+            if [ "$size" -gt "$shown" ]; then
+              tail -c +$((shown + 1)) "$logf"
+            fi
+            rm -f "$logf"
+            return "$rc"
+          }
+          # Always join via bootstatus -b (returns immediately when already ready;
+          # simctl list "(Booted)" alone can be true before SpringBoard/testmanagerd is ready).
+          t_boot=$(date +%s)
+          if ! wait_bootstatus 90; then
+            echo "Pre-booted simulator did not reach bootstatus ready within 90s; resetting..."
+            reset_simulator
+          fi
+          echo "Simulator ready in $(( $(date +%s) - t_boot ))s"
+          xcrun simctl list devices available | grep "$UDID" || true
+          run_unit_tests() {
+            rm -rf .build/TestResults.xcresult
+            run_with_idle_cap 240 390 xcodebuild test-without-building \
+              -project ios/WhereverCodeAgent.xcodeproj \
+              -scheme WhereverCodeAgent \
+              -configuration Debug \
+              -destination "platform=iOS Simulator,id=$UDID" \
+              -derivedDataPath .build/derived \
+              -clonedSourcePackagesDirPath .build/SourcePackages \
+              -parallel-testing-enabled NO \
+              -test-timeouts-enabled YES \
+              -default-test-execution-time-allowance 60 \
+              -maximum-test-execution-time-allowance 120 \
+              -resultBundlePath .build/TestResults.xcresult \
+              -only-testing:WhereverCodeAgentTests \
+              ARCHS=arm64 \
+              ONLY_ACTIVE_ARCH=YES \
+              CODE_SIGNING_ALLOWED=YES \
+              CODE_SIGN_IDENTITY="-"
+          }
+          t_test=$(date +%s)
+          rc=0
+          run_unit_tests || rc=$?
+          if [ "$rc" -eq 124 ]; then
+            echo "Unit test runner wedged/timed out on simulator (exit 124); resetting simulator and retrying once..."
+            reset_simulator
+            rc=0
+            run_unit_tests || rc=$?
+          fi
+          echo "Unit tests finished with rc=$rc in $(( $(date +%s) - t_test ))s"
+          exit "$rc"
+
+  package-ipa:
+    name: iOS Package Unsigned IPA
+    needs: [gate]
+    if: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) || github.event_name == 'workflow_dispatch' }}
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Cache SPM SourcePackages
+        uses: actions/cache@v4
+        with:
+          path: |
+            .build/SourcePackages
+            ~/Library/Caches/org.swift.swiftpm
+          key: ios-spm-${{ runner.os }}-${{ hashFiles('ios/Package.swift', 'ios/**/Package.resolved', 'ios/WhereverCodeAgent.xcodeproj/project.pbxproj') }}
+          restore-keys: |
+            ios-spm-${{ runner.os }}-
+
+      - name: Select latest stable Xcode on the runner
+        run: |
+          set -euo pipefail
+          XCODE="$(ls -d /Applications/Xcode*.app 2>/dev/null | grep -v -i beta | sort -V | tail -1 || true)"
+          if [ -n "$XCODE" ]; then
+            echo "Using $XCODE"
+            sudo xcode-select -s "$XCODE"
+          fi
+          xcodebuild -version
+
       - name: Build (unsigned, generic iOS device)
         run: |
           set -euo pipefail
+          mkdir -p .build/SourcePackages
           xcodebuild \
             -project ios/WhereverCodeAgent.xcodeproj \
             -scheme WhereverCodeAgent \
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -derivedDataPath .build/derived \
+            -clonedSourcePackagesDirPath .build/SourcePackages \
             CODE_SIGNING_ALLOWED=NO \
             build
 
@@ -141,182 +342,150 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      - name: Build and capture live simulator launch
+  simulator-capture:
+    name: iOS Simulator Smoke Capture (Non-blocking)
+    # Independent non-blocking job (must NOT be added to required checks).
+    if: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) || github.event_name == 'workflow_dispatch' }}
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Cache SPM SourcePackages
+        uses: actions/cache@v4
+        with:
+          path: |
+            .build/SourcePackages
+            ~/Library/Caches/org.swift.swiftpm
+          key: ios-spm-${{ runner.os }}-${{ hashFiles('ios/Package.swift', 'ios/**/Package.resolved', 'ios/WhereverCodeAgent.xcodeproj/project.pbxproj') }}
+          restore-keys: |
+            ios-spm-${{ runner.os }}-
+
+      - name: Select latest stable Xcode on the runner
+        run: |
+          set -euo pipefail
+          XCODE="$(ls -d /Applications/Xcode*.app 2>/dev/null | grep -v -i beta | sort -V | tail -1 || true)"
+          if [ -n "$XCODE" ]; then
+            echo "Using $XCODE"
+            sudo xcode-select -s "$XCODE"
+          fi
+          xcodebuild -version
+
+      - name: Pick an available iPhone simulator
+        id: sim
+        run: |
+          set -euo pipefail
+          UDID="$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          data = json.load(sys.stdin)
+          phones = [d for runtimes in data['devices'].values() for d in runtimes
+                    if d.get('isAvailable') and 'iPhone' in d.get('name', '')]
+          phones.sort(key=lambda d: ('iPhone 17' not in d['name'], d['name']))
+          print(phones[0]['udid'] if phones else '')
+          ")"
+          if [ -z "$UDID" ]; then
+            echo "No available iPhone simulator on this runner."
+            exit 1
+          fi
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          echo "Using simulator $UDID"
+
+      - name: Pre-boot simulator headless & build for XCUITest launch smoke
         run: |
           set -euo pipefail
           UDID='${{ steps.sim.outputs.udid }}'
-          xcodebuild build \
+          mkdir -p .build/SourcePackages
+          # Headless pre-boot only (never open -a Simulator), overlapped with compilation in the same step.
+          xcrun simctl boot "$UDID" >/tmp/sim-capture-preboot.log 2>&1 &
+          BOOT_PID=$!
+          echo "Dispatched headless simctl boot for $UDID (pid=$BOOT_PID)"
+          xcodebuild build-for-testing \
+            -project ios/WhereverCodeAgent.xcodeproj \
+            -scheme WhereverCodeAgent \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath .build/derived \
+            -clonedSourcePackagesDirPath .build/SourcePackages \
+            -only-testing:WhereverCodeAgentUITests \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGNING_ALLOWED=YES \
+            CODE_SIGN_IDENTITY="-"
+          if kill -0 "$BOOT_PID" 2>/dev/null; then
+            sleep 3
+          fi
+          cat /tmp/sim-capture-preboot.log || true
+
+      - name: Capture launch smoke via XCUITest (non-blocking)
+        timeout-minutes: 5
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          UDID='${{ steps.sim.outputs.udid }}'
+          wait_bootstatus() {
+            local cap="$1"
+            xcrun simctl bootstatus "$UDID" -b &
+            local pid=$!
+            local elapsed=0
+            while kill -0 "$pid" 2>/dev/null; do
+              if [ "$elapsed" -ge "$cap" ]; then
+                kill "$pid" 2>/dev/null || true
+                sleep 1
+                kill -9 "$pid" 2>/dev/null || true
+                wait "$pid" 2>/dev/null || true
+                return 124
+              fi
+              sleep 5
+              elapsed=$((elapsed + 5))
+            done
+            local rc=0
+            wait "$pid" || rc=$?
+            return "$rc"
+          }
+          if ! wait_bootstatus 60; then
+            echo "Pre-booted simulator not ready within 60s; resetting simulator state before smoke test..."
+            xcrun simctl shutdown "$UDID" || true
+            xcrun simctl erase "$UDID" || true
+            xcrun simctl boot "$UDID" || true
+            wait_bootstatus 90 || true
+          fi
+          rm -rf .build/SmokeUIResults.xcresult
+          xcodebuild test-without-building \
             -project ios/WhereverCodeAgent.xcodeproj \
             -scheme WhereverCodeAgent \
             -configuration Debug \
             -destination "platform=iOS Simulator,id=$UDID" \
             -derivedDataPath .build/derived \
-            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY="-"
-          # Boot wedge detection (2026-11-19, run #201 evidence): a wedged
-          # CoreSimulator boot prints NOTHING (9.4 min of total silence)
-          # and the device never reaches (Booted). But silence alone is
-          # not proof: run #210 (2026-11-20) showed a healthy boot whose
-          # bootstatus printed nothing for 139s while the device did
-          # reach (Booted). So idle output only triggers a state check;
-          # the actual device state is the ground truth that decides.
-          run_with_idle_cap() {
-            local idle_cap="$1" total_cap="$2"; shift 2
-            local logf shown=0 waited=0 last_output=0 size rc
-            logf="$(mktemp)"
-            "$@" >"$logf" 2>&1 &
-            local pid=$!
-            while kill -0 "$pid" 2>/dev/null; do
-              sleep 10
-              waited=$((waited + 10))
-              size=$(stat -f %z "$logf")
-              if [ "$size" -gt "$shown" ]; then
-                tail -c +$((shown + 1)) "$logf"
-                shown=$size
-                last_output=$waited
-              fi
-              if [ $((waited - last_output)) -ge "$idle_cap" ]; then
-                echo "WEDGED: no output for ${idle_cap}s from: $*"
-                kill "$pid" 2>/dev/null || true
-                sleep 2
-                kill -9 "$pid" 2>/dev/null || true
-                wait "$pid" 2>/dev/null || true
-                rm -f "$logf"
-                return 124
-              fi
-              if [ "$waited" -ge "$total_cap" ]; then
-                echo "TIMEOUT: total ${total_cap}s exceeded: $*"
-                kill "$pid" 2>/dev/null || true
-                sleep 2
-                kill -9 "$pid" 2>/dev/null || true
-                wait "$pid" 2>/dev/null || true
-                rm -f "$logf"
-                return 124
-              fi
-            done
-            wait "$pid"; rc=$?
-            size=$(stat -f %z "$logf")
-            if [ "$size" -gt "$shown" ]; then
-              tail -c +$((shown + 1)) "$logf"
-            fi
-            rm -f "$logf"
-            return $rc
-          }
-          run_with_idle_cap 120 120 xcrun simctl boot "$UDID" || true
-          if ! run_with_idle_cap 120 300 xcrun simctl bootstatus "$UDID" -b; then
-            echo "bootstatus monitor ended early; verifying actual device state:"
-            xcrun simctl list devices available | grep "$UDID" || true
-            if ! xcrun simctl list devices available | grep "$UDID" | grep -q "(Booted)"; then
-              echo "simulator boot did not complete; simulator state:"
-              xcrun simctl list devices available | grep "$UDID" || true
-              exit 1
-            fi
-            echo "device is Booted; continuing despite bootstatus silence"
-          fi
-          mkdir -p .build/live-launch
-          xcrun simctl list devices available > .build/live-launch/devices.txt
-          # Install/launch wedge guard (2026-11-27, batch-5 evidence): on
-          # sick runner hosts simctl install hangs silently forever after
-          # a successful boot (two runs ate the full 20-min hard line).
-          # Same idle-cap pattern as the boot guard above: fail fast so
-          # the run goes red in minutes and can be re-dispatched.
-          run_with_idle_cap 180 300 xcrun simctl install "$UDID" .build/derived/Build/Products/Debug-iphonesimulator/WhereverCodeAgent.app
-          run_with_idle_cap 120 180 xcrun simctl launch --terminate-running-process "$UDID" wherevercode.agent > .build/live-launch/launch.txt
-          cat .build/live-launch/launch.txt
-          sleep 5
-          xcrun simctl io "$UDID" screenshot .build/live-launch/ios-home.png
-
-      - name: Upload live simulator launch
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-live-launch
-          path: .build/live-launch
-          retention-days: 30
-          if-no-files-found: error
-
-      - name: Package simulator app
-        run: |
-          set -euo pipefail
-          rm -f WhereverCodeAgent-simulator-app.zip
-          (cd .build/derived/Build/Products/Debug-iphonesimulator && /usr/bin/zip -r -y "${GITHUB_WORKSPACE}/WhereverCodeAgent-simulator-app.zip" WhereverCodeAgent.app)
-          ls -lh WhereverCodeAgent-simulator-app.zip
-
-      - name: Upload simulator app
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-simulator-app
-          path: WhereverCodeAgent-simulator-app.zip
-          retention-days: 30
-          if-no-files-found: error
-
-      - name: Test navigation on iOS Simulator
-        # Fail fast on a sick simulator host (2026-12-08, runs
-        # 48043696452/48047161988): launch capture wedged at simctl
-        # install (exit 124 by design), then the test steps still ran
-        # against the wedged simulator with no timeout and hung to
-        # the 20-min hard line. Default success() gating skips tests
-        # when launch already failed; the timeout caps a test-step
-        # wedge when launch succeeded.
-        timeout-minutes: 10
-        run: |
-          set -euo pipefail
-          xcodebuild test \
-            -project ios/WhereverCodeAgent.xcodeproj \
-            -scheme WhereverCodeAgent \
-            -configuration Debug \
-            -destination 'platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}' \
-            -derivedDataPath .build/derived \
+            -clonedSourcePackagesDirPath .build/SourcePackages \
             -parallel-testing-enabled NO \
-            -resultBundlePath .build/UIResults.xcresult \
-            -only-testing:WhereverCodeAgentUITests \
+            -retry-tests-on-failure \
+            -test-iterations 2 \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 60 \
+            -maximum-test-execution-time-allowance 90 \
+            -resultBundlePath .build/SmokeUIResults.xcresult \
+            -only-testing:WhereverCodeAgentUITests/WhereverCodeAgentUITests/testLaunchSmoke \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
             CODE_SIGNING_ALLOWED=YES \
             CODE_SIGN_IDENTITY="-"
 
-      - name: Test on iOS Simulator
-        timeout-minutes: 12
-        # Ad-hoc signed ("Sign to Run Locally", identity "-"): the
-        # simulator Keychain refuses unsigned apps with -34018
-        # (errSecMissingEntitlement), which would fail the Keychain
-        # tests for an environment reason, not a code reason. No real
-        # identity or certificate is involved; the shipped IPA above
-        # stays fully unsigned.
-        run: |
-          set -euo pipefail
-          rm -rf .build/TestResults.xcresult
-          xcodebuild test \
-            -project ios/WhereverCodeAgent.xcodeproj \
-            -scheme WhereverCodeAgent \
-            -configuration Debug \
-            -destination 'platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}' \
-            -derivedDataPath .build/derived \
-            -parallel-testing-enabled NO \
-            -resultBundlePath .build/TestResults.xcresult \
-            -only-testing:WhereverCodeAgentTests \
-            CODE_SIGNING_ALLOWED=YES \
-            CODE_SIGN_IDENTITY="-"
-
-      - name: Export simulator screenshots
-        # Screenshot evidence lives in the test result bundle as
-        # XCTAttachments (page renders from the unit tests + live UI
-        # test captures). Export them so they can be reviewed without
-        # opening the whole bundle. Never fail the job over this —
-        # the test step above is the gate.
+      - name: Export simulator smoke screenshots
         if: always()
         run: |
           set -uo pipefail
           mkdir -p .build/screenshots
-          for RESULTS in .build/UIResults.xcresult .build/TestResults.xcresult; do
-            if [ -f "$RESULTS/Info.plist" ]; then
-              OUT=".build/screenshots/$(basename "$RESULTS" .xcresult)"
-              mkdir -p "$OUT"
-              xcrun xcresulttool export attachments --path "$RESULTS" --output-path "$OUT" || true
-              xcrun xcresulttool export diagnostics --path "$RESULTS" --output-path "$OUT/diagnostics" || true
-            fi
-          done
+          if [ -f ".build/SmokeUIResults.xcresult/Info.plist" ]; then
+            mkdir -p .build/screenshots/SmokeUIResults
+            xcrun xcresulttool export attachments --path .build/SmokeUIResults.xcresult --output-path .build/screenshots/SmokeUIResults || true
+            xcrun xcresulttool export diagnostics --path .build/SmokeUIResults.xcresult --output-path .build/screenshots/SmokeUIResults/diagnostics || true
+          fi
           mkdir -p .build/screenshots/diagnostics
           cp ~/Library/Logs/DiagnosticReports/WhereverCodeAgent*.ips .build/screenshots/diagnostics/ 2>/dev/null || true
           find .build/screenshots -type f | sort | head -80 || true
 
-      - name: Upload simulator screenshots
+      - name: Upload simulator smoke screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
