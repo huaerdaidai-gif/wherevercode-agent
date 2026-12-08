@@ -84,8 +84,10 @@ jobs:
       - name: Run JVM unit tests & assembleDebug
         run: |
           set -o pipefail
+          t0=$(date +%s)
           rc=0
-          gradle -p android :app:testDebugUnitTest :app:assembleDebug --build-cache --parallel --profile --stacktrace 2>&1 | tee /tmp/gradle-gate.log || rc=$?
+          gradle -p android :app:testDebugUnitTest :app:assembleDebug --build-cache --parallel --stacktrace 2>&1 | tee /tmp/gradle-gate.log || rc=$?
+          echo "::notice::Android gradle gate finished (rc=$rc) in $(( $(date +%s) - t0 ))s"
           if [ "$rc" -ne 0 ]; then
             grep -E '(^e:|FAILURE:|What went wrong:|> |Caused by:|Configuration cache)' /tmp/gradle-gate.log | head -n 15 | while IFS= read -r line; do
               echo "::error::$line"

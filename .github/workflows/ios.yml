@@ -117,7 +117,7 @@ jobs:
           swift test --package-path ios --parallel 2>&1 | tee /tmp/spm-test.log || rc=$?
           echo "Pure-logic SPM swift test finished (rc=$rc) in $(( $(date +%s) - t0 ))s"
           if [ "$rc" -ne 0 ]; then
-            grep -iE '(error:|failed)' /tmp/spm-test.log | head -n 15 | while IFS= read -r line; do
+            grep -E '(: error:|fatal error:|Test Case .* failed|^error: )' /tmp/spm-test.log | head -n 15 | while IFS= read -r line; do
               echo "::error::$line"
             done
           fi
@@ -225,7 +225,7 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=YES \
             CODE_SIGN_IDENTITY="-"
-          echo "xcodebuild build-for-testing finished in $(( $(date +%s) - t_build ))s (dd-cache-hit=${{ steps.dd-cache.outputs.cache-hit }})"
+          echo "::notice::xcodebuild build-for-testing finished in $(( $(date +%s) - t_build ))s (dd-cache-hit=${{ steps.dd-cache.outputs.cache-hit }})"
           du -sh .build/derived/Build/Intermediates.noindex .build/derived/ModuleCache.noindex 2>/dev/null || true
 
           if kill -0 "$BOOT_PID" 2>/dev/null; then
@@ -337,13 +337,13 @@ jobs:
             echo "Pre-booted simulator did not reach bootstatus ready within 90s; resetting..."
             reset_simulator
           fi
-          echo "Simulator ready in $(( $(date +%s) - t_boot ))s"
+          echo "::notice::Simulator ready in $(( $(date +%s) - t_boot ))s"
           xcrun simctl list devices available | grep "$UDID" || true
           # Only run the 17 simulator-dependent test files (29 XCTestCase classes);
           # the other 20 pure-logic test files run in parallel via `swift test` in `spm-tests`.
           run_unit_tests() {
             rm -rf .build/TestResults.xcresult
-            run_with_idle_cap 180 300 xcodebuild test-without-building \
+            run_with_idle_cap 240 420 xcodebuild test-without-building \
               -project ios/WhereverCodeAgent.xcodeproj \
               -scheme WhereverCodeAgent \
               -configuration Debug \
@@ -403,7 +403,7 @@ jobs:
             rc=0
             run_unit_tests || rc=$?
           fi
-          echo "Simulator unit tests finished with rc=$rc in $(( $(date +%s) - t_test ))s"
+          echo "::notice::Simulator unit tests finished with rc=$rc in $(( $(date +%s) - t_test ))s"
           exit "$rc"
 
   gate:

@@ -184,12 +184,13 @@ android {
             // UI V2 Robolectric tests inflate real views/drawables; this
             // makes AGP package the app resources for unit tests.
             isIncludeAndroidResources = true
-            all {
-                maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
-                forkEvery = 100
-            }
         }
     }
+}
+
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
+    forkEvery = 100
 }
 
 chaquopy {
