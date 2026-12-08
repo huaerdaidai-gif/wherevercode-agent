@@ -77,9 +77,9 @@ public final class ContextManager {
                 guard let range = Range(match.range(at: 1), in: body) else { return nil }
                 return Int(body[range])
             } ?? []
-            let lineRange = explicitRange ?? (numberedLines.isEmpty ? "unknown" : "\\(numberedLines.first!)-\\(numberedLines.last!)")
+            let lineRange = explicitRange ?? (numberedLines.isEmpty ? "unknown" : "\(numberedLines.first!)-\(numberedLines.last!)")
             var folded = message
-            folded.content = "[旧 read_file 结果已折叠；原文保存在本地历史，可按 SHA-256 \\(sha) 回取。path=\\(path); lines=\\(lineRange); chars=\\(body.unicodeScalars.count)] 请求 read_file 时使用该 SHA-256 定位原文，或按 path/行号范围分段重读。"
+            folded.content = "[旧 read_file 结果已折叠；原文保存在本地历史，可按 SHA-256 \(sha) 回取。path=\(path); lines=\(lineRange); chars=\(body.unicodeScalars.count)] 请求 read_file 时使用该 SHA-256 定位原文，或按 path/行号范围分段重读。"
             return folded
         }
     }
@@ -95,7 +95,7 @@ public final class ContextManager {
         var metadata: [String: Any] = [
             "tool": tool, "originalChars": safeBody.unicodeScalars.count, "sha256": sha,
             "summary": SecretRedactor.redact(summary, limit: 500),
-            "notice": "本轮 App 工具结果预算已满；正文保留在本地历史，可按 SHA-256 \\(sha) 回取，或下一轮按 path/行号分段读取。",
+            "notice": "本轮 App 工具结果预算已满；正文保留在本地历史，可按 SHA-256 \(sha) 回取，或下一轮按 path/行号分段读取。",
         ]
         if let path { metadata["path"] = path }
         if let errorCode { metadata["errorCode"] = errorCode }
