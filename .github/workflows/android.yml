@@ -53,7 +53,7 @@ jobs:
         with:
           gradle-version: "8.0"
       - name: Run JVM compile & unit tests
-        run: gradle -p android :app:testDebugUnitTest --stacktrace
+        run: gradle -p android :app:testDebugUnitTest --build-cache --parallel --stacktrace
       - name: Upload unit test reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -81,7 +81,7 @@ jobs:
         with:
           gradle-version: "8.0"
       - name: Build debug and compatibility APKs
-        run: gradle -p android :app:assembleDebug :app:assembleCompat --stacktrace
+        run: gradle -p android :app:assembleDebug :app:assembleCompat --build-cache --parallel --stacktrace
       - name: Upload debug APK
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -121,7 +121,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           ls -la /dev/kvm
       - name: Build debug APK for smoke capture
-        run: gradle -p android :app:assembleDebug --stacktrace
+        run: gradle -p android :app:assembleDebug --build-cache --parallel --stacktrace
       - name: Capture launch smoke on API 34 emulator (non-blocking)
         timeout-minutes: 5
         continue-on-error: true
