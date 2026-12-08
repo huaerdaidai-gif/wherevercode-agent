@@ -165,6 +165,63 @@ class PlatformSupervisorProvider(
         parseActionResult(SupervisorTaskExecutionAction.REASSIGN, result, "任务已转派给 $newAssignee。")
     }
 
+    override suspend fun loadTaskDiff(taskId: String, filename: String?): SupervisorTaskDiff =
+        withContext(Dispatchers.IO) {
+            val args = JSONObject().put("task_id", taskId)
+            filename?.trim()?.takeIf { it.isNotEmpty() }?.let { args.put("filename", it) }
+            val result = transport.callTool("get_task_diff", args)
+            SupervisorTaskDiffJson.parse(fallbackTaskId = taskId, root = result)
+        }
+
+    override suspend fun submitReviewVerdict(
+        reviewTaskId: String,
+        reviewState: String?,
+        verdict: SupervisorReviewVerdict,
+        summary: String,
+    ): SupervisorReviewVerdictResult = withContext(Dispatchers.IO) {
+        var executionGeneration: Int? = null
+        var executionNonce: String? = null
+        if (reviewState?.lowercase() == "queued") {
+            val claimed = transport.callTool("claim_task", JSONObject().put("task_id", reviewTaskId))
+            if (claimed.has("execution_generation") && !claimed.isNull("execution_generation")) {
+                executionGeneration = claimed.optInt("execution_generation")
+            }
+            executionNonce = firstString(claimed, listOf("execution_nonce")).ifBlank { null }
+        }
+        val args = SupervisorReviewVerdictInput.buildSubmitVerdictArgs(
+            reviewTaskId = reviewTaskId,
+            verdict = verdict,
+            rawSummary = summary,
+            executionGeneration = executionGeneration,
+            executionNonce = executionNonce,
+        )
+        val result = transport.callTool("submit_result", args)
+        if (result.has("ok") && !result.optBoolean("ok", true)) {
+            val err = firstString(result, listOf("error", "message", "detail")).ifBlank {
+                "平台拒绝了审查结论"
+            }
+            throw IllegalStateException(err)
+        }
+        val note = firstString(result, listOf("note")).ifBlank {
+            if (verdict == SupervisorReviewVerdict.APPROVE) {
+                "审查已批准，任务进入已通过状态。"
+            } else {
+                "已打回返工，总评已随 changes_requested 送达返工单。"
+            }
+        }
+        SupervisorReviewVerdictResult(reviewTaskId = reviewTaskId, verdict = verdict, note = note)
+    }
+
+    override suspend fun requestRework(
+        taskId: String,
+        reason: String,
+        expectedVersion: Int?,
+    ): SupervisorTaskActionResult = withContext(Dispatchers.IO) {
+        val args = SupervisorReviewVerdictInput.buildRequestReworkArgs(taskId, reason, expectedVersion)
+        val result = transport.callTool("request_rework", args)
+        parseActionResult(SupervisorTaskExecutionAction.REQUEUE, result, "已打回返工，总评已记录并送达返工单。")
+    }
+
     private fun parseActionResult(
         action: SupervisorTaskExecutionAction,
         result: JSONObject,

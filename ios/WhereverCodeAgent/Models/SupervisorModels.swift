@@ -1283,3 +1283,348 @@ public enum SupervisorTaskActionPayload {
         return args
     }
 }
+
+// MARK: - 手机端 Diff 审查最小版模型（与平台 get_task_diff 及安卓端对齐）
+
+/// Diff 数据来源（与平台 get_task_diff source 字段一致）。
+public enum SupervisorDiffSource: String, Equatable, Sendable {
+    case githubCompare = "github_compare"
+    case platformPatch = "platform_patch"
+    case unavailable = "unavailable"
+
+    public var displayLabel: String {
+        switch self {
+        case .githubCompare: return "GitHub Compare"
+        case .platformPatch: return "平台本地 Patch 兜底"
+        case .unavailable: return "暂无可用 Diff"
+        }
+    }
+
+    public static func from(_ raw: String?) -> SupervisorDiffSource {
+        guard let raw else { return .unavailable }
+        return SupervisorDiffSource(rawValue: raw.lowercased()) ?? .unavailable
+    }
+}
+
+/// Diff 单行类型，用于增删行着色。
+public enum SupervisorDiffLineKind: Equatable, Sendable {
+    case added
+    case removed
+    case hunk
+    case context
+}
+
+/// 解析后的单行 Diff 文本。
+public struct SupervisorDiffLine: Identifiable, Equatable, Sendable {
+    public let id: Int
+    public let text: String
+    public let kind: SupervisorDiffLineKind
+
+    public init(id: Int, text: String, kind: SupervisorDiffLineKind) {
+        self.id = id
+        self.text = text
+        self.kind = kind
+    }
+
+    public static func parse(patch: String) -> [SupervisorDiffLine] {
+        guard !patch.isEmpty else { return [] }
+        let rawLines = patch.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        return rawLines.enumerated().map { idx, line in
+            let kind: SupervisorDiffLineKind
+            if line.hasPrefix("@@") {
+                kind = .hunk
+            } else if line.hasPrefix("+") && !line.hasPrefix("+++") {
+                kind = .added
+            } else if line.hasPrefix("-") && !line.hasPrefix("---") {
+                kind = .removed
+            } else {
+                kind = .context
+            }
+            return SupervisorDiffLine(id: idx, text: line, kind: kind)
+        }
+    }
+}
+
+/// 变更文件列表中的单个文件条目。
+public struct SupervisorDiffFile: Identifiable, Equatable, Sendable {
+    public var id: String { filename }
+    public let filename: String
+    public let status: String
+    public let previousFilename: String?
+    public let additions: Int
+    public let deletions: Int
+    public let changes: Int
+    public let patch: String
+    public let patchTruncated: Bool
+    public let patchTotalChars: Int
+    public let patchReturnedChars: Int
+    public let binaryOrOmitted: Bool
+
+    public var statusBadge: String {
+        switch status.lowercased() {
+        case "added": return "A"
+        case "removed": return "D"
+        case "renamed": return "R"
+        default: return "M"
+        }
+    }
+
+    public var parsedLines: [SupervisorDiffLine] {
+        SupervisorDiffLine.parse(patch: patch)
+    }
+
+    public init(
+        filename: String,
+        status: String = "modified",
+        previousFilename: String? = nil,
+        additions: Int = 0,
+        deletions: Int = 0,
+        changes: Int = 0,
+        patch: String = "",
+        patchTruncated: Bool = false,
+        patchTotalChars: Int = 0,
+        patchReturnedChars: Int = 0,
+        binaryOrOmitted: Bool = false
+    ) {
+        self.filename = filename
+        self.status = status
+        self.previousFilename = previousFilename
+        self.additions = additions
+        self.deletions = deletions
+        self.changes = changes
+        self.patch = patch
+        self.patchTruncated = patchTruncated
+        self.patchTotalChars = patchTotalChars
+        self.patchReturnedChars = patchReturnedChars
+        self.binaryOrOmitted = binaryOrOmitted
+    }
+
+    public init?(dict: [String: Any]) {
+        guard let filename = SupervisorJson.string(dict, keys: ["filename"]), !filename.isEmpty else {
+            return nil
+        }
+        self.filename = filename
+        self.status = SupervisorJson.string(dict, keys: ["status"]) ?? "modified"
+        self.previousFilename = SupervisorJson.string(dict, keys: ["previous_filename"])
+        self.additions = SupervisorJson.int(dict, keys: ["additions"])
+        self.deletions = SupervisorJson.int(dict, keys: ["deletions"])
+        self.changes = SupervisorJson.optionalInt(dict, keys: ["changes"]) ?? (self.additions + self.deletions)
+        self.patch = SupervisorJson.string(dict, keys: ["patch"]) ?? ""
+        self.patchTruncated = SupervisorJson.bool(dict, key: "patch_truncated") ?? false
+        self.patchTotalChars = SupervisorJson.optionalInt(dict, keys: ["patch_total_chars"]) ?? self.patch.count
+        self.patchReturnedChars = SupervisorJson.optionalInt(dict, keys: ["patch_returned_chars"]) ?? self.patch.count
+        self.binaryOrOmitted = SupervisorJson.bool(dict, key: "binary_or_omitted") ?? false
+    }
+}
+
+/// 任务 Diff 审查快照（对应平台 get_task_diff 返回结构）。
+public struct SupervisorTaskDiff: Equatable, Sendable {
+    public let taskId: String
+    public let reviewTaskId: String?
+    public let reviewState: String?
+    public let taskKind: String
+    public let taskState: String
+    public let taskVersion: Int?
+    public let repo: String?
+    public let base: String
+    public let head: String?
+    public let branch: String?
+    public let commitSha: String?
+    public let prUrl: String?
+    public let source: SupervisorDiffSource
+    public let sourceLabel: String
+    public let fallbackReason: String?
+    public let canSubmitVerdict: Bool
+    public let canDecide: Bool
+    public let totalFiles: Int
+    public let returnedFiles: Int
+    public let filesTruncated: Bool
+    public let totalAdditions: Int
+    public let totalDeletions: Int
+    public let truncated: Bool
+    public let truncationReason: String?
+    public let files: [SupervisorDiffFile]
+
+    public init(
+        taskId: String,
+        reviewTaskId: String? = nil,
+        reviewState: String? = nil,
+        taskKind: String = "work",
+        taskState: String = "",
+        taskVersion: Int? = nil,
+        repo: String? = nil,
+        base: String = "main",
+        head: String? = nil,
+        branch: String? = nil,
+        commitSha: String? = nil,
+        prUrl: String? = nil,
+        source: SupervisorDiffSource = .unavailable,
+        sourceLabel: String? = nil,
+        fallbackReason: String? = nil,
+        canSubmitVerdict: Bool = false,
+        canDecide: Bool = false,
+        totalFiles: Int = 0,
+        returnedFiles: Int = 0,
+        filesTruncated: Bool = false,
+        totalAdditions: Int = 0,
+        totalDeletions: Int = 0,
+        truncated: Bool = false,
+        truncationReason: String? = nil,
+        files: [SupervisorDiffFile] = []
+    ) {
+        self.taskId = taskId
+        self.reviewTaskId = reviewTaskId
+        self.reviewState = reviewState
+        self.taskKind = taskKind
+        self.taskState = taskState
+        self.taskVersion = taskVersion
+        self.repo = repo
+        self.base = base
+        self.head = head
+        self.branch = branch
+        self.commitSha = commitSha
+        self.prUrl = prUrl
+        self.source = source
+        self.sourceLabel = (sourceLabel?.isEmpty == false ? sourceLabel! : source.displayLabel)
+        self.fallbackReason = fallbackReason
+        self.canSubmitVerdict = canSubmitVerdict
+        self.canDecide = canDecide
+        self.totalFiles = totalFiles
+        self.returnedFiles = returnedFiles
+        self.filesTruncated = filesTruncated
+        self.totalAdditions = totalAdditions
+        self.totalDeletions = totalDeletions
+        self.truncated = truncated
+        self.truncationReason = truncationReason
+        self.files = files
+    }
+
+    public static func parse(fallbackTaskID: String, dict: [String: Any]) throws -> SupervisorTaskDiff {
+        if let ok = SupervisorJson.bool(dict, key: "ok"), !ok {
+            let detail = SupervisorJson.string(dict, keys: ["error", "message", "detail"]) ?? "获取任务 Diff 失败"
+            throw NSError(domain: "SupervisorDiff", code: -20, userInfo: [NSLocalizedDescriptionKey: detail])
+        }
+        let parsedFiles = (SupervisorJson.array(dict, keys: ["files"]) ?? []).compactMap(SupervisorDiffFile.init(dict:))
+        let source = SupervisorDiffSource.from(SupervisorJson.string(dict, keys: ["source"]))
+        let sourceLabel = SupervisorJson.string(dict, keys: ["source_label"]) ?? source.displayLabel
+        return SupervisorTaskDiff(
+            taskId: SupervisorJson.string(dict, keys: ["task_id"]) ?? fallbackTaskID,
+            reviewTaskId: SupervisorJson.string(dict, keys: ["review_task_id"]),
+            reviewState: SupervisorJson.string(dict, keys: ["review_state"]),
+            taskKind: SupervisorJson.string(dict, keys: ["task_kind"]) ?? "work",
+            taskState: SupervisorJson.string(dict, keys: ["task_state"]) ?? "",
+            taskVersion: SupervisorJson.optionalInt(dict, keys: ["task_version"]),
+            repo: SupervisorJson.string(dict, keys: ["repo"]),
+            base: SupervisorJson.string(dict, keys: ["base"]) ?? "main",
+            head: SupervisorJson.string(dict, keys: ["head"]),
+            branch: SupervisorJson.string(dict, keys: ["branch"]),
+            commitSha: SupervisorJson.string(dict, keys: ["commit_sha"]),
+            prUrl: SupervisorJson.string(dict, keys: ["pr_url"]),
+            source: source,
+            sourceLabel: sourceLabel,
+            fallbackReason: SupervisorJson.string(dict, keys: ["fallback_reason"]),
+            canSubmitVerdict: SupervisorJson.bool(dict, key: "can_submit_verdict") ?? false,
+            canDecide: SupervisorJson.bool(dict, key: "can_decide") ?? false,
+            totalFiles: SupervisorJson.optionalInt(dict, keys: ["total_files"]) ?? parsedFiles.count,
+            returnedFiles: SupervisorJson.optionalInt(dict, keys: ["returned_files"]) ?? parsedFiles.count,
+            filesTruncated: SupervisorJson.bool(dict, key: "files_truncated") ?? false,
+            totalAdditions: SupervisorJson.int(dict, keys: ["total_additions"]),
+            totalDeletions: SupervisorJson.int(dict, keys: ["total_deletions"]),
+            truncated: SupervisorJson.bool(dict, key: "truncated") ?? false,
+            truncationReason: SupervisorJson.string(dict, keys: ["truncation_reason"]),
+            files: parsedFiles
+        )
+    }
+}
+
+/// 审查方整单审查结论（与平台 submit_result verdict 字段一致，不改裁定语义）。
+public enum SupervisorReviewVerdict: String, Equatable, Sendable {
+    case approve = "approve"
+    case changesRequested = "changes_requested"
+
+    public var label: String {
+        switch self {
+        case .approve: return "整单批准"
+        case .changesRequested: return "打回返工"
+        }
+    }
+}
+
+/// 审查结论提交结果。
+public struct SupervisorReviewVerdictResult: Equatable, Sendable {
+    public let reviewTaskId: String
+    public let verdict: SupervisorReviewVerdict
+    public let note: String
+
+    public init(reviewTaskId: String, verdict: SupervisorReviewVerdict, note: String) {
+        self.reviewTaskId = reviewTaskId
+        self.verdict = verdict
+        self.note = note
+    }
+}
+
+/// 审查总评参数校验与构造（接现有 submit_result verdict 语义，打回总评随 changes_requested 送达返工单）。
+public enum SupervisorReviewVerdictInput {
+    public static let maxSummaryChars = 2000
+
+    public static func validateSummary(_ rawSummary: String) throws -> String {
+        let trimmed = rawSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw NSError(domain: "SupervisorReview", code: -21,
+                          userInfo: [NSLocalizedDescriptionKey: "请填写审查总评"])
+        }
+        guard trimmed.count <= maxSummaryChars else {
+            throw NSError(domain: "SupervisorReview", code: -22,
+                          userInfo: [NSLocalizedDescriptionKey: "审查总评不能超过 \(maxSummaryChars) 字"])
+        }
+        return trimmed
+    }
+
+    public static func buildSubmitVerdictArgs(
+        reviewTaskID: String,
+        verdict: SupervisorReviewVerdict,
+        rawSummary: String,
+        executionGeneration: Int? = nil,
+        executionNonce: String? = nil
+    ) throws -> [String: Any] {
+        let cleanTaskID = reviewTaskID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTaskID.isEmpty else {
+            throw NSError(domain: "SupervisorReview", code: -23,
+                          userInfo: [NSLocalizedDescriptionKey: "审查任务编号不能为空"])
+        }
+        let cleanSummary = try validateSummary(rawSummary)
+        var args: [String: Any] = [
+            "task_id": cleanTaskID,
+            "verdict": verdict.rawValue,
+            "summary": cleanSummary,
+        ]
+        if let executionGeneration {
+            args["execution_generation"] = executionGeneration
+        }
+        if let executionNonce, !executionNonce.isEmpty {
+            args["execution_nonce"] = executionNonce
+        }
+        return args
+    }
+
+    public static func buildRequestReworkArgs(
+        taskID: String,
+        rawReason: String,
+        expectedVersion: Int? = nil
+    ) throws -> [String: Any] {
+        let cleanTaskID = taskID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTaskID.isEmpty else {
+            throw NSError(domain: "SupervisorReview", code: -24,
+                          userInfo: [NSLocalizedDescriptionKey: "任务编号不能为空"])
+        }
+        let cleanReason = try validateSummary(rawReason)
+        var args: [String: Any] = [
+            "task_id": cleanTaskID,
+            "reason": cleanReason,
+        ]
+        if let expectedVersion, expectedVersion > 0 {
+            args["expected_version"] = expectedVersion
+        }
+        return args
+    }
+}

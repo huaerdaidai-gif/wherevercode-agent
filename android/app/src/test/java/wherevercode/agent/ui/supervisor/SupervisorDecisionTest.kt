@@ -264,6 +264,112 @@ class SupervisorDecisionTest {
         assertEquals("已达最大返工轮次，等待机主决定", detail?.displayDecisionReason)
     }
 
+    @Test
+    fun `task diff json parses truncation fallback and diff line kinds`() {
+        val raw = JSONObject(
+            """
+            {
+              "ok": true,
+              "task_id": "t-diff",
+              "review_task_id": "r-diff",
+              "review_state": "queued",
+              "task_state": "reviewing",
+              "task_version": 4,
+              "repo": "huaerdaidai-gif/wherevercode-agent",
+              "base": "main",
+              "head": "abcdef123456",
+              "source": "platform_patch",
+              "source_label": "平台本地 Patch 兜底",
+              "fallback_reason": "未配置 V5_GITHUB_TOKEN",
+              "can_submit_verdict": true,
+              "can_decide": false,
+              "total_files": 2,
+              "returned_files": 1,
+              "files_truncated": true,
+              "total_additions": 3,
+              "total_deletions": 1,
+              "truncated": true,
+              "truncation_reason": "patch 超过截断阈值",
+              "files": [
+                {
+                  "filename": "android/App.kt",
+                  "status": "modified",
+                  "additions": 3,
+                  "deletions": 1,
+                  "patch": "@@ -1,2 +1,3 @@\n-val old = 1\n+val new = 2\n context",
+                  "patch_truncated": true,
+                  "patch_total_chars": 2000,
+                  "patch_returned_chars": 1000,
+                  "binary_or_omitted": false
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val parsed = SupervisorTaskDiffJson.parse("t-diff", raw)
+        assertEquals(SupervisorDiffSource.PLATFORM_PATCH, parsed.source)
+        assertEquals("平台本地 Patch 兜底", parsed.sourceLabel)
+        assertTrue(parsed.truncated)
+        assertTrue(parsed.canSubmitVerdict)
+        assertEquals(1, parsed.files.size)
+        val kinds = parsed.files[0].parsedLines.map { it.kind }
+        assertEquals(
+            listOf(
+                SupervisorDiffLineKind.HUNK,
+                SupervisorDiffLineKind.REMOVED,
+                SupervisorDiffLineKind.ADDED,
+                SupervisorDiffLineKind.CONTEXT,
+            ),
+            kinds,
+        )
+    }
+
+    @Test
+    fun `provider loads task diff and submits changes_requested verdict with summary`() = runBlocking {
+        val recordedCalls = mutableListOf<Pair<String, JSONObject>>()
+        val fakeClient = object : PlatformHttpClient {
+            override fun postJson(url: String, bearerToken: String, bodyJson: String): String {
+                val req = JSONObject(bodyJson)
+                val params = req.getJSONObject("params")
+                val toolName = params.getString("name")
+                val args = params.optJSONObject("arguments") ?: JSONObject()
+                recordedCalls.add(toolName to args)
+                val payload = when (toolName) {
+                    "get_task_diff" -> JSONObject(
+                        """{"ok":true,"task_id":"t-1","review_task_id":"r-1","review_state":"queued","task_state":"reviewing","source":"github_compare","can_submit_verdict":true,"files":[{"filename":"a.kt","status":"added","additions":1,"deletions":0,"patch":"@@ -0,0 +1,1 @@\n+hello"}]}""",
+                    )
+                    "claim_task" -> JSONObject("""{"execution_generation":2,"execution_nonce":"nonce-xyz"}""")
+                    "submit_result" -> JSONObject("""{"ok":true,"state":"done","note":"结论已转给实现方，任务已打回返工。"}""")
+                    else -> JSONObject("{}")
+                }
+                return wrapMcpOk(payload)
+            }
+        }
+        val transport = PlatformChannelMcpTransport(
+            tokenProvider = { "rev-test-token" },
+            httpClient = fakeClient,
+            endpoint = "https://example.invalid/api/open/v1/mcp",
+        )
+        val provider = PlatformSupervisorProvider(transport)
+        val diff = provider.loadTaskDiff("t-1")
+        assertEquals(SupervisorDiffSource.GITHUB_COMPARE, diff.source)
+        assertEquals("a.kt", diff.files.firstOrNull()?.filename)
+
+        val result = provider.submitReviewVerdict(
+            reviewTaskId = "r-1",
+            reviewState = "queued",
+            verdict = SupervisorReviewVerdict.CHANGES_REQUESTED,
+            summary = "请补充边界单测",
+        )
+        assertEquals(SupervisorReviewVerdict.CHANGES_REQUESTED, result.verdict)
+        val submitCall = recordedCalls.last { it.first == "submit_result" }
+        assertEquals("r-1", submitCall.second.getString("task_id"))
+        assertEquals("changes_requested", submitCall.second.getString("verdict"))
+        assertEquals("请补充边界单测", submitCall.second.getString("summary"))
+        assertEquals(2, submitCall.second.getInt("execution_generation"))
+        assertEquals("nonce-xyz", submitCall.second.getString("execution_nonce"))
+    }
+
     private fun wrapMcpOk(payload: JSONObject): String {
         val text = payload.toString()
         return JSONObject()

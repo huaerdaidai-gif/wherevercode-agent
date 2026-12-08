@@ -23,6 +23,14 @@ public protocol SupervisorDataProvider: Sendable {
     func requeueTask(taskID: String, reason: String, expectedVersion: Int?) async throws -> SupervisorTaskActionResult
     func cancelTask(taskID: String, reason: String, expectedVersion: Int?) async throws -> SupervisorTaskActionResult
     func reassignTask(taskID: String, agentID: String, reason: String, expectedVersion: Int?) async throws -> SupervisorTaskActionResult
+    func loadTaskDiff(taskID: String, filename: String?) async throws -> SupervisorTaskDiff
+    func submitReviewVerdict(
+        reviewTaskID: String,
+        reviewState: String?,
+        verdict: SupervisorReviewVerdict,
+        summary: String
+    ) async throws -> SupervisorReviewVerdictResult
+    func requestRework(taskID: String, reason: String, expectedVersion: Int?) async throws -> SupervisorTaskActionResult
     /// 催办：向席位所在频道发一条带 @ 的催办帖（门铃纪律：带 @ 才触发席位）。
     func nudge(seat: SupervisorSeat) async throws
     /// 订阅平台监督事件流；返回 nil 表示不支持，视图自动回退现行快照轮询。
@@ -54,6 +62,23 @@ public extension SupervisorDataProvider {
     func reassignTask(taskID: String, agentID: String, reason: String, expectedVersion: Int?) async throws -> SupervisorTaskActionResult {
         throw NSError(domain: "Supervisor", code: -1,
                       userInfo: [NSLocalizedDescriptionKey: "当前数据源不支持转派任务"])
+    }
+    func loadTaskDiff(taskID: String, filename: String?) async throws -> SupervisorTaskDiff {
+        throw NSError(domain: "SupervisorDiff", code: -25,
+                      userInfo: [NSLocalizedDescriptionKey: "当前数据源不支持读取任务 Diff"])
+    }
+    func submitReviewVerdict(
+        reviewTaskID: String,
+        reviewState: String?,
+        verdict: SupervisorReviewVerdict,
+        summary: String
+    ) async throws -> SupervisorReviewVerdictResult {
+        throw NSError(domain: "SupervisorReview", code: -26,
+                      userInfo: [NSLocalizedDescriptionKey: "当前数据源不支持提交审查结论"])
+    }
+    func requestRework(taskID: String, reason: String, expectedVersion: Int?) async throws -> SupervisorTaskActionResult {
+        throw NSError(domain: "SupervisorReview", code: -27,
+                      userInfo: [NSLocalizedDescriptionKey: "当前数据源不支持请求返工"])
     }
     func nudge(seat: SupervisorSeat) async throws {
         throw NSError(domain: "Supervisor", code: -1,
@@ -207,6 +232,32 @@ public final class SupervisorDashboardViewModel: ObservableObject {
 
     public func reassignTask(taskID: String, agentID: String, reason: String, expectedVersion: Int?) async throws -> SupervisorTaskActionResult {
         let result = try await provider.reassignTask(taskID: taskID, agentID: agentID, reason: reason, expectedVersion: expectedVersion)
+        await refresh()
+        return result
+    }
+
+    public func loadTaskDiff(taskID: String, filename: String? = nil) async throws -> SupervisorTaskDiff {
+        try await provider.loadTaskDiff(taskID: taskID, filename: filename)
+    }
+
+    public func submitReviewVerdict(
+        reviewTaskID: String,
+        reviewState: String?,
+        verdict: SupervisorReviewVerdict,
+        summary: String
+    ) async throws -> SupervisorReviewVerdictResult {
+        let result = try await provider.submitReviewVerdict(
+            reviewTaskID: reviewTaskID,
+            reviewState: reviewState,
+            verdict: verdict,
+            summary: summary
+        )
+        await refresh()
+        return result
+    }
+
+    public func requestRework(taskID: String, reason: String, expectedVersion: Int?) async throws -> SupervisorTaskActionResult {
+        let result = try await provider.requestRework(taskID: taskID, reason: reason, expectedVersion: expectedVersion)
         await refresh()
         return result
     }
@@ -827,6 +878,28 @@ public struct SupervisorSeatDetailView: View {
             }
 
             if let task = seat.currentTask {
+                Section("代码 Diff 审查") {
+                    NavigationLink {
+                        SupervisorTaskDiffView(
+                            taskID: task.id,
+                            taskTitle: task.title.isEmpty ? task.id : task.title,
+                            viewModel: viewModel
+                        )
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "doc.text.magnifyingglass")
+                                .foregroundStyle(.blue)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("查看代码 Diff 与审查")
+                                    .font(.system(size: 14, weight: .semibold))
+                                Text("文件列表 · 逐文件变更 · 整单批准/打回")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
                 if task.isNeedsDecision && decidedState == nil {
                     SupervisorDecisionSectionView(
                         taskID: task.id,
@@ -1269,6 +1342,28 @@ public struct SupervisorDecisionTaskDetailView: View {
                 }
             }
 
+            Section("代码 Diff 审查") {
+                NavigationLink {
+                    SupervisorTaskDiffView(
+                        taskID: task.id,
+                        taskTitle: task.title.isEmpty ? task.id : task.title,
+                        viewModel: viewModel
+                    )
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "doc.text.magnifyingglass")
+                            .foregroundStyle(.blue)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("查看代码 Diff 与审查")
+                                .font(.system(size: 14, weight: .semibold))
+                            Text("文件列表 · 逐文件变更 · 整单批准/打回")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+
             // 仅 needs_decision 状态显示机主裁定区；非待决状态完全不显示。
             if task.isNeedsDecision {
                 SupervisorDecisionSectionView(
@@ -1554,6 +1649,68 @@ public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecke
         return try Self.parseActionResult(action: .reassign, result: result, successMessage: "任务已转派给 \(newAssignee)。")
     }
 
+    public func loadTaskDiff(taskID: String, filename: String?) async throws -> SupervisorTaskDiff {
+        var args: [String: Any] = ["task_id": taskID]
+        if let filename, !filename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            args["filename"] = filename.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let result = try await client.callTool(name: "get_task_diff", arguments: args)
+        return try SupervisorTaskDiff.parse(fallbackTaskID: taskID, dict: result)
+    }
+
+    public func submitReviewVerdict(
+        reviewTaskID: String,
+        reviewState: String?,
+        verdict: SupervisorReviewVerdict,
+        summary: String
+    ) async throws -> SupervisorReviewVerdictResult {
+        var executionGeneration: Int? = nil
+        var executionNonce: String? = nil
+        if reviewState?.lowercased() == "queued" {
+            let claimed = try await client.callTool(name: "claim_task", arguments: ["task_id": reviewTaskID])
+            executionGeneration = SupervisorJson.optionalInt(claimed, keys: ["execution_generation"])
+            executionNonce = SupervisorJson.string(claimed, keys: ["execution_nonce"])
+        }
+        let args = try SupervisorReviewVerdictInput.buildSubmitVerdictArgs(
+            reviewTaskID: reviewTaskID,
+            verdict: verdict,
+            rawSummary: summary,
+            executionGeneration: executionGeneration,
+            executionNonce: executionNonce
+        )
+        let result = try await client.callTool(name: "submit_result", arguments: args)
+        if let ok = SupervisorJson.bool(result, key: "ok"), !ok {
+            let detail = SupervisorJson.string(result, keys: ["error", "message", "detail"]) ?? "平台拒绝了审查结论"
+            throw NSError(domain: "SupervisorReview", code: -28, userInfo: [NSLocalizedDescriptionKey: detail])
+        }
+        let note = SupervisorJson.string(result, keys: ["note"]) ?? (
+            verdict == .approve ? "审查已批准，任务进入已通过状态。" : "已打回返工，总评已随 changes_requested 送达返工单。"
+        )
+        return SupervisorReviewVerdictResult(reviewTaskId: reviewTaskID, verdict: verdict, note: note)
+    }
+
+    public func requestRework(taskID: String, reason: String, expectedVersion: Int?) async throws -> SupervisorTaskActionResult {
+        let args = try SupervisorReviewVerdictInput.buildRequestReworkArgs(
+            taskID: taskID,
+            rawReason: reason,
+            expectedVersion: expectedVersion
+        )
+        let result = try await client.callTool(name: "request_rework", arguments: args)
+        if let ok = SupervisorJson.bool(result, key: "ok"), !ok {
+            let detail = SupervisorJson.string(result, keys: ["error", "message", "detail"]) ?? "平台拒绝了返工请求"
+            throw NSError(domain: "SupervisorReview", code: -29, userInfo: [NSLocalizedDescriptionKey: detail])
+        }
+        let taskDict = result["task"] as? [String: Any]
+        let newState = SupervisorJson.string(result, keys: ["state"])
+            ?? SupervisorJson.string(taskDict, keys: ["state", "status"])
+        return SupervisorTaskActionResult(
+            ok: true,
+            action: .requeue,
+            message: "已打回返工，总评已记录并送达返工单。",
+            newState: newState
+        )
+    }
+
     private static func parseActionResult(
         action: SupervisorTaskExecutionAction,
         result: [String: Any],
@@ -1679,5 +1836,516 @@ private struct UnconfiguredSupervisorProvider: SupervisorDataProvider {
     func loadSnapshot() async throws -> SupervisorSnapshot {
         throw NSError(domain: "Supervisor", code: -4,
                       userInfo: [NSLocalizedDescriptionKey: "平台未配置：请先在控制页「服务连接」里配置平台地址与凭证。"])
+    }
+}
+
+// MARK: - 手机端 Diff 审查最小版视图（文件列表 → 单文件 Diff → 整单批准/打回）
+
+public struct SupervisorTaskDiffView: View {
+    public let taskID: String
+    public let taskTitle: String
+    @ObservedObject public var viewModel: SupervisorDashboardViewModel
+
+    @State private var diff: SupervisorTaskDiff?
+    @State private var isLoading = false
+    @State private var errorText: String?
+    @State private var comment: String = ""
+    @State private var submitting = false
+    @State private var reviewBanner: String?
+    @State private var reviewError: String?
+
+    public init(taskID: String, taskTitle: String, viewModel: SupervisorDashboardViewModel) {
+        self.taskID = taskID
+        self.taskTitle = taskTitle
+        self.viewModel = viewModel
+    }
+
+    private var trimmedComment: String {
+        comment.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public var body: some View {
+        List {
+            if isLoading && diff == nil {
+                Section {
+                    HStack {
+                        Spacer()
+                        ProgressView("正在加载 Diff…")
+                        Spacer()
+                    }
+                    .padding(.vertical, 12)
+                }
+            } else if let errorText, diff == nil {
+                Section("加载失败") {
+                    Text(errorText)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.red)
+                    Button("重试") {
+                        Task { await loadDiff() }
+                    }
+                }
+            } else if let diff {
+                Section("变更概览与数据来源") {
+                    HStack {
+                        Text("来源")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(diff.sourceLabel)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(sourceColor(diff.source))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(sourceColor(diff.source).opacity(0.14), in: Capsule())
+                    }
+                    if let repo = diff.repo, !repo.isEmpty {
+                        diffInfoRow("仓库", repo)
+                    }
+                    if let head = diff.head, !head.isEmpty {
+                        diffInfoRow("比对范围", "\(diff.base)...\(String(head.prefix(12)))")
+                    } else if let branch = diff.branch, !branch.isEmpty {
+                        diffInfoRow("分支", branch)
+                    }
+                    diffInfoRow("变更统计", "\(diff.totalFiles) 个文件 · +\(diff.totalAdditions) / -\(diff.totalDeletions)")
+                    if let fallback = diff.fallbackReason, !fallback.isEmpty {
+                        Text(fallback)
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                    if diff.truncated {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label("大 Diff 已截断显示", systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.orange)
+                            if let reason = diff.truncationReason, !reason.isEmpty {
+                                Text(reason)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+
+                Section("变更文件（\(diff.returnedFiles)/\(diff.totalFiles)）") {
+                    if diff.files.isEmpty {
+                        Text("暂无可展示的文件变更。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(diff.files) { file in
+                            NavigationLink {
+                                SupervisorFileDiffView(
+                                    taskID: diff.taskId,
+                                    initialFile: file,
+                                    sourceLabel: diff.sourceLabel,
+                                    viewModel: viewModel
+                                )
+                            } label: {
+                                HStack(alignment: .center, spacing: 8) {
+                                    Text(file.statusBadge)
+                                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                        .foregroundStyle(fileStatusColor(file.status))
+                                        .frame(width: 22, height: 22)
+                                        .background(fileStatusColor(file.status).opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(file.filename)
+                                            .font(.system(size: 13, weight: .medium, design: .monospaced))
+                                            .lineLimit(2)
+                                        HStack(spacing: 8) {
+                                            Text("+\(file.additions)")
+                                                .font(.caption2.monospaced())
+                                                .foregroundStyle(Color(red: 0.12, green: 0.56, blue: 0.24))
+                                            Text("-\(file.deletions)")
+                                                .font(.caption2.monospaced())
+                                                .foregroundStyle(.red)
+                                            if file.patchTruncated {
+                                                Text("已截断")
+                                                    .font(.caption2.weight(.semibold))
+                                                    .foregroundStyle(.orange)
+                                            }
+                                            if file.binaryOrOmitted {
+                                                Text("无 patch")
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        }
+                                    }
+                                }
+                                .padding(.vertical, 2)
+                            }
+                        }
+                    }
+                }
+
+                if let reviewBanner {
+                    Section {
+                        Text(reviewBanner)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Color(red: 0.12, green: 0.56, blue: 0.24))
+                    }
+                }
+
+                reviewDecisionSection(for: diff)
+            }
+        }
+        .navigationTitle("Diff 审查")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    Task { await loadDiff() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .disabled(isLoading)
+            }
+        }
+        .task {
+            await loadDiff()
+        }
+    }
+
+    @ViewBuilder
+    private func reviewDecisionSection(for diff: SupervisorTaskDiff) -> some View {
+        if diff.canSubmitVerdict, let reviewTaskID = diff.reviewTaskId {
+            Section("整单审查裁定") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("审查结论直接接平台 submit_result；打回总评将随 changes_requested 送达返工单。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("填写整单审查总评（必填）", text: $comment, axis: .vertical)
+                        .lineLimit(2...5)
+                        .textFieldStyle(.roundedBorder)
+                        .disabled(submitting)
+                    HStack(spacing: 10) {
+                        Button {
+                            Task {
+                                await submitVerdict(
+                                    reviewTaskID: reviewTaskID,
+                                    reviewState: diff.reviewState,
+                                    verdict: .approve
+                                )
+                            }
+                        } label: {
+                            Text(submitting ? "提交中…" : SupervisorReviewVerdict.approve.label)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(Color(red: 0.12, green: 0.56, blue: 0.24))
+                        .disabled(submitting || trimmedComment.isEmpty)
+
+                        Button(role: .destructive) {
+                            Task {
+                                await submitVerdict(
+                                    reviewTaskID: reviewTaskID,
+                                    reviewState: diff.reviewState,
+                                    verdict: .changesRequested
+                                )
+                            }
+                        } label: {
+                            Text(submitting ? "提交中…" : SupervisorReviewVerdict.changesRequested.label)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(submitting || trimmedComment.isEmpty)
+                    }
+                    if let reviewError {
+                        Text(reviewError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+        } else if diff.canDecide && diff.taskState.lowercased() == "needs_decision" {
+            SupervisorDecisionSectionView(
+                taskID: diff.taskId,
+                expectedVersion: diff.taskVersion,
+                viewModel: viewModel,
+                onDecided: { result in
+                    reviewBanner = result.state == "done"
+                        ? "裁定已生效：任务已确认完成。"
+                        : "裁定已生效：任务已取消。"
+                    Task { await loadDiff() }
+                }
+            )
+        } else if diff.canDecide && (diff.taskState.lowercased() == "reviewing" || diff.taskState.lowercased() == "submitted") {
+            Section("协调者整单打回") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("整单批准由指定审查方提交审查结论（approve）；协调者可在此附总评打回返工。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("填写打回总评（必填）", text: $comment, axis: .vertical)
+                        .lineLimit(2...5)
+                        .textFieldStyle(.roundedBorder)
+                        .disabled(submitting)
+                    Button(role: .destructive) {
+                        Task { await submitRework(diff: diff) }
+                    } label: {
+                        Text(submitting ? "提交中…" : "打回返工（附总评）")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.orange)
+                    .disabled(submitting || trimmedComment.isEmpty)
+                    if let reviewError {
+                        Text(reviewError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+        }
+    }
+
+    private func loadDiff() async {
+        isLoading = true
+        errorText = nil
+        do {
+            diff = try await viewModel.loadTaskDiff(taskID: taskID)
+        } catch {
+            errorText = (error as? McpError)?.message ?? error.localizedDescription
+        }
+        isLoading = false
+    }
+
+    private func submitVerdict(
+        reviewTaskID: String,
+        reviewState: String?,
+        verdict: SupervisorReviewVerdict
+    ) async {
+        guard !trimmedComment.isEmpty else {
+            reviewError = "请填写审查总评"
+            return
+        }
+        submitting = true
+        reviewError = nil
+        do {
+            let result = try await viewModel.submitReviewVerdict(
+                reviewTaskID: reviewTaskID,
+                reviewState: reviewState,
+                verdict: verdict,
+                summary: trimmedComment
+            )
+            reviewBanner = result.note
+            comment = ""
+            await loadDiff()
+        } catch {
+            reviewError = (error as? McpError)?.message ?? error.localizedDescription
+        }
+        submitting = false
+    }
+
+    private func submitRework(diff: SupervisorTaskDiff) async {
+        guard !trimmedComment.isEmpty else {
+            reviewError = "请填写打回总评"
+            return
+        }
+        submitting = true
+        reviewError = nil
+        do {
+            let result = try await viewModel.requestRework(
+                taskID: diff.taskId,
+                reason: trimmedComment,
+                expectedVersion: diff.taskVersion
+            )
+            reviewBanner = result.message
+            comment = ""
+            await loadDiff()
+        } catch {
+            reviewError = (error as? McpError)?.message ?? error.localizedDescription
+        }
+        submitting = false
+    }
+
+    private func diffInfoRow(_ label: String, _ value: String) -> some View {
+        HStack {
+            Text(label)
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(value)
+                .font(.system(size: 13))
+                .multilineTextAlignment(.trailing)
+        }
+    }
+
+    private func sourceColor(_ source: SupervisorDiffSource) -> Color {
+        switch source {
+        case .githubCompare: return .blue
+        case .platformPatch: return .orange
+        case .unavailable: return .secondary
+        }
+    }
+
+    private func fileStatusColor(_ status: String) -> Color {
+        switch status.lowercased() {
+        case "added": return Color(red: 0.12, green: 0.56, blue: 0.24)
+        case "removed": return .red
+        case "renamed": return .purple
+        default: return .blue
+        }
+    }
+}
+
+public struct SupervisorFileDiffView: View {
+    public let taskID: String
+    public let initialFile: SupervisorDiffFile
+    public let sourceLabel: String
+    @ObservedObject public var viewModel: SupervisorDashboardViewModel
+
+    @State private var file: SupervisorDiffFile
+    @State private var wrapLines = false
+    @State private var loadingMore = false
+    @State private var loadError: String?
+    @State private var loadedSingleMode = false
+
+    public init(
+        taskID: String,
+        initialFile: SupervisorDiffFile,
+        sourceLabel: String,
+        viewModel: SupervisorDashboardViewModel
+    ) {
+        self.taskID = taskID
+        self.initialFile = initialFile
+        self.sourceLabel = sourceLabel
+        self.viewModel = viewModel
+        _file = State(initialValue: initialFile)
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(file.filename)
+                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    .lineLimit(2)
+                HStack(spacing: 10) {
+                    Text(sourceLabel)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text("+\(file.additions)")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(Color(red: 0.12, green: 0.56, blue: 0.24))
+                    Text("-\(file.deletions)")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.red)
+                    Spacer()
+                    if file.patchTruncated {
+                        Text("已截断（\(file.patchReturnedChars)/\(file.patchTotalChars) 字符）")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.orange)
+                    }
+                }
+                if file.patchTruncated && !loadedSingleMode {
+                    Button {
+                        Task { await loadFullFilePatch() }
+                    } label: {
+                        Text(loadingMore ? "加载中…" : "按单文件模式加载更多")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(loadingMore)
+                }
+                if let loadError {
+                    Text(loadError)
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(Color(.secondarySystemBackground))
+
+            Divider()
+
+            if file.binaryOrOmitted {
+                VStack(spacing: 8) {
+                    Spacer()
+                    Text("二进制文件或 GitHub 未返回该文件的 patch。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding()
+            } else if file.parsedLines.isEmpty {
+                VStack(spacing: 8) {
+                    Spacer()
+                    Text("该文件暂无可展示的 diff 内容。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding()
+            } else if wrapLines {
+                ScrollView(.vertical) {
+                    diffLinesColumn(fixedHorizontal: false)
+                }
+            } else {
+                ScrollView([.vertical, .horizontal]) {
+                    diffLinesColumn(fixedHorizontal: true)
+                }
+            }
+        }
+        .navigationTitle("单文件 Diff")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button(wrapLines ? "切换横滚" : "切换折行") {
+                    wrapLines.toggle()
+                }
+                .font(.caption.weight(.semibold))
+            }
+        }
+    }
+
+    private func diffLinesColumn(fixedHorizontal: Bool) -> some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(file.parsedLines) { line in
+                Text(line.text.isEmpty ? " " : line.text)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(lineTextColor(line.kind))
+                    .frame(maxWidth: fixedHorizontal ? nil : .infinity, alignment: .leading)
+                    .fixedSize(horizontal: fixedHorizontal, vertical: true)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 2)
+                    .background(lineBackgroundColor(line.kind))
+            }
+        }
+        .padding(.vertical, 6)
+    }
+
+    private func loadFullFilePatch() async {
+        loadingMore = true
+        loadError = nil
+        do {
+            let single = try await viewModel.loadTaskDiff(taskID: taskID, filename: file.filename)
+            if let matched = single.files.first(where: { $0.filename == file.filename }) ?? single.files.first {
+                file = matched
+            }
+            loadedSingleMode = true
+        } catch {
+            loadError = (error as? McpError)?.message ?? error.localizedDescription
+        }
+        loadingMore = false
+    }
+
+    private func lineTextColor(_ kind: SupervisorDiffLineKind) -> Color {
+        switch kind {
+        case .added: return Color(red: 0.08, green: 0.45, blue: 0.16)
+        case .removed: return Color(red: 0.72, green: 0.12, blue: 0.12)
+        case .hunk: return .blue
+        case .context: return .primary
+        }
+    }
+
+    private func lineBackgroundColor(_ kind: SupervisorDiffLineKind) -> Color {
+        switch kind {
+        case .added: return Color.green.opacity(0.12)
+        case .removed: return Color.red.opacity(0.12)
+        case .hunk: return Color.blue.opacity(0.08)
+        case .context: return Color.clear
+        }
     }
 }

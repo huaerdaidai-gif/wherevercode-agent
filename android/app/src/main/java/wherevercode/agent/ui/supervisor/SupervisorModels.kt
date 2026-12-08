@@ -837,3 +837,235 @@ object SupervisorTaskActionPayload {
         }
     }
 }
+
+// =========================================================================
+// 手机端 Diff 审查最小版模型（与 iOS 端 SupervisorModels.swift 及平台 get_task_diff 对齐）
+// =========================================================================
+
+enum class SupervisorDiffSource(val wireValue: String, val displayLabel: String) {
+    GITHUB_COMPARE("github_compare", "GitHub Compare"),
+    PLATFORM_PATCH("platform_patch", "平台本地 Patch 兜底"),
+    UNAVAILABLE("unavailable", "暂无可用 Diff"),
+    ;
+
+    companion object {
+        fun from(raw: String?): SupervisorDiffSource {
+            val normalized = raw?.trim()?.lowercase().orEmpty()
+            return values().firstOrNull { it.wireValue == normalized } ?: UNAVAILABLE
+        }
+    }
+}
+
+enum class SupervisorDiffLineKind {
+    ADDED,
+    REMOVED,
+    HUNK,
+    CONTEXT,
+}
+
+data class SupervisorDiffLine(
+    val index: Int,
+    val text: String,
+    val kind: SupervisorDiffLineKind,
+) {
+    companion object {
+        fun parse(patch: String): List<SupervisorDiffLine> {
+            if (patch.isEmpty()) return emptyList()
+            return patch.split("\n").mapIndexed { idx, line ->
+                val kind = when {
+                    line.startsWith("@@") -> SupervisorDiffLineKind.HUNK
+                    line.startsWith("+") && !line.startsWith("+++") -> SupervisorDiffLineKind.ADDED
+                    line.startsWith("-") && !line.startsWith("---") -> SupervisorDiffLineKind.REMOVED
+                    else -> SupervisorDiffLineKind.CONTEXT
+                }
+                SupervisorDiffLine(index = idx, text = line, kind = kind)
+            }
+        }
+    }
+}
+
+data class SupervisorDiffFile(
+    val filename: String,
+    val status: String = "modified",
+    val previousFilename: String? = null,
+    val additions: Int = 0,
+    val deletions: Int = 0,
+    val changes: Int = 0,
+    val patch: String = "",
+    val patchTruncated: Boolean = false,
+    val patchTotalChars: Int = 0,
+    val patchReturnedChars: Int = 0,
+    val binaryOrOmitted: Boolean = false,
+) {
+    val statusBadge: String
+        get() = when (status.lowercase()) {
+            "added" -> "A"
+            "removed" -> "D"
+            "renamed" -> "R"
+            else -> "M"
+        }
+
+    val parsedLines: List<SupervisorDiffLine>
+        get() = SupervisorDiffLine.parse(patch)
+}
+
+data class SupervisorTaskDiff(
+    val taskId: String,
+    val reviewTaskId: String? = null,
+    val reviewState: String? = null,
+    val taskKind: String = "work",
+    val taskState: String = "",
+    val taskVersion: Int? = null,
+    val repo: String? = null,
+    val base: String = "main",
+    val head: String? = null,
+    val branch: String? = null,
+    val commitSha: String? = null,
+    val prUrl: String? = null,
+    val source: SupervisorDiffSource = SupervisorDiffSource.UNAVAILABLE,
+    val sourceLabel: String = source.displayLabel,
+    val fallbackReason: String? = null,
+    val canSubmitVerdict: Boolean = false,
+    val canDecide: Boolean = false,
+    val totalFiles: Int = 0,
+    val returnedFiles: Int = 0,
+    val filesTruncated: Boolean = false,
+    val totalAdditions: Int = 0,
+    val totalDeletions: Int = 0,
+    val truncated: Boolean = false,
+    val truncationReason: String? = null,
+    val files: List<SupervisorDiffFile> = emptyList(),
+)
+
+object SupervisorTaskDiffJson {
+    fun parse(fallbackTaskId: String, root: JSONObject): SupervisorTaskDiff {
+        if (root.has("ok") && !root.optBoolean("ok", true)) {
+            val detail = listOf("error", "message", "detail")
+                .firstNotNullOfOrNull { k ->
+                    if (root.isNull(k)) null else root.optString(k, "").trim().takeIf { it.isNotEmpty() }
+                } ?: "获取任务 Diff 失败"
+            throw IllegalStateException(detail)
+        }
+        val filesArr = root.optJSONArray("files")
+        val files = buildList {
+            if (filesArr != null) {
+                for (i in 0 until filesArr.length()) {
+                    val item = filesArr.optJSONObject(i) ?: continue
+                    val filename = optNonBlank(item, "filename") ?: continue
+                    val additions = item.optInt("additions", 0)
+                    val deletions = item.optInt("deletions", 0)
+                    val patch = if (item.isNull("patch")) "" else item.optString("patch", "")
+                    add(
+                        SupervisorDiffFile(
+                            filename = filename,
+                            status = optNonBlank(item, "status") ?: "modified",
+                            previousFilename = optNonBlank(item, "previous_filename"),
+                            additions = additions,
+                            deletions = deletions,
+                            changes = if (item.has("changes") && !item.isNull("changes")) {
+                                item.optInt("changes", additions + deletions)
+                            } else {
+                                additions + deletions
+                            },
+                            patch = patch,
+                            patchTruncated = item.optBoolean("patch_truncated", false),
+                            patchTotalChars = item.optInt("patch_total_chars", patch.length),
+                            patchReturnedChars = item.optInt("patch_returned_chars", patch.length),
+                            binaryOrOmitted = item.optBoolean("binary_or_omitted", false),
+                        ),
+                    )
+                }
+            }
+        }
+        val source = SupervisorDiffSource.from(optNonBlank(root, "source"))
+        val sourceLabel = optNonBlank(root, "source_label") ?: source.displayLabel
+        return SupervisorTaskDiff(
+            taskId = optNonBlank(root, "task_id") ?: fallbackTaskId,
+            reviewTaskId = optNonBlank(root, "review_task_id"),
+            reviewState = optNonBlank(root, "review_state"),
+            taskKind = optNonBlank(root, "task_kind") ?: "work",
+            taskState = optNonBlank(root, "task_state") ?: "",
+            taskVersion = if (root.has("task_version") && !root.isNull("task_version")) root.optInt("task_version") else null,
+            repo = optNonBlank(root, "repo"),
+            base = optNonBlank(root, "base") ?: "main",
+            head = optNonBlank(root, "head"),
+            branch = optNonBlank(root, "branch"),
+            commitSha = optNonBlank(root, "commit_sha"),
+            prUrl = optNonBlank(root, "pr_url"),
+            source = source,
+            sourceLabel = sourceLabel,
+            fallbackReason = optNonBlank(root, "fallback_reason"),
+            canSubmitVerdict = root.optBoolean("can_submit_verdict", false),
+            canDecide = root.optBoolean("can_decide", false),
+            totalFiles = root.optInt("total_files", files.size),
+            returnedFiles = root.optInt("returned_files", files.size),
+            filesTruncated = root.optBoolean("files_truncated", false),
+            totalAdditions = root.optInt("total_additions", 0),
+            totalDeletions = root.optInt("total_deletions", 0),
+            truncated = root.optBoolean("truncated", false),
+            truncationReason = optNonBlank(root, "truncation_reason"),
+            files = files,
+        )
+    }
+
+    private fun optNonBlank(obj: JSONObject, key: String): String? {
+        if (!obj.has(key) || obj.isNull(key)) return null
+        return obj.optString(key, "").trim().takeIf { it.isNotEmpty() }
+    }
+}
+
+enum class SupervisorReviewVerdict(val wireValue: String, val label: String) {
+    APPROVE("approve", "整单批准"),
+    CHANGES_REQUESTED("changes_requested", "打回返工"),
+}
+
+data class SupervisorReviewVerdictResult(
+    val reviewTaskId: String,
+    val verdict: SupervisorReviewVerdict,
+    val note: String,
+)
+
+object SupervisorReviewVerdictInput {
+    const val MAX_SUMMARY_CHARS = 2000
+
+    fun validateSummary(rawSummary: String): String {
+        val trimmed = rawSummary.trim()
+        require(trimmed.isNotEmpty()) { "请填写审查总评" }
+        require(trimmed.length <= MAX_SUMMARY_CHARS) { "审查总评不能超过 $MAX_SUMMARY_CHARS 字" }
+        return trimmed
+    }
+
+    fun buildSubmitVerdictArgs(
+        reviewTaskId: String,
+        verdict: SupervisorReviewVerdict,
+        rawSummary: String,
+        executionGeneration: Int? = null,
+        executionNonce: String? = null,
+    ): JSONObject {
+        val cleanTaskId = reviewTaskId.trim()
+        require(cleanTaskId.isNotEmpty()) { "审查任务编号不能为空" }
+        val cleanSummary = validateSummary(rawSummary)
+        return JSONObject().apply {
+            put("task_id", cleanTaskId)
+            put("verdict", verdict.wireValue)
+            put("summary", cleanSummary)
+            if (executionGeneration != null) put("execution_generation", executionGeneration)
+            if (!executionNonce.isNullOrBlank()) put("execution_nonce", executionNonce)
+        }
+    }
+
+    fun buildRequestReworkArgs(
+        taskId: String,
+        rawReason: String,
+        expectedVersion: Int? = null,
+    ): JSONObject {
+        val cleanTaskId = taskId.trim()
+        require(cleanTaskId.isNotEmpty()) { "任务编号不能为空" }
+        val cleanReason = validateSummary(rawReason)
+        return JSONObject().apply {
+            put("task_id", cleanTaskId)
+            put("reason", cleanReason)
+            if (expectedVersion != null && expectedVersion > 0) put("expected_version", expectedVersion)
+        }
+    }
+}

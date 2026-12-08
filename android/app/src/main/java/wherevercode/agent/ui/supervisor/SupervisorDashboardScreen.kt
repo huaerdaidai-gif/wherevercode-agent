@@ -3,6 +3,7 @@ package wherevercode.agent.ui.supervisor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,6 +49,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalLifecycleOwner
 
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -105,6 +107,27 @@ interface SupervisorDataProvider {
         throw UnsupportedOperationException("当前数据源不支持转派任务")
     }
 
+    suspend fun loadTaskDiff(taskId: String, filename: String? = null): SupervisorTaskDiff {
+        throw UnsupportedOperationException("当前数据源不支持读取任务 Diff")
+    }
+
+    suspend fun submitReviewVerdict(
+        reviewTaskId: String,
+        reviewState: String?,
+        verdict: SupervisorReviewVerdict,
+        summary: String,
+    ): SupervisorReviewVerdictResult {
+        throw UnsupportedOperationException("当前数据源不支持提交审查结论")
+    }
+
+    suspend fun requestRework(
+        taskId: String,
+        reason: String,
+        expectedVersion: Int? = null,
+    ): SupervisorTaskActionResult {
+        throw UnsupportedOperationException("当前数据源不支持请求返工")
+    }
+
     suspend fun nudge(seat: SupervisorSeat) {
         throw UnsupportedOperationException("当前数据源不支持催办")
     }
@@ -156,6 +179,7 @@ fun SupervisorRoot(
     var state by remember { mutableStateOf(SupervisorUiState(isLoading = true)) }
     var selectedId by remember { mutableStateOf<String?>(null) }
     var selectedDecisionTask by remember { mutableStateOf<SupervisorDecisionTask?>(null) }
+    var diffTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     val scope = rememberCoroutineScope()
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -192,7 +216,17 @@ fun SupervisorRoot(
     val now = System.currentTimeMillis() / 1000.0
     val decisionTask = selectedDecisionTask
     val selectedSeat = selectedId?.let { id -> state.seats.firstOrNull { it.id == id } }
+    val activeDiff = diffTarget
     when {
+        activeDiff != null -> {
+            SupervisorTaskDiffScreen(
+                taskId = activeDiff.first,
+                taskTitle = activeDiff.second,
+                provider = provider,
+                onBack = { diffTarget = null },
+                onReviewSubmitted = { refresh() },
+            )
+        }
         decisionTask != null -> {
             SupervisorDecisionTaskDetailScreen(
                 initialTask = decisionTask,
@@ -202,6 +236,7 @@ fun SupervisorRoot(
                     selectedDecisionTask = updated
                     refresh()
                 },
+                onOpenDiff = { id, title -> diffTarget = id to title },
             )
         }
         selectedSeat != null -> {
@@ -213,6 +248,7 @@ fun SupervisorRoot(
                 onOpenTasks = onOpenTasks,
                 onDecisionApplied = { refresh() },
                 onRefresh = { refresh() },
+                onOpenDiff = { id, title -> diffTarget = id to title },
             )
         }
         else -> {
@@ -672,6 +708,7 @@ fun SupervisorSeatDetailScreen(
     onOpenTasks: () -> Unit,
     onDecisionApplied: () -> Unit = {},
     onRefresh: () -> Unit = {},
+    onOpenDiff: (taskId: String, title: String) -> Unit = { _, _ -> },
 ) {
     var events by remember(seat.id) { mutableStateOf<List<SupervisorTaskEvent>?>(null) }
     var detailTask by remember(seat.id) { mutableStateOf<SupervisorCurrentTask?>(null) }
@@ -805,6 +842,14 @@ fun SupervisorSeatDetailScreen(
             }
 
             val currentTask = seat.currentTask
+            DiffReviewEntryCard(
+                onClick = {
+                    onOpenDiff(
+                        currentTask.id,
+                        currentTask.title.ifBlank { currentTask.id },
+                    )
+                },
+            )
             val effectiveIsNeedsDecision = currentTask.isNeedsDecision && decidedState == null
             if (effectiveIsNeedsDecision) {
                 SupervisorDecisionSection(
@@ -1206,6 +1251,7 @@ fun SupervisorDecisionTaskDetailScreen(
     provider: SupervisorDataProvider,
     onBack: () -> Unit,
     onDecisionApplied: (SupervisorDecisionTask) -> Unit = {},
+    onOpenDiff: (taskId: String, title: String) -> Unit = { _, _ -> },
 ) {
     var task by remember(initialTask.id) { mutableStateOf(initialTask) }
     var events by remember(initialTask.id) { mutableStateOf<List<SupervisorTaskEvent>?>(null) }
@@ -1287,6 +1333,15 @@ fun SupervisorDecisionTaskDetailScreen(
                 )
             }
         }
+
+        DiffReviewEntryCard(
+            onClick = {
+                onOpenDiff(
+                    task.id,
+                    task.title.ifBlank { task.id },
+                )
+            },
+        )
 
         // 仅 needs_decision 状态显示机主裁定区；非待决状态完全不显示。
         if (task.isNeedsDecision) {
@@ -1432,4 +1487,624 @@ private fun SupervisorDecisionSection(
             }
         }
     }
+}
+
+// =========================================================================
+// 手机端 Diff 审查最小版界面（与 iOS SupervisorTaskDiffView / SupervisorFileDiffView 对齐）
+// =========================================================================
+
+@Composable
+private fun DiffReviewEntryCard(onClick: () -> Unit) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
+                Text(
+                    "查看代码 Diff 与审查",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFF1A73E8),
+                )
+                Text(
+                    "文件列表 · 逐文件变更 · 整单批准/打回",
+                    fontSize = 12.sp,
+                    color = TextSecondary,
+                )
+            }
+            Text("›", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1A73E8))
+        }
+    }
+}
+
+@Composable
+fun SupervisorTaskDiffScreen(
+    taskId: String,
+    taskTitle: String,
+    provider: SupervisorDataProvider,
+    onBack: () -> Unit,
+    onReviewSubmitted: () -> Unit = {},
+) {
+    var diff by remember(taskId) { mutableStateOf<SupervisorTaskDiff?>(null) }
+    var isLoading by remember(taskId) { mutableStateOf(true) }
+    var errorText by remember(taskId) { mutableStateOf<String?>(null) }
+    var reloadNonce by remember(taskId) { mutableStateOf(0) }
+    var selectedFile by remember(taskId) { mutableStateOf<SupervisorDiffFile?>(null) }
+    var comment by remember(taskId) { mutableStateOf("") }
+    var submitting by remember(taskId) { mutableStateOf(false) }
+    var reviewBanner by remember(taskId) { mutableStateOf<String?>(null) }
+    var reviewError by remember(taskId) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(taskId, reloadNonce) {
+        isLoading = true
+        errorText = null
+        try {
+            diff = provider.loadTaskDiff(taskId)
+        } catch (e: Exception) {
+            errorText = e.message ?: "加载 Diff 失败"
+        } finally {
+            isLoading = false
+        }
+    }
+
+    val openedFile = selectedFile
+    val activeDiff = diff
+    if (openedFile != null && activeDiff != null) {
+        SupervisorFileDiffScreen(
+            taskId = activeDiff.taskId,
+            initialFile = openedFile,
+            sourceLabel = activeDiff.sourceLabel,
+            provider = provider,
+            onBack = { selectedFile = null },
+        )
+        return
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onBack) { Text("‹ 返回") }
+                Text("Diff 审查", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            }
+            TextButton(
+                onClick = { reloadNonce += 1 },
+                enabled = !isLoading,
+            ) {
+                Text(if (isLoading) "刷新中…" else "刷新")
+            }
+        }
+
+        if (isLoading && activeDiff == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 32.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(28.dp))
+            }
+        } else if (errorText != null && activeDiff == null) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("加载失败", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFD93025))
+                    Text(errorText.orEmpty(), fontSize = 13.sp, color = Color(0xFFD93025))
+                    OutlinedButton(onClick = { reloadNonce += 1 }) { Text("重试") }
+                }
+            }
+        } else if (activeDiff != null) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(taskTitle.ifBlank { activeDiff.taskId }, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("来源", fontSize = 13.sp, color = TextSecondary)
+                        val badgeColor = diffSourceColor(activeDiff.source)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(badgeColor.copy(alpha = 0.14f))
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                        ) {
+                            Text(
+                                activeDiff.sourceLabel,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = badgeColor,
+                            )
+                        }
+                    }
+                    activeDiff.repo?.let { DataRow("仓库", it) }
+                    val headLabel = activeDiff.head?.take(12)
+                    if (!headLabel.isNullOrBlank()) {
+                        DataRow("比对范围", "${activeDiff.base}...$headLabel")
+                    } else if (!activeDiff.branch.isNullOrBlank()) {
+                        DataRow("分支", activeDiff.branch)
+                    }
+                    DataRow(
+                        "变更统计",
+                        "${activeDiff.totalFiles} 个文件 · +${activeDiff.totalAdditions} / -${activeDiff.totalDeletions}",
+                    )
+                    activeDiff.fallbackReason?.let { fb ->
+                        Text(fb, fontSize = 12.sp, color = Color(0xFFB06000))
+                    }
+                    if (activeDiff.truncated) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFFFFF4E5))
+                                .padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                "大 Diff 已截断显示",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFB06000),
+                            )
+                            activeDiff.truncationReason?.let { reason ->
+                                Text(reason, fontSize = 11.sp, color = TextSecondary)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "变更文件（${activeDiff.returnedFiles}/${activeDiff.totalFiles}）",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextSecondary,
+                    )
+                    if (activeDiff.files.isEmpty()) {
+                        Text("暂无可展示的文件变更。", fontSize = 12.sp, color = TextSecondary)
+                    } else {
+                        activeDiff.files.forEachIndexed { index, file ->
+                            if (index > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(1.dp)
+                                        .background(TrackColor),
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { selectedFile = file }
+                                    .padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                val stColor = diffStatusColor(file.status)
+                                Box(
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(stColor.copy(alpha = 0.14f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        file.statusBadge,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = stColor,
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        file.filename,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            "+${file.additions}",
+                                            fontSize = 11.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = Color(0xFF1E8E3E),
+                                        )
+                                        Text(
+                                            "-${file.deletions}",
+                                            fontSize = 11.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = Color(0xFFD93025),
+                                        )
+                                        if (file.patchTruncated) {
+                                            Text(
+                                                "已截断",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color(0xFFB06000),
+                                            )
+                                        }
+                                        if (file.binaryOrOmitted) {
+                                            Text("无 patch", fontSize = 11.sp, color = TextSecondary)
+                                        }
+                                    }
+                                }
+                                Text("›", fontSize = 16.sp, color = TextSecondary)
+                            }
+                        }
+                    }
+                }
+            }
+
+            reviewBanner?.let { banner ->
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        banner,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFF1E8E3E),
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+
+            // 整单审查裁定区（接现有 submit_result / decide_task / request_rework，不改语义）
+            val reviewTaskId = activeDiff.reviewTaskId
+            when {
+                activeDiff.canSubmitVerdict && !reviewTaskId.isNullOrBlank() -> {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("整单审查裁定", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "审查结论直接接平台 submit_result；打回总评将随 changes_requested 送达返工单。",
+                                fontSize = 12.sp,
+                                color = TextSecondary,
+                            )
+                            OutlinedTextField(
+                                value = comment,
+                                onValueChange = {
+                                    comment = it
+                                    if (reviewError != null) reviewError = null
+                                },
+                                label = { Text("整单审查总评（必填）") },
+                                enabled = !submitting,
+                                minLines = 2,
+                                maxLines = 5,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Button(
+                                    onClick = {
+                                        val clean = comment.trim()
+                                        if (clean.isEmpty()) {
+                                            reviewError = "请填写审查总评"
+                                            return@Button
+                                        }
+                                        submitting = true
+                                        reviewError = null
+                                        scope.launch {
+                                            try {
+                                                val res = provider.submitReviewVerdict(
+                                                    reviewTaskId = reviewTaskId,
+                                                    reviewState = activeDiff.reviewState,
+                                                    verdict = SupervisorReviewVerdict.APPROVE,
+                                                    summary = clean,
+                                                )
+                                                reviewBanner = res.note
+                                                comment = ""
+                                                onReviewSubmitted()
+                                                reloadNonce += 1
+                                            } catch (e: Exception) {
+                                                reviewError = e.message ?: "提交失败"
+                                            } finally {
+                                                submitting = false
+                                            }
+                                        }
+                                    },
+                                    enabled = !submitting && comment.trim().isNotEmpty(),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E8E3E)),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(if (submitting) "提交中…" else SupervisorReviewVerdict.APPROVE.label)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val clean = comment.trim()
+                                        if (clean.isEmpty()) {
+                                            reviewError = "请填写审查总评"
+                                            return@OutlinedButton
+                                        }
+                                        submitting = true
+                                        reviewError = null
+                                        scope.launch {
+                                            try {
+                                                val res = provider.submitReviewVerdict(
+                                                    reviewTaskId = reviewTaskId,
+                                                    reviewState = activeDiff.reviewState,
+                                                    verdict = SupervisorReviewVerdict.CHANGES_REQUESTED,
+                                                    summary = clean,
+                                                )
+                                                reviewBanner = res.note
+                                                comment = ""
+                                                onReviewSubmitted()
+                                                reloadNonce += 1
+                                            } catch (e: Exception) {
+                                                reviewError = e.message ?: "提交失败"
+                                            } finally {
+                                                submitting = false
+                                            }
+                                        }
+                                    },
+                                    enabled = !submitting && comment.trim().isNotEmpty(),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFD93025)),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(if (submitting) "提交中…" else SupervisorReviewVerdict.CHANGES_REQUESTED.label)
+                                }
+                            }
+                            reviewError?.let { err ->
+                                Text(err, fontSize = 12.sp, color = Color(0xFFD93025))
+                            }
+                        }
+                    }
+                }
+                activeDiff.canDecide && activeDiff.taskState.equals("needs_decision", ignoreCase = true) -> {
+                    SupervisorDecisionSection(
+                        taskId = activeDiff.taskId,
+                        expectedVersion = activeDiff.taskVersion,
+                        provider = provider,
+                        onDecided = { result ->
+                            reviewBanner = if (result.state == "done") {
+                                "裁定已生效：任务已确认完成。"
+                            } else {
+                                "裁定已生效：任务已取消。"
+                            }
+                            onReviewSubmitted()
+                            reloadNonce += 1
+                        },
+                    )
+                }
+                activeDiff.canDecide && (
+                    activeDiff.taskState.equals("reviewing", ignoreCase = true) ||
+                        activeDiff.taskState.equals("submitted", ignoreCase = true)
+                    ) -> {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("协调者整单打回", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "整单批准由指定审查方提交审查结论（approve）；协调者可在此附总评打回返工。",
+                                fontSize = 12.sp,
+                                color = TextSecondary,
+                            )
+                            OutlinedTextField(
+                                value = comment,
+                                onValueChange = {
+                                    comment = it
+                                    if (reviewError != null) reviewError = null
+                                },
+                                label = { Text("打回总评（必填）") },
+                                enabled = !submitting,
+                                minLines = 2,
+                                maxLines = 5,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Button(
+                                onClick = {
+                                    val clean = comment.trim()
+                                    if (clean.isEmpty()) {
+                                        reviewError = "请填写打回总评"
+                                        return@Button
+                                    }
+                                    submitting = true
+                                    reviewError = null
+                                    scope.launch {
+                                        try {
+                                            val res = provider.requestRework(
+                                                taskId = activeDiff.taskId,
+                                                reason = clean,
+                                                expectedVersion = activeDiff.taskVersion,
+                                            )
+                                            reviewBanner = res.message
+                                            comment = ""
+                                            onReviewSubmitted()
+                                            reloadNonce += 1
+                                        } catch (e: Exception) {
+                                            reviewError = e.message ?: "提交失败"
+                                        } finally {
+                                            submitting = false
+                                        }
+                                    }
+                                },
+                                enabled = !submitting && comment.trim().isNotEmpty(),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB06000)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(if (submitting) "提交中…" else "打回返工（附总评）")
+                            }
+                            reviewError?.let { err ->
+                                Text(err, fontSize = 12.sp, color = Color(0xFFD93025))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SupervisorFileDiffScreen(
+    taskId: String,
+    initialFile: SupervisorDiffFile,
+    sourceLabel: String,
+    provider: SupervisorDataProvider,
+    onBack: () -> Unit,
+) {
+    var file by remember(initialFile.filename) { mutableStateOf(initialFile) }
+    var wrapLines by remember { mutableStateOf(false) }
+    var loadingMore by remember { mutableStateOf(false) }
+    var loadedSingleMode by remember(initialFile.filename) { mutableStateOf(false) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onBack) { Text("‹ 文件列表") }
+                Text("单文件 Diff", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            }
+            TextButton(onClick = { wrapLines = !wrapLines }) {
+                Text(if (wrapLines) "切换横滚" else "切换折行")
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFFF4F3F1))
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                file.filename,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = FontFamily.Monospace,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(sourceLabel, fontSize = 11.sp, color = TextSecondary)
+                Text("+${file.additions}", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = Color(0xFF1E8E3E))
+                Text("-${file.deletions}", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = Color(0xFFD93025))
+                if (file.patchTruncated) {
+                    Text(
+                        "已截断（${file.patchReturnedChars}/${file.patchTotalChars} 字符）",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFFB06000),
+                    )
+                }
+            }
+            if (file.patchTruncated && !loadedSingleMode) {
+                OutlinedButton(
+                    onClick = {
+                        loadingMore = true
+                        loadError = null
+                        scope.launch {
+                            try {
+                                val single = provider.loadTaskDiff(taskId, file.filename)
+                                val matched = single.files.firstOrNull { it.filename == file.filename }
+                                    ?: single.files.firstOrNull()
+                                if (matched != null) file = matched
+                                loadedSingleMode = true
+                            } catch (e: Exception) {
+                                loadError = e.message ?: "加载失败"
+                            } finally {
+                                loadingMore = false
+                            }
+                        }
+                    },
+                    enabled = !loadingMore,
+                ) {
+                    Text(if (loadingMore) "加载中…" else "按单文件模式加载更多", fontSize = 12.sp)
+                }
+            }
+            loadError?.let { err ->
+                Text(err, fontSize = 11.sp, color = Color(0xFFD93025))
+            }
+        }
+
+        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(TrackColor))
+
+        when {
+            file.binaryOrOmitted -> {
+                Box(modifier = Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+                    Text("二进制文件或 GitHub 未返回该文件的 patch。", fontSize = 13.sp, color = TextSecondary)
+                }
+            }
+            file.parsedLines.isEmpty() -> {
+                Box(modifier = Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+                    Text("该文件暂无可展示的 diff 内容。", fontSize = 13.sp, color = TextSecondary)
+                }
+            }
+            else -> {
+                val baseModifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .let { if (wrapLines) it else it.horizontalScroll(rememberScrollState()) }
+                Column(
+                    modifier = baseModifier.padding(vertical = 6.dp),
+                ) {
+                    file.parsedLines.forEach { line ->
+                        Text(
+                            text = if (line.text.isEmpty()) " " else line.text,
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = diffLineTextColor(line.kind),
+                            softWrap = wrapLines,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(diffLineBackgroundColor(line.kind))
+                                .padding(horizontal = 10.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun diffSourceColor(source: SupervisorDiffSource): Color = when (source) {
+    SupervisorDiffSource.GITHUB_COMPARE -> Color(0xFF1A73E8)
+    SupervisorDiffSource.PLATFORM_PATCH -> Color(0xFFB06000)
+    SupervisorDiffSource.UNAVAILABLE -> TextSecondary
+}
+
+private fun diffStatusColor(status: String): Color = when (status.lowercase()) {
+    "added" -> Color(0xFF1E8E3E)
+    "removed" -> Color(0xFFD93025)
+    "renamed" -> Color(0xFF9334E6)
+    else -> Color(0xFF1A73E8)
+}
+
+private fun diffLineTextColor(kind: SupervisorDiffLineKind): Color = when (kind) {
+    SupervisorDiffLineKind.ADDED -> Color(0xFF137333)
+    SupervisorDiffLineKind.REMOVED -> Color(0xFFB3261E)
+    SupervisorDiffLineKind.HUNK -> Color(0xFF1A73E8)
+    SupervisorDiffLineKind.CONTEXT -> Color(0xFF202124)
+}
+
+private fun diffLineBackgroundColor(kind: SupervisorDiffLineKind): Color = when (kind) {
+    SupervisorDiffLineKind.ADDED -> Color(0x1F1E8E3E)
+    SupervisorDiffLineKind.REMOVED -> Color(0x1FD93025)
+    SupervisorDiffLineKind.HUNK -> Color(0x141A73E8)
+    SupervisorDiffLineKind.CONTEXT -> Color.Transparent
 }

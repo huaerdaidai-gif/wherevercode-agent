@@ -258,6 +258,118 @@ final class SupervisorDecisionTests: XCTestCase {
         }
     }
 
+    func testTaskDiffParsingTruncationFallbackAndLineKinds() throws {
+        let dict: [String: Any] = [
+            "ok": true,
+            "task_id": "t-diff",
+            "review_task_id": "r-diff",
+            "review_state": "queued",
+            "task_state": "reviewing",
+            "task_version": 4,
+            "repo": "huaerdaidai-gif/wherevercode-agent",
+            "base": "main",
+            "head": "abcdef123456",
+            "source": "platform_patch",
+            "source_label": "平台本地 Patch 兜底",
+            "fallback_reason": "未配置 V5_GITHUB_TOKEN",
+            "can_submit_verdict": true,
+            "can_decide": false,
+            "total_files": 2,
+            "returned_files": 1,
+            "files_truncated": true,
+            "total_additions": 3,
+            "total_deletions": 1,
+            "truncated": true,
+            "truncation_reason": "patch 超过截断阈值",
+            "files": [[
+                "filename": "ios/App.swift",
+                "status": "modified",
+                "additions": 3,
+                "deletions": 1,
+                "patch": "@@ -1,2 +1,3 @@\n-let old = 1\n+let new = 2\n context",
+                "patch_truncated": true,
+                "patch_total_chars": 2000,
+                "patch_returned_chars": 1000,
+                "binary_or_omitted": false,
+            ]],
+        ]
+        let parsed = try SupervisorTaskDiff.parse(fallbackTaskID: "t-diff", dict: dict)
+        XCTAssertEqual(parsed.source, .platformPatch)
+        XCTAssertEqual(parsed.sourceLabel, "平台本地 Patch 兜底")
+        XCTAssertTrue(parsed.truncated)
+        XCTAssertTrue(parsed.canSubmitVerdict)
+        XCTAssertEqual(parsed.files.count, 1)
+        let lines = parsed.files[0].parsedLines
+        XCTAssertEqual(lines.map(\.kind), [.hunk, .removed, .added, .context])
+    }
+
+    @MainActor
+    func testProviderLoadsDiffAndSubmitsReviewVerdict() async throws {
+        var recordedCalls: [(String, [String: Any])] = []
+        let client = McpClient(
+            endpoint: URL(string: "https://example.invalid/api/open/v1/mcp")!,
+            tokenProvider: { "rev-test-token" },
+            localHandler: { bodyData, _ in
+                let req = try JSONSerialization.jsonObject(with: bodyData) as! [String: Any]
+                let params = req["params"] as! [String: Any]
+                let name = params["name"] as! String
+                let args = (params["arguments"] as? [String: Any]) ?? [:]
+                recordedCalls.append((name, args))
+
+                switch name {
+                case "get_task_diff":
+                    return Self.envelope(json: [
+                        "ok": true,
+                        "task_id": "t-1",
+                        "review_task_id": "r-1",
+                        "review_state": "queued",
+                        "task_state": "reviewing",
+                        "source": "github_compare",
+                        "can_submit_verdict": true,
+                        "files": [[
+                            "filename": "a.swift",
+                            "status": "added",
+                            "additions": 1,
+                            "deletions": 0,
+                            "patch": "@@ -0,0 +1,1 @@\n+hello",
+                        ]],
+                    ])
+                case "claim_task":
+                    return Self.envelope(json: [
+                        "execution_generation": 2,
+                        "execution_nonce": "nonce-xyz",
+                    ])
+                case "submit_result":
+                    return Self.envelope(json: [
+                        "ok": true,
+                        "state": "done",
+                        "note": "结论已转给实现方，任务已打回返工。",
+                    ])
+                default:
+                    return Self.envelope(json: ["cards": []])
+                }
+            }
+        )
+        let provider = PlatformSupervisorProvider(client: client, channelID: "ch-v5")
+        let diff = try await provider.loadTaskDiff(taskID: "t-1", filename: nil)
+        XCTAssertEqual(diff.source, .githubCompare)
+        XCTAssertEqual(diff.files.first?.filename, "a.swift")
+
+        let verdictResult = try await provider.submitReviewVerdict(
+            reviewTaskID: "r-1",
+            reviewState: "queued",
+            verdict: .changesRequested,
+            summary: "请补充边界单测"
+        )
+        XCTAssertEqual(verdictResult.verdict, .changesRequested)
+        let submitCall = recordedCalls.last { $0.0 == "submit_result" }
+        XCTAssertEqual(submitCall?.1["task_id"] as? String, "r-1")
+        XCTAssertEqual(submitCall?.1["verdict"] as? String, "changes_requested")
+        XCTAssertEqual(submitCall?.1["summary"] as? String, "请补充边界单测")
+        XCTAssertEqual(submitCall?.1["execution_generation"] as? Int, 2)
+        XCTAssertEqual(submitCall?.1["execution_nonce"] as? String, "nonce-xyz")
+    }
+
     private static func envelope(json: [String: Any]) -> Data {
         let textData = try! JSONSerialization.data(withJSONObject: json)
         let text = String(data: textData, encoding: .utf8)!
