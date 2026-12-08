@@ -401,6 +401,23 @@ final class SupervisorDecisionTests: XCTestCase {
         XCTAssertEqual(emptyDiff.files.count, 0)
         XCTAssertFalse(emptyDiff.truncated)
         XCTAssertEqual(emptyDiff.fallbackReason, "平台未存本地 Patch")
+
+        let binaryDiff = try SupervisorTaskDiff.parse(fallbackTaskID: "t-bin", dict: [
+            "ok": true,
+            "task_id": "t-bin",
+            "source": "github_compare",
+            "files": [[
+                "filename": "assets/icon.png",
+                "status": "added",
+                "additions": 0,
+                "deletions": 0,
+                "patch": "",
+                "binary_or_omitted": true,
+            ]],
+        ])
+        XCTAssertEqual(binaryDiff.files.count, 1)
+        XCTAssertTrue(binaryDiff.files[0].binaryOrOmitted)
+        XCTAssertTrue(binaryDiff.files[0].parsedLines.isEmpty)
     }
 
     private static func envelope(json: [String: Any]) -> Data {
