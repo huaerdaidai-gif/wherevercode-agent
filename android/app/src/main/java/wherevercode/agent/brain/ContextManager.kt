@@ -1,6 +1,7 @@
 package wherevercode.agent.brain
 
 import java.security.MessageDigest
+import wherevercode.agent.core.security.SecretRedactor
 
 /**
  * ContextManager: assemble the message list for one brain call (stage 2).
