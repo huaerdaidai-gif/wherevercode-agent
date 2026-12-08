@@ -782,7 +782,9 @@ final class BrainLayerTests: XCTestCase {
 
     private func longReadHistory(roundCount: Int = 8) -> [ConversationMessage] {
         let body = "line 1\n" + String(repeating: "x", count: 15_100)
-        let data = try! JSONSerialization.data(withJSONObject: ["tool": "read_file", "ok": true, "path": "src/Example.swift", "data": body])
+        let data = try! JSONSerialization.data(
+            withJSONObject: ["tool": "read_file", "ok": true, "path": "src/Example.swift", "data": body],
+            options: [.sortedKeys])
         let toolJson = String(data: data, encoding: .utf8)!
         var history: [ConversationMessage] = []
         for index in 0..<roundCount {
