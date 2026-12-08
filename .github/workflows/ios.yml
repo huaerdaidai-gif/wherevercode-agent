@@ -120,13 +120,16 @@ jobs:
             CODE_SIGNING_ALLOWED=YES \
             CODE_SIGN_IDENTITY="-"
           if kill -0 "$BOOT_PID" 2>/dev/null; then
-            echo "simctl boot still running after build; waiting briefly..."
-            sleep 3
+            echo "simctl boot still running after build; waiting up to 15s..."
+            for _ in 1 2 3 4 5; do
+              kill -0 "$BOOT_PID" 2>/dev/null || break
+              sleep 3
+            done
           fi
           cat /tmp/sim-preboot.log || true
 
       - name: Join pre-booted simulator & run unit tests
-        timeout-minutes: 8
+        timeout-minutes: 13
         # Ad-hoc signed ("Sign to Run Locally", identity "-"): the
         # simulator Keychain refuses unsigned apps with -34018
         # (errSecMissingEntitlement), which would fail the Keychain
@@ -151,38 +154,96 @@ jobs:
               sleep 5
               elapsed=$((elapsed + 5))
             done
-            wait "$pid"
+            local rc=0
+            wait "$pid" || rc=$?
+            return "$rc"
           }
-          if ! xcrun simctl list devices available | grep "$UDID" | grep -q "(Booted)"; then
-            if ! wait_bootstatus 90; then
-              if ! xcrun simctl list devices available | grep "$UDID" | grep -q "(Booted)"; then
-                echo "Pre-booted simulator wedged; resetting (shutdown + erase + boot)..."
-                xcrun simctl shutdown "$UDID" || true
-                xcrun simctl erase "$UDID" || true
-                xcrun simctl boot "$UDID" || true
-                wait_bootstatus 120 || true
+          reset_simulator() {
+            echo "Resetting simulator $UDID (shutdown + erase + boot + bootstatus)..."
+            xcrun simctl shutdown "$UDID" || true
+            xcrun simctl erase "$UDID" || true
+            xcrun simctl boot "$UDID" || true
+            wait_bootstatus 120 || true
+            xcrun simctl list devices available | grep "$UDID" || true
+          }
+          run_with_idle_cap() {
+            local idle_cap="$1" total_cap="$2"; shift 2
+            local logf shown=0 waited=0 last_output=0 size=0 rc=0
+            logf="$(mktemp)"
+            "$@" >"$logf" 2>&1 &
+            local pid=$!
+            while kill -0 "$pid" 2>/dev/null; do
+              sleep 10
+              waited=$((waited + 10))
+              size="$(stat -f %z "$logf" 2>/dev/null || echo 0)"
+              if [ "$size" -gt "$shown" ]; then
+                tail -c +$((shown + 1)) "$logf"
+                shown=$size
+                last_output=$waited
               fi
+              if [ $((waited - last_output)) -ge "$idle_cap" ]; then
+                echo "WEDGED: no output for ${idle_cap}s (total ${waited}s) from: $*"
+                kill "$pid" 2>/dev/null || true
+                sleep 2
+                kill -9 "$pid" 2>/dev/null || true
+                wait "$pid" 2>/dev/null || true
+                rm -f "$logf"
+                return 124
+              fi
+              if [ "$waited" -ge "$total_cap" ]; then
+                echo "TIMEOUT: total ${total_cap}s exceeded from: $*"
+                kill "$pid" 2>/dev/null || true
+                sleep 2
+                kill -9 "$pid" 2>/dev/null || true
+                wait "$pid" 2>/dev/null || true
+                rm -f "$logf"
+                return 124
+              fi
+            done
+            wait "$pid" || rc=$?
+            size="$(stat -f %z "$logf" 2>/dev/null || echo 0)"
+            if [ "$size" -gt "$shown" ]; then
+              tail -c +$((shown + 1)) "$logf"
             fi
+            rm -f "$logf"
+            return "$rc"
+          }
+          # Always join via bootstatus -b (returns immediately when already ready;
+          # simctl list "(Booted)" alone can be true before SpringBoard/testmanagerd is ready).
+          if ! wait_bootstatus 90; then
+            echo "Pre-booted simulator did not reach bootstatus ready within 90s; resetting..."
+            reset_simulator
           fi
           xcrun simctl list devices available | grep "$UDID" || true
-          rm -rf .build/TestResults.xcresult
-          xcodebuild test-without-building \
-            -project ios/WhereverCodeAgent.xcodeproj \
-            -scheme WhereverCodeAgent \
-            -configuration Debug \
-            -destination "platform=iOS Simulator,id=$UDID" \
-            -derivedDataPath .build/derived \
-            -clonedSourcePackagesDirPath .build/SourcePackages \
-            -parallel-testing-enabled NO \
-            -test-timeouts-enabled YES \
-            -default-test-execution-time-allowance 60 \
-            -maximum-test-execution-time-allowance 120 \
-            -resultBundlePath .build/TestResults.xcresult \
-            -only-testing:WhereverCodeAgentTests \
-            ARCHS=arm64 \
-            ONLY_ACTIVE_ARCH=YES \
-            CODE_SIGNING_ALLOWED=YES \
-            CODE_SIGN_IDENTITY="-"
+          run_unit_tests() {
+            rm -rf .build/TestResults.xcresult
+            run_with_idle_cap 150 360 xcodebuild test-without-building \
+              -project ios/WhereverCodeAgent.xcodeproj \
+              -scheme WhereverCodeAgent \
+              -configuration Debug \
+              -destination "platform=iOS Simulator,id=$UDID" \
+              -derivedDataPath .build/derived \
+              -clonedSourcePackagesDirPath .build/SourcePackages \
+              -parallel-testing-enabled NO \
+              -test-timeouts-enabled YES \
+              -default-test-execution-time-allowance 60 \
+              -maximum-test-execution-time-allowance 120 \
+              -resultBundlePath .build/TestResults.xcresult \
+              -only-testing:WhereverCodeAgentTests \
+              ARCHS=arm64 \
+              ONLY_ACTIVE_ARCH=YES \
+              CODE_SIGNING_ALLOWED=YES \
+              CODE_SIGN_IDENTITY="-"
+          }
+          rc=0
+          run_unit_tests || rc=$?
+          if [ "$rc" -eq 124 ]; then
+            echo "Unit test runner wedged/timed out on simulator (exit 124); resetting simulator and retrying once..."
+            reset_simulator
+            rc=0
+            run_unit_tests || rc=$?
+          fi
+          exit "$rc"
 
   package-ipa:
     name: iOS Package Unsigned IPA
@@ -374,18 +435,16 @@ jobs:
               sleep 5
               elapsed=$((elapsed + 5))
             done
-            wait "$pid"
+            local rc=0
+            wait "$pid" || rc=$?
+            return "$rc"
           }
-          if ! xcrun simctl list devices available | grep "$UDID" | grep -q "(Booted)"; then
-            if ! wait_bootstatus 60; then
-              if ! xcrun simctl list devices available | grep "$UDID" | grep -q "(Booted)"; then
-                echo "Pre-booted simulator not ready; resetting simulator state before smoke test..."
-                xcrun simctl shutdown "$UDID" || true
-                xcrun simctl erase "$UDID" || true
-                xcrun simctl boot "$UDID" || true
-                wait_bootstatus 90 || true
-              fi
-            fi
+          if ! wait_bootstatus 60; then
+            echo "Pre-booted simulator not ready within 60s; resetting simulator state before smoke test..."
+            xcrun simctl shutdown "$UDID" || true
+            xcrun simctl erase "$UDID" || true
+            xcrun simctl boot "$UDID" || true
+            wait_bootstatus 90 || true
           fi
           rm -rf .build/SmokeUIResults.xcresult
           xcodebuild test-without-building \
