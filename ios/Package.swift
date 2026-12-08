@@ -40,6 +40,7 @@ let package = Package(
             exclude: [
                 "BrainBootstrapTests.swift",
                 "BrainLayerTests.swift",
+                "ChannelCollaborationTests.swift",
                 "CloudflareTests.swift",
                 "DataLayerTests.swift",
                 "DeviceCodeLoginTests.swift",

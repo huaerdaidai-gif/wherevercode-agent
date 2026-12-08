@@ -109,13 +109,13 @@ jobs:
             ios-spm-test-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
             ios-spm-test-${{ runner.os }}-
 
-      - name: Run pure-logic swift test (20 test files, no simulator)
+      - name: Run pure-logic swift test (19 test files, no simulator)
         run: |
           set -o pipefail
           t0=$(date +%s)
           rc=0
           swift test --package-path ios --parallel 2>&1 | tee /tmp/spm-test.log || rc=$?
-          echo "Pure-logic SPM swift test finished (rc=$rc) in $(( $(date +%s) - t0 ))s"
+          echo "::notice::Pure-logic SPM swift test finished (rc=$rc) in $(( $(date +%s) - t0 ))s"
           if [ "$rc" -ne 0 ]; then
             grep -E '(: error:|fatal error:|Test Case .* failed|^error: )' /tmp/spm-test.log | head -n 15 | while IFS= read -r line; do
               echo "::error::$line"
@@ -359,6 +359,7 @@ jobs:
               -resultBundlePath .build/TestResults.xcresult \
               -only-testing:WhereverCodeAgentTests/BrainBootstrapTests \
               -only-testing:WhereverCodeAgentTests/BrainLayerTests \
+              -only-testing:WhereverCodeAgentTests/ChannelCollaborationTests \
               -only-testing:WhereverCodeAgentTests/CloudflareTests \
               -only-testing:WhereverCodeAgentTests/DataLayerTests \
               -only-testing:WhereverCodeAgentTests/DeviceCodeLoginTests \
