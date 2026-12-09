@@ -885,6 +885,9 @@ object SupervisorTaskDiffJson {
 }
 
 enum class SupervisorReviewVerdict(val wireValue: String, val label: String) { APPROVE("approve", "整单批准"), CHANGES_REQUESTED("changes_requested", "打回返工") }
+
+data class SupervisorReviewVerdictResult(val reviewTaskId: String, val verdict: SupervisorReviewVerdict, val note: String)
+
 object SupervisorReviewVerdictInput {
     const val MAX_SUMMARY_CHARS = 2000
     fun validateSummary(raw: String): String = raw.trim().also { require(it.isNotEmpty()) { "请填写审查总评" }; require(it.length <= MAX_SUMMARY_CHARS) { "审查总评不能超过 $MAX_SUMMARY_CHARS 字" } }
