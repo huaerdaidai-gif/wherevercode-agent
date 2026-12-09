@@ -1,7 +1,10 @@
 package wherevercode.agent.ui.supervisor
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import wherevercode.agent.MainActivity
+import wherevercode.agent.ui.flagship.EXTRA_FLAGSHIP_ENTRY
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.platform.ComposeView
 import wherevercode.agent.core.agent.PlatformAgent
@@ -9,6 +12,8 @@ import wherevercode.agent.core.agent.PlatformAgentCredentialStore
 import wherevercode.agent.core.agent.PlatformChannelMcpTransport
 import wherevercode.agent.core.agent.PlatformConnectionStore
 import wherevercode.agent.core.platform.LocalPlatform
+
+const val EXTRA_SUPERVISION_TASK_ID = "wherevercode.agent.extra.SUPERVISION_TASK_ID"
 
 /**
  * 席位监督看板宿主（控制页「监督」卡进入）。
@@ -60,11 +65,21 @@ class SupervisorActivity : ComponentActivity() {
             MaterialTheme {
                 SupervisorRoot(
                     provider = provider,
-                    // 任务模块在主界面内；从本页只能先回到主界面。
-                    onOpenTasks = { finish() },
+                    onOpenTasks = { openMainActivity(entryId = "nav_pending_approval") },
+                    onOpenTask = { taskId -> openMainActivity(taskId = taskId) },
                 )
             }
         }
         setContentView(composeView)
+    }
+
+    private fun openMainActivity(entryId: String? = null, taskId: String? = null) {
+        val intent = Intent(this, MainActivity::class.java).addFlags(
+            Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP,
+        )
+        entryId?.let { intent.putExtra(EXTRA_FLAGSHIP_ENTRY, it) }
+        taskId?.let { intent.putExtra(EXTRA_SUPERVISION_TASK_ID, it) }
+        startActivity(intent)
+        finish()
     }
 }
