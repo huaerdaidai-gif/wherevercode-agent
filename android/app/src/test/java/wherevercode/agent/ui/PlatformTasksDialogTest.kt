@@ -1,0 +1,70 @@
+package wherevercode.agent.ui
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PlatformTasksDialogTest {
+    @Test
+    fun `missing worktree metadata is shown explicitly as not provided`() {
+        val task = PlatformTaskSummary.from(JSONObject("""{"task_id":"v5-1","title":"Build","state":"working"}"""))!!
+        assertEquals("v5-1", task.id)
+        assertEquals("未提供", task.worktreePathLabel())
+        assertEquals("未提供", task.isolationLabel())
+    }
+
+    @Test
+    fun `platform task and optional isolation fields are parsed without local task mapping`() {
+        val task = PlatformTaskSummary.from(JSONObject("""{"task_id":"platform-7","goal":"Goal","state":"claimed","worktree_path":"/tmp/isolated","isolated":true,"version":3}"""))!!
+        assertEquals("platform-7", task.id)
+        assertEquals("Goal", task.goal)
+        assertEquals("/tmp/isolated", task.worktreePathLabel())
+        assertEquals("已隔离", task.isolationLabel())
+        assertEquals(3, task.version)
+    }
+
+    @Test
+    fun `diff parser preserves totals source and both truncation flags`() {
+        val json = JSONObject().apply {
+            put("task_id", "platform-7")
+            put("source", "github_compare")
+            put("source_label", "GitHub compare")
+            put("total_files", 13)
+            put("returned_files", 12)
+            put("files_truncated", true)
+            put("total_additions", 25)
+            put("total_deletions", 4)
+            put("truncated", true)
+            put("truncation_reason", "file_limit")
+            put("files", JSONArray().put(JSONObject().apply {
+                put("filename", "src/Main.kt")
+                put("status", "modified")
+                put("additions", 5)
+                put("deletions", 1)
+                put("patch", "@@ -1 +1 @@")
+                put("patch_truncated", true)
+                put("patch_total_chars", 2200)
+                put("patch_returned_chars", 1000)
+            }))
+        }
+        val diff = PlatformTaskDiff.from(json)!!
+        assertEquals("github_compare", diff.source)
+        assertEquals(13, diff.totalFiles)
+        assertEquals(12, diff.returnedFiles)
+        assertTrue(diff.filesTruncated)
+        assertTrue(diff.truncated)
+        assertEquals(25, diff.totalAdditions)
+        assertEquals(4, diff.totalDeletions)
+        assertTrue(diff.files.single().patchTruncated)
+        assertEquals(2200, diff.files.single().patchTotalChars)
+        assertEquals(1000, diff.files.single().patchReturnedChars)
+    }
+
+    @Test
+    fun `diff parser rejects unrelated response`() {
+        assertFalse(PlatformTaskDiff.from(JSONObject("""{"ok":true}""")) != null)
+    }
+}
