@@ -606,7 +606,7 @@ class SupervisorRealtimeController(
     private var reconnectAttempt: Int = 0
     private var rateLimitAttempt: Int = 0
     private var rateLimitUntilMs: Long = 0L
-    private var lastSuccessfulRefreshAtMs: Long = 0L
+    private var lastSuccessfulRefreshAtMs: Long? = null
     private val maxLiveFeedItems: Int = 60
 
     private var streamJob: Job? = null
@@ -901,8 +901,9 @@ class SupervisorRealtimeController(
 
     private fun computeAutoRefreshDelayMs(debounce: Boolean): Long {
         val debounceWait = if (debounce && eventRefreshDebounceMs > 0L) eventRefreshDebounceMs else 0L
-        val throttleWait = if (effectiveMinAutoRefreshIntervalMs > 0L && lastSuccessfulRefreshAtMs > 0L) {
-            val elapsed = (clockMs() - lastSuccessfulRefreshAtMs).coerceAtLeast(0L)
+        val lastRefreshAt = lastSuccessfulRefreshAtMs
+        val throttleWait = if (effectiveMinAutoRefreshIntervalMs > 0L && lastRefreshAt != null) {
+            val elapsed = (clockMs() - lastRefreshAt).coerceAtLeast(0L)
             (effectiveMinAutoRefreshIntervalMs - elapsed).coerceAtLeast(0L)
         } else {
             0L

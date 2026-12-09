@@ -571,7 +571,7 @@ final class TriadFeaturesTests: XCTestCase {
                             id: "seat-1",
                             name: "AGY",
                             presenceState: "online",
-                            lastActionAt: 1_000,
+                            lastActionAt: Date(timeIntervalSince1970: 1_000),
                             currentTask: nil,
                             queuedCount: 0
                         )
@@ -591,35 +591,35 @@ final class TriadFeaturesTests: XCTestCase {
         let provider = RateLimitStubProvider()
         let vm = SupervisorDashboardViewModel(
             provider: provider,
-            pollIntervalNs: 40_000_000,
+            pollIntervalNs: 120_000_000,
             reconnectDelaysNs: [50_000_000],
             eventRefreshDebounceNs: 0,
-            rateLimitBackoffDelaysNs: [120_000_000, 240_000_000]
+            rateLimitBackoffDelaysNs: [300_000_000, 600_000_000]
         )
 
         vm.setVisible(true)
-        try? await Task.sleep(nanoseconds: 30_000_000)
+        try? await Task.sleep(nanoseconds: 40_000_000)
         XCTAssertEqual(provider.calls, 1)
         XCTAssertEqual(vm.seats.count, 1)
         XCTAssertNil(vm.errorText)
 
         // Trigger 429 -> preserves snapshot, keeps errorText nil, backs off silently
         provider.mode = "429"
-        try? await Task.sleep(nanoseconds: 50_000_000)
+        try? await Task.sleep(nanoseconds: 140_000_000)
         XCTAssertEqual(provider.calls, 2)
         XCTAssertEqual(vm.seats.count, 1)
         XCTAssertNil(vm.errorText)
         XCTAssertFalse(vm.isLoading)
         XCTAssertEqual(vm.rateLimitAttempt, 1)
 
-        // Cooldown suppresses 40ms poll ticks
-        try? await Task.sleep(nanoseconds: 60_000_000)
+        // Cooldown suppresses 120ms poll ticks
+        try? await Task.sleep(nanoseconds: 120_000_000)
         XCTAssertEqual(provider.calls, 2)
 
-        // Recover when silent retry fires after 120ms backoff
+        // Recover when silent retry fires after 300ms backoff
         provider.mode = "ok"
         provider.workingTasks = 4
-        try? await Task.sleep(nanoseconds: 100_000_000)
+        try? await Task.sleep(nanoseconds: 280_000_000)
         XCTAssertGreaterThanOrEqual(provider.calls, 3)
         XCTAssertEqual(vm.rateLimitAttempt, 0)
         XCTAssertEqual(vm.summary.workingTasks, 4)
@@ -652,7 +652,7 @@ final class TriadFeaturesTests: XCTestCase {
             pollIntervalNs: 500_000_000,
             reconnectDelaysNs: [20_000_000],
             eventRefreshDebounceNs: 0,
-            rateLimitBackoffDelaysNs: [150_000_000]
+            rateLimitBackoffDelaysNs: [250_000_000]
         )
 
         vm.setVisible(true)
@@ -663,11 +663,11 @@ final class TriadFeaturesTests: XCTestCase {
         provider.continuations[0].yield(.closed(.rateLimited(retryAfterSeconds: nil)))
         provider.continuations[0].finish()
         try? await Task.sleep(nanoseconds: 60_000_000)
-        // Normal reconnect delay is 20ms, but 429 backoff is 150ms -> must not have reconnected yet
+        // Normal reconnect delay is 20ms, but 429 backoff is 250ms -> must not have reconnected yet
         XCTAssertEqual(provider.observedAfterSeqs, [0])
         XCTAssertEqual(vm.connectionState, .fallbackDisconnected)
 
-        try? await Task.sleep(nanoseconds: 130_000_000)
+        try? await Task.sleep(nanoseconds: 260_000_000)
         XCTAssertEqual(provider.observedAfterSeqs, [0, 9])
         vm.setVisible(false)
     }

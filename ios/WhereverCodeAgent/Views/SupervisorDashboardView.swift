@@ -89,7 +89,7 @@ public final class SupervisorDashboardViewModel: ObservableObject {
     private var visible = false
     private var reconnectAttempt = 0
     private var rateLimitUntilNs: UInt64 = 0
-    private var lastSuccessfulRefreshAtNs: UInt64 = 0
+    private var lastSuccessfulRefreshAtNs: UInt64? = nil
     private var streamTask: Task<Void, Never>?
     private var pollTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
@@ -456,9 +456,9 @@ public final class SupervisorDashboardViewModel: ObservableObject {
     private func computeAutoRefreshDelayNs(debounce: Bool) -> UInt64 {
         let debounceWait: UInt64 = (debounce && eventRefreshDebounceNs > 0) ? eventRefreshDebounceNs : 0
         let throttleWait: UInt64
-        if effectiveMinAutoRefreshIntervalNs > 0 && lastSuccessfulRefreshAtNs > 0 {
+        if effectiveMinAutoRefreshIntervalNs > 0, let lastRefreshAt = lastSuccessfulRefreshAtNs {
             let now = clockNs()
-            let elapsed = now > lastSuccessfulRefreshAtNs ? (now - lastSuccessfulRefreshAtNs) : 0
+            let elapsed = now > lastRefreshAt ? (now - lastRefreshAt) : 0
             throttleWait = elapsed < effectiveMinAutoRefreshIntervalNs
                 ? (effectiveMinAutoRefreshIntervalNs - elapsed)
                 : 0
