@@ -51,13 +51,23 @@ class SeatPoolRepositoryTest {
             called = true
             JSONObject()
         }
+        listOf("https://example.test", "192.0.2.10", "token-value", "secret-value", "api_key=abc").forEach { bad ->
+            called = false
+            try {
+                repo.joinPool(bad, "alias", "通用标签", listOf("work"), 100)
+                throw AssertionError("应拒绝非法号池标签：$bad")
+            } catch (_: IllegalArgumentException) {
+                assertFalse("非法号池标签不应调用平台：$bad", called)
+            }
+        }
+
         listOf("https://example.test", "192.0.2.10", "secret-value", "api_key=abc").forEach { bad ->
             called = false
             try {
                 repo.joinPool("pool", "alias", bad, listOf("work"), 100)
-                throw AssertionError("应拒绝非法标签：$bad")
+                throw AssertionError("应拒绝非法服务标签：$bad")
             } catch (_: IllegalArgumentException) {
-                assertFalse("非法标签不应调用平台：$bad", called)
+                assertFalse("非法服务标签不应调用平台：$bad", called)
             }
         }
     }
