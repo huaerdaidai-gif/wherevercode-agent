@@ -344,7 +344,7 @@ final class WhereverCodeAgentUITests: XCTestCase {
         snap(app, "devices")
 
         navigate(app, to: "agent")
-        assertWalkMarker(app, identifiers: ["home.agentSelectorButton"], labels: ["Agent", "智能体"])
+        assertWalkMarker(app, identifiers: ["home.agentSelectorButton"], labels: ["Agent", "智能体", "已添加的 Agent", "添加 Agent"])
         snap(app, "agent")
 
         navigate(app, to: "model")
