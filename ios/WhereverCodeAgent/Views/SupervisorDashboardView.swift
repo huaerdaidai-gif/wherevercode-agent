@@ -409,6 +409,8 @@ public final class SupervisorDashboardViewModel: ObservableObject {
                 self.isLoading = false
             } while self.pendingRefresh && self.visible && !Task.isCancelled
         }
+    }
+
     private func isRateLimited(_ error: Error) -> Bool {
         let message: String
         if let mcp = error as? McpError {
