@@ -772,7 +772,7 @@ class PlatformChannelTransportTest {
                 })
                 put("content", org.json.JSONArray().put(JSONObject().apply {
                     put("type", "text")
-                    put("text", "{\\"cards\\":[]}")
+                    put("text", """{"cards":[]}""")
                 }))
             })
         }.toString()
@@ -783,7 +783,7 @@ class PlatformChannelTransportTest {
             .getJSONObject(0).getString("agent_id"))
 
         val textResult = transport(
-            ScriptedHttp(mapOf("supervision_card" to envelope("{\\"cards\\":[{\\"agent_id\\":\\"text-only\\"}]}"))),
+            ScriptedHttp(mapOf("supervision_card" to envelope("""{"cards":[{"agent_id":"text-only"}]}"""))),
         ).callTool("supervision_card", JSONObject())
         assertEquals("text-only", textResult.getJSONArray("cards")
             .getJSONObject(0).getString("agent_id"))
