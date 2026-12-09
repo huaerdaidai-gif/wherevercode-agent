@@ -146,6 +146,25 @@ def get_group(store: Any, pool_id: str) -> dict[str, Any]:
     return _row_dict(_get_group_row(store, pool_id))
 
 
+def find_group_by_label(store: Any, label: str) -> dict[str, Any]:
+    if not isinstance(label, str) or not label.strip():
+        raise ValueError("组标签不能为空")
+    ensure_schema(store)
+    row = store._conn.execute(
+        "SELECT * FROM seat_pool_groups WHERE label=?", (label.strip(),)).fetchone()
+    if row is None:
+        raise ValueError(f"号池组不存在: {label.strip()}")
+    return _row_dict(row)
+
+
+def list_groups(store: Any) -> list[dict[str, Any]]:
+    ensure_schema(store)
+    rows = store._conn.execute(
+        "SELECT * FROM seat_pool_groups ORDER BY created_at ASC, label ASC"
+    ).fetchall()
+    return [_row_dict(row) for row in rows]
+
+
 def add_member(store: Any, pool_id: str, agent_id: str, alias: str = "",
                provider: str = "", capabilities: Iterable[str] | str = "work,review",
                ordinal: int = 0, quota_limit: float = 100,
@@ -203,6 +222,44 @@ def remove_member(store: Any, member_id: str) -> dict[str, Any]:
              "席位已从号池停用", member["agent_id"], now))
         store._conn.commit()
     return get_member(store, member_id)
+
+
+def set_member_enabled(store: Any, member_id: str, enabled: bool) -> dict[str, Any]:
+    if not isinstance(enabled, bool):
+        raise ValueError("enabled 必须是布尔值")
+    member = get_member(store, member_id)
+    status = ACTIVE if enabled else DISABLED
+    now = _now()
+    event_kind = "member_enabled" if enabled else "member_disabled"
+    event_text = "席位已启用" if enabled else "席位已停用"
+    with store._lock:
+        store._conn.execute(
+            "UPDATE seat_pool_members SET status=?, updated_at=? WHERE member_id=?",
+            (status, now, member_id))
+        store._conn.execute(
+            "INSERT INTO seat_pool_events (event_id, pool_id, member_id, kind, text, actor_id, at)"
+            " VALUES (?,?,?,?,?,?,?)",
+            (uuid.uuid4().hex, member["pool_id"], member_id, event_kind,
+             event_text, member["agent_id"], now))
+        store._conn.commit()
+    return get_member(store, member_id)
+
+
+def delete_member(store: Any, member_id: str) -> dict[str, Any]:
+    member = get_member(store, member_id)
+    now = _now()
+    with store._lock:
+        store._conn.execute(
+            "DELETE FROM seat_pool_members WHERE member_id=?", (member_id,))
+        store._conn.execute(
+            "INSERT INTO seat_pool_events (event_id, pool_id, member_id, kind, text, actor_id, at)"
+            " VALUES (?,?,?,?,?,?,?)",
+            (uuid.uuid4().hex, member["pool_id"], member_id, "member_deleted",
+             "席位已从号池删除", member["agent_id"], now))
+        store._conn.commit()
+    return {"deleted": True, "member_id": member_id,
+            "pool_id": member["pool_id"], "agent_id": member["agent_id"],
+            "member": member}
 
 
 def list_members(store: Any, pool_id: str, task_type: str | None = None,
@@ -368,3 +425,38 @@ def select_seat(store: Any, pool_id: str, task_type: str,
         store._conn.commit()
     chosen = get_member(store, chosen["member_id"])
     return {"selected": True, "group": _row_dict(group), "member": chosen, "candidates": candidates}
+
+
+def dispatch_for_label(store: Any, pool_label: str, task_type: str,
+                       min_quota: float = 0) -> dict[str, Any]:
+    group = find_group_by_label(store, pool_label)
+    return select_seat(store, group["pool_id"], task_type, min_quota=min_quota)
+
+
+def join_group(store: Any, pool_label: str, agent_id: str, alias: str = "",
+               provider: str = "", capabilities: Iterable[str] | str = "work,review",
+               ordinal: int = 0, quota_limit: float = 100) -> dict[str, Any]:
+    try:
+        group = find_group_by_label(store, pool_label)
+    except ValueError:
+        group = create_group(store, pool_label, pool_label, created_by=agent_id)
+    return add_member(store, group["pool_id"], agent_id, alias=alias,
+                       provider=provider, capabilities=capabilities,
+                       ordinal=ordinal, quota_limit=quota_limit)
+
+
+def fail_member(store: Any, member_id: str, error: str, used_units: float = 0,
+                cooldown_seconds: float = 300) -> dict[str, Any]:
+    if used_units:
+        report_quota(store, member_id, used_units=used_units)
+    return record_failure(store, member_id, error, cooldown_seconds=cooldown_seconds)
+
+
+def next_seat_after(store: Any, member: dict[str, Any], task_type: str) -> dict[str, Any]:
+    result = select_seat(store, member["pool_id"], task_type)
+    if result["selected"] and result["member"]["member_id"] == member["member_id"]:
+        for candidate in result.get("candidates", []):
+            if candidate["member_id"] != member["member_id"] and _is_eligible(candidate):
+                result["member"] = candidate
+                break
+    return result

@@ -136,6 +136,52 @@ class SeatPoolTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             seat_pool.select_seat(self.store, group["pool_id"], "pack")
 
+    def test_pool_group_member_management_store_tools(self):
+        group = seat_pool.create_group(self.store, "management-label", "管理组")
+        seat_pool.create_group(self.store, "second-label", "第二组")
+        pools = self.store.list_seat_pools()
+        self.assertEqual([pool["label"] for pool in pools["groups"]],
+                         ["management-label", "second-label"])
+
+        member = seat_pool.add_member(
+            self.store, group["pool_id"], "management-seat",
+            alias="管理席位", capabilities="work", quota_limit=10)
+        listed = self.store.list_pool_members(pool_label=group["label"])
+        self.assertEqual([item["member_id"] for item in listed["members"]],
+                         [member["member_id"]])
+
+        disabled = self.store.set_pool_member_enabled(member["member_id"], False)
+        self.assertEqual(disabled["status"], seat_pool.DISABLED)
+        eligible = self.store.list_pool_members(
+            pool_id=group["pool_id"], eligible_only=True)
+        self.assertEqual(eligible["members"], [])
+
+        deleted = self.store.delete_pool_member(member["member_id"])
+        self.assertTrue(deleted["deleted"])
+        row_count = self.store._conn.execute(
+            "SELECT COUNT(*) AS count FROM seat_pool_members WHERE member_id=?",
+            (member["member_id"],)).fetchone()["count"]
+        self.assertEqual(row_count, 0)
+
+    def test_label_dispatch_failure_and_next_seat(self):
+        group = seat_pool.create_group(self.store, "dispatch-label", "调度组")
+        first = seat_pool.add_member(
+            self.store, group["pool_id"], "first-seat", capabilities="work",
+            quota_limit=10)
+        second = seat_pool.add_member(
+            self.store, group["pool_id"], "second-seat", capabilities="work",
+            quota_limit=10)
+
+        selected = seat_pool.dispatch_for_label(self.store, "dispatch-label", "work")
+        self.assertTrue(selected["selected"])
+        self.assertEqual(selected["member"]["member_id"], first["member_id"])
+
+        failed = seat_pool.fail_member(self.store, first["member_id"], "临时失败")
+        self.assertEqual(failed["status"], seat_pool.COOLDOWN)
+        next_result = seat_pool.next_seat_after(self.store, failed, "work")
+        self.assertTrue(next_result["selected"])
+        self.assertEqual(next_result["member"]["member_id"], second["member_id"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -126,38 +126,43 @@ class TestSeatActiveInstance(ServerMixin, unittest.TestCase):
         coord_names = {d["name"] for d in vp.COORDINATOR_TOOL_DEFS}
         self.assertIn("seat_get_active_instance", agent_names)
         self.assertIn("submit_device_turn_report", agent_names)
+        for tool_name in ("list_seat_pools", "list_pool_members",
+                          "set_pool_member_enabled", "delete_pool_member"):
+            self.assertIn(tool_name, agent_names)
         self.assertNotIn("seat_set_active_instance", agent_names)
         self.assertNotIn("seat_set_active_instance", coord_names)
         self.assertIn("seat_set_active_instance", owner_names)
         self.assertNotIn("seat_get_active_instance", owner_names)
-        # P1-2 get_work_context + P2-1 github_get_ci_status are both new
-        # Agent tools (80 -> 82), lifting the coordinator union (96 -> 98)
-        # and the owner union (102 -> 104). Worker allowlist is 54:
-        # get_work_context is in _DEFAULT_WORKER_TOOL_NAMES,
-        # github_get_ci_status is not.
-        self.assertEqual(len(agent_names), 84)
-        self.assertEqual(len(agent_names | coord_names), 100)
-        self.assertEqual(len(agent_names | coord_names | owner_names), 106)
+        # The four seat-pool management tools are Agent tools; they add four
+        # entries to the coordinator and owner unions, and four worker-visible
+        # tools to the seat allowlist.
+        self.assertEqual(len(agent_names), 88)
+        self.assertEqual(len(agent_names | coord_names), 104)
+        self.assertEqual(len(agent_names | coord_names | owner_names), 110)
         _, body = self.client.rpc("tools/list", token=self.seat_tok)
         seen = {t["name"] for t in body["result"]["tools"]}
         self.assertIn("claim_task", seen)
         self.assertIn("submit_result", seen)
         self.assertIn("seat_get_active_instance", seen)
+        self.assertIn("list_seat_pools", seen)
+        self.assertIn("list_pool_members", seen)
+        self.assertIn("set_pool_member_enabled", seen)
+        self.assertIn("delete_pool_member", seen)
         self.assertNotIn("agent_channel_create", seen)
         self.assertNotIn("seat_set_active_instance", seen)
-        self.assertEqual(len(seen), 54)
+        self.assertEqual(len(seen), 58)
         _, body = self.client.rpc("tools/list", token=self.coord_tok)
         seen = {t["name"] for t in body["result"]["tools"]}
         self.assertIn("seat_get_active_instance", seen)
         self.assertIn("submit_device_turn_report", seen)
         self.assertNotIn("seat_set_active_instance", seen)
-        self.assertEqual(len(seen), 100)
+        self.assertEqual(len(seen), 104)
         _, body = self.client.rpc("tools/list", token=self.owner_tok)
         seen = {t["name"] for t in body["result"]["tools"]}
         self.assertIn("seat_get_active_instance", seen)
         self.assertIn("submit_device_turn_report", seen)
         self.assertIn("seat_set_active_instance", seen)
-        self.assertEqual(len(seen), 106)
+        self.assertEqual(len(seen), 110)
 
     def test_other_seat_cannot_read(self):
         self._register("iphone-1")
