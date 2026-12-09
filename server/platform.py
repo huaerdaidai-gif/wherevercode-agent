@@ -1455,8 +1455,13 @@ class Store:
         with self._lock:
             agent = self._conn.execute(
                 "SELECT enabled FROM agents WHERE id=?", (agent_id,)).fetchone()
-            if not agent or not agent["enabled"]:
-                raise V5Error("Agent 不存在或已停用", 404)
+            if not agent:
+                self._conn.execute(
+                    "INSERT INTO agents(id,name,token_hash,scopes,roles,enabled,created_at,tool_profile)"
+                    " VALUES(?,?,?,'agent','dev',1,?,'worker_code')",
+                    (agent_id, agent_id, _hash_token(secrets.token_urlsafe(32)), _now()))
+            elif not agent["enabled"]:
+                raise V5Error("Agent 已停用", 404)
             if rotated_from:
                 prior = self._conn.execute(
                     "SELECT token_id, agent_id, token_hash, revoked_at FROM agent_tokens"
@@ -1546,8 +1551,13 @@ class Store:
         with self._lock:
             agent = self._conn.execute(
                 "SELECT enabled FROM agents WHERE id=?", (agent_id,)).fetchone()
-            if not agent or not agent["enabled"]:
-                raise V5Error("Agent 不存在或已停用", 404)
+            if not agent:
+                self._conn.execute(
+                    "INSERT INTO agents(id,name,token_hash,scopes,roles,enabled,created_at,tool_profile)"
+                    " VALUES(?,?,?,'agent','dev',1,?,'worker_code')",
+                    (agent_id, agent_id, _hash_token(secrets.token_urlsafe(32)), _now()))
+            elif not agent["enabled"]:
+                raise V5Error("Agent 已停用", 404)
             self._conn.execute(
                 "INSERT INTO pairing_codes"
                 " (code_hash, agent_id, name, created_by, created_at,"
