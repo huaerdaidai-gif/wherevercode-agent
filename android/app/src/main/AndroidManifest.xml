@@ -52,12 +52,13 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="wherevercode" android:host="channel" />
             </intent-filter>
-            <!-- 扫码配对深链：wherevercode://pair?u=<base64url>&c=<code> -->
+            <!-- 扫码配对深链：wherevercode://pair?...（平台）与 wherevercode://pair-hand?...（Hand 设备） -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="wherevercode" android:host="pair" />
+                <data android:scheme="wherevercode" android:host="pair-hand" />
             </intent-filter>
         </activity>
         <activity

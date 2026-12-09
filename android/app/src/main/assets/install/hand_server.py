@@ -125,6 +125,7 @@ import ipaddress
 import json
 import os
 import queue
+import re
 import secrets
 import shutil
 import signal
@@ -138,6 +139,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -2957,22 +2959,502 @@ def start_mdns_advertiser(hand: "HandServer") -> MdnsAdvertiser | None:
         return None
 
 
+HAND_DISCOVERY_PORT = 48766
+HAND_DISCOVERY_PROBE = b"WHEREVERCODE-HAND-DISCOVER/1"
+
+
+def detect_lan_ip(peer_host: str | None = None) -> str:
+    targets = []
+    if peer_host and peer_host not in ("0.0.0.0", ""):
+        if peer_host in ("127.0.0.1", "localhost", "::1"):
+            return "127.0.0.1"
+        targets.append((peer_host, 9))
+    targets.extend([("192.0.2.1", 80), ("10.255.255.255", 1), ("8.8.8.8", 80)])
+    for target in targets:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.connect(target)
+            ip = sock.getsockname()[0]
+            if ip and not ip.startswith("127.") and ip != "0.0.0.0":
+                return ip
+        except OSError:
+            continue
+        finally:
+            sock.close()
+    try:
+        ip = socket.gethostbyname(socket.gethostname())
+        if ip and not ip.startswith("127.") and ip != "0.0.0.0":
+            return ip
+    except OSError:
+        pass
+    return "127.0.0.1"
+
+
+def build_hand_pairing_link(
+    host: str,
+    port: int,
+    fingerprint: str,
+    code: str,
+    display_name: str = "",
+    device_id: str = "",
+    public_host: str = "",
+) -> str:
+    clean_host = (host or "").strip()
+    if not clean_host:
+        raise ValueError("host is required")
+    if not (1 <= int(port) <= 65535):
+        raise ValueError("port must be in 1..65535")
+    clean_fp = (fingerprint or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", clean_fp):
+        raise ValueError("fingerprint must be 64-char hex SHA-256")
+    clean_code = (code or "").strip()
+    if not re.fullmatch(r"[0-9]{6}", clean_code):
+        raise ValueError("code must be 6 digits")
+    params: list[tuple[str, str]] = [
+        ("h", clean_host),
+        ("p", str(int(port))),
+        ("fp", clean_fp),
+        ("c", clean_code),
+    ]
+    if display_name and display_name.strip():
+        params.append(("n", display_name.strip()))
+    if device_id and device_id.strip():
+        params.append(("d", device_id.strip()))
+    clean_pub = (public_host or "").strip()
+    if clean_pub and clean_pub != clean_host:
+        params.append(("ph", clean_pub))
+    return "wherevercode://pair-hand?" + urllib.parse.urlencode(params, quote_via=urllib.parse.quote)
+
+
+_QR_EC_L_TABLE: dict[int, tuple[int, int, int, int, int, int]] = {
+    1:  (26,   7, 1,  19, 0,  0),
+    2:  (44,  10, 1,  34, 0,  0),
+    3:  (70,  15, 1,  55, 0,  0),
+    4:  (100, 20, 1,  80, 0,  0),
+    5:  (134, 26, 1, 108, 0,  0),
+    6:  (172, 18, 2,  68, 0,  0),
+    7:  (196, 20, 2,  78, 0,  0),
+    8:  (242, 24, 2,  97, 0,  0),
+    9:  (292, 30, 2, 116, 0,  0),
+    10: (346, 18, 2,  68, 2, 69),
+    11: (404, 20, 4,  81, 0,  0),
+    12: (466, 24, 2,  92, 2, 93),
+    13: (532, 26, 4, 107, 0,  0),
+    14: (581, 30, 3, 115, 1, 116),
+}
+
+_QR_ALIGNMENT_CENTERS: dict[int, tuple[int, ...]] = {
+    1: (),
+    2: (6, 18),
+    3: (6, 22),
+    4: (6, 26),
+    5: (6, 30),
+    6: (6, 34),
+    7: (6, 22, 38),
+    8: (6, 24, 42),
+    9: (6, 26, 46),
+    10: (6, 28, 50),
+    11: (6, 30, 54),
+    12: (6, 32, 58),
+    13: (6, 34, 62),
+    14: (6, 26, 46, 66),
+}
+
+
+def _qr_gf_mul(a: int, b: int) -> int:
+    res = 0
+    while b:
+        if b & 1:
+            res ^= a
+        a <<= 1
+        if a & 0x100:
+            a ^= 0x11D
+        b >>= 1
+    return res
+
+
+def _qr_rs_generator(degree: int) -> list[int]:
+    poly = [1]
+    root = 1
+    for _ in range(degree):
+        nxt = [0] * (len(poly) + 1)
+        for i, coef in enumerate(poly):
+            nxt[i] ^= coef
+            nxt[i + 1] ^= _qr_gf_mul(coef, root)
+        poly = nxt
+        root = _qr_gf_mul(root, 2)
+    return poly
+
+
+def _qr_rs_encode(data: list[int], ec_len: int) -> list[int]:
+    gen = _qr_rs_generator(ec_len)
+    rem = list(data) + [0] * ec_len
+    for i in range(len(data)):
+        factor = rem[i]
+        if factor:
+            for j in range(1, len(gen)):
+                rem[i + j] ^= _qr_gf_mul(gen[j], factor)
+    return rem[len(data):]
+
+
+def _qr_bch_format(ec_bits: int, mask: int) -> int:
+    data = (ec_bits << 3) | mask
+    rem = data << 10
+    for i in range(4, -1, -1):
+        if rem & (1 << (i + 10)):
+            rem ^= 0x537 << i
+    return ((data << 10) | rem) ^ 0x5412
+
+
+def _qr_bch_version(version: int) -> int:
+    rem = version << 12
+    for i in range(5, -1, -1):
+        if rem & (1 << (i + 12)):
+            rem ^= 0x1F25 << i
+    return (version << 12) | rem
+
+
+def encode_qr_matrix(text: str) -> list[list[bool]]:
+    payload = text.encode("utf-8")
+    version = None
+    for v in range(1, 15):
+        _, _, b1, d1, b2, d2 = _QR_EC_L_TABLE[v]
+        data_cap_bits = (b1 * d1 + b2 * d2) * 8
+        count_bits = 8 if v < 10 else 16
+        if 4 + count_bits + len(payload) * 8 <= data_cap_bits:
+            version = v
+            break
+    if version is None:
+        raise ValueError("QR payload too long")
+    _, ec_len, b1, d1, b2, d2 = _QR_EC_L_TABLE[version]
+    total_data_cw = b1 * d1 + b2 * d2
+    count_bits = 8 if version < 10 else 16
+    bits: list[int] = []
+
+    def _push_bits(val: int, length: int) -> None:
+        for shift in range(length - 1, -1, -1):
+            bits.append((val >> shift) & 1)
+
+    _push_bits(0b0100, 4)
+    _push_bits(len(payload), count_bits)
+    for byte in payload:
+        _push_bits(byte, 8)
+    cap_bits = total_data_cw * 8
+    _push_bits(0, min(4, cap_bits - len(bits)))
+    while len(bits) % 8 != 0:
+        bits.append(0)
+    data_cw = [sum(bits[i + k] << (7 - k) for k in range(8)) for i in range(0, len(bits), 8)]
+    pad_idx = 0
+    while len(data_cw) < total_data_cw:
+        data_cw.append(0xEC if pad_idx % 2 == 0 else 0x11)
+        pad_idx += 1
+    blocks_data: list[list[int]] = []
+    blocks_ec: list[list[int]] = []
+    pos = 0
+    for count, size in ((b1, d1), (b2, d2)):
+        for _ in range(count):
+            blk = data_cw[pos:pos + size]
+            pos += size
+            blocks_data.append(blk)
+            blocks_ec.append(_qr_rs_encode(blk, ec_len))
+    interleaved: list[int] = []
+    max_data_len = max(len(b) for b in blocks_data)
+    for i in range(max_data_len):
+        for blk in blocks_data:
+            if i < len(blk):
+                interleaved.append(blk[i])
+    for i in range(ec_len):
+        for ec in blocks_ec:
+            interleaved.append(ec[i])
+    size = 17 + 4 * version
+    modules: list[list[bool]] = [[False] * size for _ in range(size)]
+    is_func: list[list[bool]] = [[False] * size for _ in range(size)]
+
+    def _set_func(r: int, c: int, val: bool) -> None:
+        modules[r][c] = val
+        is_func[r][c] = True
+
+    def _draw_finder(top: int, left: int) -> None:
+        for dr in range(-1, 8):
+            for dc in range(-1, 8):
+                r, c = top + dr, left + dc
+                if 0 <= r < size and 0 <= c < size:
+                    in_outer = 0 <= dr <= 6 and 0 <= dc <= 6
+                    on_border = dr in (0, 6) or dc in (0, 6)
+                    in_center = 2 <= dr <= 4 and 2 <= dc <= 4
+                    _set_func(r, c, in_outer and (on_border or in_center))
+
+    _draw_finder(0, 0)
+    _draw_finder(0, size - 7)
+    _draw_finder(size - 7, 0)
+    for i in range(8, size - 8):
+        _set_func(6, i, i % 2 == 0)
+        _set_func(i, 6, i % 2 == 0)
+    for r0 in _QR_ALIGNMENT_CENTERS[version]:
+        for c0 in _QR_ALIGNMENT_CENTERS[version]:
+            if is_func[r0][c0]:
+                continue
+            for dr in range(-2, 3):
+                for dc in range(-2, 3):
+                    _set_func(r0 + dr, c0 + dc, max(abs(dr), abs(dc)) != 1)
+    for i in range(9):
+        if i != 6:
+            _set_func(8, i, False)
+            _set_func(i, 8, False)
+    for i in range(8):
+        _set_func(8, size - 1 - i, False)
+        _set_func(size - 1 - i, 8, False)
+    _set_func(size - 8, 8, True)
+    if version >= 7:
+        vbits = _qr_bch_version(version)
+        for i in range(18):
+            bit = bool((vbits >> i) & 1)
+            a, b = size - 11 + (i % 3), i // 3
+            _set_func(a, b, bit)
+            _set_func(b, a, bit)
+    bit_stream: list[bool] = []
+    for cw in interleaved:
+        for shift in range(7, -1, -1):
+            bit_stream.append(bool((cw >> shift) & 1))
+    bit_idx = 0
+    upward = True
+    col = size - 1
+    while col > 0:
+        if col == 6:
+            col -= 1
+        rows = range(size - 1, -1, -1) if upward else range(size)
+        for r in rows:
+            for dc in (0, -1):
+                c = col + dc
+                if not is_func[r][c]:
+                    modules[r][c] = bit_stream[bit_idx] if bit_idx < len(bit_stream) else False
+                    bit_idx += 1
+        upward = not upward
+        col -= 2
+
+    def _mask_cond(mask_id: int, r: int, c: int) -> bool:
+        if mask_id == 0:
+            return (r + c) % 2 == 0
+        if mask_id == 1:
+            return r % 2 == 0
+        if mask_id == 2:
+            return c % 3 == 0
+        if mask_id == 3:
+            return (r + c) % 3 == 0
+        if mask_id == 4:
+            return (r // 2 + c // 3) % 2 == 0
+        if mask_id == 5:
+            return ((r * c) % 2 + (r * c) % 3) == 0
+        if mask_id == 6:
+            return (((r * c) % 2 + (r * c) % 3) % 2) == 0
+        return (((r + c) % 2 + (r * c) % 3) % 2) == 0
+
+    def _apply_format(mat: list[list[bool]], mask_id: int) -> None:
+        fmt = _qr_bch_format(0b01, mask_id)
+        for i in range(6):
+            mat[8][i] = bool((fmt >> i) & 1)
+        mat[8][7] = bool((fmt >> 6) & 1)
+        mat[8][8] = bool((fmt >> 7) & 1)
+        mat[7][8] = bool((fmt >> 8) & 1)
+        for i in range(9, 15):
+            mat[14 - i][8] = bool((fmt >> i) & 1)
+        for i in range(8):
+            mat[size - 1 - i][8] = bool((fmt >> i) & 1)
+        for i in range(8, 15):
+            mat[8][size - 15 + i] = bool((fmt >> i) & 1)
+        mat[size - 8][8] = True
+
+    def _penalty(mat: list[list[bool]]) -> int:
+        score = 0
+        for r in range(size):
+            run = 1
+            for c in range(1, size):
+                if mat[r][c] == mat[r][c - 1]:
+                    run += 1
+                    score += 3 if run == 5 else (1 if run > 5 else 0)
+                else:
+                    run = 1
+        for c in range(size):
+            run = 1
+            for r in range(1, size):
+                if mat[r][c] == mat[r - 1][c]:
+                    run += 1
+                    score += 3 if run == 5 else (1 if run > 5 else 0)
+                else:
+                    run = 1
+        for r in range(size - 1):
+            for c in range(size - 1):
+                v = mat[r][c]
+                if v == mat[r][c + 1] == mat[r + 1][c] == mat[r + 1][c + 1]:
+                    score += 3
+        dark = sum(1 for row in mat for cell in row if cell)
+        score += abs(dark * 20 - size * size * 10) // (size * size) * 10
+        return score
+
+    best_mat = None
+    best_score = None
+    for mask_id in range(8):
+        cand = [
+            [(not modules[r][c]) if (not is_func[r][c] and _mask_cond(mask_id, r, c)) else modules[r][c] for c in range(size)]
+            for r in range(size)
+        ]
+        _apply_format(cand, mask_id)
+        sc = _penalty(cand)
+        if best_score is None or sc < best_score:
+            best_score = sc
+            best_mat = cand
+    assert best_mat is not None
+    return best_mat
+
+
+def render_qr_terminal(text: str, quiet_zone: int = 2) -> str:
+    matrix = encode_qr_matrix(text)
+    size = len(matrix)
+    padded_w = size + quiet_zone * 2
+    grid: list[list[bool]] = [[False] * padded_w for _ in range(quiet_zone)]
+    for row in matrix:
+        grid.append([False] * quiet_zone + list(row) + [False] * quiet_zone)
+    for _ in range(quiet_zone):
+        grid.append([False] * padded_w)
+    if len(grid) % 2 == 1:
+        grid.append([False] * padded_w)
+    lines: list[str] = []
+    for r in range(0, len(grid), 2):
+        top = grid[r]
+        bot = grid[r + 1]
+        chars = []
+        for c in range(padded_w):
+            t_white = not top[c]
+            b_white = not bot[c]
+            if t_white and b_white:
+                chars.append("\u2588")
+            elif t_white and not b_white:
+                chars.append("\u2580")
+            elif not t_white and b_white:
+                chars.append("\u2584")
+            else:
+                chars.append(" ")
+        lines.append("".join(chars))
+    return "\n".join(lines)
+
+
+class HandDiscoveryResponder:
+    def __init__(self, hand: HandServer, host: str = "0.0.0.0", port: int = HAND_DISCOVERY_PORT):
+        self.hand = hand
+        self.host = host
+        self.port = int(port)
+        self._sock: socket.socket | None = None
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+
+    def start(self) -> None:
+        self._stop.clear()
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if hasattr(socket, "SO_REUSEPORT"):
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            except OSError:
+                pass
+        sock.bind((self.host, self.port))
+        sock.settimeout(0.5)
+        self.port = sock.getsockname()[1]
+        self._sock = sock
+        self._thread = threading.Thread(target=self._loop, name="hand-lan-discovery", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        sock = self._sock
+        self._sock = None
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+        t = self._thread
+        self._thread = None
+        if t is not None and t.is_alive():
+            t.join(timeout=2.0)
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            sock = self._sock
+            if sock is None:
+                break
+            try:
+                data, peer_addr = sock.recvfrom(4096)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if bytes(data).strip() != HAND_DISCOVERY_PROBE:
+                continue
+            peer_ip = peer_addr[0] if peer_addr else ""
+            ann_host = self.host if self.host and self.host != "0.0.0.0" else detect_lan_ip(peer_ip)
+            ann = {
+                "type": "wherevercode-hand",
+                "version": 1,
+                "device_id": self.hand.device_id,
+                "display_name": self.hand.display_name,
+                "host": ann_host,
+                "port": int(self.hand.port),
+                "fingerprint": self.hand.fingerprint().lower(),
+                "capabilities": ["hand"],
+            }
+            try:
+                sock.sendto(json.dumps(ann, ensure_ascii=False).encode("utf-8"), peer_addr)
+            except OSError:
+                continue
+
+
 def serve(state_dir: str, device_id: str, display_name: str, host: str, port: int) -> None:
     hand = HandServer(state_dir, device_id, display_name, port)
-    with ThreadedHandServer((host, port), HandConnectionHandler, hand) as server:
-        print(f"hand server listening on {host}:{port} device={device_id}", flush=True)
-        print(f"fingerprint: {hand.fingerprint()}", flush=True)
-        code = hand.rotate_pair_code()
-        print(f"pair code: {code}（5 分钟一次性有效，成功配对后立即作废；刷新：wherevercode-hand pair-code --rotate）", flush=True)
-        print(f"state dir: {hand.state.dir}", flush=True)
-        # 自更新看门狗凭它判断新版是不是真的起来了。
-        hand.mark_healthy_start()
-        # 局域网发现：mDNS 广播（best-effort，失败不影响主服务）。
-        start_mdns_advertiser(hand)
-        try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            pass
+    lan_responder: HandDiscoveryResponder | None = None
+    try:
+        lan_responder = HandDiscoveryResponder(
+            hand,
+            host="0.0.0.0" if host in ("", "0.0.0.0") else host,
+            port=HAND_DISCOVERY_PORT,
+        )
+        lan_responder.start()
+    except OSError as e:
+        lan_responder = None
+        print(f"UDP discovery unavailable ({e})", flush=True)
+    try:
+        with ThreadedHandServer((host, port), HandConnectionHandler, hand) as server:
+            print(f"hand server listening on {host}:{port} device={device_id}", flush=True)
+            print(f"fingerprint: {hand.fingerprint()}", flush=True)
+            code = hand.rotate_pair_code()
+            print(f"pair code: {code}（5 分钟一次性有效，成功配对后立即作废；刷新：wherevercode-hand pair-code --rotate）", flush=True)
+            try:
+                lan_ip = host if host not in ("", "0.0.0.0") else detect_lan_ip()
+                pair_link = build_hand_pairing_link(
+                    host=lan_ip,
+                    port=port,
+                    fingerprint=hand.fingerprint(),
+                    code=code,
+                    display_name=hand.display_name,
+                    device_id=hand.device_id,
+                )
+                print(f"pairing link: {pair_link}", flush=True)
+                print(render_qr_terminal(pair_link), flush=True)
+            except Exception as e:
+                print(f"pairing qr unavailable: {e}", flush=True)
+            print(f"state dir: {hand.state.dir}", flush=True)
+            if lan_responder is not None:
+                print(f"lan discovery enabled: udp/{lan_responder.port}", flush=True)
+            # 自更新看门狗凭它判断新版是不是真的起来了。
+            hand.mark_healthy_start()
+            # 局域网发现：mDNS 广播（best-effort，失败不影响主服务）。
+            start_mdns_advertiser(hand)
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+    finally:
+        if lan_responder is not None:
+            lan_responder.stop()
 
 
 # --------------------------------------------------------------------------
@@ -3001,6 +3483,11 @@ def main(argv: list[str] | None = None) -> int:
     pc.add_argument("--rotate", "--new", action="store_true", dest="rotate", help="生成新一次性配对码（5 分钟有效，旧码立即失效）")
     pc.add_argument("--revoke", action="store_true", help="撤销当前配对码（立即失效）")
     pc.add_argument("--raw", action="store_true", help="只输出 6 位数字配对码")
+    pqr = sub.add_parser("pair-qr", help="生成零摩擦配对二维码与配对链接")
+    pqr.add_argument("--rotate", action="store_true", help="强制刷新新的 6 位配对码")
+    pqr.add_argument("--advertise-host", default="", help="配对链接中对外通告的 IP/主机名")
+    pqr.add_argument("--public-host", default="", help="可选公网直连地址")
+    pqr.add_argument("--link-only", action="store_true", help="只输出配对链接")
     revoke = sub.add_parser("pair-revoke", help="撤销一个客户端的配对")
     revoke.add_argument("device_id")
     grant = sub.add_parser("grant", help="授权某 agent 访问某文件夹")
@@ -3075,6 +3562,27 @@ def main(argv: list[str] | None = None) -> int:
             hand.state.save_json("paired_clients.json", clients)
             hand.state.audit({"event": "pair_approved", "client": args.device_id, "via": "cli_approve"})
         print(f"已批准设备配对：{args.device_id}")
+        return 0
+    if args.command == "pair-qr":
+        code = hand.rotate_pair_code() if args.rotate else hand.get_or_create_pair_code()
+        resolved_host = (args.advertise_host or args.host or "").strip()
+        if not resolved_host or resolved_host == "0.0.0.0":
+            resolved_host = detect_lan_ip()
+        link = build_hand_pairing_link(
+            host=resolved_host,
+            port=hand.port,
+            fingerprint=hand.fingerprint(),
+            code=code,
+            display_name=hand.display_name,
+            device_id=hand.device_id,
+            public_host=args.public_host,
+        )
+        if args.link_only:
+            print(link)
+            return 0
+        print(f"配对码: {code}")
+        print(f"配对链接: {link}")
+        print(render_qr_terminal(link))
         return 0
     if args.command == "pair-code":
         if args.revoke:

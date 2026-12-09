@@ -743,4 +743,60 @@ final class HandClientTests: XCTestCase {
         XCTAssertFalse(folderFallback.isEmpty)
         XCTAssertTrue(folderFallback.hasPrefix("/"))
     }
+
+    // 21. 零摩擦配对负载解析（Deep Link & JSON）
+    func testHandPairingPayloadParseValidAndInvalid() {
+        let fp = String(repeating: "a1b2c3d4", count: 8)
+        let link = "wherevercode://pair-hand?h=192.168.1.50&p=18743&fp=\(fp.uppercased())&c=654321&n=Mac%20Studio&d=dev-mac-1&ph=203.0.113.9"
+        let parsed = HandPairingPayload.parse(link)
+        XCTAssertNotNil(parsed)
+        XCTAssertEqual(parsed?.host, "192.168.1.50")
+        XCTAssertEqual(parsed?.port, 18743)
+        XCTAssertEqual(parsed?.fingerprintSha256, fp)
+        XCTAssertEqual(parsed?.code, "654321")
+        XCTAssertEqual(parsed?.displayName, "Mac Studio")
+        XCTAssertEqual(parsed?.deviceId, "dev-mac-1")
+        XCTAssertEqual(parsed?.publicHost, "203.0.113.9")
+
+        // 省略端口默认 18743
+        let minimal = HandPairingPayload.parse("wherevercode://pair-hand?h=100.64.0.2&fp=\(fp)&c=123456")
+        XCTAssertEqual(minimal?.port, 18743)
+
+        // JSON 格式
+        let json = """
+        {"type":"wherevercode_hand_pair","host":"10.0.0.8","port":18744,"fingerprint":"\(fp)","code":"001122","name":"Dev Box","device_id":"dev-box-1"}
+        """
+        let fromJson = HandPairingPayload.parse(json)
+        XCTAssertEqual(fromJson?.host, "10.0.0.8")
+        XCTAssertEqual(fromJson?.port, 18744)
+        XCTAssertEqual(fromJson?.code, "001122")
+
+        // 非法或平台链接应拒绝
+        XCTAssertNil(HandPairingPayload.parse("wherevercode://pair?u=aHR0cHM6Ly9leGFtcGxlLmNvbQ&c=v5pair_abc"))
+        XCTAssertNil(HandPairingPayload.parse("wherevercode://pair-hand?h=192.168.1.2&fp=short&c=123456"))
+        XCTAssertNil(HandPairingPayload.parse("wherevercode://pair-hand?h=192.168.1.2&fp=\(fp)&c=12345"))
+        XCTAssertNil(HandPairingPayload.parse("wherevercode://pair-hand?h=192.168.1.2&p=99999&fp=\(fp)&c=123456"))
+        XCTAssertNil(HandPairingPayload.parse("wherevercode://pair-hand?h=192.168.1.2&fp=\(fp)&c=123456&n=agy"))
+    }
+
+    // 22. Hand UDP 局域网发现回告解析
+    func testHandDiscoveryParseResponse() {
+        let fp = String(repeating: "de", count: 32)
+        let valid = """
+        {"type":"wherevercode-hand","version":1,"device_id":"mac-studio","display_name":"Mac Studio","host":"192.168.1.88","port":18743,"fingerprint":"\(fp.uppercased())","capabilities":["hand"]}
+        """.data(using: .utf8)!
+        let peer = HandDiscovery.parseResponse(valid)
+        XCTAssertNotNil(peer)
+        XCTAssertEqual(peer?.deviceId, "mac-studio")
+        XCTAssertEqual(peer?.displayName, "Mac Studio")
+        XCTAssertEqual(peer?.host, "192.168.1.88")
+        XCTAssertEqual(peer?.port, 18743)
+        XCTAssertEqual(peer?.fingerprintSha256, fp)
+
+        // 平台发现回告不能误判为 Hand
+        let platform = """
+        {"type":"wherevercode-platform","version":1,"name":"V5","base_url":"http://192.168.1.2:8765"}
+        """.data(using: .utf8)!
+        XCTAssertNil(HandDiscovery.parseResponse(platform))
+    }
 }

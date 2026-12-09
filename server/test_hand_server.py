@@ -2063,5 +2063,183 @@ print("OMEGA_OUT:" + " ".join(sys.argv[1:]))
         self.assertTrue(rec["version"])
 
 
+class HandPairingQrAndDiscoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.state_dir = os.path.join(self.tmp.name, "state")
+        self.hand = hs.HandServer(self.state_dir, "dev-mac-1", "Mac Studio", port=18743)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_build_hand_pairing_link_and_validation(self):
+        fp = self.hand.fingerprint()
+        link = hs.build_hand_pairing_link(
+            host="192.168.1.50",
+            port=18743,
+            fingerprint=fp,
+            code="123456",
+            display_name="Mac Studio",
+            device_id="dev-mac-1",
+            public_host="203.0.113.9",
+        )
+        self.assertTrue(link.startswith("wherevercode://pair-hand?"))
+        import urllib.parse
+        parsed = urllib.parse.urlparse(link)
+        qs = dict(urllib.parse.parse_qsl(parsed.query))
+        self.assertEqual(qs["h"], "192.168.1.50")
+        self.assertEqual(qs["p"], "18743")
+        self.assertEqual(qs["fp"], fp)
+        self.assertEqual(qs["c"], "123456")
+        self.assertEqual(qs["n"], "Mac Studio")
+        self.assertEqual(qs["d"], "dev-mac-1")
+        self.assertEqual(qs["ph"], "203.0.113.9")
+
+        with self.assertRaises(ValueError):
+            hs.build_hand_pairing_link("", 18743, fp, "123456")
+        with self.assertRaises(ValueError):
+            hs.build_hand_pairing_link("192.168.1.50", 0, fp, "123456")
+        with self.assertRaises(ValueError):
+            hs.build_hand_pairing_link("192.168.1.50", 18743, "badfp", "123456")
+        with self.assertRaises(ValueError):
+            hs.build_hand_pairing_link("192.168.1.50", 18743, fp, "12345")
+
+    def test_qr_matrix_and_terminal_render(self):
+        info = self.hand.pairing_link(host="192.168.1.50")
+        link = info["pairing_link"]
+        mat = hs.encode_qr_matrix(link)
+        size = len(mat)
+        self.assertGreaterEqual(size, 21)
+        self.assertEqual((size - 17) % 4, 0)
+        self.assertTrue(all(len(row) == size for row in mat))
+        # Top-left 7x7 finder border & 3x3 center
+        self.assertTrue(mat[0][0])
+        self.assertTrue(mat[0][6])
+        self.assertTrue(mat[6][0])
+        self.assertFalse(mat[1][1])
+        self.assertTrue(mat[3][3])
+        # Dark module at (size - 8, 8)
+        self.assertTrue(mat[size - 8][8])
+
+        rendered = hs.render_qr_terminal(link)
+        lines = rendered.splitlines()
+        self.assertGreater(len(lines), 10)
+        self.assertEqual(len(set(len(line) for line in lines)), 1)
+
+    def test_udp_lan_discovery_responder(self):
+        responder = hs.HandDiscoveryResponder(
+            device_id=self.hand.device_id,
+            display_name=self.hand.display_name,
+            hand_port=18743,
+            fingerprint=self.hand.fingerprint(),
+            host="127.0.0.1",
+            port=0,
+        )
+        responder.start()
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.settimeout(2.0)
+            try:
+                sock.sendto(hs.HAND_DISCOVERY_PROBE, ("127.0.0.1", responder.port))
+                raw, _ = sock.recvfrom(4096)
+                ann = json.loads(raw.decode("utf-8"))
+                self.assertEqual(ann["type"], "wherevercode-hand")
+                self.assertEqual(ann["version"], 1)
+                self.assertEqual(ann["device_id"], "dev-mac-1")
+                self.assertEqual(ann["display_name"], "Mac Studio")
+                self.assertEqual(ann["host"], "127.0.0.1")
+                self.assertEqual(ann["port"], 18743)
+                self.assertEqual(ann["fingerprint"], self.hand.fingerprint())
+                self.assertEqual(ann["capabilities"], ["hand"])
+
+                # Non-probe packet is ignored
+                sock.settimeout(0.4)
+                sock.sendto(b"WHEREVERCODE-DISCOVER/1", ("127.0.0.1", responder.port))
+                with self.assertRaises(socket.timeout):
+                    sock.recvfrom(4096)
+            finally:
+                sock.close()
+        finally:
+            responder.stop()
+            responder.stop()  # idempotent
+
+    def test_zero_friction_pair_confirm_end_to_end(self):
+        tcp = hs.ThreadedHandServer(("127.0.0.1", 0), hs.HandConnectionHandler, self.hand)
+        port = tcp.server_address[1]
+        t = threading.Thread(target=tcp.serve_forever, daemon=True)
+        t.start()
+        try:
+            self.hand.port = port
+            pair_info = self.hand.pairing_link(host="127.0.0.1", rotate=True)
+            code = pair_info["code"]
+
+            client_priv = X25519PrivateKey.generate()
+            client_pub = client_priv.public_key().public_bytes_raw()
+            client_priv_raw = client_priv.private_bytes_raw()
+            client_id = "phone-qr-1"
+
+            def _do_pair_attempt(try_code: str):
+                with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+                    hello_req = {
+                        "type": "wherevercode_hello",
+                        "version": 1,
+                        "device_id": client_id,
+                        "public_key_b64": hs.b64e(client_pub),
+                    }
+                    hs.write_frame(s, json.dumps(hello_req).encode("utf-8"))
+                    hello_reply = json.loads(hs.read_frame(s, timeout=5).decode("utf-8"))
+                    server_pub = hs.b64d(hello_reply["public_key_b64"])
+                    session_key = hs.derive_session_key(client_priv_raw, client_pub, server_pub)
+                    confirm = {
+                        "type": "cross_device_pair_confirm",
+                        "version": 1,
+                        "code": try_code,
+                    }
+                    hs.write_frame(s, hs.seal(session_key, json.dumps(confirm).encode("utf-8")))
+                    reply_sealed = hs.read_frame(s, timeout=5)
+                    reply = json.loads(hs.open_sealed(session_key, reply_sealed).decode("utf-8"))
+                    return hello_reply, reply
+
+            # Wrong code rejected
+            hello1, reply1 = _do_pair_attempt("000000" if code != "000000" else "999999")
+            self.assertEqual(hello1["client_status"], "PENDING")
+            self.assertEqual(reply1["type"], "cross_device_error")
+            self.assertEqual(reply1["args"]["code"], hs.ERR_PAIR_CODE_WRONG)
+
+            # Correct code approves immediately
+            hello2, reply2 = _do_pair_attempt(code)
+            self.assertEqual(hello2["client_status"], "PENDING")
+            self.assertEqual(reply2["type"], "cross_device_pair_approved")
+            self.assertEqual(self.hand.client_status(client_id), "APPROVED")
+
+            # Second device cannot reuse consumed one-time code
+            other_priv = X25519PrivateKey.generate()
+            other_pub = other_priv.public_key().public_bytes_raw()
+            other_priv_raw = other_priv.private_bytes_raw()
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+                hs.write_frame(
+                    s,
+                    json.dumps({
+                        "type": "wherevercode_hello",
+                        "version": 1,
+                        "device_id": "phone-qr-2",
+                        "public_key_b64": hs.b64e(other_pub),
+                    }).encode("utf-8"),
+                )
+                h_rep = json.loads(hs.read_frame(s, timeout=5).decode("utf-8"))
+                sk = hs.derive_session_key(other_priv_raw, other_pub, hs.b64d(h_rep["public_key_b64"]))
+                hs.write_frame(s, hs.seal(sk, json.dumps({
+                    "type": "cross_device_pair_confirm",
+                    "version": 1,
+                    "code": code,
+                }).encode("utf-8")))
+                rep = json.loads(hs.open_sealed(sk, hs.read_frame(s, timeout=5)).decode("utf-8"))
+                self.assertEqual(rep["type"], "cross_device_error")
+                self.assertEqual(rep["args"]["code"], hs.ERR_PAIR_CODE_CONSUMED)
+        finally:
+            tcp.shutdown()
+            tcp.server_close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

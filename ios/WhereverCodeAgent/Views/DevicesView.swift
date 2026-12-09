@@ -1,5 +1,8 @@
 import SwiftUI
 import CryptoKit
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// 设备管理与详情视图（覆盖 devices 与 devicedetail 路由）：
 /// - 支持局域网自动发现 WhereverCode Device Host（mDNS 与标准 18743 探测）；
@@ -370,6 +373,10 @@ private struct AddDeviceSheet: View {
     @State private var showAdvanced = false
     @State private var selectedPeer: DiscoveredPeer?
     @State private var showInstallGuide = false
+    @State private var showQrScanner = false
+    @State private var showPasteLink = false
+    @State private var pairingLinkText = ""
+    @State private var isAutoPairing = false
 
     @State private var isProbing = false
     @State private var probeHello: RemoteHello? = nil
@@ -406,12 +413,62 @@ private struct AddDeviceSheet: View {
             .sheet(isPresented: $showInstallGuide) {
                 InstallGuideSheet()
             }
+            .sheet(isPresented: $showQrScanner) {
+                HandQRScannerSheet { raw in
+                    showQrScanner = false
+                    autoPairFromRaw(raw)
+                }
+            }
         }
     }
 
-    // 步骤一：发现设备或输入地址
+    // 步骤一：零摩擦扫码/粘贴链接、附近发现或手动输入地址
     @ViewBuilder
     private var initialDiscoveryAndInputSection: some View {
+        Section {
+            Button {
+                showQrScanner = true
+            } label: {
+                Label("扫码配对设备（推荐）", systemImage: "qrcode.viewfinder")
+                    .font(.subheadline.weight(.semibold))
+            }
+            .disabled(isAutoPairing || isProbing)
+            .accessibilityIdentifier("devices.scanQrButton")
+
+            DisclosureGroup("粘贴设备配对链接", isExpanded: $showPasteLink) {
+                TextField("wherevercode://pair-hand?...", text: $pairingLinkText)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                HStack {
+                    #if canImport(UIKit)
+                    Button("从剪贴板粘贴") {
+                        if let clip = UIPasteboard.general.string {
+                            pairingLinkText = clip.trimmingCharacters(in: .whitespacesAndNewlines)
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                    #endif
+                    Spacer()
+                    Button("自动配对") {
+                        autoPairFromRaw(pairingLinkText)
+                    }
+                    .fontWeight(.semibold)
+                    .disabled(pairingLinkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isAutoPairing)
+                }
+            }
+
+            if isAutoPairing {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("正在核对指纹并自动配对…")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } header: { Text("零摩擦配对").textCase(nil) } footer: {
+            Text("扫描目标机 Hand 启动或运行 pair-qr 生成的二维码，或粘贴配对链接，自动完成连接与配对，无需手动填写地址或配对码。")
+        }
+
         Section {
             if discoveredPeers.isEmpty && !isScanning {
                 Text("暂无发现的设备，可在下方手动输入地址。")
@@ -587,6 +644,64 @@ private struct AddDeviceSheet: View {
         }
     }
 
+    private func autoPairFromRaw(_ raw: String) {
+        guard !isAutoPairing else { return }
+        guard let payload = HandPairingPayload.parse(raw) else {
+            errorMessage = "设备配对链接或二维码无效：请确认以 wherevercode://pair-hand? 开头且包含有效指纹与 6 位配对码。"
+            return
+        }
+        isAutoPairing = true
+        errorMessage = nil
+        Task {
+            do {
+                let outcome = try await HandClient.shared.autoPair(payload: payload)
+                await MainActor.run {
+                    self.isAutoPairing = false
+                    switch outcome.result {
+                    case .approved:
+                        let cleanName = payload.displayName.isEmpty ? outcome.hello.displayName : payload.displayName
+                        let fullHost = "\(outcome.host):\(outcome.port)"
+                        let selectedFolder = outcome.hello.agents.first?.folder ?? ""
+                        let rec = AgentRecord(
+                            agentId: outcome.hello.deviceId,
+                            displayName: cleanName,
+                            kind: .device,
+                            access: .app,
+                            baseUrl: fullHost,
+                            authRef: "device:\(outcome.hello.deviceId):public_key",
+                            lastTestSummary: "已连接（扫码配对）",
+                            memberConnectionState: "CONNECTED",
+                            deviceId: outcome.hello.deviceId,
+                            deviceFolder: selectedFolder
+                        )
+                        try? LocalData.shared.agents.saveAgent(rec)
+                        onSaved(rec)
+                        dismiss()
+                    case .codeExpired(let reason):
+                        self.errorMessage = "配对码已过期：\(reason)"
+                    case .codeConsumed(let reason):
+                        self.errorMessage = "配对码已作废：\(reason)"
+                    case .codeWrong(let reason):
+                        self.errorMessage = "配对码错误：\(reason)"
+                    case .clientLocked(let reason):
+                        self.errorMessage = "尝试次数超限：\(reason)"
+                    case .revoked(let reason):
+                        self.errorMessage = "授权已被撤销：\(reason)"
+                    case .rejected(let code, let reason):
+                        self.errorMessage = "远端拒绝（\(code)）：\(reason)"
+                    case .failed(let reason):
+                        self.errorMessage = reason
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    self.isAutoPairing = false
+                    self.errorMessage = "自动配对失败：\(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
     private func startProbe() {
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if cleanName == "agy" || (selectedPeer?.displayName.lowercased() == "agy") {
@@ -714,6 +829,45 @@ private struct AddDeviceSheet: View {
                 await MainActor.run {
                     self.isRefreshingCode = false
                     self.errorMessage = "远程刷新失败：\(error.localizedDescription)"
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 设备配对扫码 Sheet
+
+private struct HandQRScannerSheet: View {
+    let onFound: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var cameraDenied = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    if cameraDenied {
+                        Text("相机不可用或未授权：请在系统设置中允许相机权限，或返回上一页使用「粘贴设备配对链接」。")
+                            .font(.subheadline)
+                            .foregroundStyle(.orange)
+                    } else {
+                        QRScannerView { raw in
+                            onFound(raw)
+                        } onUnavailable: {
+                            cameraDenied = true
+                        }
+                        .frame(height: 280)
+                        Text("对准目标机终端显示的 Hand 配对二维码，识别后自动完成配对。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } header: { Text("扫描设备配对二维码").textCase(nil) }
+            }
+            .navigationTitle("扫码配对设备")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
                 }
             }
         }
