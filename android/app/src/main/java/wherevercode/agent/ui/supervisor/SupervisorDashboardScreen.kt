@@ -1457,13 +1457,14 @@ fun SupervisorTaskDiffScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var summary by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
+    val scope = rememberCoroutineScope()
     LaunchedEffect(taskId) { loading = true; error = null; try { diff = provider.loadTaskDiff(taskId) } catch (t: Throwable) { error = t.message ?: "读取 Diff 失败" }; loading = false }
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text("代码 Diff 审查"); TextButton(onClick = onBack) { Text("返回") } }
         when { loading -> CircularProgressIndicator(); error != null -> Text(error!!); diff != null -> {
             Text("${diff!!.sourceLabel} · ${diff!!.totalFiles} 个文件，+${diff!!.totalAdditions}/-${diff!!.totalDeletions}")
             LazyColumn(Modifier.weight(1f)) { items(diff!!.files) { file -> Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) { Column(Modifier.padding(8.dp)) { Text("${file.statusBadge} ${file.filename}"); file.parsedLines.forEach { line -> Text(line.text) } } } } }
-            if (diff!!.canSubmitVerdict) { OutlinedTextField(summary, { summary = it }, Modifier.fillMaxWidth(), label = { Text("审查总评") }); Row { Button(onClick = { LaunchedEffect(Unit) { provider.submitReviewVerdict(diff!!.reviewTaskId ?: taskId, diff!!.reviewState, SupervisorReviewVerdict.APPROVE, summary) } }) { Text("整单批准") }; OutlinedButton(onClick = { LaunchedEffect(Unit) { provider.submitReviewVerdict(diff!!.reviewTaskId ?: taskId, diff!!.reviewState, SupervisorReviewVerdict.CHANGES_REQUESTED, summary) } }) { Text("打回返工") } } }
+            if (diff!!.canSubmitVerdict) { OutlinedTextField(summary, { summary = it }, Modifier.fillMaxWidth(), label = { Text("审查总评") }); Row { Button(onClick = { scope.launch { provider.submitReviewVerdict(diff!!.reviewTaskId ?: taskId, diff!!.reviewState, SupervisorReviewVerdict.APPROVE, summary) } }) { Text("整单批准") }; OutlinedButton(onClick = { scope.launch { provider.submitReviewVerdict(diff!!.reviewTaskId ?: taskId, diff!!.reviewState, SupervisorReviewVerdict.CHANGES_REQUESTED, summary) } }) { Text("打回返工") } } }
         } }
     }
 }
