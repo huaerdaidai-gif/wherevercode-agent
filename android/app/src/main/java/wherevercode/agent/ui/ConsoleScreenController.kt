@@ -263,14 +263,9 @@ class ConsoleScreenController(
             return
         }
 
-        val visible = ConsoleSnapshot.visibleModules(freedomLevel, hiddenModules)
-        visible.forEach { module ->
-            if (module == ConsoleModule.OVERVIEW) {
-                modulesContainer.addView(buildOverviewPanel(current))
-            } else {
-                modulesContainer.addView(moduleSection(module, current))
-            }
-        }
+        // 对齐 iOS 控制页：只留入口菜单列表 + 总览面板，
+        // 各模块内容在各自页面里，不在控制页展开堆叠。
+        modulesContainer.addView(buildOverviewPanel(current))
         val hidden = ConsoleModule.values().filter { it in hiddenModules }
         if (hidden.isNotEmpty()) {
             val row = UiKit.horizontal(context).apply { setPadding(0, dp(6), 0, 0) }
