@@ -361,3 +361,37 @@ public final class ChannelFeed {
         Task { @MainActor in self.onStateChange?(state, error) }
     }
 }
+
+/// The trailing @token of `text` when the @ starts a word (start of
+/// text or after whitespace) and the token has no whitespace yet;
+/// nil otherwise (e.g. an email address, or the mention is done).
+public func mentionToken(in text: String) -> String? {
+    guard let at = text.lastIndex(of: "@") else { return nil }
+    let before = text[..<at]
+    if let last = before.last, last != " ", last != "\n" { return nil }
+    let token = text[text.index(after: at)...]
+    if token.contains(" ") || token.contains("\n") { return nil }
+    return String(token)
+}
+
+/// Members matching the trailing @token (at most 8).
+public func mentionMatches(in text: String, memberNames: [String]) -> [String] {
+    guard let token = mentionToken(in: text) else { return [] }
+    // 只打了「@」还没输名字时列全员（与安卓 updateMentionBar 同口径；
+    // localizedCaseInsensitiveContains("") 恒为 false，必须特判）。
+    if token.isEmpty {
+        return Array(memberNames.filter { !$0.isEmpty }.prefix(8))
+    }
+    return Array(
+        memberNames.filter {
+            $0.localizedCaseInsensitiveContains(token) &&
+                $0.caseInsensitiveCompare(token) != .orderedSame
+        }.prefix(8)
+    )
+}
+
+/// Replace the trailing @token with `@<name> `.
+public func applyingMention(_ name: String, to text: String) -> String {
+    guard let at = text.lastIndex(of: "@"), mentionToken(in: text) != nil else { return text }
+    return String(text[..<at]) + "@" + name + " "
+}

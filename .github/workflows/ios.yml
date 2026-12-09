@@ -274,6 +274,9 @@ jobs:
           NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 3)"
           ASSETS_CACHED="$(cat /tmp/assets-cached.txt 2>/dev/null || echo 0)"
           ASSETS_CAR=".build/derived/Build/Products/Debug-iphonesimulator/WhereverCodeAgent.app/Assets.car"
+          if [ "$ASSETS_CACHED" != "1" ]; then
+            rm -f "$ASSETS_CAR"
+          fi
           echo "Runner CPUs: $NCPU, assets_cached=$ASSETS_CACHED"
 
           # Strictly avoid running `simctl` while `actool`/`ibtoold` is active:
