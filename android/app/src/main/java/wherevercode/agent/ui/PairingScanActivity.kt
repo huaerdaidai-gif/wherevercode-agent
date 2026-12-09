@@ -54,7 +54,8 @@ class PairingScanActivity : Activity() {
         }
         layout.addView(previewSurfaceView)
         layout.addView(TextView(this).apply {
-            text = "将平台配对二维码对准取景框"
+            text = intent.getStringExtra(EXTRA_HINT_TEXT)?.takeIf { it.isNotBlank() }
+                ?: "将配对二维码对准取景框"
             setPadding(32, 24, 32, 24)
         })
         setContentView(layout)
@@ -161,6 +162,7 @@ class PairingScanActivity : Activity() {
 
     companion object {
         const val EXTRA_PAIRING_TEXT: String = "pairing_text"
+        const val EXTRA_HINT_TEXT: String = "hint_text"
         private const val REQUEST_CAMERA: Int = 4711
     }
 }

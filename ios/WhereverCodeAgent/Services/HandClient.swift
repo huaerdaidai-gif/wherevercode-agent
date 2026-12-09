@@ -116,6 +116,283 @@ public struct DiscoveredPeer: Equatable, Identifiable, Sendable {
     public let fingerprintSha256: String
     public let agents: [RemoteAgentInfo]
     public let clientStatus: String
+
+    public init(
+        deviceId: String,
+        displayName: String,
+        host: String,
+        port: Int,
+        fingerprintSha256: String,
+        agents: [RemoteAgentInfo] = [],
+        clientStatus: String = ""
+    ) {
+        self.deviceId = deviceId
+        self.displayName = displayName
+        self.host = host
+        self.port = port
+        self.fingerprintSha256 = fingerprintSha256
+        self.agents = agents
+        self.clientStatus = clientStatus
+    }
+}
+
+/// Hand 零摩擦配对负载（二维码 / 配对链接 / JSON）。
+/// 契约（与 server/hand_server.py、Android HandPairingPayload 同版）：
+/// `wherevercode://pair-hand?h=<host>&p=<port>&fp=<sha256_hex>&c=<6_digits>&n=<name>&d=<device_id>&ph=<public_host>`
+public struct HandPairingPayload: Equatable, Sendable {
+    public let host: String
+    public let port: Int
+    public let fingerprintSha256: String
+    public let code: String
+    public let displayName: String
+    public let deviceId: String
+    public let publicHost: String
+
+    public init(
+        host: String,
+        port: Int = 18743,
+        fingerprintSha256: String,
+        code: String,
+        displayName: String = "",
+        deviceId: String = "",
+        publicHost: String = ""
+    ) {
+        self.host = host
+        self.port = port
+        self.fingerprintSha256 = fingerprintSha256.lowercased()
+        self.code = code
+        self.displayName = displayName
+        self.deviceId = deviceId
+        self.publicHost = publicHost
+    }
+
+    public static func isValidFingerprint(_ fp: String) -> Bool {
+        let s = fp.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard s.count == 64 else { return false }
+        return s.allSatisfy { ch in
+            ("0"..."9").contains(ch) || ("a"..."f").contains(ch) || ("A"..."F").contains(ch)
+        }
+    }
+
+    public static func parse(_ raw: String) -> HandPairingPayload? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("{") {
+            guard let data = trimmed.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                return nil
+            }
+            if let t = obj["type"] as? String, !t.isEmpty, t != "wherevercode_hand_pair" {
+                return nil
+            }
+            let host = (obj["host"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let port = (obj["port"] as? Int) ?? 18743
+            let fp = ((obj["fingerprint"] as? String) ?? (obj["fp"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let code = ((obj["code"] as? String) ?? (obj["c"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = ((obj["name"] as? String) ?? (obj["display_name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let deviceId = ((obj["device_id"] as? String) ?? (obj["d"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let publicHost = ((obj["public_host"] as? String) ?? (obj["ph"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return validated(host: host, port: port, fp: fp, code: code, name: name, deviceId: deviceId, publicHost: publicHost)
+        }
+
+        guard let comps = URLComponents(string: trimmed),
+              comps.scheme?.lowercased() == "wherevercode",
+              comps.host?.lowercased() == "pair-hand",
+              let items = comps.queryItems else {
+            return nil
+        }
+        var params: [String: String] = [:]
+        for item in items {
+            if let v = item.value {
+                params[item.name] = v
+            }
+        }
+        let host = (params["h"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let port: Int
+        if let pRaw = params["p"]?.trimmingCharacters(in: .whitespacesAndNewlines), !pRaw.isEmpty {
+            guard let parsedPort = Int(pRaw) else { return nil }
+            port = parsedPort
+        } else {
+            port = 18743
+        }
+        let fp = (params["fp"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let code = (params["c"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = (params["n"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let deviceId = (params["d"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let publicHost = (params["ph"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return validated(host: host, port: port, fp: fp, code: code, name: name, deviceId: deviceId, publicHost: publicHost)
+    }
+
+    private static func validated(
+        host: String,
+        port: Int,
+        fp: String,
+        code: String,
+        name: String,
+        deviceId: String,
+        publicHost: String
+    ) -> HandPairingPayload? {
+        guard !host.isEmpty, host.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return nil }
+        guard (1...65535).contains(port) else { return nil }
+        guard isValidFingerprint(fp) else { return nil }
+        guard code.count == 6, code.allSatisfy({ $0.isNumber }) else { return nil }
+        guard name.lowercased() != "agy" else { return nil }
+        let cleanPub = (publicHost.isEmpty || publicHost == host || publicHost.rangeOfCharacter(from: .whitespacesAndNewlines) != nil) ? "" : publicHost
+        return HandPairingPayload(
+            host: host,
+            port: port,
+            fingerprintSha256: fp.lowercased(),
+            code: code,
+            displayName: name,
+            deviceId: deviceId,
+            publicHost: cleanPub
+        )
+    }
+}
+
+/// Hand 局域网 UDP 发现（UDP 48766，探针 `WHEREVERCODE-HAND-DISCOVER/1`）。
+public struct HandDiscovery: Sendable {
+    public static let discoveryPort: UInt16 = 48766
+    public static let probe = "WHEREVERCODE-HAND-DISCOVER/1"
+
+    public init() {}
+
+    public static func parseResponse(_ data: Data, fallbackHost: String? = nil) -> DiscoveredPeer? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              obj["type"] as? String == "wherevercode-hand",
+              obj["version"] as? Int == 1,
+              let deviceId = (obj["device_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !deviceId.isEmpty else {
+            return nil
+        }
+        let rawName = (obj["display_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let displayName = rawName.isEmpty ? deviceId : rawName
+        let rawHost = (obj["host"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let host = rawHost.isEmpty ? (fallbackHost?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") : rawHost
+        guard !host.isEmpty else { return nil }
+        let port = (obj["port"] as? Int) ?? 18743
+        guard (1...65535).contains(port) else { return nil }
+        let fp = (obj["fingerprint"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard HandPairingPayload.isValidFingerprint(fp) else { return nil }
+        return DiscoveredPeer(
+            deviceId: deviceId,
+            displayName: displayName,
+            host: host,
+            port: port,
+            fingerprintSha256: fp.lowercased(),
+            agents: [],
+            clientStatus: ""
+        )
+    }
+
+    public static func broadcastHosts() -> [String] {
+        var hosts: [String] = []
+        #if canImport(Darwin)
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        if getifaddrs(&ifaddr) == 0, let first = ifaddr {
+            defer { freeifaddrs(first) }
+            var ptr: UnsafeMutablePointer<ifaddrs>? = first
+            while let current = ptr {
+                let flags = Int32(current.pointee.ifa_flags)
+                let isUp = (flags & IFF_UP) != 0
+                let isLoopback = (flags & IFF_LOOPBACK) != 0
+                let hasBroadcast = (flags & IFF_BROADCAST) != 0
+                if isUp && !isLoopback && hasBroadcast,
+                   let dst = current.pointee.ifa_dstaddr,
+                   dst.pointee.sa_family == UInt8(AF_INET) {
+                    var addr = dst.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+                    var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                    if inet_ntop(AF_INET, &addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
+                        let ip = String(cString: buf)
+                        if !ip.isEmpty && !hosts.contains(ip) {
+                            hosts.append(ip)
+                        }
+                    }
+                }
+                ptr = current.pointee.ifa_next
+            }
+        }
+        #endif
+        if !hosts.contains("255.255.255.255") {
+            hosts.append("255.255.255.255")
+        }
+        return hosts
+    }
+
+    public func discover(
+        timeout: TimeInterval = 2.0,
+        hosts: [String]? = nil,
+        port: UInt16 = Self.discoveryPort
+    ) async -> [DiscoveredPeer] {
+        let targetHosts = hosts ?? Self.broadcastHosts()
+        return await Task.detached(priority: .userInitiated) {
+            Self.discoverSync(timeout: timeout, hosts: targetHosts, port: port)
+        }.value
+    }
+
+    static func discoverSync(timeout: TimeInterval, hosts: [String], port: UInt16) -> [DiscoveredPeer] {
+        #if canImport(Darwin)
+        let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+        guard fd >= 0 else { return [] }
+        defer { close(fd) }
+        var broadcast: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &broadcast, socklen_t(MemoryLayout<Int32>.size))
+        var tv = timeval(tv_sec: 0, tv_usec: 200_000)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+        var bindAddr = sockaddr_in()
+        bindAddr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        bindAddr.sin_family = sa_family_t(AF_INET)
+        bindAddr.sin_port = 0
+        bindAddr.sin_addr = in_addr(s_addr: INADDR_ANY)
+        withUnsafePointer(to: &bindAddr) { ptr in
+            _ = ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+
+        let probeData = Data(Self.probe.utf8)
+        for host in hosts {
+            var addr = sockaddr_in()
+            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_port = port.bigEndian
+            addr.sin_addr = in_addr(s_addr: inet_addr(host))
+            probeData.withUnsafeBytes { buf in
+                withUnsafePointer(to: &addr) { ptr in
+                    _ = ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        sendto(fd, buf.baseAddress, probeData.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    }
+                }
+            }
+        }
+
+        var found: [DiscoveredPeer] = []
+        let deadline = Date().addingTimeInterval(timeout)
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while Date() < deadline {
+            var srcAddr = sockaddr_in()
+            var srcLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let n = withUnsafeMutablePointer(to: &srcAddr) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    recvfrom(fd, &buffer, buffer.count, 0, $0, &srcLen)
+                }
+            }
+            if n > 0 {
+                var ipBuf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                var addrCopy = srcAddr.sin_addr
+                let senderIp = inet_ntop(AF_INET, &addrCopy, &ipBuf, socklen_t(INET_ADDRSTRLEN)).map { String(cString: $0) }
+                if let peer = parseResponse(Data(buffer[0..<n]), fallbackHost: senderIp),
+                   !found.contains(where: { $0.deviceId == peer.deviceId }) {
+                    found.append(peer)
+                }
+            }
+        }
+        return found
+        #else
+        return []
+        #endif
+    }
 }
 
 public enum HandClientError: LocalizedError, Equatable {
@@ -1086,28 +1363,81 @@ public actor HandClient {
         }.value
     }
 
-    /// 局域网快速发现（并发探测常见网段与已登记设备地址，严格去重与地址更新）
+    /// 零摩擦自动配对（扫码 / 粘贴配对链接 / 深链共用）：
+    /// 1. 探测目标机 Hello（若有公网直连地址先探公网再回落内网）；
+    /// 2. 严格校验服务端公钥 SHA-256 指纹与二维码/链接一致（防中间人）及可选 deviceId 一致；
+    /// 3. 自动提交一次性配对码完成双向确认。
+    public func autoPair(
+        payload: HandPairingPayload
+    ) async throws -> (hello: RemoteHello, host: String, port: Int, result: PairConfirmResult) {
+        let candidates = payload.publicHost.isEmpty ? [payload.host] : [payload.publicHost, payload.host]
+        var connectedHost = payload.host
+        var probedHello: RemoteHello?
+        var lastError: Error?
+        for candidate in candidates {
+            do {
+                let h = try await probeHello(host: candidate, port: payload.port, timeoutSeconds: 5.0)
+                probedHello = h
+                connectedHost = candidate
+                break
+            } catch {
+                lastError = error
+            }
+        }
+        guard let hello = probedHello else {
+            throw lastError ?? HandClientError.connectionFailed("无法连接 \(payload.host):\(payload.port)")
+        }
+        if hello.displayName.lowercased() == "agy" {
+            return (hello, connectedHost, payload.port, .failed(reason: "agy 是 Agent，不得登记为设备。请在 Agent 页面添加。"))
+        }
+        if hello.fingerprintSha256.lowercased() != payload.fingerprintSha256.lowercased() {
+            return (hello, connectedHost, payload.port, .failed(reason: "安全校验失败：远端设备公钥指纹与配对二维码不符，已拒绝连接。"))
+        }
+        if !payload.deviceId.isEmpty && hello.deviceId != payload.deviceId {
+            return (hello, connectedHost, payload.port, .failed(reason: "安全校验失败：远端设备 ID（\(hello.deviceId)）与配对链接（\(payload.deviceId)）不一致。"))
+        }
+        let confirmResult = try await sendPairConfirm(
+            host: connectedHost,
+            port: payload.port,
+            hello: hello,
+            code: payload.code
+        )
+        return (hello, connectedHost, payload.port, confirmResult)
+    }
+
+    /// 局域网快速发现（UDP 广播发现 + 并发探测已知地址，严格去重与地址更新）
     public func discoverLanDevices(knownHosts: [String] = ["127.0.0.1"]) async -> [DiscoveredPeer] {
-        var uniqueHosts: [String] = []
+        let udpPeers = await HandDiscovery().discover(timeout: 2.0)
+
+        var targets: [(host: String, port: Int)] = []
+        var seenEndpoints: Set<String> = []
+        for p in udpPeers {
+            let key = "\(p.host):\(p.port)"
+            if seenEndpoints.insert(key).inserted {
+                targets.append((p.host, p.port))
+            }
+        }
         for h in knownHosts {
             let clean = h.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !clean.isEmpty && !uniqueHosts.contains(clean) {
-                uniqueHosts.append(clean)
+            if clean.isEmpty { continue }
+            let key = "\(clean):18743"
+            if seenEndpoints.insert(key).inserted {
+                targets.append((clean, 18743))
             }
         }
 
         var results: [DiscoveredPeer] = []
         await withTaskGroup(of: DiscoveredPeer?.self) { group in
-            for host in uniqueHosts {
+            for target in targets {
                 group.addTask {
-                    guard let hello = try? await self.probeHello(host: host, port: 18743, timeoutSeconds: 2.0) else {
+                    guard let hello = try? await self.probeHello(host: target.host, port: target.port, timeoutSeconds: 2.0) else {
                         return nil
                     }
                     return DiscoveredPeer(
                         deviceId: hello.deviceId,
                         displayName: hello.displayName,
-                        host: host,
-                        port: 18743,
+                        host: target.host,
+                        port: target.port,
                         fingerprintSha256: hello.fingerprintSha256,
                         agents: hello.agents,
                         clientStatus: hello.clientStatus
@@ -1127,6 +1457,12 @@ public actor HandClient {
                         results.append(peer)
                     }
                 }
+            }
+        }
+        // UDP 广播已发现但 TCP 探测超时的设备也保留展示，不丢失
+        for udpPeer in udpPeers {
+            if !results.contains(where: { $0.deviceId == udpPeer.deviceId }) {
+                results.append(udpPeer)
             }
         }
         return results

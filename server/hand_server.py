@@ -82,6 +82,7 @@ import hmac
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -92,6 +93,7 @@ import stat
 import tempfile
 import threading
 import time
+import urllib.parse
 import uuid
 
 from cryptography.hazmat.primitives import hashes
@@ -173,6 +175,19 @@ ERR_STALE_EPOCH = "stale_epoch"
 ERR_AGENT_NOT_FOUND = "agent_not_found"
 ERR_REMOTE_CONTROLLED_STOP = "remote_controlled_stop"
 ERR_AGENT_TIMEOUT = "agent_timeout"
+ERR_PAIR_CODE_WRONG = "pair_code_wrong"
+ERR_PAIR_CODE_EXPIRED = "pair_code_expired"
+ERR_PAIR_CODE_CONSUMED = "pair_code_consumed"
+ERR_PAIR_CODE_LOCKED = "pair_code_locked"
+ERR_DEVICE_REVOKED = "device_revoked"
+
+PAIR_CODE_LENGTH = 6
+PAIR_CODE_TTL_SECONDS = 300
+PAIR_CODE_MAX_FAILURES = 5
+PAIR_CODE_LOCKOUT_SECONDS = 900
+
+HAND_DISCOVERY_PORT = 48766
+HAND_DISCOVERY_PROBE = b"WHEREVERCODE-HAND-DISCOVER/1"
 
 
 # --------------------------------------------------------------------------
@@ -1592,6 +1607,552 @@ def probe_hand_health(host: str = "127.0.0.1", port: int = DEFAULT_PORT, timeout
         return reply
 
 
+def detect_lan_ip(peer_host: str | None = None) -> str:
+    """Detect best-effort local LAN IPv4 address reachable by peer_host (or default route)."""
+    targets = []
+    if peer_host and peer_host not in ("0.0.0.0", ""):
+        if peer_host in ("127.0.0.1", "localhost", "::1"):
+            return "127.0.0.1"
+        targets.append((peer_host, 9))
+    targets.extend([("192.0.2.1", 80), ("10.255.255.255", 1), ("8.8.8.8", 80)])
+    for target in targets:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.connect(target)
+            ip = sock.getsockname()[0]
+            if ip and not ip.startswith("127.") and ip != "0.0.0.0":
+                return ip
+        except OSError:
+            continue
+        finally:
+            sock.close()
+    try:
+        ip = socket.gethostbyname(socket.gethostname())
+        if ip and not ip.startswith("127.") and ip != "0.0.0.0":
+            return ip
+    except OSError:
+        pass
+    return "127.0.0.1"
+
+
+def build_hand_pairing_link(
+    host: str,
+    port: int,
+    fingerprint: str,
+    code: str,
+    display_name: str = "",
+    device_id: str = "",
+    public_host: str = "",
+) -> str:
+    """Build zero-friction Hand pairing deep link (no long-lived secret/token)."""
+    clean_host = (host or "").strip()
+    if not clean_host:
+        raise ValueError("host is required")
+    if not (1 <= int(port) <= 65535):
+        raise ValueError("port must be in 1..65535")
+    clean_fp = (fingerprint or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", clean_fp):
+        raise ValueError("fingerprint must be 64-char hex SHA-256")
+    clean_code = (code or "").strip()
+    if not re.fullmatch(r"[0-9]{6}", clean_code):
+        raise ValueError("code must be 6 digits")
+    params: list[tuple[str, str]] = [
+        ("h", clean_host),
+        ("p", str(int(port))),
+        ("fp", clean_fp),
+        ("c", clean_code),
+    ]
+    if display_name and display_name.strip():
+        params.append(("n", display_name.strip()))
+    if device_id and device_id.strip():
+        params.append(("d", device_id.strip()))
+    clean_pub = (public_host or "").strip()
+    if clean_pub and clean_pub != clean_host:
+        params.append(("ph", clean_pub))
+    return "wherevercode://pair-hand?" + urllib.parse.urlencode(params, quote_via=urllib.parse.quote)
+
+
+# --------------------------------------------------------------------------
+# 纯 Python 零依赖 QR Code 编码器（ISO/IEC 18004, Byte mode, EC Level L, v1-v14）
+# --------------------------------------------------------------------------
+
+# (version): (total_codewords, ec_cw_per_block, blocks_g1, data_cw_g1, blocks_g2, data_cw_g2)
+_QR_EC_L_TABLE: dict[int, tuple[int, int, int, int, int, int]] = {
+    1:  (26,   7, 1,  19, 0,  0),
+    2:  (44,  10, 1,  34, 0,  0),
+    3:  (70,  15, 1,  55, 0,  0),
+    4:  (100, 20, 1,  80, 0,  0),
+    5:  (134, 26, 1, 108, 0,  0),
+    6:  (172, 18, 2,  68, 0,  0),
+    7:  (196, 20, 2,  78, 0,  0),
+    8:  (242, 24, 2,  97, 0,  0),
+    9:  (292, 30, 2, 116, 0,  0),
+    10: (346, 18, 2,  68, 2, 69),
+    11: (404, 20, 4,  81, 0,  0),
+    12: (466, 24, 2,  92, 2, 93),
+    13: (532, 26, 4, 107, 0,  0),
+    14: (581, 30, 3, 115, 1, 116),
+}
+
+_QR_ALIGNMENT_CENTERS: dict[int, tuple[int, ...]] = {
+    1: (),
+    2: (6, 18),
+    3: (6, 22),
+    4: (6, 26),
+    5: (6, 30),
+    6: (6, 34),
+    7: (6, 22, 38),
+    8: (6, 24, 42),
+    9: (6, 26, 46),
+    10: (6, 28, 50),
+    11: (6, 30, 54),
+    12: (6, 32, 58),
+    13: (6, 34, 62),
+    14: (6, 26, 46, 66),
+}
+
+
+def _qr_gf_mul(a: int, b: int) -> int:
+    res = 0
+    while b:
+        if b & 1:
+            res ^= a
+        a <<= 1
+        if a & 0x100:
+            a ^= 0x11D
+        b >>= 1
+    return res
+
+
+def _qr_rs_generator(degree: int) -> list[int]:
+    poly = [1]
+    root = 1
+    for _ in range(degree):
+        nxt = [0] * (len(poly) + 1)
+        for i, coef in enumerate(poly):
+            nxt[i] ^= coef
+            nxt[i + 1] ^= _qr_gf_mul(coef, root)
+        poly = nxt
+        root = _qr_gf_mul(root, 2)
+    return poly
+
+
+def _qr_rs_encode(data: list[int], ec_len: int) -> list[int]:
+    gen = _qr_rs_generator(ec_len)
+    rem = list(data) + [0] * ec_len
+    for i in range(len(data)):
+        factor = rem[i]
+        if factor:
+            for j in range(1, len(gen)):
+                rem[i + j] ^= _qr_gf_mul(gen[j], factor)
+    return rem[len(data):]
+
+
+def _qr_bch_format(ec_bits: int, mask: int) -> int:
+    data = (ec_bits << 3) | mask
+    rem = data << 10
+    for i in range(4, -1, -1):
+        if rem & (1 << (i + 10)):
+            rem ^= 0x537 << i
+    return ((data << 10) | rem) ^ 0x5412
+
+
+def _qr_bch_version(version: int) -> int:
+    rem = version << 12
+    for i in range(5, -1, -1):
+        if rem & (1 << (i + 12)):
+            rem ^= 0x1F25 << i
+    return (version << 12) | rem
+
+
+def encode_qr_matrix(text: str) -> list[list[bool]]:
+    """Encode UTF-8 text into a standard QR Code boolean matrix (True = dark)."""
+    payload = text.encode("utf-8")
+    version = None
+    for v in range(1, 15):
+        _, _, b1, d1, b2, d2 = _QR_EC_L_TABLE[v]
+        data_cap_bits = (b1 * d1 + b2 * d2) * 8
+        count_bits = 8 if v < 10 else 16
+        if 4 + count_bits + len(payload) * 8 <= data_cap_bits:
+            version = v
+            break
+    if version is None:
+        raise ValueError("QR payload too long (exceeds version 14 EC-L capacity)")
+
+    _, ec_len, b1, d1, b2, d2 = _QR_EC_L_TABLE[version]
+    total_data_cw = b1 * d1 + b2 * d2
+    count_bits = 8 if version < 10 else 16
+
+    bits: list[int] = []
+
+    def _push_bits(val: int, length: int) -> None:
+        for shift in range(length - 1, -1, -1):
+            bits.append((val >> shift) & 1)
+
+    _push_bits(0b0100, 4)  # Byte mode
+    _push_bits(len(payload), count_bits)
+    for byte in payload:
+        _push_bits(byte, 8)
+    cap_bits = total_data_cw * 8
+    term = min(4, cap_bits - len(bits))
+    _push_bits(0, term)
+    while len(bits) % 8 != 0:
+        bits.append(0)
+    data_cw = [
+        sum(bits[i + k] << (7 - k) for k in range(8))
+        for i in range(0, len(bits), 8)
+    ]
+    pad_idx = 0
+    while len(data_cw) < total_data_cw:
+        data_cw.append(0xEC if pad_idx % 2 == 0 else 0x11)
+        pad_idx += 1
+
+    blocks_data: list[list[int]] = []
+    blocks_ec: list[list[int]] = []
+    pos = 0
+    for count, size in ((b1, d1), (b2, d2)):
+        for _ in range(count):
+            blk = data_cw[pos:pos + size]
+            pos += size
+            blocks_data.append(blk)
+            blocks_ec.append(_qr_rs_encode(blk, ec_len))
+
+    interleaved: list[int] = []
+    max_data_len = max(len(b) for b in blocks_data)
+    for i in range(max_data_len):
+        for blk in blocks_data:
+            if i < len(blk):
+                interleaved.append(blk[i])
+    for i in range(ec_len):
+        for ec in blocks_ec:
+            interleaved.append(ec[i])
+
+    size = 17 + 4 * version
+    modules: list[list[bool]] = [[False] * size for _ in range(size)]
+    is_func: list[list[bool]] = [[False] * size for _ in range(size)]
+
+    def _set_func(r: int, c: int, val: bool) -> None:
+        modules[r][c] = val
+        is_func[r][c] = True
+
+    def _draw_finder(top: int, left: int) -> None:
+        for dr in range(-1, 8):
+            for dc in range(-1, 8):
+                r, c = top + dr, left + dc
+                if 0 <= r < size and 0 <= c < size:
+                    in_outer = 0 <= dr <= 6 and 0 <= dc <= 6
+                    on_border = dr in (0, 6) or dc in (0, 6)
+                    in_center = 2 <= dr <= 4 and 2 <= dc <= 4
+                    _set_func(r, c, in_outer and (on_border or in_center))
+
+    _draw_finder(0, 0)
+    _draw_finder(0, size - 7)
+    _draw_finder(size - 7, 0)
+
+    for i in range(8, size - 8):
+        _set_func(6, i, i % 2 == 0)
+        _set_func(i, 6, i % 2 == 0)
+
+    centers = _QR_ALIGNMENT_CENTERS[version]
+    for r0 in centers:
+        for c0 in centers:
+            if is_func[r0][c0]:
+                continue
+            for dr in range(-2, 3):
+                for dc in range(-2, 3):
+                    _set_func(r0 + dr, c0 + dc, max(abs(dr), abs(dc)) != 1)
+
+    # Reserve format info & dark module
+    for i in range(9):
+        if i != 6:
+            _set_func(8, i, False)
+            _set_func(i, 8, False)
+    for i in range(8):
+        _set_func(8, size - 1 - i, False)
+        _set_func(size - 1 - i, 8, False)
+    _set_func(size - 8, 8, True)
+
+    if version >= 7:
+        vbits = _qr_bch_version(version)
+        for i in range(18):
+            bit = bool((vbits >> i) & 1)
+            a, b = size - 11 + (i % 3), i // 3
+            _set_func(a, b, bit)
+            _set_func(b, a, bit)
+
+    # Place data bits in zigzag
+    bit_stream: list[bool] = []
+    for cw in interleaved:
+        for shift in range(7, -1, -1):
+            bit_stream.append(bool((cw >> shift) & 1))
+
+    bit_idx = 0
+    upward = True
+    col = size - 1
+    while col > 0:
+        if col == 6:
+            col -= 1
+        rows = range(size - 1, -1, -1) if upward else range(size)
+        for r in rows:
+            for dc in (0, -1):
+                c = col + dc
+                if not is_func[r][c]:
+                    modules[r][c] = bit_stream[bit_idx] if bit_idx < len(bit_stream) else False
+                    bit_idx += 1
+        upward = not upward
+        col -= 2
+
+    def _mask_cond(mask_id: int, r: int, c: int) -> bool:
+        if mask_id == 0:
+            return (r + c) % 2 == 0
+        if mask_id == 1:
+            return r % 2 == 0
+        if mask_id == 2:
+            return c % 3 == 0
+        if mask_id == 3:
+            return (r + c) % 3 == 0
+        if mask_id == 4:
+            return (r // 2 + c // 3) % 2 == 0
+        if mask_id == 5:
+            return ((r * c) % 2 + (r * c) % 3) == 0
+        if mask_id == 6:
+            return (((r * c) % 2 + (r * c) % 3) % 2) == 0
+        return (((r + c) % 2 + (r * c) % 3) % 2) == 0
+
+    def _apply_format(mat: list[list[bool]], mask_id: int) -> None:
+        # EC Level L => format indicator 0b01
+        fmt = _qr_bch_format(0b01, mask_id)
+        for i in range(6):
+            mat[8][i] = bool((fmt >> i) & 1)
+        mat[8][7] = bool((fmt >> 6) & 1)
+        mat[8][8] = bool((fmt >> 7) & 1)
+        mat[7][8] = bool((fmt >> 8) & 1)
+        for i in range(9, 15):
+            mat[14 - i][8] = bool((fmt >> i) & 1)
+        for i in range(8):
+            mat[size - 1 - i][8] = bool((fmt >> i) & 1)
+        for i in range(8, 15):
+            mat[8][size - 15 + i] = bool((fmt >> i) & 1)
+        mat[size - 8][8] = True
+
+    def _penalty(mat: list[list[bool]]) -> int:
+        score = 0
+        for r in range(size):
+            run = 1
+            for c in range(1, size):
+                if mat[r][c] == mat[r][c - 1]:
+                    run += 1
+                    if run == 5:
+                        score += 3
+                    elif run > 5:
+                        score += 1
+                else:
+                    run = 1
+        for c in range(size):
+            run = 1
+            for r in range(1, size):
+                if mat[r][c] == mat[r - 1][c]:
+                    run += 1
+                    if run == 5:
+                        score += 3
+                    elif run > 5:
+                        score += 1
+                else:
+                    run = 1
+        for r in range(size - 1):
+            for c in range(size - 1):
+                v = mat[r][c]
+                if v == mat[r][c + 1] == mat[r + 1][c] == mat[r + 1][c + 1]:
+                    score += 3
+        dark = sum(1 for row in mat for cell in row if cell)
+        score += abs(dark * 20 - size * size * 10) // (size * size) * 10
+        return score
+
+    best_mat = None
+    best_score = None
+    for mask_id in range(8):
+        cand = [
+            [
+                (not modules[r][c]) if (not is_func[r][c] and _mask_cond(mask_id, r, c)) else modules[r][c]
+                for c in range(size)
+            ]
+            for r in range(size)
+        ]
+        _apply_format(cand, mask_id)
+        sc = _penalty(cand)
+        if best_score is None or sc < best_score:
+            best_score = sc
+            best_mat = cand
+    assert best_mat is not None
+    return best_mat
+
+
+def render_qr_terminal(text: str, quiet_zone: int = 2) -> str:
+    """Render QR code using compact Unicode half-blocks (dark-on-light for dark terminals)."""
+    matrix = encode_qr_matrix(text)
+    size = len(matrix)
+    padded_w = size + quiet_zone * 2
+    # Pad with white (False) quiet zone so mobile cameras scan reliably on any terminal theme
+    grid: list[list[bool]] = [[False] * padded_w for _ in range(quiet_zone)]
+    for row in matrix:
+        grid.append([False] * quiet_zone + list(row) + [False] * quiet_zone)
+    for _ in range(quiet_zone):
+        grid.append([False] * padded_w)
+    if len(grid) % 2 == 1:
+        grid.append([False] * padded_w)
+
+    lines: list[str] = []
+    # Invert visually (white = full block █, black = space) so standard dark terminals show crisp black modules on bright white background
+    for r in range(0, len(grid), 2):
+        top = grid[r]
+        bot = grid[r + 1]
+        chars = []
+        for c in range(padded_w):
+            t_white = not top[c]
+            b_white = not bot[c]
+            if t_white and b_white:
+                chars.append("\u2588")  # █
+            elif t_white and not b_white:
+                chars.append("\u2580")  # ▀
+            elif not t_white and b_white:
+                chars.append("\u2584")  # ▄
+            else:
+                chars.append(" ")
+        lines.append("".join(chars))
+    return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------
+# Hand 局域网发现（UDP 广播响应，零依赖）
+# --------------------------------------------------------------------------
+
+def is_hand_discovery_probe(data) -> bool:
+    if not isinstance(data, (bytes, bytearray)):
+        return False
+    return bytes(data).strip() == HAND_DISCOVERY_PROBE
+
+
+def build_hand_discovery_announcement(
+    device_id: str,
+    display_name: str,
+    host: str,
+    port: int,
+    fingerprint: str,
+    capabilities: list[str] | tuple[str, ...] = ("hand",),
+) -> dict:
+    return {
+        "type": "wherevercode-hand",
+        "version": 1,
+        "device_id": device_id,
+        "display_name": display_name,
+        "host": host,
+        "port": int(port),
+        "fingerprint": fingerprint.lower(),
+        "capabilities": list(capabilities),
+    }
+
+
+class HandDiscoveryResponder:
+    """UDP LAN discovery responder for HandServer (default UDP 48766)."""
+
+    def __init__(
+        self,
+        *,
+        device_id: str,
+        display_name: str,
+        hand_port: int,
+        fingerprint: str,
+        host: str = "0.0.0.0",
+        port: int = HAND_DISCOVERY_PORT,
+        advertise_host: str = "",
+        capabilities: tuple[str, ...] = ("hand",),
+    ):
+        self.device_id = device_id
+        self.display_name = display_name
+        self.hand_port = int(hand_port)
+        self.fingerprint = fingerprint.lower()
+        self.host = host
+        self.port = int(port)
+        self.advertise_host = (advertise_host or "").strip()
+        self.capabilities = capabilities
+        self._sock: socket.socket | None = None
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+
+    def announcement_for(self, peer_addr: tuple[str, int]) -> dict:
+        peer_ip = peer_addr[0] if peer_addr else ""
+        if self.advertise_host and self.advertise_host != "0.0.0.0":
+            ann_host = self.advertise_host
+        elif self.host and self.host != "0.0.0.0":
+            ann_host = self.host
+        else:
+            ann_host = detect_lan_ip(peer_ip)
+        return build_hand_discovery_announcement(
+            device_id=self.device_id,
+            display_name=self.display_name,
+            host=ann_host,
+            port=self.hand_port,
+            fingerprint=self.fingerprint,
+            capabilities=self.capabilities,
+        )
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if hasattr(socket, "SO_REUSEPORT"):
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            except OSError:
+                pass
+        sock.bind((self.host, self.port))
+        sock.settimeout(0.5)
+        self.port = sock.getsockname()[1]
+        self._sock = sock
+        self._thread = threading.Thread(
+            target=self._loop,
+            name="hand-lan-discovery",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        sock = self._sock
+        self._sock = None
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+        thread = self._thread
+        self._thread = None
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            sock = self._sock
+            if sock is None:
+                break
+            try:
+                data, peer_addr = sock.recvfrom(4096)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if not is_hand_discovery_probe(data):
+                continue
+            try:
+                ann = self.announcement_for(peer_addr)
+                payload = json.dumps(ann, ensure_ascii=False).encode("utf-8")
+                sock.sendto(payload, peer_addr)
+            except OSError:
+                continue
+
+
 class HandServer:
     def __init__(
         self,
@@ -1627,6 +2188,9 @@ class HandServer:
         self.process_attempts: dict[str, str] = {}
         # pids killed because their attempt was superseded (not a user stop).
         self.superseded_pids: set[int] = set()
+        self._pair_lock = threading.RLock()
+        self._pair_failures: dict[str, list[float]] = {}
+        self._pair_lockouts: dict[str, float] = {}
         self.turn_reporter: HandTurnReporter | None = turn_reporter
         self.discovery: AgentDiscoveryManager = (
             discovery_manager
@@ -1800,6 +2364,297 @@ class HandServer:
 
     # -- 配对 --------------------------------------------------------------
 
+    def _load_pair_code_data(self) -> dict:
+        data = self.state.load_json("pair_code.json", {})
+        return data if isinstance(data, dict) else {}
+
+    def _save_pair_code_data(self, data: dict) -> None:
+        self.state.save_json("pair_code.json", data)
+
+    def rotate_pair_code(self, ttl_seconds: int = PAIR_CODE_TTL_SECONDS) -> str:
+        """Generate a fresh 6-digit one-time pairing code and clear lockouts."""
+        code = f"{secrets.randbelow(10 ** PAIR_CODE_LENGTH):0{PAIR_CODE_LENGTH}d}"
+        now = time.time()
+        ttl = max(30, min(int(ttl_seconds), 3600))
+        data = {
+            "code": code,
+            "created_at": now,
+            "expires_at": now + ttl,
+            "consumed": False,
+            "revoked": False,
+        }
+        with self._pair_lock:
+            self._pair_failures.clear()
+            self._pair_lockouts.clear()
+            with self.state.lock:
+                self._save_pair_code_data(data)
+        self.state.audit({"event": "pair_code_rotated", "expires_at": int(data["expires_at"])})
+        return code
+
+    def revoke_pair_code(self) -> None:
+        now = time.time()
+        with self._pair_lock:
+            with self.state.lock:
+                data = self._load_pair_code_data()
+                data["revoked"] = True
+                data["revoked_at"] = now
+                self._save_pair_code_data(data)
+        self.state.audit({"event": "pair_code_revoked"})
+
+    def get_pair_code_info(self) -> dict:
+        now = time.time()
+        with self._pair_lock:
+            data = self._load_pair_code_data()
+            code = str(data.get("code", "")).strip()
+            expires_at = float(data.get("expires_at", 0) or 0)
+            consumed = bool(data.get("consumed", False))
+            revoked = bool(data.get("revoked", False))
+            valid = (
+                bool(re.fullmatch(r"[0-9]{6}", code))
+                and not consumed
+                and not revoked
+                and expires_at > now
+            )
+            return {
+                "valid": valid,
+                "code": code if valid else "",
+                "expires_at": expires_at,
+                "expires_in": max(0, int(expires_at - now)) if valid else 0,
+                "consumed": consumed,
+                "revoked": revoked,
+            }
+
+    def get_or_create_pair_code(self) -> str:
+        info = self.get_pair_code_info()
+        if info["valid"]:
+            return info["code"]
+        return self.rotate_pair_code()
+
+    def pairing_link(
+        self,
+        *,
+        host: str = "",
+        public_host: str = "",
+        rotate: bool = False,
+    ) -> dict:
+        code = self.rotate_pair_code() if rotate else self.get_or_create_pair_code()
+        info = self.get_pair_code_info()
+        resolved_host = (host or "").strip()
+        if not resolved_host or resolved_host == "0.0.0.0":
+            resolved_host = detect_lan_ip()
+        link = build_hand_pairing_link(
+            host=resolved_host,
+            port=self.port,
+            fingerprint=self.fingerprint(),
+            code=code,
+            display_name=self.display_name,
+            device_id=self.device_id,
+            public_host=public_host,
+        )
+        return {
+            "code": code,
+            "expires_in": info["expires_in"],
+            "expires_at": int(info["expires_at"]),
+            "host": resolved_host,
+            "port": self.port,
+            "public_host": (public_host or "").strip(),
+            "fingerprint": self.fingerprint(),
+            "device_id": self.device_id,
+            "display_name": self.display_name,
+            "pairing_link": link,
+        }
+
+    def check_pair_code(self, code: str, client_id: str) -> tuple[bool, str, str]:
+        now = time.time()
+        clean_code = (code or "").strip()
+        with self._pair_lock:
+            lock_until = self._pair_lockouts.get(client_id, 0.0)
+            if lock_until > now:
+                remaining = max(1, int(lock_until - now))
+                self.state.audit({"event": "pair_code_locked_attempt", "client": client_id})
+                return (
+                    False,
+                    ERR_PAIR_CODE_LOCKED,
+                    f"配对尝试次数过多，设备已被临时锁定（剩余锁定时间 {remaining} 秒）；请在目标机运行 hand_server.py pair-code --rotate 解锁",
+                )
+            with self.state.lock:
+                data = self._load_pair_code_data()
+                stored_code = str(data.get("code", "")).strip()
+                if not stored_code:
+                    self.state.audit({"event": "pair_code_not_found", "client": client_id})
+                    return (
+                        False,
+                        ERR_PAIR_CODE_EXPIRED,
+                        "目标机当前无有效配对码，请在目标机终端运行 hand_server.py pair-code --rotate 获取新码",
+                    )
+                if data.get("revoked"):
+                    self.state.audit({"event": "pair_code_rejected_revoked", "client": client_id})
+                    return (
+                        False,
+                        ERR_PAIR_CODE_EXPIRED,
+                        "配对码已被撤销，请在目标机运行 hand_server.py pair-code --rotate 重新生成",
+                    )
+                if data.get("consumed"):
+                    self.state.audit({"event": "pair_code_rejected_consumed", "client": client_id})
+                    return (
+                        False,
+                        ERR_PAIR_CODE_CONSUMED,
+                        "该配对码已被使用并作废（一次性配对码），请在目标机运行 hand_server.py pair-code --rotate 重新生成",
+                    )
+                expires_at = float(data.get("expires_at", 0) or 0)
+                if expires_at <= now:
+                    self.state.audit({"event": "pair_code_rejected_expired", "client": client_id})
+                    return (
+                        False,
+                        ERR_PAIR_CODE_EXPIRED,
+                        "配对码已过期（超过 5 分钟有效期），请在目标机运行 hand_server.py pair-code --rotate 获取新码",
+                    )
+                if hmac.compare_digest(stored_code, clean_code):
+                    data["consumed"] = True
+                    data["consumed_by"] = client_id
+                    data["consumed_at"] = now
+                    self._save_pair_code_data(data)
+                    self._pair_failures.pop(client_id, None)
+                    self._pair_lockouts.pop(client_id, None)
+                    self.state.audit({"event": "pair_code_consumed_success", "client": client_id})
+                    return True, "", ""
+
+            fails_list = [ts for ts in self._pair_failures.get(client_id, []) if now - ts < PAIR_CODE_LOCKOUT_SECONDS]
+            fails_list.append(now)
+            self._pair_failures[client_id] = fails_list
+            if len(fails_list) >= PAIR_CODE_MAX_FAILURES:
+                self._pair_lockouts[client_id] = now + PAIR_CODE_LOCKOUT_SECONDS
+                self.state.audit({"event": "pair_code_locked", "client": client_id, "fails": len(fails_list)})
+                return (
+                    False,
+                    ERR_PAIR_CODE_LOCKED,
+                    f"配对码连续输错 {len(fails_list)} 次，已锁定 15 分钟；请在目标机运行 hand_server.py pair-code --rotate 解锁并生成新码",
+                )
+            remaining_tries = PAIR_CODE_MAX_FAILURES - len(fails_list)
+            self.state.audit({"event": "pair_code_failed", "client": client_id, "remaining": remaining_tries})
+            return (
+                False,
+                ERR_PAIR_CODE_WRONG,
+                f"配对码不正确（还可重试 {remaining_tries} 次）。",
+            )
+
+    def _approve_client(self, device_id: str, public_key_b64: str) -> None:
+        with self.state.lock:
+            clients = self.state.load_json("paired_clients.json", {})
+            entry = clients.get(device_id)
+            if not isinstance(entry, dict):
+                entry = {
+                    "public_key_b64": public_key_b64,
+                    "added_at": int(time.time()),
+                }
+            entry["status"] = "APPROVED"
+            entry["approved_at"] = int(time.time())
+            clients[device_id] = entry
+            self.state.save_json("paired_clients.json", clients)
+
+    def _handle_pending_pairing(
+        self,
+        conn: socket.socket,
+        client_id: str,
+        client_pub: bytes,
+        client_pub_b64: str,
+        status: str,
+    ) -> None:
+        session_key = derive_session_key(self.private_key, self.public_key, client_pub)
+        try:
+            sealed = read_frame(conn, timeout=15.0)
+        except (ConnectionError, OSError):
+            return
+        except Exception:
+            return
+        try:
+            plaintext = open_sealed(session_key, sealed)
+            envelope = json.loads(plaintext.decode("utf-8"))
+        except Exception:
+            return
+        if not isinstance(envelope, dict):
+            return
+        if envelope.get("type") != "cross_device_pair_confirm" or envelope.get("version") != VERSION:
+            # 未批准客户端发送非配对确认帧：直接静默关闭连接，不执行、不回包。
+            return
+        if status == "REVOKED":
+            self._error(
+                conn,
+                session_key,
+                envelope,
+                1,
+                ERR_DEVICE_REVOKED,
+                "该设备配对已被撤销，请在目标机解除撤销后再配对。",
+            )
+            return
+        if status == "KEY_MISMATCH":
+            self._error(
+                conn,
+                session_key,
+                envelope,
+                1,
+                ERR_NOT_AUTHORIZED,
+                "设备公钥与历史配对记录不一致，请在目标机检查配对状态。",
+            )
+            return
+        code = str(envelope.get("code", "")).strip()
+        ok, err_code, reason = self.check_pair_code(code, client_id)
+        if ok:
+            self._approve_client(client_id, client_pub_b64)
+            self.state.audit({"event": "pair_approved", "client": client_id, "via": "pair_code"})
+            self._send(
+                conn,
+                session_key,
+                envelope,
+                "cross_device_pair_approved",
+                {"device_id": self.device_id},
+                1,
+            )
+        else:
+            self._error(conn, session_key, envelope, 1, err_code, reason)
+
+    def _handle_device_admin(
+        self,
+        conn: socket.socket,
+        session_key: bytes,
+        client_id: str,
+        envelope: dict,
+    ) -> None:
+        seq = int(envelope.get("seq", 1))
+        action = str(envelope.get("action", "")).strip()
+        if not envelope.get("confirmed"):
+            self._error(conn, session_key, envelope, seq + 1, ERR_COMMAND_NOT_ALLOWED, "管理操作缺少确认标志。")
+            return
+        if action == "rotate_pair_code":
+            new_code = self.rotate_pair_code()
+            self.state.audit({"event": "pair_code_rotated_remote", "by_client": client_id})
+            self._send(
+                conn,
+                session_key,
+                envelope,
+                "wherevercode_device_admin_reply",
+                {"rotated": True, "pair_code": new_code, "expires_in": PAIR_CODE_TTL_SECONDS},
+                seq + 1,
+            )
+            return
+        if action == "unpair":
+            with self.state.lock:
+                clients = self.state.load_json("paired_clients.json", {})
+                if client_id in clients and isinstance(clients[client_id], dict):
+                    clients[client_id]["status"] = "REVOKED"
+                    self.state.save_json("paired_clients.json", clients)
+            self.state.audit({"event": "client_unpaired", "client": client_id})
+            self._send(
+                conn,
+                session_key,
+                envelope,
+                "wherevercode_device_admin_reply",
+                {"unpaired": True},
+                seq + 1,
+            )
+            return
+        self._error(conn, session_key, envelope, seq + 1, ERR_COMMAND_NOT_ALLOWED, f"不支持的管理操作：{action}")
+
     def note_client_hello(self, device_id: str, public_key_b64: str) -> str:
         """记录来访设备；已 APPROVED 的保持，已 PENDING 的保持，
         新设备记为 PENDING。返回当前状态。"""
@@ -1888,12 +2743,15 @@ class HandServer:
             "public_key_b64": b64e(self.public_key),
             "agents": self.agents(),
             "provider_probes": self.provider_probes(),
+            "client_status": status,
         }
         write_frame(conn, json.dumps(reply, ensure_ascii=False).encode("utf-8"))
         self.state.audit({"event": "hello", "client": client_id, "status": status})
 
-        # 2. 密封调用：未配对（PENDING）一律拒绝，不读后续帧以外的任何内容。
+        # 2. 密封调用：未配对（PENDING）只接受密封配对确认帧（cross_device_pair_confirm），
+        #    验码通过即批准；除此以外一律拒绝，不执行。
         if status != "APPROVED":
+            self._handle_pending_pairing(conn, client_id, client_pub, client_pub_b64, status)
             return
         session_key = derive_session_key(self.private_key, self.public_key, client_pub)
         signing_key = derive_signing_key(session_key)
@@ -1918,6 +2776,10 @@ class HandServer:
                 conn, session_key, envelope, "cross_device_pair_approved",
                 {"device_id": self.device_id}, 1,
             )
+            return
+        if envelope.get("type") == "wherevercode_device_admin" \
+                and envelope.get("version") == VERSION:
+            self._handle_device_admin(conn, session_key, client_id, envelope)
             return
         self._dispatch(conn, session_key, signing_key, client_id, envelope)
 
@@ -3134,6 +3996,10 @@ def serve(
     allow_insecure_turn_report_http: bool = False,
     probe_interval: float = DEFAULT_PROBE_INTERVAL_SECONDS,
     acp_registry_path: str = "",
+    discovery_port: int | None = HAND_DISCOVERY_PORT,
+    advertise_host: str = "",
+    public_host: str = "",
+    show_pairing_qr: bool = True,
 ) -> None:
     hand = HandServer(
         state_dir,
@@ -3144,6 +4010,22 @@ def serve(
         acp_registry_path=acp_registry_path or None,
     )
     hand.discovery.start()
+    lan_responder: HandDiscoveryResponder | None = None
+    if discovery_port is not None:
+        try:
+            lan_responder = HandDiscoveryResponder(
+                device_id=hand.device_id,
+                display_name=hand.display_name,
+                hand_port=port,
+                fingerprint=hand.fingerprint(),
+                host="0.0.0.0" if host in ("", "0.0.0.0") else host,
+                port=discovery_port,
+                advertise_host=advertise_host,
+            )
+            lan_responder.start()
+        except OSError as exc:
+            lan_responder = None
+            hand.state.audit({"event": "lan_discovery_unavailable", "error": str(exc)[:200]})
     if platform_url and device_token:
         hand.turn_reporter = HandTurnReporter.from_endpoint(
             state_dir=hand.state.dir,
@@ -3163,6 +4045,8 @@ def serve(
             print(f"hand server listening on {host}:{port} device={device_id}", flush=True)
             print(f"fingerprint: {hand.fingerprint()}", flush=True)
             print(f"state dir: {hand.state.dir}", flush=True)
+            if lan_responder is not None:
+                print(f"lan discovery enabled: udp/{lan_responder.port}", flush=True)
             print(
                 f"agent discovery enabled: interval={probe_interval}s discovered={len(hand.agents())}",
                 flush=True,
@@ -3172,11 +4056,24 @@ def serve(
                     f"turn reporter enabled: interval={turn_heartbeat_interval}s",
                     flush=True,
                 )
+            if show_pairing_qr:
+                try:
+                    pair_info = hand.pairing_link(host=advertise_host or host, public_host=public_host)
+                    print(
+                        f"pairing code: {pair_info['code']} (expires in {pair_info['expires_in']}s)",
+                        flush=True,
+                    )
+                    print(f"pairing link: {pair_info['pairing_link']}", flush=True)
+                    print(render_qr_terminal(pair_info["pairing_link"]), flush=True)
+                except Exception as exc:
+                    print(f"pairing qr unavailable: {exc}", flush=True)
             try:
                 server.serve_forever()
             except KeyboardInterrupt:
                 pass
     finally:
+        if lan_responder is not None:
+            lan_responder.stop()
         if hand.turn_reporter is not None:
             hand.turn_reporter.stop()
         hand.discovery.stop()
@@ -3238,6 +4135,18 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("serve", help="启动 Hand 服务")
     sub.add_parser("fingerprint", help="打印服务端公钥指纹（SHA-256）")
+    pair_code_cmd = sub.add_parser("pair-code", help="查看或刷新 6 位一次性配对码及配对二维码/链接")
+    pair_code_cmd.add_argument("--rotate", action="store_true", help="强制刷新新的 6 位配对码并解除锁定")
+    pair_code_cmd.add_argument("--revoke", action="store_true", help="撤销当前配对码")
+    pair_code_cmd.add_argument("--advertise-host", default="", help="配对链接中对外通告的 IP/主机名")
+    pair_code_cmd.add_argument("--public-host", default="", help="可选公网直连地址")
+    pair_code_cmd.add_argument("--json", action="store_true", help="以 JSON 格式输出")
+    pair_qr_cmd = sub.add_parser("pair-qr", help="生成零摩擦配对二维码与配对链接")
+    pair_qr_cmd.add_argument("--rotate", action="store_true", help="强制刷新新的 6 位配对码")
+    pair_qr_cmd.add_argument("--advertise-host", default="", help="配对链接中对外通告的 IP/主机名")
+    pair_qr_cmd.add_argument("--public-host", default="", help="可选公网直连地址")
+    pair_qr_cmd.add_argument("--link-only", action="store_true", help="只输出配对链接（不打印二维码）")
+    pair_qr_cmd.add_argument("--json", action="store_true", help="以 JSON 格式输出")
     sub.add_parser("pair-list", help="列出已记录的客户端配对")
     approve = sub.add_parser("pair-approve", help="批准一个待配对的客户端")
     approve.add_argument("device_id")
@@ -3290,6 +4199,42 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "fingerprint":
         print(hand.fingerprint())
+        return 0
+    if args.command == "pair-code":
+        if args.revoke:
+            hand.revoke_pair_code()
+            print("已撤销当前配对码。")
+            return 0
+        info = hand.pairing_link(
+            host=args.advertise_host or args.host,
+            public_host=args.public_host,
+            rotate=args.rotate,
+        )
+        if args.json:
+            print(json.dumps(info, ensure_ascii=False, indent=2))
+            return 0
+        print(f"配对码: {info['code']}（有效期剩余 {info['expires_in']} 秒）")
+        print(f"指纹: {info['fingerprint']}")
+        print(f"配对链接: {info['pairing_link']}")
+        print(render_qr_terminal(info["pairing_link"]))
+        return 0
+    if args.command == "pair-qr":
+        info = hand.pairing_link(
+            host=args.advertise_host or args.host,
+            public_host=args.public_host,
+            rotate=args.rotate,
+        )
+        if args.json:
+            print(json.dumps(info, ensure_ascii=False, indent=2))
+            return 0
+        if args.link_only:
+            print(info["pairing_link"])
+            return 0
+        print(f"设备: {info['display_name']} ({info['device_id']})")
+        print(f"地址: {info['host']}:{info['port']}")
+        print(f"配对码: {info['code']}（有效期剩余 {info['expires_in']} 秒）")
+        print(f"配对链接: {info['pairing_link']}")
+        print(render_qr_terminal(info["pairing_link"]))
         return 0
     if args.command == "pair-list":
         clients = hand.state.load_json("paired_clients.json", {})

@@ -243,6 +243,8 @@ import wherevercode.agent.core.dispatch.McpDispatchRuntime
 import wherevercode.agent.core.team.loadPairingRecord
 import wherevercode.agent.core.team.resolveRemoteTargetFromRecords
 import wherevercode.agent.core.transport.DirectTransport
+import wherevercode.agent.core.transport.HandDiscovery
+import wherevercode.agent.core.transport.HandPairingPayload
 import wherevercode.agent.core.transport.HostCapabilities
 import wherevercode.agent.core.transport.PairConfirmResult
 import wherevercode.agent.core.transport.PairingClient
@@ -625,7 +627,14 @@ class MainActivity : AppCompatActivity() {
     private val pairingScanLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == RESULT_OK) {
             val text = result.data?.getStringExtra(PairingScanActivity.EXTRA_PAIRING_TEXT)
-            if (!text.isNullOrBlank()) redeemPairingText(text)
+            if (!text.isNullOrBlank()) {
+                val handPayload = HandPairingPayload.parse(text)
+                if (handPayload != null) {
+                    autoPairHandFromPayload(handPayload)
+                } else {
+                    redeemPairingText(text)
+                }
+            }
         }
     }
 
@@ -3255,11 +3264,25 @@ class MainActivity : AppCompatActivity() {
     private fun showAddRemoteDeviceDialog() {
         toast("正在发现局域网设备…")
         Thread {
-            val discovered = try {
-                runBlocking { lanTransport.discover(5000) }
+            // 并行执行零依赖 UDP 广播发现（UDP 48766）与 mDNS 发现，按 deviceId 合并去重。
+            var udpPeers: List<DiscoveredPeer> = emptyList()
+            val udpThread = Thread {
+                udpPeers = try {
+                    HandDiscovery.discover(2000)
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }.apply { start() }
+            val mdnsPeers = try {
+                runBlocking { lanTransport.discover(2500) }
             } catch (_: Exception) {
                 emptyList()
             }
+            try {
+                udpThread.join(2500)
+            } catch (_: InterruptedException) {
+            }
+            val discovered = HandDiscovery.mergePeers(udpPeers, mdnsPeers)
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 showAddDeviceSheet(discovered)
@@ -3267,24 +3290,26 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
-    /** 添加设备单：发现的设备（点一台进配对）+ 手输 IP + 去装 Hand。 */
+    /** 添加设备单：扫码配对 + 粘贴配对链接 + 附近发现的设备（点一台进配对）+ 手输 IP + 去装 Hand。 */
     private fun showAddDeviceSheet(discovered: List<DiscoveredPeer>) {
         val rows = mutableListOf<String>()
         val actions = mutableListOf<() -> Unit>()
+        rows += "扫码配对设备（推荐）"
+        actions += { launchHandPairingScan() }
+        rows += "粘贴设备配对链接…"
+        actions += { showHandPairingPasteDialog() }
         discovered.forEach { peer ->
             val caps = if (peer.capabilities.isNotEmpty()) {
                 " · ${peer.capabilities.size} 项能力"
             } else {
                 ""
             }
-            rows += "${peer.displayName}（${peer.deviceId}）$caps"
+            rows += "${peer.displayName}（${peer.host}:${peer.port}）$caps"
             actions += { requestPairing(peer) }
         }
         if (discovered.isEmpty()) {
-            rows += "局域网内没有发现 Hand 设备"
-            actions += {
-                toast("局域网内没有发现 Hand 设备：请确认目标设备与手机在同一 Wi-Fi、Hand 在运行；或用下面的“手输 IP 地址”。")
-            }
+            rows += "附近暂未发现 Hand 设备（点此重新扫描）"
+            actions += { showAddRemoteDeviceDialog() }
         }
         rows += "手输 IP 地址…"
         actions += { showManualRemoteDeviceForm() }
@@ -3297,6 +3322,136 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton("取消", null)
             .show()
+    }
+
+    /** 调起相机扫码识别设备配对二维码（也兼容平台配对二维码）。 */
+    private fun launchHandPairingScan() {
+        val intent = Intent(this, PairingScanActivity::class.java).apply {
+            putExtra(PairingScanActivity.EXTRA_HINT_TEXT, "将设备终端显示的配对二维码对准取景框")
+        }
+        pairingScanLauncher.launch(intent)
+    }
+
+    /** 粘贴设备配对链接（wherevercode://pair-hand?... 或 JSON），零填地址/端口/配对码自动配对。 */
+    private fun showHandPairingPasteDialog() {
+        val clipboard = getSystemService(android.content.ClipboardManager::class.java)
+        val clipText = clipboard?.primaryClip?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
+        val prefill = if (HandPairingPayload.parse(clipText) != null) clipText else ""
+        val input = EditText(this).apply {
+            hint = "粘贴配对链接（wherevercode://pair-hand?...）"
+            setText(prefill)
+            setSingleLine(false)
+        }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+            addView(input)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("粘贴设备配对链接")
+            .setMessage("粘贴 Hand 启动或运行 pair-qr 打印的配对链接，将自动核对指纹并完成配对，无需手动填 IP 或配对码。")
+            .setView(container)
+            .setPositiveButton("自动配对") { _, _ ->
+                val raw = input.text?.toString().orEmpty()
+                val payload = HandPairingPayload.parse(raw)
+                if (payload == null) {
+                    toast("配对链接无效：请确认以 wherevercode://pair-hand? 开头且包含有效指纹与 6 位配对码。")
+                } else {
+                    autoPairHandFromPayload(payload)
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    /**
+     * 零摩擦自动配对 Hand 设备（扫码 / 粘贴链接 / 深链共用）：
+     * 1. 连目标机拿 hello；2. 严格校验服务端公钥 SHA-256 与二维码/链接里的 fp 一致（防中间人）；
+     * 3. 自动发密封 cross_device_pair_confirm(code)；4. 批准后直接落盘保存设备。
+     */
+    private fun autoPairHandFromPayload(payload: HandPairingPayload) {
+        val label = payload.displayName.ifBlank { "${payload.host}:${payload.port}" }
+        toast("正在自动配对 $label…")
+        Thread {
+            try {
+                val identity = deviceIdentityStore.getOrCreate()
+                val probeHost = payload.publicHost.ifBlank { payload.host }
+                val fallbackHost = if (payload.publicHost.isNotBlank() && payload.publicHost != payload.host) payload.host else null
+                val probePeer = DiscoveredPeer(
+                    deviceId = payload.deviceId.ifBlank { "probe" },
+                    displayName = label,
+                    host = probeHost,
+                    port = payload.port,
+                    fingerprintSha256 = payload.fingerprintSha256,
+                    capabilities = listOf("hand"),
+                    fallbackHost = fallbackHost,
+                )
+                val hello = runBlocking {
+                    directTransport.fetchHelloUnverified(
+                        probePeer,
+                        identity.deviceId,
+                        identity.publicKey,
+                    )
+                }
+                if (hello.displayName.lowercase() == "agy") {
+                    runOnUiThread { toast("agy 是 Agent，不得登记为设备。请在 Agent 页面添加。") }
+                    return@Thread
+                }
+                val actualFp = MessageDigest.getInstance("SHA-256").digest(hello.publicKey)
+                    .joinToString("") { "%02x".format(it) }
+                if (!actualFp.equals(payload.fingerprintSha256, ignoreCase = true)) {
+                    runOnUiThread {
+                        toast("安全校验失败：远端设备公钥指纹与配对二维码不符，已拒绝连接。")
+                    }
+                    return@Thread
+                }
+                if (payload.deviceId.isNotBlank() && hello.deviceId != payload.deviceId) {
+                    runOnUiThread {
+                        toast("安全校验失败：远端设备 ID（${hello.deviceId}）与配对链接（${payload.deviceId}）不一致。")
+                    }
+                    return@Thread
+                }
+                val targetName = payload.displayName.ifBlank { hello.displayName }
+                val confirmPeer = DiscoveredPeer(
+                    deviceId = hello.deviceId,
+                    displayName = targetName,
+                    host = probeHost,
+                    port = payload.port,
+                    fingerprintSha256 = actualFp,
+                    capabilities = listOf("hand"),
+                    fallbackHost = fallbackHost,
+                )
+                val result = runBlocking {
+                    PairingClient.sendPairConfirm(
+                        confirmPeer,
+                        identity.deviceId,
+                        identity.privateKey,
+                        hello.publicKey,
+                        payload.code,
+                    )
+                }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    when (result) {
+                        PairConfirmResult.Approved -> {
+                            confirmRemoteDevice(
+                                targetName,
+                                payload.host,
+                                payload.port,
+                                hello,
+                                actualFp,
+                                payload.publicHost,
+                            )
+                        }
+                        is PairConfirmResult.Rejected -> toast("配对被拒绝：${result.reason}")
+                        is PairConfirmResult.Failed -> toast("自动配对失败：${result.reason}")
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread { toast("自动配对失败：${e.message}") }
+            }
+        }.start()
     }
 
     /** 路 2 / 路 3：去新设备上装 Hand（通用脚本在前、V5 一键安装在后）。 */
@@ -13759,11 +13914,18 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
-    /** 配对深链 wherevercode://pair?u=...&c=...：与频道深链并列处理。 */
+    /** 配对深链 wherevercode://pair?...（平台）与 wherevercode://pair-hand?...（Hand 设备）。 */
     private fun handlePairingDeepLink(intent: Intent?) {
         val data = intent?.data ?: return
         if (data.scheme == "wherevercode" && data.host == "pair") {
             redeemPairingText(data.toString())
+        } else if (data.scheme == "wherevercode" && data.host == "pair-hand") {
+            val payload = HandPairingPayload.parse(data.toString())
+            if (payload != null) {
+                autoPairHandFromPayload(payload)
+            } else {
+                toast("设备配对链接无效：请确认链接完整且未过期。")
+            }
         }
     }
 

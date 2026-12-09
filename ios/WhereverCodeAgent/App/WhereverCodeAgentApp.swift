@@ -43,6 +43,40 @@ struct WhereverCodeAgentApp: App {
                         } else {
                             appState.pairingNotice = "这不是有效的配对链接，请向管理员确认后重试。"
                         }
+                    } else if url.scheme == "wherevercode", url.host == "pair-hand" {
+                        if let payload = HandPairingPayload.parse(url.absoluteString) {
+                            Task {
+                                do {
+                                    let outcome = try await HandClient.shared.autoPair(payload: payload)
+                                    switch outcome.result {
+                                    case .approved:
+                                        let cleanName = payload.displayName.isEmpty ? outcome.hello.displayName : payload.displayName
+                                        let rec = AgentRecord(
+                                            agentId: outcome.hello.deviceId,
+                                            displayName: cleanName,
+                                            kind: .device,
+                                            access: .app,
+                                            baseUrl: "\(outcome.host):\(outcome.port)",
+                                            authRef: "device:\(outcome.hello.deviceId):public_key",
+                                            lastTestSummary: "已连接（扫码配对）",
+                                            memberConnectionState: "CONNECTED",
+                                            deviceId: outcome.hello.deviceId,
+                                            deviceFolder: outcome.hello.agents.first?.folder ?? ""
+                                        )
+                                        try? LocalData.shared.agents.saveAgent(rec)
+                                        appState.pairingNotice = "已成功添加并配对设备「\(cleanName)」。"
+                                    case .codeExpired(let r), .codeConsumed(let r), .codeWrong(let r), .clientLocked(let r), .revoked(let r), .failed(let r):
+                                        appState.pairingNotice = r
+                                    case .rejected(_, let r):
+                                        appState.pairingNotice = r
+                                    }
+                                } catch {
+                                    appState.pairingNotice = "自动配对失败：\(error.localizedDescription)"
+                                }
+                            }
+                        } else {
+                            appState.pairingNotice = "这不是有效的设备配对链接，请重新生成后重试。"
+                        }
                     }
                 }
                 .alert("配对连接", isPresented: Binding(
