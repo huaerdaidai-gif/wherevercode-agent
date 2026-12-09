@@ -23,7 +23,7 @@ HOST_DIR=${STATE_DIR_OVERRIDE:-$DEFAULT_DIR}
 PLIST="$HOME/Library/LaunchAgents/com.wherevercode.v5-hand.plist"
 if [ -z "$STATE_DIR_OVERRIDE" ] && [ -f "$PLIST" ] && command -v plutil >/dev/null 2>&1; then
   ACTUAL=$(plutil -extract ProgramArguments.1 raw -o - "$PLIST" 2>/dev/null || true)
-  case "$ACTUAL" in */hand_server.py) RELEASE_DIR=$(dirname "$ACTUAL"); case "$RELEASE_DIR" in */releases/*) HOST_DIR=$(dirname "$(dirname "$RELEASE_DIR")");; *) HOST_DIR="$RELEASE_DIR";; esac;; esac
+  case "$ACTUAL" in */hand_server.py) RELEASE_DIR=$(dirname "$ACTUAL"); case "$RELEASE_DIR" in */releases/*) HOST_DIR=$(dirname "$(dirname "$RELEASE_DIR")");; */current) HOST_DIR=$(dirname "$RELEASE_DIR");; *) HOST_DIR="$RELEASE_DIR";; esac;; esac
 fi
 [ -d "$HOST_DIR" ] || { echo "找不到 V5 Hand 配置。"; exit 0; }
 [ ! -L "$HOST_DIR" ] || { echo "设备状态目录是符号链接；为避免删除其他目录，已停止卸载。" >&2; exit 2; }

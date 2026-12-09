@@ -73,7 +73,7 @@ HOST_DIR=$(CDPATH= cd "$HOST_DIR" && pwd -P)
 MARKER="$HOST_DIR/.wherevercode-v5-hand-state"
 if [ -f "$MARKER" ]; then
   [ "$(cat "$MARKER")" = 'WhereverCode V5 Hand state v1' ] || { echo "设备状态目录标记无效。" >&2; exit 2; }
-elif [ -f "$HOST_DIR/server_key.json" ] || [ -z "$(find "$HOST_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+elif [ -f "$HOST_DIR/server_key.json" ] || [ -f "$HOST_DIR/pair_code" ] || [ -d "$HOST_DIR/releases" ] || [ -z "$(find "$HOST_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
   printf '%s\n' 'WhereverCode V5 Hand state v1' > "$MARKER"; chmod 600 "$MARKER"
 else
   echo "指定目录不是空目录或已安装的 V5 Hand 目录；为避免覆盖其他文件，安装已停止。" >&2; exit 2
