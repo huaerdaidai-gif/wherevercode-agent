@@ -7,7 +7,7 @@ import java.security.MessageDigest
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
-    id("org.jetbrains.kotlin.kapt")
+    id("com.google.devtools.ksp")
     id("com.chaquo.python")
 }
 
@@ -17,18 +17,18 @@ plugins {
 // 注意：不能写 java.io.ByteArrayOutputStream / java.time.Instant——
 // Kotlin DSL 脚本里 `java` 会被 Project.java 扩展遮住，必须用 import。
 val commitSha: String = try {
-    val gitOut = ByteArrayOutputStream()
-    exec {
+    providers.exec {
         commandLine("git", "rev-parse", "HEAD")
-        standardOutput = gitOut
         isIgnoreExitValue = true
-    }
-    gitOut.toString(Charsets.UTF_8).trim()
-        .takeIf { it.matches(Regex("[0-9a-f]{40}")) } ?: "unknown"
+    }.standardOutput.asText.orNull?.trim()
+        ?.takeIf { it.matches(Regex("[0-9a-f]{40}")) } ?: "unknown"
 } catch (_: Exception) {
     "unknown"
 }
-val buildTimeUtc: String = Instant.now().toString()
+val buildTimeUtc: String = providers.gradleProperty("ciBuildTimeUtc")
+    .orElse(providers.environmentVariable("CI_BUILD_TIME_UTC"))
+    .orNull?.trim()?.takeIf { it.isNotEmpty() }
+    ?: Instant.now().toString()
 fun releaseConfigValue(property: String, environment: String): String =
     providers.gradleProperty(property).orElse(providers.environmentVariable(environment)).getOrElse("")
 fun buildConfigString(value: String): String =
@@ -191,6 +191,11 @@ android {
     }
 }
 
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
+    jvmArgs("-Xmx1536m", "-XX:+TieredCompilation", "-XX:TieredStopAtLevel=1")
+}
+
 chaquopy {
     defaultConfig {
         version = "3.11"
@@ -224,7 +229,7 @@ dependencies {
     // 之前没引这个包，CI 编译曾因此报 Unresolved reference）。
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.5.1")
     implementation("androidx.room:room-runtime:2.6.1")
-    kapt("androidx.room:room-compiler:2.6.1")
+    ksp("androidx.room:room-compiler:2.6.1")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     // V5 一键安装（SSH 一键装 Hand）：mwiede JSch 0.2.21（JSch 0.1.55 的
     // 维护分支，支持 curve25519/chacha20/rsa-sha2；POM 无运行时依赖、
