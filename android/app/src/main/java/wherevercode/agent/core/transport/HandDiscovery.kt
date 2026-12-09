@@ -63,11 +63,31 @@ object HandDiscovery {
                 if (!iface.isUp || iface.isLoopback) continue
                 for (addr in iface.interfaceAddresses) {
                     addr.broadcast?.let { out += it }
+                    val ip = addr.address?.address
+                    if (ip != null && ip.size == 4) {
+                        subnetBroadcast(ip, addr.networkPrefixLength)?.let { out += it }
+                    }
                 }
             }
         }
         runCatching { out += InetAddress.getByName("255.255.255.255") }
         return out.toList()
+    }
+
+    private fun subnetBroadcast(ip: ByteArray, prefixLength: Short): InetAddress? {
+        if (prefixLength < 0 || prefixLength > 32) return null
+        val mask = ByteArray(4)
+        var remaining = prefixLength
+        for (i in 0 until 4) {
+            mask[i] = when {
+                remaining >= 8 -> 0xff.toByte()
+                remaining <= 0 -> 0
+                else -> (0xff shl (8 - remaining)).toByte()
+            }
+            remaining = (remaining - 8).coerceAtLeast(0)
+        }
+        val broadcast = ByteArray(4) { i -> (ip[i].toInt() or (mask[i].toInt().inv() and 0xff)).toByte() }
+        return runCatching { InetAddress.getByAddress(broadcast) }.getOrNull()
     }
 
     /** 合并 UDP 与 mDNS 发现结果，按 deviceId 去重（前者优先）。 */
