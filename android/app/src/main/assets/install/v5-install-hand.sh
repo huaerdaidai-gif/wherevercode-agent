@@ -14,7 +14,7 @@
 #   健康检查（端口接通 + 指纹可读）、保留一版回滚、幂等更新。
 #
 # 用法：
-#   sh v5-install-hand.sh --version <版本> [--state-dir DIR]
+ #   sh v5-install-hand.sh [--version <版本>] [--state-dir DIR]
 #       [--port 18743] [--device-id ID] [--display-name NAME]
 #       [--bundle-dir DIR] [--base-url URL] [--checksum SHA256]
 #
@@ -24,7 +24,7 @@
 set -eu
 umask 077
 
-VERSION=""
+VERSION="1.5.6"
 STATE_DIR_OVERRIDE=""
 PORT="18743"
 DEVICE_ID=""
