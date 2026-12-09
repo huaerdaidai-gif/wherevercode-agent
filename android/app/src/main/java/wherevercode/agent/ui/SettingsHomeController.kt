@@ -44,6 +44,14 @@ class SettingsHomeController(
     private val addressText = UiKit.text(context, "", 14f, R.color.text_primary)
     private val addressState = UiKit.text(context, "", 14f, R.color.text_primary)
 
+    /** 自由度与控制页同一存储（console_prefs / freedom_level，默认 3 标准）。 */
+    private val consolePrefs = context.getSharedPreferences("console_prefs", Context.MODE_PRIVATE)
+    private var freedomLevel: Int = consolePrefs.getInt("freedom_level", ConsoleSnapshot.DEFAULT_LEVEL)
+        .coerceIn(ConsoleSnapshot.MIN_LEVEL, ConsoleSnapshot.MAX_LEVEL)
+    private val freedomNote = UiKit.text(context, "", 12f, R.color.text_secondary)
+    private val freedomChips: List<TextView> = (ConsoleSnapshot.MIN_LEVEL..ConsoleSnapshot.MAX_LEVEL)
+        .map { level -> freedomChip(level) }
+
     private sealed interface Dest {
         data class Section(val section: SettingsSections.Section) : Dest
         data class Screen(val entryId: String) : Dest
@@ -118,6 +126,25 @@ class SettingsHomeController(
         card.addView(UiKit.text(context, "本地优先 · 无需强制登录即可使用本地对话与项目工作区", 12f, R.color.text_secondary))
         root.addView(card)
 
+        // 自由度（设置页第一组，原在控制页页头，2026-12-09 挪来）：
+        // 档位只改变控制页呈现与引导，不删除功能，也不自动授予执行权限。
+        root.addView(
+            UiKit.text(context, "自由度", 12f, R.color.text_secondary, bold = true).apply {
+                setPadding(0, dp(14), 0, dp(6))
+            },
+        )
+        val freedomCard = UiKit.vertical(context).apply {
+            setBackgroundResource(R.drawable.bg_card)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        val freedomRow = UiKit.horizontal(context)
+        freedomChips.forEach { freedomRow.addView(it) }
+        freedomCard.addView(freedomRow)
+        freedomNote.setPadding(0, dp(8), 0, 0)
+        freedomCard.addView(freedomNote)
+        root.addView(freedomCard)
+        refreshFreedomChips()
+
         groups.forEach { group ->
             group.title?.let { title ->
                 root.addView(
@@ -153,11 +180,51 @@ class SettingsHomeController(
 
     /** 每次进首页时刷新平台状态文案（现取，不缓存）。 */
     fun render() {
+        freedomLevel = consolePrefs.getInt("freedom_level", ConsoleSnapshot.DEFAULT_LEVEL)
+            .coerceIn(ConsoleSnapshot.MIN_LEVEL, ConsoleSnapshot.MAX_LEVEL)
+        refreshFreedomChips()
         userNameText.text = profileName()
         val address = platformAddress()
         addressText.text = "平台地址　" + address.ifBlank { "未配置" }
         addressState.text = "地址状态　" + if (address.isBlank()) "未配置" else "已配置"
         statusText.text = platformStatus()
+    }
+
+    private fun freedomChip(level: Int): TextView =
+        UiKit.text(
+            context,
+            "$level ${ConsoleSnapshot.levelName(level)}",
+            12f,
+            R.color.text_primary,
+            bold = true,
+        ).apply {
+            setBackgroundResource(R.drawable.bg_chip)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setOnClickListener {
+                freedomLevel = level
+                consolePrefs.edit().putInt("freedom_level", level).apply()
+                refreshFreedomChips()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { rightMargin = dp(6) }
+        }
+
+    private fun refreshFreedomChips() {
+        freedomChips.forEachIndexed { index, chip ->
+            val level = index + ConsoleSnapshot.MIN_LEVEL
+            chip.setBackgroundResource(
+                if (level == freedomLevel) R.drawable.bg_chip_accent else R.drawable.bg_chip,
+            )
+        }
+        freedomNote.text = when (freedomLevel) {
+            1 -> "只看总览、待审批与产物"
+            2 -> "加上任务列表"
+            4 -> "加上执行日志"
+            5 -> "执行日志称 Matrix 实时事件流并自动刷新"
+            else -> "加上设备与 Agent"
+        }
     }
 
     private fun rowView(row: Row): LinearLayout {
