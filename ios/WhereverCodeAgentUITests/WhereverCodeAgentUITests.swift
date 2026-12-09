@@ -267,7 +267,7 @@ final class WhereverCodeAgentUITests: XCTestCase {
                 default: cardName = destination
                 }
                 let card = app.buttons["control.card.\(cardName)"].firstMatch
-                if !card.waitForExistence(timeout: 3) { app.swipeUp() }
+                for _ in 0..<3 { if card.exists && card.isHittable { break }; app.swipeUp() }
                 if card.waitForExistence(timeout: 5) {
                     card.tap()
                     return
