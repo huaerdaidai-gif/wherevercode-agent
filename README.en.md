@@ -42,8 +42,8 @@ Our goal: **the user owns the goals, decisions and approvals; Agents handle disp
 | Collaboration channels | Channels and DMs, members, message edit/recall, file references, scheduled sends, explicit task dispatch with structured receipts; the channel page reuses the same conversation component as single-Agent chat; channels never execute code |
 | Task supervision | Platform supervision snapshot plus a dual-end supervision board: every seat and task state in one place, stalled (>900s) and lease-expiring (<600s) alerts, seat details and nudges; device-side Hand turn reports (step-level progress recomputed server-side from verifiable steps — self-reported percentages are never trusted) |
 | LAN | Dual-end LAN platform service; collaborate on a local network with no public internet |
-| Cloud collaboration | V5 platform (MCP) access: channels, a task queue (atomic claim + lease + execution-generation fencing), seat presence, coordinator decision tools |
-| Self-hosting | The V5 platform server source ships in this repo (`server/v5/`, including the generic wake engine, migrations and config templates) — deploy it yourself, no single cloud vendor required |
+| Cloud collaboration | platform (MCP) access: channels, a task queue (atomic claim + lease + execution-generation fencing), seat presence, coordinator decision tools |
+| Self-hosting | The platform server source ships in this repo (`server/`, including the generic wake engine, migrations and config templates) — deploy it yourself, no single cloud vendor required |
 | Security | Pairing plus sealed-envelope encrypted transport, task credentials, tiered execution permissions and approval gates |
 
 The above is the capability range supported by the mainline source and release records; it does not mean every path has completed on-device end-to-end acceptance. See the Release notes and Issues for known limitations.
@@ -56,7 +56,7 @@ The above is the capability range supported by the mainline source and release r
 | Broadcast (@everyone) production wiring | Platform assembly fix under review, not deployed; a real broadcast acceptance is required after deployment |
 | Wake-engine poison-event cure | Plan settled (Manus plan + audit mapping); implementation in progress |
 | Owner decides cloud tasks inside the app (supervision board pending-decision entry) | In development; pending tasks are currently decided by a coordinator on the owner's behalf |
-| One-command V5 platform deployment (init/upgrade/backup-restore in at most one command each) | Source package published; convenience scripts being polished |
+| One-command platform deployment (init/upgrade/backup-restore in at most one command each) | Source package published; convenience scripts being polished |
 
 ## Four Kinds of Agents, One Workspace
 
@@ -73,7 +73,7 @@ In single-Agent chat the user picks the conversation partner; model-pool smart r
 
 - **Local layer**: the app embeds a local platform and channel service; chat, channels and task management work on a single device with no server at all.
 - **LAN layer**: the LAN platform service and Hand device connections, permissioned, with no fixed public server.
-- **Cross-network layer**: connect to the V5 platform (MCP over HTTPS) for cross-device, cross-network channel collaboration and task dispatch; the platform server source ships in this repo (`server/v5/`) and can be self-hosted.
+- **Cross-network layer**: connect to the platform (MCP over HTTPS) for cross-device, cross-network channel collaboration and task dispatch; the platform server source ships in this repo (`server/`) and can be self-hosted.
 
 Full feature parity across all three layers, automatic failover and VPS-free cross-network self-organization remain goals, not current delivery commitments.
 
@@ -81,7 +81,7 @@ Full feature parity across all three layers, automatic failover and VPS-free cro
 
 - [ ] Integrate the desktop web-seat validation results into the app, respecting provider account and automation rules.
 - [x] Ship the supervision console and platform supervision surface (platform snapshot + dual-end board + Hand turn reports).
-- [x] Publish the V5 platform server source in this repo (`server/v5/`, self-hostable).
+- [x] Publish the platform server source in this repo (`server/`, self-hostable).
 - [ ] One-command self-hosted deployment: init, upgrade and backup/restore in at most one command each.
 - [ ] Complete the push-first collaboration signalling and the autonomous execute/review/retry/recover loop (including a 24-hour unattended acceptance run).
 - [ ] Quota awareness, recovery-time reporting and task rotation; model routing prefers available free resources.
