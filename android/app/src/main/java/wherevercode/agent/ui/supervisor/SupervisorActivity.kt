@@ -14,6 +14,7 @@ import wherevercode.agent.core.agent.PlatformConnectionStore
 import wherevercode.agent.core.platform.LocalPlatform
 
 const val EXTRA_SUPERVISION_TASK_ID = "wherevercode.agent.extra.SUPERVISION_TASK_ID"
+const val EXTRA_SUPERVISION_PENDING_APPROVALS = "wherevercode.agent.extra.SUPERVISION_PENDING_APPROVALS"
 
 /**
  * 席位监督看板宿主（控制页「监督」卡进入）。
@@ -65,7 +66,7 @@ class SupervisorActivity : ComponentActivity() {
             MaterialTheme {
                 SupervisorRoot(
                     provider = provider,
-                    onOpenTasks = { openMainActivity(entryId = "nav_pending_approval") },
+                    onOpenTasks = { openMainActivity(pendingApprovals = true) },
                     onOpenTask = { taskId -> openMainActivity(taskId = taskId) },
                 )
             }
@@ -73,12 +74,13 @@ class SupervisorActivity : ComponentActivity() {
         setContentView(composeView)
     }
 
-    private fun openMainActivity(entryId: String? = null, taskId: String? = null) {
+    private fun openMainActivity(entryId: String? = null, taskId: String? = null, pendingApprovals: Boolean = false) {
         val intent = Intent(this, MainActivity::class.java).addFlags(
             Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP,
         )
         entryId?.let { intent.putExtra(EXTRA_FLAGSHIP_ENTRY, it) }
         taskId?.let { intent.putExtra(EXTRA_SUPERVISION_TASK_ID, it) }
+        if (pendingApprovals) intent.putExtra(EXTRA_SUPERVISION_PENDING_APPROVALS, true)
         startActivity(intent)
         finish()
     }
