@@ -16,6 +16,8 @@
 
 </div>
 
+![席位监督](docs/images/supervision.png)
+
 ## 下载与快速开始
 
 [All releases](https://github.com/huaerdaidai-gif/wherevercode-agent/releases) · [最新 Release](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/latest)
