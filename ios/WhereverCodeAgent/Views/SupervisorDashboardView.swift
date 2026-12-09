@@ -700,6 +700,20 @@ public struct SupervisorDashboardView: View {
                     }
                 }
                 if !viewModel.pendingDecisions.isEmpty && (viewModel.filter == .all || viewModel.filter == .waiting) {
+                    Section {
+                        Button {
+                            onNavigateRoute("approvals")
+                        } label: {
+                            HStack {
+                                Text("前往任务中心待审批区")
+                                Spacer()
+                                Text("\(viewModel.pendingDecisions.count) 项")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    } header: {
+                        Text("待审批提醒")
+                    }
                     Section("待决任务（\(viewModel.pendingDecisions.count)）") {
                         ForEach(viewModel.pendingDecisions) { task in
                             NavigationLink {
@@ -730,7 +744,8 @@ public struct SupervisorDashboardView: View {
                     } label: {
                         SupervisorSeatCardView(
                             seat: seat,
-                            liveActivity: viewModel.seatLiveActivity[seat.id]
+                            liveActivity: viewModel.seatLiveActivity[seat.id],
+                            onOpenTask: { taskID in onNavigateRoute("taskdetail:\(taskID)") }
                         )
                     }
                     .listRowSeparator(.hidden)
