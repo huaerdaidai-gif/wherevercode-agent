@@ -89,6 +89,8 @@ public final class SupervisorDashboardViewModel: ObservableObject {
     private var reconnectTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     private var pendingRefresh = false
+    private var rateLimitAttempt = 0
+    private var rateLimitRetryTask: Task<Void, Never>?
 
     public init(
         provider: SupervisorDataProvider,
@@ -228,6 +230,8 @@ public final class SupervisorDashboardViewModel: ObservableObject {
         reconnectTask = nil
         refreshTask?.cancel()
         refreshTask = nil
+        rateLimitRetryTask?.cancel()
+        rateLimitRetryTask = nil
         pendingRefresh = false
     }
 
@@ -389,15 +393,43 @@ public final class SupervisorDashboardViewModel: ObservableObject {
                     self.snapshot = loaded
                     self.sourceMode = loaded.sourceMode
                     self.errorText = nil
+                    self.rateLimitAttempt = 0
                 } catch is CancellationError {
                     return
                 } catch {
+                    if self.isRateLimited(error) {
+                        self.scheduleRateLimitRetry()
+                        self.isLoading = false
+                        break
+                    }
                     self.errorText = error.localizedDescription
                     self.snapshot = nil
                     self.sourceMode = .platform
                 }
                 self.isLoading = false
             } while self.pendingRefresh && self.visible && !Task.isCancelled
+        }
+    private func isRateLimited(_ error: Error) -> Bool {
+        let message: String
+        if let mcp = error as? McpError {
+            message = mcp.message
+        } else {
+            message = error.localizedDescription
+        }
+        let lower = message.lowercased()
+        return lower.contains("429") || lower.contains("rate_limited") || lower.contains("too many requests")
+    }
+
+    private func scheduleRateLimitRetry() {
+        guard visible else { return }
+        rateLimitRetryTask?.cancel()
+        let delays: [UInt64] = [2, 4, 8, 15, 30]
+        let delay = delays[min(rateLimitAttempt, delays.count - 1)]
+        rateLimitAttempt += 1
+        rateLimitRetryTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
+            guard let self, self.visible, !Task.isCancelled else { return }
+            self.requestRefresh(showLoading: false)
         }
     }
 }
