@@ -1,13 +1,13 @@
-# iOS — WhereverCode Agent CI (speed phase 4: DerivedData incremental cache + mtime restore + actool/simctl deconfliction + UnitTests-only scheme + 25 pure-logic SPM tests)
+# iOS — WhereverCode Agent CI (speed phase 4: DerivedData incremental cache + file/dir mtime restore + actool/simctl deconfliction + UnitTests-only scheme + 28 pure-logic SPM tests)
 #
 # Line 1 (Daily Gate — push/PR):
 #   - Always triggers without top-level `paths:` so required checks never stall pending.
 #   - `changes`: detects iOS-relevant diffs on ubuntu-latest.
 #   - `contract-checks`: runs Python 70-screen & E2E wiring verification on ubuntu-latest (no macOS minutes).
-#   - `spm-tests`: runs 25 pure-logic Swift test files via `swift test` on macOS without booting a simulator.
-#   - `gate-run`: DerivedData incremental cache (with sha256 mtime restore), UnitTests-only scheme (skips UITests),
+#   - `spm-tests`: runs 28 pure-logic Swift test files via `swift test` on macOS without booting a simulator.
+#   - `gate-run`: DerivedData incremental cache (with sha256 file+dir mtime restore), UnitTests-only scheme (skips UITests),
 #     slimmed Xcode build-for-testing (dwarf, no index store, no asset symbols/loc strings/app intents metadata)
-#     with actool-safe background simulator boot, then runs only the 12 UIKit/Keychain/AppState test files (21 suites).
+#     with strict actool-safe background simulator boot, then runs only the 9 UIKit/Keychain/AppState test files (18 suites).
 #   - `gate` ("iOS Gate (Build & Unit Tests)"): summary job for branch protection.
 #   - Target runtime: 4-6 min (20-min hard cap preserved; macOS runner queue excluded; phase-4 verified).
 #
@@ -110,7 +110,7 @@ jobs:
             ios-spm-test-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
             ios-spm-test-${{ runner.os }}-
 
-      - name: Run pure-logic swift test (25 test files, no simulator)
+      - name: Run pure-logic swift test (28 test files, no simulator)
         run: |
           set -o pipefail
           t0=$(date +%s)
@@ -186,13 +186,26 @@ jobs:
           import hashlib, json, os
 
           manifest_path = ".build/derived/.source-mtimes.json"
+          assets_car = ".build/derived/Build/Products/Debug-iphonesimulator/WhereverCodeAgent.app/Assets.car"
           if not os.path.exists(manifest_path):
+              open("/tmp/assets-cached.txt", "w").write("0\n")
               print("::notice::DerivedData cache state: COLD (no mtime manifest)")
               raise SystemExit(0)
 
-          manifest = json.load(open(manifest_path, "r", encoding="utf-8"))
-          restored = 0
-          changed = 0
+          raw = json.load(open(manifest_path, "r", encoding="utf-8"))
+          if "files" in raw and isinstance(raw["files"], dict):
+              file_manifest = raw["files"]
+              dir_manifest = raw.get("dirs", {})
+          else:
+              file_manifest = raw
+              dir_manifest = {}
+
+          restored_files = 0
+          changed_files = 0
+          restored_dirs = 0
+          changed_assets = 0
+          file_hashes = {}
+
           for root, dirs, files in os.walk("ios"):
               dirs[:] = [d for d in dirs if d not in (".build", ".swiftpm", "xcuserdata")]
               for fn in files:
@@ -200,14 +213,55 @@ jobs:
                   if not os.path.isfile(p):
                       continue
                   h = hashlib.sha256(open(p, "rb").read()).hexdigest()
-                  entry = manifest.get(p)
+                  file_hashes[p] = h
+                  entry = file_manifest.get(p)
                   if entry and entry[0] == h:
                       mtime_ns = int(entry[1])
                       os.utime(p, ns=(mtime_ns, mtime_ns))
-                      restored += 1
+                      restored_files += 1
                   else:
-                      changed += 1
-          print(f"::notice::DerivedData cache state: WARM (restored_mtimes={restored}, changed_files={changed})")
+                      changed_files += 1
+                      if ".xcassets" in p:
+                          changed_assets += 1
+
+          # Restore directory mtimes bottom-up so Xcode treats unchanged .xcassets
+          # folders as up-to-date and skips CompileAssetCatalogVariant (actool).
+          dir_hashes = {}
+          for root, dirs, files in os.walk("ios", topdown=False):
+              dirs[:] = [d for d in dirs if d not in (".build", ".swiftpm", "xcuserdata")]
+              if any(seg in (".build", ".swiftpm", "xcuserdata") for seg in root.split(os.sep)):
+                  continue
+              items = []
+              for fn in sorted(files):
+                  p = os.path.join(root, fn)
+                  if p in file_hashes:
+                      items.append(f"f:{fn}:{file_hashes[p]}")
+              for dn in sorted(dirs):
+                  p = os.path.join(root, dn)
+                  if p in dir_hashes:
+                      items.append(f"d:{dn}:{dir_hashes[p]}")
+              dh = hashlib.sha256("\n".join(items).encode("utf-8")).hexdigest()
+              dir_hashes[root] = dh
+              entry = dir_manifest.get(root)
+              if entry and entry[0] == dh:
+                  mtime_ns = int(entry[1])
+                  os.utime(root, ns=(mtime_ns, mtime_ns))
+                  restored_dirs += 1
+              elif ".xcassets" in root:
+                  changed_assets += 1
+
+          assets_dir = "ios/WhereverCodeAgent/Resources/Assets.xcassets"
+          assets_cached = (
+              os.path.isfile(assets_car)
+              and changed_assets == 0
+              and assets_dir in dir_manifest
+          )
+          open("/tmp/assets-cached.txt", "w").write("1\n" if assets_cached else "0\n")
+          print(
+              f"::notice::DerivedData cache state: WARM "
+              f"(restored_files={restored_files}, restored_dirs={restored_dirs}, "
+              f"changed_files={changed_files}, assets_cached={assets_cached})"
+          )
           PYEOF
 
       - name: Build for unit testing & actool-safe background simulator pre-boot
@@ -218,22 +272,42 @@ jobs:
           rm -f /tmp/xcode-build.log /tmp/sim-udid.txt /tmp/sim-preboot.log
           touch /tmp/xcode-build.log
           NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 3)"
-          echo "Runner CPUs: $NCPU"
+          ASSETS_CACHED="$(cat /tmp/assets-cached.txt 2>/dev/null || echo 0)"
+          ASSETS_CAR=".build/derived/Build/Products/Debug-iphonesimulator/WhereverCodeAgent.app/Assets.car"
+          echo "Runner CPUs: $NCPU, assets_cached=$ASSETS_CACHED"
 
-          # Wait for actool (CompileAssetCatalogVariant) to stay clear of CoreSimulatorService
-          # before booting the simulator in the background. On macos-15 runners, running
-          # `simctl boot` concurrently with cold `actool` caused 182-287s stalls.
+          # Strictly avoid running `simctl` while `actool`/`ibtoold` is active:
+          # on macos-15 runners, concurrent `actool` + `simctl boot` deadlocks
+          # CoreSimulatorService (causing 200s actool stalls and wedged tests).
           (
             waited=0
-            while [ "$waited" -lt 90 ]; do
-              if ! pgrep -x actool >/dev/null 2>&1 && ! pgrep -x ibtoold >/dev/null 2>&1; then
-                if grep -qE 'CompileAssetCatalogVariant|SwiftCompile|SwiftDriver|Ld |BUILD SUCCEEDED|TEST BUILD SUCCEEDED' /tmp/xcode-build.log 2>/dev/null; then
+            if [ "$ASSETS_CACHED" = "1" ]; then
+              # Warm cache with unchanged Assets.xcassets: wait briefly for build
+              # graph startup and confirm actool is not running before booting.
+              sleep 8
+              waited=8
+              while [ "$waited" -lt 120 ]; do
+                if ! pgrep -x actool >/dev/null 2>&1 && ! pgrep -x ibtoold >/dev/null 2>&1; then
                   break
                 fi
-              fi
-              sleep 3
-              waited=$((waited + 3))
-            done
+                sleep 3
+                waited=$((waited + 3))
+              done
+            else
+              # Cold build or changed Assets.xcassets: wait until Assets.car is
+              # produced (or build finishes) AND actool/ibtoold have exited.
+              sleep 10
+              waited=10
+              while [ "$waited" -lt 180 ]; do
+                if [ -f "$ASSETS_CAR" ] || grep -qE 'TEST BUILD SUCCEEDED|TEST BUILD FAILED' /tmp/xcode-build.log 2>/dev/null; then
+                  if ! pgrep -x actool >/dev/null 2>&1 && ! pgrep -x ibtoold >/dev/null 2>&1; then
+                    break
+                  fi
+                fi
+                sleep 3
+                waited=$((waited + 3))
+              done
+            fi
             t_sim=$(date +%s)
             UDID="$(xcrun simctl list devices available -j | python3 -c "
           import json, sys
@@ -245,7 +319,7 @@ jobs:
           ")"
             echo "$UDID" > /tmp/sim-udid.txt
             if [ -n "$UDID" ]; then
-              echo "Selected simulator $UDID after ${waited}s wait (pick=$(( $(date +%s) - t_sim ))s); starting headless boot..."
+              echo "Selected simulator $UDID after ${waited}s wait (assets_cached=$ASSETS_CACHED, pick=$(( $(date +%s) - t_sim ))s); starting headless boot..."
               xcrun simctl boot "$UDID" || true
             else
               echo "ERROR: No available iPhone simulator on this runner."
@@ -327,22 +401,37 @@ jobs:
             exit "$build_rc"
           fi
 
-          # Save source sha256 -> mtime manifest for next incremental build cache hit
+          # Save source file + directory sha256 -> mtime manifest for next incremental build cache hit
           python3 - << 'PYEOF'
           import hashlib, json, os
-          manifest = {}
-          for root, dirs, files in os.walk("ios"):
+          file_manifest = {}
+          dir_manifest = {}
+          file_hashes = {}
+          dir_hashes = {}
+          for root, dirs, files in os.walk("ios", topdown=False):
               dirs[:] = [d for d in dirs if d not in (".build", ".swiftpm", "xcuserdata")]
-              for fn in files:
+              if any(seg in (".build", ".swiftpm", "xcuserdata") for seg in root.split(os.sep)):
+                  continue
+              items = []
+              for fn in sorted(files):
                   p = os.path.join(root, fn)
                   if not os.path.isfile(p):
                       continue
                   st = os.stat(p)
                   h = hashlib.sha256(open(p, "rb").read()).hexdigest()
-                  manifest[p] = [h, st.st_mtime_ns]
+                  file_hashes[p] = h
+                  file_manifest[p] = [h, st.st_mtime_ns]
+                  items.append(f"f:{fn}:{h}")
+              for dn in sorted(dirs):
+                  p = os.path.join(root, dn)
+                  if p in dir_hashes:
+                      items.append(f"d:{dn}:{dir_hashes[p]}")
+              dh = hashlib.sha256("\n".join(items).encode("utf-8")).hexdigest()
+              dir_hashes[root] = dh
+              dir_manifest[root] = [dh, os.stat(root).st_mtime_ns]
           os.makedirs(".build/derived", exist_ok=True)
           with open(".build/derived/.source-mtimes.json", "w", encoding="utf-8") as f:
-              json.dump(manifest, f)
+              json.dump({"files": file_manifest, "dirs": dir_manifest}, f)
           PYEOF
           rm -rf .build/derived/Logs .build/derived/Index.noindex
           DERIVED_SIZE="$(du -sh .build/derived 2>/dev/null | awk '{print $1}' || echo unknown)"
@@ -400,8 +489,10 @@ jobs:
             return 124
           }
           reset_simulator() {
-            echo "Resetting simulator $UDID (shutdown + erase + boot)..."
-            xcrun simctl shutdown "$UDID" || true
+            echo "Resetting simulator $UDID (shutdown + restart CoreSimulatorService + erase + boot)..."
+            xcrun simctl shutdown all || true
+            killall -9 com.apple.CoreSimulator.CoreSimulatorService 2>/dev/null || true
+            sleep 2
             xcrun simctl erase "$UDID" || true
             xcrun simctl boot "$UDID" || true
             wait_simulator_booted 30 || true
@@ -456,11 +547,11 @@ jobs:
           fi
           echo "::notice::Simulator ready in $(( $(date +%s) - t_boot ))s"
           xcrun simctl list devices available | grep "$UDID" || true
-          # Only run the 12 simulator-dependent test files (21 XCTestCase classes);
-          # the other 25 pure-logic test files run in parallel via `swift test` in `spm-tests`.
+          # Only run the 9 simulator-dependent test files (18 XCTestCase classes);
+          # the other 28 pure-logic test files run in parallel via `swift test` in `spm-tests`.
           run_unit_tests() {
             rm -rf .build/TestResults.xcresult
-            run_with_idle_cap 240 420 xcodebuild test-without-building \
+            run_with_idle_cap 120 300 xcodebuild test-without-building \
               -project ios/WhereverCodeAgent.xcodeproj \
               -scheme WhereverCodeAgentUnitTests \
               -configuration Debug \
@@ -474,9 +565,6 @@ jobs:
               -default-test-execution-time-allowance 60 \
               -maximum-test-execution-time-allowance 120 \
               -resultBundlePath .build/TestResults.xcresult \
-              -only-testing:WhereverCodeAgentTests/ChannelParsingTests \
-              -only-testing:WhereverCodeAgentTests/CloudflareTests \
-              -only-testing:WhereverCodeAgentTests/DeviceCodeLoginTests \
               -only-testing:WhereverCodeAgentTests/FlagshipRoutesParityTests \
               -only-testing:WhereverCodeAgentTests/HandClientTests \
               -only-testing:WhereverCodeAgentTests/ModelDecoupleTests \

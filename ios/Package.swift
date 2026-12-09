@@ -36,9 +36,6 @@ let package = Package(
             dependencies: ["WhereverCodeAgent"],
             path: "WhereverCodeAgentTests",
             exclude: [
-                "ChannelParsingTests.swift",
-                "CloudflareTests.swift",
-                "DeviceCodeLoginTests.swift",
                 "FlagshipRoutesParityTests.swift",
                 "HandClientTests.swift",
                 "ModelDecoupleTests.swift",
