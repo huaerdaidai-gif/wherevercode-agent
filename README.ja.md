@@ -18,7 +18,7 @@
 
 [All releases](https://github.com/huaerdaidai-gif/wherevercode-agent/releases) · [最新 Release](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/latest)
 
-現在のバージョン：**Build 255（v0.5.8、早期開発版）**。Android は APK、iOS は未署名 IPA を提供します。Sideloadly や AltStore などでご自身で署名してサイドロードし、Apple の制限に従ってください。
+現在のバージョン：**Build 259（、早期開発版）**。Android は APK、iOS は未署名 IPA を提供します。Sideloadly や AltStore などでご自身で署名してサイドロードし、Apple の制限に従ってください。
 
 1. App をインストールし、「コントロール」で必要なモデルまたは Agent を設定します。
 2. タスクを実行するコンピュータや対応端末で、App が提供する Hand インストールコマンドを貼り付けてデバイス側コンポーネントを起動し、ペアリングと承認を完了します。CLI Agent は事前にインストールとログインが必要です。
@@ -32,7 +32,7 @@
 
 目標は：**ユーザーが目標・意思決定・承認を担い、Agent が割り当て・実行・報告・納品を担うこと。** 特定ベンダーや恒久的な役割には固定されません。コードとワークスペースは、ユーザーが管理するデバイスに優先的に保持されます。クラウド AI を呼び出す際、承認したコンテキストは当該サービスによって処理されます。
 
-## 現在の能力（メインライン Build 255）
+## 現在の能力（メインライン Build 259）
 
 | モジュール | 状態 |
 | --- | --- |
