@@ -26,7 +26,7 @@ class ToolsListTrimTests(unittest.TestCase):
 
     def test_worker_gets_curated_catalog(self):
         names = self.listed(["agent"])
-        self.assertEqual(len(names), 54)
+        self.assertEqual(len(names), 58)
         self.assertIn("claim_task", names)
         self.assertIn("submit_result", names)
         self.assertNotIn("agent_channel_create", names)
@@ -130,14 +130,14 @@ class ToolsListTrimTests(unittest.TestCase):
 
     def test_empty_allowlist_config_falls_back_to_default(self):
         # P1-1 规格修订 §4 空值约定：未设置、空串、仅空白/逗号，一律回退
-        # 内置 54 项默认基线（含 get_work_context），绝不出现空白名单把 Worker 全部锁死。
+        # 内置 58 项默认基线（含 get_work_context 和号池管理工具），绝不出现空白名单把 Worker 全部锁死。
         default = frozenset(vp._DEFAULT_WORKER_TOOL_NAMES)
-        self.assertEqual(len(default), 54)
+        self.assertEqual(len(default), 58)
         self.assertEqual(vp._worker_tool_names(), default)
         for value in ("", " ", " , , ", ",,,"):
             with mock.patch.dict(os.environ, {"V5_WORKER_TOOLS": value}):
                 self.assertEqual(vp._worker_tool_names(), default)
-                self.assertEqual(len(self.listed(["agent"])), 54)
+                self.assertEqual(len(self.listed(["agent"])), 58)
 
     def test_unknown_tool_names_in_config_are_ignored(self):
         # P1-1 规格修订 §4：配置了不存在的工具名，不得导致服务崩溃，

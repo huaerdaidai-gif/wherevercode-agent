@@ -2307,6 +2307,46 @@ class Store:
         except ValueError as exc:
             raise V5Error(str(exc), 400, "invalid_seat_pool_member") from exc
 
+    def list_seat_pools(self):
+        """List all seat-pool groups; labels are user-supplied only."""
+        return {"groups": seat_pool.list_groups(self)}
+
+    def _resolve_pool_group(self, pool_id=None, pool_label=None):
+        if isinstance(pool_label, str) and pool_label.strip():
+            try:
+                return seat_pool.find_group_by_label(self, pool_label.strip())
+            except ValueError as exc:
+                raise V5Error(str(exc), 400, "invalid_pool_label") from exc
+        if isinstance(pool_id, str) and pool_id.strip():
+            try:
+                return seat_pool.get_group(self, pool_id.strip())
+            except ValueError as exc:
+                raise V5Error(str(exc), 400, "invalid_pool_id") from exc
+        raise V5Error("号池组编号或标签不能为空", 400, "invalid_pool_reference")
+
+    def list_pool_members(self, pool_id=None, pool_label=None, task_type=None,
+                          eligible_only=False):
+        group = self._resolve_pool_group(pool_id, pool_label)
+        members = seat_pool.list_members(
+            self, group["pool_id"], task_type=task_type, eligible_only=eligible_only)
+        return {"group": group, "members": members}
+
+    def set_pool_member_enabled(self, member_id, enabled):
+        if not isinstance(member_id, str) or not member_id.strip():
+            raise V5Error("席位成员编号不能为空", 400, "invalid_member_id")
+        try:
+            return seat_pool.set_member_enabled(self, member_id.strip(), enabled)
+        except ValueError as exc:
+            raise V5Error(str(exc), 400, "invalid_pool_member_state") from exc
+
+    def delete_pool_member(self, member_id):
+        if not isinstance(member_id, str) or not member_id.strip():
+            raise V5Error("席位成员编号不能为空", 400, "invalid_member_id")
+        try:
+            return seat_pool.delete_member(self, member_id.strip())
+        except ValueError as exc:
+            raise V5Error(str(exc), 400, "invalid_pool_member_state") from exc
+
     def record_pool_outcome(self, task, success, used_units=1, error=None,
                             cooldown_seconds=300):
         """Write quota after completion/failure and return the next seat."""
@@ -11287,6 +11327,29 @@ AGENT_TOOL_DEFS = [
                           "description": "可承接的任务类型：work 或 review"},
          "quota_limit": _integer("席位额度上限（可选，默认 100）")},
         ["pool_label"])},
+    {"name": "list_seat_pools",
+     "description": "列出全部号池组。组名、标签和服务标签都只是用户自填文本；"
+                    "接口不接收或展示令牌、密钥、端点或网络地址。",
+     "inputSchema": _schema({})},
+    {"name": "list_pool_members",
+     "description": "按号池组编号或标签列出成员席位，可按任务类型和可用额度过滤。",
+     "inputSchema": _schema({
+         "pool_id": _string("号池组编号（与组标签二选一）", 120),
+         "pool_label": _string("号池组标签（与组编号二选一）", 120),
+         "task_type": _string("任务类型：work 或 review（可选）", 20),
+         "eligible_only": _boolean("是否只返回额度充足、可承接任务的席位")},
+        [])},
+    {"name": "set_pool_member_enabled",
+     "description": "启用或停用号池成员席位。停用席位不会被新任务选中；记录保留在台账中。",
+     "inputSchema": _schema({
+         "member_id": _string("席位成员编号", 120),
+         "enabled": _boolean("true 启用，false 停用")},
+        ["member_id", "enabled"])},
+    {"name": "delete_pool_member",
+     "description": "从号池组删除成员席位。删除会保留额度事件审计记录，但移除成员台账行。",
+     "inputSchema": _schema({
+         "member_id": _string("席位成员编号", 120)},
+        ["member_id"])},
     {"name": "submit_device_turn_report",
      "description": "设备（Hand）上报本机各 Agent 的轮次状态。report 为设计 2.3 的"
                     "单 Agent 报告，或设计 2.4 的设备汇总（信封必须带 report_id 与"
@@ -12599,6 +12662,8 @@ _WORKER_GITHUB_WRITE_TOOLS = (
 )
 _WORKER_SEAT_TOOLS = (
     "agent_channel_seat_register", "seat_get_active_instance",
+    "list_seat_pools", "list_pool_members", "set_pool_member_enabled",
+    "delete_pool_member",
 )
 _DEFAULT_WORKER_TOOL_NAMES = (
     _WORKER_CORE_TOOLS + _WORKER_GITHUB_READ_TOOLS
@@ -13104,6 +13169,17 @@ class MCPService:
                 a.get("pool_label"), agent_id, alias=a.get("alias") or "",
                 provider=a.get("provider") or "", capabilities=capabilities,
                 quota_limit=a.get("quota_limit") or 100)
+        if name == "list_seat_pools":
+            return s.list_seat_pools()
+        if name == "list_pool_members":
+            return s.list_pool_members(
+                pool_id=a.get("pool_id"), pool_label=a.get("pool_label"),
+                task_type=a.get("task_type"),
+                eligible_only=bool(a.get("eligible_only", False)))
+        if name == "set_pool_member_enabled":
+            return s.set_pool_member_enabled(a.get("member_id"), a.get("enabled"))
+        if name == "delete_pool_member":
+            return s.delete_pool_member(a.get("member_id"))
         if name == "submit_device_turn_report":
             return s.submit_device_turn_report(agent_id, a.get("report"))
         if name == "submit_result":
