@@ -3290,7 +3290,7 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
-    /** 添加设备单：扫码配对 + 粘贴配对链接 + 附近发现的设备（点一台进配对）+ 手输 IP + 去装 Hand。 */
+    /** 添加设备单：扫码配对 + 粘贴配对链接 + 附近发现/重新扫描 + 手动连接 + 安装 Hand。 */
     private fun showAddDeviceSheet(discovered: List<DiscoveredPeer>) {
         val rows = mutableListOf<String>()
         val actions = mutableListOf<() -> Unit>()
@@ -3311,9 +3311,9 @@ class MainActivity : AppCompatActivity() {
             rows += "附近暂未发现 Hand 设备（点此重新扫描）"
             actions += { showAddRemoteDeviceDialog() }
         }
-        rows += "手输 IP 地址…"
+        rows += "手动连接（主机/地址）…"
         actions += { showManualRemoteDeviceForm() }
-        rows += "在新设备上安装 Hand…"
+        rows += "在新设备上安装 Hand"
         actions += { startDeviceInstall() }
         AlertDialog.Builder(this)
             .setTitle("添加设备")
