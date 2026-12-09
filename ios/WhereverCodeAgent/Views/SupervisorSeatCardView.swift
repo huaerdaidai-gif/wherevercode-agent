@@ -27,12 +27,19 @@ public extension SupervisorSeatState {
 public struct SupervisorSeatCardView: View {
     public let seat: SupervisorSeat
     public let liveActivity: SupervisionLiveFeedItem?
+    private let onOpenTask: (String) -> Void
     private let now: Date
 
-    public init(seat: SupervisorSeat, liveActivity: SupervisionLiveFeedItem? = nil, now: Date = Date()) {
+    public init(
+        seat: SupervisorSeat,
+        liveActivity: SupervisionLiveFeedItem? = nil,
+        now: Date = Date(),
+        onOpenTask: @escaping (String) -> Void = { _ in }
+    ) {
         self.seat = seat
         self.liveActivity = liveActivity
         self.now = now
+        self.onOpenTask = onOpenTask
     }
 
     public var body: some View {
@@ -150,9 +157,22 @@ public struct SupervisorSeatCardView: View {
     @ViewBuilder
     private func taskBlock(_ task: SupervisorCurrentTask) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(task.title.isEmpty ? "未命名任务" : task.title)
-                .font(.system(size: 13))
-                .lineLimit(1)
+            Button {
+                onOpenTask(task.id)
+            } label: {
+                HStack {
+                    Text(task.title.isEmpty ? "未命名任务" : task.title)
+                        .font(.system(size: 13))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Image(systemName: "arrow.up.right")
+                        .font(.caption2.weight(.semibold))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("打开任务详情：\(task.title.isEmpty ? "未命名任务" : task.title)")
 
             if let percent = seat.verifiedProgressPercent,
                let done = seat.stepsDone,

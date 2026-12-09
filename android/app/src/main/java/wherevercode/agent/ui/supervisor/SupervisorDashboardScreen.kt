@@ -168,6 +168,7 @@ private val ChipBorder = Color(0xFFE0DDD9)
 fun SupervisorRoot(
     provider: SupervisorDataProvider,
     onOpenTasks: () -> Unit,
+    onOpenTask: (String) -> Unit = {},
 ) {
     var state by remember { mutableStateOf(SupervisorUiState(isLoading = true)) }
     var selectedId by remember { mutableStateOf<String?>(null) }
@@ -226,7 +227,7 @@ fun SupervisorRoot(
                 provider = provider,
                 now = now,
                 onBack = { selectedId = null },
-                onOpenTasks = onOpenTasks,
+                onOpenTask = onOpenTask,
                 onDecisionApplied = { refresh() },
                 onRefresh = { refresh() },
             )
@@ -238,7 +239,8 @@ fun SupervisorRoot(
                 now = now,
                 onSeatClick = { selectedId = it.id },
                 onDecisionTaskClick = { selectedDecisionTask = it },
-                onOpenTasks = onOpenTasks,
+                onOpenApprovals = onOpenTasks,
+                onOpenTask = onOpenTask,
             )
         }
     }
@@ -251,7 +253,8 @@ fun SupervisorDashboardScreen(
     now: Double = System.currentTimeMillis() / 1000.0,
     onSeatClick: (SupervisorSeat) -> Unit = {},
     onDecisionTaskClick: (SupervisorDecisionTask) -> Unit = {},
-    onOpenTasks: () -> Unit = {},
+    onOpenApprovals: () -> Unit = {},
+    onOpenTask: (String) -> Unit = {},
 ) {
     var filter by remember { mutableStateOf(SupervisorFilter.ALL) }
     val showPendingDecisions = state.pendingDecisions.isNotEmpty() &&
@@ -293,13 +296,6 @@ fun SupervisorDashboardScreen(
 
         Spacer(Modifier.height(12.dp))
 
-        if (state.pendingDecisions.isNotEmpty()) {
-            Button(onClick = onOpenTasks, modifier = Modifier.fillMaxWidth()) {
-                Text("有 ${state.pendingDecisions.size} 条待审批，去任务中心处理")
-            }
-            Spacer(Modifier.height(10.dp))
-        }
-
         if (state.errorText == null && !state.isLoading || state.seats.isNotEmpty() || state.pendingDecisions.isNotEmpty()) {
             SupervisorSummaryView(
                 summary = state.summary,
@@ -307,6 +303,12 @@ fun SupervisorDashboardScreen(
                 onSelectFilter = { filter = it },
             )
             Spacer(Modifier.height(10.dp))
+            if (state.pendingDecisions.isNotEmpty()) {
+                OutlinedButton(onClick = onOpenApprovals, modifier = Modifier.fillMaxWidth()) {
+                    Text("前往任务中心待审批区（${state.pendingDecisions.size}）")
+                }
+                Spacer(Modifier.height(8.dp))
+            }
             FilterRow(filter = filter, onSelect = { filter = it })
             Spacer(Modifier.height(10.dp))
             SupervisionLiveFeedCard(
@@ -357,6 +359,7 @@ fun SupervisorDashboardScreen(
                                 liveActivity = state.seatLiveActivity[seat.id],
                                 now = now,
                                 onClick = { onSeatClick(seat) },
+                                onOpenTask = onOpenTask,
                             )
                         }
                     }
@@ -677,6 +680,7 @@ private fun SupervisorSeatCard(
     liveActivity: SupervisionLiveFeedItem? = null,
     now: Double,
     onClick: () -> Unit = {},
+    onOpenTask: (String) -> Unit = {},
 ) {
     val state = seat.displayState(now)
     Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
@@ -788,7 +792,9 @@ private fun SupervisorSeatCard(
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                     )
                 } else {
-                    Text(task.title.ifBlank { "未命名任务" }, fontSize = 13.sp, maxLines = 1)
+                    TextButton(onClick = { onOpenTask(task.id) }) {
+                        Text(task.title.ifBlank { "未命名任务" }, fontSize = 13.sp, maxLines = 1)
+                    }
                     val percent = seat.verifiedProgressPercent
                     val done = seat.stepsDone ?: task.stepsDone
                     val total = seat.stepsTotal ?: task.stepsTotal
@@ -880,7 +886,7 @@ fun SupervisorSeatDetailScreen(
     provider: SupervisorDataProvider,
     now: Double,
     onBack: () -> Unit,
-    onOpenTasks: () -> Unit,
+    onOpenTask: (String) -> Unit,
     onDecisionApplied: () -> Unit = {},
     onRefresh: () -> Unit = {},
 ) {
@@ -1042,7 +1048,7 @@ fun SupervisorSeatDetailScreen(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(onClick = onOpenTasks, modifier = Modifier.weight(1f)) { Text("查看任务") }
+                OutlinedButton(onClick = { onOpenTask(currentTask.id) }, modifier = Modifier.weight(1f)) { Text("查看任务") }
                 Button(
                     onClick = {
                         nudging = true

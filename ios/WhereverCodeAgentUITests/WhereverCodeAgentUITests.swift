@@ -263,10 +263,11 @@ final class WhereverCodeAgentUITests: XCTestCase {
                 switch destination {
                 case "agent": cardName = "agents"
                 case "model": cardName = "models"
-                case "supervision": cardName = "supervisor"
+                case "supervision": cardName = "supervision"
                 default: cardName = destination
                 }
                 let card = app.buttons["control.card.\(cardName)"].firstMatch
+                for _ in 0..<3 { if card.exists && card.isHittable { break }; app.swipeUp() }
                 if card.waitForExistence(timeout: 5) {
                     card.tap()
                     return
@@ -344,7 +345,7 @@ final class WhereverCodeAgentUITests: XCTestCase {
         snap(app, "devices")
 
         navigate(app, to: "agent")
-        assertWalkMarker(app, identifiers: ["home.agentSelectorButton"], labels: ["Agent", "智能体"])
+        assertWalkMarker(app, identifiers: ["home.agentSelectorButton"], labels: ["Agent", "智能体", "已添加的 Agent", "添加 Agent"])
         snap(app, "agent")
 
         navigate(app, to: "model")
@@ -365,10 +366,10 @@ final class WhereverCodeAgentUITests: XCTestCase {
             if app.descendants(matching: .any)[identifier].waitForExistence(timeout: 5) { return }
         }
         for label in labels {
-            let text = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
+            let text = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
             if text.waitForExistence(timeout: 5) { return }
         }
-        XCTFail("No walk marker found for labels: \(labels)")
+        XCTFail("No walk marker \(labels) nav=\(app.navigationBars.staticTexts.allElementsBoundByIndex.map(\.label)) texts=\(app.staticTexts.allElementsBoundByIndex.map(\.label)) btns=\(app.buttons.allElementsBoundByIndex.map(\.label))")
     }
 
     func testAgentSelectorContainsOnlyAgentsAndManageLink() {

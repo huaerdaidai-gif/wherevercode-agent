@@ -1386,6 +1386,8 @@ class MainActivity : AppCompatActivity() {
         // 70 屏旗舰导航深链（双端组装第一轮）：FlagshipActivity 经 extra 指定
         // 要打开的既有入口；等首帧后再分发，保证各屏控制器已绑定完成。
         window.decorView.post { handleFlagshipEntryIntent(intent) }
+        window.decorView.post { handleSupervisionTaskDetailIntent(intent) }
+        window.decorView.post { handleSupervisionPendingApprovalsIntent(intent) }
         window.decorView.post { handleChannelDeepLink(intent) }
         window.decorView.post { handlePairingDeepLink(intent) }
         // V5 按主流改（maintainer 2026-11-11）：“+”菜单附件选择器与相机权限。
@@ -6167,6 +6169,8 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         window.decorView.post { handleFlagshipEntryIntent(intent) }
+        window.decorView.post { handleSupervisionTaskDetailIntent(intent) }
+        window.decorView.post { handleSupervisionPendingApprovalsIntent(intent) }
         window.decorView.post { handleChannelDeepLink(intent) }
         window.decorView.post { handlePairingDeepLink(intent) }
     }
@@ -6177,6 +6181,26 @@ class MainActivity : AppCompatActivity() {
         ) ?: return
         intent.removeExtra(wherevercode.agent.ui.flagship.EXTRA_FLAGSHIP_ENTRY)
         openRegistryEntry(entryId)
+    }
+
+    private fun handleSupervisionTaskDetailIntent(intent: Intent?) {
+        val taskId = intent?.getStringExtra(
+            wherevercode.agent.ui.supervisor.EXTRA_SUPERVISION_TASK_ID,
+        )?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        intent.removeExtra(wherevercode.agent.ui.supervisor.EXTRA_SUPERVISION_TASK_ID)
+        showEntry(DrawerController.ID_TASKS)
+        PlatformTasksDialog(this, supervisionPlatformTasksTransport()).showTask(taskId)
+    }
+
+    private fun handleSupervisionPendingApprovalsIntent(intent: Intent?) {
+        val shouldOpen = intent?.getBooleanExtra(
+            wherevercode.agent.ui.supervisor.EXTRA_SUPERVISION_PENDING_APPROVALS,
+            false,
+        ) ?: false
+        if (!shouldOpen) return
+        intent?.removeExtra(wherevercode.agent.ui.supervisor.EXTRA_SUPERVISION_PENDING_APPROVALS)
+        showEntry(DrawerController.ID_TASKS)
+        PlatformTasksDialog(this, supervisionPlatformTasksTransport()).showPendingApprovals()
     }
 
     private fun openRegistryEntry(id: String) {
@@ -6348,11 +6372,7 @@ class MainActivity : AppCompatActivity() {
         screenTasks.findViewById<View>(R.id.buttonTaskRefresh).setOnClickListener { refreshTasks() }
         screenTasks.findViewById<View>(R.id.buttonCreateTask).setOnClickListener { showCreateTaskDialog() }
         screenTasks.findViewById<View>(R.id.buttonPlatformTasks).setOnClickListener {
-            if (platformCredentialStore.loadPlatformToken().isNullOrBlank()) {
-                toast("请先配置平台 Token，再查看平台任务。")
-            } else {
-                PlatformTasksDialog(this, mcpPlatformTransport()).show()
-            }
+            PlatformTasksDialog(this, supervisionPlatformTasksTransport()).show()
         }
         screenTasks.findViewById<TextView>(R.id.buttonTaskSessionDetails).setOnClickListener { button ->
             val details = screenTasks.findViewById<View>(R.id.taskSessionDetails)
@@ -6872,6 +6892,24 @@ class MainActivity : AppCompatActivity() {
         tokenProvider = { platformCredentialStore.loadPlatformToken() },
         endpoint = PlatformAgent.mcpEndpoint(resolvedPlatformHost()),
     )
+
+    /** Match the supervisor's remote-or-local platform transport for V5 task deep links. */
+    private fun supervisionPlatformTasksTransport(): PlatformChannelMcpTransport {
+        val savedToken = platformCredentialStore.loadPlatformToken()?.takeIf { it.isNotBlank() }
+        val configuredHost = resolvedPlatformHost()
+        val useLocal = savedToken == null || wherevercode.agent.core.platform.LocalPlatform.isLocalHost(configuredHost)
+        if (useLocal) wherevercode.agent.core.platform.LocalPlatform.install(applicationContext)
+        val host = if (useLocal) wherevercode.agent.core.platform.LocalPlatform.LOCAL_HOST else configuredHost
+        val tokenProvider: () -> String? = if (useLocal) {
+            { wherevercode.agent.core.platform.LocalPlatform.LOCAL_TOKEN }
+        } else {
+            { platformCredentialStore.loadPlatformToken() }
+        }
+        return PlatformChannelMcpTransport(
+            tokenProvider = tokenProvider,
+            endpoint = PlatformAgent.mcpEndpoint(host),
+        )
+    }
 
     /** 保存平台 Token 后立即探测一次工具列表（与 iOS 同行为）。 */
     private fun saveMcpPlatformToken(token: String) {

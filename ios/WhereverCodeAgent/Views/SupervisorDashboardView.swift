@@ -664,16 +664,6 @@ public struct SupervisorDashboardView: View {
             }
 
             if viewModel.snapshot != nil {
-                if !viewModel.pendingDecisions.isEmpty {
-                    Section {
-                        Button {
-                            onNavigateRoute("queue")
-                        } label: {
-                            Text("有 \(viewModel.pendingDecisions.count) 条待审批，去任务中心处理")
-                                .font(.subheadline.weight(.semibold))
-                        }
-                    }
-                }
                 Section {
                     Text(viewModel.sourceMode.label)
                         .font(.caption.weight(.medium))
@@ -710,6 +700,20 @@ public struct SupervisorDashboardView: View {
                     }
                 }
                 if !viewModel.pendingDecisions.isEmpty && (viewModel.filter == .all || viewModel.filter == .waiting) {
+                    Section {
+                        Button {
+                            onNavigateRoute("tasks:pending-approvals")
+                        } label: {
+                            HStack {
+                                Text("前往任务中心待审批区")
+                                Spacer()
+                                Text("\(viewModel.pendingDecisions.count) 项")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    } header: {
+                        Text("待审批提醒")
+                    }
                     Section("待决任务（\(viewModel.pendingDecisions.count)）") {
                         ForEach(viewModel.pendingDecisions) { task in
                             NavigationLink {
@@ -735,13 +739,20 @@ public struct SupervisorDashboardView: View {
                     .foregroundStyle(.secondary)
             } else {
                 ForEach(viewModel.filteredSeats) { seat in
-                    NavigationLink {
-                        SupervisorSeatDetailView(seat: seat, viewModel: viewModel, onNavigateRoute: onNavigateRoute)
-                    } label: {
-                        SupervisorSeatCardView(
-                            seat: seat,
-                            liveActivity: viewModel.seatLiveActivity[seat.id]
-                        )
+                    SupervisorSeatCardView(
+                        seat: seat,
+                        liveActivity: viewModel.seatLiveActivity[seat.id],
+                        onOpenTask: { taskID in onNavigateRoute("taskdetail:\(taskID)") }
+                    )
+                    .background {
+                        NavigationLink {
+                            SupervisorSeatDetailView(seat: seat, viewModel: viewModel, onNavigateRoute: onNavigateRoute)
+                        } label: {
+                            Color.clear
+                        }
+                        .buttonStyle(.plain)
+                        .contentShape(Rectangle())
+                        .accessibilityLabel("打开席位详情：\(seat.name)")
                     }
                     .listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))

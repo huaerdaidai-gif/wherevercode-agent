@@ -17,6 +17,7 @@ import SwiftUI
 struct TaskListContentView: View {
     let tasks: [AgentTask]
     let loadError: String?
+    var isPendingApprovalList: Bool = false
     let onRetry: () -> Void
     let onRefresh: () -> Void
 
@@ -34,7 +35,7 @@ struct TaskListContentView: View {
             Section {
                 if tasks.isEmpty {
                     Text(loadError == nil
-                         ? "当前没有分配给你的任务。"
+                         ? (isPendingApprovalList ? "当前没有待审批任务。" : "当前没有分配给你的任务。")
                          : "任务加载失败，点上面的「重试」再试一次。")
                         .foregroundStyle(.secondary)
                 } else {
@@ -46,7 +47,7 @@ struct TaskListContentView: View {
                         }
                     }
                 }
-            } header: { Text("我的任务").textCase(nil) }
+            } header: { Text(isPendingApprovalList ? "待审批任务" : "我的任务").textCase(nil) }
             Section {
                 Text("一次只领一个任务；领取后租约 2 小时，汇报进度或心跳可续租。平台没有创建 / 指派任务的接口，本页只做已分配任务的领取与交付。")
                     .font(.caption)
@@ -87,15 +88,18 @@ struct TaskRow: View {
 /// affects the platform-backed page itself (the team channel's
 /// setup hint) and never turns the page into a dead end.
 struct TasksNotConnectedContentView: View {
+    var isPendingApprovalList: Bool = false
     let onGoSettings: () -> Void
 
     var body: some View {
         List {
             PlatformConnectionCardSection(onGoSettings: onGoSettings)
             Section {
-                Text("还没有连上平台：任务来自平台分配。连接平台后，这里会列出分配给你的任务。")
+                Text(isPendingApprovalList
+                     ? "还没有连上平台：连接后这里会列出等待你审批的任务。"
+                     : "还没有连上平台：任务来自平台分配。连接平台后，这里会列出分配给你的任务。")
                     .foregroundStyle(.secondary)
-            } header: { Text("我的任务").textCase(nil) }
+            } header: { Text(isPendingApprovalList ? "待审批任务" : "我的任务").textCase(nil) }
             Section {
                 Text("一次只领一个任务；领取后租约 2 小时，汇报进度或心跳可续租。平台没有创建 / 指派任务的接口，本页只做已分配任务的领取与交付。")
                     .font(.caption)
@@ -111,12 +115,17 @@ struct TasksView: View {
 
     init() {
         self.appState = AppState()
+        _showPlatform = State(initialValue: false)
+        _pendingApprovals = State(initialValue: false)
     }
-    init(appState: AppState, onNavigateRoute: @escaping (String) -> Void = { _ in }) {
+    init(appState: AppState, onNavigateRoute: @escaping (String) -> Void = { _ in }, initialPendingApprovals: Bool = false) {
         self.appState = appState
         self.onNavigateRoute = onNavigateRoute
+        _showPlatform = State(initialValue: initialPendingApprovals)
+        _pendingApprovals = State(initialValue: initialPendingApprovals)
     }
     @State private var showPlatform = false
+    @State private var pendingApprovals = false
     @State private var localTasks: [LocalTask] = []
     @State private var localError: String?
     @State private var tasks: [AgentTask] = []
@@ -172,6 +181,7 @@ struct TasksView: View {
                     }
                 } else if !appState.isConfigured {
                     TasksNotConnectedContentView(
+                        isPendingApprovalList: pendingApprovals,
                         onGoSettings: { appState.goToSettings() }
                     )
                 } else if isLoading && tasks.isEmpty && errorMessage == nil {
@@ -181,6 +191,7 @@ struct TasksView: View {
                     TaskListContentView(
                         tasks: tasks,
                         loadError: errorMessage,
+                        isPendingApprovalList: pendingApprovals,
                         onRetry: { Task { await loadTasks() } },
                         onRefresh: { Task { await loadTasks() } }
                     )
@@ -218,7 +229,7 @@ struct TasksView: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            tasks = try await service.listMyTasks()
+            tasks = try await (pendingApprovals ? service.listPendingDecisions() : service.listMyTasks())
             errorMessage = nil
         } catch {
             errorMessage = (error as? McpError)?.message ?? "加载任务失败。"
@@ -445,13 +456,15 @@ struct TaskDetailView: View {
     /// are the server's current truth after an action.
     private func refreshCurrent() async {
         guard let service = appState.makeTaskService() else { return }
-        if let list = try? await service.listMyTasks() {
-            if let fresh = list.first(where: { $0.id == current.id }) {
+        do {
+            if let fresh = try await service.getTask(taskID: current.id) {
                 current = fresh
                 taskVanished = false
             } else {
                 taskVanished = true
             }
+        } catch {
+            // Keep the server-provided initial task visible if a refresh fails.
         }
     }
 

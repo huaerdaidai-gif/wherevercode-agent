@@ -60,9 +60,13 @@ public struct FlagshipRouteDestinationView: View {
         case "compose":
             ComposeTaskScreen(appState: appState, onCreated: { onNavigateRoute("tasks") }, onNavigateRoute: onNavigateRoute)
         case "tasks":
-            TasksView(appState: appState, onNavigateRoute: onNavigateRoute)
+            TasksView(
+                appState: appState,
+                onNavigateRoute: onNavigateRoute,
+                initialPendingApprovals: route.showPendingApprovals
+            )
         case "taskdetail":
-            TaskDetailRouterScreen(appState: appState, onNavigateRoute: onNavigateRoute)
+            TaskDetailRouterScreen(appState: appState, selectedTaskID: route.taskID, onNavigateRoute: onNavigateRoute)
         case "plan":
             PlanAndCheckpointsScreen(appState: appState, onNavigateRoute: onNavigateRoute)
         case "queue":
@@ -379,14 +383,21 @@ private struct ComposeTaskScreen: View {
 
 private struct TaskDetailRouterScreen: View {
     @ObservedObject var appState: AppState
+    var selectedTaskID: String? = nil
     var onNavigateRoute: (String) -> Void = { _ in }
 
     var body: some View {
-        let tasks = (try? LocalData.shared.tasks.listTasks()) ?? []
-        if let first = tasks.last {
-            LocalTaskDetailScreen(task: first, onUpdated: {}, onNavigateRoute: onNavigateRoute)
+        if let selectedTaskID {
+            let task = AgentTask(id: selectedTaskID, title: "")
+            TaskDetailView(appState: appState, task: task)
+                .environmentObject(appState)
         } else {
-            TasksView(appState: appState, onNavigateRoute: onNavigateRoute)
+            let tasks = (try? LocalData.shared.tasks.listTasks()) ?? []
+            if let first = tasks.last {
+                LocalTaskDetailScreen(task: first, onUpdated: {}, onNavigateRoute: onNavigateRoute)
+            } else {
+                TasksView(appState: appState, onNavigateRoute: onNavigateRoute)
+            }
         }
     }
 }
