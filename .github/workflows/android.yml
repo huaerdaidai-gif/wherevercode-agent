@@ -7,7 +7,7 @@
 #     with stable Gate BuildConfig inputs so Gradle build cache hits across commits.
 #   - `lint` runs :app:lintDebug in parallel (non-blocking).
 #   - `gate` ("Android Gate (Compile & Unit Tests)") summarizes result for branch protection.
-#   - Target runtime: 3-6 min (20-min hard cap preserved).
+#   - Target runtime: 3-6 min (20-min hard cap preserved; phase-3 verified).
 #
 # Line 2 (Release Packaging & Non-blocking Emulator Capture — main / tag / workflow_dispatch):
 #   - package-apk: builds debug + compat APKs and uploads artifacts.

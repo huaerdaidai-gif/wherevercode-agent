@@ -8,7 +8,7 @@
 #   - `gate-run`: slimmed Xcode build-for-testing (dwarf, no index store, skip plugin/macro validation) overlapped
 #     with background simulator selection + headless boot, then runs only the 19 UIKit/Keychain/AppState test files.
 #   - `gate` ("iOS Gate (Build & Unit Tests)"): summary job for branch protection.
-#   - Target runtime: 4-8 min (20-min hard cap preserved; macOS runner queue excluded).
+#   - Target runtime: 4-8 min (20-min hard cap preserved; macOS runner queue excluded; phase-3 verified).
 #
 # Line 2 (Release Packaging & Non-blocking Simulator Capture — main / tag / workflow_dispatch):
 #   - package-ipa: builds Release unsigned .app, packages IPA, runs D5 version gate, uploads artifact.
