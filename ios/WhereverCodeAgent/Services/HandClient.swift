@@ -334,7 +334,7 @@ public struct HandDiscovery: Sendable {
         return hosts
     }
 
-    private static func subnetBroadcast(local: in_addr, mask: in_addr) -> in_addr {
+    internal static func subnetBroadcast(local: in_addr, mask: in_addr) -> in_addr {
         var localBytes = [UInt8](repeating: 0, count: 4)
         var maskBytes = [UInt8](repeating: 0, count: 4)
         withUnsafeBytes(of: local.s_addr) { localBuffer in
