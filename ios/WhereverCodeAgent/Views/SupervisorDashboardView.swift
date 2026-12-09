@@ -739,14 +739,20 @@ public struct SupervisorDashboardView: View {
                     .foregroundStyle(.secondary)
             } else {
                 ForEach(viewModel.filteredSeats) { seat in
-                    NavigationLink {
-                        SupervisorSeatDetailView(seat: seat, viewModel: viewModel, onNavigateRoute: onNavigateRoute)
-                    } label: {
-                        SupervisorSeatCardView(
-                            seat: seat,
-                            liveActivity: viewModel.seatLiveActivity[seat.id],
-                            onOpenTask: { taskID in onNavigateRoute("taskdetail:\(taskID)") }
-                        )
+                    SupervisorSeatCardView(
+                        seat: seat,
+                        liveActivity: viewModel.seatLiveActivity[seat.id],
+                        onOpenTask: { taskID in onNavigateRoute("taskdetail:\(taskID)") }
+                    )
+                    .background {
+                        NavigationLink {
+                            SupervisorSeatDetailView(seat: seat, viewModel: viewModel, onNavigateRoute: onNavigateRoute)
+                        } label: {
+                            Color.clear
+                        }
+                        .buttonStyle(.plain)
+                        .contentShape(Rectangle())
+                        .accessibilityLabel("打开席位详情：\(seat.name)")
                     }
                     .listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
