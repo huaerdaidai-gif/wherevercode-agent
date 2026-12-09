@@ -1681,3 +1681,18 @@ private struct UnconfiguredSupervisorProvider: SupervisorDataProvider {
                       userInfo: [NSLocalizedDescriptionKey: "平台未配置：请先在控制页「服务连接」里配置平台地址与凭证。"])
     }
 }
+
+/// 整单 Diff 审查视图：只展示文件/行级变更，不提供行内评论或合并按钮。
+public struct SupervisorTaskDiffView: View {
+    public let diff: SupervisorTaskDiff
+    public let onVerdict: (SupervisorReviewVerdict, String) -> Void
+    @State private var summary = ""
+    public init(diff: SupervisorTaskDiff, onVerdict: @escaping (SupervisorReviewVerdict, String) -> Void = { _, _ in }) { self.diff = diff; self.onVerdict = onVerdict }
+    public var body: some View {
+        List {
+            Section { Text("\\(diff.sourceLabel) · \\(diff.totalFiles) 个文件 · +\\(diff.totalAdditions)/-\\(diff.totalDeletions)").font(.caption) }
+            ForEach(diff.files) { file in Section(file.filename) { ForEach(file.parsedLines) { line in Text(line.text).font(.system(size: 12, design: .monospaced)).foregroundStyle(line.kind == .added ? .green : (line.kind == .removed ? .red : .primary)) } } }
+            if diff.canSubmitVerdict { Section("审查总评") { TextField("填写总评", text: $summary, axis: .vertical); HStack { Button("整单批准") { onVerdict(.approve, summary) }.disabled(summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty); Button("打回返工", role: .destructive) { onVerdict(.changesRequested, summary) }.disabled(summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) } } }
+        }.navigationTitle("代码 Diff 审查")
+    }
+}

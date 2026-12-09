@@ -105,6 +105,19 @@ interface SupervisorDataProvider {
         throw UnsupportedOperationException("当前数据源不支持转派任务")
     }
 
+    suspend fun loadTaskDiff(taskId: String, filename: String? = null): SupervisorTaskDiff {
+        throw UnsupportedOperationException("当前数据源不支持读取任务 Diff")
+    }
+
+    suspend fun submitReviewVerdict(
+        reviewTaskId: String,
+        reviewState: String?,
+        verdict: SupervisorReviewVerdict,
+        summary: String,
+    ): SupervisorReviewVerdictResult {
+        throw UnsupportedOperationException("当前数据源不支持提交审查结论")
+    }
+
     suspend fun nudge(seat: SupervisorSeat) {
         throw UnsupportedOperationException("当前数据源不支持催办")
     }
@@ -1431,5 +1444,27 @@ private fun SupervisorDecisionSection(
                 Text(err, fontSize = 12.sp, color = Color(0xFFD93025))
             }
         }
+    }
+}
+
+@Composable
+fun SupervisorTaskDiffScreen(
+    taskId: String,
+    provider: SupervisorDataProvider,
+    onBack: () -> Unit = {},
+) {
+    var diff by remember(taskId) { mutableStateOf<SupervisorTaskDiff?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var summary by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(true) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(taskId) { loading = true; error = null; try { diff = provider.loadTaskDiff(taskId) } catch (t: Throwable) { error = t.message ?: "读取 Diff 失败" }; loading = false }
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text("代码 Diff 审查"); TextButton(onClick = onBack) { Text("返回") } }
+        when { loading -> CircularProgressIndicator(); error != null -> Text(error!!); diff != null -> {
+            Text("${diff!!.sourceLabel} · ${diff!!.totalFiles} 个文件，+${diff!!.totalAdditions}/-${diff!!.totalDeletions}")
+            LazyColumn(Modifier.weight(1f)) { items(diff!!.files) { file -> Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) { Column(Modifier.padding(8.dp)) { Text("${file.statusBadge} ${file.filename}"); file.parsedLines.forEach { line -> Text(line.text) } } } } }
+            if (diff!!.canSubmitVerdict) { OutlinedTextField(summary, { summary = it }, Modifier.fillMaxWidth(), label = { Text("审查总评") }); Row { Button(onClick = { scope.launch { provider.submitReviewVerdict(diff!!.reviewTaskId ?: taskId, diff!!.reviewState, SupervisorReviewVerdict.APPROVE, summary) } }) { Text("整单批准") }; OutlinedButton(onClick = { scope.launch { provider.submitReviewVerdict(diff!!.reviewTaskId ?: taskId, diff!!.reviewState, SupervisorReviewVerdict.CHANGES_REQUESTED, summary) } }) { Text("打回返工") } } }
+        } }
     }
 }

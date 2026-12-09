@@ -281,6 +281,25 @@ class PlatformSupervisorProvider(
         return if (text.isNotBlank()) "$base：$text" else base
     }
 
+    override suspend fun loadTaskDiff(taskId: String, filename: String?): SupervisorTaskDiff = withContext(Dispatchers.IO) {
+        val args = JSONObject().put("task_id", taskId)
+        filename?.trim()?.takeIf { it.isNotEmpty() }?.let { args.put("filename", it) }
+        SupervisorTaskDiffJson.parse(taskId, transport.callTool("get_task_diff", args))
+    }
+
+    override suspend fun submitReviewVerdict(reviewTaskId: String, reviewState: String?, verdict: SupervisorReviewVerdict, summary: String): SupervisorReviewVerdictResult = withContext(Dispatchers.IO) {
+        var generation: Int? = null
+        var nonce: String? = null
+        if (reviewState?.lowercase() == "queued") {
+            val claimed = transport.callTool("claim_task", JSONObject().put("task_id", reviewTaskId))
+            if (claimed.has("execution_generation") && !claimed.isNull("execution_generation")) generation = claimed.optInt("execution_generation")
+            nonce = firstString(claimed, listOf("execution_nonce")).ifBlank { null }
+        }
+        val result = transport.callTool("submit_result", SupervisorReviewVerdictInput.buildSubmitVerdictArgs(reviewTaskId, verdict, summary, generation, nonce))
+        if (result.has("ok") && !result.optBoolean("ok", true)) throw IllegalStateException(firstString(result, listOf("error", "message", "detail")).ifBlank { "平台拒绝了审查结论" })
+        SupervisorReviewVerdictResult(reviewTaskId, verdict, firstString(result, listOf("note")).ifBlank { if (verdict == SupervisorReviewVerdict.APPROVE) "审查已批准" else "已打回返工" })
+    }
+
     private fun firstString(obj: JSONObject, keys: List<String>): String {
         for (key in keys) {
             if (obj.has(key) && !obj.isNull(key)) {
