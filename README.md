@@ -18,7 +18,7 @@
 
 [All releases](https://github.com/huaerdaidai-gif/wherevercode-agent/releases) · [最新 Release](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/latest)
 
-当前版本：**Build 255（v0.5.8，早期开发版）**。Android 提供 APK；iOS 提供未签名 IPA，需使用 Sideloadly、AltStore 等方式自行签名侧载，并遵守 Apple 的限制。
+当前版本：**Build 259（早期开发版）**。Android 提供 APK；iOS 提供未签名 IPA，需使用 Sideloadly、AltStore 等方式自行签名侧载，并遵守 Apple 的限制。
 
 1. 安装 App，在「控制」中配置所需的模型或 Agent。
 2. 在要执行任务的电脑或兼容终端上，复制 App 提供的 Hand 安装命令，启动设备端组件，完成配对及授权。已有 CLI Agent 需要预先安装并登录。
@@ -32,7 +32,7 @@
 
 我们的目标是：**用户负责目标、决策和审批，Agent 负责派工、执行、汇报与交付。** 不绑定固定厂商或永久角色；代码和工作区优先保留在用户控制的设备上。调用云端 AI 时，授权发送的上下文仍会由对应服务处理。
 
-## 当前能力（主线 Build 255）
+## 当前能力（主线 Build 259）
 
 | 模块 | 状态 |
 | --- | --- |
