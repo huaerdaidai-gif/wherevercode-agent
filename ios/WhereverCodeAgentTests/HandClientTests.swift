@@ -777,6 +777,7 @@ final class HandClientTests: XCTestCase {
         XCTAssertNil(HandPairingPayload.parse("wherevercode://pair-hand?h=192.168.1.2&fp=\(fp)&c=12345"))
         XCTAssertNil(HandPairingPayload.parse("wherevercode://pair-hand?h=192.168.1.2&p=99999&fp=\(fp)&c=123456"))
         XCTAssertNil(HandPairingPayload.parse("wherevercode://pair-hand?h=192.168.1.2&fp=\(fp)&c=123456&n=agy"))
+        XCTAssertNil(HandPairingPayload.parse("   "))
     }
 
     // 22. Hand UDP 局域网发现回告解析

@@ -70,5 +70,7 @@ class HandPairingPayloadTest {
         assertNull(HandPairingPayload.parse("wherevercode://pair-hand?fp=$fp&c=123456"))
         // Disallowed agy device name
         assertNull(HandPairingPayload.parse("wherevercode://pair-hand?h=192.168.1.2&fp=$fp&c=123456&n=agy"))
+        // Blank input
+        assertNull(HandPairingPayload.parse("   "))
     }
 }

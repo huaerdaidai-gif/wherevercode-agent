@@ -2103,6 +2103,10 @@ class HandPairingQrAndDiscoveryTests(unittest.TestCase):
             hs.build_hand_pairing_link("192.168.1.50", 18743, "badfp", "123456")
         with self.assertRaises(ValueError):
             hs.build_hand_pairing_link("192.168.1.50", 18743, fp, "12345")
+        # Default port and no optional fields still produce a valid link
+        minimal = hs.build_hand_pairing_link("192.168.1.50", 18743, fp, "000001")
+        self.assertIn("h=192.168.1.50", minimal)
+        self.assertIn("c=000001", minimal)
 
     def test_qr_matrix_and_terminal_render(self):
         info = self.hand.pairing_link(host="192.168.1.50")
