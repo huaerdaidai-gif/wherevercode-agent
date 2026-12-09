@@ -297,12 +297,27 @@ public struct HandDiscovery: Sendable {
                 let isUp = (flags & IFF_UP) != 0
                 let isLoopback = (flags & IFF_LOOPBACK) != 0
                 let hasBroadcast = (flags & IFF_BROADCAST) != 0
-                if isUp && !isLoopback && hasBroadcast,
-                   let dst = current.pointee.ifa_dstaddr,
-                   dst.pointee.sa_family == UInt8(AF_INET) {
-                    var addr = dst.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+                guard isUp && !isLoopback && hasBroadcast,
+                      let addr = current.pointee.ifa_addr,
+                      addr.pointee.sa_family == UInt8(AF_INET) else {
+                    ptr = current.pointee.ifa_next
+                    continue
+                }
+                var broadcastAddr: in_addr?
+                if let bcast = current.pointee.ifa_broadaddr,
+                   bcast.pointee.sa_family == UInt8(AF_INET) {
+                    broadcastAddr = bcast.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+                } else if let mask = current.pointee.ifa_netmask,
+                          mask.pointee.sa_family == UInt8(AF_INET),
+                          let local = current.pointee.ifa_addr,
+                          local.pointee.sa_family == UInt8(AF_INET) {
+                    let localAddr = local.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+                    let maskAddr = mask.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+                    broadcastAddr = Self.subnetBroadcast(local: localAddr, mask: maskAddr)
+                }
+                if let broadcast = broadcastAddr {
                     var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-                    if inet_ntop(AF_INET, &addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
+                    if inet_ntop(AF_INET, &broadcast, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
                         let ip = String(cString: buf)
                         if !ip.isEmpty && !hosts.contains(ip) {
                             hosts.append(ip)
@@ -317,6 +332,20 @@ public struct HandDiscovery: Sendable {
             hosts.append("255.255.255.255")
         }
         return hosts
+    }
+
+    private static func subnetBroadcast(local: in_addr, mask: in_addr) -> in_addr {
+        var localBytes = [UInt8](repeating: 0, count: 4)
+        var maskBytes = [UInt8](repeating: 0, count: 4)
+        withUnsafeBytes(of: local.sin_addr.s_addr) { localBuffer in
+            localBytes = Array(localBuffer.prefix(4))
+        }
+        withUnsafeBytes(of: mask.sin_addr.s_addr) { maskBuffer in
+            maskBytes = Array(maskBuffer.prefix(4))
+        }
+        let broadcastBytes = (0..<4).map { localBytes[$0] | (~maskBytes[$0] & 0xff) }
+        let dotted = broadcastBytes.map(String.init).joined(separator: ".")
+        return in_addr(s_addr: inet_addr(dotted))
     }
 
     public func discover(
@@ -337,6 +366,8 @@ public struct HandDiscovery: Sendable {
         defer { close(fd) }
         var broadcast: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &broadcast, socklen_t(MemoryLayout<Int32>.size))
+        var reuseAddr: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuseAddr, socklen_t(MemoryLayout<Int32>.size))
         var tv = timeval(tv_sec: 0, tv_usec: 200_000)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
 
@@ -378,14 +409,15 @@ public struct HandDiscovery: Sendable {
                     recvfrom(fd, &buffer, buffer.count, 0, $0, &srcLen)
                 }
             }
-            if n > 0 {
-                var ipBuf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-                var addrCopy = srcAddr.sin_addr
-                let senderIp = inet_ntop(AF_INET, &addrCopy, &ipBuf, socklen_t(INET_ADDRSTRLEN)).map { String(cString: $0) }
-                if let peer = parseResponse(Data(buffer[0..<n]), fallbackHost: senderIp),
-                   !found.contains(where: { $0.deviceId == peer.deviceId }) {
-                    found.append(peer)
-                }
+            if n <= 0 {
+                continue
+            }
+            var ipBuf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            var addrCopy = srcAddr.sin_addr
+            let senderIp = inet_ntop(AF_INET, &addrCopy, &ipBuf, socklen_t(INET_ADDRSTRLEN)).map { String(cString: $0) }
+            if let peer = parseResponse(Data(buffer[0..<n]), fallbackHost: senderIp),
+               !found.contains(where: { $0.deviceId == peer.deviceId }) {
+                found.append(peer)
             }
         }
         return found
