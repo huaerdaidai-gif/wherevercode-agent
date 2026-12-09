@@ -107,6 +107,13 @@ public struct McpClient {
         let response: URLResponse
         do {
             (data, response) = try await session.data(for: request)
+        } catch is CancellationError {
+            // Refresh tasks are routinely superseded when a supervision
+            // event arrives or the page disappears; cancellation is not a
+            // network failure to show in the UI.
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
         } catch {
             // Never include the token or the request in the message.
             throw McpError.transport("网络请求失败：\(shortError(error))")
@@ -267,6 +274,9 @@ public struct McpClient {
     }
 
     /// Unwrap one MCP envelope into the tool's result dictionary.
+    /// Prefer complete structuredContent when the server provides it. The
+    /// legacy text content is intentionally bounded and may omit later
+    /// cards (for example AGY) from a large supervision_card response.
     /// Public and pure so tests can cover it without networking.
     public static func unwrapToolResult(data: Data) throws -> [String: Any] {
         let json = try decodeJSON(data)
@@ -278,6 +288,9 @@ public struct McpClient {
         if result["isError"] as? Bool == true {
             let detail = firstContentText(result) ?? "平台调用失败"
             throw McpError.serverError(String(detail.prefix(300)))
+        }
+        if let structured = result["structuredContent"] as? [String: Any] {
+            return structured
         }
         guard let text = firstContentText(result), !text.isEmpty else {
             throw McpError.unparsableResponse
