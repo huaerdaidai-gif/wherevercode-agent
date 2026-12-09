@@ -454,7 +454,7 @@ public struct SeatPoolRepository {
     private static func requireLabel(_ value: String) throws -> String {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw McpError.serverError("号池标签不能为空。") }
-        guard trimmed.count <= 120 else { throw McpError.serverError("号池标签不能超过 120 个字符。") }
+        try requireSafeText(trimmed, field: "号池标签")
         return trimmed
     }
 
