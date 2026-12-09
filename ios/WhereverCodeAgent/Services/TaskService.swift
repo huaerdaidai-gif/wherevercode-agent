@@ -11,9 +11,9 @@
 //   pr_url (at least one for dev tasks), verdict?}` — verdict is only
 //   `approve` or `changes_requested`, for review tasks.
 // - `release_task` `{task_id, reason?, ...}` — give a task back.
-// - `attach_delivery_diff` / `get_delivery_diff` exist on the server
-//   but are delivery/review plumbing, not part of this MVP's UI; they
-//   are intentionally NOT wrapped here yet (see ApprovalGate).
+// - `get_task_diff` returns the working task's source, file patches,
+//   change totals and truncation metadata; it is exposed below for detail UI.
+// - `attach_delivery_diff` / `get_delivery_diff` remain delivery/review plumbing.
 //
 // There is NO `create_task` / `assign_task` on the server: the app
 // cannot invent tasks, it can only work the ones assigned to its token.
@@ -41,6 +41,12 @@ public struct TaskService {
     public func listMyTasks() async throws -> [AgentTask] {
         let result = try await client.callTool(name: "list_my_tasks")
         return AgentTask.list(from: result)
+    }
+
+    /// Fetch a platform task's current patch and summary. The caller must pass
+    /// the V5 `task_id` from `listMyTasks`, never a local task identifier.
+    public func getTaskDiff(taskID: String) async throws -> [String: Any] {
+        try await client.callTool(name: "get_task_diff", arguments: ["task_id": taskID])
     }
 
     /// Claim one task. Pass the version from `listMyTasks` when known
