@@ -220,6 +220,12 @@ class ConsoleScreenController(
         renderModules()
     }
 
+    /** 展开全部模块（测试与深链定位用）。 */
+    fun expandAllModules() {
+        collapsedModules.clear()
+        renderModules()
+    }
+
     fun hideModule(module: ConsoleModule) {
         if (module in hiddenModules) return
         hiddenModules = hiddenModules + module

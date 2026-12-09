@@ -120,6 +120,7 @@ class ConsoleScreenControllerTest {
         val c = controller()
         c.setLevel(3)
         c.render(snapshot())
+        c.expandAllModules()
         val texts = allTexts(c.root)
         // 总览：全局计数一眼看全。
         assertContains(texts, "进行中 1")
@@ -193,6 +194,7 @@ class ConsoleScreenControllerTest {
         assertNotContains(allTexts(c.root), "审批历史")
         c.showModule(ConsoleModule.APPROVALS)
         c.render(snapshot())
+        c.expandAllModules()
         assertContains(allTexts(c.root), "审批历史")
     }
 
@@ -201,6 +203,7 @@ class ConsoleScreenControllerTest {
         val c = controller()
         c.setLevel(3)
         c.render(snapshot())
+        c.expandAllModules()
         // 未筛选时“做计算器”出现两次：总览的进行中任务 + 任务模块。
         assertEquals(2, allTexts(c.root).count { it == "做计算器" })
         c.setAgentFilter("example-agent")
