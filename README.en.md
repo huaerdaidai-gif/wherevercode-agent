@@ -18,7 +18,7 @@ Open source · Native Android / iOS · Local-first
 
 [All releases](https://github.com/huaerdaidai-gif/wherevercode-agent/releases) · [Latest release](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/latest)
 
-Current version: **Build 255 (v0.5.8, early development build)**. Android ships as an APK; iOS ships as an unsigned IPA that you sign and sideload yourself with tools such as Sideloadly or AltStore, subject to Apple's restrictions.
+Current version: **Build 259, early development build)**. Android ships as an APK; iOS ships as an unsigned IPA that you sign and sideload yourself with tools such as Sideloadly or AltStore, subject to Apple's restrictions.
 
 1. Install the app, then configure the models or Agents you need under "Control".
 2. On each computer or compatible terminal that will run tasks, paste the Hand install command provided by the app, start the device-side component, and complete pairing and authorization. CLI Agents must already be installed and signed in.
@@ -32,7 +32,7 @@ You may already use Codex, Claude Code, Antigravity, Grok Build or Kiro on your 
 
 Our goal: **the user owns the goals, decisions and approvals; Agents handle dispatch, execution, reporting and delivery.** No fixed vendor or permanent role is baked in; code and workspaces stay preferentially on devices you control. When cloud AI is invoked, the context you authorize is still processed by that service.
 
-## Current Capabilities (mainline, Build 255)
+## Current Capabilities (mainline, Build 259)
 
 | Module | Status |
 | --- | --- |
