@@ -28,6 +28,27 @@ final class McpClientTests: XCTestCase {
         XCTAssertTrue(messages?.first?["id"] as? String == "m1")
     }
 
+    func testUnwrapToolResultPrefersCompleteStructuredContent() throws {
+        let fullCards = (1...9).map {
+            ["agent_id": "seat\($0)", "name": "seat\($0)"]
+        }
+        let json: [String: Any] = [
+            "jsonrpc": "2.0",
+            "result": [
+                "content": [["type": "text", "text": #"{"cards":[{"agent_id":"seat1"}]}"#]],
+                "structuredContent": ["cards": fullCards],
+                "isError": false,
+            ] as [String: Any],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: json)
+        let result = try McpClient.unwrapToolResult(data: data)
+        XCTAssertEqual((result["cards"] as? [[String: Any]])?.count, 9)
+        XCTAssertEqual(
+            (result["cards"] as? [[String: Any]])?.last?["agent_id"] as? String,
+            "seat9"
+        )
+    }
+
     func testUnwrapToolResultThrowsOnIsError() {
         let data = envelope(text: "Agent 不存在或已停用", isError: true)
         XCTAssertThrowsError(try McpClient.unwrapToolResult(data: data)) { error in
