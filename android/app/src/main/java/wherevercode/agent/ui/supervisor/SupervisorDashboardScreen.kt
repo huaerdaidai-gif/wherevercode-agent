@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -142,6 +143,8 @@ data class SupervisorUiState(
     val errorText: String? = null,
     val isLoading: Boolean = false,
     val connectionState: SupervisorConnectionState = SupervisorConnectionState.CONNECTING,
+    val liveFeed: List<SupervisionLiveFeedItem> = emptyList(),
+    val seatLiveActivity: Map<String, SupervisionLiveFeedItem> = emptyMap(),
 )
 
 /** 状态语义色（与 iOS 同一套）。 */
@@ -297,6 +300,11 @@ fun SupervisorDashboardScreen(
             Spacer(Modifier.height(10.dp))
             FilterRow(filter = filter, onSelect = { filter = it })
             Spacer(Modifier.height(10.dp))
+            SupervisionLiveFeedCard(
+                events = state.liveFeed,
+                connectionState = state.connectionState,
+            )
+            Spacer(Modifier.height(10.dp))
             state.deviceGroups.forEach { group ->
                 SupervisorDeviceGroupCard(group)
                 Spacer(Modifier.height(6.dp))
@@ -335,7 +343,12 @@ fun SupervisorDashboardScreen(
                             }
                         }
                         items(visible, key = { it.id }) { seat ->
-                            SupervisorSeatCard(seat = seat, now = now, onClick = { onSeatClick(seat) })
+                            SupervisorSeatCard(
+                                seat = seat,
+                                liveActivity = state.seatLiveActivity[seat.id],
+                                now = now,
+                                onClick = { onSeatClick(seat) },
+                            )
                         }
                     }
                 }
@@ -530,8 +543,132 @@ private fun SupervisorDeviceGroupCard(group: SupervisorDeviceGroup) {
     }
 }
 
+private fun liveFeedBadgeColor(type: SupervisionStreamEventType): Color = when (type) {
+    SupervisionStreamEventType.TOOL_CALL -> Color(0xFF1A73E8)
+    SupervisionStreamEventType.TASK_PROGRESS -> Color(0xFF1E8E3E)
+    SupervisionStreamEventType.TASK_CLAIMED -> Color(0xFF9334E6)
+    SupervisionStreamEventType.TASK_SUBMITTED -> Color(0xFF0B8043)
+    SupervisionStreamEventType.TASK_VERDICT -> Color(0xFFB06000)
+    SupervisionStreamEventType.TASK_REQUEUED -> Color(0xFFD93025)
+    else -> Color(0xFF5F6368)
+}
+
+private fun formatLiveFeedTime(at: Double?): String {
+    if (at == null || at <= 0.0) return "--:--:--"
+    return java.time.Instant.ofEpochSecond(at.toLong())
+        .atZone(java.time.ZoneId.systemDefault())
+        .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss"))
+}
+
 @Composable
-private fun SupervisorSeatCard(seat: SupervisorSeat, now: Double, onClick: () -> Unit = {}) {
+private fun SupervisionLiveFeedCard(
+    events: List<SupervisionLiveFeedItem>,
+    connectionState: SupervisorConnectionState,
+) {
+    var expanded by remember { mutableStateOf(true) }
+    val listState = rememberLazyListState()
+    LaunchedEffect(events.size) {
+        if (expanded && events.isNotEmpty()) {
+            listState.animateScrollToItem(events.lastIndex)
+        }
+    }
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text("实时流水", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "${events.size} 条",
+                        fontSize = 11.sp,
+                        color = TextSecondary,
+                    )
+                }
+                Text(
+                    text = if (expanded) "收起" else "展开",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color(0xFF1A73E8),
+                    modifier = Modifier.clickable(role = Role.Button) { expanded = !expanded },
+                )
+            }
+            if (expanded) {
+                if (events.isEmpty()) {
+                    Text(
+                        text = if (connectionState.isLive) {
+                            "暂无实时流水（等待席位进度或工具调用）"
+                        } else {
+                            "暂无实时流水（当前：${connectionState.label}）"
+                        },
+                        fontSize = 11.sp,
+                        color = TextSecondary,
+                    )
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 148.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        items(events, key = { it.id }) { item ->
+                            val badgeColor = liveFeedBadgeColor(item.type)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(0xFFF7F7F5))
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = formatLiveFeedTime(item.at),
+                                    fontSize = 10.sp,
+                                    color = TextSecondary,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(badgeColor.copy(alpha = 0.14f))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                ) {
+                                    Text(
+                                        text = item.type.badgeLabel,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = badgeColor,
+                                    )
+                                }
+                                Text(
+                                    text = "${item.displayActor} · ${item.displayText}",
+                                    fontSize = 11.sp,
+                                    color = Color(0xFF202124),
+                                    maxLines = 1,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SupervisorSeatCard(
+    seat: SupervisorSeat,
+    liveActivity: SupervisionLiveFeedItem? = null,
+    now: Double,
+    onClick: () -> Unit = {},
+) {
     val state = seat.displayState(now)
     Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
         Row(Modifier.padding(12.dp)) {
@@ -575,6 +712,58 @@ private fun SupervisorSeatCard(seat: SupervisorSeat, now: Double, onClick: () ->
                         color = TextSecondary,
                         maxLines = 1,
                     )
+                }
+
+                val doingText = seat.liveDoingText(liveActivity)
+                val unreported = seat.isUnreported(liveActivity)
+                if (doingText != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xFFE8F5E9))
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF1E8E3E)),
+                        )
+                        Text(
+                            text = "正在做：$doingText",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color(0xFF137333),
+                            maxLines = 2,
+                        )
+                    }
+                } else if (unreported) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xFFFEF7E0))
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFB06000)),
+                        )
+                        Text(
+                            text = "无汇报 · 席位未上报进度",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color(0xFFB06000),
+                            maxLines = 1,
+                        )
+                    }
                 }
 
                 val task = seat.currentTask

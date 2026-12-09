@@ -69,9 +69,13 @@ public final class SupervisorDashboardViewModel: ObservableObject {
     @Published public private(set) var errorText: String?
     @Published public private(set) var isLoading = false
     @Published public private(set) var connectionState: SupervisorConnectionState = .connecting
+    @Published public private(set) var liveFeed: [SupervisionLiveFeedItem] = []
+    @Published public private(set) var seatLiveActivity: [String: SupervisionLiveFeedItem] = [:]
     @Published public var filter: SupervisorFilter = .all
 
     public private(set) var lastSeq: Int64 = 0
+    public private(set) var lastToolSeq: Int64 = 0
+    private let maxLiveFeedItems = 60
 
     private let provider: SupervisorDataProvider
     private let pollIntervalNs: UInt64
@@ -259,6 +263,12 @@ public final class SupervisorDashboardViewModel: ObservableObject {
         if event.seq > lastSeq {
             lastSeq = event.seq
         }
+        if event.toolSeq > lastToolSeq {
+            lastToolSeq = event.toolSeq
+        }
+        if event.nextAfterToolSeq > lastToolSeq {
+            lastToolSeq = event.nextAfterToolSeq
+        }
         switch event.type {
         case .snapshot:
             if !event.authorized {
@@ -272,16 +282,45 @@ public final class SupervisorDashboardViewModel: ObservableObject {
             pollTask = nil
             reconnectTask?.cancel()
             reconnectTask = nil
+            mergeLiveFeed(event.recentEvents)
             connectionState = .live
             requestRefresh(showLoading: false)
         case .heartbeat:
             // 心跳只保活，不触发快照拉取。
             break
         default:
+            if let feedItem = event.toLiveFeedItem() {
+                mergeLiveFeed([feedItem])
+            }
             if event.type.shouldRefreshSnapshot {
                 requestRefresh(showLoading: false, debounce: true)
             }
         }
+    }
+
+    private func mergeLiveFeed(_ incoming: [SupervisionLiveFeedItem]) {
+        guard !incoming.isEmpty else { return }
+        var orderedIDs: [String] = []
+        var byID: [String: SupervisionLiveFeedItem] = [:]
+        for item in liveFeed {
+            if byID[item.id] == nil {
+                orderedIDs.append(item.id)
+            }
+            byID[item.id] = item
+        }
+        var updatedSeatMap = seatLiveActivity
+        for item in incoming {
+            if byID[item.id] == nil {
+                orderedIDs.append(item.id)
+            }
+            byID[item.id] = item
+            if let aid = item.agentID, !aid.isEmpty {
+                updatedSeatMap[aid] = item
+            }
+        }
+        let all = orderedIDs.compactMap { byID[$0] }
+        liveFeed = all.count > maxLiveFeedItems ? Array(all.suffix(maxLiveFeedItems)) : all
+        seatLiveActivity = updatedSeatMap
     }
 
     private func handleStreamClosed(_ reason: SupervisionStreamCloseReason) {
@@ -511,6 +550,13 @@ public struct SupervisorDashboardView: View {
                     filterRow
                         .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
                 }
+                Section {
+                    SupervisionLiveFeedSectionView(
+                        events: viewModel.liveFeed,
+                        connectionState: viewModel.connectionState
+                    )
+                    .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                }
                 if !viewModel.deviceGroups.isEmpty {
                     Section("设备") {
                         ForEach(viewModel.deviceGroups) { group in
@@ -547,7 +593,10 @@ public struct SupervisorDashboardView: View {
                     NavigationLink {
                         SupervisorSeatDetailView(seat: seat, viewModel: viewModel, onNavigateRoute: onNavigateRoute)
                     } label: {
-                        SupervisorSeatCardView(seat: seat)
+                        SupervisorSeatCardView(
+                            seat: seat,
+                            liveActivity: viewModel.seatLiveActivity[seat.id]
+                        )
                     }
                     .listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
@@ -1694,5 +1743,102 @@ public struct SupervisorTaskDiffView: View {
             ForEach(diff.files) { file in Section(file.filename) { ForEach(file.parsedLines) { line in Text(line.text).font(.system(size: 12, design: .monospaced)).foregroundStyle(line.kind == .added ? .green : (line.kind == .removed ? .red : .primary)) } } }
             if diff.canSubmitVerdict { Section("审查总评") { TextField("填写总评", text: $summary, axis: .vertical); HStack { Button("整单批准") { onVerdict(.approve, summary) }.disabled(summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty); Button("打回返工", role: .destructive) { onVerdict(.changesRequested, summary) }.disabled(summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) } } }
         }.navigationTitle("代码 Diff 审查")
+    }
+}
+
+/// 实时流水滚动面板：展示任务状态、进度汇报与工具调用流水，新事件自动滚动到底部。
+public struct SupervisionLiveFeedSectionView: View {
+    public let events: [SupervisionLiveFeedItem]
+    public let connectionState: SupervisorConnectionState
+    @State private var expanded = true
+
+    public init(events: [SupervisionLiveFeedItem], connectionState: SupervisorConnectionState) {
+        self.events = events
+        self.connectionState = connectionState
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("实时流水")
+                    .font(.system(size: 13, weight: .semibold))
+                Text("\(events.count) 条")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button(expanded ? "收起" : "展开") {
+                    expanded.toggle()
+                }
+                .font(.caption2.weight(.medium))
+                .buttonStyle(.plain)
+                .foregroundStyle(.blue)
+            }
+            if expanded {
+                if events.isEmpty {
+                    Text(connectionState.isLive
+                         ? "暂无实时流水（等待席位进度或工具调用）"
+                         : "暂无实时流水（当前：\(connectionState.label)）")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 4) {
+                                ForEach(events) { item in
+                                    HStack(spacing: 6) {
+                                        Text(Self.formatTime(item.at))
+                                            .font(.system(size: 10, design: .monospaced))
+                                            .foregroundStyle(.secondary)
+                                        Text(item.type.badgeLabel)
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundStyle(Self.badgeColor(item.type))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(Self.badgeColor(item.type).opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+                                        Text("\(item.displayActor) · \(item.displayText)")
+                                            .font(.caption2)
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        Spacer(minLength: 0)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .background(Color(red: 0.97, green: 0.97, blue: 0.96), in: RoundedRectangle(cornerRadius: 6))
+                                    .id(item.id)
+                                }
+                            }
+                        }
+                        .frame(maxHeight: 152)
+                        .onChange(of: events.last?.id) { _, lastID in
+                            if let lastID {
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    proxy.scrollTo(lastID, anchor: .bottom)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private static func badgeColor(_ type: SupervisionStreamEventType) -> Color {
+        switch type {
+        case .toolCall: return .blue
+        case .taskProgress: return .green
+        case .taskClaimed: return .purple
+        case .taskSubmitted: return Color(red: 0.04, green: 0.50, blue: 0.26)
+        case .taskVerdict: return Color(red: 0.69, green: 0.38, blue: 0.0)
+        case .taskRequeued: return .red
+        default: return .secondary
+        }
+    }
+
+    private static func formatTime(_ date: Date?) -> String {
+        guard let date else { return "--:--:--" }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter.string(from: date)
     }
 }

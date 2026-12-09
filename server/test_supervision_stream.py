@@ -394,6 +394,108 @@ class TestSupervisionStream(ServerMixin, unittest.TestCase):
         row = self.store.get_task(task_id)
         self.assertEqual(row["state"], "claimed")
 
+    def test_detail_stream_pushes_task_progress_and_tool_calls(self):
+        self.store.record_tool_event(
+            self.dev_id, "github_read_file", agent_name="dev",
+            project_id="proj-x", summary="调用 github_read_file · server/platform.py")
+        stream = self._open(query="?detail=1")
+        self.assertEqual(stream.status, 200)
+        first = stream.next_event(time.monotonic() + 2)
+        self.assertEqual(first["event"], "snapshot")
+        self.assertTrue(first["data"].get("detail"))
+        self.assertGreaterEqual(first["data"].get("next_after_tool_seq", 0), 1)
+        initial_feed = first["data"].get("recent_stream_events") or []
+        self.assertTrue(any(
+            item.get("type") == "tool.call" and item.get("tool_name") == "github_read_file"
+            for item in initial_feed))
+        init_tool_seq = first["data"]["next_after_tool_seq"]
+
+        task_id, claimed = self._claim("realtime-live")
+        self.store.report_progress(
+            task_id, self.dev_id, "dev", "正在跑单测并验证 SSE 流水",
+            execution_generation=claimed["execution_generation"],
+            execution_nonce=claimed["execution_nonce"])
+        # Ignored supervision polling tool must not appear in stream.
+        self.store.record_tool_event(
+            self.dev_id, "supervision_card", agent_name="dev",
+            task_id=task_id, project_id="proj-x", summary="should be ignored")
+        self.store.record_tool_event(
+            self.dev_id, "github_commit_staged", agent_name="dev",
+            task_id=task_id, project_id="proj-x",
+            summary="调用 github_commit_staged · 分支 feat/supervision-stream")
+
+        seen = self._until(
+            stream,
+            lambda event, all_events: any(
+                item["event"] == "task.progress"
+                and item["data"].get("task_id") == task_id
+                for item in all_events)
+            and any(
+                item["event"] == "tool.call"
+                and item["data"].get("tool_name") == "github_commit_staged"
+                for item in all_events),
+            seconds=4)
+        prog = next(item["data"] for item in seen
+                    if item["event"] == "task.progress"
+                    and item["data"].get("task_id") == task_id)
+        self.assertEqual(prog["agent_name"], "dev")
+        self.assertIn("正在跑单测并验证 SSE 流水", prog["summary"])
+        self.assertIsInstance(prog.get("at"), (int, float))
+
+        tool_ev = next(item["data"] for item in seen
+                       if item["event"] == "tool.call"
+                       and item["data"].get("tool_name") == "github_commit_staged")
+        self.assertEqual(tool_ev["agent_id"], self.dev_id)
+        self.assertEqual(tool_ev["agent_name"], "dev")
+        self.assertEqual(tool_ev["task_id"], task_id)
+        self.assertGreater(tool_ev["tool_seq"], init_tool_seq)
+        self.assertFalse(any(
+            item["event"] == "tool.call"
+            and item["data"].get("tool_name") == "supervision_card"
+            for item in seen))
+
+        # Reconnect with after_tool_seq should not replay old tool calls.
+        resumed = self._open(
+            query="?detail=1&after_seq=%s&after_tool_seq=%s"
+            % (prog["seq"], tool_ev["tool_seq"]))
+        first2 = resumed.next_event(time.monotonic() + 2)
+        self.assertEqual(first2["event"], "snapshot")
+        replayed_tools = [
+            item for item in (first2["data"].get("recent_stream_events") or [])
+            if item.get("type") == "tool.call"
+        ]
+        self.assertEqual(replayed_tools, [])
+
+    def test_supervision_cards_report_status_honest_for_silent_cloud_seat(self):
+        silent_id, _ = self.make_agent(name="cloud-silent")
+        task = self.store.create_task(
+            "proj-x", "cloud work", silent_id, "cloud-silent", title="云席任务")
+        self.store.claim_task(task["task_id"], silent_id, "cloud-silent")
+
+        active_task, active_claimed = self._claim("active-work")
+        self.store.report_progress(
+            active_task, self.dev_id, "dev", "正在实现双端流水滚动",
+            execution_generation=active_claimed["execution_generation"],
+            execution_nonce=active_claimed["execution_nonce"])
+
+        cards = {
+            c["agent_id"]: c
+            for c in self.store.supervision_cards(self.store.list_agents())["cards"]
+        }
+        silent_card = cards[silent_id]
+        self.assertTrue(silent_card["executing"])
+        self.assertEqual(silent_card["report_status"], "no_report")
+        self.assertIsNone(silent_card["activity_summary"])
+        self.assertIsNone(silent_card["current_task"]["latest_progress_text"])
+
+        active_card = cards[self.dev_id]
+        self.assertTrue(active_card["executing"])
+        self.assertEqual(active_card["report_status"], "reporting")
+        self.assertEqual(active_card["activity_summary"], "正在实现双端流水滚动")
+        self.assertEqual(
+            active_card["current_task"]["latest_progress_text"],
+            "正在实现双端流水滚动")
+
 
 def _types(events, task_id):
     return [item["event"] for item in events

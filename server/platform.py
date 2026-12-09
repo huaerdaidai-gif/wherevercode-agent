@@ -649,6 +649,16 @@ CREATE TABLE IF NOT EXISTS seat_session_presence (
   agent_id TEXT PRIMARY KEY,
   last_action_at REAL NOT NULL,
   tool_name TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS seat_tool_events (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  at REAL NOT NULL,
+  agent_id TEXT NOT NULL,
+  agent_name TEXT NOT NULL DEFAULT '',
+  tool_name TEXT NOT NULL,
+  task_id TEXT,
+  project_id TEXT,
+  summary TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS idx_seat_tool_events_agent ON seat_tool_events(agent_id, seq);
 CREATE TABLE IF NOT EXISTS memory_entries (
   memory_id TEXT PRIMARY KEY,
   scope_type TEXT NOT NULL,
@@ -1815,6 +1825,10 @@ class Store:
             " actor_id, generation)"
             " VALUES (?,?,?,?,?,?,?)",
             (task_id, _now(), who, kind, text, actor_id, generation))
+        try:
+            supervision_stream.notify_stream()
+        except Exception:
+            pass
 
     def _update(self, task_id, expected_version=None, **fields):
         fields["updated_at"] = _now()
@@ -5896,6 +5910,10 @@ class Store:
                         " tool_name=excluded.tool_name",
                         (agent_id, now, tool_name))
                     self._conn.commit()
+                    try:
+                        supervision_stream.notify_stream()
+                    except Exception:
+                        pass
                 except Exception:
                     try:
                         self._conn.rollback()
@@ -5923,6 +5941,138 @@ class Store:
             return {}
         return {r["agent_id"]: {"last_action_at": r["last_action_at"],
                                 "tool_name": r["tool_name"]} for r in rows}
+
+    _TOOL_STREAM_IGNORED = frozenset({
+        "supervision_snapshot", "supervision_card",
+        "tools/list", "initialize", "notifications/initialized", "ping",
+    })
+    _TOOL_EVENTS_MAX_ROWS = 5000
+
+    def record_tool_event(self, agent_id, tool_name, agent_name="",
+                          task_id=None, project_id=None, summary=""):
+        """Append one bounded tool-call event for live supervision streaming.
+
+        Never raises; failures are swallowed after rollback so tool calls
+        stay unaffected.
+        """
+        try:
+            if not isinstance(agent_id, str) or not agent_id.strip():
+                return
+            if not isinstance(tool_name, str) or not tool_name.strip():
+                return
+            agent_id = agent_id.strip()[:120]
+            tool_name = tool_name.strip()[:120]
+            if tool_name in self._TOOL_STREAM_IGNORED:
+                return
+            agent_name = (agent_name.strip()[:120]
+                          if isinstance(agent_name, str) else "")
+            task_id = (task_id.strip()[:120]
+                       if isinstance(task_id, str) and task_id.strip() else None)
+            project_id = (project_id.strip()[:120]
+                          if isinstance(project_id, str) and project_id.strip()
+                          else None)
+            clean_summary = " ".join(
+                (summary if isinstance(summary, str) else "")
+                .replace("\r", " ").replace("\n", " ").split()
+            )[:160]
+            now = _now()
+            with self._lock:
+                try:
+                    cur = self._conn.execute(
+                        "INSERT INTO seat_tool_events"
+                        " (at, agent_id, agent_name, tool_name, task_id,"
+                        " project_id, summary)"
+                        " VALUES (?,?,?,?,?,?,?)",
+                        (now, agent_id, agent_name, tool_name, task_id,
+                         project_id, clean_summary))
+                    last_seq = cur.lastrowid or 0
+                    if last_seq > self._TOOL_EVENTS_MAX_ROWS and last_seq % 200 == 0:
+                        cutoff = last_seq - self._TOOL_EVENTS_MAX_ROWS
+                        self._conn.execute(
+                            "DELETE FROM seat_tool_events WHERE seq <= ?",
+                            (cutoff,))
+                    self._conn.commit()
+                    try:
+                        supervision_stream.notify_stream()
+                    except Exception:
+                        pass
+                except Exception:
+                    try:
+                        self._conn.rollback()
+                    except Exception:
+                        pass
+        except Exception:
+            return
+
+    def tool_events_after(self, after_tool_seq=0, limit=100, agent_ids=None,
+                          project_ids=None):
+        """Read-only tool-call events after after_tool_seq within visibility scope."""
+        try:
+            limit = max(1, min(int(limit), 200))
+            after_tool_seq = max(0, int(after_tool_seq or 0))
+            clauses = ["seq > ?"]
+            params = [after_tool_seq]
+            if agent_ids is not None:
+                ids = [a for a in agent_ids if isinstance(a, str) and a]
+                if not ids:
+                    return []
+                q = ",".join("?" for _ in ids)
+                clauses.append(f"agent_id IN ({q})")
+                params.extend(ids)
+            if project_ids is not None:
+                pids = [p for p in project_ids if isinstance(p, str) and p]
+                if not pids:
+                    return []
+                q = ",".join("?" for _ in pids)
+                clauses.append(f"(project_id IN ({q}) OR project_id IS NULL)")
+                params.extend(pids)
+            sql = (
+                "SELECT seq, at, agent_id, agent_name, tool_name, task_id,"
+                " project_id, summary FROM seat_tool_events"
+                " WHERE " + " AND ".join(clauses) +
+                " ORDER BY seq ASC LIMIT ?"
+            )
+            params.append(limit)
+            with self._lock:
+                rows = self._conn.execute(sql, tuple(params)).fetchall()
+            return [dict(r) for r in rows]
+        except Exception:
+            return []
+
+    def recent_tool_events(self, limit=40, agent_ids=None, project_ids=None):
+        """Return latest N tool-call events in ascending seq order."""
+        try:
+            limit = max(1, min(int(limit), 100))
+            clauses = ["1=1"]
+            params = []
+            if agent_ids is not None:
+                ids = [a for a in agent_ids if isinstance(a, str) and a]
+                if not ids:
+                    return []
+                q = ",".join("?" for _ in ids)
+                clauses.append(f"agent_id IN ({q})")
+                params.extend(ids)
+            if project_ids is not None:
+                pids = [p for p in project_ids if isinstance(p, str) and p]
+                if not pids:
+                    return []
+                q = ",".join("?" for _ in pids)
+                clauses.append(f"(project_id IN ({q}) OR project_id IS NULL)")
+                params.extend(pids)
+            sql = (
+                "SELECT seq, at, agent_id, agent_name, tool_name, task_id,"
+                " project_id, summary FROM seat_tool_events"
+                " WHERE " + " AND ".join(clauses) +
+                " ORDER BY seq DESC LIMIT ?"
+            )
+            params.append(limit)
+            with self._lock:
+                rows = self._conn.execute(sql, tuple(params)).fetchall()
+            out = [dict(r) for r in rows]
+            out.reverse()
+            return out
+        except Exception:
+            return []
 
     def supervision_cards(self, agent_rows, now=None, task_visible=None):
         """Read-only per-seat cards. Does not write and does not expire leases.
@@ -5968,6 +6118,7 @@ class Store:
         claimed_rows = [r for r in open_rows if r["state"] == CLAIMED]
         task_ids = [r["task_id"] for r in claimed_rows]
         event_at = {}
+        latest_progress_text = {}
         if task_ids:
             tmarks = ",".join("?" for _ in task_ids)
             with self._lock:
@@ -5976,10 +6127,26 @@ class Store:
                     " WHERE kind IN ('claimed','progress')"
                     " AND task_id IN (%s) GROUP BY task_id, kind" % tmarks,
                     tuple(task_ids)).fetchall()
+                prog_rows = self._conn.execute(
+                    "SELECT task_id, text FROM task_events"
+                    " WHERE kind='progress' AND task_id IN (%s)"
+                    " ORDER BY seq DESC" % tmarks,
+                    tuple(task_ids)).fetchall()
             for ev in evs:
                 event_at[(ev["task_id"], ev["kind"])] = ev["at"]
-        presence = {aid: p["last_action_at"] for aid, p in
-                    self.session_presence_map(ids).items()}
+            for pr in prog_rows:
+                tid = pr["task_id"]
+                if tid not in latest_progress_text:
+                    txt = (pr["text"] or "").strip()
+                    if txt:
+                        one_line = " ".join(
+                            txt.replace("\r", " ").replace("\n", " ").split())
+                        latest_progress_text[tid] = (
+                            one_line[:239] + "…" if len(one_line) > 240 else one_line)
+        presence_map = self.session_presence_map(ids)
+        presence = {aid: p["last_action_at"] for aid, p in presence_map.items()}
+        presence_tool = {aid: (p.get("tool_name") or "").strip()
+                         for aid, p in presence_map.items()}
         instances = {}
         for r in inst_rows:
             instances.setdefault(r["agent_id"], []).append({
@@ -6044,12 +6211,45 @@ class Store:
                     "claimed_at": claimed_at,
                     "lease_expires_at": task["lease_until"],
                     "last_progress_at": last_progress_at,
+                    "latest_progress_text": latest_progress_text.get(task["task_id"]),
                 }
+            turn_overlay = turns.get(aid) or device_turn_report._empty_turn()
+            last_tool = presence_tool.get(aid) or None
+            if last_tool in self._TOOL_STREAM_IGNORED:
+                last_tool = None
+            has_turn_report = bool(
+                turn_overlay.get("last_report_at")
+                and not turn_overlay.get("stale")
+                and (
+                    (turn_overlay.get("current_step") or "").strip()
+                    or (turn_overlay.get("message") or "").strip()
+                    or (turn_overlay.get("state") or "").strip() not in ("", "idle")
+                )
+            )
+            prog_text = current.get("latest_progress_text") if current else None
+            last_tool_at = presence.get(aid)
+            has_recent_tool = bool(
+                last_tool
+                and isinstance(last_tool_at, (int, float))
+                and (now - last_tool_at) <= SUPERVISION_STALL_SECONDS
+            )
+            activity_summary = (
+                (turn_overlay.get("current_step") or "").strip()
+                or (turn_overlay.get("message") or "").strip()
+                or (prog_text or "").strip()
+                or (f"调用工具 {last_tool}" if has_recent_tool else "")
+            ) or None
+            report_status = (
+                "reporting"
+                if (has_turn_report or bool(prog_text) or has_recent_tool)
+                else "no_report"
+            )
             cards.append({
                 "agent_id": aid,
                 "name": agent_row.get("name") or aid,
                 "presence": {
                     "last_action_at": presence.get(aid),
+                    "last_tool": last_tool,
                     "instances": seat_instances,
                 },
                 "current_task": current,
@@ -6060,7 +6260,9 @@ class Store:
                 "seconds_since_activity": flags["seconds_since_activity"],
                 "last_activity_at": flags["last_activity_at"],
                 "lease_expiring": flags["lease_expiring"],
-                "turn": turns.get(aid) or device_turn_report._empty_turn(),
+                "turn": turn_overlay,
+                "activity_summary": activity_summary,
+                "report_status": report_status,
             })
         return {"as_of": now, "bound": "visible_seats",
                 "seat_count": len(cards),
@@ -6095,6 +6297,10 @@ class Store:
                 result = device_turn_report.apply(
                     self._conn, reporter_id, report, now)
                 self._conn.commit()
+                try:
+                    supervision_stream.notify_stream()
+                except Exception:
+                    pass
                 return result
             except device_turn_report.DeviceTurnError as exc:
                 try:
@@ -7191,6 +7397,10 @@ class Store:
                             agent_id, "task_handoff", idempotency_key,
                             memory_id, content_hash)
                     self._conn.commit()
+                    try:
+                        supervision_stream.notify_stream()
+                    except Exception:
+                        pass
                 except Exception:
                     self._conn.rollback()
                     raise
@@ -7281,6 +7491,10 @@ class Store:
                             agent_id, "seat_note", idempotency_key,
                             memory_id, content_hash)
                     self._conn.commit()
+                    try:
+                        supervision_stream.notify_stream()
+                    except Exception:
+                        pass
                 except Exception:
                     self._conn.rollback()
                     raise
@@ -12576,12 +12790,37 @@ class MCPService:
 
     def _note_session_presence(self, agent, method, params):
         tool_name = method if isinstance(method, str) else ""
+        tool_args = {}
+        is_tool_call = False
         if method == "tools/call" and isinstance(params, dict):
             name = params.get("name")
             if isinstance(name, str) and name.strip():
                 tool_name = name.strip()
+                is_tool_call = True
+            raw_args = params.get("arguments")
+            if isinstance(raw_args, dict):
+                tool_args = raw_args
         try:
             self.store.note_session_presence(agent.get("id"), tool_name)
+            if is_tool_call:
+                task_id = tool_args.get("task_id")
+                project_id = tool_args.get("project_id")
+                parts = [f"调用 {tool_name}"]
+                if isinstance(task_id, str) and task_id.strip():
+                    parts.append(f"任务 {task_id.strip()[:8]}")
+                path_arg = tool_args.get("path") or tool_args.get("filename")
+                if isinstance(path_arg, str) and path_arg.strip():
+                    parts.append(path_arg.strip()[:60])
+                elif isinstance(tool_args.get("branch"), str) and tool_args.get("branch").strip():
+                    parts.append(f"分支 {tool_args.get('branch').strip()[:48]}")
+                self.store.record_tool_event(
+                    agent_id=agent.get("id"),
+                    tool_name=tool_name,
+                    agent_name=agent.get("name") or "",
+                    task_id=task_id if isinstance(task_id, str) else None,
+                    project_id=project_id if isinstance(project_id, str) else None,
+                    summary=" · ".join(parts),
+                )
         except Exception:
             return
 

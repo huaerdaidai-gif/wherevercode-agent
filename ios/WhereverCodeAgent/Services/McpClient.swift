@@ -128,7 +128,9 @@ public struct McpClient {
     /// 本地平台或无效端点返回 nil，由监督页自动回退现行快照轮询。
     public func openSupervisionEventStream(
         afterSeq: Int64 = 0,
-        projectID: String? = nil
+        projectID: String? = nil,
+        detail: Bool = true,
+        afterToolSeq: Int64 = 0
     ) -> AsyncStream<SupervisionStreamSignal>? {
         if localHandler != nil || SupervisionEventStreamURL.isLocalOnlyEndpoint(endpoint) {
             return nil
@@ -136,7 +138,9 @@ public struct McpClient {
         guard let streamURL = SupervisionEventStreamURL.build(
             fromMCPEndpoint: endpoint,
             afterSeq: afterSeq,
-            projectID: projectID
+            projectID: projectID,
+            detail: detail,
+            afterToolSeq: afterToolSeq
         ) else {
             return nil
         }

@@ -30,6 +30,7 @@ data class SupervisorCurrentTask(
     val channelId: String? = null,
     val assigneeId: String? = null,
     val assigneeName: String? = null,
+    val latestProgressText: String? = null,
 ) {
     val isNeedsDecision: Boolean
         get() = status.equals("needs_decision", ignoreCase = true)
@@ -65,7 +66,27 @@ data class SupervisorSeat(
     val turnTaskId: String? = null,
     val cardStalled: Boolean? = null,
     val cardLeaseExpiring: Boolean? = null,
+    val lastToolName: String? = null,
+    val activitySummary: String? = null,
+    val reportStatus: String? = null,
 ) {
+    /** 实时展示该席位当前在干什么；无任何汇报时返回 null（绝不编造）。 */
+    fun liveDoingText(liveItem: SupervisionLiveFeedItem? = null): String? {
+        liveItem?.displayText?.takeIf { it.isNotBlank() }?.let { return it }
+        currentStep?.takeIf { it.isNotBlank() }?.let { return it }
+        progressMessage?.takeIf { it.isNotBlank() }?.let { return it }
+        currentTask?.latestProgressText?.takeIf { it.isNotBlank() }?.let { return it }
+        activitySummary?.takeIf { it.isNotBlank() }?.let { return it }
+        lastToolName?.takeIf { it.isNotBlank() }?.let { return "调用工具 $it" }
+        return null
+    }
+
+    /** 云席或静默席位未上报进度/工具/轮次时，如实标注无汇报。 */
+    fun isUnreported(liveItem: SupervisionLiveFeedItem? = null): Boolean {
+        if (liveDoingText(liveItem) != null) return false
+        if (reportStatus.equals("no_report", ignoreCase = true)) return true
+        return currentTask != null
+    }
     val verifiedProgressPercent: Int?
         get() = stepsTotal?.takeIf { it > 0 }?.let { total ->
             stepsDone?.takeIf { it in 0..total }?.let { done -> kotlin.math.round(100.0 * done / total).toInt() }
@@ -155,6 +176,9 @@ object SupervisorSeatJson {
             turnTaskId = firstString(turn, listOf("task_id")).ifBlank { null },
             cardStalled = obj.optBoolean("stalled").takeIf { obj.has("stalled") && !obj.isNull("stalled") },
             cardLeaseExpiring = obj.optBoolean("lease_expiring").takeIf { obj.has("lease_expiring") && !obj.isNull("lease_expiring") },
+            lastToolName = presence?.let { firstString(it, listOf("last_tool", "tool_name")) }?.ifBlank { null },
+            activitySummary = firstString(obj, listOf("activity_summary")).ifBlank { null },
+            reportStatus = firstString(obj, listOf("report_status")).ifBlank { null },
         )
     }
 
@@ -238,6 +262,7 @@ object SupervisorSeatJson {
             channelId = firstString(obj, listOf("channel_id")).ifBlank { null },
             assigneeId = firstString(obj, listOf("assignee_id")).ifBlank { null },
             assigneeName = firstString(obj, listOf("assignee_name")).ifBlank { null },
+            latestProgressText = firstString(obj, listOf("latest_progress_text")).ifBlank { null },
         )
     }
 

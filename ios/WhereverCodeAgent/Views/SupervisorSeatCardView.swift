@@ -26,10 +26,12 @@ public extension SupervisorSeatState {
 
 public struct SupervisorSeatCardView: View {
     public let seat: SupervisorSeat
+    public let liveActivity: SupervisionLiveFeedItem?
     private let now: Date
 
-    public init(seat: SupervisorSeat, now: Date = Date()) {
+    public init(seat: SupervisorSeat, liveActivity: SupervisionLiveFeedItem? = nil, now: Date = Date()) {
         self.seat = seat
+        self.liveActivity = liveActivity
         self.now = now
     }
 
@@ -42,6 +44,7 @@ public struct SupervisorSeatCardView: View {
             VStack(alignment: .leading, spacing: 7) {
                 header
                 roundOverlay
+                liveActivityBanner
                 if let task = seat.currentTask {
                     taskBlock(task)
                 } else {
@@ -108,6 +111,39 @@ public struct SupervisorSeatCardView: View {
                 if seat.turnStale { Text("轮次报告滞后").font(.caption2).foregroundStyle(.orange) }
                 Spacer(minLength: 0)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var liveActivityBanner: some View {
+        if let doingText = seat.liveDoingText(liveItem: liveActivity) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(Color.green)
+                    .frame(width: 6, height: 6)
+                Text("正在做：\(doingText)")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(Color(red: 0.07, green: 0.45, blue: 0.20))
+                    .lineLimit(2)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(Color(red: 0.91, green: 0.96, blue: 0.91), in: RoundedRectangle(cornerRadius: 6))
+        } else if seat.isUnreported(liveItem: liveActivity) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(Color(red: 0.69, green: 0.38, blue: 0.0))
+                    .frame(width: 6, height: 6)
+                Text("无汇报 · 席位未上报进度")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(Color(red: 0.69, green: 0.38, blue: 0.0))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(Color(red: 1.0, green: 0.97, blue: 0.88), in: RoundedRectangle(cornerRadius: 6))
         }
     }
 
