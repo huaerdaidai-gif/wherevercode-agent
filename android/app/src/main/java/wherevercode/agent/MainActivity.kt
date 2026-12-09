@@ -1484,7 +1484,7 @@ class MainActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString(KEY_ENTRY, currentEntry)
         outState.putBoolean(KEY_IN_CONVERSATION, inConversation)
-        (taskDetailTaskId ?: pendingTaskDetailId)?.let { outState.putString(KEY_TASK_DETAIL, it) }
+        taskDetailTaskId?.let { outState.putString(KEY_TASK_DETAIL, it) }
         onboardingView?.let { outState.putString(KEY_ONBOARDING_STEP, onboardingController.step().name) }
         super.onSaveInstanceState(outState)
     }
