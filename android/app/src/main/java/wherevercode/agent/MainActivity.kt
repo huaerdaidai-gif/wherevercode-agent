@@ -6198,7 +6198,7 @@ class MainActivity : AppCompatActivity() {
             false,
         ) ?: false
         if (!shouldOpen) return
-        intent.removeExtra(wherevercode.agent.ui.supervisor.EXTRA_SUPERVISION_PENDING_APPROVALS)
+        intent?.removeExtra(wherevercode.agent.ui.supervisor.EXTRA_SUPERVISION_PENDING_APPROVALS)
         showEntry(DrawerController.ID_TASKS)
         PlatformTasksDialog(this, supervisionPlatformTasksTransport()).showPendingApprovals()
     }
