@@ -759,4 +759,33 @@ class PlatformChannelTransportTest {
             .getJSONObject("params").getJSONObject("arguments")
         assertFalse(argsNull.has("mentions"))
     }
+
+    @Test
+    fun `toolsCall prefers structured content and falls back to text`() {
+        val structured = JSONObject().apply {
+            put("jsonrpc", "2.0")
+            put("id", "1")
+            put("result", JSONObject().apply {
+                put("isError", false)
+                put("structuredContent", JSONObject().apply {
+                    put("cards", org.json.JSONArray().put(JSONObject().put("agent_id", "agy")))
+                })
+                put("content", org.json.JSONArray().put(JSONObject().apply {
+                    put("type", "text")
+                    put("text", "{\\"cards\\":[]}")
+                }))
+            })
+        }.toString()
+        val structuredResult = transport(
+            ScriptedHttp(mapOf("supervision_card" to structured)),
+        ).callTool("supervision_card", JSONObject())
+        assertEquals("agy", structuredResult.getJSONArray("cards")
+            .getJSONObject(0).getString("agent_id"))
+
+        val textResult = transport(
+            ScriptedHttp(mapOf("supervision_card" to envelope("{\\"cards\\":[{\\"agent_id\\":\\"text-only\\"}]}"))),
+        ).callTool("supervision_card", JSONObject())
+        assertEquals("text-only", textResult.getJSONArray("cards")
+            .getJSONObject(0).getString("agent_id"))
+    }
 }
