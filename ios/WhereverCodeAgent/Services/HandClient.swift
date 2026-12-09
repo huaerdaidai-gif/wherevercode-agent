@@ -304,7 +304,7 @@ public struct HandDiscovery: Sendable {
                     continue
                 }
                 var broadcastAddr: in_addr?
-                if let bcast = current.pointee.ifa_broadaddr,
+                if let bcast = current.pointee.ifa_dstaddr,
                    bcast.pointee.sa_family == UInt8(AF_INET) {
                     broadcastAddr = bcast.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
                 } else if let mask = current.pointee.ifa_netmask,
@@ -315,7 +315,7 @@ public struct HandDiscovery: Sendable {
                     let maskAddr = mask.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
                     broadcastAddr = Self.subnetBroadcast(local: localAddr, mask: maskAddr)
                 }
-                if let broadcast = broadcastAddr {
+                if var broadcast = broadcastAddr {
                     var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
                     if inet_ntop(AF_INET, &broadcast, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
                         let ip = String(cString: buf)
@@ -337,10 +337,10 @@ public struct HandDiscovery: Sendable {
     private static func subnetBroadcast(local: in_addr, mask: in_addr) -> in_addr {
         var localBytes = [UInt8](repeating: 0, count: 4)
         var maskBytes = [UInt8](repeating: 0, count: 4)
-        withUnsafeBytes(of: local.sin_addr.s_addr) { localBuffer in
+        withUnsafeBytes(of: local.s_addr) { localBuffer in
             localBytes = Array(localBuffer.prefix(4))
         }
-        withUnsafeBytes(of: mask.sin_addr.s_addr) { maskBuffer in
+        withUnsafeBytes(of: mask.s_addr) { maskBuffer in
             maskBytes = Array(maskBuffer.prefix(4))
         }
         let broadcastBytes = (0..<4).map { localBytes[$0] | (~maskBytes[$0] & 0xff) }
