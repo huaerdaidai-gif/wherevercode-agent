@@ -476,25 +476,20 @@ jobs:
           set -euo pipefail
           UDID='${{ steps.build.outputs.udid }}'
           wait_simulator_booted() {
-            # On headless macos-15 runners, `simctl bootstatus -b` often blocks
-            # waiting for SpringBoard GUI readiness (~230s wasted on timeout+reset).
-            # Instead, wait for (Booted) AND verify internal launchd responds to
-            # `simctl spawn /usr/bin/true` so xcodebuild does not wedge on attach.
+            # On headless macos-15 runners, `simctl bootstatus -b` and `simctl spawn`
+            # can hang waiting for SpringBoard/launchd_sim. Poll `simctl list` for
+            # (Booted) only, and pause briefly if it just finished booting.
             local cap="$1"
             local elapsed=0
-            local booted=0
             while [ "$elapsed" -lt "$cap" ]; do
-              if [ "$booted" -eq 0 ]; then
-                if xcrun simctl list devices | grep "$UDID" | grep -q "(Booted)"; then
-                  booted=1
-                elif [ "$elapsed" -eq 0 ]; then
-                  xcrun simctl boot "$UDID" >/dev/null 2>&1 || true
+              if xcrun simctl list devices | grep "$UDID" | grep -q "(Booted)"; then
+                if [ "$elapsed" -gt 0 ]; then
+                  sleep 3
                 fi
+                return 0
               fi
-              if [ "$booted" -eq 1 ]; then
-                if xcrun simctl spawn "$UDID" /usr/bin/true >/dev/null 2>&1; then
-                  return 0
-                fi
+              if [ "$elapsed" -eq 0 ]; then
+                xcrun simctl boot "$UDID" >/dev/null 2>&1 || true
               fi
               sleep 2
               elapsed=$((elapsed + 2))
