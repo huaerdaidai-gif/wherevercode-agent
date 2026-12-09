@@ -14,6 +14,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import wherevercode.agent.core.agent.PlatformHttpException
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SupervisionEventStreamTest {
@@ -471,5 +472,193 @@ class SupervisionEventStreamTest {
         val active = seats[1]
         assertEquals("正在写双端实时流水", active.liveDoingText())
         assertFalse(active.isUnreported())
+    }
+
+    @Test
+    fun rateLimitPolicyDetects429AndComputesBackoffWithRetryAfter() {
+        val http429 = PlatformHttpException(429, "平台返回 HTTP 429：Too Many Requests", retryAfterMs = 15_000L)
+        val detected = SupervisionRateLimitPolicy.detectRateLimit(http429)
+        assertNotNull(detected)
+        assertEquals(15_000L, detected!!.retryAfterMs)
+
+        val fallbackMsg = IllegalStateException("平台返回 HTTP 429（rate_limited），retry-after: 12")
+        val detectedMsg = SupervisionRateLimitPolicy.detectRateLimit(fallbackMsg)
+        assertNotNull(detectedMsg)
+        assertEquals(12_000L, detectedMsg!!.retryAfterMs)
+
+        assertNull(SupervisionRateLimitPolicy.detectRateLimit(PlatformHttpException(500, "平台返回 HTTP 500")))
+        assertNull(SupervisionRateLimitPolicy.detectRateLimit(IllegalStateException("network down")))
+
+        assertEquals(5_000L, SupervisionRateLimitPolicy.nextBackoffMs(attempt = 0))
+        assertEquals(10_000L, SupervisionRateLimitPolicy.nextBackoffMs(attempt = 1))
+        assertEquals(20_000L, SupervisionRateLimitPolicy.nextBackoffMs(attempt = 2))
+        assertEquals(40_000L, SupervisionRateLimitPolicy.nextBackoffMs(attempt = 3))
+        assertEquals(60_000L, SupervisionRateLimitPolicy.nextBackoffMs(attempt = 4))
+        assertEquals(60_000L, SupervisionRateLimitPolicy.nextBackoffMs(attempt = 10))
+        // Retry-After overrides shorter base backoff and clamps at 120s
+        assertEquals(15_000L, SupervisionRateLimitPolicy.nextBackoffMs(attempt = 0, retryAfterMs = 15_000L))
+        assertEquals(120_000L, SupervisionRateLimitPolicy.nextBackoffMs(attempt = 0, retryAfterMs = 999_000L))
+    }
+
+    @Test
+    fun controllerSilentlyRetriesOn429WithExponentialBackoffAndPreservesSnapshot() = runTest {
+        var callCount = 0
+        var mode = "ok"
+        var workingTasks = 1
+        val provider = object : SupervisorDataProvider {
+            override suspend fun loadSnapshot(): SupervisorSnapshot {
+                callCount += 1
+                when (mode) {
+                    "429" -> throw PlatformHttpException(429, "平台返回 HTTP 429：rate_limited")
+                    "429_retry_after" -> throw PlatformHttpException(429, "平台返回 HTTP 429", retryAfterMs = 7_000L)
+                }
+                return SupervisorSnapshot(
+                    seats = listOf(
+                        SupervisorSeat(
+                            id = "seat-1",
+                            name = "AGY",
+                            presenceState = "online",
+                            lastActionAt = 1_000.0,
+                            currentTask = null,
+                            queuedCount = 0,
+                        ),
+                    ),
+                    summary = SupervisorSummary(totalSeats = 1, workingTasks = workingTasks),
+                )
+            }
+        }
+
+        val controller = SupervisorRealtimeController(
+            provider = provider,
+            scope = backgroundScope,
+            onStateChange = {},
+            pollIntervalMs = 2_000L,
+            reconnectDelaysMs = listOf(1_000L),
+            eventRefreshDebounceMs = 0L,
+            rateLimitBackoffDelaysMs = listOf(5_000L, 10_000L, 20_000L),
+            clockMs = { testScheduler.currentTime },
+        )
+
+        // Initial load succeeds
+        controller.setVisible(true)
+        runCurrent()
+        assertEquals(1, callCount)
+        assertEquals(1, controller.currentState.seats.size)
+        assertNull(controller.currentState.errorText)
+
+        // Next poll hits 429 -> preserve snapshot, no red error, backoff 5s
+        mode = "429"
+        advanceTimeBy(2_001L)
+        runCurrent()
+        assertEquals(2, callCount)
+        assertEquals(1, controller.currentState.seats.size)
+        assertNull(controller.currentState.errorText)
+        assertFalse(controller.currentState.isLoading)
+        assertEquals(1, controller.currentRateLimitAttempt)
+
+        // During 5s cooldown, 2s fallback polls are suppressed (no extra calls)
+        advanceTimeBy(4_000L)
+        runCurrent()
+        assertEquals(2, callCount)
+
+        // At 5s mark, silent retry fires; hit 429 again -> backoff escalates to 10s
+        advanceTimeBy(1_001L)
+        runCurrent()
+        assertEquals(3, callCount)
+        assertEquals(2, controller.currentRateLimitAttempt)
+        assertEquals(1, controller.currentState.seats.size)
+        assertNull(controller.currentState.errorText)
+
+        // During 10s cooldown, still suppressed
+        advanceTimeBy(9_000L)
+        runCurrent()
+        assertEquals(3, callCount)
+
+        // Recover at 10s mark -> updates snapshot and resets backoff counter
+        mode = "ok"
+        workingTasks = 3
+        advanceTimeBy(1_001L)
+        runCurrent()
+        assertEquals(4, callCount)
+        assertEquals(0, controller.currentRateLimitAttempt)
+        assertEquals(3, controller.currentState.summary.workingTasks)
+        assertNull(controller.currentState.errorText)
+
+        // Leaving page cancels any pending silent retry
+        mode = "429_retry_after"
+        controller.manualRefresh()
+        runCurrent()
+        assertEquals(5, callCount)
+        assertEquals(1, controller.currentRateLimitAttempt)
+        controller.setVisible(false)
+        advanceTimeBy(30_000L)
+        runCurrent()
+        assertEquals(5, callCount)
+        controller.dispose()
+    }
+
+    @Test
+    fun controllerBacksOffStreamReconnectOnSse429AndThrottlesBurstEvents() = runTest {
+        val channels = ArrayDeque<Channel<SupervisionStreamSignal>>()
+        val ch1 = Channel<SupervisionStreamSignal>(Channel.UNLIMITED)
+        val ch2 = Channel<SupervisionStreamSignal>(Channel.UNLIMITED)
+        channels.add(ch1)
+        channels.add(ch2)
+
+        var snapshotCalls = 0
+        val observedAfterSeqs = mutableListOf<Long>()
+        val provider = object : SupervisorDataProvider {
+            override suspend fun loadSnapshot(): SupervisorSnapshot {
+                snapshotCalls += 1
+                return SupervisorSnapshot(seats = emptyList(), summary = SupervisorSummary(totalSeats = 1))
+            }
+
+            override fun observeSupervisionEvents(afterSeq: Long, projectId: String?): Flow<SupervisionStreamSignal> {
+                observedAfterSeqs.add(afterSeq)
+                return channels.removeFirst().receiveAsFlow()
+            }
+        }
+
+        val controller = SupervisorRealtimeController(
+            provider = provider,
+            scope = backgroundScope,
+            onStateChange = {},
+            pollIntervalMs = 45_000L,
+            reconnectDelaysMs = listOf(1_000L),
+            eventRefreshDebounceMs = 1_500L,
+            minAutoRefreshIntervalMs = 5_000L,
+            rateLimitBackoffDelaysMs = listOf(8_000L, 16_000L),
+            clockMs = { testScheduler.currentTime },
+        )
+
+        controller.setVisible(true)
+        runCurrent()
+        assertEquals(1, snapshotCalls)
+
+        // Snapshot + burst of incremental events within 5s should coalesce into one delayed refresh
+        ch1.send(SupervisionStreamSignal.Event(SupervisionStreamEvent(type = SupervisionStreamEventType.SNAPSHOT, seq = 5L)))
+        ch1.send(SupervisionStreamSignal.Event(SupervisionStreamEvent(type = SupervisionStreamEventType.TASK_PROGRESS, seq = 6L)))
+        ch1.send(SupervisionStreamSignal.Event(SupervisionStreamEvent(type = SupervisionStreamEventType.TASK_PROGRESS, seq = 7L)))
+        runCurrent()
+        assertEquals(1, snapshotCalls) // Throttled until 5s min interval
+
+        advanceTimeBy(5_001L)
+        runCurrent()
+        assertEquals(2, snapshotCalls) // Coalesced into a single refresh
+
+        // SSE 429 with Retry-After=12s delays reconnect past normal 1s reconnect delay
+        ch1.send(SupervisionStreamSignal.Closed(SupervisionStreamCloseReason.RATE_LIMITED, retryAfterMs = 12_000L))
+        runCurrent()
+        assertEquals(SupervisorConnectionState.FALLBACK_DISCONNECTED, controller.currentState.connectionState)
+        assertEquals(1, controller.currentRateLimitAttempt)
+
+        advanceTimeBy(11_000L)
+        runCurrent()
+        assertEquals(listOf(0L), observedAfterSeqs) // Still backing off
+
+        advanceTimeBy(1_001L)
+        runCurrent()
+        assertEquals(listOf(0L, 7L), observedAfterSeqs) // Reconnected after Retry-After with cursor 7
+        controller.dispose()
     }
 }
