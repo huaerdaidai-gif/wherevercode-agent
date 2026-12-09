@@ -366,7 +366,7 @@ final class WhereverCodeAgentUITests: XCTestCase {
             if app.descendants(matching: .any)[identifier].waitForExistence(timeout: 5) { return }
         }
         for label in labels {
-            let text = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
+            let text = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
             if text.waitForExistence(timeout: 5) { return }
         }
         XCTFail("No walk marker found for labels: \(labels)")
