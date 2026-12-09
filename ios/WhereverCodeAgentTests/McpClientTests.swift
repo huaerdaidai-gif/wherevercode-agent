@@ -123,7 +123,17 @@ final class McpClientTests: XCTestCase {
     }
 
     func testSeatPoolRejectsAddressSecretAndIpInSelfServiceLabel() {
-        let invalidLabels = ["https://example.test", "192.0.2.10", "secret-value", "api_key=abc"]
+        let invalidLabels = ["https://example.test", "192.0.2.10", "token-value", "secret-value", "api_key=abc"]
+        for label in invalidLabels {
+            XCTAssertThrowsError(try SeatPoolRepository.makeJoinArguments(
+                poolLabel: label,
+                alias: "alias",
+                provider: "通用标签",
+                capabilities: ["work"],
+                quotaLimit: 100
+            ), "应拒绝非法号池标签：\\(label)")
+        }
+
         for label in invalidLabels {
             XCTAssertThrowsError(try SeatPoolRepository.makeJoinArguments(
                 poolLabel: "pool",
@@ -131,7 +141,7 @@ final class McpClientTests: XCTestCase {
                 provider: label,
                 capabilities: ["work"],
                 quotaLimit: 100
-            ))
+            ), "应拒绝非法服务标签：\\(label)")
         }
     }
 }
