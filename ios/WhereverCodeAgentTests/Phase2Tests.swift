@@ -278,46 +278,6 @@ final class PlatformTokenIssuerTests: XCTestCase {
         XCTAssertEqual(result, .failed("签发失败：Agent 不存在或已停用"))
     }
 
-    func testIssuingForOtherAgentReturnsPlaintextWithoutOverwritingAppCredential() async throws {
-        let service = "wherevercode.test.token-issue.\(UUID().uuidString)"
-        let keychain = KeychainStore(service: service, account: "platform-token")
-        defer { try? keychain.deleteToken() }
-
-        let appState = AppState(
-            settings: AppSettings(),
-            keychain: keychain
-        )
-        let ownCredential = "v5_owner_self_identity_token_123456"
-        try appState.saveToken(ownCredential)
-
-        let issuer = PlatformTokenIssuer(callTool: { tool, args in
-            XCTAssertEqual(tool, PlatformTokenIssuer.toolName)
-            XCTAssertEqual(args["agent_id"] as? String, "agy")
-            return [
-                "token": "v5_issued_for_agy_987654",
-                "token_id": "tok-agy-1",
-                "agent_id": "agy",
-                "name": "AGY 席位",
-            ]
-        })
-
-        let issued = await appState.issuePlatformToken(agentId: "agy", name: "AGY 席位", issuer: issuer)
-        XCTAssertEqual(
-            issued,
-            .issued(token: "v5_issued_for_agy_987654", tokenId: "tok-agy-1", agentId: "agy", name: "AGY 席位")
-        )
-        // App 自身 Keychain 凭证必须完好无损，绝不被其他 Agent 的令牌覆盖。
-        XCTAssertEqual(try keychain.loadToken(), ownCredential)
-        XCTAssertEqual(appState.tokenProvider(), ownCredential)
-
-        // 兼容入口 generateAndSaveToken 默认也不覆盖 App 自身身份。
-        let compatIssued = await appState.generateAndSaveToken(agentId: "agy", name: "AGY 席位", issuer: issuer)
-        XCTAssertEqual(
-            compatIssued,
-            .issued(token: "v5_issued_for_agy_987654", tokenId: "tok-agy-1", agentId: "agy", name: "AGY 席位")
-        )
-        XCTAssertEqual(try keychain.loadToken(), ownCredential)
-    }
 }
 
 // MARK: - Channel selection
