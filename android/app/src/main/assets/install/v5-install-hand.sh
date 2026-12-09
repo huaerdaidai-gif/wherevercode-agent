@@ -14,7 +14,7 @@
 #   健康检查（端口接通 + 指纹可读）、保留一版回滚、幂等更新。
 #
 # 用法：
-#   sh v5-install-hand.sh --version <版本> [--state-dir DIR]
+ #   sh v5-install-hand.sh [--version <版本>] [--state-dir DIR]
 #       [--port 18743] [--device-id ID] [--display-name NAME]
 #       [--bundle-dir DIR] [--base-url URL] [--checksum SHA256]
 #
@@ -24,7 +24,7 @@
 set -eu
 umask 077
 
-VERSION=""
+VERSION="1.5.6"
 STATE_DIR_OVERRIDE=""
 PORT="18743"
 DEVICE_ID=""
@@ -269,6 +269,7 @@ EOF2
 chmod 700 "$HOST_DIR/wherevercode-hand"
 mkdir -p "$HOME/.local/bin"
 ln -sf "$HOST_DIR/wherevercode-hand" "$HOME/.local/bin/wherevercode-hand"
+ln -sf "$HOST_DIR/wherevercode-hand" "$HOME/.local/bin/wc-hand"
 
 # --- 端口冲突预防与清理 ---
 if [ -f "$HOST_DIR/watchdog.pid" ]; then
@@ -557,4 +558,4 @@ LAN_IP=$(ifconfig wlan0 2>/dev/null | grep 'inet ' | awk '{print $2}' || true)
 [ -n "$TS_IP" ] && echo "► Tailscale 专网直连: ${TS_IP}:${PORT} (推荐，支持跨Wi-Fi与5G远程连接)"
 [ -n "$LAN_IP" ] && echo "► 局域网 Wi-Fi 直连: ${LAN_IP}:${PORT} (限同Wi-Fi下使用)"
 
-echo "管理命令：运行 wherevercode-hand pair-code 查看状态，或 --rotate 刷新新码。"
+echo "管理命令：运行 wc-hand pair-code 查看状态，或 --rotate 刷新新码。"

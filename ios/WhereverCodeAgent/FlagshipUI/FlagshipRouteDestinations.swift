@@ -7810,7 +7810,7 @@ public struct ControlHomeView: View {
 
             controlCard(
                 title: "监督",
-                subtitle: "实时查看各席 Agent 的任务状态与健康度",
+                subtitle: "席位健康度、当前任务与实时事件流",
                 icon: "waveform.path.ecg",
                 badge: supervisionBadge,
                 routeId: "supervision"
@@ -7841,8 +7841,8 @@ public struct ControlHomeView: View {
             ) { showWebhookNotice = true }
 
             controlCard(
-                title: "任务",
-                subtitle: "查看排队任务、调整优先级与批准敏感写入操作",
+                title: "任务中心",
+                subtitle: "全部任务、队列调整与待审批处理",
                 icon: "checklist.checked",
                 badge: pendingApprovals > 0 ? "\(pendingApprovals) 待审批" : "队列 \(queuedCount)",
                 routeId: "queue"

@@ -91,7 +91,8 @@ class ConsoleScreenController(
         private set
 
     /** 内存内折叠的模块（不持久化；旋转重建后回到默认展开）。 */
-    private val collapsedModules: MutableSet<ConsoleModule> = mutableSetOf()
+    private val collapsedModules: MutableSet<ConsoleModule> =
+        ConsoleModule.values().filter { it != ConsoleModule.OVERVIEW }.toMutableSet()
 
     /** 2026-11-11（事件密度）：执行日志分组的展开状态（刷新后不丢）。 */
     private val expandedLogGroupKeys = mutableSetOf<String>()
@@ -137,26 +138,12 @@ class ConsoleScreenController(
         statusChip.addView(statusChipText)
         titleRow.addView(statusChip)
         content.addView(titleRow)
-        content.addView(
-            UiKit.text(
-                context,
-                "全局总览：所有设备、所有 Agent、所有任务、进度、日志、状态都在这里，" +
-                    "一眼看全，不用再问进度。",
-                11f,
-                R.color.text_tertiary,
-            ).apply { setPadding(0, 0, 0, dp(8)) },
-        )
         val refreshRow = UiKit.horizontal(context).apply { setPadding(0, 0, 0, dp(10)) }
         refreshRow.addView(
             UiKit.text(context, "刷新", 12f, R.color.accent, bold = true).apply {
                 setBackgroundResource(R.drawable.bg_chip_accent)
                 setPadding(dp(14), dp(8), dp(14), dp(8))
                 setOnClickListener { onRefresh() }
-            },
-        )
-        refreshRow.addView(
-            UiKit.text(context, "数据全部来自本机真实记录；没有数据就明说暂无，不编数字。", 10f, R.color.text_tertiary).apply {
-                setPadding(dp(10), 0, 0, 0)
             },
         )
         content.addView(refreshRow)
@@ -219,6 +206,12 @@ class ConsoleScreenController(
         renderModules()
     }
 
+    /** 展开全部模块（测试与深链定位用）。 */
+    fun expandAllModules() {
+        collapsedModules.clear()
+        renderModules()
+    }
+
     fun hideModule(module: ConsoleModule) {
         if (module in hiddenModules) return
         hiddenModules = hiddenModules + module
@@ -256,14 +249,9 @@ class ConsoleScreenController(
             return
         }
 
-        val visible = ConsoleSnapshot.visibleModules(freedomLevel, hiddenModules)
-        visible.forEach { module ->
-            if (module == ConsoleModule.OVERVIEW) {
-                modulesContainer.addView(buildOverviewPanel(current))
-            } else {
-                modulesContainer.addView(moduleSection(module, current))
-            }
-        }
+        // 对齐 iOS 控制页：只留入口菜单列表 + 总览面板，
+        // 各模块内容在各自页面里，不在控制页展开堆叠。
+        modulesContainer.addView(buildOverviewPanel(current))
         val hidden = ConsoleModule.values().filter { it in hiddenModules }
         if (hidden.isNotEmpty()) {
             val row = UiKit.horizontal(context).apply { setPadding(0, dp(6), 0, 0) }
@@ -387,7 +375,7 @@ class ConsoleScreenController(
         ))
         container.addView(controlCard(
             title = "监督",
-            subtitle = "实时查看各席 Agent 的任务状态与健康度",
+            subtitle = "席位健康度、当前任务与实时事件流",
             iconRes = R.drawable.ic_gauge,
             badge = if (snapshot != null) "${snapshot.memberAgentCount} 席" else "看板",
             isTodo = false,
@@ -426,8 +414,8 @@ class ConsoleScreenController(
             onClick = { onToast(webhook.message) },
         ))
         container.addView(controlCard(
-            title = "任务",
-            subtitle = "查看排队任务、调整优先级与批准敏感写入操作",
+            title = "任务中心",
+            subtitle = "全部任务、队列调整与待审批处理",
             iconRes = R.drawable.ic_approval,
             badge = tasksBadge,
             isTodo = false,

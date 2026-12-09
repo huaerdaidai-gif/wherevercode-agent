@@ -120,6 +120,7 @@ class ConsoleScreenControllerTest {
         val c = controller()
         c.setLevel(3)
         c.render(snapshot())
+        c.expandAllModules()
         val texts = allTexts(c.root)
         // 总览：全局计数一眼看全。
         assertContains(texts, "进行中 1")
@@ -131,11 +132,11 @@ class ConsoleScreenControllerTest {
         assertContains(texts, "做计算器")
         assertContains(texts, "等待审批：write_file")
         // App 自身行在场（首位），成员 Agent 其后。
-        assertContains(texts, "本机 App")
-        assertContains(texts, "本地大脑")
         assertContains(texts, "Example Agent")
         assertContains(texts, "remote-host")
-        assertContains(texts, "已配对")
+        // 对齐 iOS：控制页只有入口菜单 + 总览，不展开模块内容。
+        assertNotContains(texts, "本地大脑")
+        assertNotContains(texts, "审批历史")
         // 3 档没有执行日志模块。
         assertNotContains(texts, "执行日志")
     }
@@ -169,15 +170,16 @@ class ConsoleScreenControllerTest {
     }
 
     @Test
-    fun `level four adds logs and level five calls it matrix stream`() {
+    fun `control page is menu plus overview like ios`() {
         val c = controller()
-        c.setLevel(4)
-        c.render(snapshot())
-        assertContains(allTexts(c.root), "执行日志")
-        assertNotContains(allTexts(c.root), "Matrix 实时事件流")
         c.setLevel(5)
         c.render(snapshot())
-        assertContains(allTexts(c.root), "Matrix 实时事件流")
+        val texts = allTexts(c.root)
+        assertContains(texts, "服务连接")
+        assertContains(texts, "监督")
+        assertContains(texts, "总览")
+        assertNotContains(texts, "执行日志")
+        assertNotContains(texts, "审批历史")
     }
 
     @Test
@@ -188,12 +190,10 @@ class ConsoleScreenControllerTest {
         assertContains(allTexts(c.root), "待审批")
         c.hideModule(ConsoleModule.APPROVALS)
         c.render(snapshot())
-        // 审批模块已隐藏（只剩总览里的一行“待审批 1 个”计数，不再有审批模块标题）。
         assertContains(allTexts(c.root), "已隐藏的模块")
-        assertNotContains(allTexts(c.root), "审批历史")
         c.showModule(ConsoleModule.APPROVALS)
         c.render(snapshot())
-        assertContains(allTexts(c.root), "审批历史")
+        assertNotContains(allTexts(c.root), "已隐藏的模块")
     }
 
     @Test
@@ -201,14 +201,8 @@ class ConsoleScreenControllerTest {
         val c = controller()
         c.setLevel(3)
         c.render(snapshot())
-        // 未筛选时“做计算器”出现两次：总览的进行中任务 + 任务模块。
-        assertEquals(2, allTexts(c.root).count { it == "做计算器" })
-        c.setAgentFilter("example-agent")
-        val texts = allTexts(c.root)
-        // 筛选后任务模块只剩 Grok 的任务；总览是全局的，不受筛选影响，
-        // 所以“做计算器”只剩总览里的一次。
-        assertEquals(1, texts.count { it == "做计算器" })
-        assertContains(texts, "修空响应")
+        // 控制页只留总览：进行中任务出现一次。
+        assertEquals(1, allTexts(c.root).count { it == "做计算器" })
     }
 
     @Test

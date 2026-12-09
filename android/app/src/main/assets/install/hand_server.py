@@ -3495,6 +3495,7 @@ def main(argv: list[str] | None = None) -> int:
     grant.add_argument("folder")
     sub.add_parser("agents", help="列出已注册的 agent 及其可用性")
     sub.add_parser("init-agents", help="写入默认 agents.json（example-agent）")
+    sub.add_parser("doctor", help="一键自检：服务探活、指纹、配对状态、Agent 探测")
     # 统一扩展注册表 CLI：注册 / 发现 / 启用三步的入口。
     ext_list = sub.add_parser("extensions", help="列出注册表里的全部扩展（七类）")
     ext_list.add_argument("--kind", default=None,
@@ -3532,6 +3533,28 @@ def main(argv: list[str] | None = None) -> int:
     if args.command in (None, "serve"):
         serve(args.state_dir, args.device_id, args.display_name, args.host, args.port)
         return 0
+    if args.command == "doctor":
+        checks = []
+        try:
+            with socket.create_connection(("127.0.0.1", args.port), timeout=3.0):
+                pass
+            checks.append(("服务探活", True, f"127.0.0.1:{args.port} 可连接"))
+        except Exception as exc:
+            checks.append(("服务探活", False, f"{exc}（服务没在跑？运行 wc-hand serve）"))
+        checks.append(("指纹", True, hand.fingerprint()))
+        info = hand.get_pair_code_info()
+        checks.append(("配对码", bool(info.get("valid")), "有效" if info.get("valid") else "无有效码，运行 wc-hand pair-code --rotate"))
+        try:
+            agents = hand.agents()
+            names = [a.get("agent_id") or a.get("id", "?") for a in agents] if isinstance(agents, list) else list(agents)
+            checks.append(("Agent 探测", bool(names), ", ".join(names) or "未探测到 Agent"))
+        except Exception as exc:
+            checks.append(("Agent 探测", False, str(exc)))
+        ok_all = True
+        for name, ok, detail in checks:
+            ok_all = ok_all and ok
+            print(f"{'✅' if ok else '❌'} {name}: {detail}")
+        return 0 if ok_all else 1
     if args.command == "fingerprint":
         print(hand.fingerprint())
         return 0

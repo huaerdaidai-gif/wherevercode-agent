@@ -3333,6 +3333,33 @@ class MainActivity : AppCompatActivity() {
         pairingScanLauncher.launch(intent)
     }
 
+    /** 只输入 6 位配对码：先发现附近 Hand，唯一设备时自动配对。 */
+    private fun pairHandByCodeOnly(code: String) {
+        toast("正在发现附近设备…")
+        Thread {
+            val peers = runCatching { HandDiscovery.discover(timeoutMs = 3000) }.getOrDefault(emptyList())
+            runOnUiThread {
+                when {
+                    peers.size == 1 -> {
+                        val peer = peers.single()
+                        autoPairHandFromPayload(
+                            HandPairingPayload(
+                                host = peer.host,
+                                port = peer.port,
+                                fingerprintSha256 = peer.fingerprintSha256,
+                                code = code,
+                                displayName = peer.displayName,
+                                deviceId = peer.deviceId,
+                            ),
+                        )
+                    }
+                    peers.isEmpty() -> toast("没发现附近设备：请确认 Hand 已启动且手机与设备同一网络，或改用扫码/粘贴配对链接。")
+                    else -> toast("发现多台设备：请改用扫码或粘贴配对链接指定设备。")
+                }
+            }
+        }.start()
+    }
+
     /** 粘贴设备配对链接（wherevercode://pair-hand?... 或 JSON），零填地址/端口/配对码自动配对。 */
     private fun showHandPairingPasteDialog() {
         val clipboard = getSystemService(android.content.ClipboardManager::class.java)
@@ -3351,15 +3378,15 @@ class MainActivity : AppCompatActivity() {
         }
         AlertDialog.Builder(this)
             .setTitle("粘贴设备配对链接")
-            .setMessage("粘贴 Hand 启动或运行 pair-qr 打印的配对链接，将自动核对指纹并完成配对，无需手动填 IP 或配对码。")
+            .setMessage("粘贴 Hand 启动或运行 wc-hand pair-code 打印的配对链接，也可只输入 6 位配对码（将自动发现附近设备），将自动核对指纹并完成配对，无需手动填 IP 或配对码。")
             .setView(container)
             .setPositiveButton("自动配对") { _, _ ->
-                val raw = input.text?.toString().orEmpty()
+                val raw = input.text?.toString().orEmpty().trim()
                 val payload = HandPairingPayload.parse(raw)
-                if (payload == null) {
-                    toast("配对链接无效：请确认以 wherevercode://pair-hand? 开头且包含有效指纹与 6 位配对码。")
-                } else {
-                    autoPairHandFromPayload(payload)
+                when {
+                    payload != null -> autoPairHandFromPayload(payload)
+                    raw.matches(Regex("\\d{6}")) -> pairHandByCodeOnly(raw)
+                    else -> toast("配对链接无效：请粘贴完整配对链接，或只输入 6 位配对码。")
                 }
             }
             .setNegativeButton("取消", null)
