@@ -117,6 +117,7 @@ public final class ChannelFeed {
     public static let pollIntervalSeconds: TimeInterval = 15
     public static let reconnectAfterSeconds: TimeInterval = 45
     public static let pingIntervalSeconds: TimeInterval = 20
+    public static let liveCatchUpIntervalSeconds: TimeInterval = 5
 
     private let channelID: String
     private let transport: ChannelTransport
@@ -131,7 +132,9 @@ public final class ChannelFeed {
     private var stateMachine = FeedStateMachine()
     private var deduper = MessageDeduper()
     private var lastSeenID: String?
+    private let feedLock = NSLock()
     private var webSocketTask: URLSessionWebSocketTask?
+    private var catchUpTask: Task<Void, Never>?
     private var runTask: Task<Void, Never>?
     private var running = false
     /// Set by `reconnectNow()` to cut the polling fallback short.
@@ -177,6 +180,8 @@ public final class ChannelFeed {
         running = false
         runTask?.cancel()
         runTask = nil
+        catchUpTask?.cancel()
+        catchUpTask = nil
         webSocketTask?.cancel(with: .goingAway, reason: nil)
         webSocketTask = nil
         setState(.stopped)
@@ -237,8 +242,12 @@ public final class ChannelFeed {
     /// One poll. Returns nil on success, the real error text on failure.
     @discardableResult
     private func pollOnce() async -> String? {
+        let cursor: String?
+        feedLock.lock()
+        cursor = lastSeenID
+        feedLock.unlock()
         do {
-            let messages = try await transport.pollMessages(channelID: channelID, afterID: lastSeenID)
+            let messages = try await transport.pollMessages(channelID: channelID, afterID: cursor)
             deliver(messages)
             return nil
         } catch {
@@ -286,8 +295,18 @@ public final class ChannelFeed {
                 }
             }
         }
+        catchUpTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(Self.liveCatchUpIntervalSeconds * 1_000_000_000))
+                guard let self, self.running else { return }
+                guard self.stateMachine.state == .live else { continue }
+                await self.pollOnce()
+            }
+        }
         defer {
             pingTask.cancel()
+            catchUpTask?.cancel()
+            catchUpTask = nil
             webSocketTask = nil
         }
         while running && !Task.isCancelled {
@@ -343,9 +362,17 @@ public final class ChannelFeed {
     }
 
     private func deliver(_ messages: [ChannelMessage]) {
-        let fresh = deduper.filterFresh(messages)
+        let fresh: [ChannelMessage]
+        let newestID: String?
+        feedLock.lock()
+        fresh = deduper.filterFresh(messages)
+        newestID = fresh.max(by: { lhs, rhs in
+            lhs.createdAtSeconds < rhs.createdAtSeconds
+                || (lhs.createdAtSeconds == rhs.createdAtSeconds && lhs.id < rhs.id)
+        })?.id
+        if let newestID { lastSeenID = newestID }
+        feedLock.unlock()
         guard !fresh.isEmpty else { return }
-        lastSeenID = fresh.last?.id ?? lastSeenID
         let copy = fresh
         Task { @MainActor in self.onMessages?(copy) }
     }

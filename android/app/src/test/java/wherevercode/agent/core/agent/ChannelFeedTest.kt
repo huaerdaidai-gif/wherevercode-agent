@@ -205,6 +205,54 @@ class ChannelFeedTest {
     }
 
     @Test
+    fun `live feed performs a short catch-up poll while websocket stays open`() {
+        val transport = FakeTransport(mutableListOf(message("m1", "在吗"), message("m2", "在的")))
+        val feed = ChannelFeed(
+            channelId = "ch-1",
+            transport = transport,
+            wsFactory = { _, _ -> HangingWs() },
+            onMessages = {},
+            pollIntervalMs = 100,
+            reconnectAfterMs = 300,
+            liveCatchUpIntervalMs = 20,
+            staleSocketTimeoutMs = 35_000,
+        )
+        feed.start()
+        try {
+            assertTrue("LIVE 态应短周期补读，避免推送半开导致新帖延迟", waitUntil(30_000) { transport.pollCalls.size >= 2 })
+        } finally {
+            feed.stop()
+        }
+    }
+
+    @Test
+    fun `cursor advances to the newest message even when batch order is mixed`() {
+        val older = message("m1", "旧帖").copy(createdAtSeconds = 1_794_390_000.0)
+        val newer = message("m2", "新帖").copy(createdAtSeconds = 1_794_390_001.0)
+        val transport = FakeTransport(mutableListOf(newer, older))
+        val delivered = mutableListOf<PlatformChannelMessage>()
+        val feed = ChannelFeed(
+            channelId = "ch-1",
+            transport = transport,
+            wsFactory = { _, _ -> HangingWs() },
+            onMessages = { batch -> synchronized(delivered) { delivered += batch } },
+            pollIntervalMs = 100,
+            reconnectAfterMs = 300,
+            liveCatchUpIntervalMs = 30_000,
+            staleSocketTimeoutMs = 35_000,
+        )
+        feed.start()
+        try {
+            assertTrue(waitUntil(30_000) { delivered.size == 2 })
+            assertTrue("第二次补读应使用最新消息 m2 作为游标", waitUntil(30_000) {
+                transport.pollCalls.lastOrNull()?.afterId == "m2"
+            })
+        } finally {
+            feed.stop()
+        }
+    }
+
+    @Test
     fun `poll fallback repeats on the poll interval while ws is down`() {
         val transport = FakeTransport(mutableListOf(message("m1", "在吗")))
         val feed = ChannelFeed(

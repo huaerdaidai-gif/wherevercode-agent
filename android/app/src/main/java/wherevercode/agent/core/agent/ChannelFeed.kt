@@ -100,6 +100,8 @@ class ChannelFeed(
     private val onConnectionChange: (ChannelConnectionState, String?) -> Unit = { _, _ -> },
     private val pollIntervalMs: Long = POLL_INTERVAL_MS,
     private val reconnectAfterMs: Long = RECONNECT_AFTER_MS,
+    private val liveCatchUpIntervalMs: Long = LIVE_CATCH_UP_INTERVAL_MS,
+    private val staleSocketTimeoutMs: Long = STALE_SOCKET_TIMEOUT_MS,
     private val onTyping: (ChannelTypingEvent) -> Unit = {},
 ) {
     @Volatile
@@ -117,10 +119,16 @@ class ChannelFeed(
     private var worker: Thread? = null
 
     @Volatile
+    private var catchUpWorker: Thread? = null
+
+    @Volatile
     private var currentWs: WsConnection? = null
 
     private val seenIds = LinkedHashSet<String>()
     private var lastSeenId: String? = null
+
+    @Volatile
+    private var lastWsFrameAtMs: Long = 0L
 
     fun start() {
         if (running) return
@@ -130,12 +138,17 @@ class ChannelFeed(
             it.isDaemon = true
             it.start()
         }
+        catchUpWorker = Thread({ catchUpLoop() }, "channel-feed-catch-up-$channelId").also {
+            it.isDaemon = true
+            it.start()
+        }
     }
 
     fun stop() {
         running = false
         currentWs?.close()
         worker?.interrupt()
+        catchUpWorker?.interrupt()
         setState(ChannelConnectionState.STOPPED, null)
     }
 
@@ -183,6 +196,7 @@ class ChannelFeed(
                 continue
             }
             currentWs = ws
+            lastWsFrameAtMs = 0L
             try {
                 ws.run(::onWsText) // 阻塞直到关闭/出错/本地 close
             } catch (e: Exception) {
@@ -210,6 +224,27 @@ class ChannelFeed(
         }
     }
 
+    /**
+     * LIVE 态兜底：WS 推送仍是主路径；这里只做短周期补读，防止半开套接字、
+     * 订阅进程漂移或推送帧丢失时，新帖一直等到断线后的 15 秒/45 秒重连节奏。
+     */
+    private fun catchUpLoop() {
+        while (running) {
+            try {
+                Thread.sleep(liveCatchUpIntervalMs)
+            } catch (_: InterruptedException) {
+                return
+            }
+            if (!running || connectionState != ChannelConnectionState.LIVE) continue
+            val lastFrame = lastWsFrameAtMs
+            if (lastFrame > 0 && System.currentTimeMillis() - lastFrame > staleSocketTimeoutMs) {
+                currentWs?.close()
+                continue
+            }
+            pollOnce()
+        }
+    }
+
     private fun pollOnce() {
         val messages = try {
             runBlocking { transport.pollMessages(channelId, lastSeenId, POLL_LIMIT) }
@@ -221,6 +256,7 @@ class ChannelFeed(
     }
 
     private fun onWsText(text: String) {
+        lastWsFrameAtMs = System.currentTimeMillis()
         if (connectionState != ChannelConnectionState.LIVE) {
             setState(ChannelConnectionState.LIVE, null)
         }
@@ -236,14 +272,19 @@ class ChannelFeed(
     /** 去重 + 更新游标 + 交给调用方（调用方在工作线程收到回调）。 */
     private fun deliver(messages: List<PlatformChannelMessage>) {
         if (messages.isEmpty()) return
-        val fresh = messages.filter { it.id.isNotBlank() && seenIds.add(it.id) }
-        if (fresh.isEmpty()) return
-        if (seenIds.size > MAX_SEEN_IDS) {
-            val drop = seenIds.size - MAX_SEEN_IDS
-            val iterator = seenIds.iterator()
-            repeat(drop) { if (iterator.hasNext()) { iterator.next(); iterator.remove() } }
+        val fresh = synchronized(seenIds) {
+            val result = messages.filter { it.id.isNotBlank() && seenIds.add(it.id) }
+            if (result.isEmpty()) return
+            if (seenIds.size > MAX_SEEN_IDS) {
+                val drop = seenIds.size - MAX_SEEN_IDS
+                val iterator = seenIds.iterator()
+                repeat(drop) { if (iterator.hasNext()) { iterator.next(); iterator.remove() } }
+            }
+            result
         }
-        lastSeenId = fresh.last().id
+        lastSeenId = fresh.maxWithOrNull(
+            compareBy({ it.createdAtSeconds }, { it.id }),
+        )?.id
         onMessages(fresh)
     }
 
@@ -262,6 +303,8 @@ class ChannelFeed(
         const val POLL_LIMIT: Int = 50
         const val POLL_INTERVAL_MS: Long = 15_000L
         const val RECONNECT_AFTER_MS: Long = 45_000L
+        const val LIVE_CATCH_UP_INTERVAL_MS: Long = 5_000L
+        const val STALE_SOCKET_TIMEOUT_MS: Long = 35_000L
         const val MAX_SEEN_IDS: Int = 1000
     }
 }
