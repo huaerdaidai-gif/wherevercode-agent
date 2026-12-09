@@ -17,7 +17,7 @@ import SwiftUI
 struct TaskListContentView: View {
     let tasks: [AgentTask]
     let loadError: String?
-    let isPendingApprovalList: Bool = false
+    var isPendingApprovalList: Bool = false
     let onRetry: () -> Void
     let onRefresh: () -> Void
 
@@ -88,7 +88,7 @@ struct TaskRow: View {
 /// affects the platform-backed page itself (the team channel's
 /// setup hint) and never turns the page into a dead end.
 struct TasksNotConnectedContentView: View {
-    let isPendingApprovalList: Bool = false
+    var isPendingApprovalList: Bool = false
     let onGoSettings: () -> Void
 
     var body: some View {
