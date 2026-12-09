@@ -97,4 +97,19 @@ class HandDiscoveryTest {
         assertEquals("Local Hand", peers[0].displayName)
         assertEquals("127.0.0.1", peers[0].host)
     }
+
+    @Test
+    fun subnetBroadcast_computesIpv4BroadcastForPrefixLength() {
+        val ip24 = InetAddress.getByName("192.168.1.42").address
+        assertEquals("192.168.1.255", HandDiscovery.subnetBroadcast(ip24, 24)?.hostAddress)
+
+        val ip20 = InetAddress.getByName("10.0.18.7").address
+        assertEquals("10.0.31.255", HandDiscovery.subnetBroadcast(ip20, 20)?.hostAddress)
+
+        val ip16 = InetAddress.getByName("172.16.5.9").address
+        assertEquals("172.16.255.255", HandDiscovery.subnetBroadcast(ip16, 16)?.hostAddress)
+
+        assertNull(HandDiscovery.subnetBroadcast(ip24, -1))
+        assertNull(HandDiscovery.subnetBroadcast(ip24, 33))
+    }
 }

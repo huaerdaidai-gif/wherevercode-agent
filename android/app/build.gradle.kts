@@ -9,6 +9,13 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("com.google.devtools.ksp")
     id("com.chaquo.python")
+    id("jacoco")
+}
+
+val enableCoverage = providers.gradleProperty("enableCoverage").orNull == "true"
+
+jacoco {
+    toolVersion = "0.8.11"
 }
 
 // V5 C1：真实版本信息——提交 SHA 与 UTC 构建时间，烘进 BuildConfig。
@@ -160,6 +167,7 @@ android {
         debug {
             // CI/debug installs coexist with the established app and its data.
             applicationIdSuffix = ".ci"
+            enableUnitTestCoverage = enableCoverage
             buildConfigField("boolean", "MAINTAINER_SIGNED", "false")
         }
         create("compat") {
@@ -200,6 +208,44 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
         "-XX:+TieredCompilation",
         "-XX:TieredStopAtLevel=1",
         "-Drobolectric.logging.enabled=false",
+    )
+    extensions.findByType(org.gradle.testing.jacoco.plugins.JacocoTaskExtension::class.java)?.apply {
+        isIncludeNoLocationClasses = true
+        excludes = listOf("jdk.internal.*")
+    }
+}
+
+tasks.register<org.gradle.testing.jacoco.tasks.JacocoReport>("jacocoTestDebugUnitTestReport") {
+    dependsOn("testDebugUnitTest")
+    reports {
+        xml.required.set(true)
+        html.required.set(true)
+    }
+    val excludes = listOf(
+        "**/R.class",
+        "**/R$*.class",
+        "**/BuildConfig.*",
+        "**/Manifest*.*",
+        "**/*Test*.*",
+        "android/**/*.*",
+        "**/*_Impl*.*",
+        "**/*_Factory*.*",
+        "**/ComposableSingletons*.*",
+    )
+    classDirectories.setFrom(
+        files(
+            fileTree(layout.buildDirectory.dir("tmp/kotlin-classes/debug")) { exclude(excludes) },
+            fileTree(layout.buildDirectory.dir("intermediates/javac/debug/classes")) { exclude(excludes) },
+        )
+    )
+    sourceDirectories.setFrom(files("$projectDir/src/main/java"))
+    executionData.setFrom(
+        fileTree(layout.buildDirectory) {
+            include(
+                "outputs/unit_test_code_coverage/debugUnitTest/testDebugUnitTest.exec",
+                "jacoco/testDebugUnitTest.exec",
+            )
+        }
     )
 }
 

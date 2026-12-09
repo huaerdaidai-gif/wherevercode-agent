@@ -255,6 +255,32 @@ interface PlatformChannelTransport {
     ): List<PlatformChannelMessage>
 }
 
+/**
+ * 平台 HTTP 非 2xx 异常（继承 [IOException] 保持与既有 catch 完全兼容）。
+ * 携带 [statusCode] 与可选 [retryAfterMs]（解析自 `Retry-After` 响应头），供调用方识别 HTTP 429 限流。
+ */
+class PlatformHttpException(
+    val statusCode: Int,
+    message: String,
+    val retryAfterMs: Long? = null,
+) : IOException(message) {
+    val isRateLimited: Boolean
+        get() = statusCode == 429
+
+    companion object {
+        private const val MAX_RETRY_AFTER_MS = 120_000L
+
+        /** 解析 `Retry-After` 响应头（秒数，上限 120s）；无法解析时返回 null。 */
+        fun parseRetryAfterMs(raw: String?): Long? {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return null
+            val seconds = trimmed.toDoubleOrNull() ?: return null
+            if (!seconds.isFinite() || seconds < 0.0) return null
+            return (seconds * 1_000.0).toLong().coerceIn(0L, MAX_RETRY_AFTER_MS)
+        }
+    }
+}
+
 /** 原始 HTTP POST（一次 MCP 调用），返回响应体字符串。 */
 interface PlatformHttpClient {
     @Throws(IOException::class)
@@ -374,7 +400,13 @@ class UrlConnectionPlatformHttpClient(
             val status = connection.responseCode
             val body = (if (status in 200..299) connection.inputStream else connection.errorStream)
                 ?.bufferedReader(Charsets.UTF_8)?.readText().orEmpty()
-            if (status !in 200..299) throw IOException(httpErrorMessage(status, body))
+            if (status !in 200..299) {
+                throw PlatformHttpException(
+                    statusCode = status,
+                    message = httpErrorMessage(status, body),
+                    retryAfterMs = PlatformHttpException.parseRetryAfterMs(connection.getHeaderField("Retry-After")),
+                )
+            }
             return body
         } catch (e: IOException) {
             val message = networkFailureMessage(e) ?: throw e
@@ -404,7 +436,13 @@ class UrlConnectionPlatformHttpClient(
             val status = connection.responseCode
             val body = (if (status in 200..299) connection.inputStream else connection.errorStream)
                 ?.bufferedReader(Charsets.UTF_8)?.readText().orEmpty()
-            if (status !in 200..299) throw IOException("平台返回 HTTP $status")
+            if (status !in 200..299) {
+                throw PlatformHttpException(
+                    statusCode = status,
+                    message = "平台返回 HTTP $status",
+                    retryAfterMs = PlatformHttpException.parseRetryAfterMs(connection.getHeaderField("Retry-After")),
+                )
+            }
             return body
         } catch (e: IOException) {
             val message = networkFailureMessage(e) ?: throw e

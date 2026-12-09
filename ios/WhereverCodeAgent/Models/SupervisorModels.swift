@@ -1153,7 +1153,121 @@ public struct SupervisionStreamEvent: Equatable, Sendable {
 public enum SupervisionStreamCloseReason: Equatable, Sendable {
     case unsupported
     case unauthorized
+    case rateLimited(retryAfterSeconds: TimeInterval?)
     case disconnected
+}
+
+/// HTTP 429 限流识别与退避策略（与 Android `SupervisionRateLimitPolicy` 完全同口径：
+/// 5s → 10s → 20s → 40s → 60s，尊重 Retry-After 上限 120s）。
+public enum SupervisionRateLimitPolicy {
+    public static let defaultPollIntervalNs: UInt64 = 45_000_000_000
+    public static let defaultEventRefreshDebounceNs: UInt64 = 1_500_000_000
+    public static let defaultMinAutoRefreshIntervalNs: UInt64 = 5_000_000_000
+    public static let maxRetryAfterSeconds: TimeInterval = 120
+
+    public static let defaultReconnectDelaysNs: [UInt64] = [
+        3_000_000_000,
+        6_000_000_000,
+        12_000_000_000,
+        24_000_000_000,
+        45_000_000_000,
+    ]
+    public static let defaultBackoffDelaysNs: [UInt64] = [
+        5_000_000_000,
+        10_000_000_000,
+        20_000_000_000,
+        40_000_000_000,
+        60_000_000_000,
+    ]
+
+    public struct RateLimitInfo: Equatable, Sendable {
+        public let retryAfterSeconds: TimeInterval?
+
+        public init(retryAfterSeconds: TimeInterval? = nil) {
+            self.retryAfterSeconds = retryAfterSeconds
+        }
+    }
+
+    public static func parseRetryAfterSeconds(_ raw: String?) -> TimeInterval? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let seconds = Double(trimmed), seconds.isFinite, seconds >= 0 else {
+            return nil
+        }
+        return min(seconds, maxRetryAfterSeconds)
+    }
+
+    public static func detectRateLimit(_ error: Error) -> RateLimitInfo? {
+        if let mcpError = error as? McpError {
+            if case .rateLimited(_, let retryAfter) = mcpError {
+                return RateLimitInfo(retryAfterSeconds: retryAfter)
+            }
+            if isRateLimitMessage(mcpError.message) {
+                return RateLimitInfo(retryAfterSeconds: extractRetryAfterSeconds(from: mcpError.message))
+            }
+        }
+        let desc = error.localizedDescription
+        if isRateLimitMessage(desc) {
+            return RateLimitInfo(retryAfterSeconds: extractRetryAfterSeconds(from: desc))
+        }
+        let nsError = error as NSError
+        if nsError.code == 429 {
+            return RateLimitInfo(retryAfterSeconds: extractRetryAfterSeconds(from: desc))
+        }
+        return nil
+    }
+
+    public static func isRateLimitMessage(_ message: String) -> Bool {
+        let lower = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return false }
+        return lower.contains("http 429")
+            || lower.contains("status 429")
+            || lower.contains("code 429")
+            || lower.contains("(429")
+            || lower.contains("（429")
+            || lower.contains("too many requests")
+            || lower.contains("rate_limited")
+            || lower.contains("rate limited")
+    }
+
+    public static func extractRetryAfterSeconds(from message: String) -> TimeInterval? {
+        guard let regex = try? NSRegularExpression(
+            pattern: #"retry[-_\s]?after\s*[:=]\s*([0-9]+(?:\.[0-9]+)?)"#,
+            options: .caseInsensitive
+        ) else {
+            return nil
+        }
+        let range = NSRange(message.startIndex..., in: message)
+        guard let match = regex.firstMatch(in: message, range: range),
+              match.numberOfRanges > 1,
+              let valueRange = Range(match.range(at: 1), in: message) else {
+            return nil
+        }
+        return parseRetryAfterSeconds(String(message[valueRange]))
+    }
+
+    public static func nextBackoffNs(
+        attempt: Int,
+        delaysNs: [UInt64] = defaultBackoffDelaysNs,
+        retryAfterSeconds: TimeInterval? = nil
+    ) -> UInt64 {
+        let safeAttempt = max(0, attempt)
+        let base: UInt64
+        if delaysNs.isEmpty {
+            base = 5_000_000_000
+        } else {
+            let idx = min(safeAttempt, delaysNs.count - 1)
+            base = delaysNs[idx]
+        }
+        let retryNs: UInt64
+        if let retryAfterSeconds, retryAfterSeconds.isFinite, retryAfterSeconds > 0 {
+            let clamped = min(retryAfterSeconds, maxRetryAfterSeconds)
+            retryNs = UInt64(clamped * 1_000_000_000)
+        } else {
+            retryNs = 0
+        }
+        return max(base, retryNs)
+    }
 }
 
 public enum SupervisionStreamSignal: Equatable, Sendable {

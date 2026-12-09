@@ -75,37 +75,45 @@ public final class SupervisorDashboardViewModel: ObservableObject {
 
     public private(set) var lastSeq: Int64 = 0
     public private(set) var lastToolSeq: Int64 = 0
+    public private(set) var rateLimitAttempt: Int = 0
     private let maxLiveFeedItems = 60
 
     private let provider: SupervisorDataProvider
     private let pollIntervalNs: UInt64
     private let reconnectDelaysNs: [UInt64]
     private let eventRefreshDebounceNs: UInt64
+    private let effectiveMinAutoRefreshIntervalNs: UInt64
+    private let rateLimitBackoffDelaysNs: [UInt64]
+    private let clockNs: () -> UInt64
 
     private var visible = false
     private var reconnectAttempt = 0
+    private var rateLimitUntilNs: UInt64 = 0
+    private var lastSuccessfulRefreshAtNs: UInt64? = nil
     private var streamTask: Task<Void, Never>?
     private var pollTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
+    private var rateLimitRetryTask: Task<Void, Never>?
     private var pendingRefresh = false
 
     public init(
         provider: SupervisorDataProvider,
-        pollIntervalNs: UInt64 = 30_000_000_000,
-        reconnectDelaysNs: [UInt64] = [
-            2_000_000_000,
-            4_000_000_000,
-            8_000_000_000,
-            15_000_000_000,
-            30_000_000_000,
-        ],
-        eventRefreshDebounceNs: UInt64 = 150_000_000
+        pollIntervalNs: UInt64 = SupervisionRateLimitPolicy.defaultPollIntervalNs,
+        reconnectDelaysNs: [UInt64] = SupervisionRateLimitPolicy.defaultReconnectDelaysNs,
+        eventRefreshDebounceNs: UInt64 = SupervisionRateLimitPolicy.defaultEventRefreshDebounceNs,
+        minAutoRefreshIntervalNs: UInt64? = nil,
+        rateLimitBackoffDelaysNs: [UInt64] = SupervisionRateLimitPolicy.defaultBackoffDelaysNs,
+        clockNs: @escaping () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
     ) {
         self.provider = provider
         self.pollIntervalNs = pollIntervalNs
         self.reconnectDelaysNs = reconnectDelaysNs
         self.eventRefreshDebounceNs = eventRefreshDebounceNs
+        self.effectiveMinAutoRefreshIntervalNs = minAutoRefreshIntervalNs
+            ?? (eventRefreshDebounceNs == 0 ? 0 : SupervisionRateLimitPolicy.defaultMinAutoRefreshIntervalNs)
+        self.rateLimitBackoffDelaysNs = rateLimitBackoffDelaysNs
+        self.clockNs = clockNs
     }
 
     deinit {
@@ -113,6 +121,7 @@ public final class SupervisorDashboardViewModel: ObservableObject {
         pollTask?.cancel()
         reconnectTask?.cancel()
         refreshTask?.cancel()
+        rateLimitRetryTask?.cancel()
     }
 
     public var seats: [SupervisorSeat] { snapshot?.seats ?? [] }
@@ -133,7 +142,12 @@ public final class SupervisorDashboardViewModel: ObservableObject {
         visible = isVisible
         if isVisible {
             reconnectAttempt = 0
-            requestRefresh(showLoading: snapshot == nil)
+            let remainingCooldown = remainingRateLimitCooldownNs()
+            if remainingCooldown > 0 {
+                scheduleRateLimitSilentRetry(waitNs: remainingCooldown)
+            } else {
+                requestRefresh(showLoading: snapshot == nil, force: true)
+            }
             startStream()
         } else {
             stopAllActiveTasks()
@@ -142,8 +156,10 @@ public final class SupervisorDashboardViewModel: ObservableObject {
     }
 
     public func manualRefresh() async {
+        rateLimitRetryTask?.cancel()
+        rateLimitRetryTask = nil
         await refresh()
-        if visible && connectionState == .fallbackDisconnected {
+        if visible && connectionState == .fallbackDisconnected && remainingRateLimitCooldownNs() == 0 {
             reconnectTask?.cancel()
             reconnectAttempt = 0
             startStream()
@@ -151,16 +167,29 @@ public final class SupervisorDashboardViewModel: ObservableObject {
     }
 
     public func refresh() async {
-        isLoading = true
+        isLoading = snapshot == nil
         do {
             let loaded = try await provider.loadSnapshot()
+            lastSuccessfulRefreshAtNs = clockNs()
+            rateLimitAttempt = 0
+            rateLimitUntilNs = 0
+            rateLimitRetryTask?.cancel()
+            rateLimitRetryTask = nil
             snapshot = loaded
             sourceMode = loaded.sourceMode
             errorText = nil
+        } catch is CancellationError {
+            isLoading = false
+            return
         } catch {
-            errorText = (error as? McpError)?.message ?? error.localizedDescription
-            snapshot = nil
-            sourceMode = .platform
+            if let rateLimit = SupervisionRateLimitPolicy.detectRateLimit(error) {
+                let waitNs = recordRateLimitBackoff(retryAfterSeconds: rateLimit.retryAfterSeconds)
+                scheduleRateLimitSilentRetry(waitNs: waitNs)
+            } else {
+                errorText = (error as? McpError)?.message ?? error.localizedDescription
+                snapshot = nil
+                sourceMode = .platform
+            }
         }
         isLoading = false
     }
@@ -228,7 +257,15 @@ public final class SupervisorDashboardViewModel: ObservableObject {
         reconnectTask = nil
         refreshTask?.cancel()
         refreshTask = nil
+        rateLimitRetryTask?.cancel()
+        rateLimitRetryTask = nil
         pendingRefresh = false
+    }
+
+    private func remainingRateLimitCooldownNs() -> UInt64 {
+        guard rateLimitUntilNs > 0 else { return 0 }
+        let now = clockNs()
+        return rateLimitUntilNs > now ? (rateLimitUntilNs - now) : 0
     }
 
     private func startStream() {
@@ -284,7 +321,7 @@ public final class SupervisorDashboardViewModel: ObservableObject {
             reconnectTask = nil
             mergeLiveFeed(event.recentEvents)
             connectionState = .live
-            requestRefresh(showLoading: false)
+            requestRefresh(showLoading: false, debounce: false, force: false)
         case .heartbeat:
             // 心跳只保活，不触发快照拉取。
             break
@@ -293,7 +330,7 @@ public final class SupervisorDashboardViewModel: ObservableObject {
                 mergeLiveFeed([feedItem])
             }
             if event.type.shouldRefreshSnapshot {
-                requestRefresh(showLoading: false, debounce: true)
+                requestRefresh(showLoading: false, debounce: true, force: false)
             }
         }
     }
@@ -328,17 +365,29 @@ public final class SupervisorDashboardViewModel: ObservableObject {
         switch reason {
         case .unsupported, .unauthorized:
             enterFallback(.fallbackUnsupported, scheduleReconnect: false)
+        case .rateLimited(let retryAfterSeconds):
+            let waitNs = recordRateLimitBackoff(retryAfterSeconds: retryAfterSeconds)
+            enterFallback(.fallbackDisconnected, scheduleReconnect: true, reconnectOverrideNs: waitNs)
         case .disconnected:
-            enterFallback(.fallbackDisconnected, scheduleReconnect: true)
+            let cooldown = remainingRateLimitCooldownNs()
+            enterFallback(
+                .fallbackDisconnected,
+                scheduleReconnect: true,
+                reconnectOverrideNs: cooldown > 0 ? cooldown : nil
+            )
         }
     }
 
-    private func enterFallback(_ state: SupervisorConnectionState, scheduleReconnect: Bool) {
+    private func enterFallback(
+        _ state: SupervisorConnectionState,
+        scheduleReconnect: Bool,
+        reconnectOverrideNs: UInt64? = nil
+    ) {
         guard visible else { return }
         connectionState = state
         ensureFallbackPolling()
         if scheduleReconnect {
-            scheduleStreamReconnect()
+            scheduleStreamReconnect(overrideWaitNs: reconnectOverrideNs)
         }
     }
 
@@ -349,17 +398,27 @@ public final class SupervisorDashboardViewModel: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: interval)
                 guard let self, self.visible, !Task.isCancelled else { break }
-                self.requestRefresh(showLoading: false)
+                if self.remainingRateLimitCooldownNs() > 0 {
+                    // 处于 429 退避冷却期：跳过本次轮询，由静默重试任务到期统一重试。
+                    continue
+                }
+                self.requestRefresh(showLoading: false, debounce: false, force: false)
             }
         }
     }
 
-    private func scheduleStreamReconnect() {
+    private func scheduleStreamReconnect(overrideWaitNs: UInt64? = nil) {
         guard visible else { return }
         reconnectTask?.cancel()
-        let idx = min(reconnectAttempt, max(0, reconnectDelaysNs.count - 1))
-        let waitNs = reconnectDelaysNs.isEmpty ? 30_000_000_000 : reconnectDelaysNs[idx]
-        reconnectAttempt += 1
+        let waitNs: UInt64
+        if let overrideWaitNs {
+            waitNs = overrideWaitNs
+        } else {
+            let idx = min(reconnectAttempt, max(0, reconnectDelaysNs.count - 1))
+            let baseWait = reconnectDelaysNs.isEmpty ? 45_000_000_000 : reconnectDelaysNs[idx]
+            reconnectAttempt += 1
+            waitNs = max(baseWait, remainingRateLimitCooldownNs())
+        }
         reconnectTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: waitNs)
             guard let self, self.visible, !Task.isCancelled else { return }
@@ -367,37 +426,113 @@ public final class SupervisorDashboardViewModel: ObservableObject {
         }
     }
 
-    private func requestRefresh(showLoading: Bool, debounce: Bool = false) {
+    @discardableResult
+    private func recordRateLimitBackoff(retryAfterSeconds: TimeInterval?) -> UInt64 {
+        let waitNs = SupervisionRateLimitPolicy.nextBackoffNs(
+            attempt: rateLimitAttempt,
+            delaysNs: rateLimitBackoffDelaysNs,
+            retryAfterSeconds: retryAfterSeconds
+        )
+        rateLimitAttempt += 1
+        let now = clockNs()
+        let candidateUntil = now &+ waitNs
+        if candidateUntil > rateLimitUntilNs {
+            rateLimitUntilNs = candidateUntil
+        }
+        return waitNs
+    }
+
+    private func scheduleRateLimitSilentRetry(waitNs: UInt64) {
+        guard visible else { return }
+        rateLimitRetryTask?.cancel()
+        rateLimitRetryTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: waitNs)
+            guard let self, self.visible, !Task.isCancelled else { return }
+            self.rateLimitRetryTask = nil
+            self.requestRefresh(showLoading: false, debounce: false, force: true)
+        }
+    }
+
+    private func computeAutoRefreshDelayNs(debounce: Bool) -> UInt64 {
+        let debounceWait: UInt64 = (debounce && eventRefreshDebounceNs > 0) ? eventRefreshDebounceNs : 0
+        let throttleWait: UInt64
+        if effectiveMinAutoRefreshIntervalNs > 0, let lastRefreshAt = lastSuccessfulRefreshAtNs {
+            let now = clockNs()
+            let elapsed = now > lastRefreshAt ? (now - lastRefreshAt) : 0
+            throttleWait = elapsed < effectiveMinAutoRefreshIntervalNs
+                ? (effectiveMinAutoRefreshIntervalNs - elapsed)
+                : 0
+        } else {
+            throttleWait = 0
+        }
+        return max(debounceWait, throttleWait)
+    }
+
+    private func requestRefresh(showLoading: Bool, debounce: Bool = false, force: Bool = false) {
+        if !force {
+            let cooldown = remainingRateLimitCooldownNs()
+            if cooldown > 0 {
+                if rateLimitRetryTask == nil || rateLimitRetryTask?.isCancelled == true {
+                    scheduleRateLimitSilentRetry(waitNs: cooldown)
+                }
+                return
+            }
+        }
         if let existing = refreshTask, !existing.isCancelled {
             pendingRefresh = true
             return
         }
-        let debounceNs = eventRefreshDebounceNs
+        let initialDelayNs = force ? 0 : computeAutoRefreshDelayNs(debounce: debounce)
         refreshTask = Task { [weak self] in
             defer { self?.refreshTask = nil }
-            if debounce && debounceNs > 0 {
-                try? await Task.sleep(nanoseconds: debounceNs)
+            if initialDelayNs > 0 {
+                try? await Task.sleep(nanoseconds: initialDelayNs)
             }
             guard let self, self.visible, !Task.isCancelled else { return }
+            if !force && self.remainingRateLimitCooldownNs() > 0 {
+                return
+            }
             repeat {
                 self.pendingRefresh = false
                 if showLoading {
                     self.isLoading = true
                 }
+                var hitRateLimit = false
                 do {
                     let loaded = try await self.provider.loadSnapshot()
+                    self.lastSuccessfulRefreshAtNs = self.clockNs()
+                    self.rateLimitAttempt = 0
+                    self.rateLimitUntilNs = 0
+                    self.rateLimitRetryTask?.cancel()
+                    self.rateLimitRetryTask = nil
                     self.snapshot = loaded
                     self.sourceMode = loaded.sourceMode
                     self.errorText = nil
                 } catch is CancellationError {
                     return
                 } catch {
-                    self.errorText = error.localizedDescription
-                    self.snapshot = nil
-                    self.sourceMode = .platform
+                    if let rateLimit = SupervisionRateLimitPolicy.detectRateLimit(error) {
+                        hitRateLimit = true
+                        let waitNs = self.recordRateLimitBackoff(retryAfterSeconds: rateLimit.retryAfterSeconds)
+                        self.scheduleRateLimitSilentRetry(waitNs: waitNs)
+                    } else {
+                        self.errorText = (error as? McpError)?.message ?? error.localizedDescription
+                        self.snapshot = nil
+                        self.sourceMode = .platform
+                    }
                 }
                 self.isLoading = false
-            } while self.pendingRefresh && self.visible && !Task.isCancelled
+                if hitRateLimit {
+                    self.pendingRefresh = false
+                    break
+                }
+                if self.pendingRefresh && self.visible && !Task.isCancelled {
+                    let nextDelay = self.computeAutoRefreshDelayNs(debounce: true)
+                    if nextDelay > 0 {
+                        try? await Task.sleep(nanoseconds: nextDelay)
+                    }
+                }
+            } while self.pendingRefresh && self.visible && !Task.isCancelled && self.remainingRateLimitCooldownNs() == 0
         }
     }
 }

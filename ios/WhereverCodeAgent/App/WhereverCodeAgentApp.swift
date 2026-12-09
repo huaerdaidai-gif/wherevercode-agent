@@ -476,19 +476,43 @@ public final class AppState: ObservableObject {
         UserDefaults.standard.removeObject(forKey: "channel.pendingLinkID")
     }
 
-    public func generateAndSaveToken(agentId: String, name: String) async -> IssueTokenResult {
-        guard let client = makeMcpClient() else {
-            return .failed("平台地址无效：请先在上方填写并保存一个 https 平台地址。")
+    /// 给指定 Agent 签发平台访问令牌，只返回一次性明文结果供界面展示与复制，
+    /// 绝不覆盖本 App 自身保存在 Keychain 中的平台凭证。
+    public func issuePlatformToken(
+        agentId: String,
+        name: String,
+        issuer overrideIssuer: PlatformTokenIssuer? = nil
+    ) async -> IssueTokenResult {
+        let issuer: PlatformTokenIssuer
+        if let overrideIssuer {
+            issuer = overrideIssuer
+        } else {
+            guard let client = makeMcpClient() else {
+                return .failed("平台地址无效：请先在上方填写并保存一个 https 平台地址。")
+            }
+            issuer = PlatformTokenIssuer(callTool: { toolName, arguments in
+                try await client.callTool(name: toolName, arguments: arguments)
+            })
         }
-        let issuer = PlatformTokenIssuer(callTool: { toolName, arguments in
-            try await client.callTool(name: toolName, arguments: arguments)
-        })
-        let result = await issuer.issueToken(agentId: agentId, name: name)
-        guard case .issued(let token, _, _, _) = result else { return result }
+        return await issuer.issueToken(agentId: agentId, name: name)
+    }
+
+    /// 兼容旧签名：默认仅签发不覆盖本 App 自身身份；仅当显式传入
+    /// `overwriteAppCredential: true` 时才写入本机 Keychain。
+    public func generateAndSaveToken(
+        agentId: String,
+        name: String,
+        overwriteAppCredential: Bool = false,
+        issuer overrideIssuer: PlatformTokenIssuer? = nil
+    ) async -> IssueTokenResult {
+        let result = await issuePlatformToken(agentId: agentId, name: name, issuer: overrideIssuer)
+        guard overwriteAppCredential, case .issued(let token, _, _, _) = result else {
+            return result
+        }
         do {
             try saveToken(token)
         } catch {
-            return .failed("Token 已签发，但存入 Keychain 失败：请再点一次「生成并保存 Token」重新签发。")
+            return .failed("Token 已签发，但存入 Keychain 失败：请稍后重试。")
         }
         await refreshConnectionStatus()
         return result

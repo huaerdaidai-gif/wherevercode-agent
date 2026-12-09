@@ -1,5 +1,8 @@
 import XCTest
 import CryptoKit
+#if canImport(Darwin)
+import Darwin
+#endif
 @testable import WhereverCodeAgent
 
 final class HandClientTests: XCTestCase {
@@ -799,5 +802,42 @@ final class HandClientTests: XCTestCase {
         {"type":"wherevercode-platform","version":1,"name":"V5","base_url":"http://192.168.1.2:8765"}
         """.data(using: .utf8)!
         XCTAssertNil(HandDiscovery.parseResponse(platform))
+    }
+
+    // 23. Hand UDP 子网广播地址计算回归测试
+    func testHandDiscoverySubnetBroadcast() {
+        #if canImport(Darwin)
+        func formatAddr(_ addr: in_addr) -> String {
+            var mutable = addr
+            var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            guard inet_ntop(AF_INET, &mutable, &buf, socklen_t(INET_ADDRSTRLEN)) != nil else {
+                return ""
+            }
+            return String(cString: buf)
+        }
+
+        let b24 = HandDiscovery.subnetBroadcast(
+            local: in_addr(s_addr: inet_addr("192.168.1.42")),
+            mask: in_addr(s_addr: inet_addr("255.255.255.0"))
+        )
+        XCTAssertEqual(formatAddr(b24), "192.168.1.255")
+
+        let b20 = HandDiscovery.subnetBroadcast(
+            local: in_addr(s_addr: inet_addr("10.0.18.7")),
+            mask: in_addr(s_addr: inet_addr("255.255.240.0"))
+        )
+        XCTAssertEqual(formatAddr(b20), "10.0.31.255")
+
+        let b16 = HandDiscovery.subnetBroadcast(
+            local: in_addr(s_addr: inet_addr("172.16.5.9")),
+            mask: in_addr(s_addr: inet_addr("255.255.0.0"))
+        )
+        XCTAssertEqual(formatAddr(b16), "172.16.255.255")
+
+        let hosts = HandDiscovery.broadcastHosts()
+        XCTAssertTrue(hosts.contains("255.255.255.255"))
+        XCTAssertEqual(hosts.count, Set(hosts).count)
+        XCTAssertFalse(hosts.contains(""))
+        #endif
     }
 }

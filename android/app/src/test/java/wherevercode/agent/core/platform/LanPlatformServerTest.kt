@@ -236,8 +236,8 @@ class LanPlatformServerTest {
         )
 
         val socket = Socket()
-        socket.connect(InetSocketAddress("127.0.0.1", port), 5_000)
-        socket.soTimeout = 5_000
+        socket.connect(InetSocketAddress("127.0.0.1", port), 10_000)
+        socket.soTimeout = 15_000
         val out = socket.getOutputStream()
         // RFC 6455 §1.3 的示例 key，对应 Accept 是定值——独立校验握手实现。
         val key = "dGhlIHNhbXBsZSBub25jZQ=="

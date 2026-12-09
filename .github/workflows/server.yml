@@ -38,7 +38,7 @@ jobs:
             BASE="origin/main"
             git fetch --no-tags --depth=1 origin main >/dev/null 2>&1 || true
           fi
-          if git diff --name-only "$BASE"...HEAD 2>/dev/null | grep -qE '^(server/|\.github/workflows/server\.yml$)'; then
+          if git diff --name-only "$BASE"...HEAD 2>/dev/null | grep -qE '^(server/|scripts/check_coverage\.py$|\.github/workflows/server\.yml$)'; then
             echo "server=true" >> "$GITHUB_OUTPUT"
           else
             echo "server=false" >> "$GITHUB_OUTPUT"
@@ -55,10 +55,31 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Run Hand server tests
+      - name: Run Hand server tests with coverage gate
         run: |
-          python -m pip install --only-binary=:all: 'cryptography>=41,<47'
-          python -m unittest server.test_hand_server -v
+          set -euo pipefail
+          python -m pip install --only-binary=:all: 'cryptography>=41,<47' 'coverage>=7,<8'
+          python -m coverage run --include='server/hand_server.py,scripts/check_coverage.py' -m unittest server.test_hand_server server.test_coverage_gate -v
+          python -m coverage report -m --include='server/hand_server.py,scripts/check_coverage.py'
+          python -m coverage json --include='server/hand_server.py,scripts/check_coverage.py' -o server-coverage.json
+          python -m coverage xml --include='server/hand_server.py,scripts/check_coverage.py' -o server-coverage.xml
+          python3 scripts/check_coverage.py \
+            --format coverage-py \
+            --input server-coverage.json \
+            --suite "Hand Server" \
+            --min 50 \
+            --json-out server-coverage-summary.json
+      - name: Upload server coverage report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-coverage-report-${{ github.sha }}
+          path: |
+            server-coverage.json
+            server-coverage.xml
+            server-coverage-summary.json
+          if-no-files-found: warn
+          retention-days: 14
 
   hand-server-tests:
     name: hand-server-tests
