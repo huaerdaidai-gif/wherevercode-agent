@@ -260,13 +260,15 @@ struct TaskDetailView: View {
     }
 
     private var worktreePathLabel: String {
-        current.worktreePath?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-            ? current.worktreePath! : "未提供"
+        guard let path = current.worktreePath?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !path.isEmpty else { return "未提供" }
+        return path
     }
 
     private var isolationStatusLabel: String {
-        current.isolationStatus?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-            ? current.isolationStatus! : "未提供"
+        guard let status = current.isolationStatus?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !status.isEmpty else { return "未提供" }
+        return status
     }
 
     var body: some View {
@@ -312,22 +314,28 @@ struct TaskDetailView: View {
                         Text("文件列表已截断，以下仅为平台返回的部分文件。")
                             .font(.caption).foregroundStyle(.orange)
                     }
-                    ForEach(diffResult.files) { file in
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(file.filename).font(.subheadline).textSelection(.enabled)
-                            Text("\(file.status.isEmpty ? "文件" : file.status) · +\(file.additions) / −\(file.deletions)")
-                                .font(.caption).foregroundStyle(.secondary)
-                            if !file.patch.isEmpty {
-                                Text(file.patch)
-                                    .font(.system(.caption, design: .monospaced))
-                                    .textSelection(.enabled)
-                            } else {
-                                Text("平台未提供 patch 内容。")
+                    if diffResult.files.isEmpty {
+                        Text("平台未返回文件 diff。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(diffResult.files) { file in
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(file.filename).font(.subheadline).textSelection(.enabled)
+                                Text("\(file.status.isEmpty ? "文件" : file.status) · +\(file.additions) / −\(file.deletions)")
                                     .font(.caption).foregroundStyle(.secondary)
-                            }
-                            if file.patchTruncated {
-                                Text("此文件 patch 已截断：展示 \(file.patchReturnedChars)/\(file.patchTotalChars) 字符。")
-                                    .font(.caption).foregroundStyle(.orange)
+                                if !file.patch.isEmpty {
+                                    Text(file.patch)
+                                        .font(.system(.caption, design: .monospaced))
+                                        .textSelection(.enabled)
+                                } else {
+                                    Text("平台未提供 patch 内容。")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                if file.patchTruncated {
+                                    Text("此文件 patch 已截断：展示 \(file.patchReturnedChars)/\(file.patchTotalChars) 字符。")
+                                        .font(.caption).foregroundStyle(.orange)
+                                }
                             }
                         }
                     }
