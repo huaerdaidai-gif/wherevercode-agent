@@ -369,7 +369,7 @@ final class WhereverCodeAgentUITests: XCTestCase {
             let text = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
             if text.waitForExistence(timeout: 5) { return }
         }
-        XCTFail("No walk marker found for labels: \(labels)")
+        XCTFail("No walk marker \(labels) nav=\(app.navigationBars.staticTexts.allElementsBoundByIndex.map(\.label)) texts=\(app.staticTexts.allElementsBoundByIndex.map(\.label)) btns=\(app.buttons.allElementsBoundByIndex.map(\.label))")
     }
 
     func testAgentSelectorContainsOnlyAgentsAndManageLink() {
