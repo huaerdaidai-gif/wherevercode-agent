@@ -1,0 +1,311 @@
+"""Read-only supervision_card facts (task a66ea95b).
+
+Stall and lease marks are strict: 900 seconds is not stalled, 600 seconds
+of lease left is not expiring. The card does not recompute online state
+and does not write. Agent scope cannot call it.
+"""
+import json
+import time
+import unittest
+
+import v5_platform as vp
+from test_v5_platform import ServerMixin
+
+NOW = 1_700_000_000.0
+CARD_KEYS = {
+    "agent_id", "name", "presence", "current_task", "queued_count",
+    "stalled", "seconds_since_progress", "lease_expiring",
+}
+TASK_KEYS = {
+    "task_id", "title", "state", "claimed_at", "lease_expires_at",
+    "last_progress_at",
+}
+INSTANCE_KEYS = {
+    "instance_id", "state", "healthy", "accepting", "last_seen",
+}
+
+
+class TestSupervisionCard(ServerMixin, unittest.TestCase):
+    def setUp(self):
+        self.start_server()
+        self.owner_id, self.owner = self.make_owner()
+        self.coord_id, self.coord = self.make_agent(
+            scope="coordinator", name="coord")
+        self.dev_id, self.dev = self.make_agent(name="dev")
+        self.idle_id, self.idle = self.make_agent(name="idle")
+        self.out_id, self.out = self.make_agent(name="outsider")
+
+    def tearDown(self):
+        self.stop_server()
+
+    def _open(self, agent_id, name, title, project="proj-x", channel=None,
+              progress=True):
+        task = self.store.create_task(
+            project, "goal " + title, agent_id, name, title=title,
+            channel_id=channel)
+        claimed = self.store.claim_task(task["task_id"], agent_id, name)
+        if progress:
+            self.store.report_progress(
+                task["task_id"], agent_id, name, "working",
+                execution_generation=claimed["execution_generation"],
+                execution_nonce=claimed["execution_nonce"])
+        return task["task_id"]
+
+    def _force_open(self, agent_id, name, title, project="proj-x",
+                    channel=None, progress=True):
+        """A second live holding for a seat, built directly in the
+        store. Since the one-active-task rule (Funk 2026-12-06, task
+        c616dda3; ported by wake fix 75153627 Gate A) claim_task
+        refuses a second live claim, so a seat holding two claimed
+        tasks can only be pre-rule legacy data - which supervision
+        rendering must still handle. These fixtures construct that row
+        state instead of claiming."""
+        task = self.store.create_task(
+            project, "goal " + title, agent_id, name, title=title,
+            channel_id=channel)
+        nonce = "fixture-" + task["task_id"][:16]
+        self.store._update(
+            task["task_id"], state="claimed", attempt=1,
+            attempt_id="fixture-hold", claimed_by_id=agent_id,
+            claimed_by_name=name, generation_nonce=nonce,
+            lease_until=vp._now() + 7200)
+        self.store._event(task["task_id"], name, "claimed",
+                          f"{name} 接手了", actor_id=agent_id, generation=1)
+        self.store._conn.commit()
+        if progress:
+            self.store.report_progress(
+                task["task_id"], agent_id, name, "working",
+                execution_generation=1, execution_nonce=nonce)
+        return task["task_id"]
+
+    def _times(self, task_id, progress_at=None, claim_at=None,
+               lease_until=None, drop_progress=False):
+        if drop_progress:
+            self.store._conn.execute(
+                "DELETE FROM task_events WHERE task_id=? AND kind='progress'",
+                (task_id,))
+        if progress_at is not None:
+            self.store._conn.execute(
+                "UPDATE task_events SET at=? WHERE task_id=? AND kind='progress'",
+                (progress_at, task_id))
+        if claim_at is not None:
+            self.store._conn.execute(
+                "UPDATE task_events SET at=? WHERE task_id=? AND kind='claimed'",
+                (claim_at, task_id))
+        if lease_until is not None:
+            self.store._conn.execute(
+                "UPDATE tasks SET lease_until=? WHERE task_id=?",
+                (lease_until, task_id))
+        self.store._conn.commit()
+
+    def _by_id(self, payload):
+        return {c["agent_id"]: c for c in payload["cards"]}
+
+    def test_agent_call_is_rejected(self):
+        _, body = self.client.rpc("tools/list", token=self.dev)
+        names = {t["name"] for t in body["result"]["tools"]}
+        self.assertNotIn("supervision_card", names)
+        self.assertIn("supervision_card",
+                      {d["name"] for d in vp.COORDINATOR_TOOL_DEFS})
+        self.assertIn("supervision_card",
+                      {d["name"] for d in vp.OWNER_TOOL_DEFS})
+        self.assertNotIn("supervision_card",
+                         {d["name"] for d in vp.AGENT_TOOL_DEFS})
+        status, is_error, res = self.client.tool_text(
+            self.dev, "supervision_card", {})
+        self.assertEqual(status, 200)
+        self.assertTrue(is_error)
+        self.assertIn("未知工具", res if isinstance(res, str) else str(res))
+
+    def test_boundary_sides_and_empty_seat(self):
+        exact = self._open(self.dev_id, "dev", "刚好")
+        over_id, over_tok = self.make_agent(name="over")
+        over = self._open(over_id, "over", "超过")
+        lease_id, _ = self.make_agent(name="lease")
+        lease = self._open(lease_id, "lease", "租约")
+        both_id, _ = self.make_agent(name="both")
+        both = self._open(both_id, "both", "两边都过")
+        silent_id, _ = self.make_agent(name="silent")
+        silent = self._open(silent_id, "silent", "没进度", progress=True)
+        queued_id, _ = self.make_agent(name="queued")
+        self.store.create_task("proj-x", "q1", queued_id, "queued", title="排队一")
+        self.store.create_task("proj-x", "q2", queued_id, "queued", title="排队二")
+        older = self._open(self.out_id, "outsider", "较早")
+        newer = self._force_open(self.out_id, "outsider", "较新")
+        self._times(exact, progress_at=NOW - 900, lease_until=NOW + 600)
+        self._times(over, progress_at=NOW - 901, lease_until=NOW + 600)
+        self._times(lease, progress_at=NOW - 10, lease_until=NOW + 599)
+        self._times(both, progress_at=NOW - 1000, lease_until=NOW + 100)
+        self._times(silent, claim_at=NOW - 1000, lease_until=NOW + 5000,
+                    drop_progress=True)
+        self._times(older, claim_at=NOW - 50, lease_until=NOW + 5000)
+        self._times(newer, claim_at=NOW - 10, lease_until=NOW + 5000)
+        self.store._conn.execute(
+            "INSERT INTO seat_instances (agent_id, instance_id, alias,"
+            " platform, state, healthy, accepting, last_seen, created_at,"
+            " updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (self.dev_id, "iphone-1", "iPhone", "ios", "background",
+             1, 0, 123.0, NOW, NOW))
+        self.store._conn.execute(
+            "INSERT INTO seat_session_presence (agent_id, last_action_at,"
+            " tool_name) VALUES (?,?,?)",
+            (self.dev_id, 456.0, "report_progress"))
+        self.store._conn.commit()
+
+        payload = self.store.supervision_cards(
+            self.store.list_agents(), now=NOW)
+        self.assertEqual(payload["bound"], "visible_seats")
+        self.assertEqual(payload["seat_count"], len(payload["cards"]))
+        self.assertEqual(payload["stall_after_seconds"], 900)
+        self.assertEqual(payload["lease_expiring_within_seconds"], 600)
+        cards = self._by_id(payload)
+
+        eq = cards[self.dev_id]
+        self.assertTrue(CARD_KEYS <= set(eq))
+        self.assertEqual(eq["presence"]["last_action_at"], 456.0)
+        self.assertEqual(len(eq["presence"]["instances"]), 1)
+        inst = eq["presence"]["instances"][0]
+        self.assertTrue(INSTANCE_KEYS <= set(inst))
+        self.assertEqual(inst["state"], "background")
+        self.assertTrue(inst["healthy"])
+        self.assertFalse(inst["accepting"])
+        self.assertEqual(inst["last_seen"], 123.0)
+        self.assertFalse(eq["stalled"])
+        self.assertEqual(eq["seconds_since_progress"], 900)
+        self.assertFalse(eq["lease_expiring"])
+        self.assertTrue(TASK_KEYS <= set(eq["current_task"]))
+        self.assertEqual(eq["current_task"]["title"], "刚好")
+        self.assertEqual(eq["current_task"]["state"], "claimed")
+        self.assertEqual(eq["current_task"]["last_progress_at"], NOW - 900)
+        self.assertEqual(eq["current_task"]["lease_expires_at"], NOW + 600)
+
+        self.assertTrue(cards[over_id]["stalled"])
+        self.assertEqual(cards[over_id]["seconds_since_progress"], 901)
+        self.assertFalse(cards[over_id]["lease_expiring"])
+        self.assertFalse(cards[lease_id]["stalled"])
+        self.assertTrue(cards[lease_id]["lease_expiring"])
+        self.assertEqual(cards[lease_id]["current_task"]["lease_expires_at"],
+                         NOW + 599)
+        self.assertTrue(cards[both_id]["stalled"])
+        self.assertTrue(cards[both_id]["lease_expiring"])
+        self.assertEqual(cards[both_id]["seconds_since_progress"], 1000)
+
+        silent_card = cards[silent_id]
+        self.assertIsNone(silent_card["current_task"]["last_progress_at"])
+        self.assertEqual(silent_card["current_task"]["claimed_at"], NOW - 1000)
+        self.assertTrue(silent_card["stalled"])
+        self.assertEqual(silent_card["seconds_since_progress"], 1000)
+        self.assertFalse(silent_card["lease_expiring"])
+
+        idle = cards[self.idle_id]
+        self.assertIsNone(idle["current_task"])
+        self.assertEqual(idle["queued_count"], 0)
+        self.assertFalse(idle["stalled"])
+        self.assertIsNone(idle["seconds_since_progress"])
+        self.assertFalse(idle["lease_expiring"])
+        self.assertIsNone(idle["presence"]["last_action_at"])
+        self.assertEqual(idle["presence"]["instances"], [])
+
+        queued = cards[queued_id]
+        self.assertIsNone(queued["current_task"])
+        self.assertEqual(queued["queued_count"], 2)
+        self.assertFalse(queued["stalled"])
+
+        current = cards[self.out_id]["current_task"]
+        self.assertEqual(current["title"], "较新")
+        self.assertEqual(current["task_id"], newer)
+
+        # Predicate itself, same numbers, no database.
+        same = vp.supervision_stall_flags(NOW, NOW - 900, NOW - 900, NOW + 600)
+        self.assertFalse(same["stalled"])
+        self.assertFalse(same["lease_expiring"])
+        past = vp.supervision_stall_flags(NOW, NOW - 901, NOW - 901, NOW + 599)
+        self.assertTrue(past["stalled"])
+        self.assertTrue(past["lease_expiring"])
+
+    def test_tool_matches_flags_and_does_not_write(self):
+        task_id = self._open(self.dev_id, "dev", "活着")
+        fresh = time.time()
+        self._times(task_id, progress_at=fresh - 10, lease_until=fresh + 5000)
+        before_tasks = self._rows(
+            "SELECT task_id, state, version, lease_until, updated_at FROM tasks")
+        before_events = self._rows(
+            "SELECT seq, task_id, kind, at FROM task_events")
+        before_inst = self._rows("SELECT * FROM seat_instances")
+        status, is_error, res = self.client.tool_text(
+            self.owner, "supervision_card", {})
+        self.assertEqual(status, 200, res)
+        self.assertFalse(is_error, res)
+        self.assertEqual(self._rows(
+            "SELECT task_id, state, version, lease_until, updated_at FROM tasks"),
+            before_tasks)
+        self.assertEqual(self._rows(
+            "SELECT seq, task_id, kind, at FROM task_events"), before_events)
+        self.assertEqual(self._rows("SELECT * FROM seat_instances"), before_inst)
+        card = self._by_id(res)[self.dev_id]
+        task = card["current_task"]
+        flags = vp.supervision_stall_flags(
+            res["as_of"], task["claimed_at"], task["last_progress_at"],
+            task["lease_expires_at"])
+        self.assertEqual(card["stalled"], flags["stalled"])
+        self.assertEqual(card["lease_expiring"], flags["lease_expiring"])
+        self.assertEqual(card["seconds_since_progress"],
+                         flags["seconds_since_progress"])
+        self.assertFalse(card["stalled"])
+        self.assertFalse(card["lease_expiring"])
+        self.assertLess(card["seconds_since_progress"], 900)
+        self.assertIsNone(self._by_id(res)[self.idle_id]["current_task"])
+
+        stalled_id = self._open(self.out_id, "outsider", "停摆")
+        quiet_at = time.time() - 1000
+        self._times(stalled_id, progress_at=quiet_at, claim_at=quiet_at,
+                    lease_until=time.time() + 100)
+        _, is_error, res = self.client.tool_text(self.owner, "supervision_card", {})
+        self.assertFalse(is_error, res)
+        stalled = self._by_id(res)[self.out_id]
+        self.assertTrue(stalled["stalled"])
+        self.assertGreater(stalled["seconds_since_progress"], 900)
+        self.assertTrue(stalled["lease_expiring"])
+        self.assertEqual(stalled["current_task"]["state"], "claimed")
+
+    def test_coordinator_hides_tasks_outside_the_grant(self):
+        channel = self.store.create_channel(self.owner_id, "owner", "card-chan")
+        chan = channel["id"]
+        self.store.add_channel_member(chan, self.dev_id)
+        self.store.grant_coordinator(
+            self.owner_id, self.coord_id, "proj-x", chan)
+        visible = self._open(
+            self.dev_id, "dev", "可见任务", project="proj-x", channel=chan)
+        secret = self._force_open(
+            self.dev_id, "dev", "秘密任务", project="proj-secret")
+        hidden = self._open(
+            self.out_id, "outsider", "外人任务", project="proj-y")
+        self._times(visible, claim_at=NOW - 100, lease_until=NOW + 5000)
+        self._times(secret, claim_at=NOW - 1, lease_until=NOW + 5000)
+        _, is_error, res = self.client.tool_text(self.coord, "supervision_card", {})
+        self.assertFalse(is_error, res)
+        cards = self._by_id(res)
+        self.assertNotIn(self.out_id, cards)
+        blob = json.dumps(res, ensure_ascii=False)
+        self.assertNotIn("外人任务", blob)
+        self.assertNotIn("秘密任务", blob)
+        self.assertNotIn(hidden, blob)
+        self.assertEqual(cards[self.dev_id]["current_task"]["task_id"], visible)
+        self.assertEqual(cards[self.dev_id]["current_task"]["title"], "可见任务")
+        self.assertIn(self.coord_id, cards)
+        self.assertIsNone(cards[self.coord_id]["current_task"])
+
+        _, is_error, owner_res = self.client.tool_text(
+            self.owner, "supervision_card", {})
+        self.assertFalse(is_error, owner_res)
+        owner_cards = self._by_id(owner_res)
+        self.assertEqual(owner_cards[self.dev_id]["current_task"]["title"],
+                         "秘密任务")
+        self.assertIn(self.out_id, owner_cards)
+
+    def _rows(self, sql):
+        return [tuple(r) for r in self.store._conn.execute(sql).fetchall()]
+
+
+if __name__ == "__main__":
+    unittest.main()
