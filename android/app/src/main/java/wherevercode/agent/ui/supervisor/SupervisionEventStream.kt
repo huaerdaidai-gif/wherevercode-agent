@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import wherevercode.agent.core.agent.PlatformHttpException
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
@@ -179,13 +180,84 @@ data class SupervisionStreamEvent(
 enum class SupervisionStreamCloseReason {
     UNSUPPORTED,
     UNAUTHORIZED,
+    RATE_LIMITED,
     DISCONNECTED,
 }
 
 /** 事件流输出信号。 */
 sealed class SupervisionStreamSignal {
     data class Event(val event: SupervisionStreamEvent) : SupervisionStreamSignal()
-    data class Closed(val reason: SupervisionStreamCloseReason) : SupervisionStreamSignal()
+    data class Closed(
+        val reason: SupervisionStreamCloseReason,
+        val retryAfterMs: Long? = null,
+    ) : SupervisionStreamSignal()
+}
+
+/** HTTP 429 限流识别与退避策略（双端统一口径：5s → 10s → 20s → 40s → 60s，尊重 Retry-After 上限 120s）。 */
+object SupervisionRateLimitPolicy {
+    const val DEFAULT_POLL_INTERVAL_MS: Long = 45_000L
+    const val DEFAULT_EVENT_REFRESH_DEBOUNCE_MS: Long = 1_500L
+    const val DEFAULT_MIN_AUTO_REFRESH_INTERVAL_MS: Long = 5_000L
+    const val MAX_RETRY_AFTER_MS: Long = 120_000L
+
+    val DEFAULT_RECONNECT_DELAYS_MS: List<Long> = listOf(3_000L, 6_000L, 12_000L, 24_000L, 45_000L)
+    val DEFAULT_BACKOFF_DELAYS_MS: List<Long> = listOf(5_000L, 10_000L, 20_000L, 40_000L, 60_000L)
+
+    data class RateLimitInfo(val retryAfterMs: Long? = null)
+
+    fun parseRetryAfterMs(raw: String?): Long? = PlatformHttpException.parseRetryAfterMs(raw)
+
+    /** 识别异常是否为平台 HTTP 429 限流（兼容 PlatformHttpException 与任意包含 429 / rate_limited 文案的异常）。 */
+    fun detectRateLimit(error: Throwable): RateLimitInfo? {
+        var cursor: Throwable? = error
+        var depth = 0
+        while (cursor != null && depth < 6) {
+            if (cursor is PlatformHttpException && cursor.isRateLimited) {
+                return RateLimitInfo(retryAfterMs = cursor.retryAfterMs)
+            }
+            val msg = cursor.message.orEmpty()
+            if (isRateLimitMessage(msg)) {
+                return RateLimitInfo(retryAfterMs = extractRetryAfterMsFromMessage(msg))
+            }
+            cursor = cursor.cause
+            depth += 1
+        }
+        return null
+    }
+
+    fun isRateLimitMessage(message: String): Boolean {
+        if (message.isBlank()) return false
+        val lower = message.lowercase()
+        return lower.contains("http 429") ||
+            lower.contains("status 429") ||
+            lower.contains("code 429") ||
+            lower.contains("(429") ||
+            lower.contains("（429") ||
+            lower.contains("too many requests") ||
+            lower.contains("rate_limited") ||
+            lower.contains("rate limited")
+    }
+
+    fun extractRetryAfterMsFromMessage(message: String): Long? {
+        val match = Regex("""retry[-_\s]?after\s*[:=]\s*([0-9]+(?:\.[0-9]+)?)""", RegexOption.IGNORE_CASE)
+            .find(message) ?: return null
+        return parseRetryAfterMs(match.groupValues.getOrNull(1))
+    }
+
+    fun nextBackoffMs(
+        attempt: Int,
+        delaysMs: List<Long> = DEFAULT_BACKOFF_DELAYS_MS,
+        retryAfterMs: Long? = null,
+    ): Long {
+        val safeAttempt = attempt.coerceAtLeast(0)
+        val base = if (delaysMs.isEmpty()) {
+            5_000L
+        } else {
+            delaysMs[safeAttempt.coerceAtMost(delaysMs.lastIndex)]
+        }
+        val clampedRetryAfter = retryAfterMs?.coerceIn(0L, MAX_RETRY_AFTER_MS) ?: 0L
+        return maxOf(base, clampedRetryAfter)
+    }
 }
 
 /**
@@ -429,6 +501,19 @@ object SupervisionEventStreamClient {
                         close()
                         return@launch
                     }
+                    status == 429 -> {
+                        val retryAfterMs = SupervisionRateLimitPolicy.parseRetryAfterMs(
+                            conn.getHeaderField("Retry-After"),
+                        )
+                        trySend(
+                            SupervisionStreamSignal.Closed(
+                                reason = SupervisionStreamCloseReason.RATE_LIMITED,
+                                retryAfterMs = retryAfterMs,
+                            ),
+                        )
+                        close()
+                        return@launch
+                    }
                     status != 200 -> {
                         trySend(SupervisionStreamSignal.Closed(SupervisionStreamCloseReason.DISCONNECTED))
                         close()
@@ -485,20 +570,32 @@ object SupervisionEventStreamClient {
 /**
  * 监督页实时订阅状态机（与 iOS `SupervisorDashboardViewModel` 行为一致）：
  * 1) 页面可见时先拉快照，同时打开事件流（带 `after_seq` 游标）。
- * 2) 收到 `snapshot` 帧后切为 [SupervisorConnectionState.LIVE] 并拉全量快照对齐。
- * 3) 收到增量帧（`task.*` / `seat.presence` / `supervision.counts`）时合并触发快照刷新；忽略 `heartbeat`。
- * 4) 断线或平台不支持时自动回退为现行 30 秒轮询，并诚实标注 [SupervisorConnectionState.FALLBACK_DISCONNECTED] /
+ * 2) 收到 `snapshot` 帧后切为 [SupervisorConnectionState.LIVE] 并对齐快照。
+ * 3) 收到增量帧（`task.*` / `seat.presence` / `supervision.counts`）时按防抖 + 最小自动刷新间隔合并刷新；忽略 `heartbeat`。
+ * 4) 断线或平台不支持时自动回退为降频轮询（默认 45s），并诚实标注 [SupervisorConnectionState.FALLBACK_DISCONNECTED] /
  *    [SupervisorConnectionState.FALLBACK_UNSUPPORTED]；断线态按指数退避重连。
- * 5) 页面不可见时立即取消订阅与轮询任务，保留游标供回到页面时续接。
+ * 5) 遇到平台 HTTP 429 时：进入指数退避（5s→10s→20s→40s→60s，尊重 Retry-After 上限 120s），
+ *    冷却期内压制并发轮询/事件刷新与过早重连，静默保留已有快照不弹红错并在退避到期后自动重试；成功后立即清零退避。
+ * 6) 页面不可见时立即取消订阅、轮询与退避重试任务，保留游标供回到页面时续接。
  */
 class SupervisorRealtimeController(
     private val provider: SupervisorDataProvider,
     private val scope: CoroutineScope,
     private val onStateChange: (SupervisorUiState) -> Unit,
-    private val pollIntervalMs: Long = 30_000L,
-    private val reconnectDelaysMs: List<Long> = listOf(2_000L, 4_000L, 8_000L, 15_000L, 30_000L),
-    private val eventRefreshDebounceMs: Long = 150L,
+    private val pollIntervalMs: Long = SupervisionRateLimitPolicy.DEFAULT_POLL_INTERVAL_MS,
+    private val reconnectDelaysMs: List<Long> = SupervisionRateLimitPolicy.DEFAULT_RECONNECT_DELAYS_MS,
+    private val eventRefreshDebounceMs: Long = SupervisionRateLimitPolicy.DEFAULT_EVENT_REFRESH_DEBOUNCE_MS,
+    minAutoRefreshIntervalMs: Long? = null,
+    private val rateLimitBackoffDelaysMs: List<Long> = SupervisionRateLimitPolicy.DEFAULT_BACKOFF_DELAYS_MS,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) {
+    private val effectiveMinAutoRefreshIntervalMs: Long =
+        minAutoRefreshIntervalMs ?: if (eventRefreshDebounceMs == 0L) {
+            0L
+        } else {
+            SupervisionRateLimitPolicy.DEFAULT_MIN_AUTO_REFRESH_INTERVAL_MS
+        }
+
     private var uiState: SupervisorUiState = SupervisorUiState(
         isLoading = true,
         connectionState = SupervisorConnectionState.CONNECTING,
@@ -507,15 +604,17 @@ class SupervisorRealtimeController(
     private var lastSeq: Long = 0L
     private var lastToolSeq: Long = 0L
     private var reconnectAttempt: Int = 0
+    private var rateLimitAttempt: Int = 0
+    private var rateLimitUntilMs: Long = 0L
+    private var lastSuccessfulRefreshAtMs: Long = 0L
     private val maxLiveFeedItems: Int = 60
 
     private var streamJob: Job? = null
     private var pollJob: Job? = null
     private var reconnectJob: Job? = null
     private var refreshJob: Job? = null
-    private var pendingRefresh: Boolean = false
-    private var rateLimitAttempt: Int = 0
     private var rateLimitRetryJob: Job? = null
+    private var pendingRefresh: Boolean = false
 
     val currentCursor: Long
         get() = lastSeq
@@ -523,12 +622,20 @@ class SupervisorRealtimeController(
     val currentState: SupervisorUiState
         get() = uiState
 
+    val currentRateLimitAttempt: Int
+        get() = rateLimitAttempt
+
     fun setVisible(isVisible: Boolean) {
         if (visible == isVisible) return
         visible = isVisible
         if (isVisible) {
             reconnectAttempt = 0
-            requestRefresh(showLoading = uiState.seats.isEmpty())
+            val remainingCooldown = remainingRateLimitCooldownMs()
+            if (remainingCooldown > 0L) {
+                scheduleRateLimitSilentRetry(remainingCooldown)
+            } else {
+                requestRefresh(showLoading = uiState.seats.isEmpty(), force = true)
+            }
             startStream()
         } else {
             stopAllActiveJobs()
@@ -537,11 +644,16 @@ class SupervisorRealtimeController(
     }
 
     fun manualRefresh() {
-        requestRefresh(showLoading = true)
+        rateLimitRetryJob?.cancel()
+        rateLimitRetryJob = null
+        requestRefresh(showLoading = uiState.seats.isEmpty(), force = true)
         if (visible && uiState.connectionState == SupervisorConnectionState.FALLBACK_DISCONNECTED) {
-            reconnectJob?.cancel()
-            reconnectAttempt = 0
-            startStream()
+            val remainingCooldown = remainingRateLimitCooldownMs()
+            if (remainingCooldown <= 0L) {
+                reconnectJob?.cancel()
+                reconnectAttempt = 0
+                startStream()
+            }
         }
     }
 
@@ -562,6 +674,11 @@ class SupervisorRealtimeController(
         rateLimitRetryJob?.cancel()
         rateLimitRetryJob = null
         pendingRefresh = false
+    }
+
+    private fun remainingRateLimitCooldownMs(): Long {
+        if (rateLimitUntilMs <= 0L) return 0L
+        return (rateLimitUntilMs - clockMs()).coerceAtLeast(0L)
     }
 
     private fun updateState(next: SupervisorUiState) {
@@ -588,7 +705,7 @@ class SupervisorRealtimeController(
                         is SupervisionStreamSignal.Event -> handleStreamEvent(signal.event)
                         is SupervisionStreamSignal.Closed -> {
                             endedExplicitly = true
-                            handleStreamClosed(signal.reason)
+                            handleStreamClosed(signal.reason, signal.retryAfterMs)
                         }
                     }
                 }
@@ -637,7 +754,7 @@ class SupervisorRealtimeController(
                         seatLiveActivity = mergedSeatActivity,
                     ),
                 )
-                requestRefresh(showLoading = false)
+                requestRefresh(showLoading = false, debounce = false, force = false)
             }
             SupervisionStreamEventType.HEARTBEAT -> {
                 // 心跳只保活，不触发快照拉取。
@@ -654,7 +771,7 @@ class SupervisorRealtimeController(
                     )
                 }
                 if (event.type.shouldRefreshSnapshot) {
-                    requestRefresh(showLoading = false, debounce = true)
+                    requestRefresh(showLoading = false, debounce = true, force = false)
                 }
             }
         }
@@ -687,26 +804,42 @@ class SupervisorRealtimeController(
         return updated
     }
 
-    private fun handleStreamClosed(reason: SupervisionStreamCloseReason) {
+    private fun handleStreamClosed(
+        reason: SupervisionStreamCloseReason,
+        retryAfterMs: Long? = null,
+    ) {
         streamJob = null
         when (reason) {
             SupervisionStreamCloseReason.UNSUPPORTED,
             SupervisionStreamCloseReason.UNAUTHORIZED,
             -> enterFallback(SupervisorConnectionState.FALLBACK_UNSUPPORTED, scheduleReconnect = false)
+            SupervisionStreamCloseReason.RATE_LIMITED -> {
+                val waitMs = recordRateLimitBackoff(retryAfterMs)
+                enterFallback(
+                    state = SupervisorConnectionState.FALLBACK_DISCONNECTED,
+                    scheduleReconnect = true,
+                    reconnectOverrideMs = waitMs,
+                )
+            }
             SupervisionStreamCloseReason.DISCONNECTED ->
-                enterFallback(SupervisorConnectionState.FALLBACK_DISCONNECTED, scheduleReconnect = true)
+                enterFallback(
+                    state = SupervisorConnectionState.FALLBACK_DISCONNECTED,
+                    scheduleReconnect = true,
+                    reconnectOverrideMs = remainingRateLimitCooldownMs().takeIf { it > 0L },
+                )
         }
     }
 
     private fun enterFallback(
         state: SupervisorConnectionState,
         scheduleReconnect: Boolean,
+        reconnectOverrideMs: Long? = null,
     ) {
         if (!visible) return
         updateState(uiState.copy(connectionState = state))
         ensureFallbackPolling()
         if (scheduleReconnect) {
-            scheduleStreamReconnect()
+            scheduleStreamReconnect(overrideWaitMs = reconnectOverrideMs)
         }
     }
 
@@ -716,17 +849,26 @@ class SupervisorRealtimeController(
             while (isActive && visible) {
                 delay(pollIntervalMs)
                 if (!visible) break
-                requestRefresh(showLoading = false)
+                if (remainingRateLimitCooldownMs() > 0L) {
+                    // 处于 429 退避冷却期：跳过本次轮询，由静默重试任务到期统一重试。
+                    continue
+                }
+                requestRefresh(showLoading = false, debounce = false, force = false)
             }
         }
     }
 
-    private fun scheduleStreamReconnect() {
+    private fun scheduleStreamReconnect(overrideWaitMs: Long? = null) {
         if (!visible) return
         reconnectJob?.cancel()
-        val delayIndex = reconnectAttempt.coerceAtMost((reconnectDelaysMs.size - 1).coerceAtLeast(0))
-        val waitMs = reconnectDelaysMs.getOrElse(delayIndex) { 30_000L }
-        reconnectAttempt += 1
+        val waitMs = if (overrideWaitMs != null) {
+            overrideWaitMs.coerceAtLeast(0L)
+        } else {
+            val delayIndex = reconnectAttempt.coerceAtMost((reconnectDelaysMs.size - 1).coerceAtLeast(0))
+            val baseWait = reconnectDelaysMs.getOrElse(delayIndex) { 45_000L }
+            reconnectAttempt += 1
+            maxOf(baseWait, remainingRateLimitCooldownMs())
+        }
         reconnectJob = scope.launch {
             delay(waitMs)
             if (visible) {
@@ -735,22 +877,77 @@ class SupervisorRealtimeController(
         }
     }
 
-    private fun requestRefresh(showLoading: Boolean, debounce: Boolean = false) {
+    private fun recordRateLimitBackoff(retryAfterMs: Long?): Long {
+        val waitMs = SupervisionRateLimitPolicy.nextBackoffMs(
+            attempt = rateLimitAttempt,
+            delaysMs = rateLimitBackoffDelaysMs,
+            retryAfterMs = retryAfterMs,
+        )
+        rateLimitAttempt += 1
+        rateLimitUntilMs = maxOf(rateLimitUntilMs, clockMs() + waitMs)
+        return waitMs
+    }
+
+    private fun scheduleRateLimitSilentRetry(waitMs: Long) {
+        if (!visible) return
+        rateLimitRetryJob?.cancel()
+        rateLimitRetryJob = scope.launch {
+            delay(waitMs.coerceAtLeast(0L))
+            rateLimitRetryJob = null
+            if (!visible || !isActive) return@launch
+            requestRefresh(showLoading = false, debounce = false, force = true)
+        }
+    }
+
+    private fun computeAutoRefreshDelayMs(debounce: Boolean): Long {
+        val debounceWait = if (debounce && eventRefreshDebounceMs > 0L) eventRefreshDebounceMs else 0L
+        val throttleWait = if (effectiveMinAutoRefreshIntervalMs > 0L && lastSuccessfulRefreshAtMs > 0L) {
+            val elapsed = (clockMs() - lastSuccessfulRefreshAtMs).coerceAtLeast(0L)
+            (effectiveMinAutoRefreshIntervalMs - elapsed).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+        return maxOf(debounceWait, throttleWait)
+    }
+
+    private fun requestRefresh(
+        showLoading: Boolean,
+        debounce: Boolean = false,
+        force: Boolean = false,
+    ) {
+        if (!force && remainingRateLimitCooldownMs() > 0L) {
+            // 处于 429 冷却期时压制自动刷新，避免重复撞限流；确保已有静默重试兜底。
+            if (rateLimitRetryJob?.isActive != true) {
+                scheduleRateLimitSilentRetry(remainingRateLimitCooldownMs())
+            }
+            return
+        }
         if (refreshJob?.isActive == true) {
             pendingRefresh = true
             return
         }
+        val initialDelayMs = if (force) 0L else computeAutoRefreshDelayMs(debounce)
         refreshJob = scope.launch {
-            if (debounce && eventRefreshDebounceMs > 0L) {
-                delay(eventRefreshDebounceMs)
+            if (initialDelayMs > 0L) {
+                delay(initialDelayMs)
+            }
+            if (!visible || !isActive) return@launch
+            if (!force && remainingRateLimitCooldownMs() > 0L) {
+                return@launch
             }
             do {
                 pendingRefresh = false
                 if (showLoading) {
                     updateState(uiState.copy(isLoading = true))
                 }
+                var hitRateLimit = false
                 val next = try {
                     val snapshot = provider.loadSnapshot()
+                    lastSuccessfulRefreshAtMs = clockMs()
+                    rateLimitAttempt = 0
+                    rateLimitUntilMs = 0L
+                    rateLimitRetryJob?.cancel()
+                    rateLimitRetryJob = null
                     uiState.copy(
                         seats = snapshot.seats,
                         deviceGroups = snapshot.deviceGroups,
@@ -759,13 +956,19 @@ class SupervisorRealtimeController(
                         sourceMode = snapshot.sourceMode,
                         errorText = null,
                         isLoading = false,
-                    ).also { rateLimitAttempt = 0 }
+                    )
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    if (isRateLimited(e)) {
-                        scheduleRateLimitRetry()
-                        uiState.copy(isLoading = false)
+                    val rateLimit = SupervisionRateLimitPolicy.detectRateLimit(e)
+                    if (rateLimit != null) {
+                        hitRateLimit = true
+                        val waitMs = recordRateLimitBackoff(rateLimit.retryAfterMs)
+                        scheduleRateLimitSilentRetry(waitMs)
+                        // 429 静默重试：保留已有快照与连接态，不弹红错、不清空列表。
+                        uiState.copy(
+                            isLoading = false,
+                        )
                     } else {
                         uiState.copy(
                             seats = emptyList(),
@@ -779,24 +982,17 @@ class SupervisorRealtimeController(
                     }
                 }
                 updateState(next)
-            } while (pendingRefresh && isActive && visible)
-        }
-    }
-
-    private fun isRateLimited(error: Throwable): Boolean {
-        val message = error.message.orEmpty().lowercase()
-        return "429" in message || "rate_limited" in message || "too many requests" in message
-    }
-
-    private fun scheduleRateLimitRetry() {
-        if (!visible) return
-        rateLimitRetryJob?.cancel()
-        val delaysMs = listOf(2_000L, 4_000L, 8_000L, 15_000L, 30_000L)
-        val delayMs = delaysMs[rateLimitAttempt.coerceAtMost(delaysMs.lastIndex)]
-        rateLimitAttempt += 1
-        rateLimitRetryJob = scope.launch {
-            delay(delayMs)
-            if (visible) requestRefresh(showLoading = false)
+                if (hitRateLimit) {
+                    pendingRefresh = false
+                    break
+                }
+                if (pendingRefresh && isActive && visible) {
+                    val nextDelay = computeAutoRefreshDelayMs(debounce = true)
+                    if (nextDelay > 0L) {
+                        delay(nextDelay)
+                    }
+                }
+            } while (pendingRefresh && isActive && visible && remainingRateLimitCooldownMs() <= 0L)
         }
     }
 }

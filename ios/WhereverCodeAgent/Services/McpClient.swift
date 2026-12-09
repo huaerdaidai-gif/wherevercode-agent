@@ -27,6 +27,7 @@ import Foundation
 public enum McpError: Error, LocalizedError, Equatable {
     case notConfigured(String)
     case transport(String)
+    case rateLimited(String, retryAfterSeconds: TimeInterval?)
     case serverError(String)
     case unparsableResponse
 
@@ -34,6 +35,7 @@ public enum McpError: Error, LocalizedError, Equatable {
         switch self {
         case .notConfigured(let detail): return detail
         case .transport(let detail): return detail
+        case .rateLimited(let detail, _): return detail
         case .serverError(let detail): return detail
         case .unparsableResponse: return "平台返回了无法解析的响应。"
         }
@@ -119,7 +121,11 @@ public struct McpClient {
             throw McpError.transport("网络请求失败：\(shortError(error))")
         }
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw Self.httpError(statusCode: http.statusCode, body: data)
+            throw Self.httpError(
+                statusCode: http.statusCode,
+                body: data,
+                retryAfterHeader: http.value(forHTTPHeaderField: "Retry-After")
+            )
         }
         return try Self.unwrapToolResult(data: data)
     }
@@ -175,6 +181,13 @@ public struct McpClient {
                         return
                     case 401, 403:
                         continuation.yield(.closed(.unauthorized))
+                        continuation.finish()
+                        return
+                    case 429:
+                        let retryAfter = SupervisionRateLimitPolicy.parseRetryAfterSeconds(
+                            http.value(forHTTPHeaderField: "Retry-After")
+                        )
+                        continuation.yield(.closed(.rateLimited(retryAfterSeconds: retryAfter)))
                         continuation.finish()
                         return
                     case 200:
@@ -266,7 +279,11 @@ public struct McpClient {
                 throw McpError.transport("网络请求失败：\(shortError(error))")
             }
             if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                throw Self.httpError(statusCode: http.statusCode, body: data)
+                throw Self.httpError(
+                    statusCode: http.statusCode,
+                    body: data,
+                    retryAfterHeader: http.value(forHTTPHeaderField: "Retry-After")
+                )
             }
         }
         let json = try Self.decodeJSON(data)
@@ -311,19 +328,29 @@ public struct McpClient {
     /// Showing only "HTTP 401" hides the server's real reason; the
     /// body is the platform's error text, never our token (the
     /// server does not echo request headers back).
-    public static func httpError(statusCode: Int, body: Data) -> McpError {
+    public static func httpError(
+        statusCode: Int,
+        body: Data,
+        retryAfterHeader: String? = nil
+    ) -> McpError {
         let text = String(data: body, encoding: .utf8)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !text.isEmpty else {
-            return .transport("平台返回 HTTP \(statusCode)")
+        let message: String
+        if text.isEmpty {
+            message = "平台返回 HTTP \(statusCode)"
+        } else if let human = humanErrorText(fromBody: text) {
+            // 平台的错误体常是整段 JSON-RPC 信封：只取里面的人话
+            // （result.content 的 text 或 error.message），不把协议
+            // 报文整段糊到用户界面上（2026-11-28 Funk 真机反馈）。
+            message = "平台返回 HTTP \(statusCode)：\(human)"
+        } else {
+            message = "平台返回 HTTP \(statusCode)：\(String(text.prefix(200)))"
         }
-        // 平台的错误体常是整段 JSON-RPC 信封：只取里面的人话
-        // （result.content 的 text 或 error.message），不把协议
-        // 报文整段糊到用户界面上（2026-11-28 Funk 真机反馈）。
-        if let human = humanErrorText(fromBody: text) {
-            return .transport("平台返回 HTTP \(statusCode)：\(human)")
+        if statusCode == 429 {
+            let retryAfter = SupervisionRateLimitPolicy.parseRetryAfterSeconds(retryAfterHeader)
+            return .rateLimited(message, retryAfterSeconds: retryAfter)
         }
-        return .transport("平台返回 HTTP \(statusCode)：\(String(text.prefix(200)))")
+        return .transport(message)
     }
 
     /// Extract the human sentence from a platform error body, when

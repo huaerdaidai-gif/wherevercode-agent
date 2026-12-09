@@ -524,6 +524,154 @@ final class TriadFeaturesTests: XCTestCase {
         vm.setVisible(false)
     }
 
+    @MainActor
+    func testSupervisorRateLimitPolicyAndSilentRetryBackoff() async {
+        let rateErr = McpClient.httpError(
+            statusCode: 429,
+            body: Data("Too Many Requests".utf8),
+            retryAfterHeader: "15"
+        )
+        let detected = SupervisionRateLimitPolicy.detectRateLimit(rateErr)
+        XCTAssertEqual(detected?.retryAfterSeconds, 15)
+        XCTAssertNil(SupervisionRateLimitPolicy.detectRateLimit(McpError.serverError("internal error")))
+        XCTAssertEqual(
+            SupervisionRateLimitPolicy.nextBackoffNs(attempt: 0),
+            5_000_000_000
+        )
+        XCTAssertEqual(
+            SupervisionRateLimitPolicy.nextBackoffNs(attempt: 1),
+            10_000_000_000
+        )
+        XCTAssertEqual(
+            SupervisionRateLimitPolicy.nextBackoffNs(attempt: 10),
+            60_000_000_000
+        )
+        XCTAssertEqual(
+            SupervisionRateLimitPolicy.nextBackoffNs(attempt: 0, retryAfterSeconds: 15),
+            15_000_000_000
+        )
+        XCTAssertEqual(
+            SupervisionRateLimitPolicy.nextBackoffNs(attempt: 0, retryAfterSeconds: 999),
+            120_000_000_000
+        )
+
+        final class RateLimitStubProvider: SupervisorDataProvider, @unchecked Sendable {
+            var mode = "ok"
+            var calls = 0
+            var workingTasks = 1
+
+            func loadSnapshot() async throws -> SupervisorSnapshot {
+                calls += 1
+                if mode == "429" {
+                    throw McpError.rateLimited("平台返回 HTTP 429：rate_limited", retryAfterSeconds: nil)
+                }
+                return SupervisorSnapshot(
+                    seats: [
+                        SupervisorSeat(
+                            id: "seat-1",
+                            name: "AGY",
+                            presenceState: "online",
+                            lastActionAt: 1_000,
+                            currentTask: nil,
+                            queuedCount: 0
+                        )
+                    ],
+                    summary: SupervisorSummary(
+                        totalSeats: 1,
+                        workingTasks: workingTasks,
+                        reviewingTasks: 0,
+                        needsDecisionTasks: 0,
+                        queuedTasks: 0,
+                        stalledSeats: 0
+                    )
+                )
+            }
+        }
+
+        let provider = RateLimitStubProvider()
+        let vm = SupervisorDashboardViewModel(
+            provider: provider,
+            pollIntervalNs: 40_000_000,
+            reconnectDelaysNs: [50_000_000],
+            eventRefreshDebounceNs: 0,
+            rateLimitBackoffDelaysNs: [120_000_000, 240_000_000]
+        )
+
+        vm.setVisible(true)
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertEqual(provider.calls, 1)
+        XCTAssertEqual(vm.seats.count, 1)
+        XCTAssertNil(vm.errorText)
+
+        // Trigger 429 -> preserves snapshot, keeps errorText nil, backs off silently
+        provider.mode = "429"
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(provider.calls, 2)
+        XCTAssertEqual(vm.seats.count, 1)
+        XCTAssertNil(vm.errorText)
+        XCTAssertFalse(vm.isLoading)
+        XCTAssertEqual(vm.rateLimitAttempt, 1)
+
+        // Cooldown suppresses 40ms poll ticks
+        try? await Task.sleep(nanoseconds: 60_000_000)
+        XCTAssertEqual(provider.calls, 2)
+
+        // Recover when silent retry fires after 120ms backoff
+        provider.mode = "ok"
+        provider.workingTasks = 4
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertGreaterThanOrEqual(provider.calls, 3)
+        XCTAssertEqual(vm.rateLimitAttempt, 0)
+        XCTAssertEqual(vm.summary.workingTasks, 4)
+        XCTAssertNil(vm.errorText)
+
+        vm.setVisible(false)
+    }
+
+    @MainActor
+    func testSupervisorStreamRateLimitedBacksOffReconnect() async {
+        final class StreamRateLimitProvider: SupervisorDataProvider, @unchecked Sendable {
+            var observedAfterSeqs: [Int64] = []
+            var continuations: [AsyncStream<SupervisionStreamSignal>.Continuation] = []
+
+            func loadSnapshot() async throws -> SupervisorSnapshot {
+                SupervisorSnapshot(seats: [], summary: .empty)
+            }
+
+            func observeSupervisionEvents(afterSeq: Int64, projectID: String?) -> AsyncStream<SupervisionStreamSignal>? {
+                observedAfterSeqs.append(afterSeq)
+                return AsyncStream { continuation in
+                    self.continuations.append(continuation)
+                }
+            }
+        }
+
+        let provider = StreamRateLimitProvider()
+        let vm = SupervisorDashboardViewModel(
+            provider: provider,
+            pollIntervalNs: 500_000_000,
+            reconnectDelaysNs: [20_000_000],
+            eventRefreshDebounceNs: 0,
+            rateLimitBackoffDelaysNs: [150_000_000]
+        )
+
+        vm.setVisible(true)
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        provider.continuations[0].yield(.event(SupervisionStreamEvent(type: .snapshot, seq: 9)))
+        try? await Task.sleep(nanoseconds: 20_000_000)
+
+        provider.continuations[0].yield(.closed(.rateLimited(retryAfterSeconds: nil)))
+        provider.continuations[0].finish()
+        try? await Task.sleep(nanoseconds: 60_000_000)
+        // Normal reconnect delay is 20ms, but 429 backoff is 150ms -> must not have reconnected yet
+        XCTAssertEqual(provider.observedAfterSeqs, [0])
+        XCTAssertEqual(vm.connectionState, .fallbackDisconnected)
+
+        try? await Task.sleep(nanoseconds: 130_000_000)
+        XCTAssertEqual(provider.observedAfterSeqs, [0, 9])
+        vm.setVisible(false)
+    }
+
     // MARK: - 1. FreeProviderPresets 测试
     func testFreeProviderPresetsExactSixProviders() {
         let presets = FreeProviderPresets.presets
