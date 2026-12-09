@@ -5,14 +5,14 @@ import tempfile
 import time
 import unittest
 
-import v5_platform
+import platform
 import seat_pool
 
 
 class SeatPoolTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="seat-pool-test-")
-        self.store = v5_platform.Store(os.path.join(self.tmp, "test.db"))
+        self.store = platform.Store(os.path.join(self.tmp, "test.db"))
         seat_pool.ensure_schema(self.store)
 
     def tearDown(self):

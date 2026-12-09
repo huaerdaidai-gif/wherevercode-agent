@@ -54,7 +54,7 @@ class TestMcpServerIntegration(Base):
         import time
         from awm.mcp_owner_gate import issue_wake_approval
         from awm.mcp_wake_authorization import WakeAuthorizations
-        from v5_platform import V5Error
+        from platform import V5Error
         a=WakeAuthorizations(':memory:'); self.addCleanup(a.close)
         def issue(token,scope=True):
             return issue_wake_approval(self.store,a,token,None,'r',self.coord_id,'proj-x',self.chan_a,self.dev_id,'m',time.time()+60,lambda *args:scope)

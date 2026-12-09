@@ -29,7 +29,7 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from unittest import mock
 
-from v5_platform import (ChannelHub, MCPService, Store, V5Error,
+from platform import (ChannelHub, MCPService, Store, V5Error,
                          make_handler)
 from taskflow import TaskFlowError
 from test_coordinator_rework import Base

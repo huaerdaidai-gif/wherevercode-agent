@@ -11,9 +11,9 @@ import unittest
 import urllib.error
 import urllib.request
 
-import v5_platform as vp
+import platform as vp
 from test_device_turn_report import NOW, _single
-from test_v5_platform import ServerMixin
+from test_platform import ServerMixin
 
 DEVICE_ID = "xiaomi-12-hand"
 REPORT_ID = "urn:uuid:11111111-2222-4333-8444-555555555555"

@@ -1,7 +1,7 @@
 # 平台集成契约（WO-AGENT-WAKE 补充）
 
 初审提交 `26c7ae739cdcda3bf5fb0bc948016c4d3333784b` 封存，不改写。
-本文件描述尚未接入进程的接线合同。不要把唤醒库并进 `v5_platform.py`
+本文件描述尚未接入进程的接线合同。不要把唤醒库并进 `platform.py`
 的事务，也不要和 `feat/coordinator-p0` 抢写核心。
 
 ## 1. 事件来源

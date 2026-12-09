@@ -20,7 +20,7 @@ import os
 import tempfile
 import unittest
 
-from test_v5_platform import ServerMixin
+from test_platform import ServerMixin
 from awm.mcp_event_inbox import EventInbox
 
 SHA = "abc123abc123abc123abc123abc123abc123abcd"

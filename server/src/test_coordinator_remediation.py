@@ -18,7 +18,7 @@ import sqlite3
 import time
 import unittest
 
-from v5_seats import SeatRegistry
+from seats import SeatRegistry
 from test_coordinator_rework import Base
 
 
@@ -260,7 +260,7 @@ class TestLegacyGrantSemantics(Base):
         self.assertEqual(task["state"], "dispatched")
 
     def test_revocation_propagates_across_store_instances(self):
-        from v5_platform import Store, V5Error
+        from platform import Store, V5Error
         tid = self._legacy_crash_window_task()
         other = Store(self.store.db_path)
         try:

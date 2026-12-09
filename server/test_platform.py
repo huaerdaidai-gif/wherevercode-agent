@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for v5_platform.py (stdlib unittest, no network beyond localhost).
+"""Tests for platform.py (stdlib unittest, no network beyond localhost).
 
 Runs the real server in-process on 127.0.0.1 with --no-tls and a temp
 SQLite file, then drives it over HTTP like a real MCP client would:
@@ -23,8 +23,8 @@ from http.server import ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import v5_platform  # noqa: E402
-from v5_platform import MCPService, Store, make_handler  # noqa: E402
+import platform  # noqa: E402
+from platform import MCPService, Store, make_handler  # noqa: E402
 
 
 def _uid(prefix):
@@ -172,7 +172,7 @@ class ServerMixin:
         cls.store = Store(cls.db, lease_seconds=cls.LEASE)
         # The service and the handler share one hub (same wiring as main()):
         # posts must reach WS subscribers.
-        cls.hub = v5_platform.ChannelHub()
+        cls.hub = platform.ChannelHub()
         service = MCPService(cls.store, cls.hub)
         cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0),
                                         make_handler(service, cls.store, cls.hub))
@@ -233,7 +233,7 @@ class TestAuthAndProtocol(ServerMixin, unittest.TestCase):
         # P1-1 规格修订（Funk 2026-12-08 签批）：白名单 = 显示 + 调用的唯一
         # 事实来源。 plain agent（Worker）只看到 Worker 白名单（默认 53 项），
         # 不再是全部 agent defs；owner 仍看到 agent + coordinator + owner defs。
-        import v5_platform as vp
+        import platform as vp
         agent_expected = set(vp._worker_tool_names())
         owner_expected = {d["name"] for d in vp.AGENT_TOOL_DEFS} | {
             d["name"] for d in vp.COORDINATOR_TOOL_DEFS} | {

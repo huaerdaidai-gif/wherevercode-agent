@@ -1,6 +1,6 @@
 # V5 self-host clean-room drill report
 
-- Temporary root: `/tmp/v5-cleanroom-cd3ctsao`
+- Temporary root: `/data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7rz`
 - Result: PASSED
 - Network boundary: localhost only; no production host, production data, or real operator credential is touched.
 - Generated agent tokens are represented by SHA-256 fingerprints only; plaintext tokens are not recorded.
@@ -9,33 +9,33 @@
 
 | Step | Return code | Command | Output summary |
 | --- | ---: | --- | --- |
-| loop-1-install | 0 | `sh <package>/scripts/install.sh /tmp/v5-cleanroom-cd3ctsao/install-loop-1` | Package staged at /tmp/v5-cleanroom-cd3ctsao/install-loop-1; data directory: /tmp/v5-cleanroom-cd3ctsao/data-loop-1 Review /tmp/v5-cleanroom-cd3ctsao/install-loop-1/config/env, then issue agent tokens with src/v5adm.py and enable one of the |
-| loop-1-owner-token | 0 | `/opt/python3.12/bin/python3 /tmp/v5-cleanroom-cd3ctsao/install-loop-1/src/v5adm.py --db /tmp/v5-cleanroom-cd3ctsao/data-loop-1/v5.db issue-token --agent cleanroom-owner --name Cleanroom Owner --scope owner` | agent: cleanroom-owner name:  Cleanroom Owner scope: owner roles: (无)  令牌（只显示这一次，马上收好）： token:66a5a0bbfe98  服务端只存了这个令牌的 SHA-256 哈希，查不回原文。丢了只能重新发一个（先 revoke 再 issue）。; stderr: warning: v5adm is running as a non-root user; make sure this account owns the database file |
-| loop-1-dev-token | 0 | `/opt/python3.12/bin/python3 /tmp/v5-cleanroom-cd3ctsao/install-loop-1/src/v5adm.py --db /tmp/v5-cleanroom-cd3ctsao/data-loop-1/v5.db issue-token --agent cleanroom-dev --name Cleanroom Dev` | agent: cleanroom-dev name:  Cleanroom Dev scope: agent roles: (无)  令牌（只显示这一次，马上收好）： token:5fd2b6167b64  服务端只存了这个令牌的 SHA-256 哈希，查不回原文。丢了只能重新发一个（先 revoke 再 issue）。; stderr: warning: v5adm is running as a non-root user; make sure this account owns the database file |
-| loop-1-token-fingerprints | 0 | `sha256 owner dev` | owner=66a5a0bbfe98 dev=5fd2b6167b64 |
+| loop-1-install | 0 | `sh <package>/scripts/install.sh /data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7rz/install-loop-1` | Package staged at /data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7rz/install-loop-1; data directory: /data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7rz/data-loop-1 Review /data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7 |
+| loop-1-owner-token | 0 | `/data/data/com.termux/files/usr/bin/python3 /data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7rz/install-loop-1/src/admin.py --db /data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7rz/data-loop-1/v5.db issue-token --agent cleanroom-owner --name Cleanroom Owner --scope owner` | agent: cleanroom-owner name:  Cleanroom Owner scope: owner roles: (无)  令牌（只显示这一次，马上收好）： token:fcc6ac7e6a29  服务端只存了这个令牌的 SHA-256 哈希，查不回原文。丢了只能重新发一个（先 revoke 再 issue）。; stderr: warning: admin is running as a non-root user; make sure this account owns the database file |
+| loop-1-dev-token | 0 | `/data/data/com.termux/files/usr/bin/python3 /data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7rz/install-loop-1/src/admin.py --db /data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7rz/data-loop-1/v5.db issue-token --agent cleanroom-dev --name Cleanroom Dev` | agent: cleanroom-dev name:  Cleanroom Dev scope: agent roles: (无)  令牌（只显示这一次，马上收好）： token:659e4d7f0b8a  服务端只存了这个令牌的 SHA-256 哈希，查不回原文。丢了只能重新发一个（先 revoke 再 issue）。; stderr: warning: admin is running as a non-root user; make sure this account owns the database file |
+| loop-1-token-fingerprints | 0 | `sha256 owner dev` | owner=fcc6ac7e6a29 dev=659e4d7f0b8a |
 | health-after-start | 0 | `GET /api/open/v1/mcp/health` | {"ok": true, "server": "V5-Platform", "version": "1.3.0", "endpoint": "/api/open/v1/mcp"} |
 | loop-1-mcp-initialize | 0 | `JSON-RPC initialize` | {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {"listChanged": false}}, "serverInfo": {"name": "V5-Platform", "version": "1.3.0"}, "instructions": "这是 WhereverCode V5 平台端点：任务队列 + 频道。先调 tool |
-| loop-1-smoke-round-trip | 0 | `tools/call agent_channel_create start_task` | {"channel_id": "6531ea6240ad4c47a029e78dd84f3472", "task_id": "0e8e4c79ee144a07b64d8b64f3d0373e"} |
-| stop-before-backup | -15 | `terminate v5_platform.py` | ; stderr: 2026-12-03 14:19:24,464 INFO V5-Platform 1.3.0 listening on http://127.0.0.1:51683 (db=/tmp/v5-cleanroom-cd3ctsao/data-loop-1/v5.db, lease=7200s) 2026-12-03 14: |
-| loop-1-backup | 0 | `sh <package>/scripts/backup.sh /tmp/v5-cleanroom-cd3ctsao/backup-loop-1` | Backup created at /tmp/v5-cleanroom-cd3ctsao/backup-loop-1 (contains credentials; protect it accordingly). |
-| loop-1-restore | 0 | `sh <package>/scripts/restore.sh /tmp/v5-cleanroom-cd3ctsao/backup-loop-1` | Databases restored to /tmp/v5-cleanroom-cd3ctsao/data-loop-1. Keep the service stopped until health checks pass. |
+| loop-1-smoke-round-trip | 0 | `tools/call agent_channel_create start_task` | {"channel_id": "09f986d8b7e24bc98a17f0c628bbec74", "task_id": "3d496031201342f288779af04a753f5a"} |
+| stop-before-backup | -15 | `terminate platform.py` | ; stderr: 2026-12-09 12:13:04,090 INFO V5-Platform 1.3.0 listening on http://127.0.0.1:39057 (db=/data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7rz/data-loop-1/v5. |
+| loop-1-backup | 0 | `sh <package>/scripts/backup.sh /data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7rz/backup-loop-1` | Backup created at /data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7rz/backup-loop-1 (contains credentials; protect it accordingly). |
+| loop-1-restore | 0 | `sh <package>/scripts/restore.sh /data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7rz/backup-loop-1` | Databases restored to /data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7rz/data-loop-1. Keep the service stopped until health checks pass. |
 | health-after-start | 0 | `GET /api/open/v1/mcp/health` | {"ok": true, "server": "V5-Platform", "version": "1.3.0", "endpoint": "/api/open/v1/mcp"} |
-| loop-1-post-restore-smoke | 0 | `tools/call list_tasks` | {"task_id": "0e8e4c79ee144a07b64d8b64f3d0373e", "task_ids": ["0e8e4c79ee144a07b64d8b64f3d0373e"]} |
-| stop-after-restore-smoke | -15 | `terminate v5_platform.py` | ; stderr: 2026-12-03 14:19:25,197 INFO V5-Platform 1.3.0 listening on http://127.0.0.1:39329 (db=/tmp/v5-cleanroom-cd3ctsao/data-loop-1/v5.db, lease=7200s) 2026-12-03 14: |
-| upgrade-check | 0 | `sh <package>/scripts/upgrade.sh /tmp/v5-cleanroom-cd3ctsao/install-loop-1` | Scaffold upgraded at /tmp/v5-cleanroom-cd3ctsao/install-loop-1; config and data were preserved. Stop the service during runtime upgrades; verify health after the reviewed server package is installed. |
-| loop-2-install | 0 | `sh <package>/scripts/install.sh /tmp/v5-cleanroom-cd3ctsao/install-loop-2` | Package staged at /tmp/v5-cleanroom-cd3ctsao/install-loop-2; data directory: /tmp/v5-cleanroom-cd3ctsao/data-loop-2 Review /tmp/v5-cleanroom-cd3ctsao/install-loop-2/config/env, then issue agent tokens with src/v5adm.py and enable one of the |
-| loop-2-owner-token | 0 | `/opt/python3.12/bin/python3 /tmp/v5-cleanroom-cd3ctsao/install-loop-2/src/v5adm.py --db /tmp/v5-cleanroom-cd3ctsao/data-loop-2/v5.db issue-token --agent cleanroom-owner --name Cleanroom Owner --scope owner` | agent: cleanroom-owner name:  Cleanroom Owner scope: owner roles: (无)  令牌（只显示这一次，马上收好）： token:2c705245a321  服务端只存了这个令牌的 SHA-256 哈希，查不回原文。丢了只能重新发一个（先 revoke 再 issue）。; stderr: warning: v5adm is running as a non-root user; make sure this account owns the database file |
-| loop-2-dev-token | 0 | `/opt/python3.12/bin/python3 /tmp/v5-cleanroom-cd3ctsao/install-loop-2/src/v5adm.py --db /tmp/v5-cleanroom-cd3ctsao/data-loop-2/v5.db issue-token --agent cleanroom-dev --name Cleanroom Dev` | agent: cleanroom-dev name:  Cleanroom Dev scope: agent roles: (无)  令牌（只显示这一次，马上收好）： token:ec75ba662493  服务端只存了这个令牌的 SHA-256 哈希，查不回原文。丢了只能重新发一个（先 revoke 再 issue）。; stderr: warning: v5adm is running as a non-root user; make sure this account owns the database file |
-| loop-2-token-fingerprints | 0 | `sha256 owner dev` | owner=2c705245a321 dev=ec75ba662493 |
+| loop-1-post-restore-smoke | 0 | `tools/call list_tasks` | {"task_id": "3d496031201342f288779af04a753f5a", "task_ids": ["3d496031201342f288779af04a753f5a"]} |
+| stop-after-restore-smoke | -15 | `terminate platform.py` | ; stderr: 2026-12-09 12:13:04,891 INFO V5-Platform 1.3.0 listening on http://127.0.0.1:37627 (db=/data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7rz/data-loop-1/v5. |
+| upgrade-check | 0 | `sh <package>/scripts/upgrade.sh /data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7rz/install-loop-1` | Scaffold upgraded at /data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7rz/install-loop-1; config and data were preserved. Stop the service during runtime upgrades; verify health after the reviewed server package is installed. |
+| loop-2-install | 0 | `sh <package>/scripts/install.sh /data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7rz/install-loop-2` | Package staged at /data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7rz/install-loop-2; data directory: /data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7rz/data-loop-2 Review /data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7 |
+| loop-2-owner-token | 0 | `/data/data/com.termux/files/usr/bin/python3 /data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7rz/install-loop-2/src/admin.py --db /data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7rz/data-loop-2/v5.db issue-token --agent cleanroom-owner --name Cleanroom Owner --scope owner` | agent: cleanroom-owner name:  Cleanroom Owner scope: owner roles: (无)  令牌（只显示这一次，马上收好）： token:c314682ddff9  服务端只存了这个令牌的 SHA-256 哈希，查不回原文。丢了只能重新发一个（先 revoke 再 issue）。; stderr: warning: admin is running as a non-root user; make sure this account owns the database file |
+| loop-2-dev-token | 0 | `/data/data/com.termux/files/usr/bin/python3 /data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7rz/install-loop-2/src/admin.py --db /data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7rz/data-loop-2/v5.db issue-token --agent cleanroom-dev --name Cleanroom Dev` | agent: cleanroom-dev name:  Cleanroom Dev scope: agent roles: (无)  令牌（只显示这一次，马上收好）： token:70af3f724807  服务端只存了这个令牌的 SHA-256 哈希，查不回原文。丢了只能重新发一个（先 revoke 再 issue）。; stderr: warning: admin is running as a non-root user; make sure this account owns the database file |
+| loop-2-token-fingerprints | 0 | `sha256 owner dev` | owner=c314682ddff9 dev=70af3f724807 |
 | health-after-start | 0 | `GET /api/open/v1/mcp/health` | {"ok": true, "server": "V5-Platform", "version": "1.3.0", "endpoint": "/api/open/v1/mcp"} |
 | loop-2-mcp-initialize | 0 | `JSON-RPC initialize` | {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {"listChanged": false}}, "serverInfo": {"name": "V5-Platform", "version": "1.3.0"}, "instructions": "这是 WhereverCode V5 平台端点：任务队列 + 频道。先调 tool |
-| loop-2-smoke-round-trip | 0 | `tools/call agent_channel_create start_task` | {"channel_id": "c1fe3f158cae4aecacaec0b4bdb6985d", "task_id": "9b96c41369094a7590a8f47bec25f6ae"} |
-| stop-before-backup | -15 | `terminate v5_platform.py` | ; stderr: 2026-12-03 14:19:27,055 INFO V5-Platform 1.3.0 listening on http://127.0.0.1:57347 (db=/tmp/v5-cleanroom-cd3ctsao/data-loop-2/v5.db, lease=7200s) 2026-12-03 14: |
-| loop-2-backup | 0 | `sh <package>/scripts/backup.sh /tmp/v5-cleanroom-cd3ctsao/backup-loop-2` | Backup created at /tmp/v5-cleanroom-cd3ctsao/backup-loop-2 (contains credentials; protect it accordingly). |
-| loop-2-restore | 0 | `sh <package>/scripts/restore.sh /tmp/v5-cleanroom-cd3ctsao/backup-loop-2` | Databases restored to /tmp/v5-cleanroom-cd3ctsao/data-loop-2. Keep the service stopped until health checks pass. |
+| loop-2-smoke-round-trip | 0 | `tools/call agent_channel_create start_task` | {"channel_id": "248f551697594ab881bcea9a70044ace", "task_id": "70d0c2a5ad3f4591ab073bea2313590a"} |
+| stop-before-backup | -15 | `terminate platform.py` | ; stderr: 2026-12-09 12:13:06,778 INFO V5-Platform 1.3.0 listening on http://127.0.0.1:45199 (db=/data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7rz/data-loop-2/v5. |
+| loop-2-backup | 0 | `sh <package>/scripts/backup.sh /data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7rz/backup-loop-2` | Backup created at /data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7rz/backup-loop-2 (contains credentials; protect it accordingly). |
+| loop-2-restore | 0 | `sh <package>/scripts/restore.sh /data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7rz/backup-loop-2` | Databases restored to /data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7rz/data-loop-2. Keep the service stopped until health checks pass. |
 | health-after-start | 0 | `GET /api/open/v1/mcp/health` | {"ok": true, "server": "V5-Platform", "version": "1.3.0", "endpoint": "/api/open/v1/mcp"} |
-| loop-2-post-restore-smoke | 0 | `tools/call list_tasks` | {"task_id": "9b96c41369094a7590a8f47bec25f6ae", "task_ids": ["9b96c41369094a7590a8f47bec25f6ae"]} |
-| stop-after-restore-smoke | -15 | `terminate v5_platform.py` | ; stderr: 2026-12-03 14:19:27,782 INFO V5-Platform 1.3.0 listening on http://127.0.0.1:59367 (db=/tmp/v5-cleanroom-cd3ctsao/data-loop-2/v5.db, lease=7200s) 2026-12-03 14: |
+| loop-2-post-restore-smoke | 0 | `tools/call list_tasks` | {"task_id": "70d0c2a5ad3f4591ab073bea2313590a", "task_ids": ["70d0c2a5ad3f4591ab073bea2313590a"]} |
+| stop-after-restore-smoke | -15 | `terminate platform.py` | ; stderr: 2026-12-09 12:13:07,702 INFO V5-Platform 1.3.0 listening on http://127.0.0.1:46051 (db=/data/data/com.termux/files/usr/tmp/v5-cleanroom-bmcn_7rz/data-loop-2/v5. |
 
 ## Database manifests
 
@@ -43,16 +43,17 @@
 
 | Database | Bytes | SHA-256 |
 | --- | ---: | --- |
-| `v5.db` | 294912 | `4b3d6cb8c24e4857c8551414a6e0ed3d01ef9ed09a707f05980913bb995f730d` |
-| `awm/arbiter.db` | 32768 | `53391d2bec6145730adfa183462270ddffb87a9a9b95009b848e70cde7746896` |
-| `awm/evidence.db` | 24576 | `db1d97d73f1d2d216dcaf4515f1f1d806a4867612f6468ec0287bf383677a144` |
-| `awm/relay.db` | 28672 | `baea6e3052e619565a89448b36445069fbd47c0a5392a6d2b73924e1905485ab` |
+| `v5.db` | 294912 | `464e1f1b04fd040c8edd97600f46b60e5b457f1a35823dc3b53e0a79c3d963b1` |
+| `awm/arbiter.db` | 32768 | `394dd2e145f6fb7905c96249782a1e6402b8a1ddcde11dc0b4c038ce87f915f4` |
+| `awm/evidence.db` | 24576 | `7993bba8dd1d08d4d51da22a9dff58abd456889637c5a9d14dd27f8518231fee` |
+| `awm/relay.db` | 28672 | `225b7d131a0a5f61da2d0f4a752a5fc9745bf479086122c32485a5617e4d1b83` |
 
 ### Loop 2
 
 | Database | Bytes | SHA-256 |
 | --- | ---: | --- |
-| `v5.db` | 294912 | `499f6d6f54af3516488f6ca1c97bda446781734077caea5870130c8c52d08407` |
-| `awm/arbiter.db` | 32768 | `53391d2bec6145730adfa183462270ddffb87a9a9b95009b848e70cde7746896` |
-| `awm/evidence.db` | 24576 | `db1d97d73f1d2d216dcaf4515f1f1d806a4867612f6468ec0287bf383677a144` |
-| `awm/relay.db` | 28672 | `baea6e3052e619565a89448b36445069fbd47c0a5392a6d2b73924e1905485ab` |
+| `v5.db` | 294912 | `741cbc4524cef544b8453407972262d6175d7e061cb9b2d7283e908c37368f10` |
+| `awm/arbiter.db` | 32768 | `394dd2e145f6fb7905c96249782a1e6402b8a1ddcde11dc0b4c038ce87f915f4` |
+| `awm/evidence.db` | 24576 | `7993bba8dd1d08d4d51da22a9dff58abd456889637c5a9d14dd27f8518231fee` |
+| `awm/relay.db` | 28672 | `225b7d131a0a5f61da2d0f4a752a5fc9745bf479086122c32485a5617e4d1b83` |
+

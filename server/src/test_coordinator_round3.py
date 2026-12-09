@@ -10,7 +10,7 @@ import threading
 import unittest
 
 from test_coordinator_rework import Base
-from v5_platform import Store
+from platform import Store
 
 
 class TestR1CrossStoreAtomicity(unittest.TestCase):
@@ -97,7 +97,7 @@ class TestR2RevocationSemantics(Base):
              "cloud_channel_id": self.chan_a})
         self.assertFalse(is_err, self.msg(res))
         tid = res["task"]["task_id"]
-        from v5_seats import SeatRegistry
+        from seats import SeatRegistry
         SeatRegistry(self.store).acknowledge(self.dev_id, tid)
         is_err, _ = self.call(self.dev, "claim_task", {"task_id": tid})
         self.assertFalse(is_err)
@@ -177,7 +177,7 @@ class TestR2EventAndA2ABypass(Base):
              "cloud_channel_id": self.chan_a})
         self.assertFalse(is_err, self.msg(res))
         tid = res["task"]["task_id"]
-        from v5_seats import SeatRegistry
+        from seats import SeatRegistry
         SeatRegistry(self.store).acknowledge(self.dev_id, tid)
         return tid
 
@@ -187,7 +187,7 @@ class TestR2EventAndA2ABypass(Base):
                    "cloud_channel_id": self.chan_a})
 
     def test_apply_task_event_blocked_after_revoke(self):
-        from v5_seats import SeatRegistry, SeatError
+        from seats import SeatRegistry, SeatError
         tid = self._dispatched()
         self._revoke()
         with self.assertRaises(SeatError):
@@ -198,7 +198,7 @@ class TestR2EventAndA2ABypass(Base):
         self.assertNotEqual(self.store._row(tid)["state"], "submitted")
 
     def test_a2a_visibility_follows_grants(self):
-        from v5_platform import _a2a_visible
+        from platform import _a2a_visible
         tid = self._dispatched()
         task = self.store._row(tid)
         coord_agent = {"id": self.coord_id, "scopes": ["coordinator"]}
@@ -349,7 +349,7 @@ class TestSubmitRevokeRace(unittest.TestCase):
 
 class TestEventRevokeRace(unittest.TestCase):
     def test_revoke_waits_for_atomic_event_write(self):
-        from v5_seats import SeatRegistry, SeatError
+        from seats import SeatRegistry, SeatError
         a, b, path = _two_stores_with_grant()
         try:
             task = a.create_task_coordinated(

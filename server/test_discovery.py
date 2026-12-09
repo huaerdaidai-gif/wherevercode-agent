@@ -18,8 +18,8 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import v5_platform  # noqa: E402
-from v5_platform import (  # noqa: E402
+import platform  # noqa: E402
+from platform import (  # noqa: E402
     DISCOVERY_PORT,
     DISCOVERY_PROBE,
     DiscoveryResponder,

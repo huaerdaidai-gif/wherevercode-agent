@@ -1,22 +1,20 @@
 #!/usr/bin/env python3
-"""v5adm — admin tool for the V5 platform endpoint (runs on the VPS).
+"""admin — admin tool for the V5 platform endpoint (runs on the VPS).
 
 Usage (in the server directory):
-    python3 v5adm.py issue-token --agent <agent-id> --name "<display name>"
+    python3 admin.py issue-token --agent <agent-id> --name "<display name>"
         [--scope agent|owner] [--role dev|review|pack]...
-    python3 v5adm.py list-agents
-    python3 v5adm.py revoke-token --agent <agent-id>
-    python3 v5adm.py create-agent-token --agent <agent-id> --name "ChatGPT MCP"
-    python3 v5adm.py list-agent-tokens [--agent <agent-id>]
-    python3 v5adm.py rotate-agent-token --token-id <token-id>
-    python3 v5adm.py revoke-agent-token --token-id <token-id>
-    python3 v5adm.py disable-agent --agent <agent-id>
-    python3 v5adm.py enable-agent --agent <agent-id>
-    python3 v5adm.py set-tool-profile --agent <agent-id> \
-        --profile worker_core|worker_review|worker_code|worker_full|none
-    python3 v5adm.py channel-id            # print the V5 channel id
-    python3 v5adm.py list-tasks [--project <id>] [--limit N]
-    python3 v5adm.py show-task --task <task-id>
+    python3 admin.py list-agents
+    python3 admin.py revoke-token --agent <agent-id>
+    python3 admin.py create-agent-token --agent <agent-id> --name "ChatGPT MCP"
+    python3 admin.py list-agent-tokens [--agent <agent-id>]
+    python3 admin.py rotate-agent-token --token-id <token-id>
+    python3 admin.py revoke-agent-token --token-id <token-id>
+    python3 admin.py disable-agent --agent <agent-id>
+    python3 admin.py enable-agent --agent <agent-id>
+    python3 admin.py channel-id            # print the V5 channel id
+    python3 admin.py list-tasks [--project <id>] [--limit N]
+    python3 admin.py show-task --task <task-id>
 
 IMPORTANT: `issue-token` prints the plaintext token ONCE, to this terminal.
 The server stores only its SHA-256 hash. Give the printed value to the
@@ -34,7 +32,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from v5_platform import Store, TOKEN_PREFIX, V5_CHANNEL_NAME  # noqa: E402
+from platform import Store, TOKEN_PREFIX, V5_CHANNEL_NAME  # noqa: E402
 
 DEFAULT_DB = os.environ.get("V5_DB") or os.environ.get("V5_DB_PATH") or "data/v5.db"
 
@@ -114,14 +112,7 @@ def cmd_list_agents(args, store):
     for a in store.list_agents():
         state = "启用" if a["enabled"] else "停用"
         print(f"{a['id']:24} {a['name']:20} {a['scopes']:10} "
-              f"{a['roles'] or '-':16} {a.get('tool_profile') or '-':14} {state}")
-    return 0
-
-
-def cmd_set_tool_profile(args, store):
-    profile = "" if args.profile == "none" else args.profile
-    agent = store.set_agent_tool_profile(args.agent, profile)
-    print(f"{agent['id']} tool_profile = {agent['tool_profile'] or '(全量)'}")
+              f"{a['roles'] or '-':16} {state}")
     return 0
 
 
@@ -150,7 +141,7 @@ def cmd_list_tasks(args, store):
 
 
 def cmd_show_task(args, store):
-    from v5_platform import owner_view
+    from platform import owner_view
 
     task = store.get_task(args.task)
     if task is None:
@@ -190,12 +181,6 @@ def main():
     p.add_argument("--agent", required=True)
     p = sub.add_parser("enable-agent", help="启用一个 Agent")
     p.add_argument("--agent", required=True)
-    p = sub.add_parser("set-tool-profile",
-                       help="指派 Worker 静态工具 Profile（none=全量）")
-    p.add_argument("--agent", required=True)
-    p.add_argument("--profile", required=True,
-                   choices=["worker_core", "worker_review", "worker_code",
-                            "worker_full", "none"])
     sub.add_parser("channel-id", help=f"打印 {V5_CHANNEL_NAME} 频道 id")
     p = sub.add_parser("list-tasks", help="列出开发任务")
     p.add_argument("--project", default=None)
@@ -209,7 +194,7 @@ def main():
     # endpoint for token administration. Self-host installs usually run it
     # as that account rather than root, so non-root only warns.
     if os.geteuid() != 0:
-        print("warning: v5adm is running as a non-root user; make sure this "
+        print("warning: admin is running as a non-root user; make sure this "
               "account owns the database file", file=sys.stderr)
     store = Store(args.db)
     try:
@@ -231,8 +216,6 @@ def main():
             return cmd_enable(args, store, False)
         if args.command == "enable-agent":
             return cmd_enable(args, store, True)
-        if args.command == "set-tool-profile":
-            return cmd_set_tool_profile(args, store)
         if args.command == "channel-id":
             return cmd_channel(args, store)
         if args.command == "list-tasks":

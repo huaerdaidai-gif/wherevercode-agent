@@ -1,6 +1,6 @@
 """Wake-outbox assembly for the production entrypoint.
 
-Kept out of ``v5_platform.py`` on purpose: the platform core must not
+Kept out of ``platform.py`` on purpose: the platform core must not
 reference the wake engine (see the wake tests' decoupling pins), so the
 wiring lives here and ``main()`` imports it lazily.
 """

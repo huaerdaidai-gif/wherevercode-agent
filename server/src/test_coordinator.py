@@ -1,9 +1,9 @@
 # Coordinator scope / grants tests (P0 management plane, 2026-11-30).
-# Reuses the live-server harness from test_v5_platform.
+# Reuses the live-server harness from test_platform.
 import json
 import unittest
 
-from test_v5_platform import ServerMixin
+from test_platform import ServerMixin
 
 
 class TestCoordinator(ServerMixin, unittest.TestCase):
@@ -257,7 +257,7 @@ class TestBacklinkAndSweep(ServerMixin, unittest.TestCase):
             "SELECT COUNT(*) AS n FROM app_seat_dispatches WHERE task_id=?",
             (task["task_id"],)).fetchone()
         self.assertEqual(rows["n"], 0)
-        from v5_seats import SeatRegistry
+        from seats import SeatRegistry
         swept = SeatRegistry(self.store, self.hub).sweep_pending_dispatches()
         self.assertGreaterEqual(swept, 1)
         rows = self.store._conn.execute(

@@ -1,6 +1,6 @@
 """Call contract between main 2dd39d73 and the reused wake engine.
 
-This module does not import ``v5_platform`` or ``v5_seats`` and it never
+This module does not import ``platform`` or ``seats`` and it never
 POSTs. Wire-up stays outside the platform process: call the ``on_*``
 functions only after the platform transaction has committed.
 
@@ -68,35 +68,35 @@ LOSS_WINDOW = {
 CALL_SITES = (
     {
         "site": "Store.create_task",
-        "file": "v5_platform.py",
+        "file": "platform.py",
         "symbol": "def create_task(",
         "adapter": "on_task_committed",
         "wakes": True,
     },
     {
         "site": "Store.create_task_coordinated",
-        "file": "v5_platform.py",
+        "file": "platform.py",
         "symbol": "def create_task_coordinated(",
         "adapter": "on_task_committed",
         "wakes": True,
     },
     {
         "site": "Store._open_review",
-        "file": "v5_platform.py",
+        "file": "platform.py",
         "symbol": "def _open_review(",
         "adapter": "on_review_committed",
         "wakes": True,
     },
     {
         "site": "Store.post_message",
-        "file": "v5_platform.py",
+        "file": "platform.py",
         "symbol": "def post_message(",
         "adapter": "on_message_committed",
         "wakes": True,
     },
     {
         "site": "Store.request_rework",
-        "file": "v5_platform.py",
+        "file": "platform.py",
         "symbol": "def request_rework(",
         "marker": "rework_started",
         "adapter": "on_round_opened",
@@ -104,7 +104,7 @@ CALL_SITES = (
     },
     {
         "site": "Store.submit_verdict",
-        "file": "v5_platform.py",
+        "file": "platform.py",
         "symbol": "def submit_verdict(",
         "marker": "changes_requested",
         "adapter": "on_round_opened",
@@ -119,21 +119,21 @@ CALL_SITES = (
     },
     {
         "site": "Store.post_webhook_message",
-        "file": "v5_platform.py",
+        "file": "platform.py",
         "symbol": "def post_webhook_message(",
         "adapter": None,
         "wakes": False,
     },
     {
         "site": "MCPService.handle",
-        "file": "v5_platform.py",
+        "file": "platform.py",
         "symbol": "def handle(",
         "adapter": None,
         "wakes": False,
     },
     {
         "site": "SeatRegistry.enqueue_task",
-        "file": "v5_seats.py",
+        "file": "seats.py",
         "symbol": "def enqueue_task(",
         "marker": 'route != "app"',
         "adapter": None,
@@ -141,7 +141,7 @@ CALL_SITES = (
     },
     {
         "site": "SeatRegistry.sweep_pending_dispatches",
-        "file": "v5_seats.py",
+        "file": "seats.py",
         "symbol": "def sweep_pending_dispatches(",
         "adapter": None,
         "wakes": False,
@@ -461,7 +461,7 @@ def _module_imports_no_platform() -> None:
     path = __file__
     with open(path, encoding="utf-8") as handle:
         tree = ast.parse(handle.read(), filename=path)
-    banned = ("v5_platform", "v5_seats", "urllib", "requests", "http.client")
+    banned = ("platform", "seats", "urllib", "requests", "http.client")
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             names = [alias.name for alias in node.names]

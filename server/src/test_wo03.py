@@ -1,10 +1,10 @@
 # WO-03 core contract tests: C1 mentions, C6 DM uniqueness, claim lease
-# hardening, seat instance reads. Reuses the harness from test_v5_platform.
+# hardening, seat instance reads. Reuses the harness from test_platform.
 import json
 import time
 import unittest
 
-from test_v5_platform import ServerMixin
+from test_platform import ServerMixin
 
 
 class Base(ServerMixin, unittest.TestCase):
@@ -87,8 +87,8 @@ class TestDmUniqueness(Base):
                           {"agent_id": self.dev_id})
         primary = dm["id"]
         # seed a duplicate DM by hand (as the old race produced)
-        import v5_platform
-        dup_id = v5_platform._new_id()
+        import platform
+        dup_id = platform._new_id()
         now = time.time()
         with self.store._lock:
             self.store._conn.execute(

@@ -11,7 +11,7 @@ Verifies:
 4. Orthogonal seat state governance (`recent activity != accepting/dispatchable`).
 5. Dual-end (Platform API + Android/iOS) projection parity across all 5 states.
 6. Bridge heartbeat/register contract compatibility.
-7. End-to-end `v5_platform.Store` wiring for `seat_instances` and `_presence_map`.
+7. End-to-end `platform.Store` wiring for `seat_instances` and `_presence_map`.
 """
 import hashlib
 import os
@@ -23,7 +23,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-import v5_platform
+import platform
 from seat_governance_wiring import (
     CLIENT_PROJECTION_SPEC,
     GOVERNANCE_WIRING_VERSION,
@@ -367,12 +367,12 @@ class TestSeatGovernanceIntegration(unittest.TestCase):
 
 
 class TestPlatformStoreSeatGovernanceWiring(unittest.TestCase):
-    """End-to-end verification of seat_governance_wiring inside v5_platform.Store."""
+    """End-to-end verification of seat_governance_wiring inside platform.Store."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.db_path = os.path.join(self._tmp.name, "v5_seat_gov.db")
-        self.store = v5_platform.Store(self.db_path)
+        self.store = platform.Store(self.db_path)
 
     def tearDown(self):
         self.store.close()

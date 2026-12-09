@@ -16,7 +16,7 @@ from pathlib import Path
 import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from v5_platform import Store
+from platform import Store
 from awm.mcp_wake_authorization import WakeAuthorizations
 from awm import mcp_wake_consumer as consumer
 from awm.mcp_wake_consumer import commit_wake_intent_authenticated, consume_once

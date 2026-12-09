@@ -1,6 +1,6 @@
 """Small, dependency-free MCP governance primitives.
 
-The platform keeps authorization in v5_platform; this module only adds
+The platform keeps authorization in platform; this module only adds
 stable metadata, search, and bounded telemetry so they can be tested without
 starting HTTP or SQLite.
 """

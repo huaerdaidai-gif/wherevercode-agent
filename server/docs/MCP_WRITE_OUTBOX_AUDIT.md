@@ -3,7 +3,7 @@
 - 基线：`main 6547939e`（96 工具，含 top-3）
 - 日期：2026-12-07
 - 任务：P0-2（`6dde0f93`）
-- 方法：逐一核对 `v5_platform.py` 的 Store 写方法、MCP `_dispatch` 分支、GitHub 外调 helper、`awm/webhook_wake_outbox.py` 与 wake 泵；逐项判定两条标准。
+- 方法：逐一核对 `platform.py` 的 Store 写方法、MCP `_dispatch` 分支、GitHub 外调 helper、`awm/webhook_wake_outbox.py` 与 wake 泵；逐项判定两条标准。
 - 判定标准：
   - **Outbox**：状态变更与待投递事件行在同一 SQLite 事务提交，投递在提交后异步进行（Transactional Outbox）。
   - **幂等**：同一 key 重试返回原结果，不重复创建；内容不同同 key 必须报 409 冲突，不许静默别名。

@@ -15,7 +15,7 @@ import threading
 import time
 import unittest
 
-from v5_platform import Store
+from platform import Store
 
 LOAD_SECONDS = 4.0
 

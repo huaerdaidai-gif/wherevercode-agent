@@ -6,7 +6,7 @@
 # columns (pre-contract) and are never backfilled.
 import unittest
 
-from test_v5_platform import ServerMixin
+from test_platform import ServerMixin
 
 SHA = "abc123abc123abc123abc123abc123abc123abcd"
 

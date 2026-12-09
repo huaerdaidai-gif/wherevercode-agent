@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-import v5_platform as vp
+import platform as vp
 from mcp_governance import catalog_gap_report
 
 

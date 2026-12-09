@@ -9,9 +9,9 @@ the queue counts as neither.
 import time
 import unittest
 
-import v5_platform as vp
+import platform as vp
 from test_device_turn_report import _single
-from test_v5_platform import ServerMixin
+from test_platform import ServerMixin
 
 NOW = 1_700_000_000.0
 

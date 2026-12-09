@@ -5,7 +5,7 @@ import json
 import time
 import unittest
 
-from test_v5_platform import ServerMixin
+from test_platform import ServerMixin
 
 
 class TestCoordinatorDecide(ServerMixin, unittest.TestCase):
@@ -294,7 +294,7 @@ class TestCoordinatorDecide(ServerMixin, unittest.TestCase):
         self.assertEqual(row2["claimed_by_id"], self.dev_id)
 
     def test_requeue_needs_decision_other_reasons_rejected_409(self):
-        from v5_platform import V5Error
+        from platform import V5Error
         self.grant()
         for reason in (None, "rounds_exceeded", "no_reviewer",
                        "review_released", "no_pack_agent"):
@@ -315,7 +315,7 @@ class TestCoordinatorDecide(ServerMixin, unittest.TestCase):
             self.assertEqual(requeued, [], reason)
 
     def test_requeue_needs_decision_version_fence_409_status(self):
-        from v5_platform import V5Error
+        from platform import V5Error
         self.grant()
         tid = self.start()
         self.store._update(tid, state="needs_decision",

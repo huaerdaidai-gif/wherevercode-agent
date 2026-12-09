@@ -3,7 +3,7 @@
 - 目标路径：`server/v5/docs/selfhost-onboarding-wizard-20261208.md`
 - 适用范围：WhereverCode V5 平台自托管首次启动、终端向导、网络入口判断、Termux 常驻适配，以及手机 App 的衔接清单。
 - 文档性质：设计规格。本文区分“当前包已存在的事实”和“向导/适配需要新增的设计”；不把尚未实现的检测、隧道或 App 界面写成既有能力。
-- 边界：本规格不合并 main、不部署、不发版、不签发令牌、不配置生产授权；令牌只由管理员通过既有 `v5adm.py` 在受控终端签发。
+- 边界：本规格不合并 main、不部署、不发版、不签发令牌、不配置生产授权；令牌只由管理员通过既有 `admin.py` 在受控终端签发。
 
 ## 0. 当前包事实与设计基线
 
@@ -16,9 +16,9 @@
 | 备份 | `server/v5/scripts/backup.sh` | 使用 `V5_DATA_DIR`、`V5_INSTALL_DIR`、`V5_CONFIG_FILE`；备份 `v5.db`、`awm/arbiter.db`、`awm/evidence.db`、`awm/relay.db` 与配置；备份目录权限 700、文件 600。 |
 | 恢复 | `server/v5/scripts/restore.sh` | 从备份目录恢复数据库；先做 SQLite `quick_check`；目标文件先快照，失败时回滚；恢复后要求服务停止直到健康检查通过。 |
 | 环境变量 | `server/v5/config/env.example` | 已列：`V5_BIND_HOST`、`V5_PORT`、`V5_DB_PATH`、`V5_TLS_CERT`、`V5_TLS_KEY`、`V5_PUBLIC_HOST`、`OAUTH_ISSUER`、`MCP_RESOURCE`、`V5_LEASE_SECONDS`。 |
-| 服务启动参数 | `server/v5/src/v5_platform.py` | CLI：`--host`、`--port`、`--db`、`--cert`、`--key`、`--no-tls`、`--lease-seconds`；环境变量优先级高于内置默认值；健康端点为 `/api/open/v1/mcp/health`。 |
-| 管理员令牌 | `server/v5/src/v5adm.py` | `issue-token --agent <id> --name <display> [--scope agent|owner] [--role dev|review|pack]`；明文令牌只在终端打印一次，服务端只保存哈希。 |
-| 部署样例 | `server/v5/deploy/systemd/wherevercode-v5.service.example`、`server/v5/deploy/launchd/com.wherevercode.v5.plist.example` | 现有常驻样例只覆盖 Linux systemd 用户服务与 macOS LaunchAgent；没有 Termux 常驻样例。 |
+| 服务启动参数 | `server/v5/src/platform.py` | CLI：`--host`、`--port`、`--db`、`--cert`、`--key`、`--no-tls`、`--lease-seconds`；环境变量优先级高于内置默认值；健康端点为 `/api/open/v1/mcp/health`。 |
+| 管理员令牌 | `server/v5/src/admin.py` | `issue-token --agent <id> --name <display> [--scope agent|owner] [--role dev|review|pack]`；明文令牌只在终端打印一次，服务端只保存哈希。 |
+| 部署样例 | `server/v5/deploy/systemd/wherevercode-server.service.example`、`server/v5/deploy/launchd/com.wherevercode.server.plist.example` | 现有常驻样例只覆盖 Linux systemd 用户服务与 macOS LaunchAgent；没有 Termux 常驻样例。 |
 
 ### 0.2 当前包尚未提供的能力
 
@@ -39,7 +39,7 @@
 
 ## 1. 首启向导：三个问题、默认值、跳过路径与配置映射
 
-向导只负责把用户选择落到既有配置面；不发明新的服务端配置键，不替代 `v5adm.py` 签发令牌。每个问题都应提供“跳过 / 使用默认值”路径；跳过时向导不写入非默认配置，并在输出中说明哪些项保持默认。
+向导只负责把用户选择落到既有配置面；不发明新的服务端配置键，不替代 `admin.py` 签发令牌。每个问题都应提供“跳过 / 使用默认值”路径；跳过时向导不写入非默认配置，并在输出中说明哪些项保持默认。
 
 ### 1.1 问题一：平台在哪台机器上跑
 
@@ -59,11 +59,11 @@
 
 | 选项 | 用户口径 | 映射到既有机制 | 配置 / 操作边界 |
 | --- | --- | --- | --- |
-| 仅管理员自用 | “先我自己连上来看看” | `v5adm.py issue-token --scope owner` | 向导提示安装完成后签发一个 owner 令牌；明文令牌在终端一次性展示，由用户保存到安全凭据位置。 |
-| 管理员 + 若干 Agent 席位 | “我保留管理权限，另外给 Agent 发连接凭据” | owner 令牌 + 多个 `--scope agent` 令牌；可选 `--role dev|review|pack` | 每个席位使用独立 agent id；向导可记录席位显示名与角色规划，但令牌签发、撤销、轮换仍走 `v5adm.py`。 |
+| 仅管理员自用 | “先我自己连上来看看” | `admin.py issue-token --scope owner` | 向导提示安装完成后签发一个 owner 令牌；明文令牌在终端一次性展示，由用户保存到安全凭据位置。 |
+| 管理员 + 若干 Agent 席位 | “我保留管理权限，另外给 Agent 发连接凭据” | owner 令牌 + 多个 `--scope agent` 令牌；可选 `--role dev|review|pack` | 每个席位使用独立 agent id；向导可记录席位显示名与角色规划，但令牌签发、撤销、轮换仍走 `admin.py`。 |
 | 小团队多设备 | “多台手机或多个 Agent 都要接入” | 每台设备 / 每个 Agent 独立席位与令牌；频道选择在 App 侧完成 | 向导不共享同一明文令牌；不把席位身份映射为环境变量；配置文件只保存非秘密的服务端参数。 |
 
-**跳过行为**：用户跳过席位规划时，向导不签发令牌、不写席位名称；输出提示“首次接入前需用 `v5adm.py` 签发令牌”。
+**跳过行为**：用户跳过席位规划时，向导不签发令牌、不写席位名称；输出提示“首次接入前需用 `admin.py` 签发令牌”。
 
 **安全规则**：
 
@@ -98,7 +98,7 @@
 | OAuth 发行方 | `OAUTH_ISSUER` | 不带 MCP 路径；应与外部基址同源。 |
 | MCP 资源 | `MCP_RESOURCE` | 完整 MCP 端点，末尾为 `/api/open/v1/mcp`。 |
 | 租约时长 | `V5_LEASE_SECONDS`；`--lease-seconds` | 覆盖默认任务租约；普通社区用户无需在首启时调整。 |
-| 席位令牌 | `v5adm.py issue-token` | 不属于环境变量；安装完成后在受控终端签发。 |
+| 席位令牌 | `admin.py issue-token` | 不属于环境变量；安装完成后在受控终端签发。 |
 
 ## 2. 入口自动探测：信号、推荐结论与大白话文案
 
@@ -203,7 +203,7 @@
 | 步骤 | 终端 / 服务端负责 | App 负责 |
 | --- | --- | --- |
 | 安装与配置 | 复制包、生成配置目录、设置数据路径、准备 TLS 证书路径、记录绑定地址与端口。 | 不参与文件安装；不内置默认服务器地址。 |
-| 席位与令牌 | `v5adm.py` 签发 owner / agent 令牌；明文令牌只在终端展示一次。 | 在凭据表单输入令牌；令牌存入系统安全存储；设置页不展示明文令牌。 |
+| 席位与令牌 | `admin.py` 签发 owner / agent 令牌；明文令牌只在终端展示一次。 | 在凭据表单输入令牌；令牌存入系统安全存储；设置页不展示明文令牌。 |
 | 地址展示 | 向导输出本机地址、局域网地址、待确认的外部地址；标明每一项的检测状态。 | 扫描二维码或手动粘贴基址；优先选择局域网地址；地址无效时给出可理解错误。 |
 | 发现与配对 | 服务端监听指定端口；必要时参与 mDNS 广播；提供公钥指纹与配对码。 | 局域网扫描、选择设备、核对指纹、输入 6 位配对码；配对失败时原样展示服务端原因。 |
 | 频道选择 | 服务端保存频道数据；管理员可通过管理工具查看频道 id。 | 已连接后在频道列表中点选频道；不要求用户手工输入一长串频道 id。 |
@@ -255,7 +255,7 @@
 ### 6.1 向导问题与配置映射
 
 - [ ] 三个问题均有明确选项、默认值和跳过路径。
-- [ ] 每个选项都映射到既有脚本、环境变量、CLI 参数或 `v5adm.py` 命令；不新增未说明用途的配置键。
+- [ ] 每个选项都映射到既有脚本、环境变量、CLI 参数或 `admin.py` 命令；不新增未说明用途的配置键。
 - [ ] 席位令牌不写入配置文件、二维码、日志或频道消息。
 - [ ] 公网入口与 TLS 要求一致；`--no-tls` 不被描述为公网方案。
 

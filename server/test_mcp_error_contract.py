@@ -11,8 +11,8 @@ the transport-level rate-limit 429.
 import json
 import unittest
 
-from test_v5_platform import ServerMixin
-from v5_platform import _error_payload
+from test_platform import ServerMixin
+from platform import _error_payload
 
 SHA = "abc123abc123abc123abc123abc123abc123abcd"
 

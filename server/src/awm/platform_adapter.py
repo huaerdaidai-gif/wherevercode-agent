@@ -2,7 +2,7 @@
 
 This module adapts the five AWM modules (store / keys / statemachine /
 evidence / relay) to the task dispatch path of the platform service
-(``v5_platform.py``). It does NOT modify the platform; it only calls
+(``platform.py``). It does NOT modify the platform; it only calls
 the platform's existing dispatch operations, keyed by the AWM
 effect_key:
 
@@ -128,7 +128,7 @@ class OutcomeUnknown(AdapterError):
 class PlatformDispatch(Protocol):
     """The slice of the platform Store the adapter drives.
 
-    Signatures mirror v5_platform.Store. Any object with these
+    Signatures mirror platform.Store. Any object with these
     methods (the real Store, or a test double) satisfies the
     interface; the adapter never imports the platform module.
     """

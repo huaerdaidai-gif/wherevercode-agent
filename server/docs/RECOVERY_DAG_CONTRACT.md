@@ -1,6 +1,6 @@
 # Recovery DAG contract
 
-This document is the normative contract for the persistent recovery ledger and dependency DAG implemented by `taskflow.py`, `awm/store.py`, and `v5_platform.py`.
+This document is the normative contract for the persistent recovery ledger and dependency DAG implemented by `taskflow.py`, `awm/store.py`, and `platform.py`.
 
 ## State rules
 

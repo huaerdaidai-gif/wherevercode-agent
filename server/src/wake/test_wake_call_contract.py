@@ -623,7 +623,7 @@ class CallContractTest(unittest.TestCase):
             self.assertNotIn(banned, contract_core)
 
     def test_outbound_sources_are_not_the_inbound_channel_webhook(self):
-        with open(os.path.join(PLATFORM_ROOT, "v5_platform.py"), encoding="utf-8") as handle:
+        with open(os.path.join(PLATFORM_ROOT, "platform.py"), encoding="utf-8") as handle:
             platform = handle.read()
         self.assertIn("不触发任何 Agent 执行", platform)
         for banned in ("agent_wake", "ingest_task", "on_task_committed", "on_manus_"):

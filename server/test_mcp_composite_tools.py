@@ -2,15 +2,15 @@
 #   - github_check_pr (with 403 -> workflow-runs graceful degradation)
 #   - task_summary
 #   - project_status
-# All GitHub HTTP calls are mocked at v5_platform._github_http; no real
+# All GitHub HTTP calls are mocked at platform._github_http; no real
 # network or real credentials are used.
 import json
 import os
 import unittest
 from unittest import mock
 
-import v5_platform as vp
-from test_v5_platform import ServerMixin
+import platform as vp
+from test_platform import ServerMixin
 
 AGENT_REPO = "huaerdaidai-gif/wherevercode-agent"
 PLATFORM_REPO = "huaerdaidai-gif/wherevercode-v5-platform"
@@ -22,7 +22,7 @@ RATE_INFO = {"remaining": 4980, "reset": 1796620000}
 
 
 class FakeCompositeGitHub:
-    """Configurable mock for v5_platform._github_http."""
+    """Configurable mock for platform._github_http."""
 
     def __init__(self):
         self.calls = []
@@ -45,7 +45,7 @@ class FakeCompositeGitHub:
             "html_url": f"https://github.com/{PLATFORM_REPO}/pull/15",
         }
         self.pr_files = [
-            {"filename": "v5_platform.py", "status": "modified",
+            {"filename": "platform.py", "status": "modified",
              "additions": 100, "deletions": 5, "changes": 105},
         ]
         self.check_runs_error = None
@@ -79,7 +79,7 @@ class FakeCompositeGitHub:
              "body": "Looks clean, check 403 fallback.",
              "created_at": "2026-12-07T03:05:00Z",
              "html_url": "https://example.invalid/review/101",
-             "path": "v5_platform.py", "line": 7650,
+             "path": "platform.py", "line": 7650,
              "in_reply_to_id": None},
         ]
         self.issue_comments = [

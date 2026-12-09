@@ -1,7 +1,7 @@
 import unittest
 from unittest import mock
 
-import v5_platform as vp
+import platform as vp
 
 
 REPO = "huaerdaidai-gif/wherevercode-v5-platform"

@@ -8,15 +8,15 @@ import urllib.request
 import uuid
 from http.server import ThreadingHTTPServer
 
-import v5_platform
-from v5_platform import MCPService, Store, make_handler
+import platform
+from platform import MCPService, Store, make_handler
 
 
 class AuthenticatedMcpE2E(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False).name
         self.store = Store(self.tmp)
-        self.hub = v5_platform.ChannelHub()
+        self.hub = platform.ChannelHub()
         self.tokens = {}
         for scope, roles in (("agent", []), ("agent", ["review"]), ("owner", [])):
             aid = uuid.uuid4().hex

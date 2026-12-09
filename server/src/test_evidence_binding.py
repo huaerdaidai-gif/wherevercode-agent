@@ -2,13 +2,13 @@
 # strict argument validation, the submit-side SHA binding gate, the
 # assignee-only rebind_submission correction entry, and the
 # stale-review guard. Reuses the live-server harness from
-# test_v5_platform (isolated temp DB).
+# test_platform (isolated temp DB).
 import hashlib
 import json
 import threading
 import unittest
 
-from test_v5_platform import ServerMixin
+from test_platform import ServerMixin
 
 SHA_A = "a" * 40
 SHA_B = "b" * 40

@@ -16,7 +16,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from v5_platform import Store, V5Error
+from platform import Store, V5Error
 from awm.mcp_wake_authorization import WakeAuthorizations
 from awm import mcp_wake_consumer as consumer
 from awm.mcp_wake_consumer import (_ensure_intent_table, claim_intent,
@@ -256,7 +256,7 @@ class ConsumerTests(unittest.TestCase):
 WORKER = r'''
 import os, sys, time
 sys.path.insert(0, {repo!r})
-from v5_platform import Store
+from platform import Store
 from awm.mcp_wake_authorization import WakeAuthorizations
 from awm.mcp_wake_consumer import consume_once
 from test_mcp_wake_consumer import FakeEngine

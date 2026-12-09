@@ -8,7 +8,7 @@ real Agent token minted through Store.create_agent_token.
 
 Runs the real server in-process on 127.0.0.1 with --no-tls semantics
 (plain HTTP via make_handler + ThreadingHTTPServer), same wiring as
-test_v5_platform.py. No codes or tokens are printed.
+test_platform.py. No codes or tokens are printed.
 """
 
 import base64
@@ -27,8 +27,8 @@ from http.server import ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import v5_platform  # noqa: E402
-from v5_platform import MCPService, Store, V5Error, make_handler  # noqa: E402
+import platform  # noqa: E402
+from platform import MCPService, Store, V5Error, make_handler  # noqa: E402
 
 
 def _uid(prefix):
@@ -95,7 +95,7 @@ class PairingMixin:
         cls.tmp = tempfile.TemporaryDirectory()
         cls.db = os.path.join(cls.tmp.name, "v5.db")
         cls.store = Store(cls.db, lease_seconds=7200)
-        cls.hub = v5_platform.ChannelHub()
+        cls.hub = platform.ChannelHub()
         service = MCPService(cls.store, cls.hub)
         cls.httpd = ThreadingHTTPServer(
             ("127.0.0.1", 0), make_handler(service, cls.store, cls.hub))

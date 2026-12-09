@@ -1,11 +1,11 @@
 # State-transition control plane tests (task 3b590987, 2026-12-01):
 # start_rework (assignee-side, fenced, same-transaction idempotency)
 # and the approved -> done "close" transition on decide_task.
-# Reuses the live-server harness from test_v5_platform (isolated temp DB).
+# Reuses the live-server harness from test_platform (isolated temp DB).
 import json
 import unittest
 
-from test_v5_platform import ServerMixin
+from test_platform import ServerMixin
 
 
 class TestStateTransitions(ServerMixin, unittest.TestCase):
@@ -413,7 +413,7 @@ class TestStateTransitions(ServerMixin, unittest.TestCase):
 
     def test_start_rework_concurrent_attempts_open_one_round(self):
         import threading
-        from v5_platform import V5Error
+        from platform import V5Error
         task_id = self.submitted_task()
         version = self.flag(task_id, "needs_decision")
         results = {}

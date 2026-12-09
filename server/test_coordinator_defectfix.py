@@ -18,7 +18,7 @@ never had a rework kind; a forged one must stay rejected.
 
 import unittest
 
-from v5_seats import SeatRegistry, SeatError
+from seats import SeatRegistry, SeatError
 from test_coordinator_rework import Base
 
 

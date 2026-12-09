@@ -33,8 +33,8 @@ python3 -m unittest discover -s . -p "test_*.py"
 
 | 失败测试 | 基线 | 分支头 | 同因核对 |
 |---|---|---|---|
-| test_tools_list_agent_vs_owner (test_v5_platform.TestAuthAndProtocol) | FAIL | FAIL | 同行 test_v5_platform.py:198，`assertEqual(len(names), 13)`，均为 `AssertionError: 37 != 13`（测试期望 13 个工具，服务端现暴露 37 个——旧断言未跟上工具集增长） |
-| test_unknown_tool_is_error_envelope (test_v5_platform.TestAuthAndProtocol) | FAIL | FAIL | 同行 test_v5_platform.py:216，`assertEqual(status, 200)`，均为 `AssertionError: 409 != 200` |
+| test_tools_list_agent_vs_owner (test_platform.TestAuthAndProtocol) | FAIL | FAIL | 同行 test_platform.py:198，`assertEqual(len(names), 13)`，均为 `AssertionError: 37 != 13`（测试期望 13 个工具，服务端现暴露 37 个——旧断言未跟上工具集增长） |
+| test_unknown_tool_is_error_envelope (test_platform.TestAuthAndProtocol) | FAIL | FAIL | 同行 test_platform.py:216，`assertEqual(status, 200)`，均为 `AssertionError: 409 != 200` |
 
 （两份原始日志中失败体仅 checkout 目录路径不同，断言行与数值完全一致。）
 

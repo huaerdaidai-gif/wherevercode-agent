@@ -22,12 +22,12 @@ docstring, absolute deployment paths as defaults).
 
 | file | sha256 |
 |---|---|
-| v5_platform.py | f13fa82e8ea0a0f3df5a5e39ffe6f3c469df23e1268f6873383a83bf7f8ab59a |
-| v5_oauth.py | 66efb72f10460cd0205731b403109b6438af70f89afa4910dae7199ae6dcc737 |
-| v5_seats.py | fc530bdb6c949fcf95a93c731710d1778205df7eb9da51c1cb7a736bcd0bebb6 |
-| v5adm.py | e5ecfc9b9418b75f7a03cef303e526600baa0c3dda5a0d9d7fe5587e7900dafb |
+| platform.py | f13fa82e8ea0a0f3df5a5e39ffe6f3c469df23e1268f6873383a83bf7f8ab59a |
+| oauth.py | 66efb72f10460cd0205731b403109b6438af70f89afa4910dae7199ae6dcc737 |
+| seats.py | fc530bdb6c949fcf95a93c731710d1778205df7eb9da51c1cb7a736bcd0bebb6 |
+| admin.py | e5ecfc9b9418b75f7a03cef303e526600baa0c3dda5a0d9d7fe5587e7900dafb |
 | p4_dispatch.py | fecb447afedfd5b6bf6aa45b38044f57f4732fea6aacca1400e9b4478b7db235 |
-| test_v5_platform.py | ce7cc70d8b616f548ebb301b64003b654a434bebe4aca4f42bab1514345e2cf9 |
+| test_platform.py | ce7cc70d8b616f548ebb301b64003b654a434bebe4aca4f42bab1514345e2cf9 |
 | test_no12.py | e32324f0e27d20a1f662b97d651d38da69e396a7315ab165d2c495f159797324 |
 | awm/__init__.py | 967a03fbe6e3e20bc498c2932dac113a0ad226ff64401bcd227b7714a9ef8e3b |
 | awm/keys.py | 314c1e39aaa84ea5ea2bacb5d74cd18f54edd36612bca0e519c1fdffbfac6da7 |
@@ -46,7 +46,7 @@ docstring, absolute deployment paths as defaults).
 
 Keyword scan (SECRET/TOKEN/PASSWORD/API_KEY/PRIVATE_KEY/BEARER) hit 9
 locations; all classified without reading values, then verified by masked
-context: 8 are code references (names/logic), 1 (v5_platform.py L116) is a
+context: 8 are code references (names/logic), 1 (platform.py L116) is a
 token-format regex definition. Full-pattern scan (IPs, emails, long
 hex/base64-like strings, absolute paths) found only: a numeric constant
 misread as hex, a documentation example address, argparse defaults and
@@ -70,7 +70,7 @@ the four databases (each with its -wal/-shm sidecars) as one set.
 ## Deployment / rollback
 
 Production runs via systemd `v5-platform.service`:
-`python3 v5_platform.py --host <ip> --port 443 --db data/v5.db
+`python3 platform.py --host <ip> --port 443 --db data/v5.db
 --cert certs/cert.pem --key certs/key.pem`.
 
 Backup (before any deployment, and for scheduled snapshots):
@@ -134,7 +134,7 @@ Baseline 15f8dc25. The five defects Manus reproduced in a dual-Store temporary d
 
 ## ChatGPT third-round static review: disposition of five points (2026-11-30)
 
-1. Outbox exception swallowing: removed. The app_seat_dispatches table creation moved into Store.__init__ (same IF NOT EXISTS definition as v5_seats); an outbox write failure now rolls back the whole operation; a fault-injection negative test lives in test_coordinator_round3 (injected failure → 0 task rows, retry with the same key succeeds).
+1. Outbox exception swallowing: removed. The app_seat_dispatches table creation moved into Store.__init__ (same IF NOT EXISTS definition as seats); an outbox write failure now rolls back the whole operation; a fault-injection negative test lives in test_coordinator_round3 (injected failure → 0 task rows, retry with the same key succeeds).
 2. Revocation race: the authorization check + state write in submit_work and apply_task_event moved into the same BEGIN IMMEDIATE atomic section (commits inside the section use the depth-aware _commit); revoke_coordinator itself also runs in a write transaction and keeps its original optional-filter semantics; two new barrier race tests (a revocation during submit / event write must wait, and writes after linearization are rejected). Also fixed a false positive in a legacy R1 test (a TypeError from a missing claim argument had been mis-recorded as a gate interception; it now asserts the grant_revoked error code, and the fixture gained a real coordinator seat row).
 3. Migration ACL basis: recorded in the migration comment and this section — before join_policy the platform had no channel ACL and existing channels were fully open, so 'open' is the zero-change grandfather clause, while 'restricted' would have unilaterally tightened production permissions. **The owner confirmed this ruling on 2026-11-30: existing channels stay open, new channels default to restricted.**
 4. unittest.main() moved to the true end of test_coordinator_round3.py.
@@ -144,8 +144,8 @@ This branch (the coordinator line) runs the full discovery suite at 75 = 73 pass
 ## Integration candidate (feat/integration-sqlite-coordinator, not merged to main, not deployed)
 
 Merged in the order set by the host: the SQLite line first (e9b88f11), then the coordinator line (7db50985). Merge differences and dispositions:
-- v5_platform.py (the only substantive overlap): based on the coordinator line, with _LockedConn/_LockedCursor (including the cursor() adapter) re-applied; in Store.__init__ the connection wrapping comes first, after which the coordinator's app_seat_dispatches creation runs over the wrapped connection (inside the six locked methods), so ordering does not conflict.
-- v5_seats.py, test_no12.py: the coordinator line's versions (the SQLite line never touched these two files; they match the baseline).
+- platform.py (the only substantive overlap): based on the coordinator line, with _LockedConn/_LockedCursor (including the cursor() adapter) re-applied; in Store.__init__ the connection wrapping comes first, after which the coordinator's app_seat_dispatches creation runs over the wrapped connection (inside the six locked methods), so ordering does not conflict.
+- seats.py, test_no12.py: the coordinator line's versions (the SQLite line never touched these two files; they match the baseline).
 - test_sqlite_concurrency.py: the SQLite line's latest version (COUNT(*) real-total assertions).
 - All other files take their own line's version, no conflicts.
 Both original branches are preserved untouched; this candidate exists only for integration regression and review — not merged to main, not deployed.
@@ -153,7 +153,7 @@ Both original branches are preserved untouched; this candidate exists only for i
 ## Current state addendum (2026-12-01, audit task 6ec38fee; evening update, 2026-12-01)
 
 - Repo main head at audit freeze: `e14a53fb` (tests-only advance over the
-  deployed coordinator-decide merge `da771191`; `v5_platform.py` blob is
+  deployed coordinator-decide merge `da771191`; `platform.py` blob is
   identical to the deployed line plus later approved production fixes).
   **Evening update (2026-12-01)**: main has since advanced to `b4692995`
   (the evidence-binding package deployed in full: submit gate,

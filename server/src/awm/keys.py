@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import hashlib
 import threading
-import uuid
 from dataclasses import dataclass
 from typing import Iterable, Optional
 
@@ -91,6 +90,7 @@ class KeyMint:
                 if existing is not None:
                     out[target] = existing
                     continue
+                import uuid
                 key = EffectKey(
                     value=_derive_value(command_identity, target, uuid.uuid4().hex),
                     command_identity=command_identity,
@@ -128,6 +128,7 @@ class KeyMint:
         with self._lock:
             pair = (command_identity, target_resource)
             old = self._by_pair.get(pair)
+            import uuid
             key = EffectKey(
                 value=_derive_value(command_identity, target_resource,
                                     uuid.uuid4().hex),

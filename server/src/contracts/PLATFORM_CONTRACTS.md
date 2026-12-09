@@ -1,6 +1,6 @@
 # 平台契约冻结稿（WO-03，分支 feat/wo03-core）
 
-本文件冻结四组平台契约，供双端 App、桥与通用 Agent 唤醒引擎（WO-AGENT-WAKE）共同实现。实现位于 v5_platform.py；与 coordinator 分支（feat/coordinator-p0）的集成顺序见仓库 README。
+本文件冻结四组平台契约，供双端 App、桥与通用 Agent 唤醒引擎（WO-AGENT-WAKE）共同实现。实现位于 platform.py；与 coordinator 分支（feat/coordinator-p0）的集成顺序见仓库 README。
 
 ## C1 结构化 mentions（消息收件人）
 
