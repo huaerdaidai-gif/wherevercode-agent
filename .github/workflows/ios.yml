@@ -294,19 +294,17 @@ jobs:
               rows = []
               for line in m.group(1).splitlines():
                   line = line.strip()
-                  if not line:
-                      if rows:
-                          break
-                      continue
-                  rm = re.match(r"^([A-Za-z0-9_]+)\s+\((\d+)\s+tasks?\)\s*\|\s*([0-9.]+)\s+seconds", line)
+                  if line.startswith("** TEST BUILD") or line.startswith("** BUILD"):
+                      break
+                  rm = re.match(r"^([^\|(]+?)\s+\((\d+)\s+tasks?\)\s*\|\s*([0-9.]+)\s+seconds", line)
                   if rm:
-                      rows.append((rm.group(1), int(rm.group(2)), float(rm.group(3))))
+                      rows.append((rm.group(1).strip(), int(rm.group(2)), float(rm.group(3))))
               if rows:
-                  raw = ";".join(f"{n} ({c} tasks) | {t:.3f} seconds" for n, c, t in rows[:12])
+                  raw = "; ".join(f"{n} ({c} tasks) | {t:.3f}s" for n, c, t in rows[:14])
                   print(f"::notice::Xcode Build Timing Summary: {raw}")
                   buckets = {"compile": 0.0, "actool": 0.0, "link": 0.0, "copy": 0.0, "codesign": 0.0, "other": 0.0}
                   for n, c, t in rows:
-                      if n.startswith("Swift") or "CompileC" in n or "Compile" in n and "AssetCatalog" not in n:
+                      if n.startswith("Swift") or "CompileC" in n or ("Compile" in n and "AssetCatalog" not in n):
                           buckets["compile"] += t
                       elif "AssetCatalog" in n or "AssetSymbols" in n:
                           buckets["actool"] += t
