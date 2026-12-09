@@ -278,7 +278,6 @@ final class PlatformTokenIssuerTests: XCTestCase {
         XCTAssertEqual(result, .failed("签发失败：Agent 不存在或已停用"))
     }
 
-    @MainActor
     func testIssuingForOtherAgentReturnsPlaintextWithoutOverwritingAppCredential() async throws {
         let service = "wherevercode.test.token-issue.\(UUID().uuidString)"
         let keychain = KeychainStore(service: service, account: "platform-token")
