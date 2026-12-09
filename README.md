@@ -4,7 +4,9 @@
 
 **One workspace. Every Agent.**
 
-**把你拥有的 AI Agent 汇集到一个 App，跨设备协作完成工作。**
+**把你已有的 AI Agent，变成一支随时可以协作的团队。**
+
+一个开源原生 App，连接手机、电脑和你已有的 AI Agent。不替代你的 Agent，而是让它们协同工作。
 
 开源 · Android / iOS 原生 · 本地优先
 
@@ -13,6 +15,8 @@
 [简体中文](README.md) · [English](README.en.md) · [日本語](README.ja.md)
 
 </div>
+
+![席位监督](docs/images/supervision.png)
 
 ## 下载与快速开始
 
