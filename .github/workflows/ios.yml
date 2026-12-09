@@ -601,12 +601,16 @@ jobs:
           }
           t_test=$(date +%s)
           rc=0
+          t_a1=$(date +%s)
           run_unit_tests || rc=$?
+          echo "::notice::Simulator unit test attempt=1 rc=$rc elapsed=$(( $(date +%s) - t_a1 ))s"
           if [ "$rc" -eq 124 ]; then
             echo "Unit test runner wedged/timed out on simulator (exit 124); resetting simulator and retrying once..."
             reset_simulator
             rc=0
+            t_a2=$(date +%s)
             run_unit_tests || rc=$?
+            echo "::notice::Simulator unit test attempt=2 rc=$rc elapsed=$(( $(date +%s) - t_a2 ))s"
           fi
           echo "::notice::Simulator unit tests finished with rc=$rc in $(( $(date +%s) - t_test ))s"
           if [ -f /tmp/ios-sim-test.log ]; then
