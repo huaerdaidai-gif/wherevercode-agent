@@ -200,8 +200,9 @@ class SeatPoolRepository(
     }
 
     private fun requireLabel(value: String) {
-        require(value.trim().isNotBlank()) { "号池标签不能为空。" }
-        require(value.trim().length <= 120) { "号池标签不能超过 120 个字符。" }
+        val label = value.trim()
+        require(label.isNotBlank()) { "号池标签不能为空。" }
+        requireTextSafe(label, "号池标签", maxLength = 120)
     }
 
     private fun requireMemberId(memberId: String) {
