@@ -942,9 +942,10 @@ class PlatformChannelMcpTransport(
     }
 
     /**
-     * 一次 MCP `tools/call`，返回工具的 JSON（第一个 content 项的
-     * `text` 解析后）。传输失败、平台报错或响应无法解析时抛
-     * [IOException]，消息里绝不带令牌。
+     * 一次 MCP `tools/call`，返回工具的 JSON：优先使用完整的
+     * `structuredContent`，缺失时回落到第一个 content 项的 `text`。
+     * 传输失败、平台报错或响应无法解析时抛 [IOException]，消息里绝不带令牌。
+     */
      */
     private fun toolsCall(name: String, arguments: JSONObject): JSONObject {
         val token = tokenProvider()?.takeIf { it.isNotBlank() }
@@ -974,7 +975,8 @@ class PlatformChannelMcpTransport(
                 ?.optJSONObject(0)?.optString("text", "")
                 ?.takeIf { it.isNotBlank() } ?: "平台调用失败"
             throw IOException(detail.take(300))
-        }
+        result.optJSONObject("structuredContent")?.let { return it }
+
         val contentText = result.optJSONArray("content")
             ?.optJSONObject(0)?.optString("text", "").orEmpty()
         if (contentText.isBlank()) throw IOException("平台返回为空。")
@@ -982,6 +984,7 @@ class PlatformChannelMcpTransport(
             JSONObject(contentText)
         } catch (_: Exception) {
             throw IOException("平台返回了无法解析的工具结果。")
+        }
         }
     }
 
