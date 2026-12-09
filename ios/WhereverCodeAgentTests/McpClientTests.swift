@@ -131,7 +131,7 @@ final class McpClientTests: XCTestCase {
                 provider: "通用标签",
                 capabilities: ["work"],
                 quotaLimit: 100
-            ), "应拒绝非法号池标签：\\(label)")
+            ), "应拒绝非法号池标签：\(label)")
         }
 
         for label in invalidLabels {
@@ -141,7 +141,7 @@ final class McpClientTests: XCTestCase {
                 provider: label,
                 capabilities: ["work"],
                 quotaLimit: 100
-            ), "应拒绝非法服务标签：\\(label)")
+            ), "应拒绝非法服务标签：\(label)")
         }
     }
 }
