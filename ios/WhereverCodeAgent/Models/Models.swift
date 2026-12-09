@@ -999,3 +999,90 @@ public struct ChannelTypingEvent: Equatable, Sendable {
         self.isTyping = isTyping
     }
 }
+
+/// 号池组；服务/渠道名只是用户自填标签，模型内不出现固定服务名单。
+public struct SeatPoolGroup: Identifiable, Equatable, Sendable {
+    public let poolId: String
+    public let label: String
+    public let name: String
+    public let strategy: String
+    public let status: String
+    public let members: [SeatPoolMember]
+
+    public var id: String { poolId.isEmpty ? label : poolId }
+
+    public init(
+        poolId: String,
+        label: String,
+        name: String,
+        strategy: String,
+        status: String,
+        members: [SeatPoolMember]
+    ) {
+        self.poolId = poolId
+        self.label = label
+        self.name = name
+        self.strategy = strategy
+        self.status = status
+        self.members = members
+    }
+}
+
+/// 号池成员席位；额度为平台抽象额度单位，不绑定具体服务或账号清单。
+public struct SeatPoolMember: Identifiable, Equatable, Sendable {
+    public let memberId: String
+    public let poolId: String
+    public let agentId: String
+    public let alias: String
+    public let provider: String
+    public let capabilities: [String]
+    public let ordinal: Int
+    public let status: String
+    public let quotaLimit: Int
+    public let usedQuota: Int
+    public let remainingQuota: Int
+    public let quotaResetAt: String
+    public let cooldownUntil: String
+    public let lastError: String
+    public let selectedCount: Int
+    public let lastSelectedAt: String
+
+    public var id: String { memberId.isEmpty ? agentId : memberId }
+    public var isDisabled: Bool { status == "disabled" }
+
+    public init(
+        memberId: String,
+        poolId: String,
+        agentId: String,
+        alias: String,
+        provider: String,
+        capabilities: [String],
+        ordinal: Int,
+        status: String,
+        quotaLimit: Int,
+        usedQuota: Int,
+        remainingQuota: Int,
+        quotaResetAt: String,
+        cooldownUntil: String,
+        lastError: String,
+        selectedCount: Int,
+        lastSelectedAt: String
+    ) {
+        self.memberId = memberId
+        self.poolId = poolId
+        self.agentId = agentId
+        self.alias = alias
+        self.provider = provider
+        self.capabilities = capabilities
+        self.ordinal = ordinal
+        self.status = status
+        self.quotaLimit = quotaLimit
+        self.usedQuota = usedQuota
+        self.remainingQuota = remainingQuota
+        self.quotaResetAt = quotaResetAt
+        self.cooldownUntil = cooldownUntil
+        self.lastError = lastError
+        self.selectedCount = selectedCount
+        self.lastSelectedAt = lastSelectedAt
+    }
+}

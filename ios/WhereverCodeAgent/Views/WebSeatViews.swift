@@ -471,3 +471,222 @@ private struct WebSeatCustomSiteForm: View {
         }
     }
 }
+
+/// 号池管理界面（与 Android `SeatPoolManager` 同构）：组、成员、额度台账、
+/// 自助加入、启停和删除。服务/渠道名只来自用户自填标签。
+public struct SeatPoolManagerView: View {
+    @ObservedObject var appState: AppState
+    @State private var groups: [SeatPoolGroup] = []
+    @State private var errorText: String?
+    @State private var pendingDelete: SeatPoolMember?
+    @State private var pendingPoolLabel = ""
+    @State private var poolLabel = ""
+    @State private var alias = ""
+    @State private var provider = ""
+    @State private var quotaText = "100"
+    @State private var workEnabled = true
+    @State private var reviewEnabled = false
+
+    private var repository: SeatPoolRepository {
+        SeatPoolRepository(client: appState.makeMcpClient())
+    }
+
+    public init(appState: AppState) {
+        self.appState = appState
+    }
+
+    public var body: some View {
+        List {
+            if let errorText {
+                Section {
+                    Text(errorText).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+
+            Section {
+                if groups.isEmpty {
+                    Text("还没有号池组。在下面填写号池标签并加入当前席位；平台会按标签归类成员。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(groups) { group in
+                    SeatPoolGroupCard(
+                        group: group,
+                        onToggle: { label, member, enabled in
+                            Task { await setEnabled(label, member: member, enabled: enabled) }
+                        },
+                        onDelete: { label, member in
+                            pendingPoolLabel = label
+                            pendingDelete = member
+                        }
+                    )
+                }
+            } header: {
+                Text("号池组与成员").textCase(nil)
+            } footer: {
+                Text("组与成员来自平台号池台账；服务名只是用户自填标签。")
+            }
+
+            Section {
+                TextField("号池标签", text: $poolLabel)
+                TextField("账号名 / 别名", text: $alias)
+                TextField("服务或渠道标签（自填，不填地址）", text: $provider)
+                TextField("额度上限（默认 100）", text: $quotaText)
+                    .keyboardType(.numberPad)
+                Toggle("可承接开发任务（work）", isOn: $workEnabled)
+                Toggle("可承接审查任务（review）", isOn: $reviewEnabled)
+                Button("加入号池") {
+                    Task { await joinPool() }
+                }
+            } header: {
+                Text("加入号池").textCase(nil)
+            } footer: {
+                Text("不填写令牌、密钥、端点、URL、IP 或主机名；现有席位令牌不受影响。")
+            }
+        }
+        .navigationTitle("号池")
+        .task { await load() }
+        .confirmationDialog(
+            "删除这个号池成员？",
+            isPresented: Binding(
+                get: { pendingDelete != nil },
+                set: { if !$0 { pendingDelete = nil } }
+            ),
+            presenting: pendingDelete
+        ) { member in
+            Button("删除", role: .destructive) {
+                Task { await remove(pendingPoolLabel, member: member) }
+            }
+            Button("取消", role: .cancel) { pendingDelete = nil }
+        }
+    }
+
+    private func load() async {
+        do {
+            groups = try await repository.listGroups()
+            errorText = nil
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+
+    private func joinPool() async {
+        let capabilities = [
+            workEnabled ? "work" : nil,
+            reviewEnabled ? "review" : nil,
+        ].compactMap { $0 }
+        let quota = Int(quotaText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 100
+        do {
+            try await repository.joinPool(
+                poolLabel: poolLabel,
+                alias: alias,
+                provider: provider,
+                capabilities: capabilities,
+                quotaLimit: quota
+            )
+            poolLabel = ""
+            alias = ""
+            provider = ""
+            quotaText = "100"
+            await load()
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+
+    private func setEnabled(_ poolLabel: String, member: SeatPoolMember, enabled: Bool) async {
+        do {
+            try await repository.setMemberEnabled(poolLabel: poolLabel, memberId: member.memberId, enabled: enabled)
+            await load()
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+
+    private func remove(_ poolLabel: String, member: SeatPoolMember) async {
+        do {
+            try await repository.removeMember(poolLabel: poolLabel, memberId: member.memberId)
+            pendingDelete = nil
+            pendingPoolLabel = ""
+            await load()
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+}
+
+private struct SeatPoolGroupCard: View {
+    let group: SeatPoolGroup
+    let onToggle: (String, SeatPoolMember, Bool) -> Void
+    let onDelete: (String, SeatPoolMember) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(group.label.isEmpty ? group.name : group.label)
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text("\(group.members.count) 位成员")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if group.members.isEmpty {
+                Text("暂无成员。").font(.caption).foregroundStyle(.secondary)
+            } else {
+                ForEach(group.members) { member in
+                    SeatPoolMemberRow(
+                        poolLabel: group.label,
+                        member: member,
+                        onToggle: onToggle,
+                        onDelete: onDelete
+                    )
+                }
+            }
+        }
+    }
+}
+
+private struct SeatPoolMemberRow: View {
+    let poolLabel: String
+    let member: SeatPoolMember
+    let onToggle: (String, SeatPoolMember, Bool) -> Void
+    let onDelete: (String, SeatPoolMember) -> Void
+
+    private var title: String {
+        member.alias.isEmpty ? (member.agentId.isEmpty ? member.memberId : member.agentId) : member.alias
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.caption.weight(.semibold))
+            Text(detail).font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Toggle("启用", isOn: Binding(
+                    get: { !member.isDisabled },
+                    set: { onToggle(poolLabel, member, $0) }
+                ))
+                Spacer()
+                Button("删除", role: .destructive) { onDelete(poolLabel, member) }.font(.caption)
+            }
+        }
+    }
+
+    private var detail: String {
+        var parts: [String] = []
+        if !member.provider.isEmpty { parts.append("服务标签：\(member.provider)") }
+        if !member.capabilities.isEmpty { parts.append("能力：\(member.capabilities.joined(separator: "、"))") }
+        parts.append("额度：剩余 \(member.remainingQuota) / 上限 \(member.quotaLimit)（已用 \(member.usedQuota)）")
+        parts.append("状态：\(statusText)")
+        return parts.joined(separator: "\n")
+    }
+
+    private var statusText: String {
+        switch member.status {
+        case "active": return "可用"
+        case "disabled": return "已停用"
+        case "exhausted": return "额度耗尽"
+        case "cooldown": return "冷却中"
+        default: return member.status.isEmpty ? "未知" : member.status
+        }
+    }
+}

@@ -1415,6 +1415,7 @@ private struct CollaborationAndAgentsScreen: View {
     @State private var agents: [AgentRecord] = []
     @State private var showAddAgentSheet = false
     @State private var showWebSeats = false
+    @State private var showSeatPool = false
     @State private var pendingWebSeats = false
     @State private var webSeats: [WebSeatRecord] = []
     @State private var bannerMsg: String? = nil
@@ -1575,6 +1576,16 @@ private struct CollaborationAndAgentsScreen: View {
                             }
                         }
                     }
+                    Button {
+                        showSeatPool = true
+                    } label: {
+                        HStack {
+                            Label("号池", systemImage: "person.3")
+                                .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                        }
+                    }
                 }
             } header: {
                 // 渲染层修正（A5）：同上，关闭分节头默认大写转换
@@ -1606,6 +1617,11 @@ private struct CollaborationAndAgentsScreen: View {
                 WebSeatManagerView(appState: appState)
             }
         }
+        .sheet(isPresented: $showSeatPool, onDismiss: reload) {
+            NavigationStack {
+                SeatPoolManagerView(appState: appState)
+            }
+        }
         .sheet(isPresented: $showAddAgentSheet, onDismiss: {
             if pendingWebSeats {
                 pendingWebSeats = false
@@ -1624,6 +1640,10 @@ private struct CollaborationAndAgentsScreen: View {
                 onOpenWebSeats: {
                     pendingWebSeats = true
                     showAddAgentSheet = false
+                },
+                onOpenSeatPool: {
+                    showAddAgentSheet = false
+                    showSeatPool = true
                 }
             )
         }
@@ -1784,6 +1804,7 @@ private struct AddAgentSheet: View {
     var onSaved: (String) -> Void
     var onBatchAdded: (Int) -> Void
     var onOpenWebSeats: () -> Void = {}
+    var onOpenSeatPool: () -> Void = {}
     var editing: AgentRecord? = nil
     @Environment(\.dismiss) private var dismiss
 
@@ -1867,16 +1888,26 @@ private struct AddAgentSheet: View {
                 if editing == nil {
                     Section {
                         Button {
-                            onOpenWebSeats()
+                            onOpenSeatPool()
                         } label: {
                             HStack {
-                                Label("网页版 Agent（Claude 等）", systemImage: "globe")
+                                Label("号池", systemImage: "person.3")
                                     .font(.subheadline.weight(.semibold))
                                 Spacer()
                                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
                             }
                         }
-                    } header: { Text("网页版 Agent").textCase(nil) } footer: {
+                        Button {
+                            onOpenWebSeats()
+                        } label: {
+                            HStack {
+                                Label("网页版 Agent", systemImage: "globe")
+                                    .font(.subheadline.weight(.semibold))
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                            }
+                        }
+                    } header: { Text("席位与号池").textCase(nil) } footer: {
                         Text("席位住在 App 内嵌浏览器里，你登录自己的账号，打开 App 时在频道里应声。")
                     }
                 }
