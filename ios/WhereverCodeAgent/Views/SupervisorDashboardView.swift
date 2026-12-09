@@ -664,6 +664,16 @@ public struct SupervisorDashboardView: View {
             }
 
             if viewModel.snapshot != nil {
+                if !viewModel.pendingDecisions.isEmpty {
+                    Section {
+                        Button {
+                            onNavigateRoute("queue")
+                        } label: {
+                            Text("有 \(viewModel.pendingDecisions.count) 条待审批，去任务中心处理")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                    }
+                }
                 Section {
                     Text(viewModel.sourceMode.label)
                         .font(.caption.weight(.medium))

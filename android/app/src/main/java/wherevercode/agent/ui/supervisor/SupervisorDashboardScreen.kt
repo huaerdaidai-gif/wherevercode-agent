@@ -238,6 +238,7 @@ fun SupervisorRoot(
                 now = now,
                 onSeatClick = { selectedId = it.id },
                 onDecisionTaskClick = { selectedDecisionTask = it },
+                onOpenTasks = onOpenTasks,
             )
         }
     }
@@ -250,6 +251,7 @@ fun SupervisorDashboardScreen(
     now: Double = System.currentTimeMillis() / 1000.0,
     onSeatClick: (SupervisorSeat) -> Unit = {},
     onDecisionTaskClick: (SupervisorDecisionTask) -> Unit = {},
+    onOpenTasks: () -> Unit = {},
 ) {
     var filter by remember { mutableStateOf(SupervisorFilter.ALL) }
     val showPendingDecisions = state.pendingDecisions.isNotEmpty() &&
@@ -290,6 +292,13 @@ fun SupervisorDashboardScreen(
         }
 
         Spacer(Modifier.height(12.dp))
+
+        if (state.pendingDecisions.isNotEmpty()) {
+            Button(onClick = onOpenTasks, modifier = Modifier.fillMaxWidth()) {
+                Text("有 ${state.pendingDecisions.size} 条待审批，去任务中心处理")
+            }
+            Spacer(Modifier.height(10.dp))
+        }
 
         if (state.errorText == null && !state.isLoading || state.seats.isNotEmpty() || state.pendingDecisions.isNotEmpty()) {
             SupervisorSummaryView(
