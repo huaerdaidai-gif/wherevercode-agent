@@ -7843,6 +7843,33 @@ def _a2a_visible(task, agent, store=None):
     return False
 
 
+def agent_compact_view(task):
+    """Lightweight task summary for fast discovery/claiming under result caps."""
+    goal = task.get("goal")
+    goal_preview = None
+    if isinstance(goal, str) and goal:
+        goal_preview = goal if len(goal) <= 200 else goal[:197] + "..."
+    return {
+        "task_id": task["task_id"],
+        "kind": task["kind"],
+        "project_id": task["project_id"],
+        "title": task["title"],
+        "state": task["state"],
+        "round": task["round"],
+        "max_rounds": task["max_rounds"],
+        "version": task.get("version", 1),
+        "attempt": task.get("attempt", 0),
+        "rework_pending": bool(task.get("rework_pending")),
+        "cancel_pending": bool(task.get("cancel_pending")),
+        "assignee_name": task.get("assignee_name"),
+        "public_pool": task.get("assignee_id") is None,
+        "claimed_by_name": task.get("claimed_by_name"),
+        "created_at": task.get("created_at"),
+        "updated_at": task.get("updated_at"),
+        "goal_preview": goal_preview,
+    }
+
+
 def agent_view(task, store):
     """What an agent sees for one of its tasks: everything needed to act."""
     view = {"task_id": task["task_id"], "kind": task["kind"],
@@ -11226,15 +11253,27 @@ AGENT_TOOL_DEFS = [
          "task_id": _string("审查子单编号", 120),
          "reason": _string("取消理由", 2000)}, ["task_id", "reason"])},
     {"name": "list_my_tasks",
-     "description": "列出分配给你的任务：排队的和你已领取的，按先来后到排序。"
+     "description": "列出分配给你的任务：排队的和你已领取的，默认按先来后到排序。"
                     "列表同时包含公开池里未指定执行者的排队单（assignee 为空、"
                     "public_pool=true）：任何席位可领，先到先得；未绑审查单也在"
                     "列表里，但只有 coordinator 席位能领、且执行者本人不能领。"
-                    "开始工作前先调这个。任务是按领取顺序来的，不是按优先级排序的。"
+                    "开始工作前先调这个。当任务较多或结果被截断时，可直接传 "
+                    "q（按标题/目标/task_id关键词过滤）、task_id（完整或前缀）、"
+                    "state（如 queued）、sort='desc'（最新派单在前）、"
+                    "compact=true（轻量摘要防截断）或 cursor=resume_cursor 翻页快速定位。"
                     "本列表只露出代次数字（attempt），不含可用凭证 execution_nonce。"
                     "代次和凭证只在本次领取或 start_rework 的响应里签发；丢失就停手对账，"
                     "不要用列表里的 attempt 当凭证重放旧产物。",
-     "inputSchema": _schema({})},
+     "inputSchema": _schema({
+         "q": _string("按标题、目标或 task_id 关键词过滤（大小写不敏感）", 200),
+         "task_id": _string("按完整或前缀 task_id 过滤", 120),
+         "state": _string("按任务状态过滤：queued / claimed / blocked / needs_decision / approved", 40),
+         "sort": _string("排序方式：asc（先来后到，默认）或 desc（最新派单在前）", 16),
+         "cursor": _string("翻页游标（传入上一页返回的 resume_cursor 即 task_id）", 120),
+         "resume_cursor": _string("cursor 的别名，兼容直接回传上一页的 resume_cursor", 120),
+         "limit": _integer("最多返回条数（1-100）"),
+         "compact": _boolean("为 true 时返回轻量摘要视图（含 task_id/title/state/version/goal_preview），防截断"),
+     })},
     {"name": "claim_task",
      "description": "领取一个任务。只领 list_my_tasks 给你的任务。"
                     "平台硬规则：一席同时只能持有一个在办单——手头有已领取未结的单时，"
@@ -13122,7 +13161,59 @@ class MCPService:
             raise V5Error("task_id 格式无效")
         if name == "list_my_tasks":
             s.record_poll(agent_id)
-            return {"tasks": [agent_view(t, s) for t in s.for_assignee(agent_id)],
+            tasks = s.for_assignee(agent_id)
+            sort_mode = a.get("sort")
+            if sort_mode is not None:
+                if not isinstance(sort_mode, str) or sort_mode.lower() not in ("asc", "desc", "newest", "oldest"):
+                    raise V5Error("sort 仅支持 asc / desc", 400, "invalid_argument")
+                if sort_mode.lower() in ("desc", "newest"):
+                    tasks = sorted(
+                        tasks,
+                        key=lambda t: (float(t.get("created_at") or 0), t.get("task_id") or ""),
+                        reverse=True,
+                    )
+            state_filter = a.get("state")
+            if state_filter is not None:
+                if not isinstance(state_filter, str) or not state_filter.strip():
+                    raise V5Error("state 必须是非空字符串", 400, "invalid_argument")
+                sf = state_filter.strip()
+                tasks = [t for t in tasks if t.get("state") == sf]
+            tid_filter = a.get("task_id")
+            if tid_filter is not None:
+                if not isinstance(tid_filter, str) or not tid_filter.strip():
+                    raise V5Error("task_id 必须是非空字符串", 400, "invalid_argument")
+                tf = tid_filter.strip()
+                tasks = [t for t in tasks
+                         if t.get("task_id") == tf or str(t.get("task_id") or "").startswith(tf)]
+            query = a.get("q")
+            if query is not None:
+                if not isinstance(query, str):
+                    raise V5Error("q 必须是字符串", 400, "invalid_argument")
+                needle = query.strip().lower()
+                if needle:
+                    tasks = [
+                        t for t in tasks
+                        if needle in str(t.get("task_id") or "").lower()
+                        or needle in str(t.get("title") or "").lower()
+                        or needle in str(t.get("goal") or "").lower()
+                    ]
+            cursor = a.get("cursor") if a.get("cursor") is not None else a.get("resume_cursor")
+            if cursor is not None:
+                if not isinstance(cursor, str) or not cursor.strip():
+                    raise V5Error("cursor 必须是非空字符串", 400, "invalid_argument")
+                cval = cursor.strip()
+                idx = next((i for i, t in enumerate(tasks) if t.get("task_id") == cval), None)
+                tasks = tasks[idx + 1:] if idx is not None else []
+            limit = a.get("limit")
+            if limit is not None:
+                if type(limit) is not int or not 1 <= limit <= 100:
+                    raise V5Error("limit 必须是 1-100 的整数", 400, "invalid_argument")
+                tasks = tasks[:limit]
+            compact = a.get("compact", False)
+            if not isinstance(compact, bool):
+                raise V5Error("compact 必须是布尔值", 400, "invalid_argument")
+            views = [agent_compact_view(t) if compact else agent_view(t, s) for t in tasks]
+            return {"tasks": views,
                     "note": "排队的先领；领取后租约 2 小时，超过 2 小时没有动静会回到队伍。"}
         if name == "task_summary":
             project_id = _github_optional_str(a.get("project_id"), "project_id")
@@ -14212,7 +14303,7 @@ def _record_stub(item, cap=None, field=None):
             "record_chars": len(_dumps(item))}
     if isinstance(item, dict):
         truncated = False
-        for key in ("task_id", "seq", "id", "agent_id", "instance_id",
+        for key in ("task_id", "title", "seq", "id", "agent_id", "instance_id",
                     "channel_id", "state", "actor_id", "generation"):
             value = item.get(key)
             if value is None:
@@ -14286,7 +14377,7 @@ def _stub_envelope(result, cap):
         minimal = {"_oversized_record": True, "error": stub["error"],
                    "record_chars": stub["record_chars"], "oversized": True}
         truncated = False
-        for key in ("task_id", "seq", "id", "agent_id", "instance_id",
+        for key in ("task_id", "title", "seq", "id", "agent_id", "instance_id",
                     "channel_id", "state", "actor_id", "generation"):
             if isinstance(result, dict) and result.get(key) is not None:
                 value = result[key]
