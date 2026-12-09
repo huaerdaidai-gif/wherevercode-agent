@@ -13,7 +13,7 @@ Covers:
 """
 import unittest
 
-from test_v5_platform import ServerMixin
+from test_platform import ServerMixin
 
 
 class TestMCPMemory(ServerMixin, unittest.TestCase):

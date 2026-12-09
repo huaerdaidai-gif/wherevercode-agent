@@ -4,7 +4,7 @@
 import json
 import unittest
 
-from test_v5_platform import ServerMixin
+from test_platform import ServerMixin
 
 INT64_MAX = 2 ** 63 - 1
 
@@ -15,7 +15,7 @@ class TestSnapshotBounds(ServerMixin, unittest.TestCase):
         # others refill, so a full walk legitimately exceeds the
         # production per-minute tool-call rate; same fixture as
         # test_review_discovery (2cdb4ea2 r3).
-        import v5_platform as _vp
+        import platform as _vp
         self._old_rate = _vp.RATE_PER_MINUTE
         _vp.RATE_PER_MINUTE = 100000
         self.start_server()
@@ -34,7 +34,7 @@ class TestSnapshotBounds(ServerMixin, unittest.TestCase):
 
     def tearDown(self):
         self.stop_server()
-        import v5_platform as _vp
+        import platform as _vp
         _vp.RATE_PER_MINUTE = self._old_rate
 
     def call(self, token, name, args=None):

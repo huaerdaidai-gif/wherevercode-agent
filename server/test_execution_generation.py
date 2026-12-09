@@ -9,8 +9,8 @@ import threading
 import time
 import unittest
 
-from test_v5_platform import ServerMixin
-from v5_platform import V5Error
+from test_platform import ServerMixin
+from platform import V5Error
 
 SHA = "abc123abc123abc123abc123abc123abc123abcd"
 

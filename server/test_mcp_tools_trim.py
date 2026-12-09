@@ -3,7 +3,7 @@ import os
 import unittest
 from unittest import mock
 
-import v5_platform as vp
+import platform as vp
 
 
 class ToolsListTrimTests(unittest.TestCase):

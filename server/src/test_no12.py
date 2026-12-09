@@ -5,7 +5,7 @@ attachment_ref persistence, history_visible switch + joined_at stability."""
 import time
 import unittest
 
-from test_v5_platform import ServerMixin
+from test_platform import ServerMixin
 
 
 class TestNo12(ServerMixin, unittest.TestCase):

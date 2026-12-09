@@ -34,7 +34,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from v5_platform import MCPService, Store  # noqa: E402
+from platform import MCPService, Store  # noqa: E402
 from wake_assembly import build_wake_outbox  # noqa: E402
 
 REPO_ROOT = os.path.dirname(os.path.abspath(__file__))

@@ -2,7 +2,7 @@
 
 记录时间：2026-11-30 晚。基线事实：候选基于 main da771191；此后 main
 仅前进一个纯测试提交 e14a53fb（裁定安全测试，父 da771191）——经
-custom.github-v5platform 连接器核对，两基线处 v5_platform.py 的 blob
+custom.github-v5platform 连接器核对，两基线处 platform.py 的 blob
 完全一致（a483d857，302248 字节），候选增量与之零交叠，无需再重放，
 候选仍对当前 main 有效。
 

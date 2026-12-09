@@ -119,8 +119,8 @@ class TestOwnerHttpsCrossProcess(unittest.TestCase):
             "coord-acct": "v5_" + "cc" * 24,
             "expired-owner": "v5_" + "dd" * 24,
         }
-        from v5_platform import Store, _hash_token
-        from v5_oauth import MCP_RESOURCE
+        from platform import Store, _hash_token
+        from oauth import MCP_RESOURCE
         store = Store(self.db)
         store.create_agent("owner-acct", "owner-acct",
                            self.tokens["owner-acct"], ["owner"], [])
@@ -153,7 +153,7 @@ class TestOwnerHttpsCrossProcess(unittest.TestCase):
         self.url = f"https://localhost:{self.port}/api/open/v1/mcp"
         repo = os.path.dirname(os.path.abspath(__file__))
         self.server = subprocess.Popen(
-            [sys.executable, os.path.join(repo, "v5_platform.py"),
+            [sys.executable, os.path.join(repo, "platform.py"),
              "--host", "127.0.0.1", "--port", str(self.port),
              "--db", self.db, "--cert", self.cert, "--key", self.key],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

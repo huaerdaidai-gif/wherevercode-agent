@@ -15,7 +15,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from v5_platform import Store, V5Error  # noqa: E402
+from platform import Store, V5Error  # noqa: E402
 
 
 class ClaimGateTests(unittest.TestCase):

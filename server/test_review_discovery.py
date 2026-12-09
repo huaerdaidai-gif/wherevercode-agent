@@ -8,7 +8,7 @@
 import threading
 import unittest
 
-from test_v5_platform import ServerMixin
+from test_platform import ServerMixin
 
 SHA_A = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 SHA_B = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -21,7 +21,7 @@ class DiscoveryBase(ServerMixin, unittest.TestCase):
         # hundreds of calls and would trip the production 60/min
         # per-agent bucket in a tight loop. Raise the bucket for
         # these suites only; every assertion is unchanged.
-        import v5_platform as _vp
+        import platform as _vp
         self._old_rate = _vp.RATE_PER_MINUTE
         _vp.RATE_PER_MINUTE = 100000
         self.start_server()
@@ -40,7 +40,7 @@ class DiscoveryBase(ServerMixin, unittest.TestCase):
 
     def tearDown(self):
         self.stop_server()
-        import v5_platform as _vp
+        import platform as _vp
         _vp.RATE_PER_MINUTE = self._old_rate
 
     def call(self, tok, name, args=None):

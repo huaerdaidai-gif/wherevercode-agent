@@ -1,6 +1,6 @@
 """Optional runtime assembly for the V5-to-Manus wake adapter.
 
-Kept outside v5_platform.py so the platform Store/MCP core does not import
+Kept outside platform.py so the platform Store/MCP core does not import
 the wake engine or vendor-specific adapter. The caller controls the wake DB
 path and whether a separate engine pump is allowed to deliver.
 """

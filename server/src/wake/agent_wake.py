@@ -25,7 +25,7 @@ are not sent again. ``daily_budget`` is a local cap, never a verified
 balance. The signed payload uses HMAC. An opaque header is a separate
 mode and is never attached to the same request.
 
-The platform core (v5_platform / v5_seats) is intentionally not
+The platform core (platform / seats) is intentionally not
 imported. Wire-up is the caller's job: ingest_* for tasks and
 messages, as_awm_push_sender() for the existing AWM push path.
 """

@@ -1,5 +1,5 @@
 # Tests for the V5 MCP GitHub tools (task 1493b073, 2026-12-07).
-# The GitHub HTTP layer is faked at v5_platform._github_http, so no
+# The GitHub HTTP layer is faked at platform._github_http, so no
 # real network and no real token are involved anywhere in this file.
 import base64
 import hashlib
@@ -10,8 +10,8 @@ import unittest
 import zipfile
 from unittest import mock
 
-import v5_platform as vp
-from test_v5_platform import ServerMixin
+import platform as vp
+from test_platform import ServerMixin
 
 # The protected CI workflow invokes this module explicitly. Import the CI-status
 # test module here so unittest's module discovery executes its TestCase classes
@@ -126,7 +126,7 @@ class FakeGitHub:
                     "title": payload.get("title", "old")}, RATE_INFO
         if method == "GET" and "/search/code" in path:
             return {"total_count": 1, "items": [
-                {"name": "v5_platform.py", "path": "v5_platform.py",
+                {"name": "platform.py", "path": "platform.py",
                  "sha": "f" * 40,
                  "html_url": "https://example.invalid/code/1"}]}, RATE_INFO
         if method == "GET" and "/actions/runs/" in path and "/jobs" in path:
@@ -825,7 +825,7 @@ class TestRound2ReadTools(GitHubToolsBase):
             {"repo": AGENT_REPO, "query": "MAX_BODY_BYTES"})
         self.assertFalse(is_err, self.text(res))
         self.assertEqual(res["total_count"], 1)
-        self.assertEqual(res["items"][0]["path"], "v5_platform.py")
+        self.assertEqual(res["items"][0]["path"], "platform.py")
         self.assertIn("/search/code", self.fake.calls[0][1])
         self.assertIn("repo%3A", self.fake.calls[0][1])
 

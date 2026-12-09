@@ -9,8 +9,8 @@ import threading
 import time
 import unittest
 
-import v5_platform
-from v5_platform import Store, V5Error
+import platform
+from platform import Store, V5Error
 
 
 class TestStaleNonceWriteWindow(unittest.TestCase):
@@ -66,7 +66,7 @@ class TestStaleNonceWriteWindow(unittest.TestCase):
         return tid, pack_id, opened
 
     def _age(self, task_id):
-        old = time.time() - (v5_platform.NONCE_SILENT_SECONDS + 5)
+        old = time.time() - (platform.NONCE_SILENT_SECONDS + 5)
         self.a._conn.execute(
             "UPDATE tasks SET last_nonce_activity_at=? WHERE task_id=?",
             (old, task_id))

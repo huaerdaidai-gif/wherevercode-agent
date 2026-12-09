@@ -11,8 +11,8 @@ import urllib.error
 import urllib.request
 
 import supervision_stream as ss
-import v5_platform  # noqa: F401  (handler wiring)
-from test_v5_platform import ServerMixin
+import platform  # noqa: F401  (handler wiring)
+from test_platform import ServerMixin
 
 
 SECRET = "ONLY-IN-PROGRESS-TEXT"

@@ -7,8 +7,8 @@ two agents on one device are not averaged.
 import unittest
 
 import device_turn_report as dtr
-import v5_platform as vp
-from test_v5_platform import ServerMixin
+import platform as vp
+from test_platform import ServerMixin
 
 NOW = 1_700_000_000.0
 

@@ -14,12 +14,12 @@ WhereverCode V5 プラットフォームサーバーの本番ソース（MCP ove
 
 | file | sha256 |
 |---|---|
-| v5_platform.py | f13fa82e8ea0a0f3df5a5e39ffe6f3c469df23e1268f6873383a83bf7f8ab59a |
-| v5_oauth.py | 66efb72f10460cd0205731b403109b6438af70f89afa4910dae7199ae6dcc737 |
-| v5_seats.py | fc530bdb6c949fcf95a93c731710d1778205df7eb9da51c1cb7a736bcd0bebb6 |
-| v5adm.py | e5ecfc9b9418b75f7a03cef303e526600baa0c3dda5a0d9d7fe5587e7900dafb |
+| platform.py | f13fa82e8ea0a0f3df5a5e39ffe6f3c469df23e1268f6873383a83bf7f8ab59a |
+| oauth.py | 66efb72f10460cd0205731b403109b6438af70f89afa4910dae7199ae6dcc737 |
+| seats.py | fc530bdb6c949fcf95a93c731710d1778205df7eb9da51c1cb7a736bcd0bebb6 |
+| admin.py | e5ecfc9b9418b75f7a03cef303e526600baa0c3dda5a0d9d7fe5587e7900dafb |
 | p4_dispatch.py | fecb447afedfd5b6bf6aa45b38044f57f4732fea6aacca1400e9b4478b7db235 |
-| test_v5_platform.py | ce7cc70d8b616f548ebb301b64003b654a434bebe4aca4f42bab1514345e2cf9 |
+| test_platform.py | ce7cc70d8b616f548ebb301b64003b654a434bebe4aca4f42bab1514345e2cf9 |
 | test_no12.py | e32324f0e27d20a1f662b97d651d38da69e396a7315ab165d2c495f159797324 |
 | awm/__init__.py | 967a03fbe6e3e20bc498c2932dac113a0ad226ff64401bcd227b7714a9ef8e3b |
 | awm/keys.py | 314c1e39aaa84ea5ea2bacb5d74cd18f54edd36612bca0e519c1fdffbfac6da7 |
@@ -35,7 +35,7 @@ WhereverCode V5 プラットフォームサーバーの本番ソース（MCP ove
 
 ## サニタイズ審査（2026-11-30、初回コミット前）
 
-キーワードスキャン（SECRET/TOKEN/PASSWORD/API_KEY/PRIVATE_KEY/BEARER）で 9 件ヒット。値を読まずに全件を分類し、マスク済みコンテキストで検証：8 件はコード参照（名前/ロジック）、1 件（v5_platform.py L116）はトークン形式の正規表現定義。全パターンスキャン（IP、メール、長い hex/base64 風文字列、絶対パス）で見つかったのは、hex と誤読された数値定数、ドキュメントの例示アドレス、argparse デフォルト、冒頭の使用例のみ。**これらのファイルにリテラルの秘密情報、トークン、パスワード、鍵は存在しません。** トークンは実行時に生成され（`secrets.token_urlsafe`）、サーバー側にハッシュとして保存されます。
+キーワードスキャン（SECRET/TOKEN/PASSWORD/API_KEY/PRIVATE_KEY/BEARER）で 9 件ヒット。値を読まずに全件を分類し、マスク済みコンテキストで検証：8 件はコード参照（名前/ロジック）、1 件（platform.py L116）はトークン形式の正規表現定義。全パターンスキャン（IP、メール、長い hex/base64 風文字列、絶対パス）で見つかったのは、hex と誤読された数値定数、ドキュメントの例示アドレス、argparse デフォルト、冒頭の使用例のみ。**これらのファイルにリテラルの秘密情報、トークン、パスワード、鍵は存在しません。** トークンは実行時に生成され（`secrets.token_urlsafe`）、サーバー側にハッシュとして保存されます。
 
 ## 対象データベース（4 件、1 つの協調セット）
 
@@ -51,7 +51,7 @@ WhereverCode V5 プラットフォームサーバーの本番ソース（MCP ove
 ## デプロイとロールバック
 
 本番は systemd `v5-platform.service` で稼働：
-`python3 v5_platform.py --host <ip> --port 443 --db data/v5.db
+`python3 platform.py --host <ip> --port 443 --db data/v5.db
 --cert certs/cert.pem --key certs/key.pem`。
 
 バックアップ（デプロイ前、および定期スナップショット）：
@@ -105,7 +105,7 @@ P0 MCP 管理面の実装（Muse 単独ライター、2026-11-30。仕様：Manu
 
 ## ChatGPT 第 3 ラウンド静的審査：5 点の処置（2026-11-30）
 
-1. outbox の例外飲み込み：削除済み。app_seat_dispatches の表作成を Store.__init__ 内へ移動（v5_seats と同じ IF NOT EXISTS 定義）。outbox 書き込み失敗は操作全体をロールバックするようになりました。故障注入の負例テストは test_coordinator_round3 にあります（注入失敗 → タスク 0 行、同一キーでの再試行が成功）。
+1. outbox の例外飲み込み：削除済み。app_seat_dispatches の表作成を Store.__init__ 内へ移動（seats と同じ IF NOT EXISTS 定義）。outbox 書き込み失敗は操作全体をロールバックするようになりました。故障注入の負例テストは test_coordinator_round3 にあります（注入失敗 → タスク 0 行、同一キーでの再試行が成功）。
 2. 撤回競態：submit_work と apply_task_event の授権チェック + 状態書き込みを同一の BEGIN IMMEDIATE 原子セクション内へ移動（セクション内のコミットは深度対応 _commit を使用）。revoke_coordinator 自体も書き込みトランザクションで実行され、元の任意フィルタ意味論を保持。バリア競態テスト 2 件を追加（提出/イベント書き込み中の撤回は待たなければならず、線形化後の書き込みは拒否される）。併せて R1 旧テストの偽陽性 1 件を修正（claim 引数欠落による TypeError がゲート遮断と誤記録されていたもの。現在はエラーコード grant_revoked を断言し、fixture に実在の coordinator 席行を追加）。
 3. 移行 ACL の根拠：移行コメントと本節に記録済み — join_policy 以前、プラットフォームにチャンネル ACL はなく既存チャンネルは完全開放だったため、'open' が変更ゼロの祖父条項であり、'restricted' は本番権限を一方的に引き締めることになったはずです。**機主は 2026-11-30 にこの口径を確認済み：既存チャンネルは開放を維持、新規チャンネルは既定で制限。**
 4. unittest.main() を test_coordinator_round3.py の真の末尾へ移動。
@@ -115,8 +115,8 @@ P0 MCP 管理面の実装（Muse 単独ライター、2026-11-30。仕様：Manu
 ## 統合候補（feat/integration-sqlite-coordinator、main 未統合、未デプロイ）
 
 ホストが定めた順序で合流：先に SQLite ライン（e9b88f11）、次に coordinator ライン（7db50985）。合流差分と処置：
-- v5_platform.py（唯一の実質的重なり）：coordinator ラインを底とし、_LockedConn/_LockedCursor（cursor() アダプタを含む）を再適用。Store.__init__ では接続ラッピングが先行し、その後 coordinator の app_seat_dispatches 作成がラップ済み接続経由で実行される（6 つのロック済みメソッド内）ため、順序の衝突はありません。
-- v5_seats.py、test_no12.py：coordinator ラインのバージョン（SQLite ラインはこの 2 ファイルを変更しておらず、ベースラインと一致）。
+- platform.py（唯一の実質的重なり）：coordinator ラインを底とし、_LockedConn/_LockedCursor（cursor() アダプタを含む）を再適用。Store.__init__ では接続ラッピングが先行し、その後 coordinator の app_seat_dispatches 作成がラップ済み接続経由で実行される（6 つのロック済みメソッド内）ため、順序の衝突はありません。
+- seats.py、test_no12.py：coordinator ラインのバージョン（SQLite ラインはこの 2 ファイルを変更しておらず、ベースラインと一致）。
 - test_sqlite_concurrency.py：SQLite ラインの最新版（COUNT(*) の実総数断言）。
 - その他のファイルは各ラインのバージョンを採用し、衝突なし。
 元の 2 ブランチはそのまま保持されます。本候補は統合回帰と審査専用であり、main には統合せず、デプロイもしません。
@@ -125,7 +125,7 @@ P0 MCP 管理面の実装（Muse 単独ライター、2026-11-30。仕様：Manu
 
 - 監査凍結時点の本リポジトリ main ヘッドは `e14a53fb`（デプロイ済みの
   coordinator-decide マージ `da771191` の上にテストのみ前進；
-  `v5_platform.py` はデプロイ済みラインと一致し、その後の承認済み
+  `platform.py` はデプロイ済みラインと一致し、その後の承認済み
   本番修正を含む）。**2026-12-01 夜更新**：main は `b4692995` まで
   前進（証拠バインディング一式をデプロイ：提出ゲート、
   rebind_submission、クローズフェンス；Agent ツール数 39）。

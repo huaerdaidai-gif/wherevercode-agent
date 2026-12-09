@@ -233,7 +233,7 @@ class WakeWireTest(unittest.TestCase):
                 imported.extend(alias.name for alias in node.names)
             elif isinstance(node, ast.ImportFrom) and node.module:
                 imported.append(node.module)
-        self.assertFalse(any(item.split(".")[0] in ("v5_platform", "v5_seats", "urllib")
+        self.assertFalse(any(item.split(".")[0] in ("platform", "seats", "urllib")
                              for item in imported))
         self.assertNotIn("authorize_trigger", source)
         self.assertNotIn("zero_loss=True", source)

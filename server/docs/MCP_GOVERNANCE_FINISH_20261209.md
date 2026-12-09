@@ -2,7 +2,7 @@
 
 ## 1. 98 vs full54
 
-`v5_platform.AGENT_TOOL_DEFS` 是完整 Agent 工具目录，`_WORKER_PROFILES["worker_full"]` 是 Worker 安全目录。两者不是同一个概念：full54 只表示 Worker 可见/可调用的最小全集，不能把 coordinator、owner、频道管理和席位管理工具误放进 Worker。
+`platform.AGENT_TOOL_DEFS` 是完整 Agent 工具目录，`_WORKER_PROFILES["worker_full"]` 是 Worker 安全目录。两者不是同一个概念：full54 只表示 Worker 可见/可调用的最小全集，不能把 coordinator、owner、频道管理和席位管理工具误放进 Worker。
 
 差集的完整 44 项由 `mcp_governance.catalog_gap_report(AGENT_TOOL_DEFS, _WORKER_PROFILES["worker_full"])` 按工具名排序生成；每项同时带稳定原因标签，避免手工维护清单漂移。原因分为：
 

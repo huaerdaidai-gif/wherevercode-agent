@@ -418,7 +418,7 @@ class ProducerBridgeTest(unittest.TestCase):
                     imported.extend(alias.name for alias in node.names)
                 elif isinstance(node, ast.ImportFrom) and node.module:
                     imported.append(node.module)
-            self.assertFalse(any(item.split(".")[0] in ("v5_platform", "v5_seats")
+            self.assertFalse(any(item.split(".")[0] in ("platform", "seats")
                                  for item in imported), name)
         with open(os.path.join(ROOT, "wake_call_contract.py"), encoding="utf-8") as handle:
             self.assertNotIn("zero_loss=True", handle.read())

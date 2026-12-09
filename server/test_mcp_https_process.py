@@ -3,7 +3,7 @@
 # serves from an in-process thread and its process test uses an
 # in-memory transport. This case is separate from both, and from
 # the wake consumer's two-process suite:
-#   - the platform's real release entry (v5_platform.py main,
+#   - the platform's real release entry (platform.py main,
 #     TLS on) runs as its own server process (own PID);
 #   - the MCP client runs as another process (own PID);
 #   - they talk over verified HTTPS on localhost;
@@ -83,7 +83,7 @@ class TestHttpsCrossProcess(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.db = os.path.join(self.tmp, "v5.db")
         self.token = "v5_" + "ab" * 24
-        from v5_platform import Store
+        from platform import Store
         store = Store(self.db)
         store.create_agent("https-agent", "https-agent", self.token,
                            ["agent"], [])
@@ -100,7 +100,7 @@ class TestHttpsCrossProcess(unittest.TestCase):
         self.url = f"https://localhost:{self.port}/api/open/v1/mcp"
         repo = os.path.dirname(os.path.abspath(__file__))
         self.server = subprocess.Popen(
-            [sys.executable, os.path.join(repo, "v5_platform.py"),
+            [sys.executable, os.path.join(repo, "platform.py"),
              "--host", "127.0.0.1", "--port", str(self.port),
              "--db", self.db, "--cert", self.cert, "--key", self.key],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

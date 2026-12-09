@@ -35,6 +35,23 @@ scratch — see evidence/ for the reference files that were read, not copied):
   Omitting either fails closed. list_my_tasks is not a recovery source.
   A lost or conflicting credential stops the caller; it must not refresh
   the epoch and replay old artifacts. See docs/EXECUTION_GENERATION.md.
+  Same-seat reclaim does not mint a generation and does not renew the
+  lease by itself. After 15 minutes without a nonce-authenticated
+  report, submit, or release, and at most once per 30 minutes, reclaim
+  rotates generation_nonce and returns the new nonce once. The old
+  nonce then fails with nonce_rotated (audited, new nonce not included).
+  report_progress, heartbeat, release_task and attach_delivery_diff
+  do not reject on expected_version before their write transaction.
+  They re-read the row inside the same BEGIN IMMEDIATE transaction
+  and authorize in this order: a stored attempt_id, then the nonce,
+  then expected_version. A rotation that commits after the first
+  read cannot land. An old nonce is nonce_rotated even when the
+  caller also holds the pre-rotation version (rotation bumps
+  version); the task row is unchanged and the rejection is audited
+  inside that transaction. A completed attempt_id still replays,
+  ahead of both checks.
+  Submissions after a rotation are marked recovered. There is no
+  per-seat single-claim cap.
 - Channels: one seeded V5 channel ("V5"). Posting auto-joins the poster;
   reading (agent_channel_messages and the channel WS) requires channel
   membership since 2026-11-23: non-members get 403 not_a_channel_member.
@@ -52,7 +69,7 @@ scratch — see evidence/ for the reference files that were read, not copied):
   this is the interface + tests for one.
 - Auth: Bearer tokens, format v5_<43 base64url chars> (distinct from the
   old wco_ tokens). Only the SHA-256 hash is stored; the plaintext is
-  printed once at issuance (v5adm.py) and never stored or logged.
+  printed once at issuance (admin.py) and never stored or logged.
   Scopes: agent (task + channel tools) / owner (everything).
   Roles: dev / review / pack (attach_delivery_diff needs pack).
   Rate limit: 60 tool calls/min per agent (same as old), 429 + wait message.
@@ -65,18 +82,43 @@ scratch — see evidence/ for the reference files that were read, not copied):
   Never token values, never message text, never task goals.
 
 Usage (production):
-    python3 v5_platform.py --host 0.0.0.0 --port 443 \
+    python3 platform.py --host 0.0.0.0 --port 443 \
         --db data/v5.db \
         --cert certs/cert.pem \
         --key certs/key.pem
 Local test:
-    python3 v5_platform.py --host 127.0.0.1 --port 18081 --no-tls \
+    python3 platform.py --host 127.0.0.1 --port 18081 --no-tls \
         --db /tmp/v5-test.db
-Admin (tokens, channels, tasks): see v5adm.py.
+Admin (tokens, channels, tasks): see admin.py.
 """
+
+import importlib.util as _importlib_util
+import os as _os
+import sys as _sys
+import sysconfig as _sysconfig
+
+
+def _load_stdlib_platform():
+    _stdlib_path = _os.path.join(_sysconfig.get_path("stdlib"), "platform.py")
+    _spec = _importlib_util.spec_from_file_location("_stdlib_platform", _stdlib_path)
+    _mod = _importlib_util.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+    return _mod
+
+
+_STDLIB_PLATFORM = _load_stdlib_platform()
+
+
+def __getattr__(name):
+    return getattr(_STDLIB_PLATFORM, name)
+
+
+if __name__ == "__main__":
+    _sys.modules.setdefault("platform", _sys.modules[__name__])
 
 import base64
 import hashlib
+from collections import OrderedDict
 import hmac
 import json
 import logging
@@ -89,21 +131,41 @@ import struct
 import threading
 import time
 import uuid
+import io
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
+import urllib.error
+import urllib.request
 
 from awm.webhook_wake_outbox import WebhookWakeOutbox
 from p4_dispatch import PersistentPlatformAdapter, TicketLookupError, effect_status
-from v5_oauth import MCP_RESOURCE, OAUTH_ISSUER, V5OAuth
-from v5_seats import SeatError, SeatRegistry
+import device_turn_report
+import seat_pool
+import seat_governance_wiring
+import supervision_stream
+from oauth import MCP_RESOURCE, OAUTH_ISSUER, V5OAuth
+from seats import SeatError, SeatRegistry
+from mcp_governance import (
+    ToolTelemetry, annotate_tool_defs, search_tools, resolve_worker_profile,
+    ProfileLeaseManager, structured_output, output_schema,
+)
+from taskflow import TaskFlow, TaskFlowError
 
 VERSION = "1.3.0"
 SERVER_NAME = "V5-Platform"
 
 # --- limits (same as the old platform where it matters) -------------------
 LEASE_SECONDS = 7200            # 2-hour claim lease
-CLAIM_LEASE_SECONDS = 45        # web-seat claim lease
-CLAIM_MAX_TOTAL_SECONDS = 180   # web-seat claim renewal cap per holder
+CLAIM_LEASE_SECONDS = 180       # web-seat claim lease; exceeds typical cloud turns
+# Same-seat nonce rotation (task 1f10be4c, revised design). A reclaim
+# that does not present the persisted nonce never renews the lease.
+# Rotation is allowed only after this much silence since the last
+# nonce-authenticated report, submit, or release, and at most once
+# per task per interval. Heartbeats do not reset the silence clock.
+NONCE_SILENT_SECONDS = 15 * 60
+NONCE_ROTATION_INTERVAL = 30 * 60
+CLAIM_MAX_TOTAL_SECONDS = 600   # bounded renewal window per holder (10 minutes)
 PRESENCE_ONLINE_SECONDS = 45    # seat-instance heartbeat lease: fresh = online/background
 PRESENCE_HEARTBEAT_SECONDS = 15 # advised client heartbeat cadence
 # Supervision card stall facts. Strict inequalities: 900s is not stalled,
@@ -116,7 +178,18 @@ CLAIM_DEADLINE_SECONDS = 600    # aggregate failure notice deadline
 CLAIM_UNKNOWN_SECONDS = 180     # submitted-unknown closing window
 RATE_PER_MINUTE = 60            # tool calls per agent per fixed minute
 MAX_BODY_BYTES = 65_536         # max JSON-RPC request body
-MAX_RESULT_CHARS = 6_000           # tool result text cap, Unicode code points (F13)
+MAX_RESULT_CHARS = 6_000           # default tool result text cap, Unicode code points (F13)
+RESULT_BUDGET_DEFAULT_CHARS = MAX_RESULT_CHARS
+RESULT_BUDGET_READ_FILE_CHARS = 100_000
+GITHUB_READ_CACHE_DEFAULT_BYTES = 64 * 1024 * 1024
+GITHUB_READ_CACHE_MAX_BYTES = 64 * 1024 * 1024
+_GITHUB_READ_CACHE = OrderedDict()
+_GITHUB_READ_CACHE_BYTES = 0
+_GITHUB_READ_CACHE_LOCK = threading.RLock()
+RESULT_BUDGET_DIFF_CHARS = 50_000
+RESULT_BUDGET_HARD_CAP_CHARS = 200_000
+_READ_FILE_RESULT_TOOLS = frozenset(("github_read_file",))
+_DIFF_RESULT_TOOLS = frozenset(("github_compare", "get_delivery_diff"))
 MAX_GOAL_CHARS = 20_000         # start_task goal (cloud-agent tasks)
 MAX_SUMMARY_CHARS = 8_000
 MAX_PROGRESS_CHARS = 2_000
@@ -125,6 +198,7 @@ MAX_DELIVERY_BYTES = 2 * 1024 * 1024   # whole delivery, all pages
 MAX_DELIVERY_PAGES = 200
 MAX_ROUNDS = 3                  # rework rounds before owner decision
 TOKEN_PREFIX = "v5_"
+PAIRING_PREFIX = "v5pair_"
 _TOKEN_RE = re.compile(r"^v5_[A-Za-z0-9_-]{43}$")
 V5_CHANNEL_NAME = "V5"
 # 频道服务端补全包：成员角色 + 频道级 Webhook
@@ -155,6 +229,7 @@ _EFFECT_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$")
 
 # --- task states -----------------------------------------------------------
 QUEUED = "queued"
+BLOCKED = "blocked"
 CLAIMED = "claimed"
 DISPATCHED = "dispatched"
 SUBMITTED = "submitted"
@@ -164,7 +239,7 @@ CANCELLED = "cancelled"
 NEEDS_DECISION = "needs_decision"
 APPROVED = "approved"
 STATE_LABELS = {
-    QUEUED: "等待接手", DISPATCHED: "已下发 App", CLAIMED: "进行中",
+    QUEUED: "等待接手", BLOCKED: "等前置任务完成", DISPATCHED: "已下发 App", CLAIMED: "进行中",
     SUBMITTED: "已提交", REVIEWING: "待审核",
     DONE: "完成", CANCELLED: "已取消", NEEDS_DECISION: "等你决定",
     APPROVED: "审查通过",
@@ -183,6 +258,20 @@ _log = logging.getLogger("v5-platform")
 
 def _now():
     return time.time()
+
+
+def _effective_task_state(row, now):
+    """Read-only effective state for display: an expired claim reads as queued.
+
+    Never writes; the stored row is untouched. Read-only composite tools
+    use this so a lapsed lease is shown as available without running a sweep.
+    """
+    state = row["state"]
+    lease_until = row.get("lease_until")
+    if (state == CLAIMED and isinstance(lease_until, (int, float))
+            and lease_until <= now):
+        return QUEUED
+    return state
 
 
 def _new_id():
@@ -210,6 +299,166 @@ class V5Error(Exception):
         self.code = code or "v5_error"
 
 
+# -- MCP error contract (P0-1, task aa711ebc) -------------------------------
+# All business rejections return HTTP 200 + result.isError=true with a
+# structured JSON payload {"code", "message", "retryable", "next_action"}.
+# The Chinese message stays a substring of the serialized payload, so
+# existing substring assertions (via text()/msg()/str()) keep passing.
+# HTTP status codes are reserved for transport/auth faults only (401/503);
+# the rate-limit 429 is a transport-level signal and is unchanged.
+# code -> (retryable, next_action)
+_ERROR_CONTRACT = {
+    "task_state_claimed": (True, "Call list_my_tasks to confirm the current assignee, then retry after the lease expires or ask the coordinator to reassign_task."),
+    "stale_attempt": (True, "Call claim_task again to get a fresh execution_generation and execution_nonce, then retry."),
+    "claim_stale": (True, "Call claim_task again to get a fresh execution_generation and execution_nonce, then retry."),
+    "claim_gone": (True, "Call list_my_tasks to check the task state, then claim_task again if it is queued."),
+    "claim_not_found": (False, "Call list_my_tasks to check the task state; the claim may have been released."),
+    "task_not_found": (False, "Call task_summary or list_my_tasks to verify the task_id."),
+    "task_terminal": (False, "The task is in a terminal state; open a new task with start_task if the work is still needed."),
+    "channel_not_found": (False, "Call list_channels or check the channel_id."),
+    "channel_archived": (False, "The channel is archived; use an active channel."),
+    "message_not_found": (False, "Call get_channel_messages to verify the message_id."),
+    "memory_not_found": (False, "Call memory_list to verify the memory id."),
+    "agent_not_found": (False, "Call list_agents or check the agent id."),
+    "member_not_found": (False, "Call list_channel_members to verify the member id."),
+    "instance_not_found": (False, "Call agent_channel_seat_register to register the instance first."),
+    "instance_not_registered": (False, "Call agent_channel_seat_register to register the instance first."),
+    "quota_not_found": (False, "Check the quota configuration; the quota may not exist for this seat."),
+    "webhook_not_found": (False, "Call list_webhooks to verify the webhook id."),
+    "event_not_found": (False, "Call inbox_poll with a smaller since_cursor to re-read events."),
+    "invalid_token": (False, "Re-issue a token with admin issue-token and retry with the new token."),
+    "forbidden": (False, "Ask the owner or coordinator for the required scope or role."),
+    "not_a_channel_member": (False, "Ask a channel member to add you with agent_channel_add_member."),
+    "invalid_pagination": (True, "Call again with a valid cursor and limit within the allowed range."),
+    "invalid_field": (False, "Fix the named field and retry; see the message for the allowed values."),
+    "invalid_tags": (False, "Fix the tags and retry; see the message for the allowed values."),
+    "invalid_actor_id": (False, "Fix the actor_id format and retry."),
+    "invalid_task_id": (False, "Fix the task_id format and retry."),
+    "invalid_project_id": (False, "Fix the project_id format and retry."),
+    "invalid_cursor": (True, "Call again with since_cursor=0 to restart from the beginning."),
+    "invalid_seq": (True, "Call again with a valid seq within range."),
+    "invalid_memory_id": (False, "Fix the memory id format and retry."),
+    "invalid_supersedes_id": (False, "Fix the supersedes_id and retry."),
+    "bad_json": (False, "Fix the JSON arguments and retry."),
+    "empty_body": (False, "Provide a non-empty body and retry."),
+    "use_verdict_for_review_tasks": (False, "Call submit_result with verdict for review tasks instead of summary."),
+    "source_message_not_found": (False, "Verify the source message exists in the named channel."),
+    "no_delivery_diff": (False, "Change the delivery payload so it differs from the last one."),
+    "dm_not_joinable": (False, "Use a channel the seat is allowed to join."),
+    "delivery_page_missing": (False, "Re-fetch the delivery page; it may have been rotated."),
+    "write_failed": (True, "Retry the same call; if it keeps failing, report it to the coordinator."),
+    "github_path_not_file": (False, "Provide a file path, not a directory, and retry."),
+    "github_branch_not_found": (False, "Call github_branch_head to verify the branch exists, then retry."),
+    "github_head_mismatch": (True, "Call github_branch_head to read the latest head SHA, then retry with that expected_head_sha."),
+    "bad_effect_key": (False, "Fix the effect key and retry."),
+    "report_id_conflict": (False, "Use the same X-Idempotency-Key and report_id as the first call, or start a new report."),
+    "empty_report": (False, "Provide at least one report in reports and retry."),
+    "sequence_duplicate": (False, "Use a fresh report_id; this one was already submitted."),
+    "sequence_regression": (False, "Provide a report sequence newer than the last accepted one."),
+    "stale_version": (True, "Call get_task or list_my_tasks to re-read the task, then retry with the current version."),
+    "stale_commit": (True, "Call github_branch_head to read the latest head SHA, then retry with that expected_head_sha."),
+    "stale_execution_generation": (True, "Call claim_task again to get a fresh execution_generation and execution_nonce, then retry."),
+    "rotation_silent_period": (True, "Wait for the silent period to pass, then call claim_task again."),
+    "rotation_rate_limited": (True, "Wait at least 30 minutes since the last rotation, then call claim_task again."),
+    "lease_active": (True, "Wait for the lease to expire, then retry, or ask the coordinator to requeue_task."),
+    "task_reserved": (True, "Wait for the reservation to expire, then retry; the task returns to the pool."),
+    "claim_completed": (False, "The claim already completed; call list_my_tasks to see the current state."),
+    "nonce_rotated": (True, "Call claim_task again to get the fresh execution_nonce, then retry."),
+    "execution_nonce_conflict": (True, "Call claim_task again to get a fresh execution_nonce, then retry."),
+    "execution_nonce_required": (False, "Call claim_task first to get an execution_nonce, then include it."),
+    "execution_generation_required": (False, "Call claim_task first to get an execution_generation, then include it."),
+    "execution_generation_unbound": (False, "Call claim_task first to bind an execution_generation, then retry."),
+    "expected_version_required": (False, "Include expected_version from the latest task read, then retry."),
+    "invalid_execution_generation": (False, "Call claim_task again to get a fresh execution_generation, then retry."),
+    "invalid_commit_sha": (False, "Provide a full 40-character commit SHA and retry."),
+    "invalid_limit": (False, "Provide a limit within the allowed range and retry."),
+    "invalid_kind": (False, "Provide a valid kind and retry; see the message for the allowed values."),
+    "invalid_scope": (False, "Provide a valid scope and retry; see the message for the allowed values."),
+    "invalid_state": (False, "The resource is in a state that does not allow this step; re-read it first."),
+    "invalid_join_policy": (False, "Fix the join policy and retry; see the message for the allowed values."),
+    "invalid_replacement": (False, "Fix the replacement text and retry."),
+    "dispatch_too_fresh": (True, "Wait a moment and retry; the dispatch was just created."),
+    "grant_required": (False, "Ask the owner to grant the required coordinator scope first."),
+    "grant_revoked": (False, "Ask the owner to re-grant the coordinator scope; the grant was revoked."),
+    "not_coordinator": (False, "Ask the owner for coordinator scope, or use a coordinator seat."),
+    "assignee_not_member": (False, "Add the assignee to the channel first, then retry."),
+    "reviewer_not_member": (False, "Add the reviewer to the channel first, then retry."),
+    "mention_not_member": (False, "Mention only members of the channel."),
+    "channel_forbidden": (False, "Ask the owner or coordinator for access to this channel."),
+    "channel_restricted": (False, "Ask the owner or coordinator for access to this restricted channel."),
+    "project_forbidden": (False, "Ask the owner or coordinator for access to this project."),
+    "instances_forbidden": (False, "Ask the owner for permission to manage instances."),
+    "active_instance_forbidden": (False, "Ask the owner to set the active instance for this seat."),
+    "device_not_owned": (False, "Use a device owned by your seat, or ask the owner."),
+    "last_owner": (False, "The last owner cannot be removed; transfer ownership first."),
+    "scope_mismatch": (False, "Use a token with the required scope and retry."),
+    "pack_role_required": (False, "Ask the owner for the pack role required to attach delivery diffs."),
+    "use_attach_for_pack_tasks": (False, "Use attach_delivery_diff for pack tasks instead of submit_result."),
+    "use_submit_for_work_tasks": (False, "Use submit_result for work tasks instead of attach_delivery_diff."),
+    "task_not_started": (False, "Claim the task first with claim_task, then retry."),
+    "task_state_queued": (True, "The task is still queued; claim it with claim_task first."),
+    "task_state_reviewing": (False, "The task is under review; wait for the review verdict."),
+    "task_state_done": (False, "The task is already done; open a new task if the work is still needed."),
+    "task_state_cancelled": (False, "The task was cancelled; open a new task if the work is still needed."),
+    "round_limit": (False, "The task hit the maximum rework rounds; open a new task."),
+    "rework_not_pending": (False, "The task is not awaiting rework; check its state first."),
+    "rework_pending_unresolved": (False, "Resolve the pending rework first, then retry."),
+    "close_unbound_submission": (False, "The submission is not bound to a review; check the task state."),
+    "decision_reason_not_requeueable": (False, "This decision reason cannot requeue the task; use a requeueable reason."),
+    "submit_unbound": (False, "Bind the submission to a task with claim_task first, then retry."),
+    "rebind_already_used": (False, "The rebind was already used; check the current submission."),
+    "rebind_not_work_task": (False, "Rebind only applies to work tasks."),
+    "idempotency_conflict": (False, "Use the same idempotency key and payload as the first call, or start a new request."),
+    "secret_rejected": (False, "Remove the secret/token from the payload and retry; secrets must not be submitted."),
+    "evidence_required": (False, "Attach the required evidence (branch + commit SHA) and retry."),
+    "evidence_anchor_mismatch": (False, "Re-read the task to get the current evidence anchor, then retry."),
+    "field_too_long": (False, "Shorten the field to the allowed length and retry."),
+    "too_large": (False, "Reduce the payload size below the limit and retry."),
+    "already_invalidated": (False, "The memory entry was already invalidated; list it to confirm."),
+    "source_channel_required": (False, "Provide the source channel_id and retry."),
+    "source_message_channel_mismatch": (False, "Provide a source message from the named channel and retry."),
+    "branch_not_found": (False, "Call github_branch_head to verify the branch exists, then retry."),
+    "github_token_missing": (False, "Ask the owner to configure the GitHub token on the server."),
+    "github_writes_disabled": (False, "Ask the owner to enable GitHub writes on the server."),
+    "github_workflows_path": (False, "Do not write to .github/workflows via MCP; use the direct GitHub API."),
+    "github_protected_branch": (False, "Use a feature branch (feat/fix/docs/chore/test) instead of a protected branch."),
+    "github_ref_not_found": (False, "Verify the ref exists with github_branch_head, then retry."),
+    "github_ref_unresolved": (False, "Verify the ref resolves, then retry."),
+    "github_file_not_found": (False, "Verify the file path exists in the branch, then retry."),
+    "github_file_content_unavailable": (False, "Retry the read; the file content was temporarily unavailable."),
+    "github_file_decode_failed": (False, "The file is not valid UTF-8 text; use a text file."),
+    "github_pr_unresolved": (False, "Verify the PR number exists, then retry."),
+    "github_run_status_invalid": (False, "Verify the run id and retry."),
+    "github_rerun_disabled": (False, "Rerun is disabled for this workflow; trigger a new push instead."),
+    "github_review_approve_forbidden": (False, "Ask the owner for permission to approve reviews."),
+    "github_review_event_invalid": (False, "Use a valid review event (APPROVE/REQUEST_CHANGES/COMMENT)."),
+    "github_stage_chunk_bad_base64": (False, "Provide valid base64 chunk data and retry."),
+    "github_stage_conflict": (True, "Re-read the staged files and retry with the current stage state."),
+    "github_stage_not_found": (False, "Start a new staged upload with github_stage_chunk, then retry."),
+    "github_stage_sha_mismatch": (True, "Re-read the stage to get the current SHA, then retry."),
+    "github_stage_store_full": (True, "Wait for staged uploads to be consumed, then retry."),
+    "github_stage_upload_id_invalid": (False, "Start a new staged upload; the upload id is invalid."),
+    "github_state_invalid": (False, "The repository state does not allow this step; re-read it first."),
+    "github_api_unreachable": (True, "Retry the call; the GitHub API was temporarily unreachable."),
+    "github_api_bad_response": (True, "Retry the call; GitHub returned an unexpected response."),
+    "github_archive_bad_zip": (False, "The artifact archive is not a valid zip; re-download it."),
+    "github_logs_bad_archive": (False, "The log archive could not be read; retry the download."),
+    "github_patch_noop": (False, "Change at least one file in the patch; an empty patch is rejected."),
+    "github_path_is_dir": (False, "Provide a file path, not a directory, and retry."),
+    "invalid_argument": (False, "Fix the arguments and retry; see the message for the expected types."),
+    "permission_denied": (False, "Ask the owner or coordinator for the required permission, or use a task you own."),
+    "unknown_tool": (False, "Call tools/list to see the tools available to your role."),
+}
+
+
+def _error_payload(code, message):
+    """Build the structured business-error payload for an isError result."""
+    retryable, next_action = _ERROR_CONTRACT.get(
+        code, (False, "See the message and retry with corrected arguments."))
+    return {"code": code, "message": message,
+            "retryable": retryable, "next_action": next_action}
+
+
 def _text(value, field, max_len, required=True):
     if value is None:
         if required:
@@ -220,6 +469,16 @@ def _text(value, field, max_len, required=True):
     if len(value) > max_len:
         raise V5Error(f"{field} 不能超过 {max_len} 个字符")
     return value.strip() if required else value
+
+
+def _validate_idempotency_key(idempotency_key):
+    """Caller-supplied idempotency key (P0-2). Blank or over-long is
+    rejected; the caller passes None when it does not want idempotency."""
+    if not isinstance(idempotency_key, str) or not idempotency_key.strip() \
+            or len(idempotency_key) > 120:
+        raise V5Error("idempotency_key 格式无效", 400,
+                      "invalid_idempotency_key")
+    return idempotency_key.strip()
 
 
 def _opt_ref(value, field, pattern):
@@ -246,6 +505,7 @@ CREATE TABLE IF NOT EXISTS agents (
   id TEXT PRIMARY KEY, name TEXT NOT NULL,
   token_hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL,
   roles TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1,
+  tool_profile TEXT NOT NULL DEFAULT '',
   created_at REAL NOT NULL, last_seen REAL);
 CREATE TABLE IF NOT EXISTS agent_tokens (
   token_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, name TEXT NOT NULL,
@@ -254,10 +514,14 @@ CREATE TABLE IF NOT EXISTS agent_tokens (
   rotated_from TEXT);
 CREATE INDEX IF NOT EXISTS idx_agent_tokens_agent
   ON agent_tokens(agent_id, created_at);
+CREATE TABLE IF NOT EXISTS pairing_codes (
+  code_hash TEXT PRIMARY KEY, agent_id TEXT NOT NULL, name TEXT NOT NULL,
+  created_by TEXT NOT NULL, created_at REAL NOT NULL,
+  expires_at REAL NOT NULL, redeemed_at REAL, issued_token_id TEXT);
 CREATE TABLE IF NOT EXISTS tasks (
   task_id TEXT PRIMARY KEY, project_id TEXT NOT NULL,
   kind TEXT NOT NULL, parent_id TEXT,
-  assignee_id TEXT NOT NULL, assignee_name TEXT NOT NULL,
+  assignee_id TEXT, assignee_name TEXT,
   reviewer_id TEXT, reviewer_name TEXT,
   title TEXT NOT NULL, goal TEXT NOT NULL, state TEXT NOT NULL,
   round INTEGER NOT NULL DEFAULT 1, max_rounds INTEGER NOT NULL DEFAULT 3,
@@ -274,7 +538,13 @@ CREATE TABLE IF NOT EXISTS tasks (
   attempt INTEGER NOT NULL DEFAULT 0, attempt_id TEXT,
   bound_generation INTEGER,
   generation_nonce TEXT,
+  last_nonce_activity_at REAL,
+  last_nonce_rotation_at REAL,
+  nonce_epoch INTEGER NOT NULL DEFAULT 0,
   cancel_pending INTEGER NOT NULL DEFAULT 0,
+  seat_pool_id TEXT, seat_pool_member_id TEXT,
+  seat_pool_task_type TEXT,
+  seat_pool_quota_charged REAL NOT NULL DEFAULT 0,
   created_at REAL NOT NULL, updated_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS task_events (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -379,10 +649,33 @@ CREATE TABLE IF NOT EXISTS seat_session_presence (
   agent_id TEXT PRIMARY KEY,
   last_action_at REAL NOT NULL,
   tool_name TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS memory_entries (
+  memory_id TEXT PRIMARY KEY,
+  scope_type TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  channel_id TEXT,
+  task_id TEXT,
+  task_round INTEGER,
+  author_id TEXT NOT NULL,
+  author_name TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  body_json TEXT NOT NULL,
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'active',
+  supersedes_id TEXT,
+  superseded_by TEXT,
+  invalidated_by TEXT,
+  invalidated_at REAL,
+  invalidation_reason TEXT,
+  created_at REAL NOT NULL,
+  updated_at REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_tasks_state ON tasks(state, created_at);
 CREATE INDEX IF NOT EXISTS idx_tasks_assignee ON tasks(assignee_id, state);
 CREATE INDEX IF NOT EXISTS idx_messages_channel ON messages(channel_id, created_at, id);
 CREATE INDEX IF NOT EXISTS idx_events_task ON task_events(task_id, seq);
+CREATE INDEX IF NOT EXISTS idx_memory_task ON memory_entries(task_id, scope_type, status, created_at);
+CREATE INDEX IF NOT EXISTS idx_memory_project ON memory_entries(project_id, scope_type, status, created_at);
+CREATE INDEX IF NOT EXISTS idx_memory_author ON memory_entries(author_id, scope_type, project_id, status, created_at);
 """
 
 
@@ -556,25 +849,63 @@ def _check_close_fence(row, expected_version, expected_commit_sha):
             409, "stale_commit")
 
 
-def supervision_stall_flags(now, claimed_at, last_progress_at, lease_until):
+def supervision_latest_at(now, *stamps):
+    """Latest activity stamp that is not after the snapshot clock.
+
+    A stamp later than ``now`` is ignored. Tests freeze ``now`` in the
+    past while wall-clock seat last-seen keeps moving; production clocks
+    stay aligned, so a genuine presence still counts.
+    """
+    latest = None
+    for stamp in stamps:
+        if stamp is None or stamp > now:
+            continue
+        if latest is None or stamp > latest:
+            latest = stamp
+    return latest
+
+
+def supervision_presence_last_seen(now, agent_last_seen, session_last_action,
+                                   instance_last_seens):
+    """席位在场 last-seen: seat row, session presence, or an instance."""
+    stamps = [agent_last_seen, session_last_action]
+    if instance_last_seens:
+        stamps.extend(instance_last_seens)
+    return supervision_latest_at(now, *stamps)
+
+
+def supervision_stall_flags(now, claimed_at, last_progress_at, lease_until,
+                            hand_activity_at=None, presence_last_seen=None):
     """Fact-only stall marks for one claimed task. No table access.
 
-    Clock is the latest progress event. With none, it starts at claimed_at.
-    stalled is strictly later than 900s. lease_expiring is strictly under
-    600s of lease remaining. A missing lease is not expiring.
+    ``seconds_since_progress`` stays the progress clock (claim time when
+    no progress event exists). The stall warning uses a wider activity
+    clock: the latest of claim time, progress, Hand turn activity, and
+    seat presence last-seen. stalled is strictly later than 900s.
+    Holding the claim is executing even when stalled; this function does
+    not clear that. lease_expiring is strictly under 600s of lease
+    remaining. A missing lease is not expiring.
     """
-    anchor = last_progress_at if last_progress_at is not None else claimed_at
-    if anchor is None:
+    progress_anchor = last_progress_at if last_progress_at is not None else claimed_at
+    if progress_anchor is None or progress_anchor > now:
         seconds = None
+    else:
+        seconds = now - progress_anchor
+    last_activity_at = supervision_latest_at(
+        now, claimed_at, last_progress_at, hand_activity_at, presence_last_seen)
+    if last_activity_at is None:
+        since_activity = None
         stalled = False
     else:
-        seconds = now - anchor
-        stalled = seconds > SUPERVISION_STALL_SECONDS
+        since_activity = now - last_activity_at
+        stalled = since_activity > SUPERVISION_STALL_SECONDS
     if lease_until is None:
         lease_expiring = False
     else:
         lease_expiring = (lease_until - now) < SUPERVISION_LEASE_EXPIRING_SECONDS
     return {"stalled": stalled, "seconds_since_progress": seconds,
+            "seconds_since_activity": since_activity,
+            "last_activity_at": last_activity_at,
             "lease_expiring": lease_expiring}
 
 
@@ -584,8 +915,12 @@ class Store:
     def __init__(self, db_path, lease_seconds=LEASE_SECONDS):
         self.db_path = db_path
         self.lease_seconds = lease_seconds
+        self._flow = None  # TaskFlow, built below once the schema exists
+        self._flow_propagating = False
         self._lock = threading.RLock()
         self._txn_depth = 0
+        self._pending_nonce_audit = None
+        self._pending_claim_audit = None
         # Optional auto-wake outbox for wake-engine-registered webhook
         # seats. None on existing call sites: App-seat dispatch rows in
         # app_seat_dispatches keep their unchanged behavior. Attached by
@@ -601,12 +936,13 @@ class Store:
         self._conn.execute("PRAGMA foreign_keys=ON")
         with self._lock:
             self._conn.executescript(_SCHEMA)
+            self._conn.executescript(device_turn_report.SCHEMA)
             self._conn.commit()
             # The coordinated-dispatch outbox is defined by the seats
-            # layer (v5_seats.py); the Store ensures it too, so a
+            # layer (seats.py); the Store ensures it too, so a
             # coordinated create can never silently lose its outbox
             # row on a Store that has not built a SeatRegistry yet.
-            # Identical IF NOT EXISTS definition as in v5_seats.
+            # Identical IF NOT EXISTS definition as in seats.
             self._conn.executescript(
                 "CREATE TABLE IF NOT EXISTS app_seat_dispatches ("
                 " task_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL,"
@@ -616,6 +952,67 @@ class Store:
                 " attempts INTEGER NOT NULL DEFAULT 0);"
                 "CREATE INDEX IF NOT EXISTS idx_app_seat_dispatches_agent"
                 " ON app_seat_dispatches(agent_id, status, created_at);")
+            # Dependency DAG + recovery ledger (taskflow.py): its
+            # tables live in the same database so dependency edges,
+            # ledger rows and task state writes commit together.
+            self._flow = TaskFlow(self)
+            seat_pool.ensure_schema(self)
+            # P0-2: idempotency-key tables for the write interfaces
+            # that can duplicate on retry. Same shape as
+            # task_idempotency: the key is claimed inside the write
+            # transaction, bound to a content hash; same key + same
+            # content returns the original result, same key +
+            # different content is a 409 conflict.
+            self._conn.executescript(
+                "CREATE TABLE IF NOT EXISTS message_idempotency ("
+                " agent_id TEXT NOT NULL, channel_id TEXT NOT NULL,"
+                " idempotency_key TEXT NOT NULL, message_id TEXT NOT NULL,"
+                " content_hash TEXT NOT NULL, created_at REAL NOT NULL,"
+                " PRIMARY KEY (agent_id, channel_id, idempotency_key));"
+                "CREATE TABLE IF NOT EXISTS memory_idempotency ("
+                " agent_id TEXT NOT NULL, scope_type TEXT NOT NULL,"
+                " idempotency_key TEXT NOT NULL, memory_id TEXT NOT NULL,"
+                " content_hash TEXT NOT NULL, created_at REAL NOT NULL,"
+                " PRIMARY KEY (agent_id, scope_type, idempotency_key));"
+                "CREATE TABLE IF NOT EXISTS github_pr_idempotency ("
+                " agent_id TEXT NOT NULL, idempotency_key TEXT NOT NULL,"
+                " repo TEXT NOT NULL, head TEXT NOT NULL,"
+                " base TEXT NOT NULL, title TEXT NOT NULL,"
+                " body_hash TEXT NOT NULL DEFAULT '',"
+                " pr_number INTEGER NOT NULL, url TEXT NOT NULL,"
+                " state TEXT NOT NULL DEFAULT 'done',"
+                " created_at REAL NOT NULL,"
+                " PRIMARY KEY (agent_id, idempotency_key));")
+            # P0-2 r2: the PR idempotency record now binds the body
+            # too (same key + same title/head/base but a different
+            # body is a conflict, not a replay). Databases created
+            # by round 1 lack the column; old rows carry an empty
+            # hash and fail closed against any new body.
+            # P2: static Worker tool profiles. Existing seats keep the
+            # full catalog ('' = worker_full) until an operator assigns
+            # a slimmer profile; the migration must not narrow anyone.
+            agent_cols = [r[1] for r in self._conn.execute(
+                "PRAGMA table_info(agents)").fetchall()]
+            if "tool_profile" not in agent_cols:
+                self._conn.execute(
+                    "ALTER TABLE agents ADD COLUMN tool_profile"
+                    " TEXT NOT NULL DEFAULT ''")
+            pr_cols = [r[1] for r in self._conn.execute(
+                "PRAGMA table_info(github_pr_idempotency)").fetchall()]
+            if "body_hash" not in pr_cols:
+                self._conn.execute(
+                    "ALTER TABLE github_pr_idempotency"
+                    " ADD COLUMN body_hash TEXT NOT NULL DEFAULT ''")
+            # P0-2 r3: the PR idempotency row is now a reservation
+            # with a state ('pending' while the GitHub POST is in
+            # flight, 'done' once the PR is recorded). Databases from
+            # round 2 lack the column; old rows are all completed, so
+            # they default to 'done'. A pending row carries placeholder
+            # pr_number=0 / url='' — only meaningful when done.
+            if "state" not in pr_cols:
+                self._conn.execute(
+                    "ALTER TABLE github_pr_idempotency"
+                    " ADD COLUMN state TEXT NOT NULL DEFAULT 'done'")
             # v1.2.0 (A2A): record who sent a task in, so message/send's
             # caller can read its own task back. Old rows stay NULL.
             cols = [r[1] for r in self._conn.execute(
@@ -689,6 +1086,96 @@ class Store:
                 self._conn.execute(
                     "ALTER TABLE tasks ADD COLUMN generation_nonce TEXT")
                 self._conn.commit()
+            # Same-seat rotation clocks (task 1f10be4c). NULL activity
+            # is not backfilled: the rotation gate falls back to the
+            # latest progress/submitted/released event, then the claim
+            # event. nonce_epoch stays 0 until a rotation actually happens.
+            if "last_nonce_activity_at" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN last_nonce_activity_at REAL")
+                self._conn.commit()
+            if "last_nonce_rotation_at" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN last_nonce_rotation_at REAL")
+                self._conn.commit()
+            if "nonce_epoch" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN nonce_epoch"
+                    " INTEGER NOT NULL DEFAULT 0")
+                self._conn.commit()
+            # Public task pool (Funk ruling 2026-12-06, task c616dda3):
+            # a task may exist with NO assignee (assignee_id NULL) -
+            # it sits in the public pool until a seat claims it. The
+            # original schema declared assignee_id / assignee_name
+            # NOT NULL, and SQLite cannot relax a NOT NULL in place,
+            # so an existing database is migrated by rebuilding the
+            # tasks table from its live column definitions with only
+            # those two columns relaxed. Column order, types, defaults
+            # and the primary key are preserved verbatim; indexes are
+            # captured before the swap and recreated after it. No
+            # foreign keys reference tasks anywhere in the schema, so
+            # the swap cannot orphan a child table.
+            tinfo = self._conn.execute(
+                "PRAGMA table_info(tasks)").fetchall()
+            notnull = {r[1]: r[3] for r in tinfo}
+            if notnull.get("assignee_id") or notnull.get("assignee_name"):
+                index_sql = [r[0] for r in self._conn.execute(
+                    "SELECT sql FROM sqlite_master WHERE type='index'"
+                    " AND tbl_name='tasks' AND sql IS NOT NULL").fetchall()]
+                colnames = [r[1] for r in tinfo]
+                defs = []
+                for r in tinfo:
+                    name, ctype, nn, dflt, pk = r[1], r[2], r[3], r[4], r[5]
+                    if name in ("assignee_id", "assignee_name"):
+                        nn = 0
+                    d = f'"{name}" {ctype or "TEXT"}'
+                    if pk:
+                        d += " PRIMARY KEY"
+                    if nn:
+                        d += " NOT NULL"
+                    if dflt is not None:
+                        d += f" DEFAULT {dflt}"
+                    defs.append(d)
+                collist = ", ".join(f'"{c}"' for c in colnames)
+                self._conn.execute(
+                    "CREATE TABLE tasks__pool_rebuild ("
+                    + ", ".join(defs) + ")")
+                self._conn.execute(
+                    f"INSERT INTO tasks__pool_rebuild ({collist})"
+                    f" SELECT {collist} FROM tasks")
+                self._conn.execute("DROP TABLE tasks")
+                self._conn.execute(
+                    "ALTER TABLE tasks__pool_rebuild RENAME TO tasks")
+                for sql in index_sql:
+                    self._conn.execute(sql)
+                self._conn.commit()
+            # Public task pool r3 (ChatGPT r2 review, c616dda3):
+            # record whether a task was claimed out of the public
+            # pool, so the rework gate can tell a pool-origin task
+            # (pool scope re-verified on rework) from a designated
+            # one (the coordinator's designation stands, no pool
+            # scope re-check). Old rows stay 0: they were never
+            # pool-claimed - the pool did not exist before r1, and
+            # every pre-r3 claim was a designated one.
+            task_cols = [r[1] for r in self._conn.execute(
+                "PRAGMA table_info(tasks)").fetchall()]
+            if "pool_claimed" not in task_cols:
+                self._conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN pool_claimed"
+                    " INTEGER NOT NULL DEFAULT 0")
+                self._conn.commit()
+            # Seat-pool dispatch binding (seat-pool phase 2). These
+            # columns record which pool group/member a task was routed
+            # to; the public pool_claimed marker above is unrelated.
+            for pool_col in ("seat_pool_id", "seat_pool_member_id",
+                             "seat_pool_task_type", "seat_pool_quota_charged"):
+                if pool_col not in task_cols:
+                    self._conn.execute(
+                        f"ALTER TABLE tasks ADD COLUMN {pool_col}"
+                        + (" REAL NOT NULL DEFAULT 0"
+                           if pool_col == "seat_pool_quota_charged"
+                           else " TEXT"))
+                    self._conn.commit()
             # Event-level actor/generation binding (release task
             # 02548fcc): who acted, under which execution epoch. Old
             # events keep NULL in both columns (pre-contract) and are
@@ -894,20 +1381,41 @@ class Store:
 
     def get_agent(self, agent_id):
         row = self._conn.execute(
-            "SELECT id, name, scopes, roles, enabled, created_at, last_seen"
-            " FROM agents WHERE id=?", (agent_id,)).fetchone()
+            "SELECT id, name, scopes, roles, enabled, tool_profile,"
+            " created_at, last_seen FROM agents WHERE id=?", (agent_id,)).fetchone()
         return dict(row) if row else None
 
     def list_agents(self):
         rows = self._conn.execute(
-            "SELECT id, name, scopes, roles, enabled, created_at, last_seen"
-            " FROM agents ORDER BY created_at").fetchall()
+            "SELECT id, name, scopes, roles, enabled, tool_profile,"
+            " created_at, last_seen FROM agents ORDER BY created_at").fetchall()
         return [dict(r) for r in rows]
 
     def set_agent_enabled(self, agent_id, enabled):
         with self._lock:
             cur = self._conn.execute(
                 "UPDATE agents SET enabled=? WHERE id=?", (1 if enabled else 0, agent_id))
+            self._conn.commit()
+            if cur.rowcount == 0:
+                raise V5Error(f"agent {agent_id} 不存在", 404)
+        return self.get_agent(agent_id)
+
+    def set_agent_tool_profile(self, agent_id, profile):
+        """Assign a static Worker tool profile ('' restores full).
+
+        Validation lives here so every admin path (CLI today, App
+        later) rejects a typo instead of silently storing a profile
+        name the catalog resolver would fall back from.
+        """
+        profile = (profile or "").strip()
+        if profile and profile not in _WORKER_PROFILES:
+            raise V5Error(
+                "tool_profile 只能是 " + " / ".join(sorted(_WORKER_PROFILES))
+                + " 或空（全量）", 400, "invalid_tool_profile")
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE agents SET tool_profile=? WHERE id=?",
+                (profile, agent_id))
             self._conn.commit()
             if cur.rowcount == 0:
                 raise V5Error(f"agent {agent_id} 不存在", 404)
@@ -1008,6 +1516,85 @@ class Store:
                     (replacement_hash, item["agent_id"]))
             self._conn.commit()
             return True
+
+    def create_pairing_code(self, agent_id, name, created_by, ttl_seconds):
+        """Issue a one-time pairing code for an existing, enabled Agent.
+
+        Only the SHA-256 hash of the code is stored; the plaintext code
+        is returned exactly once (here) and never logged. Redeeming the
+        code (redeem_pairing_code) mints the real Agent token through
+        create_agent_token, so the pairing code itself is never a
+        credential for anything else."""
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 100:
+            raise V5Error("令牌名称无效")
+        try:
+            ttl = int(ttl_seconds)
+        except (TypeError, ValueError):
+            raise V5Error("ttl_seconds 无效")
+        code = PAIRING_PREFIX + secrets.token_urlsafe(32)
+        now = _now()
+        with self._lock:
+            agent = self._conn.execute(
+                "SELECT enabled FROM agents WHERE id=?", (agent_id,)).fetchone()
+            if not agent or not agent["enabled"]:
+                raise V5Error("Agent 不存在或已停用", 404)
+            self._conn.execute(
+                "INSERT INTO pairing_codes"
+                " (code_hash, agent_id, name, created_by, created_at,"
+                " expires_at, redeemed_at, issued_token_id)"
+                " VALUES (?,?,?,?,?,?,NULL,NULL)",
+                (_hash_token(code), agent_id, name.strip(), created_by,
+                 now, now + ttl))
+            self._conn.commit()
+        record = {"agent_id": agent_id, "name": name.strip(),
+                  "created_by": created_by, "created_at": now,
+                  "expires_at": now + ttl, "redeemed_at": None,
+                  "issued_token_id": None}
+        return code, record
+
+    def redeem_pairing_code(self, code):
+        """Redeem a pairing code exactly once for a real Agent token.
+
+        The code row is claimed atomically (redeemed_at placeholder)
+        before the token is minted, so two concurrent redeems of the
+        same code can never both succeed."""
+        if not isinstance(code, str) or not code.strip():
+            raise V5Error("配对码无效或已被使用", 404, "pairing_code_invalid")
+        code_hash = _hash_token(code.strip())
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT agent_id, name, expires_at, redeemed_at"
+                " FROM pairing_codes WHERE code_hash=?",
+                (code_hash,)).fetchone()
+            if row is None or row["redeemed_at"] is not None:
+                raise V5Error("配对码无效或已被使用", 404,
+                              "pairing_code_invalid")
+            now = _now()
+            if row["expires_at"] <= now:
+                raise V5Error("配对码已过期，请重新生成", 410,
+                              "pairing_code_expired")
+            cur = self._conn.execute(
+                "UPDATE pairing_codes SET redeemed_at=?"
+                " WHERE code_hash=? AND redeemed_at IS NULL",
+                (now, code_hash))
+            if cur.rowcount != 1:
+                self._conn.commit()
+                raise V5Error("配对码无效或已被使用", 404,
+                              "pairing_code_invalid")
+            self._conn.commit()
+            agent_id = row["agent_id"]
+            token_name = row["name"]
+        token = TOKEN_PREFIX + secrets.token_urlsafe(32)
+        record = self.create_agent_token(agent_id, token_name, token)
+        with self._lock:
+            self._conn.execute(
+                "UPDATE pairing_codes SET issued_token_id=?"
+                " WHERE code_hash=?",
+                (record["token_id"], code_hash))
+            self._conn.commit()
+        return {"token": token, "token_id": record["token_id"],
+                "agent_id": agent_id, "name": token_name,
+                "hint": record.get("token_hint", "")}
 
     def get_agent_token(self, token_id):
         with self._lock:
@@ -1138,7 +1725,8 @@ class Store:
                         or not audience or oauth["resource"] != audience):
                     raise V5Error("令牌无效或已失效", 401, "invalid_token")
                 row = self._conn.execute(
-                    "SELECT id, name, scopes, roles, enabled FROM agents WHERE id=?",
+                    "SELECT id, name, scopes, roles, enabled, tool_profile"
+                    " FROM agents WHERE id=?",
                     (oauth["agent_id"],)).fetchone()
                 if not row or not row["enabled"]:
                     raise V5Error("令牌无效或已失效", 401, "invalid_token")
@@ -1162,7 +1750,8 @@ class Store:
                 if managed["revoked_at"] is not None:
                     raise V5Error("令牌无效或已失效", 401, "invalid_token")
                 row = self._conn.execute(
-                    "SELECT id, name, scopes, roles, enabled FROM agents WHERE id=?",
+                    "SELECT id, name, scopes, roles, enabled, tool_profile"
+                    " FROM agents WHERE id=?",
                     (managed["agent_id"],)).fetchone()
                 if not row or not row["enabled"]:
                     raise V5Error("令牌无效或已失效", 401, "invalid_token")
@@ -1176,7 +1765,8 @@ class Store:
                 self._conn.commit()
                 return agent, managed["token_id"]
         row = self._conn.execute(
-            "SELECT id, name, token_hash, scopes, roles, enabled FROM agents").fetchall()
+            "SELECT id, name, token_hash, scopes, roles, enabled, tool_profile"
+            " FROM agents").fetchall()
         for r in row:
             if hmac.compare_digest(r["token_hash"], digest):
                 if not r["enabled"]:
@@ -1226,25 +1816,60 @@ class Store:
             " VALUES (?,?,?,?,?,?,?)",
             (task_id, _now(), who, kind, text, actor_id, generation))
 
-    def _update(self, task_id, **fields):
+    def _update(self, task_id, expected_version=None, **fields):
         fields["updated_at"] = _now()
-        fields["version"] = self._conn.execute(
-            "SELECT version FROM tasks WHERE task_id=?", (task_id,)).fetchone()["version"] + 1
-        assignments = ", ".join(f"{k}=?" for k in fields)
-        self._conn.execute(
-            f"UPDATE tasks SET {assignments} WHERE task_id=?",
-            (*fields.values(), task_id))
+        if expected_version is None:
+            fields["version"] = self._conn.execute(
+                "SELECT version FROM tasks WHERE task_id=?", (task_id,)).fetchone()["version"] + 1
+            assignments = ", ".join(f"{k}=?" for k in fields)
+            self._conn.execute(
+                f"UPDATE tasks SET {assignments} WHERE task_id=?",
+                (*fields.values(), task_id))
+        else:
+            if isinstance(expected_version, bool) or not isinstance(expected_version, int):
+                raise V5Error("expected_version 必须是整数")
+            fields["version"] = expected_version + 1
+            assignments = ", ".join(f"{k}=?" for k in fields)
+            cur = self._conn.execute(
+                f"UPDATE tasks SET {assignments} WHERE task_id=? AND version=?",
+                (*fields.values(), task_id, expected_version))
+            if cur.rowcount != 1:
+                raise V5Error(
+                    "版本已变：这次写入没有落上，任务保持原样。请重新读取后再试。",
+                    409, "stale_version")
+        # DAG wiring (taskflow.py): every task state transition in the
+        # platform passes through this one method, so a terminal
+        # transition here re-evaluates dependents (unblock / cascade
+        # cancel) in the same transaction. The hook runs for both the
+        # unversioned path (direct _update callers, e.g. tests and
+        # internal transitions) and the version-checked path. A failed
+        # version check above raises before reaching here, so no hook
+        # fires on a write that did not land. Flow-driven transitions
+        # suppress the hook via _flow_propagating; the flow layer
+        # drives its own cascade explicitly. Tasks without dependency
+        # rows cost one indexed lookup and nothing else changes.
+        if fields.get("state") in ("done", "approved", "cancelled"):
+            flow = getattr(self, "_flow", None)
+            if flow is not None and not getattr(self, "_flow_propagating", False):
+                self._flow_propagating = True
+                try:
+                    flow.on_terminal(task_id, fields["state"])
+                finally:
+                    self._flow_propagating = False
 
     def _check_fencing(self, task, expected_version, attempt_id, action):
-        """Optimistic lock + idempotency. Returns a stored result if this
-        attempt was already applied, else None. Raises on stale version."""
-        if expected_version is not None:
-            if not isinstance(expected_version, int) or isinstance(expected_version, bool):
-                raise V5Error("expected_version 必须是整数")
-            if expected_version != task["version"]:
-                raise V5Error(
-                    f"版本已变（当前 v{task['version']}，你给的是 v{expected_version}）："
-                    "请重新读取任务后再试", 409, "stale_version")
+        """Optimistic lock + idempotency.
+
+        A stored attempt is returned before the version compare. The
+        first success already moved the version, so a replay that still
+        carries that old expected_version gets the stored result, not
+        stale_version. This helper does not look at the nonce.
+        Nonce-bearing writes must not call it before BEGIN IMMEDIATE:
+        a stale version would surface as stale_version and skip the
+        in-transaction nonce_rotated audit. Those writes use
+        _authorize_fenced_write (stored attempt, then nonce, then
+        version) on the row re-read inside the write transaction.
+        """
         if attempt_id:
             if not isinstance(attempt_id, str) or len(attempt_id) > 120:
                 raise V5Error("attempt_id 格式无效")
@@ -1253,6 +1878,13 @@ class Store:
                 (task["task_id"], action, attempt_id)).fetchone()
             if row is not None:
                 return json.loads(row["result"])
+        if expected_version is not None:
+            if not isinstance(expected_version, int) or isinstance(expected_version, bool):
+                raise V5Error("expected_version 必须是整数")
+            if expected_version != task["version"]:
+                raise V5Error(
+                    f"版本已变（当前 v{task['version']}，你给的是 v{expected_version}）："
+                    "请重新读取任务后再试", 409, "stale_version")
         return None
 
     def _record_attempt(self, task_id, action, attempt_id, result):
@@ -1299,10 +1931,198 @@ class Store:
                 409, "execution_nonce_required")
         if not isinstance(stored, str) or len(stored) != len(execution_nonce) \
                 or not hmac.compare_digest(stored, execution_nonce):
+            if int(task.get("nonce_epoch") or 0) >= 1:
+                raise V5Error(
+                    "凭证已轮换（nonce_rotated）：这次用的是轮换前的旧凭证，"
+                    "已拒绝，没有改任务，也不会返回新凭证。停手对账。",
+                    409, "nonce_rotated")
             raise V5Error(
                 "执行代次凭证冲突：与本次领取或返工响应不一致，已拒绝，"
                 "没有改任务。停手对账，禁止刷新代次后重放旧产物。",
                 409, "execution_nonce_conflict")
+
+    def _stored_attempt(self, task_id, action, attempt_id):
+        if not attempt_id:
+            return None
+        if not isinstance(attempt_id, str) or len(attempt_id) > 120:
+            raise V5Error("attempt_id 格式无效")
+        row = self._conn.execute(
+            "SELECT result FROM idempotency WHERE task_id=? AND action=? AND attempt_id=?",
+            (task_id, action, attempt_id)).fetchone()
+        if row is None:
+            return None
+        return json.loads(row["result"])
+
+    def _audit_nonce_rotated(self, task_id, agent_id, agent_name, action, generation):
+        """Record a nonce_rotated rejection. The new nonce is not included."""
+        with self._lock:
+            self._event(
+                task_id, agent_name or "平台", "nonce_rotated_rejected",
+                f"{action} 使用了已轮换的旧凭证（nonce_rotated），已拒绝。"
+                "没有改任务，也没有返回新凭证。",
+                actor_id=agent_id, generation=generation)
+            self._conn.commit()
+
+    def _audit_claim_refused(self, task_id, agent_id, agent_name, kind, text):
+        """Record a claim refusal that platform policy requires in the
+        audit trail (public-pool fences, one-active-task rule). The
+        refusal itself rolls back with the claim transaction, so the
+        record is deferred and written here, after the rollback -
+        the same pattern as the nonce_rotated audit."""
+        with self._lock:
+            self._event(task_id, agent_name or "平台", kind, text,
+                        actor_id=agent_id)
+            self._conn.commit()
+
+    def _check_one_active(self, agent_id, agent_name, task_id,
+                          what="领取"):
+        """Gate A, one active task per seat (Funk '多路' principle
+        2026-12-06, task c616dda3 r2; wake fix 75153627 ports only
+        this gate): the seat must not already hold another claimed,
+        unfinished task. Raises agent_busy and stages the audit
+        record (written after the rollback by _end_atomic). The task
+        being entered never counts against itself. This is the
+        execution-layer check for Manus concurrency 1: the wake slot
+        is delivery-only, and two pending wakes for one seat are
+        resolved here, at claim time, not in the slot lock."""
+        held = self._conn.execute(
+            "SELECT task_id, title FROM tasks WHERE state=?"
+            " AND claimed_by_id=? AND task_id<>? LIMIT 1",
+            (CLAIMED, agent_id, task_id)).fetchone()
+        if held is not None:
+            self._pending_claim_audit = {
+                "task_id": task_id, "agent_id": agent_id,
+                "agent_name": agent_name, "kind": "claim_refused_busy",
+                "text": f"{agent_name}{what}被拒：手头已有在办单"
+                        f"《{held['title']}》，一席同时只能持一单，"
+                        "先提交结清或用 release_task 释放后再领新单"}
+            raise V5Error(
+                f"你手头已有在办单《{held['title']}》：一席同时只能持一单，"
+                "先提交结清或用 release_task 释放后再领新单",
+                409, "agent_busy")
+
+    def _resolve_claimed_wake(self, task_id, agent_id):
+        """Best-effort: a claim proves the wake served; stop resends.
+
+        Called after a fresh claim commits. Drains the claim-resolution
+        intents recorded in v5.db (see claim_task, G2 intent-first):
+        the just-recorded intent plus any orphaned by an earlier crash
+        between claim commit and engine resolve. Each drained intent
+        calls the engine's resolve_claimed_task and is deleted on
+        success; failures stay for the next drain. Never raises: a
+        wake-engine failure must not break a claim that already
+        committed. No outbox attached is a silent no-op.
+        """
+        outbox = getattr(self, "wake_outbox", None)
+        if outbox is None:
+            return
+        try:
+            outbox.deliver_claim_resolutions()
+        except Exception:
+            _log.exception("deliver claim resolutions failed for %s", task_id)
+
+    def _fence_execution(self, task, execution_generation, execution_nonce,
+                         agent_id, agent_name, action):
+        """Nonce fence plus the nonce_rotated audit.
+
+        Inside an open write transaction the audit is deferred until
+        that transaction rolls back, so the rejection record survives
+        without keeping the rejected mutation.
+        """
+        try:
+            self._require_execution_generation(
+                task, execution_generation, execution_nonce)
+        except V5Error as exc:
+            if exc.code != "nonce_rotated":
+                raise
+            payload = {
+                "task_id": task["task_id"],
+                "agent_id": agent_id,
+                "agent_name": agent_name,
+                "action": action,
+                "generation": int(task.get("attempt") or 0),
+            }
+            if not agent_name:
+                agent = self.get_agent(agent_id) if agent_id else None
+                payload["agent_name"] = (agent or {}).get("name") or agent_id or "平台"
+            if self._txn_depth:
+                self._pending_nonce_audit = payload
+                raise
+            self._audit_nonce_rotated(**payload)
+            raise
+
+    def _nonce_activity_anchor(self, row):
+        """Last report/submit/release that proved the nonce, else claim time.
+
+        Heartbeats are not activity. A NULL column is not treated as
+        'silent forever': that would rotate a live holder the moment
+        this column ships.
+        """
+        raw = row.get("last_nonce_activity_at")
+        if raw is not None:
+            return float(raw)
+        ev = self._conn.execute(
+            "SELECT MAX(at) AS at FROM task_events WHERE task_id=?"
+            " AND kind IN ('progress','submitted','released')",
+            (row["task_id"],)).fetchone()
+        if ev is not None and ev["at"] is not None:
+            return float(ev["at"])
+        ev = self._conn.execute(
+            "SELECT MAX(at) AS at FROM task_events WHERE task_id=?"
+            " AND kind IN ('claimed','rework_started')",
+            (row["task_id"],)).fetchone()
+        if ev is not None and ev["at"] is not None:
+            return float(ev["at"])
+        return float(row["created_at"])
+
+    def _rotation_block(self, row, now):
+        anchor = self._nonce_activity_anchor(row)
+        if now - anchor < NONCE_SILENT_SECONDS:
+            return "rotation_silent_period"
+        rotated = row.get("last_nonce_rotation_at")
+        if rotated is not None and now - float(rotated) < NONCE_ROTATION_INTERVAL:
+            return "rotation_rate_limited"
+        return None
+
+    def _rotate_or_refuse(self, row, agent_id, agent_name):
+        """Rotate this claimed epoch, or refuse without touching the lease.
+
+        Caller holds the write transaction and has re-read `row`.
+        Generation, attempt_id and bound_generation stay put.
+        """
+        now = _now()
+        block = self._rotation_block(row, now)
+        if block == "rotation_silent_period":
+            raise V5Error(
+                "静默期未满（rotation_silent_period）：最近一次带凭证的"
+                "汇报、提交或释放距今不足 15 分钟。同席重领不轮换凭证，"
+                "也不续租。持有原凭证请用 report_progress 或 heartbeat 续租。",
+                409, "rotation_silent_period")
+        if block == "rotation_rate_limited":
+            raise V5Error(
+                "轮换限频（rotation_rate_limited）：本任务 30 分钟内已经"
+                "轮换过一次。此次不轮换、不续租。",
+                409, "rotation_rate_limited")
+        if block:
+            raise V5Error("同席轮换被拒绝", 409, block)
+        nonce = secrets.token_hex(16)
+        epoch = int(row.get("nonce_epoch") or 0) + 1
+        self._update(
+            row["task_id"], expected_version=row["version"],
+            generation_nonce=nonce, nonce_epoch=epoch,
+            last_nonce_rotation_at=now, last_nonce_activity_at=now,
+            lease_until=now + self.lease_seconds)
+        self._event(
+            row["task_id"], agent_name, "claim_nonce_rotated",
+            f"{agent_name} 同席轮换了领取凭证（代次不变，旧凭证立即失效）",
+            actor_id=agent_id, generation=int(row["attempt"] or 0))
+        task = self._row(row["task_id"])
+        return {"task": agent_view(task, self),
+                "lease_seconds": self.lease_seconds,
+                "execution_generation": int(task["attempt"] or 0),
+                "execution_nonce": task["generation_nonce"],
+                "nonce_rotated": True,
+                "nonce_epoch": epoch}
 
     def _require_grant(self, task, what):
         if not self.creator_grant_active(task):
@@ -1376,8 +2196,9 @@ class Store:
                                     commit=work["commit_sha"], pr_url=work["pr_url"])
                     self._event(work["task_id"], "平台", "pack_skipped", "没有在线的递代码 Agent，直接交给审查")
                 else:
-                    self._update(work["task_id"], state=NEEDS_DECISION, decision_reason="no_pack_agent")
-                    self._event(work["task_id"], "平台", "pack_skipped", "没有在线的递代码 Agent，转为需要你决定")
+                    self._open_review(work, summary=work["summary"], branch=work["branch"],
+                                    commit=work["commit_sha"], pr_url=work["pr_url"])
+                    self._event(work["task_id"], "平台", "pack_skipped", "没有在线的递代码 Agent：已进入公开审查池，等待 coordinator 席位领取审查")
             self._conn.commit()
 
     # -- transaction plumbing (round-3: real SQLite atomicity) --
@@ -1404,29 +2225,134 @@ class Store:
             raise
 
     def _end_atomic(self, ok=True):
+        pending = None
+        pending_claim = None
         try:
             self._txn_depth -= 1
             if self._txn_depth == 0:
                 self._conn.execute("COMMIT" if ok else "ROLLBACK")
+                if not ok:
+                    pending = self._pending_nonce_audit
+                    pending_claim = self._pending_claim_audit
+                self._pending_nonce_audit = None
+                self._pending_claim_audit = None
         finally:
             self._lock.release()
+        if pending:
+            self._audit_nonce_rotated(**pending)
+        if pending_claim:
+            self._audit_claim_refused(**pending_claim)
 
     def attach_wake_outbox(self, wake_outbox):
         """Bind the webhook-seat auto-wake outbox.
 
         This collaborator is independent of the App-seat registry in
-        v5_seats: attaching or detaching it leaves app_seat_dispatches
+        seats: attaching or detaching it leaves app_seat_dispatches
         and the seat routing untouched.
         """
         self.wake_outbox = wake_outbox
+
+    @staticmethod
+    def _normalize_pool_binding(binding):
+        if binding is None:
+            return None
+        if not isinstance(binding, dict):
+            raise V5Error("号池绑定必须是对象", 400, "invalid_pool_binding")
+        pool_id = binding.get("pool_id")
+        member_id = binding.get("member_id")
+        task_type = binding.get("task_type") or "work"
+        if not isinstance(pool_id, str) or not pool_id.strip():
+            raise V5Error("号池组编号不能为空", 400, "invalid_pool_binding")
+        if not isinstance(member_id, str) or not member_id.strip():
+            raise V5Error("号池席位编号不能为空", 400, "invalid_pool_binding")
+        return {"pool_id": pool_id.strip(), "member_id": member_id.strip(),
+                "task_type": task_type}
+
+    def select_pool_seat(self, pool_label, task_type="work", min_quota=0):
+        """Select an eligible seat from a user-labeled seat pool."""
+        if not isinstance(pool_label, str) or not pool_label.strip():
+            raise V5Error("号池组标签不能为空", 400, "invalid_pool_label")
+        try:
+            result = seat_pool.dispatch_for_label(
+                self, pool_label.strip(), task_type, min_quota=min_quota)
+        except ValueError as exc:
+            raise V5Error(str(exc), 400, "invalid_pool_dispatch") from exc
+        if not result.get("selected"):
+            raise V5Error(result.get("reason", "号池暂无可用席位"),
+                          409, "seat_pool_unavailable")
+        return result
+
+    def join_seat_pool(self, pool_label, agent_id, alias="", provider="",
+                       capabilities="work,review", quota_limit=100, ordinal=0):
+        """App self-service join: labels only; no token or address input."""
+        try:
+            return seat_pool.join_group(
+                self, pool_label, agent_id, alias=alias, provider=provider,
+                capabilities=capabilities, ordinal=ordinal,
+                quota_limit=quota_limit)
+        except ValueError as exc:
+            raise V5Error(str(exc), 400, "invalid_seat_pool_member") from exc
+
+    def record_pool_outcome(self, task, success, used_units=1, error=None,
+                            cooldown_seconds=300):
+        """Write quota after completion/failure and return the next seat."""
+        member_id = task.get("seat_pool_member_id")
+        if not member_id:
+            return None
+        used_units = float(used_units)
+        task_type = task.get("seat_pool_task_type") or "work"
+        if success:
+            member = seat_pool.report_quota(self, member_id, used_units=used_units)
+            next_result = None
+        else:
+            member = seat_pool.fail_member(
+                self, member_id, error or "任务失败", used_units=used_units,
+                cooldown_seconds=cooldown_seconds)
+            next_result = seat_pool.next_seat_after(self, member, task_type)
+        charged = float(task.get("seat_pool_quota_charged") or 0) + used_units
+        self._conn.execute(
+            "UPDATE tasks SET seat_pool_quota_charged=?, updated_at=? WHERE task_id=?",
+            (charged, _now(), task["task_id"]))
+        return {"member": member, "next": next_result, "charged_quota": charged}
+
+    def reassign_pool_next(self, task, outcome):
+        """Move a failed pool task to the next eligible queued seat."""
+        if not outcome or not outcome.get("next") or not outcome["next"].get("selected"):
+            return None
+        member = outcome["next"]["member"]
+        group = outcome["next"]["group"]
+        now = _now()
+        self._conn.execute(
+            "UPDATE tasks SET assignee_id=?, assignee_name=?,"
+            " seat_pool_id=?, seat_pool_member_id=?, seat_pool_task_type=?,"
+            " claimed_by_id=NULL, claimed_by_name=NULL, lease_until=NULL,"
+            " state=?, decision_reason=?, updated_at=? WHERE task_id=?",
+            (member["agent_id"], member["alias"] or member["agent_id"],
+             group["pool_id"], member["member_id"],
+             task.get("seat_pool_task_type"), QUEUED, None, now,
+             task["task_id"]))
+        self._event(task["task_id"], member["alias"] or member["agent_id"],
+                    "pool_switched", f"号池切换到席位 {member['agent_id']}",
+                    actor_id=member["agent_id"])
+        return member
 
     def create_task(self, project_id, goal, assignee_id, assignee_name,
                     reviewer_id=None, reviewer_name=None, title=None,
                     created_by="owner", idempotency_key=None,
                     channel_id=None, source_message_id=None,
-                    dispatch_route=None, grant_id=None):
+                    dispatch_route=None, grant_id=None, depends_on=None,
+                    pool_binding=None):
         goal = _text(goal, "goal", MAX_GOAL_CHARS)
         project_id = _text(project_id, "project_id", 120)
+        # Dependency validation runs before any write: a bad
+        # depends_on rejects the create outright, so the retry loop
+        # below never carries a half-created task with edges missing.
+        pool_binding = self._normalize_pool_binding(pool_binding)
+        if depends_on:
+            try:
+                depends_on = self._flow.validate_dependencies(depends_on)
+            except TaskFlowError as exc:
+                raise V5Error(exc.message, exc.http_status, exc.code)
         title = (title.strip()[:100] if isinstance(title, str) and title.strip()
                  else goal.splitlines()[0][:100])
         # F6: a named source message must exist and belong to the named
@@ -1456,7 +2382,7 @@ class Store:
                  "assignee_id": assignee_id, "reviewer_id": reviewer_id,
                  "channel_id": channel_id,
                  "source_message_id": source_message_id,
-                 "created_by": created_by},
+                 "created_by": created_by, "pool_binding": pool_binding},
                 sort_keys=True).encode("utf-8")).hexdigest()
         task_id = _new_id()
         now = _now()
@@ -1507,31 +2433,75 @@ class Store:
                         "INSERT INTO tasks (task_id, project_id, kind, parent_id, assignee_id,"
                         " assignee_name, reviewer_id, reviewer_name, title, goal, state,"
                         " round, max_rounds, created_at, updated_at, created_by,"
-                        " channel_id, source_message_id, dispatch_route, grant_id)"
-                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        " channel_id, source_message_id, dispatch_route, grant_id,"
+                        " seat_pool_id, seat_pool_member_id, seat_pool_task_type,"
+                        " seat_pool_quota_charged)"
+                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (task_id, project_id, "work", None, assignee_id, assignee_name,
                          reviewer_id, reviewer_name, title, goal, QUEUED, 1, 3, now, now,
                          created_by, channel_id, source_message_id,
-                         dispatch_route, grant_id))
-                    self._event(task_id, created_by, "created", f"任务已派给 {assignee_name}",
+                         dispatch_route, grant_id,
+                         pool_binding["pool_id"] if pool_binding else None,
+                         pool_binding["member_id"] if pool_binding else None,
+                         pool_binding["task_type"] if pool_binding else None, 0.0))
+                    self._event(task_id, created_by, "created",
+                                f"任务已派给 {assignee_name}" if assignee_name
+                                else "任务已进入公开队列，未指定执行者，等待任意席位领取",
                                 actor_id=created_by, generation=0)
+                    if depends_on:
+                        # Edges + ledger + initial flow state commit
+                        # together with the task row (same txn).
+                        self._flow.record_dependencies(
+                            task_id, depends_on, actor=created_by)
                     if idempotency_key:
                         self._record_attempt(task_id, "start_task", idempotency_key,
                                              {"task_id": task_id})
+                    # P0-2 (G1) r2: record the wake outbox row in the
+                    # SAME transaction as the task, so a crash between
+                    # commit and wake can no longer lose the wake. The
+                    # row is delivered right after commit below. A
+                    # recording failure is NOT caught here: it aborts
+                    # the whole create (the handler below rolls the
+                    # task back), so a task can never commit without
+                    # its wake row. There is no post-commit backfill.
+                    wake_recorded = False
+                    if self.wake_outbox is not None:
+                        report = self.wake_outbox.record_pending_for_task(
+                            {"task_id": task_id, "project_id": project_id,
+                             "kind": "work", "parent_id": None,
+                             "assignee_id": assignee_id,
+                             "assignee_name": assignee_name,
+                             "reviewer_id": reviewer_id,
+                             "reviewer_name": reviewer_name,
+                             "title": title, "goal": goal,
+                             "state": QUEUED, "round": 1, "max_rounds": 3,
+                             "created_by": created_by,
+                             "channel_id": channel_id,
+                             "source_message_id": source_message_id,
+                             "dispatch_route": dispatch_route,
+                             "grant_id": grant_id, "created_at": now},
+                            source_agent_id=created_by)
+                        wake_recorded = bool(report.get("recorded"))
                     self._commit()
                     if sp_active:
                         self._conn.execute("RELEASE ct_claim")
                         sp_active = False
-                if self.wake_outbox is not None:
+                if self.wake_outbox is not None and wake_recorded:
                     # App-seat dispatch rows are owned by SeatRegistry and
-                    # unchanged here. This hook only records a wake for a
+                    # unchanged here. This hook only delivers a wake for a
                     # seat the wake engine registered under a webhook
-                    # transport. Delivery failures live on the outbox row;
-                    # a defensive guard keeps an outbox defect from rolling
-                    # an already-committed task back.
+                    # transport; the row itself was recorded inside the
+                    # task transaction above. Delivery failures live on
+                    # the outbox row (the pump reaps them); a defensive
+                    # guard keeps an outbox defect from rolling an
+                    # already-committed task back. There is no
+                    # post-commit backfill: a task whose row was not
+                    # recorded never reaches this point, because the
+                    # recording failure rolls the whole create back.
                     try:
-                        self.wake_outbox.wake_for_task(
-                            self._row(task_id), source_agent_id=created_by)
+                        self.wake_outbox.deliver_pending(
+                            kind="dispatch", target=assignee_id,
+                            ref_id=task_id, limit=1)
                     except Exception:
                         pass
                 return self._row(task_id)
@@ -1546,7 +2516,11 @@ class Store:
                     except sqlite3.Error:
                         pass
                     sp_active = False
-                else:
+                elif self._txn_depth == 0:
+                    # A coordinated dispatch owns the outer transaction.
+                    # Rolling it back here leaves create_task_coordinated
+                    # with no transaction to close, which masks the real
+                    # error as "cannot commit - no transaction is active".
                     try:
                         self._conn.rollback()
                     except sqlite3.Error:
@@ -1558,6 +2532,26 @@ class Store:
                 if attempts > 100:
                     raise
                 time.sleep(0.01)
+            except BaseException:
+                # P0-2 (G1) r2: any other in-transaction failure (a
+                # non-sqlite outbox recording failure, a corrupt
+                # database, ...) rolls the task back too: the state
+                # transaction must never commit without its wake row.
+                # No retry here: only momentary lock contention is
+                # retried, above.
+                if sp_active:
+                    try:
+                        self._conn.execute("ROLLBACK TO ct_claim")
+                        self._conn.execute("RELEASE ct_claim")
+                    except sqlite3.Error:
+                        pass
+                    sp_active = False
+                elif self._txn_depth == 0:
+                    try:
+                        self._conn.rollback()
+                    except sqlite3.Error:
+                        pass
+                raise
 
     def creator_grant_active(self, task):
         """True unless the task was created under a coordinator grant
@@ -1636,7 +2630,8 @@ class Store:
                                 assignee_id, assignee_name, reviewer_id=None,
                                 reviewer_name=None, title=None,
                                 channel_id=None, source_message_id=None,
-                                idempotency_key=None):
+                                idempotency_key=None, depends_on=None,
+                                pool_binding=None):
         """Atomic coordinator dispatch (F2). The grant check, membership
         checks, task creation (with its idempotency claim) and the
         persistent dispatch outbox row are committed under one store
@@ -1651,7 +2646,8 @@ class Store:
                 raise V5Error("没有该项目/频道的 coordinator 授权",
                               403, "grant_required")
             if channel_id is not None:
-                if self.get_member_role(channel_id, assignee_id) is None:
+                if assignee_id is not None and pool_binding is None and \
+                        self.get_member_role(channel_id, assignee_id) is None:
                     raise V5Error("负责的 Agent 不是该频道成员，不能派单",
                                   409, "assignee_not_member")
                 if reviewer_id is not None and \
@@ -1666,7 +2662,8 @@ class Store:
                 title=title, created_by=caller_id,
                 idempotency_key=idempotency_key, channel_id=channel_id,
                 source_message_id=source_message_id,
-                grant_id=grant["grant_id"] if grant else None)
+                grant_id=grant["grant_id"] if grant else None,
+                depends_on=depends_on, pool_binding=pool_binding)
             if task["dispatch_route"] == "app":
                 # Atomic delivery: the outbox row is part of the same
                 # transaction — any failure rolls the whole create
@@ -1689,17 +2686,238 @@ class Store:
         return task
 
     def for_assignee(self, agent_id):
-        """Tasks an agent may act on: its own queued/claimed tasks, FIFO."""
+        """Tasks an agent may act on: its own queued/claimed tasks, FIFO.
+
+        Public pool (Funk ruling 2026-12-06, task c616dda3): a queued
+        task with NO assignee - an unbound work task, or an unbound
+        review child - is listed for EVERY seat in its scope, so an
+        unbound task can never again sit invisible while it waits
+        (the 37e4903b / 177f1c9e failure). Listing is not claiming:
+        review-pool claims stay fenced to coordinator-scope seats
+        in claim_task.
+
+        Scope (r2, ChatGPT items 1-2; r3 channel-less fail-closed):
+        a pool task is listed only when _pool_scope_ok passes for
+        the caller - channel member, project/channel grant holder,
+        or, for a channel-less task, a project-wide grant holder.
+        A cross-project / cross-channel seat never sees another
+        scope's pool metadata. The same predicate gates the claim,
+        so list and claim can never disagree.
+
+        Blocked tasks (waiting on dependencies) are listed too, so the
+        assignee can see what is coming; claim_task still refuses them
+        until the flow layer releases them to queued."""
         self.expire_leases()
         rows = self._conn.execute(
-            "SELECT * FROM tasks WHERE (state IN (?,?)"
+            "SELECT * FROM tasks WHERE (state IN (?,?,?)"
             " AND (assignee_id=? OR claimed_by_id=?)) OR"
             " (state IN (?,?) AND kind='work' AND rework_pending=1"
-            " AND assignee_id=? AND round<max_rounds)"
+            " AND assignee_id=? AND round<max_rounds) OR"
+            " (state=? AND assignee_id IS NULL AND kind IN ('work','review'))"
             " ORDER BY created_at",
-            (QUEUED, CLAIMED, agent_id, agent_id,
-             NEEDS_DECISION, APPROVED, agent_id)).fetchall()
-        return [dict(r) for r in rows]
+            (QUEUED, CLAIMED, BLOCKED, agent_id, agent_id,
+             NEEDS_DECISION, APPROVED, agent_id, QUEUED)).fetchall()
+        visible = []
+        for r in rows:
+            d = dict(r)
+            if d.get("assignee_id") is None \
+                    and not self._pool_scope_ok(agent_id, d):
+                continue
+            visible.append(d)
+        return visible
+
+    def recover_task_flow(self):
+        """Startup reconciliation for the dependency DAG + recovery
+        ledger (taskflow.py). Idempotent; safe to call on every boot
+        and again at runtime. Returns the recovery report."""
+        if self._flow is None:
+            return None
+        with self._lock:
+            report = self._flow.recover()
+            self._conn.commit()
+            return report
+
+    def summary_for_assignee(self, agent_id, agent_name=None, project_id=None,
+                             sweep=True):
+        """Read-only grouped summary of this seat's active (non-terminal) tasks.
+
+        sweep=True (default) runs the lease sweep first, as before. Callers
+        that must not write (read-only composite tools) pass sweep=False;
+        expired claims are then shown with their effective state (queued).
+        """
+        if sweep:
+            self.expire_leases()
+        now = _now()
+        query = (
+            "SELECT * FROM tasks WHERE state NOT IN (?,?)"
+            " AND (assignee_id=? OR claimed_by_id=?)"
+        )
+        values = [DONE, CANCELLED, agent_id, agent_id]
+        if project_id:
+            query += " AND project_id=?"
+            values.append(project_id)
+        query += " ORDER BY updated_at DESC, created_at ASC"
+        rows = [dict(r) for r in self._conn.execute(query, values).fetchall()]
+        groups = {
+            "pending_claim": [],
+            "in_progress": [],
+            "in_review": [],
+            "awaiting_decision": [],
+        }
+        actionable = 0
+        for row in rows:
+            st = _effective_task_state(row, now)
+            lease_until = row.get("lease_until")
+            if st == QUEUED and row["state"] == CLAIMED:
+                # Expired claim, read-only projection: the lease has lapsed.
+                lease_until = None
+                lease_remaining = None
+            else:
+                lease_remaining = (
+                    max(0, int(lease_until - now))
+                    if isinstance(lease_until, (int, float)) else None
+                )
+            rework_pending = bool(row.get("rework_pending"))
+            item = {
+                "task_id": row["task_id"],
+                "project_id": row["project_id"],
+                "kind": row["kind"],
+                "title": row["title"],
+                "state": st,
+                "state_label": STATE_LABELS.get(st, st),
+                "round": row["round"],
+                "max_rounds": row["max_rounds"],
+                "version": row.get("version", 1),
+                "rework_pending": rework_pending,
+                "lease_until": lease_until,
+                "lease_remaining_seconds": lease_remaining,
+                "updated_at": row["updated_at"],
+            }
+            if st in (QUEUED, DISPATCHED):
+                groups["pending_claim"].append(item)
+                if st == QUEUED:
+                    actionable += 1
+            elif st == CLAIMED:
+                groups["in_progress"].append(item)
+                actionable += 1
+            elif st in (SUBMITTED, REVIEWING):
+                groups["in_review"].append(item)
+            elif st in (NEEDS_DECISION, APPROVED):
+                groups["awaiting_decision"].append(item)
+                if (row["kind"] == "work" and rework_pending
+                        and row["assignee_id"] == agent_id
+                        and row["round"] < row["max_rounds"]):
+                    actionable += 1
+        counts = {k: len(v) for k, v in groups.items()}
+        return {
+            "agent_id": agent_id,
+            "agent_name": agent_name,
+            "project_id": project_id or None,
+            "total": len(rows),
+            "actionable": actionable,
+            "counts": counts,
+            "groups": groups,
+        }
+
+    def _work_context_task_item(self, row, now):
+        st = _effective_task_state(row, now)
+        lease_until = row.get("lease_until")
+        if st == QUEUED and row["state"] == CLAIMED:
+            # Expired claim, read-only projection: the lease has lapsed.
+            lease_until = None
+            lease_remaining = None
+        else:
+            lease_remaining = (
+                max(0, int(lease_until - now))
+                if isinstance(lease_until, (int, float)) else None
+            )
+        return {
+            "task_id": row["task_id"],
+            "project_id": row["project_id"],
+            "kind": row["kind"],
+            "title": row["title"],
+            "state": st,
+            "state_label": STATE_LABELS.get(st, st),
+            "round": row["round"],
+            "max_rounds": row["max_rounds"],
+            "version": row.get("version", 1),
+            "rework_pending": bool(row.get("rework_pending")),
+            "lease_until": lease_until,
+            "lease_remaining_seconds": lease_remaining,
+            "updated_at": row["updated_at"],
+        }
+
+    @staticmethod
+    def _work_context_event_item(event):
+        text = event.get("text") or ""
+        return {
+            "seq": event["seq"],
+            "task_id": event["task_id"],
+            "at": event["at"],
+            "who": event.get("who"),
+            "kind": event["kind"],
+            "text_preview": text[:200],
+            "actor_id": event.get("actor_id"),
+            "generation": event.get("generation"),
+        }
+
+    def work_context(self, agent_id, agent_name=None, project_id=None,
+                     event_limit=10):
+        """Read-only seat context: own active tasks, reviewer tasks, recent events.
+
+        Strictly read-only: never runs the lease sweep. Expired claims are
+        shown with their effective state (queued) and no lease.
+        """
+        now = _now()
+        project_id = project_id or None
+        event_limit = max(1, min(int(event_limit or _WORK_CONTEXT_DEFAULT_EVENT_LIMIT),
+                                 _WORK_CONTEXT_MAX_EVENT_LIMIT))
+        my_tasks = self.summary_for_assignee(
+            agent_id, agent_name=agent_name, project_id=project_id, sweep=False)
+
+        review_query = (
+            "SELECT * FROM tasks WHERE state NOT IN (?,?) AND reviewer_id=?")
+        review_values = [DONE, CANCELLED, agent_id]
+        if project_id:
+            review_query += " AND project_id=?"
+            review_values.append(project_id)
+        review_query += " ORDER BY updated_at DESC, created_at ASC"
+        review_rows = [dict(r) for r in self._conn.execute(
+            review_query, review_values).fetchall()]
+        review_items = [self._work_context_task_item(row, now)
+                        for row in review_rows]
+
+        event_query = (
+            "SELECT e.seq, e.task_id, e.at, e.who, e.kind, e.text,"
+            " e.actor_id, e.generation"
+            " FROM task_events e JOIN tasks t ON t.task_id=e.task_id"
+            " WHERE t.state NOT IN (?,?)"
+            " AND (t.assignee_id=? OR t.claimed_by_id=? OR t.reviewer_id=?)")
+        event_values = [DONE, CANCELLED, agent_id, agent_id, agent_id]
+        if project_id:
+            event_query += " AND t.project_id=?"
+            event_values.append(project_id)
+        event_query += " ORDER BY e.seq DESC LIMIT ?"
+        event_values.append(event_limit)
+        event_rows = [dict(r) for r in self._conn.execute(
+            event_query, event_values).fetchall()]
+        event_items = [self._work_context_event_item(event)
+                       for event in event_rows]
+        return {
+            "agent_id": agent_id,
+            "agent_name": agent_name,
+            "project_id": project_id,
+            "my_tasks": my_tasks,
+            "review_tasks": {
+                "count": len(review_items),
+                "items": review_items,
+            },
+            "recent_events": {
+                "count": len(event_items),
+                "limit": event_limit,
+                "items": event_items,
+            },
+        }
 
     def for_owner(self, project_id=None, limit=50, offset=0, kind="work",
                   parent_id=None, state=None, assignee_id=None,
@@ -1824,6 +3042,21 @@ class Store:
     def coordinator_projects(self, agent_id):
         return sorted({g["project_id"] for g in self.active_grants(agent_id)})
 
+    def resolve_coordinator_project(self, agent_id, project_id):
+        """Resolve a caller-supplied project_id (exact ID or unique prefix)
+        against this agent's active coordinator grants. Returns the canonical
+        full project_id on exact match or unique prefix match; returns None
+        when empty/non-str, unmatched, or ambiguous across multiple grants."""
+        if not isinstance(project_id, str) or not project_id:
+            return None
+        projects = self.coordinator_projects(agent_id)
+        if project_id in projects:
+            return project_id
+        matches = [p for p in projects if p.startswith(project_id)]
+        if len(matches) == 1:
+            return matches[0]
+        return None
+
     def authorizing_grant(self, agent_id, project_id,
                           cloud_channel_id=None):
         """The active grant that authorizes this caller for the given
@@ -1896,6 +3129,27 @@ class Store:
                     r["channel_id"] = parent["channel_id"] or None
         return rows
 
+    def _pool_scope_ok(self, agent_id, task):
+        """Pool-scope predicate (r2, ChatGPT items 1-2; Funk '多路'
+        principle 2026-12-06): a seat belongs to a pool task's scope
+        when it is a member of the task's effective channel (any
+        role), or holds an active coordinator grant covering the
+        task's project (+channel when the grant is channel-scoped -
+        same semantics as has_grant). A task with NO channel
+        attribution fails closed (r3, ChatGPT r2 review): it is
+        visible/claimable only to seats holding an explicit
+        project-level grant for its project - a project-wide grant
+        (cloud_channel_id NULL); a channel-scoped grant covers no
+        channel-less task. No grant: invisible and unclaimable. The
+        same predicate gates for_assignee visibility and the claim,
+        so the two can never disagree."""
+        channel_id = self._effective_channel_id(task)
+        if not channel_id:
+            return self.has_grant(agent_id, task.get("project_id"), None)
+        if self.get_member_role(channel_id, agent_id) is not None:
+            return True
+        return self.has_grant(agent_id, task.get("project_id"), channel_id)
+
     def coordinator_task_visible(self, agent_id, task):
         """The single authorization predicate for coordinator reads
         (F1): a project-wide grant sees every task of the project; a
@@ -1923,8 +3177,13 @@ class Store:
         predicate exactly: NULLIF makes an empty channel_id count as
         unset on both levels, and the parent join only links
         same-project parents (fail-closed)."""
-        projects = [project_id] if project_id \
-            else self.coordinator_projects(agent_id)
+        if project_id is not None:
+            resolved = self.resolve_coordinator_project(agent_id, project_id)
+            if resolved is None:
+                return None
+            projects = [resolved]
+        else:
+            projects = self.coordinator_projects(agent_id)
         if not projects:
             return None
         grants = [g for g in self.active_grants(agent_id)
@@ -2070,15 +3329,42 @@ class Store:
                 members.update(self.channel_member_ids(cid))
             return sorted(channels), sorted(members)
 
+    def project_roster_ids(self, project_id):
+        """Agent ids with a stake in one project: parties of its tasks
+        (assignee, claimant, reviewer) plus members of the channels
+        those tasks live in. Empty for a project with no tasks."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT assignee_id, claimed_by_id, reviewer_id, channel_id"
+                " FROM tasks WHERE project_id=?", (project_id,)).fetchall()
+        ids = set()
+        channels = set()
+        for r in rows:
+            for key in ("assignee_id", "claimed_by_id", "reviewer_id"):
+                if r[key]:
+                    ids.add(r[key])
+            if r["channel_id"]:
+                channels.add(r["channel_id"])
+        for cid in channels:
+            ids.update(self.channel_member_ids(cid))
+        return ids
+
     def coordinator_scope_channels(self, agent_id, visible_tasks,
                                    project_id=None):
         """Channels a coordinator's supervision read may cover: channels
         named by grants plus channels its visible tasks are attributed
         to (this is what makes project-wide grants complete, F6)."""
-        chans = {g["cloud_channel_id"] for g in self.active_grants(agent_id)
-                 if g["cloud_channel_id"]
-                 and (project_id is None
-                      or g["project_id"] == project_id)}
+        if project_id is not None:
+            resolved = self.resolve_coordinator_project(agent_id, project_id)
+            if resolved is None:
+                chans = set()
+            else:
+                chans = {g["cloud_channel_id"] for g in self.active_grants(agent_id)
+                         if g["cloud_channel_id"]
+                         and g["project_id"] == resolved}
+        else:
+            chans = {g["cloud_channel_id"] for g in self.active_grants(agent_id)
+                     if g["cloud_channel_id"]}
         for t in visible_tasks:
             if t.get("channel_id"):
                 chans.add(t["channel_id"])
@@ -2097,62 +3383,233 @@ class Store:
             raise V5Error("租约已过期，请重新领取", 409, "stale_attempt")
         return row
 
+    def _claim_gates(self, row, agent_id, agent_name, public):
+        """Gates A/B/C for claim_task, the single acquisition point
+        for every claim (designated, public work, public review).
+        Called inside the caller's BEGIN IMMEDIATE transaction and
+        raises before any mutation, so a refusal consumes nothing.
+
+        A - one active task per seat (always, via _check_one_active).
+        B - scope (public only): work needs pool scope (channel
+            member or project/channel grant, via _pool_scope_ok);
+            review needs an active coordinator grant for this
+            project+channel on top of the coordinator scope (global
+            scope alone is not enough, r2 item 3). Designated claims
+            skip B: the coordinator's designation at dispatch IS the
+            authorization (可派可领, Funk 2026-12-06) - a designee
+            is never refused for not being a channel member.
+        C - self-review (kind=review, public and designated): the
+            parent must exist (an orphan review fails closed, r2
+            item 5) and the claimant must not be the parent's
+            executor. Checked before B so the executor always gets
+            the self-review refusal, not a scope one."""
+        task_id = row["task_id"]
+        if row["kind"] == "review":
+            parent = self._row(row["parent_id"]) \
+                if row.get("parent_id") else None
+            if parent is None:
+                self._pending_claim_audit = {
+                    "task_id": task_id, "agent_id": agent_id,
+                    "agent_name": agent_name,
+                    "kind": "claim_refused_orphan_review",
+                    "text": f"{agent_name} 领取审查单被拒：找不到父任务，"
+                            "无法证明不是自审（fail closed）"}
+                raise V5Error(
+                    "审查单找不到父任务，无法证明不是自审，已拒绝领取",
+                    409, "orphan_review")
+            if agent_id in (parent["assignee_id"],
+                            parent["claimed_by_id"]):
+                self._pending_claim_audit = {
+                    "task_id": task_id, "agent_id": agent_id,
+                    "agent_name": agent_name,
+                    "kind": "claim_refused_self_review",
+                    "text": f"{agent_name} 领取审查单被拒："
+                            "不能审查自己交付的任务（防自审）"}
+                raise V5Error(
+                    "不能领取自己交付的审查单（防自审）",
+                    409, "self_review_forbidden")
+        if public:
+            if row["kind"] == "review":
+                claimant = self.get_agent(agent_id) or {}
+                scopes = [s.strip() for s in
+                          (claimant.get("scopes") or "").split(",")]
+                if "coordinator" not in scopes:
+                    self._pending_claim_audit = {
+                        "task_id": task_id, "agent_id": agent_id,
+                        "agent_name": agent_name,
+                        "kind": "claim_refused_not_coordinator",
+                        "text": f"{agent_name} 领取公开审查单被拒："
+                                "审查池只许 coordinator 席位领取"}
+                    raise V5Error(
+                        "公开审查单只许 coordinator 席位领取",
+                        403, "review_pool_coordinator_only")
+                channel_id = self._effective_channel_id(row)
+                if not self.has_grant(agent_id, row.get("project_id"),
+                                      channel_id):
+                    self._pending_claim_audit = {
+                        "task_id": task_id, "agent_id": agent_id,
+                        "agent_name": agent_name,
+                        "kind": "claim_refused_no_project_grant",
+                        "text": f"{agent_name} 领取公开审查单被拒："
+                                "没有该项目/频道的 coordinator 授权"}
+                    raise V5Error(
+                        "没有该项目/频道的 coordinator 授权，"
+                        "不能领取本项目审查单",
+                        403, "project_grant_required")
+            elif row["kind"] == "work":
+                if not self._pool_scope_ok(agent_id, row):
+                    self._pending_claim_audit = {
+                        "task_id": task_id, "agent_id": agent_id,
+                        "agent_name": agent_name,
+                        "kind": "claim_refused_scope",
+                        "text": f"{agent_name} 领取公开任务被拒："
+                                "不在该任务的项目/频道授权范围内"}
+                    raise V5Error(
+                        "不在该任务的项目/频道授权范围内，不能领取",
+                        403, "pool_scope_required")
+        self._check_one_active(agent_id, agent_name, task_id)
+
+    def _rework_gates(self, row, agent_id, agent_name):
+        """Gates A/B for start_rework (r2 item 4; Funk '多路'
+        principle): the same one-active-task check as claim_task
+        (shared _check_one_active) plus, for pool-origin tasks, a
+        scope re-check for the bound assignee - a seat removed from
+        the channel since the claim cannot restart the round. A
+        designated task (r3, ChatGPT r2 review) keeps its original
+        binding authorization instead: the coordinator's designation
+        IS the authorization, so rework does NOT re-verify pool
+        scope, mirroring the claim, which skips gate B for
+        designated tasks (可派可领, Funk 2026-12-06) - otherwise a
+        non-member designee could claim yet never rework. Gate A
+        applies to both origins. Self-review does not apply: rework
+        resumes the assignee's own round, it never assigns a new
+        reviewer. Called before any mutation, so a refusal consumes
+        no round and no rework flag. Origin is the pool_claimed
+        marker stamped by claim_task (1 = claimed out of the pool,
+        0 = designated)."""
+        self._check_one_active(agent_id, agent_name, row["task_id"],
+                               what="开启返工")
+        if not row.get("pool_claimed"):
+            return
+        if not self._pool_scope_ok(agent_id, row):
+            self._pending_claim_audit = {
+                "task_id": row["task_id"], "agent_id": agent_id,
+                "agent_name": agent_name, "kind": "claim_refused_scope",
+                "text": f"{agent_name} 开启返工被拒：已不在该任务的"
+                        "项目/频道授权范围内"}
+            raise V5Error(
+                "不在该任务的项目/频道授权范围内，不能开启返工",
+                403, "pool_scope_required")
+
     def claim_task(self, task_id, agent_id, agent_name, expected_version=None, attempt_id=None):
         self.expire_leases()
-        with self._lock:
+        self._begin_atomic()
+        try:
             row = self._row(task_id)
             if row is None:
                 raise V5Error("任务不存在", 404, "task_not_found")
-            stored = self._check_fencing(row, expected_version, attempt_id, "claim_task")
-            if stored is not None:
-                return stored
+            # Authorization precedes the idempotent replay (same rule
+            # as start_rework, review 2026-12-01; r2 replay path): a
+            # result cached before the creator grant was revoked must
+            # never be replayed after it.
             if not self.creator_grant_active(row):
                 raise V5Error("创建方 coordinator 授权已撤销，任务不可领取",
                               403, "grant_revoked")
+            stored = self._check_fencing(row, expected_version, attempt_id, "claim_task")
+            if stored is not None:
+                self._end_atomic(ok=True)
+                return stored
             if row["state"] == CLAIMED:
                 if row["claimed_by_id"] == agent_id or row["assignee_id"] == agent_id:
-                    # Same seat, same round: refresh the lease only.
-                    # Do not mint a generation and do not overwrite the
-                    # attempt_id that opened this generation.
-                    self._update(task_id, lease_until=_now() + self.lease_seconds)
-                    self._conn.commit()
-                    task = self._row(task_id)
-                    # Same-seat refresh does not mint and does not return
-                    # the nonce. A caller who lost the opening response
-                    # cannot recover it by claiming again.
-                    result = {"task": agent_view(task, self),
-                              "lease_seconds": self.lease_seconds,
-                              "execution_generation": int(task["attempt"] or 0)}
+                    # Re-read under this write transaction so a submit
+                    # that committed first cannot be rotated from a
+                    # stale snapshot. Same generation, same attempt_id.
+                    row = self._row(task_id)
+                    if row["state"] != CLAIMED or (
+                            row["claimed_by_id"] != agent_id
+                            and row["assignee_id"] != agent_id):
+                        raise V5Error("任务已被别人领走", 409, "task_state_claimed")
+                    result = self._rotate_or_refuse(row, agent_id, agent_name)
                     self._record_attempt(task_id, "claim_task", attempt_id, result)
-                    self._conn.commit()
+                    self._end_atomic(ok=True)
                     return result
                 raise V5Error("任务已被别人领走", 409, "task_state_claimed")
             if row["state"] != QUEUED:
                 raise V5Error(f"任务当前状态是{STATE_LABELS.get(row['state'], row['state'])}，领不了",
                               409, "task_state_" + row["state"])
-            if row["assignee_id"] != agent_id:
+            public = row["assignee_id"] is None
+            if public:
+                # Public pool (Funk ruling 2026-12-06, task c616dda3):
+                # an unbound queued task is claimable first come first
+                # served; the claim below binds the claimant as
+                # assignee. All three gates (scope, self-review,
+                # one-active-task) live in _claim_gates, shared by
+                # every path into CLAIMED - never re-implemented here.
+                if row["kind"] not in ("work", "review"):
+                    raise V5Error("任务不存在", 404, "task_not_found")
+            elif row["assignee_id"] != agent_id:
                 raise V5Error("任务不存在", 404, "task_not_found")
+            self._claim_gates(row, agent_id, agent_name, public)
             if row.get("reserved_for_id") and row.get("reserved_until"):
                 if row["reserved_until"] > _now() and row["reserved_for_id"] != agent_id:
                     raise V5Error("这轮返工只留给上次的实现方，租约到期后才回到队伍",
                                   409, "task_reserved")
+            # DAG gate (defense in depth): the blocked state already
+            # refuses the claim above; this catches any queued task
+            # whose dependencies are unsatisfied despite that (edges
+            # recorded without a state move, legacy rows).
+            if self._flow is not None and self._flow.unsatisfied(task_id):
+                raise V5Error("前置任务未完成，暂时领不了", 409, "task_blocked")
+            # Gate A (wake fix 75153627): one seat, one in-flight task.
+            # Runs inside this atomic transaction, after the state and
+            # assignee checks, before the state flips to CLAIMED - so
+            # two concurrent claims by one seat cannot both land.
+            self._check_one_active(agent_id, agent_name, task_id)
             nonce = secrets.token_hex(16)
-            self._update(task_id, state=CLAIMED, lease_until=_now() + self.lease_seconds,
+            now = _now()
+            # r3 (ChatGPT r2 review): stamp the claim's origin on
+            # the row so _rework_gates can tell a pool claim (scope
+            # re-verified on rework) from a designated one (original
+            # binding stands). A designated claim leaves the marker
+            # at its default 0.
+            bind = dict(assignee_id=agent_id, assignee_name=agent_name,
+                        pool_claimed=1) if public else {}
+            self._update(task_id, state=CLAIMED, lease_until=now + self.lease_seconds,
                          claimed_by_id=agent_id, claimed_by_name=agent_name,
                          attempt=row["attempt"] + 1, attempt_id=attempt_id,
-                         generation_nonce=nonce)
+                         generation_nonce=nonce, nonce_epoch=0,
+                         last_nonce_rotation_at=None,
+                         last_nonce_activity_at=now, **bind)
             self._event(task_id, agent_name, "claimed",
-                        f"{agent_name} 接手了" + (f"（第 {row['round']} 轮）" if row["round"] > 1 else ""),
+                        (f"{agent_name} 从公开池领走了这个任务" if public
+                         else f"{agent_name} 接手了")
+                        + (f"（第 {row['round']} 轮）" if row["round"] > 1 else ""),
                         actor_id=agent_id, generation=row["attempt"] + 1)
-            self._conn.commit()
             task = self._row(task_id)
             result = {"task": agent_view(task, self),
                       "lease_seconds": self.lease_seconds,
                       "execution_generation": int(task["attempt"] or 0),
                       "execution_nonce": task["generation_nonce"]}
             self._record_attempt(task_id, "claim_task", attempt_id, result)
-            self._conn.commit()
+            # G2 intent-first (Claude review 2026-12-08; r4 ChatGPT
+            # review): record the claim-resolution intent in THIS
+            # transaction, so it commits atomically with the claim. A
+            # crash between claim commit and engine resolve can no
+            # longer lose the "already claimed" fact. The intent write
+            # is a NECESSARY condition for the claim: record_claim_
+            # resolution raises on failure, and the raise rolls the
+            # whole claim back (outer except -> _end_atomic(ok=False)).
+            # It must never be swallowed here.
+            _outbox = getattr(self, "wake_outbox", None)
+            if _outbox is not None:
+                _outbox.record_claim_resolution(
+                    task_id, agent_id, int(task["attempt"] or 0))
+            self._end_atomic(ok=True)
+            self._resolve_claimed_wake(task_id, agent_id)
             return result
+        except BaseException:
+            self._end_atomic(ok=False)
+            raise
 
     def start_rework(self, task_id, agent_id, agent_name,
                      expected_version=None, attempt_id=None):
@@ -2218,17 +3675,25 @@ class Store:
                     f"返工轮次已达上限（{row['max_rounds']} 轮），"
                     "须由项目负责人裁定，不能再开启新轮",
                     409, "round_limit")
+            # Same gates as the claim (r2 item 4; Funk '多路'
+            # principle): one-active-task + scope, checked in the
+            # same transaction BEFORE any mutation, so a refusal
+            # consumes no round and no rework flag.
+            self._rework_gates(row, agent_id, agent_name)
             prev = ", ".join(
                 f"{k}={row[k]}" for k in ("branch", "commit_sha", "pr_url")
                 if row[k])
             nonce = secrets.token_hex(16)
+            now = _now()
             self._update(task_id, state=CLAIMED, rework_pending=0,
                          round=row["round"] + 1, verdict=None,
                          attempt=row["attempt"] + 1, attempt_id=attempt_id,
-                         generation_nonce=nonce,
+                         generation_nonce=nonce, nonce_epoch=0,
+                         last_nonce_rotation_at=None,
+                         last_nonce_activity_at=now,
                          decision_reason=None,
                          claimed_by_id=agent_id, claimed_by_name=agent_name,
-                         lease_until=_now() + self.lease_seconds,
+                         lease_until=now + self.lease_seconds,
                          reserved_for_id=None, reserved_until=None)
             self._event(task_id, agent_name, "rework_started",
                         f"{agent_name} 正式开启第 {row['round'] + 1} 轮返工"
@@ -2327,7 +3792,9 @@ class Store:
                     f"版本已变（当前 v{row['version']}，你给的是 "
                     f"v{expected_version}）：请重新读取任务后再试",
                     409, "stale_version")
-            self._require_execution_generation(row, execution_generation, execution_nonce)
+            self._fence_execution(
+                row, execution_generation, execution_nonce,
+                agent_id, agent_name, "rebind_submission")
             if row["kind"] != "work":
                 raise V5Error("只有开发任务可以补正交付证据",
                               409, "rebind_not_work_task")
@@ -2391,17 +3858,26 @@ class Store:
                                 "交付证据已补正，本审查单绑定的提交失效；"
                                 "改以新 SHA 重新审查（原单保留在案）")
             fields = dict(commit_sha=commit, verdict=None)
-            if row["reviewer_id"] and open_pack is None:
+            # A task sitting in REVIEWING is in the review lane: with a
+            # designated reviewer the re-review goes back to them; with
+            # none, it re-enters the public review pool (c616dda3). A
+            # no-reviewer task parked in NEEDS_DECISION (owner lane)
+            # keeps its state - only its evidence is corrected.
+            in_review_lane = bool(row["reviewer_id"]) \
+                or row["state"] == REVIEWING
+            if in_review_lane and open_pack is None:
                 fields["state"] = REVIEWING
                 fields["decision_reason"] = None
             self._update(task_id, **fields)
-            if row["reviewer_id"] and open_pack is None:
+            if in_review_lane and open_pack is None:
                 new_review_id = self._open_review(
                     self._row(task_id), summary=row["summary"],
                     branch=row["branch"], commit=commit,
                     pr_url=row["pr_url"])
                 self._event(task_id, "平台", "review_opened",
-                            f"证据补正后已按新 SHA 交给 {row['reviewer_name']} 重新审查")
+                            f"证据补正后已按新 SHA 交给 {row['reviewer_name']} 重新审查"
+                            if row["reviewer_id"] else
+                            "证据补正后已按新 SHA 进入公开审查池重新审查")
             self._conn.execute(
                 "INSERT INTO submission_corrections (task_id, at, who,"
                 " old_commit_sha, new_commit_sha, reason, evidence_anchor,"
@@ -2426,6 +3902,59 @@ class Store:
         self._end_atomic(ok=True)
         return result
 
+    def _authorize_fenced_write(self, row, expected_version, attempt_id,
+                                action, execution_generation,
+                                execution_nonce, agent_id, agent_name):
+        """Re-check a row just read inside the open write transaction.
+
+        A completed attempt_id replays even after the nonce rotated.
+        Anything else must present this row's generation and nonce.
+        The caller's version is checked after the nonce, so a rotation
+        that moved both is nonce_rotated (and audited), not a bare
+        stale_version. Returns the stored result, or None to proceed.
+        """
+        stored = self._stored_attempt(row["task_id"], action, attempt_id)
+        if stored is not None:
+            return stored
+        self._fence_execution(
+            row, execution_generation, execution_nonce,
+            agent_id, agent_name, action)
+        if expected_version is not None:
+            if isinstance(expected_version, bool) \
+                    or not isinstance(expected_version, int):
+                raise V5Error("expected_version 必须是整数")
+            if expected_version != row["version"]:
+                raise V5Error(
+                    f"版本已变（当前 v{row['version']}，你给的是 "
+                    f"v{expected_version}）：请重新读取任务后再试",
+                    409, "stale_version")
+        return None
+
+    def _load_delivery_target(self, task_id, agent_id):
+        """Pack row an attach_delivery_diff call is allowed to write."""
+        row = self._row(task_id)
+        if row is None:
+            raise V5Error("任务不存在", 404, "task_not_found")
+        if row["kind"] == "work":
+            pack = self._conn.execute(
+                "SELECT * FROM tasks WHERE parent_id=? AND kind='pack'"
+                " ORDER BY created_at DESC LIMIT 1", (task_id,)).fetchone()
+            if pack is None:
+                raise V5Error("任务不存在", 404, "task_not_found")
+            row = dict(pack)
+        if row["kind"] != "pack":
+            raise V5Error("只有递代码任务能递 diff", 409,
+                          "use_attach_for_pack_tasks")
+        agent = self.get_agent(agent_id)
+        if agent is None or "pack" not in agent["roles"]:
+            raise V5Error("只有带递代码角色的 Agent 能递 diff", 409,
+                          "pack_role_required")
+        if row["state"] != CLAIMED or (
+                row["assignee_id"] != agent_id
+                and row["claimed_by_id"] != agent_id):
+            raise V5Error("任务不存在", 404, "task_not_found")
+        return row
+
     def report_progress(self, task_id, agent_id, agent_name, text,
                         expected_version=None, attempt_id=None,
                         execution_generation=None, execution_nonce=None):
@@ -2435,17 +3964,43 @@ class Store:
             # Grant before the idempotent replay: a result cached before
             # revocation must not be replayed after it.
             self._require_grant(row, "不能报告进度")
-            stored = self._check_fencing(row, expected_version, attempt_id, "report_progress")
+            # Replay before version and nonce. Do not call
+            # _check_fencing here: it used to compare expected_version
+            # first, so an old version plus a rotated nonce came back
+            # as stale_version and never reached the audit below.
+            stored = self._stored_attempt(
+                task_id, "report_progress", attempt_id)
             if stored is not None:
                 return stored
-            self._require_execution_generation(row, execution_generation, execution_nonce)
-            self._update(task_id, lease_until=_now() + self.lease_seconds)
-            self._event(task_id, agent_name, "progress", text,
-                        actor_id=agent_id, generation=execution_generation)
-            self._conn.commit()
-            result = {"ok": True, "lease_seconds": self.lease_seconds}
-            self._record_attempt(task_id, "report_progress", attempt_id, result)
-            self._conn.commit()
+            # Another connection can rotate after this read. The
+            # write transaction re-reads and authorizes again.
+            self._begin_atomic()
+            try:
+                row = self._owned_open(task_id, agent_id, {CLAIMED})
+                self._require_grant(row, "不能报告进度")
+                stored = self._authorize_fenced_write(
+                    row, expected_version, attempt_id, "report_progress",
+                    execution_generation, execution_nonce,
+                    agent_id, agent_name)
+                if stored is None:
+                    opened_version = row["version"]
+                    self._update(
+                        task_id, expected_version=opened_version,
+                        lease_until=_now() + self.lease_seconds,
+                        last_nonce_activity_at=_now())
+                    self._event(task_id, agent_name, "progress", text,
+                                actor_id=agent_id,
+                                generation=execution_generation)
+                    result = {"ok": True, "lease_seconds": self.lease_seconds}
+                    self._record_attempt(
+                        task_id, "report_progress", attempt_id, result)
+                else:
+                    result = stored
+                self._commit()
+            except BaseException:
+                self._end_atomic(ok=False)
+                raise
+            self._end_atomic(ok=True)
             return result
 
     def heartbeat(self, task_id, agent_id, expected_version=None, attempt_id=None,
@@ -2454,15 +4009,32 @@ class Store:
         with self._lock:
             row = self._owned_open(task_id, agent_id, {CLAIMED})
             self._require_grant(row, "不能续租")
-            stored = self._check_fencing(row, expected_version, attempt_id, "heartbeat")
+            stored = self._stored_attempt(task_id, "heartbeat", attempt_id)
             if stored is not None:
                 return stored
-            self._require_execution_generation(row, execution_generation, execution_nonce)
-            self._update(task_id, lease_until=_now() + self.lease_seconds)
-            self._conn.commit()
-            result = {"ok": True, "lease_seconds": self.lease_seconds}
-            self._record_attempt(task_id, "heartbeat", attempt_id, result)
-            self._conn.commit()
+            self._begin_atomic()
+            try:
+                row = self._owned_open(task_id, agent_id, {CLAIMED})
+                self._require_grant(row, "不能续租")
+                stored = self._authorize_fenced_write(
+                    row, expected_version, attempt_id, "heartbeat",
+                    execution_generation, execution_nonce, agent_id, None)
+                if stored is None:
+                    # Heartbeats are not nonce activity. Do not touch
+                    # last_nonce_activity_at.
+                    self._update(
+                        task_id, expected_version=row["version"],
+                        lease_until=_now() + self.lease_seconds)
+                    result = {"ok": True, "lease_seconds": self.lease_seconds}
+                    self._record_attempt(
+                        task_id, "heartbeat", attempt_id, result)
+                else:
+                    result = stored
+                self._commit()
+            except BaseException:
+                self._end_atomic(ok=False)
+                raise
+            self._end_atomic(ok=True)
             return result
 
     def report_status(self, agent_id, quota_text=None, quota_reset_at=None):
@@ -2495,29 +4067,61 @@ class Store:
         with self._lock:
             row = self._owned_open(task_id, agent_id, {CLAIMED})
             self._require_grant(row, "不能放弃")
-            stored = self._check_fencing(row, expected_version, attempt_id, "release_task")
+            stored = self._stored_attempt(task_id, "release_task", attempt_id)
             if stored is not None:
                 return stored
-            self._require_execution_generation(row, execution_generation, execution_nonce)
-            if row["kind"] == "work":
-                self._update(task_id, state=NEEDS_DECISION, lease_until=None,
-                             claimed_by_id=None, claimed_by_name=None,
-                             decision_reason="released")
-            elif row["kind"] == "pack":
-                self._update(task_id, state=QUEUED, lease_until=None,
-                             claimed_by_id=None, claimed_by_name=None)
-            else:  # review
-                self._update(task_id, state=CANCELLED, lease_until=None,
-                             claimed_by_id=None, claimed_by_name=None)
-                if row["parent_id"]:
-                    self._update(row["parent_id"], state=NEEDS_DECISION,
-                                 decision_reason="review_released")
-            self._event(row["parent_id"] or task_id, agent_name, "released",
-                        f"{agent_name} 放弃了这个任务" + (f"：{reason}" if reason else ""))
-            self._conn.commit()
-            result = {"ok": True}
-            self._record_attempt(task_id, "release_task", attempt_id, result)
-            self._conn.commit()
+            self._begin_atomic()
+            try:
+                row = self._owned_open(task_id, agent_id, {CLAIMED})
+                self._require_grant(row, "不能放弃")
+                stored = self._authorize_fenced_write(
+                    row, expected_version, attempt_id, "release_task",
+                    execution_generation, execution_nonce,
+                    agent_id, agent_name)
+                if stored is None:
+                    activity = _now()
+                    opened_version = row["version"]
+                    if row["kind"] == "work":
+                        self._update(
+                            task_id, expected_version=opened_version,
+                            state=NEEDS_DECISION, lease_until=None,
+                            claimed_by_id=None, claimed_by_name=None,
+                            decision_reason="released",
+                            last_nonce_activity_at=activity)
+                    elif row["kind"] == "pack":
+                        self._update(
+                            task_id, expected_version=opened_version,
+                            state=QUEUED, lease_until=None,
+                            claimed_by_id=None, claimed_by_name=None,
+                            last_nonce_activity_at=activity)
+                    else:  # review
+                        self._update(
+                            task_id, expected_version=opened_version,
+                            state=CANCELLED, lease_until=None,
+                            claimed_by_id=None, claimed_by_name=None,
+                            last_nonce_activity_at=activity)
+                        if row["parent_id"]:
+                            self._update(
+                                row["parent_id"], state=NEEDS_DECISION,
+                                decision_reason="review_released")
+                    self._event(
+                        row["parent_id"] or task_id, agent_name, "released",
+                        f"{agent_name} 放弃了这个任务"
+                        + (f"：{reason}" if reason else ""))
+                    if row["kind"] == "work" and row.get("seat_pool_member_id"):
+                        pool_outcome = self.record_pool_outcome(
+                            row, False, used_units=1, error=reason or "任务失败")
+                        self.reassign_pool_next(row, pool_outcome)
+                    result = {"ok": True}
+                    self._record_attempt(
+                        task_id, "release_task", attempt_id, result)
+                else:
+                    result = stored
+                self._commit()
+            except BaseException:
+                self._end_atomic(ok=False)
+                raise
+            self._end_atomic(ok=True)
             return result
 
     def submit_work(self, task_id, agent_id, agent_name, summary, branch=None,
@@ -2533,37 +4137,70 @@ class Store:
             raise V5Error("交付需要证据：请带上 branch、commit 或 pr_url 其中至少一个",
                           422, "evidence_required")
         with self._lock:
-            row = self._owned_open(task_id, agent_id, {CLAIMED})
+            row = self._row(task_id)
+            if row is None or (row["assignee_id"] != agent_id
+                               and row["claimed_by_id"] != agent_id):
+                raise V5Error("任务不存在", 404, "task_not_found")
             if not self.creator_grant_active(row):
                 raise V5Error("创建方 coordinator 授权已撤销，结果不可提交",
                               403, "grant_revoked")
-            stored = self._check_fencing(row, expected_version, attempt_id, "submit_result")
-            if stored is not None:
-                return stored
+            # A request that already landed is replayed even if the nonce
+            # has since been rotated and even if the task has left
+            # claimed. There is no grace window for a new attempt_id.
+            replay = self._stored_attempt(task_id, "submit_result", attempt_id)
+            if replay is not None:
+                return replay
+            row = self._owned_open(task_id, agent_id, {CLAIMED})
             self._begin_atomic()
             try:
                 if not self.creator_grant_active(row):
                     raise V5Error("创建方 coordinator 授权已撤销，结果不可提交",
                                   403, "grant_revoked")
-                self._require_execution_generation(row, execution_generation, execution_nonce)
+                row = self._row(task_id)
+                if row is None or (row["assignee_id"] != agent_id
+                                   and row["claimed_by_id"] != agent_id):
+                    raise V5Error("任务不存在", 404, "task_not_found")
+                if row["state"] != CLAIMED:
+                    raise V5Error(
+                        f"任务当前状态是{STATE_LABELS.get(row['state'], row['state'])}，做不了这一步",
+                        409, "task_state_" + row["state"])
+                if row["lease_until"] is not None and row["lease_until"] <= _now():
+                    raise V5Error("租约已过期，请重新领取", 409, "stale_attempt")
+                # Nonce before version. A rotation bumps version, so the
+                # pre-rotation expected_version must not hide nonce_rotated.
+                stored = self._authorize_fenced_write(
+                    row, expected_version, attempt_id, "submit_result",
+                    execution_generation, execution_nonce,
+                    agent_id, agent_name)
+                if stored is not None:
+                    self._end_atomic(ok=True)
+                    return stored
+                opened_version = row["version"]
+                recovered = int(row.get("nonce_epoch") or 0) >= 1
                 if row["kind"] == "pack":
                     raise V5Error("递代码任务请用 attach_delivery_diff 递 diff，不用 submit_result",
                                   409, "use_attach_for_pack_tasks")
                 if row["kind"] != "work":
                     raise V5Error("审查任务请用 verdict 交结论", 409, "use_verdict_for_review_tasks")
+                self.record_pool_outcome(row, True, used_units=1)
+                pack_agent = self._find_pack_agent()
+                pack_lane = pack_agent is not None and bool(branch)
                 # Evidence binding (task 3a688455 / ledger L15): a
-                # submission that enters the review lane (a reviewer is
-                # designated, so the task can be approved and then
-                # closed) must be bound to a fixed commit. A commit it
-                # carries must be a full 40-char SHA, and a pr_url can
-                # never substitute for one; otherwise the submit is
-                # refused here instead of stranding the task in an
-                # unclosable review. Branch-only stays the legacy
-                # evidence form (its close remains fenced, and
-                # rebind_submission is the legal correction); tasks
-                # without a reviewer take the owner-decision lane,
-                # which has no SHA-bound close.
-                if row["reviewer_id"]:
+                # submission that enters the review lane (so the task
+                # can be approved and then closed) must be bound to a
+                # fixed commit. A commit it carries must be a full
+                # 40-char SHA, and a pr_url can never substitute for
+                # one; otherwise the submit is refused here instead of
+                # stranding the task in an unclosable review.
+                # Branch-only stays the legacy evidence form (its
+                # close remains fenced, and rebind_submission is the
+                # legal correction). Since the public-pool ruling
+                # (Funk 2026-12-06, task c616dda3) a submission with NO
+                # designated reviewer enters the review lane too - it
+                # opens an unbound review in the public review pool -
+                # so the same binding gate applies; only the pack lane
+                # (whose diff is delivered separately) stays outside.
+                if row["reviewer_id"] or not pack_lane:
                     if commit is not None and not _SHA40_RE.match(commit):
                         raise V5Error(
                             "进入审查的交付必须绑定完整 40 位 commit SHA"
@@ -2574,17 +4211,19 @@ class Store:
                             "pr_url 不能替代固定 commit SHA：进入审查的交付"
                             "请带上完整 40 位 commit 重新提交",
                             409, "submit_unbound")
-                delivered = "交付" + (f"：分支 {branch}" if branch else "") \
+                delivered = ("recovered\n" if recovered else "") \
+                    + "交付" + (f"：分支 {branch}" if branch else "") \
                     + (f" 提交 {commit[:12]}" if commit else "")
                 self._event(task_id, agent_name, "submitted", delivered + "\n" + summary,
                             actor_id=agent_id, generation=execution_generation)
                 self._conn.execute("DELETE FROM delivery_pages WHERE task_id=?", (task_id,))
                 fields = dict(summary=summary, branch=branch, commit_sha=commit, pr_url=pr_url,
                               lease_until=None, delivery_total_pages=0, delivery_pages=0,
-                              delivery_truncated=0, delivery_files=None)
-                pack_agent = self._find_pack_agent()
-                if pack_agent is not None and branch:
-                    self._update(task_id, state=REVIEWING, **fields)
+                              delivery_truncated=0, delivery_files=None,
+                              last_nonce_activity_at=_now())
+                if pack_lane:
+                    self._update(task_id, expected_version=opened_version,
+                                 state=REVIEWING, **fields)
                     pack_id = _new_id()
                     now = _now()
                     self._conn.execute(
@@ -2600,17 +4239,39 @@ class Store:
                          row.get("channel_id"), row.get("source_message_id")))
                     self._event(task_id, "平台", "pack_opened", "已排递代码活，改动递到后自动开审查")
                 elif row["reviewer_id"]:
-                    self._update(task_id, state=REVIEWING, **fields)
+                    self._update(task_id, expected_version=opened_version,
+                                 state=REVIEWING, **fields)
                     self._open_review(row, summary=summary, branch=branch, commit=commit, pr_url=pr_url)
-                    self._event(task_id, "平台", "review_opened", f"已交给 {row['reviewer_name']} 审查")
+                    opened = f"已交给 {row['reviewer_name']} 审查"
+                    if recovered:
+                        opened += "（recovered）"
+                    self._event(task_id, "平台", "review_opened", opened)
                 else:
-                    self._update(task_id, state=NEEDS_DECISION, decision_reason="no_reviewer", **fields)
+                    # Public review pool (Funk ruling 2026-12-06, task
+                    # c616dda3): no designated reviewer no longer drops
+                    # the task into a needs_decision black hole nobody
+                    # can act on (37e4903b / 177f1c9e). The submission
+                    # opens an UNBOUND review child in the public pool;
+                    # any coordinator-scope seat may claim it under
+                    # the claim_task fences (never the executor).
+                    self._update(task_id, expected_version=opened_version,
+                                 state=REVIEWING, **fields)
+                    self._open_review(row, summary=summary, branch=branch, commit=commit, pr_url=pr_url)
+                    opened = "未指定审查人：已进入公开审查池，等待 coordinator 席位领取审查"
+                    if recovered:
+                        opened += "（recovered）"
+                    self._event(task_id, "平台", "review_opened", opened)
                 self._commit()
                 task = self._row(task_id)
-                result = {"ok": True, "state": task["state"],
-                          "note": ("已排递代码，改动递到后自动交给审查方。" if pack_agent is not None and branch
-                                   else "已交给审查方，结论出来后会自动通知；要返工时这个任务会重新出现在 list_my_tasks。"
-                                   if task["state"] == REVIEWING else "已交付，等项目负责人查看。")}
+                note = ("已排递代码，改动递到后自动交给审查方。" if pack_lane
+                        else "已交给审查方，结论出来后会自动通知；要返工时这个任务会重新出现在 list_my_tasks。"
+                        if task["state"] == REVIEWING and row["reviewer_id"]
+                        else "已进入公开审查池，coordinator 席位领取审查后出结论；要返工时这个任务会重新出现在 list_my_tasks。"
+                        if task["state"] == REVIEWING else "已交付，等项目负责人查看。")
+                if recovered:
+                    note += " 产物来源标记 recovered。"
+                result = {"ok": True, "state": task["state"], "note": note,
+                          "recovered": recovered}
                 self._record_attempt(task_id, "submit_result", attempt_id, result)
                 self._commit()
             except BaseException:
@@ -2626,18 +4287,22 @@ class Store:
             raise V5Error("verdict 只能是 approve 或 changes_requested")
         summary = _text(summary, "summary", MAX_SUMMARY_CHARS)
         with self._lock:
-            row = self._owned_open(task_id, agent_id, {CLAIMED})
+            row = self._row(task_id)
+            if row is None or (row["assignee_id"] != agent_id
+                               and row["claimed_by_id"] != agent_id):
+                raise V5Error("任务不存在", 404, "task_not_found")
             parent = self._row(row["parent_id"]) if row.get("parent_id") else None
             if parent is not None and not self.creator_grant_active(parent):
                 raise V5Error("创建方 coordinator 授权已撤销，审查结论不可提交",
                               403, "grant_revoked")
-            stored = self._check_fencing(row, expected_version, attempt_id, "submit_result")
-            if stored is not None:
-                return stored
+            replay = self._stored_attempt(task_id, "submit_result", attempt_id)
+            if replay is not None:
+                return replay
+            row = self._owned_open(task_id, agent_id, {CLAIMED})
+            parent = self._row(row["parent_id"]) if row.get("parent_id") else None
             if row["kind"] != "review":
                 raise V5Error("开发任务请用 submit_result 交 summary + branch/commit，不要用 verdict",
                               409, "use_submit_for_work_tasks")
-            self._require_execution_generation(row, execution_generation, execution_nonce)
             self._require_review_binding(row)
             # Stale-review guard (task 3a688455): a review is bound to
             # the submission commit it was opened against. If the work
@@ -2654,12 +4319,28 @@ class Store:
                     "拒绝迟到结论", 409, "stale_review")
             self._begin_atomic()
             try:
-                self._update(task_id, state=DONE, verdict=verdict, feedback=summary,
-                             lease_until=None, claimed_by_id=None, claimed_by_name=None)
-                self._event(task_id, agent_name, "verdict", f"审查结论：{verdict}\n" + summary,
+                row = self._row(task_id)
+                if row is None or row["state"] != CLAIMED:
+                    raise V5Error("任务不存在", 404, "task_not_found")
+                stored = self._authorize_fenced_write(
+                    row, expected_version, attempt_id, "submit_result",
+                    execution_generation, execution_nonce,
+                    agent_id, agent_name)
+                if stored is not None:
+                    self._end_atomic(ok=True)
+                    return stored
+                self._update(task_id, expected_version=row["version"],
+                             state=DONE, verdict=verdict, feedback=summary,
+                             lease_until=None, claimed_by_id=None, claimed_by_name=None,
+                             last_nonce_activity_at=_now())
+                verdict_text = f"审查结论：{verdict}\n" + summary
+                if int(row.get("nonce_epoch") or 0) >= 1:
+                    verdict_text = "recovered\n" + verdict_text
+                self._event(task_id, agent_name, "verdict", verdict_text,
                             actor_id=agent_id, generation=execution_generation)
                 work = self._row(row["parent_id"]) if row["parent_id"] else None
                 note = "结论已记录，团队流程会据此继续。"
+                wake_recorded = False
                 if work is None:
                     pass
                 elif work["state"] != REVIEWING:
@@ -2682,6 +4363,19 @@ class Store:
                                 f"审查要求修改，自动打回给 {work['claimed_by_name'] or work['assignee_name']}"
                                 f"（第 {work['round'] + 1} 轮）\n" + summary,
                                 actor_id=agent_id, generation=row.get("bound_generation"))
+                    # Wake fix (75153627): a rework re-queues the work
+                    # task, so the executor needs a rework wake. Record
+                    # it in the SAME transaction as the re-queue (the
+                    # create_task pattern): the row commits with the
+                    # state change, and is delivered right after
+                    # commit below. Round > 1 makes the outbox use kind
+                    # rework + round_no, so the engine never judges it
+                    # a duplicate of the round-1 dispatch.
+                    if self.wake_outbox is not None:
+                        fresh = self._row(work["task_id"])
+                        report = self.wake_outbox.record_pending_for_task(
+                            fresh, source_agent_id=agent_id)
+                        wake_recorded = bool(report.get("recorded"))
                     note = "结论已转给实现方，任务已打回返工。"
                 else:
                     self._update(work["task_id"], state=NEEDS_DECISION, verdict=verdict,
@@ -2700,6 +4394,16 @@ class Store:
                 self._end_atomic(ok=False)
                 raise
             self._end_atomic(ok=True)
+            if self.wake_outbox is not None and wake_recorded:
+                # Delivery failures live on the outbox row (the pump
+                # reaps them); a defect here must not roll an
+                # already-committed verdict back.
+                try:
+                    self.wake_outbox.deliver_pending(
+                        kind="rework", target=work["assignee_id"],
+                        ref_id=work["task_id"], limit=1)
+                except Exception:
+                    pass
             return result
 
     def _find_pack_agent(self):
@@ -2765,76 +4469,112 @@ class Store:
         if not isinstance(text, str) or len(text) > MAX_PAGE_CHARS:
             raise V5Error("一页 diff 不能超过 65536 个字符")
         with self._lock:
-            row = self._row(task_id)
-            if row is None:
-                raise V5Error("任务不存在", 404, "task_not_found")
-            if row["kind"] == "work":
-                pack = self._conn.execute(
-                    "SELECT * FROM tasks WHERE parent_id=? AND kind='pack'"
-                    " ORDER BY created_at DESC LIMIT 1", (task_id,)).fetchone()
-                if pack is None:
-                    raise V5Error("任务不存在", 404, "task_not_found")
-                row = dict(pack)
-            if row["kind"] != "pack":
-                raise V5Error("只有递代码任务能递 diff", 409, "use_attach_for_pack_tasks")
-            agent = self.get_agent(agent_id)
-            if agent is None or "pack" not in agent["roles"]:
-                raise V5Error("只有带递代码角色的 Agent 能递 diff", 409, "pack_role_required")
-            if row["state"] != CLAIMED or (row["assignee_id"] != agent_id
-                                           and row["claimed_by_id"] != agent_id):
-                raise V5Error("任务不存在", 404, "task_not_found")
+            row = self._load_delivery_target(task_id, agent_id)
             work_id = row["parent_id"]
             work = self._row(work_id)
             if work is not None:
                 self._require_grant(work, "不能递代码")
-            stored = self._check_fencing(row, expected_version, attempt_id, "attach_delivery_diff")
+            stored = self._stored_attempt(
+                task_id, "attach_delivery_diff", attempt_id)
             if stored is not None:
                 return stored
-            self._require_execution_generation(row, execution_generation, execution_nonce)
-            existing = self._conn.execute(
-                "SELECT page, total_pages, text FROM delivery_pages WHERE task_id=?",
-                (work_id,)).fetchall()
-            for old in existing:
-                if old["total_pages"] != total_pages:
-                    raise V5Error("total_pages 与前面几页不一致")
-            stored_bytes = sum(len(o["text"]) for o in existing if o["page"] != page) + len(text)
-            if stored_bytes > MAX_DELIVERY_BYTES:
-                raise V5Error("整份 diff 不能超过 2 MB")
-            self._conn.execute(
-                "INSERT OR REPLACE INTO delivery_pages (task_id, page, total_pages, text)"
-                " VALUES (?,?,?,?)", (work_id, page, total_pages, text))
-            pages = self._conn.execute(
-                "SELECT page, text FROM delivery_pages WHERE task_id=? ORDER BY page",
-                (work_id,)).fetchall()
-            received = len(pages)
-            files = _parse_diff_files("".join(p["text"] for p in pages))
-            self._update(work_id, delivery_total_pages=total_pages, delivery_pages=received,
-                         delivery_truncated=1 if truncated else work.get("delivery_truncated") or 0,
-                         delivery_files=json.dumps(files, ensure_ascii=False))
-            if received < total_pages:
-                self._event(work_id, agent_name, "pack_progress", f"递代码 {received}/{total_pages} 页")
-                self._conn.commit()
-                result = {"ok": True, "work_id": work_id, "pack_task_id": row["task_id"],
-                          "pages_received": received, "total_pages": total_pages, "complete": False}
-                self._record_attempt(task_id, "attach_delivery_diff", attempt_id, result)
-                self._conn.commit()
-                return result
-            self._update(row["task_id"], state=DONE, lease_until=None,
-                         claimed_by_id=None, claimed_by_name=None)
-            work = self._row(work_id)
-            if work["reviewer_id"]:
-                self._open_review(work, summary=work["summary"], branch=work["branch"],
-                                  commit=work["commit_sha"], pr_url=work["pr_url"])
-                self._event(work_id, "平台", "review_opened",
-                            f"递代码完成（{total_pages} 页），已交给 {work['reviewer_name']} 审查")
-            else:
-                self._update(work_id, state=NEEDS_DECISION, decision_reason="no_reviewer")
-                self._event(work_id, "平台", "pack_done", f"递代码完成（{total_pages} 页），等你查看")
-            self._conn.commit()
-            result = {"ok": True, "work_id": work_id, "pack_task_id": row["task_id"],
-                      "pages_received": received, "total_pages": total_pages, "complete": True}
-            self._record_attempt(task_id, "attach_delivery_diff", attempt_id, result)
-            self._conn.commit()
+            self._begin_atomic()
+            try:
+                row = self._load_delivery_target(task_id, agent_id)
+                work_id = row["parent_id"]
+                work = self._row(work_id)
+                if work is not None:
+                    self._require_grant(work, "不能递代码")
+                stored = self._authorize_fenced_write(
+                    row, expected_version, attempt_id, "attach_delivery_diff",
+                    execution_generation, execution_nonce,
+                    agent_id, agent_name)
+                if stored is None:
+                    opened_version = row["version"]
+                    existing = self._conn.execute(
+                        "SELECT page, total_pages, text FROM delivery_pages"
+                        " WHERE task_id=?", (work_id,)).fetchall()
+                    for old in existing:
+                        if old["total_pages"] != total_pages:
+                            raise V5Error("total_pages 与前面几页不一致")
+                    stored_bytes = sum(
+                        len(o["text"]) for o in existing if o["page"] != page
+                    ) + len(text)
+                    if stored_bytes > MAX_DELIVERY_BYTES:
+                        raise V5Error("整份 diff 不能超过 2 MB")
+                    self._conn.execute(
+                        "INSERT OR REPLACE INTO delivery_pages"
+                        " (task_id, page, total_pages, text) VALUES (?,?,?,?)",
+                        (work_id, page, total_pages, text))
+                    pages = self._conn.execute(
+                        "SELECT page, text FROM delivery_pages"
+                        " WHERE task_id=? ORDER BY page",
+                        (work_id,)).fetchall()
+                    received = len(pages)
+                    files = _parse_diff_files(
+                        "".join(p["text"] for p in pages))
+                    self._update(
+                        work_id, delivery_total_pages=total_pages,
+                        delivery_pages=received,
+                        delivery_truncated=(
+                            1 if truncated
+                            else work.get("delivery_truncated") or 0),
+                        delivery_files=json.dumps(files, ensure_ascii=False))
+                    if received < total_pages:
+                        # CAS the pack row without changing the claim.
+                        # A rotated nonce already failed above; a version
+                        # miss rolls the page back with the transaction.
+                        self._update(
+                            row["task_id"], expected_version=opened_version)
+                        self._event(
+                            work_id, agent_name, "pack_progress",
+                            f"递代码 {received}/{total_pages} 页")
+                        result = {
+                            "ok": True, "work_id": work_id,
+                            "pack_task_id": row["task_id"],
+                            "pages_received": received,
+                            "total_pages": total_pages, "complete": False}
+                    else:
+                        self._update(
+                            row["task_id"], expected_version=opened_version,
+                            state=DONE, lease_until=None,
+                            claimed_by_id=None, claimed_by_name=None)
+                        work = self._row(work_id)
+                        if work["reviewer_id"]:
+                            self._open_review(
+                                work, summary=work["summary"],
+                                branch=work["branch"],
+                                commit=work["commit_sha"],
+                                pr_url=work["pr_url"])
+                            self._event(
+                                work_id, "平台", "review_opened",
+                                f"递代码完成（{total_pages} 页），"
+                                f"已交给 {work['reviewer_name']} 审查")
+                        else:
+                            self._open_review(
+                                work, summary=work["summary"],
+                                branch=work["branch"],
+                                commit=work["commit_sha"],
+                                pr_url=work["pr_url"])
+                            self._event(
+                                work_id, "平台", "review_opened",
+                                f"递代码完成（{total_pages} 页），"
+                                "未指定审查人：已进入公开审查池，"
+                                "等待 coordinator 席位领取审查")
+                        result = {
+                            "ok": True, "work_id": work_id,
+                            "pack_task_id": row["task_id"],
+                            "pages_received": received,
+                            "total_pages": total_pages, "complete": True}
+                    self._record_attempt(
+                        task_id, "attach_delivery_diff", attempt_id, result)
+                else:
+                    result = stored
+                self._commit()
+            except BaseException:
+                self._end_atomic(ok=False)
+                raise
+            self._end_atomic(ok=True)
             return result
 
     def get_delivery_page(self, task_id, page, agent_id):
@@ -2866,6 +4606,68 @@ class Store:
                 "truncated": bool(work.get("delivery_truncated")),
                 "changed_files": json.loads(work.get("delivery_files") or "[]"),
                 "text": found["text"]}
+
+    def get_task_diff(self, task_id, agent, base=None, repo=None, filename=None):
+        """Return a bounded, permission-checked whole-task diff snapshot."""
+        if not isinstance(task_id, str) or not task_id.strip():
+            raise V5Error("task_id 不能为空")
+        row = self._row(task_id)
+        if row is None:
+            raise V5Error("任务不存在", 404, "task_not_found")
+        work = self._row(row["parent_id"]) if row["kind"] == "review" and row.get("parent_id") else row
+        if work is None:
+            raise V5Error("任务不存在", 404, "task_not_found")
+        agent_id = agent["id"]
+        scopes = agent.get("scopes") or ()
+        review = row if row["kind"] == "review" else self.review_of(work["task_id"])
+        reviewer = bool(review and (review.get("assignee_id") == agent_id or review.get("claimed_by_id") == agent_id))
+        visible = "owner" in scopes or self.coordinator_task_visible(agent_id, work) or reviewer or work.get("reviewer_id") == agent_id
+        if not visible:
+            raise V5Error("任务不存在", 404, "task_not_found")
+        base_ref = base.strip() if isinstance(base, str) and base.strip() else "main"
+        head_ref = (work.get("commit_sha") or work.get("branch") or "").strip()
+        repo_name = _infer_task_github_repo(work, explicit_repo=repo)
+        selected = filename.strip() if isinstance(filename, str) and filename.strip() else None
+        raw = []
+        source = "unavailable"
+        reason = None
+        token = os.environ.get("V5_GITHUB_TOKEN")
+        if head_ref and token:
+            try:
+                data, _ = _github_http("GET", "/repos/" + repo_name + "/compare/" + urllib.parse.quote(base_ref, safe="") + "..." + urllib.parse.quote(head_ref, safe=""), token)
+                for item in data.get("files") or []:
+                    if not item.get("filename") or (selected and item.get("filename") != selected):
+                        continue
+                    patch = item.get("patch")
+                    raw.append({"filename": item.get("filename"), "status": item.get("status") or "modified", "previous_filename": item.get("previous_filename"), "additions": item.get("additions") or 0, "deletions": item.get("deletions") or 0, "changes": item.get("changes") or 0, "patch": patch or "", "binary_or_omitted": patch is None})
+                source = "github_compare"
+            except Exception as exc:
+                reason = "GitHub Compare 不可用，已尝试平台本地 Patch 兜底"
+        if not raw:
+            pages = self._conn.execute("SELECT text FROM delivery_pages WHERE task_id=? ORDER BY page ASC", (work["task_id"],)).fetchall()
+            text = "\\n".join(p["text"] for p in pages if p["text"])
+            current = None
+            for line in text.splitlines():
+                if line.startswith("diff --git "):
+                    if current: raw.append(current)
+                    current = {"filename": line.split(" b/", 1)[-1], "status": "modified", "additions": 0, "deletions": 0, "changes": 0, "patch": line}
+                elif current is not None:
+                    current["patch"] += "\\n" + line
+                    if line.startswith("+") and not line.startswith("+++"): current["additions"] += 1
+                    if line.startswith("-") and not line.startswith("---"): current["deletions"] += 1
+            if current: raw.append(current)
+            if selected: raw = [item for item in raw if item.get("filename") == selected]
+            if raw: source = "platform_patch"
+            elif reason is None: reason = "平台未存本地 Patch"
+        total = len(raw)
+        files = []
+        for item in raw[:12]:
+            patch = item.get("patch") or ""
+            files.append({**item, "patch": patch[:1000], "patch_truncated": len(patch) > 1000, "patch_total_chars": len(patch), "patch_returned_chars": min(len(patch), 1000)})
+        total_add = sum(int(item.get("additions") or 0) for item in raw)
+        total_del = sum(int(item.get("deletions") or 0) for item in raw)
+        review_task = review if review is not None else None
+        return {"ok": True, "task_id": work["task_id"], "review_task_id": review_task["task_id"] if review_task else None, "review_state": review_task["state"] if review_task else None, "task_kind": work["kind"], "task_state": work["state"], "task_version": work["version"], "repo": repo_name, "base": base_ref, "head": head_ref or None, "branch": work.get("branch"), "commit_sha": work.get("commit_sha"), "pr_url": work.get("pr_url"), "source": source, "source_label": {"github_compare": "GitHub Compare", "platform_patch": "平台本地 Patch 兜底", "unavailable": "暂无可用 Diff"}[source], "fallback_reason": reason, "can_submit_verdict": bool(reviewer and review_task and review_task.get("state") in (QUEUED, CLAIMED)), "can_decide": bool("owner" in scopes or self.coordinator_task_visible(agent_id, work)), "total_files": total, "returned_files": len(files), "files_truncated": total > 12, "total_additions": total_add, "total_deletions": total_del, "truncated": total > 12 or any(item.get("patch_truncated") for item in files), "truncation_reason": "文件或单文件 Patch 超出 MVP 返回上限" if total > 12 or any(item.get("patch_truncated") for item in files) else None, "files": files}
 
     def decide_task(self, task_id, action, reason, expected_version=None,
                     expected_commit_sha=None):
@@ -3897,7 +5699,8 @@ class Store:
         return row is not None
 
     def seat_instances(self, agent_id):
-        """Self-only detail: this agent's instances + which one is answering."""
+        """Self-only detail: this agent's active instances + governed orthogonal
+        presence and dual-end (Android/iOS) client projection."""
         rows = self._conn.execute(
             "SELECT * FROM seat_instances WHERE agent_id=?"
             " ORDER BY last_seen DESC", (agent_id,)).fetchall()
@@ -3907,14 +5710,29 @@ class Store:
             " WHERE seat_id=? AND state IN ('claimed','submitted')"
             " AND expires_at IS NOT NULL AND expires_at > ?",
             (agent_id, now)).fetchall() if r["holder_instance"]}
-        return {"instances": [self._seat_instance_row_dict(
-                    r, r["instance_id"] in answering) for r in rows],
-                "presence": self._presence_map([agent_id]).get(agent_id)}
+        active_instances = []
+        for r in rows:
+            age = max(0.0, now - r["last_seen"])
+            if age > seat_governance_wiring.STALE_INSTANCE_PURGE:
+                continue
+            active_instances.append(
+                self._seat_instance_row_dict(r, r["instance_id"] in answering)
+            )
+        presence = self._presence_map([agent_id]).get(agent_id)
+        projected = {
+            "agent_id": agent_id,
+            "instances": active_instances,
+            "presence": presence,
+        }
+        projected["client_projection"] = (
+            seat_governance_wiring.project_dual_client_view(projected)
+        )
+        return projected
 
     def _presence_map(self, agent_ids):
-        """Aggregate presence per agent: registered instances first,
-        recent poll/post activity as fallback. Aggregate only: state,
-        last_seen, fresh instance count — never per-instance detail."""
+        """Aggregate presence per agent using orthogonal seat governance:
+        purges >24h zombie instances, distinguishes recently_active from
+        accepting/dispatchable, and preserves backward-compatible keys."""
         out = {}
         now = _now()
         ids = list(dict.fromkeys(agent_ids))
@@ -3936,30 +5754,71 @@ class Store:
                 "SELECT agent_id, MAX(created_at) AS at FROM messages"
                 " WHERE agent_id IN (%s) GROUP BY agent_id" % q, ids).fetchall():
             posts[r["agent_id"]] = r["at"]
+        answering_by_agent = {}
+        for r in self._conn.execute(
+                "SELECT DISTINCT seat_id, holder_instance FROM message_claims"
+                " WHERE seat_id IN (%s) AND state IN ('claimed','submitted')"
+                " AND expires_at IS NOT NULL AND expires_at > ?" % q,
+                (*ids, now)).fetchall():
+            if r["holder_instance"]:
+                answering_by_agent.setdefault(r["seat_id"], set()).add(
+                    r["holder_instance"])
+        claimed_agents = {
+            r["assignee_id"] for r in self._conn.execute(
+                "SELECT DISTINCT assignee_id FROM tasks"
+                " WHERE assignee_id IN (%s) AND state='claimed'" % q,
+                ids).fetchall()
+        }
         for aid in ids:
             rows = inst.get(aid, [])
-            last_seen = None
-            fresh_states = []
-            for r in rows:
-                last_seen = r["last_seen"] if last_seen is None else max(
-                    last_seen, r["last_seen"])
-                if (r["state"] != "offline"
-                        and (now - r["last_seen"]) <= PRESENCE_ONLINE_SECONDS):
-                    fresh_states.append(r["state"])
+            answering = answering_by_agent.get(aid, set())
+            channel_last_seen = None
             for src_at in (polls.get(aid), posts.get(aid)):
                 if src_at is not None:
-                    last_seen = src_at if last_seen is None else max(
-                        last_seen, src_at)
-            if fresh_states:
-                state = "online" if "online" in fresh_states else "background"
-            elif rows:
-                state = "offline"
-            elif last_seen is not None and (now - last_seen) <= PRESENCE_ONLINE_SECONDS:
-                state = "online"
-            else:
-                state = "offline"
-            out[aid] = {"state": state, "last_seen": last_seen,
-                        "instance_count": len(fresh_states)}
+                    channel_last_seen = (
+                        src_at if channel_last_seen is None
+                        else max(channel_last_seen, src_at)
+                    )
+            display_last_seen = channel_last_seen
+            raw_instances = []
+            for r in rows:
+                age = max(0.0, now - r["last_seen"])
+                if r["state"] != "offline":
+                    display_last_seen = (
+                        r["last_seen"] if display_last_seen is None
+                        else max(display_last_seen, r["last_seen"])
+                    )
+                    raw_instances.append(
+                        self._seat_instance_row_dict(
+                            r, r["instance_id"] in answering))
+                elif age > seat_governance_wiring.STALE_INSTANCE_PURGE:
+                    raw_instances.append(
+                        self._seat_instance_row_dict(
+                            r, r["instance_id"] in answering))
+            if display_last_seen is None and rows:
+                stale_offline_ts = [
+                    r["last_seen"] for r in rows
+                    if (now - r["last_seen"])
+                    > seat_governance_wiring.PRESENCE_ACTIVITY_TIMEOUT
+                ]
+                if stale_offline_ts:
+                    display_last_seen = max(stale_offline_ts)
+            raw_presence = (
+                {"last_seen": channel_last_seen}
+                if channel_last_seen is not None else None
+            )
+            projected = seat_governance_wiring.project_platform_api_response(
+                aid,
+                {"instances": raw_instances, "presence": raw_presence},
+                is_task_claimed=(aid in claimed_agents),
+                now=now,
+            )
+            if projected["presence"]["last_seen"] is None and display_last_seen is not None:
+                projected["presence"]["last_seen"] = display_last_seen
+                projected["presence"]["last_seen_age_seconds"] = int(
+                    round(max(0.0, now - display_last_seen))
+                )
+            out[aid] = projected["presence"]
         return out
 
     # ---- on-duty instance (one pointer per seat; not a seat_instances row)
@@ -4070,9 +5929,13 @@ class Store:
 
         One card per given agent row. The roster is the bound. A seat with
         several claimed tasks exposes only the latest claim (claim-event
-        time, then updated_at, then task_id). No progress event: the stall
-        clock starts at the claim event, else the task row's updated_at.
-        Instance fields are the stored seat_instances columns, not a
+        time, then updated_at, then task_id). Holding that claimed task is
+        executing, with or without a progress event. Activity time is the
+        latest of the claim, the progress event, the Hand turn report, and
+        seat presence last-seen. Stall is a warning on that executing seat
+        after 900s with none of those, and does not clear executing.
+        A task that has returned to the queue is not executing and not
+        stalled. Instance fields are the stored seat_instances columns, not a
         recomputed online state. task_visible, when set, drops tasks the
         caller must not see (coordinator grants) before the card is built.
         """
@@ -4082,14 +5945,12 @@ class Store:
         empty = {"as_of": now, "bound": "visible_seats", "seat_count": 0,
                  "stall_after_seconds": SUPERVISION_STALL_SECONDS,
                  "lease_expiring_within_seconds": SUPERVISION_LEASE_EXPIRING_SECONDS,
-                 "cards": []}
+                 "executing_count": 0, "stalled_count": 0,
+                 "cards": [], "device_groups": []}
         if not ids:
             return empty
         marks = ",".join("?" for _ in ids)
         with self._lock:
-            presence_rows = self._conn.execute(
-                "SELECT agent_id, last_action_at FROM seat_session_presence"
-                " WHERE agent_id IN (%s)" % marks, tuple(ids)).fetchall()
             inst_rows = self._conn.execute(
                 "SELECT agent_id, instance_id, state, healthy, accepting,"
                 " last_seen FROM seat_instances WHERE agent_id IN (%s)"
@@ -4117,7 +5978,8 @@ class Store:
                     tuple(task_ids)).fetchall()
             for ev in evs:
                 event_at[(ev["task_id"], ev["kind"])] = ev["at"]
-        presence = {r["agent_id"]: r["last_action_at"] for r in presence_rows}
+        presence = {aid: p["last_action_at"] for aid, p in
+                    self.session_presence_map(ids).items()}
         instances = {}
         for r in inst_rows:
             instances.setdefault(r["agent_id"], []).append({
@@ -4144,18 +6006,37 @@ class Store:
             prev = chosen.get(seat)
             if prev is None or rank > prev[0]:
                 chosen[seat] = (rank, r, claimed_at)
+        with self._lock:
+            turns, device_groups = device_turn_report.card_overlay(
+                self._conn, ids, now, PRESENCE_ONLINE_SECONDS)
         cards = []
+        executing_count = 0
+        stalled_count = 0
+        idle_flags = {"stalled": False, "seconds_since_progress": None,
+                      "seconds_since_activity": None, "last_activity_at": None,
+                      "lease_expiring": False}
         for agent_row in rows:
             aid = agent_row["id"]
+            seat_instances = instances.get(aid, [])
             current = None
-            flags = {"stalled": False, "seconds_since_progress": None,
-                     "lease_expiring": False}
+            flags = idle_flags
+            executing = False
             picked = chosen.get(aid)
             if picked is not None:
                 _, task, claimed_at = picked
                 last_progress_at = event_at.get((task["task_id"], "progress"))
+                hand = turns.get(aid) or {}
+                presence_at = supervision_presence_last_seen(
+                    now, agent_row.get("last_seen"), presence.get(aid),
+                    [item.get("last_seen") for item in seat_instances])
                 flags = supervision_stall_flags(
-                    now, claimed_at, last_progress_at, task["lease_until"])
+                    now, claimed_at, last_progress_at, task["lease_until"],
+                    hand_activity_at=hand.get("last_activity_at"),
+                    presence_last_seen=presence_at)
+                executing = True
+                executing_count += 1
+                if flags["stalled"]:
+                    stalled_count += 1
                 current = {
                     "task_id": task["task_id"],
                     "title": task["title"],
@@ -4169,19 +6050,71 @@ class Store:
                 "name": agent_row.get("name") or aid,
                 "presence": {
                     "last_action_at": presence.get(aid),
-                    "instances": instances.get(aid, []),
+                    "instances": seat_instances,
                 },
                 "current_task": current,
                 "queued_count": queued.get(aid, 0),
+                "executing": executing,
                 "stalled": flags["stalled"],
                 "seconds_since_progress": flags["seconds_since_progress"],
+                "seconds_since_activity": flags["seconds_since_activity"],
+                "last_activity_at": flags["last_activity_at"],
                 "lease_expiring": flags["lease_expiring"],
+                "turn": turns.get(aid) or device_turn_report._empty_turn(),
             })
         return {"as_of": now, "bound": "visible_seats",
                 "seat_count": len(cards),
                 "stall_after_seconds": SUPERVISION_STALL_SECONDS,
                 "lease_expiring_within_seconds": SUPERVISION_LEASE_EXPIRING_SECONDS,
-                "cards": cards}
+                "executing_count": executing_count,
+                "stalled_count": stalled_count,
+                "cards": cards,
+                "device_groups": device_groups}
+
+    def supervision_activity_counts(self, agent_rows, now=None, task_visible=None):
+        """Executing and stall totals for one roster. Same clock as the cards.
+
+        Counts are the whole roster, not one snapshot page. A queued seat
+        is neither executing nor stalled.
+        """
+        cards = self.supervision_cards(
+            agent_rows, now=now, task_visible=task_visible)
+        return {"stall_after_seconds": cards["stall_after_seconds"],
+                "executing_count": cards["executing_count"],
+                "stalled_count": cards["stalled_count"]}
+
+    def submit_device_turn_report(self, reporter_id, report, now=None):
+        """Persist one device turn report. Does not write tasks.
+
+        The overlay is supervision-only. Task state, leases, and
+        progress events stay on their existing tools.
+        """
+        now = _now() if now is None else now
+        with self._lock:
+            try:
+                result = device_turn_report.apply(
+                    self._conn, reporter_id, report, now)
+                self._conn.commit()
+                return result
+            except device_turn_report.DeviceTurnError as exc:
+                try:
+                    self._conn.rollback()
+                except Exception:
+                    pass
+                raise V5Error(exc.message, exc.http_status, exc.code)
+            except Exception:
+                try:
+                    self._conn.rollback()
+                except Exception:
+                    pass
+                raise
+
+    def device_turn_page(self, agent_ids, after=None, limit=None, now=None):
+        now = _now() if now is None else now
+        with self._lock:
+            return device_turn_report.snapshot_page(
+                self._conn, agent_ids, after, limit, now,
+                PRESENCE_ONLINE_SECONDS)
 
     def quota_entry(self, agent_id, last_report, presence):
         found = presence.get(agent_id) or {}
@@ -4394,7 +6327,8 @@ class Store:
 
     def post_message(self, agent_id, agent_name, channel_id, text, reply_to=None,
                      attachment_ref=None, forward_of=None,
-                     claim_message_id=None, claim_version=None, mentions=None):
+                     claim_message_id=None, claim_version=None, mentions=None,
+                     idempotency_key=None):
         text = _text(text, "text", 4000)
         if attachment_ref is not None:
             if not isinstance(attachment_ref, str):
@@ -4429,58 +6363,212 @@ class Store:
                     raise V5Error(f"mentions 含非本频道成员：{mid}",
                                   400, "mention_not_member")
             mentions_json = json.dumps(cleaned)
+        # P0-2 (G2): idempotency key, claimed inside the post
+        # transaction. Same key + same content returns the original
+        # message; same key + different content is a 409 conflict.
+        content_hash = None
+        if idempotency_key:
+            idempotency_key = _validate_idempotency_key(idempotency_key)
+            content_hash = hashlib.sha256(json.dumps(
+                {"channel_id": channel_id, "text": text,
+                 "reply_to": reply_to, "attachment_ref": attachment_ref,
+                 "forward_of": forward_of, "mentions": mentions},
+                sort_keys=True).encode("utf-8")).hexdigest()
         msg_id = _new_id()
+        broadcast_members = []
+        wake_recorded = {}
         with self._lock:
-            claim_row = None
-            if claim_message_id is not None:
-                claim_row = self._claim_row(channel_id, claim_message_id,
-                                            agent_id)
-                if claim_row is not None:
-                    if claim_row["state"] == "completed":
-                        raise V5Error("这条消息已被本席位回复", 409,
-                                      "claim_completed")
-                    if (claim_version != claim_row["claim_version"]
-                            or claim_row["state"] not in ("claimed",
-                                                          "submitted",
-                                                          "unknown")):
-                        raise V5Error("认领已失效", 409, "claim_stale")
-                    if (claim_row["state"] == "claimed"
-                            and claim_row["expires_at"]
-                            and claim_row["expires_at"] < _now()):
-                        raise V5Error("认领已过期，结果未被接受，请重新认领后提交",
-                                      409, "claim_stale")
-            # @所有人：仅 owner/coordinator 成员的消息成为广播；其余按普通文本。
-            # 只是标记，不触发任何 Agent 执行。
-            is_all = int(detect_mentions_all(text)
-                         and self.get_member_role(channel_id, agent_id)
-                         in PRIVILEGED_CHANNEL_ROLES)
-            self._conn.execute(
-                "INSERT INTO messages (id, channel_id, agent_id, agent_name, text, reply_to, created_at,"
-                " mentions_all, attachment_ref, forward_of, mentions)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                (msg_id, channel_id, agent_id, agent_name, text, reply_to, _now(), is_all,
-                 attachment_ref, forward_of, mentions_json))
-            self._conn.execute(
-                "INSERT INTO channel_members (channel_id, agent_id, agent_name, joined_at)"
-                " VALUES (?,?,?,?) ON CONFLICT(channel_id, agent_id) DO UPDATE SET"
-                " agent_name=excluded.agent_name", (channel_id, agent_id, agent_name, _now()))
-            if claim_row is not None:
+            # P0-2 (G1) r3: nested callers (an outer _begin_atomic
+            # transaction) get a savepoint, mirroring create_task's
+            # ct_claim: a failure inside the post rolls back to the
+            # savepoint, so the outer layer cannot commit a message
+            # whose wake row was never recorded.
+            pm_sp = False
+            if self._txn_depth:
+                self._conn.execute("SAVEPOINT pm_post")
+                pm_sp = True
+            try:
+                if idempotency_key:
+                    row = self._conn.execute(
+                        "SELECT message_id, content_hash FROM message_idempotency"
+                        " WHERE agent_id=? AND channel_id=? AND idempotency_key=?",
+                        (agent_id, channel_id, idempotency_key)).fetchone()
+                    if row is not None:
+                        if row["content_hash"] != content_hash:
+                            raise V5Error(
+                                "idempotency_key 已用于不同内容的请求",
+                                409, "idempotency_conflict")
+                        # P0-2 (G1) r4: replay returns early; release
+                        # the savepoint first so the caller's savepoint
+                        # stack stays aligned with call boundaries.
+                        if pm_sp:
+                            self._conn.execute("RELEASE pm_post")
+                            pm_sp = False
+                        return self._message_dict(row["message_id"],
+                                                  viewer_id=agent_id)
+                claim_row = None
+                if claim_message_id is not None:
+                    claim_row = self._claim_row(channel_id, claim_message_id,
+                                                agent_id)
+                    if claim_row is not None:
+                        if claim_row["state"] == "completed":
+                            raise V5Error("这条消息已被本席位回复", 409,
+                                          "claim_completed")
+                        if (claim_version != claim_row["claim_version"]
+                                or claim_row["state"] not in ("claimed",
+                                                              "submitted",
+                                                              "unknown")):
+                            raise V5Error("认领已失效", 409, "claim_stale")
+                        if (claim_row["state"] == "claimed"
+                                and claim_row["expires_at"]
+                                and claim_row["expires_at"] < _now()):
+                            raise V5Error("认领已过期，结果未被接受，请重新认领后提交",
+                                          409, "claim_stale")
+                # @所有人：仅 owner/coordinator 成员的消息成为广播；其余按普通文本。
+                # 标记与成员快照在同一事务里记下。提交成功后才按这份快照展开唤醒。
+                is_all = int(detect_mentions_all(text)
+                             and self.get_member_role(channel_id, agent_id)
+                             in PRIVILEGED_CHANNEL_ROLES)
                 self._conn.execute(
-                    "UPDATE message_claims SET state='completed', updated_at=?"
-                    " WHERE channel_id=? AND message_id=? AND seat_id=?",
-                    (_now(), channel_id, claim_message_id, agent_id))
-            self._conn.commit()
-        if self.wake_outbox is not None and mentions is not None and cleaned:
-            # Structured mention targets only. Unregistered seats are
-            # skipped inside the outbox; the App-seat message path is
-            # unaffected.
+                    "INSERT INTO messages (id, channel_id, agent_id, agent_name, text, reply_to, created_at,"
+                    " mentions_all, attachment_ref, forward_of, mentions)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    (msg_id, channel_id, agent_id, agent_name, text, reply_to, _now(), is_all,
+                     attachment_ref, forward_of, mentions_json))
+                self._conn.execute(
+                    "INSERT INTO channel_members (channel_id, agent_id, agent_name, joined_at)"
+                    " VALUES (?,?,?,?) ON CONFLICT(channel_id, agent_id) DO UPDATE SET"
+                    " agent_name=excluded.agent_name", (channel_id, agent_id, agent_name, _now()))
+                if claim_row is not None:
+                    self._conn.execute(
+                        "UPDATE message_claims SET state='completed', updated_at=?"
+                        " WHERE channel_id=? AND message_id=? AND seat_id=?",
+                        (_now(), channel_id, claim_message_id, agent_id))
+                if is_all:
+                    # Snapshot after the sender upsert and before commit.
+                    # A join or leave during fan-out must not change this set.
+                    broadcast_members = [
+                        row[0] for row in self._conn.execute(
+                            "SELECT agent_id FROM channel_members WHERE channel_id=?"
+                            " ORDER BY agent_id",
+                            (channel_id,)).fetchall()]
+                if idempotency_key:
+                    self._conn.execute(
+                        "INSERT INTO message_idempotency"
+                        " (agent_id, channel_id, idempotency_key, message_id,"
+                        " content_hash, created_at) VALUES (?,?,?,?,?,?)",
+                        (agent_id, channel_id, idempotency_key, msg_id,
+                         content_hash, _now()))
+                # P0-2 (G1): record the wake rows in the SAME transaction
+                # as the message, so a crash between commit and wake can
+                # no longer lose the wake. Delivery happens after commit.
+                if self.wake_outbox is not None:
+                    _targets = []
+                    if is_all:
+                        _targets.extend(
+                            m for m in broadcast_members if m != agent_id)
+                    if mentions is not None and cleaned:
+                        _targets.extend(m for m in cleaned if m not in _targets)
+                    if _targets:
+                        _message = self._message_dict(msg_id, viewer_id=agent_id)
+                        try:
+                            for _t in _targets:
+                                _rep = self.wake_outbox.record_pending_for_message(
+                                    _message, _t, source_agent_id=agent_id,
+                                    broadcast=bool(
+                                        is_all and _t in broadcast_members))
+                                wake_recorded[_t] = bool(_rep.get("recorded"))
+                        except BaseException:
+                            # P0-2 (G1) r2/r3: the outbox row is part of
+                            # the post transaction; a recording failure
+                            # rolls the message back with it. There is no
+                            # post-commit backfill. Nested callers roll
+                            # back to the savepoint instead, so the outer
+                            # transaction stays usable and a later outer
+                            # commit cannot resurrect the half-posted
+                            # message.
+                            if pm_sp:
+                                try:
+                                    self._conn.execute("ROLLBACK TO pm_post")
+                                    self._conn.execute("RELEASE pm_post")
+                                except sqlite3.Error:
+                                    pass
+                                # Consumed: the outer handler must not
+                                # retry the rollback on this savepoint.
+                                pm_sp = False
+                            elif self._txn_depth == 0:
+                                try:
+                                    self._conn.rollback()
+                                except sqlite3.Error:
+                                    pass
+                            raise
+                if pm_sp:
+                    self._conn.execute("RELEASE pm_post")
+                else:
+                    self._conn.commit()
+            except BaseException:
+                # P0-2 (G1) r4: every exception path after the
+                # savepoint rolls back TO it and releases it, so
+                # no savepoint leaks on idempotency conflicts,
+                # claim failures, or any later failure. Only the
+                # work after the savepoint is undone; the outer
+                # transaction's existing operations are kept.
+                if pm_sp:
+                    try:
+                        self._conn.execute("ROLLBACK TO pm_post")
+                        self._conn.execute("RELEASE pm_post")
+                    except sqlite3.Error:
+                        pass
+                    pm_sp = False
+                elif self._txn_depth == 0:
+                    try:
+                        self._conn.rollback()
+                    except sqlite3.Error:
+                        pass
+                raise
+        seen = set()
+        fanout = []
+        if is_all:
+            for mid in broadcast_members:
+                if mid != agent_id and mid not in seen:
+                    seen.add(mid)
+                    fanout.append(mid)
+        targets = list(fanout)
+        if mentions is not None and cleaned:
+            for mid in cleaned:
+                if mid not in seen:
+                    seen.add(mid)
+                    targets.append(mid)
+        fanout_set = set(fanout)
+        if self.wake_outbox is not None and targets:
+            # Broadcast targets are recorded even when skipped (their
+            # skipped row is written inside the post transaction). A
+            # structured mention that is not in the snapshot keeps the
+            # historical no-row skip. Rows recorded inside the post
+            # transaction are delivered here; there is no post-commit
+            # backfill: a message whose row was not recorded never
+            # reaches this point, because the recording failure rolls
+            # the whole post back.
             message = self._message_dict(msg_id, viewer_id=agent_id)
-            for target in cleaned:
+            for target in targets:
+                report = None
+                caught = None
                 try:
-                    self.wake_outbox.wake_for_message(
-                        message, target, source_agent_id=agent_id)
-                except Exception:
-                    pass
+                    if wake_recorded.get(target):
+                        reports = self.wake_outbox.deliver_pending(
+                            kind="mention", target=target, ref_id=msg_id,
+                            limit=1)
+                        if reports:
+                            report = reports[0]
+                except Exception as exc:
+                    caught = exc
+                if target not in fanout_set:
+                    continue
+                if caught is not None or not (
+                        WebhookWakeOutbox.broadcast_report_visible(report)):
+                    self.wake_outbox.ensure_broadcast_recorded(
+                        message, target, source_agent_id=agent_id,
+                        report=report, error=caught)
         return self._message_dict(msg_id, viewer_id=agent_id)
 
     def _message_dict(self, msg_id, viewer_id=None):
@@ -4770,6 +6858,605 @@ class Store:
                              "read": bool(row["is_read"])} for row in rows],
             }
 
+    # -- MCP 记忆与断续工具（任务交接 + 席位笔记，授权闸 + 秘密拦截） ------------
+
+    def _can_read_task_memory(self, agent_id, scopes, task):
+        if "owner" in scopes:
+            return True
+        if self.coordinator_task_visible(agent_id, task):
+            return True
+        if agent_id in (task.get("assignee_id"), task.get("claimed_by_id"),
+                        task.get("reviewer_id")):
+            return True
+        if task.get("kind") == "work":
+            children = self._conn.execute(
+                "SELECT assignee_id, claimed_by_id FROM tasks"
+                " WHERE parent_id=? AND project_id=?",
+                (task["task_id"], task["project_id"])).fetchall()
+            for child in children:
+                if agent_id in (child["assignee_id"], child["claimed_by_id"]):
+                    return True
+        return False
+
+    def _can_write_task_memory(self, agent_id, scopes, task):
+        if "owner" not in scopes and not self.creator_grant_active(task):
+            raise V5Error("创建方 coordinator 授权已撤销，禁止写入任务记忆",
+                          403, "grant_revoked")
+        if "owner" in scopes:
+            return True
+        if self.coordinator_task_visible(agent_id, task):
+            return True
+        if agent_id in (task.get("assignee_id"), task.get("claimed_by_id"),
+                        task.get("reviewer_id")):
+            return True
+        return False
+
+    def _coordinator_covers_project_channel(self, agent_id, project_id,
+                                            channel_id=None):
+        for g in self.active_grants(agent_id):
+            if g["project_id"] != project_id:
+                continue
+            if g["cloud_channel_id"] is None:
+                return True
+            if channel_id is not None and g["cloud_channel_id"] == channel_id:
+                return True
+        return False
+
+    def _has_any_grant_for_project(self, agent_id, project_id):
+        return any(g["project_id"] == project_id
+                   for g in self.active_grants(agent_id))
+
+    def _agent_has_task_in_project(self, agent_id, project_id):
+        row = self._conn.execute(
+            "SELECT 1 FROM tasks WHERE project_id=?"
+            " AND (assignee_id=? OR claimed_by_id=? OR reviewer_id=?)"
+            " LIMIT 1",
+            (project_id, agent_id, agent_id, agent_id)).fetchone()
+        return row is not None
+
+    def _channel_linked_to_project(self, channel_id, project_id):
+        row = self._conn.execute(
+            "SELECT 1 FROM tasks WHERE project_id=? AND channel_id=? LIMIT 1",
+            (project_id, channel_id)).fetchone()
+        if row is not None:
+            return True
+        row = self._conn.execute(
+            "SELECT 1 FROM coordinator_grants WHERE project_id=?"
+            " AND cloud_channel_id=? AND revoked_at IS NULL LIMIT 1",
+            (project_id, channel_id)).fetchone()
+        return row is not None
+
+    def _can_access_project_memory(self, agent_id, scopes, project_id,
+                                   channel_id=None):
+        if channel_id is not None:
+            if self._channel_dict(channel_id) is None:
+                raise V5Error("频道不存在", 404, "channel_not_found")
+        if "owner" in scopes:
+            return True
+        if self._coordinator_covers_project_channel(
+                agent_id, project_id, channel_id=channel_id):
+            return True
+        is_member = (self.get_member_role(channel_id, agent_id) is not None
+                     if channel_id is not None else False)
+        if self._agent_has_task_in_project(agent_id, project_id):
+            if channel_id is None or is_member:
+                return True
+        if channel_id is not None and is_member \
+                and self._channel_linked_to_project(channel_id, project_id):
+            return True
+        return False
+
+    def _can_list_project_memory(self, agent_id, scopes, project_id,
+                                 channel_id=None):
+        if self._can_access_project_memory(
+                agent_id, scopes, project_id, channel_id=channel_id):
+            return True
+        if channel_id is None and self._has_any_grant_for_project(
+                agent_id, project_id):
+            return True
+        return False
+
+    def _can_read_memory_entry(self, agent_id, scopes, entry):
+        if "owner" in scopes:
+            return True
+        scope_type = entry["scope_type"]
+        if scope_type == "task_handoff":
+            task = self._row(entry["task_id"]) if entry.get("task_id") else None
+            if task is None:
+                return False
+            return self._can_read_task_memory(agent_id, scopes, task)
+        if scope_type == "seat_note":
+            if entry.get("task_id"):
+                task = self._row(entry["task_id"])
+                if task is None or task["project_id"] != entry["project_id"]:
+                    return False
+                if not self._can_read_task_memory(agent_id, scopes, task):
+                    return False
+            if entry["author_id"] == agent_id:
+                try:
+                    return self._can_access_project_memory(
+                        agent_id, scopes, entry["project_id"],
+                        channel_id=entry.get("channel_id"))
+                except V5Error:
+                    return False
+            return self._coordinator_covers_project_channel(
+                agent_id, entry["project_id"],
+                channel_id=entry.get("channel_id"))
+        return False
+
+    def _can_invalidate_memory_entry(self, agent_id, scopes, entry):
+        if "owner" in scopes:
+            return True
+        scope_type = entry["scope_type"]
+        if scope_type == "task_handoff":
+            task = self._row(entry["task_id"]) if entry.get("task_id") else None
+            if task is None:
+                return False
+            if entry["author_id"] == agent_id:
+                return self._can_write_task_memory(agent_id, scopes, task)
+            return self.coordinator_task_visible(agent_id, task)
+        if scope_type == "seat_note":
+            if entry["author_id"] == agent_id:
+                return self._can_access_project_memory(
+                    agent_id, scopes, entry["project_id"],
+                    channel_id=entry.get("channel_id"))
+            return self._coordinator_covers_project_channel(
+                agent_id, entry["project_id"],
+                channel_id=entry.get("channel_id"))
+        return False
+
+    @staticmethod
+    def _format_memory_entry(row):
+        body = json.loads(row["body_json"]) if row["body_json"] else {}
+        tags = json.loads(row["tags_json"]) if row["tags_json"] else []
+        out = {
+            "memory_id": row["memory_id"],
+            "scope_type": row["scope_type"],
+            "project_id": row["project_id"],
+            "channel_id": row["channel_id"],
+            "task_id": row["task_id"],
+            "task_round": row["task_round"],
+            "author_id": row["author_id"],
+            "author_name": row["author_name"],
+            "title": row["title"],
+            "tags": tags,
+            "status": row["status"],
+            "supersedes_id": row["supersedes_id"],
+            "superseded_by": row["superseded_by"],
+            "invalidated_by": row["invalidated_by"],
+            "invalidated_at": row["invalidated_at"],
+            "invalidation_reason": row["invalidation_reason"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+        if row["scope_type"] == "task_handoff":
+            out["done"] = body.get("done", "")
+            out["tried"] = body.get("tried", "")
+            out["failed"] = body.get("failed", "")
+            out["remaining"] = body.get("remaining", "")
+            if body.get("branch"):
+                out["branch"] = body["branch"]
+            if body.get("commit_sha"):
+                out["commit_sha"] = body["commit_sha"]
+        else:
+            out["content"] = body.get("content", "")
+        return out
+
+    def _validate_supersedes(self, supersedes_id, expected_scope,
+                             expected_project, expected_task,
+                             expected_channel, agent_id, scopes):
+        if supersedes_id is None:
+            return None
+        if not isinstance(supersedes_id, str) or not supersedes_id.strip():
+            raise V5Error("supersedes_id 无效", 400, "invalid_supersedes_id")
+        target = self._conn.execute(
+            "SELECT * FROM memory_entries WHERE memory_id=?",
+            (supersedes_id.strip(),)).fetchone()
+        if target is None:
+            raise V5Error("要纠正的目标记忆不存在", 404, "memory_not_found")
+        target = dict(target)
+        if not self._can_invalidate_memory_entry(agent_id, scopes, target):
+            raise V5Error("要纠正的目标记忆不存在", 404, "memory_not_found")
+        if target["scope_type"] != expected_scope \
+                or target["project_id"] != expected_project \
+                or target["task_id"] != expected_task \
+                or (expected_scope == "seat_note"
+                    and target["channel_id"] != expected_channel):
+            raise V5Error("不能跨范围纠正其他任务或项目的记忆",
+                          400, "scope_mismatch")
+        if target["status"] != "active":
+            raise V5Error("目标记忆已作废或已被取代，不能重复取代",
+                          409, "already_invalidated")
+        return target
+
+    def _memory_idempotency_lookup(self, agent_id, scope_type,
+                                  idempotency_key, content_hash):
+        """P0-2: replay or claim a memory idempotency key.
+
+        Called inside the write lock/transaction, after the permission
+        check. Returns the existing memory_id when the key was already
+        used with identical content, raises idempotency_conflict when
+        the content differs, and returns None when the key is new (the
+        caller inserts the key row alongside the entry, before commit).
+        """
+        row = self._conn.execute(
+            "SELECT memory_id, content_hash FROM memory_idempotency"
+            " WHERE agent_id=? AND scope_type=? AND idempotency_key=?",
+            (agent_id, scope_type, idempotency_key)).fetchone()
+        if row is None:
+            return None
+        if row["content_hash"] != content_hash:
+            raise V5Error("idempotency_key 已用于不同内容的请求",
+                          409, "idempotency_conflict")
+        return row["memory_id"]
+
+    def _memory_idempotency_claim(self, agent_id, scope_type,
+                                 idempotency_key, memory_id, content_hash):
+        """Insert the key row. No commit: it commits with the entry."""
+        self._conn.execute(
+            "INSERT INTO memory_idempotency"
+            " (agent_id, scope_type, idempotency_key, memory_id,"
+            " content_hash, created_at) VALUES (?,?,?,?,?,?)",
+            (agent_id, scope_type, idempotency_key, memory_id,
+             content_hash, _now()))
+
+    def memory_write_handoff(self, agent_id, agent_name, scopes, task_id,
+                             done, remaining, tried=None, failed=None,
+                             branch=None, commit_sha=None, tags=None,
+                             supersedes_id=None, idempotency_key=None):
+        if not isinstance(task_id, str) or not task_id.strip():
+            raise V5Error("task_id 不能为空", 400, "invalid_task_id")
+        task_id = task_id.strip()
+        done_text = _text(done, "done", 4000)
+        remaining_text = _text(remaining, "remaining", 4000)
+        tried_text = _optional_text(tried, "tried", 4000) or ""
+        failed_text = _optional_text(failed, "failed", 4000) or ""
+        branch_text = _optional_text(branch, "branch", 200)
+        commit_text = _optional_text(commit_sha, "commit_sha", 64)
+        clean_tags = _validate_memory_tags(tags)
+        _reject_secrets_in_memory({
+            "done": done_text,
+            "tried": tried_text,
+            "failed": failed_text,
+            "remaining": remaining_text,
+            "branch": branch_text,
+            "commit_sha": commit_text,
+            "tags": clean_tags,
+        })
+        if commit_text is not None and not re.fullmatch(
+                r"[0-9a-fA-F]{7,64}", commit_text):
+            raise V5Error("commit_sha 必须是 7 到 64 位十六进制提交 SHA",
+                          400, "invalid_commit_sha")
+        # P0-2 (G4): idempotency key, claimed inside the write
+        # transaction. Same key + same content returns the original
+        # entry; same key + different content is a 409 conflict.
+        content_hash = None
+        if idempotency_key:
+            idempotency_key = _validate_idempotency_key(idempotency_key)
+            content_hash = hashlib.sha256(json.dumps(
+                {"task_id": task_id, "done": done_text,
+                 "remaining": remaining_text, "tried": tried_text,
+                 "failed": failed_text, "branch": branch_text,
+                 "commit_sha": commit_text, "tags": clean_tags,
+                 "supersedes_id": supersedes_id},
+                sort_keys=True).encode("utf-8")).hexdigest()
+        now = _now()
+        with self._lock:
+            task = self._row(task_id)
+            if task is None:
+                raise V5Error("任务不存在或无权访问", 404, "task_not_found")
+            if not self._can_write_task_memory(agent_id, scopes, task):
+                raise V5Error("任务不存在或无权访问", 404, "task_not_found")
+            project_id = task["project_id"]
+            channel_id = self._effective_channel_id(task)
+            existing_id = None
+            if idempotency_key:
+                existing_id = self._memory_idempotency_lookup(
+                    agent_id, "task_handoff", idempotency_key, content_hash)
+            if existing_id is None:
+                old_row = self._validate_supersedes(
+                    supersedes_id, "task_handoff", project_id, task_id,
+                    channel_id, agent_id, scopes)
+                memory_id = "mem_" + secrets.token_hex(12)
+                body = {
+                    "done": done_text,
+                    "tried": tried_text,
+                    "failed": failed_text,
+                    "remaining": remaining_text,
+                }
+                if branch_text:
+                    body["branch"] = branch_text
+                if commit_text:
+                    body["commit_sha"] = commit_text
+                title = f"Round {task['round']} 交接"
+                try:
+                    self._conn.execute(
+                        "INSERT INTO memory_entries ("
+                        "memory_id, scope_type, project_id, channel_id, task_id,"
+                        " task_round, author_id, author_name, title, body_json,"
+                        " tags_json, status, supersedes_id, created_at, updated_at"
+                        ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (memory_id, "task_handoff", project_id, channel_id,
+                         task_id, int(task["round"] or 1), agent_id, agent_name,
+                         title, json.dumps(body, ensure_ascii=False),
+                         json.dumps(clean_tags, ensure_ascii=False), "active",
+                         old_row["memory_id"] if old_row else None, now, now))
+                    if old_row is not None:
+                        self._conn.execute(
+                            "UPDATE memory_entries SET status='superseded',"
+                            " superseded_by=?, updated_at=? WHERE memory_id=?",
+                            (memory_id, now, old_row["memory_id"]))
+                    if idempotency_key:
+                        self._memory_idempotency_claim(
+                            agent_id, "task_handoff", idempotency_key,
+                            memory_id, content_hash)
+                    self._conn.commit()
+                except Exception:
+                    self._conn.rollback()
+                    raise
+            else:
+                memory_id = existing_id
+            saved = dict(self._conn.execute(
+                "SELECT * FROM memory_entries WHERE memory_id=?",
+                (memory_id,)).fetchone())
+        return {
+            "entry": self._format_memory_entry(saved),
+            "note": "任务交接已保存；任务记录（goal/feedback/version/代次）仍是事实源。",
+        }
+
+    def memory_write_note(self, agent_id, agent_name, scopes, project_id,
+                          title, content, channel_id=None, task_id=None,
+                          tags=None, supersedes_id=None,
+                          idempotency_key=None):
+        if not isinstance(project_id, str) or not project_id.strip():
+            raise V5Error("project_id 不能为空", 400, "invalid_project_id")
+        project_id = project_id.strip()
+        title_text = _text(title, "title", 200)
+        content_text = _text(content, "content", 8000)
+        ch_id = _optional_text(channel_id, "channel_id", 120)
+        t_id = _optional_text(task_id, "task_id", 120)
+        clean_tags = _validate_memory_tags(tags)
+        _reject_secrets_in_memory({
+            "title": title_text,
+            "content": content_text,
+            "tags": clean_tags,
+        })
+        # P0-2 (G4): idempotency key, same shape as the handoff.
+        content_hash = None
+        if idempotency_key:
+            idempotency_key = _validate_idempotency_key(idempotency_key)
+            content_hash = hashlib.sha256(json.dumps(
+                {"project_id": project_id, "title": title_text,
+                 "content": content_text, "channel_id": ch_id,
+                 "task_id": t_id, "tags": clean_tags,
+                 "supersedes_id": supersedes_id},
+                sort_keys=True).encode("utf-8")).hexdigest()
+        now = _now()
+        with self._lock:
+            task_round = None
+            if t_id is not None:
+                task = self._row(t_id)
+                if task is None or not self._can_write_task_memory(
+                        agent_id, scopes, task):
+                    raise V5Error("任务不存在或无权访问", 404, "task_not_found")
+                if task["project_id"] != project_id:
+                    raise V5Error("task_id 与 project_id 不匹配",
+                                  400, "scope_mismatch")
+                task_round = int(task["round"] or 1)
+                if ch_id is None:
+                    ch_id = self._effective_channel_id(task)
+            if not self._can_access_project_memory(
+                    agent_id, scopes, project_id, channel_id=ch_id):
+                raise V5Error("无权在该项目或频道写入席位笔记",
+                              403, "project_forbidden")
+            existing_id = None
+            if idempotency_key:
+                existing_id = self._memory_idempotency_lookup(
+                    agent_id, "seat_note", idempotency_key, content_hash)
+            if existing_id is None:
+                old_row = self._validate_supersedes(
+                    supersedes_id, "seat_note", project_id, t_id, ch_id,
+                    agent_id, scopes)
+                memory_id = "mem_" + secrets.token_hex(12)
+                body = {"content": content_text}
+                try:
+                    self._conn.execute(
+                        "INSERT INTO memory_entries ("
+                        "memory_id, scope_type, project_id, channel_id, task_id,"
+                        " task_round, author_id, author_name, title, body_json,"
+                        " tags_json, status, supersedes_id, created_at, updated_at"
+                        ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (memory_id, "seat_note", project_id, ch_id, t_id,
+                         task_round, agent_id, agent_name, title_text,
+                         json.dumps(body, ensure_ascii=False),
+                         json.dumps(clean_tags, ensure_ascii=False), "active",
+                         old_row["memory_id"] if old_row else None, now, now))
+                    if old_row is not None:
+                        self._conn.execute(
+                            "UPDATE memory_entries SET status='superseded',"
+                            " superseded_by=?, updated_at=? WHERE memory_id=?",
+                            (memory_id, now, old_row["memory_id"]))
+                    if idempotency_key:
+                        self._memory_idempotency_claim(
+                            agent_id, "seat_note", idempotency_key,
+                            memory_id, content_hash)
+                    self._conn.commit()
+                except Exception:
+                    self._conn.rollback()
+                    raise
+            else:
+                memory_id = existing_id
+            saved = dict(self._conn.execute(
+                "SELECT * FROM memory_entries WHERE memory_id=?",
+                (memory_id,)).fetchone())
+        return {
+            "entry": self._format_memory_entry(saved),
+            "note": "席位笔记已保存；任务记录仍是事实源。",
+        }
+
+    def memory_list(self, agent_id, scopes, scope="all", task_id=None,
+                    project_id=None, channel_id=None,
+                    include_invalidated=False, tag=None, limit=20, offset=0):
+        if scope is None:
+            scope = "all"
+        if scope not in ("all", "task_handoff", "seat_note"):
+            raise V5Error("scope 只能是 all、task_handoff 或 seat_note",
+                          400, "invalid_scope")
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise V5Error("limit 必须是 1..100 的整数", 400, "invalid_pagination")
+        if type(offset) is not int or offset < 0:
+            raise V5Error("offset 必须是非负整数", 400, "invalid_pagination")
+        t_id = _optional_text(task_id, "task_id", 120)
+        p_id = _optional_text(project_id, "project_id", 120)
+        c_id = _optional_text(channel_id, "channel_id", 120)
+        tag_filter = _optional_text(tag, "tag", 40)
+        with self._lock:
+            if t_id is not None:
+                task = self._row(t_id)
+                if task is None or not self._can_read_task_memory(
+                        agent_id, scopes, task):
+                    raise V5Error("任务不存在或无权访问", 404, "task_not_found")
+                if p_id is not None and p_id != task["project_id"]:
+                    raise V5Error("task_id 与 project_id 不匹配",
+                                  400, "scope_mismatch")
+                p_id = task["project_id"]
+            if c_id is not None:
+                if self._channel_dict(c_id) is None:
+                    raise V5Error("频道不存在", 404, "channel_not_found")
+                if "owner" not in scopes:
+                    is_member = self.get_member_role(c_id, agent_id) is not None
+                    has_chan_grant = any(
+                        g["cloud_channel_id"] in (None, c_id)
+                        and (p_id is None or g["project_id"] == p_id)
+                        for g in self.active_grants(agent_id))
+                    if not is_member and not has_chan_grant:
+                        raise V5Error("无权访问该频道记忆",
+                                      403, "channel_forbidden")
+            if p_id is not None and t_id is None:
+                if not self._can_list_project_memory(
+                        agent_id, scopes, p_id, channel_id=c_id):
+                    raise V5Error("无权访问该项目记忆",
+                                  403, "project_forbidden")
+
+            where = []
+            vals = []
+            if scope != "all":
+                where.append("scope_type=?")
+                vals.append(scope)
+            if t_id is not None:
+                where.append("task_id=?")
+                vals.append(t_id)
+            if p_id is not None:
+                where.append("project_id=?")
+                vals.append(p_id)
+            if c_id is not None:
+                where.append("channel_id=?")
+                vals.append(c_id)
+            if not include_invalidated:
+                where.append("status='active'")
+            sql = "SELECT * FROM memory_entries"
+            if where:
+                sql += " WHERE " + " AND ".join(where)
+            sql += " ORDER BY created_at DESC, memory_id DESC"
+            rows = [dict(r) for r in self._conn.execute(sql, vals).fetchall()]
+            visible = []
+            for r in rows:
+                if not self._can_read_memory_entry(agent_id, scopes, r):
+                    continue
+                if tag_filter is not None:
+                    r_tags = json.loads(r["tags_json"]) if r["tags_json"] else []
+                    if tag_filter not in r_tags:
+                        continue
+                visible.append(r)
+        total = len(visible)
+        page = visible[offset:offset + limit]
+        return {
+            "entries": [self._format_memory_entry(r) for r in page],
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+            "has_more": offset + len(page) < total,
+            "note": "任务记录仍是事实源；记忆/交接仅作跨轮断续参考。",
+        }
+
+    def memory_get(self, agent_id, scopes, memory_id):
+        if not isinstance(memory_id, str) or not memory_id.strip():
+            raise V5Error("memory_id 不能为空", 400, "invalid_memory_id")
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM memory_entries WHERE memory_id=?",
+                (memory_id.strip(),)).fetchone()
+            if row is None:
+                raise V5Error("记忆条目不存在", 404, "memory_not_found")
+            entry = dict(row)
+            if not self._can_read_memory_entry(agent_id, scopes, entry):
+                raise V5Error("记忆条目不存在", 404, "memory_not_found")
+        return {
+            "entry": self._format_memory_entry(entry),
+            "note": "任务记录仍是事实源；记忆/交接仅作跨轮断续参考。",
+        }
+
+    def memory_invalidate(self, agent_id, scopes, memory_id, reason,
+                          replacement_memory_id=None):
+        if not isinstance(memory_id, str) or not memory_id.strip():
+            raise V5Error("memory_id 不能为空", 400, "invalid_memory_id")
+        reason_text = _text(reason, "reason", 500)
+        repl_id = _optional_text(replacement_memory_id,
+                                 "replacement_memory_id", 120)
+        _reject_secrets_in_memory({"reason": reason_text})
+        now = _now()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM memory_entries WHERE memory_id=?",
+                (memory_id.strip(),)).fetchone()
+            if row is None:
+                raise V5Error("记忆条目不存在", 404, "memory_not_found")
+            entry = dict(row)
+            if not self._can_invalidate_memory_entry(agent_id, scopes, entry):
+                raise V5Error("记忆条目不存在", 404, "memory_not_found")
+            if entry["status"] != "active":
+                raise V5Error("该记忆条目已作废或已被取代",
+                              409, "already_invalidated")
+            if repl_id is not None:
+                if repl_id == entry["memory_id"]:
+                    raise V5Error("replacement_memory_id 不能指向自身",
+                                  400, "invalid_replacement")
+                repl = self._conn.execute(
+                    "SELECT * FROM memory_entries WHERE memory_id=?",
+                    (repl_id,)).fetchone()
+                if repl is None:
+                    raise V5Error("替代记忆条目不存在", 404, "memory_not_found")
+                repl = dict(repl)
+                if not self._can_read_memory_entry(agent_id, scopes, repl):
+                    raise V5Error("替代记忆条目不存在", 404, "memory_not_found")
+                if repl["scope_type"] != entry["scope_type"] \
+                        or repl["project_id"] != entry["project_id"] \
+                        or repl["task_id"] != entry["task_id"]:
+                    raise V5Error("替代记忆条目必须与原条目同范围",
+                                  400, "scope_mismatch")
+                if repl["status"] != "active":
+                    raise V5Error("替代记忆条目必须是 active 状态",
+                                  409, "invalid_replacement")
+            try:
+                self._conn.execute(
+                    "UPDATE memory_entries SET status='invalidated',"
+                    " invalidated_by=?, invalidated_at=?,"
+                    " invalidation_reason=?, superseded_by=COALESCE(?, superseded_by),"
+                    " updated_at=? WHERE memory_id=?",
+                    (agent_id, now, reason_text, repl_id, now,
+                     entry["memory_id"]))
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+            updated = dict(self._conn.execute(
+                "SELECT * FROM memory_entries WHERE memory_id=?",
+                (entry["memory_id"],)).fetchone())
+        return {
+            "entry": self._format_memory_entry(updated),
+            "invalidated": True,
+        }
+
 
 def _parse_diff_files(text):
     """Changed-file list from a unified diff (best effort, header lines only)."""
@@ -4904,21 +7591,37 @@ def agent_view(task, store):
             "rework_pending": bool(task.get("rework_pending")),
             "cancel_pending": bool(task.get("cancel_pending")),
             "assignee_name": task.get("assignee_name"),
+            "public_pool": task.get("assignee_id") is None,
             "claimed_by_name": task.get("claimed_by_name"),
             "lease_until": task.get("lease_until"),
+            "nonce_epoch": int(task.get("nonce_epoch") or 0),
             "created_at": task.get("created_at"), "updated_at": task.get("updated_at"),
             "summary": task.get("summary"), "branch": task.get("branch"),
             "commit": task.get("commit_sha"), "pr_url": task.get("pr_url"),
             "feedback": task.get("feedback"), "verdict": task.get("verdict")}
+    flow = getattr(store, "_flow", None)
+    if flow is not None:
+        dep_states = flow.dependency_states(task["task_id"])
+        if dep_states:
+            view["depends_on"] = [
+                {"task_id": dep_id, "state": state}
+                for dep_id, state in dep_states.items()]
+            if task["state"] == BLOCKED:
+                view["blocked_by"] = flow.unsatisfied(task["task_id"])
     view["messages"] = [e for e in store.task_events(task["task_id"], limit=50)
                         if e["kind"] == "input"]
+    if task["kind"] == "work" and int(task.get("nonce_epoch") or 0) >= 1:
+        view["recovered"] = True
     if task["kind"] == "work" and task["round"] > 1:
         view["previous_delivery"] = {"summary": task.get("summary"),
                                      "branch": task.get("branch"),
                                      "commit": task.get("commit_sha"),
                                      "pr_url": task.get("pr_url")}
         view["review_feedback"] = task.get("feedback")
-        view["instructions"] = "这是返工轮：先逐条处理 review_feedback，再交付。"
+        view["instructions"] = (
+            "这是返工轮：先用 memory_list(scope='task_handoff', task_id=本任务) "
+            "读取上一轮交接，再逐条处理 review_feedback；提交或暂停前用 "
+            "memory_write_handoff 记录本轮交接（任务记录仍是事实源）。")
     if task["kind"] == "pack":
         info = store.delivery_info(task["parent_id"]) or {}
         view["work_id"] = task.get("parent_id")
@@ -4947,6 +7650,11 @@ def agent_view(task, store):
                             "delivery_truncated": info.get("truncated", False)}
         if info.get("truncated"):
             view["delivery_note"] = f"改动过大，只给了前 {info.get('pages_received', 0)} 页"
+        parent_epoch = int((work or {}).get("nonce_epoch") or 0)
+        view["nonce_epoch"] = parent_epoch
+        if parent_epoch >= 1:
+            view["recovered"] = True
+            view["delivery"]["recovered"] = True
         view["instructions"] = ("审查这次交付是否满足 goal：读分支上的真实改动，按需运行相关测试。"
                                 "有递代码时用 get_delivery_diff(task_id, page) 按页读改动，"
                                 "task_id 可填审查任务或原开发任务的 task_id。"
@@ -4954,9 +7662,11 @@ def agent_view(task, store):
                                 "summary 写具体理由和要改的地方（会原样转给实现方）。")
     if task["kind"] != "review":
         view["instructions"] = view.get("instructions") or (
+            "领单后先用 memory_list(scope='task_handoff', task_id=本任务) 读取历史交接。"
             "完成 goal，不要直接推 main。中途用 report_progress 报进度（同时续租 2 小时），"
-            "也可以用 heartbeat 只续租不报进度；完成后用 submit_result 交付："
-            "summary 写做了什么、怎么验证的，并给出 branch、commit 或 pr_url 其中至少一个作为证据。")
+            "也可以用 heartbeat 只续租不报进度；暂停或交付前用 memory_write_handoff "
+            "写本轮交接；完成后用 submit_result 交付：summary 写做了什么、怎么验证的，"
+            "并给出 branch、commit 或 pr_url 其中至少一个作为证据。")
     return view
 
 
@@ -4978,6 +7688,10 @@ def owner_view(task, store, with_events=False):
             "decision_reason": task.get("decision_reason"),
             "channel_id": task.get("channel_id"),
             "source_message_id": task.get("source_message_id"),
+            "seat_pool_id": task.get("seat_pool_id"),
+            "seat_pool_member_id": task.get("seat_pool_member_id"),
+            "seat_pool_task_type": task.get("seat_pool_task_type"),
+            "seat_pool_quota_charged": task.get("seat_pool_quota_charged"),
             "rework_pending": bool(task.get("rework_pending")),
             "version": task.get("version", 1),
             "created_at": task.get("created_at"), "updated_at": task.get("updated_at")}
@@ -5008,21 +7722,3273 @@ def _boolean(desc):
     return {"type": "boolean", "description": desc}
 
 
+# -- GitHub tools (2026-12-07, task 1493b073) ---------------------------------
+# Repo access hosted inside the V5 MCP service, so cloud seats inherit
+# it in every session: authorization is bound to the server (the
+# mainstream shape), not to a per-conversation toggle like the Manus
+# official GitHub connector (measured unusable in wake sessions,
+# task b2e64625). The credential lives ONLY in the server environment
+# variable V5_GITHUB_TOKEN; it never enters code, tool results, or
+# logs. Repos are whitelist-fenced to the two project repos. Writes to
+# main/master are refused, mirroring the v5platform client guard.
+# There is deliberately NO merge tool: merging stays the owner's call.
+# Claude Chat review (channel post cac7aebc, adopted 2026-12-07):
+# optimistic locking on commit_files, delete/rename support, PR
+# review limited to COMMENT/REQUEST_CHANGES (no APPROVE), rerun
+# behind V5_GITHUB_ENABLE_RERUN, .github/workflows/ write-banned,
+# branch prefix whitelist, rate-limit info in every result, and a
+# global write circuit breaker V5_GITHUB_WRITES_ENABLED.
+
+GITHUB_API_BASE = "https://api.github.com"
+GITHUB_REPO_WHITELIST = (
+    "huaerdaidai-gif/wherevercode-agent",
+    "huaerdaidai-gif/wherevercode-v5-platform",
+)
+GITHUB_PROTECTED_BRANCHES = ("main", "master")
+GITHUB_BRANCH_PREFIXES = ("feat/", "fix/", "docs/", "chore/", "test/")
+GITHUB_WORKFLOWS_PREFIX = ".github/workflows"
+GITHUB_MAX_TEXT_CHARS = 4000        # per-call cap: diff / log / comment text
+GITHUB_READ_BLIND_MAX_CHARS = 32_768
+GITHUB_READ_RANGE_MAX_CHARS = 100_000
+GITHUB_READ_COORDINATOR_BLIND_MAX_CHARS = 65_536
+GITHUB_READ_FREE_BLIND_MAX_CHARS = 8_192
+GITHUB_READ_FREE_RANGE_MAX_CHARS = 24_576
+GITHUB_READ_MAX_LINE_CHARS = 2_000
+GITHUB_READ_PREVIEW_CHARS = 1_000
+GITHUB_READ_PREVIEW_LINES = 20
+_GITHUB_READ_LINE_TRUNCATED_MARKER = " [line truncated]"
+_GITHUB_READ_LOCK_FILENAMES = frozenset((
+    "package-lock.json", "pnpm-lock.yaml", "cargo.lock", "go.sum",
+))
+_GITHUB_READ_MINIFIED_SUFFIXES = (".min.js", ".min.mjs", ".min.cjs")
+_GITHUB_READ_BINARY_EXTS = frozenset((
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp",
+    ".pdf", ".zip", ".tar", ".gz", ".tgz", ".7z", ".rar",
+    ".wasm", ".so", ".dylib", ".dll", ".exe", ".bin", ".o", ".a",
+    ".pyc", ".class", ".jar", ".ttf", ".otf", ".woff", ".woff2",
+    ".mp3", ".mp4", ".mov", ".avi", ".sqlite", ".db",
+))
+_FULL_COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+GITHUB_MAX_TREE_ENTRIES = 500
+GITHUB_MAX_LIST_ENTRIES = 100
+GITHUB_COMMIT_MAX_FILES = 20
+GITHUB_COMMIT_MAX_TOTAL_BYTES = 262144  # 256 KiB of UTF-8 content per commit
+GITHUB_PR_REVIEW_EVENTS = ("COMMENT", "REQUEST_CHANGES")
+
+_GITHUB_TOOL_NAMES = (
+    "github_branch_head", "github_read_file", "github_list_tree",
+    "github_compare", "github_get_pr_checks", "github_list_pr_comments",
+    "github_create_branch", "github_commit_files", "github_open_pr",
+    "github_update_pr", "github_create_pr_review", "github_rerun_workflow",
+    "github_search_code", "github_list_workflow_runs",
+    "github_get_workflow_logs", "github_list_commits", "github_get_commit",
+    "github_list_prs", "github_get_pr", "github_list_issues",
+    "github_get_issue", "github_comment_issue", "github_create_issue",
+    "github_stage_chunk", "github_commit_staged",
+    "github_apply_patch", "github_get_workflow_run",
+    "github_get_commit_checks", "github_get_ci_status", "github_check_pr",
+)
+_GITHUB_WRITE_TOOLS = frozenset((
+    "github_create_branch", "github_commit_files", "github_open_pr",
+    "github_update_pr", "github_create_pr_review", "github_rerun_workflow",
+    "github_comment_issue", "github_create_issue",
+    "github_stage_chunk", "github_commit_staged",
+    "github_apply_patch",
+))
+
+# Rate-limit state from the most recent GitHub response headers; every
+# tool result carries a copy. Values are ints or None when the headers
+# are absent.
+_LAST_RATE_INFO = {"remaining": None, "reset": None}
+
+
+def _github_token():
+    # Fail closed: no server-side credential, no call. The value is
+    # only ever placed in the Authorization header by _github_http.
+    value = os.environ.get("V5_GITHUB_TOKEN")
+    if not value:
+        raise V5Error(
+            "GitHub 工具未配置：服务端环境变量 V5_GITHUB_TOKEN 缺失，"
+            "已拒绝调用（fail closed）", 503, "github_token_missing")
+    return value
+
+
+def _github_writes_enabled():
+    # Global write circuit breaker: reads are unaffected; every write
+    # tool fails closed unless the server explicitly opts in.
+    if os.environ.get("V5_GITHUB_WRITES_ENABLED") != "1":
+        raise V5Error(
+            "写工具未启用：服务端环境变量 V5_GITHUB_WRITES_ENABLED "
+            "未设为 1，已拒绝调用（fail closed）",
+            503, "github_writes_disabled")
+
+
+def _github_rerun_enabled():
+    if os.environ.get("V5_GITHUB_ENABLE_RERUN") != "1":
+        raise V5Error(
+            "重跑工作流未启用：服务端环境变量 V5_GITHUB_ENABLE_RERUN "
+            "未设为 1，已拒绝调用",
+            503, "github_rerun_disabled")
+
+
+def _github_http(method, path, credential, payload=None):
+    # One GitHub REST call; returns (parsed JSON, rate-limit info).
+    # The credential is never returned, logged, or embedded in error
+    # messages. Tests patch this function so no real network or token
+    # is involved.
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Authorization": "Bearer " + credential,
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "wherevercode-v5-platform",
+    }
+    body = None
+    if payload is not None:
+        body = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(GITHUB_API_BASE + path, data=body,
+                                 headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            raw = resp.read()
+            info = resp.headers or {}
+            try:
+                remaining = info.get("x-ratelimit-remaining")
+                _LAST_RATE_INFO["remaining"] = (
+                    int(remaining) if remaining is not None else None)
+            except (TypeError, ValueError):
+                _LAST_RATE_INFO["remaining"] = None
+            try:
+                reset = info.get("x-ratelimit-reset")
+                _LAST_RATE_INFO["reset"] = (
+                    int(reset) if reset is not None else None)
+            except (TypeError, ValueError):
+                _LAST_RATE_INFO["reset"] = None
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            parsed = json.loads(exc.read().decode("utf-8", "replace"))
+            if isinstance(parsed, dict):
+                detail = str(parsed.get("message") or "")[:200]
+        except Exception:
+            detail = ""
+        err = V5Error("GitHub API 返回 " + str(exc.code)
+                      + ("：" + detail if detail else ""),
+                      502, "github_api_error")
+        err.upstream_status = exc.code
+        raise err
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise V5Error(f"GitHub API 不可达：{exc}", 502,
+                      "github_api_unreachable")
+    if not raw:
+        return {}, dict(_LAST_RATE_INFO)
+    try:
+        return json.loads(raw.decode("utf-8")), dict(_LAST_RATE_INFO)
+    except (ValueError, UnicodeDecodeError):
+        raise V5Error("GitHub API 返回了无法解析的内容", 502,
+                      "github_api_bad_response")
+
+
+def _github_check_repo(repo):
+    if not isinstance(repo, str) or not repo.strip():
+        raise V5Error("repo 不能为空")
+    repo = repo.strip()
+    if repo not in GITHUB_REPO_WHITELIST:
+        raise V5Error(
+            "仓库不在白名单内，已拒绝：" + repo + "（只允许 "
+            + "、".join(GITHUB_REPO_WHITELIST) + "）",
+            403, "github_repo_not_whitelisted")
+    return repo
+
+
+def _github_required_str(value, field):
+    if not isinstance(value, str) or not value.strip():
+        raise V5Error(field + " 不能为空")
+    return value.strip()
+
+
+def _github_required_int(value, field):
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise V5Error(field + " 必须是正整数")
+    return value
+
+
+def _github_check_write_branch(branch):
+    branch = _github_required_str(branch, "branch")
+    if branch in GITHUB_PROTECTED_BRANCHES:
+        raise V5Error(
+            "受保护分支 " + branch + " 禁止写入"
+            "（与平台部署客户端同一围栏），已拒绝",
+            403, "github_protected_branch")
+    return branch
+
+
+def _github_check_new_branch(branch):
+    branch = _github_check_write_branch(branch)
+    if not branch.startswith(GITHUB_BRANCH_PREFIXES):
+        raise V5Error(
+            "分支名前缀不在白名单内，已拒绝：" + branch
+            + "（只许 " + "、".join(GITHUB_BRANCH_PREFIXES) + " 开头）",
+            403, "github_branch_prefix")
+    return branch
+
+
+def _github_check_path_writable(path):
+    if path == GITHUB_WORKFLOWS_PREFIX or path.startswith(
+            GITHUB_WORKFLOWS_PREFIX + "/"):
+        raise V5Error(
+            "路径 " + GITHUB_WORKFLOWS_PREFIX + "/ 禁止写入"
+            "（防改 CI 绕过审查），已拒绝",
+            403, "github_workflows_path")
+
+
+def _github_audit(agent_id, tool, repo, ok):
+    # Audit follows the platform's existing pattern: a structured line
+    # on the server log per call (cf. the tools/call access log). Repo
+    # and tool only — never the credential, never file contents.
+    _log.info("github_tool agent=%s tool=%s repo=%s ok=%s",
+              agent_id, tool, repo, ok)
+
+
+def _github_truncate(text):
+    if len(text) <= GITHUB_MAX_TEXT_CHARS:
+        return text, False
+    return text[:GITHUB_MAX_TEXT_CHARS], True
+
+
+def _github_is_404(exc):
+    return (getattr(exc, "upstream_status", None) == 404
+            or (exc.code == "github_api_error"
+                and "GitHub API 返回 404" in getattr(exc, "message", "")))
+
+
+def _github_is_403(exc):
+    return (getattr(exc, "upstream_status", None) == 403
+            or (exc.code == "github_api_error"
+                and "GitHub API 返回 403" in getattr(exc, "message", "")))
+
+
+def _github_parse_text_window(offset, limit, tail=False, max_limit=None):
+    cap = GITHUB_MAX_TEXT_CHARS if max_limit is None else max_limit
+    if offset is None:
+        offset = 0
+    if limit is None:
+        limit = cap
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+        raise V5Error("offset 必须是非负整数", 400, "invalid_pagination")
+    if (isinstance(limit, bool) or not isinstance(limit, int)
+            or not 1 <= limit <= cap):
+        raise V5Error(
+            "limit 必须在 1.." + str(cap) + " 之间",
+            400, "invalid_pagination")
+    if not isinstance(tail, bool):
+        raise V5Error("tail 必须是布尔值", 400, "invalid_pagination")
+    return offset, limit, tail
+
+
+def _github_slice_text(text, offset, limit, tail=False):
+    total = len(text)
+    if tail:
+        start = max(0, total - limit)
+        cut = text[start:]
+        truncated = start > 0
+        next_offset = None
+        return cut, start, truncated, next_offset
+    cut = text[offset:offset + limit]
+    truncated = (offset + len(cut)) < total
+    next_offset = (offset + len(cut)) if truncated else None
+    return cut, offset, truncated, next_offset
+
+
+def _github_read_cache_limit():
+    return min(GITHUB_READ_CACHE_MAX_BYTES, _env_positive_int(
+        "V5_GITHUB_READ_CACHE_BYTES", GITHUB_READ_CACHE_DEFAULT_BYTES))
+
+
+def _github_read_cache_get(key):
+    with _GITHUB_READ_CACHE_LOCK:
+        item = _GITHUB_READ_CACHE.get(key)
+        if item is None:
+            return None
+        _GITHUB_READ_CACHE.move_to_end(key)
+        raw, data = item
+        return raw, dict(data)
+
+
+def _github_read_cache_put(key, raw, data):
+    global _GITHUB_READ_CACHE_BYTES
+    size = len(raw)
+    limit = _github_read_cache_limit()
+    if size > limit:
+        return
+    with _GITHUB_READ_CACHE_LOCK:
+        old = _GITHUB_READ_CACHE.pop(key, None)
+        if old is not None:
+            _GITHUB_READ_CACHE_BYTES -= len(old[0])
+        _GITHUB_READ_CACHE[key] = (bytes(raw), dict(data))
+        _GITHUB_READ_CACHE_BYTES += size
+        while _GITHUB_READ_CACHE_BYTES > limit and _GITHUB_READ_CACHE:
+            _old_key, old_item = _GITHUB_READ_CACHE.popitem(last=False)
+            _GITHUB_READ_CACHE_BYTES -= len(old_item[0])
+
+
+def _github_fetch_file_raw(repo, path, ref, credential):
+    # Fetch a single file's raw bytes and metadata from GitHub.
+    # Falls back to the Git Blobs API for files larger than GitHub's 1 MiB
+    # Contents API inline limit (up to GITHUB_STAGE_MAX_FILE_BYTES).
+    try:
+        data, _rate = _github_http(
+            "GET", "/repos/" + repo + "/contents/"
+            + urllib.parse.quote(path, safe="/")
+            + "?ref=" + urllib.parse.quote(ref, safe=""), credential)
+    except V5Error as exc:
+        if _github_is_404(exc):
+            raise V5Error("文件不存在：" + path, 404,
+                          "github_file_not_found")
+        raise
+    if isinstance(data, list):
+        raise V5Error("该路径是目录，请改用 github_list_tree", 400,
+                      "github_path_is_dir")
+    if not isinstance(data, dict) or data.get("type") != "file":
+        raise V5Error("该路径不是普通文件", 400, "github_path_not_file")
+    encoded = data.get("content") or ""
+    size = data.get("size") or 0
+    blob_sha = data.get("sha")
+    if size and not encoded:
+        if blob_sha and size <= GITHUB_STAGE_MAX_FILE_BYTES:
+            try:
+                blob, _rate = _github_http(
+                    "GET", "/repos/" + repo + "/git/blobs/" + blob_sha,
+                    credential)
+                encoded = blob.get("content") or ""
+            except V5Error:
+                encoded = ""
+        if not encoded:
+            raise V5Error("文件过大或编码不受支持，GitHub 未返回内容", 502,
+                          "github_file_content_unavailable")
+    try:
+        raw = base64.b64decode(encoded) if encoded else b""
+    except (ValueError, TypeError):
+        raise V5Error("GitHub 返回的文件内容无法解码", 502,
+                      "github_file_decode_failed")
+    return raw, data
+
+
+def _github_fetch_file_text(repo, path, ref, credential):
+    raw, data = _github_fetch_file_raw(repo, path, ref, credential)
+    return raw.decode("utf-8", "replace"), data
+
+
+def _github_resolve_commit_sha(repo, ref, credential):
+    if _FULL_COMMIT_SHA_RE.match(ref):
+        return ref.lower()
+    try:
+        commit, _rate = _github_http(
+            "GET", "/repos/" + repo + "/commits/"
+            + urllib.parse.quote(ref, safe=""), credential)
+        if isinstance(commit, dict) and commit.get("sha"):
+            return commit.get("sha")
+    except V5Error:
+        pass
+    return None
+
+
+def _github_is_binary_bytes(raw_bytes):
+    if not raw_bytes:
+        return False
+    sample = raw_bytes[:8192]
+    if b"\x00" in sample:
+        return True
+    control = 0
+    for b in sample:
+        if b < 32 and b not in (9, 10, 11, 12, 13, 27):
+            control += 1
+    if control / len(sample) > 0.30:
+        return True
+    return False
+
+
+def _github_read_block_reason(path, raw_bytes):
+    base = path.rsplit("/", 1)[-1].lower()
+    if base in _GITHUB_READ_LOCK_FILENAMES:
+        return "lock_file", "lock 文件"
+    if base.endswith(".map"):
+        return "source_map", "source map 文件"
+    if base.endswith(_GITHUB_READ_MINIFIED_SUFFIXES):
+        return "minified_js", "压缩 JS 文件"
+    _, ext = os.path.splitext(base)
+    if ext in _GITHUB_READ_BINARY_EXTS or _github_is_binary_bytes(raw_bytes):
+        return "binary_file", "二进制文件"
+    return None
+
+
+def _github_read_seat_tier(agent=None, agent_id=None):
+    info = agent if isinstance(agent, dict) else {}
+    tier_val = str(info.get("tier") or "").strip().lower()
+    if tier_val == "free":
+        return "free"
+    profile = str(info.get("tool_profile") or "").strip().lower()
+    if "free" in profile:
+        return "free"
+    roles_raw = info.get("roles")
+    if isinstance(roles_raw, str):
+        role_tokens = {r.strip().lower() for r in roles_raw.split(",") if r.strip()}
+    elif isinstance(roles_raw, (list, tuple, set, frozenset)):
+        role_tokens = {str(r).strip().lower() for r in roles_raw if str(r).strip()}
+    else:
+        role_tokens = set()
+    if "free" in role_tokens:
+        return "free"
+    free_env = os.environ.get("V5_GITHUB_READ_FREE_SEATS") or ""
+    if free_env.strip():
+        free_seats = {s.strip() for s in free_env.split(",") if s.strip()}
+        cand_ids = {
+            str(x).strip() for x in (agent_id, info.get("id"), info.get("name"))
+            if x is not None and str(x).strip()
+        }
+        if cand_ids & free_seats:
+            return "free"
+    scopes = info.get("scopes") or ()
+    if "coordinator" in scopes or "owner" in scopes:
+        return "coordinator"
+    return "worker"
+
+
+def _github_read_char_budget(agent=None, agent_id=None, explicit_range=False):
+    hard_cap = _result_hard_cap()
+    tier = _github_read_seat_tier(agent=agent, agent_id=agent_id)
+    global_blind_set = bool((os.environ.get("V5_GITHUB_READ_BLIND_MAX_CHARS") or "").strip())
+    base_blind = _env_positive_int(
+        "V5_GITHUB_READ_BLIND_MAX_CHARS", GITHUB_READ_BLIND_MAX_CHARS)
+    base_range = _env_positive_int(
+        "V5_GITHUB_READ_RANGE_MAX_CHARS", GITHUB_READ_RANGE_MAX_CHARS)
+    if tier == "free":
+        if explicit_range:
+            cap = _env_positive_int(
+                "V5_GITHUB_READ_FREE_RANGE_MAX_CHARS",
+                min(GITHUB_READ_FREE_RANGE_MAX_CHARS, base_range))
+        else:
+            cap = _env_positive_int(
+                "V5_GITHUB_READ_FREE_BLIND_MAX_CHARS",
+                min(GITHUB_READ_FREE_BLIND_MAX_CHARS, base_blind))
+    elif tier == "coordinator":
+        if explicit_range:
+            cap = _env_positive_int(
+                "V5_GITHUB_READ_COORDINATOR_RANGE_MAX_CHARS", base_range)
+        else:
+            default_coord_blind = (
+                base_blind if global_blind_set
+                else GITHUB_READ_COORDINATOR_BLIND_MAX_CHARS)
+            cap = _env_positive_int(
+                "V5_GITHUB_READ_COORDINATOR_BLIND_MAX_CHARS",
+                default_coord_blind)
+    else:
+        if explicit_range:
+            cap = _env_positive_int(
+                "V5_GITHUB_READ_WORKER_RANGE_MAX_CHARS", base_range)
+        else:
+            cap = _env_positive_int(
+                "V5_GITHUB_READ_WORKER_BLIND_MAX_CHARS", base_blind)
+    return max(1, min(cap, hard_cap)), tier
+
+
+def _github_read_preview(raw_bytes, is_binary, max_line_chars):
+    if is_binary:
+        sample = raw_bytes[:64]
+        hex_head = sample.hex()
+        return (
+            f"[binary file: {len(raw_bytes)} bytes, "
+            f"head_hex={hex_head[:128]}{'...' if len(raw_bytes) > 64 else ''}]"
+        )
+    text = raw_bytes.decode("utf-8", "replace")
+    lines = text.splitlines()
+    out = []
+    used = 0
+    for idx, line in enumerate(lines[:GITHUB_READ_PREVIEW_LINES], 1):
+        if len(line) > max_line_chars:
+            line = line[:max_line_chars] + _GITHUB_READ_LINE_TRUNCATED_MARKER
+        formatted = f"{idx}: {line}"
+        sep = 1 if out else 0
+        if out and used + sep + len(formatted) > GITHUB_READ_PREVIEW_CHARS:
+            break
+        if not out and len(formatted) > GITHUB_READ_PREVIEW_CHARS:
+            formatted = (
+                formatted[:max(1, GITHUB_READ_PREVIEW_CHARS - len(_GITHUB_READ_LINE_TRUNCATED_MARKER))]
+                + _GITHUB_READ_LINE_TRUNCATED_MARKER)
+        out.append(formatted)
+        used += sep + len(formatted)
+    return "\n".join(out)
+
+
+def _github_branch_head(repo, branch, credential):
+    branch = _github_required_str(branch, "branch")
+    try:
+        data, _rate = _github_http(
+            "GET", "/repos/" + repo + "/git/ref/heads/"
+            + urllib.parse.quote(branch, safe="/"), credential)
+    except V5Error as exc:
+        if _github_is_404(exc):
+            raise V5Error("分支不存在：" + branch, 404, "branch_not_found")
+        raise
+    if not isinstance(data, dict):
+        raise V5Error("分支不存在：" + branch, 404, "branch_not_found")
+    obj = data.get("object") or {}
+    if not obj.get("sha"):
+        raise V5Error("分支不存在：" + branch, 404, "branch_not_found")
+    return {"repo": repo, "branch": branch, "sha": obj.get("sha"),
+            "object_type": obj.get("type")}
+
+
+def _github_read_file(repo, path, ref, credential, offset=None, limit=None,
+                      start_line=None, end_line=None, force=None, pattern=None,
+                      context_lines=None, outline=None, agent=None, agent_id=None):
+    path = _github_required_str(path, "path")
+    ref = _github_required_str(ref, "ref")
+    if force is None:
+        force = False
+    if not isinstance(force, bool):
+        raise V5Error("force 必须是布尔值", 400, "invalid_pagination")
+    has_line_args = (start_line is not None or end_line is not None)
+    has_offset_args = (offset is not None or limit is not None)
+    if outline is None:
+        outline = False
+    if not isinstance(outline, bool):
+        raise V5Error("outline 必须是布尔值", 400, "invalid_read_mode")
+    if context_lines is None:
+        context_lines = 3
+    if (isinstance(context_lines, bool) or not isinstance(context_lines, int)
+            or not 0 <= context_lines <= 100):
+        raise V5Error("context_lines 必须是 0..100 的整数", 400, "invalid_read_mode")
+    if pattern is not None and (not isinstance(pattern, str) or not pattern):
+        raise V5Error("pattern 必须是非空字符串", 400, "invalid_read_mode")
+    if outline and (pattern is not None or has_line_args or has_offset_args):
+        raise V5Error("outline=true 不可与 pattern 或分页参数同时使用", 400,
+                      "invalid_read_mode")
+    if pattern is not None and (has_line_args or has_offset_args):
+        raise V5Error("pattern 不可与分页参数同时使用", 400, "invalid_read_mode")
+    if has_line_args and has_offset_args:
+        raise V5Error(
+            "start_line/end_line 与 offset/limit 不能同时传入，请二选一",
+            400, "invalid_pagination")
+
+    max_line_chars = _env_positive_int(
+        "V5_GITHUB_READ_MAX_LINE_CHARS", GITHUB_READ_MAX_LINE_CHARS)
+    envelope_budget = _result_budget_for_tool("github_read_file")
+    envelope_headroom = (
+        1200 if envelope_budget > 2000 else max(200, envelope_budget // 3))
+    max_encoded_content = max(64, envelope_budget - envelope_headroom)
+
+    if has_offset_args:
+        explicit_cap, seat_tier = _github_read_char_budget(
+            agent=agent, agent_id=agent_id, explicit_range=True)
+        offset, limit, _ = _github_parse_text_window(
+            offset, limit, max_limit=explicit_cap)
+    else:
+        if start_line is not None:
+            if (isinstance(start_line, bool) or not isinstance(start_line, int)
+                    or start_line < 1):
+                raise V5Error("start_line 必须是正整数", 400, "invalid_pagination")
+        if end_line is not None:
+            if (isinstance(end_line, bool) or not isinstance(end_line, int)
+                    or end_line < 1):
+                raise V5Error("end_line 必须是正整数", 400, "invalid_pagination")
+            effective_start = 1 if start_line is None else start_line
+            if end_line < effective_start:
+                raise V5Error(
+                    "end_line 不能小于 start_line", 400, "invalid_pagination")
+        char_budget, seat_tier = _github_read_char_budget(
+            agent=agent, agent_id=agent_id, explicit_range=has_line_args)
+
+    commit_sha = _github_resolve_commit_sha(repo, ref, credential)
+    cache_key = (repo, commit_sha, path) if commit_sha else None
+    cached = _github_read_cache_get(cache_key) if cache_key else None
+    cache_hit = cached is not None
+    if cache_hit:
+        raw, data = cached
+    else:
+        raw, data = _github_fetch_file_raw(repo, path, ref, credential)
+        if cache_key:
+            _github_read_cache_put(cache_key, raw, data)
+    cache_meta = {"cache_hit": cache_hit}
+
+    block = None if force else _github_read_block_reason(path, raw)
+    if block is not None:
+        reason_code, reason_label = block
+        is_binary = (reason_code == "binary_file")
+        decoded = "" if is_binary else raw.decode("utf-8", "replace")
+        total_lines = 0 if is_binary else len(decoded.splitlines())
+        total_chars = len(raw) if is_binary else len(decoded)
+        preview = _github_read_preview(raw, is_binary, max_line_chars)
+        return {
+            "repo": repo, "path": path, "ref": ref,
+            "sha": data.get("sha"), "commit_sha": commit_sha,
+            **cache_meta,
+            "size": data.get("size"),
+            "total_lines": total_lines, "total_chars": total_chars,
+            "returned_chars": len(preview),
+            "returned_range": None,
+            "truncated": True,
+            "blocked": True,
+            "block_reason": reason_code,
+            "seat_tier": seat_tier,
+            "preview": preview,
+            "content": preview,
+            "hint": (
+                f"已熔断（{reason_label}）：默认仅返回元信息与预览。"
+                f"如需展开全文请传 force=true（建议同时指定 start_line/end_line 分段读取）。"
+            ),
+        }
+
+    text = raw.decode("utf-8", "replace")
+    lines = text.splitlines()
+    total_lines = len(lines)
+    total_chars = len(text)
+
+    if outline:
+        symbols = []
+        python_re = re.compile(r"^\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]*)")
+        js_re = re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\s*\*?\s*([A-Za-z_$][\w$]*)?|class\s+([A-Za-z_$][\w$]*))")
+        md_re = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
+        for lineno, line in enumerate(lines, 1):
+            match = python_re.match(line)
+            if match:
+                symbols.append({"line": lineno, "kind": "python", "name": match.group(1)})
+                continue
+            match = js_re.match(line)
+            if match:
+                symbols.append({"line": lineno, "kind": "javascript", "name": match.group(1) or match.group(2)})
+                continue
+            match = md_re.match(line)
+            if match:
+                symbols.append({"line": lineno, "kind": "markdown", "level": len(match.group(1)), "name": match.group(2)})
+        return {"repo": repo, "path": path, "ref": ref,
+                "sha": data.get("sha"), "commit_sha": commit_sha, **cache_meta,
+                "mode": "outline", "total_lines": total_lines,
+                "total_chars": total_chars, "symbols": symbols,
+                "truncated": False}
+
+    if pattern is not None:
+        try:
+            matcher = re.compile(pattern)
+        except re.error:
+            matcher = re.compile(re.escape(pattern))
+        matches = [i for i, line in enumerate(lines, 1) if matcher.search(line)]
+        max_matches = _env_positive_int("V5_GITHUB_READ_MAX_MATCHES", 100)
+        truncated_matches = len(matches) > max_matches
+        chosen = matches[:max_matches]
+        included = set()
+        for lineno in chosen:
+            included.update(range(max(1, lineno-context_lines),
+                                  min(total_lines, lineno+context_lines)+1))
+        result_lines = [f"{i}: {lines[i-1]}" for i in sorted(included)]
+        return {"repo": repo, "path": path, "ref": ref,
+                "sha": data.get("sha"), "commit_sha": commit_sha, **cache_meta,
+                "mode": "pattern", "pattern": pattern,
+                "context_lines": context_lines, "total_lines": total_lines,
+                "match_count": len(matches), "returned_matches": len(chosen),
+                "truncated": truncated_matches,
+                "truncation_notice": (f"匹配数超过上限 {max_matches}，仅返回前 {max_matches} 项。"
+                                      if truncated_matches else None),
+                "matches": chosen, "content": "\n".join(result_lines)}
+
+    if has_offset_args:
+        cut, start, truncated, next_offset = _github_slice_text(
+            text, offset, limit)
+        # Ensure JSON-serialized content stays within the read-file envelope.
+        if len(_dumps(cut)) > max_encoded_content:
+            cut = _encoded_prefix(cut, max_encoded_content)
+            truncated = (start + len(cut)) < total_chars
+            next_offset = (start + len(cut)) if truncated else None
+        remaining_chars = max(0, total_chars - (start + len(cut)))
+        next_page_hint = (
+            f"已截断，剩余 {remaining_chars} 字符。"
+            f"下一页请传 offset={next_offset}, limit={limit}"
+            f"（建议改用 start_line/end_line 按行号分段读取）。"
+            if truncated and next_offset is not None else None
+        )
+        return {
+            "repo": repo, "path": path, "ref": ref,
+            "sha": data.get("sha"), "commit_sha": commit_sha,
+            **cache_meta,
+            "size": data.get("size"),
+            "mode": "offset",
+            "offset": start, "limit": limit, "next_offset": next_offset,
+            "total_lines": total_lines, "total_chars": total_chars,
+            "returned_chars": len(cut),
+            "returned_range": {
+                "start_offset": start, "end_offset": start + len(cut)},
+            "remaining_chars": remaining_chars,
+            "truncated": truncated,
+            "next_page_hint": next_page_hint,
+            "budget_chars": explicit_cap,
+            "seat_tier": seat_tier,
+            "content": cut,
+        }
+
+    req_start = 1 if start_line is None else start_line
+    if total_lines == 0 or req_start > total_lines:
+        return {
+            "repo": repo, "path": path, "ref": ref,
+            "sha": data.get("sha"), "commit_sha": commit_sha,
+            **cache_meta,
+            "size": data.get("size"),
+            "mode": "line",
+            "start_line": req_start, "end_line": None,
+            "returned_range": None,
+            "total_lines": total_lines, "total_chars": total_chars,
+            "returned_lines": 0, "returned_chars": 0,
+            "remaining_lines": 0, "remaining_chars": 0,
+            "truncated": False, "line_truncated": False, "truncated_lines": 0,
+            "next_start_line": None, "next_page_hint": None,
+            "budget_chars": char_budget, "seat_tier": seat_tier,
+            "content": "",
+        }
+
+    target_end = (
+        min(end_line, total_lines) if end_line is not None else total_lines)
+    formatted_lines = []
+    raw_used = 0
+    encoded_used = 2  # surrounding JSON quotes
+    truncated_lines = 0
+    budget_hit = False
+    actual_end = req_start - 1
+
+    for lineno in range(req_start, target_end + 1):
+        raw_line = lines[lineno - 1]
+        line_was_cut = False
+        if len(raw_line) > max_line_chars:
+            raw_line = (
+                raw_line[:max_line_chars] + _GITHUB_READ_LINE_TRUNCATED_MARKER)
+            line_was_cut = True
+        formatted = f"{lineno}: {raw_line}"
+        sep_raw = 1 if formatted_lines else 0
+        sep_enc = 2 if formatted_lines else 0  # "\n" encodes as "\\n"
+        piece_enc = len(_dumps(formatted)) - 2
+        if formatted_lines and (
+                raw_used + sep_raw + len(formatted) > char_budget
+                or encoded_used + sep_enc + piece_enc > max_encoded_content):
+            budget_hit = True
+            break
+        if not formatted_lines:
+            if len(formatted) > char_budget:
+                keep = max(
+                    1, char_budget - len(_GITHUB_READ_LINE_TRUNCATED_MARKER))
+                formatted = (
+                    formatted[:keep] + _GITHUB_READ_LINE_TRUNCATED_MARKER)
+                line_was_cut = True
+                budget_hit = True
+            if len(_dumps(formatted)) > max_encoded_content:
+                formatted = _encoded_prefix(formatted, max_encoded_content)
+                line_was_cut = True
+                budget_hit = True
+            piece_enc = len(_dumps(formatted)) - 2
+        formatted_lines.append(formatted)
+        raw_used += sep_raw + len(formatted)
+        encoded_used += sep_enc + piece_enc
+        if line_was_cut:
+            truncated_lines += 1
+        actual_end = lineno
+
+    content = "\n".join(formatted_lines)
+    remaining_lines = max(0, total_lines - actual_end)
+    if remaining_lines > 0:
+        rem_slice = lines[actual_end:]
+        remaining_chars = sum(len(s) for s in rem_slice) + max(0, len(rem_slice) - 1)
+    else:
+        remaining_chars = 0
+
+    truncated_by_budget = budget_hit or (actual_end < target_end)
+    truncated = truncated_by_budget or (truncated_lines > 0)
+    next_start_line = (actual_end + 1) if (truncated_by_budget and actual_end < total_lines) else None
+    if next_start_line is not None:
+        range_part = (
+            f", end_line={target_end}"
+            if end_line is not None and target_end > actual_end else "")
+        next_page_hint = (
+            f"已截断（预算 {char_budget} 字符），文件剩余 {remaining_lines} 行"
+            f"（约 {remaining_chars} 字符）。读取下一页请调用 "
+            f"github_read_file(repo={repo!r}, path={path!r}, ref={ref!r}, "
+            f"start_line={next_start_line}{range_part})。"
+        )
+    elif truncated_lines > 0:
+        next_page_hint = (
+            f"有 {truncated_lines} 行超过单行上限 {max_line_chars} 字符并已标 "
+            f"{_GITHUB_READ_LINE_TRUNCATED_MARKER.strip()}。"
+        )
+    else:
+        next_page_hint = None
+
+    return {
+        "repo": repo, "path": path, "ref": ref,
+        "sha": data.get("sha"), "commit_sha": commit_sha,
+        **cache_meta,
+        "size": data.get("size"),
+        "mode": "line",
+        "start_line": req_start, "end_line": actual_end,
+        "returned_range": {"start_line": req_start, "end_line": actual_end},
+        "total_lines": total_lines, "total_chars": total_chars,
+        "returned_lines": len(formatted_lines),
+        "returned_chars": len(content),
+        "remaining_lines": remaining_lines,
+        "remaining_chars": remaining_chars,
+        "truncated": truncated,
+        "line_truncated": truncated_lines > 0,
+        "truncated_lines": truncated_lines,
+        "next_start_line": next_start_line,
+        "next_page_hint": next_page_hint,
+        "budget_chars": char_budget,
+        "seat_tier": seat_tier,
+        "content": content,
+    }
+
+
+def _github_list_tree(repo, ref, path, credential):
+    ref = _github_required_str(ref, "ref")
+    if path is None:
+        path = ""
+    if not isinstance(path, str):
+        raise V5Error("path 必须是字符串")
+    prefix = path.strip().strip("/")
+    commit, _rate = _github_http(
+        "GET", "/repos/" + repo + "/commits/"
+        + urllib.parse.quote(ref, safe=""), credential)
+    tree_sha = ((commit.get("commit") or {}).get("tree") or {}).get("sha")
+    if not tree_sha:
+        raise V5Error("无法解析 ref 对应的提交", 502,
+                      "github_ref_unresolved")
+    data, _rate = _github_http(
+        "GET", "/repos/" + repo + "/git/trees/" + tree_sha
+        + "?recursive=1", credential)
+    entries = []
+    for item in data.get("tree") or []:
+        p = item.get("path") or ""
+        if prefix and not (p == prefix or p.startswith(prefix + "/")):
+            continue
+        entries.append({"path": p, "type": item.get("type"),
+                        "sha": item.get("sha"), "size": item.get("size")})
+    total = len(entries)
+    return {"repo": repo, "ref": ref, "path": prefix,
+            "total_entries": total,
+            "returned_entries": min(total, GITHUB_MAX_TREE_ENTRIES),
+            "truncated": total > GITHUB_MAX_TREE_ENTRIES,
+            "entries": entries[:GITHUB_MAX_TREE_ENTRIES]}
+
+
+def _github_compare(repo, base, head, credential):
+    base = _github_required_str(base, "base")
+    head = _github_required_str(head, "head")
+    data, _rate = _github_http(
+        "GET", "/repos/" + repo + "/compare/"
+        + urllib.parse.quote(base, safe="") + "..."
+        + urllib.parse.quote(head, safe=""), credential)
+    parts = []
+    files = data.get("files") or []
+    for item in files:
+        patch = item.get("patch")
+        parts.append("--- a/" + str(item.get("filename"))
+                     + "\n+++ b/" + str(item.get("filename")) + "\n"
+                     + (patch if patch else
+                        "（GitHub 未返回该文件的 patch："
+                        "可能过大或为二进制）"))
+    diff = "\n".join(parts)
+    cut, truncated = _github_truncate(diff)
+    return {"repo": repo, "base": base, "head": head,
+            "status": data.get("status"),
+            "ahead_by": data.get("ahead_by"),
+            "behind_by": data.get("behind_by"),
+            "total_commits": data.get("total_commits"),
+            "files_changed": len(files),
+            "total_chars": len(diff), "returned_chars": len(cut),
+            "truncated": truncated, "diff": cut}
+
+
+def _github_get_pr_checks(repo, pr_number, credential):
+    pr_number = _github_required_int(pr_number, "pr_number")
+    pr, _rate = _github_http(
+        "GET", "/repos/" + repo + "/pulls/" + str(pr_number), credential)
+    head_sha = (pr.get("head") or {}).get("sha")
+    if not head_sha:
+        raise V5Error("无法解析该 PR 的头提交", 502,
+                      "github_pr_unresolved")
+    runs, _rate = _github_http(
+        "GET", "/repos/" + repo + "/commits/" + head_sha
+        + "/check-runs", credential)
+    status, _rate = _github_http(
+        "GET", "/repos/" + repo + "/commits/" + head_sha
+        + "/status", credential)
+    checks = []
+    for run in runs.get("check_runs") or []:
+        checks.append({"name": run.get("name"), "status": run.get("status"),
+                       "conclusion": run.get("conclusion"),
+                       "started_at": run.get("started_at"),
+                       "completed_at": run.get("completed_at"),
+                       "url": run.get("html_url")})
+    total = len(checks)
+    return {"repo": repo, "pr_number": pr_number, "head_sha": head_sha,
+            "state": status.get("state"),
+            "total_checks": total,
+            "returned_checks": min(total, GITHUB_MAX_LIST_ENTRIES),
+            "truncated": total > GITHUB_MAX_LIST_ENTRIES,
+            "checks": checks[:GITHUB_MAX_LIST_ENTRIES]}
+
+
+def _github_list_pr_comments(repo, pr_number, credential):
+    pr_number = _github_required_int(pr_number, "pr_number")
+    review, _rate = _github_http(
+        "GET", "/repos/" + repo + "/pulls/" + str(pr_number)
+        + "/comments", credential)
+    issue, _rate = _github_http(
+        "GET", "/repos/" + repo + "/issues/" + str(pr_number)
+        + "/comments", credential)
+
+    def shape(item, review_comment):
+        out = {"id": item.get("id"),
+               "user": (item.get("user") or {}).get("login"),
+               "body": item.get("body"),
+               "created_at": item.get("created_at"),
+               "url": item.get("html_url")}
+        if review_comment:
+            out["path"] = item.get("path")
+            out["line"] = item.get("line")
+            out["in_reply_to_id"] = item.get("in_reply_to_id")
+        return out
+
+    review_comments = [shape(item, True) for item in (review or [])]
+    issue_comments = [shape(item, False) for item in (issue or [])]
+    return {"repo": repo, "pr_number": pr_number,
+            "total_review_comments": len(review_comments),
+            "returned_review_comments": min(
+                len(review_comments), GITHUB_MAX_LIST_ENTRIES),
+            "review_truncated":
+                len(review_comments) > GITHUB_MAX_LIST_ENTRIES,
+            "review_comments":
+                review_comments[:GITHUB_MAX_LIST_ENTRIES],
+            "total_issue_comments": len(issue_comments),
+            "returned_issue_comments": min(
+                len(issue_comments), GITHUB_MAX_LIST_ENTRIES),
+            "issue_truncated":
+                len(issue_comments) > GITHUB_MAX_LIST_ENTRIES,
+            "issue_comments":
+                issue_comments[:GITHUB_MAX_LIST_ENTRIES]}
+
+
+def _github_resolve_ref(repo, ref, credential):
+    if re.fullmatch(r"[0-9a-f]{40}", ref):
+        return ref
+    data, _rate = _github_http(
+        "GET", "/repos/" + repo + "/git/ref/heads/"
+        + urllib.parse.quote(ref, safe="/"), credential)
+    sha = (data.get("object") or {}).get("sha")
+    if not sha:
+        raise V5Error("无法解析 from_ref：" + ref, 502,
+                      "github_ref_unresolved")
+    return sha
+
+
+def _github_create_branch(repo, branch, from_ref, credential):
+    branch = _github_check_new_branch(branch)
+    from_ref = _github_required_str(from_ref, "from_ref")
+    sha = _github_resolve_ref(repo, from_ref, credential)
+    created, _rate = _github_http(
+        "POST", "/repos/" + repo + "/git/refs", credential,
+        {"ref": "refs/heads/" + branch, "sha": sha})
+    created_sha = (created.get("object") or {}).get("sha") or sha
+    return {"repo": repo, "branch": branch, "sha": created_sha,
+            "from_ref": from_ref}
+
+
+def _github_commit_files(repo, branch, message, files, expected_head_sha,
+                         credential):
+    branch = _github_check_write_branch(branch)
+    message = _github_required_str(message, "message")
+    expected_head_sha = _github_required_str(
+        expected_head_sha, "expected_head_sha")
+    if not re.fullmatch(r"[0-9a-f]{40}", expected_head_sha):
+        raise V5Error("expected_head_sha 必须是完整 40 位 SHA")
+    if not isinstance(files, list) or not files:
+        raise V5Error("files 必须是非空数组")
+    if len(files) > GITHUB_COMMIT_MAX_FILES:
+        raise V5Error(
+            "单次提交文件数上限 " + str(GITHUB_COMMIT_MAX_FILES)
+            + " 个，本次 " + str(len(files)) + " 个，已拒绝",
+            400, "github_commit_too_many_files")
+    # All local validation (op, path, workflow ban, content types,
+    # total bytes) runs BEFORE any network call, so a refusal never
+    # leaves a partial GitHub request behind.
+    validated = []
+    total_bytes = 0
+    for item in files:
+        if not isinstance(item, dict):
+            raise V5Error("files 每一项必须是对象")
+        op = item.get("op") or "write"
+        if op not in ("write", "delete", "rename"):
+            raise V5Error("files[].op 只许 write/delete/rename")
+        path = _github_required_str(item.get("path"), "files[].path")
+        _github_check_path_writable(path)
+        if op == "delete":
+            validated.append((op, path, None, None))
+            continue
+        content = item.get("content")
+        if op == "rename":
+            old_path = _github_required_str(item.get("from"),
+                                            "files[].from")
+            _github_check_path_writable(old_path)
+            if content is not None and not isinstance(content, str):
+                raise V5Error("files[].content 必须是字符串（UTF-8 文本）")
+            if content is not None:
+                total_bytes += len(content.encode("utf-8"))
+            validated.append((op, path, content, old_path))
+            continue
+        if not isinstance(content, str):
+            raise V5Error("files[].content 必须是字符串（UTF-8 文本）")
+        total_bytes += len(content.encode("utf-8"))
+        validated.append((op, path, content, None))
+    if total_bytes > GITHUB_COMMIT_MAX_TOTAL_BYTES:
+        raise V5Error(
+            "单次提交总字节上限 " + str(GITHUB_COMMIT_MAX_TOTAL_BYTES)
+            + "，本次 " + str(total_bytes) + "，已拒绝",
+            400, "github_commit_too_large")
+    ref_data, _rate = _github_http(
+        "GET", "/repos/" + repo + "/git/ref/heads/"
+        + urllib.parse.quote(branch, safe="/"), credential)
+    base_commit_sha = (ref_data.get("object") or {}).get("sha")
+    if not base_commit_sha:
+        raise V5Error("目标分支不存在或无法解析：" + branch, 404,
+                      "github_branch_not_found")
+    if base_commit_sha != expected_head_sha:
+        raise V5Error(
+            "乐观锁冲突：远端当前头 " + base_commit_sha
+            + " 与 expected_head_sha " + expected_head_sha
+            + " 不一致，已拒绝（请先重新读取最新状态）",
+            409, "github_head_mismatch")
+    base_commit, _rate = _github_http(
+        "GET", "/repos/" + repo + "/git/commits/" + base_commit_sha,
+        credential)
+    base_tree_sha = (base_commit.get("tree") or {}).get("sha")
+    prepared = []
+    for op, path, content, old_path in validated:
+        if op == "delete":
+            prepared.append((op, path, None, None))
+            continue
+        if op == "rename" and content is None:
+            old, _rate = _github_http(
+                "GET", "/repos/" + repo + "/contents/"
+                + urllib.parse.quote(old_path, safe="/")
+                + "?ref=" + urllib.parse.quote(branch, safe=""),
+                credential)
+            if not isinstance(old, dict) or old.get("type") != "file":
+                raise V5Error("重命名来源不是普通文件：" + old_path)
+            encoded = old.get("content") or ""
+            if old.get("size") and not encoded:
+                raise V5Error("重命名来源过大，GitHub 未返回内容")
+            try:
+                raw = base64.b64decode(encoded) if encoded else b""
+            except (ValueError, TypeError):
+                raise V5Error("重命名来源内容无法解码", 502,
+                              "github_file_decode_failed")
+            content = raw.decode("utf-8", "replace")
+            if len(content) > GITHUB_MAX_TEXT_CHARS:
+                raise V5Error(
+                    "重命名来源文件超单次读取上限（"
+                    + str(GITHUB_MAX_TEXT_CHARS)
+                    + " 字符），请显式提供 content", 400,
+                    "github_rename_content_too_large")
+            total_bytes += len(content.encode("utf-8"))
+            if total_bytes > GITHUB_COMMIT_MAX_TOTAL_BYTES:
+                raise V5Error(
+                    "单次提交总字节上限 "
+                    + str(GITHUB_COMMIT_MAX_TOTAL_BYTES)
+                    + "，本次 " + str(total_bytes) + "，已拒绝",
+                    400, "github_commit_too_large")
+        prepared.append((op, path, content, old_path))
+    tree_items = []
+    for op, path, content, old_path in prepared:
+        if op == "delete":
+            tree_items.append({"path": path, "sha": None})
+        elif op == "rename":
+            tree_items.append({"path": old_path, "sha": None})
+            blob, _rate = _github_http(
+                "POST", "/repos/" + repo + "/git/blobs", credential,
+                {"content": base64.b64encode(
+                    content.encode("utf-8")).decode("ascii"),
+                 "encoding": "base64"})
+            tree_items.append({"path": path, "mode": "100644",
+                               "type": "blob", "sha": blob.get("sha")})
+        else:
+            blob, _rate = _github_http(
+                "POST", "/repos/" + repo + "/git/blobs", credential,
+                {"content": base64.b64encode(
+                    content.encode("utf-8")).decode("ascii"),
+                 "encoding": "base64"})
+            tree_items.append({"path": path, "mode": "100644",
+                               "type": "blob", "sha": blob.get("sha")})
+    new_tree, _rate = _github_http(
+        "POST", "/repos/" + repo + "/git/trees", credential,
+        {"base_tree": base_tree_sha, "tree": tree_items})
+    new_commit, _rate = _github_http(
+        "POST", "/repos/" + repo + "/git/commits", credential,
+        {"message": message, "tree": new_tree.get("sha"),
+         "parents": [base_commit_sha]})
+    _github_http(
+        "PATCH", "/repos/" + repo + "/git/refs/heads/"
+        + urllib.parse.quote(branch, safe="/"), credential,
+        {"sha": new_commit.get("sha")})
+    return {"repo": repo, "branch": branch,
+            "commit": new_commit.get("sha"),
+            "files_committed": len(prepared),
+            "total_bytes": total_bytes}
+
+
+def _github_open_pr(repo, head, base, title, body, credential):
+    head = _github_required_str(head, "head")
+    base = _github_required_str(base, "base")
+    title = _github_required_str(title, "title")
+    if body is None:
+        body = ""
+    if not isinstance(body, str):
+        raise V5Error("body 必须是字符串")
+    data, _rate = _github_http(
+        "POST", "/repos/" + repo + "/pulls", credential,
+        {"title": title, "head": head, "base": base, "body": body})
+    return {"repo": repo, "number": data.get("number"),
+            "url": data.get("html_url"), "state": data.get("state"),
+            "head": head, "base": base, "title": title}
+
+
+# P0-2 r3: reservation timing for the PR idempotency key. A
+# pending row older than this belongs to a POST that died
+# mid-flight and may be reclaimed by a waiter with matching
+# content; younger pending rows are waited on, never stolen.
+_PR_PENDING_STALE_SECONDS = 600.0
+# How long a loser waits for the winner's pending row to complete
+# before answering "in progress, retry later".
+_PR_RESERVE_WAIT_SECONDS = 30.0
+_PR_RESERVE_POLL_SECONDS = 0.25
+# Bounded reservation retries (stale reclaim / vanished row).
+_PR_RESERVE_MAX_ATTEMPTS = 3
+
+
+def _github_pr_body(repo, pr_number, credential):
+    """Fetch one PR's body. The list payload carries none, so the
+    422 fallback needs this extra GET to verify the body hash."""
+    data, _rate = _github_http(
+        "GET", "/repos/" + repo + "/pulls/" + str(pr_number), credential)
+    return (data or {}).get("body") or ""
+
+
+def _github_pr_row(store, agent_id, key):
+    return store._conn.execute(
+        "SELECT repo, head, base, title, body_hash, pr_number, url,"
+        " state, created_at FROM github_pr_idempotency"
+        " WHERE agent_id=? AND idempotency_key=?",
+        (agent_id, key)).fetchone()
+
+
+def _github_pr_fields_match(row, repo, head, base, title, body_hash):
+    return (row["repo"] == repo and row["head"] == head
+            and row["base"] == base and row["title"] == title
+            and (row["body_hash"] or "") == body_hash)
+
+
+def _github_pr_result_from_row(row, repo, head, base, title,
+                               duplicate=False):
+    result = {"repo": repo, "number": row["pr_number"],
+              "url": row["url"], "state": "open",
+              "head": head, "base": base, "title": title}
+    if duplicate:
+        result["duplicate"] = True
+    return result
+
+
+def _github_open_pr_release(store, agent_id, key):
+    """Drop our own pending reservation (POST failed outright, or
+    the 422 fallback proved the key cannot be honored). Only a
+    pending row is ever removed: a done row is a completed record."""
+    with store._lock:
+        store._conn.execute(
+            "DELETE FROM github_pr_idempotency"
+            " WHERE agent_id=? AND idempotency_key=?"
+            " AND state='pending'",
+            (agent_id, key))
+        if store._txn_depth == 0:
+            store._conn.commit()
+
+
+def _github_open_pr_finalize(store, agent_id, key, result):
+    """Flip our pending reservation to done with the created PR."""
+    with store._lock:
+        store._conn.execute(
+            "UPDATE github_pr_idempotency SET state='done',"
+            " pr_number=?, url=? WHERE agent_id=? AND idempotency_key=?"
+            " AND state='pending'",
+            (result["number"], result["url"], agent_id, key))
+        if store._txn_depth == 0:
+            store._conn.commit()
+
+
+def _github_open_pr_read_final(store, agent_id, key, repo, head, base,
+                               title, body_hash, duplicate=False):
+    """Re-read the reservation row and verify ALL bound fields
+    before returning anything: never trust our own POST result
+    blindly. A missing or non-done row means the reservation was
+    reclaimed while we posted; fail closed with an in-progress
+    conflict instead of returning a PR the key does not own."""
+    with store._lock:
+        row = _github_pr_row(store, agent_id, key)
+    if row is None or row["state"] != "done":
+        raise V5Error("idempotency_key 正在被另一请求处理，请稍后重试",
+                      409, "idempotency_in_progress")
+    if not _github_pr_fields_match(
+            row, repo, head, base, title, body_hash):
+        raise V5Error("idempotency_key 已用于不同内容的请求",
+                      409, "idempotency_conflict")
+    return _github_pr_result_from_row(
+        row, repo, head, base, title, duplicate=duplicate)
+
+
+def _github_open_pr_resolve_existing(store, agent_id, key, repo, head,
+                                     base, title, body_hash):
+    """Our reservation INSERT lost the race: resolve against the
+    winner's row. Returns ("resolved", result) or ("retry", None)
+    (stale row reclaimed / row vanished: the caller re-attempts the
+    reservation); raises 409 for a content conflict or a still
+    in-progress key. The wait loop releases the store lock between
+    polls, so the winner can finalize while we wait."""
+    deadline = time.monotonic() + _PR_RESERVE_WAIT_SECONDS
+    while True:
+        with store._lock:
+            row = _github_pr_row(store, agent_id, key)
+            if row is None:
+                # Winner failed and released its row: re-attempt.
+                return ("retry", None)
+            if row["state"] == "done":
+                if not _github_pr_fields_match(
+                        row, repo, head, base, title, body_hash):
+                    raise V5Error(
+                        "idempotency_key 已用于不同内容的请求",
+                        409, "idempotency_conflict")
+                return ("resolved", _github_pr_result_from_row(
+                    row, repo, head, base, title, duplicate=True))
+            # Pending: the winner's POST is still in flight.
+            if not _github_pr_fields_match(
+                    row, repo, head, base, title, body_hash):
+                # The key is already bound to different content;
+                # the winner's outcome cannot change that.
+                raise V5Error(
+                    "idempotency_key 已用于不同内容的请求",
+                    409, "idempotency_conflict")
+            if row["created_at"] < _now() - _PR_PENDING_STALE_SECONDS:
+                # Owner died mid-flight: reclaim the stale row and
+                # let the caller re-attempt the reservation.
+                store._conn.execute(
+                    "DELETE FROM github_pr_idempotency"
+                    " WHERE agent_id=? AND idempotency_key=?"
+                    " AND state='pending'",
+                    (agent_id, key))
+                if store._txn_depth == 0:
+                    store._conn.commit()
+                return ("retry", None)
+            if time.monotonic() >= deadline:
+                raise V5Error(
+                    "idempotency_key 正在被另一请求处理，请稍后重试",
+                    409, "idempotency_in_progress")
+        time.sleep(_PR_RESERVE_POLL_SECONDS)
+
+
+def _github_open_pr_idempotent(store, agent_id, repo, head, base, title,
+                               body, credential, idempotency_key):
+    """github_open_pr with an idempotency key (P0-2 G3, r3).
+
+    The key is claimed in the store DB by an atomic reservation:
+    the caller INSERTs a 'pending' row bound to (repo, head, base,
+    title, body hash) BEFORE posting to GitHub. The PRIMARY KEY
+    (agent_id, idempotency_key) is the atomicity mechanism — the
+    database unique constraint, not the process lock — so exactly
+    one concurrent caller wins the reservation even across
+    processes. The loser resolves against the winner's row: same
+    content waits for the winner and returns its PR; different
+    content is a 409. A 422 "already exists" falls back to the
+    existing PR, but only after fetching and comparing its body
+    too. After the POST, the reservation is flipped to 'done' and
+    the final row is re-read and verified field by field before
+    anything is returned. Without a store (direct _github_dispatch
+    callers in tests) the key is ignored and the call behaves as
+    before. Callers must invoke this outside any outer store
+    transaction: the reservation commits immediately so other
+    processes can see it.
+    """
+    key = _validate_idempotency_key(idempotency_key)
+    if store is None:
+        return _github_open_pr(repo, head, base, title, body, credential)
+    body_hash = hashlib.sha256(
+        (body or "").encode("utf-8")).hexdigest()
+    # Reserve the key (bounded retries: a stale row reclaimed by a
+    # waiter, or a winner that released its row, lets us re-attempt).
+    # The resolve step runs OUTSIDE the lock below: it may wait up
+    # to _PR_RESERVE_WAIT_SECONDS for the winner, and holding the
+    # lock across that wait would stop the winner finalizing.
+    for _attempt in range(_PR_RESERVE_MAX_ATTEMPTS):
+        reserved = False
+        with store._lock:
+            try:
+                store._conn.execute(
+                    "INSERT INTO github_pr_idempotency"
+                    " (agent_id, idempotency_key, repo, head, base,"
+                    " title, body_hash, pr_number, url, state,"
+                    " created_at)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,'pending',?)",
+                    (agent_id, key, repo, head, base, title, body_hash,
+                     0, "", _now()))
+                if store._txn_depth == 0:
+                    store._conn.commit()
+                reserved = True
+            except sqlite3.IntegrityError:
+                if store._txn_depth == 0:
+                    try:
+                        store._conn.rollback()
+                    except sqlite3.Error:
+                        pass
+        if reserved:
+            break
+        outcome, result = _github_open_pr_resolve_existing(
+            store, agent_id, key, repo, head, base, title, body_hash)
+        if outcome == "resolved":
+            return result
+        # ("retry", None): re-attempt the reservation.
+    else:
+        raise V5Error(
+            "idempotency_key 正在被另一请求处理，请稍后重试",
+            409, "idempotency_in_progress")
+    # We own the reservation: POST outside the lock.
+    try:
+        result = _github_open_pr(repo, head, base, title, body, credential)
+    except V5Error as exc:
+        if getattr(exc, "upstream_status", None) != 422:
+            _github_open_pr_release(store, agent_id, key)
+            raise
+        # GitHub says a PR already exists for this head: find it and
+        # return it instead of a second PR — but only after verifying
+        # its body too. A body mismatch means the existing PR was not
+        # created for this key's content: 409, never a silent alias.
+        found = _github_list_prs(repo, "open", credential)
+        for pr in found.get("pull_requests") or []:
+            if (pr.get("head") == head and pr.get("base") == base
+                    and pr.get("title") == title):
+                existing_body = _github_pr_body(
+                    repo, pr["number"], credential)
+                if hashlib.sha256(
+                        (existing_body or "").encode("utf-8")
+                        ).hexdigest() != body_hash:
+                    _github_open_pr_release(store, agent_id, key)
+                    raise V5Error(
+                        "idempotency_key 已用于不同内容的请求",
+                        409, "idempotency_conflict")
+                result = {"repo": repo, "number": pr["number"],
+                          "url": pr["url"], "state": pr["state"],
+                          "head": head, "base": base, "title": title}
+                break
+        else:
+            _github_open_pr_release(store, agent_id, key)
+            raise
+        _github_open_pr_finalize(store, agent_id, key, result)
+        return _github_open_pr_read_final(
+            store, agent_id, key, repo, head, base, title, body_hash)
+    _github_open_pr_finalize(store, agent_id, key, result)
+    return _github_open_pr_read_final(
+        store, agent_id, key, repo, head, base, title, body_hash)
+
+
+def _github_update_pr(repo, pr_number, title, body, credential):
+    pr_number = _github_required_int(pr_number, "pr_number")
+    payload = {}
+    if title is not None:
+        payload["title"] = _github_required_str(title, "title")
+    if body is not None:
+        if not isinstance(body, str):
+            raise V5Error("body 必须是字符串")
+        payload["body"] = body
+    if not payload:
+        raise V5Error("title 与 body 至少改一项")
+    data, _rate = _github_http(
+        "PATCH", "/repos/" + repo + "/pulls/" + str(pr_number),
+        credential, payload)
+    return {"repo": repo, "number": data.get("number"),
+            "url": data.get("html_url"), "state": data.get("state"),
+            "title": data.get("title")}
+
+
+def _github_create_pr_review(repo, pr_number, event, body, credential):
+    pr_number = _github_required_int(pr_number, "pr_number")
+    if not isinstance(event, str) or not event.strip():
+        raise V5Error("event 不能为空")
+    event = event.strip().upper()
+    if event == "APPROVE":
+        raise V5Error(
+            "APPROVE 已禁用：批准归机主／审查席正式裁定，不走此工具",
+            403, "github_review_approve_forbidden")
+    if event not in GITHUB_PR_REVIEW_EVENTS:
+        raise V5Error(
+            "event 只许 COMMENT 或 REQUEST_CHANGES",
+            400, "github_review_event_invalid")
+    if body is None:
+        body = ""
+    if not isinstance(body, str):
+        raise V5Error("body 必须是字符串")
+    data, _rate = _github_http(
+        "POST", "/repos/" + repo + "/pulls/" + str(pr_number)
+        + "/reviews", credential,
+        {"event": event, "body": body})
+    return {"repo": repo, "pr_number": pr_number,
+            "review_id": data.get("id"), "state": data.get("state"),
+            "url": data.get("html_url")}
+
+
+def _github_rerun_workflow(repo, run_id, credential):
+    _github_rerun_enabled()
+    run_id = _github_required_int(run_id, "run_id")
+    _github_http(
+        "POST", "/repos/" + repo + "/actions/runs/" + str(run_id)
+        + "/rerun-failed-jobs", credential)
+    return {"repo": repo, "run_id": run_id,
+            "rerun": "failed_jobs", "status": "accepted"}
+
+
+
+# -- GitHub tools round 2 (2026-12-07, task 42fb5815) -------------------
+# Full-set alignment with the official GitHub MCP toolset: code
+# search, workflow runs + logs, commit history, PR / issue reads,
+# issue writes, and a chunked-staging commit path that lifts the
+# 64 KiB single-request body cap for large files. Every round-1 fence
+# applies unchanged: repo whitelist, server-side credential only,
+# write circuit breaker, protected branches, .github/workflows/ ban,
+# per-call audit, rate-limit info in every result. Still NO merge
+# tool: merging stays the owner's call.
+
+GITHUB_LOG_ZIP_MAX_BYTES = 32 * 1024 * 1024     # downloaded logs archive
+GITHUB_LOG_TEXT_MAX_BYTES = 64 * 1024 * 1024    # uncompressed logs total
+GITHUB_PATCH_MAX_EDITS = 50
+GITHUB_ARCHIVE_CACHE_TTL_SECONDS = 300
+GITHUB_ARCHIVE_CACHE_MAX_BYTES = 32 * 1024 * 1024
+GITHUB_ARCHIVE_MAX_FILE_BYTES = 2 * 1024 * 1024
+GITHUB_SEARCH_MAX_MATCHES_PER_FILE = 5
+
+_GITHUB_ARCHIVE_CACHE = {}
+_GITHUB_ARCHIVE_LOCK = threading.Lock()
+
+# Chunked staging: the caller uploads base64 chunks with
+# github_stage_chunk (each chunk comfortably below the 64 KiB MCP
+# request cap), declaring the whole file's SHA-256 in the first
+# chunk; github_commit_staged then assembles the chunks, verifies
+# the digest, and lands exactly ONE commit. Staging lives in server
+# memory only and expires after the TTL; an abandoned upload simply
+# evaporates and never reaches GitHub.
+GITHUB_STAGE_TTL_SECONDS = 1800
+GITHUB_STAGE_CHUNK_MAX_BYTES = 32768            # raw bytes per chunk
+GITHUB_STAGE_MAX_CHUNKS = 128
+GITHUB_STAGE_MAX_FILE_BYTES = 4 * 1024 * 1024
+GITHUB_STAGE_MAX_TOTAL_BYTES = 32 * 1024 * 1024  # across all uploads
+
+_GITHUB_STAGED = {}
+_GITHUB_STAGE_LOCK = threading.Lock()
+
+
+def _github_optional_str(value, field):
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise V5Error(field + " 必须是字符串")
+    return value.strip() or None
+
+
+def _github_check_state(value):
+    value = _github_required_str(value, "state")
+    if value not in ("open", "closed", "all"):
+        raise V5Error("state 只许 open/closed/all", 400,
+                      "github_state_invalid")
+    return value
+
+
+def _github_note_rate(headers):
+    try:
+        remaining = headers.get("x-ratelimit-remaining")
+        _LAST_RATE_INFO["remaining"] = (
+            int(remaining) if remaining is not None else None)
+    except (TypeError, ValueError):
+        _LAST_RATE_INFO["remaining"] = None
+    try:
+        reset = headers.get("x-ratelimit-reset")
+        _LAST_RATE_INFO["reset"] = (
+            int(reset) if reset is not None else None)
+    except (TypeError, ValueError):
+        _LAST_RATE_INFO["reset"] = None
+
+
+def _github_archive_cache_sweep(now):
+    expired = [k for k, v in _GITHUB_ARCHIVE_CACHE.items()
+               if now - v["ts"] > GITHUB_ARCHIVE_CACHE_TTL_SECONDS]
+    for k in expired:
+        del _GITHUB_ARCHIVE_CACHE[k]
+
+
+def _github_load_repo_archive(repo, commit_sha, credential):
+    now = time.time()
+    key = (repo, commit_sha)
+    with _GITHUB_ARCHIVE_LOCK:
+        _github_archive_cache_sweep(now)
+        cached = _GITHUB_ARCHIVE_CACHE.get(key)
+        if cached is not None:
+            cached["ts"] = now
+            return cached["files"]
+    raw = _github_http_raw(
+        "/repos/" + repo + "/zipball/"
+        + urllib.parse.quote(commit_sha, safe=""), credential)
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(raw))
+    except zipfile.BadZipFile:
+        raise V5Error("GitHub 返回的仓库归档不是合法 ZIP", 502,
+                      "github_archive_bad_zip")
+    files = []
+    total_text = 0
+    for info in sorted(archive.infolist(), key=lambda i: i.filename):
+        if info.is_dir():
+            continue
+        if info.file_size > GITHUB_ARCHIVE_MAX_FILE_BYTES:
+            continue
+        total_text += info.file_size
+        if total_text > GITHUB_LOG_TEXT_MAX_BYTES:
+            raise V5Error(
+                "仓库归档解压后超过上限 "
+                + str(GITHUB_LOG_TEXT_MAX_BYTES) + " 字节，已拒绝",
+                502, "github_archive_too_large")
+        rel = info.filename
+        if "/" in rel:
+            rel = rel.split("/", 1)[1]
+        if not rel:
+            continue
+        blob = archive.read(info.filename)
+        if b"\x00" in blob:
+            continue
+        files.append((rel, blob.decode("utf-8", "replace")))
+    entry_bytes = sum(len(t.encode("utf-8")) for _, t in files)
+    with _GITHUB_ARCHIVE_LOCK:
+        _github_archive_cache_sweep(now)
+        while (_GITHUB_ARCHIVE_CACHE
+               and sum(v["bytes"] for v in _GITHUB_ARCHIVE_CACHE.values())
+               + entry_bytes > GITHUB_ARCHIVE_CACHE_MAX_BYTES):
+            oldest = min(_GITHUB_ARCHIVE_CACHE.items(),
+                         key=lambda kv: kv[1]["ts"])[0]
+            del _GITHUB_ARCHIVE_CACHE[oldest]
+        if entry_bytes <= GITHUB_ARCHIVE_CACHE_MAX_BYTES:
+            _GITHUB_ARCHIVE_CACHE[key] = {
+                "files": files, "bytes": entry_bytes, "ts": now}
+    return files
+
+
+def _github_search_repo_archive(repo, query, ref, path_prefix,
+                                case_sensitive, credential):
+    target_ref = ref
+    if not target_ref:
+        repo_meta, _rate = _github_http(
+            "GET", "/repos/" + repo, credential)
+        target_ref = (repo_meta.get("default_branch")
+                      if isinstance(repo_meta, dict) else None) or "main"
+    if re.fullmatch(r"[0-9a-f]{40}", target_ref):
+        commit_sha = target_ref
+    else:
+        try:
+            commit_data, _rate = _github_http(
+                "GET", "/repos/" + repo + "/commits/"
+                + urllib.parse.quote(target_ref, safe=""), credential)
+        except V5Error as exc:
+            if _github_is_404(exc):
+                raise V5Error("ref 不存在：" + target_ref, 404,
+                              "github_ref_not_found")
+            raise
+        commit_sha = (commit_data.get("sha")
+                      if isinstance(commit_data, dict) else None)
+        if not commit_sha:
+            raise V5Error("无法解析 ref 对应的提交：" + target_ref, 502,
+                          "github_ref_unresolved")
+    files = _github_load_repo_archive(repo, commit_sha, credential)
+    prefix = path_prefix.strip().strip("/") if path_prefix else ""
+    needle = query if case_sensitive else query.lower()
+    items = []
+    for rel, text in files:
+        if prefix and not (rel == prefix or rel.startswith(prefix + "/")):
+            continue
+        haystack = text if case_sensitive else text.lower()
+        if needle not in haystack:
+            continue
+        matches = []
+        match_count = 0
+        for lineno, line in enumerate(text.splitlines(), 1):
+            cmp_line = line if case_sensitive else line.lower()
+            if needle in cmp_line:
+                match_count += 1
+                if len(matches) < GITHUB_SEARCH_MAX_MATCHES_PER_FILE:
+                    matches.append({"line": lineno, "text": line[:200]})
+        items.append({
+            "name": rel.rsplit("/", 1)[-1],
+            "path": rel,
+            "sha": None,
+            "url": "https://github.com/" + repo + "/blob/"
+                   + commit_sha + "/" + rel,
+            "match_count": match_count,
+            "matches": matches})
+    return {"repo": repo, "query": query, "ref": target_ref,
+            "commit_sha": commit_sha, "source": "repo_archive",
+            "total_count": len(items),
+            "returned": min(len(items), GITHUB_MAX_LIST_ENTRIES),
+            "truncated": len(items) > GITHUB_MAX_LIST_ENTRIES,
+            "items": items[:GITHUB_MAX_LIST_ENTRIES]}
+
+
+def _github_search_code(repo, query, credential, ref=None, path=None,
+                        case_sensitive=None):
+    query = _github_required_str(query, "query")
+    ref = _github_optional_str(ref, "ref")
+    path = _github_optional_str(path, "path")
+    if case_sensitive is None:
+        case_sensitive = False
+    if not isinstance(case_sensitive, bool):
+        raise V5Error("case_sensitive 必须是布尔值")
+    if ref is None and path is None and not case_sensitive:
+        data, _rate = _github_http(
+            "GET", "/search/code?q="
+            + urllib.parse.quote(query + " repo:" + repo, safe="")
+            + "&per_page=" + str(GITHUB_MAX_LIST_ENTRIES), credential)
+        raw_items = data.get("items") or []
+        if raw_items:
+            items = []
+            for item in raw_items:
+                items.append({"name": item.get("name"),
+                              "path": item.get("path"),
+                              "sha": item.get("sha"),
+                              "url": item.get("html_url")})
+            return {"repo": repo, "query": query, "source": "github_search",
+                    "total_count": data.get("total_count"),
+                    "returned": min(len(items), GITHUB_MAX_LIST_ENTRIES),
+                    "truncated": len(items) > GITHUB_MAX_LIST_ENTRIES,
+                    "items": items[:GITHUB_MAX_LIST_ENTRIES]}
+    return _github_search_repo_archive(
+        repo, query, ref, path, case_sensitive, credential)
+
+
+def _github_list_workflow_runs(repo, branch, status, credential):
+    params = {"per_page": str(GITHUB_MAX_LIST_ENTRIES)}
+    branch = _github_optional_str(branch, "branch")
+    if branch:
+        params["branch"] = branch
+    status = _github_optional_str(status, "status")
+    if status:
+        if status not in ("queued", "in_progress", "completed"):
+            raise V5Error("status 只许 queued/in_progress/completed",
+                          400, "github_run_status_invalid")
+        params["status"] = status
+    data, _rate = _github_http(
+        "GET", "/repos/" + repo + "/actions/runs?"
+        + urllib.parse.urlencode(params), credential)
+    items = []
+    for run in data.get("workflow_runs") or []:
+        items.append({"id": run.get("id"), "name": run.get("name"),
+                      "head_branch": run.get("head_branch"),
+                      "head_sha": run.get("head_sha"),
+                      "status": run.get("status"),
+                      "conclusion": run.get("conclusion"),
+                      "event": run.get("event"),
+                      "created_at": run.get("created_at"),
+                      "url": run.get("html_url")})
+    return {"repo": repo, "branch": branch, "status_filter": status,
+            "total_count": data.get("total_count"),
+            "returned": min(len(items), GITHUB_MAX_LIST_ENTRIES),
+            "truncated": len(items) > GITHUB_MAX_LIST_ENTRIES,
+            "runs": items[:GITHUB_MAX_LIST_ENTRIES]}
+
+
+class _GitHubRedirectNoAuth(urllib.request.HTTPRedirectHandler):
+    # The workflow-logs endpoint 302-redirects to a pre-signed archive
+    # URL on a different host; the platform credential must never
+    # follow it there. Strip Authorization on every redirect hop.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers,
+                                       newurl)
+        if new is not None:
+            new.remove_header("Authorization")
+        return new
+
+
+def _github_http_raw(path, credential):
+    # GET returning raw bytes (the workflow-logs ZIP). Same credential
+    # discipline as _github_http: the value only ever sits in the
+    # Authorization header and is stripped again on redirects.
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Authorization": "Bearer " + credential,
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "wherevercode-v5-platform",
+    }
+    req = urllib.request.Request(GITHUB_API_BASE + path, headers=headers,
+                                 method="GET")
+    opener = urllib.request.build_opener(_GitHubRedirectNoAuth())
+    try:
+        with opener.open(req, timeout=60) as resp:
+            raw = resp.read(GITHUB_LOG_ZIP_MAX_BYTES + 1)
+            _github_note_rate(resp.headers or {})
+    except urllib.error.HTTPError as exc:
+        raise V5Error("GitHub API 返回 " + str(exc.code), 502,
+                      "github_api_error")
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise V5Error(f"GitHub API 不可达：{exc}", 502,
+                      "github_api_unreachable")
+    if len(raw) > GITHUB_LOG_ZIP_MAX_BYTES:
+        raise V5Error(
+            "工作流日志包超过上限 " + str(GITHUB_LOG_ZIP_MAX_BYTES)
+            + " 字节，已拒绝", 502, "github_logs_too_large")
+    return raw
+
+
+def _github_get_workflow_logs(repo, run_id, credential, offset=None,
+                              limit=None, tail=None, job_id=None):
+    run_id = _github_required_int(run_id, "run_id")
+    if tail is None:
+        tail = False
+    offset, limit, tail = _github_parse_text_window(offset, limit, tail)
+    if job_id is not None:
+        job_id = _github_required_int(job_id, "job_id")
+        raw = _github_http_raw(
+            "/repos/" + repo + "/actions/jobs/" + str(job_id) + "/logs",
+            credential)
+        combined = raw.decode("utf-8", "replace")
+        file_names = ["job-" + str(job_id) + ".log"]
+    else:
+        raw = _github_http_raw(
+            "/repos/" + repo + "/actions/runs/" + str(run_id) + "/logs",
+            credential)
+        try:
+            archive = zipfile.ZipFile(io.BytesIO(raw))
+        except zipfile.BadZipFile:
+            raise V5Error("GitHub 返回的日志包不是合法 ZIP", 502,
+                          "github_logs_bad_archive")
+        parts = []
+        file_names = []
+        total_text = 0
+        for info in sorted(archive.infolist(), key=lambda i: i.filename):
+            if info.is_dir():
+                continue
+            total_text += info.file_size
+            if total_text > GITHUB_LOG_TEXT_MAX_BYTES:
+                raise V5Error(
+                    "工作流日志解压后超过上限 "
+                    + str(GITHUB_LOG_TEXT_MAX_BYTES) + " 字节，已拒绝",
+                    502, "github_logs_too_large")
+            text = archive.read(info.filename).decode("utf-8", "replace")
+            file_names.append(info.filename)
+            parts.append("===== " + info.filename + " =====\n" + text)
+        combined = "\n".join(parts)
+    cut, start, truncated, next_offset = _github_slice_text(
+        combined, offset, limit, tail=tail)
+    return {"repo": repo, "run_id": run_id, "job_id": job_id,
+            "files": file_names, "offset": start, "limit": limit,
+            "tail": tail, "next_offset": next_offset,
+            "total_chars": len(combined), "returned_chars": len(cut),
+            "truncated": truncated, "logs": cut}
+
+
+def _github_get_workflow_run(repo, run_id, credential):
+    run_id = _github_required_int(run_id, "run_id")
+    run, _rate = _github_http(
+        "GET", "/repos/" + repo + "/actions/runs/" + str(run_id), credential)
+    jobs_data, _rate = _github_http(
+        "GET", "/repos/" + repo + "/actions/runs/" + str(run_id)
+        + "/jobs?per_page=" + str(GITHUB_MAX_LIST_ENTRIES), credential)
+    jobs = []
+    failed_jobs = []
+    for job in jobs_data.get("jobs") or []:
+        steps = []
+        failed_steps = []
+        for step in job.get("steps") or []:
+            s_item = {"number": step.get("number"),
+                      "name": step.get("name"),
+                      "status": step.get("status"),
+                      "conclusion": step.get("conclusion")}
+            steps.append(s_item)
+            if step.get("conclusion") in (
+                    "failure", "timed_out", "cancelled"):
+                failed_steps.append(step.get("name"))
+        j_item = {"id": job.get("id"), "name": job.get("name"),
+                  "status": job.get("status"),
+                  "conclusion": job.get("conclusion"),
+                  "started_at": job.get("started_at"),
+                  "completed_at": job.get("completed_at"),
+                  "url": job.get("html_url"),
+                  "steps": steps}
+        jobs.append(j_item)
+        if job.get("conclusion") in (
+                "failure", "timed_out", "cancelled"):
+            failed_jobs.append({"id": job.get("id"),
+                                "name": job.get("name"),
+                                "conclusion": job.get("conclusion"),
+                                "failed_steps": failed_steps})
+    total_jobs = jobs_data.get("total_count")
+    if total_jobs is None:
+        total_jobs = len(jobs)
+    return {"repo": repo, "run_id": run.get("id") or run_id,
+            "name": run.get("name"),
+            "head_branch": run.get("head_branch"),
+            "head_sha": run.get("head_sha"),
+            "status": run.get("status"),
+            "conclusion": run.get("conclusion"),
+            "event": run.get("event"),
+            "run_attempt": run.get("run_attempt"),
+            "created_at": run.get("created_at"),
+            "updated_at": run.get("updated_at"),
+            "url": run.get("html_url"),
+            "total_jobs": total_jobs,
+            "returned_jobs": min(len(jobs), GITHUB_MAX_LIST_ENTRIES),
+            "truncated": len(jobs) > GITHUB_MAX_LIST_ENTRIES,
+            "failed_jobs": failed_jobs,
+            "jobs": jobs[:GITHUB_MAX_LIST_ENTRIES]}
+
+
+def _github_get_commit_checks(repo, ref, credential):
+    ref = _github_required_str(ref, "ref")
+    qref = urllib.parse.quote(ref, safe="")
+    runs, _rate = _github_http(
+        "GET", "/repos/" + repo + "/commits/" + qref
+        + "/check-runs?per_page=" + str(GITHUB_MAX_LIST_ENTRIES), credential)
+    status, _rate = _github_http(
+        "GET", "/repos/" + repo + "/commits/" + qref + "/status", credential)
+    checks = []
+    has_pending = False
+    has_failure = False
+    for run in runs.get("check_runs") or []:
+        out = run.get("output") or {}
+        summary = out.get("summary") or ""
+        if len(summary) > 500:
+            summary = summary[:500]
+        st = run.get("status")
+        conc = run.get("conclusion")
+        if st != "completed":
+            has_pending = True
+        elif conc in ("failure", "timed_out", "cancelled",
+                      "action_required", "startup_failure"):
+            has_failure = True
+        checks.append({"id": run.get("id"), "name": run.get("name"),
+                       "status": st, "conclusion": conc,
+                       "title": out.get("title"),
+                       "summary": summary or None,
+                       "started_at": run.get("started_at"),
+                       "completed_at": run.get("completed_at"),
+                       "url": run.get("html_url")})
+    commit_state = status.get("state")
+    if checks:
+        if has_pending:
+            overall = "pending"
+        elif has_failure:
+            overall = "failure"
+        else:
+            overall = "success"
+    else:
+        overall = commit_state or "none"
+    total = len(checks)
+    return {"repo": repo, "ref": ref,
+            "state": commit_state,
+            "overall_conclusion": overall,
+            "total_checks": total,
+            "returned_checks": min(total, GITHUB_MAX_LIST_ENTRIES),
+            "truncated": total > GITHUB_MAX_LIST_ENTRIES,
+            "checks": checks[:GITHUB_MAX_LIST_ENTRIES]}
+
+
+def _github_apply_patch(repo, branch, path, message, expected_head_sha,
+                        edits, credential):
+    branch = _github_check_write_branch(branch)
+    path = _github_required_str(path, "path")
+    _github_check_path_writable(path)
+    message = _github_required_str(message, "message")
+    expected_head_sha = _github_required_str(
+        expected_head_sha, "expected_head_sha")
+    if not re.fullmatch(r"[0-9a-f]{40}", expected_head_sha):
+        raise V5Error("expected_head_sha 必须是完整 40 位 SHA")
+    if not isinstance(edits, list) or not edits:
+        raise V5Error("edits 必须是非空数组")
+    if len(edits) > GITHUB_PATCH_MAX_EDITS:
+        raise V5Error(
+            "单次补丁编辑数上限 " + str(GITHUB_PATCH_MAX_EDITS)
+            + " 条，本次 " + str(len(edits)) + " 条，已拒绝",
+            400, "github_patch_too_many_edits")
+    validated = []
+    patch_bytes = 0
+    for idx, item in enumerate(edits):
+        if not isinstance(item, dict):
+            raise V5Error("edits 每一项必须是对象")
+        has_text = "old_text" in item and item.get("old_text") is not None
+        has_lines = ("start_line" in item and item.get("start_line") is not None) or (
+            "end_line" in item and item.get("end_line") is not None)
+        if has_text and has_lines:
+            raise V5Error("edits[" + str(idx) + "] 不能同时指定 old_text 与行号")
+        if not has_text and not has_lines:
+            raise V5Error("edits[" + str(idx) + "] 必须指定 old_text 或 start_line/end_line")
+        new_text = item.get("new_text")
+        if not isinstance(new_text, str):
+            raise V5Error("edits[" + str(idx) + "].new_text 必须是字符串")
+        if has_text:
+            old_text = item.get("old_text")
+            if not isinstance(old_text, str) or not old_text:
+                raise V5Error("edits[" + str(idx) + "].old_text 必须是非空字符串")
+            replace_all = item.get("replace_all", False)
+            if not isinstance(replace_all, bool):
+                raise V5Error("edits[" + str(idx) + "].replace_all 必须是布尔值")
+            patch_bytes += len(old_text.encode("utf-8")) + len(new_text.encode("utf-8"))
+            validated.append(("text", old_text, new_text, replace_all))
+        else:
+            start_line = item.get("start_line")
+            end_line = item.get("end_line")
+            if (isinstance(start_line, bool) or not isinstance(start_line, int)
+                    or start_line < 1):
+                raise V5Error("edits[" + str(idx) + "].start_line 必须是正整数")
+            if (isinstance(end_line, bool) or not isinstance(end_line, int)
+                    or end_line < start_line - 1):
+                raise V5Error("edits[" + str(idx) + "].end_line 必须 >= start_line - 1")
+            patch_bytes += len(new_text.encode("utf-8"))
+            validated.append(("lines", start_line, end_line, new_text))
+    if patch_bytes > GITHUB_COMMIT_MAX_TOTAL_BYTES:
+        raise V5Error(
+            "单次补丁总字节上限 " + str(GITHUB_COMMIT_MAX_TOTAL_BYTES)
+            + "，本次 " + str(patch_bytes) + "，已拒绝",
+            400, "github_commit_too_large")
+    try:
+        ref_data, _rate = _github_http(
+            "GET", "/repos/" + repo + "/git/ref/heads/"
+            + urllib.parse.quote(branch, safe="/"), credential)
+    except V5Error as exc:
+        if _github_is_404(exc):
+            raise V5Error("目标分支不存在或无法解析：" + branch, 404,
+                          "github_branch_not_found")
+        raise
+    base_commit_sha = ((ref_data.get("object") or {}).get("sha")
+                       if isinstance(ref_data, dict) else None)
+    if not base_commit_sha:
+        raise V5Error("目标分支不存在或无法解析：" + branch, 404,
+                      "github_branch_not_found")
+    if base_commit_sha != expected_head_sha:
+        raise V5Error(
+            "乐观锁冲突：远端当前头 " + base_commit_sha
+            + " 与 expected_head_sha " + expected_head_sha
+            + " 不一致，已拒绝（请先重新读取最新状态）",
+            409, "github_head_mismatch")
+    original_text, _meta = _github_fetch_file_text(
+        repo, path, base_commit_sha, credential)
+    text = original_text
+    for idx, spec in enumerate(validated):
+        kind = spec[0]
+        if kind == "text":
+            _, old_text, new_text, replace_all = spec
+            count = text.count(old_text)
+            if count == 0:
+                raise V5Error(
+                    "第 " + str(idx + 1) + " 条编辑未找到匹配文本",
+                    400, "github_patch_no_match")
+            if not replace_all and count > 1:
+                raise V5Error(
+                    "第 " + str(idx + 1) + " 条编辑匹配到 " + str(count)
+                    + " 处，请提供更多上下文或设 replace_all=true",
+                    409, "github_patch_ambiguous")
+            if replace_all:
+                text = text.replace(old_text, new_text)
+            else:
+                text = text.replace(old_text, new_text, 1)
+        else:
+            _, start_line, end_line, new_text = spec
+            lines = text.splitlines(keepends=True)
+            total_lines = len(lines)
+            if end_line == start_line - 1:
+                if start_line > total_lines + 1:
+                    raise V5Error(
+                        "第 " + str(idx + 1) + " 条编辑插入行号越界（总行数 "
+                        + str(total_lines) + "）",
+                        400, "github_patch_line_out_of_range")
+            else:
+                if start_line > total_lines or end_line > total_lines:
+                    raise V5Error(
+                        "第 " + str(idx + 1) + " 条编辑行号越界（"
+                        + str(start_line) + ".." + str(end_line)
+                        + "，总行数 " + str(total_lines) + "）",
+                        400, "github_patch_line_out_of_range")
+            if new_text == "":
+                rep_lines = []
+            else:
+                rep = new_text
+                if (not rep.endswith(("\n", "\r"))
+                        and (end_line < total_lines
+                             or (lines and lines[-1].endswith("\n")))):
+                    rep += "\n"
+                if (end_line == start_line - 1
+                        and start_line == total_lines + 1
+                        and lines and not lines[-1].endswith(("\n", "\r"))):
+                    lines[-1] += "\n"
+                rep_lines = rep.splitlines(keepends=True)
+            lines[start_line - 1:end_line] = rep_lines
+            text = "".join(lines)
+    if text == original_text:
+        raise V5Error("应用补丁后文件内容无变化，已拒绝空提交",
+                      400, "github_patch_noop")
+    old_raw = original_text.encode("utf-8")
+    new_raw = text.encode("utf-8")
+    if len(new_raw) > GITHUB_STAGE_MAX_FILE_BYTES:
+        raise V5Error(
+            "应用补丁后文件超过上限 " + str(GITHUB_STAGE_MAX_FILE_BYTES)
+            + " 字节，已拒绝", 400, "github_patch_result_too_large")
+    base_commit, _rate = _github_http(
+        "GET", "/repos/" + repo + "/git/commits/" + base_commit_sha,
+        credential)
+    base_tree_sha = (base_commit.get("tree") or {}).get("sha")
+    blob, _rate = _github_http(
+        "POST", "/repos/" + repo + "/git/blobs", credential,
+        {"content": base64.b64encode(new_raw).decode("ascii"),
+         "encoding": "base64"})
+    new_tree, _rate = _github_http(
+        "POST", "/repos/" + repo + "/git/trees", credential,
+        {"base_tree": base_tree_sha,
+         "tree": [{"path": path, "mode": "100644", "type": "blob",
+                   "sha": blob.get("sha")}]})
+    new_commit, _rate = _github_http(
+        "POST", "/repos/" + repo + "/git/commits", credential,
+        {"message": message, "tree": new_tree.get("sha"),
+         "parents": [base_commit_sha]})
+    _github_http(
+        "PATCH", "/repos/" + repo + "/git/refs/heads/"
+        + urllib.parse.quote(branch, safe="/"), credential,
+        {"sha": new_commit.get("sha")})
+    return {"repo": repo, "branch": branch, "path": path,
+            "commit": new_commit.get("sha"),
+            "edits_applied": len(validated),
+            "old_bytes": len(old_raw), "new_bytes": len(new_raw),
+            "old_lines": len(original_text.splitlines()),
+            "new_lines": len(text.splitlines()),
+            "total_bytes": len(new_raw)}
+
+
+def _github_list_commits(repo, ref, path, credential):
+    params = {"per_page": str(GITHUB_MAX_LIST_ENTRIES)}
+    ref = _github_optional_str(ref, "ref")
+    if ref:
+        params["sha"] = ref
+    path = _github_optional_str(path, "path")
+    if path:
+        params["path"] = path
+    data, _rate = _github_http(
+        "GET", "/repos/" + repo + "/commits?"
+        + urllib.parse.urlencode(params), credential)
+    items = []
+    for item in data or []:
+        commit = item.get("commit") or {}
+        author = commit.get("author") or {}
+        items.append({
+            "sha": item.get("sha"),
+            "message": (commit.get("message") or "").split("\n")[0][:200],
+            "author": author.get("name"),
+            "author_login": (item.get("author") or {}).get("login"),
+            "date": author.get("date"),
+            "url": item.get("html_url")})
+    return {"repo": repo, "ref": ref, "path": path,
+            "returned": len(items),
+            "truncated": len(items) >= GITHUB_MAX_LIST_ENTRIES,
+            "commits": items}
+
+
+def _github_get_commit(repo, sha, credential):
+    sha = _github_required_str(sha, "sha")
+    data, _rate = _github_http(
+        "GET", "/repos/" + repo + "/commits/"
+        + urllib.parse.quote(sha, safe=""), credential)
+    commit = data.get("commit") or {}
+    author = commit.get("author") or {}
+    message = commit.get("message") or ""
+    cut, truncated = _github_truncate(message)
+    files = []
+    for item in data.get("files") or []:
+        files.append({"filename": item.get("filename"),
+                      "status": item.get("status"),
+                      "additions": item.get("additions"),
+                      "deletions": item.get("deletions"),
+                      "changes": item.get("changes")})
+    return {"repo": repo, "sha": data.get("sha"),
+            "message": cut, "message_truncated": truncated,
+            "author": author.get("name"),
+            "author_login": (data.get("author") or {}).get("login"),
+            "date": author.get("date"),
+            "stats": data.get("stats"),
+            "parents": [p.get("sha") for p in data.get("parents") or []],
+            "total_files": len(files),
+            "returned_files": min(len(files), GITHUB_MAX_LIST_ENTRIES),
+            "files_truncated": len(files) > GITHUB_MAX_LIST_ENTRIES,
+            "files": files[:GITHUB_MAX_LIST_ENTRIES],
+            "url": data.get("html_url")}
+
+
+def _github_list_prs(repo, state, credential):
+    if state is None:
+        state = "open"
+    state = _github_check_state(state)
+    data, _rate = _github_http(
+        "GET", "/repos/" + repo + "/pulls?state=" + state
+        + "&per_page=" + str(GITHUB_MAX_LIST_ENTRIES), credential)
+    items = []
+    for pr in data or []:
+        items.append({"number": pr.get("number"),
+                      "title": pr.get("title"),
+                      "state": pr.get("state"), "draft": pr.get("draft"),
+                      "user": (pr.get("user") or {}).get("login"),
+                      "head": (pr.get("head") or {}).get("ref"),
+                      "head_sha": (pr.get("head") or {}).get("sha"),
+                      "base": (pr.get("base") or {}).get("ref"),
+                      "created_at": pr.get("created_at"),
+                      "updated_at": pr.get("updated_at"),
+                      "url": pr.get("html_url")})
+    return {"repo": repo, "state": state,
+            "returned": len(items),
+            "truncated": len(items) >= GITHUB_MAX_LIST_ENTRIES,
+            "pull_requests": items}
+
+
+def _github_get_pr(repo, pr_number, credential):
+    pr_number = _github_required_int(pr_number, "pr_number")
+    data, _rate = _github_http(
+        "GET", "/repos/" + repo + "/pulls/" + str(pr_number), credential)
+    files_data, _rate = _github_http(
+        "GET", "/repos/" + repo + "/pulls/" + str(pr_number)
+        + "/files?per_page=" + str(GITHUB_MAX_LIST_ENTRIES), credential)
+    body = data.get("body") or ""
+    cut, truncated = _github_truncate(body)
+    files = []
+    for item in files_data or []:
+        files.append({"filename": item.get("filename"),
+                      "status": item.get("status"),
+                      "additions": item.get("additions"),
+                      "deletions": item.get("deletions"),
+                      "changes": item.get("changes")})
+    return {"repo": repo, "number": data.get("number"),
+            "title": data.get("title"), "state": data.get("state"),
+            "draft": data.get("draft"), "merged": data.get("merged"),
+            "mergeable": data.get("mergeable"),
+            "user": (data.get("user") or {}).get("login"),
+            "head": (data.get("head") or {}).get("ref"),
+            "head_sha": (data.get("head") or {}).get("sha"),
+            "base": (data.get("base") or {}).get("ref"),
+            "body": cut, "body_truncated": truncated,
+            "additions": data.get("additions"),
+            "deletions": data.get("deletions"),
+            "changed_files": data.get("changed_files"),
+            "total_files": len(files),
+            "returned_files": min(len(files), GITHUB_MAX_LIST_ENTRIES),
+            "files_truncated": len(files) > GITHUB_MAX_LIST_ENTRIES,
+            "files": files[:GITHUB_MAX_LIST_ENTRIES],
+            "created_at": data.get("created_at"),
+            "updated_at": data.get("updated_at"),
+            "url": data.get("html_url")}
+
+
+_CI_PASS_CONCLUSIONS = frozenset(("success", "neutral", "skipped"))
+_CI_FAIL_CONCLUSIONS = frozenset((
+    "failure", "timed_out", "cancelled", "action_required", "startup_failure",
+))
+_CI_PENDING_STATUSES = frozenset((
+    "queued", "in_progress", "pending", "waiting", "requested",
+))
+_COMPOSITE_COMMENT_PREVIEW_CHARS = 300
+_COMPOSITE_MAX_RECENT_COMMENTS = 20
+_COMPOSITE_DEFAULT_MERGED_LIMIT = 5
+_COMPOSITE_MAX_MERGED_LIMIT = 20
+_WORK_CONTEXT_DEFAULT_EVENT_LIMIT = 10
+_WORK_CONTEXT_MAX_EVENT_LIMIT = 20
+
+
+def _summarize_ci_checks(items, commit_state=None):
+    counts = {"total": len(items), "passed": 0, "failed": 0,
+              "pending": 0, "other": 0}
+    for item in items:
+        st = (item.get("status") or "").lower()
+        conc = (item.get("conclusion") or "").lower()
+        if st in _CI_PENDING_STATUSES or (st and st != "completed"):
+            counts["pending"] += 1
+        elif conc in _CI_FAIL_CONCLUSIONS:
+            counts["failed"] += 1
+        elif conc in _CI_PASS_CONCLUSIONS:
+            counts["passed"] += 1
+        else:
+            counts["other"] += 1
+    if counts["pending"] > 0:
+        conclusion = "pending"
+    elif counts["failed"] > 0:
+        conclusion = "failure"
+    elif counts["total"] > 0 and counts["passed"] == counts["total"]:
+        conclusion = "success"
+    elif counts["total"] > 0:
+        conclusion = "unknown"
+    else:
+        cs = (commit_state or "").lower()
+        if cs == "success":
+            conclusion = "success"
+        elif cs in ("failure", "error"):
+            conclusion = "failure"
+        elif cs == "pending":
+            conclusion = "pending"
+        else:
+            conclusion = "unknown"
+    return conclusion, counts
+
+
+def _github_check_pr(repo, pr_number, credential):
+    """Read-only composite PR check: get_pr + get_pr_checks (403->workflow-runs) + list_pr_comments."""
+    pr_number = _github_required_int(pr_number, "pr_number")
+    pr = _github_get_pr(repo, pr_number, credential)
+    head_sha = pr.get("head_sha")
+    head_branch = pr.get("head")
+
+    checks_source = "check_runs"
+    checks_degraded = False
+    degraded_reason = None
+    commit_state = None
+    check_items = []
+    total_checks = 0
+    checks_truncated = False
+
+    try:
+        pr_checks = _github_get_pr_checks(repo, pr_number, credential)
+        commit_state = pr_checks.get("state")
+        check_items = list(pr_checks.get("checks") or [])
+        total_checks = int(pr_checks.get("total_checks") or len(check_items))
+        checks_truncated = bool(pr_checks.get("truncated"))
+        if not head_sha:
+            head_sha = pr_checks.get("head_sha")
+    except V5Error as exc:
+        if not _github_is_403(exc):
+            raise
+        checks_degraded = True
+        degraded_reason = "check_runs_403_fallback_to_workflow_runs"
+        try:
+            wf = _github_list_workflow_runs(
+                repo, head_branch, None, credential)
+            checks_source = "workflow_runs"
+            all_runs = wf.get("runs") or []
+            matched = ([r for r in all_runs if r.get("head_sha") == head_sha]
+                       if head_sha else list(all_runs))
+            check_items = [{
+                "id": r.get("id"),
+                "name": r.get("name"),
+                "status": r.get("status"),
+                "conclusion": r.get("conclusion"),
+                "event": r.get("event"),
+                "head_sha": r.get("head_sha"),
+                "created_at": r.get("created_at"),
+                "url": r.get("url"),
+            } for r in matched]
+            total_checks = len(check_items)
+            checks_truncated = bool(wf.get("truncated"))
+        except V5Error as wf_exc:
+            if not _github_is_403(wf_exc):
+                raise
+            checks_source = "unavailable"
+            degraded_reason = "check_runs_and_workflow_runs_403"
+            check_items = []
+            total_checks = 0
+            checks_truncated = False
+
+    ci_conclusion, ci_counts = _summarize_ci_checks(check_items, commit_state)
+
+    comments_data = _github_list_pr_comments(repo, pr_number, credential)
+    combined = []
+    participants = set()
+    for kind, key in (("review", "review_comments"),
+                      ("issue", "issue_comments")):
+        for item in comments_data.get(key) or []:
+            user = item.get("user")
+            if user:
+                participants.add(user)
+            body = item.get("body") or ""
+            preview = (body[:_COMPOSITE_COMMENT_PREVIEW_CHARS] + "..."
+                       if len(body) > _COMPOSITE_COMMENT_PREVIEW_CHARS
+                       else body)
+            entry = {
+                "kind": kind,
+                "id": item.get("id"),
+                "user": user,
+                "body_preview": preview,
+                "created_at": item.get("created_at"),
+                "url": item.get("url"),
+            }
+            if kind == "review":
+                entry["path"] = item.get("path")
+                entry["line"] = item.get("line")
+            combined.append(entry)
+    combined.sort(key=lambda c: c.get("created_at") or "", reverse=True)
+    recent_comments = combined[:_COMPOSITE_MAX_RECENT_COMMENTS]
+
+    pr_state = pr.get("state")
+    merged = bool(pr.get("merged"))
+    draft = bool(pr.get("draft"))
+    mergeable = pr.get("mergeable")
+    blockers = []
+    if merged:
+        blockers.append("already_merged")
+    elif pr_state != "open":
+        blockers.append("pr_not_open")
+    if draft:
+        blockers.append("draft")
+    if mergeable is False:
+        blockers.append("merge_conflict")
+    elif mergeable is None and not merged and pr_state == "open":
+        blockers.append("mergeable_unknown")
+    if ci_conclusion == "failure":
+        blockers.append("ci_failure")
+    elif ci_conclusion == "pending":
+        blockers.append("ci_pending")
+    elif ci_conclusion != "success":
+        blockers.append("ci_unknown")
+    ready = (pr_state == "open" and not merged and not draft
+             and mergeable is True and ci_conclusion == "success")
+
+    total_review = int(comments_data.get("total_review_comments") or 0)
+    total_issue = int(comments_data.get("total_issue_comments") or 0)
+
+    return {
+        "repo": repo,
+        "pr_number": pr_number,
+        "pr": {
+            "number": pr.get("number"),
+            "title": pr.get("title"),
+            "state": pr_state,
+            "draft": draft,
+            "merged": merged,
+            "mergeable": mergeable,
+            "user": pr.get("user"),
+            "head": head_branch,
+            "head_sha": head_sha,
+            "base": pr.get("base"),
+            "additions": pr.get("additions"),
+            "deletions": pr.get("deletions"),
+            "changed_files": pr.get("changed_files"),
+            "created_at": pr.get("created_at"),
+            "updated_at": pr.get("updated_at"),
+            "url": pr.get("url"),
+        },
+        "checks": {
+            "source": checks_source,
+            "degraded": checks_degraded,
+            "degraded_reason": degraded_reason,
+            "head_sha": head_sha,
+            "commit_status": commit_state,
+            "conclusion": ci_conclusion,
+            "summary": ci_counts,
+            "total": total_checks,
+            "returned": len(check_items),
+            "truncated": checks_truncated,
+            "items": check_items,
+        },
+        "comments": {
+            "total": total_review + total_issue,
+            "total_review_comments": total_review,
+            "total_issue_comments": total_issue,
+            "review_truncated": bool(comments_data.get("review_truncated")),
+            "issue_truncated": bool(comments_data.get("issue_truncated")),
+            "participants": sorted(participants),
+            "recent": recent_comments,
+        },
+        "merge_readiness": {
+            "ready": ready,
+            "state": pr_state,
+            "merged": merged,
+            "draft": draft,
+            "mergeable": mergeable,
+            "ci_conclusion": ci_conclusion,
+            "blockers": blockers,
+        },
+    }
+
+
+def _github_shape_issue(item):
+    return {"number": item.get("number"), "title": item.get("title"),
+            "state": item.get("state"),
+            "user": (item.get("user") or {}).get("login"),
+            "labels": [label.get("name")
+                       for label in item.get("labels") or []
+                       if isinstance(label, dict)],
+            "assignees": [(a or {}).get("login")
+                          for a in item.get("assignees") or []],
+            "comments": item.get("comments"),
+            "created_at": item.get("created_at"),
+            "updated_at": item.get("updated_at"),
+            "url": item.get("html_url")}
+
+
+def _github_list_issues(repo, state, credential):
+    if state is None:
+        state = "open"
+    state = _github_check_state(state)
+    data, _rate = _github_http(
+        "GET", "/repos/" + repo + "/issues?state=" + state
+        + "&per_page=" + str(GITHUB_MAX_LIST_ENTRIES), credential)
+    items = []
+    pr_filtered = 0
+    for item in data or []:
+        if item.get("pull_request"):
+            pr_filtered += 1
+            continue
+        items.append(_github_shape_issue(item))
+    return {"repo": repo, "state": state,
+            "returned": len(items),
+            "pull_requests_filtered": pr_filtered,
+            "truncated": len(data or []) >= GITHUB_MAX_LIST_ENTRIES,
+            "issues": items}
+
+
+def _github_get_issue(repo, number, credential):
+    number = _github_required_int(number, "number")
+    data, _rate = _github_http(
+        "GET", "/repos/" + repo + "/issues/" + str(number), credential)
+    body = data.get("body") or ""
+    cut, truncated = _github_truncate(body)
+    result = _github_shape_issue(data)
+    result["repo"] = repo
+    result["body"] = cut
+    result["body_truncated"] = truncated
+    result["is_pull_request"] = bool(data.get("pull_request"))
+    result["milestone"] = (data.get("milestone") or {}).get("title")
+    return result
+
+
+def _github_comment_issue(repo, number, body, credential):
+    number = _github_required_int(number, "number")
+    body = _github_required_str(body, "body")
+    data, _rate = _github_http(
+        "POST", "/repos/" + repo + "/issues/" + str(number)
+        + "/comments", credential, {"body": body})
+    return {"repo": repo, "number": number,
+            "comment_id": data.get("id"), "url": data.get("html_url"),
+            "created_at": data.get("created_at")}
+
+
+def _github_create_issue(repo, title, body, labels, credential):
+    title = _github_required_str(title, "title")
+    if body is None:
+        body = ""
+    if not isinstance(body, str):
+        raise V5Error("body 必须是字符串")
+    payload = {"title": title, "body": body}
+    if labels is not None:
+        if (not isinstance(labels, list) or len(labels) > 20
+                or any(not isinstance(x, str) or not x.strip()
+                       for x in labels)):
+            raise V5Error("labels 必须是字符串数组（最多 20 个）")
+        payload["labels"] = [x.strip() for x in labels]
+    data, _rate = _github_http(
+        "POST", "/repos/" + repo + "/issues", credential, payload)
+    return {"repo": repo, "number": data.get("number"),
+            "title": data.get("title"), "state": data.get("state"),
+            "url": data.get("html_url")}
+
+
+def _github_stage_sweep(now):
+    expired = [key for key, rec in _GITHUB_STAGED.items()
+               if now - rec["updated"] > GITHUB_STAGE_TTL_SECONDS]
+    for key in expired:
+        del _GITHUB_STAGED[key]
+
+
+def _github_stage_total_bytes():
+    return sum(len(chunk) for rec in _GITHUB_STAGED.values()
+               for chunk in rec["chunks"].values())
+
+
+def _github_stage_chunk(agent_id, repo, upload_id, path, index,
+                        total_chunks, file_sha256, chunk_base64):
+    upload_id = _github_required_str(upload_id, "upload_id")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", upload_id):
+        raise V5Error("upload_id 只许 8-64 位字母、数字、下划线、连字符",
+                      400, "github_stage_upload_id_invalid")
+    path = _github_required_str(path, "path")
+    _github_check_path_writable(path)
+    if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+        raise V5Error("index 必须是非负整数")
+    if (isinstance(total_chunks, bool)
+            or not isinstance(total_chunks, int)
+            or not 1 <= total_chunks <= GITHUB_STAGE_MAX_CHUNKS):
+        raise V5Error("total_chunks 必须在 1.."
+                      + str(GITHUB_STAGE_MAX_CHUNKS) + " 之间")
+    if index >= total_chunks:
+        raise V5Error("index 必须小于 total_chunks")
+    file_sha256 = _github_required_str(file_sha256, "file_sha256")
+    if not re.fullmatch(r"[0-9a-f]{64}", file_sha256):
+        raise V5Error("file_sha256 必须是 64 位小写十六进制 SHA-256")
+    if not isinstance(chunk_base64, str) or not chunk_base64.strip():
+        raise V5Error("chunk_base64 不能为空")
+    try:
+        raw = base64.b64decode("".join(chunk_base64.split()),
+                               validate=True)
+    except (ValueError, TypeError):
+        raise V5Error("chunk_base64 不是合法 base64", 400,
+                      "github_stage_chunk_bad_base64")
+    if len(raw) > GITHUB_STAGE_CHUNK_MAX_BYTES:
+        raise V5Error(
+            "单片上限 " + str(GITHUB_STAGE_CHUNK_MAX_BYTES)
+            + " 字节，本片 " + str(len(raw)) + " 字节，已拒绝",
+            400, "github_stage_chunk_too_large")
+    now = time.time()
+    key = (agent_id, upload_id)
+    with _GITHUB_STAGE_LOCK:
+        _github_stage_sweep(now)
+        rec = _GITHUB_STAGED.get(key)
+        if rec is None:
+            if (_github_stage_total_bytes() + len(raw)
+                    > GITHUB_STAGE_MAX_TOTAL_BYTES):
+                raise V5Error("分片暂存总容量已满，已拒绝", 503,
+                              "github_stage_store_full")
+            rec = {"repo": repo, "path": path,
+                   "file_sha256": file_sha256,
+                   "total_chunks": total_chunks, "chunks": {},
+                   "created": now, "updated": now}
+            _GITHUB_STAGED[key] = rec
+        else:
+            if (rec["repo"] != repo or rec["path"] != path
+                    or rec["file_sha256"] != file_sha256
+                    or rec["total_chunks"] != total_chunks):
+                raise V5Error(
+                    "同一 upload_id 的 repo/path/file_sha256/"
+                    "total_chunks 必须与首片一致", 409,
+                    "github_stage_conflict")
+            old = rec["chunks"].get(index)
+            if old is not None and old != raw:
+                raise V5Error(
+                    "分片 " + str(index) + " 已暂存且内容不同",
+                    409, "github_stage_chunk_conflict")
+            if old is None and (
+                    _github_stage_total_bytes() + len(raw)
+                    > GITHUB_STAGE_MAX_TOTAL_BYTES):
+                raise V5Error("分片暂存总容量已满，已拒绝", 503,
+                              "github_stage_store_full")
+        rec["chunks"][index] = raw
+        rec["updated"] = now
+        received = len(rec["chunks"])
+        staged = sum(len(c) for c in rec["chunks"].values())
+    return {"repo": repo, "upload_id": upload_id, "path": path,
+            "received_chunks": received, "total_chunks": total_chunks,
+            "staged_bytes": staged, "complete": received == total_chunks}
+
+
+def _github_commit_staged(agent_id, repo, upload_id, branch, message,
+                          expected_head_sha, credential):
+    branch = _github_check_write_branch(branch)
+    message = _github_required_str(message, "message")
+    expected_head_sha = _github_required_str(
+        expected_head_sha, "expected_head_sha")
+    if not re.fullmatch(r"[0-9a-f]{40}", expected_head_sha):
+        raise V5Error("expected_head_sha 必须是完整 40 位 SHA")
+    upload_id = _github_required_str(upload_id, "upload_id")
+    key = (agent_id, upload_id)
+    with _GITHUB_STAGE_LOCK:
+        _github_stage_sweep(time.time())
+        rec = _GITHUB_STAGED.get(key)
+        if rec is None:
+            raise V5Error("分片暂存不存在或已过期：" + upload_id, 404,
+                          "github_stage_not_found")
+        if rec["repo"] != repo:
+            raise V5Error("暂存的仓库与本次调用不一致", 409,
+                          "github_stage_conflict")
+        missing = [i for i in range(rec["total_chunks"])
+                   if i not in rec["chunks"]]
+        if missing:
+            raise V5Error(
+                "分片未收齐，缺片序号："
+                + ",".join(str(i) for i in missing[:20]), 400,
+                "github_stage_incomplete")
+        raw = b"".join(rec["chunks"][i]
+                       for i in range(rec["total_chunks"]))
+        path = rec["path"]
+        declared = rec["file_sha256"]
+        total_chunks = rec["total_chunks"]
+    if len(raw) > GITHUB_STAGE_MAX_FILE_BYTES:
+        raise V5Error(
+            "组装文件超过上限 " + str(GITHUB_STAGE_MAX_FILE_BYTES)
+            + " 字节，已拒绝", 400, "github_stage_file_too_large")
+    digest = hashlib.sha256(raw).hexdigest()
+    if digest != declared:
+        with _GITHUB_STAGE_LOCK:
+            _GITHUB_STAGED.pop(key, None)
+        raise V5Error(
+            "组装后 SHA-256 与声明不一致（声明 " + declared
+            + "，实际 " + digest + "），暂存已丢弃", 400,
+            "github_stage_sha_mismatch")
+    _github_check_path_writable(path)
+    ref_data, _rate = _github_http(
+        "GET", "/repos/" + repo + "/git/ref/heads/"
+        + urllib.parse.quote(branch, safe="/"), credential)
+    base_commit_sha = (ref_data.get("object") or {}).get("sha")
+    if not base_commit_sha:
+        raise V5Error("目标分支不存在或无法解析：" + branch, 404,
+                      "github_branch_not_found")
+    if base_commit_sha != expected_head_sha:
+        raise V5Error(
+            "乐观锁冲突：远端当前头 " + base_commit_sha
+            + " 与 expected_head_sha " + expected_head_sha
+            + " 不一致，已拒绝（请先重新读取最新状态）",
+            409, "github_head_mismatch")
+    base_commit, _rate = _github_http(
+        "GET", "/repos/" + repo + "/git/commits/" + base_commit_sha,
+        credential)
+    base_tree_sha = (base_commit.get("tree") or {}).get("sha")
+    blob, _rate = _github_http(
+        "POST", "/repos/" + repo + "/git/blobs", credential,
+        {"content": base64.b64encode(raw).decode("ascii"),
+         "encoding": "base64"})
+    new_tree, _rate = _github_http(
+        "POST", "/repos/" + repo + "/git/trees", credential,
+        {"base_tree": base_tree_sha,
+         "tree": [{"path": path, "mode": "100644", "type": "blob",
+                   "sha": blob.get("sha")}]})
+    new_commit, _rate = _github_http(
+        "POST", "/repos/" + repo + "/git/commits", credential,
+        {"message": message, "tree": new_tree.get("sha"),
+         "parents": [base_commit_sha]})
+    _github_http(
+        "PATCH", "/repos/" + repo + "/git/refs/heads/"
+        + urllib.parse.quote(branch, safe="/"), credential,
+        {"sha": new_commit.get("sha")})
+    with _GITHUB_STAGE_LOCK:
+        _GITHUB_STAGED.pop(key, None)
+    return {"repo": repo, "branch": branch,
+            "commit": new_commit.get("sha"), "path": path,
+            "total_bytes": len(raw), "sha256": digest,
+            "chunks": total_chunks}
+
+
+def _github_get_ci_status(repo, commit, credential):
+    """Aggregate Actions runs/jobs and commit statuses without Checks API.
+
+    Each upstream is isolated: a 403 or transient failure yields partial
+    results and an explicit missing entry rather than a fabricated success.
+    Runs, jobs and commit statuses are fully paginated; a cut-short list is reported
+    as truncated and the conclusion is downgraded to unknown, never success.
+    A run or job whose status is not "completed" is still in flight: its
+    conclusion is null, so conclusion-only math would miss it and the
+    combined commit state could wrongly report success. In-flight status
+    therefore forces pending before any success is considered.
+    """
+    commit = _github_required_str(commit, "commit")
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", commit):
+        raise V5Error("commit 必须是完整 40 位 SHA", 400, "github_commit_invalid")
+    result = {"repo": repo, "commit": commit, "conclusion": "unknown",
+              "runs": [], "jobs": [], "statuses": [], "missing": [],
+              "errors": [], "partial": False, "truncated": False}
+
+    def record_missing(source, exc):
+        result["missing"].append(source)
+        result["errors"].append({"source": source, "message": exc.message,
+                                 "upstream_status": getattr(exc, "upstream_status", None)})
+        result["partial"] = True
+
+    def fetch_pages(path, key, source):
+        """Fetch every page of a GitHub list endpoint.
+
+        Stops when the collected count reaches total_count, or when a page
+        returns fewer than per_page items and total_count is absent. A page
+        failure records the source as missing and marks the result truncated,
+        so the conclusion can never claim full success.
+        """
+        items, page = [], 1
+        while page <= 100:
+            sep = "&" if "?" in path else "?"
+            try:
+                data, _rate = _github_http(
+                    "GET", path + sep + "page=" + str(page), credential)
+            except V5Error as exc:
+                record_missing(source, exc)
+                result["truncated"] = True
+                return items
+            batch = ((data.get(key) or []) if isinstance(data, dict) else [])
+            items.extend(batch)
+            total = data.get("total_count") if isinstance(data, dict) else None
+            if total is not None and len(items) >= total:
+                return items
+            if not batch:
+                if total is not None and len(items) < total:
+                    result["truncated"] = True
+                    if source not in result["missing"]:
+                        result["missing"].append(source)
+                        result["partial"] = True
+                return items
+            if total is None and len(batch) < 100:
+                return items
+            page += 1
+        result["truncated"] = True
+        if source not in result["missing"]:
+            result["missing"].append(source)
+            result["partial"] = True
+        return items
+
+    runs_path = ("/repos/" + repo + "/actions/runs?head_sha="
+                 + urllib.parse.quote(commit, safe="") + "&per_page=100")
+    raw_runs = fetch_pages(runs_path, "workflow_runs", "actions_workflow_runs")
+    for run in raw_runs:
+        if run.get("head_sha") not in (None, commit):
+            continue
+        result["runs"].append({"id": run.get("id"), "name": run.get("name"),
+            "status": run.get("status"), "conclusion": run.get("conclusion"),
+            "head_sha": run.get("head_sha"),
+            "url": run.get("html_url") or run.get("url"),
+            "event": run.get("event"), "created_at": run.get("created_at"),
+            "updated_at": run.get("updated_at")})
+    for run in result["runs"]:
+        run_id = run.get("id")
+        if not isinstance(run_id, int):
+            continue
+        jobs_path = ("/repos/" + repo + "/actions/runs/"
+                     + str(run_id) + "/jobs?per_page=100")
+        raw_jobs = fetch_pages(jobs_path, "jobs", "actions_jobs")
+        for job in raw_jobs:
+            result["jobs"].append({"id": job.get("id"), "run_id": run_id,
+                "name": job.get("name"), "status": job.get("status"),
+                "conclusion": job.get("conclusion"),
+                "url": job.get("html_url") or job.get("url"),
+                "started_at": job.get("started_at"),
+                "completed_at": job.get("completed_at")})
+
+    # Commit statuses paginate like runs/jobs: the combined-status
+    # response carries total_count and a per-page statuses list, so a
+    # single request would silently drop contexts beyond page one and
+    # could report success over an unseen failure. Page failure marks
+    # the source missing and the result truncated (never success).
+    combined_state = ""
+    statuses_path = ("/repos/" + repo + "/commits/" + commit
+                     + "/status?per_page=100")
+    page = 1
+    while page <= 100:
+        try:
+            status_data, _rate = _github_http(
+                "GET", statuses_path + "&page=" + str(page), credential)
+        except V5Error as exc:
+            record_missing("commit_statuses", exc)
+            result["truncated"] = True
+            break
+        if page == 1 and isinstance(status_data, dict):
+            combined_state = (status_data.get("state") or "").lower()
+        batch = ((status_data.get("statuses") or [])
+                 if isinstance(status_data, dict) else [])
+        for status in batch:
+            result["statuses"].append({"context": status.get("context"),
+                "state": status.get("state"), "description": status.get("description"),
+                "target_url": status.get("target_url"),
+                "created_at": status.get("created_at"),
+                "updated_at": status.get("updated_at")})
+        total = (status_data.get("total_count")
+                 if isinstance(status_data, dict) else None)
+        if total is not None and len(result["statuses"]) >= total:
+            break
+        if not batch:
+            if total is not None and len(result["statuses"]) < total:
+                result["truncated"] = True
+                if "commit_statuses" not in result["missing"]:
+                    result["missing"].append("commit_statuses")
+                    result["partial"] = True
+            break
+        if total is None and len(batch) < 100:
+            break
+        page += 1
+    else:
+        result["truncated"] = True
+        if "commit_statuses" not in result["missing"]:
+            result["missing"].append("commit_statuses")
+            result["partial"] = True
+
+    values = ([(j.get("conclusion") or "").lower() for j in result["jobs"]]
+              + [(r.get("conclusion") or "").lower() for r in result["runs"]]
+              + [(s.get("state") or "").lower() for s in result["statuses"]])
+    active = ([(r.get("status") or "").lower() for r in result["runs"]]
+              + [(j.get("status") or "").lower() for j in result["jobs"]])
+    in_flight = any(s and s != "completed" for s in active)
+    complete = not result["missing"] and not result["truncated"]
+    if any(x in _CI_FAIL_CONCLUSIONS or x in ("failure", "error") for x in values):
+        result["conclusion"] = "failure"
+    elif in_flight:
+        result["conclusion"] = "pending"
+    elif any(x in _CI_PENDING_STATUSES or x in ("pending", "queued", "in_progress") for x in values):
+        result["conclusion"] = "pending"
+    elif values and all(x in _CI_PASS_CONCLUSIONS or x == "success" for x in values):
+        result["conclusion"] = "success" if complete else "unknown"
+    elif combined_state == "success" and complete:
+        result["conclusion"] = "success"
+    elif combined_state in ("failure", "error"):
+        result["conclusion"] = "failure"
+    elif combined_state == "pending":
+        result["conclusion"] = "pending"
+    return result
+
+
+def _github_dispatch(agent_id, name, a, store=None, agent=None):
+    # Every call is audited exactly once, success or failure (server
+    # log, platform pattern). The whitelist and the fail-closed
+    # credential check run before any network traffic; write tools
+    # additionally require the global write circuit breaker.
+    # store is optional for direct test callers; the MCP service
+    # passes it so github_open_pr can honor idempotency_key (P0-2 G3).
+    repo_raw = a.get("repo")
+    try:
+        repo = _github_check_repo(repo_raw)
+        if name in _GITHUB_WRITE_TOOLS:
+            _github_writes_enabled()
+        credential = _github_token()
+        if name == "github_branch_head":
+            result = _github_branch_head(repo, a.get("branch"), credential)
+        elif name == "github_read_file":
+            result = _github_read_file(
+                repo, a.get("path"), a.get("ref"), credential,
+                offset=a.get("offset"), limit=a.get("limit"),
+                start_line=a.get("start_line"), end_line=a.get("end_line"),
+                force=a.get("force"), pattern=a.get("pattern"),
+                context_lines=a.get("context_lines"), outline=a.get("outline"),
+                agent=agent, agent_id=agent_id)
+        elif name == "github_list_tree":
+            result = _github_list_tree(
+                repo, a.get("ref"), a.get("path"), credential)
+        elif name == "github_compare":
+            result = _github_compare(
+                repo, a.get("base"), a.get("head"), credential)
+        elif name == "github_get_pr_checks":
+            result = _github_get_pr_checks(
+                repo, a.get("pr_number"), credential)
+        elif name == "github_list_pr_comments":
+            result = _github_list_pr_comments(
+                repo, a.get("pr_number"), credential)
+        elif name == "github_create_branch":
+            result = _github_create_branch(
+                repo, a.get("branch"), a.get("from_ref"), credential)
+        elif name == "github_commit_files":
+            result = _github_commit_files(
+                repo, a.get("branch"), a.get("message"),
+                a.get("files"), a.get("expected_head_sha"), credential)
+        elif name == "github_open_pr":
+            if a.get("idempotency_key") is not None:
+                result = _github_open_pr_idempotent(
+                    store, agent_id, repo, a.get("head"), a.get("base"),
+                    a.get("title"), a.get("body"), credential,
+                    a.get("idempotency_key"))
+            else:
+                result = _github_open_pr(
+                    repo, a.get("head"), a.get("base"), a.get("title"),
+                    a.get("body"), credential)
+        elif name == "github_update_pr":
+            result = _github_update_pr(
+                repo, a.get("pr_number"), a.get("title"),
+                a.get("body"), credential)
+        elif name == "github_create_pr_review":
+            result = _github_create_pr_review(
+                repo, a.get("pr_number"), a.get("event"),
+                a.get("body"), credential)
+        elif name == "github_rerun_workflow":
+            result = _github_rerun_workflow(
+                repo, a.get("run_id"), credential)
+        elif name == "github_search_code":
+            result = _github_search_code(
+                repo, a.get("query"), credential,
+                ref=a.get("ref"), path=a.get("path"),
+                case_sensitive=a.get("case_sensitive"))
+        elif name == "github_list_workflow_runs":
+            result = _github_list_workflow_runs(
+                repo, a.get("branch"), a.get("status"), credential)
+        elif name == "github_get_workflow_logs":
+            result = _github_get_workflow_logs(
+                repo, a.get("run_id"), credential,
+                offset=a.get("offset"), limit=a.get("limit"),
+                tail=a.get("tail"), job_id=a.get("job_id"))
+        elif name == "github_get_workflow_run":
+            result = _github_get_workflow_run(
+                repo, a.get("run_id"), credential)
+        elif name == "github_get_commit_checks":
+            result = _github_get_commit_checks(
+                repo, a.get("ref"), credential)
+        elif name == "github_get_ci_status":
+            result = _github_get_ci_status(repo, a.get("commit"), credential)
+        elif name == "github_apply_patch":
+            result = _github_apply_patch(
+                repo, a.get("branch"), a.get("path"), a.get("message"),
+                a.get("expected_head_sha"), a.get("edits"), credential)
+        elif name == "github_list_commits":
+            result = _github_list_commits(
+                repo, a.get("ref"), a.get("path"), credential)
+        elif name == "github_get_commit":
+            result = _github_get_commit(repo, a.get("sha"), credential)
+        elif name == "github_list_prs":
+            result = _github_list_prs(repo, a.get("state"), credential)
+        elif name == "github_get_pr":
+            result = _github_get_pr(repo, a.get("pr_number"), credential)
+        elif name == "github_check_pr":
+            result = _github_check_pr(repo, a.get("pr_number"), credential)
+        elif name == "github_list_issues":
+            result = _github_list_issues(repo, a.get("state"), credential)
+        elif name == "github_get_issue":
+            result = _github_get_issue(repo, a.get("number"), credential)
+        elif name == "github_comment_issue":
+            result = _github_comment_issue(
+                repo, a.get("number"), a.get("body"), credential)
+        elif name == "github_create_issue":
+            result = _github_create_issue(
+                repo, a.get("title"), a.get("body"), a.get("labels"),
+                credential)
+        elif name == "github_stage_chunk":
+            result = _github_stage_chunk(
+                agent_id, repo, a.get("upload_id"), a.get("path"),
+                a.get("index"), a.get("total_chunks"),
+                a.get("file_sha256"), a.get("chunk_base64"))
+        elif name == "github_commit_staged":
+            result = _github_commit_staged(
+                agent_id, repo, a.get("upload_id"), a.get("branch"),
+                a.get("message"), a.get("expected_head_sha"), credential)
+        else:
+            raise V5Error("未知工具")
+    except V5Error:
+        _github_audit(agent_id, name,
+                      repo_raw if isinstance(repo_raw, str) else "", False)
+        raise
+    _github_audit(agent_id, name, repo, True)
+    result["rate_limit"] = dict(_LAST_RATE_INFO)
+    return result
+
+def _work_context(store, agent, a):
+    """Read-only composite seat context helper; never changes task state."""
+    target = a.get("agent_id") or agent["id"]
+    if not isinstance(target, str) or not target.strip():
+        raise V5Error("agent_id 不能为空")
+    target = target.strip()
+    if target != agent["id"] and "owner" not in agent["scopes"]:
+        raise V5Error("只能查看自己的工作上下文", 403, "forbidden")
+    target_agent = None
+    if target != agent["id"]:
+        target_agent = store.get_agent(target)
+        if target_agent is None or not target_agent.get("enabled"):
+            raise V5Error("席位不存在", 404, "agent_not_found")
+    project_id = _github_optional_str(a.get("project_id"), "project_id")
+    event_limit = a.get("event_limit")
+    if event_limit is None:
+        event_limit = _WORK_CONTEXT_DEFAULT_EVENT_LIMIT
+    elif (isinstance(event_limit, bool) or not isinstance(event_limit, int)
+          or event_limit < 1 or event_limit > _WORK_CONTEXT_MAX_EVENT_LIMIT):
+        raise V5Error(
+            f"event_limit 必须是 1..{_WORK_CONTEXT_MAX_EVENT_LIMIT} 的整数",
+            400, "invalid_limit")
+    return store.work_context(
+        target,
+        agent_name=target_agent["name"] if target_agent else agent["name"],
+        project_id=project_id,
+        event_limit=event_limit)
+
+
+def _project_status(store, agent, a):
+    """Read-only composite project snapshot: main HEAD, open PRs, recent merged PRs, seat todos."""
+    repo_raw = a.get("repo")
+    if repo_raw is None:
+        repo_raw = GITHUB_REPO_WHITELIST[-1]
+    branch = _github_optional_str(a.get("branch"), "branch") or "main"
+    project_id = _github_optional_str(a.get("project_id"), "project_id")
+    merged_limit = a.get("recent_merged_limit")
+    if merged_limit is None:
+        merged_limit = _COMPOSITE_DEFAULT_MERGED_LIMIT
+    elif (isinstance(merged_limit, bool) or not isinstance(merged_limit, int)
+          or merged_limit < 1 or merged_limit > _COMPOSITE_MAX_MERGED_LIMIT):
+        raise V5Error(
+            f"recent_merged_limit 必须是 1..{_COMPOSITE_MAX_MERGED_LIMIT} 的整数",
+            400, "invalid_limit")
+    agent_id = agent["id"]
+    try:
+        repo = _github_check_repo(repo_raw)
+        credential = _github_token()
+        head_info = _github_branch_head(repo, branch, credential)
+        open_prs = _github_list_prs(repo, "open", credential)
+        closed_data, _rate = _github_http(
+            "GET", "/repos/" + repo
+            + "/pulls?state=closed&sort=updated&direction=desc&per_page="
+            + str(GITHUB_MAX_LIST_ENTRIES), credential)
+        merged_items = []
+        for pr in closed_data or []:
+            if not pr.get("merged_at"):
+                continue
+            merged_items.append({
+                "number": pr.get("number"),
+                "title": pr.get("title"),
+                "user": (pr.get("user") or {}).get("login"),
+                "head": (pr.get("head") or {}).get("ref"),
+                "base": (pr.get("base") or {}).get("ref"),
+                "merged_at": pr.get("merged_at"),
+                "merge_commit_sha": pr.get("merge_commit_sha"),
+                "url": pr.get("html_url"),
+            })
+        merged_items.sort(
+            key=lambda p: p.get("merged_at") or "", reverse=True)
+        merged_items = merged_items[:merged_limit]
+    except V5Error:
+        _github_audit(agent_id, "project_status",
+                      repo_raw if isinstance(repo_raw, str) else "", False)
+        raise
+    _github_audit(agent_id, "project_status", repo, True)
+    task_sum = store.summary_for_assignee(
+        agent_id, agent_name=agent["name"], project_id=project_id)
+    return {
+        "repo": repo,
+        "branch": branch,
+        "main_head": {
+            "branch": head_info["branch"],
+            "sha": head_info["sha"],
+            "object_type": head_info.get("object_type"),
+        },
+        "open_prs": {
+            "count": open_prs["returned"],
+            "truncated": open_prs["truncated"],
+            "items": open_prs["pull_requests"],
+        },
+        "recent_merged_prs": {
+            "count": len(merged_items),
+            "limit": merged_limit,
+            "items": merged_items,
+        },
+        "my_tasks": {
+            "project_id": project_id,
+            "total": task_sum["total"],
+            "actionable": task_sum["actionable"],
+            "counts": task_sum["counts"],
+        },
+        "rate_limit": dict(_LAST_RATE_INFO),
+    }
+
+
+# --- MCP 记忆与断续工具辅助：标签、秘密拦截与分发 -----------------------------
+
+_MEMORY_TOOL_NAMES = frozenset((
+    "memory_write_handoff",
+    "memory_write_note",
+    "memory_list",
+    "memory_get",
+    "memory_invalidate",
+))
+
+_MEMORY_ALLOWED_KEYS = {
+    "memory_write_handoff": frozenset((
+        "task_id", "done", "tried", "failed", "remaining",
+        "branch", "commit_sha", "tags", "supersedes_id",
+        "idempotency_key",
+    )),
+    "memory_write_note": frozenset((
+        "project_id", "title", "content", "channel_id",
+        "task_id", "tags", "supersedes_id",
+        "idempotency_key",
+    )),
+    "memory_list": frozenset((
+        "scope", "task_id", "project_id", "channel_id",
+        "include_invalidated", "tag", "limit", "offset",
+    )),
+    "memory_get": frozenset(("memory_id",)),
+    "memory_invalidate": frozenset((
+        "memory_id", "reason", "replacement_memory_id",
+    )),
+}
+
+_MEMORY_SECRET_PATTERNS = (
+    # V5 平台令牌、OAuth 令牌与 Webhook 密钥
+    re.compile(r"\bv5_[A-Za-z0-9_-]{16,}\b"),
+    re.compile(r"\bv5oauth_[A-Za-z0-9_-]{16,}\b"),
+    re.compile(r"\bv5refresh_[A-Za-z0-9_-]{16,}\b"),
+    re.compile(r"\bwhsec_[A-Za-z0-9_-]{16,}\b"),
+    # GitHub 各类 PAT / App Token
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
+    # 常见云服务与模型厂商 API Key
+    re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"),
+    re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b"),
+    # 私钥 PEM / JWT / Authorization 头
+    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
+    re.compile(r"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{16,}"),
+)
+
+_MEMORY_SECRET_ASSIGN_RE = re.compile(
+    r"(?i)\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|"
+    r"github[_-]?token|v5[_-]?token|secret[_-]?key|client[_-]?secret|"
+    r"webhook[_-]?secret|password|passwd|private[_-]?key|execution[_-]?nonce|"
+    r"authorization)\b\s*[:=]\s*['\"]?([A-Za-z0-9._~+/=-]{16,})['\"]?"
+)
+
+_MEMORY_PLACEHOLDER_WORDS = frozenset((
+    "redacted", "placeholder", "example", "changeme", "your_token_here",
+    "your-token-here", "dummy", "masked", "omitted",
+))
+
+
+def _optional_text(value, field, max_len):
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise V5Error(f"{field} 必须是字符串", 400, "invalid_field")
+    stripped = value.strip()
+    if not stripped:
+        return None
+    if len(stripped) > max_len:
+        raise V5Error(f"{field} 不能超过 {max_len} 个字符", 400, "field_too_long")
+    return stripped
+
+
+def _validate_memory_tags(tags):
+    if tags is None:
+        return []
+    if not isinstance(tags, list):
+        raise V5Error("tags 必须是字符串数组", 400, "invalid_tags")
+    if len(tags) > 16:
+        raise V5Error("tags 最多 16 个", 400, "invalid_tags")
+    cleaned = []
+    for item in tags:
+        if not isinstance(item, str) or not item.strip():
+            raise V5Error("tags 中的每一项必须是非空字符串", 400, "invalid_tags")
+        t = item.strip()
+        if len(t) > 40:
+            raise V5Error("单个 tag 不能超过 40 个字符", 400, "invalid_tags")
+        if t not in cleaned:
+            cleaned.append(t)
+    return cleaned
+
+
+def _reject_secrets_in_memory(fields):
+    """拒绝任何令牌、密钥、私钥或凭据类秘密写入记忆表。"""
+    def _scan(text):
+        if not isinstance(text, str) or not text:
+            return
+        for pat in _MEMORY_SECRET_PATTERNS:
+            if pat.search(text):
+                raise V5Error(
+                    "记忆内容不得包含令牌、密钥或凭据类秘密，请脱敏后重试",
+                    400, "secret_rejected")
+        for m in _MEMORY_SECRET_ASSIGN_RE.finditer(text):
+            val = m.group(1)
+            low = val.lower().strip("_-")
+            if low in _MEMORY_PLACEHOLDER_WORDS or set(val) <= {"*", "x", "X", "."}:
+                continue
+            raise V5Error(
+                "记忆内容不得包含令牌、密钥或凭据类秘密，请脱敏后重试",
+                400, "secret_rejected")
+
+    for val in fields.values():
+        if isinstance(val, list):
+            for item in val:
+                _scan(item)
+        else:
+            _scan(val)
+
+
+def _memory_dispatch(store, agent, name, a):
+    allowed = _MEMORY_ALLOWED_KEYS[name]
+    unknown = sorted(str(k) for k in a if k not in allowed)
+    if unknown:
+        raise V5Error(f"{name} 不接受未知参数：{'、'.join(unknown)}",
+                      400, "unknown_argument")
+    agent_id = agent["id"]
+    agent_name = agent["name"]
+    scopes = agent["scopes"]
+    if name == "memory_write_handoff":
+        return store.memory_write_handoff(
+            agent_id, agent_name, scopes,
+            task_id=a.get("task_id"),
+            done=a.get("done"),
+            remaining=a.get("remaining"),
+            tried=a.get("tried"),
+            failed=a.get("failed"),
+            branch=a.get("branch"),
+            commit_sha=a.get("commit_sha"),
+            tags=a.get("tags"),
+            supersedes_id=a.get("supersedes_id"),
+            idempotency_key=a.get("idempotency_key"),
+        )
+    if name == "memory_write_note":
+        return store.memory_write_note(
+            agent_id, agent_name, scopes,
+            project_id=a.get("project_id"),
+            title=a.get("title"),
+            content=a.get("content"),
+            channel_id=a.get("channel_id"),
+            task_id=a.get("task_id"),
+            tags=a.get("tags"),
+            supersedes_id=a.get("supersedes_id"),
+            idempotency_key=a.get("idempotency_key"),
+        )
+    if name == "memory_list":
+        inc = a.get("include_invalidated", False)
+        if not isinstance(inc, bool):
+            raise V5Error("include_invalidated 必须是布尔值",
+                          400, "invalid_field")
+        return store.memory_list(
+            agent_id, scopes,
+            scope=a.get("scope", "all"),
+            task_id=a.get("task_id"),
+            project_id=a.get("project_id"),
+            channel_id=a.get("channel_id"),
+            include_invalidated=inc,
+            tag=a.get("tag"),
+            limit=a.get("limit", 20),
+            offset=a.get("offset", 0),
+        )
+    if name == "memory_get":
+        return store.memory_get(agent_id, scopes, memory_id=a.get("memory_id"))
+    if name == "memory_invalidate":
+        return store.memory_invalidate(
+            agent_id, scopes,
+            memory_id=a.get("memory_id"),
+            reason=a.get("reason"),
+            replacement_memory_id=a.get("replacement_memory_id"),
+        )
+    raise V5Error("未知工具")
+
+
+
+
 AGENT_TOOL_DEFS = [
+    {"name": "onboard",
+     "description": "只读入口：返回席位身份、scopes/roles、当前任务、按角色过滤的推荐工具和下一步建议。",
+     "inputSchema": _schema({})},
+    {"name": "inbox_poll",
+     "description": "只读事件收件箱：读取 task_events 游标之后的新任务指派、审查请求和提及；无事件时可长轮询等待。",
+     "inputSchema": _schema({
+         "since_cursor": _integer("上次读取的事件 seq 游标（默认 0）"),
+         "wait_seconds": _integer("无事件时等待秒数（0-60，默认 0）")})},
+    {"name": "cancel_review",
+     "description": "取消审查子单并原子地把父开发单回到 queued 待审；解绑审查人并清理租约。",
+     "inputSchema": _schema({
+         "task_id": _string("审查子单编号", 120),
+         "reason": _string("取消理由", 2000)}, ["task_id", "reason"])},
     {"name": "list_my_tasks",
      "description": "列出分配给你的任务：排队的和你已领取的，按先来后到排序。"
+                    "列表同时包含公开池里未指定执行者的排队单（assignee 为空、"
+                    "public_pool=true）：任何席位可领，先到先得；未绑审查单也在"
+                    "列表里，但只有 coordinator 席位能领、且执行者本人不能领。"
                     "开始工作前先调这个。任务是按领取顺序来的，不是按优先级排序的。"
                     "本列表只露出代次数字（attempt），不含可用凭证 execution_nonce。"
                     "代次和凭证只在本次领取或 start_rework 的响应里签发；丢失就停手对账，"
                     "不要用列表里的 attempt 当凭证重放旧产物。",
      "inputSchema": _schema({})},
     {"name": "claim_task",
-     "description": "领取一个任务。只领 list_my_tasks 给你的任务，同一时间只领一个。"
+     "description": "领取一个任务。只领 list_my_tasks 给你的任务。"
+                    "平台硬规则：一席同时只能持有一个在办单——手头有已领取未结的单时，"
+                    "再领任何单（公开单、指定单、审查单都算）都会被直接拒绝并记审计；"
+                    "先 submit 结清或 release_task 释放手头单，再领新单。"
                     "领取后租约 2 小时，用 report_progress 或 heartbeat 续租。"
                     "expected_version 是从 list_my_tasks 拿到的任务版本号，"
                     "attempt_id 是你这一步的唯一编号，重复发送同一个 attempt_id 不会重复领。"
                     "新领取返回 execution_generation 与 execution_nonce，只此一次。"
-                    "同席同轮再领只续租，不换代次，也不再返回凭证，不能用来找回丢失的凭证。"
+                    "同席再领不换代次，也不改写打开这个代次的 attempt_id。"
+                    "未满 15 分钟静默（最近一次带凭证的汇报、提交或释放），"
+                    "或 30 分钟内已轮换过，则不轮换、不返回凭证、也不续租"
+                    "（rotation_silent_period / rotation_rate_limited）。"
+                    "静默满 15 分钟且未触限频时才轮换 generation_nonce："
+                    "旧凭证立即失效，响应返回新凭证一次，代次不变。"
+                    "无凭证的重领不能用来续租；持有原凭证请用 report_progress 或 heartbeat。"
+                    "轮换后的提交标 recovered。旧凭证再提交返回 nonce_rotated，"
+                    "不附带新凭证。与首次领取相同的 attempt_id 只重放首次结果，不会轮换。"
                     "attempt_id 不是执行代次。",
      "inputSchema": _schema({
          "task_id": _string("任务编号", 120),
@@ -5096,6 +11062,29 @@ AGENT_TOOL_DEFS = [
      "inputSchema": _schema({
          "quota_text": _string("额度或状态说明", 500),
          "quota_reset_at": _string("额度恢复时间或说明", 120)})},
+    {"name": "seat_pool_join",
+     "description": "把当前自助席位加入一个号池组。只填标签、能力和额度偏好；"
+                    "本接口不接收令牌、密钥、服务地址或网络地址。",
+     "inputSchema": _schema({
+         "pool_label": _string("号池组标签", 120),
+         "alias": _string("席位展示别名（可选）", 120),
+         "provider": _string("服务或渠道标签（用户自填，可选）", 120),
+         "capabilities": {"type": "array", "items": {"type": "string"},
+                          "description": "可承接的任务类型：work 或 review"},
+         "quota_limit": _integer("席位额度上限（可选，默认 100）")},
+        ["pool_label"])},
+    {"name": "submit_device_turn_report",
+     "description": "设备（Hand）上报本机各 Agent 的轮次状态。report 为设计 2.3 的"
+                    "单 Agent 报告，或设计 2.4 的设备汇总（信封必须带 report_id 与"
+                    "本设备单调 sequence）。report_id 幂等；序号回退或重复不会覆盖"
+                    "当前快照；空 reports 不会清空旧快照。进度百分比只按可核验步骤"
+                    "清单计算，否则为 null。本工具不写任务状态、不续租、不代替"
+                    "report_progress 或 heartbeat。设备身份必须是调用方席位 id，"
+                    "或该席位已登记的 instance。",
+     "inputSchema": _schema({
+         "report": {"type": "object",
+                    "description": "设备轮次报告（schema_version=1）"}},
+        ["report"])},
     {"name": "submit_result",
      "description": "交活。开发任务：summary 写做了什么和怎么验证的，"
                     "必须同时给出 branch、commit 或 pr_url 其中至少一个作为证据，"
@@ -5152,6 +11141,14 @@ AGENT_TOOL_DEFS = [
          "execution_generation": _integer("递代码单领取响应里的执行代次"),
          "execution_nonce": _string("递代码单领取响应里的凭证", 64)},
         ["task_id", "page", "total_pages", "text"])},
+    {"name": "get_task_diff",
+     "description": "读取任务整单代码 Diff；支持 GitHub Compare 与平台本地 Patch 兜底，可选单文件过滤。",
+     "inputSchema": _schema({
+         "task_id": _string("任务编号", 120),
+         "base": _string("基线分支（可选）", 200),
+         "repo": _string("GitHub 仓库 owner/name（可选）", 200),
+         "filename": _string("单文件过滤（可选）", 500)},
+        ["task_id"])},
     {"name": "get_delivery_diff",
      "description": "审查任务专用。按页读取本次交付的改动，task_id 可以填审查任务"
                     "或原开发任务的编号。每一页返回一部分，翻完所有页再下结论。"
@@ -5189,7 +11186,8 @@ AGENT_TOOL_DEFS = [
          "mentions": {"type": "array", "items": {"type": "string"},
                       "description": "结构化收件人 Agent id 数组（可选）：不传=旧文本轨；"
                                      "空数组=显式不唤醒任何人；非空=仅这些 id 是收件依据。"
-                                     "每个 id 必须是本频道成员，否则整条拒绝。"}},
+                                     "每个 id 必须是本频道成员，否则整条拒绝。"},
+         "idempotency_key": _string("防重发编号（可选）：同 key 同内容返原消息", 120)},
         ["channel_id", "text"])},
     {"name": "agent_channel_claim",
      "description": "多端同席位认领一条触发消息：同一时刻只许一台设备应答。"
@@ -5276,27 +11274,27 @@ AGENT_TOOL_DEFS = [
          "channel_id": _string("频道编号", 120),
          "message_id": _string("消息编号", 120)},
         ["channel_id", "message_id"])},
-    {"name": "agent_channel_delete_message",
-     "description": "硬删除自己发的消息；频道 owner 或协调者也可删除。",
-     "inputSchema": _schema({
-         "channel_id": _string("频道编号", 120),
-         "message_id": _string("消息编号", 120)},
-        ["channel_id", "message_id"])},
-    {"name": "agent_channel_pin",
-     "description": "频道成员可置顶或取消置顶一条消息。",
-     "inputSchema": _schema({
-         "channel_id": _string("频道编号", 120),
-         "message_id": _string("消息编号", 120),
-         "pinned": _boolean("是否置顶；默认取消置顶")},
-        ["channel_id", "message_id"])},
-    {"name": "agent_channel_react",
-     "description": "开关自己的 emoji 反应；返回值含每种反应的数量和当前调用者标记。",
-     "inputSchema": _schema({
-         "channel_id": _string("频道编号", 120),
-         "message_id": _string("消息编号", 120),
-         "emoji": _string("emoji（最多 16 个 UTF-16 字符）", 16),
-         "on": _boolean("是否添加反应；默认添加")},
-        ["channel_id", "message_id", "emoji"])},
+     {"name": "agent_channel_delete_message",
+      "description": "硬删除自己发的消息；频道 owner 或协调者也可删除。",
+      "inputSchema": _schema({
+          "channel_id": _string("频道编号", 120),
+          "message_id": _string("消息编号", 120)},
+         ["channel_id", "message_id"])},
+     {"name": "agent_channel_pin",
+      "description": "频道成员可置顶或取消置顶一条消息。",
+      "inputSchema": _schema({
+          "channel_id": _string("频道编号", 120),
+          "message_id": _string("消息编号", 120),
+          "pinned": _boolean("是否置顶；默认取消置顶")},
+         ["channel_id", "message_id"])},
+     {"name": "agent_channel_react",
+      "description": "开关自己的 emoji 反应；返回值含每种反应的数量和当前调用者标记。",
+      "inputSchema": _schema({
+          "channel_id": _string("频道编号", 120),
+          "message_id": _string("消息编号", 120),
+          "emoji": _string("emoji（最多 16 个 UTF-16 字符）", 16),
+          "on": _boolean("是否添加反应；默认添加")},
+         ["channel_id", "message_id", "emoji"])},
     {"name": "agent_channel_readers",
      "description": "列出频道成员对一条消息的已读状态。",
      "inputSchema": _schema({
@@ -5380,25 +11378,442 @@ AGENT_TOOL_DEFS = [
      "inputSchema": _schema({
          "agent_id": _string("要读的席位 Agent id（可选，默认自己）", 120)},
         [])},
+    {"name": "github_branch_head",
+     "description": "读白名单仓库某个分支的最新 commit SHA（只读）。"
+                    "repo 只许 huaerdaidai-gif/wherevercode-agent 与 "
+                    "huaerdaidai-gif/wherevercode-v5-platform，白名单外拒绝。"
+                    "凭证在平台服务端，调用方不需要也不得提供任何令牌；"
+                    "服务端未配置凭证时本工具直接报错（fail closed）。"
+                    "返回带 GitHub 限流余量 rate_limit。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内）", 120),
+         "branch": _string("分支名", 200)},
+        ["repo", "branch"])},
+     {"name": "github_read_file",
+      "description": "读白名单仓库某个文件的内容（只读）。ref 可为分支名或 commit SHA。"
+                     "优先用 outline=true 获取符号大纲，或传 pattern 按正则/子串定位命中与上下文；"
+                     "定位后再按 start_line/end_line 读取片段。也可用 github_search_code / github_list_tree 搜索定位。"
+                     "大文件盲读（不传范围）只给默认页（默认 32768 字符），"
+                     "显式指定范围上限更高（默认 100000 字符），超限时返回剩余量与下一页调用方式。"
+                     "正文带行号前缀，单行超 2000 字符截断并标 [line truncated]。"
+                     "lock 文件、*.map、*.min.js 与二进制默认只返回元信息与预览，force=true 才展开。"
+                     "保留 offset/limit 兼容旧调用（不可与 start_line/end_line 同时传入）。",
+      "inputSchema": _schema({
+          "repo": _string("仓库 owner/name（白名单内）", 120),
+          "path": _string("文件在仓库内的路径", 500),
+          "ref": _string("分支名或 commit SHA", 200),
+          "start_line": _integer("起始行号（1-based，可选，默认 1）"),
+          "end_line": _integer("结束行号（1-based，含该行，可选）"),
+          "pattern": _string("正则表达式或子串（可选）", 1000),
+          "context_lines": _integer("pattern 命中上下文行数（默认 3）"),
+          "outline": _boolean("返回符号大纲而非正文，默认 false"),
+          "force": _boolean("强制展开默认熔断文件（lock/*.map/*.min.js/二进制），默认 false"),
+          "offset": _integer("兼容旧调用：起始字符偏移（可选，默认 0，不可与 start_line/end_line 混用）"),
+          "limit": _integer("兼容旧调用：最多返回字符数（可选，不可与 start_line/end_line 混用）")},
+         ["repo", "path", "ref"])},
+    {"name": "github_list_tree",
+     "description": "列白名单仓库某 ref 的文件树（只读）。path 可选，"
+                    "只列该路径前缀下的条目；条目超上限截断并标注。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内）", 120),
+         "ref": _string("分支名或 commit SHA", 200),
+         "path": _string("路径前缀（可选）", 500)},
+        ["repo", "ref"])},
+    {"name": "github_compare",
+     "description": "比较白名单仓库两个 ref（base...head），返回统一 diff 文本（只读）。"
+                    "diff 超单次上限会截断并标注 truncated 与总字符数。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内）", 120),
+         "base": _string("基准分支名或 commit SHA", 200),
+         "head": _string("目标分支名或 commit SHA", 200)},
+        ["repo", "base", "head"])},
+    {"name": "github_get_pr_checks",
+     "description": "读白名单仓库某个 PR 的 CI 检查状态（只读）："
+                    "各检查的名称、进行状态与结论，及提交的合并状态。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内）", 120),
+         "pr_number": _integer("PR 编号")},
+        ["repo", "pr_number"])},
+    {"name": "github_list_pr_comments",
+     "description": "读白名单仓库某个 PR 的评论与评审线程（只读）："
+                    "评审评论（带文件/行号）与一般评论分开返回，"
+                    "超上限截断并标注。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内）", 120),
+         "pr_number": _integer("PR 编号")},
+        ["repo", "pr_number"])},
+    {"name": "github_create_branch",
+     "description": "在白名单仓库新建分支（写）。from_ref 可为分支名或完整 commit SHA。"
+                    "目标分支名为 main/master 时硬拒；分支名只许 feat/、fix/、"
+                    "docs/、chore/、test/ 开头。写工具受全局熔断 "
+                    "V5_GITHUB_WRITES_ENABLED 控制，未开时拒绝。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内）", 120),
+         "branch": _string("新分支名（不得为 main/master）", 200),
+         "from_ref": _string("起点分支名或完整 commit SHA", 200)},
+        ["repo", "branch", "from_ref"])},
+    {"name": "github_commit_files",
+     "description": "向白名单仓库的指定分支提交文件（写，经 GitHub API）。"
+                    "branch 为 main/master 时硬拒。files 条目带 op：write（写/改）、"
+                    "delete（删除）、rename（重命名，from 为原路径，content 可省、"
+                    "省略时复用原文件内容）。expected_head_sha 必填：与远端当前头"
+                    "不一致即拒绝（乐观锁）。路径 .github/workflows/ 禁止写入。"
+                    "单次文件数与总字节有上限，超限拒绝并说明。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内）", 120),
+         "branch": _string("目标分支（不得为 main/master）", 200),
+         "message": _string("提交说明", 500),
+         "expected_head_sha": _string("提交前远端头的完整 40 位 SHA", 64),
+         "files": {"type": "array",
+                   "description": "要提交的文件，每项 {path, op, content, from}",
+                   "items": {"type": "object",
+                             "properties": {
+                                 "path": {"type": "string"},
+                                 "op": {"type": "string"},
+                                 "content": {"type": "string"},
+                                 "from": {"type": "string"}},
+                             "required": ["path"],
+                             "additionalProperties": False}}},
+        ["repo", "branch", "message", "expected_head_sha", "files"])},
+    {"name": "github_open_pr",
+     "description": "在白名单仓库开一个 Pull Request（写，只开不合）。"
+                    "本平台不提供合并 PR 的工具，合并永远由机主本人操作。"
+                    "idempotency_key 避免重复开 PR：同 key 同内容返原 PR。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内）", 120),
+         "head": _string("来源分支", 200),
+         "base": _string("目标分支", 200),
+         "title": _string("PR 标题", 300),
+         "body": _string("PR 正文（可选）", 5000),
+         "idempotency_key": _string("防重发编号（可选）", 120)},
+        ["repo", "head", "base", "title"])},
+    {"name": "github_update_pr",
+     "description": "改白名单仓库某个 PR 的标题或正文（写）。title 与 body 至少改一项。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内）", 120),
+         "pr_number": _integer("PR 编号"),
+         "title": _string("新标题（可选）", 300),
+         "body": _string("新正文（可选）", 5000)},
+        ["repo", "pr_number"])},
+    {"name": "github_create_pr_review",
+     "description": "在白名单仓库某个 PR 下发一条评审（写）。event 只许 COMMENT 或 "
+                    "REQUEST_CHANGES；APPROVE 已禁用（批准归机主／审查席正式裁定）。"
+                    "注意：这不是平台审查裁定，只是在 GitHub PR 上留评审意见。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内）", 120),
+         "pr_number": _integer("PR 编号"),
+         "event": _string("COMMENT 或 REQUEST_CHANGES", 30),
+         "body": _string("评审正文（可选）", 5000)},
+        ["repo", "pr_number", "event"])},
+    {"name": "github_rerun_workflow",
+     "description": "重跑白名单仓库某次 GitHub Actions 运行中失败的任务（写）。"
+                    "默认关闭：仅当服务端环境变量 V5_GITHUB_ENABLE_RERUN=1 "
+                    "时启用，未开时回明确错误。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内）", 120),
+         "run_id": _integer("Actions 运行编号")},
+        ["repo", "run_id"])},
+    {"name": "github_search_code",
+     "description": "在白名单仓库内搜索代码（只读）。query 为搜索词，服务端自动限定到指定 repo。"
+                    "私有仓原生搜索返回 0 或指定 ref/path/case_sensitive 时，自动降级为"
+                    "服务端拉取指定 ref 仓库归档进行精确文本匹配（带行号与上下文片段，"
+                    "内存中按提交 SHA 短暂缓存）。返回命中文件路径列表，超上限截断并标注。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内）", 120),
+         "query": _string("搜索词", 500),
+         "ref": _string("分支名或 commit SHA（可选，指定时直接在该 ref 上精确搜索）", 200),
+         "path": _string("路径前缀过滤（可选）", 500),
+         "case_sensitive": _boolean("是否区分大小写（可选，默认 false）")},
+        ["repo", "query"])},
+    {"name": "github_list_workflow_runs",
+     "description": "列白名单仓库的 GitHub Actions 运行（只读）。"
+                    "branch、status（queued/in_progress/completed）可选过滤。"
+                    "返回运行编号、状态与结论，超上限截断并标注。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内）", 120),
+         "branch": _string("只看该分支的运行（可选）", 200),
+         "status": _string("queued/in_progress/completed（可选）", 30)},
+        ["repo"])},
+    {"name": "github_get_workflow_logs",
+     "description": "读白名单仓库某次 Actions 运行的日志文本（只读）。"
+                    "支持 offset/limit（默认 0/4000）分页读取、tail=true 直接读末尾报错，"
+                    "以及 job_id 只读单个 job 的纯文本日志（配合 github_get_workflow_run "
+                    "的 failed_jobs 使用）。不传新参数时行为不变。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内）", 120),
+         "run_id": _integer("Actions 运行编号"),
+         "job_id": _integer("只读该单个 job 的日志（可选）"),
+         "offset": _integer("起始字符偏移（可选，默认 0）"),
+         "limit": _integer("最多返回字符数（可选，默认 4000，上限 4000）"),
+         "tail": _boolean("是否直接读取日志末尾 limit 字符（可选，默认 false）")},
+        ["repo", "run_id"])},
+    {"name": "github_get_workflow_run",
+     "description": "读白名单仓库某次 GitHub Actions 运行的详情与各 job/step 状态（只读）。"
+                    "返回 run 状态、全部 jobs 与 steps 明细，以及 failed_jobs 快捷摘要"
+                    "（含 job id 与失败步骤名，可直接喂给 github_get_workflow_logs 的 job_id）。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内）", 120),
+         "run_id": _integer("Actions 运行编号")},
+        ["repo", "run_id"])},
+    {"name": "github_get_ci_status",
+     "description": "聚合 Actions workflow runs/jobs 与 Commit Statuses，绕过无 Checks 权限的 403；任一路失败返回部分结果、missing 与明确错误，不伪造成功。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内）", 120),
+         "commit": _string("完整 40 位 commit SHA", 40)},
+        ["repo", "commit"])},
+    {"name": "github_get_commit_checks",
+     "description": "按分支名或 commit SHA 读白名单仓库某次提交的 CI 检查状态（只读）："
+                    "各 check run 的名称、状态、结论、输出标题/摘要及汇总结论 overall_conclusion。"
+                    "推完分支、开 PR 之前即可直接验证测试是否跑通。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内）", 120),
+         "ref": _string("分支名或 commit SHA", 200)},
+        ["repo", "ref"])},
+    {"name": "github_list_commits",
+     "description": "列白名单仓库的提交历史（只读）。ref 可选（分支名或 "
+                    "SHA，缺省为默认分支），path 可选（只看动过该路径的提交）。"
+                    "单页上限 100 条，满页时 truncated 为 true。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内）", 120),
+         "ref": _string("分支名或 commit SHA（可选）", 200),
+         "path": _string("路径过滤（可选）", 500)},
+        ["repo"])},
+    {"name": "github_get_commit",
+     "description": "读白名单仓库某个提交的详情（只读）：说明、作者、"
+                    "增删统计与改动文件清单。说明超上限截断并标注，"
+                    "文件清单超上限截断并标注。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内）", 120),
+         "sha": _string("commit SHA", 64)},
+        ["repo", "sha"])},
+    {"name": "github_list_prs",
+     "description": "列白名单仓库的 Pull Request（只读）。state 可选："
+                    "open（缺省）/closed/all。单页上限 100 条，"
+                    "满页时 truncated 为 true。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内）", 120),
+         "state": _string("open/closed/all（可选）", 20)},
+        ["repo"])},
+    {"name": "github_get_pr",
+     "description": "读白名单仓库某个 PR 的详情（只读）：正文、状态、"
+                    "合并信息、增删统计与改动文件清单。正文超上限截断"
+                    "并标注，文件清单超上限截断并标注。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内）", 120),
+         "pr_number": _integer("PR 编号")},
+        ["repo", "pr_number"])},
+    {"name": "github_list_issues",
+     "description": "列白名单仓库的 Issue（只读，已自动滤掉 PR 条目并"
+                    "报告滤除数）。state 可选：open（缺省）/closed/all。"
+                    "单页上限 100 条，满页时 truncated 为 true。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内）", 120),
+         "state": _string("open/closed/all（可选）", 20)},
+        ["repo"])},
+    {"name": "github_get_issue",
+     "description": "读白名单仓库某个 Issue 的详情（只读）：正文、状态、"
+                    "标签、指派与里程碑。正文超上限截断并标注。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内）", 120),
+         "number": _integer("Issue 编号")},
+        ["repo", "number"])},
+    {"name": "github_comment_issue",
+     "description": "在白名单仓库某个 Issue 或 PR 下发一条评论（写，"
+                    "Issue 与 PR 共用编号空间与评论接口）。写工具受全局"
+                    "熔断 V5_GITHUB_WRITES_ENABLED 控制，未开时拒绝。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内）", 120),
+         "number": _integer("Issue 或 PR 编号"),
+         "body": _string("评论正文", 5000)},
+        ["repo", "number", "body"])},
+    {"name": "github_create_issue",
+     "description": "在白名单仓库新建一个 Issue（写）。labels 可选，"
+                    "最多 20 个。写工具受全局熔断 "
+                    "V5_GITHUB_WRITES_ENABLED 控制，未开时拒绝。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内）", 120),
+         "title": _string("Issue 标题", 300),
+         "body": _string("Issue 正文（可选）", 5000),
+         "labels": {"type": "array", "items": {"type": "string"},
+                    "description": "标签名数组（可选，最多 20 个）"}},
+        ["repo", "title"])},
+    {"name": "github_stage_chunk",
+     "description": "大文件分片提交第一步（写）：暂存一个文件的一片。"
+                    "单次 MCP 请求上限 64 KiB，普通 github_commit_files "
+                    "装不下的大文件走这条路：按字节切分后逐片调用本工具"
+                    "（每片解码后至多 32768 字节、base64 传输），首片起"
+                    "每片都带同一组 upload_id/path/total_chunks/"
+                    "file_sha256（全文件 SHA-256）；收齐后用 "
+                    "github_commit_staged 一次提交。暂存只在服务端内存"
+                    "中保留 30 分钟，过期自动清理。路径 "
+                    ".github/workflows/ 禁止。写工具受全局熔断控制。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内）", 120),
+         "upload_id": _string("本次上传的唯一编号（8-64 位字母/数字/_/-）", 64),
+         "path": _string("文件在仓库内的目标路径", 500),
+         "index": _integer("分片序号（从 0 开始）"),
+         "total_chunks": _integer("总分片数（1-128）"),
+         "file_sha256": _string("全文件内容的 SHA-256（64 位十六进制）", 64),
+         "chunk_base64": _string("本片字节的 base64（解码后至多 32768 字节）", 46000)},
+        ["repo", "upload_id", "path", "index", "total_chunks",
+         "file_sha256", "chunk_base64"])},
+    {"name": "github_commit_staged",
+     "description": "大文件分片提交第二步（写）：把 github_stage_chunk "
+                    "收齐的分片组装成完整文件，校验 SHA-256 后作为一次"
+                    "提交落到目标分支。branch 为 main/master 时硬拒；"
+                    "expected_head_sha 必填，与远端当前头不一致即拒绝"
+                    "（乐观锁）。校验失败或提交完成后暂存即清除。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内）", 120),
+         "upload_id": _string("github_stage_chunk 用的上传编号", 64),
+         "branch": _string("目标分支（不得为 main/master）", 200),
+         "message": _string("提交说明", 500),
+         "expected_head_sha": _string("提交前远端头的完整 40 位 SHA", 64)},
+        ["repo", "upload_id", "branch", "message", "expected_head_sha"])},
+    {"name": "github_apply_patch",
+     "description": "按块或按行给白名单仓库指定分支的单个文件打补丁并原子提交（写）。"
+                    "服务端拉取 expected_head_sha 处的文件内容、按顺序应用 edits 后提交，"
+                    "适合修改大文件而不触发单次 MCP 请求体上限。每条 edit 二选一："
+                    "1) 按块替换 {old_text, new_text, replace_all(可选)}；"
+                    "2) 按行替换 {start_line, end_line, new_text}（1-based 闭区间，"
+                    "end_line=start_line-1 表示在 start_line 前插入）。"
+                    "所有围栏与 github_commit_files 一致：写开关 V5_GITHUB_WRITES_ENABLED、"
+                    "禁 main/master、禁 .github/workflows/、expected_head_sha 乐观锁。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内）", 120),
+         "branch": _string("目标分支（不得为 main/master）", 200),
+         "path": _string("要修改的文件路径（禁止 .github/workflows/）", 500),
+         "message": _string("提交说明", 500),
+         "expected_head_sha": _string("提交前远端头的完整 40 位 SHA", 64),
+         "edits": {"type": "array",
+                   "description": "按顺序应用的编辑列表（最多 50 条）",
+                   "items": {"type": "object",
+                             "properties": {
+                                 "old_text": {"type": "string"},
+                                 "new_text": {"type": "string"},
+                                 "replace_all": {"type": "boolean"},
+                                 "start_line": {"type": "integer"},
+                                 "end_line": {"type": "integer"}},
+                             "required": ["new_text"],
+                             "additionalProperties": False}}},
+        ["repo", "branch", "path", "message", "expected_head_sha", "edits"])},
+    # -- MCP 记忆与断续工具（任务交接 + 席位笔记） -----------------------------
+    {"name": "memory_write_handoff",
+     "description": "写入本任务的跨轮交接条目（干了什么/试过什么/失败了什么/还剩什么），"
+                    "供下一轮唤醒或返工时用 memory_list 先读。须过任务授权闸，"
+                    "严禁写入令牌或密钥类秘密；可用 supersedes_id 纠正上一条交接。"
+                    "任务记录（goal/feedback/version/代次）仍是事实源。",
+     "inputSchema": _schema({
+         "task_id": _string("目标任务编号", 120),
+         "done": _string("本轮已完成的内容（干了什么）", 4000),
+         "remaining": _string("还剩什么 / 下一轮接着干什么", 4000),
+         "tried": _string("尝试过的方案或排查路径（可选）", 4000),
+         "failed": _string("失败的原因或踩坑记录（可选）", 4000),
+         "branch": _string("相关开发分支名（可选）", 200),
+         "commit_sha": _string("相关提交 SHA（可选）", 64),
+         "tags": {"type": "array", "items": {"type": "string"},
+                  "description": "标签列表（最多 16 个，可选）"},
+         "supersedes_id": _string("纠正并取代的旧记忆编号（同任务，可选）", 120),
+         "idempotency_key": _string("防重发编号（可选）：同 key 同内容返原条目", 120)},
+        ["task_id", "done", "remaining"])},
+    {"name": "memory_write_note",
+     "description": "写入当前席位在指定项目下的笔记（跨会话备忘、仓库约定、排查结论等）。"
+                    "须过项目/频道授权闸，严禁写入令牌或密钥类秘密；"
+                    "席位笔记按作者席位和项目隔离，不跨项目泄漏。",
+     "inputSchema": _schema({
+         "project_id": _string("归属项目编号", 120),
+         "title": _string("笔记标题", 200),
+         "content": _string("笔记正文", 8000),
+         "channel_id": _string("归属频道编号（可选）", 120),
+         "task_id": _string("关联任务编号（须同项目，可选）", 120),
+         "tags": {"type": "array", "items": {"type": "string"},
+                  "description": "标签列表（最多 16 个，可选）"},
+         "supersedes_id": _string("纠正并取代的旧笔记编号（同范围，可选）", 120),
+         "idempotency_key": _string("防重发编号（可选）：同 key 同内容返原条目", 120)},
+        ["project_id", "title", "content"])},
+    {"name": "memory_list",
+     "description": "列出当前席位有权读取的记忆/交接条目（默认仅 active，最新在前）。"
+                    "领单或返工后应先传 scope='task_handoff' + task_id 读本任务历史交接；"
+                    "强制执行任务/项目/频道范围隔离，不跨项目泄漏。",
+     "inputSchema": _schema({
+         "scope": _string("范围类型：all、task_handoff 或 seat_note（默认 all）", 20),
+         "task_id": _string("按任务编号筛选（可选）", 120),
+         "project_id": _string("按项目编号筛选（可选）", 120),
+         "channel_id": _string("按频道编号筛选（可选）", 120),
+         "include_invalidated": _boolean("是否包含已作废/已被取代的条目（默认 false）"),
+         "tag": _string("按单个标签筛选（可选）", 40),
+         "limit": _integer("返回条数上限（默认 20，最多 100）"),
+         "offset": _integer("分页偏移（默认 0）")})},
+    {"name": "memory_get",
+     "description": "按 memory_id 读取单条记忆/交接详情（须过项目/频道/任务授权闸）。",
+     "inputSchema": _schema({
+         "memory_id": _string("记忆条目编号", 120)}, ["memory_id"])},
+    {"name": "memory_invalidate",
+     "description": "作废或纠正一条已过时/错误的记忆条目（标记为 invalidated 并记录原因，"
+                    "可选挂接同范围的 replacement_memory_id）。",
+     "inputSchema": _schema({
+         "memory_id": _string("要作废的记忆条目编号", 120),
+         "reason": _string("作废或纠正原因", 500),
+         "replacement_memory_id": _string("替代的新记忆条目编号（同范围，可选）", 120)},
+        ["memory_id", "reason"])},
+    # -- 高层业务复合工具（全部只读） ------------------------------------------
+    {"name": "github_check_pr",
+     "description": "一次检查白名单仓库指定 PR 的完整状态（只读复合工具）："
+                    "聚合 get_pr + get_pr_checks + list_pr_comments，"
+                    "返回 PR 基本状态、CI/检查结论、评论摘要与可合状态判断。"
+                    "若 check-runs 接口因令牌无 Checks 权限返回 403，"
+                    "自动优雅降级为 workflow-runs 状态，不报错中断。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内）", 120),
+         "pr_number": _integer("PR 编号")},
+        ["repo", "pr_number"])},
+    {"name": "task_summary",
+     "description": "汇总本席当前所有未完任务（只读复合工具），按状态分组为："
+                    "待领（pending_claim）、在办（in_progress）、"
+                    "审查中（in_review）、待裁定（awaiting_decision），"
+                    "含任务 id、标题、状态、轮次、版本与租约信息。",
+     "inputSchema": _schema({
+         "project_id": _string("按项目编号筛选（可选）", 120)})},
+    {"name": "project_status",
+     "description": "一次获取项目快照（只读复合工具）：返回默认/指定白名单仓库的 "
+                    "main 头 SHA、未合 PR 列表、最近已合 PR 列表，以及本席待办任务计数。",
+     "inputSchema": _schema({
+         "repo": _string("仓库 owner/name（白名单内，可选，默认平台仓）", 120),
+         "branch": _string("主分支名（可选，默认 main）", 200),
+         "project_id": _string("统计本席待办时按项目编号筛选（可选）", 120),
+         "recent_merged_limit": _integer("最近已合 PR 返回条数（可选，1-20，默认 5）")})},
+    {"name": "get_work_context",
+     "description": "一次读取席位工作上下文（只读复合工具）：返回本席待领/在办任务及租约、"
+                    "分配给本席的待审任务，以及最近事件；不修改任务状态。",
+     "inputSchema": _schema({
+         "agent_id": _string("要读取的席位 Agent id（可选，默认自己；仅 owner 可读其他席位）", 120),
+         "project_id": _string("按项目编号筛选（可选）", 120),
+         "event_limit": _integer("最近事件返回条数（可选，1-20，默认 10）")})},
 ]
 
 OWNER_TOOL_DEFS = [
     {"name": "start_task",
-     "description": "（项目负责人专用）派一个新任务。goal 写清楚要做什么，"
-                    "agent 是负责开发的 Agent id，reviewer 是审查的 Agent id（可空）。"
+     "description": "（项目负责人专用）派一个新任务。goal 写清楚要做什么。"
+                    "agent 可空：不填则任务进公开队列，任意席位先到先领；"
+                    "reviewer 可空：不填则审查进公开审查池（仅 coordinator "
+                    "席位可领，执行者本人不得领）。"
                     "cloud_channel_id 是发起派单所在的云端频道上下文；"
                     "project_id 仅标记任务归属。idempotency_key 避免重复派单。",
      "inputSchema": _schema({
          "project_id": _string("任务归属项目编号或名称", 120),
          "cloud_channel_id": _string("发起派单所在的云端频道编号（席位路由上下文）", 120),
          "goal": _string("要做什么、做到什么程度", 20000),
-         "agent": _string("负责开发的 Agent id", 120),
-         "reviewer": _string("审查的 Agent id（可选）", 120),
+         "agent": _string("负责开发的 Agent id（可选，不填进公开队列）", 120),
+         "pool_label": _string("号池组标签（可选；填写后由号池自动选号，忽略 agent）", 120),
+         "pool_task_type": _string("号池任务类型：work 或 review（可选，默认 work）", 20),
+         "reviewer": _string("审查的 Agent id（可选，不填进公开审查池）", 120),
          "title": _string("任务标题（可选，不填就用 goal 第一行）", 100),
          "channel_id": _string("派单来源频道编号（回链，可选，缺省用 cloud_channel_id）", 120),
          "source_message_id": _string("派单来源消息编号（回链，可选）", 120),
+         "depends_on": {"type": "array", "items": {"type": "string"},
+                        "description": "前置任务 task_id 列表（可选）：全部完成前本任务不可领取；前置被取消时本任务自动取消"},
          "idempotency_key": _string("防重发编号（可选）", 120)},
-        ["project_id", "goal", "agent"])},
+        ["project_id", "goal"])},
     {"name": "get_task",
      "description": "（项目负责人专用）查一个任务的完整状态和事件。",
      "inputSchema": _schema({
@@ -5496,6 +11911,19 @@ OWNER_TOOL_DEFS = [
          "agent_id": _string("要签发的 Agent id（如 chatgpt），须已存在且启用", 120),
          "name": _string("令牌名称（如 ChatGPT 登陆），用来分辨令牌", 100)},
         ["agent_id", "name"])},
+    {"name": "create_pairing_code",
+     "description": "（项目负责人专用）为一个已有的 Agent 签发一次性配对码。"
+                    "配对码只在本次调用的返回里出现一次，服务端只存哈希；"
+                    "App 用配对码向 /api/open/v1/pairing/redeem 兑换真正的"
+                    "Agent 令牌（兑换一次即作废）。给了 base_url 时另返回"
+                    "pairing_link（wherevercode://pair?u=...&c=...），"
+                    "可生成二维码让 App 扫码连接，用户不用手填地址和令牌。",
+     "inputSchema": _schema({
+         "agent_id": _string("要签发配对码的 Agent id，须已存在且启用", 120),
+         "name": _string("兑换出的令牌名称（如 iPhone 登陆），用来分辨令牌", 100),
+         "base_url": _string("平台对外地址（如 https://host），可选；给了才返回 pairing_link", 2000),
+         "ttl_seconds": _integer("配对码有效期秒数（可选，默认 600，钳制 60..3600）")},
+        ["agent_id", "name"])},
     {"name": "request_rework",
      "description": "（项目负责人专用）对一个任务请求返工。只记录请求与审计事件，"
                     "不改任务状态：轮次推进仍走审查裁定/机主决定。"
@@ -5507,7 +11935,11 @@ OWNER_TOOL_DEFS = [
         ["task_id", "reason"])},
     {"name": "supervision_snapshot",
      "description": "（项目负责人专用）监督聚合只读：任务、事件增量（after_seq 游标、"
-                    "有界分页）、席位实例、消息认领聚合、额度（自报，未报为 unknown）。",
+                    "有界分页）、席位实例、消息认领聚合、额度（自报，未报为 unknown），"
+                    "以及按设备+Agent 分行的轮次覆盖层 device_turns（不跨 Agent 平均进度）。"
+                    "activity 是全量活动汇总（不是本页）：持有 claimed 任务即执行中；"
+                    "停摆只计超过 900 秒没有任何活动（领单、进度、Hand 轮次、席位在场）"
+                    "的执行中席位，不代替执行状态。",
      "inputSchema": _schema({
          "after_seq": _integer("事件增量游标：只返回 seq 大于此值的事件（默认 0，须为 0..2^63-1 的整数）"),
          "limit": _integer("事件最多返回多少条（默认 100，最多 200）"),
@@ -5515,12 +11947,19 @@ OWNER_TOOL_DEFS = [
          "instances_after": _string("实例续页游标：上一页回执的 next_instances_after（原样回传）", 260),
          "claims_after": _string("认领聚合续页游标：上一页回执的 next_claims_after（原样回传）", 260),
          "quotas_after": _string("额度续页游标：上一页回执的 next_quotas_after（原样回传）", 120),
+         "device_turns_after": _string("设备轮次续页游标：上一页回执的 next_device_turns_after（原样回传）", 260),
          "project_id": _string("只看某个项目（可选）", 120)})},
     {"name": "supervision_card",
      "description": "（项目负责人专用）监督卡只读：按席位给出在场 last_action_at、"
-                    "已登记实例的库存状态、当前 claimed 任务、排队数，"
-                    "以及停摆（距最后进度超过 900 秒）和租约剩余不足 600 秒。"
-                    "不改任何数据，也不重算席位在线判定。一张卡一个可见席位。",
+                    "已登记实例的库存状态、当前 claimed 任务、排队数。"
+                    "持有 claimed 任务即为执行中（executing），不以进度文本为条件。"
+                    "活动时刻取领单、最近进度、Hand 轮次回报、席位在场 last-seen 中最新者。"
+                    "停摆（stalled）只在持有 claimed 且距该活动超过 900 秒时出现，"
+                    "是执行中席位上的警告，不取消 executing。"
+                    "租约回到队列后既不是执行中也不是停摆。租约剩余不足 600 秒另计。"
+                    "turn 是设备回报的展示覆盖层（轮次、阶段、可核验步骤进度），"
+                    "device_groups 按设备列出各 Agent，不跨 Agent 平均进度。"
+                    "不改任何数据，也不重算席位在线判定，也不回写任务状态。一张卡一个可见席位。",
      "inputSchema": _schema({})},
     {"name": "coordinator_grant",
      "description": "（项目负责人专用）给一个带 coordinator scope 的 Agent 授权："
@@ -5571,18 +12010,24 @@ OWNER_TOOL_DEFS = [
 COORDINATOR_TOOL_DEFS = [
     {"name": "start_task",
      "description": "（coordinator 专用，受授权限制）派一个新任务。只能在 owner "
-                    "授权的项目（及频道）内派单；agent/reviewer 必须是该频道成员。"
+                    "授权的项目（及频道）内派单；指定 agent/reviewer 时必须是该频道成员。"
+                    "agent 可空：不填则任务进公开队列，任意席位先到先领；"
+                    "reviewer 可空：不填则审查进公开审查池。"
                     "goal 写清楚要做什么；idempotency_key 避免重复派单。",
      "inputSchema": _schema({
          "project_id": _string("任务归属项目编号或名称", 120),
          "cloud_channel_id": _string("发起派单所在的云端频道编号（席位路由上下文）", 120),
          "goal": _string("要做什么、做到什么程度", 20000),
-         "agent": _string("负责开发的 Agent id", 120),
-         "reviewer": _string("审查的 Agent id（可选）", 120),
+         "agent": _string("负责开发的 Agent id（可选，不填进公开队列）", 120),
+         "pool_label": _string("号池组标签（可选；填写后由号池自动选号，忽略 agent）", 120),
+         "pool_task_type": _string("号池任务类型：work 或 review（可选，默认 work）", 20),
+         "reviewer": _string("审查的 Agent id（可选，不填进公开审查池）", 120),
          "title": _string("任务标题（可选，不填就用 goal 第一行）", 100),
          "source_message_id": _string("派单来源消息编号（回链，可选）", 120),
+         "depends_on": {"type": "array", "items": {"type": "string"},
+                        "description": "前置任务 task_id 列表（可选）：全部完成前本任务不可领取；前置被取消时本任务自动取消"},
          "idempotency_key": _string("防重发编号（可选）", 120)},
-        ["project_id", "goal", "agent", "cloud_channel_id"])},
+        ["project_id", "goal", "cloud_channel_id"])},
     {"name": "get_task",
      "description": "（coordinator 专用，受授权限制）查一个授权项目内任务的完整状态和事件。",
      "inputSchema": _schema({
@@ -5646,7 +12091,10 @@ COORDINATOR_TOOL_DEFS = [
     {"name": "supervision_snapshot",
      "description": "（coordinator 专用，受授权限制）监督聚合只读：授权范围内的任务、"
                     "事件增量（after_seq 游标、有界分页）、席位实例、消息认领聚合、"
-                    "额度（自报，未报为 unknown）。",
+                    "额度（自报，未报为 unknown），以及按设备+Agent 分行的轮次覆盖层"
+                    "device_turns（不跨 Agent 平均进度）。"
+                    "activity 是授权范围内的全量活动汇总：持有 claimed 即执行中；"
+                    "停摆只计超过 900 秒无领单/进度/Hand 轮次/在场活动的执行中席位。",
      "inputSchema": _schema({
          "after_seq": _integer("事件增量游标：只返回 seq 大于此值的事件（默认 0，须为 0..2^63-1 的整数）"),
          "limit": _integer("事件最多返回多少条（默认 100，最多 200）"),
@@ -5654,12 +12102,17 @@ COORDINATOR_TOOL_DEFS = [
          "instances_after": _string("实例续页游标：上一页回执的 next_instances_after（原样回传）", 260),
          "claims_after": _string("认领聚合续页游标：上一页回执的 next_claims_after（原样回传）", 260),
          "quotas_after": _string("额度续页游标：上一页回执的 next_quotas_after（原样回传）", 120),
+         "device_turns_after": _string("设备轮次续页游标：上一页回执的 next_device_turns_after（原样回传）", 260),
          "project_id": _string("只看某个项目（可选，须在授权范围内）", 120)})},
     {"name": "supervision_card",
      "description": "（coordinator 专用，受授权限制）监督卡只读：按授权范围内的席位给出"
                     "在场 last_action_at、已登记实例的库存状态、当前 claimed 任务、"
-                    "排队数，以及停摆（距最后进度超过 900 秒）和租约剩余不足 600 秒。"
-                    "不改任何数据，也不重算席位在线判定。一张卡一个可见席位。",
+                    "排队数。持有 claimed 即为执行中；活动时刻取领单、最近进度、"
+                    "Hand 轮次回报、席位在场 last-seen 的最新者。停摆只在超过 900 秒"
+                    "无上述活动时作为警告，不取消执行中。租约回到队列后不计。"
+                    "租约剩余不足 600 秒另计。turn 是设备回报的展示覆盖层；"
+                    "device_groups 按设备列出各 Agent，不跨 Agent 平均进度。"
+                    "不改任何数据，也不回写任务状态。一张卡一个可见席位。",
      "inputSchema": _schema({})},
     {"name": "request_rework",
      "description": "（coordinator 专用，受授权限制）对授权项目内的任务请求返工。"
@@ -5895,6 +12348,96 @@ class ChannelHub:
             return len(self._subs.get(channel_id, ()))
 
 
+# Worker-facing discovery catalog AND call allowlist. tools/list shows only
+# these tools to Worker seats, and tools/call enforces the same list, so an
+# unlisted agent-scope tool is rejected as unknown (ChatGPT P1-1 r1).
+# 规格（Funk 2026-12-08 签批，P1-1 规格修订）：白名单 = 显示 + 调用的唯一
+# 事实来源；默认全量 54 项为最小可用基线，数量不作硬指标。
+# P2（E1 静态席位 Profile）：按工种分固定清单，席位经 agents.tool_profile
+# 指派；未指派（空）= worker_full，行为与 P1-1 基线完全一致。不做按任务
+# 类型动态放行（MCP 客户端缓存 + 同席并发踩踏）。worker_core 23 项达成
+# 25 项以下；worker_review 去掉 GitHub 写面与席位工具；worker_code 含
+# 全部 GitHub 工具，进一步瘦身靠 E2 GitHub 粗粒度聚合（另单）。
+_WORKER_CORE_TOOLS = (
+    "onboard", "inbox_poll", "list_my_tasks", "claim_task", "start_rework",
+    "report_progress", "heartbeat", "submit_result", "task_summary",
+    "get_work_context", "release_task",
+    "attach_delivery_diff", "get_delivery_diff",
+    "memory_list", "memory_get", "memory_write_handoff", "memory_write_note",
+    "memory_invalidate", "cancel_review",
+    "agent_channel_list", "agent_channel_post", "agent_channel_messages",
+    "project_status",
+)
+_WORKER_GITHUB_READ_TOOLS = (
+    "github_check_pr", "github_read_file", "github_get_workflow_logs",
+    "github_get_pr", "github_list_tree", "github_list_prs",
+    "github_search_code", "github_list_workflow_runs",
+    "github_list_pr_comments", "github_get_commit", "github_list_commits",
+    "github_compare", "github_branch_head", "github_get_issue",
+    "github_list_issues", "github_get_commit_checks", "github_get_pr_checks",
+    "github_get_workflow_run",
+)
+_WORKER_GITHUB_WRITE_TOOLS = (
+    "github_open_pr", "github_create_pr_review", "github_rerun_workflow",
+    "github_commit_files", "github_commit_staged", "github_stage_chunk",
+    "github_apply_patch", "github_update_pr", "github_create_issue",
+    "github_comment_issue", "github_create_branch",
+)
+_WORKER_SEAT_TOOLS = (
+    "agent_channel_seat_register", "seat_get_active_instance",
+)
+_DEFAULT_WORKER_TOOL_NAMES = (
+    _WORKER_CORE_TOOLS + _WORKER_GITHUB_READ_TOOLS
+    + _WORKER_GITHUB_WRITE_TOOLS + _WORKER_SEAT_TOOLS
+)
+_WORKER_PROFILES = {
+    "worker_core": frozenset(_WORKER_CORE_TOOLS),
+    "worker_review": frozenset(_WORKER_CORE_TOOLS + _WORKER_GITHUB_READ_TOOLS),
+    "worker_code": frozenset(
+        _WORKER_CORE_TOOLS + _WORKER_GITHUB_READ_TOOLS
+        + _WORKER_GITHUB_WRITE_TOOLS),
+    "worker_full": frozenset(_DEFAULT_WORKER_TOOL_NAMES),
+}
+
+
+_WARNED_UNKNOWN_WORKER_TOOLS = set()
+_WARNED_UNKNOWN_WORKER_PROFILES = set()
+
+
+def _worker_tool_names(agent=None):
+    # 解析顺序：席位 Profile 定基线，V5_WORKER_TOOLS 作部署级上限取交集
+    # （只能收窄、不能放宽）。空值约定（P1-1 规格修订，Funk 2026-12-08
+    # 签批）：V5_WORKER_TOOLS 未设置、为空串、或解析后为空集合（仅空白/
+    # 逗号）时不设上限，绝不出现空白名单把 Worker 全部锁死。未知工具名
+    # 忽略并记告警；未知 Profile 名回退 worker_full 并记告警，同样不锁死。
+    # 交集语义：白名单只收窄 agent scope；owner/coordinator 工具即使写进
+    # 配置，tools/list 按 agent_tools 过滤不可见，_call 按 scope 门先行
+    # 拒绝，绝不提权。
+    # Static profiles remain opt-in for backward compatibility.  The
+    # governance resolver is available to provisioning/lease paths, but a
+    # legacy agent record with no stored profile keeps the full catalog.
+    profile = ((agent or {}).get("tool_profile") or "").strip()
+    base = _WORKER_PROFILES.get(profile)
+    if base is None:
+        if profile and profile not in _WARNED_UNKNOWN_WORKER_PROFILES:
+            _log.warning("未知 tool_profile %s，回退 worker_full", profile)
+            _WARNED_UNKNOWN_WORKER_PROFILES.add(profile)
+        base = _WORKER_PROFILES["worker_full"]
+    configured = os.environ.get("V5_WORKER_TOOLS")
+    if configured is None:
+        return base
+    names = frozenset(name.strip() for name in configured.split(",") if name.strip())
+    if not names:
+        return base
+    known = set()
+    for defs in (AGENT_TOOL_DEFS, COORDINATOR_TOOL_DEFS, OWNER_TOOL_DEFS):
+        known.update(d["name"] for d in defs)
+    for name in sorted(names - known - _WARNED_UNKNOWN_WORKER_TOOLS):
+        _log.warning("V5_WORKER_TOOLS 忽略未知工具名：%s", name)
+        _WARNED_UNKNOWN_WORKER_TOOLS.add(name)
+    return base & names
+
+
 class MCPService:
     """JSON-RPC 2.0 over Streamable HTTP. Stateless per request."""
 
@@ -5914,13 +12457,45 @@ class MCPService:
         self.agent_tools = {d["name"]: d for d in AGENT_TOOL_DEFS}
         self.owner_tools = {d["name"]: d for d in OWNER_TOOL_DEFS}
         self.coordinator_tools = {d["name"]: d for d in COORDINATOR_TOOL_DEFS}
-        # C3 crash-window recovery: re-enqueue tasks that were created but
-        # never dispatched (process died between create and enqueue). The
-        # dispatches table is the persistent outbox; enqueue is idempotent.
+        self.telemetry = ToolTelemetry()
+        self.profile_leases = ProfileLeaseManager()
+        # Recovery ledger reconciliation (37e4903b): rebuild flow
+        # state from the on-disk ledger + task rows BEFORE the C3
+        # sweep, so a task released by recovery can be dispatched by
+        # the sweep in the same boot, and a task that must block is
+        # blocked before the sweep can enqueue it. Idempotent.
+        # Round 2 (GPT review 91eead6e): a recovery failure must
+        # never silently enter normal service. Log the full
+        # exception, mark the service not-ready, skip the dispatch
+        # sweep, and refuse every tool dispatch (see _dispatch)
+        # until the process restarts with a healthy recovery.
+        # Readiness is observable via .ready and the
+        # /api/open/v1/mcp/health endpoint.
+        self._recovery_ok = True
+        self.recovery_error = None
         try:
-            self.seats.sweep_pending_dispatches()
-        except Exception:
-            pass
+            report = store.recover_task_flow()
+            _log.info("task-flow recovery ok: %s", report)
+        except Exception as exc:  # noqa: BLE001 - startup must not die silently
+            _log.exception("task-flow recovery failed; service not ready")
+            self._recovery_ok = False
+            self.recovery_error = f"{type(exc).__name__}: {exc}"
+        if self._recovery_ok:
+            # C3 crash-window recovery: re-enqueue tasks that were created but
+            # never dispatched (process died between create and enqueue). The
+            # dispatches table is the persistent outbox; enqueue is idempotent.
+            try:
+                self.seats.sweep_pending_dispatches()
+            except Exception:
+                pass
+        else:
+            _log.warning("skipping dispatch sweep: recovery failed")
+
+    @property
+    def ready(self):
+        """False when startup task-flow recovery failed: dispatch is
+        blocked and /health reports not-ready until restart."""
+        return self._recovery_ok
 
     # -- transport -----------------------------------------------------------
     def handle(self, payload, agent):
@@ -5961,15 +12536,38 @@ class MCPService:
                 return self._error(req_id, -32001, "需要先提供令牌")
             return self._a2a(req_id, agent, method, params)
         if method == "tools/list":
-            by_name = dict(self.agent_tools)
-            if agent is not None and "coordinator" in agent["scopes"]:
-                by_name.update(self.coordinator_tools)
-            if agent is not None and "owner" in agent["scopes"]:
+            # Worker discovery is narrower than the full catalog, and _call
+            # enforces the same allowlist, so an omitted tool is rejected
+            # as unknown to the caller (ChatGPT P1-1 r1).
+            if agent is None:
+                by_name = dict(self.agent_tools)
+            elif "owner" in agent["scopes"]:
+                by_name = dict(self.agent_tools)
                 by_name.update(self.coordinator_tools)
                 by_name.update(self.owner_tools)
+            elif "coordinator" in agent["scopes"]:
+                by_name = dict(self.agent_tools)
+                by_name.update(self.coordinator_tools)
+            else:
+                visible = _worker_tool_names(agent)
+                by_name = {name: self.agent_tools[name]
+                           for name in visible if name in self.agent_tools}
             tools = [self._oauth_tool_metadata(tool)
                      for tool in by_name.values()]
             return self._result(req_id, {"tools": tools})
+        if method == "tools/search":
+            if agent is None:
+                return self._error(req_id, -32001, "需要先提供令牌")
+            query = params.get("query", "")
+            limit = params.get("limit", 20)
+            if "owner" in agent["scopes"]:
+                visible_defs = list(self.agent_tools.values()) + list(self.coordinator_tools.values()) + list(self.owner_tools.values())
+            elif "coordinator" in agent["scopes"]:
+                visible_defs = list(self.agent_tools.values()) + list(self.coordinator_tools.values())
+            else:
+                visible = _worker_tool_names(agent)
+                visible_defs = [self.agent_tools[name] for name in visible if name in self.agent_tools]
+            return self._result(req_id, {"tools": [self._oauth_tool_metadata(tool) for tool in search_tools(visible_defs, query, limit)]})
         if method == "tools/call":
             if agent is None:
                 return self._error(req_id, -32001, "需要先提供令牌")
@@ -5990,10 +12588,11 @@ class MCPService:
     @staticmethod
     def _oauth_tool_metadata(tool):
         """Describe the OAuth requirement without changing legacy tool schemas."""
-        result = dict(tool)
+        result = annotate_tool_defs([tool])[0]
         meta = dict(result.get("_meta") or {})
         meta["securitySchemes"] = [{"type": "oauth2", "scopes": ["v5"]}]
         result["_meta"] = meta
+        result.setdefault("outputSchema", {"type": "object"})
         return result
 
     # -- tool calls ------------------------------------------------------------
@@ -6008,13 +12607,30 @@ class MCPService:
             return self._error(req_id, -32602, "arguments 必须是对象")
         if (name not in self.agent_tools and name not in self.owner_tools
                 and name not in self.coordinator_tools):
-            return self._tool_result(req_id, "请求失败：未知工具", is_error=True)
+            return self._tool_result(
+                req_id, _error_payload("unknown_tool", "请求失败：未知工具"),
+                is_error=True)
         if "owner" not in agent["scopes"]:
             if name in self.owner_tools and name not in self.coordinator_tools:
-                return self._tool_result(req_id, "请求失败：未知工具", is_error=True)
+                return self._tool_result(
+                    req_id, _error_payload("unknown_tool", "请求失败：未知工具"),
+                    is_error=True)
             if (name in self.coordinator_tools
                     and "coordinator" not in agent["scopes"]):
-                return self._tool_result(req_id, "请求失败：未知工具", is_error=True)
+                return self._tool_result(
+                    req_id, _error_payload("unknown_tool", "请求失败：未知工具"),
+                    is_error=True)
+            # Worker call-surface enforcement (ChatGPT P1-1 r1): a Worker
+            # (agent scope only) may only call tools in the discovery
+            # allowlist. tools/list alone is cosmetic; without this check
+            # a Worker could call any hidden agent-scope tool by name.
+            # Coordinator/owner callers are unaffected.
+            if ("coordinator" not in agent["scopes"]
+                    and name in self.agent_tools
+                    and name not in _worker_tool_names(agent)):
+                return self._tool_result(
+                    req_id, _error_payload("unknown_tool", "请求失败：未知工具"),
+                    is_error=True)
         wait = self.store.check_rate_limit(agent["id"])
         if wait > 0:
             return self._tool_result(
@@ -6022,17 +12638,33 @@ class MCPService:
         try:
             result = self._dispatch(agent, name, args)
         except V5Error as exc:
-            return self._tool_result(req_id, exc.message, is_error=True,
-                                    http_status=exc.http_status)
+            # Business rejection: HTTP 200 + isError with structured payload.
+            # The code that used to ride only in exc.http_status is now
+            # surfaced in the payload; the HTTP status stays 200.
+            return self._tool_result(
+                req_id, _error_payload(exc.code, exc.message), is_error=True)
+        except PermissionError as exc:
+            # Authorization refusal is a business rejection, not a handler
+            # crash: return isError, never a top-level -32603.
+            return self._tool_result(
+                req_id, _error_payload(
+                    "permission_denied", str(exc) or "无权执行该操作"),
+                is_error=True)
         except (ValueError, TypeError) as exc:
-            return self._tool_result(req_id, f"参数错误：{exc}", is_error=True)
+            return self._tool_result(
+                req_id, _error_payload("invalid_argument", f"参数错误：{exc}"),
+                is_error=True)
         # supervision_snapshot passes through the generic bound like
         # every other tool: its endpoint contract (per-collection
         # cursors, per-record stubs, _bound_snapshot) already
         # guarantees the envelope fits MAX_RESULT_CHARS by
         # construction, so the generic machinery is a safety net that
         # does not need to fire (2cdb4ea2 r3, coordinator ruling).
-        return self._tool_result(req_id, result, bound=True)
+        telemetry = getattr(self, "telemetry", None)
+        if telemetry is not None:
+            telemetry.record(agent.get("id"), name, 0.0,
+                             output_bytes=len(json.dumps(result, ensure_ascii=False)))
+        return self._tool_result(req_id, result, bound=True, tool_name=name)
 
     # -- A2A (minimal) ---------------------------------------------------------
     def _publish_task(self, task_id, event, text=None):
@@ -6060,6 +12692,17 @@ class MCPService:
             err["_http_status"] = 429
             return err
         if method == "message/send":
+            if not self._recovery_ok:
+                # Startup recovery failed: message/send is a write
+                # entry that creates tasks. It must be refused like
+                # every tool dispatch until the process restarts with
+                # a healthy recovery. Read-only A2A methods
+                # (tasks/get, tasks/resubscribe) stay available.
+                err = self._error(
+                    req_id, -32000,
+                    "服务未就绪：启动恢复失败，message/send 已阻断")
+                err["_http_status"] = 503
+                return err
             return self._result(req_id, self._a2a_send(agent, params))
         row = None
         task_id = params.get("id")
@@ -6130,6 +12773,15 @@ class MCPService:
         return _a2a_task(row, s)
 
     def _dispatch(self, agent, name, a):
+        if not self._recovery_ok:
+            # Startup recovery failed: the DAG/lease state on disk
+            # was never reconciled, so no tool may move tasks until
+            # the process restarts with a healthy recovery.
+            raise V5Error(
+                "服务未就绪：启动恢复失败（%s），dispatch 已阻断，"
+                "请重启进程并检查数据库/恢复账本"
+                % (self.recovery_error or "未知原因"),
+                503, "service_not_ready")
         if name in _STRICT_ARG_KEYS:
             unknown = sorted(set(a) - _STRICT_ARG_KEYS[name])
             if unknown:
@@ -6143,16 +12795,35 @@ class MCPService:
         s = self.store
         agent_id, agent_name = agent["id"], agent["name"]
         task_id = a.get("task_id")
+        if name == "onboard":
+            from mcp_top3 import onboard
+            return onboard(s, agent)
+        if name == "inbox_poll":
+            from mcp_top3 import inbox_poll
+            return inbox_poll(s, agent, a.get("since_cursor", 0), a.get("wait_seconds", 0))
+        if name == "cancel_review":
+            from mcp_top3 import cancel_review
+            return cancel_review(s, agent, task_id, a.get("reason"))
         if task_id is not None and not isinstance(task_id, str):
             raise V5Error("task_id 格式无效")
         if name == "list_my_tasks":
             s.record_poll(agent_id)
             return {"tasks": [agent_view(t, s) for t in s.for_assignee(agent_id)],
                     "note": "排队的先领；领取后租约 2 小时，超过 2 小时没有动静会回到队伍。"}
+        if name == "task_summary":
+            project_id = _github_optional_str(a.get("project_id"), "project_id")
+            return s.summary_for_assignee(
+                agent_id, agent_name=agent_name, project_id=project_id)
+        if name == "project_status":
+            return _project_status(s, agent, a)
+        if name == "get_work_context":
+            return _work_context(s, agent, a)
         if name == "claim_task":
             result = s.claim_task(task_id, agent_id, agent_name,
-                                  expected_version=a.get("expected_version"),
-                                  attempt_id=a.get("attempt_id"))
+                                   expected_version=a.get("expected_version"),
+                                   attempt_id=a.get("attempt_id"))
+            self.profile_leases.acquire(
+                agent_id, task_id, resolve_worker_profile(agent), "worker_code")
             self._publish_task(task_id, "claimed")
             return result
         if name == "start_rework":
@@ -6188,6 +12859,14 @@ class MCPService:
                                execution_nonce=a.get("execution_nonce"))
         if name == "report_status":
             return s.report_status(agent_id, a.get("quota_text"), a.get("quota_reset_at"))
+        if name == "seat_pool_join":
+            capabilities = a.get("capabilities") or ["work", "review"]
+            return s.join_seat_pool(
+                a.get("pool_label"), agent_id, alias=a.get("alias") or "",
+                provider=a.get("provider") or "", capabilities=capabilities,
+                quota_limit=a.get("quota_limit") or 100)
+        if name == "submit_device_turn_report":
+            return s.submit_device_turn_report(agent_id, a.get("report"))
         if name == "submit_result":
             verdict = a.get("verdict")
             if verdict is not None:
@@ -6199,23 +12878,26 @@ class MCPService:
                                           attempt_id=a.get("attempt_id"),
                                           execution_generation=a.get("execution_generation"),
                                           execution_nonce=a.get("execution_nonce"))
+                self.profile_leases.release(agent_id, task_id)
                 self._publish_task(task_id, "submitted")
                 return result
             result = s.submit_work(task_id, agent_id, agent_name, a.get("summary"),
-                                   branch=a.get("branch"), commit=a.get("commit"),
-                                   pr_url=a.get("pr_url"),
-                                   expected_version=a.get("expected_version"),
-                                   attempt_id=a.get("attempt_id"),
-                                   execution_generation=a.get("execution_generation"),
-                                   execution_nonce=a.get("execution_nonce"))
-            self._publish_task(task_id, "submitted")
-            return result
-        if name == "release_task":
-            result = s.release_task(task_id, agent_id, agent_name, a.get("reason"),
+                                    branch=a.get("branch"), commit=a.get("commit"),
+                                    pr_url=a.get("pr_url"),
                                     expected_version=a.get("expected_version"),
                                     attempt_id=a.get("attempt_id"),
                                     execution_generation=a.get("execution_generation"),
                                     execution_nonce=a.get("execution_nonce"))
+            self.profile_leases.release(agent_id, task_id)
+            self._publish_task(task_id, "submitted")
+            return result
+        if name == "release_task":
+            result = s.release_task(task_id, agent_id, agent_name, a.get("reason"),
+                                     expected_version=a.get("expected_version"),
+                                     attempt_id=a.get("attempt_id"),
+                                     execution_generation=a.get("execution_generation"),
+                                     execution_nonce=a.get("execution_nonce"))
+            self.profile_leases.release(agent_id, task_id)
             self._publish_task(task_id, "released")
             return result
         if name == "attach_delivery_diff":
@@ -6250,7 +12932,8 @@ class MCPService:
                                  forward_of=a.get("forward_of"),
                                  claim_message_id=a.get("claim_message_id"),
                                  claim_version=a.get("claim_version"),
-                                 mentions=a.get("mentions"))
+                                 mentions=a.get("mentions"),
+                                 idempotency_key=a.get("idempotency_key"))
             if self._hub is not None:  # live push to WS subscribers (P3)
                 self._hub.publish(channel_id, msg)
             return msg
@@ -6416,16 +13099,37 @@ class MCPService:
                     raise V5Error("没有该项目/频道的 coordinator 授权",
                                   403, "grant_required")
             agent_arg = a.get("agent")
-            if not isinstance(agent_arg, str) or not agent_arg:
-                raise V5Error("agent 不能为空")
+            pool_label = a.get("pool_label")
+            pool_task_type = a.get("pool_task_type") or "work"
+            if agent_arg is not None and (not isinstance(agent_arg, str)
+                                          or not agent_arg):
+                raise V5Error("agent 必须是非空字符串（不填则进公开队列）")
             cloud_channel_id = a.get("cloud_channel_id")
             if (cloud_channel_id is not None
                     and (not isinstance(cloud_channel_id, str)
                          or not cloud_channel_id.strip())):
                 raise V5Error("cloud_channel_id 必须是非空字符串")
-            target = s.get_agent(agent_arg)
-            if target is None:
-                raise V5Error(f"agent {agent_arg} 不存在")
+            # Public pool (Funk ruling 2026-12-06, task c616dda3):
+            # agent omitted -> the task is created unbound and waits
+            # in the public queue for any seat to claim. reviewer
+            # omitted -> its review child, when opened, is unbound in
+            # the public review pool the same way.
+            target = None
+            pool_binding = None
+            if isinstance(pool_label, str) and pool_label.strip():
+                selection = s.select_pool_seat(pool_label, pool_task_type)
+                pool_member = selection["member"]
+                pool_group = selection["group"]
+                agent_arg = pool_member["agent_id"]
+                target = {"id": agent_arg,
+                          "name": pool_member["alias"] or agent_arg}
+                pool_binding = {"pool_id": pool_group["pool_id"],
+                                "member_id": pool_member["member_id"],
+                                "task_type": pool_task_type}
+            elif agent_arg:
+                target = s.get_agent(agent_arg)
+                if target is None:
+                    raise V5Error(f"agent {agent_arg} 不存在")
             reviewer_id = a.get("reviewer")
             reviewer_name = None
             if reviewer_id is not None:
@@ -6433,25 +13137,33 @@ class MCPService:
                 if reviewer is None:
                     raise V5Error(f"reviewer {reviewer_id} 不存在")
                 reviewer_name = reviewer["name"]
+            depends_on = a.get("depends_on")
+            if depends_on is not None and (
+                    not isinstance(depends_on, list)
+                    or any(not isinstance(d, str) or not d for d in depends_on)):
+                raise V5Error("depends_on 必须是任务编号列表", 400,
+                              "depends_on_invalid")
             if not is_owner:
                 # F2: grant + membership + creation + idempotency + the
                 # persistent outbox row commit atomically in the store;
                 # there is no post-create recheck window anymore.
                 task = s.create_task_coordinated(
                     agent_id, a.get("project_id"), a.get("goal"), agent_arg,
-                    target["name"], reviewer_id=reviewer_id,
+                    target["name"] if target else None, reviewer_id=reviewer_id,
                     reviewer_name=reviewer_name, title=a.get("title"),
                     channel_id=cloud_channel_id,
                     source_message_id=a.get("source_message_id"),
-                    idempotency_key=a.get("idempotency_key"))
+                    idempotency_key=a.get("idempotency_key"),
+                    depends_on=depends_on, pool_binding=pool_binding)
             else:
                 task = s.create_task(a.get("project_id"), a.get("goal"), agent_arg,
-                                     target["name"], reviewer_id=reviewer_id,
+                                     target["name"] if target else None, reviewer_id=reviewer_id,
                                      reviewer_name=reviewer_name,
                                      title=a.get("title"), created_by=agent_id,
                                      idempotency_key=a.get("idempotency_key"),
                                      channel_id=a.get("channel_id") or cloud_channel_id,
-                                     source_message_id=a.get("source_message_id"))
+                                     source_message_id=a.get("source_message_id"),
+                                     depends_on=depends_on, pool_binding=pool_binding)
             self.seats.enqueue_task(task, cloud_channel_id=cloud_channel_id)
             task = s.get_task(task["task_id"])
             return {"task": owner_view(task, s), "state": task["state"]}
@@ -6683,6 +13395,35 @@ class MCPService:
             return {"token": token, "token_id": record["token_id"],
                     "agent_id": target_id.strip(), "name": token_name.strip(),
                     "hint": record.get("token_hint", "")}
+        if name == "create_pairing_code":
+            # 项目负责人专用：签发一次性配对码。配对码现生成、只在本次
+            # 返回里出现一次；服务端只存哈希（见 Store.create_pairing_code）。
+            # 目标不存在或已停用、名称无效时 Store 抛错。owner 门在
+            # tools/call 层（非 owner 只回“未知工具”）。
+            target_id = a.get("agent_id")
+            token_name = a.get("name")
+            if not isinstance(target_id, str) or not target_id.strip():
+                raise V5Error("agent_id 不能为空")
+            if not isinstance(token_name, str) or not token_name.strip():
+                raise V5Error("名称不能为空")
+            ttl = a.get("ttl_seconds", 600)
+            if ttl is None:
+                ttl = 600
+            if not isinstance(ttl, int) or isinstance(ttl, bool):
+                raise V5Error("ttl_seconds 无效")
+            ttl = max(60, min(ttl, 3600))
+            code, record = s.create_pairing_code(
+                target_id.strip(), token_name.strip(), agent_id, ttl)
+            result = {"code": code, "expires_at": record["expires_at"],
+                      "agent_id": target_id.strip(),
+                      "name": token_name.strip()}
+            base_url = a.get("base_url")
+            if isinstance(base_url, str) and base_url.strip():
+                encoded = base64.urlsafe_b64encode(
+                    base_url.strip().encode("utf-8")).decode("ascii").rstrip("=")
+                result["pairing_link"] = (
+                    f"wherevercode://pair?u={encoded}&c={code}")
+            return result
         if name == "request_rework":
             row = s.get_task(task_id) if isinstance(task_id, str) else None
             if row is None:
@@ -6743,6 +13484,7 @@ class MCPService:
                         or len(quotas_after) > 120):
                     raise V5Error("invalid pagination", 400,
                                   "invalid_pagination")
+                device_turns_after = _cursor_param(a.get("device_turns_after"))
                 wanted = a.get("project_id")
                 authorized = True
                 if "owner" in agent["scopes"]:
@@ -6759,9 +13501,11 @@ class MCPService:
                         if hasattr(s, "list_agents") else []
                     raw_last_seq = events[-1]["seq"] if events else after_seq
                 else:
-                    projects = s.coordinator_projects(agent_id)
-                    if wanted is not None and wanted not in projects:
-                        authorized = False
+                    if wanted is not None:
+                        wanted = s.resolve_coordinator_project(agent_id, wanted)
+                        if wanted is None:
+                            authorized = False
+                    if not authorized:
                         task_rows, events = [], []
                         inst_rows, claim_rows = [], []
                         visible_agents = []
@@ -6795,18 +13539,67 @@ class MCPService:
                 presence = s.session_presence_map(agent_ids)
                 quotas = [s.quota_entry(aid, reports.get(aid), presence)
                           for aid in agent_ids]
+                if not authorized:
+                    turn_filter = []
+                elif "owner" in agent["scopes"]:
+                    turn_filter = None
+                else:
+                    turn_filter = set(visible_agents)
+                    turn_filter.add(agent_id)
+                    for task_row in task_rows:
+                        if task_row.get("assignee_id"):
+                            turn_filter.add(task_row["assignee_id"])
+                        if task_row.get("reviewer_id"):
+                            turn_filter.add(task_row["reviewer_id"])
+                    turn_filter = sorted(turn_filter)
+                turn_rows = s.device_turn_page(
+                    turn_filter, after=device_turns_after, limit=201)
+                turns_more = len(turn_rows) > 200
+                turn_rows = turn_rows[:200]
+                if not authorized:
+                    activity_rows = []
+                    activity_visible = None
+                elif "owner" in agent["scopes"]:
+                    activity_rows = s.list_agents()
+                    if wanted is None:
+                        activity_visible = None
+                    else:
+                        def activity_visible(task, project=wanted):
+                            return task.get("project_id") == project
+                else:
+                    scope_tasks = s.coordinator_visible_tasks(
+                        agent_id, wanted)
+                    scope_chans = s.coordinator_scope_channels(
+                        agent_id, scope_tasks, project_id=wanted)
+                    member_ids = {agent_id}
+                    for cid in scope_chans:
+                        member_ids.update(s.channel_member_ids(cid))
+                    for scope_task in scope_tasks:
+                        member_ids.add(scope_task["assignee_id"])
+                        if scope_task.get("reviewer_id"):
+                            member_ids.add(scope_task["reviewer_id"])
+                    activity_rows = [row for row in s.list_agents()
+                                     if row["id"] in member_ids]
+
+                    def activity_visible(task, caller=agent_id):
+                        return s.coordinator_task_visible(caller, task)
+                activity = s.supervision_activity_counts(
+                    activity_rows, task_visible=activity_visible)
                 result = {"authorized": authorized,
                           "tasks": [owner_view(t, s) for t in task_rows],
                           "events": events,
                           "next_after_seq": raw_last_seq,
                           "instances": inst_rows, "claims": claim_rows,
-                          "quotas": quotas}
+                          "quotas": quotas,
+                          "device_turns": turn_rows,
+                          "activity": activity}
                 _bound_snapshot(result, after_seq=after_seq,
                                 task_offset=task_offset,
                                 tasks_more=tasks_more,
                                 inst_more=inst_more,
                                 claim_more=claim_more,
-                                quotas_more=quotas_more)
+                                quotas_more=quotas_more,
+                                device_turns_more=turns_more)
                 return result
         if name == "cancel_task":
             result = s.coordinator_cancel_task(
@@ -6872,6 +13665,10 @@ class MCPService:
                 def task_visible(task, caller=agent_id):
                     return s.coordinator_task_visible(caller, task)
             return s.supervision_cards(visible, task_visible=task_visible)
+        if name in _GITHUB_TOOL_NAMES:
+            return _github_dispatch(agent_id, name, a, store=s, agent=agent)
+        if name in _MEMORY_TOOL_NAMES:
+            return _memory_dispatch(s, agent, name, a)
         raise V5Error("未知工具")
 
     def dispatch_awm(self, command_identity):
@@ -6901,17 +13698,21 @@ class MCPService:
                 "error": {"code": code, "message": message}}
 
     def _tool_result(self, req_id, result, is_error=False, http_status=200,
-                     bound=True):
+                     bound=True, tool_name=None):
+        cap = _result_budget_for_tool(tool_name) if bound else None
         if isinstance(result, str):
-            text = _encoded_prefix(result, MAX_RESULT_CHARS) \
-                if bound else result
+            text = _encoded_prefix(result, cap) if bound else result
         elif bound:
-            text = bounded_json(result)
+            text = bounded_json(result, limit=cap)
         else:
             text = json.dumps(result, ensure_ascii=False)
-        body = {"jsonrpc": "2.0", "id": req_id,
-                "result": {"content": [{"type": "text", "text": text}],
-                           "isError": bool(is_error)}}
+        tool_result = {"content": [{"type": "text", "text": text}],
+                       "isError": bool(is_error)}
+        if not is_error:
+            native = structured_output(result)
+            if native is not None:
+                tool_result["structuredContent"] = native
+        body = {"jsonrpc": "2.0", "id": req_id, "result": tool_result}
         body["_http_status"] = http_status
         return body
 
@@ -6928,8 +13729,47 @@ class MCPService:
 MIN_RESULT_CAP = 192  # >= the largest minimal stub form (159) + headroom
 
 
+def _env_positive_int(name, default):
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        val = int(str(raw).strip())
+    except ValueError:
+        return default
+    return val if val >= 1 else default
+
+
+def _result_hard_cap():
+    return max(
+        MIN_RESULT_CAP,
+        _env_positive_int(
+            "V5_RESULT_BUDGET_HARD_CAP_CHARS", RESULT_BUDGET_HARD_CAP_CHARS))
+
+
+def _result_budget_for_tool(tool_name=None):
+    hard_cap = _result_hard_cap()
+    if tool_name in _READ_FILE_RESULT_TOOLS:
+        budget = _env_positive_int(
+            "V5_RESULT_BUDGET_READ_FILE_CHARS", RESULT_BUDGET_READ_FILE_CHARS)
+    elif tool_name in _DIFF_RESULT_TOOLS:
+        budget = _env_positive_int(
+            "V5_RESULT_BUDGET_DIFF_CHARS", RESULT_BUDGET_DIFF_CHARS)
+    else:
+        budget = _env_positive_int(
+            "V5_RESULT_BUDGET_DEFAULT_CHARS", RESULT_BUDGET_DEFAULT_CHARS)
+    return min(max(budget, MIN_RESULT_CAP), hard_cap)
+
+
 def _result_cap(limit, structured=False):
-    cap = MAX_RESULT_CHARS if limit is None else limit
+    hard_cap = _result_hard_cap()
+    if limit is None:
+        cap = min(
+            _env_positive_int(
+                "V5_RESULT_BUDGET_DEFAULT_CHARS", MAX_RESULT_CHARS),
+            hard_cap)
+    else:
+        cap = limit
     if isinstance(cap, bool) or not isinstance(cap, int) or cap < 1:
         raise ValueError("result cap must be a positive int")
     if structured and cap < MIN_RESULT_CAP:
@@ -6939,7 +13779,7 @@ def _result_cap(limit, structured=False):
         # 1/2/32/128 returning 148 chars).
         raise ValueError(
             f"result cap below the minimum {MIN_RESULT_CAP}")
-    return min(cap, MAX_RESULT_CHARS)
+    return min(cap, hard_cap)
 
 
 def truncate_result_text(text, limit=None):
@@ -7293,10 +14133,11 @@ def _coordinator_scope_union(s, agent_id, project_id):
     project yields empty sets, which the readers turn into 404 -
     the same non-leak semantics as get_task_field."""
     if project_id is not None:
-        if project_id not in s.coordinator_projects(agent_id):
+        resolved = s.resolve_coordinator_project(agent_id, project_id)
+        if resolved is None:
             return set(), set()
         chan_ids, member_ids = s.coordinator_scope_members(
-            agent_id, project_id)
+            agent_id, resolved)
         return set(chan_ids), set(member_ids)
     chans, members = set(), set()
     for p in s.coordinator_projects(agent_id):
@@ -7307,7 +14148,8 @@ def _coordinator_scope_union(s, agent_id, project_id):
 
 
 def _bound_snapshot(result, *, after_seq, task_offset, tasks_more,
-                    inst_more, claim_more, quotas_more):
+                    inst_more, claim_more, quotas_more,
+                    device_turns_more=False):
     """Bound one supervision_snapshot result in place (2cdb4ea2 r2).
 
     The endpoint's own contract, replacing the old blanket exemption
@@ -7325,6 +14167,8 @@ def _bound_snapshot(result, *, after_seq, task_offset, tasks_more,
     stubbed_fields - the same vocabulary as _bound_dict.
     """
     cols = ("tasks", "events", "instances", "claims", "quotas")
+    if "device_turns" in result:
+        cols = cols + ("device_turns",)
     totals = {k: len(result[k]) for k in cols}
     stubbed = []
     for k in cols:
@@ -7371,6 +14215,12 @@ def _bound_snapshot(result, *, after_seq, task_offset, tasks_more,
         result["next_quotas_after"] = (
             qu[-1]["agent_id"]
             if qu and (quotas_more or len(qu) < totals["quotas"]) else None)
+        if "device_turns" in result:
+            dt = result["device_turns"]
+            result["next_device_turns_after"] = (
+                f'{dt[-1]["device_id"]} {dt[-1]["agent_id"]}'
+                if dt and (device_turns_more
+                           or len(dt) < totals["device_turns"]) else None)
         if trimmed:
             result["truncated"] = True
             result["truncated_fields"] = {
@@ -7458,6 +14308,76 @@ def bounded_json(value, limit=None):
     return text
 
 
+HAND_TURN_REPORT_PATH = "/api/open/v1/hand/turn-reports"
+
+# AGY Hand (feat/hand-turn-report-20261202) posts the design 2.4 batch
+# plus a few fields the approved ingest contract does not store: trigger,
+# a sibling device object, full 2.3 objects inside reports[], and
+# turn.paused. Drop only that known surplus here. apply() still rejects
+# any other unknown field, and the stored overlay stays unchanged.
+_AGY_BATCH_EXTRA = frozenset({"trigger", "device"})
+_AGY_ITEM_EXTRA = frozenset({
+    "schema_version", "report_id", "reported_at", "sequence", "device",
+})
+_AGY_TURN_EXTRA = frozenset({"paused"})
+
+
+def project_hand_turn_report(body):
+    """Map a Hand POST body onto the envelope device_turn_report.apply accepts.
+
+    A body that is already a design 2.3 or 2.4 envelope is returned as-is,
+    except turn.paused, which is an overlay and not an authoritative field.
+    """
+    if not isinstance(body, dict):
+        return body
+    if "reports" in body or "device_summary" in body:
+        summary = body.get("device_summary")
+        device = body.get("device")
+        if isinstance(summary, dict) and isinstance(device, dict) \
+                and "agent_runtime_version" not in summary \
+                and device.get("agent_runtime_version") is not None:
+            summary = dict(summary)
+            summary["agent_runtime_version"] = device.get("agent_runtime_version")
+        out = {key: value for key, value in body.items()
+               if key not in _AGY_BATCH_EXTRA}
+        if summary is not body.get("device_summary"):
+            out["device_summary"] = summary
+        reports = out.get("reports")
+        if isinstance(reports, list):
+            out["reports"] = [_project_hand_item(item) for item in reports]
+        return out
+    return _strip_turn_paused(body)
+
+
+def _project_hand_item(item):
+    if not isinstance(item, dict):
+        return item
+    return _strip_turn_paused(
+        {key: value for key, value in item.items() if key not in _AGY_ITEM_EXTRA})
+
+
+def _strip_turn_paused(obj):
+    turn = obj.get("turn") if isinstance(obj, dict) else None
+    if not isinstance(turn, dict) or not any(key in turn for key in _AGY_TURN_EXTRA):
+        return obj
+    copied = dict(obj)
+    copied["turn"] = {key: value for key, value in turn.items()
+                      if key not in _AGY_TURN_EXTRA}
+    return copied
+
+
+def _hand_report_device_id(report):
+    if not isinstance(report, dict):
+        return None
+    summary = report.get("device_summary")
+    if isinstance(summary, dict) and isinstance(summary.get("device_id"), str):
+        return summary["device_id"].strip()
+    device = report.get("device")
+    if isinstance(device, dict) and isinstance(device.get("device_id"), str):
+        return device["device_id"].strip()
+    return None
+
+
 def _json_body(handler):
     try:
         length = int(handler.headers.get("Content-Length") or 0)
@@ -7488,6 +14408,9 @@ def make_handler(service, store, hub=None):
             pass  # metadata-only logging below; no request paths in logs
 
         def _send_json(self, status, obj, headers=()):
+            session_id = getattr(self, "_mcp_session_id", "")
+            if session_id and not any(name.lower() == "mcp-session-id" for name, _ in headers):
+                headers = tuple(headers) + (("Mcp-Session-Id", session_id),)
             body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -7862,8 +14785,21 @@ def make_handler(service, store, hub=None):
                 host = self.headers.get("Host") or os.environ.get("V5_PUBLIC_HOST", "localhost")
                 self._send_json(200, _a2a_card(host))
             elif path == "/api/open/v1/mcp/health":
-                self._send_json(200, {"ok": True, "server": SERVER_NAME,
-                                      "version": VERSION, "endpoint": "/api/open/v1/mcp"})
+                if service.ready:
+                    self._send_json(200, {"ok": True, "server": SERVER_NAME,
+                                          "version": VERSION, "endpoint": "/api/open/v1/mcp",
+                                          "ready": True})
+                else:
+                    # Anonymous endpoint: never expose the raw recovery
+                    # exception text (it may contain database paths,
+                    # SQL or environment details). The full traceback
+                    # is in the server log; the public value is a
+                    # stable, sanitized code. service.recovery_error
+                    # keeps the full text for authenticated diagnostics.
+                    self._send_json(503, {"ok": False, "server": SERVER_NAME,
+                                          "version": VERSION, "endpoint": "/api/open/v1/mcp",
+                                          "ready": False,
+                                          "recovery_error": "recovery_failed"})
             elif path == "/api/open/v1/channel/ws":
                 channel_id = parse_qs(parsed.query).get("channel_id", [None])[0]
                 if not channel_id:
@@ -7878,6 +14814,9 @@ def make_handler(service, store, hub=None):
                     self._send_json(400, {"ok": False, "error": "task_id_required"})
                     return
                 self._handle_task_ws(task_id)
+            elif path == supervision_stream.PATH:
+                # Read-only side path. Push failures stay in this handler.
+                supervision_stream.handle_get(self, service, store, parsed)
             elif path == "/":
                 self._send_text(200, f"{SERVER_NAME} {VERSION} — V5 platform endpoint\n"
                                      "MCP: POST /api/open/v1/mcp\n"
@@ -7888,7 +14827,11 @@ def make_handler(service, store, hub=None):
                                      "WS: GET /api/open/v1/seat "
                                      "(Bearer + Upgrade: websocket)\n"
                                      "WS: GET /api/open/v1/tasks/ws?task_id=... "
-                                     "(Bearer + Upgrade: websocket)\n")
+                                     "(Bearer + Upgrade: websocket)\n"
+                                     "SSE: GET /api/open/v1/supervision/events "
+                                     "(Bearer owner or coordinator)\n"
+                                     "Hand: POST /api/open/v1/hand/turn-reports "
+                                     "(Bearer device token)\n")
             else:
                 self._send_json(404, {"ok": False, "error": "not_found"})
 
@@ -8004,6 +14947,81 @@ def make_handler(service, store, hub=None):
                 raise V5Error(f"请求体超过 {MAX_BODY_BYTES} 字节", 413, "too_large")
             return self.rfile.read(length)
 
+        def _handle_hand_turn_report(self):
+            """POST /api/open/v1/hand/turn-reports.
+
+            Device-token auth, then the same apply path as
+            submit_device_turn_report. Error status, code, and message
+            stay on V5Error so the route and the tool reject the same way.
+            """
+            auth = self.headers.get("Authorization") or ""
+            token = auth[len("Bearer "):].strip() if auth.startswith("Bearer ") else ""
+            if not token:
+                self._send_json(401, {"ok": False, "error": "invalid_token",
+                                      "message": "需要先提供令牌"})
+                return
+            try:
+                agent = store.authenticate(token)
+            except V5Error as exc:
+                self._send_json(401, {"ok": False, "error": exc.code,
+                                      "message": exc.message})
+                return
+            wait = store.check_rate_limit(agent["id"])
+            if wait > 0:
+                self._send_json(429, {
+                    "ok": False, "error": "rate_limited",
+                    "message": f"调用太频繁，请 {wait} 秒后再试"})
+                return
+            try:
+                payload = _json_body(self)
+                if not isinstance(payload, dict):
+                    raise V5Error("请求体必须是 JSON 对象", 400, "bad_json")
+                report = project_hand_turn_report(payload)
+                header_device = (self.headers.get("X-Device-Id") or "").strip()
+                if header_device and _hand_report_device_id(report) != header_device:
+                    raise V5Error("X-Device-Id 与报告里的设备不一致", 403,
+                                  "device_not_owned")
+                idem = (self.headers.get("X-Idempotency-Key") or "").strip()
+                report_id = report.get("report_id") if isinstance(report, dict) else None
+                if idem and idem != report_id:
+                    raise V5Error("X-Idempotency-Key 与 report_id 不一致", 409,
+                                  "report_id_conflict")
+                result = store.submit_device_turn_report(agent["id"], report)
+            except V5Error as exc:
+                self._send_json(exc.http_status, {"ok": False, "error": exc.code,
+                                                  "message": exc.message})
+                return
+            self._send_json(200, result)
+
+        def _handle_pairing_redeem(self):
+            """POST /api/open/v1/pairing/redeem — unauthenticated by
+            design: the pairing code itself is the credential (one-time,
+            short-lived, stored only as a hash). On success the caller
+            receives the real Agent token exactly once."""
+            try:
+                payload = _json_body(self)
+            except V5Error:
+                self._send_json(400, {"ok": False, "error": "bad_request",
+                                      "message": "请求格式不对"})
+                return
+            code = payload.get("code") if isinstance(payload, dict) else None
+            if not isinstance(code, str) or not code.strip():
+                self._send_json(400, {"ok": False, "error": "bad_request",
+                                      "message": "请求格式不对"})
+                return
+            try:
+                result = store.redeem_pairing_code(code.strip())
+            except V5Error as exc:
+                self._send_json(exc.http_status,
+                                {"ok": False, "error": exc.code,
+                                 "message": exc.message})
+                return
+            self._send_json(200, {"ok": True, "token": result["token"],
+                                  "token_id": result["token_id"],
+                                  "agent_id": result["agent_id"],
+                                  "name": result["name"],
+                                  "hint": result["hint"]})
+
         def do_POST(self):
             path = urlparse(self.path).path
             if path.startswith(WEBHOOK_PATH_PREFIX) and "/" not in path[len(WEBHOOK_PATH_PREFIX):]:
@@ -8011,8 +15029,14 @@ def make_handler(service, store, hub=None):
                 return
             if oauth.post(self, path):
                 return
+            if path == "/api/open/v1/pairing/redeem":
+                self._handle_pairing_redeem()
+                return
             if path == "/api/open/v1/awm/simulated-round":
                 self._handle_awm_sim()
+                return
+            if path == HAND_TURN_REPORT_PATH:
+                self._handle_hand_turn_report()
                 return
             if path not in ("/api/open/v1/mcp", "/api/open/v1/a2a"):
                 self._send_json(404, {"ok": False, "error": "not_found"})
@@ -8026,6 +15050,9 @@ def make_handler(service, store, hub=None):
                                                             "message": exc.message}})
                 return
             method = payload.get("method") if isinstance(payload, dict) else None
+            self._mcp_session_id = (self.headers.get("Mcp-Session-Id") or "").strip()
+            if method == "initialize" and not self._mcp_session_id:
+                self._mcp_session_id = uuid.uuid4().hex
             agent = None
             if method not in ("initialize", "ping", "notifications/initialized"):
                 auth = self.headers.get("Authorization") or ""
@@ -8066,6 +15093,8 @@ def make_handler(service, store, hub=None):
             if response is None:  # notification
                 body = b""
                 self.send_response(202)
+                if self._mcp_session_id:
+                    self.send_header("Mcp-Session-Id", self._mcp_session_id)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 self.wfile.write(body)
@@ -8077,6 +15106,101 @@ def make_handler(service, store, hub=None):
             self._send_json(status, response)
 
     return Handler
+
+# --- LAN discovery (task 74c00bc7 r2) ---------------------------------------
+# The App finds platforms on the same Wi-Fi without the user typing an
+# address: it broadcasts a probe on UDP 48765 and every platform on the
+# LAN answers with its name and base URL. The probe and the answer carry
+# no secret: connecting still needs a one-time pairing code redeemed at
+# /api/open/v1/pairing/redeem. Pure stdlib (socket), no new dependency.
+DISCOVERY_PORT = 48765
+DISCOVERY_PROBE = b"WHEREVERCODE-DISCOVER/1"
+DISCOVERY_TYPE = "wherevercode-platform"
+
+
+def build_discovery_announcement(base_url, name=SERVER_NAME):
+    """Announcement payload for one platform. `requires_pairing` is True:
+    discovery only finds the address; the pairing code still authenticates."""
+    return {"type": DISCOVERY_TYPE, "version": 1, "name": name,
+            "base_url": base_url, "requires_pairing": True}
+
+
+def is_discovery_probe(data):
+    return isinstance(data, (bytes, bytearray)) and bytes(data) == DISCOVERY_PROBE
+
+
+class DiscoveryResponder:
+    """UDP responder for LAN discovery. Binds 0.0.0.0:<port> and answers
+    every probe with this platform's announcement. Runs in a daemon
+    thread started from main(); start()/stop() are safe to call twice."""
+
+    def __init__(self, host="0.0.0.0", port=DISCOVERY_PORT, http_port=8765,
+                 name=SERVER_NAME):
+        self.host = host
+        self.port = port
+        self.http_port = http_port
+        self.name = name
+        self._sock = None
+        self._thread = None
+        self._stopped = threading.Event()
+
+    def start(self):
+        if self._thread is not None:
+            return
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((self.host, self.port))
+        sock.settimeout(0.5)
+        self._sock = sock
+        self.port = sock.getsockname()[1]
+        self._thread = threading.Thread(target=self._serve, daemon=True,
+                                        name="lan-discovery")
+        self._thread.start()
+
+    def stop(self):
+        self._stopped.set()
+        sock, self._sock = self._sock, None
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+        thread, self._thread = self._thread, None
+        if thread is not None:
+            thread.join(timeout=2)
+
+    def _facing_ip(self, peer):
+        """The LAN IP the requester should use to reach us: the address
+        of the interface that would carry a packet back to the peer."""
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            probe.connect(peer)
+            return probe.getsockname()[0]
+        except OSError:
+            return "127.0.0.1"
+        finally:
+            probe.close()
+
+    def announcement_for(self, peer):
+        ip = self._facing_ip(peer)
+        return build_discovery_announcement(
+            "http://%s:%d" % (ip, self.http_port), self.name)
+
+    def _serve(self):
+        while not self._stopped.is_set():
+            try:
+                data, peer = self._sock.recvfrom(1024)
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            if not is_discovery_probe(data):
+                continue
+            try:
+                payload = json.dumps(self.announcement_for(peer)).encode("utf-8")
+                self._sock.sendto(payload, peer)
+            except OSError:
+                continue
 
 
 def main():
@@ -8133,9 +15257,33 @@ def main():
 
     adapter = PersistentPlatformAdapter(
         awm_dir, store, ticket_path, push_sender=_awm_push)
-    service = MCPService(store, hub, adapter=adapter)
+    from wake_assembly import build_wake_outbox, start_resident_pump
+
+    outbox = build_wake_outbox(store)
+    service = MCPService(store, hub, adapter=adapter, wake_outbox=outbox)
+    driver = None
+    try:
+        driver = start_resident_pump(outbox)
+    except Exception:
+        _log.exception("wake pump driver failed to start; serving without it")
+    # r4 (ChatGPT review): drain leftover claim-resolution intents once
+    # at startup, so intents orphaned by a previous crash are delivered
+    # without waiting for the next claim or pump round.
+    if outbox is not None:
+        try:
+            outbox.deliver_claim_resolutions()
+        except Exception:
+            _log.exception("startup claim-resolution drain failed")
     server = ThreadingHTTPServer((args.host, args.port), make_handler(service, store, hub))
     server.daemon_threads = True
+    discovery = None
+    if os.environ.get("V5_DISCOVERY_OFF") != "1":
+        try:
+            discovery = DiscoveryResponder(http_port=args.port)
+            discovery.start()
+            _log.info("lan discovery responder on UDP %d", discovery.port)
+        except Exception:
+            _log.exception("lan discovery responder failed to start; serving without it")
     try:
         if not args.no_tls:
             import ssl
@@ -8153,6 +15301,13 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        if driver is not None:
+            try:
+                driver.stop()
+            except Exception:
+                _log.exception("wake pump driver stop failed")
+        if discovery is not None:
+            discovery.stop()
         adapter.close()
         store.close()
 

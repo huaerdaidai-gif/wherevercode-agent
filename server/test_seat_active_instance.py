@@ -7,8 +7,8 @@ presence write does not fail the authenticated call.
 """
 import unittest
 
-import v5_platform as vp
-from test_v5_platform import ServerMixin
+import platform as vp
+from test_platform import ServerMixin
 
 
 class TestSeatActiveInstance(ServerMixin, unittest.TestCase):

@@ -7,7 +7,7 @@
   <key>ProgramArguments</key>
   <array>
     <string>/usr/local/bin/python3</string>
-    <string>/opt/wherevercode-v5/server/v5/src/v5_platform.py</string>
+    <string>/opt/wherevercode-v5/server/v5/src/platform.py</string>
   </array>
   <key>WorkingDirectory</key>
   <string>/opt/wherevercode-v5/server/v5</string>

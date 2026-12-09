@@ -1,7 +1,7 @@
 # Tests for the read-only get_work_context composite MCP tool.
 import unittest
 
-import v5_platform as vp
+import platform as vp
 from test_mcp_composite_tools import CompositeToolsBase
 
 TASK_KEYS = {

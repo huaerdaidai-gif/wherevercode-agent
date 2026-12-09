@@ -5,16 +5,16 @@
 # (coordinator-scope seats only, never the executor). Plus the
 # one-active-task-per-seat hard rule: a seat holding a claimed,
 # unfinished task is refused any further claim until it submits or
-# releases. Reuses the live-server harness from test_v5_platform.
+# releases. Reuses the live-server harness from test_platform.
 import json
 import sqlite3
 import threading
 import unittest
 import uuid
 
-import v5_platform
-from v5_platform import Store, V5Error
-from test_v5_platform import ServerMixin
+import platform
+from platform import Store, V5Error
+from test_platform import ServerMixin
 
 SHA_A = "a" * 40
 

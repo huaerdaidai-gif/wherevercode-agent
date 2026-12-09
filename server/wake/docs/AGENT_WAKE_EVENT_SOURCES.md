@@ -1,6 +1,6 @@
 # 出站事件源核对（05c8bfa0，2026-11-30）
 
-核对范围是当前分支上的源码，只读。没有改 `v5_platform.py`，没有把引擎接进平台进程，没有发请求。
+核对范围是当前分支上的源码，只读。没有改 `platform.py`，没有把引擎接进平台进程，没有发请求。
 
 ## 出站可以来自哪里
 
@@ -16,7 +16,7 @@
 
 ## 明确不是出站
 
-`v5_platform.py` 的 `post_webhook_message`（约 2583 行）和 `_handle_channel_webhook`（约 5289 行）只验签并写频道消息。注释写明不触发 Agent。`channel_webhooks` 表是入站发帖，密钥是入站 HMAC。
+`platform.py` 的 `post_webhook_message`（约 2583 行）和 `_handle_channel_webhook`（约 5289 行）只验签并写频道消息。注释写明不触发 Agent。`channel_webhooks` 表是入站发帖，密钥是入站 HMAC。
 
 同一文件里搜不到 `agent_wake`、`ingest_task`、`on_task_committed`、`on_manus_`。`Store.create_task` 只落任务，不会自己叫醒谁。
 

@@ -15,7 +15,7 @@ import threading
 import time
 import unittest
 
-from v5_platform import Store
+from platform import Store
 
 # Load window / throughput floor. GitHub Actions shared runners are
 # much slower than a local machine under 18-thread contention, and

@@ -4,7 +4,7 @@ import json
 import unittest
 
 import supervision_stream
-from test_v5_platform import ServerMixin
+from test_platform import ServerMixin
 
 
 FULL_PROJECT = "ab6379bfa1574c70bc8989cdd70dfcce"

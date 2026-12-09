@@ -8,8 +8,8 @@ import json
 import time
 import unittest
 
-import v5_platform as vp
-from test_v5_platform import ServerMixin
+import platform as vp
+from test_platform import ServerMixin
 
 NOW = 1_700_000_000.0
 CARD_KEYS = {

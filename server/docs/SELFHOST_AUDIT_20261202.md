@@ -16,7 +16,7 @@
 ## 结论
 
 1. 生产目录不是 git 检出。其中属于 `main` 的 82 个文件与 `69b70322` 逐字节一致，0 个不一致。另有 15 个 git 文件（README、契约、runbook、`.gitignore`）没有放进生产目录。
-2. 运行中的 `v5-platform.service` 用系统 Python 3.12.3 直接跑 `v5_platform.py`。进程会加载的代码没有第三方 Python 包。
+2. 运行中的 `v5-platform.service` 用系统 Python 3.12.3 直接跑 `platform.py`。进程会加载的代码没有第三方 Python 包。
 3. 唤醒引擎不在 `main`。生产盘 `wake/` 里 6 个源码文件与私有仓分支 `task/e5823b605b7c4d84952f3293c086d693` 的 `8c37b92841cdd973c55df49234deaa8aa61fc975` 逐字节一致。`main` 上 `test_mcp_wake_real.py` 钉死的引擎哈希对不上这块生产文件。
 4. 源码里没有可用的真实令牌字面量。公开前必须清掉的是公网地址、生产域名、生产绝对路径和机主称呼。源码与部署单元里都没有 tailnet 地址（无 `100.64.0.0/10`，无 `*.ts.net`）。
 5. 没有 `LICENSE`，没有 vendored 第三方树。空库没有独立迁移目录：打开 `Store` 或 `AgentWakeEngine` 时当场建表并做列补齐。
@@ -32,15 +32,15 @@
 
 ### 1.1 进程会加载（进包，运行时）
 
-`v5_platform.py` 的 `main()` 会构造 `Store`、`SeatRegistry`、`PersistentPlatformAdapter`。
+`platform.py` 的 `main()` 会构造 `Store`、`SeatRegistry`、`PersistentPlatformAdapter`。
 `WebhookWakeOutbox` 被 import，但 `main()` 不实例化它。
 
 | 路径 | 归类 | 说明 |
 |---|---|---|
-| `v5_platform.py` | 进包 | HTTP/MCP/频道/任务/SQLite 入口。版本常量 `1.3.0` |
-| `v5_oauth.py` | 进包 | 自带 OAuth 2.1 授权码桥 |
-| `v5_seats.py` | 进包 | App 席位与派发 outbox |
-| `v5adm.py` | 进包 | 本机管理命令（发令牌、列任务）。不是常驻进程 |
+| `platform.py` | 进包 | HTTP/MCP/频道/任务/SQLite 入口。版本常量 `1.3.0` |
+| `oauth.py` | 进包 | 自带 OAuth 2.1 授权码桥 |
+| `seats.py` | 进包 | App 席位与派发 outbox |
+| `admin.py` | 进包 | 本机管理命令（发令牌、列任务）。不是常驻进程 |
 | `p4_dispatch.py` | 进包 | AWM 派发票据的持久化包装 |
 | `awm/__init__.py` | 进包 | 包初始化。`from awm...` 会加载 |
 | `awm/webhook_wake_outbox.py` | 进包 | 被 import。现行 `main()` 不建表、不投递 |
@@ -103,7 +103,7 @@
 `test_review_discovery.py`、`test_seat_active_instance.py`、
 `test_snapshot_bounds.py`、`test_snapshot_combination_bounds.py`、
 `test_sqlite_concurrency.py`、`test_state_transitions.py`、
-`test_supervision_card.py`、`test_v5_platform.py`、`test_verdict_txn_rollback.py`、
+`test_supervision_card.py`、`test_platform.py`、`test_verdict_txn_rollback.py`、
 `test_webhook_wake_autofeed.py`、`test_wo03.py`、`pagination_walk_evidence.py`。
 
 ### 1.4 文档、契约、运维
@@ -128,7 +128,7 @@
 
 ### 1.5 唤醒引擎（不在 main）
 
-现行 `v5_platform.py` 不 import `wake/`。`v5-platform.service` 也不启动它。
+现行 `platform.py` 不 import `wake/`。`v5-platform.service` 也不启动它。
 生产盘上的源码（不含库文件和 `__pycache__`）如下。
 
 | 生产相对路径 | 归类 | 说明 |
@@ -151,7 +151,7 @@
 不是生产盘上的文件。把生产 `wake/` 直接塞进包，这条测试会对不上。
 
 `8c37b92` 上还有生产盘没有的文件：`wake_producer.py`、`wake_wire.py`、
-`v5_task_wake_runtime.py`、`wake_adapters/mock_http.py`、
+`task_wake_runtime.py`、`wake_adapters/mock_http.py`、
 `wake_adapters/mock_poll.py`、`wake_adapters/v5_manus_bridge.py`，
 以及 `test_agent_wake.py`、`test_wake_*.py`、`docs/AGENT_WAKE*.md`。
 它们不在本次部署树里，归类随引擎一起待定，不要从旧分支默默抄进公开包。
@@ -169,7 +169,7 @@
 - `certs/cert.pem`、`certs/key.pem`（私钥在 `key.pem`）
 - `backups/` 整树（含旧源码、旧库、回滚说明）
 - `.deploy-f4bd1c0/`（更早的三文件快照）
-- 顶层 `v5_platform.py.bak-*`（11 个）、`v5_oauth.py.bak-20261121`
+- 顶层 `platform.py.bak-*`（11 个）、`oauth.py.bak-20261121`
 - 全部 `__pycache__/`
 
 这些树里重复出现第 4 节的同类硬编码，也含生产数据。处理办法是整树不打包，而不是逐份打码后放进公开仓。
@@ -223,8 +223,8 @@
 
 | 名称 | 位置 | 用途 | 敏感 |
 |---|---|---|---|
-| `V5_LEASE_SECONDS` | `v5_platform.py:8098` | 认领租约秒数。CLI `--lease-seconds` 优先，否则用它，否则常量 `7200` | 否 |
-| `V5_DB` | `v5adm.py:157` | `v5adm.py --db` 的默认值。服务进程不读它，服务进程用 `--db` | 否（值是路径） |
+| `V5_LEASE_SECONDS` | `platform.py:8098` | 认领租约秒数。CLI `--lease-seconds` 优先，否则用它，否则常量 `7200` | 否 |
+| `V5_DB` | `admin.py:157` | `admin.py --db` 的默认值。服务进程不读它，服务进程用 `--db` | 否（值是路径） |
 | `V5_MCP_TOKEN` | `awm/mcp_run.py:34`、`awm/mcp_loop.py:29` | 监督循环的 Bearer。缺失则 CLI 直接失败。服务进程不读 | 是 |
 | `WC_WAKE_SOURCE` | `test_mcp_wake_real.py:9,12,35`；`test_owner_wake_chain.py:35,84` | 仅测试。指向钉死的引擎文件。未设置则跳过 | 否（值是路径） |
 
@@ -234,7 +234,7 @@
 
 ### 3.2 命令行
 
-服务进程（`v5_platform.py`）：
+服务进程（`platform.py`）：
 
 | 旗标 | 默认 | 用途 | 敏感 |
 |---|---|---|---|
@@ -246,7 +246,7 @@
 | `--no-tls` | 关 | 明文 HTTP。注释写明只给本机测试 | 否 |
 | `--lease-seconds` | 空 | 覆盖租约 | 否 |
 
-`v5adm.py` 只有 `--db`（环境变量 `V5_DB`，否则 `[prod]/data/v5.db`）。
+`admin.py` 只有 `--db`（环境变量 `V5_DB`，否则 `[prod]/data/v5.db`）。
 子命令会在终端打印一次明文令牌，代码路径不把令牌写入仓库。
 
 `awm/mcp_run.py`：`--project`、`--state-dir`、`--endpoint`，另加环境变量 `V5_MCP_TOKEN`。
@@ -257,16 +257,16 @@
 
 | 名称 | 位置 | 用途 | 敏感 |
 |---|---|---|---|
-| `MCP_RESOURCE` | `v5_oauth.py:22` | OAuth 资源标识 | 否。值是生产 URL |
-| `OAUTH_ISSUER` | `v5_oauth.py:23` | 发行者 | 否。值是生产源 |
-| `RESOURCE_METADATA` | `v5_oauth.py:24` | 由发行者拼接 | 否 |
-| `ACCESS_TOKEN_SECONDS` | `v5_oauth.py:25` | 3600 | 否 |
-| `REFRESH_TOKEN_SECONDS` | `v5_oauth.py:26` | 30 天 | 否 |
-| `AUTH_CODE_SECONDS` / `AUTH_FORM_SECONDS` | `v5_oauth.py:27-28` | 300 | 否 |
-| `LEASE_SECONDS` | `v5_platform.py:104` | 7200 | 否 |
-| `CLAIM_*` / `PRESENCE_*` / `SUPERVISION_*` / `RATE_PER_MINUTE` | `v5_platform.py:105-117` | 席位与监督时限、每分钟 60 次 | 否 |
-| `V5_CHANNEL_NAME` | `v5_platform.py:129` | 种子频道名 `V5` | 否 |
-| A2A 回退主机 | `v5_platform.py:4808`、`7862` | 请求没有 Host 时用 `[public-ip]` | 否。值是生产地址 |
+| `MCP_RESOURCE` | `oauth.py:22` | OAuth 资源标识 | 否。值是生产 URL |
+| `OAUTH_ISSUER` | `oauth.py:23` | 发行者 | 否。值是生产源 |
+| `RESOURCE_METADATA` | `oauth.py:24` | 由发行者拼接 | 否 |
+| `ACCESS_TOKEN_SECONDS` | `oauth.py:25` | 3600 | 否 |
+| `REFRESH_TOKEN_SECONDS` | `oauth.py:26` | 30 天 | 否 |
+| `AUTH_CODE_SECONDS` / `AUTH_FORM_SECONDS` | `oauth.py:27-28` | 300 | 否 |
+| `LEASE_SECONDS` | `platform.py:104` | 7200 | 否 |
+| `CLAIM_*` / `PRESENCE_*` / `SUPERVISION_*` / `RATE_PER_MINUTE` | `platform.py:105-117` | 席位与监督时限、每分钟 60 次 | 否 |
+| `V5_CHANNEL_NAME` | `platform.py:129` | 种子频道名 `V5` | 否 |
+| A2A 回退主机 | `platform.py:4808`、`7862` | 请求没有 Host 时用 `[public-ip]` | 否。值是生产地址 |
 | `SCHEMA` | `wake/agent_wake.py:48` | 唤醒库版本 3。仅当采纳该引擎 | 否 |
 
 ### 3.4 `.env.example` 应含键名
@@ -296,7 +296,7 @@ WC_WAKE_SOURCE
 扫描范围：`main` 全部文本，加生产盘 `wake/` 的源码与示例 JSON。
 没有打开 `certs/key.pem`、`wake/secret.txt`、任何数据库的行。
 令牌样式（`v5_` 前缀加长随机串、`ghp_`、`sk-` 等）在源码里没有命中真实令牌。
-`v5_platform` 这个模块名会被粗扫误认，已剔除。
+`platform` 这个模块名会被粗扫误认，已剔除。
 
 产品名与席位名（WhereverCode、Grok、Muse、Claude、Codex、Manus、ChatGPT）
 不当作真人姓名。唯一记下的真人称呼是 `[owner]`。
@@ -305,23 +305,23 @@ WC_WAKE_SOURCE
 
 | 位置 | 类别 | 处理办法 |
 |---|---|---|
-| `v5_platform.py:4` | 公网地址 `[public-ip]` | 删掉文件头里的现网地址与主机角色 |
-| `v5_platform.py:6` | 生产域名（旧平台主机名，无 scheme） | 改成「旧平台」这类说法，不写主机名 |
-| `v5_platform.py:19` | 真人名 `[owner]` | 改成 owner / 机主 |
-| `v5_platform.py:21` | 真人名 `[owner]` | 同上 |
-| `v5_platform.py:60` | 公网地址 `[public-ip]`（写在 SAN 说明里） | 改成「部署时自备证书」，不写 SAN 的现网值 |
-| `v5_platform.py:69` | 生产绝对路径 `[prod]/data/v5.db` | 用法示例改成相对路径或环境变量 |
-| `v5_platform.py:70` | 生产绝对路径 `[prod]/certs/cert.pem` | 同上 |
-| `v5_platform.py:71` | 生产绝对路径 `[prod]/certs/key.pem` | 同上 |
-| `v5_platform.py:4808` | 公网地址回退 `[public-ip]` | 无 Host 时失败或读 `V5_PUBLIC_HOST`，不要回退到现网地址 |
-| `v5_platform.py:7862` | 公网地址回退 `[public-ip]` | 同上 |
-| `v5_platform.py:8088` | 生产绝对路径，`--db` 默认值 | 默认改成相对 `data/v5.db`，或必填 |
-| `v5_platform.py:8089` | 生产绝对路径，`--cert` 默认值 | 去掉生产默认值 |
-| `v5_platform.py:8090` | 生产绝对路径，`--key` 默认值 | 去掉生产默认值 |
-| `v5_oauth.py:22` | 生产 URL `[prod-mcp]` | 改读 `MCP_RESOURCE` |
-| `v5_oauth.py:23` | 生产 URL `[prod-origin]` | 改读 `OAUTH_ISSUER` |
-| `v5adm.py:22` | 真人名 `[owner]` | 改成凭证保管者，不写人名 |
-| `v5adm.py:37` | 生产绝对路径 | `DEFAULT_DB` 改成相对路径 |
+| `platform.py:4` | 公网地址 `[public-ip]` | 删掉文件头里的现网地址与主机角色 |
+| `platform.py:6` | 生产域名（旧平台主机名，无 scheme） | 改成「旧平台」这类说法，不写主机名 |
+| `platform.py:19` | 真人名 `[owner]` | 改成 owner / 机主 |
+| `platform.py:21` | 真人名 `[owner]` | 同上 |
+| `platform.py:60` | 公网地址 `[public-ip]`（写在 SAN 说明里） | 改成「部署时自备证书」，不写 SAN 的现网值 |
+| `platform.py:69` | 生产绝对路径 `[prod]/data/v5.db` | 用法示例改成相对路径或环境变量 |
+| `platform.py:70` | 生产绝对路径 `[prod]/certs/cert.pem` | 同上 |
+| `platform.py:71` | 生产绝对路径 `[prod]/certs/key.pem` | 同上 |
+| `platform.py:4808` | 公网地址回退 `[public-ip]` | 无 Host 时失败或读 `V5_PUBLIC_HOST`，不要回退到现网地址 |
+| `platform.py:7862` | 公网地址回退 `[public-ip]` | 同上 |
+| `platform.py:8088` | 生产绝对路径，`--db` 默认值 | 默认改成相对 `data/v5.db`，或必填 |
+| `platform.py:8089` | 生产绝对路径，`--cert` 默认值 | 去掉生产默认值 |
+| `platform.py:8090` | 生产绝对路径，`--key` 默认值 | 去掉生产默认值 |
+| `oauth.py:22` | 生产 URL `[prod-mcp]` | 改读 `MCP_RESOURCE` |
+| `oauth.py:23` | 生产 URL `[prod-origin]` | 改读 `OAUTH_ISSUER` |
+| `admin.py:22` | 真人名 `[owner]` | 改成凭证保管者，不写人名 |
+| `admin.py:37` | 生产绝对路径 | `DEFAULT_DB` 改成相对路径 |
 | `awm/platform_adapter.py:41` | 真人名 `[owner]` | 决策注释只留日期 |
 | `README.md:13` | 生产绝对路径 | 改成「部署目录由安装者选择」 |
 | `README.md:158` | 生产绝对路径 `.../wake/` | 引擎位置改成包内相对路径，或删掉现网句子 |
@@ -353,7 +353,7 @@ WC_WAKE_SOURCE
 |---|---|---|
 | `v5-platform.service` 的 `ExecStart`（单元文件第 8 行） | 内网地址 `[rfc1918-bind]`（`ens17`，不是 tailscale）加三条 `[prod]` 路径 | 不要把这个单元原样放进公开包。绑定地址、库、证书都改成安装参数 |
 | `[prod]/certs/key.pem` | 私钥文件 | 排除。本次未读取内容 |
-| `[prod]/certs/cert.pem` | 生产自签证书 | 排除。现网 SAN 说明见 `v5_platform.py:60` |
+| `[prod]/certs/cert.pem` | 生产自签证书 | 排除。现网 SAN 说明见 `platform.py:60` |
 | `[prod]/wake/secret.txt` | 口令文件，0600，64 字节 | 排除。本次未打开 |
 | `[prod]/data/*.db` 与 `wake/wake.db` | 生产数据库 | 排除。只读看了表结构 |
 | `backups/`、`*.bak-*`、`.deploy-f4bd1c0/` | 历史源码与旧库，含同类硬编码 | 整树排除 |
@@ -371,7 +371,7 @@ tailnet 地址。绑定地址在普通网卡 `ens17` 上，归类为内网生产
 ## 5. 分发条件
 
 - 仓库根目录没有 `LICENSE`、`NOTICE`、`SPDX`。抽查运行时文件头，没有第三方版权块，也没有「copied from」的 vendored 树。
-- `v5_platform.py` 文件头写明协议形状是学来的，代码是重写的，不是复制旧平台。本次没有在树里看到旧平台源码。
+- `platform.py` 文件头写明协议形状是学来的，代码是重写的，不是复制旧平台。本次没有在树里看到旧平台源码。
 - A2A 只实现了发现卡和三个方法的形状，没有引入官方 A2A SDK。
 - OAuth 是本仓库自己的授权码桥，不是某个厂商 SDK。
 - 唤醒示例适配器只引用席位名和 `example.invalid`，不携带厂商 SDK。
@@ -392,7 +392,7 @@ tailnet 地址。绑定地址在普通网卡 `ens17` 上，归类为内网生产
 ### 6.1 `v5.db`
 
 空库只调用 `Store()`：26 张表。`user_version` 仍是 0。
-服务进程还会在 `MCPService` 里构造 `SeatRegistry`，执行 `v5_seats.py` 的
+服务进程还会在 `MCPService` 里构造 `SeatRegistry`，执行 `seats.py` 的
 `_SEAT_SCHEMA`，补上 `app_seat_mappings` 与 `app_seat_events`
 （`app_seat_dispatches` 在 `Store()` 里已经建了）。补完是 28 张表，与现网 `v5.db` 的表集合一致。
 
@@ -412,7 +412,7 @@ tailnet 地址。绑定地址在普通网卡 `ens17` 上，归类为内网生产
 `generation_nonce`，说明这段迁移在现网跑过。
 
 `webhook_wake_dispatches` 不在现网 `v5.db` 里。它只在 `WebhookWakeOutbox.__init__`
-里创建，而 `v5_platform.py` 的 `main()`（约 8121–8123 行）没有构造这个对象。
+里创建，而 `platform.py` 的 `main()`（约 8121–8123 行）没有构造这个对象。
 所以「把进程拉起来」不会初始化自动唤醒 outbox。
 
 种子数据：`Store._seed_channel()` 保证有一条名为 `V5` 的频道。空库因此不是完全空白，会有这一行。本次没有把生产频道 id 读出来。
@@ -433,7 +433,7 @@ tailnet 地址。绑定地址在普通网卡 `ens17` 上，归类为内网生产
 
 ### 6.3 `wake.db`
 
-不由 `v5_platform.py` 创建。`AgentWakeEngine(path)` 跑 `_SCHEMA` 再跑 `_migrate`。
+不由 `platform.py` 创建。`AgentWakeEngine(path)` 跑 `_SCHEMA` 再跑 `_migrate`。
 
 空库与现网表集合一致，共 7 张：`meta`、`agents`、`events`、`deliveries`、
 `receipts`、`audit`、`read_cursors`。
@@ -449,7 +449,7 @@ tailnet 地址。绑定地址在普通网卡 `ens17` 上，归类为内网生产
 ### 6.4 自托管时空库的实际路径
 
 1. 准备一个空目录，不要拷贝 `[prod]/data` 或 `wake.db`。
-2. 运行 `v5_platform.py --db <空路径> --no-tls`（以及安装者自己的证书旗标）。`Store` 加 `SeatRegistry` 得到与现网同集合的 28 张表，并种子化频道 `V5`。适配器同时建好三个 AWM 库。
+2. 运行 `platform.py --db <空路径> --no-tls`（以及安装者自己的证书旗标）。`Store` 加 `SeatRegistry` 得到与现网同集合的 28 张表，并种子化频道 `V5`。适配器同时建好三个 AWM 库。
 3. `webhook_wake_dispatches` 仍不会出现，除非以后的组装代码构造 `WebhookWakeOutbox`。
 4. 若采纳唤醒引擎：对一个新路径构造 `AgentWakeEngine`。不要拷贝现网 `wake.db` 或 `secret.txt`。新库 schema 为 3。
 5. 没有单独的「迁移命令」。旧库靠同一次打开里的 `ALTER` 补列。降级或跳级（唤醒库 `schema` 既不是 1–3 的升级路径、也不等于 3）会在引擎里失败；平台库没有版本号可拒绝过新的库。

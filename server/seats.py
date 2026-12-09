@@ -8,7 +8,6 @@ be committed together.  Connections themselves remain process-local.
 import json
 import threading
 import time
-import uuid
 
 
 class SeatError(Exception):
@@ -456,6 +455,7 @@ class SeatRegistry:
                 self.store._event(task_id, agent_id, kind, event_text)
                 writeback = self._writeback_text(task, task_id, kind, label, detail)
                 agent = self.store.get_agent(agent_id) or {"name": agent_id}
+                import uuid
                 msg_id = uuid.uuid4().hex
                 self.store._conn.execute(
                     "INSERT INTO messages"

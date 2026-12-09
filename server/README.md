@@ -19,12 +19,12 @@ WhereverCode V5 平台服务端的生产源码（MCP over HTTPS：频道、任�
 
 | 文件 | sha256 |
 |---|---|
-| v5_platform.py | f13fa82e8ea0a0f3df5a5e39ffe6f3c469df23e1268f6873383a83bf7f8ab59a |
-| v5_oauth.py | 66efb72f10460cd0205731b403109b6438af70f89afa4910dae7199ae6dcc737 |
-| v5_seats.py | fc530bdb6c949fcf95a93c731710d1778205df7eb9da51c1cb7a736bcd0bebb6 |
-| v5adm.py | e5ecfc9b9418b75f7a03cef303e526600baa0c3dda5a0d9d7fe5587e7900dafb |
+| platform.py | f13fa82e8ea0a0f3df5a5e39ffe6f3c469df23e1268f6873383a83bf7f8ab59a |
+| oauth.py | 66efb72f10460cd0205731b403109b6438af70f89afa4910dae7199ae6dcc737 |
+| seats.py | fc530bdb6c949fcf95a93c731710d1778205df7eb9da51c1cb7a736bcd0bebb6 |
+| admin.py | e5ecfc9b9418b75f7a03cef303e526600baa0c3dda5a0d9d7fe5587e7900dafb |
 | p4_dispatch.py | fecb447afedfd5b6bf6aa45b38044f57f4732fea6aacca1400e9b4478b7db235 |
-| test_v5_platform.py | ce7cc70d8b616f548ebb301b64003b654a434bebe4aca4f42bab1514345e2cf9 |
+| test_platform.py | ce7cc70d8b616f548ebb301b64003b654a434bebe4aca4f42bab1514345e2cf9 |
 | test_no12.py | e32324f0e27d20a1f662b97d651d38da69e396a7315ab165d2c495f159797324 |
 | awm/__init__.py | 967a03fbe6e3e20bc498c2932dac113a0ad226ff64401bcd227b7714a9ef8e3b |
 | awm/keys.py | 314c1e39aaa84ea5ea2bacb5d74cd18f54edd36612bca0e519c1fdffbfac6da7 |
@@ -44,7 +44,7 @@ WhereverCode V5 平台服务端的生产源码（MCP over HTTPS：频道、任�
 
 关键词扫描（SECRET/TOKEN/PASSWORD/API_KEY/PRIVATE_KEY/BEARER）命中 9
 处；全部在不读取取值的前提下分类，再以脱敏上下文核验：8 处为代码
-引用（名称/逻辑），1 处（v5_platform.py L116）为令牌格式的正则定义。
+引用（名称/逻辑），1 处（platform.py L116）为令牌格式的正则定义。
 全模式扫描（IP、邮箱、长 hex/base64 样式字符串、绝对路径）仅发现：
 一个被误读为 hex 的数值常量、一个文档示例地址、argparse 默认值与
 文件头用法示例。**这些文件中不存在任何字面量的秘密、令牌、口令或
@@ -66,7 +66,7 @@ WhereverCode V5 平台服务端的生产源码（MCP over HTTPS：频道、任�
 ## 部署与回滚
 
 生产经 systemd `v5-platform.service` 运行：
-`python3 v5_platform.py --host <ip> --port 443 --db data/v5.db
+`python3 platform.py --host <ip> --port 443 --db data/v5.db
 --cert certs/cert.pem --key certs/key.pem`。
 
 备份（每次部署前，以及定时快照）：
@@ -127,7 +127,7 @@ P0 MCP 管理面实现（Muse 单写者，2026-11-30；规格：Manus 设计、�
 - 全套 72 项＝70 过＋基线 2 项过期失败（同签名，未动）。
 ## ChatGPT 第三轮静态审核五点处置（2026-11-30）
 
-1. outbox 吞异常：已删。app_seat_dispatches 建表收进 Store.__init__（与 v5_seats 同定义 IF NOT EXISTS），outbox 写入失败整体回滚；故障注入负例在 test_coordinator_round3（注入失败→任务 0 行、同 key 重试成功）。
+1. outbox 吞异常：已删。app_seat_dispatches 建表收进 Store.__init__（与 seats 同定义 IF NOT EXISTS），outbox 写入失败整体回滚；故障注入负例在 test_coordinator_round3（注入失败→任务 0 行、同 key 重试成功）。
 2. 撤权竞态：submit_work 与 apply_task_event 的授权检查＋状态写入已纳入同一 BEGIN IMMEDIATE 原子段（段内 commit 走深度感知 _commit），revoke_coordinator 本身亦入写事务且恢复原可选过滤语义；新增屏障竞态测试两项（提交/事件写入途中撤权必须等待、线性化后后续写入被拒）。另修复 R1 旧测试一处假阳性（claim 参数缺失导致的 TypeError 被误记为门禁拦截；现断言错误码 grant_revoked，且测试夹具补真实 coordinator 席位行）。
 3. 迁移 ACL 依据：已写入迁移注释与本节——join_policy 之前平台无频道 ACL、既有频道本就全开放，open 为零变更祖父条款，restricted 才会单方面收紧生产权限。**机主已于 2026-11-30 确认此口径：既有频道维持开放、新频道默认受限。**
 4. unittest.main() 已移至 test_coordinator_round3.py 文件末尾。
@@ -137,8 +137,8 @@ P0 MCP 管理面实现（Muse 单写者，2026-11-30；规格：Manus 设计、�
 ## 集成候选（feat/integration-sqlite-coordinator，未合 main、未部署）
 
 按主持人定的顺序合流：先 SQLite 线（e9b88f11），后 coordinator 线（7db50985）。合流差异与处置：
-- v5_platform.py（唯一实质重叠）：以 coordinator 线为底，重新贴入 _LockedConn/_LockedCursor（含 cursor() 适配器）；Store.__init__ 中连接包装先行，其后 coordinator 的 app_seat_dispatches 建表经包装连接执行（六个已加锁方法之内），顺序无冲突。
-- v5_seats.py、test_no12.py：取 coordinator 线版本（SQLite 线未改此二文件，与基线一致）。
+- platform.py（唯一实质重叠）：以 coordinator 线为底，重新贴入 _LockedConn/_LockedCursor（含 cursor() 适配器）；Store.__init__ 中连接包装先行，其后 coordinator 的 app_seat_dispatches 建表经包装连接执行（六个已加锁方法之内），顺序无冲突。
+- seats.py、test_no12.py：取 coordinator 线版本（SQLite 线未改此二文件，与基线一致）。
 - test_sqlite_concurrency.py：取 SQLite 线最新版（COUNT(*) 真实总数断言）。
 - 其余文件各取所属线版本，无冲突。
 原两分支保留不动；本候选仅供集成回归与审核，不合 main、不部署。
@@ -147,7 +147,7 @@ P0 MCP 管理面实现（Muse 单写者，2026-11-30；规格：Manus 设计、�
 ## 当前状态补遗（2026-12-01，审计单 6ec38fee；2026-12-01 晚更新）
 
 - 审计冻结时本仓 main 头为 `e14a53fb`（在已部署的 coordinator-decide
-  合并 `da771191` 之上仅测试推进；`v5_platform.py` 与已部署线一致，
+  合并 `da771191` 之上仅测试推进；`platform.py` 与已部署线一致，
   并含其后经批准的生产修复）。**2026-12-01 晚更新**：main 已推进至
   `b4692995`（证据绑定整包部署：提交门、rebind_submission、关单
   围栏；Agent 工具数 39）。

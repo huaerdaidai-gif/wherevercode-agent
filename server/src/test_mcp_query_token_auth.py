@@ -10,7 +10,7 @@ import unittest
 import urllib.error
 import urllib.request
 
-from test_v5_platform import ServerMixin
+from test_platform import ServerMixin
 
 
 class TestQueryTokenAuth(ServerMixin, unittest.TestCase):

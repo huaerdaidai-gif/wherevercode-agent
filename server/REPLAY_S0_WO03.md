@@ -48,7 +48,7 @@ dm_redirect）、DM 存量合并、部分唯一索引；无破坏性变更。
 Per ChatGPT 191530db: the same semantic replay was re-applied onto
 the new main da771191 (coordinator adjudication merged). The replay
 delta (19 hunks) applied with pure line offsets and zero rejects;
-the combined v5_platform.py differs from the 522b9837 candidate by
+the combined platform.py differs from the 522b9837 candidate by
 exactly the coordinator delta (229 diff lines both ways), i.e. the
 two change sets are fully disjoint. Verification on the combined
 tree: full suite 116 tests (108 main + 8 wo03), only the 2 known

@@ -7,8 +7,8 @@ import threading
 import time
 import unittest
 
-import v5_platform
-from test_v5_platform import ServerMixin
+import platform
+from test_platform import ServerMixin
 
 SHA = "abc123abc123abc123abc123abc123abc123abcd"
 
@@ -110,7 +110,7 @@ class TestNonceRotation(ServerMixin, unittest.TestCase):
         opened = self.claim(tid, "open-hb")
         nonce = opened["execution_nonce"]
         gen = opened["execution_generation"]
-        self.age_activity(tid, v5_platform.NONCE_SILENT_SECONDS + 5)
+        self.age_activity(tid, platform.NONCE_SILENT_SECONDS + 5)
         anchor = self.store._row(tid)["last_nonce_activity_at"]
         err, res = self.call(self.dev, "heartbeat", {
             "task_id": tid, "execution_generation": gen,
@@ -137,7 +137,7 @@ class TestNonceRotation(ServerMixin, unittest.TestCase):
     def test_progress_resets_silence(self):
         tid = self.start_task()
         opened = self.claim(tid, "open-p")
-        self.age_activity(tid, v5_platform.NONCE_SILENT_SECONDS + 5)
+        self.age_activity(tid, platform.NONCE_SILENT_SECONDS + 5)
         err, res = self.call(self.dev, "report_progress", {
             "task_id": tid, "text": "仍在写",
             "execution_generation": opened["execution_generation"],
@@ -156,11 +156,11 @@ class TestNonceRotation(ServerMixin, unittest.TestCase):
     def test_rotation_is_rate_limited(self):
         tid = self.start_task()
         opened = self.claim(tid, "open-lim")
-        self.age_activity(tid, v5_platform.NONCE_SILENT_SECONDS + 5)
+        self.age_activity(tid, platform.NONCE_SILENT_SECONDS + 5)
         err, rotated = self.call(self.dev, "claim_task", {
             "task_id": tid, "attempt_id": "rot-a"})
         self.assertFalse(err, self.msg(rotated))
-        self.age_activity(tid, v5_platform.NONCE_SILENT_SECONDS + 5)
+        self.age_activity(tid, platform.NONCE_SILENT_SECONDS + 5)
         before = self.store._row(tid)
         err, res = self.call(self.dev, "claim_task", {
             "task_id": tid, "attempt_id": "rot-b"})
@@ -175,7 +175,7 @@ class TestNonceRotation(ServerMixin, unittest.TestCase):
     def test_other_seat_still_rejected(self):
         tid = self.start_task()
         self.claim(tid, "open-own")
-        self.age_activity(tid, v5_platform.NONCE_SILENT_SECONDS + 5)
+        self.age_activity(tid, platform.NONCE_SILENT_SECONDS + 5)
         err, res = self.call(self.other, "claim_task", {
             "task_id": tid, "attempt_id": "steal"})
         self.assertTrue(err)
@@ -187,7 +187,7 @@ class TestNonceRotation(ServerMixin, unittest.TestCase):
         opened = self.claim(tid, "open-sub")
         old = opened["execution_nonce"]
         gen = opened["execution_generation"]
-        self.age_activity(tid, v5_platform.NONCE_SILENT_SECONDS + 5)
+        self.age_activity(tid, platform.NONCE_SILENT_SECONDS + 5)
         err, rotated = self.call(self.dev, "claim_task", {
             "task_id": tid, "attempt_id": "rot-sub"})
         self.assertFalse(err, self.msg(rotated))
@@ -247,7 +247,7 @@ class TestNonceRotation(ServerMixin, unittest.TestCase):
         self.assertFalse(err, self.msg(claimed_review))
         review_nonce = claimed_review["execution_nonce"]
         review_gen = claimed_review["execution_generation"]
-        self.age_activity(review["task_id"], v5_platform.NONCE_SILENT_SECONDS + 5)
+        self.age_activity(review["task_id"], platform.NONCE_SILENT_SECONDS + 5)
         err, review_rot = self.call(self.rev, "claim_task", {
             "task_id": review["task_id"], "attempt_id": "rev-rot"})
         self.assertFalse(err, self.msg(review_rot))
@@ -285,7 +285,7 @@ class TestNonceRotation(ServerMixin, unittest.TestCase):
         row = self.store._row(tid)
         self.assertEqual(row["generation_nonce"], nonce)
         self.assertEqual(row["lease_until"], before["lease_until"])
-        old = time.time() - (v5_platform.NONCE_SILENT_SECONDS + 5)
+        old = time.time() - (platform.NONCE_SILENT_SECONDS + 5)
         self.store._conn.execute(
             "UPDATE task_events SET at=? WHERE task_id=? AND kind='claimed'",
             (old, tid))
@@ -303,7 +303,7 @@ class TestNonceRotation(ServerMixin, unittest.TestCase):
     def test_rotation_re_reads_under_the_write_lock(self):
         tid = self.start_task(reviewer=False)
         opened = self.claim(tid, "open-lock")
-        self.age_activity(tid, v5_platform.NONCE_SILENT_SECONDS + 5)
+        self.age_activity(tid, platform.NONCE_SILENT_SECONDS + 5)
         planted = "ab" * 16
         external = sqlite3.connect(self.db, timeout=5, isolation_level=None)
         external.execute("BEGIN IMMEDIATE")

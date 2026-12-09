@@ -46,7 +46,7 @@ if [ "${V5_SKIP_SERVICE_ENABLE:-0}" != "1" ]; then
     OS_NAME=$(uname -s 2>/dev/null || echo "")
     case "$OS_NAME" in
         Linux)
-            SYSTEMD_SRC="$INSTALL_DIR/deploy/systemd/wherevercode-v5.service.example"
+            SYSTEMD_SRC="$INSTALL_DIR/deploy/systemd/wherevercode-server.service.example"
             if [ "$(id -u)" = "0" ] && [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1 \
                 && [ -w /etc/systemd/system ] && [ -r "$SYSTEMD_SRC" ]; then
                 PYTHON_PATH=$(command -v python3)
@@ -70,7 +70,7 @@ PY
             fi
             ;;
         Darwin)
-            PLIST_SRC="$INSTALL_DIR/deploy/launchd/com.wherevercode.v5.plist.example"
+            PLIST_SRC="$INSTALL_DIR/deploy/launchd/com.wherevercode.server.plist.example"
             if [ "$(id -u)" = "0" ]; then
                 PLIST_DIR="/Library/LaunchDaemons"
                 LAUNCH_DOMAIN="system"
@@ -105,7 +105,7 @@ PY
 fi
 
 if [ "$SERVICE_ENABLED" = "none" ]; then
-    printf 'Review %s, then issue agent tokens with src/v5adm.py and enable one of the deploy/ service examples.\n' "$CONFIG_FILE"
+    printf 'Review %s, then issue agent tokens with src/admin.py and enable one of the deploy/ service examples.\n' "$CONFIG_FILE"
 else
-    printf 'Review %s and issue agent tokens with src/v5adm.py (service auto-enabled via %s).\n' "$CONFIG_FILE" "$SERVICE_ENABLED"
+    printf 'Review %s and issue agent tokens with src/admin.py (service auto-enabled via %s).\n' "$CONFIG_FILE" "$SERVICE_ENABLED"
 fi

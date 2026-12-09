@@ -93,7 +93,7 @@ class LocalServer:
         db_path = self.data_dir / "v5.db"
         cmd = [
             sys.executable,
-            os.fspath(self.install_dir / "src" / "v5_platform.py"),
+            os.fspath(self.install_dir / "src" / "platform.py"),
             "--host", "127.0.0.1",
             "--port", str(self.port),
             "--no-tls",
@@ -140,7 +140,7 @@ class LocalServer:
             out, err = self.process.communicate()
         records.append({
             "step": f"stop-{stage}",
-            "command": ["terminate", "v5_platform.py"],
+            "command": ["terminate", "platform.py"],
             "returncode": self.process.returncode,
             "stdout": out,
             "stderr": err,
@@ -195,7 +195,7 @@ def parse_admin_token(output: str) -> str:
     for index, line in enumerate(lines):
         if "令牌" in line and index + 1 < len(lines):
             return lines[index + 1].strip()
-    raise DrillError("could not locate admin token in v5adm output")
+    raise DrillError("could not locate admin token in admin output")
 
 
 def make_env(base: Path, install_dir: Path, data_dir: Path) -> dict:
@@ -235,7 +235,7 @@ def install_and_smoke(loop: int, root: Path, records: list, baseline_env: dict):
     admin_db = data_dir / "v5.db"
     admin_cmd = [
         sys.executable,
-        os.fspath(install_dir / "src" / "v5adm.py"),
+        os.fspath(install_dir / "src" / "admin.py"),
         "--db", os.fspath(admin_db),
         "issue-token",
         "--agent", "cleanroom-owner",
@@ -248,7 +248,7 @@ def install_and_smoke(loop: int, root: Path, records: list, baseline_env: dict):
 
     dev_cmd = [
         sys.executable,
-        os.fspath(install_dir / "src" / "v5adm.py"),
+        os.fspath(install_dir / "src" / "admin.py"),
         "--db", os.fspath(admin_db),
         "issue-token",
         "--agent", "cleanroom-dev",

@@ -307,7 +307,7 @@ class OutboundAuthAndCapsTest(unittest.TestCase):
             "set_delivery_caps",
         ):
             self.assertIn(phrase, text)
-        with open(os.path.join(PLATFORM_ROOT, "v5_platform.py"), encoding="utf-8") as handle:
+        with open(os.path.join(PLATFORM_ROOT, "platform.py"), encoding="utf-8") as handle:
             platform = handle.read()
         self.assertNotIn("agent_wake", platform)
         self.assertNotIn("outbound_auth", platform)
@@ -315,7 +315,7 @@ class OutboundAuthAndCapsTest(unittest.TestCase):
                   encoding="utf-8") as handle:
             adapter = handle.read()
         self.assertNotIn("channel_webhooks", adapter)
-        self.assertNotIn("v5_platform", adapter)
+        self.assertNotIn("platform", adapter)
         for name in CORE:
             with open(os.path.join(ROOT, name), encoding="utf-8") as handle:
                 lowered = handle.read().lower()

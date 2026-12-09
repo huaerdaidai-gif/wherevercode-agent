@@ -9,7 +9,7 @@
 import json
 import unittest
 
-import v5_platform as vp
+import platform as vp
 
 
 def _fat_text(n_units):
@@ -91,7 +91,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-from test_v5_platform import ServerMixin
+from test_platform import ServerMixin
 
 
 class TestCombinationRecoveryAcl(ServerMixin, unittest.TestCase):
@@ -100,7 +100,7 @@ class TestCombinationRecoveryAcl(ServerMixin, unittest.TestCase):
     get_*_field readers, and recovery must respect ACL scope."""
 
     def setUp(self):
-        import v5_platform as _vp
+        import platform as _vp
         self._old_rate = _vp.RATE_PER_MINUTE
         _vp.RATE_PER_MINUTE = 100000
         self.start_server()
@@ -119,7 +119,7 @@ class TestCombinationRecoveryAcl(ServerMixin, unittest.TestCase):
 
     def tearDown(self):
         self.stop_server()
-        import v5_platform as _vp
+        import platform as _vp
         _vp.RATE_PER_MINUTE = self._old_rate
 
     def call(self, token, name, args=None):

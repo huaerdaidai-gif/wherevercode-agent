@@ -49,8 +49,8 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import v5_platform  # noqa: E402
-from v5_platform import (  # noqa: E402
+import platform  # noqa: E402
+from platform import (  # noqa: E402
     Store, V5Error, _github_dispatch, _now,
 )
 from awm.webhook_wake_outbox import WebhookWakeOutbox  # noqa: E402
@@ -565,7 +565,7 @@ class OutboxIdempotencyTests(unittest.TestCase):
     def test_duplicate_github_open_pr_same_key_returns_same_pr(self):
         calls = []
         with mock.patch.object(
-                v5_platform, "_github_http",
+                platform, "_github_http",
                 self._fake_github_http(calls)):
             first = self._open_pr(key="dup-pr-1")
             second = self._open_pr(key="dup-pr-1")
@@ -578,7 +578,7 @@ class OutboxIdempotencyTests(unittest.TestCase):
     def test_github_open_pr_same_key_different_title_conflicts(self):
         calls = []
         with mock.patch.object(
-                v5_platform, "_github_http",
+                platform, "_github_http",
                 self._fake_github_http(calls)):
             self._open_pr(key="dup-pr-2", title="first title")
             with self.assertRaises(V5Error) as ctx:
@@ -592,7 +592,7 @@ class OutboxIdempotencyTests(unittest.TestCase):
         # body is a 409, never a silent return of the old PR.
         calls = []
         with mock.patch.object(
-                v5_platform, "_github_http",
+                platform, "_github_http",
                 self._fake_github_http(calls)):
             first = _github_dispatch(
                 "manus", "github_open_pr",
@@ -646,7 +646,7 @@ class OutboxIdempotencyTests(unittest.TestCase):
             raise AssertionError("unexpected github call: %s %s"
                                  % (method, path))
 
-        with mock.patch.object(v5_platform, "_github_http",
+        with mock.patch.object(platform, "_github_http",
                                fake_422_then_list):
             first = self._open_pr(key="dup-pr-3")
             self.assertEqual(first["number"], 42)
@@ -688,7 +688,7 @@ class OutboxIdempotencyTests(unittest.TestCase):
             raise AssertionError("unexpected github call: %s %s"
                                  % (method, path))
 
-        with mock.patch.object(v5_platform, "_github_http",
+        with mock.patch.object(platform, "_github_http",
                                fake_422_then_list):
             with self.assertRaises(V5Error) as ctx:
                 self._open_pr(key="dup-pr-4")
@@ -714,7 +714,7 @@ class OutboxIdempotencyTests(unittest.TestCase):
                 results[name] = ("error", exc.code)
 
         with mock.patch.object(
-                v5_platform, "_github_http",
+                platform, "_github_http",
                 self._fake_github_http(calls)):
             threads = [
                 threading.Thread(target=run,
@@ -759,7 +759,7 @@ class OutboxIdempotencyTests(unittest.TestCase):
                 results[name] = ("error", exc.code)
 
         with mock.patch.object(
-                v5_platform, "_github_http",
+                platform, "_github_http",
                 self._fake_github_http(calls)):
             threads = [threading.Thread(target=run, args=("a",)),
                        threading.Thread(target=run, args=("b",))]
@@ -792,7 +792,7 @@ class OutboxIdempotencyTests(unittest.TestCase):
             (body_hash, _now() - 700))
         self.store._conn.commit()
         with mock.patch.object(
-                v5_platform, "_github_http",
+                platform, "_github_http",
                 self._fake_github_http(calls)):
             result = self._open_pr(key="stale-pr-1")
         self.assertEqual(result["number"], 42)
@@ -819,7 +819,7 @@ class OutboxIdempotencyTests(unittest.TestCase):
             (body_hash, _now() - 700))
         self.store._conn.commit()
         with mock.patch.object(
-                v5_platform, "_github_http",
+                platform, "_github_http",
                 self._fake_github_http(calls)):
             with self.assertRaises(V5Error) as ctx:
                 self._open_pr(key="stale-pr-2")
@@ -831,7 +831,7 @@ class OutboxIdempotencyTests(unittest.TestCase):
         # the call behaves as before, key or not.
         calls = []
         with mock.patch.object(
-                v5_platform, "_github_http",
+                platform, "_github_http",
                 self._fake_github_http(calls)):
             result = _github_dispatch(
                 "manus", "github_open_pr",
@@ -845,9 +845,9 @@ class OutboxIdempotencyTests(unittest.TestCase):
 
     def test_schemas_advertise_idempotency_key(self):
         names = {}
-        for defs in (v5_platform.AGENT_TOOL_DEFS,
-                     v5_platform.OWNER_TOOL_DEFS,
-                     v5_platform.COORDINATOR_TOOL_DEFS):
+        for defs in (platform.AGENT_TOOL_DEFS,
+                     platform.OWNER_TOOL_DEFS,
+                     platform.COORDINATOR_TOOL_DEFS):
             for tool in defs:
                 names.setdefault(tool["name"], tool)
         for tool in ("agent_channel_post", "github_open_pr",

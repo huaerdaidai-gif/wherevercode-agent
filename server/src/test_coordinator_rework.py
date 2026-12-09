@@ -5,9 +5,9 @@ import json
 import threading
 import unittest
 
-import v5_platform
-from v5_platform import Store
-from test_v5_platform import ServerMixin
+import platform
+from platform import Store
+from test_platform import ServerMixin
 
 
 class Base(ServerMixin, unittest.TestCase):
@@ -130,7 +130,7 @@ class TestF2RevocationResidue(Base):
              "cloud_channel_id": self.chan_a})
         self.assertFalse(is_err)
         # startup sweep must NOT re-dispatch the now-unauthorized task
-        from v5_seats import SeatRegistry
+        from seats import SeatRegistry
         SeatRegistry(self.store).sweep_pending_dispatches()
         self.assertEqual(self._dispatch_rows(tid), 0)
 
@@ -142,7 +142,7 @@ class TestF2RevocationResidue(Base):
             self.store._conn.execute(
                 "UPDATE tasks SET state='queued' WHERE task_id=?", (tid,))
             self.store._conn.commit()
-        from v5_seats import SeatRegistry
+        from seats import SeatRegistry
         SeatRegistry(self.store).sweep_pending_dispatches()
         self.assertEqual(self._dispatch_rows(tid), 1)
 
@@ -201,7 +201,7 @@ class TestF3IdempotencyRace(Base):
         self.store.create_task("proj-x", "goal A", self.dev_id, "dev",
                                created_by=self.owner_id,
                                idempotency_key="reuse-key")
-        with self.assertRaises(v5_platform.V5Error):
+        with self.assertRaises(platform.V5Error):
             self.store.create_task("proj-x", "goal B", self.dev_id, "dev",
                                    created_by=self.owner_id,
                                    idempotency_key="reuse-key")
@@ -210,7 +210,7 @@ class TestF3IdempotencyRace(Base):
 class TestF4ReworkLoop(Base):
     def _ack(self, tid):
         # the App seat acknowledges the dispatch: task returns to queued
-        from v5_seats import SeatRegistry
+        from seats import SeatRegistry
         SeatRegistry(self.store).acknowledge(self.dev_id, tid)
 
     def _submitted_task(self):
@@ -345,7 +345,7 @@ class TestF2ExecutionGates(Base):
              "cloud_channel_id": self.chan_a})
         self.assertFalse(is_err)
         # seat ack is blocked and the outbox row is marked blocked
-        from v5_seats import SeatRegistry, SeatError
+        from seats import SeatRegistry, SeatError
         with self.assertRaises(SeatError):
             SeatRegistry(self.store).acknowledge(self.dev_id, tid)
         row = self.store._conn.execute(
@@ -382,7 +382,7 @@ class TestF4ReviewInvalidation(Base):
              "reviewer": self.rev_id, "cloud_channel_id": self.chan_a})
         self.assertFalse(is_err, self.msg(res))
         tid = res["task"]["task_id"]
-        from v5_seats import SeatRegistry
+        from seats import SeatRegistry
         SeatRegistry(self.store).acknowledge(self.dev_id, tid)
         self.call(self.dev, "claim_task", {"task_id": tid})
         self.call(self.dev, "submit_result",

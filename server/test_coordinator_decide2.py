@@ -6,7 +6,7 @@ import threading
 import time
 import unittest
 
-from test_v5_platform import Client, ServerMixin
+from test_platform import Client, ServerMixin
 
 
 class TestCoordinatorDecideSafety(ServerMixin, unittest.TestCase):
