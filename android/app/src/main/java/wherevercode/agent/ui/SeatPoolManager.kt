@@ -56,7 +56,7 @@ class SeatPoolManager(
     private fun loadGroups() {
         val repository = repositoryProvider()
         if (repository == null) {
-            render(emptyList(), "未连接平台：请先在设置 → 连接管理中配置平台。")
+            render(emptyList(), "未连接平台：请先在设置 → 平台连接中配置平台。")
             return
         }
         Thread {

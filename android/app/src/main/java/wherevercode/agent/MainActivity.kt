@@ -1852,10 +1852,8 @@ class MainActivity : AppCompatActivity() {
                     ?.takeIf { it.isNotBlank() } ?: "WhereverCode 用户"
             },
             platformAddress = ::normalizedConsolePlatformRoot,
-            platformStatus = {
-                if (platformCredentialStore.loadPlatformToken() != null) "平台已配置（凭证已存本机）"
-                else "平台未配置（本地优先）"
-            },
+            connectionStatus = ::platformConnectionLabel,
+            hasCredential = ::hasSavedPlatformToken,
         )
         settingsRootLayout().addView(settingsHomeController.root, 0)
         // 设置信息三屏（批五）：个人资料/隐私与安全/用量，盖在当前页之上
@@ -7271,7 +7269,7 @@ class MainActivity : AppCompatActivity() {
         if (endpoint == null) {
             return TeamChannelSnapshot(
                 configured = false,
-                setupHint = "频道还没法连：请到设置里的“平台连接与令牌签发”填写平台地址、保存凭证并选择频道。",
+                setupHint = "频道还没法连：请到设置里的“平台连接”填写平台地址、保存凭证并选择频道。",
                 channelId = PlatformAgent.V5_CHANNEL_ID,
                 connectionState = ChannelConnectionState.STOPPED,
                 connectionError = null,
@@ -7816,7 +7814,7 @@ class MainActivity : AppCompatActivity() {
                                 setPadding(dp(20), dp(10), dp(20), dp(12))
                                 setOnClickListener {
                                     dialog?.dismiss()
-                                    toast("云端未连接：请到底部账号（设置）里的「平台连接与令牌签发」连接云端。")
+                                    toast("云端未连接：请到底部账号（设置）里的「平台连接」连接云端。")
                                 }
                             },
                         )
@@ -7873,7 +7871,7 @@ class MainActivity : AppCompatActivity() {
                             setPadding(dp(20), dp(10), dp(20), dp(12))
                             setOnClickListener {
                                 dialog?.dismiss()
-                                toast("云端未连接：请到底部账号（设置）里的「平台连接与令牌签发」连接云端。")
+                                toast("云端未连接：请到底部账号（设置）里的「平台连接」连接云端。")
                             }
                         },
                     )
@@ -7989,7 +7987,7 @@ class MainActivity : AppCompatActivity() {
                         setPadding(dp(20), dp(10), dp(20), dp(12))
                         setOnClickListener {
                             dialog?.dismiss()
-                            toast("云端未连接：请到底部账号（设置）里的「平台连接与令牌签发」连接云端。")
+                            toast("云端未连接：请到底部账号（设置）里的「平台连接」连接云端。")
                         }
                     },
                 )
@@ -9644,7 +9642,7 @@ class MainActivity : AppCompatActivity() {
         teamChannelController.render(
             TeamChannelSnapshot(
                 configured = endpoint != null,
-                setupHint = "频道还没法连：请到设置里的“平台连接与令牌签发”填写平台地址、保存凭证并选择频道。",
+                setupHint = "频道还没法连：请到设置里的“平台连接”填写平台地址、保存凭证并选择频道。",
                 channelId = endpoint?.second.orEmpty(),
                 activeChannelId = activeId,
                 connectionState = feed?.connectionState
@@ -13703,7 +13701,7 @@ class MainActivity : AppCompatActivity() {
                     refreshPlatformConnectionSummary()
                     return@runOnUiThread
                 }
-                val labels = available.map { "${it.name} · ${it.id}" }.toTypedArray()
+                val labels = available.map { it.name.ifBlank { "未命名频道" } }.toTypedArray()
                 AlertDialog.Builder(this)
                     .setTitle("选择平台频道")
                     .setItems(labels) { _, index ->
@@ -13711,7 +13709,7 @@ class MainActivity : AppCompatActivity() {
                         persistActiveTeamChannel(channel.id)
                         platformManualChannelId.setText(channel.id)
                         platformConnectionChannelState.text =
-                            "当前频道　${channel.name} · ${channel.id}"
+                            "当前频道　${channel.name.ifBlank { "未命名频道" }}"
                         refreshPlatformConnectionSummary()
                         toast("已选择频道：${channel.name}")
                     }
@@ -13738,7 +13736,7 @@ class MainActivity : AppCompatActivity() {
         val id = activeTeamChannelId().trim()
         if (id.isBlank()) return "当前频道　未选择"
         val name = teamChannelChannelsCache.firstOrNull { it.id == id }?.name
-        return "当前频道　${name?.takeIf { it.isNotBlank() }?.let { "$it · " }.orEmpty()}$id"
+        return "当前频道　" + (name?.takeIf { it.isNotBlank() } ?: "已选择频道")
     }
 
     /** 「连接平台」组连接状态行文案：频道名/ID · feed 状态（与频道页同一口径）。 */
@@ -13747,8 +13745,8 @@ class MainActivity : AppCompatActivity() {
         val channelName = teamChannelChannelsCache.firstOrNull { it.id == activeId }?.name
         val channelLabel = when {
             activeId.isBlank() -> "未选择频道"
-            channelName.isNullOrBlank() -> activeId
-            else -> "$channelName · $activeId"
+            channelName.isNullOrBlank() -> "已选择频道"
+            else -> channelName
         }
         val feed = if (activeId.isBlank()) null else teamChannelFeedSnapshot(activeId).second
         // 与频道页同一口径：优先当前 feed 的实时状态；fallback 到最后上报状态，不把离开页面停订显示成未连接。

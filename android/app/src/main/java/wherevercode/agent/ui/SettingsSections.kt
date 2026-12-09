@@ -22,8 +22,8 @@ object SettingsSections {
     enum class Section(val title: String, val blocks: Set<Block>) {
         BRAIN("大脑", setOf(Block.BRAIN)),
         REPOS("仓库授权", setOf(Block.REPOS)),
-        TOKEN("平台连接与令牌签发", setOf(Block.TOKEN)),
-        CONNECTIONS("连接管理", setOf(Block.CONNECTION_STATUS, Block.REPOS, Block.TOKEN)),
+        TOKEN("平台令牌", setOf(Block.TOKEN)),
+        CONNECTIONS("平台连接", setOf(Block.CONNECTION_STATUS, Block.REPOS, Block.TOKEN)),
         WORKSPACE("工作区", setOf(Block.WORKSPACE)),
         AUTONOMY("自主度", setOf(Block.AUTONOMY)),
         HAND("跨端同步", setOf(Block.HAND)),

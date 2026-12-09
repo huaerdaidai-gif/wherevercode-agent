@@ -1146,7 +1146,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:text="平台地址　未配置"
+            android:text="未连接平台"
             android:textColor="@color/text_secondary"
             android:textSize="11sp" />
 
@@ -1155,7 +1155,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="连接状态　未连接"
+            android:text="尚未检查连接"
             android:textColor="@color/text_secondary"
             android:textSize="11sp" />
 
@@ -1164,7 +1164,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="凭证状态　未保存"
+            android:text="凭证：未保存"
             android:textColor="@color/text_secondary"
             android:textSize="11sp" />
 

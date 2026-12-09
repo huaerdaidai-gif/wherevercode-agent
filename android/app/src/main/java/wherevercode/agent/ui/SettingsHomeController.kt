@@ -6,6 +6,7 @@ import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
 import wherevercode.agent.R
+import wherevercode.agent.core.agent.PlatformConnectionSummary
 
 /**
  * 设置首页（照片批 F，与 iOS 设置页 AccountSettingsView 同构）：
@@ -24,7 +25,8 @@ class SettingsHomeController(
     private val onOpenScreen: (String) -> Unit,
     private val onCycleTheme: () -> Unit,
     private val onTodo: (String) -> Unit,
-    private val platformStatus: () -> String,
+    private val connectionStatus: () -> String,
+    private val hasCredential: () -> Boolean = { false },
     private val platformAddress: () -> String = { "" },
     /** 用户卡昵称（个人资料里保存的值，现取；未保存时回落默认名）。 */
     private val profileName: () -> String = { "WhereverCode 用户" },
@@ -58,13 +60,15 @@ class SettingsHomeController(
     private val groups: List<SectionGroup> = listOf(
         SectionGroup(
             "平台连接",
-            emptyList(),
+            listOf(
+                Row("平台连接", Dest.Section(SettingsSections.Section.CONNECTIONS)),
+                Row("平台令牌", Dest.Section(SettingsSections.Section.TOKEN)),
+            ),
         ),
         SectionGroup(
             "账户",
             listOf(
                 Row("个人资料", Dest.Screen("settings_profile")),
-                Row("连接管理", Dest.Section(SettingsSections.Section.CONNECTIONS)),
                 Row("号池", Dest.Screen("seat_pool")),
                 Row("仓库授权", Dest.Section(SettingsSections.Section.REPOS)),
                 Row("隐私与安全", Dest.Screen("settings_privacy")),
@@ -74,10 +78,9 @@ class SettingsHomeController(
             ),
         ),
         SectionGroup(
-            "应用",
+            "更多方式/高级设置",
             listOf(
                 Row("模型配置", Dest.Screen(DrawerController.ID_MODELS)),
-                Row("平台连接与令牌签发", Dest.Section(SettingsSections.Section.TOKEN)),
                 Row("插件与工具", Dest.Screen(DrawerController.ID_MCP_PLUGINS)),
                 Row("Webhook 唤醒与自动触发", Dest.Todo("Webhook 唤醒与自动触发")),
                 Row("语音与多模态", Dest.Todo("语音与多模态")),
@@ -89,7 +92,7 @@ class SettingsHomeController(
                 Row("切换深色模式", Dest.Theme),
                 Row("首次使用指南", Dest.Screen(DrawerController.ID_HELP)),
                 Row("自主度", Dest.Section(SettingsSections.Section.AUTONOMY)),
-                // 大脑是已砍下放一边的分节：入口留在应用节最末（角落），
+                // 大脑是已砍下放一边的分节：入口留在高级设置最末（角落），
                 // 分节内容与文案一字不动。
                 Row("大脑", Dest.Section(SettingsSections.Section.BRAIN)),
             ),
@@ -158,13 +161,17 @@ class SettingsHomeController(
         // 经 render() 现取，首页根布局初始即 GONE，用户看不到空文案。
     }
 
-    /** 每次进首页时刷新平台状态文案（现取，不缓存）。 */
+    /** 每次进首页时刷新平台状态文案（现取，不缓存）。三行口径与 iOS 摘要一致。 */
     fun render() {
         userNameText.text = profileName()
-        val address = platformAddress()
-        addressText.text = "平台地址　" + address.ifBlank { "未配置" }
-        addressState.text = "地址状态　" + if (address.isBlank()) "未配置" else "已配置"
-        statusText.text = platformStatus()
+        val lines = PlatformConnectionSummary.lines(
+            address = platformAddress(),
+            hasCredential = hasCredential(),
+            connectionLabel = connectionStatus(),
+        )
+        addressText.text = lines[0]
+        addressState.text = lines[1]
+        statusText.text = lines[2]
     }
 
     private fun rowView(row: Row): LinearLayout {

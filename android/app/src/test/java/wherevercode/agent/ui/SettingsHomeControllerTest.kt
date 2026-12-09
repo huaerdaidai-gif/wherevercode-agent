@@ -26,7 +26,11 @@ class SettingsHomeControllerTest {
         var todo: String? = null
     }
 
-    private fun controller(rec: Recorder, status: String = "平台未配置（本地优先）") =
+    private fun controller(
+        rec: Recorder,
+        connectionStatus: String = "尚未检查连接",
+        hasCredential: Boolean = false,
+    ) =
         SettingsHomeController(
             RuntimeEnvironment.getApplication(),
             onBack = { rec.backCount++ },
@@ -34,7 +38,8 @@ class SettingsHomeControllerTest {
             onOpenScreen = { rec.screen = it },
             onCycleTheme = { rec.themeCount++ },
             onTodo = { rec.todo = it },
-            platformStatus = { status },
+            connectionStatus = { connectionStatus },
+            hasCredential = { hasCredential },
         )
 
     private fun allTexts(view: View): List<String> {
@@ -65,15 +70,15 @@ class SettingsHomeControllerTest {
 
     @Test
     fun `home renders the three sections and the platform status`() {
-        val c = controller(Recorder(), status = "平台已配置（凭证已存本机）")
+        val c = controller(Recorder(), connectionStatus = "已连接，平台可用", hasCredential = true)
         c.render() // 生产里由 showSettingsHome() 在进设置时调；构造时不再现取状态
         val texts = allTexts(c.root)
         assertTrue(texts.any { it == "设置" })
         assertTrue(texts.any { it == "WhereverCode 用户" })
-        assertTrue(texts.any { it == "平台已配置（凭证已存本机）" })
+        assertTrue(texts.any { it == "凭证：已保存在本机" })
         assertTrue(texts.any { it == "平台连接" })
         assertTrue(texts.any { it == "账户" })
-        assertTrue(texts.any { it == "应用" })
+        assertTrue(texts.any { it == "更多方式/高级设置" })
         assertTrue(texts.any { it == "模型配置" })
         assertTrue(texts.any { it == "仓库授权" })
         assertTrue(texts.any { it == "大脑" })
@@ -85,9 +90,9 @@ class SettingsHomeControllerTest {
         assertEquals(1, texts.count { it == "号池" })
         assertEquals(
             listOf(
-                "账户", "个人资料", "连接管理", "号池", "仓库授权", "隐私与安全",
+                "账户", "个人资料", "号池", "仓库授权", "隐私与安全",
                 "跨端同步", "备份与恢复", "用量与预算",
-                "应用", "模型配置", "平台连接与令牌签发", "插件与工具",
+                "更多方式/高级设置", "模型配置", "插件与工具",
                 "Webhook 唤醒与自动触发", "语音与多模态", "消息与通知", "长期记忆",
                 "项目上下文规则", "工作区", "Agent 偏好与技能", "切换深色模式",
                 "首次使用指南", "自主度", "大脑",
@@ -105,7 +110,7 @@ class SettingsHomeControllerTest {
         assertEquals(SettingsSections.Section.BRAIN, rec.section)
         clickRow(c.root, "跨端同步")
         assertEquals(SettingsSections.Section.HAND, rec.section)
-        clickRow(c.root, "连接管理")
+        clickRow(c.root, "平台连接")
         assertEquals(SettingsSections.Section.CONNECTIONS, rec.section)
         clickRow(c.root, "模型配置")
         assertEquals(DrawerController.ID_MODELS, rec.screen)
