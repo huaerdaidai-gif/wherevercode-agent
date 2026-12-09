@@ -377,24 +377,34 @@ public struct ChannelInfo: Identifiable, Equatable, Hashable, Codable, Sendable 
 /// A task assigned to this agent token (from `list_my_tasks`).
 ///
 /// The server does not publish a fixed task object schema, so every field
-/// is read tolerantly: several candidate keys are tried and anything
-/// missing falls back to an empty value. The task is never considered
-/// "done" from this struct alone — completion is decided by the server.
+/// is read tolerantly. Worktree metadata is optional on the current V5
+/// contract and is displayed as unavailable when omitted.
 public struct AgentTask: Identifiable, Equatable, Hashable, Codable, Sendable {
     public let id: String
     public let title: String
     public let detail: String
     /// Raw status string from the server (for example "queued" / "claimed").
-    /// Displayed as-is; the app never invents a status mapping.
     public let status: String
     public let version: Int?
+    public let worktreePath: String?
+    public let isolationStatus: String?
 
-    public init(id: String, title: String, detail: String = "", status: String = "", version: Int? = nil) {
+    public init(
+        id: String,
+        title: String,
+        detail: String = "",
+        status: String = "",
+        version: Int? = nil,
+        worktreePath: String? = nil,
+        isolationStatus: String? = nil
+    ) {
         self.id = id
         self.title = title
         self.detail = detail
         self.status = status
         self.version = version
+        self.worktreePath = worktreePath
+        self.isolationStatus = isolationStatus
     }
 
     public var displayTitle: String { title.isEmpty ? id : title }
@@ -405,12 +415,18 @@ public struct AgentTask: Identifiable, Equatable, Hashable, Codable, Sendable {
         if let v = dict["version"] as? Int { version = v }
         else if let v = dict["expected_version"] as? Int { version = v }
         else if let v = dict["version"] as? Double { version = Int(v) }
+        var isolationStatus = stringField(dict, keys: ["isolation_status", "isolationStatus", "isolation_state", "isolationState", "isolation"])
+        if isolationStatus == nil, let isolated = dict["isolated"] as? Bool {
+            isolationStatus = isolated ? "已隔离" : "未隔离"
+        }
         return AgentTask(
             id: id,
             title: stringField(dict, keys: ["title", "summary", "text", "description"]) ?? "",
-            detail: stringField(dict, keys: ["description", "detail", "body"]) ?? "",
+            detail: stringField(dict, keys: ["description", "detail", "body", "goal"]) ?? "",
             status: stringField(dict, keys: ["status", "state"]) ?? "",
-            version: version
+            version: version,
+            worktreePath: stringField(dict, keys: ["worktree_path", "worktreePath", "worktree"]),
+            isolationStatus: isolationStatus
         )
     }
 
@@ -418,6 +434,76 @@ public struct AgentTask: Identifiable, Equatable, Hashable, Codable, Sendable {
         guard let raw = dict["tasks"] as? [[String: Any]] else { return [] }
         return raw.compactMap(AgentTask.from(dict:))
     }
+}
+
+/// One returned file from the V5 `get_task_diff` response.
+public struct AgentTaskDiffFile: Identifiable, Equatable, Hashable, Sendable {
+    public let filename: String
+    public let status: String
+    public let additions: Int
+    public let deletions: Int
+    public let patch: String
+    public let patchTruncated: Bool
+    public let patchTotalChars: Int
+    public let patchReturnedChars: Int
+    public var id: String { filename }
+
+    public static func from(dict: [String: Any]) -> AgentTaskDiffFile? {
+        guard let filename = stringField(dict, keys: ["filename"]), !filename.isEmpty else { return nil }
+        return AgentTaskDiffFile(
+            filename: filename,
+            status: stringField(dict, keys: ["status"]) ?? "",
+            additions: intField(dict, key: "additions"),
+            deletions: intField(dict, key: "deletions"),
+            patch: stringField(dict, keys: ["patch"]) ?? "",
+            patchTruncated: boolField(dict, key: "patch_truncated"),
+            patchTotalChars: intField(dict, key: "patch_total_chars"),
+            patchReturnedChars: intField(dict, key: "patch_returned_chars")
+        )
+    }
+}
+
+/// Source, totals, truncation information and returned patches from V5.
+public struct AgentTaskDiff: Equatable, Sendable {
+    public let source: String
+    public let sourceLabel: String
+    public let totalFiles: Int
+    public let returnedFiles: Int
+    public let filesTruncated: Bool
+    public let totalAdditions: Int
+    public let totalDeletions: Int
+    public let truncated: Bool
+    public let truncationReason: String
+    public let files: [AgentTaskDiffFile]
+
+    public static func from(dict: [String: Any]) -> AgentTaskDiff? {
+        guard dict["task_id"] != nil || dict["files"] != nil || dict["source"] != nil else { return nil }
+        let rawFiles = dict["files"] as? [[String: Any]] ?? []
+        return AgentTaskDiff(
+            source: stringField(dict, keys: ["source"]) ?? "",
+            sourceLabel: stringField(dict, keys: ["source_label"]) ?? "",
+            totalFiles: intField(dict, key: "total_files", fallback: rawFiles.count),
+            returnedFiles: intField(dict, key: "returned_files", fallback: rawFiles.count),
+            filesTruncated: boolField(dict, key: "files_truncated"),
+            totalAdditions: intField(dict, key: "total_additions"),
+            totalDeletions: intField(dict, key: "total_deletions"),
+            truncated: boolField(dict, key: "truncated"),
+            truncationReason: stringField(dict, keys: ["truncation_reason"]) ?? "",
+            files: rawFiles.compactMap(AgentTaskDiffFile.from(dict:))
+        )
+    }
+}
+
+private func intField(_ dict: [String: Any], key: String, fallback: Int = 0) -> Int {
+    if let value = dict[key] as? Int { return value }
+    if let value = dict[key] as? Double { return Int(value) }
+    return fallback
+}
+
+private func boolField(_ dict: [String: Any], key: String) -> Bool {
+    if let value = dict[key] as? Bool { return value }
+    if let value = dict[key] as? NSNumber { return value.boolValue }
+    return false
 }
 
 /// Channel connection state, shown honestly in the chat header.

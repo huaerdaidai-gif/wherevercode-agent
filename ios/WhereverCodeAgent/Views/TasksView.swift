@@ -241,6 +241,9 @@ struct TaskDetailView: View {
     @State private var isBusy = false
     @State private var resultMessage: String?
     @State private var errorMessage: String?
+    @State private var diffResult: AgentTaskDiff?
+    @State private var diffIsLoading = false
+    @State private var diffError: String?
 
     init(task: AgentTask) {
         _current = State(initialValue: task)
@@ -254,6 +257,18 @@ struct TaskDetailView: View {
         !branchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !commitText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !prURLText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var worktreePathLabel: String {
+        guard let path = current.worktreePath?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !path.isEmpty else { return "未提供" }
+        return path
+    }
+
+    private var isolationStatusLabel: String {
+        guard let status = current.isolationStatus?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !status.isEmpty else { return "未提供" }
+        return status
     }
 
     var body: some View {
@@ -276,6 +291,56 @@ struct TaskDetailView: View {
                         .foregroundStyle(.secondary)
                 }
             } header: { Text("任务").textCase(nil) }
+            Section {
+                LabeledContent("Worktree 路径", value: worktreePathLabel)
+                LabeledContent("隔离状态", value: isolationStatusLabel)
+                Button {
+                    Task { await loadDiff() }
+                } label: {
+                    Label(diffIsLoading ? "正在加载 diff…" : "查看任务 diff", systemImage: "doc.text.magnifyingglass")
+                }
+                .disabled(diffIsLoading)
+                if let diffError {
+                    Text(diffError).font(.caption).foregroundStyle(.red)
+                }
+                if let diffResult {
+                    LabeledContent("来源", value: diffResult.sourceLabel.isEmpty ? (diffResult.source.isEmpty ? "未提供" : diffResult.source) : diffResult.sourceLabel)
+                    LabeledContent("文件 / 变更", value: "\(diffResult.returnedFiles)/\(diffResult.totalFiles) · +\(diffResult.totalAdditions) / −\(diffResult.totalDeletions)")
+                    if diffResult.truncated {
+                        Text("平台返回的 diff 已截断。\(diffResult.truncationReason.isEmpty ? "" : "原因：\(diffResult.truncationReason)")")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                    if diffResult.filesTruncated {
+                        Text("文件列表已截断，以下仅为平台返回的部分文件。")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                    if diffResult.files.isEmpty {
+                        Text("平台未返回文件 diff。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(diffResult.files) { file in
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(file.filename).font(.subheadline).textSelection(.enabled)
+                                Text("\(file.status.isEmpty ? "文件" : file.status) · +\(file.additions) / −\(file.deletions)")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                if !file.patch.isEmpty {
+                                    Text(file.patch)
+                                        .font(.system(.caption, design: .monospaced))
+                                        .textSelection(.enabled)
+                                } else {
+                                    Text("平台未提供 patch 内容。")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                if file.patchTruncated {
+                                    Text("此文件 patch 已截断：展示 \(file.patchReturnedChars)/\(file.patchTotalChars) 字符。")
+                                        .font(.caption).foregroundStyle(.orange)
+                                }
+                            }
+                        }
+                    }
+                }
+            } header: { Text("Worktree 与 diff").textCase(nil) }
             Section {
                 Button("领取任务") { Task { await run { svc in _ = try await svc.claim(taskID: current.id, expectedVersion: current.version) } } }
                     .disabled(isBusy)
@@ -358,6 +423,22 @@ struct TaskDetailView: View {
             throw McpError.notConfigured("未配置平台地址或 Token。")
         }
         return service
+    }
+
+    private func loadDiff() async {
+        diffIsLoading = true
+        diffError = nil
+        defer { diffIsLoading = false }
+        do {
+            let payload = try await service().getTaskDiff(taskID: current.id)
+            guard let parsed = AgentTaskDiff.from(dict: payload) else {
+                diffError = "平台返回的 diff 格式无法识别。"
+                return
+            }
+            diffResult = parsed
+        } catch {
+            diffError = (error as? McpError)?.message ?? "加载任务 diff 失败。"
+        }
     }
 
     /// Re-read this task from the server so status/version on screen

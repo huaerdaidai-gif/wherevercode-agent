@@ -166,6 +166,7 @@ import wherevercode.agent.core.control.ControlAction
 import wherevercode.agent.ui.CreateTaskDialog
 import wherevercode.agent.ui.TaskComposer
 import wherevercode.agent.ui.TaskControlActions
+import wherevercode.agent.ui.PlatformTasksDialog
 import wherevercode.agent.core.control.HandRemoteControlSender
 import wherevercode.agent.core.install.AssetReader
 import wherevercode.agent.core.install.DeviceInstallController
@@ -6319,6 +6320,13 @@ class MainActivity : AppCompatActivity() {
         screenTasks.findViewById<View>(R.id.buttonEventRefresh).setOnClickListener { refreshEvents() }
         screenTasks.findViewById<View>(R.id.buttonTaskRefresh).setOnClickListener { refreshTasks() }
         screenTasks.findViewById<View>(R.id.buttonCreateTask).setOnClickListener { showCreateTaskDialog() }
+        screenTasks.findViewById<View>(R.id.buttonPlatformTasks).setOnClickListener {
+            if (platformCredentialStore.loadPlatformToken().isNullOrBlank()) {
+                toast("请先配置平台 Token，再查看平台任务。")
+            } else {
+                PlatformTasksDialog(this, mcpPlatformTransport()).show()
+            }
+        }
         screenTasks.findViewById<TextView>(R.id.buttonTaskSessionDetails).setOnClickListener { button ->
             val details = screenTasks.findViewById<View>(R.id.taskSessionDetails)
             val expanded = details.visibility != View.VISIBLE
