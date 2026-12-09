@@ -833,6 +833,11 @@ final class HandClientTests: XCTestCase {
             mask: in_addr(s_addr: inet_addr("255.255.0.0"))
         )
         XCTAssertEqual(formatAddr(b16), "172.16.255.255")
+
+        let hosts = HandDiscovery.broadcastHosts()
+        XCTAssertTrue(hosts.contains("255.255.255.255"))
+        XCTAssertEqual(hosts.count, Set(hosts).count)
+        XCTAssertFalse(hosts.contains(""))
         #endif
     }
 }
