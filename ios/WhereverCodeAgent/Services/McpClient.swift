@@ -367,13 +367,13 @@ public struct SeatPoolRepository {
 
     public func listGroups() async throws -> [SeatPoolGroup] {
         let result = try await call(Self.toolListGroups, [:])
-        return parseGroups(result)
+        return Self.parseGroups(result)
     }
 
     public func listMembers(poolLabel: String) async throws -> [SeatPoolMember] {
-        let label = try requireLabel(poolLabel)
+        let label = try Self.requireLabel(poolLabel)
         let result = try await call(Self.toolListMembers, ["pool_label": label])
-        return parseMembers(result["members"] as? [[String: Any]])
+        return Self.parseMembers(result["members"] as? [[String: Any]])
     }
 
     @discardableResult
@@ -384,7 +384,7 @@ public struct SeatPoolRepository {
         capabilities: [String],
         quotaLimit: Int
     ) async throws -> SeatPoolMember {
-        let arguments = try makeJoinArguments(
+        let arguments = try Self.makeJoinArguments(
             poolLabel: poolLabel,
             alias: alias,
             provider: provider,
@@ -392,12 +392,12 @@ public struct SeatPoolRepository {
             quotaLimit: quotaLimit
         )
         let result = try await call(Self.toolJoin, arguments)
-        return parseMember(result)
+        return Self.parseMember(result)
     }
 
     public func setMemberEnabled(poolLabel: String, memberId: String, enabled: Bool) async throws {
-        let label = try requireLabel(poolLabel)
-        let member = try requireMemberId(memberId)
+        let label = try Self.requireLabel(poolLabel)
+        let member = try Self.requireMemberId(memberId)
         _ = try await call(Self.toolSetEnabled, [
             "pool_label": label,
             "member_id": member,
@@ -406,8 +406,8 @@ public struct SeatPoolRepository {
     }
 
     public func removeMember(poolLabel: String, memberId: String) async throws {
-        let label = try requireLabel(poolLabel)
-        let member = try requireMemberId(memberId)
+        let label = try Self.requireLabel(poolLabel)
+        let member = try Self.requireMemberId(memberId)
         _ = try await call(Self.toolRemoveMember, [
             "pool_label": label,
             "member_id": member,
@@ -421,7 +421,7 @@ public struct SeatPoolRepository {
         capabilities: [String],
         quotaLimit: Int
     ) throws -> [String: Any] {
-        let label = try requireLabel(poolLabel)
+        let label = try Self.requireLabel(poolLabel)
         let cleanAlias = alias.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanProvider = provider.trimmingCharacters(in: .whitespacesAndNewlines)
         try requireSafeText(cleanAlias, field: "账号名")
