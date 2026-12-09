@@ -356,6 +356,196 @@ public struct McpClient {
     }
 }
 
+/// App 号池界面到平台 MCP 工具的适配层。输入只包含标签、能力和额度偏好；
+/// 请求体不接收令牌、密钥、端点、URL、IP 或主机名。
+public struct SeatPoolRepository {
+    private let client: McpClient?
+
+    public init(client: McpClient?) {
+        self.client = client
+    }
+
+    public func listGroups() async throws -> [SeatPoolGroup] {
+        let result = try await call(Self.toolListGroups, [:])
+        return Self.parseGroups(result)
+    }
+
+    public func listMembers(poolLabel: String) async throws -> [SeatPoolMember] {
+        let label = try Self.requireLabel(poolLabel)
+        let result = try await call(Self.toolListMembers, ["pool_label": label])
+        return Self.parseMembers(result["members"] as? [[String: Any]])
+    }
+
+    @discardableResult
+    public func joinPool(
+        poolLabel: String,
+        alias: String,
+        provider: String,
+        capabilities: [String],
+        quotaLimit: Int
+    ) async throws -> SeatPoolMember {
+        let arguments = try Self.makeJoinArguments(
+            poolLabel: poolLabel,
+            alias: alias,
+            provider: provider,
+            capabilities: capabilities,
+            quotaLimit: quotaLimit
+        )
+        let result = try await call(Self.toolJoin, arguments)
+        return Self.parseMember(result)
+    }
+
+    public func setMemberEnabled(poolLabel: String, memberId: String, enabled: Bool) async throws {
+        let label = try Self.requireLabel(poolLabel)
+        let member = try Self.requireMemberId(memberId)
+        _ = try await call(Self.toolSetEnabled, [
+            "pool_label": label,
+            "member_id": member,
+            "enabled": enabled,
+        ])
+    }
+
+    public func removeMember(poolLabel: String, memberId: String) async throws {
+        let label = try Self.requireLabel(poolLabel)
+        let member = try Self.requireMemberId(memberId)
+        _ = try await call(Self.toolRemoveMember, [
+            "pool_label": label,
+            "member_id": member,
+        ])
+    }
+
+    internal static func makeJoinArguments(
+        poolLabel: String,
+        alias: String,
+        provider: String,
+        capabilities: [String],
+        quotaLimit: Int
+    ) throws -> [String: Any] {
+        let label = try Self.requireLabel(poolLabel)
+        let cleanAlias = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanProvider = provider.trimmingCharacters(in: .whitespacesAndNewlines)
+        try requireSafeText(cleanAlias, field: "账号名")
+        try requireSafeText(cleanProvider, field: "服务标签")
+
+        let normalized = capabilities
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { $0 == "work" || $0 == "review" }
+        guard !normalized.isEmpty else {
+            throw McpError.serverError("请至少选择一种可承接的任务类型。")
+        }
+        let limit = min(max(quotaLimit, 0), 1_000_000)
+        var arguments: [String: Any] = [
+            "pool_label": label,
+            "capabilities": normalized,
+            "quota_limit": limit,
+        ]
+        if !cleanAlias.isEmpty { arguments["alias"] = cleanAlias }
+        if !cleanProvider.isEmpty { arguments["provider"] = cleanProvider }
+        return arguments
+    }
+
+    private func call(_ name: String, _ arguments: [String: Any]) async throws -> [String: Any] {
+        guard let client else {
+            throw McpError.notConfigured("未配置平台 Agent 凭证：请先在设置里保存 Token。")
+        }
+        return try await client.callTool(name: name, arguments: arguments)
+    }
+
+    private static func requireLabel(_ value: String) throws -> String {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw McpError.serverError("号池标签不能为空。") }
+        guard trimmed.count <= 120 else { throw McpError.serverError("号池标签不能超过 120 个字符。") }
+        return trimmed
+    }
+
+    private static func requireMemberId(_ value: String) throws -> String {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw McpError.serverError("成员编号不能为空。") }
+        return trimmed
+    }
+
+    private static func requireSafeText(_ value: String, field: String) throws {
+        guard value.count <= 120 else { throw McpError.serverError("\(field)不能超过 120 个字符。") }
+        let matches = forbiddenPattern.matches(in: value, range: NSRange(location: 0, length: value.utf16.count))
+        guard matches.isEmpty else {
+            throw McpError.serverError("\(field)只能填写普通标签，不能填写地址、令牌或密钥。")
+        }
+    }
+
+    private static func parseGroups(_ result: [String: Any]) -> [SeatPoolGroup] {
+        let raw = result["groups"] as? [[String: Any]] ?? result["pools"] as? [[String: Any]] ?? []
+        return raw.map { parseGroup($0) }
+    }
+
+    private static func parseGroup(_ dict: [String: Any]) -> SeatPoolGroup {
+        let members = parseMembers(dict["members"] as? [[String: Any]])
+        return SeatPoolGroup(
+            poolId: string(dict, "pool_id").isEmpty ? string(dict, "id") : string(dict, "pool_id"),
+            label: string(dict, "pool_label").isEmpty ? string(dict, "label") : string(dict, "pool_label"),
+            name: string(dict, "name"),
+            strategy: string(dict, "strategy").isEmpty ? "ordinal" : string(dict, "strategy"),
+            status: string(dict, "status").isEmpty ? "active" : string(dict, "status"),
+            members: members
+        )
+    }
+
+    private static func parseMembers(_ raw: [[String: Any]]?) -> [SeatPoolMember] {
+        guard let raw else { return [] }
+        return raw.map { parseMember($0) }
+    }
+
+    private static func parseMember(_ dict: [String: Any]) -> SeatPoolMember {
+        let remaining = int(dict, "remaining_quota", int(dict, "remaining", 0))
+        return SeatPoolMember(
+            memberId: string(dict, "member_id").isEmpty ? string(dict, "id") : string(dict, "member_id"),
+            poolId: string(dict, "pool_id"),
+            agentId: string(dict, "agent_id"),
+            alias: string(dict, "alias"),
+            provider: string(dict, "provider"),
+            capabilities: stringArray(dict["capabilities"]),
+            ordinal: int(dict, "ordinal", 0),
+            status: string(dict, "status").isEmpty ? "active" : string(dict, "status"),
+            quotaLimit: int(dict, "quota_limit", 100),
+            usedQuota: int(dict, "used_quota", 0),
+            remainingQuota: remaining,
+            quotaResetAt: string(dict, "quota_reset_at"),
+            cooldownUntil: string(dict, "cooldown_until"),
+            lastError: string(dict, "last_error"),
+            selectedCount: int(dict, "selected_count", 0),
+            lastSelectedAt: string(dict, "last_selected_at")
+        )
+    }
+
+    private static func string(_ dict: [String: Any], _ key: String) -> String {
+        dict[key] as? String ?? ""
+    }
+
+    private static func int(_ dict: [String: Any], _ key: String, _ fallback: Int) -> Int {
+        (dict[key] as? NSNumber)?.intValue ?? dict[key] as? Int ?? fallback
+    }
+
+    private static func stringArray(_ value: Any?) -> [String] {
+        if let array = value as? [Any] {
+            return array.compactMap { $0 as? String }
+        }
+        if let text = value as? String {
+            return text.split(separator: ",").map(String.init).filter { !$0.isEmpty }
+        }
+        return []
+    }
+
+    private static let forbiddenPattern: NSRegularExpression = try! NSRegularExpression(
+        pattern: #"https?://|://|\b\d{1,3}(\.\d{1,3}){3}\b|token|secret|password|api[_-]?key"#,
+        options: .caseInsensitive
+    )
+
+    private static let toolListGroups = "seat_pool_groups_list"
+    private static let toolListMembers = "seat_pool_members_list"
+    private static let toolJoin = "seat_pool_join"
+    private static let toolSetEnabled = "seat_pool_member_set_enabled"
+    private static let toolRemoveMember = "seat_pool_member_remove"
+}
+
 // MARK: - Platform token issuance (`issue_agent_token`)
 
 /// Outcome of one issuance attempt, mirroring Android's

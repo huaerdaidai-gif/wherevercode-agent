@@ -82,9 +82,10 @@ class SettingsHomeControllerTest {
     @Test
     fun `rows follow iOS account and app order with Android additions`() {
         val texts = allTexts(controller(Recorder()).root).filterNot { it == "›" }
+        assertEquals(1, texts.count { it == "号池" })
         assertEquals(
             listOf(
-                "账户", "个人资料", "连接管理", "仓库授权", "隐私与安全",
+                "账户", "个人资料", "连接管理", "号池", "仓库授权", "隐私与安全",
                 "跨端同步", "备份与恢复", "用量与预算",
                 "应用", "模型配置", "平台连接与令牌签发", "插件与工具",
                 "Webhook 唤醒与自动触发", "语音与多模态", "消息与通知", "长期记忆",

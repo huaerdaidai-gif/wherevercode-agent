@@ -101,4 +101,37 @@ final class McpClientTests: XCTestCase {
         let err = McpClient.httpError(statusCode: 500, body: Data("服务内部错误".utf8))
         XCTAssertEqual(err.message, "平台返回 HTTP 500：服务内部错误")
     }
+
+    func testSeatPoolJoinArgumentsContainOnlyLabelsCapabilitiesAndQuota() throws {
+        let arguments = try SeatPoolRepository.makeJoinArguments(
+            poolLabel: "日常工作",
+            alias: "工作台",
+            provider: "通用标签",
+            capabilities: [" WORK ", "unknown", "Review"],
+            quotaLimit: 1_500_000
+        )
+        XCTAssertEqual(arguments["pool_label"] as? String, "日常工作")
+        XCTAssertEqual(arguments["alias"] as? String, "工作台")
+        XCTAssertEqual(arguments["provider"] as? String, "通用标签")
+        XCTAssertEqual(arguments["capabilities"] as? [String], ["work", "review"])
+        XCTAssertEqual(arguments["quota_limit"] as? Int, 1_000_000)
+        XCTAssertNil(arguments["token"])
+        XCTAssertNil(arguments["endpoint"])
+        XCTAssertNil(arguments["host"])
+        XCTAssertNil(arguments["url"])
+        XCTAssertNil(arguments["ip"])
+    }
+
+    func testSeatPoolRejectsAddressSecretAndIpInSelfServiceLabel() {
+        let invalidLabels = ["https://example.test", "192.0.2.10", "secret-value", "api_key=abc"]
+        for label in invalidLabels {
+            XCTAssertThrowsError(try SeatPoolRepository.makeJoinArguments(
+                poolLabel: "pool",
+                alias: "alias",
+                provider: label,
+                capabilities: ["work"],
+                quotaLimit: 100
+            ))
+        }
+    }
 }

@@ -150,9 +150,11 @@ import wherevercode.agent.core.agent.BrainKeyStoreAgentSecretStore
 import wherevercode.agent.core.webseat.WebSeatEngine
 import wherevercode.agent.core.webseat.WebSeatStore
 import wherevercode.agent.core.webseat.WebSeatStatus
+import wherevercode.agent.ui.SeatPoolManager
 import wherevercode.agent.ui.WebSeatHost
 import wherevercode.agent.ui.WebSeatManager
 import wherevercode.agent.core.agent.IssueTokenResult
+import wherevercode.agent.core.agent.SeatPoolRepository
 import wherevercode.agent.core.agent.PlatformChatPort
 import wherevercode.agent.core.agent.PlatformProbeResult
 import wherevercode.agent.core.agent.PlatformWebhookTester
@@ -1070,6 +1072,15 @@ class MainActivity : AppCompatActivity() {
             },
         )
     }
+    private val seatPoolManager: SeatPoolManager by lazy {
+        SeatPoolManager(this) {
+            if (platformCredentialStore.loadPlatformToken() == null) {
+                null
+            } else {
+                SeatPoolRepository(mcpPlatformTransport())
+            }
+        }
+    }
 
     /** 云端 Agent 凭证存储（V5，2026-11-11）：每云端 Agent 一把随机 Bearer 钥匙，只存本机 Keystore。 */
     private val cloudCredentialStore: CloudAgentCredentialStore by lazy {
@@ -1820,6 +1831,7 @@ class MainActivity : AppCompatActivity() {
                     "settings_profile" -> showProfileScreen()
                     "settings_privacy" -> showPrivacyScreen()
                     "settings_usage" -> showUsageScreen()
+                    "seat_pool" -> seatPoolManager.show()
                     else -> showEntry(entryId)
                 }
             },
@@ -11986,7 +11998,15 @@ class MainActivity : AppCompatActivity() {
         if (existing == null) {
             // 网页版 Agent 入口并进本对话框（Funk 2026-11-28 纠正：全 App
             // 只此一个添加入口，Agent 页不再单独分节）：点行关本框、开席位管理。
-            val webSeatEntry = UiKit.text(this, "网页版 Agent（Claude 等）", 15f, R.color.accent, bold = true).apply {
+            val seatPoolEntry = UiKit.text(this, "号池", 15f, R.color.accent, bold = true).apply {
+                setBackgroundResource(R.drawable.bg_card)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                setOnClickListener {
+                    agentFormDialog?.dismiss()
+                    seatPoolManager.show()
+                }
+            }
+            val webSeatEntry = UiKit.text(this, "网页版 Agent", 15f, R.color.accent, bold = true).apply {
                 setBackgroundResource(R.drawable.bg_card)
                 setPadding(dp(14), dp(12), dp(14), dp(12))
                 setOnClickListener {
@@ -11994,7 +12014,8 @@ class MainActivity : AppCompatActivity() {
                     webSeatManager.show()
                 }
             }
-            form.addView(webSeatEntry, 0)
+            form.addView(seatPoolEntry, 0)
+            form.addView(webSeatEntry, 1)
             form.addView(
                 UiKit.text(
                     this,
