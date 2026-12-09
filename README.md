@@ -16,7 +16,7 @@
 
 </div>
 
-![席位监督](docs/images/supervision.png)
+![首页](docs/images/home.png) ![控制](docs/images/control.png) ![频道](docs/images/channel.png) ![席位监督](docs/images/supervision.png)
 
 ## 下载与快速开始
 
