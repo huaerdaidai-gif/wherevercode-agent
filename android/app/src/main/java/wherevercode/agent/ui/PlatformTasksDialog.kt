@@ -142,8 +142,8 @@ data class PlatformTaskSummary(
     val isolationStatus: String? = null,
 ) {
     val displayTitle: String get() = title.ifBlank { id }
-    fun worktreePathLabel(): String = worktreePath?.takeIf(String::isNotBlank) ?: "未提供"
-    fun isolationLabel(): String = isolationStatus?.takeIf(String::isNotBlank) ?: "未提供"
+    fun worktreePathLabel(): String = worktreePath?.trim()?.takeIf(String::isNotEmpty) ?: "未提供"
+    fun isolationLabel(): String = isolationStatus?.trim()?.takeIf(String::isNotEmpty) ?: "未提供"
 
     companion object {
         fun from(json: JSONObject): PlatformTaskSummary? {
