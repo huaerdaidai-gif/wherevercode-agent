@@ -107,14 +107,14 @@ final class McpClientTests: XCTestCase {
             poolLabel: "日常工作",
             alias: "工作台",
             provider: "通用标签",
-            capabilities: ["work"],
-            quotaLimit: 80
+            capabilities: [" WORK ", "unknown", "Review"],
+            quotaLimit: 1_500_000
         )
         XCTAssertEqual(arguments["pool_label"] as? String, "日常工作")
         XCTAssertEqual(arguments["alias"] as? String, "工作台")
         XCTAssertEqual(arguments["provider"] as? String, "通用标签")
-        XCTAssertEqual(arguments["capabilities"] as? [String], ["work"])
-        XCTAssertEqual(arguments["quota_limit"] as? Int, 80)
+        XCTAssertEqual(arguments["capabilities"] as? [String], ["work", "review"])
+        XCTAssertEqual(arguments["quota_limit"] as? Int, 1_000_000)
         XCTAssertNil(arguments["token"])
         XCTAssertNil(arguments["endpoint"])
         XCTAssertNil(arguments["host"])
