@@ -242,8 +242,12 @@ public final class ChannelFeed {
     /// One poll. Returns nil on success, the real error text on failure.
     @discardableResult
     private func pollOnce() async -> String? {
+        let cursor: String?
+        feedLock.lock()
+        cursor = lastSeenID
+        feedLock.unlock()
         do {
-            let messages = try await transport.pollMessages(channelID: channelID, afterID: lastSeenID)
+            let messages = try await transport.pollMessages(channelID: channelID, afterID: cursor)
             deliver(messages)
             return nil
         } catch {
@@ -294,7 +298,8 @@ public final class ChannelFeed {
         catchUpTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: UInt64(Self.liveCatchUpIntervalSeconds * 1_000_000_000))
-                guard let self, self.running, self.stateMachine.state == .live else { continue }
+                guard let self, self.running else { return }
+                guard self.stateMachine.state == .live else { continue }
                 await self.pollOnce()
             }
         }
