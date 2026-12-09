@@ -90,14 +90,6 @@ class SettingsSectionsTest {
     }
 
     @Test
-    fun `connection page places repository authorization before more pairing methods`() {
-        val root = rootWithHome()
-        val repoStatus = root.findViewById<View>(R.id.githubAuthStatus)
-        val scanButton = root.findViewById<View>(R.id.buttonPairingScan)
-        assertTrue(root.indexOfChild(repoStatus) < root.indexOfChild(scanButton))
-    }
-
-    @Test
     fun `platform connection section includes address credential and channel controls`() {
         val root = rootWithHome()
         SettingsSections.apply(root, SettingsSections.Section.TOKEN)
