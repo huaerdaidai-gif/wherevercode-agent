@@ -48,6 +48,7 @@ enum class SupervisionStreamEventType(val wireName: String) {
     TASK_SUBMITTED("task.submitted"),
     TASK_VERDICT("task.verdict"),
     TASK_REQUEUED("task.requeued"),
+    TOOL_CALL("tool.call"),
     SEAT_PRESENCE("seat.presence"),
     SUPERVISION_COUNTS("supervision.counts"),
     HEARTBEAT("heartbeat"),
@@ -64,7 +65,34 @@ enum class SupervisionStreamEventType(val wireName: String) {
             SEAT_PRESENCE,
             SUPERVISION_COUNTS,
             -> true
-            HEARTBEAT, UNKNOWN -> false
+            TOOL_CALL, HEARTBEAT, UNKNOWN -> false
+        }
+
+    val isLiveFeedEvent: Boolean
+        get() = when (this) {
+            TASK_CLAIMED,
+            TASK_PROGRESS,
+            TASK_SUBMITTED,
+            TASK_VERDICT,
+            TASK_REQUEUED,
+            TOOL_CALL,
+            -> true
+            else -> false
+        }
+
+    val badgeLabel: String
+        get() = when (this) {
+            TASK_CLAIMED -> "领单"
+            TASK_PROGRESS -> "进度"
+            TASK_SUBMITTED -> "提交"
+            TASK_VERDICT -> "裁定"
+            TASK_REQUEUED -> "重排"
+            TOOL_CALL -> "工具"
+            SEAT_PRESENCE -> "在场"
+            SUPERVISION_COUNTS -> "计数"
+            SNAPSHOT -> "快照"
+            HEARTBEAT -> "心跳"
+            UNKNOWN -> "事件"
         }
 
     companion object {
@@ -75,6 +103,31 @@ enum class SupervisionStreamEventType(val wireName: String) {
     }
 }
 
+/** 监督实时流水单条记录（任务状态 / progress / 工具调用）。 */
+data class SupervisionLiveFeedItem(
+    val id: String,
+    val type: SupervisionStreamEventType,
+    val seq: Long = 0L,
+    val toolSeq: Long = 0L,
+    val agentId: String? = null,
+    val agentName: String? = null,
+    val taskId: String? = null,
+    val toolName: String? = null,
+    val summary: String,
+    val at: Double? = null,
+) {
+    val displayActor: String
+        get() = agentName?.takeIf { it.isNotBlank() }
+            ?: agentId?.takeIf { it.isNotBlank() }
+            ?: taskId?.take(8)
+            ?: "系统"
+
+    val displayText: String
+        get() = summary.ifBlank {
+            toolName?.let { "调用工具 $it" } ?: type.badgeLabel
+        }
+}
+
 /** 单条解析后的监督事件流帧。 */
 data class SupervisionStreamEvent(
     val version: Int = 1,
@@ -82,7 +135,45 @@ data class SupervisionStreamEvent(
     val seq: Long = 0L,
     val subjectId: String? = null,
     val authorized: Boolean = true,
-)
+    val toolSeq: Long = 0L,
+    val agentId: String? = null,
+    val agentName: String? = null,
+    val taskId: String? = null,
+    val toolName: String? = null,
+    val summary: String? = null,
+    val at: Double? = null,
+    val nextAfterToolSeq: Long = 0L,
+    val recentEvents: List<SupervisionLiveFeedItem> = emptyList(),
+) {
+    fun toLiveFeedItem(): SupervisionLiveFeedItem? {
+        if (!type.isLiveFeedEvent) return null
+        val itemId = if (type == SupervisionStreamEventType.TOOL_CALL && toolSeq > 0L) {
+            "tool:$toolSeq"
+        } else if (seq > 0L) {
+            "task:${type.wireName}:$seq"
+        } else {
+            "ev:${type.wireName}:${subjectId.orEmpty()}:${at?.toLong() ?: 0L}"
+        }
+        val text = summary?.trim().orEmpty().ifBlank {
+            when (type) {
+                SupervisionStreamEventType.TOOL_CALL -> toolName?.let { "调用工具 $it" } ?: "调用工具"
+                else -> type.badgeLabel
+            }
+        }
+        return SupervisionLiveFeedItem(
+            id = itemId,
+            type = type,
+            seq = seq,
+            toolSeq = toolSeq,
+            agentId = agentId ?: if (type == SupervisionStreamEventType.TOOL_CALL) subjectId else null,
+            agentName = agentName,
+            taskId = taskId ?: if (type != SupervisionStreamEventType.TOOL_CALL) subjectId else null,
+            toolName = toolName,
+            summary = text,
+            at = at,
+        )
+    }
+}
 
 /** 事件流关闭原因，用于决定是否进入退避重连。 */
 enum class SupervisionStreamCloseReason {
@@ -181,16 +272,55 @@ class SupervisionSseParser {
                     null
                 }
                 val authorized = snapshotObj?.optBoolean("authorized", true) ?: true
+                val toolSeq = if (obj.has("tool_seq") && !obj.isNull("tool_seq")) obj.optLong("tool_seq", 0L) else 0L
+                val nextAfterToolSeq = if (obj.has("next_after_tool_seq") && !obj.isNull("next_after_tool_seq")) {
+                    obj.optLong("next_after_tool_seq", 0L)
+                } else {
+                    0L
+                }
+                val agentId = optNonBlank(obj, "agent_id")
+                val agentName = optNonBlank(obj, "agent_name")
+                val taskId = optNonBlank(obj, "task_id")
+                val toolName = optNonBlank(obj, "tool_name")
+                val summary = optNonBlank(obj, "summary")
+                val at = if (obj.has("at") && !obj.isNull("at")) {
+                    obj.optDouble("at", 0.0).takeIf { it > 0.0 }
+                } else {
+                    null
+                }
+                val recentEvents = parseRecentStreamEvents(obj)
                 SupervisionStreamEvent(
                     version = version,
                     type = type,
                     seq = seq,
                     subjectId = subjectId,
                     authorized = authorized,
+                    toolSeq = toolSeq,
+                    agentId = agentId,
+                    agentName = agentName,
+                    taskId = taskId,
+                    toolName = toolName,
+                    summary = summary,
+                    at = at,
+                    nextAfterToolSeq = nextAfterToolSeq,
+                    recentEvents = recentEvents,
                 )
             } catch (_: Exception) {
                 null
             }
+        }
+
+        private fun optNonBlank(obj: JSONObject, key: String): String? =
+            if (obj.has(key) && !obj.isNull(key)) obj.optString(key, "").trim().ifBlank { null } else null
+
+        private fun parseRecentStreamEvents(root: JSONObject): List<SupervisionLiveFeedItem> {
+            val arr = root.optJSONArray("recent_stream_events") ?: return emptyList()
+            val out = mutableListOf<SupervisionLiveFeedItem>()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                parseEventJson(item.toString())?.toLiveFeedItem()?.let(out::add)
+            }
+            return out
         }
     }
 }
@@ -218,6 +348,8 @@ object SupervisionEventStreamClient {
         mcpEndpoint: String,
         afterSeq: Long = 0L,
         projectId: String? = null,
+        detail: Boolean = false,
+        afterToolSeq: Long = 0L,
     ): String {
         val url = URL(mcpEndpoint.trim())
         val base = buildString {
@@ -238,6 +370,12 @@ object SupervisionEventStreamClient {
         if (cleanProject.isNotEmpty()) {
             params.add("project_id=${URLEncoder.encode(cleanProject, StandardCharsets.UTF_8.name())}")
         }
+        if (detail) {
+            params.add("detail=1")
+        }
+        if (afterToolSeq > 0L) {
+            params.add("after_tool_seq=$afterToolSeq")
+        }
         return if (params.isEmpty()) base else "$base?${params.joinToString("&")}"
     }
 
@@ -248,6 +386,8 @@ object SupervisionEventStreamClient {
         projectId: String? = null,
         connectTimeoutMs: Int = 10_000,
         readTimeoutMs: Int = 45_000,
+        detail: Boolean = true,
+        afterToolSeq: Long = 0L,
     ): Flow<SupervisionStreamSignal> = callbackFlow {
         var connection: HttpURLConnection? = null
         val readerJob = launch(Dispatchers.IO) {
@@ -258,7 +398,13 @@ object SupervisionEventStreamClient {
                     close()
                     return@launch
                 }
-                val streamUrl = buildStreamUrl(mcpEndpoint, afterSeq, projectId)
+                val streamUrl = buildStreamUrl(
+                    mcpEndpoint = mcpEndpoint,
+                    afterSeq = afterSeq,
+                    projectId = projectId,
+                    detail = detail,
+                    afterToolSeq = afterToolSeq,
+                )
                 val conn = (URL(streamUrl).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = connectTimeoutMs
@@ -359,7 +505,9 @@ class SupervisorRealtimeController(
     )
     private var visible: Boolean = false
     private var lastSeq: Long = 0L
+    private var lastToolSeq: Long = 0L
     private var reconnectAttempt: Int = 0
+    private val maxLiveFeedItems: Int = 60
 
     private var streamJob: Job? = null
     private var pollJob: Job? = null
@@ -457,6 +605,12 @@ class SupervisorRealtimeController(
         if (event.seq > lastSeq) {
             lastSeq = event.seq
         }
+        if (event.toolSeq > lastToolSeq) {
+            lastToolSeq = event.toolSeq
+        }
+        if (event.nextAfterToolSeq > lastToolSeq) {
+            lastToolSeq = event.nextAfterToolSeq
+        }
         when (event.type) {
             SupervisionStreamEventType.SNAPSHOT -> {
                 if (!event.authorized) {
@@ -470,18 +624,63 @@ class SupervisorRealtimeController(
                 pollJob = null
                 reconnectJob?.cancel()
                 reconnectJob = null
-                updateState(uiState.copy(connectionState = SupervisorConnectionState.LIVE))
+                val mergedFeed = mergeLiveFeed(uiState.liveFeed, event.recentEvents)
+                val mergedSeatActivity = mergeSeatActivity(uiState.seatLiveActivity, event.recentEvents)
+                updateState(
+                    uiState.copy(
+                        connectionState = SupervisorConnectionState.LIVE,
+                        liveFeed = mergedFeed,
+                        seatLiveActivity = mergedSeatActivity,
+                    ),
+                )
                 requestRefresh(showLoading = false)
             }
             SupervisionStreamEventType.HEARTBEAT -> {
                 // 心跳只保活，不触发快照拉取。
             }
             else -> {
+                event.toLiveFeedItem()?.let { feedItem ->
+                    val mergedFeed = mergeLiveFeed(uiState.liveFeed, listOf(feedItem))
+                    val mergedSeatActivity = mergeSeatActivity(uiState.seatLiveActivity, listOf(feedItem))
+                    updateState(
+                        uiState.copy(
+                            liveFeed = mergedFeed,
+                            seatLiveActivity = mergedSeatActivity,
+                        ),
+                    )
+                }
                 if (event.type.shouldRefreshSnapshot) {
                     requestRefresh(showLoading = false, debounce = true)
                 }
             }
         }
+    }
+
+    private fun mergeLiveFeed(
+        existing: List<SupervisionLiveFeedItem>,
+        incoming: List<SupervisionLiveFeedItem>,
+    ): List<SupervisionLiveFeedItem> {
+        if (incoming.isEmpty()) return existing
+        val byId = LinkedHashMap<String, SupervisionLiveFeedItem>()
+        existing.forEach { byId[it.id] = it }
+        incoming.forEach { byId[it.id] = it }
+        val all = byId.values.toList()
+        return if (all.size > maxLiveFeedItems) all.takeLast(maxLiveFeedItems) else all
+    }
+
+    private fun mergeSeatActivity(
+        existing: Map<String, SupervisionLiveFeedItem>,
+        incoming: List<SupervisionLiveFeedItem>,
+    ): Map<String, SupervisionLiveFeedItem> {
+        if (incoming.isEmpty()) return existing
+        val updated = LinkedHashMap(existing)
+        incoming.forEach { item ->
+            val aid = item.agentId?.takeIf { it.isNotBlank() }
+            if (aid != null) {
+                updated[aid] = item
+            }
+        }
+        return updated
     }
 
     private fun handleStreamClosed(reason: SupervisionStreamCloseReason) {

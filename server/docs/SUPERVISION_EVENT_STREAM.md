@@ -10,13 +10,13 @@
 
 - 鉴权：`Authorization: Bearer <Agent 令牌>`。项目负责人或 coordinator。没有令牌是 401 `need_token`，令牌无效是 401 `invalid_token`，普通 agent 是 403 `supervision_forbidden`。
 - 可见范围与 `supervision_snapshot` 相同。coordinator 只看到授权内的任务和席位；点名授权外的 `project_id` 时快照里 `authorized` 为 false，之后不再推增量。
-- 查询参数：`after_seq`（十进制，0 到 2^63-1）、`project_id`（可选，最长 120）。`Last-Event-ID` 与 `after_seq` 同时给且不一致时 400 `cursor_conflict`。
+- 查询参数：`after_seq`（十进制，0 到 2^63-1）、`project_id`（可选，最长 120）、`detail`（可选，`1`/`true` 开启实时富流模式，默认关闭以兼容 v1 slim 契约）、`after_tool_seq`（可选，`detail=1` 下续接工具调用流水游标）。`Last-Event-ID` 与 `after_seq` 同时给且不一致时 400 `cursor_conflict`。
 - 响应：`Content-Type: text/event-stream`，`Transfer-Encoding: chunked`。不占每分钟 60 次的工具额度。
 - 心跳：默认 15 秒一条 `heartbeat`。它不是状态变化。
 
 ## 帧
 
-每条都是一行 JSON，字段只可能有 `v`、`type`、`seq`、`subject_id`，外加 `snapshot` 这一条上的快照正文。
+默认（`detail=0`）每条都是一行 JSON，字段只可能有 `v`、`type`、`seq`、`subject_id`，外加 `snapshot` 这一条上的快照正文。开启 `detail=1` 后，首帧 `snapshot` 额外附带 `recent_stream_events` 与 `next_after_tool_seq`，任务帧额外附带 `at`、`agent_id`、`agent_name`、`task_id`、`summary`，并实时推送 `tool.call` 工具调用流水帧（带 `tool_seq`、`tool_name`、`agent_id`、`agent_name`、`task_id`、`summary`、`at`）。
 
 ```
 id: <seq>

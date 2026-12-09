@@ -276,6 +276,61 @@ final class TriadFeaturesTests: XCTestCase {
 
         XCTAssertNil(parser.feedLine("data: not-json"))
         XCTAssertNil(parser.feedLine(""))
+
+        // detail=1 URL and tool.call / live feed parsing
+        XCTAssertEqual(
+            SupervisionEventStreamURL.build(
+                fromMCPEndpoint: remote,
+                afterSeq: 10,
+                detail: true,
+                afterToolSeq: 7
+            )?.absoluteString,
+            "https://platform.example.com/api/open/v1/supervision/events?after_seq=10&detail=1&after_tool_seq=7"
+        )
+        let detailSnap = #"data: {"v":1,"type":"snapshot","seq":20,"detail":true,"next_after_tool_seq":5,"snapshot":{"authorized":true,"next_after_seq":20},"recent_stream_events":[{"v":1,"type":"tool.call","seq":20,"tool_seq":5,"subject_id":"agy","agent_id":"agy","agent_name":"AGY","tool_name":"github_read_file","summary":"调用 github_read_file · server/platform.py","at":1700000001}]}"#
+        XCTAssertNil(parser.feedLine("event: snapshot"))
+        XCTAssertNil(parser.feedLine(detailSnap))
+        let parsedDetailSnap = parser.feedLine("")
+        XCTAssertEqual(parsedDetailSnap?.nextAfterToolSeq, 5)
+        XCTAssertEqual(parsedDetailSnap?.recentEvents.count, 1)
+        XCTAssertEqual(parsedDetailSnap?.recentEvents.first?.toolName, "github_read_file")
+
+        let toolLine = #"data: {"v":1,"type":"tool.call","seq":20,"tool_seq":6,"subject_id":"agy","agent_id":"agy","agent_name":"AGY","tool_name":"report_progress","task_id":"t-1","summary":"调用 report_progress","at":1700000002}"#
+        XCTAssertNil(parser.feedLine("event: tool.call"))
+        XCTAssertNil(parser.feedLine(toolLine))
+        let parsedTool = parser.feedLine("")
+        XCTAssertEqual(parsedTool?.type, .toolCall)
+        XCTAssertEqual(parsedTool?.toolSeq, 6)
+        XCTAssertEqual(parsedTool?.type.shouldRefreshSnapshot, false)
+        XCTAssertEqual(parsedTool?.type.isLiveFeedEvent, true)
+
+        // Cloud seat without report must honestly mark unreported
+        let seats = SupervisorSeat.list(from: [
+            "cards": [
+                [
+                    "agent_id": "cloud-1",
+                    "name": "云席A",
+                    "presence": ["last_action_at": 1700000000],
+                    "current_task": ["task_id": "t-1", "title": "云端任务", "state": "claimed"],
+                    "queued_count": 0,
+                    "report_status": "no_report",
+                ],
+                [
+                    "agent_id": "dev-1",
+                    "name": "本地席B",
+                    "presence": ["last_action_at": 1700000010, "last_tool": "github_read_file"],
+                    "current_task": ["task_id": "t-2", "title": "流升级", "state": "claimed", "latest_progress_text": "正在写双端实时流水"],
+                    "queued_count": 1,
+                    "activity_summary": "正在写双端实时流水",
+                    "report_status": "reporting",
+                ],
+            ]
+        ])
+        XCTAssertEqual(seats.count, 2)
+        XCTAssertNil(seats[0].liveDoingText())
+        XCTAssertTrue(seats[0].isUnreported())
+        XCTAssertEqual(seats[1].liveDoingText(), "正在写双端实时流水")
+        XCTAssertFalse(seats[1].isUnreported())
     }
 
     @MainActor

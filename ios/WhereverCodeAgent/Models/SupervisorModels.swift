@@ -34,6 +34,7 @@ public struct SupervisorCurrentTask: Identifiable, Equatable, Sendable {
     public let channelId: String?
     public let assigneeId: String?
     public let assigneeName: String?
+    public let latestProgressText: String?
 
     public var isNeedsDecision: Bool {
         status.lowercased() == "needs_decision"
@@ -61,7 +62,8 @@ public struct SupervisorCurrentTask: Identifiable, Equatable, Sendable {
         updatedAt: Date? = nil,
         channelId: String? = nil,
         assigneeId: String? = nil,
-        assigneeName: String? = nil
+        assigneeName: String? = nil,
+        latestProgressText: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -80,6 +82,7 @@ public struct SupervisorCurrentTask: Identifiable, Equatable, Sendable {
         self.channelId = channelId
         self.assigneeId = assigneeId
         self.assigneeName = assigneeName
+        self.latestProgressText = latestProgressText
     }
 
     public init?(dict: [String: Any]) {
@@ -102,6 +105,7 @@ public struct SupervisorCurrentTask: Identifiable, Equatable, Sendable {
         self.channelId = SupervisorJson.string(dict, keys: ["channel_id"])
         self.assigneeId = SupervisorJson.string(dict, keys: ["assignee_id"])
         self.assigneeName = SupervisorJson.string(dict, keys: ["assignee_name"])
+        self.latestProgressText = SupervisorJson.string(dict, keys: ["latest_progress_text"])
     }
 }
 
@@ -130,6 +134,27 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
     public let turnTaskId: String?
     public let cardStalled: Bool?
     public let cardLeaseExpiring: Bool?
+    public let lastToolName: String?
+    public let activitySummary: String?
+    public let reportStatus: String?
+
+    /// 实时展示该席位当前在干什么；无任何汇报时返回 nil（绝不编造）。
+    public func liveDoingText(liveItem: SupervisionLiveFeedItem? = nil) -> String? {
+        if let text = liveItem?.displayText, !text.isEmpty { return text }
+        if let step = currentStep, !step.isEmpty { return step }
+        if let msg = progressMessage, !msg.isEmpty { return msg }
+        if let prog = currentTask?.latestProgressText, !prog.isEmpty { return prog }
+        if let summary = activitySummary, !summary.isEmpty { return summary }
+        if let tool = lastToolName, !tool.isEmpty { return "调用工具 \(tool)" }
+        return nil
+    }
+
+    /// 云席或静默席位未上报进度/工具/轮次时，如实标注无汇报。
+    public func isUnreported(liveItem: SupervisionLiveFeedItem? = nil) -> Bool {
+        if liveDoingText(liveItem: liveItem) != nil { return false }
+        if reportStatus?.lowercased() == "no_report" { return true }
+        return currentTask != nil
+    }
 
     public var verifiedProgressPercent: Int? {
         guard let stepsTotal, stepsTotal > 0, let stepsDone, (0...stepsTotal).contains(stepsDone) else { return nil }
@@ -174,7 +199,10 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         agentKind: String? = nil,
         turnTaskId: String? = nil,
         cardStalled: Bool? = nil,
-        cardLeaseExpiring: Bool? = nil
+        cardLeaseExpiring: Bool? = nil,
+        lastToolName: String? = nil,
+        activitySummary: String? = nil,
+        reportStatus: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -200,6 +228,9 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         self.turnTaskId = turnTaskId
         self.cardStalled = cardStalled
         self.cardLeaseExpiring = cardLeaseExpiring
+        self.lastToolName = lastToolName
+        self.activitySummary = activitySummary
+        self.reportStatus = reportStatus
     }
 
     /// 有当前任务，且最后进度时间距当前超过 900 秒。
@@ -258,6 +289,9 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         self.turnTaskId = SupervisorJson.string(turn, keys: ["task_id"])
         self.cardStalled = SupervisorJson.bool(dict, key: "stalled")
         self.cardLeaseExpiring = SupervisorJson.bool(dict, key: "lease_expiring")
+        self.lastToolName = SupervisorJson.string(presence, keys: ["last_tool", "tool_name"])
+        self.activitySummary = SupervisorJson.string(dict, keys: ["activity_summary"])
+        self.reportStatus = SupervisorJson.string(dict, keys: ["report_status"])
     }
 
     public static func list(from dict: [String: Any]) -> [SupervisorSeat] {
@@ -935,6 +969,7 @@ public enum SupervisionStreamEventType: String, Equatable, Sendable {
     case taskSubmitted = "task.submitted"
     case taskVerdict = "task.verdict"
     case taskRequeued = "task.requeued"
+    case toolCall = "tool.call"
     case seatPresence = "seat.presence"
     case supervisionCounts = "supervision.counts"
     case heartbeat = "heartbeat"
@@ -951,9 +986,85 @@ public enum SupervisionStreamEventType: String, Equatable, Sendable {
              .taskClaimed, .taskProgress, .taskSubmitted, .taskVerdict, .taskRequeued,
              .seatPresence, .supervisionCounts:
             return true
-        case .heartbeat, .unknown:
+        case .toolCall, .heartbeat, .unknown:
             return false
         }
+    }
+
+    public var isLiveFeedEvent: Bool {
+        switch self {
+        case .taskClaimed, .taskProgress, .taskSubmitted, .taskVerdict, .taskRequeued, .toolCall:
+            return true
+        default:
+            return false
+        }
+    }
+
+    public var badgeLabel: String {
+        switch self {
+        case .taskClaimed: return "领单"
+        case .taskProgress: return "进度"
+        case .taskSubmitted: return "提交"
+        case .taskVerdict: return "裁定"
+        case .taskRequeued: return "重排"
+        case .toolCall: return "工具"
+        case .seatPresence: return "在场"
+        case .supervisionCounts: return "计数"
+        case .snapshot: return "快照"
+        case .heartbeat: return "心跳"
+        case .unknown: return "事件"
+        }
+    }
+}
+
+/// 监督实时流水单条记录（任务状态 / progress / 工具调用）。
+public struct SupervisionLiveFeedItem: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let type: SupervisionStreamEventType
+    public let seq: Int64
+    public let toolSeq: Int64
+    public let agentID: String?
+    public let agentName: String?
+    public let taskID: String?
+    public let toolName: String?
+    public let summary: String
+    public let at: Date?
+
+    public init(
+        id: String,
+        type: SupervisionStreamEventType,
+        seq: Int64 = 0,
+        toolSeq: Int64 = 0,
+        agentID: String? = nil,
+        agentName: String? = nil,
+        taskID: String? = nil,
+        toolName: String? = nil,
+        summary: String,
+        at: Date? = nil
+    ) {
+        self.id = id
+        self.type = type
+        self.seq = seq
+        self.toolSeq = toolSeq
+        self.agentID = agentID
+        self.agentName = agentName
+        self.taskID = taskID
+        self.toolName = toolName
+        self.summary = summary
+        self.at = at
+    }
+
+    public var displayActor: String {
+        if let name = agentName, !name.isEmpty { return name }
+        if let aid = agentID, !aid.isEmpty { return aid }
+        if let tid = taskID, !tid.isEmpty { return String(tid.prefix(8)) }
+        return "系统"
+    }
+
+    public var displayText: String {
+        if !summary.isEmpty { return summary }
+        if let tool = toolName, !tool.isEmpty { return "调用工具 \(tool)" }
+        return type.badgeLabel
     }
 }
 
@@ -964,19 +1075,78 @@ public struct SupervisionStreamEvent: Equatable, Sendable {
     public let seq: Int64
     public let subjectID: String?
     public let authorized: Bool
+    public let toolSeq: Int64
+    public let agentID: String?
+    public let agentName: String?
+    public let taskID: String?
+    public let toolName: String?
+    public let summary: String?
+    public let at: Date?
+    public let nextAfterToolSeq: Int64
+    public let recentEvents: [SupervisionLiveFeedItem]
 
     public init(
         version: Int = 1,
         type: SupervisionStreamEventType,
         seq: Int64 = 0,
         subjectID: String? = nil,
-        authorized: Bool = true
+        authorized: Bool = true,
+        toolSeq: Int64 = 0,
+        agentID: String? = nil,
+        agentName: String? = nil,
+        taskID: String? = nil,
+        toolName: String? = nil,
+        summary: String? = nil,
+        at: Date? = nil,
+        nextAfterToolSeq: Int64 = 0,
+        recentEvents: [SupervisionLiveFeedItem] = []
     ) {
         self.version = version
         self.type = type
         self.seq = seq
         self.subjectID = subjectID
         self.authorized = authorized
+        self.toolSeq = toolSeq
+        self.agentID = agentID
+        self.agentName = agentName
+        self.taskID = taskID
+        self.toolName = toolName
+        self.summary = summary
+        self.at = at
+        self.nextAfterToolSeq = nextAfterToolSeq
+        self.recentEvents = recentEvents
+    }
+
+    public func toLiveFeedItem() -> SupervisionLiveFeedItem? {
+        guard type.isLiveFeedEvent else { return nil }
+        let itemID: String
+        if type == .toolCall && toolSeq > 0 {
+            itemID = "tool:\(toolSeq)"
+        } else if seq > 0 {
+            itemID = "task:\(type.rawValue):\(seq)"
+        } else {
+            itemID = "ev:\(type.rawValue):\(subjectID ?? ""):\(Int(at?.timeIntervalSince1970 ?? 0))"
+        }
+        let text: String
+        if let s = summary?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+            text = s
+        } else if type == .toolCall, let t = toolName, !t.isEmpty {
+            text = "调用工具 \(t)"
+        } else {
+            text = type.badgeLabel
+        }
+        return SupervisionLiveFeedItem(
+            id: itemID,
+            type: type,
+            seq: seq,
+            toolSeq: toolSeq,
+            agentID: agentID ?? (type == .toolCall ? subjectID : nil),
+            agentName: agentName,
+            taskID: taskID ?? (type != .toolCall ? subjectID : nil),
+            toolName: toolName,
+            summary: text,
+            at: at
+        )
     }
 }
 
@@ -1083,14 +1253,54 @@ public struct SupervisionSseParser: Sendable {
         let subjectRaw = (obj["subject_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let subjectID = (subjectRaw?.isEmpty == false) ? subjectRaw : nil
         let authorized = (snapshotObj?["authorized"] as? Bool) ?? true
+        let toolSeq = (obj["tool_seq"] as? NSNumber).flatMap {
+            CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.int64Value
+        } ?? 0
+        let nextAfterToolSeq = (obj["next_after_tool_seq"] as? NSNumber).flatMap {
+            CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.int64Value
+        } ?? 0
+        let agentID = Self.nonBlankString(obj["agent_id"])
+        let agentName = Self.nonBlankString(obj["agent_name"])
+        let taskID = Self.nonBlankString(obj["task_id"])
+        let toolName = Self.nonBlankString(obj["tool_name"])
+        let summary = Self.nonBlankString(obj["summary"])
+        let at: Date? = (obj["at"] as? NSNumber).flatMap {
+            CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : ($0.doubleValue > 0 ? Date(timeIntervalSince1970: $0.doubleValue) : nil)
+        }
+        var recentEvents: [SupervisionLiveFeedItem] = []
+        if let rawRecent = obj["recent_stream_events"] as? [[String: Any]] {
+            for item in rawRecent {
+                if let itemData = try? JSONSerialization.data(withJSONObject: item),
+                   let itemStr = String(data: itemData, encoding: .utf8),
+                   let parsed = parseEventJSON(data: itemStr),
+                   let feedItem = parsed.toLiveFeedItem() {
+                    recentEvents.append(feedItem)
+                }
+            }
+        }
 
         return SupervisionStreamEvent(
             version: version,
             type: type,
             seq: seq,
             subjectID: subjectID,
-            authorized: authorized
+            authorized: authorized,
+            toolSeq: toolSeq,
+            agentID: agentID,
+            agentName: agentName,
+            taskID: taskID,
+            toolName: toolName,
+            summary: summary,
+            at: at,
+            nextAfterToolSeq: nextAfterToolSeq,
+            recentEvents: recentEvents
         )
+    }
+
+    private static func nonBlankString(_ raw: Any?) -> String? {
+        guard let str = raw as? String else { return nil }
+        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 }
 
@@ -1106,7 +1316,9 @@ public enum SupervisionEventStreamURL {
     public static func build(
         fromMCPEndpoint endpoint: URL,
         afterSeq: Int64 = 0,
-        projectID: String? = nil
+        projectID: String? = nil,
+        detail: Bool = false,
+        afterToolSeq: Int64 = 0
     ) -> URL? {
         guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false),
               components.scheme != nil,
@@ -1121,6 +1333,12 @@ public enum SupervisionEventStreamURL {
         let cleanProject = projectID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !cleanProject.isEmpty {
             items.append(URLQueryItem(name: "project_id", value: cleanProject))
+        }
+        if detail {
+            items.append(URLQueryItem(name: "detail", value: "1"))
+        }
+        if afterToolSeq > 0 {
+            items.append(URLQueryItem(name: "after_tool_seq", value: String(afterToolSeq)))
         }
         components.queryItems = items.isEmpty ? nil : items
         return components.url

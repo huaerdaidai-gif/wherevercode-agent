@@ -366,4 +366,110 @@ class SupervisionEventStreamTest {
         assertEquals("network down", controller.currentState.errorText)
         controller.dispose()
     }
+
+    @Test
+    fun buildStreamUrlSupportsDetailAndToolSeq() {
+        assertEquals(
+            "https://platform.example.com/api/open/v1/supervision/events?after_seq=10&detail=1&after_tool_seq=7",
+            SupervisionEventStreamClient.buildStreamUrl(
+                mcpEndpoint = "https://platform.example.com/api/open/v1/mcp",
+                afterSeq = 10L,
+                detail = true,
+                afterToolSeq = 7L,
+            ),
+        )
+    }
+
+    @Test
+    fun sseParserParsesDetailSnapshotProgressAndToolCallFeed() = runTest {
+        val parser = SupervisionSseParser()
+        val snapJson = """{"v":1,"type":"snapshot","seq":20,"detail":true,"next_after_tool_seq":5,"snapshot":{"authorized":true,"next_after_seq":20},"recent_stream_events":[{"v":1,"type":"tool.call","seq":20,"tool_seq":5,"subject_id":"agy","agent_id":"agy","agent_name":"AGY","tool_name":"github_read_file","summary":"调用 github_read_file · server/platform.py","at":1700000001}]}"""
+        assertNull(parser.feedLine("event: snapshot"))
+        assertNull(parser.feedLine("data: $snapJson"))
+        val snap = parser.feedLine("")
+        assertNotNull(snap)
+        assertEquals(5L, snap!!.nextAfterToolSeq)
+        assertEquals(1, snap.recentEvents.size)
+        assertEquals("github_read_file", snap.recentEvents.first().toolName)
+
+        val toolJson = """{"v":1,"type":"tool.call","seq":20,"tool_seq":6,"subject_id":"agy","agent_id":"agy","agent_name":"AGY","tool_name":"report_progress","task_id":"t-1","summary":"调用 report_progress · 任务 t-1","at":1700000002}"""
+        assertNull(parser.feedLine("event: tool.call"))
+        assertNull(parser.feedLine("data: $toolJson"))
+        val toolEv = parser.feedLine("")
+        assertNotNull(toolEv)
+        assertEquals(SupervisionStreamEventType.TOOL_CALL, toolEv!!.type)
+        assertEquals(6L, toolEv.toolSeq)
+        assertFalse(toolEv.type.shouldRefreshSnapshot)
+        assertTrue(toolEv.type.isLiveFeedEvent)
+
+        val streamChannel = Channel<SupervisionStreamSignal>(Channel.UNLIMITED)
+        var snapshotCalls = 0
+        val provider = object : SupervisorDataProvider {
+            override suspend fun loadSnapshot(): SupervisorSnapshot {
+                snapshotCalls += 1
+                return SupervisorSnapshot(seats = emptyList(), summary = SupervisorSummary())
+            }
+
+            override fun observeSupervisionEvents(afterSeq: Long, projectId: String?): Flow<SupervisionStreamSignal> =
+                streamChannel.receiveAsFlow()
+        }
+        val controller = SupervisorRealtimeController(
+            provider = provider,
+            scope = backgroundScope,
+            onStateChange = {},
+            eventRefreshDebounceMs = 0L,
+        )
+        controller.setVisible(true)
+        runCurrent()
+        streamChannel.trySend(SupervisionStreamSignal.Event(snap))
+        runCurrent()
+        val callsAfterSnap = snapshotCalls
+        assertEquals(1, controller.currentState.liveFeed.size)
+        assertEquals("github_read_file", controller.currentState.seatLiveActivity["agy"]?.toolName)
+
+        streamChannel.trySend(SupervisionStreamSignal.Event(toolEv))
+        runCurrent()
+        assertEquals(callsAfterSnap, snapshotCalls)
+        assertEquals(2, controller.currentState.liveFeed.size)
+        assertEquals("report_progress", controller.currentState.seatLiveActivity["agy"]?.toolName)
+        controller.dispose()
+    }
+
+    @Test
+    fun seatModelsHonestlyReportCloudSeatWithoutReports() {
+        val root = JSONObject(
+            """
+            {
+              "cards": [
+                {
+                  "agent_id": "cloud-1",
+                  "name": "云席A",
+                  "presence": {"last_action_at": 1700000000},
+                  "current_task": {"task_id": "t-1", "title": "云端任务", "state": "claimed"},
+                  "queued_count": 0,
+                  "report_status": "no_report"
+                },
+                {
+                  "agent_id": "dev-1",
+                  "name": "本地席B",
+                  "presence": {"last_action_at": 1700000010, "last_tool": "github_read_file"},
+                  "current_task": {"task_id": "t-2", "title": "流升级", "state": "claimed", "latest_progress_text": "正在写双端实时流水"},
+                  "queued_count": 1,
+                  "activity_summary": "正在写双端实时流水",
+                  "report_status": "reporting"
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val seats = SupervisorSeatJson.parseSeats(root)
+        assertEquals(2, seats.size)
+        val silent = seats[0]
+        assertNull(silent.liveDoingText())
+        assertTrue(silent.isUnreported())
+
+        val active = seats[1]
+        assertEquals("正在写双端实时流水", active.liveDoingText())
+        assertFalse(active.isUnreported())
+    }
 }
