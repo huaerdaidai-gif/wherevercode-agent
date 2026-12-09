@@ -52,6 +52,119 @@ final class WhereverCodeAgentUITests: XCTestCase {
         snap(app, "ui-smoke-home")
     }
 
+    /// Critical-path acceptance (mirrors Android ADB `scripts/device_auto`):
+    /// 1. 01-launch         — App launch & home input ready
+    /// 2. 02-channel        — Drawer -> 频道 (local/platform channel, never dead-end)
+    /// 3. 03-supervision    — Drawer -> 控制 -> 监督 (席位监督 dashboard)
+    /// 4. 04-pairing-entry  — 控制 -> 设备 -> ＋ 添加设备 (扫码配对设备 / 粘贴设备配对链接)
+    /// Asserts page identity markers and distinct non-empty PNG screenshots for all 4 steps.
+    func testCriticalPathsAcceptance() {
+        let app = XCUIApplication()
+        app.launch()
+
+        // 1. 启动首页 (01-launch)
+        XCTAssertTrue(
+            app.descendants(matching: .any)["chat.input"].waitForExistence(timeout: 15),
+            "01-launch: chat.input must appear within 15s"
+        )
+        XCTAssertTrue(
+            app.buttons["navigation.menu"].firstMatch.waitForExistence(timeout: 10),
+            "01-launch: navigation.menu must exist"
+        )
+        let launchPng = snapAndReturnPng(app, "01-launch")
+
+        // 2. 频道 (02-channel)
+        navigate(app, to: "channels")
+        let channelDeadEnd = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS %@", "频道还没法连")
+        ).firstMatch
+        XCTAssertFalse(
+            channelDeadEnd.exists,
+            "02-channel: must not fall back to unconfigured dead-end"
+        )
+        let channelReady =
+            app.staticTexts["还没有频道"].firstMatch.waitForExistence(timeout: 10) ||
+            app.buttons["channels.empty.create"].firstMatch.exists ||
+            app.descendants(matching: .any)["channel.composer.input"].firstMatch.exists ||
+            app.buttons["私聊"].firstMatch.exists
+        XCTAssertTrue(channelReady, "02-channel: channel view identity marker must appear")
+        let channelPng = snapAndReturnPng(app, "02-channel")
+
+        // 3. 监督 (03-supervision)
+        navigate(app, to: "console")
+        let supervisionCard = app.buttons["control.card.supervision"].firstMatch
+        reveal(supervisionCard, in: app)
+        XCTAssertTrue(
+            supervisionCard.waitForExistence(timeout: 10),
+            "03-supervision: control.card.supervision must exist on Control screen"
+        )
+        supervisionCard.tap()
+        let supervisionReady =
+            app.navigationBars["席位监督"].firstMatch.waitForExistence(timeout: 10) ||
+            app.staticTexts["席位监督"].firstMatch.waitForExistence(timeout: 5)
+        XCTAssertTrue(supervisionReady, "03-supervision: 席位监督 dashboard must appear")
+        let supervisionPng = snapAndReturnPng(app, "03-supervision")
+
+        // 4. 配对入口 (04-pairing-entry)
+        let backBtn = app.navigationBars.buttons.element(boundBy: 0)
+        if backBtn.waitForExistence(timeout: 5) && backBtn.isHittable {
+            backBtn.tap()
+        } else {
+            navigate(app, to: "console")
+        }
+        let devicesCard = app.buttons["control.card.devices"].firstMatch
+        if !devicesCard.waitForExistence(timeout: 5) {
+            scrollToTop(app)
+            reveal(devicesCard, in: app)
+        }
+        XCTAssertTrue(
+            devicesCard.waitForExistence(timeout: 10),
+            "04-pairing-entry: control.card.devices must exist"
+        )
+        devicesCard.tap()
+        let addDeviceBtn = app.buttons["devices.addButton"].firstMatch
+        XCTAssertTrue(
+            addDeviceBtn.waitForExistence(timeout: 10),
+            "04-pairing-entry: devices.addButton must appear on Devices screen"
+        )
+        addDeviceBtn.tap()
+        let scanPairing = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", "扫码配对设备")
+        ).firstMatch
+        let pastePairing = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", "粘贴设备配对链接")
+        ).firstMatch
+        XCTAssertTrue(
+            scanPairing.waitForExistence(timeout: 10),
+            "04-pairing-entry: 扫码配对设备 entry must appear"
+        )
+        XCTAssertTrue(
+            pastePairing.waitForExistence(timeout: 5),
+            "04-pairing-entry: 粘贴设备配对链接 entry must appear"
+        )
+        let pairingPng = snapAndReturnPng(app, "04-pairing-entry")
+
+        // Anti-fake-green: all 4 screenshots must be non-empty and pairwise distinct.
+        let captures: [(String, Data)] = [
+            ("01-launch", launchPng),
+            ("02-channel", channelPng),
+            ("03-supervision", supervisionPng),
+            ("04-pairing-entry", pairingPng),
+        ]
+        for (name, data) in captures {
+            XCTAssertFalse(data.isEmpty, "Screenshot \(name) must not be empty")
+        }
+        for i in 0..<captures.count {
+            for j in (i + 1)..<captures.count {
+                XCTAssertNotEqual(
+                    captures[i].1,
+                    captures[j].1,
+                    "Screenshots \(captures[i].0) and \(captures[j].0) must not be byte-identical"
+                )
+            }
+        }
+    }
+
     func testTabNavigationAndRealErrorStates() {
         let app = XCUIApplication()
         app.launch()
@@ -397,5 +510,14 @@ final class WhereverCodeAgentUITests: XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+
+    private func snapAndReturnPng(_ app: XCUIApplication, _ name: String) -> Data {
+        let shot = app.screenshot()
+        let attachment = XCTAttachment(screenshot: shot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        return shot.pngRepresentation
     }
 }
