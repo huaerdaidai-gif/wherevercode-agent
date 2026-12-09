@@ -1,4 +1,4 @@
-# iOS — WhereverCode Agent CI (speed phase 2: ubuntu contract checks + SPM swift test + slim Xcode simulator gate)
+# iOS — WhereverCode Agent CI (speed phase 3: non-blocking simulator readiness + staggered pre-boot + slim build-for-testing)
 #
 # Line 1 (Daily Gate — push/PR):
 #   - Always triggers without top-level `paths:` so required checks never stall pending.
@@ -165,25 +165,15 @@ jobs:
             ios-spm-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
             ios-spm-${{ runner.os }}-
 
-      - name: Cache DerivedData Intermediates (measured vs cold build)
-        id: dd-cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            .build/derived/Build/Intermediates.noindex
-            .build/derived/ModuleCache.noindex
-          key: ios-dd-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('ios/WhereverCodeAgent.xcodeproj/project.pbxproj', 'ios/Package.swift') }}
-          restore-keys: |
-            ios-dd-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
-
-      - name: Pre-boot simulator in background & build for unit testing
+      - name: Build for unit testing & staggered background simulator pre-boot
         id: build
         run: |
           set -euo pipefail
           mkdir -p .build/SourcePackages
-          # Overlap CoreSimulator cold-start (`simctl list` + headless `simctl boot`, ~48-67s)
-          # with xcodebuild compilation in the same step so it adds zero wall-clock time.
+          # Stagger simulator pre-boot by 15s so it does not contend with cold
+          # actool/CoreSimulatorService initialization during CompileAssetCatalogVariant.
           (
+            sleep 15
             t_sim=$(date +%s)
             UDID="$(xcrun simctl list devices available -j | python3 -c "
           import json, sys
@@ -228,7 +218,7 @@ jobs:
             CODE_SIGN_IDENTITY="-" 2>&1 | tee /tmp/xcode-build.log
           build_rc=${PIPESTATUS[0]}
           set -e
-          echo "::notice::xcodebuild build-for-testing finished (rc=$build_rc) in $(( $(date +%s) - t_build ))s (dd-cache-hit=${{ steps.dd-cache.outputs.cache-hit }})"
+          echo "::notice::xcodebuild build-for-testing finished (rc=$build_rc) in $(( $(date +%s) - t_build ))s"
           TIMING_LINE="$(awk '/Build Timing Summary/{flag=1; next} flag && NF{print}' /tmp/xcode-build.log | head -n 12 | tr '\n' ';' | sed 's/;*$//')"
           if [ -n "$TIMING_LINE" ]; then
             echo "::notice::Xcode Build Timing Summary: $TIMING_LINE"
@@ -239,12 +229,10 @@ jobs:
             done
             exit "$build_rc"
           fi
-          DD_SIZE="$(du -sh .build/derived/Build/Intermediates.noindex .build/derived/ModuleCache.noindex 2>/dev/null | tr '\n' '; ' || true)"
-          echo "::notice::DerivedData cache size: $DD_SIZE"
 
           if kill -0 "$BOOT_PID" 2>/dev/null; then
-            echo "Background simulator pick/boot still running after build; waiting up to 20s..."
-            for _ in 1 2 3 4 5 6 7; do
+            echo "Background simulator pick/boot still running after build; waiting up to 15s..."
+            for _ in 1 2 3 4 5; do
               kill -0 "$BOOT_PID" 2>/dev/null || break
               sleep 3
             done
@@ -275,33 +263,30 @@ jobs:
         run: |
           set -euo pipefail
           UDID='${{ steps.build.outputs.udid }}'
-          wait_bootstatus() {
+          wait_simulator_booted() {
+            # On headless macos-15 runners, `simctl bootstatus -b` often blocks
+            # waiting for SpringBoard GUI readiness (~230s wasted on timeout+reset)
+            # even though xcodebuild can attach once the device state is Booted.
             local cap="$1"
-            xcrun simctl bootstatus "$UDID" -b &
-            local pid=$!
             local elapsed=0
-            while kill -0 "$pid" 2>/dev/null; do
-              if [ "$elapsed" -ge "$cap" ]; then
-                echo "bootstatus exceeded ${cap}s; terminating monitor"
-                kill "$pid" 2>/dev/null || true
-                sleep 1
-                kill -9 "$pid" 2>/dev/null || true
-                wait "$pid" 2>/dev/null || true
-                return 124
+            while [ "$elapsed" -lt "$cap" ]; do
+              if xcrun simctl list devices | grep "$UDID" | grep -q "(Booted)"; then
+                return 0
               fi
-              sleep 5
-              elapsed=$((elapsed + 5))
+              if [ "$elapsed" -eq 0 ]; then
+                xcrun simctl boot "$UDID" >/dev/null 2>&1 || true
+              fi
+              sleep 2
+              elapsed=$((elapsed + 2))
             done
-            local rc=0
-            wait "$pid" || rc=$?
-            return "$rc"
+            return 124
           }
           reset_simulator() {
-            echo "Resetting simulator $UDID (shutdown + erase + boot + bootstatus)..."
+            echo "Resetting simulator $UDID (shutdown + erase + boot)..."
             xcrun simctl shutdown "$UDID" || true
             xcrun simctl erase "$UDID" || true
             xcrun simctl boot "$UDID" || true
-            wait_bootstatus 120 || true
+            wait_simulator_booted 30 || true
             xcrun simctl list devices available | grep "$UDID" || true
           }
           run_with_idle_cap() {
@@ -348,9 +333,8 @@ jobs:
             return "$rc"
           }
           t_boot=$(date +%s)
-          if ! wait_bootstatus 90; then
-            echo "Pre-booted simulator did not reach bootstatus ready within 90s; resetting..."
-            reset_simulator
+          if ! wait_simulator_booted 30; then
+            echo "Simulator did not reach Booted state within 30s; letting xcodebuild attach directly."
           fi
           echo "::notice::Simulator ready in $(( $(date +%s) - t_boot ))s"
           xcrun simctl list devices available | grep "$UDID" || true
@@ -421,6 +405,20 @@ jobs:
             run_unit_tests || rc=$?
           fi
           echo "::notice::Simulator unit tests finished with rc=$rc in $(( $(date +%s) - t_test ))s"
+          if [ -f /tmp/ios-sim-test.log ]; then
+            python3 - << 'PYEOF'
+          import re
+          text = open("/tmp/ios-sim-test.log", errors="replace").read()
+          suites = []
+          for m in re.finditer(r"Test Suite '([^']+)' (?:passed|failed) at [^\n]+\n\s*Executed (\d+) tests?, with \d+ failures? \([^)]+\) in ([0-9.]+) \(([0-9.]+)\) seconds", text):
+              name, count, t_exec, t_total = m.group(1), int(m.group(2)), float(m.group(3)), float(m.group(4))
+              if name not in ("All tests", "Selected tests", "WhereverCodeAgentTests.xctest"):
+                  suites.append((t_total, name, count))
+          if suites:
+              top = sorted(suites, key=lambda x: -x[0])[:10]
+              print("::notice::Slowest iOS simulator test suites: " + "; ".join(f"{n}={t:.1f}s({c})" for t, n, c in top))
+          PYEOF
+          fi
           if [ "$rc" -ne 0 ] && [ -f /tmp/ios-sim-test.log ]; then
             grep -E "(Test Case .* failed|failed \([0-9]|error:|Fatal error|Restarting after|Signal|CRASH|Testing failed|\*\* TEST EXECUTE FAILED \*\*)" /tmp/ios-sim-test.log | head -n 15 | while IFS= read -r line; do
               echo "::error::$line"

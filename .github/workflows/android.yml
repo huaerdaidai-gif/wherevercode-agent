@@ -1,9 +1,10 @@
-# Android — WhereverCode Agent CI (speed phase 2: fast gate + parallel lint + path-aware summary)
+# Android — WhereverCode Agent CI (speed phase 3: fast test-only gate + stable cache keys + 4-way test forks)
 #
 # Line 1 (Daily Gate — push/PR):
 #   - Always triggers without top-level `paths:` so required checks never stall pending.
-#   - `changes` detects Android-relevant diffs; `gate-run` runs :app:testDebugUnitTest + :app:assembleDebug
-#     with KSP, Gradle build/configuration cache (main write, PR read-only), -Xmx4g, and parallel test forks.
+#   - `changes` detects Android-relevant diffs; `gate-run` runs :app:testDebugUnitTest
+#     (compiles main + KSP + resources + unit tests; APK packaging lives in `package-apk`)
+#     with stable Gate BuildConfig inputs so Gradle build cache hits across commits.
 #   - `lint` runs :app:lintDebug in parallel (non-blocking).
 #   - `gate` ("Android Gate (Compile & Unit Tests)") summarizes result for branch protection.
 #   - Target runtime: 3-6 min (20-min hard cap preserved).
@@ -89,22 +90,20 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.0"
-          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
-      - name: Run JVM unit tests & assembleDebug
+          cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+      - name: Run JVM unit tests (compile + testDebugUnitTest)
         run: |
           python3 - << 'PYEOF'
           import glob, os, re, subprocess, sys, time, xml.etree.ElementTree as ET
 
-          env_utc = dict(os.environ, TZ="UTC")
-          commit_time = subprocess.check_output(
-              ["git", "show", "-s", "--format=%cd", "--date=format-local:%Y-%m-%dT%H:%M:%SZ", "HEAD"],
-              text=True, env=env_utc,
-          ).strip() or "1970-01-01T00:00:00Z"
-
+          # Stable BuildConfig inputs for Gate compile/unit-test runs so
+          # :app:compileDebugKotlin / :app:kspDebugKotlin hit Gradle build cache
+          # across commits. Release/APK jobs omit these and bake real git SHA/time.
           cmd = [
               "gradle", "-p", "android",
-              ":app:testDebugUnitTest", ":app:assembleDebug",
-              f"-PciBuildTimeUtc={commit_time}",
+              ":app:testDebugUnitTest",
+              "-PciCommitSha=0000000000000000000000000000000000000000",
+              "-PciBuildTimeUtc=1970-01-01T00:00:00Z",
               "--build-cache", "--parallel", "--console=plain", "--stacktrace",
           ]
           t0 = time.monotonic()
@@ -112,7 +111,6 @@ jobs:
               cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
               text=True, bufsize=1, errors="replace",
           )
-          task_start = {}
           task_dur = {}
           cur_task = None
           cur_t = t0
@@ -145,18 +143,25 @@ jobs:
               if sp:
                   with open(sp, "a", encoding="utf-8") as sf:
                       sf.write("### Gradle Top Tasks\n" + "\n".join(f"- `{v:6.1f}s` {k}" for k, v in top) + "\n")
-          if rc != 0:
-              for xml_path in sorted(glob.glob("android/app/build/test-results/testDebugUnitTest/TEST-*.xml")):
-                  try:
-                      root = ET.parse(xml_path).getroot()
+          suite_times = []
+          for xml_path in sorted(glob.glob("android/app/build/test-results/testDebugUnitTest/TEST-*.xml")):
+              try:
+                  root = ET.parse(xml_path).getroot()
+                  suite_times.append((float(root.attrib.get("time", "0") or 0), root.attrib.get("name", os.path.basename(xml_path)), int(root.attrib.get("tests", "0") or 0)))
+                  if rc != 0:
                       for tc in root.findall("testcase"):
                           fail = tc.find("failure") or tc.find("error")
                           if fail is not None:
                               msg = (fail.attrib.get("message") or (fail.text or "")).strip().splitlines()[:1]
                               detail = msg[0] if msg else "failed"
                               print(f"::error::FAILED TEST {tc.attrib.get('classname')}.{tc.attrib.get('name')}: {detail[:200]}")
-                  except Exception:
-                      pass
+              except Exception:
+                  pass
+          if suite_times:
+              slow = sorted(suite_times, key=lambda x: -x[0])[:10]
+              slow_line = "; ".join(f"{name.rsplit('.', 1)[-1]}={t:.1f}s({n})" for t, name, n in slow)
+              print(f"::notice::Slowest Android unit test suites: {slow_line}")
+          if rc != 0:
               for e in errors:
                   print(f"::error::{e}")
           sys.exit(rc)

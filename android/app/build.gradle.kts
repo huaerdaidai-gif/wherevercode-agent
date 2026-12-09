@@ -16,15 +16,17 @@ plugins {
 // 不在 git 仓库里（例如纯源码导出）或 git 不可用时回退为 "unknown"，构建不失败。
 // 注意：不能写 java.io.ByteArrayOutputStream / java.time.Instant——
 // Kotlin DSL 脚本里 `java` 会被 Project.java 扩展遮住，必须用 import。
-val commitSha: String = try {
-    providers.exec {
-        commandLine("git", "rev-parse", "HEAD")
-        isIgnoreExitValue = true
-    }.standardOutput.asText.orNull?.trim()
-        ?.takeIf { it.matches(Regex("[0-9a-f]{40}")) } ?: "unknown"
-} catch (_: Exception) {
-    "unknown"
-}
+val commitSha: String = providers.gradleProperty("ciCommitSha")
+    .orNull?.trim()?.takeIf { it.matches(Regex("[0-9a-f]{40}")) }
+    ?: try {
+        providers.exec {
+            commandLine("git", "rev-parse", "HEAD")
+            isIgnoreExitValue = true
+        }.standardOutput.asText.orNull?.trim()
+            ?.takeIf { it.matches(Regex("[0-9a-f]{40}")) } ?: "unknown"
+    } catch (_: Exception) {
+        "unknown"
+    }
 val buildTimeUtc: String = providers.gradleProperty("ciBuildTimeUtc")
     .orElse(providers.environmentVariable("CI_BUILD_TIME_UTC"))
     .orNull?.trim()?.takeIf { it.isNotEmpty() }
@@ -192,8 +194,13 @@ android {
 }
 
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
-    maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
-    jvmArgs("-Xmx1536m", "-XX:+TieredCompilation", "-XX:TieredStopAtLevel=1")
+    maxParallelForks = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
+    jvmArgs(
+        "-Xmx1280m",
+        "-XX:+TieredCompilation",
+        "-XX:TieredStopAtLevel=1",
+        "-Drobolectric.logging.enabled=false",
+    )
 }
 
 chaquopy {
