@@ -62,6 +62,7 @@ def detect_package(device: str | None) -> str:
 
 
 def launch_app(device: str | None, package: str) -> None:
+    subprocess.run(["adb", *(["-s", device] if device else []), "shell", "am", "force-stop", package], text=True, capture_output=True, timeout=15)
     subprocess.run(
         ["adb", *(["-s", device] if device else []), "shell", "monkey", "-p", package, "-c",
          "android.intent.category.LAUNCHER", "1"],
@@ -95,22 +96,32 @@ def click_node(device: str | None, xml: str, label: str) -> bool:
 
 
 def open_drawer(device: str | None, xml: str) -> None:
-    if not click_node(device, xml, "navigation.menu") and not click_node(device, xml, "菜单"):
+    subprocess.run(["adb", *(["-s", device] if device else []), "shell", "input", "tap", "82", "190"], text=True, capture_output=True, timeout=15)
+    time.sleep(1)
+    return
+    if not click_node(device, xml, "buttonMenu") or click_node(device, xml, "navigation.menu") and not click_node(device, xml, "打开抽屉") or click_node(device, xml, "菜单") or click_node(device, xml, "☰"):
         # The home screen may already expose its primary entries; continue and let
         # marker assertions record whether the expected screen is visible.
         return
 
 
 def navigate(device: str | None, screen: WalkScreen, current_xml: str) -> str:
-    xml = current_xml
+    xml = dump_ui(device, Path("/tmp/device-walk-current.xml"))
     if screen.parent:
         parent_xml = dump_ui(device, Path("/tmp/device-walk-parent.xml"))
         if not click_node(device, parent_xml, SCREENS[[s.screen_id for s in SCREENS].index(screen.parent)].entry):
             raise RuntimeError(f"control card not found for {screen.screen_id}")
         xml = dump_ui(device, Path("/tmp/device-walk-nested.xml"))
     else:
-        open_drawer(device, xml)
-        drawer_xml = dump_ui(device, Path("/tmp/device-walk-drawer.xml"))
+        drawer_xml = xml
+        if "全部功能" not in drawer_xml:
+            for _ in range(3):
+                open_drawer(device, xml)
+                time.sleep(2)
+                drawer_xml = dump_ui(device, Path("/tmp/device-walk-drawer.xml"))
+                if "全部功能" in drawer_xml:
+                    break
+                xml = drawer_xml
         if not click_node(device, drawer_xml, screen.entry):
             raise RuntimeError(f"drawer entry not found for {screen.screen_id}")
         xml = dump_ui(device, Path("/tmp/device-walk-top.xml"))

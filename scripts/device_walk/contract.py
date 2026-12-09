@@ -36,7 +36,7 @@ SCREENS: tuple[WalkScreen, ...] = (
     WalkScreen(
         screen_id="control",
         title="控制",
-        entry="控制台",
+        entry="控制",
         markers=("control.refresh", "control.card.", "控制"),
     ),
     WalkScreen(
