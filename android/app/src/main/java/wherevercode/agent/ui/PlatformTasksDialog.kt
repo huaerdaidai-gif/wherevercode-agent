@@ -80,7 +80,7 @@ class PlatformTasksDialog(
                             .setNegativeButton("关闭", null)
                             .show()
                     }
-                }.onFailure { showMessage("加载$title失败", safeMessage(it)) }
+                }.onFailure { showMessage("加载${title}失败", safeMessage(it)) }
             }
         }.start()
     }
