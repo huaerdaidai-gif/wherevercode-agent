@@ -87,7 +87,7 @@ class PlatformTasksDialog(
     }
 
     private fun showDiff(task: PlatformTaskSummary, diff: PlatformTaskDiff) {
-        val text = buildString {
+        val diffText = buildString {
             appendLine("任务：${task.displayTitle} (${task.id})")
             appendLine("来源：${diff.sourceLabel.ifBlank { diff.source.ifBlank { "未提供" } }}")
             appendLine("文件：${diff.returnedFiles}/${diff.totalFiles}；新增 ${diff.totalAdditions}，删除 ${diff.totalDeletions}")
@@ -103,7 +103,7 @@ class PlatformTasksDialog(
         }
         val scroll = ScrollView(activity)
         val view = TextView(activity).apply {
-            text = text
+            text = diffText
             textSize = 12f
             typeface = Typeface.MONOSPACE
             setTextIsSelectable(true)
