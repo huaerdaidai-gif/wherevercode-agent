@@ -250,7 +250,7 @@ final class ScreenshotRenderTests: XCTestCase {
         window.makeKeyAndVisible()
         host.view.frame = window.bounds
         // Let onAppear/.task settle and the first layout pass finish.
-        try? await Task.sleep(nanoseconds: 500_000_000)
+        try? await Task.sleep(nanoseconds: 150_000_000)
         host.view.setNeedsLayout()
         host.view.layoutIfNeeded()
         let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
