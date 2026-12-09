@@ -62,7 +62,7 @@ public struct FlagshipRouteDestinationView: View {
         case "tasks":
             TasksView(appState: appState, onNavigateRoute: onNavigateRoute)
         case "taskdetail":
-            TaskDetailRouterScreen(appState: appState, onNavigateRoute: onNavigateRoute)
+            TaskDetailRouterScreen(appState: appState, selectedTaskID: route.taskID, onNavigateRoute: onNavigateRoute)
         case "plan":
             PlanAndCheckpointsScreen(appState: appState, onNavigateRoute: onNavigateRoute)
         case "queue":
@@ -379,11 +379,28 @@ private struct ComposeTaskScreen: View {
 
 private struct TaskDetailRouterScreen: View {
     @ObservedObject var appState: AppState
+    var selectedTaskID: String? = nil
     var onNavigateRoute: (String) -> Void = { _ in }
 
     var body: some View {
         let tasks = (try? LocalData.shared.tasks.listTasks()) ?? []
-        if let first = tasks.last {
+        if let selectedTaskID {
+            if let task = tasks.first(where: { $0.id == selectedTaskID }) {
+                LocalTaskDetailScreen(task: task, onUpdated: {}, onNavigateRoute: onNavigateRoute)
+            } else {
+                VStack(spacing: 12) {
+                    Text("找不到对应任务")
+                        .font(.headline)
+                    Text("任务 ID：\(selectedTaskID)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("返回任务中心") { onNavigateRoute("tasks") }
+                        .buttonStyle(.bordered)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding()
+            }
+        } else if let first = tasks.last {
             LocalTaskDetailScreen(task: first, onUpdated: {}, onNavigateRoute: onNavigateRoute)
         } else {
             TasksView(appState: appState, onNavigateRoute: onNavigateRoute)
