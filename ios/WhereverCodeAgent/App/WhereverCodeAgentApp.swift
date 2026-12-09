@@ -17,24 +17,6 @@ public enum AppTab: String, CaseIterable, Hashable {
     case console
 }
 
-public enum PlatformConnectionStatus: Equatable {
-    case unknown
-    case notConfigured(String)
-    case checking
-    case connected(String)
-    case failed(String)
-
-    public var displayText: String {
-        switch self {
-        case .unknown: return "尚未检查"
-        case .notConfigured(let msg): return msg
-        case .checking: return "正在检查连接…"
-        case .connected(let msg): return msg
-        case .failed(let msg): return "连接失败：\(msg)"
-        }
-    }
-}
-
 @main
 struct WhereverCodeAgentApp: App {
     @StateObject private var appState = AppState()

@@ -1,14 +1,15 @@
-# iOS — WhereverCode Agent CI (speed phase 3: non-blocking simulator readiness + staggered pre-boot + slim build-for-testing)
+# iOS — WhereverCode Agent CI (speed phase 4: DerivedData incremental cache + mtime restore + actool/simctl deconfliction + UnitTests-only scheme + 25 pure-logic SPM tests)
 #
 # Line 1 (Daily Gate — push/PR):
 #   - Always triggers without top-level `paths:` so required checks never stall pending.
 #   - `changes`: detects iOS-relevant diffs on ubuntu-latest.
 #   - `contract-checks`: runs Python 70-screen & E2E wiring verification on ubuntu-latest (no macOS minutes).
-#   - `spm-tests`: runs 18 pure-logic Swift test files via `swift test` on macOS without booting a simulator.
-#   - `gate-run`: slimmed Xcode build-for-testing (dwarf, no index store, skip plugin/macro validation) overlapped
-#     with background simulator selection + headless boot, then runs only the 19 UIKit/Keychain/AppState test files.
+#   - `spm-tests`: runs 25 pure-logic Swift test files via `swift test` on macOS without booting a simulator.
+#   - `gate-run`: DerivedData incremental cache (with sha256 mtime restore), UnitTests-only scheme (skips UITests),
+#     slimmed Xcode build-for-testing (dwarf, no index store, no asset symbols/loc strings/app intents metadata)
+#     with actool-safe background simulator boot, then runs only the 12 UIKit/Keychain/AppState test files (21 suites).
 #   - `gate` ("iOS Gate (Build & Unit Tests)"): summary job for branch protection.
-#   - Target runtime: 4-8 min (20-min hard cap preserved; macOS runner queue excluded; phase-3 verified).
+#   - Target runtime: 4-6 min (20-min hard cap preserved; macOS runner queue excluded; phase-4 verified).
 #
 # Line 2 (Release Packaging & Non-blocking Simulator Capture — main / tag / workflow_dispatch):
 #   - package-ipa: builds Release unsigned .app, packages IPA, runs D5 version gate, uploads artifact.
@@ -109,7 +110,7 @@ jobs:
             ios-spm-test-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
             ios-spm-test-${{ runner.os }}-
 
-      - name: Run pure-logic swift test (18 test files, no simulator)
+      - name: Run pure-logic swift test (25 test files, no simulator)
         run: |
           set -o pipefail
           t0=$(date +%s)
@@ -165,15 +166,74 @@ jobs:
             ios-spm-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
             ios-spm-${{ runner.os }}-
 
-      - name: Build for unit testing & staggered background simulator pre-boot
+      - name: Cache Xcode DerivedData (incremental build)
+        id: derived-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            .build/derived/Build/Intermediates.noindex
+            .build/derived/Build/Products
+            .build/derived/ModuleCache.noindex
+            .build/derived/.source-mtimes.json
+          key: ios-derived-v4-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('ios/WhereverCodeAgent/**', 'ios/WhereverCodeAgentTests/**', 'ios/WhereverCodeAgent.xcodeproj/project.pbxproj', 'ios/WhereverCodeAgent.xcodeproj/xcshareddata/xcschemes/WhereverCodeAgentUnitTests.xcscheme') }}
+          restore-keys: |
+            ios-derived-v4-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
+
+      - name: Restore unchanged source mtimes for Xcode incremental build
+        run: |
+          set -euo pipefail
+          python3 - << 'PYEOF'
+          import hashlib, json, os
+
+          manifest_path = ".build/derived/.source-mtimes.json"
+          if not os.path.exists(manifest_path):
+              print("::notice::DerivedData cache state: COLD (no mtime manifest)")
+              raise SystemExit(0)
+
+          manifest = json.load(open(manifest_path, "r", encoding="utf-8"))
+          restored = 0
+          changed = 0
+          for root, dirs, files in os.walk("ios"):
+              dirs[:] = [d for d in dirs if d not in (".build", ".swiftpm", "xcuserdata")]
+              for fn in files:
+                  p = os.path.join(root, fn)
+                  if not os.path.isfile(p):
+                      continue
+                  h = hashlib.sha256(open(p, "rb").read()).hexdigest()
+                  entry = manifest.get(p)
+                  if entry and entry[0] == h:
+                      mtime_ns = int(entry[1])
+                      os.utime(p, ns=(mtime_ns, mtime_ns))
+                      restored += 1
+                  else:
+                      changed += 1
+          print(f"::notice::DerivedData cache state: WARM (restored_mtimes={restored}, changed_files={changed})")
+          PYEOF
+
+      - name: Build for unit testing & actool-safe background simulator pre-boot
         id: build
         run: |
           set -euo pipefail
           mkdir -p .build/SourcePackages
-          # Stagger simulator pre-boot by 15s so it does not contend with cold
-          # actool/CoreSimulatorService initialization during CompileAssetCatalogVariant.
+          rm -f /tmp/xcode-build.log /tmp/sim-udid.txt /tmp/sim-preboot.log
+          touch /tmp/xcode-build.log
+          NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 3)"
+          echo "Runner CPUs: $NCPU"
+
+          # Wait for actool (CompileAssetCatalogVariant) to stay clear of CoreSimulatorService
+          # before booting the simulator in the background. On macos-15 runners, running
+          # `simctl boot` concurrently with cold `actool` caused 182-287s stalls.
           (
-            sleep 15
+            waited=0
+            while [ "$waited" -lt 90 ]; do
+              if ! pgrep -x actool >/dev/null 2>&1 && ! pgrep -x ibtoold >/dev/null 2>&1; then
+                if grep -qE 'CompileAssetCatalogVariant|SwiftCompile|SwiftDriver|Ld |BUILD SUCCEEDED|TEST BUILD SUCCEEDED' /tmp/xcode-build.log 2>/dev/null; then
+                  break
+                fi
+              fi
+              sleep 3
+              waited=$((waited + 3))
+            done
             t_sim=$(date +%s)
             UDID="$(xcrun simctl list devices available -j | python3 -c "
           import json, sys
@@ -185,7 +245,7 @@ jobs:
           ")"
             echo "$UDID" > /tmp/sim-udid.txt
             if [ -n "$UDID" ]; then
-              echo "Selected simulator $UDID in $(( $(date +%s) - t_sim ))s; starting headless boot..."
+              echo "Selected simulator $UDID after ${waited}s wait (pick=$(( $(date +%s) - t_sim ))s); starting headless boot..."
               xcrun simctl boot "$UDID" || true
             else
               echo "ERROR: No available iPhone simulator on this runner."
@@ -200,35 +260,95 @@ jobs:
           set +e
           xcodebuild build-for-testing \
             -project ios/WhereverCodeAgent.xcodeproj \
-            -scheme WhereverCodeAgent \
+            -scheme WhereverCodeAgentUnitTests \
             -configuration Debug \
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath .build/derived \
             -clonedSourcePackagesDirPath .build/SourcePackages \
+            -jobs "$NCPU" \
             -only-testing:WhereverCodeAgentTests \
             -skipPackagePluginValidation \
             -skipMacroValidation \
             -showBuildTimingSummary \
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=YES \
+            SWIFT_COMPILATION_MODE=singlefile \
             DEBUG_INFORMATION_FORMAT=dwarf \
             COMPILER_INDEX_STORE_ENABLE=NO \
+            ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS=NO \
+            ENABLE_STRING_CATALOG_GENERATE_SYMBOLS=NO \
+            SWIFT_EMIT_LOC_STRINGS=NO \
+            ENABLE_APP_INTENTS_METADATA_GENERATION=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=YES \
             CODE_SIGN_IDENTITY="-" 2>&1 | tee /tmp/xcode-build.log
           build_rc=${PIPESTATUS[0]}
           set -e
-          echo "::notice::xcodebuild build-for-testing finished (rc=$build_rc) in $(( $(date +%s) - t_build ))s"
-          TIMING_LINE="$(awk '/Build Timing Summary/{flag=1; next} flag && NF{print}' /tmp/xcode-build.log | head -n 12 | tr '\n' ';' | sed 's/;*$//')"
-          if [ -n "$TIMING_LINE" ]; then
-            echo "::notice::Xcode Build Timing Summary: $TIMING_LINE"
-          fi
+          build_elapsed=$(( $(date +%s) - t_build ))
+          echo "::notice::xcodebuild build-for-testing finished (rc=$build_rc, jobs=$NCPU) in ${build_elapsed}s"
+          python3 - << 'PYEOF'
+          import re
+          text = open("/tmp/xcode-build.log", errors="replace").read()
+          m = re.search(r"Build Timing Summary\s*\n(.*)", text, re.S)
+          if m:
+              rows = []
+              for line in m.group(1).splitlines():
+                  line = line.strip()
+                  if not line:
+                      if rows:
+                          break
+                      continue
+                  rm = re.match(r"^([A-Za-z0-9_]+)\s+\((\d+)\s+tasks?\)\s*\|\s*([0-9.]+)\s+seconds", line)
+                  if rm:
+                      rows.append((rm.group(1), int(rm.group(2)), float(rm.group(3))))
+              if rows:
+                  raw = ";".join(f"{n} ({c} tasks) | {t:.3f} seconds" for n, c, t in rows[:12])
+                  print(f"::notice::Xcode Build Timing Summary: {raw}")
+                  buckets = {"compile": 0.0, "actool": 0.0, "link": 0.0, "copy": 0.0, "codesign": 0.0, "other": 0.0}
+                  for n, c, t in rows:
+                      if n.startswith("Swift") or "CompileC" in n or "Compile" in n and "AssetCatalog" not in n:
+                          buckets["compile"] += t
+                      elif "AssetCatalog" in n or "AssetSymbols" in n:
+                          buckets["actool"] += t
+                      elif n == "Ld" or "Link" in n:
+                          buckets["link"] += t
+                      elif n.startswith("Copy") or n.startswith("Cp") or n == "PBXCp":
+                          buckets["copy"] += t
+                      elif "CodeSign" in n or "ProcessProductPackaging" in n:
+                          buckets["codesign"] += t
+                      else:
+                          buckets["other"] += t
+                  total = sum(buckets.values()) or 1.0
+                  parts = [f"{k}={v:.1f}s({v*100/total:.1f}%)" for k, v in buckets.items()]
+                  print("::notice::Build Phase Breakdown (CPU-task sum): " + ", ".join(parts) + f", sum={total:.1f}s")
+          PYEOF
           if [ "$build_rc" -ne 0 ]; then
             grep -E '(: error:|fatal error:|\*\* TEST BUILD FAILED \*\*)' /tmp/xcode-build.log | head -n 12 | while IFS= read -r line; do
               echo "::error::$line"
             done
             exit "$build_rc"
           fi
+
+          # Save source sha256 -> mtime manifest for next incremental build cache hit
+          python3 - << 'PYEOF'
+          import hashlib, json, os
+          manifest = {}
+          for root, dirs, files in os.walk("ios"):
+              dirs[:] = [d for d in dirs if d not in (".build", ".swiftpm", "xcuserdata")]
+              for fn in files:
+                  p = os.path.join(root, fn)
+                  if not os.path.isfile(p):
+                      continue
+                  st = os.stat(p)
+                  h = hashlib.sha256(open(p, "rb").read()).hexdigest()
+                  manifest[p] = [h, st.st_mtime_ns]
+          os.makedirs(".build/derived", exist_ok=True)
+          with open(".build/derived/.source-mtimes.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f)
+          PYEOF
+          rm -rf .build/derived/Logs .build/derived/Index.noindex
+          DERIVED_SIZE="$(du -sh .build/derived 2>/dev/null | awk '{print $1}' || echo unknown)"
+          echo "::notice::DerivedData cache size after build: $DERIVED_SIZE"
 
           if kill -0 "$BOOT_PID" 2>/dev/null; then
             echo "Background simulator pick/boot still running after build; waiting up to 15s..."
@@ -338,13 +458,13 @@ jobs:
           fi
           echo "::notice::Simulator ready in $(( $(date +%s) - t_boot ))s"
           xcrun simctl list devices available | grep "$UDID" || true
-          # Only run the 17 simulator-dependent test files (29 XCTestCase classes);
-          # the other 20 pure-logic test files run in parallel via `swift test` in `spm-tests`.
+          # Only run the 12 simulator-dependent test files (21 XCTestCase classes);
+          # the other 25 pure-logic test files run in parallel via `swift test` in `spm-tests`.
           run_unit_tests() {
             rm -rf .build/TestResults.xcresult
             run_with_idle_cap 240 420 xcodebuild test-without-building \
               -project ios/WhereverCodeAgent.xcodeproj \
-              -scheme WhereverCodeAgent \
+              -scheme WhereverCodeAgentUnitTests \
               -configuration Debug \
               -destination "platform=iOS Simulator,id=$UDID" \
               -derivedDataPath .build/derived \
@@ -356,18 +476,12 @@ jobs:
               -default-test-execution-time-allowance 60 \
               -maximum-test-execution-time-allowance 120 \
               -resultBundlePath .build/TestResults.xcresult \
-              -only-testing:WhereverCodeAgentTests/BrainBootstrapTests \
-              -only-testing:WhereverCodeAgentTests/BrainLayerTests \
-              -only-testing:WhereverCodeAgentTests/ChannelCollaborationTests \
               -only-testing:WhereverCodeAgentTests/ChannelParsingTests \
               -only-testing:WhereverCodeAgentTests/CloudflareTests \
-              -only-testing:WhereverCodeAgentTests/DataLayerTests \
               -only-testing:WhereverCodeAgentTests/DeviceCodeLoginTests \
               -only-testing:WhereverCodeAgentTests/FlagshipRoutesParityTests \
-              -only-testing:WhereverCodeAgentTests/GenericOpenAiTests \
               -only-testing:WhereverCodeAgentTests/HandClientTests \
               -only-testing:WhereverCodeAgentTests/ModelDecoupleTests \
-              -only-testing:WhereverCodeAgentTests/PairingTests \
               -only-testing:WhereverCodeAgentTests/TabNavigationTests \
               -only-testing:WhereverCodeAgentTests/ConnectionStatusTests \
               -only-testing:WhereverCodeAgentTests/BlockedFeatureLabelTests \
@@ -383,10 +497,6 @@ jobs:
               -only-testing:WhereverCodeAgentTests/SupervisorDecisionTests \
               -only-testing:WhereverCodeAgentTests/SupervisorProviderTests \
               -only-testing:WhereverCodeAgentTests/TriadFeaturesTests \
-              -only-testing:WhereverCodeAgentTests/WebSeatTests \
-              -only-testing:WhereverCodeAgentTests/WebSeatCustomSiteTests \
-              -only-testing:WhereverCodeAgentTests/WebSeatGenericDriverTests \
-              -only-testing:WhereverCodeAgentTests/WebSeatScriptPackageTests \
               ARCHS=arm64 \
               ONLY_ACTIVE_ARCH=YES \
               DEBUG_INFORMATION_FORMAT=dwarf \

@@ -25,8 +25,6 @@ let package = Package(
                 "FlagshipUI",
                 "Resources",
                 "Data/LocalData.swift",
-                "Models/PlatformConnectionSummary.swift",
-                "Services/ChannelListCache.swift",
                 "Services/GenericMcp.swift",
             ],
             linkerSettings: [
@@ -38,25 +36,18 @@ let package = Package(
             dependencies: ["WhereverCodeAgent"],
             path: "WhereverCodeAgentTests",
             exclude: [
-                "BrainBootstrapTests.swift",
-                "BrainLayerTests.swift",
-                "ChannelCollaborationTests.swift",
                 "ChannelParsingTests.swift",
                 "CloudflareTests.swift",
-                "DataLayerTests.swift",
                 "DeviceCodeLoginTests.swift",
                 "FlagshipRoutesParityTests.swift",
-                "GenericOpenAiTests.swift",
                 "HandClientTests.swift",
                 "ModelDecoupleTests.swift",
-                "PairingTests.swift",
                 "Phase2Tests.swift",
                 "ScreenshotRenderTests.swift",
                 "SettingsKeychainTests.swift",
                 "SupervisorDecisionTests.swift",
                 "SupervisorProviderTests.swift",
                 "TriadFeaturesTests.swift",
-                "WebSeatTests.swift",
             ]
         )
     ]

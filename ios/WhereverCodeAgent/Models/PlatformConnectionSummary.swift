@@ -3,6 +3,24 @@
 // presented: three human lines derived from (address, hasToken, status).
 import Foundation
 
+public enum PlatformConnectionStatus: Equatable {
+    case unknown
+    case notConfigured(String)
+    case checking
+    case connected(String)
+    case failed(String)
+
+    public var displayText: String {
+        switch self {
+        case .unknown: return "尚未检查"
+        case .notConfigured(let msg): return msg
+        case .checking: return "正在检查连接…"
+        case .connected(let msg): return msg
+        case .failed(let msg): return "连接失败：\(msg)"
+        }
+    }
+}
+
 public struct PlatformConnectionSummary: Equatable {
     public let whereLine: String
     public let reachLine: String
