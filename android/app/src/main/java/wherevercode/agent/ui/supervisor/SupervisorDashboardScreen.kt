@@ -105,6 +105,19 @@ interface SupervisorDataProvider {
         throw UnsupportedOperationException("当前数据源不支持转派任务")
     }
 
+    suspend fun loadTaskDiff(taskId: String, filename: String? = null): SupervisorTaskDiff {
+        throw UnsupportedOperationException("当前数据源不支持读取任务 Diff")
+    }
+
+    suspend fun submitReviewVerdict(
+        reviewTaskId: String,
+        reviewState: String?,
+        verdict: SupervisorReviewVerdict,
+        summary: String,
+    ): SupervisorReviewVerdictResult {
+        throw UnsupportedOperationException("当前数据源不支持提交审查结论")
+    }
+
     suspend fun nudge(seat: SupervisorSeat) {
         throw UnsupportedOperationException("当前数据源不支持催办")
     }
