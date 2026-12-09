@@ -375,7 +375,7 @@ class ConsoleScreenController(
         ))
         container.addView(controlCard(
             title = "监督",
-            subtitle = "实时查看各席 Agent 的任务状态与健康度",
+            subtitle = "席位健康度、当前任务与实时事件流",
             iconRes = R.drawable.ic_gauge,
             badge = if (snapshot != null) "${snapshot.memberAgentCount} 席" else "看板",
             isTodo = false,
@@ -414,8 +414,8 @@ class ConsoleScreenController(
             onClick = { onToast(webhook.message) },
         ))
         container.addView(controlCard(
-            title = "任务",
-            subtitle = "查看排队任务、调整优先级与批准敏感写入操作",
+            title = "任务中心",
+            subtitle = "全部任务、队列调整与待审批处理",
             iconRes = R.drawable.ic_approval,
             badge = tasksBadge,
             isTodo = false,
