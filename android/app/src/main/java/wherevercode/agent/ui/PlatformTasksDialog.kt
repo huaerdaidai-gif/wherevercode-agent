@@ -48,6 +48,7 @@ class PlatformTasksDialog(
         val body = buildString {
             appendLine("编号：${task.id}")
             appendLine("状态：${task.status.ifBlank { "未提供" }}")
+            appendLine("版本：${task.version?.toString() ?: "未提供"}")
             appendLine("Worktree 路径：${task.worktreePathLabel()}")
             appendLine("隔离状态：${task.isolationLabel()}")
             if (task.goal.isNotBlank()) {
