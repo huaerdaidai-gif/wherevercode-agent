@@ -53,7 +53,7 @@ jobs:
             BASE="origin/main"
             git fetch --no-tags --depth=1 origin main >/dev/null 2>&1 || true
           fi
-          if git diff --name-only "$BASE"...HEAD 2>/dev/null | grep -qE '^(ios/|contracts/|scripts/verify_ios_v5_assembly\.py$|scripts/run_e2e_wiring_tests\.py$|\.github/workflows/ios\.yml$)'; then
+          if git diff --name-only "$BASE"...HEAD 2>/dev/null | grep -qE '^(ios/|contracts/|scripts/verify_ios_v5_assembly\.py$|scripts/run_e2e_wiring_tests\.py$|scripts/check_coverage\.py$|\.github/workflows/ios\.yml$)'; then
             echo "ios=true" >> "$GITHUB_OUTPUT"
           else
             echo "ios=false" >> "$GITHUB_OUTPUT"
@@ -110,19 +110,41 @@ jobs:
             ios-spm-test-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
             ios-spm-test-${{ runner.os }}-
 
-      - name: Run pure-logic swift test (28 test files, no simulator)
+      - name: Run pure-logic swift test with coverage gate (no simulator)
         run: |
           set -o pipefail
           t0=$(date +%s)
           rc=0
-          swift test --package-path ios --parallel 2>&1 | tee /tmp/spm-test.log || rc=$?
+          swift test --package-path ios --enable-code-coverage --parallel 2>&1 | tee /tmp/spm-test.log || rc=$?
           echo "::notice::Pure-logic SPM swift test finished (rc=$rc) in $(( $(date +%s) - t0 ))s"
           if [ "$rc" -ne 0 ]; then
             grep -E '(: error:|fatal error:|Test Case .* failed|^error: )' /tmp/spm-test.log | head -n 15 | while IFS= read -r line; do
               echo "::error::$line"
             done
+            exit "$rc"
           fi
-          exit "$rc"
+          CODECOV_JSON="$(swift test --package-path ios --show-codecov-path)"
+          echo "SPM codecov JSON: $CODECOV_JSON"
+          cp "$CODECOV_JSON" ios-spm-codecov.json
+          python3 scripts/check_coverage.py \
+            --format llvm-cov \
+            --input ios-spm-codecov.json \
+            --suite "iOS Pure-Logic (SPM)" \
+            --include-substr "WhereverCodeAgent/" \
+            --exclude-substr "Tests/" \
+            --min 50 \
+            --json-out ios-spm-coverage-summary.json
+
+      - name: Upload iOS SPM coverage report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-spm-coverage-report-${{ github.sha }}
+          path: |
+            ios-spm-codecov.json
+            ios-spm-coverage-summary.json
+          if-no-files-found: warn
+          retention-days: 14
 
   gate-run:
     name: iOS Xcode Build & Simulator Tests
@@ -175,9 +197,9 @@ jobs:
             .build/derived/Build/Products
             .build/derived/ModuleCache.noindex
             .build/derived/.source-mtimes.json
-          key: ios-derived-v5-wmo-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('ios/WhereverCodeAgent/**', 'ios/WhereverCodeAgentTests/**', 'ios/WhereverCodeAgent.xcodeproj/project.pbxproj', 'ios/WhereverCodeAgent.xcodeproj/xcshareddata/xcschemes/WhereverCodeAgentUnitTests.xcscheme') }}
+          key: ios-derived-v6-cov-wmo-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('ios/WhereverCodeAgent/**', 'ios/WhereverCodeAgentTests/**', 'ios/WhereverCodeAgent.xcodeproj/project.pbxproj', 'ios/WhereverCodeAgent.xcodeproj/xcshareddata/xcschemes/WhereverCodeAgentUnitTests.xcscheme') }}
           restore-keys: |
-            ios-derived-v5-wmo-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
+            ios-derived-v6-cov-wmo-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
 
       - name: Restore unchanged source mtimes for Xcode incremental build
         run: |
@@ -342,6 +364,7 @@ jobs:
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath .build/derived \
             -clonedSourcePackagesDirPath .build/SourcePackages \
+            -enableCodeCoverage YES \
             -jobs "$NCPU" \
             -only-testing:WhereverCodeAgentTests \
             -skipPackagePluginValidation \
@@ -566,6 +589,7 @@ jobs:
               -destination "platform=iOS Simulator,id=$UDID" \
               -derivedDataPath .build/derived \
               -clonedSourcePackagesDirPath .build/SourcePackages \
+              -enableCodeCoverage YES \
               -skipPackagePluginValidation \
               -skipMacroValidation \
               -parallel-testing-enabled NO \
@@ -633,6 +657,29 @@ jobs:
             done
           fi
           exit "$rc"
+
+      - name: Evaluate iOS Xcode coverage gate
+        run: |
+          set -euo pipefail
+          xcrun xccov view --report --json .build/TestResults.xcresult > ios-xccov.json
+          python3 scripts/check_coverage.py \
+            --format xccov \
+            --input ios-xccov.json \
+            --suite "iOS App (Xcode Simulator)" \
+            --target "WhereverCodeAgent.app" \
+            --min 20 \
+            --json-out ios-xcode-coverage-summary.json
+
+      - name: Upload iOS Xcode coverage report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-xcode-coverage-report-${{ github.sha }}
+          path: |
+            ios-xccov.json
+            ios-xcode-coverage-summary.json
+          if-no-files-found: warn
+          retention-days: 14
 
   gate:
     name: iOS Gate (Build & Unit Tests)
