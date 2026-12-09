@@ -514,6 +514,8 @@ class SupervisorRealtimeController(
     private var reconnectJob: Job? = null
     private var refreshJob: Job? = null
     private var pendingRefresh: Boolean = false
+    private var rateLimitAttempt: Int = 0
+    private var rateLimitRetryJob: Job? = null
 
     val currentCursor: Long
         get() = lastSeq
@@ -557,6 +559,8 @@ class SupervisorRealtimeController(
         reconnectJob = null
         refreshJob?.cancel()
         refreshJob = null
+        rateLimitRetryJob?.cancel()
+        rateLimitRetryJob = null
         pendingRefresh = false
     }
 
@@ -755,22 +759,44 @@ class SupervisorRealtimeController(
                         sourceMode = snapshot.sourceMode,
                         errorText = null,
                         isLoading = false,
-                    )
+                    ).also { rateLimitAttempt = 0 }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    uiState.copy(
-                        seats = emptyList(),
-                        deviceGroups = emptyList(),
-                        pendingDecisions = emptyList(),
-                        summary = SupervisorSummary(),
-                        sourceMode = SupervisorSourceMode.PLATFORM,
-                        errorText = e.message ?: "取数失败",
-                        isLoading = false,
-                    )
+                    if (isRateLimited(e)) {
+                        scheduleRateLimitRetry()
+                        uiState.copy(isLoading = false)
+                    } else {
+                        uiState.copy(
+                            seats = emptyList(),
+                            deviceGroups = emptyList(),
+                            pendingDecisions = emptyList(),
+                            summary = SupervisorSummary(),
+                            sourceMode = SupervisorSourceMode.PLATFORM,
+                            errorText = e.message ?: "取数失败",
+                            isLoading = false,
+                        )
+                    }
                 }
                 updateState(next)
             } while (pendingRefresh && isActive && visible)
+        }
+    }
+
+    private fun isRateLimited(error: Throwable): Boolean {
+        val message = error.message.orEmpty().lowercase()
+        return "429" in message || "rate_limited" in message || "too many requests" in message
+    }
+
+    private fun scheduleRateLimitRetry() {
+        if (!visible) return
+        rateLimitRetryJob?.cancel()
+        val delaysMs = listOf(2_000L, 4_000L, 8_000L, 15_000L, 30_000L)
+        val delayMs = delaysMs[rateLimitAttempt.coerceAtMost(delaysMs.lastIndex)]
+        rateLimitAttempt += 1
+        rateLimitRetryJob = scope.launch {
+            delay(delayMs)
+            if (visible) requestRefresh(showLoading = false)
         }
     }
 }
