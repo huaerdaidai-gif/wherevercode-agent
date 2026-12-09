@@ -54,7 +54,7 @@ jobs:
             BASE="origin/main"
             git fetch --no-tags --depth=1 origin main >/dev/null 2>&1 || true
           fi
-          if git diff --name-only "$BASE"...HEAD 2>/dev/null | grep -qE '^(android/|\.github/workflows/android\.yml$)'; then
+          if git diff --name-only "$BASE"...HEAD 2>/dev/null | grep -qE '^(android/|scripts/check_coverage\.py$|\.github/workflows/android\.yml$)'; then
             echo "android=true" >> "$GITHUB_OUTPUT"
           else
             echo "android=false" >> "$GITHUB_OUTPUT"
@@ -102,6 +102,8 @@ jobs:
           cmd = [
               "gradle", "-p", "android",
               ":app:testDebugUnitTest",
+              ":app:jacocoTestDebugUnitTestReport",
+              "-PenableCoverage=true",
               "-PciCommitSha=0000000000000000000000000000000000000000",
               "-PciBuildTimeUtc=1970-01-01T00:00:00Z",
               "--build-cache", "--parallel", "--console=plain", "--stacktrace",
@@ -166,7 +168,16 @@ jobs:
                   print(f"::error::{e}")
           sys.exit(rc)
           PYEOF
-      - name: Upload unit test reports
+      - name: Evaluate Android coverage gate
+        run: |
+          set -euo pipefail
+          python3 scripts/check_coverage.py \
+            --format jacoco \
+            --input android/app/build/reports/jacoco/jacocoTestDebugUnitTestReport/jacocoTestDebugUnitTestReport.xml \
+            --suite "Android Unit Tests" \
+            --min 15 \
+            --json-out android-coverage-summary.json
+      - name: Upload unit test & coverage reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
@@ -174,6 +185,8 @@ jobs:
           path: |
             android/app/build/reports/tests/testDebugUnitTest/**
             android/app/build/test-results/testDebugUnitTest/**
+            android/app/build/reports/jacoco/jacocoTestDebugUnitTestReport/**
+            android-coverage-summary.json
           if-no-files-found: warn
           retention-days: 14
 

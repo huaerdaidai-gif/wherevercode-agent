@@ -13992,16 +13992,23 @@ class MainActivity : AppCompatActivity() {
      * 日志）。令牌值只出现在这一个对话框里。
      */
     private fun showIssuedTokenDialog(issued: IssueTokenResult.Issued) {
-        AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(this)
             .setTitle("令牌已签发（只显示一次）")
             .setMessage(
                 "Agent：${issued.agentId}\n名称：${issued.name}\n\n${issued.token}\n\n" +
                     "马上复制收好：关闭后这里不再显示，服务端也查不回原文，" +
-                    "丢了只能重新签发。",
+                    "丢了只能重新签发；本 App 自身的平台凭证未被修改。",
             )
-            .setPositiveButton("复制") { _, _ -> copyToClipboard(issued.token) }
+            .setPositiveButton("复制令牌") { _, _ -> copyToClipboard(issued.token) }
             .setNegativeButton("关闭", null)
-            .show()
+            .create()
+        dialog.setOnShowListener {
+            dialog.window?.setFlags(
+                android.view.WindowManager.LayoutParams.FLAG_SECURE,
+                android.view.WindowManager.LayoutParams.FLAG_SECURE,
+            )
+        }
+        dialog.show()
     }
 
     /**

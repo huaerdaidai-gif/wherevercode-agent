@@ -2584,6 +2584,9 @@ private struct McpToolsInspectorScreen: View {
     @State private var issueAgentId = PlatformTokenIssuer.defaultAgentID
     @State private var issueTokenName = PlatformTokenIssuer.defaultName
     @State private var isIssuing = false
+    @State private var issuedTokenValue: String?
+    @State private var issuedTokenAgentId: String?
+    @State private var issuedTokenLabel: String?
     @State private var statusBanner: String?
 
     // 真实工具执行状态
@@ -2684,22 +2687,53 @@ private struct McpToolsInspectorScreen: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 TextField("令牌名称", text: $issueTokenName)
-                Button(isIssuing ? "正在向平台申请签发…" : "生成并保存 Token") {
+                Button(isIssuing ? "正在向平台申请签发…" : "生成 Token") {
                     Task {
                         isIssuing = true
                         defer { isIssuing = false }
-                        let res = await appState.generateAndSaveToken(agentId: issueAgentId, name: issueTokenName)
+                        let res = await appState.issuePlatformToken(agentId: issueAgentId, name: issueTokenName)
                         switch res {
-                        case .issued(_, _, let aid, _):
-                            statusBanner = "已为 \(aid) 生成新 Token 并保存。"
-                            await fetchTools()
+                        case .issued(let token, _, let aid, let label):
+                            issuedTokenValue = token
+                            issuedTokenAgentId = aid
+                            issuedTokenLabel = label
+                            statusBanner = "已为 \(aid) 签发新令牌（未覆盖本 App 自身身份），请立即复制。"
                         case .failed(let msg):
                             errorMsg = msg
                         }
                     }
                 }
                 .disabled(isIssuing)
-                Text("说明：需要当前已保存具备签发权限的平台凭证，生成的令牌将直接存入本机安全存储。")
+                if let tokenVal = issuedTokenValue {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("已签发给 \(issuedTokenAgentId ?? issueAgentId)（\(issuedTokenLabel ?? issueTokenName)），仅本次显示：")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        Text(tokenVal)
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                        HStack(spacing: 10) {
+                            Button("复制令牌") {
+                                UIPasteboard.general.string = tokenVal
+                                statusBanner = "已复制 \(issuedTokenAgentId ?? issueAgentId) 的令牌（本 App 自身身份未变更）。"
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            Button("清除显示") {
+                                issuedTokenValue = nil
+                                issuedTokenAgentId = nil
+                                issuedTokenLabel = nil
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                Text("说明：需要当前已保存具备签发权限的平台凭证；签发出的令牌归目标 Agent 使用，不会覆盖本 App 自身凭证，请立即复制。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             } header: { Text("生成新 Token（issue_agent_token）").textCase(nil) }

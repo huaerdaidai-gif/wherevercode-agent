@@ -99,9 +99,14 @@ struct SettingsView: View {
     @State private var tokenText = ""
     @State private var agentIDText = PlatformTokenIssuer.defaultAgentID
     @State private var tokenNameText = PlatformTokenIssuer.defaultName
+    private struct IssuedPlatformToken: Equatable {
+        let token: String
+        let agentId: String
+        let name: String
+    }
     @State private var isGenerating = false
     @State private var generateError: String?
-    @State private var showGenerateConfirm = false
+    @State private var issuedPlatformToken: IssuedPlatformToken?
     @State private var saveMessage: String?
     @State private var errorMessage: String?
     // 内网频道服务（频道三层二期）
@@ -231,7 +236,7 @@ struct SettingsView: View {
                         .autocorrectionDisabled()
                     TextField("令牌名称", text: $tokenNameText)
                         .autocorrectionDisabled()
-                    Text("填平台上已存在且启用的 Agent ID：生成的令牌归这个 Agent，本 App 之后就以它的身份连接。签发调平台的 issue_agent_token（与安卓同一个接口），用本 App 当前的平台凭证授权，需要 owner 权限。")
+                    Text("填平台上已存在且启用的 Agent ID：签发出的令牌归该 Agent 使用，不会覆盖本 App 自身的平台凭证。签发调平台的 issue_agent_token（与安卓同一个接口），用本 App 当前的平台凭证授权，需要 owner 权限；令牌只显示一次，请立即复制。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     if isGenerating {
@@ -242,12 +247,8 @@ struct SettingsView: View {
                                 .foregroundStyle(.secondary)
                         }
                     } else {
-                        Button("生成并保存 Token") {
-                            if appState.hasToken {
-                                showGenerateConfirm = true
-                            } else {
-                                Task { await generate() }
-                            }
+                        Button("生成 Token") {
+                            Task { await generate() }
                         }
                         .accessibilityIdentifier("settings.generateToken")
                     }
@@ -323,13 +324,24 @@ struct SettingsView: View {
                     await appState.refreshConnectionStatus()
                 }
             }
-            .confirmationDialog("覆盖当前凭证？", isPresented: $showGenerateConfirm) {
-                Button("生成并覆盖", role: .destructive) {
-                    Task { await generate() }
+            .alert("令牌已签发（只显示一次）", isPresented: Binding(
+                get: { issuedPlatformToken != nil },
+                set: { if !$0 { issuedPlatformToken = nil } }
+            )) {
+                Button("复制令牌") {
+                    if let issued = issuedPlatformToken {
+                        UIPasteboard.general.string = issued.token
+                        saveMessage = "已复制 \(issued.agentId) 的令牌（本 App 自身身份未变更）。"
+                    }
+                    issuedPlatformToken = nil
                 }
-                Button("取消", role: .cancel) {}
+                Button("关闭", role: .cancel) {
+                    issuedPlatformToken = nil
+                }
             } message: {
-                Text("本 App 已存有一个平台凭证。生成新 Token 会覆盖它，之后本 App 改以新令牌对应 Agent 的身份连接。")
+                if let issued = issuedPlatformToken {
+                    Text("Agent：\(issued.agentId)\n名称：\(issued.name)\n\n\(issued.token)\n\n马上复制收好：关闭后这里不再显示，服务端也查不回原文；本 App 自身的平台凭证未被修改。")
+                }
             }
             .alert("操作失败", isPresented: Binding(
                 get: { errorMessage != nil },
@@ -535,10 +547,10 @@ struct SettingsView: View {
         Task { await appState.refreshConnectionStatus() }
     }
 
-    /// "生成并保存 Token": persist the address in the form first
-    /// (issuance goes to the address on screen, not a stale saved
-    /// one), then let AppState issue + store + re-check. The token
-    /// value never appears here — only the outcome text does.
+    /// "生成 Token": persist the address in the form first so issuance goes to
+    /// the address on screen, then issue a token for the target Agent WITHOUT
+    /// overwriting the App's own Keychain credential. The plaintext token is
+    /// shown once in an alert with a copy button and cleared on dismiss.
     private func generate() async {
         var settings = appState.settings
         settings.platformBaseURLString = baseURLText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -546,10 +558,11 @@ struct SettingsView: View {
         isGenerating = true
         generateError = nil
         defer { isGenerating = false }
-        let result = await appState.generateAndSaveToken(agentId: agentIDText, name: tokenNameText)
+        let result = await appState.issuePlatformToken(agentId: agentIDText, name: tokenNameText)
         switch result {
-        case .issued(_, _, let agentId, _):
-            saveMessage = "已为 \(agentId) 生成 Token 并存入 Keychain（全程不显示令牌），正在检查连接…"
+        case .issued(let token, _, let agentId, let name):
+            issuedPlatformToken = IssuedPlatformToken(token: token, agentId: agentId, name: name)
+            saveMessage = "已为 \(agentId) 签发令牌（未覆盖本 App 自身身份）。"
         case .failed(let message):
             generateError = message
         }
