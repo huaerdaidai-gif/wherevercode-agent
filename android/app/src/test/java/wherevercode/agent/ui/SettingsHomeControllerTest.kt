@@ -82,14 +82,13 @@ class SettingsHomeControllerTest {
     @Test
     fun `rows follow iOS account and app order with Android additions`() {
         val texts = allTexts(controller(Recorder()).root).filterNot { it == "›" }
-        assertEquals(1, texts.count { it == "号池" })
+        assertEquals(1, texts.count { it == "席位池（小号池）" })
         assertEquals(
             listOf(
-                "账户", "个人资料", "连接管理", "号池", "仓库授权", "隐私与安全",
-                "跨端同步", "备份与恢复", "用量与预算",
+                "账户", "个人资料", "连接管理", "席位池（小号池）", "仓库授权", "隐私与安全",
+                "跨端同步", "用量与预算",
                 "应用", "模型配置", "平台连接与令牌签发", "插件与工具",
-                "Webhook 唤醒与自动触发", "语音与多模态", "消息与通知", "长期记忆",
-                "项目上下文规则", "工作区", "Agent 偏好与技能", "切换深色模式",
+                "工作区", "切换深色模式",
                 "首次使用指南", "自主度", "大脑",
                 "开发者选项", "关于",
             ),
@@ -113,7 +112,5 @@ class SettingsHomeControllerTest {
         assertEquals(DrawerController.ID_MCP_PLUGINS, rec.screen)
         clickRow(c.root, "切换深色模式")
         assertEquals(1, rec.themeCount)
-        clickRow(c.root, "Webhook 唤醒与自动触发")
-        assertEquals("Webhook 唤醒与自动触发", rec.todo)
     }
 }
