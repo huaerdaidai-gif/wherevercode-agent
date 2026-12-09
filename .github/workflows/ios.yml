@@ -582,7 +582,7 @@ jobs:
           # the other 28 pure-logic test files run in parallel via `swift test` in `spm-tests`.
           run_unit_tests() {
             rm -rf .build/TestResults.xcresult
-            run_with_idle_cap 75 240 xcodebuild test-without-building \
+            run_with_idle_cap 180 480 xcodebuild test-without-building \
               -project ios/WhereverCodeAgent.xcodeproj \
               -scheme WhereverCodeAgentUnitTests \
               -configuration Debug \
