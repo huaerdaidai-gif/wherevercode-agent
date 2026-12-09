@@ -175,9 +175,9 @@ jobs:
             .build/derived/Build/Products
             .build/derived/ModuleCache.noindex
             .build/derived/.source-mtimes.json
-          key: ios-derived-v4-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('ios/WhereverCodeAgent/**', 'ios/WhereverCodeAgentTests/**', 'ios/WhereverCodeAgent.xcodeproj/project.pbxproj', 'ios/WhereverCodeAgent.xcodeproj/xcshareddata/xcschemes/WhereverCodeAgentUnitTests.xcscheme') }}
+          key: ios-derived-v5-wmo-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('ios/WhereverCodeAgent/**', 'ios/WhereverCodeAgentTests/**', 'ios/WhereverCodeAgent.xcodeproj/project.pbxproj', 'ios/WhereverCodeAgent.xcodeproj/xcshareddata/xcschemes/WhereverCodeAgentUnitTests.xcscheme') }}
           restore-keys: |
-            ios-derived-v4-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
+            ios-derived-v5-wmo-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
 
       - name: Restore unchanged source mtimes for Xcode incremental build
         run: |
@@ -287,8 +287,8 @@ jobs:
             if [ "$ASSETS_CACHED" = "1" ]; then
               # Warm cache with unchanged Assets.xcassets: wait briefly for build
               # graph startup and confirm actool is not running before booting.
-              sleep 8
-              waited=8
+              sleep 3
+              waited=3
               while [ "$waited" -lt 120 ]; do
                 if ! pgrep -x actool >/dev/null 2>&1 && ! pgrep -x ibtoold >/dev/null 2>&1; then
                   break
@@ -442,12 +442,13 @@ jobs:
           echo "::notice::DerivedData cache size after build: $DERIVED_SIZE"
 
           if kill -0 "$BOOT_PID" 2>/dev/null; then
-            echo "Background simulator pick/boot still running after build; waiting up to 15s..."
-            for _ in 1 2 3 4 5; do
+            echo "Background simulator pick/boot still running after build; waiting up to 45s to avoid runner killing simctl mid-boot..."
+            for _ in $(seq 1 15); do
               kill -0 "$BOOT_PID" 2>/dev/null || break
               sleep 3
             done
           fi
+          wait "$BOOT_PID" 2>/dev/null || true
           cat /tmp/sim-preboot.log || true
           UDID="$(cat /tmp/sim-udid.txt 2>/dev/null || true)"
           if [ -z "$UDID" ]; then
@@ -476,16 +477,24 @@ jobs:
           UDID='${{ steps.build.outputs.udid }}'
           wait_simulator_booted() {
             # On headless macos-15 runners, `simctl bootstatus -b` often blocks
-            # waiting for SpringBoard GUI readiness (~230s wasted on timeout+reset)
-            # even though xcodebuild can attach once the device state is Booted.
+            # waiting for SpringBoard GUI readiness (~230s wasted on timeout+reset).
+            # Instead, wait for (Booted) AND verify internal launchd responds to
+            # `simctl spawn /usr/bin/true` so xcodebuild does not wedge on attach.
             local cap="$1"
             local elapsed=0
+            local booted=0
             while [ "$elapsed" -lt "$cap" ]; do
-              if xcrun simctl list devices | grep "$UDID" | grep -q "(Booted)"; then
-                return 0
+              if [ "$booted" -eq 0 ]; then
+                if xcrun simctl list devices | grep "$UDID" | grep -q "(Booted)"; then
+                  booted=1
+                elif [ "$elapsed" -eq 0 ]; then
+                  xcrun simctl boot "$UDID" >/dev/null 2>&1 || true
+                fi
               fi
-              if [ "$elapsed" -eq 0 ]; then
-                xcrun simctl boot "$UDID" >/dev/null 2>&1 || true
+              if [ "$booted" -eq 1 ]; then
+                if xcrun simctl spawn "$UDID" /usr/bin/true >/dev/null 2>&1; then
+                  return 0
+                fi
               fi
               sleep 2
               elapsed=$((elapsed + 2))
@@ -555,7 +564,7 @@ jobs:
           # the other 28 pure-logic test files run in parallel via `swift test` in `spm-tests`.
           run_unit_tests() {
             rm -rf .build/TestResults.xcresult
-            run_with_idle_cap 120 300 xcodebuild test-without-building \
+            run_with_idle_cap 75 240 xcodebuild test-without-building \
               -project ios/WhereverCodeAgent.xcodeproj \
               -scheme WhereverCodeAgentUnitTests \
               -configuration Debug \
