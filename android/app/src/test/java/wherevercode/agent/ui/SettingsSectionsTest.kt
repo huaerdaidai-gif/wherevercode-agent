@@ -7,6 +7,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -86,6 +87,14 @@ class SettingsSectionsTest {
         assertEquals(View.VISIBLE, visibilityOf(root, R.id.platformTokenStatus))
         assertEquals(View.GONE, visibilityOf(root, R.id.brainListContainer))
         assertEquals(View.GONE, visibilityOf(root, R.id.handAutoSyncRow))
+    }
+
+    @Test
+    fun `connection page places repository authorization before more pairing methods`() {
+        val root = rootWithHome()
+        val repoStatus = root.findViewById<View>(R.id.githubAuthStatus)
+        val scanButton = root.findViewById<View>(R.id.buttonPairingScan)
+        assertTrue(root.indexOfChild(repoStatus) < root.indexOfChild(scanButton))
     }
 
     @Test
