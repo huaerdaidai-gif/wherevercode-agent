@@ -1445,21 +1445,40 @@ class Store:
     def _token_hint(token):
         return token[:7] + "…" + token[-4:]
 
-    def create_agent_token(self, agent_id, name, token, rotated_from=None):
-        """Add an independently revocable token to an existing Agent."""
+    def create_agent_token(self, agent_id, name, token, rotated_from=None,
+                           display_name=None, create_if_missing=False):
+        """Add an independently revocable token to an Agent.
+
+        By default the Agent must already exist and be enabled, so a
+        hand-typed id typo cannot silently mint a new identity. The
+        App web-seat provisioning path passes create_if_missing with
+        the seat display name: a custom site's platform id
+        (web-custom-<suffix>) is generated on device and cannot
+        pre-exist, so the owner-issued token creates the Agent in the
+        same step (agent scope, no task roles, full worker profile
+        like the built-in web seats)."""
         if not isinstance(name, str) or not name.strip() or len(name.strip()) > 100:
             raise V5Error("令牌名称无效")
         if not isinstance(token, str) or not _TOKEN_RE.fullmatch(token):
             raise V5Error("V5 令牌格式无效")
         token_id = "v5tok_" + secrets.token_urlsafe(18)
+        agent_created = False
         with self._lock:
             agent = self._conn.execute(
                 "SELECT enabled FROM agents WHERE id=?", (agent_id,)).fetchone()
             if not agent:
+                if not create_if_missing:
+                    raise V5Error("Agent 不存在或已停用", 404)
+                if not _ID_RE.match(agent_id or ""):
+                    raise V5Error("agent id 格式无效")
+                display = display_name.strip() \
+                    if isinstance(display_name, str) else ""
                 self._conn.execute(
                     "INSERT INTO agents(id,name,token_hash,scopes,roles,enabled,created_at,tool_profile)"
-                    " VALUES(?,?,?,'agent','dev',1,?,'worker_code')",
-                    (agent_id, agent_id, _hash_token(secrets.token_urlsafe(32)), _now()))
+                    " VALUES(?,?,?,'agent','',1,?,'')",
+                    (agent_id, display[:100] or agent_id,
+                     _hash_token(secrets.token_urlsafe(32)), _now()))
+                agent_created = True
             elif not agent["enabled"]:
                 raise V5Error("Agent 已停用", 404)
             if rotated_from:
@@ -1490,7 +1509,9 @@ class Store:
                         "UPDATE agents SET token_hash=? WHERE id=?",
                         (_hash_token(token), agent_id))
             self._conn.commit()
-        return self.get_agent_token(token_id)
+        record = self.get_agent_token(token_id)
+        record["agent_created"] = agent_created
+        return record
 
     def list_agent_tokens(self, agent_id=None):
         query = ("SELECT t.token_id, t.agent_id, t.name, t.token_hint, t.created_at,"
@@ -1551,13 +1572,8 @@ class Store:
         with self._lock:
             agent = self._conn.execute(
                 "SELECT enabled FROM agents WHERE id=?", (agent_id,)).fetchone()
-            if not agent:
-                self._conn.execute(
-                    "INSERT INTO agents(id,name,token_hash,scopes,roles,enabled,created_at,tool_profile)"
-                    " VALUES(?,?,?,'agent','dev',1,?,'worker_code')",
-                    (agent_id, agent_id, _hash_token(secrets.token_urlsafe(32)), _now()))
-            elif not agent["enabled"]:
-                raise V5Error("Agent 已停用", 404)
+            if not agent or not agent["enabled"]:
+                raise V5Error("Agent 不存在或已停用", 404)
             self._conn.execute(
                 "INSERT INTO pairing_codes"
                 " (code_hash, agent_id, name, created_by, created_at,"
@@ -12229,13 +12245,20 @@ OWNER_TOOL_DEFS = [
          "expected_commit_sha": _string("已审查的提交 SHA（close 必填，绑定审查对象）", 64)},
         ["task_id", "action", "reason"])},
     {"name": "issue_agent_token",
-     "description": "（项目负责人专用）给一个已有的 Agent 签发一个新的 V5 令牌。"
+     "description": "（项目负责人专用）给一个 Agent 签发一个新的 V5 令牌。"
                     "令牌只在本次调用的返回里出现一次，服务端只存哈希，丢了只能"
                     "重新签发。签发给 ChatGPT 这类外部客户端登陆用；令牌继承该"
-                    "Agent 的权限。",
+                    "Agent 的权限。不带 display_name 时目标须已存在且启用"
+                    "（防手填 id 打错字建错号）；带 display_name 时目标不存在"
+                    "则同一步建号（App 网页席位签发用，自定义站点身份在设备上"
+                    "生成、无法预先存在），channel_ids 给了则顺带把该 Agent"
+                    "加入这些频道。",
      "inputSchema": _schema({
-         "agent_id": _string("要签发的 Agent id（如 chatgpt），须已存在且启用", 120),
-         "name": _string("令牌名称（如 ChatGPT 登陆），用来分辨令牌", 100)},
+         "agent_id": _string("要签发的 Agent id（如 chatgpt）", 120),
+         "name": _string("令牌名称（如 ChatGPT 登陆），用来分辨令牌", 100),
+         "display_name": _string("建号时用的显示名（App 网页席位名；给了才允许自动建号）", 100),
+         "channel_ids": {"type": "array", "items": {"type": "string"},
+                         "description": "签发后顺带加入的频道 id 列表（可选）"}},
         ["agent_id", "name"])},
     {"name": "create_pairing_code",
      "description": "（项目负责人专用）为一个已有的 Agent 签发一次性配对码。"
@@ -12713,6 +12736,14 @@ _WORKER_SEAT_TOOLS = (
     "agent_channel_seat_register", "seat_get_active_instance",
     "list_seat_pools", "list_pool_members", "set_pool_member_enabled",
     "delete_pool_member",
+    # Web-seat runtime: without join/claim/heartbeat a full-profile
+    # seat can read and post but can never claim a doorbell message,
+    # so it sits in the channel mute (2026-12-09 custom-seat fix).
+    "agent_channel_join", "agent_channel_open_dm",
+    "agent_channel_claim", "agent_channel_claim_renew",
+    "agent_channel_claim_release",
+    "agent_channel_seat_heartbeat", "agent_channel_seat_unregister",
+    "agent_channel_seat_instances",
 )
 _DEFAULT_WORKER_TOOL_NAMES = (
     _WORKER_CORE_TOOLS + _WORKER_GITHUB_READ_TOOLS
@@ -13795,22 +13826,49 @@ class MCPService:
             return result
         if name == "issue_agent_token":
             # 项目负责人专用（App 设置页“平台令牌”分节，2026-11-12）：
-            # 给已有的 Agent 签发一个新令牌。令牌现生成、只在本次返回里
+            # 给 Agent 签发一个新令牌。令牌现生成、只在本次返回里
             # 出现一次；服务端只存哈希（见 create_agent_token）。
-            # 令牌继承该 Agent 的权限；目标不存在或已停用时 create_agent_token
-            # 抛错。owner 门在 tools/call 层（非 owner 只回“未知工具”）。
+            # 令牌继承该 Agent 的权限。带 display_name = App 网页席位
+            # 签发：目标不存在时同一步建号并按 channel_ids 入频道
+            # （自定义站点身份在设备上生成，无法预先存在——2026-12-09
+            # 真机实证未签发令牌、席位进不了频道）。不带 display_name
+            # 的手填签发仍须目标已存在，防 typo 建错号。owner 门在
+            # tools/call 层（非 owner 只回“未知工具”）。
             target_id = a.get("agent_id")
             token_name = a.get("name")
             if not isinstance(target_id, str) or not target_id.strip():
                 raise V5Error("agent_id 不能为空")
             if not isinstance(token_name, str) or not token_name.strip():
                 raise V5Error("名称不能为空")
-            token = TOKEN_PREFIX + secrets.token_urlsafe(32)
+            display_name = a.get("display_name")
+            if display_name is not None and not isinstance(display_name, str):
+                raise V5Error("display_name 无效")
+            display_name = (display_name or "").strip()
+            channel_ids = a.get("channel_ids") or []
+            if (not isinstance(channel_ids, list) or len(channel_ids) > 20
+                    or any(not isinstance(c, str) or not c.strip()
+                           for c in channel_ids)):
+                raise V5Error("channel_ids 无效")
+            new_token = TOKEN_PREFIX + secrets.token_urlsafe(32)
             record = s.create_agent_token(
-                target_id.strip(), token_name.strip(), token)
-            return {"token": token, "token_id": record["token_id"],
+                target_id.strip(), token_name.strip(), new_token,
+                display_name=display_name or None,
+                create_if_missing=bool(display_name))
+            joined, channel_errors = [], []
+            for channel_id in channel_ids:
+                try:
+                    s.add_channel_member(channel_id.strip(), target_id.strip())
+                    joined.append(channel_id.strip())
+                except V5Error as exc:
+                    channel_errors.append(
+                        {"channel_id": channel_id.strip(),
+                         "error": exc.message})
+            return {"token": new_token, "token_id": record["token_id"],
                     "agent_id": target_id.strip(), "name": token_name.strip(),
-                    "hint": record.get("token_hint", "")}
+                    "hint": record.get("token_hint", ""),
+                    "agent_created": bool(record.get("agent_created")),
+                    "joined_channel_ids": joined,
+                    "channel_errors": channel_errors}
         if name == "create_pairing_code":
             # 项目负责人专用：签发一次性配对码。配对码现生成、只在本次
             # 返回里出现一次；服务端只存哈希（见 Store.create_pairing_code）。

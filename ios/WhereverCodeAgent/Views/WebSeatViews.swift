@@ -134,6 +134,19 @@ private struct WebSeatManagerContent: View {
                             }
                             .font(.caption)
                         }
+                        if engine.statuses[seat.seatId] == .needsToken {
+                            Button("重新签发令牌") {
+                                Task {
+                                    if let error = await engine.provisionAndStart(seat) {
+                                        errorText = error
+                                    }
+                                }
+                            }
+                            .font(.caption)
+                            Text("令牌没签发下来，席位进不了频道。点上面重新签发，不用删掉重加，登录状态保留。")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
                         Toggle("启用", isOn: Binding(
                             get: { seat.enabled },
                             set: { engine.setEnabled(seat, enabled: $0) }))
