@@ -46,6 +46,8 @@ class AgentScreenController(
         fun onRemove(agent: AgentRecord)
         /** 工具权限（批二 3.20，与 iOS 行钮对齐）→ MCP 页。 */
         fun onTools(agent: AgentRecord)
+        /** 号池与 Agent 同一入口位置（与 iOS Agent 页一致）。 */
+        fun onOpenSeatPool()
         /**
          * 开关（maintainer 2026-11-12：每个 Agent 都要有开/关，支持热插拔）。
          * 关掉只是停用，不是删除；调用方保存后立即重画列表（不用重启 App）。
@@ -93,6 +95,7 @@ class AgentScreenController(
         }
         agents.forEach { list.addView(addedCard(it)) }
         webSeats.forEach { list.addView(webSeatCard(it, onOpenWebSeat)) }
+        list.addView(actionButton("号池") { actions?.onOpenSeatPool() })
     }
 
     /** 网页版 Agent 席位在「已添加」里的一行（与普通 Agent 同列，不单独分节）。 */
