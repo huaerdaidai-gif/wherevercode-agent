@@ -70,6 +70,22 @@ class SeatPoolRepositoryTest {
                 assertFalse("非法服务标签不应调用平台：$bad", called)
             }
         }
+
+        listOf<(String) -> Unit>(
+            { repo.listMembers(it) },
+            { repo.setMemberEnabled(it, "member-1", true) },
+            { repo.removeMember(it, "member-1") },
+        ).forEach { operation ->
+            listOf("https://example.test", "192.0.2.10", "token-value", "secret-value", "api_key=abc").forEach { bad ->
+                called = false
+                try {
+                    operation(bad)
+                    throw AssertionError("操作不应接受非法号池标签：$bad")
+                } catch (_: IllegalArgumentException) {
+                    assertFalse("非法号池标签不应调用平台：$bad", called)
+                }
+            }
+        }
     }
 
     @Test
