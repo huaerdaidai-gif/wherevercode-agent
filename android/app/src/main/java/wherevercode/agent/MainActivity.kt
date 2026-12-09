@@ -3378,7 +3378,7 @@ class MainActivity : AppCompatActivity() {
         }
         AlertDialog.Builder(this)
             .setTitle("粘贴设备配对链接")
-            .setMessage("粘贴 Hand 启动或运行 wherevercode-hand pair-code 打印的配对链接，也可只输入 6 位配对码（将自动发现附近设备），将自动核对指纹并完成配对，无需手动填 IP 或配对码。")
+            .setMessage("粘贴 Hand 启动或运行 wc-hand pair-code 打印的配对链接，也可只输入 6 位配对码（将自动发现附近设备），将自动核对指纹并完成配对，无需手动填 IP 或配对码。")
             .setView(container)
             .setPositiveButton("自动配对") { _, _ ->
                 val raw = input.text?.toString().orEmpty().trim()
