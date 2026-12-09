@@ -28,6 +28,13 @@ class PlatformSupervisorProvider(
     @Volatile
     private var chosenChannelMembers: List<SupervisorChannelMember> = emptyList()
 
+    @Volatile
+    private var channelsFetchedAtMs: Long = 0L
+
+    private companion object {
+        const val CHANNEL_CACHE_TTL_MS = 5 * 60 * 1000L
+    }
+
     override fun observeSupervisionEvents(
         afterSeq: Long,
         projectId: String?,
@@ -44,12 +51,16 @@ class PlatformSupervisorProvider(
     }
 
     override suspend fun loadSnapshot(): SupervisorSnapshot = withContext(Dispatchers.IO) {
-        val channels = transport.listChannels()
-        val channel = channels.firstOrNull { it.id == preferredChannelId }
-            ?: channels.firstOrNull { it.kind != "dm" }
-        chosenChannelId = channel?.id ?: ""
-        chosenChannelMemberIds = channel?.participantIds?.toSet().orEmpty()
-        chosenChannelMembers = extractMembers(channel)
+        val nowMs = System.currentTimeMillis()
+        if (channelsFetchedAtMs == 0L || nowMs - channelsFetchedAtMs >= CHANNEL_CACHE_TTL_MS) {
+            val channels = transport.listChannels()
+            val channel = channels.firstOrNull { it.id == preferredChannelId }
+                ?: channels.firstOrNull { it.kind != "dm" }
+            chosenChannelId = channel?.id ?: ""
+            chosenChannelMemberIds = channel?.participantIds?.toSet().orEmpty()
+            chosenChannelMembers = extractMembers(channel)
+            channelsFetchedAtMs = nowMs
+        }
 
         val result = transport.callTool("supervision_card", JSONObject())
         val seats = SupervisorSeatJson.parseSeats(result)
