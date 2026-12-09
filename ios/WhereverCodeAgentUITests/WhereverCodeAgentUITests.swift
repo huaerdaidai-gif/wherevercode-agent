@@ -263,10 +263,11 @@ final class WhereverCodeAgentUITests: XCTestCase {
                 switch destination {
                 case "agent": cardName = "agents"
                 case "model": cardName = "models"
-                case "supervision": cardName = "supervisor"
+                case "supervision": cardName = "supervision"
                 default: cardName = destination
                 }
                 let card = app.buttons["control.card.\(cardName)"].firstMatch
+                if !card.waitForExistence(timeout: 3) { app.swipeUp() }
                 if card.waitForExistence(timeout: 5) {
                     card.tap()
                     return
