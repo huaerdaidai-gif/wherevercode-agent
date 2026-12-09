@@ -375,6 +375,7 @@ private struct AddDeviceSheet: View {
     @State private var showInstallGuide = false
     @State private var showQrScanner = false
     @State private var showPasteLink = false
+    @State private var showManualConnection = false
     @State private var pairingLinkText = ""
     @State private var isAutoPairing = false
 
@@ -508,6 +509,34 @@ private struct AddDeviceSheet: View {
 
         Section {
             Button {
+                showManualConnection = true
+            } label: {
+                Label("手动连接（主机/地址）…", systemImage: "network")
+                    .font(.subheadline.weight(.medium))
+            }
+            .accessibilityIdentifier("devices.manualConnectButton")
+
+            if showManualConnection {
+                TextField("设备名称（如 Mac Studio / K70-Termux）", text: $name)
+                TextField("IP 或 Tailscale 主机名（如 100.x.x.x）", text: $host)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+
+                DisclosureGroup("高级设置（端口 / 公网直连 / 工作路径）", isExpanded: $showAdvanced) {
+                    TextField("端口（默认 18743）", text: $portStr)
+                        .keyboardType(.numberPad)
+                    TextField("公网直连地址（可选）", text: $publicHost)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("默认授权目录（如 ~/Projects）", text: $folder)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+            }
+        } header: { Text("手动连接信息").textCase(nil) }
+
+        Section {
+            Button {
                 showInstallGuide = true
             } label: {
                 Label("在新设备上安装 Hand", systemImage: "sparkles")
@@ -516,24 +545,6 @@ private struct AddDeviceSheet: View {
         } header: { Text("尚未安装 Hand？").textCase(nil) } footer: {
             Text("支持输入局域网 IP、Tailscale 专网 IP (100.x.x.x) 或 Tailscale MagicDNS 域名。")
         }
-
-        Section {
-            TextField("设备名称（如 Mac Studio / K70-Termux）", text: $name)
-            TextField("IP 或 Tailscale 主机名（如 100.x.x.x）", text: $host)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-
-            DisclosureGroup("高级设置（端口 / 公网直连 / 工作路径）", isExpanded: $showAdvanced) {
-                TextField("端口（默认 18743）", text: $portStr)
-                    .keyboardType(.numberPad)
-                TextField("公网直连地址（可选）", text: $publicHost)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                TextField("默认授权目录（如 ~/Projects）", text: $folder)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-            }
-        } header: { Text("手动连接信息").textCase(nil) }
 
         if let errorMessage {
             Section {
