@@ -91,7 +91,8 @@ class ConsoleScreenController(
         private set
 
     /** 内存内折叠的模块（不持久化；旋转重建后回到默认展开）。 */
-    private val collapsedModules: MutableSet<ConsoleModule> = mutableSetOf()
+    private val collapsedModules: MutableSet<ConsoleModule> =
+        ConsoleModule.values().filter { it != ConsoleModule.OVERVIEW }.toMutableSet()
 
     /** 2026-11-11（事件密度）：执行日志分组的展开状态（刷新后不丢）。 */
     private val expandedLogGroupKeys = mutableSetOf<String>()
