@@ -138,26 +138,12 @@ class ConsoleScreenController(
         statusChip.addView(statusChipText)
         titleRow.addView(statusChip)
         content.addView(titleRow)
-        content.addView(
-            UiKit.text(
-                context,
-                "全局总览：所有设备、所有 Agent、所有任务、进度、日志、状态都在这里，" +
-                    "一眼看全，不用再问进度。",
-                11f,
-                R.color.text_tertiary,
-            ).apply { setPadding(0, 0, 0, dp(8)) },
-        )
         val refreshRow = UiKit.horizontal(context).apply { setPadding(0, 0, 0, dp(10)) }
         refreshRow.addView(
             UiKit.text(context, "刷新", 12f, R.color.accent, bold = true).apply {
                 setBackgroundResource(R.drawable.bg_chip_accent)
                 setPadding(dp(14), dp(8), dp(14), dp(8))
                 setOnClickListener { onRefresh() }
-            },
-        )
-        refreshRow.addView(
-            UiKit.text(context, "数据全部来自本机真实记录；没有数据就明说暂无，不编数字。", 10f, R.color.text_tertiary).apply {
-                setPadding(dp(10), 0, 0, 0)
             },
         )
         content.addView(refreshRow)
