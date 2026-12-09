@@ -17,6 +17,13 @@ class PlatformTasksDialogTest {
     }
 
     @Test
+    fun `padded worktree metadata is trimmed before display`() {
+        val task = PlatformTaskSummary.from(JSONObject("""{"task_id":"platform-8","worktree_path":" /tmp/isolated ","isolation_status":"  ready  "}"""))!!
+        assertEquals("/tmp/isolated", task.worktreePathLabel())
+        assertEquals("ready", task.isolationLabel())
+    }
+
+    @Test
     fun `platform task and optional isolation fields are parsed without local task mapping`() {
         val task = PlatformTaskSummary.from(JSONObject("""{"task_id":"platform-7","goal":"Goal","state":"claimed","worktree_path":"/tmp/isolated","isolated":true,"version":3}"""))!!
         assertEquals("platform-7", task.id)
