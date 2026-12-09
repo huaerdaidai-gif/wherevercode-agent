@@ -227,6 +227,26 @@ class WebSeatManager(
         actions.addView(actionButton("服务的频道") { pickChannels(seat) })
         actions.addView(actionButton("删除") { confirmDelete(seat) })
         card.addView(actions)
+        if (!store.hasToken(seat.seatId)) {
+            val retryRow = UiKit.horizontal(activity).apply { setPadding(0, dp(6), 0, 0) }
+            retryRow.addView(actionButton("重新签发令牌") {
+                toast("正在重新签发令牌…")
+                engine.retryProvision(seat) { failure ->
+                    activity.runOnUiThread {
+                        render()
+                        toast(failure ?: "令牌已签发，席位已加入频道")
+                    }
+                }
+            })
+            card.addView(retryRow)
+            card.addView(
+                UiKit.text(
+                    activity,
+                    "令牌没签发下来，席位进不了频道。点上面重新签发，不用删掉重加，登录状态保留。",
+                    12f, R.color.text_secondary,
+                ),
+            )
+        }
         val toggleRow = UiKit.horizontal(activity).apply { setPadding(0, dp(6), 0, 0) }
         toggleRow.addView(
             UiKit.text(activity, "启用", 14f, R.color.text_primary),

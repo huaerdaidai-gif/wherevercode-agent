@@ -807,7 +807,13 @@ class WebSeatEngine(
             reconcileAgentRecords()
             for (seat in seats()) {
                 refreshStatus(seat)
-                if (seat.enabled && store.hasToken(seat.seatId)) startLoop(seat)
+                if (seat.enabled && store.hasToken(seat.seatId)) {
+                    startLoop(seat)
+                } else if (seat.enabled) {
+                    // 首次签发失败的席位（平台还不认识它的自定义
+                    // 站点身份）每次引擎启动自动重试，不用删掉重加。
+                    retryProvision(seat)
+                }
             }
         } catch (t: Throwable) {
             // 令牌仓库不可用时席位保持未启动，管理页会如实显示状态。
@@ -1029,12 +1035,44 @@ class WebSeatEngine(
         val appTransport = appTransportProvider()
             ?: return "未连接平台：先在设置里连好平台，再添加席位。"
         val issuer = PlatformTokenIssuer { name, args -> appTransport.callTool(name, args) }
-        return when (val result = issuer.issueToken(seat.platformAgentId, "App 网页席位")) {
+        return when (val result = issuer.issueToken(
+            seat.platformAgentId, "App 网页席位",
+            displayName = seat.displayName, channelIds = seat.channelIds,
+        )) {
             is IssueTokenResult.Issued -> {
                 store.saveToken(result.token, seat.seatId)
                 null
             }
             is IssueTokenResult.Failed -> result.message
+        }
+    }
+
+    private val provisioning = mutableSetOf<String>()
+
+    /**
+     * 重签没令牌席位的平台令牌（管理页「重新签发令牌」与引擎启动
+     * 自动重试共用），成功即起轮询。回调错误原文，null = 成功。
+     * 同一席位并发调用只跑一轮。
+     */
+    fun retryProvision(seat: WebSeatRecord, onDone: ((String?) -> Unit)? = null) {
+        synchronized(provisioning) {
+            if (!provisioning.add(seat.seatId)) {
+                onDone?.invoke(null)
+                return
+            }
+        }
+        scope.launch {
+            val error = try {
+                provision(seat)
+            } catch (t: Throwable) {
+                t.message ?: "签发失败"
+            } finally {
+                synchronized(provisioning) { provisioning.remove(seat.seatId) }
+            }
+            refreshStatus(seat)
+            if (error == null && running && seat.enabled) startLoop(seat)
+            notifyChanged()
+            onDone?.invoke(error)
         }
     }
 

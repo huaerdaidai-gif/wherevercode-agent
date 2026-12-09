@@ -12,8 +12,12 @@ import org.json.JSONObject
  *
  * 服务端口径（与 `v5adm.py issue-token` 同款语义）：
  * - 工具是 owner 专用（服务端对非 owner 调用只回“未知工具”，不
- *   明说权限问题——见 [mapError] 的翻译）；签发目标须是已存在且
- *   启用的 Agent（如 `chatgpt`），不存在就报“Agent 不存在”。
+ *   明说权限问题——见 [mapError] 的翻译）；不带显示名时签发目标
+ *   须是已存在且启用的 Agent（如 `chatgpt`），不存在就报
+ *   “Agent 不存在”（防手填 id 打错字建错号）。带显示名（App
+ *   网页席位签发）时目标不存在则服务端同一步建号并按
+ *   channelIds 入频道——自定义站点身份在设备上生成，无法
+ *   预先存在。
  * - 令牌由服务端现生成（`v5_` + 43 位 base64url），服务端只存
  *   SHA-256 哈希；明文只在本次调用的返回里出现一次。
  * - 令牌继承目标 Agent 的权限（scope 在 Agent 身上，不在令牌上）。
@@ -48,7 +52,12 @@ class PlatformTokenIssuer(
      * 给 [agentId] 签发一个新令牌（名 [name]，用来分辨令牌）。
      * 同步调用（内部是阻塞 HTTP），调用方须在后台线程跑。
      */
-    fun issueToken(agentId: String, name: String): IssueTokenResult {
+    fun issueToken(
+        agentId: String,
+        name: String,
+        displayName: String? = null,
+        channelIds: List<String> = emptyList(),
+    ): IssueTokenResult {
         val target = agentId.trim()
         val label = name.trim()
         if (target.isBlank()) return IssueTokenResult.Failed("Agent ID 不能为空（如 chatgpt）。")
@@ -65,6 +74,12 @@ class PlatformTokenIssuer(
                 JSONObject().apply {
                     put("agent_id", target)
                     put("name", label)
+                    if (!displayName.isNullOrBlank()) {
+                        put("display_name", displayName.trim())
+                    }
+                    if (channelIds.isNotEmpty()) {
+                        put("channel_ids", org.json.JSONArray(channelIds))
+                    }
                 },
             )
         } catch (e: Exception) {

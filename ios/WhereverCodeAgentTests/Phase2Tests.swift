@@ -236,6 +236,20 @@ final class PlatformTokenIssuerTests: XCTestCase {
         XCTAssertEqual(seenArgs?["name"] as? String, "App 生成")
     }
 
+    func testWebSeatIssuanceSendsDisplayNameAndChannelIds() async {
+        var seenArgs: [String: Any]?
+        let issuer = PlatformTokenIssuer(callTool: { _, args in
+            seenArgs = args
+            return ["token": "v5_fixture-token", "token_id": "t-1",
+                    "agent_id": "web-custom-ab12cd34", "name": "App 网页席位"]
+        })
+        _ = await issuer.issueToken(
+            agentId: "web-custom-ab12cd34", name: "App 网页席位",
+            displayName: "Chatgpt（网页版）", channelIds: ["chan-1", "chan-2"])
+        XCTAssertEqual(seenArgs?["display_name"] as? String, "Chatgpt（网页版）")
+        XCTAssertEqual(seenArgs?["channel_ids"] as? [String], ["chan-1", "chan-2"])
+    }
+
     func testBlankTokenInResponseIsFailure() async {
         let issuer = PlatformTokenIssuer(callTool: { _, _ in ["token_id": "t-1"] })
         let result = await issuer.issueToken(agentId: "chatgpt", name: "App 生成")
