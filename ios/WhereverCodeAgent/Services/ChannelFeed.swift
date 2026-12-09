@@ -117,6 +117,7 @@ public final class ChannelFeed {
     public static let pollIntervalSeconds: TimeInterval = 15
     public static let reconnectAfterSeconds: TimeInterval = 45
     public static let pingIntervalSeconds: TimeInterval = 20
+    public static let liveCatchUpIntervalSeconds: TimeInterval = 5
 
     private let channelID: String
     private let transport: ChannelTransport
@@ -131,7 +132,9 @@ public final class ChannelFeed {
     private var stateMachine = FeedStateMachine()
     private var deduper = MessageDeduper()
     private var lastSeenID: String?
+    private let feedLock = NSLock()
     private var webSocketTask: URLSessionWebSocketTask?
+    private var catchUpTask: Task<Void, Never>?
     private var runTask: Task<Void, Never>?
     private var running = false
     /// Set by `reconnectNow()` to cut the polling fallback short.
@@ -177,6 +180,8 @@ public final class ChannelFeed {
         running = false
         runTask?.cancel()
         runTask = nil
+        catchUpTask?.cancel()
+        catchUpTask = nil
         webSocketTask?.cancel(with: .goingAway, reason: nil)
         webSocketTask = nil
         setState(.stopped)
@@ -286,8 +291,17 @@ public final class ChannelFeed {
                 }
             }
         }
+        catchUpTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(Self.liveCatchUpIntervalSeconds * 1_000_000_000))
+                guard let self, self.running, self.stateMachine.state == .live else { continue }
+                await self.pollOnce()
+            }
+        }
         defer {
             pingTask.cancel()
+            catchUpTask?.cancel()
+            catchUpTask = nil
             webSocketTask = nil
         }
         while running && !Task.isCancelled {
@@ -343,9 +357,17 @@ public final class ChannelFeed {
     }
 
     private func deliver(_ messages: [ChannelMessage]) {
-        let fresh = deduper.filterFresh(messages)
+        let fresh: [ChannelMessage]
+        let newestID: String?
+        feedLock.lock()
+        fresh = deduper.filterFresh(messages)
+        newestID = fresh.max(by: { lhs, rhs in
+            lhs.createdAtSeconds < rhs.createdAtSeconds
+                || (lhs.createdAtSeconds == rhs.createdAtSeconds && lhs.id < rhs.id)
+        })?.id
+        if let newestID { lastSeenID = newestID }
+        feedLock.unlock()
         guard !fresh.isEmpty else { return }
-        lastSeenID = fresh.last?.id ?? lastSeenID
         let copy = fresh
         Task { @MainActor in self.onMessages?(copy) }
     }
@@ -360,38 +382,4 @@ public final class ChannelFeed {
         let error = lastError
         Task { @MainActor in self.onStateChange?(state, error) }
     }
-}
-
-/// The trailing @token of `text` when the @ starts a word (start of
-/// text or after whitespace) and the token has no whitespace yet;
-/// nil otherwise (e.g. an email address, or the mention is done).
-public func mentionToken(in text: String) -> String? {
-    guard let at = text.lastIndex(of: "@") else { return nil }
-    let before = text[..<at]
-    if let last = before.last, last != " ", last != "\n" { return nil }
-    let token = text[text.index(after: at)...]
-    if token.contains(" ") || token.contains("\n") { return nil }
-    return String(token)
-}
-
-/// Members matching the trailing @token (at most 8).
-public func mentionMatches(in text: String, memberNames: [String]) -> [String] {
-    guard let token = mentionToken(in: text) else { return [] }
-    // 只打了「@」还没输名字时列全员（与安卓 updateMentionBar 同口径；
-    // localizedCaseInsensitiveContains("") 恒为 false，必须特判）。
-    if token.isEmpty {
-        return Array(memberNames.filter { !$0.isEmpty }.prefix(8))
-    }
-    return Array(
-        memberNames.filter {
-            $0.localizedCaseInsensitiveContains(token) &&
-                $0.caseInsensitiveCompare(token) != .orderedSame
-        }.prefix(8)
-    )
-}
-
-/// Replace the trailing @token with `@<name> `.
-public func applyingMention(_ name: String, to text: String) -> String {
-    guard let at = text.lastIndex(of: "@"), mentionToken(in: text) != nil else { return text }
-    return String(text[..<at]) + "@" + name + " "
 }
