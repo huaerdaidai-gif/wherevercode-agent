@@ -65,7 +65,6 @@ class SettingsHomeController(
             listOf(
                 Row("个人资料", Dest.Screen("settings_profile")),
                 Row("连接管理", Dest.Section(SettingsSections.Section.CONNECTIONS)),
-                Row("号池", Dest.Screen("seat_pool")),
                 Row("仓库授权", Dest.Section(SettingsSections.Section.REPOS)),
                 Row("隐私与安全", Dest.Screen("settings_privacy")),
                 Row("跨端同步", Dest.Section(SettingsSections.Section.HAND)),
