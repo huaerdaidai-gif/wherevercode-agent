@@ -702,7 +702,7 @@ public struct SupervisorDashboardView: View {
                 if !viewModel.pendingDecisions.isEmpty && (viewModel.filter == .all || viewModel.filter == .waiting) {
                     Section {
                         Button {
-                            onNavigateRoute("approvals")
+                            onNavigateRoute("tasks:pending-approvals")
                         } label: {
                             HStack {
                                 Text("前往任务中心待审批区")
