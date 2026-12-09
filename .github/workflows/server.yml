@@ -59,10 +59,10 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install --only-binary=:all: 'cryptography>=41,<47' 'coverage>=7,<8'
-          python -m coverage run --source=server --include='server/hand_server.py' -m unittest server.test_hand_server server.test_coverage_gate -v
-          python -m coverage report -m
-          python -m coverage json -o server-coverage.json
-          python -m coverage xml -o server-coverage.xml
+          python -m coverage run --include='server/hand_server.py,scripts/check_coverage.py' -m unittest server.test_hand_server server.test_coverage_gate -v
+          python -m coverage report -m --include='server/hand_server.py,scripts/check_coverage.py'
+          python -m coverage json --include='server/hand_server.py,scripts/check_coverage.py' -o server-coverage.json
+          python -m coverage xml --include='server/hand_server.py,scripts/check_coverage.py' -o server-coverage.xml
           python3 scripts/check_coverage.py \
             --format coverage-py \
             --input server-coverage.json \

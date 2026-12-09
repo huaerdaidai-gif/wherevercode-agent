@@ -132,7 +132,7 @@ jobs:
             --suite "iOS Pure-Logic (SPM)" \
             --include-substr "WhereverCodeAgent/" \
             --exclude-substr "Tests/" \
-            --min 25 \
+            --min 50 \
             --json-out ios-spm-coverage-summary.json
 
       - name: Upload iOS SPM coverage report
@@ -667,7 +667,7 @@ jobs:
             --input ios-xccov.json \
             --suite "iOS App (Xcode Simulator)" \
             --target "WhereverCodeAgent.app" \
-            --min 10 \
+            --min 20 \
             --json-out ios-xcode-coverage-summary.json
 
       - name: Upload iOS Xcode coverage report
