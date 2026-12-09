@@ -144,6 +144,26 @@ class PlatformTokenIssuerTest {
     }
 
     @Test
+    fun `web seat issuance sends display name and channel ids`() {
+        var calledArgs: JSONObject? = null
+        val issuer = PlatformTokenIssuer { _, args ->
+            calledArgs = args
+            issuedJson()
+        }
+        issuer.issueToken(
+            "web-custom-ab12cd34", "App 网页席位",
+            displayName = "Chatgpt（网页版）",
+            channelIds = listOf("chan-1", "chan-2"),
+        )
+
+        assertEquals("Chatgpt（网页版）", calledArgs?.optString("display_name"))
+        val channels = calledArgs?.optJSONArray("channel_ids")
+        assertEquals(2, channels?.length())
+        assertEquals("chan-1", channels?.optString(0))
+        assertEquals("chan-2", channels?.optString(1))
+    }
+
+    @Test
     fun `inputs are trimmed before the call`() {
         var calledArgs: JSONObject? = null
         val issuer = PlatformTokenIssuer { _, args ->

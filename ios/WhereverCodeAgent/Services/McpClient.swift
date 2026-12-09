@@ -613,8 +613,13 @@ public enum IssueTokenResult: Equatable {
 ///   non-owner call with "未知工具", exactly like a missing tool,
 ///   so the error mapping below never claims which of the two it
 ///   was.
-/// - The target agent must already exist and be enabled on the
-///   platform; the issued token inherits that agent's scope.
+/// - Without a display name the target agent must already exist
+///   and be enabled on the platform (a hand-typed id typo must not
+///   mint a wrong identity); the issued token inherits that
+///   agent's scope. With a display name (App web-seat issuance)
+///   the server creates the agent in the same step when missing —
+///   a custom site's platform id is generated on device and
+///   cannot pre-exist — and joins it to `channelIds`.
 /// - The server stores only a hash; the plaintext exists once, in
 ///   this call's response.
 public struct PlatformTokenIssuer {
@@ -636,7 +641,9 @@ public struct PlatformTokenIssuer {
     /// Issue a token for `agentId` labelled `name`. Input problems
     /// are rejected locally with Android's exact messages and never
     /// reach the network.
-    public func issueToken(agentId: String, name: String) async -> IssueTokenResult {
+    public func issueToken(agentId: String, name: String,
+                           displayName: String? = nil,
+                           channelIds: [String] = []) async -> IssueTokenResult {
         let target = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
         let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if target.isEmpty {
@@ -653,7 +660,14 @@ public struct PlatformTokenIssuer {
         }
         let result: [String: Any]
         do {
-            result = try await callTool(Self.toolName, ["agent_id": target, "name": label])
+            var args: [String: Any] = ["agent_id": target, "name": label]
+            if let displayName, !displayName.isEmpty {
+                args["display_name"] = displayName
+            }
+            if !channelIds.isEmpty {
+                args["channel_ids"] = channelIds
+            }
+            result = try await callTool(Self.toolName, args)
         } catch {
             return .failed(Self.mapError(error))
         }

@@ -7717,45 +7717,13 @@ public struct ControlHomeView: View {
         return raw
     }
 
-    /// 自由度档位（1 小白 / 2 普通 / 3 标准 / 4 进阶 / 5 高阶，默认 3，
-    /// 本机持久化；与安卓控制台同一口径，PROJECT.md §3.2）。
-    @AppStorage("console.freedomLevel") private var freedomLevel = 3
-
-    private static let freedomLevelNames = ["小白", "普通", "标准", "进阶", "高阶"]
-
-    /// 页头（与安卓控制台同序）：副文案 → 自由度选择 → 刷新行。
+    /// 页头（与安卓控制台同序）：副文案 → 刷新行。自由度已挪到设置页第一组。
     @ViewBuilder
     private var consoleHeader: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("全局总览：所有设备、所有 Agent、所有任务、进度、日志、状态都在这里，一眼看全，不用再问进度。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-
-            // 自由度标签自成一行、档位 chip 行独占整行宽度：标签与 5 个 chip 同行时
-            // 总宽超过屏幕宽，chip 文字会被 SwiftUI 截断（曾见「3 标准」截成「3…」），
-            // 与安卓控制台同口径修法；chip 文字再加 lineLimit + fixedSize 钉死防截断。
-            VStack(alignment: .leading, spacing: 6) {
-                Text("自由度")
-                    .font(.subheadline.weight(.semibold))
-                HStack(spacing: 6) {
-                ForEach(1...5, id: \.self) { level in
-                    Button {
-                        freedomLevel = level
-                    } label: {
-                        Text("\(level) \(Self.freedomLevelNames[level - 1])")
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(freedomLevel == level ? Color(red: 0.93, green: 0.92, blue: 0.89) : Color.white, in: Capsule())
-                            .overlay(Capsule().stroke(Color(red: 0.88, green: 0.87, blue: 0.85), lineWidth: 1))
-                            .foregroundStyle(Color(red: 0.16, green: 0.15, blue: 0.14))
-                    }
-                    .buttonStyle(.plain)
-                }
-                }
-            }
 
             HStack(spacing: 10) {
                 Button(action: reloadLocalRecords) {
@@ -8066,6 +8034,19 @@ public struct AccountSettingsView: View {
     public var onNavigateRoute: (String) -> Void
     public var onDismiss: () -> Void
     @AppStorage("app.darkMode") private var darkMode = false
+    /// 自由度档位（1 小白 / 2 普通 / 3 标准 / 4 进阶 / 5 高阶，默认 3，
+    /// 本机持久化；与安卓同一口径，PROJECT.md §3.2）。原在控制页页头，
+    /// 2026-12-09 按机主令挪到设置页第一组，存储 key 不变。
+    @AppStorage("console.freedomLevel") private var freedomLevel = 3
+
+    private static let freedomLevelNames = ["小白", "普通", "标准", "进阶", "高阶"]
+    private static let freedomLevelNotes = [
+        "只看总览、待审批与产物",
+        "加上任务列表",
+        "加上设备与 Agent",
+        "加上执行日志",
+        "执行日志称 Matrix 实时事件流并自动刷新",
+    ]
 
     public init(
         appState: AppState,
@@ -8117,6 +8098,36 @@ public struct AccountSettingsView: View {
                 }
                 .padding(.vertical, 6)
             }
+
+            // 自由度（设置页第一组）：档位只改变控制页呈现与引导，
+            // 不删除功能、数据，也不自动授予执行权限。
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        ForEach(1...5, id: \.self) { level in
+                            Button {
+                                freedomLevel = level
+                            } label: {
+                                Text("\(level) \(Self.freedomLevelNames[level - 1])")
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(freedomLevel == level ? Color(red: 0.93, green: 0.92, blue: 0.89) : Color.white, in: Capsule())
+                                    .overlay(Capsule().stroke(Color(red: 0.88, green: 0.87, blue: 0.85), lineWidth: 1))
+                                    .foregroundStyle(Color(red: 0.16, green: 0.15, blue: 0.14))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("settings.freedomLevel.\(level)")
+                        }
+                    }
+                    Text(Self.freedomLevelNotes[min(max(freedomLevel, 1), 5) - 1])
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 4)
+            } header: { Text("自由度").textCase(nil) }
 
             // 平台连接（呈现用户已保存的地址；未配置就明说未配置）
             Section {

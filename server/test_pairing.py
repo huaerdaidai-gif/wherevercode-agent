@@ -278,7 +278,9 @@ class TestPairingTool(PairingMixin, unittest.TestCase):
             {"agent_id": agent_id, "name": "tok"})
         self.assertEqual(status, 200)
         self.assertTrue(is_error)
-        self.assertIn("未知工具", text)
+        # Structured error payload: unknown_tool, no hint the tool exists.
+        self.assertEqual(text.get("code"), "unknown_tool")
+        self.assertIn("未知工具", text.get("message", ""))
 
     def test_owner_tool_missing_agent_errors(self):
         _, owner_cred = self.make_owner()

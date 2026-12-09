@@ -20,7 +20,7 @@ import wherevercode.agent.ui.ConsoleSnapshot.Snapshot
  * 控制行的控制台按钮进入，不是首页常驻仪表盘（V5-UI §七红线）。
  * 结构与 [ResultsScreenController] 同款：控制器 + `root` +
  * `render()`，`MainActivity` 只保留 `showEntry` 路由与数据组装
- * （`refreshConsole`）。固定头（标题 / 自由度选择 / 刷新）建一次；
+ * （`refreshConsole`）。固定头（标题 / 刷新）建一次；自由度选择已挪到设置页第一组；
  * `render()` 只重建其下的模块段。
  *
  * 控制台存在的意义（maintainer 2026-11-11 05:04，验收标准）：全局可见性——
@@ -105,9 +105,6 @@ class ConsoleScreenController(
     private var loading = false
     private var loadError = false
 
-    private val levelChips: List<TextView> = (ConsoleSnapshot.MIN_LEVEL..ConsoleSnapshot.MAX_LEVEL)
-        .map { level -> levelChip(level) }
-
     /**
      * 页头状态 chip（照片批 E，与 iOS 控制页页头同款）：圆点 + 文案，
      * 有平台 Token 时绿点「平台已配凭证」，无 Token 时橙点「本地优先」。
@@ -149,16 +146,6 @@ class ConsoleScreenController(
                 R.color.text_tertiary,
             ).apply { setPadding(0, 0, 0, dp(8)) },
         )
-        // 自由度标签自成一行、档位 chip 行独占整行宽度：标签与 5 个 chip 同行时总宽
-        // 超过屏幕宽，chip 文字会被挤截断（曾见「3 标准」截成「3…」），双端口径一致。
-        content.addView(
-            UiKit.text(context, "自由度", 12f, R.color.text_primary, bold = true).apply {
-                setPadding(0, dp(2), 0, dp(4))
-            },
-        )
-        val levelRow = UiKit.horizontal(context).apply { setPadding(0, 0, 0, dp(6)) }
-        levelChips.forEach { levelRow.addView(it) }
-        content.addView(levelRow)
         val refreshRow = UiKit.horizontal(context).apply { setPadding(0, 0, 0, dp(10)) }
         refreshRow.addView(
             UiKit.text(context, "刷新", 12f, R.color.accent, bold = true).apply {
@@ -174,7 +161,6 @@ class ConsoleScreenController(
         )
         content.addView(refreshRow)
         content.addView(modulesContainer)
-        refreshLevelChips()
         renderLoading()
     }
 
@@ -210,6 +196,9 @@ class ConsoleScreenController(
     }
 
     fun render(snapshot: Snapshot) {
+        // 自由度在设置页改，控制页每次渲染前现读同一 key，不缓存旧档。
+        freedomLevel = prefs.getInt(KEY_LEVEL, ConsoleSnapshot.DEFAULT_LEVEL)
+            .coerceIn(ConsoleSnapshot.MIN_LEVEL, ConsoleSnapshot.MAX_LEVEL)
         loading = false
         loadError = false
         this.snapshot = snapshot
@@ -227,7 +216,6 @@ class ConsoleScreenController(
         if (clamped == freedomLevel) return
         freedomLevel = clamped
         prefs.edit().putInt(KEY_LEVEL, clamped).apply()
-        refreshLevelChips()
         renderModules()
     }
 
@@ -1056,23 +1044,6 @@ class ConsoleScreenController(
 
     // ── 小组件 ──────────────────────────────────────────────────────
 
-    private fun levelChip(level: Int): TextView =
-        UiKit.text(
-            context,
-            "$level ${ConsoleSnapshot.levelName(level)}",
-            12f,
-            R.color.text_primary,
-            bold = true,
-        ).apply {
-            setBackgroundResource(R.drawable.bg_chip)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            setOnClickListener { setLevel(level) }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { rightMargin = dp(6) }
-        }
-
     private fun filterChip(label: String, selected: Boolean, onClick: () -> Unit): TextView =
         UiKit.text(context, label, 11f, R.color.text_primary, bold = selected).apply {
             setBackgroundResource(
@@ -1102,15 +1073,6 @@ class ConsoleScreenController(
         }
 
     private fun note(text: String): TextView = noteText(text)
-
-    private fun refreshLevelChips() {
-        levelChips.forEachIndexed { index, chip ->
-            val level = index + ConsoleSnapshot.MIN_LEVEL
-            chip.setBackgroundResource(
-                if (level == freedomLevel) R.drawable.bg_chip_accent else R.drawable.bg_chip,
-            )
-        }
-    }
 
     private fun readHidden(): Set<ConsoleModule> {
         val raw = prefs.getString(KEY_HIDDEN, "") ?: ""

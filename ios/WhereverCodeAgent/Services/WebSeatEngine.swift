@@ -46,6 +46,7 @@ public final class WebSeatEngine: ObservableObject {
     /// partners (nil in tests / headless use).
     private let agentRegistry: AgentRegistryStore?
 
+    private var provisioning: Set<String> = []
     private var sessions: [String: WebSeatSession] = [:]
     private var loops: [String: Task<Void, Never>] = [:]
     private var runtimes: [String: SeatRuntime] = [:]
@@ -96,6 +97,12 @@ public final class WebSeatEngine: ObservableObject {
             refreshStatus(seat)
             if seat.enabled && store.hasToken(seatId: seat.seatId) {
                 startLoop(seat)
+            } else if seat.enabled {
+                // A seat whose first issuance failed (e.g. the
+                // platform did not know its custom-site identity
+                // yet) retries on every engine start instead of
+                // sitting at 未签发令牌 until deleted and re-added.
+                Task { _ = await self.provisionAndStart(seat) }
             }
         }
     }
@@ -303,7 +310,9 @@ public final class WebSeatEngine: ObservableObject {
         let issuer = PlatformTokenIssuer(callTool: { name, args in
             try await appClient.callTool(name: name, arguments: args)
         })
-        switch await issuer.issueToken(agentId: seat.platformAgentId, name: "App 网页席位") {
+        switch await issuer.issueToken(
+            agentId: seat.platformAgentId, name: "App 网页席位",
+            displayName: seat.displayName, channelIds: seat.channelIds) {
         case .issued(let issued):
             do {
                 try store.saveToken(issued.token, seatId: seat.seatId)
@@ -314,6 +323,22 @@ public final class WebSeatEngine: ObservableObject {
         case .failed(let message):
             return message
         }
+    }
+
+    /// Re-issue a tokenless seat's platform token (management
+    /// page 「重新签发令牌」 and the engine-start retry) and start
+    /// its loop on success. Returns a user-readable error, nil on
+    /// success. Concurrent calls for one seat collapse into one.
+    public func provisionAndStart(_ seat: WebSeatRecord) async -> String? {
+        guard !provisioning.contains(seat.seatId) else { return nil }
+        provisioning.insert(seat.seatId)
+        defer { provisioning.remove(seat.seatId) }
+        let error = await provision(seat)
+        refreshStatus(seat)
+        if error == nil && running && seat.enabled {
+            startLoop(seat)
+        }
+        return error
     }
 
     public func deleteSeat(_ seat: WebSeatRecord) {
