@@ -3536,16 +3536,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "doctor":
         checks = []
         try:
-            reply = probe_hand_health("127.0.0.1", args.port, timeout=3.0)
-            checks.append(("服务探活", True, str(reply.get("type", "ok"))))
+            with socket.create_connection(("127.0.0.1", args.port), timeout=3.0):
+                pass
+            checks.append(("服务探活", True, f"127.0.0.1:{args.port} 可连接"))
         except Exception as exc:
             checks.append(("服务探活", False, f"{exc}（服务没在跑？运行 wc-hand serve）"))
         checks.append(("指纹", True, hand.fingerprint()))
         info = hand.get_pair_code_info()
-        checks.append(("配对码", bool(info.get("code")), "有效" if info.get("code") else "无有效码，运行 wc-hand pair-code --rotate"))
+        checks.append(("配对码", bool(info.get("valid")), "有效" if info.get("valid") else "无有效码，运行 wc-hand pair-code --rotate"))
         try:
             agents = hand.agents()
-            names = [a.get("id", "?") for a in agents] if isinstance(agents, list) else list(agents)
+            names = [a.get("agent_id") or a.get("id", "?") for a in agents] if isinstance(agents, list) else list(agents)
             checks.append(("Agent 探测", bool(names), ", ".join(names) or "未探测到 Agent"))
         except Exception as exc:
             checks.append(("Agent 探测", False, str(exc)))
