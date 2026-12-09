@@ -34,6 +34,31 @@ class PlatformTasksDialogTest {
     }
 
     @Test
+    fun `pending approvals use V5 state filter and bounded list`() {
+        val args = PlatformTaskQueryArguments.pendingApprovals()
+        assertEquals("needs_decision", args.getString("state"))
+        assertEquals(50, args.getInt("limit"))
+        assertFalse(args.has("local_task_id"))
+    }
+
+    @Test
+    fun `task detail query sends the exact platform task id`() {
+        val args = PlatformTaskQueryArguments.taskDetail("platform-42")
+        assertEquals("platform-42", args.getString("task_id"))
+        assertEquals(1, args.length())
+    }
+
+    @Test
+    fun `get task parser accepts nested V5 task payload`() {
+        val task = PlatformTaskQueryArguments.parseTaskDetail(
+            JSONObject("""{"task":{"task_id":"platform-42","title":"Review","state":"needs_decision"}}"""),
+        )!!
+        assertEquals("platform-42", task.id)
+        assertEquals("Review", task.title)
+        assertEquals("needs_decision", task.status)
+    }
+
+    @Test
     fun `diff parser preserves totals source and both truncation flags`() {
         val json = JSONObject().apply {
             put("task_id", "platform-7")

@@ -43,6 +43,22 @@ public struct TaskService {
         return AgentTask.list(from: result)
     }
 
+    /// Task-center approval section: list server tasks waiting for an explicit decision.
+    public func listPendingDecisions() async throws -> [AgentTask] {
+        let result = try await client.callTool(
+            name: "list_tasks",
+            arguments: ["state": "needs_decision", "limit": 50]
+        )
+        return AgentTask.list(from: result)
+    }
+
+    /// Fetch one V5 platform task by its server task ID (never a local TaskStore ID).
+    public func getTask(taskID: String) async throws -> AgentTask? {
+        let result = try await client.callTool(name: "get_task", arguments: ["task_id": taskID])
+        let payload = result["task"] as? [String: Any] ?? result
+        return AgentTask.from(dict: payload)
+    }
+
     /// Fetch a platform task's current patch and summary. The caller must pass
     /// the V5 `task_id` from `listMyTasks`, never a local task identifier.
     public func getTaskDiff(taskID: String) async throws -> [String: Any] {

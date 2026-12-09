@@ -17,29 +17,70 @@ class PlatformTasksDialog(
     private val activity: Activity,
     private val transport: PlatformChannelMcpTransport,
 ) {
-    fun show() {
-        val progress = ProgressDialog.show(activity, "平台任务", "正在加载…", true, false)
+    fun show() = loadTaskList(
+        title = "平台任务",
+        emptyMessage = "当前账号没有可显示的平台任务。",
+        toolName = "list_my_tasks",
+        arguments = JSONObject(),
+    )
+
+    fun showPendingApprovals() = loadTaskList(
+        title = "待审批任务",
+        emptyMessage = "当前没有等待审批的平台任务。",
+        toolName = "list_tasks",
+        arguments = PlatformTaskQueryArguments.pendingApprovals(),
+    )
+
+    /** Open a V5 task by its platform ID; never translate it through local TaskStore. */
+    fun showTask(taskId: String) {
+        val normalizedId = taskId.trim()
+        if (normalizedId.isEmpty()) {
+            showMessage("平台任务", "任务编号为空，无法打开平台任务详情。")
+            return
+        }
+        val progress = ProgressDialog.show(activity, "平台任务", "正在加载任务详情…", true, false)
         Thread {
             val result = runCatching {
-                transport.callTool("list_my_tasks", JSONObject())
+                transport.callTool("get_task", PlatformTaskQueryArguments.taskDetail(normalizedId))
             }
+            activity.runOnUiThread {
+                if (activity.isFinishing) return@runOnUiThread
+                progress.dismiss()
+                result.onSuccess { payload ->
+                    val task = PlatformTaskQueryArguments.parseTaskDetail(payload)
+                    if (task == null) showMessage("平台任务", "平台返回的任务详情无法识别。")
+                    else showTask(task)
+                }.onFailure { showMessage("加载平台任务失败", safeMessage(it)) }
+            }
+        }.start()
+    }
+
+    private fun loadTaskList(
+        title: String,
+        emptyMessage: String,
+        toolName: String,
+        arguments: JSONObject,
+    ) {
+        val progress = ProgressDialog.show(activity, title, "正在加载…", true, false)
+        Thread {
+            val result = runCatching { transport.callTool(toolName, arguments) }
             activity.runOnUiThread {
                 if (activity.isFinishing) return@runOnUiThread
                 progress.dismiss()
                 result.onSuccess { payload ->
                     val tasks = payload.optJSONArray("tasks")?.toTasks() ?: emptyList()
                     if (tasks.isEmpty()) {
-                        showMessage("平台任务", "当前账号没有可显示的平台任务。")
+                        showMessage(title, emptyMessage)
                     } else {
                         AlertDialog.Builder(activity)
-                            .setTitle("平台任务")
+                            .setTitle(title)
                             .setItems(tasks.map { "${it.displayTitle}  ·  ${it.status.ifBlank { "状态未知" }}" }.toTypedArray()) { _, index ->
                                 showTask(tasks[index])
                             }
                             .setNegativeButton("关闭", null)
                             .show()
                     }
-                }.onFailure { showMessage("加载平台任务失败", safeMessage(it)) }
+                }.onFailure { showMessage("加载${title}失败", safeMessage(it)) }
             }
         }.start()
     }
@@ -131,7 +172,17 @@ class PlatformTasksDialog(
         (0 until length()).mapNotNull { index -> optJSONObject(index)?.let(PlatformTaskSummary::from) }
 }
 
-/** Tolerant view of the documented `list_my_tasks` fields and optional future worktree fields. */
+/** Query payloads are deliberately V5-only; task IDs never enter local TaskStore. */
+internal object PlatformTaskQueryArguments {
+    fun pendingApprovals(): JSONObject = JSONObject().put("state", "needs_decision").put("limit", 50)
+
+    fun taskDetail(taskId: String): JSONObject = JSONObject().put("task_id", taskId)
+
+    fun parseTaskDetail(payload: JSONObject): PlatformTaskSummary? =
+        PlatformTaskSummary.from(payload.optJSONObject("task") ?: payload)
+}
+
+/** Tolerant view of documented V5 task fields and optional future worktree fields. */
 data class PlatformTaskSummary(
     val id: String,
     val title: String,

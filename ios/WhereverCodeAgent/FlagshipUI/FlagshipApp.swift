@@ -63,13 +63,17 @@ public struct FlagshipRoute: Identifiable, Hashable, Sendable {
     public let parent: FlagshipDrawerParent
     public let group: String
     public let p0: Bool
+    public let taskID: String?
+    public let showPendingApprovals: Bool
 
-    public init(id: String, title: String, parent: FlagshipDrawerParent, group: String, p0: Bool) {
+    public init(id: String, title: String, parent: FlagshipDrawerParent, group: String, p0: Bool, taskID: String? = nil, showPendingApprovals: Bool = false) {
         self.id = id
         self.title = title
         self.parent = parent
         self.group = group
         self.p0 = p0
+        self.taskID = taskID
+        self.showPendingApprovals = showPendingApprovals
     }
 }
 
@@ -151,6 +155,31 @@ public enum FlagshipRoutes {
 
     public static func route(for id: String) -> FlagshipRoute? {
         all.first { $0.id == id }
+    }
+
+    public static func taskDetailRoute(taskID: String) -> FlagshipRoute? {
+        let normalizedID = taskID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedID.isEmpty, let route = route(for: "taskdetail") else { return nil }
+        return FlagshipRoute(
+            id: route.id,
+            title: route.title,
+            parent: route.parent,
+            group: route.group,
+            p0: route.p0,
+            taskID: normalizedID
+        )
+    }
+
+    public static func taskCenterRoute(showPendingApprovals: Bool) -> FlagshipRoute? {
+        guard let route = route(for: "tasks") else { return nil }
+        return FlagshipRoute(
+            id: route.id,
+            title: route.title,
+            parent: route.parent,
+            group: route.group,
+            p0: route.p0,
+            showPendingApprovals: showPendingApprovals
+        )
     }
 
     public static func find(_ id: String) -> FlagshipRoute {
@@ -736,6 +765,11 @@ public struct FlagshipShellView: View {
             isSettingsOpen = true
         } else if resolved == "feature_center" {
             isFeatureCenterOpen = true
+        } else if resolved == "tasks:pending-approvals" {
+            activeRoute = FlagshipRoutes.taskCenterRoute(showPendingApprovals: true)
+        } else if resolved.hasPrefix("taskdetail:") {
+            let taskID = String(resolved.dropFirst("taskdetail:".count))
+            activeRoute = FlagshipRoutes.taskDetailRoute(taskID: taskID)
         } else if let target = FlagshipRoutes.route(for: resolved) {
             activeRoute = target
         }

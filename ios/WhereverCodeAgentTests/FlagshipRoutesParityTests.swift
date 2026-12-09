@@ -24,6 +24,19 @@ final class FlagshipRoutesParityTests: XCTestCase {
         XCTAssertEqual(FlagshipRoutes.routes(for: .settings).count, 9)
     }
 
+    func testTaskDetailRouteRetainsRequestedTaskID() {
+        let route = FlagshipRoutes.taskDetailRoute(taskID: " task-42 ")
+        XCTAssertEqual(route?.id, "taskdetail")
+        XCTAssertEqual(route?.taskID, "task-42")
+        XCTAssertNil(FlagshipRoutes.taskDetailRoute(taskID: "  "))
+    }
+
+    func testTaskCenterRouteRetainsPendingApprovalsMode() {
+        let route = FlagshipRoutes.taskCenterRoute(showPendingApprovals: true)
+        XCTAssertEqual(route?.id, "tasks")
+        XCTAssertTrue(route?.showPendingApprovals ?? false)
+    }
+
     func testPrivateChatPolicyValidatorStrictlyBlocksAgentToAgentDirectMessage() {
         // 用户 ↔ 用户：允许
         XCTAssertNoThrow(try PrivateChatPolicyValidator.validate(initiatorIsAgent: false, targetIsAgent: false))
