@@ -74,7 +74,7 @@ object HandDiscovery {
         return out.toList()
     }
 
-    private fun subnetBroadcast(ip: ByteArray, prefixLength: Short): InetAddress? {
+    internal fun subnetBroadcast(ip: ByteArray, prefixLength: Short): InetAddress? {
         if (prefixLength < 0 || prefixLength > 32) return null
         val mask = ByteArray(4)
         var remaining = prefixLength.toInt()
