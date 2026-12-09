@@ -1386,6 +1386,7 @@ class MainActivity : AppCompatActivity() {
         // 70 屏旗舰导航深链（双端组装第一轮）：FlagshipActivity 经 extra 指定
         // 要打开的既有入口；等首帧后再分发，保证各屏控制器已绑定完成。
         window.decorView.post { handleFlagshipEntryIntent(intent) }
+        window.decorView.post { handleSupervisionTaskDetailIntent(intent) }
         window.decorView.post { handleChannelDeepLink(intent) }
         window.decorView.post { handlePairingDeepLink(intent) }
         // V5 按主流改（maintainer 2026-11-11）：“+”菜单附件选择器与相机权限。
@@ -1482,7 +1483,7 @@ class MainActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString(KEY_ENTRY, currentEntry)
         outState.putBoolean(KEY_IN_CONVERSATION, inConversation)
-        taskDetailTaskId?.let { outState.putString(KEY_TASK_DETAIL, it) }
+        (taskDetailTaskId ?: pendingTaskDetailId)?.let { outState.putString(KEY_TASK_DETAIL, it) }
         onboardingView?.let { outState.putString(KEY_ONBOARDING_STEP, onboardingController.step().name) }
         super.onSaveInstanceState(outState)
     }
@@ -6167,6 +6168,7 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         window.decorView.post { handleFlagshipEntryIntent(intent) }
+        window.decorView.post { handleSupervisionTaskDetailIntent(intent) }
         window.decorView.post { handleChannelDeepLink(intent) }
         window.decorView.post { handlePairingDeepLink(intent) }
     }
@@ -6177,6 +6179,20 @@ class MainActivity : AppCompatActivity() {
         ) ?: return
         intent.removeExtra(wherevercode.agent.ui.flagship.EXTRA_FLAGSHIP_ENTRY)
         openRegistryEntry(entryId)
+    }
+
+    private fun handleSupervisionTaskDetailIntent(intent: Intent?) {
+        val taskId = intent?.getStringExtra(
+            wherevercode.agent.ui.supervisor.EXTRA_SUPERVISION_TASK_ID,
+        )?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        intent.removeExtra(wherevercode.agent.ui.supervisor.EXTRA_SUPERVISION_TASK_ID)
+        showEntry(DrawerController.ID_TASKS)
+        if (brainComponents == null) {
+            pendingTaskDetailId = taskId
+        } else {
+            pendingTaskDetailId = null
+            openTaskDetail(taskId)
+        }
     }
 
     private fun openRegistryEntry(id: String) {
