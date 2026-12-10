@@ -67,11 +67,6 @@ object GenericOpenAiPresets {
             baseUrl = "https://api.deepseek.com",
         ),
         GenericOpenAiPreset(
-            displayName = "Meta Muse",
-            baseUrl = "https://api.meta.ai/v1",
-            note = "Meta 官方 Model API（Muse Spark 模型）；不是个人助理 Muse（无公开 API）。",
-        ),
-        GenericOpenAiPreset(
             displayName = "xAI Grok",
             baseUrl = "https://api.x.ai/v1",
             note = "xAI 官方 API（OpenAI 兼容）；模型用 grok-4.7 等 Grok 模型 ID。单独计费，不共享 Grok/X 会员额度。",
