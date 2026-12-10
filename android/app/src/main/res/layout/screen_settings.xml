@@ -1772,7 +1772,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="给其他 Agent（如 ChatGPT、AGY）签发 V5 平台令牌。签发用 App 自己的平台凭证（须 owner 权限），不会覆盖本 App 自身身份；令牌只显示一次，马上复制收好，关闭后不再显示。"
+            android:text="给其他 Agent（如 ChatGPT、AGY）签发 V5 平台令牌；填一个新的 Agent ID 会自动新建席位并签发。签发用 App 自己的平台凭证（须 owner 权限），不会覆盖本 App 自身身份；令牌只显示一次，马上复制收好，关闭后不再显示。"
             android:textColor="@color/text_tertiary"
             android:textSize="10sp" />
 
