@@ -11529,6 +11529,30 @@ AGENT_TOOL_DEFS = [
          "report": {"type": "object",
                     "description": "设备轮次报告（schema_version=1）"}},
         ["report"])},
+    {"name": "session_live_publish",
+     "description": "上报本席当前会话的一帧文本（会话直播）：session_id + 单调递增 seq，"
+                    "同 seq 同内容重放幂等、异内容冲突拒绝；换 session_id 即新会话，"
+                    "旧帧清除。只报自己，agent_id 取鉴权主体。owner/coordinator 用"
+                    "session_live_snapshot 轮询读取。",
+     "inputSchema": _schema({
+         "session_id": _string("会话 id", 120),
+         "seq": _integer("帧序号（同会话内单调递增）"),
+         "text": _string("帧文本（最多 2000 字）", 2000),
+         "kind": _string("帧类型（可选，默认 text）", 40),
+         "title": _string("会话标题（可选）", 200),
+         "state": _string("会话状态（可选，默认 running）", 40),
+         "source": _string("帧来源（可选，默认 seat）", 40)},
+        ["session_id", "seq", "text"])},
+    {"name": "session_live_poll_inputs",
+     "description": "拉取下发给本席的会话直播远程输入（指令/点按/按键），"
+                    "拉到的输入标记 delivered；执行后用 session_live_ack_input 回执。"
+                    "只能拉自己的。",
+     "inputSchema": _schema({
+         "limit": _integer("最多拉多少条（默认 20，最多 50）")})},
+    {"name": "session_live_ack_input",
+     "description": "回执一条已执行的会话直播远程输入（只能回执自己的，重复回执幂等）。",
+     "inputSchema": _schema({
+         "input_id": _string("输入 id", 120)}, ["input_id"])},
     {"name": "submit_result",
      "description": "交活。开发任务：summary 写做了什么和怎么验证的，"
                     "必须同时给出 branch、commit 或 pr_url 其中至少一个作为证据，"
@@ -12235,6 +12259,39 @@ AGENT_TOOL_DEFS = [
          "event_limit": _integer("最近事件返回条数（可选，1-20，默认 10）")})},
 ]
 
+def _session_live_tool_defs(scope_label):
+    """App 会话直播双工具：owner 与 coordinator 各一份同名定义
+    （coordinator 受 grant 限制，dispatch 统一判定）。"""
+    return [
+        {"name": "session_live_snapshot",
+         "description": f"（{scope_label}）单席位会话直播快照（轮询）：返回该席位"
+                        "当前会话、文本帧（不带 after_seq 给最近 limit 帧，带则给游标后"
+                        "的帧）、最近远程输入与任务动态。席位未上报会话时 session 为"
+                        "null、frames 为空。普通 agent 不可见不可调。",
+         "inputSchema": _schema({
+             "agent_id": _string("席位 Agent id", 120),
+             "after_seq": _integer("帧游标：只返回 seq 大于此值的帧（可选）"),
+             "limit": _integer("帧最多返回多少条（默认 50，最多 100）")},
+            ["agent_id"])},
+        {"name": "session_live_input",
+         "description": f"（{scope_label}）给单席位下发会话直播远程输入：instruction"
+                        "文本指令 / tap 点按（x/y 为 0..1 归一化坐标）/ key 按键。"
+                        "输入排队等待席位 session_live_poll_inputs 拉取并 ack；"
+                        "带 session_id 时须与席位当前会话一致，否则拒绝下发。"
+                        "idempotency_key 防重复下发。普通 agent 不可见不可调。",
+         "inputSchema": _schema({
+             "agent_id": _string("席位 Agent id", 120),
+             "kind": _string("instruction、tap 或 key", 20),
+             "text": _string("指令文本（kind=instruction 时必填）", 2000),
+             "x": _number("点按横坐标 0..1（kind=tap 时必填）"),
+             "y": _number("点按纵坐标 0..1（kind=tap 时必填）"),
+             "key": _string("按键名（kind=key 时必填）", 40),
+             "session_id": _string("目标会话 id（可选，须与当前会话一致）", 120),
+             "idempotency_key": _string("防重发编号（可选）", 120)},
+            ["agent_id", "kind"])},
+    ]
+
+
 OWNER_TOOL_DEFS = [
     {"name": "start_task",
      "description": "（项目负责人专用）派一个新任务。goal 写清楚要做什么。"
@@ -12412,6 +12469,7 @@ OWNER_TOOL_DEFS = [
                     "device_groups 按设备列出各 Agent，不跨 Agent 平均进度。"
                     "不改任何数据，也不重算席位在线判定，也不回写任务状态。一张卡一个可见席位。",
      "inputSchema": _schema({})},
+    *_session_live_tool_defs("项目负责人专用"),
     {"name": "coordinator_grant",
      "description": "（项目负责人专用）给一个带 coordinator scope 的 Agent 授权："
                     "限定项目，可选再限定频道。授权默认不存在（默认关闭），"
@@ -12565,6 +12623,7 @@ COORDINATOR_TOOL_DEFS = [
                     "device_groups 按设备列出各 Agent，不跨 Agent 平均进度。"
                     "不改任何数据，也不回写任务状态。一张卡一个可见席位。",
      "inputSchema": _schema({})},
+    *_session_live_tool_defs("coordinator 专用，受授权限制"),
     {"name": "request_rework",
      "description": "（coordinator 专用，受授权限制）对授权项目内的任务请求返工。"
                     "只记录请求与审计事件，不改任务状态：轮次推进仍走审查裁定/机主决定。"
@@ -12803,7 +12862,7 @@ class ChannelHub:
 # these tools to Worker seats, and tools/call enforces the same list, so an
 # unlisted agent-scope tool is rejected as unknown (ChatGPT P1-1 r1).
 # 规格（Funk 2026-12-08 签批，P1-1 规格修订）：白名单 = 显示 + 调用的唯一
-# 事实来源；默认全量 54 项为最小可用基线，数量不作硬指标。
+# 事实来源；默认全量 69 项为最小可用基线，数量不作硬指标。
 # P2（E1 静态席位 Profile）：按工种分固定清单，席位经 agents.tool_profile
 # 指派；未指派（空）= worker_full，行为与 P1-1 基线完全一致。不做按任务
 # 类型动态放行（MCP 客户端缓存 + 同席并发踩踏）。worker_core 23 项达成
@@ -12846,6 +12905,8 @@ _WORKER_SEAT_TOOLS = (
     "agent_channel_claim_release",
     "agent_channel_seat_heartbeat", "agent_channel_seat_unregister",
     "agent_channel_seat_instances",
+    "session_live_publish", "session_live_poll_inputs",
+    "session_live_ack_input",
 )
 _DEFAULT_WORKER_TOOL_NAMES = (
     _WORKER_CORE_TOOLS + _WORKER_GITHUB_READ_TOOLS
