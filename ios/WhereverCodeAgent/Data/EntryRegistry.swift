@@ -1,6 +1,6 @@
 import Foundation
 
-// MARK: - 双端对齐 90 条唯一功能入口主清单 (EntryRegistry v1.0)
+// MARK: - 双端对齐 91 条唯一功能入口主清单 (EntryRegistry v1.0)
 // 依据 2026-11-15 谷歌网盘《WhereverCode V5 双端唯一功能主清单 v1.0（2026-11-15）.docx》
 // 融合 Muse Android 89 条审计 (5d66f471) 与 AGY iOS 70 屏旗舰独立审计 (5ecff306)
 
