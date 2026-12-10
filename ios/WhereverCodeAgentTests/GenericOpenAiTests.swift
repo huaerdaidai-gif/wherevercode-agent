@@ -262,13 +262,14 @@ final class GenericOpenAiTests: XCTestCase {
     }
 
     func testPresets() {
-        XCTAssertEqual(GenericOpenAiPresets.presets.count, 8)
+        XCTAssertEqual(GenericOpenAiPresets.presets.count, 7)
         XCTAssertEqual(
             GenericOpenAiPresets.presetForBaseUrl("https://api.openai.com/v1/")?.displayName,
             "OpenAI")
         XCTAssertEqual(
             GenericOpenAiPresets.presetForBaseUrl("https://generativelanguage.googleapis.com/v1beta/openai/")?.displayName,
             "Google Gemini")
+        XCTAssertNil(GenericOpenAiPresets.presetForBaseUrl("https://api.meta.ai/v1"))
         XCTAssertNil(GenericOpenAiPresets.presetForBaseUrl("https://unknown.example/v1"))
     }
 }
