@@ -93,6 +93,8 @@ private object InfoScreenChrome {
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                 )
                 setPadding(0, dp(context, 2), 0, 0)
+                isSingleLine = false
+                setHorizontallyScrolling(false)
             })
         }
 
