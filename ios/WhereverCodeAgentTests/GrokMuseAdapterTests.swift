@@ -246,7 +246,7 @@ final class GrokMuseAdapterTests: XCTestCase {
         let unrelatedEvents = await collect(unrelatedAdapter.chatStream(request: ChatRequest(
             messages: [ChatMessage(role: "user", content: "request B")], model: seatID)))
         XCTAssertTrue(unrelatedEvents.contains(where: { event in
-            if case .error(let code, _, _) = event { return code == "muse_seat_timeout" }
+            if case .error(let info) = event { return info.code == "muse_seat_timeout" }
             return false
         }))
         XCTAssertFalse(unrelatedEvents.contains(where: { if case .textDelta = $0 { return true }; return false }))
