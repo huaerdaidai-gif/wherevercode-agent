@@ -7,7 +7,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import wherevercode.agent.brain.BrainAdapter
 import wherevercode.agent.brain.BrainCapabilities
-import wherevercode.agent.brain.BrainErrorInfo
 import wherevercode.agent.brain.BrainEvent
 import wherevercode.agent.brain.BrainKind
 import wherevercode.agent.brain.ChatRequest
@@ -21,6 +20,12 @@ import wherevercode.agent.core.agent.PlatformChannelTransport
  * recipient mention; the adapter waits for the seat reply before returning.
  * Platform credentials are obtained from the app's existing Keystore store.
  */
+private class MuseSeatBrainException(
+    val code: String,
+    message: String,
+    val retryable: Boolean,
+) : Exception(message)
+
 class MuseSeatBrainAdapter(
     private val seatAgentIdProvider: () -> String?,
     private val channelIdProvider: () -> String?,
@@ -105,7 +110,7 @@ class MuseSeatBrainAdapter(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            val brainError = e as? BrainErrorInfo
+            val brainError = e as? MuseSeatBrainException
             emit(BrainEvent.Error(
                 code = brainError?.code ?: "muse_seat_dispatch_failed",
                 message = brainError?.message ?: "Muse 席位派发失败：${e.message ?: e.javaClass.simpleName}",
@@ -120,7 +125,7 @@ class MuseSeatBrainAdapter(
         val obj = runCatching { JSONObject(body) }.getOrNull()
         val type = obj?.optString("type").orEmpty()
         if (type == "tool_call" || type == "tool_use") {
-            val name = obj.optString("name").takeIf { it.isNotBlank() }
+            val name = obj?.optString("name")?.takeIf { it.isNotBlank() }
             if (name == null || request.tools.none { it.name == name }) {
                 return listOf(
                     BrainEvent.Error(
@@ -131,10 +136,10 @@ class MuseSeatBrainAdapter(
                     BrainEvent.Done("error"),
                 )
             }
-            val args = obj.optJSONObject("arguments") ?: obj.optJSONObject("input") ?: JSONObject()
+            val args = obj?.optJSONObject("arguments") ?: obj?.optJSONObject("input") ?: JSONObject()
             val arguments = mutableMapOf<String, Any?>()
             args.keys().forEach { key -> arguments[key] = args.opt(key) }
-            val id = obj.optString("id").takeIf { it.isNotBlank() } ?: "muse-seat-${java.util.UUID.randomUUID()}"
+            val id = obj?.optString("id")?.takeIf { it.isNotBlank() } ?: "muse-seat-${java.util.UUID.randomUUID()}"
             return listOf(BrainEvent.ToolCall(id, name, arguments), BrainEvent.Done("tool_calls"))
         }
         val text = obj?.optString("content")?.takeIf { it.isNotEmpty() }
@@ -185,7 +190,7 @@ class MuseSeatBrainAdapter(
     }
 
     private fun notConfigured(message: String) =
-        BrainErrorInfo("muse_seat_not_configured", message, false)
+        MuseSeatBrainException("muse_seat_not_configured", message, false)
 
     private fun nonBlank(value: String?): String? = value?.trim()?.takeIf { it.isNotEmpty() }
 
