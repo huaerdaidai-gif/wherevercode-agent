@@ -440,7 +440,7 @@ class BrainLoginSettingsTest {
     fun `settings layout has the new brain login rows and keeps the old ids`() {
         val root = LayoutInflater.from(themed()).inflate(R.layout.screen_settings, null)
         // 新行：统一大脑列表、SIWC 模型行、通用 MODEL_API 表单、CLI 行、换号/取消、
-        // 高级配置折叠（设置清理 2）；大脑登陆补全：Grok / Muse Spark / Claude 三节。
+        // 高级配置折叠（设置清理 2）；大脑登陆补全：Grok / Muse 席位 / Claude 三节。
         val newIds = listOf(
             R.id.brainListContainer,
             R.id.buttonBrainAdvanced,
@@ -466,9 +466,7 @@ class BrainLoginSettingsTest {
             R.id.buttonSaveGrok,
             R.id.buttonClearGrok,
             R.id.museStatus,
-            R.id.museBaseUrl,
             R.id.museModel,
-            R.id.museApiKey,
             R.id.museModels,
             R.id.buttonRefreshMuseModels,
             R.id.buttonSaveMuse,
@@ -487,6 +485,9 @@ class BrainLoginSettingsTest {
             R.id.buttonVerifyCli,
         )
         newIds.forEach { assertNotNull(root.findViewById<View>(it)) }
+        // Muse seat reuses platform credentials; Spark URL/API-key fields are retired.
+        assertIdAbsent("museBaseUrl")
+        assertIdAbsent("museApiKey")
         // 旧 id 全部保留（Cloudflare/DeepSeek 两节与大脑显示名只移位置、不改 id）。
         val oldIds = listOf(
             R.id.brainStatus,
