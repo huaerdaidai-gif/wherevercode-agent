@@ -4,8 +4,9 @@ import wherevercode.agent.core.task.testTaskScheduler
 import android.content.Context
 import java.io.File
 import java.nio.file.Files
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.awaitCancellation
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -263,7 +264,7 @@ class ChatViewModelProjectBindingTest {
 
     @After
     fun tearDown() {
-        viewModel.onCleared()
+        viewModel.forceNewConversation()
         tmpDir.deleteRecursively()
     }
 
