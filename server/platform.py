@@ -13319,6 +13319,30 @@ class MCPService:
         self._publish_task(row["task_id"], "created")
         return _a2a_task(row, s)
 
+    def _session_live_visible(self, agent, target_id):
+        """(visible, task_visible) for session_live_snapshot/input:
+        owner sees every seat; a coordinator only seats inside its
+        grant (itself, grant-channel members, visible-task parties),
+        matching supervision_card.  task_visible filters activity."""
+        if "owner" in agent["scopes"]:
+            return True, None
+        s = self.store
+        caller = agent["id"]
+        tasks = s.coordinator_visible_tasks(caller, None)
+        chans = s.coordinator_scope_channels(caller, tasks, project_id=None)
+        member_ids = {caller}
+        for cid in chans:
+            member_ids.update(s.channel_member_ids(cid))
+        for t in tasks:
+            member_ids.add(t["assignee_id"])
+            if t.get("reviewer_id"):
+                member_ids.add(t["reviewer_id"])
+
+        def task_visible(task, caller=caller):
+            return s.coordinator_task_visible(caller, task)
+
+        return target_id in member_ids, task_visible
+
     def _dispatch(self, agent, name, a):
         if not self._recovery_ok:
             # Startup recovery failed: the DAG/lease state on disk
@@ -13477,6 +13501,17 @@ class MCPService:
             return s.delete_pool_member(a.get("member_id"))
         if name == "submit_device_turn_report":
             return s.submit_device_turn_report(agent_id, a.get("report"))
+        if name == "session_live_publish":
+            return s.session_live_publish(agent_id, a)
+        if name == "session_live_poll_inputs":
+            unknown = sorted(set(a) - {"limit"})
+            if unknown:
+                raise V5Error(
+                    "session_live_poll_inputs 不接受参数："
+                    + "、".join(str(k) for k in unknown))
+            return s.session_live_poll_inputs(agent_id, a.get("limit"))
+        if name == "session_live_ack_input":
+            return s.session_live_ack_input(agent_id, a.get("input_id"))
         if name == "submit_result":
             verdict = a.get("verdict")
             if verdict is not None:
@@ -14302,6 +14337,25 @@ class MCPService:
                 def task_visible(task, caller=agent_id):
                     return s.coordinator_task_visible(caller, task)
             return s.supervision_cards(visible, task_visible=task_visible)
+        if name in ("session_live_snapshot", "session_live_input"):
+            target = a.get("agent_id")
+            if not isinstance(target, str) or not target.strip():
+                raise V5Error("agent_id 不能为空")
+            target = target.strip()
+            visible, task_visible = self._session_live_visible(agent, target)
+            if not visible:
+                raise V5Error("席位不存在或不在授权范围内", 404,
+                              "agent_not_found")
+            if name == "session_live_snapshot":
+                unknown = sorted(set(a) - {"agent_id", "after_seq", "limit"})
+                if unknown:
+                    raise V5Error(
+                        "session_live_snapshot 不接受参数："
+                        + "、".join(str(k) for k in unknown))
+                return s.session_live_snapshot(
+                    target, a.get("after_seq"), a.get("limit"),
+                    task_visible=task_visible)
+            return s.session_live_input(agent_id, a)
         if name in _GITHUB_TOOL_NAMES:
             return _github_dispatch(agent_id, name, a, store=s, agent=agent)
         if name in _MEMORY_TOOL_NAMES:
@@ -14392,6 +14446,10 @@ def _result_budget_for_tool(tool_name=None):
     elif tool_name in _DIFF_RESULT_TOOLS:
         budget = _env_positive_int(
             "V5_RESULT_BUDGET_DIFF_CHARS", RESULT_BUDGET_DIFF_CHARS)
+    elif tool_name in _SESSION_LIVE_RESULT_TOOLS:
+        budget = _env_positive_int(
+            "V5_RESULT_BUDGET_SESSION_LIVE_CHARS",
+            RESULT_BUDGET_SESSION_LIVE_CHARS)
     elif tool_name in _SUPERVISION_RESULT_TOOLS:
         budget = _env_positive_int(
             "V5_RESULT_BUDGET_SUPERVISION_CHARS",
