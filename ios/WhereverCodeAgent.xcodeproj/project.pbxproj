@@ -277,6 +277,7 @@
 			DA0000000000000000000064,
 			DA0000000000000000000068,
 			DA000000000000000000006A,
+			DA000000000000000000F702,
 			DA000000000000000000006E,
 			DA0000000000000000000070,
 			DA0000000000000000000038,
@@ -714,6 +715,7 @@
 			DA0000000000000000000063,
 			DA0000000000000000000067,
 			DA0000000000000000000069,
+			DA000000000000000000F701,
 			DA000000000000000000006D,
 			DA000000000000000000E101,
 			DA000000000000000000E201,
@@ -772,6 +774,8 @@
 		DA0000000000000000000068 = {isa = PBXBuildFile; fileRef = DA0000000000000000000067; };
 		DA0000000000000000000069 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseBrainAdapter.swift; sourceTree = "<group>"; };
 		DA000000000000000000006A = {isa = PBXBuildFile; fileRef = DA0000000000000000000069; };
+		DA000000000000000000F701 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseSeatBrainAdapter.swift; sourceTree = "<group>"; };
+		DA000000000000000000F702 = {isa = PBXBuildFile; fileRef = DA000000000000000000F701; };
 		DA000000000000000000006B = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GrokMuseAdapterTests.swift; sourceTree = "<group>"; };
 		DA000000000000000000006C = {isa = PBXBuildFile; fileRef = DA000000000000000000006B; };
 		DA000000000000000000006D = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrainBootstrap.swift; sourceTree = "<group>"; };

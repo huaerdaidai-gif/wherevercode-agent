@@ -163,6 +163,18 @@ final class BrainLayerTests: XCTestCase {
         XCTAssertTrue(errors.contains { $0.hasPrefix("服务地址只允许 https") })
     }
 
+    func testValidatorMuseSeatBlankModelAllowedButSecretRejected() {
+        // Muse seat: model stores the seat Agent ID, blank until
+        // configured; a secret-looking value must be rejected.
+        XCTAssertEqual(BrainConfigValidator.validate(config(
+            kind: .platformAgent, adapterId: MuseSeatBrainAdapter.adapterId,
+            baseUrl: nil, model: "", authRef: nil)), [])
+        let errors = BrainConfigValidator.validate(config(
+            kind: .platformAgent, adapterId: MuseSeatBrainAdapter.adapterId,
+            baseUrl: nil, model: "sk-1234567890abcdef", authRef: nil))
+        XCTAssertTrue(errors.contains("Muse 席位 Agent ID 不能是 API Key 或其他密钥值"))
+    }
+
     func testValidatorAllowsLocalhostModelUrl() {
         let errors = BrainConfigValidator.validate(
             config(baseUrl: "http://localhost:8080/v1"))

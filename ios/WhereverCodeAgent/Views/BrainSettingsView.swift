@@ -148,6 +148,7 @@ public final class BrainSettingsModel: ObservableObject {
         onChange()
     }
 
+    public func save(config: BrainConfig, apiKey: String) {
         if config.adapterId == MuseSeatBrainAdapter.adapterId {
             // Muse Spark API credentials are retired. Remove both the
             // historical fixed slot and any custom reference formerly
@@ -170,7 +171,6 @@ public final class BrainSettingsModel: ObservableObject {
             onChange()
             return
         }
-    public func save(config: BrainConfig, apiKey: String) {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         if let authRef = config.authRef, !key.isEmpty {
             try? keyStore.putSecret(authRef: authRef, value: key)
@@ -184,9 +184,9 @@ public final class BrainSettingsModel: ObservableObject {
     public func delete(config: BrainConfig) {
         if let authRef = config.authRef {
             keyStore.deleteSecret(authRef: authRef)
+        }
         if config.adapterId == MuseSeatBrainAdapter.adapterId {
             keyStore.deleteSecret(authRef: BrainBootstrap.museAuthRef)
-        }
         }
         if BrainBootstrap.seedConfigFor(brainId: config.brainId) != nil {
             configStore.markBrainDeleted(brainId: config.brainId)

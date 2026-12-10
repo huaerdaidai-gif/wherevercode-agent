@@ -215,6 +215,7 @@ final class GrokMuseAdapterTests: XCTestCase {
         XCTAssertEqual(events, [.textDelta("answer B"), .done(finishReason: "stop")])
     }
 
+    // 无 postedID 时须靠 request_id 精确关联，错配回复不得冒充本轮答案。
     func testMuseSeatAdapterRequiresExactRequestIDWhenPostedIDIsMissing() async {
         let seatID = "muse-seat-7"
         let matching = FakeMuseChannel(
@@ -245,11 +246,11 @@ final class GrokMuseAdapterTests: XCTestCase {
             pollIntervalNanoseconds: 100_000)
         let unrelatedEvents = await collect(unrelatedAdapter.chatStream(request: ChatRequest(
             messages: [ChatMessage(role: "user", content: "request B")], model: seatID)))
-        XCTAssertTrue(unrelatedEvents.contains { event in
-            if case .error(let code, _, _) = event { return code == "muse_seat_timeout" }
+        XCTAssertTrue(unrelatedEvents.contains(where: { event in
+            if case .error(let info) = event { return info.code == "muse_seat_timeout" }
             return false
-        })
-        XCTAssertFalse(unrelatedEvents.contains { if case .textDelta = $0 { return true }; return false })
+        }))
+        XCTAssertFalse(unrelatedEvents.contains(where: { if case .textDelta = $0 { return true }; return false }))
     }
 
     func testMuseSeatAdapterRejectsToolOutsideRequestWhitelist() async {

@@ -59,14 +59,14 @@ public final class MuseSeatBrainAdapter: BrainAdapter {
     }
 
     public func validateCredentials() async -> Result<Void, Error> {
-        guard let seat = nonBlank(seatAgentIDProvider()) else {
-            return .failure(configError("未配置 Muse 席位 Agent ID：请在大脑设置中填写席位 ID。"))
+        guard let seat = Self.nonBlank(seatAgentIDProvider()) else {
+            return .failure(Self.configError("未配置 Muse 席位 Agent ID：请在大脑设置中填写席位 ID。"))
         }
-        guard let channel = nonBlank(channelIDProvider()) else {
-            return .failure(configError("尚未选择平台频道：请先在平台设置中选择频道。"))
+        guard let channel = Self.nonBlank(channelIDProvider()) else {
+            return .failure(Self.configError("尚未选择平台频道：请先在平台设置中选择频道。"))
         }
         guard let transport = channelProvider() else {
-            return .failure(configError("平台频道未就绪：请先配置平台地址与凭证。"))
+            return .failure(Self.configError("平台频道未就绪：请先配置平台地址与凭证。"))
         }
         do {
             _ = try await transport.pollForMuseSeat(channelID: channel, afterID: nil)
@@ -78,8 +78,8 @@ public final class MuseSeatBrainAdapter: BrainAdapter {
     }
 
     public func listModels() async -> Result<[ModelInfo], Error> {
-        guard let seat = nonBlank(seatAgentIDProvider()) else {
-            return .failure(configError("未配置 Muse 席位 Agent ID。"))
+        guard let seat = Self.nonBlank(seatAgentIDProvider()) else {
+            return .failure(Self.configError("未配置 Muse 席位 Agent ID。"))
         }
         return .success([ModelInfo(id: seat, displayName: "Muse 席位 · \(seat)")])
     }
