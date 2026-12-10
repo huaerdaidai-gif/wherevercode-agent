@@ -9,6 +9,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import wherevercode.agent.brain.BrainConfig
+import wherevercode.agent.brain.BrainConfigValidator
 import wherevercode.agent.brain.BrainKind
 import wherevercode.agent.brain.SharedPreferencesBrainConfigStore
 import wherevercode.agent.brain.siwc.BrainBootstrap
@@ -62,7 +63,7 @@ class BrainLoginMethodsTest {
         for ((brainId, adapterId, label) in listOf(
             Triple("deepseek", "deepseek", "DeepSeek API"),
             Triple("grok", "model-api-grok", "Grok"),
-            Triple("muse-spark", "model-api-muse", "Muse Spark"),
+            Triple("muse-seat", "muse-seat", "Muse 席位"),
             Triple("claude", "model-api-claude", "Claude API"),
             Triple("cloudflare-workers-ai", "cloudflare-workers-ai", "Cloudflare Workers AI"),
         )) {
@@ -199,7 +200,7 @@ class BrainLoginMethodsTest {
                 "siwc-chatgpt",
                 "cloudflare-workers-ai",
                 "deepseek",
-                "muse-spark",
+                "muse-seat",
                 "grok",
                 "claude",
                 "qwen",
@@ -217,6 +218,13 @@ class BrainLoginMethodsTest {
         assertEquals("claude-sonnet-4-5", claude?.model)
         assertNull(BrainBootstrap.seedConfigFor("model-api-custom"))
         assertNull(BrainBootstrap.seedConfigFor("unknown-brain"))
+    }
+
+    @Test
+    fun `Muse seat rejects a secret-looking Agent ID`() {
+        val seat = config("muse-seat", kind = BrainKind.PLATFORM_AGENT, adapterId = "muse-seat")
+            .copy(model = "sk-1234567890abcdef", baseUrl = null, authRef = null)
+        assertTrue(BrainConfigValidator.validate(seat).any { it.contains("Agent ID 不能是 API Key") })
     }
 
     @Test
@@ -276,7 +284,7 @@ class BrainLoginMethodsTest {
                 config("model-api-zhipu", label = "zhipu"),
                 config("grok", adapterId = "model-api-grok", label = "Grok"),
                 config("deepseek", adapterId = "deepseek", label = "DeepSeek API"),
-                config("muse-spark", adapterId = "model-api-muse", label = "Muse Spark"),
+                config("muse-seat", kind = BrainKind.PLATFORM_AGENT, adapterId = "muse-seat", label = "Muse 席位"),
                 config("siwc-chatgpt", kind = BrainKind.SUBSCRIPTION, adapterId = "siwc-chatgpt", label = "ChatGPT"),
             ),
             currentBrainId = null,
@@ -284,7 +292,7 @@ class BrainLoginMethodsTest {
             siwcSignedIn = false,
         )
         assertEquals(
-            listOf("siwc-chatgpt", "deepseek", "grok", "muse-spark", "claude", "model-api-zhipu"),
+            listOf("siwc-chatgpt", "deepseek", "grok", "muse-seat", "claude", "model-api-zhipu"),
             rows.map { it.brainId },
         )
     }
