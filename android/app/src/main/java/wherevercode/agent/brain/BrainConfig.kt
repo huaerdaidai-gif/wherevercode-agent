@@ -109,12 +109,18 @@ object BrainConfigValidator {
         // 用户在设置里填厂商模型目录里的名字）；baseUrl 若填了必须
         // 是合法 https 地址。
         val isDeviceCode = config.adapterId.startsWith(DEVICE_CODE_ADAPTER_ID_PREFIX)
+        // Muse's model field stores the selected platform seat Agent ID;
+        // the seeded config intentionally leaves it blank until setup.
+        val isMuseSeat = config.adapterId == wherevercode.agent.brain.muse.MuseSeatBrainAdapter.ADAPTER_ID
+        if (isMuseSeat && looksLikeSecretValue(config.model)) {
+            errors += "Muse 席位 Agent ID 不能是 API Key 或其他密钥值"
+        }
         // 仅登录大脑（2026-11-12，Gemini）：登录成功也不能当大脑用
         // 推理（会员 token 调不了 Gemini API），所以它没有模型、没有
         // cliBinary、没有 authRef——校验只放行“空壳登录项”，推理层
         // 另由 LoginOnlyBrainAdapter 诚实拒绝。
         val isLoginOnly = config.extra[LOGIN_ONLY_EXTRA_KEY] == "true"
-        if (config.model.isBlank() && !isSiwc && !isDeviceCode && !isLoginOnly) errors += "模型不能为空"
+        if (config.model.isBlank() && !isSiwc && !isDeviceCode && !isLoginOnly && !isMuseSeat) errors += "模型不能为空"
         // baseUrl: only from user configuration, https only (local-model exception).
         if (config.kind == BrainKind.MODEL_API) {
             val url = config.baseUrl

@@ -65,7 +65,8 @@ final class BrainBootstrapTests: XCTestCase {
         let registry = BrainBootstrap.buildRegistry(configStore: store)
         XCTAssertNotNil(registry.get(DeepSeekBrainAdapter.adapterId))
         XCTAssertNotNil(registry.get(ClaudeBrainAdapter.adapterId))
-        XCTAssertNotNil(registry.get(GrokBrainAdapter.adapterId))
+        XCTAssertNotNil(registry.get(MuseSeatBrainAdapter.adapterId))
+        XCTAssertNil(registry.get(MuseBrainAdapter.adapterId))
         XCTAssertNotNil(registry.get(MuseBrainAdapter.adapterId))
         XCTAssertNotNil(registry.get(CloudflareBrainAdapter.adapterId))
         // No generic config exists yet, so no generic adapter.
@@ -92,6 +93,55 @@ final class BrainBootstrapTests: XCTestCase {
             store.getConfig(brainId: BrainBootstrap.deepseekBrainId)?.model,
             "user-chosen-model")
     }
+    func testMuseSparkMigrationDropsApiFieldsAndMovesCurrentSeat() throws {
+        let store = try makeStore()
+        let keyStore = BrainKeyStore()
+        store.saveConfig(BrainConfig(
+            brainId: BrainBootstrap.legacyMuseSparkBrainId,
+            kind: .modelApi,
+            adapterId: MuseBrainAdapter.adapterId,
+            label: "Muse Spark",
+            baseUrl: MuseBrainAdapter.defaultBaseUrl,
+            model: MuseBrainAdapter.suggestedModel,
+            authRef: "muse:legacy-custom-key",
+            extra: ["legacy_api_key": "do-not-copy"],
+            fallbackBrainIds: [BrainBootstrap.deepseekBrainId]))
+        try keyStore.putSecret(authRef: "muse:legacy-custom-key", value: "legacy-secret-value")
+        try keyStore.putSecret(authRef: BrainBootstrap.museAuthRef, value: "legacy-fixed-secret")
+        store.setCurrentBrainId(BrainBootstrap.legacyMuseSparkBrainId)
+
+        BrainBootstrap.migrateLegacyMuseSparkConfig(configStore: store, keyStore: keyStore)
+
+        XCTAssertNil(store.getConfig(brainId: BrainBootstrap.legacyMuseSparkBrainId))
+        let seat = try XCTUnwrap(store.getConfig(brainId: BrainBootstrap.museBrainId))
+        XCTAssertEqual(seat.kind, .platformAgent)
+        XCTAssertEqual(seat.adapterId, MuseSeatBrainAdapter.adapterId)
+        XCTAssertEqual(seat.model, "", "A Spark model name is not a Muse seat Agent ID")
+        XCTAssertNil(seat.baseUrl)
+        XCTAssertNil(seat.authRef)
+        XCTAssertTrue(seat.extra.isEmpty)
+        XCTAssertTrue(seat.fallbackBrainIds.isEmpty)
+        XCTAssertEqual(store.currentBrainId(), BrainBootstrap.museBrainId)
+        XCTAssertNil(keyStore.getSecret(authRef: "muse:legacy-custom-key"))
+        XCTAssertNil(keyStore.getSecret(authRef: BrainBootstrap.museAuthRef))
+    }
+
+    func testMuseSeatConfigRejectsSecretLikeAgentID() throws {
+        var config = try XCTUnwrap(BrainBootstrap.seedConfigFor(brainId: BrainBootstrap.museBrainId))
+        config.model = "sk-1234567890abcdef"
+        XCTAssertTrue(BrainConfigValidator.validate(config).contains {
+            $0.contains("Agent ID 不能是 API Key")
+        })
+    }
+
+    func testMuseSeatMigrationRespectsDeletedBrainTombstone() throws {
+        let store = try makeStore()
+        store.markBrainDeleted(brainId: BrainBootstrap.museBrainId)
+        let registry = BrainBootstrap.buildRegistry(configStore: store)
+        XCTAssertNil(store.getConfig(brainId: BrainBootstrap.museBrainId))
+        XCTAssertNil(registry.get(MuseSeatBrainAdapter.adapterId))
+    }
+
 
     func testTombstonedBrainNeverReseedsAndRestores() throws {
         let store = try makeStore()

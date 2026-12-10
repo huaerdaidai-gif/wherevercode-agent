@@ -15,7 +15,7 @@
 //
 // Registered adapters today: DeepSeek, the generic OpenAI-
 // compatible adapter (any number of user brains), Claude, Grok,
-// Muse Spark and Cloudflare (through its M2 bridge). The SIWC
+// Muse seat and Cloudflare (through its M2 bridge). The SIWC
 // config is seeded like Android's, but its adapter registers only
 // when a provider is injected — the SIWC body (OAuth + Responses
 // API) is the next backend batch; until then a ChatGPT brain row
@@ -36,7 +36,8 @@ public enum BrainBootstrap {
     public static let cloudflareAuthRef = "cloudflare:token"
     public static let deepseekBrainId = "deepseek"
     public static let deepseekAuthRef = "deepseek:api-key"
-    public static let museBrainId = "muse-spark"
+    public static let museBrainId = "muse-seat"
+    public static let legacyMuseSparkBrainId = "muse-spark"
     public static let museAuthRef = "muse:api-key"
     public static let grokBrainId = "grok"
     public static let grokAuthRef = "grok:api-key"
@@ -94,10 +95,10 @@ public enum BrainBootstrap {
                 authRef: deepseekAuthRef, extra: [:], fallbackBrainIds: [])
         case museBrainId:
             return BrainConfig(
-                brainId: museBrainId, kind: .modelApi, adapterId: MuseBrainAdapter.adapterId,
-                label: "Muse Spark", baseUrl: MuseBrainAdapter.defaultBaseUrl,
-                model: MuseBrainAdapter.suggestedModel,
-                authRef: museAuthRef, extra: [:], fallbackBrainIds: [])
+                brainId: museBrainId, kind: .platformAgent,
+                adapterId: MuseSeatBrainAdapter.adapterId,
+                label: "Muse 席位", baseUrl: nil, model: "",
+                authRef: nil, extra: [:], fallbackBrainIds: [])
         case grokBrainId:
             return BrainConfig(
                 brainId: grokBrainId, kind: .modelApi, adapterId: GrokBrainAdapter.adapterId,
@@ -177,6 +178,84 @@ public enum BrainBootstrap {
         if configStore.deletedBrainIds().contains(brainId) { return nil }
         return seedConfigFor(brainId: brainId)
     }
+    /// Replace the retired Spark API entry with a fresh seat configuration.
+    /// The old model name is not a seat identity, so it is intentionally not
+    /// copied; the user enters the platform Muse Agent ID in settings.
+    public static func migrateLegacyMuseSparkConfig(
+        configStore: BrainConfigStore, keyStore: BrainKeyStore
+    ) {
+        let legacy = configStore.getConfig(brainId: legacyMuseSparkBrainId)
+        let existingSeat = configStore.getConfig(brainId: museBrainId)
+        let composite = configStore as? CompositeBrainConfigStore
+        let legacyWasCurrent = configStore.currentBrainId() == legacyMuseSparkBrainId
+        let seatWasDeleted = configStore.deletedBrainIds().contains(museBrainId)
+            || (composite?.modelStore.deletedModelIds().contains(museBrainId) ?? false)
+
+        if seatWasDeleted {
+            if let oldRef = legacy?.authRef { keyStore.deleteSecret(authRef: oldRef) }
+            if let oldRef = existingSeat?.authRef { keyStore.deleteSecret(authRef: oldRef) }
+            keyStore.deleteSecret(authRef: museAuthRef)
+            configStore.deleteConfig(brainId: legacyMuseSparkBrainId)
+            configStore.deleteConfig(brainId: museBrainId)
+            composite?.modelStore.deleteConfig(modelId: legacyMuseSparkBrainId)
+            composite?.modelStore.deleteConfig(modelId: museBrainId)
+            if let composite {
+                if composite.modelStore.currentModelId() == legacyMuseSparkBrainId
+                    || composite.modelStore.currentModelId() == museBrainId {
+                    composite.modelStore.setCurrentModelId(nil)
+                }
+            } else if configStore.currentBrainId() == legacyMuseSparkBrainId
+                        || configStore.currentBrainId() == museBrainId {
+                configStore.setCurrentBrainId(nil)
+            }
+            return
+        }
+
+        // The old `model` was a Spark model name, never a seat identity.
+        // Keep only an existing non-secret seat ID; drop all Spark-only
+        // fields instead of copying the old API endpoint/key metadata.
+        var seat = existingSeat ?? BrainConfig(
+            brainId: museBrainId, kind: .platformAgent,
+            adapterId: MuseSeatBrainAdapter.adapterId,
+            label: "Muse 席位", baseUrl: nil, model: "",
+            authRef: nil, extra: [:], fallbackBrainIds: [])
+        seat.kind = .platformAgent
+        seat.adapterId = MuseSeatBrainAdapter.adapterId
+        if seat.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            seat.label = "Muse 席位"
+        }
+        if BrainConfigValidator.looksLikeSecretValue(seat.model) { seat.model = "" }
+        seat.baseUrl = nil
+        seat.authRef = nil
+        seat.extra = [:]
+        seat.fallbackBrainIds = []
+        configStore.saveConfig(seat)
+
+        // CompositeBrainConfigStore reads model configs first. Keep its
+        // model-side Muse row equally clean, and remove the retired model
+        // there as well as from the underlying brain store.
+        if let composite {
+            composite.modelStore.saveConfig(ModelConfig.fromBrainConfig(seat))
+            composite.modelStore.deleteConfig(modelId: legacyMuseSparkBrainId)
+        }
+
+        if legacyWasCurrent {
+            if let composite {
+                composite.modelStore.setCurrentModelId(museBrainId)
+            } else {
+                configStore.setCurrentBrainId(museBrainId)
+            }
+        }
+        if let legacy {
+            // A legacy config may use a custom authRef rather than the
+            // standard Muse slot. It was still a Muse Spark API key.
+            if let oldRef = legacy.authRef { keyStore.deleteSecret(authRef: oldRef) }
+            configStore.deleteConfig(brainId: legacyMuseSparkBrainId)
+        }
+        if let oldRef = existingSeat?.authRef { keyStore.deleteSecret(authRef: oldRef) }
+        // Spark API keys are no longer used by this product path.
+        keyStore.deleteSecret(authRef: museAuthRef)
+    }
 
     /// Re-add a deleted first-line brain (the brain list's
     /// "恢复内置大脑" action): clear the tombstone and write the
@@ -203,8 +282,12 @@ public enum BrainBootstrap {
     public static func buildRegistry(
         configStore: BrainConfigStore,
         keyStore: BrainKeyStore = BrainKeyStore(),
-        siwcProvider: BrainProvider? = nil
+        siwcProvider: BrainProvider? = nil,
+        museSeatAgentIDProvider: @escaping () -> String? = { nil },
+        museSeatChannelIDProvider: @escaping () -> String? = { AppSettings.load().channelID },
+        museSeatChannelProvider: @escaping () -> MuseSeatChannelPort? = { nil }
     ) -> BrainAdapterRegistry {
+        migrateLegacyMuseSparkConfig(configStore: configStore, keyStore: keyStore)
         let registry = BrainAdapterRegistry()
 
         // Persist + register the first-line seeds.
@@ -275,17 +358,12 @@ public enum BrainBootstrap {
                             configStore.getConfig(brainId: grokBrainId)?.model
                         })
                 }
-            case MuseBrainAdapter.adapterId:
+            case MuseSeatBrainAdapter.adapterId:
                 registerOnce(config.adapterId) {
-                    MuseBrainAdapter(
-                        credentialStore: KeystoreMuseCredentialStore(keyStore: keyStore),
-                        baseUrlProvider: {
-                            configStore.getConfig(brainId: museBrainId)?.baseUrl
-                                ?? MuseBrainAdapter.defaultBaseUrl
-                        },
-                        configuredModelProvider: {
-                            configStore.getConfig(brainId: museBrainId)?.model
-                        })
+                    MuseSeatBrainAdapter(
+                        seatAgentIDProvider: museSeatAgentIDProvider,
+                        channelIDProvider: museSeatChannelIDProvider,
+                        channelProvider: museSeatChannelProvider)
                 }
             case CloudflareBrainAdapter.adapterId:
                 registerOnce(config.adapterId) {

@@ -23,9 +23,18 @@ public final class BrainSettingsModel: ObservableObject {
 
     /// Called after every mutation so the owner can rebuild the
     /// adapter registry / engine from the new store state.
+    /// AppState mirrors writes into its authoritative model store when a
+    /// brain row is also present in the independent model directory.
+    public var onConfigSaved: (BrainConfig) -> Void = { _ in }
+    public var onConfigDeleted: (BrainConfig) -> Void = { _ in }
+    public var onCurrentBrainChanged: (String?) -> Void = { _ in }
     public var onChange: () -> Void = {}
     /// The owner's live adapter registry (rebuilt on change), for
     /// the editor's real model-list fetches.
+    /// Live platform context shown by the Muse seat editor and used for
+    /// availability checks. AppState supplies these after initialization.
+    public var museSeatChannelIDProvider: () -> String? = { AppSettings.load().channelID }
+    public var museSeatPlatformStatusProvider: () -> String = { "平台连接状态由 App 设置管理。" }
     public var registryProvider: () -> BrainAdapterRegistry = { BrainAdapterRegistry() }
     /// Device-code membership managers (Qwen / Kimi / Grok),
     /// keyed by brain id; wired by the owner at startup from
@@ -72,6 +81,19 @@ public final class BrainSettingsModel: ObservableObject {
         // a brain — the adapter refuses inference by design.
         if config.extra[loginOnlyExtraKey] == "true" {
             return LoginOnlyBrainAdapter.notABrainMessage
+        if config.adapterId == MuseSeatBrainAdapter.adapterId {
+            if BrainConfigValidator.looksLikeSecretValue(config.model) {
+                return "Muse 席位 Agent ID 看起来像密钥值；请只填写平台 Agent ID。"
+            }
+            guard !config.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return "尚未填写 Muse 席位 Agent ID。"
+            }
+            guard let channelID = museSeatChannelIDProvider(),
+                  !channelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return "尚未选择平台频道：请先在平台设置中选择频道。"
+            }
+            return nil
+        }
         }
         // Device-code membership brains (Android caliber): usable
         // when the vendor token is live (or refreshable) AND the
@@ -120,16 +142,40 @@ public final class BrainSettingsModel: ObservableObject {
            unusableReason(for: config) != nil {
             return
         }
+        onCurrentBrainChanged(brainId)
         configStore.setCurrentBrainId(brainId)
         reload()
         onChange()
     }
 
+        if config.adapterId == MuseSeatBrainAdapter.adapterId {
+            // Muse Spark API credentials are retired. Remove both the
+            // historical fixed slot and any custom reference formerly
+            // attached to this Muse config; neither belongs to a seat.
+            if let oldRef = config.authRef { keyStore.deleteSecret(authRef: oldRef) }
+            keyStore.deleteSecret(authRef: BrainBootstrap.museAuthRef)
+            var seatConfig = config
+            seatConfig.kind = .platformAgent
+            seatConfig.adapterId = MuseSeatBrainAdapter.adapterId
+            seatConfig.baseUrl = nil
+            seatConfig.authRef = nil
+            seatConfig.model = config.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            if BrainConfigValidator.looksLikeSecretValue(seatConfig.model) {
+                seatConfig.model = ""
+            }
+            seatConfig.extra = [:]
+            configStore.saveConfig(seatConfig)
+            onConfigSaved(seatConfig)
+            reload()
+            onChange()
+            return
+        }
     public func save(config: BrainConfig, apiKey: String) {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         if let authRef = config.authRef, !key.isEmpty {
             try? keyStore.putSecret(authRef: authRef, value: key)
         }
+        onConfigSaved(config)
         configStore.saveConfig(config)
         reload()
         onChange()
@@ -138,10 +184,14 @@ public final class BrainSettingsModel: ObservableObject {
     public func delete(config: BrainConfig) {
         if let authRef = config.authRef {
             keyStore.deleteSecret(authRef: authRef)
+        if config.adapterId == MuseSeatBrainAdapter.adapterId {
+            keyStore.deleteSecret(authRef: BrainBootstrap.museAuthRef)
+        }
         }
         if BrainBootstrap.seedConfigFor(brainId: config.brainId) != nil {
             configStore.markBrainDeleted(brainId: config.brainId)
         }
+        onConfigDeleted(config)
         configStore.deleteConfig(brainId: config.brainId)
         reload()
         onChange()
@@ -1259,6 +1309,7 @@ private struct BrainEditorView: View {
 
     private var isSiwc: Bool { original.adapterId == BrainBootstrap.siwcBrainId }
     private var isCloudflare: Bool { original.adapterId == CloudflareBrainAdapter.adapterId }
+    private var isMuseSeat: Bool { original.adapterId == MuseSeatBrainAdapter.adapterId }
     private var isGeneric: Bool { original.adapterId == GenericOpenAiBrainAdapter.adapterId }
     private var deviceConfig: DeviceCodeConfig? {
         DeviceCodeConfigs.byId(original.brainId)
@@ -1287,10 +1338,24 @@ private struct BrainEditorView: View {
                             .foregroundStyle(.secondary)
                     } header: { Text("Gemini（仅登录）").textCase(nil) }
                 } else {
-                    if let deviceConfig {
-                        deviceCodeLoginSection(deviceConfig)
-                    }
-                    Section {
+                    if isMuseSeat {
+                        Section {
+                            TextField("Muse 席位 Agent ID", text: $modelName)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            Text("推理请求会通过当前平台频道，以结构化 mentions 定向发送给这个席位；Muse 席位的回复作为大脑输出。这里不是 Muse Spark API，也不需要 API Key 或服务地址。")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            Text(model.museSeatPlatformStatusProvider())
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        } header: { Text("Muse 席位与平台频道").textCase(nil) }
+                    } else {
+                        if let deviceConfig {
+                            deviceCodeLoginSection(deviceConfig)
+                        }
+                        Section {
                         TextField("名称", text: $label)
                         if !isDeviceCode {
                             TextField("服务地址（https://…）", text: $baseUrl)
@@ -1312,8 +1377,8 @@ private struct BrainEditorView: View {
                                 }
                             }
                         }
-                    } header: { Text("基本信息").textCase(nil) }
-                    Section {
+                        } header: { Text("基本信息").textCase(nil) }
+                        Section {
                         TextField("模型名", text: $modelName)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -1351,9 +1416,9 @@ private struct BrainEditorView: View {
                             }
                             .foregroundStyle(.primary)
                         }
-                    } header: { Text("模型").textCase(nil) }
-                    if !isDeviceCode {
-                        Section {
+                        } header: { Text("模型").textCase(nil) }
+                        if !isDeviceCode {
+                            Section {
                             SecureField(
                                 model.hasKey(for: original) ? "已保存（留空不改，输入则替换）" : "粘贴 API Key",
                                 text: $apiKey)
@@ -1362,7 +1427,8 @@ private struct BrainEditorView: View {
                             Text("只存本机 Keychain，不显示、不写日志、不经过平台服务器。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                        } header: { Text("API Key").textCase(nil) }
+                            } header: { Text("API Key").textCase(nil) }
+                        }
                     }
                 }
                 Section {
@@ -1373,7 +1439,20 @@ private struct BrainEditorView: View {
                             dismiss()
                         }
                         .disabled(setCurrentDisabled)
-                        if let reason = model.unusableReason(for: original), apiKey.isEmpty {
+                        if isMuseSeat, BrainConfigValidator.looksLikeSecretValue(modelName) {
+                            Text("Agent ID 看起来像密钥值；请勿在这里粘贴 API Key。")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        } else if isMuseSeat, modelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Text("尚未填写 Muse 席位 Agent ID。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else if isMuseSeat,
+                                  (model.museSeatChannelIDProvider() ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Text("尚未选择平台频道：请先在平台设置中选择频道。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else if !isMuseSeat, let reason = model.unusableReason(for: original), apiKey.isEmpty {
                             Text(reason)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -1424,6 +1503,11 @@ private struct BrainEditorView: View {
     /// BrainSettingsModel.setCurrent 再按同一口径复核）；其余沿用
     /// 原口径（已有 Key 或正在输入新 Key）。
     private var setCurrentDisabled: Bool {
+        if isMuseSeat {
+            return BrainConfigValidator.looksLikeSecretValue(modelName)
+                || modelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || (model.museSeatChannelIDProvider() ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
         if isSiwc || isLoginOnly { return true }
         if isDeviceCode {
             return !model.isDeviceCodeSignedIn(for: original)

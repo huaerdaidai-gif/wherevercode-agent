@@ -5,6 +5,7 @@ import wherevercode.agent.brain.ApprovalGate
 import wherevercode.agent.brain.siwc.BrainBootstrap
 import wherevercode.agent.core.mcp.RemoteControlSender
 import wherevercode.agent.core.mcp.RemoteTarget
+import wherevercode.agent.core.agent.PlatformChannelTransport
 import wherevercode.agent.core.project.Project
 import wherevercode.agent.core.project.ProjectLocation
 import wherevercode.agent.core.task.PipelineAgentCaller
@@ -57,6 +58,8 @@ object AgentGraph {
          * （可选；只在首次构建时生效）。见 BrainBootstrap.build()。
          */
         openOAuthUrl: ((String) -> Unit)? = null,
+        museSeatChannelIdProvider: (() -> String?)? = null,
+        museSeatTransportProvider: (() -> PlatformChannelTransport?)? = null,
     ): BrainBootstrap.BrainComponents {
         components?.let { return it }
         synchronized(this) {
@@ -71,6 +74,8 @@ object AgentGraph {
                 pipelineRemoteCaller = pipelineRemoteCaller,
                 pipelineRemoteReviewerCandidates = pipelineRemoteReviewerCandidates,
                 openOAuthUrl = openOAuthUrl,
+                museSeatChannelIdProvider = museSeatChannelIdProvider,
+                museSeatTransportProvider = museSeatTransportProvider,
             )
             components = built
             return built

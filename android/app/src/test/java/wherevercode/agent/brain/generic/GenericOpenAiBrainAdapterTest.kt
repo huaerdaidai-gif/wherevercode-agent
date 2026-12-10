@@ -408,7 +408,6 @@ class GenericOpenAiBrainAdapterTest {
                 "https://api.openai.com/v1",
                 "https://openrouter.ai/api/v1",
                 "https://api.deepseek.com",
-                "https://api.meta.ai/v1",
                 "https://api.x.ai/v1",
                 "https://generativelanguage.googleapis.com/v1beta/openai/",
                 "http://localhost:11434/v1",
@@ -417,6 +416,8 @@ class GenericOpenAiBrainAdapterTest {
             presets.map { it.baseUrl },
         )
         assertTrue(presets.none { it.displayName.contains("Anthropic") })
+        assertTrue(presets.none { it.displayName.contains("Muse") })
+        assertFalse(presets.any { it.baseUrl == "https://api.meta.ai/v1" })
         assertTrue(presets.none { it.baseUrl.contains("anthropic") })
         assertTrue(presets.all { BrainConfigValidator.isAllowedBaseUrl(it.baseUrl) })
         assertEquals(

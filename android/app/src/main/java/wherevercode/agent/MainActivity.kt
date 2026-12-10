@@ -93,7 +93,7 @@ import wherevercode.agent.brain.generic.FreeProviderPresets
 import wherevercode.agent.brain.generic.GenericOpenAiApiClient
 import wherevercode.agent.brain.generic.GenericOpenAiPresets
 import wherevercode.agent.brain.grok.GrokBrainAdapter
-import wherevercode.agent.brain.muse.MuseBrainAdapter
+import wherevercode.agent.brain.muse.MuseSeatBrainAdapter
 import wherevercode.agent.brain.siwc.BrainBootstrap
 import wherevercode.agent.brain.siwc.SiwcM2BrainAdapter
 import wherevercode.agent.core.agent.AgentAccess
@@ -685,16 +685,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var dsModel: EditText
     private lateinit var dsApiKey: EditText
     private lateinit var deepseekModels: TextView
-    /** Grok / Muse Spark / Claude 设置节（2026-11-12，大脑登陆方式补全）：与 DeepSeek 节同形。 */
+    /** Grok / Muse 席位 / Claude 大脑设置节。 */
     private lateinit var grokStatus: TextView
     private lateinit var grokBaseUrl: EditText
     private lateinit var grokModel: EditText
     private lateinit var grokApiKey: EditText
     private lateinit var grokModels: TextView
     private lateinit var museStatus: TextView
-    private lateinit var museBaseUrl: EditText
     private lateinit var museModel: EditText
-    private lateinit var museApiKey: EditText
     private lateinit var museModels: TextView
     private lateinit var claudeStatus: TextView
     private lateinit var claudeBaseUrl: EditText
@@ -13189,16 +13187,14 @@ class MainActivity : AppCompatActivity() {
         dsModel = screenSettings.findViewById(R.id.dsModel)
         dsApiKey = screenSettings.findViewById(R.id.dsApiKey)
         deepseekModels = screenSettings.findViewById(R.id.deepseekModels)
-        // Grok / Muse Spark / Claude 设置节（2026-11-12，大脑登陆方式补全）。
+        // Grok / Muse 席位 / Claude 大脑设置节。
         grokStatus = screenSettings.findViewById(R.id.grokStatus)
         grokBaseUrl = screenSettings.findViewById(R.id.grokBaseUrl)
         grokModel = screenSettings.findViewById(R.id.grokModel)
         grokApiKey = screenSettings.findViewById(R.id.grokApiKey)
         grokModels = screenSettings.findViewById(R.id.grokModels)
         museStatus = screenSettings.findViewById(R.id.museStatus)
-        museBaseUrl = screenSettings.findViewById(R.id.museBaseUrl)
         museModel = screenSettings.findViewById(R.id.museModel)
-        museApiKey = screenSettings.findViewById(R.id.museApiKey)
         museModels = screenSettings.findViewById(R.id.museModels)
         claudeStatus = screenSettings.findViewById(R.id.claudeStatus)
         claudeBaseUrl = screenSettings.findViewById(R.id.claudeBaseUrl)
@@ -13246,7 +13242,7 @@ class MainActivity : AppCompatActivity() {
         screenSettings.findViewById<View>(R.id.buttonRefreshDeepSeekModels).setOnClickListener {
             refreshDeepSeekModels()
         }
-        // Grok / Muse Spark / Claude 设置节（2026-11-12，大脑登陆方式补全）。
+        // Grok / Muse 席位 / Claude 大脑设置节。
         screenSettings.findViewById<View>(R.id.buttonSaveGrok).setOnClickListener { saveGrok() }
         screenSettings.findViewById<View>(R.id.buttonClearGrok).setOnClickListener { clearGrok() }
         screenSettings.findViewById<View>(R.id.buttonRefreshGrokModels).setOnClickListener {
@@ -13292,7 +13288,7 @@ class MainActivity : AppCompatActivity() {
         }
         buttonVerifyCli.setOnClickListener { verifyCliBrain() }
         // 设置清理 2（2026-11-11，Claude 极简标准）：Cloudflare /
-        // DeepSeek / Grok / Muse Spark / Claude / 通用表单 / CLI 七节收到“高级配置”折叠里，默认不
+        // DeepSeek / Grok / Muse 席位 / Claude / 通用表单 / CLI 七节收到“高级配置”折叠里，默认不
         // 展开；设置页首屏只留干净的大脑切换器。
         brainAdvancedContainer = screenSettings.findViewById(R.id.brainAdvancedContainer)
         buttonBrainAdvanced = screenSettings.findViewById(R.id.buttonBrainAdvanced)
@@ -14330,6 +14326,10 @@ class MainActivity : AppCompatActivity() {
                                 .launchUrl(this, Uri.parse(url))
                         }
                     },
+                    museSeatChannelIdProvider = { teamChannelEndpoint()?.second },
+                    museSeatTransportProvider = {
+                        teamChannelEndpoint()?.let { (host, _) -> teamChannelTransport(host) }
+                    },
                 )
                 McpDispatchRuntime.configureRemoteControl(
                     targetResolver = ::resolveRemoteTargetForMember,
@@ -14750,12 +14750,12 @@ class MainActivity : AppCompatActivity() {
         refreshSiwcModelRow()
         refreshCliRow()
         updateSiwcSignInButtons()
-        // API Key 大脑（DeepSeek / Grok / Muse Spark / Claude）：同口径
+        // API Key 大脑（DeepSeek / Grok / Claude）：同口径
         // 分支——已配置写“已连接”，未配置写去高级配置里填什么。
         val apiBrainLabel = when (currentBrainId) {
             BrainBootstrap.DEEPSEEK_BRAIN_ID -> "DeepSeek"
             BrainBootstrap.GROK_BRAIN_ID -> "Grok"
-            BrainBootstrap.MUSE_BRAIN_ID -> "Muse Spark"
+            BrainBootstrap.MUSE_BRAIN_ID -> "Muse 席位"
             BrainBootstrap.CLAUDE_BRAIN_ID -> "Claude"
             else -> null
         }
@@ -14835,7 +14835,7 @@ class MainActivity : AppCompatActivity() {
             buttonSignInChatGpt.visibility = View.GONE
             buttonSignOut.visibility = View.VISIBLE
         } else {
-            brainStatus.text = "$name：未连接（登录 ChatGPT，或在设置配置 Cloudflare / DeepSeek / Grok / Muse Spark / Claude）"
+            brainStatus.text = "$name：未连接（登录 ChatGPT，或在设置配置 Cloudflare / DeepSeek / Grok / Muse 席位 / Claude）"
             buttonSignInChatGpt.visibility = View.VISIBLE
             buttonSignOut.visibility = View.GONE
         }
@@ -14844,7 +14844,7 @@ class MainActivity : AppCompatActivity() {
     private fun brainShortLabel(): String = when (val id = brainComponents?.runtimeConfigStore?.currentBrainId()) {
         BrainBootstrap.DEEPSEEK_BRAIN_ID -> "DeepSeek"
         BrainBootstrap.GROK_BRAIN_ID -> "Grok"
-        BrainBootstrap.MUSE_BRAIN_ID -> "Muse Spark"
+        BrainBootstrap.MUSE_BRAIN_ID -> "Muse 席位"
         BrainBootstrap.CLAUDE_BRAIN_ID -> "Claude"
         BrainBootstrap.CLOUDFLARE_BRAIN_ID -> "Cloudflare"
         BrainBootstrap.SIWC_BRAIN_ID -> "ChatGPT"
@@ -15115,73 +15115,51 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
-    // ---- Muse Spark 设置节（2026-11-12，大脑登陆方式补全）：与 DeepSeek 节同形。 ----
+    // ---- Muse 席位设置：复用平台连接、凭证与当前频道。 ----
     private fun refreshMuseSection() {
         val components = brainComponents ?: return
         val config = components.configStore.getConfig(BrainBootstrap.MUSE_BRAIN_ID)
-        museBaseUrl.setText(
-            config?.baseUrl?.takeIf { it.isNotBlank() } ?: MuseBrainAdapter.DEFAULT_BASE_URL,
-        )
-        museModel.setText(
-            config?.model?.takeIf { it.isNotBlank() } ?: MuseBrainAdapter.SUGGESTED_MODEL,
-        )
+        museModel.setText(config?.model.orEmpty())
         museStatus.text = if (components.isBrainConfigured(BrainBootstrap.MUSE_BRAIN_ID)) {
-            "Muse Spark：已配置（模型 ${config?.model ?: ""}；Key 已存本机 Keystore）"
+            "Muse 席位：已配置（Agent ID ${config?.model.orEmpty()}；使用当前平台连接与频道）"
         } else {
-            "Muse Spark：未配置（填 Base URL、模型与 API Key，再点保存）"
+            "Muse 席位：未配置（填写席位 Agent ID；平台地址、凭证和频道沿用平台连接设置）"
         }
+        museModels.text = "推理会以结构化 mentions 派发到选定频道，并等待该席位回复；工具仍由本机 BrainEngine 执行。"
     }
 
     private fun saveMuse() {
         val components = brainComponents ?: run {
-            note("大脑还在加载，请稍候再保存 Muse Spark 配置。")
+            note("大脑还在加载，请稍候再保存 Muse 席位。")
             return
         }
-        val baseUrl = museBaseUrl.text.toString().trim().trimEnd('/')
-        val model = museModel.text.toString().trim()
-        val apiKey = museApiKey.text.toString().trim()
-        if (baseUrl.isEmpty() || model.isEmpty()) {
-            note("Muse Spark 未保存：Base URL 与模型都不能为空。")
+        val seatId = museModel.text.toString().trim()
+        if (seatId.isEmpty()) {
+            note("Muse 席位未保存：请填写席位 Agent ID。")
             return
         }
-        if (!BrainConfigValidator.isAllowedBaseUrl(baseUrl)) {
-            note("Muse Spark 未保存：Base URL 只允许 https（本地模型可用 http://127.0.0.1 或 http://localhost）。")
-            return
-        }
-        val hasStoredKey = components.museCredentialStore.loadApiKey() != null
-        if (apiKey.isEmpty() && !hasStoredKey) {
-            note("Muse Spark 未保存：请填写 API Key（只存本机 Keystore）。")
+        if (BrainConfigValidator.looksLikeSecretValue(seatId)) {
+            note("Muse 席位未保存：该值看起来像密钥；请只填写平台 Agent ID。")
             return
         }
         Thread {
-            if (apiKey.isNotEmpty()) components.museCredentialStore.saveApiKey(apiKey)
             val current = components.configStore.getConfig(BrainBootstrap.MUSE_BRAIN_ID)
-                ?: BrainConfig(
-                    brainId = BrainBootstrap.MUSE_BRAIN_ID,
-                    kind = BrainKind.MODEL_API,
-                    adapterId = MuseBrainAdapter.ADAPTER_ID,
-                    label = "Muse Spark",
-                    baseUrl = baseUrl,
-                    model = model,
-                    authRef = BrainBootstrap.MUSE_AUTH_REF,
-                    fallbackBrainIds = emptyList(),
-                )
+                ?: BrainBootstrap.seedConfigFor(BrainBootstrap.MUSE_BRAIN_ID)!!
             components.configStore.saveConfig(
                 current.copy(
-                    kind = BrainKind.MODEL_API,
-                    adapterId = MuseBrainAdapter.ADAPTER_ID,
-                    label = "Muse Spark",
-                    baseUrl = baseUrl,
-                    model = model,
-                    authRef = BrainBootstrap.MUSE_AUTH_REF,
+                    kind = BrainKind.PLATFORM_AGENT,
+                    adapterId = MuseSeatBrainAdapter.ADAPTER_ID,
+                    label = "Muse 席位",
+                    baseUrl = null,
+                    model = seatId,
+                    authRef = null,
                 ),
             )
             components.configStore.setCurrentBrainId(BrainBootstrap.MUSE_BRAIN_ID)
             runOnUiThread {
-                museApiKey.text.clear()
                 refreshBrainStatus()
                 refreshMuseSection()
-                note("已保存 Muse Spark 配置并选用它（模型 $model）。现在发一句话即可。")
+                note("已保存并选用 Muse 席位（Agent ID $seatId）；请求将发往当前平台频道。")
             }
         }.start()
     }
@@ -15189,18 +15167,17 @@ class MainActivity : AppCompatActivity() {
     private fun clearMuse() {
         val components = brainComponents ?: return
         Thread {
-            components.museCredentialStore.clearApiKey()
+            val config = components.configStore.getConfig(BrainBootstrap.MUSE_BRAIN_ID)
+                ?: BrainBootstrap.seedConfigFor(BrainBootstrap.MUSE_BRAIN_ID)!!
+            components.configStore.saveConfig(config.copy(model = ""))
             if (components.configStore.currentBrainId() == BrainBootstrap.MUSE_BRAIN_ID) {
                 components.configStore.setCurrentBrainId(null)
             }
             runOnUiThread {
-                museModels.text = "点“刷新模型列表”从账户读取可用模型。"
+                museModel.text.clear()
                 refreshBrainStatus()
                 refreshMuseSection()
-                note(
-                    "已清除本机的 Muse Spark API Key，大脑回到未连接状态。" +
-                        "如需彻底作废该 Key，请到 Meta 开发者后台删除它。",
-                )
+                note("已清除 Muse 席位 Agent ID；平台凭证和频道设置未更改。")
             }
         }.start()
     }
@@ -15459,57 +15436,22 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
-    /** 刷新 Muse Spark 模型列表（2026-11-12）：与 refreshDeepSeekModels 同形。 */
+    /** 检查 Muse 席位所复用的平台连接及当前频道是否可访问。 */
     private fun refreshMuseModels() {
         val components = brainComponents ?: run {
-            note("大脑还在加载，请稍候再刷新 Muse Spark 模型。")
+            note("大脑还在加载，请稍候再检查平台连接。")
             return
         }
-        val baseUrl = museBaseUrl.text.toString().trim().trimEnd('/')
-        val typedKey = museApiKey.text.toString().trim()
-        if (baseUrl.isEmpty()) {
-            note("请先填写 Muse Spark Base URL。")
-            return
-        }
-        if (!BrainConfigValidator.isAllowedBaseUrl(baseUrl)) {
-            note("Base URL 只允许 https（本地模型可用 http://127.0.0.1 或 http://localhost）。")
-            return
-        }
-        if (typedKey.isEmpty() && components.museCredentialStore.loadApiKey() == null) {
-            note("请先填写 Muse Spark API Key，再刷新模型列表。")
-            return
-        }
-        museModels.text = "正在读取 Muse Spark 模型列表…"
+        museModels.text = "正在检查当前平台频道…"
         Thread {
-            if (typedKey.isNotEmpty()) components.museCredentialStore.saveApiKey(typedKey)
-            val current = components.configStore.getConfig(BrainBootstrap.MUSE_BRAIN_ID)
-                ?: BrainConfig(
-                    brainId = BrainBootstrap.MUSE_BRAIN_ID,
-                    kind = BrainKind.MODEL_API,
-                    adapterId = MuseBrainAdapter.ADAPTER_ID,
-                    label = "Muse Spark",
-                    baseUrl = baseUrl,
-                    model = MuseBrainAdapter.SUGGESTED_MODEL,
-                    authRef = BrainBootstrap.MUSE_AUTH_REF,
-                    fallbackBrainIds = emptyList(),
-                )
-            components.configStore.saveConfig(current.copy(baseUrl = baseUrl))
-            val result = runBlocking { components.museAdapter.listModels() }
+            val result = runBlocking { components.museAdapter.validateCredentials() }
             runOnUiThread {
-                if (typedKey.isNotEmpty()) museApiKey.text.clear()
-                result.onSuccess { models ->
-                    museModels.text = if (models.isEmpty()) {
-                        "账户没有返回任何模型；可手动填写模型 ID。"
-                    } else {
-                        "可用模型：" + models.joinToString("、") { it.id }
-                    }
-                    if (models.isNotEmpty() && museModel.text.isBlank()) {
-                        museModel.setText(models.first().id)
-                    }
-                    note("已从你的 Muse Spark 账户读取 ${models.size} 个模型。选好后点“保存并选用”。")
+                result.onSuccess {
+                    museModels.text = "平台频道连接正常；保存席位 Agent ID 后即可使用。"
+                    note("Muse 席位的平台频道连接检查通过。")
                 }.onFailure { e ->
-                    museModels.text = "读取模型列表失败：${e.message}"
-                    note("读取 Muse Spark 模型列表失败：${e.message}")
+                    museModels.text = "平台频道检查失败：${e.message}"
+                    note("Muse 席位连接检查失败：${e.message}")
                 }
                 refreshMuseSection()
             }
@@ -16107,7 +16049,7 @@ class MainActivity : AppCompatActivity() {
             BrainBootstrap.CLOUDFLARE_BRAIN_ID -> if (::cfAccountId.isInitialized) cfAccountId else null
             BrainBootstrap.DEEPSEEK_BRAIN_ID -> if (::dsBaseUrl.isInitialized) dsBaseUrl else null
             BrainBootstrap.GROK_BRAIN_ID -> if (::grokBaseUrl.isInitialized) grokBaseUrl else null
-            BrainBootstrap.MUSE_BRAIN_ID -> if (::museBaseUrl.isInitialized) museBaseUrl else null
+            BrainBootstrap.MUSE_BRAIN_ID -> if (::museModel.isInitialized) museModel else null
             BrainBootstrap.CLAUDE_BRAIN_ID -> if (::claudeBaseUrl.isInitialized) claudeBaseUrl else null
             else -> null
         }
@@ -16127,7 +16069,11 @@ class MainActivity : AppCompatActivity() {
             (getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager)
                 ?.showSoftInput(target, InputMethodManager.SHOW_IMPLICIT)
         }
-        note("正在编辑 ${config.label}：可改模型、地址；Key 留空表示不换，填了才换。改完点该节的保存。")
+        note(if (config.brainId == BrainBootstrap.MUSE_BRAIN_ID) {
+            "正在编辑 Muse 席位：填写平台 Agent ID 后点保存。"
+        } else {
+            "正在编辑 ${config.label}：可改模型、地址；Key 留空表示不换，填了才换。改完点该节的保存。"
+        })
     }
 
     /** 正在编辑的通用大脑 id（null = 新增模式）。名称是 brainId 的

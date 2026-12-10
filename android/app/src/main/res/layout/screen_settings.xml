@@ -610,13 +610,12 @@
                 android:textSize="11sp" />
         </LinearLayout>
 
-        <!-- Muse Spark（2026-11-12，大脑登陆方式补全）：与 DeepSeek 节同形。
-             此前播种了但设置页没有填 Key 的入口，用户没法完成登陆。 -->
+        <!-- Muse 席位大脑：复用本机已有的平台凭证与当前频道。 -->
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="20dp"
-            android:text="Muse Spark（可配置）"
+            android:text="Muse 席位"
             android:textColor="@color/text_primary"
             android:textSize="14sp"
             android:textStyle="bold" />
@@ -625,7 +624,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="用你自己的 Meta Muse Spark API Key，只存本机 Keystore。Base URL 默认 https://api.meta.ai/v1；模型从账户 /models 列表选择。注意：Muse Spark API 是另外单独计费的付费 API，不走 Muse App 订阅的额度；不另外付费就没法用。"
+            android:text="推理经平台频道以结构化 mentions 派发给指定 Muse 席位，并等待回复。沿用平台连接中的地址、凭证和当前频道；工具由本机 BrainEngine 按现有审批策略执行。"
             android:textColor="@color/text_tertiary"
             android:textSize="10sp" />
 
@@ -634,23 +633,9 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:text="Muse Spark：未配置"
+            android:text="Muse 席位：未配置"
             android:textColor="@color/text_secondary"
             android:textSize="11sp" />
-
-        <EditText
-            android:id="@+id/museBaseUrl"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:background="@drawable/bg_input"
-            android:hint="Base URL，如 https://api.meta.ai/v1"
-            android:inputType="textUri"
-            android:paddingStart="14dp"
-            android:paddingEnd="14dp"
-            android:textColor="@color/text_primary"
-            android:textColorHint="@color/text_tertiary"
-            android:textSize="13sp" />
 
         <EditText
             android:id="@+id/museModel"
@@ -658,22 +643,8 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
             android:background="@drawable/bg_input"
-            android:hint="模型，如 muse-spark-1.3"
+            android:hint="Muse 席位 Agent ID"
             android:inputType="textNoSuggestions"
-            android:paddingStart="14dp"
-            android:paddingEnd="14dp"
-            android:textColor="@color/text_primary"
-            android:textColorHint="@color/text_tertiary"
-            android:textSize="13sp" />
-
-        <EditText
-            android:id="@+id/museApiKey"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:background="@drawable/bg_input"
-            android:hint="API Key（只显示一次）"
-            android:inputType="textPassword"
             android:paddingStart="14dp"
             android:paddingEnd="14dp"
             android:textColor="@color/text_primary"
@@ -685,7 +656,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:text="点“刷新模型列表”从账户读取可用模型。"
+            android:text="尚未执行频道连通性检查。"
             android:textColor="@color/text_tertiary"
             android:textSize="10sp" />
 
@@ -695,7 +666,7 @@
             android:layout_height="42dp"
             android:layout_marginTop="8dp"
             android:background="@drawable/bg_chip"
-            android:text="刷新模型列表"
+            android:text="检查平台连接"
             android:textAllCaps="false"
             android:textColor="@color/text_primary"
             android:textSize="11sp" />
@@ -724,7 +695,7 @@
                 android:layout_weight="1"
                 android:layout_marginStart="8dp"
                 android:background="@drawable/bg_chip"
-                android:text="清除密钥"
+                android:text="清除席位 ID"
                 android:textAllCaps="false"
                 android:textColor="@color/text_secondary"
                 android:textSize="11sp" />
