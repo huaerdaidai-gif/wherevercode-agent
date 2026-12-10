@@ -16,13 +16,6 @@ package wherevercode.agent.brain.generic
  * - DeepSeek `https://api.deepseek.com` — already the in-app DeepSeek
  *   brain's default; kept here so a user can add a second DeepSeek
  *   configuration through the generic form.
- * - Meta Muse `https://api.meta.ai/v1` — Meta's official Model API
- *   (dev.meta.ai): OpenAI-compatible `/chat/completions` + `GET
- *   `/models`, Bearer key, SSE streaming, tool calling documented.
- *   Kept here so a user can add a second Muse configuration through
- *   the generic form; the first-class Muse Spark brain is the
- *   dedicated `model-api-muse` adapter. Note: this is the Muse Spark
- *   model, not the personal Muse assistant (no public API for that).
  * - Google Gemini `https://generativelanguage.googleapis.com/v1beta/openai/`
  *   — Google's official "OpenAI compatibility" doc (ai.google.dev):
  *   `base_url` exactly this value, `/chat/completions` + streaming +
