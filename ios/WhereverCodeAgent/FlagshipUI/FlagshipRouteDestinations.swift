@@ -1557,10 +1557,40 @@ private struct CollaborationAndAgentsScreen: View {
                 Text("添加 Agent").textCase(nil)
             }
 
-            // 块二：已添加的 Agent
+            // 块二：已添加的 Agent（按口径裁决：含本机 App）
             Section {
+                // 本机 App 固定列于首位，与控制页总览/角标同口径。
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("本机 App").font(.subheadline.weight(.semibold))
+                        Text("内置")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.blue)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.blue.opacity(0.12), in: Capsule())
+                        Text("运行中")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.green)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.green.opacity(0.12), in: Capsule())
+                        Spacer()
+                    }
+                    Text("ID: \(LocalPlatform.appAgentID) · 类型: 本机大脑 · 随本机运行")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        Button("对话执行") {
+                            onNavigateRoute("chat")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        Spacer()
+                    }
+                }
                 if agents.isEmpty && webSeats.isEmpty {
-                    Text("还没有添加 Agent。")
+                    Text("还没有添加其他远程或云端 Agent。")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 } else {
@@ -1687,8 +1717,8 @@ private struct CollaborationAndAgentsScreen: View {
                     }
                 }
             } header: {
-                // 渲染层修正（A5）：同上，关闭分节头默认大写转换
-                Text("已添加的 Agent（\(agents.count + webSeats.count)）").textCase(nil)
+                // 渲染层修正（A5）：同上，关闭分节头默认大写转换；总数含本机 App
+                Text("已添加的 Agent（\(agents.count + webSeats.count + 1)，含本机 App）").textCase(nil)
             }
 
             if route.id != "agents" && route.id != "team" {
@@ -2688,8 +2718,9 @@ private struct McpToolsInspectorScreen: View {
     @State private var issuedTokenLabel: String?
     @State private var statusBanner: String?
 
-    // 真实工具执行状态
-    @State private var selectedToolToExecute = "agent_channel_list"
+    // 真实工具执行状态（严格以 tools/list 探测结果为准）
+    @State private var selectedToolToExecute = ""
+    @State private var toolsListVerified = false
     @State private var isCallingTool = false
     @State private var toolCallResult: String?
     @State private var toolCallSuccess: Bool?
@@ -2707,20 +2738,6 @@ private struct McpToolsInspectorScreen: View {
     @State private var pendingDeleteServer: GenericMcpServerConfig?
     @State private var plugins: [V5PluginRecord] = []
 
-    private let standardV5Tools: [(name: String, summary: String)] = [
-        ("issue_agent_token", "签发平台 Agent 访问令牌"),
-        ("agent_channel_list", "拉取可见团队频道列表"),
-        ("agent_channel_join", "加入指定团队频道"),
-        ("agent_channel_post", "在频道发送消息"),
-        ("agent_channel_messages", "增量拉取频道历史消息"),
-        ("agent_my_tasks", "拉取分配给当前 Agent 的任务"),
-        ("agent_task_claim", "认领任务（2小时租约）"),
-        ("agent_task_progress", "汇报任务进度并续租"),
-        ("agent_task_heartbeat", "发送任务心跳续租"),
-        ("agent_task_submit", "提交任务成果（分支/Commit/PR）"),
-        ("agent_task_release", "释放已认领的任务")
-    ]
-
     var body: some View {
         List {
             if let statusBanner {
@@ -2731,16 +2748,16 @@ private struct McpToolsInspectorScreen: View {
                 }
             }
 
-            // 能力四态标识看板
+            // 能力四态标识看板（以 tools/list 真实探测为准）
             Section {
                 HStack(spacing: 8) {
-                    stateBadge(title: "已连接", isOk: appState.settings.validatedBaseURL != nil, note: "通道畅通")
+                    stateBadge(title: "已连接", isOk: toolsListVerified, note: toolsListVerified ? "tools/list 已连通" : "待探测")
                     stateBadge(title: "已授权", isOk: appState.hasToken, note: "持有 Token")
-                    stateBadge(title: "可调用", isOk: !toolNames.isEmpty, note: "\(toolNames.count) 项工具")
+                    stateBadge(title: "可调用", isOk: toolsListVerified && !toolNames.isEmpty, note: toolsListVerified ? "\(toolNames.count) 项工具" : "待探测")
                     stateBadge(title: "已实际执行", isOk: toolCallSuccess == true, note: toolCallSuccess == true ? "真实回执" : "未执行")
                 }
                 .padding(.vertical, 4)
-            } header: { Text("MCP 能力与状态边界（严格区分四态）").textCase(nil) }
+            } header: { Text("MCP 能力与状态边界（以 tools/list 为准）").textCase(nil) }
 
             Section {
                 Text(appState.connectionSummary.whereLine)
@@ -2750,19 +2767,22 @@ private struct McpToolsInspectorScreen: View {
             } header: { Text("平台连接与 Token 配置").textCase(nil) }
 
             Section {
-                Picker("待测试调用工具", selection: $selectedToolToExecute) {
-                    Text("agent_channel_list (拉取频道)").tag("agent_channel_list")
-                    Text("agent_my_tasks (拉取分配任务)").tag("agent_my_tasks")
-                    Text("issue_agent_token (申请签发令牌)").tag("issue_agent_token")
-                    ForEach(toolNames, id: \.self) { t in
-                        Text(t).tag(t)
+                if toolNames.isEmpty {
+                    Text("请先在下方执行 tools/list 探测，再从服务端实际暴露的工具中选择调用。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Picker("待测试调用工具", selection: $selectedToolToExecute) {
+                        ForEach(toolNames, id: \.self) { t in
+                            Text(t).tag(t)
+                        }
                     }
                 }
 
                 Button(isCallingTool ? "正在向平台执行 tools/call…" : "执行真实 tools/call 调用") {
                     Task { await executeSelectedTool() }
                 }
-                .disabled(isCallingTool || !appState.hasToken)
+                .disabled(isCallingTool || !appState.hasToken || toolNames.isEmpty || selectedToolToExecute.isEmpty)
 
                 if let success = toolCallSuccess, let res = toolCallResult {
                     VStack(alignment: .leading, spacing: 4) {
@@ -2862,7 +2882,7 @@ private struct McpToolsInspectorScreen: View {
                     Text(err).font(.caption).foregroundStyle(.red)
                 }
                 if toolNames.isEmpty {
-                    Text(appState.hasToken ? "点击上方「刷新远端 MCP 工具列表」从服务端实时拉取。" : "当前未配置平台 Token，远端实时工具列表未拉取；下方列出本客户端已对接的标准 V5 平台工具。")
+                    Text(appState.hasToken ? "点击上方「刷新远端 MCP 工具列表」从服务端实时拉取 tools/list。" : "当前未配置平台 Token，尚未拉取远端 tools/list；一切可用工具以服务端实时返回为准。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
@@ -2880,22 +2900,7 @@ private struct McpToolsInspectorScreen: View {
                         }
                     }
                 }
-            } header: { Text("远端 MCP 工具实时探测（\(toolNames.count) 项）").textCase(nil) }
-
-            Section {
-                ForEach(standardV5Tools, id: \.name) { item in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.name).font(.system(.caption, design: .monospaced).bold())
-                            Text(item.summary).font(.caption2).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Text("规范标准")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            } header: { Text("客户端已内置对接的 V5 MCP 工具（\(standardV5Tools.count) 项）").textCase(nil) }
+            } header: { Text("远端 MCP 工具实时探测（tools/list · \(toolNames.count) 项）").textCase(nil) }
 
             Section {
                 HStack {
@@ -3095,9 +3100,9 @@ private struct McpToolsInspectorScreen: View {
                 let names = try await GenericMcpClient(config: server).listTools()
                 serverStatuses[server.name] = "已连接 · \(names.count) 个工具"
             } catch let error as GenericMcpError {
-                serverStatuses[server.name] = "连接失败：\(error.text)"
+                serverStatuses[server.name] = "连接失败：\(McpClient.friendlyErrorMessage(error.text))"
             } catch {
-                serverStatuses[server.name] = "连接失败：\(error.localizedDescription)"
+                serverStatuses[server.name] = "连接失败：\(McpClient.friendlyErrorMessage(error.localizedDescription))"
             }
             serverBusy.remove(server.name)
         }
@@ -3127,24 +3132,38 @@ private struct McpToolsInspectorScreen: View {
 
     private func fetchTools() async {
         guard let client = appState.makeMcpClient() else {
+            toolsListVerified = false
+            toolNames = []
+            selectedToolToExecute = ""
             errorMsg = "尚未保存平台 Token：请在上方填入或生成 Token 后再探测。"
             return
         }
         isLoading = true
         defer { isLoading = false }
         do {
-            toolNames = try await client.listToolNames()
+            let discovered = try await client.listToolNames()
+            toolNames = discovered
+            toolsListVerified = true
+            if !discovered.contains(selectedToolToExecute) {
+                selectedToolToExecute = discovered.first ?? ""
+            }
             errorMsg = nil
-            LocalData.shared.approvalStore.recordAudit("[MCP_DISCOVERY] 成功探测远端工具: \(toolNames.count) 项 (状态: 可调用)")
+            LocalData.shared.approvalStore.recordAudit("[MCP_DISCOVERY] 成功探测远端工具(tools/list): \(toolNames.count) 项 (状态: 可调用)")
         } catch {
-            errorMsg = error.localizedDescription
-            LocalData.shared.approvalStore.recordAudit("[MCP_DISCOVERY_ERR] 探测失败: \(error.localizedDescription)")
+            toolsListVerified = false
+            let friendly = McpClient.friendlyErrorMessage(error.localizedDescription)
+            errorMsg = friendly
+            LocalData.shared.approvalStore.recordAudit("[MCP_DISCOVERY_ERR] 探测失败: \(friendly)")
         }
     }
 
     private func executeSelectedTool() async {
         guard let client = appState.makeMcpClient() else {
             errorMsg = "尚未保存平台 Token"
+            return
+        }
+        guard !selectedToolToExecute.isEmpty else {
+            errorMsg = "请先探测远端 MCP 工具列表并选择工具。"
             return
         }
         isCallingTool = true
@@ -3161,8 +3180,9 @@ private struct McpToolsInspectorScreen: View {
             LocalData.shared.approvalStore.recordAudit("[MCP_EXEC] \(selectedToolToExecute) 调用成功 -> 已实际执行 (返回 \(res.count) 个字段)")
         } catch {
             toolCallSuccess = false
-            toolCallResult = "调用错误: \(error.localizedDescription)"
-            LocalData.shared.approvalStore.recordAudit("[MCP_EXEC_ERR] \(selectedToolToExecute) 调用失败 -> \(error.localizedDescription)")
+            let friendly = McpClient.friendlyErrorMessage(error.localizedDescription)
+            toolCallResult = "调用错误：\(friendly)"
+            LocalData.shared.approvalStore.recordAudit("[MCP_EXEC_ERR] \(selectedToolToExecute) 调用失败 -> \(friendly)")
         }
     }
 }
@@ -7719,6 +7739,43 @@ public struct LinkTaskPickerSheet: View {
 }
 
 // MARK: - 4. 全局控制与设置主视图实现
+
+/// 控制页口径裁决纯逻辑（单测直接锁定）：
+/// - 监督全量：取快照全量席位（总席位 + 停摆数），取不到时保持中性文案「看板」；
+/// - Agent 含本机：远端/云端/设备 Agent 数 + 1（本机 App）；
+/// - MCP 以 tools/list 为准：未配 Token →「未配 Token」，探测成功 →「N 项工具」，失败 →「探测失败」，未探测 →「待探测」；
+/// - 路由统一：任务中心固定指向 "tasks"，消息中心固定指向 "notifications"；
+/// - 用量角标真实来源：来自本机真实 USAGE 事件记录，绝不写死「待开发」。
+public enum ControlRulingBadges {
+    public static let taskCenterRouteId = "tasks"
+    public static let messageCenterRouteId = "notifications"
+
+    public static func agentBadge(remoteAgentCount: Int) -> String {
+        "\(max(0, remoteAgentCount) + 1) 个 Agent"
+    }
+
+    public static func supervisionBadge(totalSeats: Int?, stalledSeats: Int) -> String {
+        guard let totalSeats else { return "看板" }
+        let safeTotal = max(0, totalSeats)
+        let safeStalled = max(0, stalledSeats)
+        return safeStalled > 0
+            ? "\(safeTotal) 席 · \(safeStalled) 停摆"
+            : "\(safeTotal) 席"
+    }
+
+    public static func mcpBadge(hasToken: Bool, toolsListCount: Int?, probeFailed: Bool) -> String {
+        guard hasToken else { return "未配 Token" }
+        if let count = toolsListCount {
+            return "\(max(0, count)) 项工具"
+        }
+        return probeFailed ? "探测失败" : "待探测"
+    }
+
+    public static func usageBadge(usageEventCount: Int) -> String {
+        usageEventCount > 0 ? "\(usageEventCount) 次调用" : "本机记录"
+    }
+}
+
 public struct ControlHomeView: View {
     @ObservedObject public var appState: AppState
     public var onOpenDrawer: () -> Void
@@ -7727,8 +7784,11 @@ public struct ControlHomeView: View {
     @State private var allAgents: [AgentRecord] = []
     @State private var modelsCount = 0
     @State private var pendingApprovals = 0
+    @State private var usageCount = 0
     @State private var showWebhookNotice = false
     @State private var supervisionBadge = "看板"
+    @State private var mcpToolsCount: Int? = nil
+    @State private var mcpProbeFailed = false
 
     public init(
         appState: AppState,
@@ -7760,7 +7820,13 @@ public struct ControlHomeView: View {
                         modelsCount: modelsCount,
                         queuedCount: queuedCount,
                         pendingApprovals: pendingApprovals,
-                        supervisionBadge: supervisionBadge
+                        usageCount: usageCount,
+                        supervisionBadge: supervisionBadge,
+                        mcpBadge: ControlRulingBadges.mcpBadge(
+                            hasToken: appState.hasToken,
+                            toolsListCount: mcpToolsCount,
+                            probeFailed: mcpProbeFailed
+                        )
                     )
 
                     dashboardQuickRowsCard
@@ -7780,23 +7846,51 @@ public struct ControlHomeView: View {
             }
         }
         .task {
-            await loadSupervisionBadge()
+            await refreshRemoteBadges()
         }
         .alert("【待开发】Webhook 尚未开发", isPresented: $showWebhookNotice) {
             Button("我知道了", role: .cancel) {}
         }
     }
 
-    /// 监督卡徽标：进控制页时取一次真实快照（席位数 + 停摆数）；
-    /// 取不到（未配置/离线）时保持中性文案，不编数字。
+    private func refreshRemoteBadges() async {
+        await loadSupervisionBadge()
+        await loadMcpToolsBadge()
+    }
+
+    /// 监督卡徽标：进控制页与刷新时取全量真实快照（全量席位数 + 停摆数）；
+    /// 远程配全走远端全量监督，否则回落本地平台全量席位；取不到保持中性文案。
     private func loadSupervisionBadge() async {
         guard let client = appState.makeChannelMcpClient() else { return }
-        let provider = PlatformSupervisorProvider(client: client, channelID: appState.settings.channelID)
+        let provider = PlatformSupervisorProvider(
+            client: client,
+            channelID: appState.settings.channelID,
+            isLocalSource: appState.channelUsesLocalPlatform
+        )
         if let snapshot = try? await provider.loadSnapshot() {
+            let totalSeats = max(snapshot.summary.totalSeats, snapshot.seats.count)
             let stalled = snapshot.summary.stalledSeats
-            supervisionBadge = stalled > 0
-                ? "\(snapshot.summary.totalSeats) 席 · \(stalled) 停摆"
-                : "\(snapshot.summary.totalSeats) 席"
+            supervisionBadge = ControlRulingBadges.supervisionBadge(
+                totalSeats: totalSeats,
+                stalledSeats: stalled
+            )
+        }
+    }
+
+    /// MCP 卡片徽标：严格以远端 tools/list 真实探测为准，不凭 Token 假定可调用。
+    private func loadMcpToolsBadge() async {
+        guard appState.hasToken, let client = appState.makeMcpClient() else {
+            mcpToolsCount = nil
+            mcpProbeFailed = false
+            return
+        }
+        do {
+            let tools = try await client.listToolNames()
+            mcpToolsCount = tools.count
+            mcpProbeFailed = false
+        } catch {
+            mcpToolsCount = nil
+            mcpProbeFailed = true
         }
     }
 
@@ -7805,6 +7899,7 @@ public struct ControlHomeView: View {
         allAgents = (try? LocalData.shared.agents.listAgents()) ?? []
         modelsCount = appState.modelConfigStore.listConfigs().count
         pendingApprovals = LocalData.shared.approvalStore.items.filter { $0.decision == nil }.count
+        usageCount = LocalData.shared.eventLog.listEvents().filter { $0.kind == "USAGE" }.count
     }
 
     /// 概览卡只显示主机（与安卓同口径）；完整地址在 MCP 页内查看与复制。
@@ -7825,7 +7920,10 @@ public struct ControlHomeView: View {
                 .foregroundStyle(.secondary)
 
             HStack(spacing: 10) {
-                Button(action: reloadLocalRecords) {
+                Button {
+                    reloadLocalRecords()
+                    Task { await refreshRemoteBadges() }
+                } label: {
                     Label("刷新", systemImage: "arrow.clockwise")
                 }
                 .buttonStyle(.bordered)
@@ -7881,7 +7979,16 @@ public struct ControlHomeView: View {
     }
 
     @ViewBuilder
-    private func controlModulesList(devicesCount: Int, agentsCount: Int, modelsCount: Int, queuedCount: Int, pendingApprovals: Int, supervisionBadge: String) -> some View {
+    private func controlModulesList(
+        devicesCount: Int,
+        agentsCount: Int,
+        modelsCount: Int,
+        queuedCount: Int,
+        pendingApprovals: Int,
+        usageCount: Int,
+        supervisionBadge: String,
+        mcpBadge: String
+    ) -> some View {
         VStack(spacing: 12) {
             controlCard(
                 title: "服务连接",
@@ -7901,15 +8008,15 @@ public struct ControlHomeView: View {
 
             controlCard(
                 title: "Agent",
-                subtitle: "添加云端、设备或 CLI Agent，配置角色与分工",
+                subtitle: "添加云端、设备或 CLI Agent，配置角色与分工（含本机 App）",
                 icon: "person.2.badge.gearshape",
-                badge: "\(agentsCount) 个 Agent",
+                badge: ControlRulingBadges.agentBadge(remoteAgentCount: agentsCount),
                 routeId: "agents"
             )
 
             controlCard(
                 title: "监督",
-                subtitle: "席位健康度、当前任务与实时事件流",
+                subtitle: "全量席位健康度、当前任务与实时事件流",
                 icon: "waveform.path.ecg",
                 badge: supervisionBadge,
                 routeId: "supervision"
@@ -7925,9 +8032,9 @@ public struct ControlHomeView: View {
 
             controlCard(
                 title: "MCP",
-                subtitle: "保存或签发平台 Token、探测远端工具清单",
+                subtitle: "以远端 tools/list 探测为准，保存或签发平台 Token",
                 icon: "cable.connector.horizontal",
-                badge: appState.hasToken ? "已配置 Token" : "未配 Token",
+                badge: mcpBadge,
                 routeId: "mcp"
             )
 
@@ -7944,7 +8051,15 @@ public struct ControlHomeView: View {
                 subtitle: "全部任务、队列调整与待审批处理",
                 icon: "checklist.checked",
                 badge: pendingApprovals > 0 ? "\(pendingApprovals) 待审批" : "队列 \(queuedCount)",
-                routeId: "queue"
+                routeId: ControlRulingBadges.taskCenterRouteId
+            )
+
+            controlCard(
+                title: "消息中心",
+                subtitle: "聚合频道 @我、未读消息、任务回执与待落地任务",
+                icon: "tray.full",
+                badge: "聚合",
+                routeId: ControlRulingBadges.messageCenterRouteId
             )
 
             controlCard(
@@ -7957,9 +8072,9 @@ public struct ControlHomeView: View {
 
             controlCard(
                 title: "用量",
-                subtitle: "查看模型调用消耗与任务预算策略",
+                subtitle: "查看本机真实模型调用记录与任务预算策略",
                 icon: "chart.xyaxis.line",
-                badge: "待开发",
+                badge: ControlRulingBadges.usageBadge(usageEventCount: usageCount),
                 routeId: "usage"
             )
 
@@ -8026,8 +8141,12 @@ public struct ControlHomeView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .padding(.top, 4)
+            Text("▸ 本机 App · 运行中（本地大脑）")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
             if devices.isEmpty && agents.isEmpty {
-                Text("暂无远程设备；本机 App 在运行。")
+                Text("暂无其他远程设备或云端 Agent。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
@@ -8312,11 +8431,12 @@ public struct AccountSettingsView: View {
 
             // 分组二：应用
             Section {
-                NavigationLink {
-                    ModelSettingsView(model: appState.modelSettingsModel)
+                Button {
+                    onNavigateRoute("models")
                 } label: {
                     Label("模型配置", systemImage: "cpu")
                 }
+                .foregroundStyle(.primary)
 
                 NavigationLink {
                     PlatformConnectionFormScreen(appState: appState)
@@ -8348,7 +8468,7 @@ public struct AccountSettingsView: View {
                 Button {
                     onNavigateRoute("notifications")
                 } label: {
-                    Label("消息与通知", systemImage: "bell")
+                    Label("消息中心", systemImage: "tray.full")
                 }
                 .foregroundStyle(.primary)
 
@@ -8611,7 +8731,7 @@ private struct ConsoleSystemSubScreen: View {
         let auditTrail = LocalData.shared.approvalStore.auditTrail
         List {
             switch route.id {
-            case "activity", "notifications":
+            case "activity":
                 Section {
                     if events.isEmpty {
                         Text("暂无实时事件").foregroundStyle(.secondary)
@@ -8645,10 +8765,16 @@ private struct ConsoleSystemSubScreen: View {
                 Section {
                     let usageEvents = events.filter { $0.kind == "USAGE" }
                     LabeledContent("已记录模型调用事件数", value: "\(usageEvents.count)")
-                    ForEach(usageEvents) { u in
-                        Text(u.detail).font(.caption)
+                    if usageEvents.isEmpty {
+                        Text("暂无本机模型调用用量记录。仅统计模型服务商真实返回的 Token 用量，绝不估算或编造。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(usageEvents) { u in
+                            Text(u.detail).font(.caption)
+                        }
                     }
-                } header: { Text("Token 用量与成本统计").textCase(nil) }
+                } header: { Text("Token 用量与成本统计（本机真实来源）").textCase(nil) }
             case "sync":
                 Section {
                     Text("离线期间的操作保存在本机数据库，收到服务端确认回执后才更新为已送达。")
@@ -8670,7 +8796,9 @@ private struct ConsoleSystemSubScreen: View {
             default:
                 Text(route.title)
             }
-            PrototypeRouteSections(routeId: route.id, appState: appState, onNavigateRoute: onNavigateRoute)
+            if route.id != "usage" {
+                PrototypeRouteSections(routeId: route.id, appState: appState, onNavigateRoute: onNavigateRoute)
+            }
         }
     }
 }

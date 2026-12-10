@@ -155,4 +155,38 @@ final class McpClientTests: XCTestCase {
             ))
         }
     }
+
+    func testUnwrapToolResultExtractsFriendlyChineseFromNestedJsonError() {
+        let inner = #"{"code":"invalid_scope","message":"scope 只能是 all、task_handoff 或 seat_note","retryable":false}"#
+        let data = envelope(text: inner, isError: true)
+        XCTAssertThrowsError(try McpClient.unwrapToolResult(data: data)) { error in
+            let msg = (error as? McpError)?.message ?? ""
+            XCTAssertEqual(msg, "scope 只能是 all、task_handoff 或 seat_note")
+            XCTAssertFalse(msg.contains("{"))
+            XCTAssertFalse(msg.contains("retryable"))
+        }
+    }
+
+    func testHttpErrorTranslatesJsonCodeAndNeverLeaksRawBraces() {
+        let forbidden = McpClient.httpError(statusCode: 403, body: Data(#"{"error":"forbidden"}"#.utf8))
+        XCTAssertTrue(forbidden.message.contains("权限不足"), forbidden.message)
+        XCTAssertFalse(forbidden.message.contains("{"), forbidden.message)
+
+        let rateLimited = McpClient.httpError(statusCode: 429, body: Data(#"{"code":"rate_limited"}"#.utf8))
+        XCTAssertTrue(rateLimited.message.contains("请求过于频繁"), rateLimited.message)
+        XCTAssertFalse(rateLimited.message.contains("{"), rateLimited.message)
+
+        let unknownJson = McpClient.httpError(statusCode: 500, body: Data(#"{"foo":"bar"}"#.utf8))
+        XCTAssertTrue(unknownJson.message.contains("服务端返回了异常响应"), unknownJson.message)
+        XCTAssertFalse(unknownJson.message.contains("{"), unknownJson.message)
+    }
+
+    func testFriendlyErrorMessageHandlesPrefixedJsonAndPlainText() {
+        let prefixed = McpClient.friendlyErrorMessage(#"调用错误：{"error":"unauthorized"}"#)
+        XCTAssertTrue(prefixed.contains("调用错误："), prefixed)
+        XCTAssertTrue(prefixed.contains("凭证无效或已过期"), prefixed)
+        XCTAssertFalse(prefixed.contains("{"), prefixed)
+
+        XCTAssertEqual(McpClient.friendlyErrorMessage("网络已断开"), "网络已断开")
+    }
 }

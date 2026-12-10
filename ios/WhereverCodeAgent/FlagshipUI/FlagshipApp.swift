@@ -744,34 +744,72 @@ public struct FlagshipShellView: View {
     }
 
     private func navigateTo(_ routeId: String) {
-        let resolved = (routeId == "settings-root") ? "settings" : routeId
-        if resolved == "chat" || resolved == "home" {
-            selectedMenu = .chat
+        switch FlagshipRouteResolver.resolve(routeId) {
+        case .rootMenu(let menu):
+            selectedMenu = menu
             activeRoute = nil
             isSettingsOpen = false
-        } else if resolved == "projects" {
-            selectedMenu = .projects
-            activeRoute = nil
-            isSettingsOpen = false
-        } else if resolved == "channels" {
-            selectedMenu = .channels
-            activeRoute = nil
-            isSettingsOpen = false
-        } else if resolved == "console" || resolved == "control" {
-            selectedMenu = .control
-            activeRoute = nil
-            isSettingsOpen = false
-        } else if resolved == "settings" {
+        case .settings:
             isSettingsOpen = true
-        } else if resolved == "feature_center" {
+        case .featureCenter:
             isFeatureCenterOpen = true
-        } else if resolved == "tasks:pending-approvals" {
-            activeRoute = FlagshipRoutes.taskCenterRoute(showPendingApprovals: true)
-        } else if resolved.hasPrefix("taskdetail:") {
-            let taskID = String(resolved.dropFirst("taskdetail:".count))
-            activeRoute = FlagshipRoutes.taskDetailRoute(taskID: taskID)
-        } else if let target = FlagshipRoutes.route(for: resolved) {
+        case .destination(let target):
             activeRoute = target
+        case .unmatched:
+            break
+        }
+    }
+}
+
+/// 统一路由解析器（单一口径）：保证对话、项目、频道、控制（含 dashboard）、
+/// 任务中心待审批、任务详情、消息中心等入口在全 App 路由一致，避免重复压栈。
+public enum FlagshipRouteTarget: Equatable, Sendable {
+    case rootMenu(FlagshipDrawerMenu)
+    case settings
+    case featureCenter
+    case destination(FlagshipRoute)
+    case unmatched
+}
+
+public enum FlagshipRouteResolver {
+    public static func resolve(_ routeId: String) -> FlagshipRouteTarget {
+        let trimmed = routeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved = (trimmed == "settings-root") ? "settings" : trimmed
+        switch resolved {
+        case "chat", "home":
+            return .rootMenu(.chat)
+        case "projects":
+            return .rootMenu(.projects)
+        case "channels":
+            return .rootMenu(.channels)
+        case "console", "control", "dashboard":
+            return .rootMenu(.control)
+        case "settings":
+            return .settings
+        case "feature_center":
+            return .featureCenter
+        case "tasks:pending-approvals":
+            if let route = FlagshipRoutes.taskCenterRoute(showPendingApprovals: true) {
+                return .destination(route)
+            }
+            return .unmatched
+        case "message_center":
+            if let route = FlagshipRoutes.route(for: "notifications") {
+                return .destination(route)
+            }
+            return .unmatched
+        default:
+            if resolved.hasPrefix("taskdetail:") {
+                let taskID = String(resolved.dropFirst("taskdetail:".count))
+                if let route = FlagshipRoutes.taskDetailRoute(taskID: taskID) {
+                    return .destination(route)
+                }
+                return .unmatched
+            }
+            if let target = FlagshipRoutes.route(for: resolved) {
+                return .destination(target)
+            }
+            return .unmatched
         }
     }
 }

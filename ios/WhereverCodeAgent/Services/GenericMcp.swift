@@ -175,11 +175,13 @@ public struct GenericMcpClient {
         }
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            throw GenericMcpError.message("服务器返回 HTTP \(http.statusCode)\(text.isEmpty ? "" : "：\(String(text.prefix(200)))")")
+            let friendly = text.isEmpty ? "" : "：\(String(McpClient.friendlyErrorMessage(text).prefix(200)))"
+            throw GenericMcpError.message("服务器返回 HTTP \(http.statusCode)\(friendly)")
         }
         let json = try Self.decodeEnvelope(data)
         if let error = json["error"] as? [String: Any] {
-            throw GenericMcpError.message(String((error["message"] as? String ?? "服务器返回错误").prefix(300)))
+            let rawMsg = error["message"] as? String ?? "服务器返回错误"
+            throw GenericMcpError.message(String(McpClient.friendlyErrorMessage(rawMsg).prefix(300)))
         }
         return (json["result"] as? [String: Any]) ?? json
     }

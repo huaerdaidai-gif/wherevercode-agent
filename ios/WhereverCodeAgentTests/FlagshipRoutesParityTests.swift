@@ -160,6 +160,53 @@ final class FlagshipRoutesParityTests: XCTestCase {
         XCTAssertEqual(summary.pendingApprovalCount, 2)
     }
 
+    func testControlRulingBadgesParity() {
+        // 1. Agent 含本机 App
+        XCTAssertEqual(ControlRulingBadges.agentBadge(remoteAgentCount: 0), "1 个 Agent")
+        XCTAssertEqual(ControlRulingBadges.agentBadge(remoteAgentCount: 2), "3 个 Agent")
+
+        // 2. 监督全量
+        XCTAssertEqual(ControlRulingBadges.supervisionBadge(totalSeats: nil, stalledSeats: 0), "看板")
+        XCTAssertEqual(ControlRulingBadges.supervisionBadge(totalSeats: 5, stalledSeats: 0), "5 席")
+        XCTAssertEqual(ControlRulingBadges.supervisionBadge(totalSeats: 5, stalledSeats: 2), "5 席 · 2 停摆")
+
+        // 3. MCP 以 tools/list 为准
+        XCTAssertEqual(ControlRulingBadges.mcpBadge(hasToken: false, toolsListCount: nil, probeFailed: false), "未配 Token")
+        XCTAssertEqual(ControlRulingBadges.mcpBadge(hasToken: true, toolsListCount: nil, probeFailed: false), "待探测")
+        XCTAssertEqual(ControlRulingBadges.mcpBadge(hasToken: true, toolsListCount: nil, probeFailed: true), "探测失败")
+        XCTAssertEqual(ControlRulingBadges.mcpBadge(hasToken: true, toolsListCount: 12, probeFailed: false), "12 项工具")
+
+        // 4. 用量角标真实来源（绝不写死「待开发」）
+        XCTAssertEqual(ControlRulingBadges.usageBadge(usageEventCount: 0), "本机记录")
+        XCTAssertNotEqual(ControlRulingBadges.usageBadge(usageEventCount: 0), "待开发")
+        XCTAssertEqual(ControlRulingBadges.usageBadge(usageEventCount: 7), "7 次调用")
+
+        // 5. 路由统一
+        XCTAssertEqual(ControlRulingBadges.taskCenterRouteId, "tasks")
+        XCTAssertEqual(ControlRulingBadges.messageCenterRouteId, "notifications")
+    }
+
+    func testFlagshipRouteResolverUnifiesRootAndSubRoutes() {
+        XCTAssertEqual(FlagshipRouteResolver.resolve("dashboard"), .rootMenu(.control))
+        XCTAssertEqual(FlagshipRouteResolver.resolve("control"), .rootMenu(.control))
+        XCTAssertEqual(FlagshipRouteResolver.resolve("console"), .rootMenu(.control))
+        XCTAssertEqual(FlagshipRouteResolver.resolve("channels"), .rootMenu(.channels))
+        XCTAssertEqual(FlagshipRouteResolver.resolve("settings-root"), .settings)
+
+        if case .destination(let msgRoute) = FlagshipRouteResolver.resolve("message_center") {
+            XCTAssertEqual(msgRoute.id, "notifications")
+        } else {
+            XCTFail("message_center 应统一解析到 notifications 消息中心路由")
+        }
+
+        if case .destination(let pendingRoute) = FlagshipRouteResolver.resolve("tasks:pending-approvals") {
+            XCTAssertEqual(pendingRoute.id, "tasks")
+            XCTAssertTrue(pendingRoute.showPendingApprovals)
+        } else {
+            XCTFail("tasks:pending-approvals 应解析到任务中心待审批视图")
+        }
+    }
+
     #if canImport(UIKit)
     @MainActor
     func testAll70FlagshipRoutesRenderInSimulatorHostingController() {

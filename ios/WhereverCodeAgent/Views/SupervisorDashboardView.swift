@@ -186,7 +186,7 @@ public final class SupervisorDashboardViewModel: ObservableObject {
                 let waitNs = recordRateLimitBackoff(retryAfterSeconds: rateLimit.retryAfterSeconds)
                 scheduleRateLimitSilentRetry(waitNs: waitNs)
             } else {
-                errorText = (error as? McpError)?.message ?? error.localizedDescription
+                errorText = McpClient.friendlyErrorMessage((error as? McpError)?.message ?? error.localizedDescription)
                 snapshot = nil
                 sourceMode = .platform
             }
@@ -516,7 +516,7 @@ public final class SupervisorDashboardViewModel: ObservableObject {
                         let waitNs = self.recordRateLimitBackoff(retryAfterSeconds: rateLimit.retryAfterSeconds)
                         self.scheduleRateLimitSilentRetry(waitNs: waitNs)
                     } else {
-                        self.errorText = (error as? McpError)?.message ?? error.localizedDescription
+                        self.errorText = McpClient.friendlyErrorMessage((error as? McpError)?.message ?? error.localizedDescription)
                         self.snapshot = nil
                         self.sourceMode = .platform
                     }
@@ -1625,7 +1625,7 @@ private struct SupervisorDecisionSectionView: View {
             )
             onDecided(result)
         } catch {
-            errorText = (error as? McpError)?.message ?? error.localizedDescription
+            errorText = McpClient.friendlyErrorMessage((error as? McpError)?.message ?? error.localizedDescription)
         }
         submitting = false
     }
@@ -1766,8 +1766,9 @@ public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecke
     ) throws -> SupervisorTaskActionResult {
         let ok = SupervisorJson.bool(result, key: "ok") ?? false
         guard ok else {
-            let err = SupervisorJson.string(result, keys: ["error", "message", "detail"])
+            let rawErr = SupervisorJson.string(result, keys: ["error", "message", "detail"])
                 ?? "平台未确认 \(action.toolName) 执行成功"
+            let err = McpClient.friendlyErrorMessage(rawErr)
             throw NSError(domain: "Supervisor", code: -15, userInfo: [NSLocalizedDescriptionKey: err])
         }
         let taskDict = result["task"] as? [String: Any]

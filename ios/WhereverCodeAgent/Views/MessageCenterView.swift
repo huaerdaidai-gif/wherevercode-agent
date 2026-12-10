@@ -223,7 +223,8 @@ struct MessageCenterView: View {
     private func entryRow(_ entry: MessageCenterEntry, subtitle: String) -> some View {
         Button {
             appState.selectChannel(entry.channelId)
-            onNavigateRoute("channel")
+            appState.requestOpenChannel(entry.channelId)
+            onNavigateRoute("channels")
         } label: {
             VStack(alignment: .leading, spacing: 4) {
                 Text(subtitle)
@@ -256,7 +257,10 @@ struct MessageCenterView: View {
             // 本机身份别名（@我 的判定集合）：我 / 本机 App / 协调者，加
             // 注册表里启用的本机 Agent（@ 到自己的 Agent 也算 @我，与
             // 频道 @ 寻址口径同族）。读注册表失败不阻断（别名兜底够用）。
-            var selfNames = ["我", "本机 App", "协调者"]
+            var selfNames = ["我", "本机 App", "协调者", LocalPlatform.appAgentID]
+            if !appState.channelSenderID.isEmpty {
+                selfNames.append(appState.channelSenderID)
+            }
             for agent in (try? LocalData.shared.agents.listAgents()) ?? [] where agent.enabled {
                 selfNames.append(agent.agentId)
                 selfNames.append(agent.displayName)
@@ -278,7 +282,15 @@ struct MessageCenterView: View {
             let listError = await MainActor.run { appState.channelListError }
             await MainActor.run { loadingChannels = false }
             if let listError {
-                await MainActor.run { errorMessage = "消息中心刷新失败：\(listError)" }
+                let pending = Self.loadPendingTasks()
+                await MainActor.run {
+                    errorMessage = "消息中心刷新失败：\(McpClient.friendlyErrorMessage(listError))"
+                    if snapshot == nil {
+                        snapshot = MessageCenterSnapshot(pendingTasks: pending)
+                    } else {
+                        snapshot?.pendingTasks = pending
+                    }
+                }
                 return
             }
             let sources = channels.filter { !$0.isArchived }.map {
@@ -295,9 +307,13 @@ struct MessageCenterView: View {
             loaded.pendingTasks = Self.loadPendingTasks()
             await MainActor.run { snapshot = loaded }
         } catch {
+            let pending = Self.loadPendingTasks()
             await MainActor.run {
                 loadingChannels = false
-                errorMessage = "消息中心刷新失败：\(error.localizedDescription)"
+                errorMessage = "消息中心刷新失败：\(McpClient.friendlyErrorMessage(error.localizedDescription))"
+                if snapshot == nil {
+                    snapshot = MessageCenterSnapshot(pendingTasks: pending)
+                }
             }
         }
     }

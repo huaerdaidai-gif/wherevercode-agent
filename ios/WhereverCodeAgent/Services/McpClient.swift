@@ -302,12 +302,14 @@ public struct McpClient {
     public static func unwrapToolResult(data: Data) throws -> [String: Any] {
         let json = try decodeJSON(data)
         if let error = json["error"] as? [String: Any] {
-            let detail = (error["message"] as? String ?? "平台调用失败")
+            let rawDetail = (error["message"] as? String ?? "平台调用失败")
+            let detail = friendlyErrorMessage(rawDetail)
             throw McpError.serverError(String(detail.prefix(300)))
         }
         let result = (json["result"] as? [String: Any]) ?? json
         if result["isError"] as? Bool == true {
-            let detail = firstContentText(result) ?? "平台调用失败"
+            let rawDetail = firstContentText(result) ?? "平台调用失败"
+            let detail = friendlyErrorMessage(rawDetail)
             throw McpError.serverError(String(detail.prefix(300)))
         }
         if let structured = result["structuredContent"] as? [String: Any] {
@@ -353,28 +355,99 @@ public struct McpClient {
         return .transport(message)
     }
 
+    /// 将可能包含原始 JSON 报文的错误文本转为友好中文提示；
+    /// 非 JSON 文本原样返回（保证既有纯文本错误文案不受影响）。
+    public static func friendlyErrorMessage(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "请求失败，请稍后重试。" }
+        if let extracted = humanErrorText(fromBody: trimmed) {
+            return extracted
+        }
+        // 处理带中文前缀后跟原始 JSON 的情况（如 "调用失败：{\"code\":...}"）
+        if let braceIndex = trimmed.firstIndex(of: "{") {
+            let prefix = trimmed[..<braceIndex].trimmingCharacters(in: .whitespacesAndNewlines)
+            let jsonPart = String(trimmed[braceIndex...])
+            if let extracted = humanErrorText(fromBody: jsonPart) {
+                return prefix.isEmpty ? extracted : "\(prefix)\(extracted)"
+            }
+        }
+        return trimmed
+    }
+
     /// Extract the human sentence from a platform error body, when
     /// the body is a JSON envelope. Returns nil for plain-text
     /// bodies (the caller then shows the text itself, truncated).
     public static func humanErrorText(fromBody text: String) -> String? {
-        guard let data = text.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data),
-              let dict = json as? [String: Any] else {
+        humanErrorText(fromBody: text, depth: 0)
+    }
+
+    private static func humanErrorText(fromBody text: String, depth: Int) -> String? {
+        guard depth < 4 else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("{") || trimmed.hasPrefix("["),
+              let data = trimmed.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) else {
             return nil
+        }
+        guard let dict = json as? [String: Any] else {
+            return "服务端返回了异常响应，请稍后重试。"
         }
         if let error = dict["error"] as? [String: Any],
            let message = error["message"] as? String, !message.isEmpty {
-            return String(message.prefix(200))
+            let nested = humanErrorText(fromBody: message, depth: depth + 1) ?? formatKnownErrorPhrase(message)
+            return String(nested.prefix(200))
         }
         if let result = dict["result"] as? [String: Any],
            let content = result["content"] as? [[String: Any]] {
             for item in content where item["type"] as? String == "text" {
                 if let value = item["text"] as? String, !value.isEmpty {
-                    return String(value.prefix(200))
+                    let nested = humanErrorText(fromBody: value, depth: depth + 1) ?? formatKnownErrorPhrase(value)
+                    return String(nested.prefix(200))
                 }
             }
         }
-        return nil
+        for key in ["message", "detail", "error_description", "reason"] {
+            if let value = dict[key] as? String, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let nested = humanErrorText(fromBody: value, depth: depth + 1) ?? formatKnownErrorPhrase(value)
+                return String(nested.prefix(200))
+            }
+        }
+        if let errorStr = dict["error"] as? String, !errorStr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let nested = humanErrorText(fromBody: errorStr, depth: depth + 1) ?? formatKnownErrorPhrase(errorStr)
+            return String(nested.prefix(200))
+        }
+        if let codeStr = dict["code"] as? String, !codeStr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return String(formatKnownErrorPhrase(codeStr).prefix(200))
+        }
+        return "服务端返回了异常响应，请稍后重试。"
+    }
+
+    private static func formatKnownErrorPhrase(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        let friendlyPrefix: String?
+        switch lower {
+        case "unauthorized", "invalid token", "invalid_token", "token_expired", "expired_token":
+            friendlyPrefix = "凭证无效或已过期"
+        case "forbidden", "access_denied", "permission_denied", "insufficient_scope":
+            friendlyPrefix = "权限不足，无法执行该操作"
+        case "not_found", "not found", "task_not_found", "channel_not_found":
+            friendlyPrefix = "目标资源不存在"
+        case "rate_limited", "too_many_requests", "rate limit exceeded":
+            friendlyPrefix = "请求过于频繁，请稍后再试"
+        case "invalid_params", "invalid_request", "bad_request":
+            friendlyPrefix = "请求参数无效"
+        case "internal_error", "internal server error":
+            friendlyPrefix = "服务端内部错误，请稍后重试"
+        case "timeout", "request_timeout", "gateway_timeout":
+            friendlyPrefix = "请求超时，请检查网络后重试"
+        default:
+            friendlyPrefix = nil
+        }
+        if let friendlyPrefix {
+            return "\(friendlyPrefix)（\(trimmed)）"
+        }
+        return trimmed
     }
 
     // MARK: - Private helpers
