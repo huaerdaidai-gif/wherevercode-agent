@@ -3,6 +3,7 @@ package wherevercode.agent.ui.supervisor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,16 +45,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalLifecycleOwner
 
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 
@@ -121,6 +128,25 @@ interface SupervisorDataProvider {
 
     suspend fun nudge(seat: SupervisorSeat) {
         throw UnsupportedOperationException("当前数据源不支持催办")
+    }
+
+    /** 会话直播快照（轮询刷新，非推送）；默认不支持，界面如实展示错误。 */
+    suspend fun loadSessionLive(agentId: String, afterSeq: Long? = null): SessionLiveSnapshot {
+        throw UnsupportedOperationException("当前数据源不支持会话直播")
+    }
+
+    /** 下发会话输入（指令 / 点按 / 按键）；默认不支持，界面如实展示错误。 */
+    suspend fun sendSessionInput(
+        agentId: String,
+        kind: SessionLiveInputKind,
+        text: String? = null,
+        x: Double? = null,
+        y: Double? = null,
+        key: String? = null,
+        sessionId: String? = null,
+        idempotencyKey: String? = null,
+    ): SessionLiveInputResult {
+        throw UnsupportedOperationException("当前数据源不支持会话输入下发")
     }
 
     /**
@@ -951,6 +977,8 @@ fun SupervisorSeatDetailScreen(
 
         SupervisorSeatCard(seat = seat, now = now)
 
+        SessionLiveSection(seat = seat, provider = provider)
+
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("运行数据", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextSecondary)
@@ -1341,6 +1369,255 @@ fun SupervisorSeatDetailScreen(
                     dismissButton = {
                         TextButton(onClick = { activeDialog = null }) { Text("返回") }
                     },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 会话直播区块：席位详情可见时每约 3 秒轮询快照（轮询刷新，不是推送直播），
+ * 离开详情或切后台即停止。无会话帧时如实展示任务动态并标注来源；
+ * 可下发指令文本，也可在画面区点按发送归一化坐标 tap。
+ */
+@Composable
+private fun SessionLiveSection(seat: SupervisorSeat, provider: SupervisorDataProvider) {
+    var snapshot by remember(seat.id) { mutableStateOf<SessionLiveSnapshot?>(null) }
+    var frames by remember(seat.id) { mutableStateOf<List<SessionLiveFrame>>(emptyList()) }
+    var errorText by remember(seat.id) { mutableStateOf<String?>(null) }
+    var instruction by remember(seat.id) { mutableStateOf("") }
+    var sending by remember(seat.id) { mutableStateOf(false) }
+    var feedback by remember(seat.id) { mutableStateOf<String?>(null) }
+    var feedbackIsError by remember(seat.id) { mutableStateOf(false) }
+    var lastTapText by remember(seat.id) { mutableStateOf<String?>(null) }
+    var tapAreaSize by remember(seat.id) { mutableStateOf(IntSize.Zero) }
+    val scope = rememberCoroutineScope()
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var visible by remember(seat.id) { mutableStateOf(true) }
+    DisposableEffect(lifecycleOwner, seat.id) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> visible = true
+                Lifecycle.Event.ON_STOP -> visible = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        visible = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(seat.id, visible) {
+        if (!visible) return@LaunchedEffect
+        var afterSeq: Long? = snapshot?.nextAfterSeq
+        var knownSessionId: String? = snapshot?.session?.sessionId
+        while (true) {
+            try {
+                val fresh = provider.loadSessionLive(seat.id, afterSeq)
+                val freshSessionId = fresh.session?.sessionId
+                frames = if (knownSessionId != null && freshSessionId != knownSessionId) {
+                    fresh.frames
+                } else {
+                    mergeSessionLiveFrames(frames, fresh.frames)
+                }
+                knownSessionId = freshSessionId
+                snapshot = fresh
+                afterSeq = fresh.nextAfterSeq ?: afterSeq
+                errorText = null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                errorText = e.message ?: "会话直播快照读取失败"
+            }
+            delay(3_000)
+        }
+    }
+
+    fun sendInput(
+        kind: SessionLiveInputKind,
+        text: String? = null,
+        x: Double? = null,
+        y: Double? = null,
+        onSuccess: () -> Unit = {},
+    ) {
+        sending = true
+        scope.launch {
+            try {
+                val result = provider.sendSessionInput(
+                    agentId = seat.id,
+                    kind = kind,
+                    text = text,
+                    x = x,
+                    y = y,
+                    sessionId = snapshot?.session?.sessionId,
+                    idempotencyKey = UUID.randomUUID().toString(),
+                )
+                val idSuffix = result.inputId?.let { "（$it）" } ?: ""
+                feedback = "已下发 ${kind.wireName}：${result.status ?: "已受理"}$idSuffix"
+                feedbackIsError = false
+                onSuccess()
+            } catch (e: Exception) {
+                feedback = e.message ?: "会话输入下发失败"
+                feedbackIsError = true
+            } finally {
+                sending = false
+            }
+        }
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("会话直播", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextSecondary)
+            Text(
+                "轮询刷新：可见时每约 3 秒拉取一次快照，不是推送直播。",
+                fontSize = 11.sp,
+                color = TextSecondary,
+            )
+            errorText?.let {
+                Text(it, fontSize = 12.sp, color = Color(0xFFD93025))
+            }
+            val session = snapshot?.session
+            if (session != null) {
+                Text(
+                    "会话：${session.title ?: session.sessionId} · ${session.state ?: "状态未知"}",
+                    fontSize = 13.sp,
+                )
+                session.lastFrameAt?.let {
+                    Text("最后帧：$it", fontSize = 11.sp, color = TextSecondary)
+                }
+            } else {
+                Text(
+                    if (snapshot == null) "正在读取会话快照…" else "暂无会话",
+                    fontSize = 12.sp,
+                    color = TextSecondary,
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(160.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFFF5F5F4))
+                    .border(1.dp, ChipBorder, RoundedCornerShape(8.dp))
+                    .onSizeChanged { tapAreaSize = it }
+                    .pointerInput(seat.id, session?.sessionId) {
+                        detectTapGestures { offset ->
+                            val normalized = normalizeSessionLiveTap(
+                                offset.x,
+                                offset.y,
+                                tapAreaSize.width,
+                                tapAreaSize.height,
+                            )
+                            if (normalized == null) {
+                                feedback = "画面区尺寸未知，无法换算点按坐标"
+                                feedbackIsError = true
+                            } else {
+                                val (tapX, tapY) = normalized
+                                lastTapText = "点按坐标 x=${"%.3f".format(tapX)}，y=${"%.3f".format(tapY)}"
+                                sendInput(SessionLiveInputKind.TAP, x = tapX, y = tapY)
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("画面区（点按发送 tap）", fontSize = 12.sp, color = TextSecondary)
+                    lastTapText?.let {
+                        Text(it, fontSize = 12.sp, color = TextSecondary)
+                    }
+                }
+            }
+
+            if (frames.isNotEmpty()) {
+                Text(
+                    "会话帧（最近 ${minOf(frames.size, 20)} 条）",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextSecondary,
+                )
+                frames.takeLast(20).forEach { frame ->
+                    Column {
+                        val meta = listOfNotNull(frame.kind, frame.source, frame.at)
+                            .joinToString(" · ")
+                        if (meta.isNotBlank()) {
+                            Text("#${frame.seq} $meta", fontSize = 11.sp, color = TextSecondary)
+                        } else {
+                            Text("#${frame.seq}", fontSize = 11.sp, color = TextSecondary)
+                        }
+                        Text(frame.text.ifBlank { "（空帧）" }, fontSize = 13.sp)
+                    }
+                }
+            } else {
+                val activity = snapshot?.activity.orEmpty()
+                if (activity.isNotEmpty()) {
+                    Text(
+                        "无会话帧，以下为任务动态（来源：任务动态）",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextSecondary,
+                    )
+                    activity.takeLast(20).forEach { item ->
+                        Column {
+                            val meta = listOfNotNull(item.title, item.kind, item.at)
+                                .joinToString(" · ")
+                            if (meta.isNotBlank()) {
+                                Text(meta, fontSize = 11.sp, color = TextSecondary)
+                            }
+                            Text(item.text.ifBlank { "（无文本）" }, fontSize = 13.sp)
+                        }
+                    }
+                } else if (snapshot != null) {
+                    Text("暂无会话帧与任务动态", fontSize = 12.sp, color = TextSecondary)
+                }
+            }
+
+            val recentInputs = snapshot?.inputs.orEmpty().takeLast(5)
+            if (recentInputs.isNotEmpty()) {
+                Text(
+                    "最近输入",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextSecondary,
+                )
+                recentInputs.forEach { input ->
+                    val created = input.createdAt?.let { " · $it" } ?: ""
+                    Text(
+                        "${input.kind ?: "输入"} · ${input.status ?: "状态未知"}$created",
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = instruction,
+                    onValueChange = { instruction = it },
+                    label = { Text("指令") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                Button(
+                    onClick = {
+                        sendInput(
+                            SessionLiveInputKind.INSTRUCTION,
+                            text = instruction,
+                            onSuccess = { instruction = "" },
+                        )
+                    },
+                    enabled = instruction.isNotBlank() && !sending,
+                ) { Text(if (sending) "发送中…" else "发送") }
+            }
+            feedback?.let {
+                Text(
+                    it,
+                    fontSize = 12.sp,
+                    color = if (feedbackIsError) Color(0xFFD93025) else Color(0xFF1E8E3E),
                 )
             }
         }
