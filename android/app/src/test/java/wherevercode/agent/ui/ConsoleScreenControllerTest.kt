@@ -107,6 +107,16 @@ class ConsoleScreenControllerTest {
         return out
     }
 
+    private fun findTextView(view: View, expected: String): TextView? {
+        if (view is TextView && view.text.toString() == expected) return view
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                findTextView(view.getChildAt(i), expected)?.let { return it }
+            }
+        }
+        return null
+    }
+
     private fun assertContains(texts: List<String>, needle: String) {
         assertTrue("expected text containing <$needle> in $texts", texts.any { it.contains(needle) })
     }
@@ -180,6 +190,28 @@ class ConsoleScreenControllerTest {
         assertContains(texts, "总览")
         assertNotContains(texts, "执行日志")
         assertNotContains(texts, "审批历史")
+    }
+
+    @Test
+    fun `events card opens event details and returns to control menu`() {
+        val c = controller()
+        c.setLevel(3)
+        c.render(snapshot())
+
+        val eventTitle = findTextView(c.root, "事件")
+        assertTrue("事件入口应显示", eventTitle != null)
+        val eventCard = eventTitle!!.parent.parent as View
+        eventCard.performClick()
+
+        val eventTexts = allTexts(c.root)
+        assertContains(eventTexts, "返回控制")
+        assertContains(eventTexts, "全局运行事件流")
+        assertContains(eventTexts, "回复已完成")
+
+        findTextView(c.root, "返回控制")!!.performClick()
+        val controlTexts = allTexts(c.root)
+        assertContains(controlTexts, "服务连接")
+        assertNotContains(controlTexts, "全局运行事件流")
     }
 
     @Test

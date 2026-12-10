@@ -78,6 +78,56 @@ private object InfoScreenChrome {
         return row
     }
 
+    /** 长统计值单独换行，避免窄屏上右侧内容挤压或覆盖标签。 */
+    fun multilineLabeledRow(context: Context, label: String, value: String): View {
+        // ScrollView 下的 wrap-content 子视图可能拿到不受限的宽度；为窄屏内容区
+        // 和卡片留出更充足的边距，避免长统计值仍被测成一行。
+        val valueMaxWidth = (context.resources.displayMetrics.widthPixels - dp(context, 120))
+            .coerceAtLeast(dp(context, 180))
+        val valueView = UiKit.text(context, value, 12f, R.color.text_secondary).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+            maxWidth = valueMaxWidth
+            setPadding(0, dp(context, 2), 0, 0)
+            isSingleLine = false
+            setHorizontallyScrolling(false)
+        }
+        val segments = value.split(" · ")
+        val limitSegmentsPerLine = valueMaxWidth <= dp(context, 260)
+        var lineWidth = 0f
+        var segmentsOnLine = 0
+        valueView.text = buildString {
+            segments.forEachIndexed { index, segment ->
+                val separator = if (index == 0) "" else " · "
+                val segmentWidth = valueView.paint.measureText(separator + segment)
+                val exceedsWidth = lineWidth + segmentWidth > valueMaxWidth
+                val exceedsNarrowLineLimit = limitSegmentsPerLine && segmentsOnLine >= 2
+                if (index > 0 && (exceedsWidth || exceedsNarrowLineLimit)) {
+                    append("\n· ")
+                    append(segment)
+                    lineWidth = valueView.paint.measureText("· $segment")
+                    segmentsOnLine = 1
+                } else {
+                    append(separator)
+                    append(segment)
+                    lineWidth += segmentWidth
+                    segmentsOnLine += 1
+                }
+            }
+        }
+        return UiKit.vertical(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+            setPadding(0, dp(context, 6), 0, dp(context, 6))
+            addView(UiKit.text(context, label, 13f, R.color.text_primary))
+            addView(valueView)
+        }
+    }
+
     fun bodyText(context: Context, text: String): TextView =
         UiKit.text(context, text, 12f, R.color.text_secondary).apply {
             setPadding(0, dp(context, 4), 0, dp(context, 4))
@@ -238,7 +288,7 @@ class UsageScreenController(
             if (!data.available) {
                 taskCard.addView(InfoScreenChrome.bodyText(context, "暂无数据。"))
             } else {
-                taskCard.addView(InfoScreenChrome.labeledRow(context, "任务计数", data.taskCountsLine))
+                taskCard.addView(InfoScreenChrome.multilineLabeledRow(context, "任务计数", data.taskCountsLine))
                 taskCard.addView(
                     InfoScreenChrome.labeledRow(context, "已记录运行事件", "${data.totalEvents} 条"),
                 )

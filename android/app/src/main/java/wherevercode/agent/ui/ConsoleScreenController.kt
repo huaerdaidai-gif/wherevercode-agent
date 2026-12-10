@@ -105,6 +105,7 @@ class ConsoleScreenController(
     private var snapshot: Snapshot? = null
     private var loading = false
     private var loadError = false
+    private var showingLogs = false
 
     /**
      * 页头状态 chip（照片批 E，与 iOS 控制页页头同款）：圆点 + 文案，
@@ -194,6 +195,12 @@ class ConsoleScreenController(
 
     /** 滚动到指定模块（抽屉深链：待审批 → 审批模块；运行日志 → 日志模块）。 */
     fun scrollToSection(section: ConsoleSection) {
+        if (section == ConsoleSection.LOGS) {
+            showingLogs = true
+            renderModules()
+            root.post { root.scrollTo(0, 0) }
+            return
+        }
         val target = moduleHeaders[section.module] ?: return
         root.post { root.scrollTo(0, target.top) }
     }
@@ -238,6 +245,11 @@ class ConsoleScreenController(
         modulesContainer.removeAllViews()
         moduleHeaders.clear()
 
+        if (showingLogs) {
+            renderLogsPage(current)
+            return
+        }
+
         // V5 控制页对齐 iOS 控制页结构：控制模块入口列表（常驻）；
         // 服务连接已降为列表内标准卡，运行概览数字并入监督看板汇总。
         modulesContainer.addView(buildControlModulesList(current))
@@ -274,6 +286,31 @@ class ConsoleScreenController(
                 )
             }
             modulesContainer.addView(row)
+        }
+    }
+
+    private fun renderLogsPage(current: Snapshot?) {
+        val header = UiKit.horizontal(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(8))
+        }
+        header.addView(
+            UiKit.text(context, "返回控制", 13f, R.color.accent, bold = true).apply {
+                setPadding(dp(8), dp(8), dp(12), dp(8))
+                setOnClickListener {
+                    showingLogs = false
+                    renderModules()
+                    root.post { root.scrollTo(0, 0) }
+                }
+            },
+        )
+        header.addView(UiKit.text(context, "事件", 18f, R.color.text_primary, bold = true))
+        modulesContainer.addView(header)
+
+        when {
+            current != null -> renderLogs(modulesContainer, current)
+            loading -> modulesContainer.addView(note("大脑加载中，控制台暂不可读。"))
+            loadError -> modulesContainer.addView(note("读取持久任务库失败；详见运行事件/日志。"))
         }
     }
 
