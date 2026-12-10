@@ -171,6 +171,18 @@ class SessionLiveTest {
         assertEquals("new", merged.last().text)
     }
 
+    @Test
+    fun `parseSnapshot accepts string seq values`() {
+        val snapshot = SessionLiveJson.parseSnapshot(
+            JSONObject(
+                """{"agent_id":"seat-a","session":null,"""
+                    + """"frames":[{"seq":"7","text":"hi"}],"next_after_seq":"7"}""",
+            ),
+        )
+        assertEquals(listOf(7L), snapshot.frames.map { it.seq })
+        assertEquals(7L, snapshot.nextAfterSeq)
+    }
+
     private fun assertIllegalArgument(block: () -> Unit) {
         try {
             block()
