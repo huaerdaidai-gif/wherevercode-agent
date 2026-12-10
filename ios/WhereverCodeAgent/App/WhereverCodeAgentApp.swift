@@ -494,7 +494,12 @@ public final class AppState: ObservableObject {
                 try await client.callTool(name: toolName, arguments: arguments)
             })
         }
-        return await issuer.issueToken(agentId: agentId, name: name)
+        // 新建席位（2026-12-11）：带 display_name 签发，目标不存在时
+        // 服务端同一步建号（显示名先用 agent_id），已存在时不改名、
+        // 不再报 Agent 不存在。与安卓签发页同口径。
+        return await issuer.issueToken(
+            agentId: agentId, name: name,
+            displayName: agentId.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     /// 兼容旧签名：默认仅签发不覆盖本 App 自身身份；仅当显式传入
