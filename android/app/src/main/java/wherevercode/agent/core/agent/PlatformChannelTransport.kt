@@ -945,6 +945,24 @@ class PlatformChannelMcpTransport(
      */
     fun callTool(name: String, arguments: JSONObject): JSONObject = toolsCall(name, arguments)
 
+    /** Prefer MCP's complete structured result, with support for wrappers that expose it at either level. */
+    private fun structuredContentObject(envelope: JSONObject, result: JSONObject): JSONObject? {
+        val value = if (result.has("structuredContent") && !result.isNull("structuredContent")) {
+            result.opt("structuredContent")
+        } else {
+            envelope.opt("structuredContent")
+        }
+        return when (value) {
+            is JSONObject -> value
+            is String -> try {
+                JSONObject(value)
+            } catch (_: Exception) {
+                null
+            }
+            else -> null
+        }
+    }
+
     /**
      * 列出平台 MCP 的工具名（`tools/list`；供 MCP 屏的远端工具实时
      * 探测用，与 iOS McpClient.listToolNames 同口径）。传输失败、
@@ -970,7 +988,9 @@ class PlatformChannelMcpTransport(
         } else {
             envelope
         }
-        val tools = result.optJSONArray("tools") ?: return emptyList()
+        val tools = structuredContentObject(envelope, result)?.optJSONArray("tools")
+            ?: result.optJSONArray("tools")
+            ?: return emptyList()
         val names = ArrayList<String>()
         for (i in 0 until tools.length()) {
             val name = tools.optJSONObject(i)?.optString("name", "").orEmpty()
@@ -1013,6 +1033,7 @@ class PlatformChannelMcpTransport(
                 ?.takeIf { it.isNotBlank() } ?: "平台调用失败"
             throw IOException(detail.take(300))
         }
+        structuredContentObject(envelope, result)?.let { return it }
         val contentText = result.optJSONArray("content")
             ?.optJSONObject(0)?.optString("text", "").orEmpty()
         if (contentText.isBlank()) throw IOException("平台返回为空。")
