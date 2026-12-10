@@ -236,7 +236,7 @@ struct SettingsView: View {
                         .autocorrectionDisabled()
                     TextField("令牌名称", text: $tokenNameText)
                         .autocorrectionDisabled()
-                    Text("填平台上已存在且启用的 Agent ID：签发出的令牌归该 Agent 使用，不会覆盖本 App 自身的平台凭证。签发调平台的 issue_agent_token（与安卓同一个接口），用本 App 当前的平台凭证授权，需要 owner 权限；令牌只显示一次，请立即复制。")
+                    Text("填 Agent ID：已存在的直接签发，填一个新的会自动新建席位并签发。签发出的令牌归该 Agent 使用，不会覆盖本 App 自身的平台凭证。签发调平台的 issue_agent_token（与安卓同一个接口），用本 App 当前的平台凭证授权，需要 owner 权限；令牌只显示一次，请立即复制。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     if isGenerating {
