@@ -78,6 +78,24 @@ private object InfoScreenChrome {
         return row
     }
 
+    /** 长统计值单独换行，避免窄屏上右侧内容挤压或覆盖标签。 */
+    fun multilineLabeledRow(context: Context, label: String, value: String): View =
+        UiKit.vertical(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+            setPadding(0, dp(context, 6), 0, dp(context, 6))
+            addView(UiKit.text(context, label, 13f, R.color.text_primary))
+            addView(UiKit.text(context, value, 12f, R.color.text_secondary).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                )
+                setPadding(0, dp(context, 2), 0, 0)
+            })
+        }
+
     fun bodyText(context: Context, text: String): TextView =
         UiKit.text(context, text, 12f, R.color.text_secondary).apply {
             setPadding(0, dp(context, 4), 0, dp(context, 4))
@@ -238,7 +256,7 @@ class UsageScreenController(
             if (!data.available) {
                 taskCard.addView(InfoScreenChrome.bodyText(context, "暂无数据。"))
             } else {
-                taskCard.addView(InfoScreenChrome.labeledRow(context, "任务计数", data.taskCountsLine))
+                taskCard.addView(InfoScreenChrome.multilineLabeledRow(context, "任务计数", data.taskCountsLine))
                 taskCard.addView(
                     InfoScreenChrome.labeledRow(context, "已记录运行事件", "${data.totalEvents} 条"),
                 )
