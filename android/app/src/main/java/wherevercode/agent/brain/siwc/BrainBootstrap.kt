@@ -43,7 +43,12 @@ import wherevercode.agent.brain.grok.KeystoreGrokCredentialStore
 import wherevercode.agent.brain.generic.GenericOpenAiBrainAdapter
 import wherevercode.agent.brain.generic.KeystoreGenericOpenAiCredentialStore
 import wherevercode.agent.brain.muse.KeystoreMuseCredentialStore
-import wherevercode.agent.brain.muse.MuseBrainAdapter
+import wherevercode.agent.brain.muse.MuseSeatBrainAdapter
+import wherevercode.agent.core.agent.PlatformAgent
+import wherevercode.agent.core.agent.PlatformAgentCredentialStore
+import wherevercode.agent.core.agent.PlatformChannelMcpTransport
+import wherevercode.agent.core.agent.PlatformConnectionStore
+import wherevercode.agent.core.platform.LocalPlatform
 import wherevercode.agent.core.agent.AgentLoginState
 import wherevercode.agent.brain.ContextManager
 import wherevercode.agent.brain.ConversationStore
@@ -188,11 +193,9 @@ object BrainBootstrap {
     /** The authRef the DeepSeek adapter expects (Keystore entry for the API key). */
     const val DEEPSEEK_AUTH_REF = "deepseek:api-key"
 
-    /** Brain id for the Muse Spark brain (stable across builds). */
-    const val MUSE_BRAIN_ID = "muse-spark"
-
-    /** The authRef the Muse adapter expects (Keystore entry for the API key). */
-    const val MUSE_AUTH_REF = "muse:api-key"
+    /** Stable brain id for the platform-routed Muse seat. */
+    const val MUSE_BRAIN_ID = MuseSeatBrainAdapter.BRAIN_ID
+    const val LEGACY_MUSE_SPARK_BRAIN_ID = MuseSeatBrainAdapter.LEGACY_BRAIN_ID
 
     /** Brain id for the configurable Grok API brain (stable across builds). */
     const val GROK_BRAIN_ID = "grok"
@@ -296,12 +299,12 @@ object BrainBootstrap {
         )
         MUSE_BRAIN_ID -> BrainConfig(
             brainId = MUSE_BRAIN_ID,
-            kind = BrainKind.MODEL_API,
-            adapterId = MuseBrainAdapter.ADAPTER_ID,
-            label = "Muse Spark",
-            baseUrl = MuseBrainAdapter.DEFAULT_BASE_URL,
-            model = MuseBrainAdapter.SUGGESTED_MODEL,
-            authRef = MUSE_AUTH_REF,
+            kind = BrainKind.PLATFORM_AGENT,
+            adapterId = MuseSeatBrainAdapter.ADAPTER_ID,
+            label = "Muse 席位",
+            baseUrl = null,
+            model = "",
+            authRef = null,
             fallbackBrainIds = emptyList(),
         )
         GROK_BRAIN_ID -> BrainConfig(
@@ -419,8 +422,9 @@ object BrainBootstrap {
         val cloudflareBridge: CloudflareM2BrainAdapter,
         val deepSeekAdapter: DeepSeekBrainAdapter,
         val deepSeekCredentialStore: KeystoreDeepSeekCredentialStore,
-        val museAdapter: MuseBrainAdapter,
-        val museCredentialStore: KeystoreMuseCredentialStore,
+        val museAdapter: BrainAdapter,
+        /** Legacy test fixture compatibility; production migrates and clears this Spark key. */
+        val museCredentialStore: KeystoreMuseCredentialStore? = null,
 
         val grokAdapter: GrokBrainAdapter,
         val grokCredentialStore: KeystoreGrokCredentialStore,
@@ -592,10 +596,7 @@ object BrainBootstrap {
                 deepSeekCredentialStore.loadApiKey() != null &&
                     !configStore.getConfig(DEEPSEEK_BRAIN_ID)?.model.isNullOrBlank() &&
                     !configStore.getConfig(DEEPSEEK_BRAIN_ID)?.baseUrl.isNullOrBlank()
-            MUSE_BRAIN_ID ->
-                museCredentialStore.loadApiKey() != null &&
-                    !configStore.getConfig(MUSE_BRAIN_ID)?.model.isNullOrBlank() &&
-                    !configStore.getConfig(MUSE_BRAIN_ID)?.baseUrl.isNullOrBlank()
+            MUSE_BRAIN_ID -> !configStore.getConfig(MUSE_BRAIN_ID)?.model.isNullOrBlank()
 
             GROK_BRAIN_ID ->
                 grokCredentialStore.loadApiKey() != null &&
@@ -780,6 +781,8 @@ object BrainBootstrap {
          * 只在首次构建时生效（AgentGraph 缓存）。
          */
         openOAuthUrl: ((String) -> Unit)? = null,
+        museSeatChannelIdProvider: (() -> String?)? = null,
+        museSeatTransportProvider: (() -> wherevercode.agent.core.agent.PlatformChannelTransport?)? = null,
     ): BrainComponents {
         val appContext = context.applicationContext
 
@@ -1128,25 +1131,52 @@ object BrainBootstrap {
             if (configStore.getConfig(DEEPSEEK_BRAIN_ID) == null) {
                 configStore.saveConfig(deepSeekConfig)
             }
+        // ---- Muse platform seat (2026-12): retire the old Spark API
+        // config/key and dispatch through the existing platform channel.
+        // Only the configured seat Agent ID is stored in BrainConfig;
+        // platform credentials remain in the existing Keystore slot.
+        val legacyMuseSparkConfig = configStore.getConfig(LEGACY_MUSE_SPARK_BRAIN_ID)
+        if (legacyMuseSparkConfig != null) {
+            if (configStore.getConfig(MUSE_BRAIN_ID) == null) {
+                configStore.saveConfig(
+                    seedConfigFor(MUSE_BRAIN_ID)!!.copy(
+                        fallbackBrainIds = legacyMuseSparkConfig.fallbackBrainIds,
+                    ),
+                )
+            }
+            if (configStore.currentBrainId() == LEGACY_MUSE_SPARK_BRAIN_ID) {
+                configStore.setCurrentBrainId(MUSE_BRAIN_ID)
+            }
+            configStore.deleteConfig(LEGACY_MUSE_SPARK_BRAIN_ID)
         }
+        KeystoreMuseCredentialStore.create(appContext).clearApiKey()
 
-        // ---- Muse Spark (Meta Model API, 2026-11-11, configurable MODEL_API brain) ----
-        // Calls the Muse Spark model through Meta's official Model API
-        // (https://api.meta.ai/v1). Key: only in Keystore under AUTH_REF.
-        // baseUrl / model: plain BrainConfig, user-editable and never
-        // seeded from chat content. The model list is live (`GET /models`);
-        // the seed is only a first-run suggestion, never a silent fallback
-        // at request time. Honest scope: this is the Muse Spark model,
-        // not the personal Muse assistant (no public API for that); the
-        // adapter label and capabilities notes say so in the UI.
-        val museCredentialStore = KeystoreMuseCredentialStore.create(appContext)
-        val museAdapter = MuseBrainAdapter(
-            credentialStore = museCredentialStore,
-            baseUrlProvider = {
-                configStore.getConfig(MUSE_BRAIN_ID)?.baseUrl?.takeIf { it.isNotBlank() }
-            },
-            configuredModelProvider = {
+        val platformCredentialStore = PlatformAgentCredentialStore.create(appContext)
+        val platformConnectionStore = PlatformConnectionStore(appContext)
+        val channelPreferences = appContext.getSharedPreferences("team_channel_prefs", Context.MODE_PRIVATE)
+        val museAdapter = MuseSeatBrainAdapter(
+            seatAgentIdProvider = {
                 configStore.getConfig(MUSE_BRAIN_ID)?.model?.takeIf { it.isNotBlank() }
+            },
+            channelIdProvider = museSeatChannelIdProvider ?: {
+                channelPreferences.getString("active_channel_id", null)
+                    ?.takeIf { it.isNotBlank() } ?: PlatformAgent.V5_CHANNEL_ID
+            },
+            transportProvider = museSeatTransportProvider ?: {
+                val host = platformConnectionStore.platformHost(
+                    firstPlatformAgentHost = null,
+                    buildDefaultHost = PlatformAgent.DEFAULT_PLATFORM_HOST,
+                )
+                val isLocal = LocalPlatform.isLocalHost(host)
+                val token = if (isLocal) LocalPlatform.LOCAL_TOKEN
+                    else platformCredentialStore.loadPlatformToken()
+                if (token.isNullOrBlank()) null else PlatformChannelMcpTransport(
+                    tokenProvider = {
+                        if (isLocal) LocalPlatform.LOCAL_TOKEN
+                        else platformCredentialStore.loadPlatformToken()
+                    },
+                    endpoint = PlatformAgent.mcpEndpoint(host),
+                )
             },
         )
         val museConfig = seededConfig(configStore, MUSE_BRAIN_ID)
@@ -1155,6 +1185,8 @@ object BrainBootstrap {
             BrainAdapterRegistry.registerConfig(museConfig)
             if (configStore.getConfig(MUSE_BRAIN_ID) == null) {
                 configStore.saveConfig(museConfig)
+            }
+        }
             }
         }
 
@@ -1558,7 +1590,6 @@ object BrainBootstrap {
             deepSeekAdapter = deepSeekAdapter,
             deepSeekCredentialStore = deepSeekCredentialStore,
             museAdapter = museAdapter,
-            museCredentialStore = museCredentialStore,
 
             grokAdapter = grokAdapter,
             grokCredentialStore = grokCredentialStore,
