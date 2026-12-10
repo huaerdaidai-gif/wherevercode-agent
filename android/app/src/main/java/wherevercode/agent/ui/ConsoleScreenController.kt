@@ -57,6 +57,7 @@ class ConsoleScreenController(
     private val onOpenSupervision: () -> Unit = {},
     private val onToast: (String) -> Unit = {},
     private val onOpenModels: () -> Unit = {},
+    private val onOpenEvents: () -> Unit = {},
     private val onOpenUsage: () -> Unit = {},
     private val modelsCount: () -> Int = { 0 },
     /** 平台根地址（已规范化：只要 scheme + host + 可选端口）。未配置时为空串。 */
@@ -192,9 +193,15 @@ class ConsoleScreenController(
         renderModules()
     }
 
-    /** 滚动到指定模块（抽屉深链：待审批 → 审批模块；运行日志 → 日志模块）。 */
+    /** 滚动到指定模块（抽屉深链：待审批 → 审批模块；运行日志 → 事件页/日志模块）。 */
     fun scrollToSection(section: ConsoleSection) {
-        val target = moduleHeaders[section.module] ?: return
+        val target = moduleHeaders[section.module]
+        if (target == null) {
+            if (section == ConsoleSection.LOGS) {
+                onOpenEvents()
+            }
+            return
+        }
         root.post { root.scrollTo(0, target.top) }
     }
 
@@ -427,7 +434,7 @@ class ConsoleScreenController(
             iconRes = R.drawable.ic_results,
             badge = "动态",
             isTodo = false,
-            onClick = { scrollToSection(ConsoleSection.LOGS) },
+            onClick = { onOpenEvents() },
         ))
         container.addView(controlCard(
             title = "用量",

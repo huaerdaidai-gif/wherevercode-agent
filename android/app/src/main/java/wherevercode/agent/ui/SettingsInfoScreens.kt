@@ -5,10 +5,13 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import wherevercode.agent.R
+import wherevercode.agent.brain.EngineEvent
+import wherevercode.agent.core.task.TaskEvent
 
 /**
  * 设置页三个信息屏（控制对齐批五，2026-11-27）：个人资料 / 隐私与安全 /
@@ -31,6 +34,12 @@ private object InfoScreenChrome {
     fun scrollRoot(context: Context): ScrollView = ScrollView(context).apply {
         visibility = View.GONE
         isFillViewport = true
+        isClickable = true
+        isFocusable = true
+        layoutParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT,
+        )
         setBackgroundColor(UiKit.color(context, R.color.bg))
     }
 
@@ -255,5 +264,102 @@ class UsageScreenController(
         while (container.childCount > 1) container.removeViewAt(1)
         fill()
         root.scrollTo(0, 0)
+    }
+}
+
+/** 控制台事件页：展示真实运行事件流（EngineEvent）与任务状态审计轨迹（TaskEvent）。 */
+class EventsScreenController(
+    private val context: Context,
+    private val onBack: () -> Unit,
+) {
+    data class EventsData(
+        val available: Boolean,
+        val events: List<EngineEvent>,
+        val taskEvents: List<TaskEvent>,
+    )
+
+    val root: ScrollView = InfoScreenChrome.scrollRoot(context)
+
+    private val container: LinearLayout = InfoScreenChrome.content(context)
+    private val expandedGroupKeys = mutableSetOf<String>()
+    private var showAllGroups = false
+    private var latestData: EventsData? = null
+
+    init {
+        container.addView(InfoScreenChrome.header(context, "事件", onBack))
+        root.addView(container)
+    }
+
+    fun renderLoading() {
+        latestData = null
+        rebuild { container.addView(InfoScreenChrome.bodyText(context, "正在读取本机事件…")) }
+    }
+
+    fun render(data: EventsData) {
+        latestData = data
+        renderCurrent(scrollToTop = true)
+    }
+
+    private fun renderCurrent(scrollToTop: Boolean) {
+        val data = latestData ?: return
+        rebuild(scrollToTop) {
+            container.addView(
+                InfoScreenChrome.sectionLabel(
+                    context,
+                    if (data.available) "实时运行事件（${data.events.size} 条）" else "实时运行事件",
+                ),
+            )
+            val eventCard = InfoScreenChrome.card(context)
+            if (!data.available) {
+                eventCard.addView(InfoScreenChrome.bodyText(context, "大脑还在加载，事件暂不可读。"))
+            } else if (data.events.isEmpty()) {
+                eventCard.addView(InfoScreenChrome.bodyText(context, "暂无运行事件。"))
+            } else {
+                val listHost = UiKit.vertical(context)
+                eventCard.addView(listHost)
+                EventGroupViews.render(
+                    context = context,
+                    container = listHost,
+                    groups = EventLogGrouping.groupEvents(data.events),
+                    expandedKeys = expandedGroupKeys,
+                    showAll = showAllGroups,
+                    onStateChanged = { renderCurrent(scrollToTop = false) },
+                    onToggleShowAll = {
+                        if (showAllGroups) {
+                            showAllGroups = false
+                            expandedGroupKeys.clear()
+                        } else {
+                            showAllGroups = true
+                        }
+                        renderCurrent(scrollToTop = false)
+                    },
+                )
+            }
+            container.addView(eventCard)
+
+            container.addView(InfoScreenChrome.sectionLabel(context, "任务状态轨迹（审计）"))
+            val auditCard = InfoScreenChrome.card(context)
+            if (!data.available) {
+                auditCard.addView(InfoScreenChrome.bodyText(context, "暂无数据。"))
+            } else if (data.taskEvents.isEmpty()) {
+                auditCard.addView(
+                    InfoScreenChrome.bodyText(
+                        context,
+                        "暂无任务状态事件：旧任务在事件日志落地前创建，或尚无转移。",
+                    ),
+                )
+            } else {
+                data.taskEvents.forEach { event ->
+                    auditCard.addView(taskStateEventRow(context, event))
+                }
+            }
+            container.addView(auditCard)
+        }
+    }
+
+    private fun rebuild(scrollToTop: Boolean = true, fill: () -> Unit) {
+        while (container.childCount > 1) container.removeViewAt(1)
+        fill()
+        if (scrollToTop) root.scrollTo(0, 0)
     }
 }

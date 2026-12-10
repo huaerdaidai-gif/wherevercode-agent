@@ -328,6 +328,7 @@ import wherevercode.agent.ui.ChatAttachment
 import wherevercode.agent.ui.ChatAttachmentKind
 import wherevercode.agent.ui.ChatAttachments
 import wherevercode.agent.ui.ConsoleScreenController
+import wherevercode.agent.ui.EventsScreenController
 import wherevercode.agent.ui.PrivacyScreenController
 import wherevercode.agent.ui.ProfileScreenController
 import wherevercode.agent.ui.UsageScreenController
@@ -852,8 +853,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var profileScreenController: ProfileScreenController
     private lateinit var privacyScreenController: PrivacyScreenController
     private lateinit var usageScreenController: UsageScreenController
+    private lateinit var eventsScreenController: EventsScreenController
 
-    /** 当前盖在最上面的信息屏（个人资料/隐私与安全/用量）根布局；null = 没开。 */
+    /** 当前盖在最上面的信息屏（个人资料/隐私与安全/用量/事件）根布局；null = 没开。 */
     private var infoScreenRoot: View? = null
 
     private lateinit var taskDetailController: TaskDetailController
@@ -1890,6 +1892,11 @@ class MainActivity : AppCompatActivity() {
             onBack = { hideInfoScreens() },
         )
         container.addView(usageScreenController.root)
+        eventsScreenController = EventsScreenController(
+            this,
+            onBack = { hideInfoScreens() },
+        )
+        container.addView(eventsScreenController.root)
         taskDetailController = TaskDetailController(
             this,
             onBack = { hideTaskDetail() },
@@ -1945,6 +1952,7 @@ class MainActivity : AppCompatActivity() {
             onRefresh = { refreshConsole() },
             onOpenTasks = { openConsoleSubpage(DrawerController.ID_TASKS) },
             onOpenMcp = { openConsoleSubpage(DrawerController.ID_MCP_PLUGINS) },
+            onOpenEvents = { showEventsScreen() },
             onOpenUsage = { showUsageScreen() },
             onOpenConnections = { showEntry(DrawerController.ID_TOOLS_CONNECTIONS) },
             onOpenSupervision = {
@@ -2260,6 +2268,7 @@ class MainActivity : AppCompatActivity() {
      */
     private fun showEntry(entryId: String) {
         hideTaskDetail()
+        hideInfoScreens()
         val screen = DrawerRouter.screenFor(entryId)
         val entry = when (screen) {
             EntryScreen.HOME -> DrawerController.ID_NEW_CONVERSATION
@@ -10975,6 +10984,9 @@ class MainActivity : AppCompatActivity() {
         infoScreenRoot?.visibility = View.GONE
         infoScreenRoot = root
         root.visibility = View.VISIBLE
+        // 控制页等主屏在 inflateScreens 中晚于信息屏加入 FrameLayout；
+        // 每次展示覆盖层时提升到最前，避免与控制页重叠渲染。
+        root.bringToFront()
         root.post { (root as? android.widget.ScrollView)?.fullScroll(View.FOCUS_UP) }
     }
 
@@ -11005,6 +11017,44 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }.start()
+    }
+
+    private fun showEventsScreen() {
+        showInfoScreen(eventsScreenController.root)
+        eventsScreenController.renderLoading()
+        Thread {
+            val data = buildEventsData()
+            runOnUiThread {
+                if (infoScreenRoot == eventsScreenController.root) {
+                    eventsScreenController.render(data)
+                }
+            }
+        }.start()
+    }
+
+    /** 事件页数据现取：引擎运行事件（内存）＋任务状态审计轨迹（Room），只展示真实记录。 */
+    private fun buildEventsData(): EventsScreenController.EventsData {
+        val components = brainComponents
+            ?: return EventsScreenController.EventsData(
+                available = false,
+                events = emptyList(),
+                taskEvents = emptyList(),
+            )
+        val events = try {
+            components.eventLog.entries(null).takeLast(40).reversed()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val taskEvents = try {
+            components.taskEventStore.recentEvents(40)
+        } catch (_: Exception) {
+            emptyList()
+        }
+        return EventsScreenController.EventsData(
+            available = true,
+            events = events,
+            taskEvents = taskEvents,
+        )
     }
 
     /** 用量数据现取：引擎事件日志（内存）＋任务库，只数真实记录。 */

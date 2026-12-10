@@ -107,4 +107,35 @@ class ModelPagePresetFillTest {
 
         controller.pause().stop().destroy()
     }
+
+    @Test
+    fun `manual model form inputs have sufficient minHeight and vertical padding`() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java)
+            .create()
+            .start()
+            .resume()
+            .visible()
+        val activity = controller.get()
+        val density = activity.resources.displayMetrics.density
+        val minExpectedPx = (44f * density).toInt()
+
+        val fieldIds = listOf(
+            R.id.modelFormLabel,
+            R.id.modelFormBaseUrl,
+            R.id.modelFormModel,
+            R.id.modelFormApiKey,
+        )
+        fieldIds.forEach { id ->
+            val field = activity.findViewById<EditText>(id)
+            assertNotNull(field)
+            assertTrue(
+                "输入框 minHeight 应至少 44dp，避免被 24dp 圆角边框压扁裁切",
+                field.minimumHeight >= minExpectedPx,
+            )
+            assertTrue("输入框应有顶部内边距", field.paddingTop > 0)
+            assertTrue("输入框应有底部内边距", field.paddingBottom > 0)
+        }
+
+        controller.pause().stop().destroy()
+    }
 }

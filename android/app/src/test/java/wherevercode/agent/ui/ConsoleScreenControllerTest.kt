@@ -18,11 +18,13 @@ import wherevercode.agent.brain.PendingApproval
 import wherevercode.agent.core.agent.AgentAccess
 import wherevercode.agent.core.agent.AgentKind
 import wherevercode.agent.core.agent.AgentRecord
+import wherevercode.agent.core.task.TaskEvent
 import wherevercode.agent.core.task.TaskRecord
 import wherevercode.agent.core.task.TaskStep
 import wherevercode.agent.core.team.MemberConnectionState
 import wherevercode.agent.core.transport.RemoteDevice
 import wherevercode.agent.ui.ConsoleSnapshot.ConsoleModule
+import wherevercode.agent.ui.ConsoleSnapshot.ConsoleSection
 import wherevercode.agent.ui.ConsoleSnapshot.Snapshot
 import wherevercode.agent.ui.EntryRegistry
 
@@ -340,5 +342,99 @@ class ConsoleScreenControllerTest {
         val c = controller()
         c.renderLoading()
         assertContains(allTexts(c.root), shown.badge)
+    }
+
+    @Test
+    fun `events card invokes onOpenEvents and scrollToSection LOGS falls back to onOpenEvents`() {
+        var opened = 0
+        val c = ConsoleScreenController(
+            RuntimeEnvironment.getApplication(),
+            onOpenTask = {},
+            onOpenFile = {},
+            onOpenChat = {},
+            onOpenDevices = {},
+            onOpenAgents = {},
+            onRefresh = {},
+            onOpenEvents = { opened++ },
+        )
+        c.render(snapshot())
+        val eventCard = findClickableAncestorWithText(c.root, "事件")
+        assertTrue("应能找到可点击的「事件」入口卡", eventCard != null)
+        eventCard!!.performClick()
+        assertEquals(1, opened)
+
+        c.scrollToSection(ConsoleSection.LOGS)
+        assertEquals(2, opened)
+    }
+
+    @Test
+    fun `events screen renders real events and audit trail and handles back`() {
+        var backed = false
+        val screen = EventsScreenController(
+            RuntimeEnvironment.getApplication(),
+            onBack = { backed = true },
+        )
+        assertTrue(screen.root.isClickable)
+        assertTrue(screen.root.isFocusable)
+
+        screen.renderLoading()
+        assertContains(allTexts(screen.root), "正在读取本机事件…")
+
+        val engineEvents = listOf(
+            EngineEvent(
+                seq = 1L,
+                conversationId = "s-1",
+                kind = "turn_done",
+                detail = "完成一轮对话",
+                epochSeconds = 1_700_000_000L,
+            ),
+        )
+        val taskEvents = listOf(
+            TaskEvent(
+                eventId = "te-1",
+                taskId = "task-1",
+                attemptId = "att-1",
+                kind = "state_change",
+                fromState = "queued",
+                toState = "running",
+                actor = "AGY",
+                reason = "claim",
+                createdAtEpochSeconds = 1_700_000_001L,
+            ),
+        )
+        screen.render(
+            EventsScreenController.EventsData(
+                available = true,
+                events = engineEvents,
+                taskEvents = taskEvents,
+            ),
+        )
+        val texts = allTexts(screen.root)
+        assertContains(texts, "事件")
+        assertContains(texts, "实时运行事件（1 条）")
+        assertContains(texts, "任务状态轨迹（审计）")
+
+        val backBtn = findClickableAncestorWithText(screen.root, "‹ 返回")
+        assertTrue("事件页应有返回按钮", backBtn != null)
+        backBtn!!.performClick()
+        assertTrue(backed)
+    }
+
+    private fun findClickableAncestorWithText(root: View, exactText: String): View? {
+        if (root is TextView && root.text?.toString() == exactText) {
+            var cur: View? = root
+            while (cur != null) {
+                if (cur.hasOnClickListeners()) return cur
+                cur = cur.parent as? View
+            }
+            return null
+        }
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) {
+                val found = findClickableAncestorWithText(root.getChildAt(i), exactText)
+                if (found != null) return found
+            }
+        }
+        return null
     }
 }
