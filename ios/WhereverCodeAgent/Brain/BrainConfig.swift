@@ -128,12 +128,18 @@ public enum BrainConfigValidator {
         // device-code token store, so authRef is allowed, cliBinary is
         // not required, the model may be blank, and a filled baseUrl
         // must be a valid https address.
+        // Muse's model field stores a platform seat Agent ID, not a vendor
+        // model. The initial seeded seat remains empty until configured.
+        let isMuseSeat = config.adapterId == MuseSeatBrainAdapter.adapterId
+        if isMuseSeat && looksLikeSecretValue(config.model) {
+            errors.append("Muse 席位 Agent ID 不能是 API Key 或其他密钥值")
+        }
         let isDeviceCode = config.adapterId.hasPrefix(deviceCodeAdapterIdPrefix)
         // Login-only brains (Gemini): no model, no cliBinary, no
         // authRef — validation only passes the empty login entry; the
         // inference layer refuses chat calls honestly.
         let isLoginOnly = config.extra[loginOnlyExtraKey] == "true"
-        if config.model.trimmingCharacters(in: .whitespaces).isEmpty
+            && !isSiwc && !isDeviceCode && !isLoginOnly && !isMuseSeat {
             && !isSiwc && !isDeviceCode && !isLoginOnly {
             errors.append("模型不能为空")
         }
