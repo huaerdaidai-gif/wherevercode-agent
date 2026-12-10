@@ -77,7 +77,9 @@ class PlatformSupervisorProvider(
         val pendingDecisions = SupervisorDecisionJson.mergePendingDecisions(listedDecisions, seats)
 
         val now = System.currentTimeMillis() / 1000.0
-        val parsedSummary = SupervisorSeatJson.parseSummary(result) ?: SupervisorSummary(
+        val parsedSummary = SupervisorSeatJson.parseSummary(result)?.copy(
+            needsDecisionTasks = pendingDecisions.size,
+        ) ?: SupervisorSummary(
             totalSeats = seats.size,
             workingTasks = seats.count { it.currentTask?.status == "claimed" || it.displayTurnState == "running" },
             reviewingTasks = seats.count { it.currentTask?.status == "reviewing" || it.displayTurnState == "reviewing" },
