@@ -23,8 +23,8 @@ class EntryRegistryTest {
 
     @Test
     fun `registry has exactly the de-duplicated entries`() {
-        assertEquals(90, EntryRegistry.ENTRIES.size)
-        assertEquals(90, EntryRegistry.ENTRIES.map { it.id }.distinct().size)
+        assertEquals(91, EntryRegistry.ENTRIES.size)
+        assertEquals(91, EntryRegistry.ENTRIES.map { it.id }.distinct().size)
     }
 
     @Test
@@ -33,6 +33,18 @@ class EntryRegistryTest {
             assertEquals("${entry.id} glyph should be empty", "", entry.iconGlyph)
             assertTrue("${entry.id} missing linear icon", !entry.iconDrawable.isNullOrBlank())
         }
+    }
+
+    @Test
+    fun `session live entry is implemented under control and opens the console`() {
+        val entry = EntryRegistry.find("feature_session_live")!!
+        assertEquals("会话直播", entry.title)
+        assertEquals(Group.FEATURE, entry.group)
+        assertEquals(Status.IMPLEMENTED, entry.status)
+        assertEquals(EntryRegistry.TargetKind.DRAWER, entry.targetKind)
+        assertEquals(DrawerController.ID_CONSOLE, entry.target)
+        assertEquals("nav_control", entry.parentId)
+        assertEquals(null, entry.todoMessage)
     }
 
     @Test

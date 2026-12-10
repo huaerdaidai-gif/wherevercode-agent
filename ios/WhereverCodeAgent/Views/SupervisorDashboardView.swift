@@ -27,6 +27,12 @@ public protocol SupervisorDataProvider: Sendable {
     func nudge(seat: SupervisorSeat) async throws
     /// 订阅平台监督事件流；返回 nil 表示不支持，视图自动回退现行快照轮询。
     func observeSupervisionEvents(afterSeq: Int64, projectID: String?) -> AsyncStream<SupervisionStreamSignal>?
+    /// 会话直播快照（轮询刷新，非推送）：通用所有席位，以 agent_id 为键。
+    func loadSessionLive(agentID: String, afterSeq: Int64?) async throws -> SessionLiveSnapshot
+    /// 会话直播远程输入：instruction 文本 / tap 归一化坐标 / key 按键。
+    func sendSessionInput(
+        agentID: String, kind: String, text: String?, x: Double?, y: Double?, sessionID: String?
+    ) async throws -> SessionLiveInputResult
 }
 
 public extension SupervisorDataProvider {
@@ -60,6 +66,16 @@ public extension SupervisorDataProvider {
                       userInfo: [NSLocalizedDescriptionKey: "当前数据源不支持催办"])
     }
     func observeSupervisionEvents(afterSeq: Int64, projectID: String?) -> AsyncStream<SupervisionStreamSignal>? { nil }
+    func loadSessionLive(agentID: String, afterSeq: Int64?) async throws -> SessionLiveSnapshot {
+        throw NSError(domain: "SessionLive", code: -30,
+                      userInfo: [NSLocalizedDescriptionKey: "当前数据源不支持会话直播"])
+    }
+    func sendSessionInput(
+        agentID: String, kind: String, text: String?, x: Double?, y: Double?, sessionID: String?
+    ) async throws -> SessionLiveInputResult {
+        throw NSError(domain: "SessionLive", code: -30,
+                      userInfo: [NSLocalizedDescriptionKey: "当前数据源不支持会话直播输入"])
+    }
 }
 
 @MainActor
@@ -246,6 +262,18 @@ public final class SupervisorDashboardViewModel: ObservableObject {
 
     public func nudge(seat: SupervisorSeat) async throws {
         try await provider.nudge(seat: seat)
+    }
+
+    public func loadSessionLive(agentID: String, afterSeq: Int64? = nil) async throws -> SessionLiveSnapshot {
+        try await provider.loadSessionLive(agentID: agentID, afterSeq: afterSeq)
+    }
+
+    public func sendSessionInput(
+        agentID: String, kind: String, text: String? = nil,
+        x: Double? = nil, y: Double? = nil, sessionID: String? = nil
+    ) async throws -> SessionLiveInputResult {
+        try await provider.sendSessionInput(
+            agentID: agentID, kind: kind, text: text, x: x, y: y, sessionID: sessionID)
     }
 
     private func stopAllActiveTasks() {
@@ -1031,6 +1059,8 @@ public struct SupervisorSeatDetailView: View {
                 dataRow("排队数", "\(seat.queuedCount)")
             }
 
+            SessionLiveSectionView(seat: seat, viewModel: viewModel)
+
             if let task = seat.currentTask {
                 if task.isNeedsDecision && decidedState == nil {
                     SupervisorDecisionSectionView(
@@ -1631,6 +1661,202 @@ private struct SupervisorDecisionSectionView: View {
     }
 }
 
+
+// MARK: - 会话直播区块（席位详情内，轮询刷新）
+
+/// 单席位会话直播：可见时约 3 秒轮询 session_live_snapshot，离开即停（.task 生命周期）。
+/// 这是轮询刷新而非推送，文案如实标注；无会话帧时回落展示任务动态并标注来源。
+public struct SessionLiveSectionView: View {
+    public let seat: SupervisorSeat
+    @ObservedObject public var viewModel: SupervisorDashboardViewModel
+
+    @State private var snapshot: SessionLiveSnapshot?
+    @State private var errorText: String?
+    @State private var instruction = ""
+    @State private var sending = false
+    @State private var feedback: String?
+    @State private var feedbackIsError = false
+    @State private var lastTap: (x: Double, y: Double)?
+
+    public init(seat: SupervisorSeat, viewModel: SupervisorDashboardViewModel) {
+        self.seat = seat
+        self.viewModel = viewModel
+    }
+
+    public var body: some View {
+        Section("会话直播") {
+            Text("轮询刷新（约 3 秒），非推送。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+
+            if let session = snapshot?.session {
+                Text([session.title, session.state].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.system(size: 13, weight: .medium))
+                if let lastFrameAt = session.lastFrameAt {
+                    Text("最后帧：\(SupervisorTime.dateTime(lastFrameAt))")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            } else if snapshot != nil {
+                Text("暂无会话")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if errorText == nil {
+                HStack { Spacer(); ProgressView(); Spacer() }
+            }
+
+            if let frames = snapshot?.frames, !frames.isEmpty {
+                ForEach(frames.suffix(20)) { frame in
+                    VStack(alignment: .leading, spacing: 2) {
+                        if !frame.kind.isEmpty {
+                            Text(frame.kind)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(frame.text)
+                            .font(.system(size: 12, design: .monospaced))
+                            .textSelection(.enabled)
+                    }
+                }
+            } else if let activity = snapshot?.activity, !activity.isEmpty {
+                Text("无会话帧，以下为任务动态（来源：任务动态）。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                ForEach(activity.suffix(20)) { item in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text([item.title, item.kind].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.system(size: 13))
+                        if !item.text.isEmpty {
+                            Text(item.text)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            } else if snapshot != nil {
+                Text("暂无会话帧与任务动态")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if let inputs = snapshot?.inputs, !inputs.isEmpty {
+                ForEach(inputs.suffix(5)) { input in
+                    HStack {
+                        Text("输入 \(input.kind)")
+                            .font(.caption)
+                        Spacer()
+                        Text(input.status)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            GeometryReader { geo in
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(Color.secondary.opacity(0.12))
+                    RoundedRectangle(cornerRadius: 10)
+                        .stroke(Color.secondary.opacity(0.4), lineWidth: 1)
+                    Text("点按区：在此点按发送 tap 坐标")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if let lastTap {
+                        Circle()
+                            .fill(Color.accentColor)
+                            .frame(width: 12, height: 12)
+                            .position(x: lastTap.x * geo.size.width, y: lastTap.y * geo.size.height)
+                    }
+                }
+                .contentShape(Rectangle())
+                .gesture(SpatialTapGesture().onEnded { value in
+                    guard let normalized = SessionLivePayload.normalizedTap(
+                        x: Double(value.location.x), y: Double(value.location.y),
+                        width: Double(geo.size.width), height: Double(geo.size.height)) else { return }
+                    lastTap = normalized
+                    Task { await sendTap(x: normalized.x, y: normalized.y) }
+                })
+            }
+            .frame(height: 160)
+            .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+
+            HStack(spacing: 8) {
+                TextField("发送指令到该席位会话", text: $instruction, axis: .vertical)
+                    .font(.system(size: 14))
+                Button(sending ? "发送中…" : "发送") {
+                    Task { await sendInstruction() }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(sending || instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            if let feedback {
+                Text(feedback)
+                    .font(.caption)
+                    .foregroundStyle(feedbackIsError ? Color.red : Color.green)
+            }
+            if let errorText {
+                Text(errorText)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        }
+        .task {
+            while !Task.isCancelled {
+                await refresh()
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+            }
+        }
+    }
+
+    private func refresh() async {
+        do {
+            snapshot = try await viewModel.loadSessionLive(agentID: seat.id)
+            errorText = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            errorText = (error as? McpError)?.message ?? error.localizedDescription
+        }
+    }
+
+    private func sendInstruction() async {
+        let text = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !sending else { return }
+        sending = true
+        defer { sending = false }
+        do {
+            let result = try await viewModel.sendSessionInput(
+                agentID: seat.id, kind: "instruction", text: text,
+                sessionID: snapshot?.session?.sessionId)
+            instruction = ""
+            feedback = "指令已发送，状态：\(result.status ?? "已受理")"
+            feedbackIsError = false
+            await refresh()
+        } catch {
+            feedback = (error as? McpError)?.message ?? error.localizedDescription
+            feedbackIsError = true
+        }
+    }
+
+    private func sendTap(x: Double, y: Double) async {
+        guard !sending else { return }
+        sending = true
+        defer { sending = false }
+        do {
+            let result = try await viewModel.sendSessionInput(
+                agentID: seat.id, kind: "tap", x: x, y: y,
+                sessionID: snapshot?.session?.sessionId)
+            feedback = String(format: "已发送 tap (%.2f, %.2f)，状态：%@", x, y, result.status ?? "已受理")
+            feedbackIsError = false
+            await refresh()
+        } catch {
+            feedback = (error as? McpError)?.message ?? error.localizedDescription
+            feedbackIsError = true
+        }
+    }
+}
+
 // MARK: - 平台取数 provider
 
 /// 监督卡片是展示侧唯一快照来源；任务/轮次字段都只读消费。
@@ -1804,6 +2030,22 @@ public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecke
             points.append(SupervisorTaskEvent(id: "lease", label: "租约到期", at: leaseExpiresAt, synthesized: true))
         }
         return points.sorted { ($0.at ?? .distantPast) < ($1.at ?? .distantPast) }
+    }
+
+    public func loadSessionLive(agentID: String, afterSeq: Int64?) async throws -> SessionLiveSnapshot {
+        let args = try SessionLivePayload.snapshotArgs(agentID: agentID, afterSeq: afterSeq, limit: 50)
+        let result = try await client.callTool(name: "session_live_snapshot", arguments: args)
+        return SessionLiveSnapshot.parse(result, fallbackAgentId: agentID)
+    }
+
+    public func sendSessionInput(
+        agentID: String, kind: String, text: String?, x: Double?, y: Double?, sessionID: String?
+    ) async throws -> SessionLiveInputResult {
+        let args = try SessionLivePayload.inputArgs(
+            agentID: agentID, kind: kind, text: text, x: x, y: y,
+            sessionID: sessionID, idempotencyKey: UUID().uuidString)
+        let result = try await client.callTool(name: "session_live_input", arguments: args)
+        return try SessionLiveInputResult.parse(result)
     }
 
     public func nudge(seat: SupervisorSeat) async throws {

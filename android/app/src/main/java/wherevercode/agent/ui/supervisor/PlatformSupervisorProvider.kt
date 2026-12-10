@@ -261,6 +261,45 @@ class PlatformSupervisorProvider(
             .map { SupervisorChannelMember(id = it, name = it, role = null) }
     }
 
+    override suspend fun loadSessionLive(agentId: String, afterSeq: Long?): SessionLiveSnapshot =
+        withContext(Dispatchers.IO) {
+            val result = transport.callTool(
+                "session_live_snapshot",
+                SessionLivePayload.buildSnapshotArgs(agentId, afterSeq, limit = 50),
+            )
+            if (result.has("ok") && !result.isNull("ok") && !result.optBoolean("ok", true)) {
+                throw IllegalStateException(
+                    firstString(result, listOf("error", "message", "detail"))
+                        .ifBlank { "平台拒绝了会话直播快照请求" },
+                )
+            }
+            SessionLiveJson.parseSnapshot(result)
+        }
+
+    override suspend fun sendSessionInput(
+        agentId: String,
+        kind: SessionLiveInputKind,
+        text: String?,
+        x: Double?,
+        y: Double?,
+        key: String?,
+        sessionId: String?,
+        idempotencyKey: String?,
+    ): SessionLiveInputResult = withContext(Dispatchers.IO) {
+        val result = transport.callTool(
+            "session_live_input",
+            SessionLivePayload.buildInputArgs(agentId, kind, text, x, y, key, sessionId, idempotencyKey),
+        )
+        val parsed = SessionLiveJson.parseInputResult(result)
+        if (!parsed.ok) {
+            throw IllegalStateException(
+                firstString(result, listOf("error", "message", "detail"))
+                    .ifBlank { "平台未确认会话输入下发成功" },
+            )
+        }
+        parsed
+    }
+
     override suspend fun nudge(seat: SupervisorSeat) {
         val channelId = chosenChannelId
         check(channelId.isNotBlank()) { "未配置频道，无法催办" }

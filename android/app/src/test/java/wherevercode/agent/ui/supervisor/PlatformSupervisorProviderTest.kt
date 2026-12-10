@@ -621,4 +621,72 @@ class PlatformSupervisorProviderTest {
         assertTrue(group.agents.single().stale)
         assertNull(group.agents.single().online)
     }
+
+    @Test
+    fun `session live calls snapshot and input tools with contract arguments`() = runTest {
+        val (provider, http) = makeProvider { call ->
+            when (call.toolName) {
+                "session_live_snapshot" -> toolSuccessEnvelope(
+                    JSONObject(
+                        """{"agent_id":"muse3","session":{"session_id":"sess-1","state":"running","last_seq":3},"""
+                            + """"frames":[{"seq":3,"kind":"text","text":"hi","source":"seat"}],"""
+                            + """"next_after_seq":3,"inputs":[],"activity":[],"as_of":"2026-12-11T01:03:00Z"}""",
+                    ),
+                )
+                "session_live_input" -> toolSuccessEnvelope(
+                    JSONObject(
+                        """{"ok":true,"input_id":"in-1","agent_id":"muse3","kind":"tap","""
+                            + """"status":"queued","created_at":"2026-12-11T01:04:00Z","replayed":false}""",
+                    ),
+                )
+                else -> fail("Unexpected tool: ${call.toolName}") as Nothing
+            }
+        }
+        val snapshot = provider.loadSessionLive("muse3", afterSeq = 2L)
+        assertEquals("sess-1", snapshot.session?.sessionId)
+        assertEquals(listOf(3L), snapshot.frames.map { it.seq })
+        val result = provider.sendSessionInput(
+            agentId = "muse3",
+            kind = SessionLiveInputKind.TAP,
+            x = 0.25,
+            y = 0.75,
+            sessionId = "sess-1",
+            idempotencyKey = "idem-1",
+        )
+        assertTrue(result.ok)
+        assertEquals("queued", result.status)
+        assertEquals(
+            listOf("session_live_snapshot", "session_live_input"),
+            http.calls.map { it.toolName },
+        )
+        assertEquals("muse3", http.calls[0].arguments.getString("agent_id"))
+        assertEquals(2L, http.calls[0].arguments.getLong("after_seq"))
+        assertEquals("tap", http.calls[1].arguments.getString("kind"))
+        assertEquals(0.25, http.calls[1].arguments.getDouble("x"), 0.0)
+        assertEquals(0.75, http.calls[1].arguments.getDouble("y"), 0.0)
+        assertEquals("sess-1", http.calls[1].arguments.getString("session_id"))
+        assertEquals("idem-1", http.calls[1].arguments.getString("idempotency_key"))
+    }
+
+    @Test
+    fun `session live input surfaces platform rejection as error`() = runTest {
+        val (provider, _) = makeProvider { call ->
+            when (call.toolName) {
+                "session_live_input" -> toolSuccessEnvelope(
+                    JSONObject("""{"ok":false,"error":"seat offline"}"""),
+                )
+                else -> fail("Unexpected tool: ${call.toolName}") as Nothing
+            }
+        }
+        try {
+            provider.sendSessionInput(
+                agentId = "muse3",
+                kind = SessionLiveInputKind.INSTRUCTION,
+                text = "hi",
+            )
+            fail("expected IllegalStateException")
+        } catch (e: IllegalStateException) {
+            assertEquals("seat offline", e.message)
+        }
+    }
 }

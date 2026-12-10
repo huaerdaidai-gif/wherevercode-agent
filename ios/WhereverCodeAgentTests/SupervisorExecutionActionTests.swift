@@ -140,4 +140,66 @@ final class SupervisorExecutionActionTests: XCTestCase {
         let released = makeTask(status: " NEEDS_DECISION ", version: 4, decisionReason: " RELEASED ")
         XCTAssertEqual(SupervisorTaskActionMatrix.availableActions(for: released, now: now), [.requeue, .reassign, .cancel])
     }
+    func testSessionLiveSnapshotParsing() {
+        let dict: [String: Any] = [
+            "agent_id": "seat_a",
+            "session": ["session_id": "s1", "title": "会话", "state": "running",
+                        "started_at": 9000.0, "last_frame_at": "1970-01-01T02:40:00Z", "last_seq": 7],
+            "frames": [["seq": 7, "kind": "output", "text": "hello", "at": 9600.0, "source": "seat"]],
+            "next_after_seq": 7,
+            "inputs": [["input_id": "i1", "kind": "instruction", "status": "acked",
+                        "created_at": 9500.0, "delivered_at": 9510.0, "acked_at": 9520.0]],
+            "activity": [["task_id": "t1", "title": "单子", "kind": "progress", "text": "推进中", "at": 9400.0]],
+            "as_of": 9700.0,
+        ]
+        let snap = SessionLiveSnapshot.parse(dict)
+        XCTAssertEqual(snap.agentId, "seat_a")
+        XCTAssertEqual(snap.session?.sessionId, "s1")
+        XCTAssertEqual(snap.session?.lastSeq, 7)
+        XCTAssertEqual(snap.session?.lastFrameAt, Date(timeIntervalSince1970: 9600))
+        XCTAssertEqual(snap.frames.first?.text, "hello")
+        XCTAssertEqual(snap.nextAfterSeq, 7)
+        XCTAssertEqual(snap.inputs.first?.status, "acked")
+        XCTAssertEqual(snap.activity.first?.taskId, "t1")
+        XCTAssertEqual(snap.asOf, Date(timeIntervalSince1970: 9700))
+
+        let empty = SessionLiveSnapshot.parse(["agent_id": "seat_b", "session": NSNull()], fallbackAgentId: "seat_b")
+        XCTAssertNil(empty.session)
+        XCTAssertTrue(empty.frames.isEmpty)
+    }
+
+    func testSessionLivePayloadBuilders() throws {
+        let snapArgs = try SessionLivePayload.snapshotArgs(agentID: " seat_a ", afterSeq: 3, limit: 50)
+        XCTAssertEqual(Set(snapArgs.keys), Set(["agent_id", "after_seq", "limit"]))
+        XCTAssertEqual(snapArgs["agent_id"] as? String, "seat_a")
+
+        let instruction = try SessionLivePayload.inputArgs(
+            agentID: "seat_a", kind: "instruction", text: " 继续 ", sessionID: "s1", idempotencyKey: "k1")
+        XCTAssertEqual(Set(instruction.keys), Set(["agent_id", "kind", "text", "session_id", "idempotency_key"]))
+        XCTAssertEqual(instruction["text"] as? String, "继续")
+
+        let tap = try SessionLivePayload.inputArgs(agentID: "seat_a", kind: "tap", x: 0.25, y: 0.75)
+        XCTAssertEqual(tap["x"] as? Double, 0.25)
+        XCTAssertEqual(tap["y"] as? Double, 0.75)
+
+        XCTAssertThrowsError(try SessionLivePayload.inputArgs(agentID: "seat_a", kind: "instruction", text: "  "))
+        XCTAssertThrowsError(try SessionLivePayload.inputArgs(agentID: "seat_a", kind: "tap", x: 1.2, y: 0.5))
+        XCTAssertThrowsError(try SessionLivePayload.inputArgs(agentID: " ", kind: "tap", x: 0.5, y: 0.5))
+        XCTAssertThrowsError(try SessionLivePayload.snapshotArgs(agentID: ""))
+
+        let normalized = SessionLivePayload.normalizedTap(x: 50, y: 200, width: 200, height: 100)
+        XCTAssertEqual(normalized?.x, 0.25)
+        XCTAssertEqual(normalized?.y, 1.0)
+        XCTAssertNil(SessionLivePayload.normalizedTap(x: 1, y: 1, width: 0, height: 100))
+    }
+
+    func testSessionLiveInputResultParsing() throws {
+        let result = try SessionLiveInputResult.parse(
+            ["ok": true, "input_id": "i9", "agent_id": "seat_a", "kind": "tap",
+             "status": "queued", "created_at": 9600.0, "replayed": false])
+        XCTAssertEqual(result.inputId, "i9")
+        XCTAssertEqual(result.status, "queued")
+        XCTAssertThrowsError(try SessionLiveInputResult.parse(["ok": false, "error": "席位离线"]))
+    }
 }
+
