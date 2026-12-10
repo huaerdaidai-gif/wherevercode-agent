@@ -228,4 +228,12 @@ final class MessageCenterTests: XCTestCase {
             MessageCenterRules.mentionAlias(in: "@ClaudeCode 你好", selfNames: ["本机 App"])
         )
     }
+
+    func testMentionMatchesLocalAppAgentIdAlias() {
+        let aliases = ["我", "本机 App", "协调者", LocalPlatform.appAgentID]
+        XCTAssertEqual(
+            MessageCenterRules.mentionAlias(in: "@\(LocalPlatform.appAgentID) 请查收", selfNames: aliases),
+            LocalPlatform.appAgentID
+        )
+    }
 }
