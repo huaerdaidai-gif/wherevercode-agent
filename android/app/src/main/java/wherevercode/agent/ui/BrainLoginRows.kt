@@ -249,7 +249,7 @@ object BrainLoginRows {
 
     /**
      * 是否通用 MODEL_API 大脑（编辑走通用表单）。一线大脑（ChatGPT /
-     * Cloudflare / DeepSeek / Grok / Muse Spark / Claude）与 CLI 大脑
+     * Cloudflare / DeepSeek / Grok / Muse 席位 / Claude）与 CLI 大脑
      * 不在此列：它们各有自己的配置节（编辑时定位到对应小节）；设备码
      * 会员大脑（Qwen / Kimi / Grok 会员）与 Gemini 也不在此列：模型在
      * 管理对话框里改，登录在管理对话框里做。
@@ -269,7 +269,7 @@ object BrainLoginRows {
      * - Gemini（仅登录）：只有“删除…”（还没法登录：需开发者先注册
      *   V5 自有的 Desktop OAuth client；登录了也不能当大脑）；
      * - 订阅（SIWC）：“退出登录”+“删除…”；
-     * - 模型 API（通用 / DeepSeek / Grok / Muse Spark / Claude /
+     * - 模型 API（通用 / DeepSeek / Grok / Claude /
      *   Cloudflare）：“编辑…”+“删除…”；
      * - 本机 CLI 与其他：“删除…”（配置来自 Agent 表单，无单独编辑面）。
      * 点按仍是切换，不在管理单里。
@@ -279,6 +279,7 @@ object BrainLoginRows {
         DeviceCodeConfigs.isDeviceCodeBrainId(config.brainId) ->
             listOf("登录…", "编辑模型…", "退出登录", "删除…")
         config.kind == BrainKind.SUBSCRIPTION -> listOf("退出登录", "删除…")
+        config.brainId == "muse-seat" -> listOf("编辑…", "删除…")
         config.kind == BrainKind.MODEL_API -> listOf("编辑…", "删除…")
         else -> listOf("删除…")
     }
@@ -317,7 +318,7 @@ object BrainLoginRows {
 
     /**
      * 统一大脑列表：一线大脑按固定顺序（ChatGPT / Cloudflare /
-     * DeepSeek / Grok / Muse Spark / Claude / Qwen 会员 / Kimi Code
+     * DeepSeek / Grok / Muse 席位 / Claude / Qwen 会员 / Kimi Code
      * 订阅 / Grok 会员（实验性）/ Gemini（仅登录）/ CLI），通用 MODEL_API
      * 大脑随后按名称排，其余最后。
      * [isConfigured] 由调用方接 BrainComponents.isBrainConfigured。
@@ -339,7 +340,7 @@ object BrainLoginRows {
             "cloudflare-workers-ai",
             "deepseek",
             "grok",
-            "muse-spark",
+            "muse-seat",
             "claude",
             "qwen",
             "kimi",
