@@ -157,56 +157,57 @@ class AgentScreenController(
         /**
          * 未配对远程设备卡片上的“输入配对码完成配对”（V5，2026-11-11）：
          * 断点续配——不用重新发现，直接对该设备 hello → 指纹 + 配对码。
-         * 注意：本参数放在 onRediscover 之前——onAddRemote 必须是最后一个
-         * 函数参数，否则尾随 lambda 调用方（DeviceUnavailableLabelTest）
-         * 会把“添加远程设备”的 lambda 绑到本参数上，添加入口直接消失。
+         * 注意：onAddRemote 必须是最后一个函数参数，否则尾随 lambda
+         * 调用方会把“添加远程设备”的 lambda 绑到本参数上，添加入口消失。
          */
         onResumePairing: ((RemoteDevice) -> Unit)? = null,
         /**
-         * 已配对远程设备卡片上的“重新发现 Agent”（V5，2026-11-11）：
-         * 点后重拉 hello，按自动发现的去重口径补建缺失的 Agent 记录。
-         * 场景：设备是在自动发现上线前加的，或服务端后来又装了新 Agent。
+         * 设备页“在新设备上安装 Hand”入口：由调用方接到 Hand 安装流程。
          * 注意：本参数放在 onAddRemote 之前——onAddRemote 必须是最后一个
-         * 函数参数，否则尾随 lambda 调用方（DeviceUnavailableLabelTest）
-         * 会把“添加远程设备”的 lambda 绑到本参数上，添加入口直接消失。
+         * 函数参数，否则尾随 lambda 调用方会把添加入口 lambda 绑到本参数上。
          */
-        onRediscover: ((RemoteDevice) -> Unit)? = null,
+        onInstallHand: (() -> Unit)? = null,
         /**
          * 远程设备卡片上的“编辑地址”（V5 公网直连，2026-11-11）：
          * 点后进详情/编辑对话框，可看可改内网地址与公网直连地址。
          * 放在 onAddRemote 之前——onAddRemote 必须是最后一个函数
          * 参数，否则尾随 lambda 调用方会把“添加远程设备”的 lambda
-         * 绑到别的参数上，添加入口直接消失（见 onRediscover 注释）。
+         * 绑到别的参数上，添加入口直接消失。
          */
         onEditRemote: ((RemoteDevice) -> Unit)? = null,
         /**
          * 远程设备卡片上的“更新 Hand”（V5 Hand 自更新，2026-11-12）：
          * 远端 Hand 版本落后或未知（旧版）时出按钮，点后走确认 →
          * stage → apply → 验版本 → 失败回滚。放在 onAddRemote 之前——
-         * onAddRemote 必须是最后一个函数参数（见 onRediscover 注释）。
+         * onAddRemote 必须是最后一个函数参数。
          */
         onUpdateHand: ((RemoteDevice) -> Unit)? = null,
         /**
          * 远程设备卡片上的“删除设备”（三件套之二，2026-11-18）：
          * 只删设备记录本身，不级联删 Agent 与项目（确认文案由调用方
          * 写明）。放在 onAddRemote 之前——onAddRemote 必须是最后一个
-         * 函数参数（见 onRediscover 注释）。
+         * 函数参数。
          */
         onDeleteRemote: ((RemoteDevice) -> Unit)? = null,
         /**
          * 远程设备卡片上的「详情」（控制对齐批一，2026-11-27）：点开
          * 设备详情（标识与连接/测试连接/承载 Agent/目录授权/远程
          * 文件/管理操作）。放在 onAddRemote 之前——onAddRemote 必须
-         * 是最后一个函数参数（见 onRediscover 注释）。
+         * 是最后一个函数参数。
          */
         onOpenDetail: ((RemoteDevice) -> Unit)? = null,
         onAddRemote: (() -> Unit)? = null,
     ) {
         // 设备页只留两块（2026-11-19，与 Agent 页同逻辑）：
         // 添加设备 + 已添加设备；附近发现的设备是添加流程的一部分。
-        if (onAddRemote != null) {
+        if (onAddRemote != null || onInstallHand != null) {
             val addRow = UiKit.horizontal(context).apply { setPadding(0, 0, 0, dp(10)) }
-            addRow.addView(actionButton("＋ 添加设备") { onAddRemote() })
+            if (onAddRemote != null) {
+                addRow.addView(actionButton("＋ 添加设备") { onAddRemote() })
+            }
+            if (onInstallHand != null) {
+                addRow.addView(actionButton("在新设备上安装 Hand") { onInstallHand() })
+            }
             list.addView(addRow)
         }
         if (discovered.isNotEmpty()) {
@@ -232,7 +233,7 @@ class AgentScreenController(
         }
         remoteDevices.forEach { row ->
             val record = pairings.firstOrNull { it.deviceId == row.device.deviceId }
-            list.addView(remoteDeviceCard(row, onResumePairing, onRediscover, onEditRemote, onUpdateHand, onDeleteRemote, record, onRevoke, onOpenDetail))
+            list.addView(remoteDeviceCard(row, onResumePairing, onEditRemote, onUpdateHand, onDeleteRemote, record, onRevoke, onOpenDetail))
         }
     }
 
@@ -246,7 +247,6 @@ class AgentScreenController(
     private fun remoteDeviceCard(
         row: RemoteDeviceRow,
         onResumePairing: ((RemoteDevice) -> Unit)? = null,
-        onRediscover: ((RemoteDevice) -> Unit)? = null,
         onEditRemote: ((RemoteDevice) -> Unit)? = null,
         onUpdateHand: ((RemoteDevice) -> Unit)? = null,
         onDeleteRemote: ((RemoteDevice) -> Unit)? = null,
@@ -376,23 +376,18 @@ class AgentScreenController(
                 card.addView(actions)
             }
         } else {
-            // 编辑地址一直可点（改地址不改配对）；重新发现只在已配对时出。
-            // V5 自动发现（2026-11-11）：已配对的设备可随时重拉 hello，
-            // 补建服务端新增的 Agent 记录；已有的按去重口径保留不动。
-            // Hand 自更新（2026-11-12）：“更新 Hand”只在已配对时出，
-            // 落后或未知（旧版）时才出，最新时不出。
-            // 合并卡保留配对卡原有的撤销入口（合并前在配对卡上）：
-            // 已确认的配对记录 + 撤销回调都在，才构造得出撤销动作。
+            // 编辑地址一直可点（改地址不改配对）。Hand 自更新
+            // （2026-11-12）：“更新 Hand”只在已配对时出，落后或未知
+            // （旧版）时才出，最新时不出。合并卡保留配对卡原有的撤销入口
+            // （合并前在配对卡上）：已确认的配对记录 + 撤销回调都在，
+            // 才构造得出撤销动作。
             val revokeAction: (() -> Unit)? = pairingRecord
                 ?.takeIf { it.state == PairingState.CONFIRMED }
                 ?.let { rec -> onRevokePairing?.let { cb -> { cb(rec) } } }
-            if (onEditRemote != null || onRediscover != null || onDeleteRemote != null || revokeAction != null || (onUpdateHand != null && (row.handUpdateAvailable || row.handVersion.isBlank()))) {
+            if (onEditRemote != null || onDeleteRemote != null || revokeAction != null || (onUpdateHand != null && (row.handUpdateAvailable || row.handVersion.isBlank()))) {
                 val actions = UiKit.horizontal(context).apply { setPadding(0, dp(10), 0, 0) }
                 if (onEditRemote != null) {
                     actions.addView(actionButton("编辑地址") { onEditRemote(row.device) })
-                }
-                if (onRediscover != null) {
-                    actions.addView(actionButton("重新发现 Agent") { onRediscover(row.device) })
                 }
                 if (onUpdateHand != null && (row.handUpdateAvailable || row.handVersion.isBlank())) {
                     actions.addView(actionButton("更新 Hand") { onUpdateHand(row.device) })

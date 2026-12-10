@@ -11,6 +11,7 @@ import android.widget.TextView
 import androidx.annotation.ColorRes
 import androidx.annotation.DrawableRes
 import androidx.core.content.ContextCompat
+import wherevercode.agent.R
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -58,6 +59,20 @@ object UiKit {
         scaleType = ImageView.ScaleType.CENTER_INSIDE
         if (tintRes != 0) setColorFilter(color(context, tintRes))
         layoutParams = LinearLayout.LayoutParams(dp(context, sizeDp), dp(context, sizeDp))
+    }
+
+    fun namedIcon(
+        context: Context,
+        name: String,
+        sizeDp: Int,
+        @ColorRes tintRes: Int = R.color.text_primary,
+    ): ImageView = ImageView(context).apply {
+        val resId = context.resources.getIdentifier(name, "drawable", context.packageName)
+        if (resId != 0) setImageResource(resId)
+        scaleType = ImageView.ScaleType.CENTER_INSIDE
+        setColorFilter(color(context, tintRes))
+        layoutParams = LinearLayout.LayoutParams(dp(context, sizeDp), dp(context, sizeDp))
+        contentDescription = null
     }
 
     fun rounded(

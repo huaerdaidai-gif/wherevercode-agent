@@ -2206,9 +2206,14 @@ class MainActivity : AppCompatActivity() {
                             openRegistryEntry(entry.id)
                         }
                     }
+                    val iconName = entry.iconDrawable
                     row.addView(
-                        UiKit.text(this, entry.iconGlyph, 16f, R.color.text_primary).apply {
-                            layoutParams = LinearLayout.LayoutParams(dp(28), LinearLayout.LayoutParams.WRAP_CONTENT)
+                        if (iconName != null) {
+                            UiKit.namedIcon(this, iconName, 28)
+                        } else {
+                            UiKit.text(this, entry.iconGlyph, 16f, R.color.text_primary).apply {
+                                layoutParams = LinearLayout.LayoutParams(dp(28), LinearLayout.LayoutParams.WRAP_CONTENT)
+                            }
                         }
                     )
                     val textCol = UiKit.vertical(this).apply {
@@ -4237,7 +4242,7 @@ class MainActivity : AppCompatActivity() {
             }
             val target = targetForDevice()
             if (target == null) {
-                authResultView.text = "该设备上还没有可用的 Agent 记录，先重新发现 Agent 后再授权。"
+                authResultView.text = "该设备上还没有可用的 Agent 记录，请先在设备上安装 Hand 并完成 Agent 发现后再授权。"
                 return@action
             }
             authResultView.text = "正在授权…"
@@ -4288,10 +4293,6 @@ class MainActivity : AppCompatActivity() {
         action("更新 Hand") {
             detailDialog?.dismiss()
             handUpdateController?.updateDevice(device)
-        }
-        action("重新发现 Agent") {
-            detailDialog?.dismiss()
-            scanDevicesForAgents(listOf(device))
         }
         action("查看关联任务") {
             detailDialog?.dismiss()
@@ -6109,7 +6110,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 rowSuggestions.forEachIndexed { index, entry ->
                     row.addView(
-                        homeSuggestionPill(entry.iconGlyph, entry.title) { applySuggestion(entry.target) },
+                        homeSuggestionPill(entry.iconDrawable, entry.title) { applySuggestion(entry.target) },
                         LinearLayout.LayoutParams(
                             LinearLayout.LayoutParams.WRAP_CONTENT,
                             dp(48),
@@ -6126,8 +6127,8 @@ class MainActivity : AppCompatActivity() {
         return card
     }
 
-    /** V5 C2-3-R1c：问候区建议 pill（v4.3-01）：白底细边框圆 pill + 字标 + 建议名。 */
-    private fun homeSuggestionPill(glyph: String, label: String, onClick: () -> Unit): View {
+    /** V5 C2-3-R1c：问候区建议 pill（v4.3-01）：白底细边框圆 pill + 线性图标 + 建议名。 */
+    private fun homeSuggestionPill(iconName: String?, label: String, onClick: () -> Unit): View {
         val row = UiKit.horizontal(this).apply {
             background = UiKit.rounded(this@MainActivity, R.color.home_card, 999, R.color.home_card_border, 1)
             gravity = android.view.Gravity.CENTER
@@ -6137,11 +6138,21 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { onClick() }
         }
         row.addView(
-            UiKit.text(this, glyph, 13f, R.color.home_link, bold = true).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply { marginEnd = dp(6) }
+            if (iconName != null) {
+                UiKit.namedIcon(this, iconName, 18, R.color.home_link).apply {
+                    contentDescription = label
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply { marginEnd = dp(6) }
+                }
+            } else {
+                UiKit.text(this, "", 13f, R.color.home_link, bold = true).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply { marginEnd = dp(6) }
+                }
             },
         )
         row.addView(UiKit.text(this, label, 13f, R.color.home_text))
@@ -7710,7 +7721,8 @@ class MainActivity : AppCompatActivity() {
         )
         if (rowNotifyMode == "静音") {
             titleRow.addView(
-                UiKit.text(this, "🔕", 11f, R.color.text_tertiary).apply {
+                UiKit.namedIcon(this, "ic_bell", 14, R.color.text_tertiary).apply {
+                    contentDescription = "静音"
                     setPadding(dp(4), dp(2), 0, dp(2))
                 },
             )
@@ -7860,7 +7872,7 @@ class MainActivity : AppCompatActivity() {
                             gravity = android.view.Gravity.CENTER
                             setPadding(dp(20), dp(48), dp(20), dp(24))
                             addView(
-                                UiKit.text(this@MainActivity, "👥", 36f, R.color.text_tertiary, bold = true).apply {
+                                UiKit.namedIcon(this@MainActivity, "ic_team", 36, R.color.text_tertiary).apply {
                                     gravity = android.view.Gravity.CENTER
                                 },
                             )
@@ -11756,13 +11768,10 @@ class MainActivity : AppCompatActivity() {
                 probeAndAddRemoteDevice(device.displayName, device.host, device.port)
             },
             onAddRemote = { showAddRemoteDeviceDialog() },
+            onInstallHand = { startDeviceInstall() },
             onEditRemote = { device -> showEditRemoteDeviceDialog(device) },
             onUpdateHand = { device -> handUpdateController?.updateDevice(device) },
             onDeleteRemote = { device -> deleteRemoteDevice(device) },
-            // 设备卡「重新发现 Agent」（控制对齐批一，2026-11-27 补接线：
-            // 控制器按钮此前从未接线，点了也不出现）。单台重扫走与
-            // 批量发现同一条 scanDevicesForAgents 口径。
-            onRediscover = { device -> scanDevicesForAgents(listOf(device)) },
             onOpenDetail = { device -> showDeviceDetail(device) },
         )
         scrollView.post { scrollView.scrollTo(0, savedY) }

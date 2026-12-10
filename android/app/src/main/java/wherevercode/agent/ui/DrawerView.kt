@@ -486,8 +486,7 @@ class DrawerView(
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                     maxLines = 1
                 })
-                val delBtn = UiKit.text(context, "🗑", 12f, R.color.home_danger).apply {
-                    setPadding(dp(8), dp(4), dp(8), dp(4))
+                val delBtn = UiKit.namedIcon(context, "ic_delete", 16, R.color.home_danger).apply {
                     setOnClickListener { onDeleteSession(session.id) }
                 }
                 row.addView(delBtn)

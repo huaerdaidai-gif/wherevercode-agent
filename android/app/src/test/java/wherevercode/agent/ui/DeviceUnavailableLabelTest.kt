@@ -131,28 +131,28 @@ class DeviceUnavailableLabelTest {
     }
 
     @Test
-    fun `paired remote device shows rediscover button and add entry still works`() {
-        // V5 自动发现（2026-11-11）：已配对的远程设备卡片出“重新发现
-        // Agent”按钮；onAddRemote 必须是最后一个函数参数，否则本测试的
-        // 尾随 lambda 会绑到 onRediscover 上，添加入口直接消失（回归）。
+    fun `device page shows install Hand entry and no rediscover entry`() {
+        // P1 设备页调整：删除“重新发现 Agent”；保留“添加设备”，并补出
+        // “在新设备上安装 Hand”。onAddRemote 必须是最后一个函数参数。
         val (controller, list) = controller()
         val rows = buildRemoteDeviceRows(
             listOf(RemoteDevice("remote-device", "远程设备", "192.0.2.10", 18743)),
             listOf(record(PairingState.CONFIRMED).copy(deviceId = "remote-device", displayName = "远程设备")),
         )
-        var rediscovered: String? = null
+        var installClicked = false
         var addClicked = false
         controller.renderDevices(
             emptyList(), emptyList(), {}, {}, {}, {}, rows,
-            onRediscover = { device -> rediscovered = device.deviceId },
+            onInstallHand = { installClicked = true },
         ) { addClicked = true }
         val text = collectText(list)
-        assertTrue(text.contains("重新发现 Agent"))
+        assertFalse(text.contains("重新发现 Agent"))
+        assertTrue(text.contains("在新设备上安装 Hand"))
         assertTrue(text.contains("添加设备"))
-        val rediscoverButton = findTextView(list, "重新发现 Agent")
-        assertTrue(rediscoverButton != null)
-        rediscoverButton!!.performClick()
-        assertTrue(rediscovered == "remote-device")
+        val installButton = findTextView(list, "在新设备上安装 Hand")
+        assertTrue(installButton != null)
+        installButton!!.performClick()
+        assertTrue(installClicked)
         val addButton = findTextView(list, "添加设备")
         assertTrue(addButton != null)
         addButton!!.performClick()
@@ -180,7 +180,6 @@ class DeviceUnavailableLabelTest {
         var edited: String? = null
         controller.renderDevices(
             emptyList(), emptyList(), {}, {}, {}, {}, rows,
-            onRediscover = {},
             onEditRemote = { device -> edited = device.deviceId },
         )
         val text = collectText(list)

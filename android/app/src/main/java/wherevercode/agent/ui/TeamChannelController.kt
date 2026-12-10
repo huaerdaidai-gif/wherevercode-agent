@@ -1365,7 +1365,7 @@ class TeamChannelController(
                     channelListEmptyState(
                         title = "未找到匹配的频道",
                         hint = "点击右上角「＋」可创建团队讨论频道",
-                        iconGlyph = "#",
+                        iconDrawable = "ic_hash",
                     )
                 },
             )
@@ -1449,7 +1449,7 @@ class TeamChannelController(
                 channelListEmptyState(
                     title = "暂无私聊",
                     hint = "点右上角「＋ 新建 → 发起私聊」，与频道成员开始 1:1 私聊\n（私聊只在频道成员之间，与单 Agent 对话并存）",
-                    iconGlyph = "👥",
+                    iconDrawable = "ic_team",
                 ),
             )
         } else {
@@ -1583,7 +1583,7 @@ class TeamChannelController(
         title: String,
         hint: String,
         actionLabel: String? = null,
-        iconGlyph: String? = null,
+        iconDrawable: String? = null,
     ): LinearLayout {
         val col = UiKit.vertical(context).apply {
             gravity = android.view.Gravity.CENTER
@@ -1593,11 +1593,11 @@ class TeamChannelController(
             )
             setPadding(dp(16), dp(40), dp(16), dp(40))
         }
-        // 全量对齐批四（1.9/2.4）：空态图标与 iOS 同位（频道 #／私聊 👥），
+        // 全量对齐批四（1.9/2.4）：空态线性图标与 iOS 同位（频道 #／私聊团队），
         // 在标题上方居中呈现；不传图标的空态保持原形。
-        if (iconGlyph != null) {
+        if (iconDrawable != null) {
             col.addView(
-                UiKit.text(context, iconGlyph, 36f, R.color.text_tertiary, bold = true).apply {
+                UiKit.namedIcon(context, iconDrawable, 36, R.color.text_tertiary).apply {
                     gravity = android.view.Gravity.CENTER
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -2646,7 +2646,7 @@ class TeamChannelController(
             setPadding(dp(16), dp(60), dp(16), dp(60))
         }
         col.addView(
-            UiKit.text(context, "💬", 34f, R.color.text_tertiary).apply {
+            UiKit.namedIcon(context, "ic_chat", 34, R.color.text_tertiary).apply {
                 gravity = android.view.Gravity.CENTER
             },
         )
