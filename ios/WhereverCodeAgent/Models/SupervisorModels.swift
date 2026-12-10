@@ -472,7 +472,7 @@ public enum SupervisorTurnMapping {
         case "approved": return "审核通过"
         case "completed": return "已完成"
         case "failed": return "失败"
-        case "cancelled": return "已取消"
+        case "cancelled": return "已停止"
         case "paused": return "已暂停"
         case "stale": return "报告滞后"
         default: return state
@@ -684,7 +684,7 @@ public struct SupervisorDecisionTask: Identifiable, Equatable, Sendable {
         switch state.lowercased() {
         case "needs_decision": return "待决"
         case "done": return "已完成"
-        case "cancelled": return "已取消"
+        case "cancelled": return "已停止"
         case "claimed": return "执行中"
         case "reviewing": return "待审"
         case "approved": return "已通过"
