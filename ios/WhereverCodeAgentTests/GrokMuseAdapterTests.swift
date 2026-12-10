@@ -44,25 +44,50 @@ final class GrokMuseAdapterTests: XCTestCase {
         var replyText: String
         var replyAgentID: String
         var polls: [(String, String?)] = []
+        private let replyTo: String?
+        private let postedID: String
+        private let earlierReplies: [(String, String?)]
 
-        init(replyText: String, replyAgentID: String) {
+        init(
+            replyText: String,
+            replyAgentID: String,
+            replyTo: String? = "request-message",
+            postedID: String = "request-message",
+            earlierReplies: [(String, String?)] = []
+        ) {
             self.replyText = replyText
             self.replyAgentID = replyAgentID
+            self.replyTo = replyTo
+            self.postedID = postedID
+            self.earlierReplies = earlierReplies
         }
 
         func postForMuseSeat(channelID: String, text: String, agentID: String) async throws -> String {
             postedChannelID = channelID
             postedText = text
             postedAgentID = agentID
-            return "request-message"
+            return postedID
         }
 
         func pollForMuseSeat(channelID: String, afterID: String?) async throws -> [ChannelMessage] {
             polls.append((channelID, afterID))
-            guard afterID != nil else { return [] }
-            return [ChannelMessage(
+            guard afterID != nil else {
+                return [ChannelMessage(id: "baseline", agentId: "", agentName: "", text: "", replyTo: nil)]
+            }
+            let requestID: String = {
+                guard let postedText, let marker = postedText.range(of: "request_id=") else { return "" }
+                let remainder = postedText[marker.upperBound...]
+                return String(remainder.prefix { $0.isLetter || $0.isNumber || $0 == "-" })
+            }()
+            let earlier = earlierReplies.enumerated().map { index, item in
+                ChannelMessage(
+                    id: "interleaved-\\(index)", agentId: replyAgentID, agentName: replyAgentID,
+                    text: item.0.replacingOccurrences(of: "__REQUEST_ID__", with: requestID), replyTo: item.1)
+            }
+            let reply = ChannelMessage(
                 id: "reply-message", agentId: replyAgentID, agentName: replyAgentID,
-                text: replyText, replyTo: "request-message")]
+                text: replyText.replacingOccurrences(of: "__REQUEST_ID__", with: requestID), replyTo: replyTo)
+            return earlier + [reply]
         }
     }
 
@@ -168,6 +193,63 @@ final class GrokMuseAdapterTests: XCTestCase {
                 args: ["path": .string("/tmp/note.txt")])),
             .done(finishReason: "tool_calls"),
         ])
+    }
+
+    func testMuseSeatAdapterIgnoresInterleavedNullReplyFromAnotherRequest() async {
+        let seatID = "muse-seat-7"
+        let channel = FakeMuseChannel(
+            replyText: #"{"request_id":"__REQUEST_ID__","type":"final","content":"answer B"}"#,
+            replyAgentID: seatID,
+            replyTo: nil,
+            earlierReplies: [
+                (#"{"request_id":"request-A","type":"final","content":"answer A"}"#, nil)
+            ])
+        let adapter = MuseSeatBrainAdapter(
+            seatAgentIDProvider: { seatID },
+            channelIDProvider: { "channel-42" },
+            channelProvider: { channel },
+            timeoutSeconds: 0.1,
+            pollIntervalNanoseconds: 100_000)
+        let events = await collect(adapter.chatStream(request: ChatRequest(
+            messages: [ChatMessage(role: "user", content: "request B")], model: seatID)))
+        XCTAssertEqual(events, [.textDelta("answer B"), .done(finishReason: "stop")])
+    }
+
+    func testMuseSeatAdapterRequiresExactRequestIDWhenPostedIDIsMissing() async {
+        let seatID = "muse-seat-7"
+        let matching = FakeMuseChannel(
+            replyText: #"{"request_id":"__REQUEST_ID__","type":"final","content":"matched"}"#,
+            replyAgentID: seatID,
+            replyTo: nil,
+            postedID: "")
+        let matchingAdapter = MuseSeatBrainAdapter(
+            seatAgentIDProvider: { seatID },
+            channelIDProvider: { "channel-42" },
+            channelProvider: { matching },
+            timeoutSeconds: 0.1,
+            pollIntervalNanoseconds: 100_000)
+        let matchingEvents = await collect(matchingAdapter.chatStream(request: ChatRequest(
+            messages: [ChatMessage(role: "user", content: "request B")], model: seatID)))
+        XCTAssertEqual(matchingEvents, [.textDelta("matched"), .done(finishReason: "stop")])
+
+        let unrelated = FakeMuseChannel(
+            replyText: #"{"request_id":"request-A","type":"final","content":"wrong"}"#,
+            replyAgentID: seatID,
+            replyTo: nil,
+            postedID: "")
+        let unrelatedAdapter = MuseSeatBrainAdapter(
+            seatAgentIDProvider: { seatID },
+            channelIDProvider: { "channel-42" },
+            channelProvider: { unrelated },
+            timeoutSeconds: 0.01,
+            pollIntervalNanoseconds: 100_000)
+        let unrelatedEvents = await collect(unrelatedAdapter.chatStream(request: ChatRequest(
+            messages: [ChatMessage(role: "user", content: "request B")], model: seatID)))
+        XCTAssertTrue(unrelatedEvents.contains { event in
+            if case .error(let code, _, _) = event { return code == "muse_seat_timeout" }
+            return false
+        })
+        XCTAssertFalse(unrelatedEvents.contains { if case .textDelta = $0 { return true }; return false })
     }
 
     func testMuseSeatAdapterRejectsToolOutsideRequestWhitelist() async {
