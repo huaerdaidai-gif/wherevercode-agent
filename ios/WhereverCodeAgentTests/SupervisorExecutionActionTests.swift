@@ -200,5 +200,6 @@ final class SupervisorExecutionActionTests: XCTestCase {
         XCTAssertEqual(result.inputId, "i9")
         XCTAssertEqual(result.status, "queued")
         XCTAssertThrowsError(try SessionLiveInputResult.parse(["ok": false, "error": "席位离线"]))
+    }
 }
 
