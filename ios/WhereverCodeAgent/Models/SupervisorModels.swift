@@ -1616,6 +1616,207 @@ public enum SupervisorTaskActionPayload {
     }
 }
 
+
+// MARK: - 会话直播（session_live_snapshot / session_live_input 契约）
+
+public struct SessionLiveSession: Equatable, Sendable {
+    public let sessionId: String
+    public let title: String?
+    public let state: String?
+    public let startedAt: Date?
+    public let lastFrameAt: Date?
+    public let lastSeq: Int64
+}
+
+public struct SessionLiveFrame: Identifiable, Equatable, Sendable {
+    public var id: Int64 { seq }
+    public let seq: Int64
+    public let kind: String
+    public let text: String
+    public let at: Date?
+    public let source: String?
+}
+
+public struct SessionLiveInputRecord: Identifiable, Equatable, Sendable {
+    public var id: String { inputId }
+    public let inputId: String
+    public let kind: String
+    public let status: String
+    public let createdAt: Date?
+    public let deliveredAt: Date?
+    public let ackedAt: Date?
+}
+
+public struct SessionLiveActivity: Identifiable, Equatable, Sendable {
+    public var id: String { "\(taskId)|\(kind)|\(at?.timeIntervalSince1970 ?? 0)|\(text)" }
+    public let taskId: String
+    public let title: String?
+    public let kind: String
+    public let text: String
+    public let at: Date?
+}
+
+public struct SessionLiveSnapshot: Equatable, Sendable {
+    public let agentId: String
+    public let session: SessionLiveSession?
+    public let frames: [SessionLiveFrame]
+    public let nextAfterSeq: Int64
+    public let inputs: [SessionLiveInputRecord]
+    public let activity: [SessionLiveActivity]
+    public let asOf: Date?
+
+    public static func parse(_ dict: [String: Any], fallbackAgentId: String = "") -> SessionLiveSnapshot {
+        let sessionDict = SupervisorJson.object(dict, keys: ["session"])
+        let session = sessionDict.flatMap { raw -> SessionLiveSession? in
+            guard let sid = SupervisorJson.string(raw, keys: ["session_id", "id"]) else { return nil }
+            return SessionLiveSession(
+                sessionId: sid,
+                title: SupervisorJson.string(raw, keys: ["title"]),
+                state: SupervisorJson.string(raw, keys: ["state", "status"]),
+                startedAt: SessionLivePayload.date(raw, keys: ["started_at"]),
+                lastFrameAt: SessionLivePayload.date(raw, keys: ["last_frame_at"]),
+                lastSeq: Int64(SupervisorJson.int(raw, keys: ["last_seq"])))
+        }
+        let frames = (SupervisorJson.array(dict, keys: ["frames"]) ?? []).map { raw in
+            SessionLiveFrame(
+                seq: Int64(SupervisorJson.int(raw, keys: ["seq"])),
+                kind: SupervisorJson.string(raw, keys: ["kind", "type"]) ?? "",
+                text: SupervisorJson.string(raw, keys: ["text"]) ?? "",
+                at: SessionLivePayload.date(raw, keys: ["at", "created_at"]),
+                source: SupervisorJson.string(raw, keys: ["source"]))
+        }
+        let inputs = (SupervisorJson.array(dict, keys: ["inputs"]) ?? []).compactMap { raw -> SessionLiveInputRecord? in
+            guard let iid = SupervisorJson.string(raw, keys: ["input_id", "id"]) else { return nil }
+            return SessionLiveInputRecord(
+                inputId: iid,
+                kind: SupervisorJson.string(raw, keys: ["kind"]) ?? "",
+                status: SupervisorJson.string(raw, keys: ["status", "state"]) ?? "",
+                createdAt: SessionLivePayload.date(raw, keys: ["created_at"]),
+                deliveredAt: SessionLivePayload.date(raw, keys: ["delivered_at"]),
+                ackedAt: SessionLivePayload.date(raw, keys: ["acked_at"]))
+        }
+        let activity = (SupervisorJson.array(dict, keys: ["activity"]) ?? []).map { raw in
+            SessionLiveActivity(
+                taskId: SupervisorJson.string(raw, keys: ["task_id"]) ?? "",
+                title: SupervisorJson.string(raw, keys: ["title"]),
+                kind: SupervisorJson.string(raw, keys: ["kind", "type"]) ?? "",
+                text: SupervisorJson.string(raw, keys: ["text", "message"]) ?? "",
+                at: SessionLivePayload.date(raw, keys: ["at", "created_at"]))
+        }
+        return SessionLiveSnapshot(
+            agentId: SupervisorJson.string(dict, keys: ["agent_id"]) ?? fallbackAgentId,
+            session: session,
+            frames: frames,
+            nextAfterSeq: Int64(SupervisorJson.int(dict, keys: ["next_after_seq"])),
+            inputs: inputs,
+            activity: activity,
+            asOf: SessionLivePayload.date(dict, keys: ["as_of"]))
+    }
+}
+
+public struct SessionLiveInputResult: Equatable, Sendable {
+    public let ok: Bool
+    public let inputId: String?
+    public let agentId: String?
+    public let kind: String?
+    public let status: String?
+    public let createdAt: Date?
+    public let replayed: Bool
+
+    public static func parse(_ dict: [String: Any]) throws -> SessionLiveInputResult {
+        let ok = SupervisorJson.bool(dict, key: "ok") ?? false
+        guard ok else {
+            let err = SupervisorJson.string(dict, keys: ["error", "message", "detail"])
+                ?? "平台未确认 session_live_input 执行成功"
+            throw NSError(domain: "SessionLive", code: -31, userInfo: [NSLocalizedDescriptionKey: err])
+        }
+        return SessionLiveInputResult(
+            ok: ok,
+            inputId: SupervisorJson.string(dict, keys: ["input_id", "id"]),
+            agentId: SupervisorJson.string(dict, keys: ["agent_id"]),
+            kind: SupervisorJson.string(dict, keys: ["kind"]),
+            status: SupervisorJson.string(dict, keys: ["status", "state"]),
+            createdAt: SessionLivePayload.date(dict, keys: ["created_at"]),
+            replayed: SupervisorJson.bool(dict, key: "replayed") ?? false)
+    }
+}
+
+public enum SessionLivePayload {
+    public static func snapshotArgs(agentID: String, afterSeq: Int64? = nil, limit: Int? = nil) throws -> [String: Any] {
+        let agent = agentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !agent.isEmpty else {
+            throw NSError(domain: "SessionLive", code: -32, userInfo: [NSLocalizedDescriptionKey: "agent_id 不能为空"])
+        }
+        var args: [String: Any] = ["agent_id": agent]
+        if let afterSeq { args["after_seq"] = afterSeq }
+        if let limit { args["limit"] = limit }
+        return args
+    }
+
+    public static func inputArgs(
+        agentID: String,
+        kind: String,
+        text: String? = nil,
+        x: Double? = nil,
+        y: Double? = nil,
+        key: String? = nil,
+        sessionID: String? = nil,
+        idempotencyKey: String? = nil
+    ) throws -> [String: Any] {
+        let agent = agentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !agent.isEmpty else {
+            throw NSError(domain: "SessionLive", code: -32, userInfo: [NSLocalizedDescriptionKey: "agent_id 不能为空"])
+        }
+        var args: [String: Any] = ["agent_id": agent, "kind": kind]
+        switch kind {
+        case "instruction":
+            let clean = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else {
+                throw NSError(domain: "SessionLive", code: -33, userInfo: [NSLocalizedDescriptionKey: "指令不能为空"])
+            }
+            args["text"] = clean
+        case "tap":
+            guard let x, let y, x.isFinite, y.isFinite, (0...1).contains(x), (0...1).contains(y) else {
+                throw NSError(domain: "SessionLive", code: -34, userInfo: [NSLocalizedDescriptionKey: "tap 坐标须为 0...1 归一化值"])
+            }
+            args["x"] = x
+            args["y"] = y
+        case "key":
+            let clean = (key ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else {
+                throw NSError(domain: "SessionLive", code: -35, userInfo: [NSLocalizedDescriptionKey: "key 不能为空"])
+            }
+            args["key"] = clean
+        default:
+            throw NSError(domain: "SessionLive", code: -36, userInfo: [NSLocalizedDescriptionKey: "不支持的输入类型：\(kind)"])
+        }
+        if let sessionID, !sessionID.isEmpty { args["session_id"] = sessionID }
+        if let idempotencyKey, !idempotencyKey.isEmpty { args["idempotency_key"] = idempotencyKey }
+        return args
+    }
+
+    /// 点按区内坐标 -> 0...1 归一化坐标（越界钳制；尺寸无效返回 nil）。
+    public static func normalizedTap(x: Double, y: Double, width: Double, height: Double) -> (x: Double, y: Double)? {
+        guard width > 0, height > 0, x.isFinite, y.isFinite else { return nil }
+        return (min(max(x / width, 0), 1), min(max(y / height, 0), 1))
+    }
+
+    static func date(_ dict: [String: Any]?, keys: [String]) -> Date? {
+        if let epoch = SupervisorJson.date(dict, keys: keys) { return epoch }
+        guard let dict else { return nil }
+        for key in keys {
+            guard let text = dict[key] as? String, !text.isEmpty else { continue }
+            let fractional = ISO8601DateFormatter()
+            fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let parsed = fractional.date(from: text) { return parsed }
+            let plain = ISO8601DateFormatter()
+            plain.formatOptions = [.withInternetDateTime]
+            if let parsed = plain.date(from: text) { return parsed }
+        }
+        return nil
+    }
+}
+
 // MARK: - Whole-task Diff review MVP
 public enum SupervisorDiffSource: String, Equatable, Sendable { case githubCompare = "github_compare"; case platformPatch = "platform_patch"; case unavailable = "unavailable"; var displayLabel: String { switch self { case .githubCompare: return "GitHub Compare"; case .platformPatch: return "平台本地 Patch 兜底"; case .unavailable: return "暂无可用 Diff" } }; static func from(_ raw: String?) -> Self { Self(rawValue: raw?.lowercased() ?? "") ?? .unavailable } }
 public enum SupervisorDiffLineKind: Equatable, Sendable { case added, removed, hunk, context }
