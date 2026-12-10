@@ -160,6 +160,14 @@ final class FlagshipRoutesParityTests: XCTestCase {
         XCTAssertEqual(summary.pendingApprovalCount, 2)
     }
 
+    func testControlHomeBadgesMatch268AlignmentContract() {
+        XCTAssertEqual(ControlHomeView.agentBadgeText(registeredAgentCount: 0), "1 个（含本机 App）")
+        XCTAssertEqual(ControlHomeView.agentBadgeText(registeredAgentCount: 3), "4 个（含本机 App）")
+        XCTAssertEqual(ControlHomeView.usageBadgeText, "引擎事件")
+        XCTAssertFalse(ControlHomeView.usageBadgeText.contains("待开发"))
+        XCTAssertTrue(ControlHomeView.usageSubtitleText.contains("本机引擎日志"))
+    }
+
     #if canImport(UIKit)
     @MainActor
     func testAll70FlagshipRoutesRenderInSimulatorHostingController() {

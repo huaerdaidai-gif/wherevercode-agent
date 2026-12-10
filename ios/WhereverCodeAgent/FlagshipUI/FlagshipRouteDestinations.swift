@@ -1549,7 +1549,7 @@ private struct CollaborationAndAgentsScreen: View {
                 Button {
                     showAddAgentSheet = true
                 } label: {
-                    Label("＋ 添加 Agent", systemImage: "plus.circle.fill")
+                    Label("添加 Agent", systemImage: "plus.circle.fill")
                         .font(.subheadline.weight(.semibold))
                 }
             } header: {
@@ -4958,7 +4958,8 @@ public struct ChannelDetailWorkspaceView: View {
             if isCertificateFailure {
                 text += " · 证书验证失败，安全连接未建立"
             } else if let error = connectionError, !error.isEmpty {
-                text += "：\(error)"
+                let displayError = McpClient.humanErrorText(fromBody: error) ?? error
+                text += "：\(displayError)"
             }
             return text
         case .stopped:
@@ -7787,6 +7788,15 @@ public struct ControlHomeView: View {
         }
     }
 
+    /// 268 双端统一口径：Agent 总数含本机 App，角标与下方总览同源同口径。
+    public static func agentBadgeText(registeredAgentCount: Int) -> String {
+        "\(max(0, registeredAgentCount) + 1) 个（含本机 App）"
+    }
+
+    /// 268 双端统一口径：用量页展示本机引擎记录事件，角标写真实来源、去掉「待开发」。
+    public static let usageBadgeText = "引擎事件"
+    public static let usageSubtitleText = "查看已完成模型对话与运行事件（本机引擎日志）"
+
     /// 监督卡徽标：进控制页时取一次真实快照（席位数 + 停摆数）；
     /// 取不到（未配置/离线）时保持中性文案，不编数字。
     private func loadSupervisionBadge() async {
@@ -7825,7 +7835,10 @@ public struct ControlHomeView: View {
                 .foregroundStyle(.secondary)
 
             HStack(spacing: 10) {
-                Button(action: reloadLocalRecords) {
+                Button {
+                    reloadLocalRecords()
+                    Task { await loadSupervisionBadge() }
+                } label: {
                     Label("刷新", systemImage: "arrow.clockwise")
                 }
                 .buttonStyle(.bordered)
@@ -7903,7 +7916,7 @@ public struct ControlHomeView: View {
                 title: "Agent",
                 subtitle: "添加云端、设备或 CLI Agent，配置角色与分工",
                 icon: "person.2.badge.gearshape",
-                badge: "\(agentsCount) 个 Agent",
+                badge: Self.agentBadgeText(registeredAgentCount: agentsCount),
                 routeId: "agents"
             )
 
@@ -7957,9 +7970,9 @@ public struct ControlHomeView: View {
 
             controlCard(
                 title: "用量",
-                subtitle: "查看模型调用消耗与任务预算策略",
+                subtitle: Self.usageSubtitleText,
                 icon: "chart.xyaxis.line",
-                badge: "待开发",
+                badge: Self.usageBadgeText,
                 routeId: "usage"
             )
 
@@ -8269,12 +8282,14 @@ public struct AccountSettingsView: View {
                     Label("个人资料", systemImage: "person.circle")
                 }
 
-                Button {
-                    onNavigateRoute("connections")
+                settingsRouteButton(title: "连接管理", systemImage: "link.circle", routeId: "connections")
+
+                NavigationLink {
+                    SeatPoolManagerView(appState: appState)
                 } label: {
-                    Label("连接管理", systemImage: "link.circle")
+                    Label("席位池（小号池）", systemImage: "person.3")
                 }
-                .foregroundStyle(.primary)
+                .accessibilityIdentifier("settings.seatPool")
 
                 NavigationLink {
                     RepoAuthorizationView()
@@ -8288,26 +8303,11 @@ public struct AccountSettingsView: View {
                     Label("隐私与安全", systemImage: "lock.shield")
                 }
 
-                Button {
-                    onNavigateRoute("sync")
-                } label: {
-                    Label("跨端同步", systemImage: "arrow.triangle.2.circlepath")
-                }
-                .foregroundStyle(.primary)
+                settingsRouteButton(title: "跨端同步", systemImage: "arrow.triangle.2.circlepath", routeId: "sync")
 
-                Button {
-                    onNavigateRoute("recovery")
-                } label: {
-                    Label("备份与恢复", systemImage: "arrow.counterclockwise")
-                }
-                .foregroundStyle(.primary)
+                settingsRouteButton(title: "备份与恢复", systemImage: "arrow.counterclockwise", routeId: "recovery")
 
-                Button {
-                    onNavigateRoute("usage")
-                } label: {
-                    Label("用量与预算", systemImage: "chart.bar")
-                }
-                .foregroundStyle(.primary)
+                settingsRouteButton(title: "用量与预算", systemImage: "chart.bar", routeId: "usage")
             } header: { Text("账户").textCase(nil) }
 
             // 分组二：应用
@@ -8324,47 +8324,17 @@ public struct AccountSettingsView: View {
                     Label("平台连接与令牌签发", systemImage: "key.horizontal")
                 }
 
-                Button {
-                    onNavigateRoute("mcp")
-                } label: {
-                    Label("插件与工具", systemImage: "puzzlepiece.extension")
-                }
-                .foregroundStyle(.primary)
+                settingsRouteButton(title: "插件与工具", systemImage: "puzzlepiece.extension", routeId: "mcp")
 
-                Button {
-                    onNavigateRoute("triggers")
-                } label: {
-                    Label("Webhook 唤醒与自动触发", systemImage: "bolt.horizontal.circle")
-                }
-                .foregroundStyle(.primary)
+                settingsRouteButton(title: "Webhook 唤醒与自动触发", systemImage: "bolt.horizontal.circle", routeId: "triggers")
 
-                Button {
-                    onNavigateRoute("voice")
-                } label: {
-                    Label("语音与多模态", systemImage: "waveform")
-                }
-                .foregroundStyle(.primary)
+                settingsRouteButton(title: "语音与多模态", systemImage: "waveform", routeId: "voice")
 
-                Button {
-                    onNavigateRoute("notifications")
-                } label: {
-                    Label("消息与通知", systemImage: "bell")
-                }
-                .foregroundStyle(.primary)
+                settingsRouteButton(title: "消息与通知", systemImage: "bell", routeId: "notifications")
 
-                Button {
-                    onNavigateRoute("memory")
-                } label: {
-                    Label("长期记忆", systemImage: "brain")
-                }
-                .foregroundStyle(.primary)
+                settingsRouteButton(title: "长期记忆", systemImage: "brain", routeId: "memory")
 
-                Button {
-                    onNavigateRoute("context")
-                } label: {
-                    Label("项目上下文规则", systemImage: "doc.text")
-                }
-                .foregroundStyle(.primary)
+                settingsRouteButton(title: "项目上下文规则", systemImage: "doc.text", routeId: "context")
 
                 NavigationLink {
                     WorkspaceSettingsView()
@@ -8372,30 +8342,23 @@ public struct AccountSettingsView: View {
                     Label("工作区", systemImage: "folder")
                 }
 
-                Button {
-                    onNavigateRoute("personas")
-                } label: {
-                    Label("Agent 偏好与技能", systemImage: "sparkles.rectangle.stack")
-                }
-                .foregroundStyle(.primary)
+                settingsRouteButton(title: "Agent 偏好与技能", systemImage: "sparkles.rectangle.stack", routeId: "personas")
 
                 Button {
                     darkMode.toggle()
                 } label: {
                     HStack {
-                        Label("切换深色模式", systemImage: "moon.circle")
+                        Label {
+                            Text("切换深色模式").foregroundStyle(.primary)
+                        } icon: {
+                            Image(systemName: "moon.circle").foregroundStyle(.tint)
+                        }
                         Spacer()
                         Text(darkMode ? "深色" : "浅色").font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                .foregroundStyle(.primary)
 
-                Button {
-                    onNavigateRoute("onboarding")
-                } label: {
-                    Label("首次使用指南", systemImage: "hand.wave")
-                }
-                .foregroundStyle(.primary)
+                settingsRouteButton(title: "首次使用指南", systemImage: "hand.wave", routeId: "onboarding")
 
                 NavigationLink {
                     AutonomySettingsView()
@@ -8442,6 +8405,25 @@ public struct AccountSettingsView: View {
                     onDismiss()
                 }
                 .font(.system(size: 16, weight: .semibold))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func settingsRouteButton(title: String, systemImage: String, routeId: String) -> some View {
+        Button {
+            onNavigateRoute(routeId)
+        } label: {
+            HStack {
+                Label {
+                    Text(title).foregroundStyle(.primary)
+                } icon: {
+                    Image(systemName: systemImage).foregroundStyle(.tint)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
             }
         }
     }
@@ -8648,7 +8630,11 @@ private struct ConsoleSystemSubScreen: View {
                     ForEach(usageEvents) { u in
                         Text(u.detail).font(.caption)
                     }
-                } header: { Text("Token 用量与成本统计").textCase(nil) }
+                } header: {
+                    Text("Token 用量与成本统计").textCase(nil)
+                } footer: {
+                    Text("数据来源：本机引擎事件日志（仅统计已记录的调用事件，不编造费用或额度）。")
+                }
             case "sync":
                 Section {
                     Text("离线期间的操作保存在本机数据库，收到服务端确认回执后才更新为已送达。")
