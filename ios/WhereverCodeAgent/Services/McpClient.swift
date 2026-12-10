@@ -662,12 +662,12 @@ public enum IssueTokenResult: Equatable {
 ///   so the error mapping below never claims which of the two it
 ///   was.
 /// - Without a display name the target agent must already exist
-///   and be enabled on the platform (a hand-typed id typo must not
-///   mint a wrong identity); the issued token inherits that
-///   agent's scope. With a display name (App web-seat issuance)
-///   the server creates the agent in the same step when missing —
-///   a custom site's platform id is generated on device and
-///   cannot pre-exist — and joins it to `channelIds`.
+///   and be enabled on the platform; the issued token inherits
+///   that agent's scope. With a display name the server creates
+///   the agent in the same step when missing and joins it to
+///   `channelIds` — used by web-seat issuance and, since
+///   2026-12-11, by the token issuance page (display name =
+///   agent id) so a new id creates a seat instead of erroring.
 /// - The server stores only a hash; the plaintext exists once, in
 ///   this call's response.
 public struct PlatformTokenIssuer {
