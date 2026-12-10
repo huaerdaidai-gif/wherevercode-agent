@@ -80,10 +80,10 @@ private object InfoScreenChrome {
 
     /** 长统计值单独换行，避免窄屏上右侧内容挤压或覆盖标签。 */
     fun multilineLabeledRow(context: Context, label: String, value: String): View {
-        // ScrollView 下的 wrap-content 子视图可能拿到不受限的宽度；显式按屏宽
-        // 扣除内容区和卡片内边距后设上限，确保长统计值在窄屏真实换行。
-        val valueMaxWidth = (context.resources.displayMetrics.widthPixels - dp(context, 60))
-            .coerceAtLeast(dp(context, 240))
+        // ScrollView 下的 wrap-content 子视图可能拿到不受限的宽度；为窄屏内容区
+        // 和卡片留出更充足的边距，避免长统计值仍被测成一行。
+        val valueMaxWidth = (context.resources.displayMetrics.widthPixels - dp(context, 120))
+            .coerceAtLeast(dp(context, 180))
         val valueView = UiKit.text(context, value, 12f, R.color.text_secondary).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
