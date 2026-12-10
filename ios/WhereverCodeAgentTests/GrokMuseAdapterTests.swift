@@ -81,7 +81,7 @@ final class GrokMuseAdapterTests: XCTestCase {
             }()
             let earlier = earlierReplies.enumerated().map { index, item in
                 ChannelMessage(
-                    id: "interleaved-\\(index)", agentId: replyAgentID, agentName: replyAgentID,
+                    id: "interleaved-\(index)", agentId: replyAgentID, agentName: replyAgentID,
                     text: item.0.replacingOccurrences(of: "__REQUEST_ID__", with: requestID), replyTo: item.1)
             }
             let reply = ChannelMessage(
@@ -276,4 +276,3 @@ final class GrokMuseAdapterTests: XCTestCase {
         ])
     }
     }
-}
