@@ -95,19 +95,25 @@ private object InfoScreenChrome {
             setHorizontallyScrolling(false)
         }
         val segments = value.split(" · ")
+        val limitSegmentsPerLine = valueMaxWidth <= dp(context, 260)
         var lineWidth = 0f
+        var segmentsOnLine = 0
         valueView.text = buildString {
             segments.forEachIndexed { index, segment ->
                 val separator = if (index == 0) "" else " · "
                 val segmentWidth = valueView.paint.measureText(separator + segment)
-                if (index > 0 && lineWidth + segmentWidth > valueMaxWidth) {
+                val exceedsWidth = lineWidth + segmentWidth > valueMaxWidth
+                val exceedsNarrowLineLimit = limitSegmentsPerLine && segmentsOnLine >= 2
+                if (index > 0 && (exceedsWidth || exceedsNarrowLineLimit)) {
                     append("\n· ")
                     append(segment)
                     lineWidth = valueView.paint.measureText("· $segment")
+                    segmentsOnLine = 1
                 } else {
                     append(separator)
                     append(segment)
                     lineWidth += segmentWidth
+                    segmentsOnLine += 1
                 }
             }
         }
