@@ -69,6 +69,10 @@ final class WhereverCodeAgentUITests: XCTestCase {
         if searchBtn.waitForExistence(timeout: 5) {
             searchBtn.tap()
             XCTAssertTrue(app.navigationBars["会话"].waitForExistence(timeout: 10))
+            XCTAssertTrue(
+                app.textFields["chat.history.search"].waitForExistence(timeout: 5),
+                "首页搜索会话 Sheet 必须直接显示可输入的搜索输入框"
+            )
             snap(app, "ui-01b-history")
             let doneBtn = app.buttons["完成"].firstMatch
             if doneBtn.waitForExistence(timeout: 5) {

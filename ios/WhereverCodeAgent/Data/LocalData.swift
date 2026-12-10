@@ -1031,7 +1031,10 @@ public struct LocalChatHomeView: View {
     private var filteredHistory: [Conversation] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return model.history }
-        return model.history.filter { $0.title.localizedCaseInsensitiveContains(q) }
+        return model.history.filter {
+            $0.title.localizedCaseInsensitiveContains(q)
+                || ($0.brainId ?? "").localizedCaseInsensitiveContains(q)
+        }
     }
 
     public var body: some View {
@@ -1204,72 +1207,114 @@ public struct LocalChatHomeView: View {
         .onAppear { model.consumePendingProjectBindIfNeeded() }
         .sheet(isPresented: $model.showHistory) {
             NavigationStack {
-                List {
-                    Section {
-                        Button("新建对话") {
-                            model.newConversation()
-                            model.showHistory = false
+                VStack(spacing: 0) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 14))
+                            .foregroundStyle(.secondary)
+                        TextField("搜索历史会话…", text: $query)
+                            .font(.system(size: 15))
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            #endif
+                            .disableAutocorrection(true)
+                            .accessibilityIdentifier("chat.history.search")
+                            .accessibilityLabel("搜索历史会话")
+                        if !query.isEmpty {
+                            Button {
+                                query = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("清除搜索")
                         }
                     }
-                    Section {
-                        if filteredHistory.isEmpty {
-                            Text("暂无保存的本地会话").foregroundStyle(.secondary)
-                        } else {
-                            ForEach(filteredHistory) { conv in
-                                HStack {
-                                    Button {
-                                        model.open(conv)
-                                    } label: {
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text(conv.title.isEmpty ? conv.id : conv.title)
-                                                .font(.headline)
-                                                .foregroundStyle(.primary)
-                                            Text("模型：\(conv.brainId ?? "未指定")")
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    Spacer()
-                                    Button {
-                                        model.deleteConversation(conv)
-                                    } label: {
-                                        Image(systemName: "trash")
-                                            .font(.system(size: 14))
-                                            .foregroundStyle(Color.red.opacity(0.8))
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("删除会话")
-                                }
-                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                    Button(role: .destructive) {
-                                        model.deleteConversation(conv)
-                                    } label: {
-                                        Label("删除", systemImage: "trash")
-                                    }
-                                }
-                                .contextMenu {
-                                    Button(role: .destructive) {
-                                        model.deleteConversation(conv)
-                                    } label: {
-                                        Label("删除会话", systemImage: "trash")
-                                    }
-                                    Button {
-                                        model.forkConversation(conv)
-                                    } label: {
-                                        Label("分叉会话", systemImage: "arrow.triangle.branch")
-                                    }
-                                }
-                            }
-                            .onDelete { offsets in
-                                model.deleteConversations(at: offsets, in: filteredHistory)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 6)
+
+                    List {
+                        Section {
+                            Button("新建对话") {
+                                model.newConversation()
+                                model.showHistory = false
                             }
                         }
-                    } header: { Text("历史会话").textCase(nil) }
+                        Section {
+                            if filteredHistory.isEmpty {
+                                Text(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "暂无保存的本地会话" : "未找到匹配的本地会话")
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                ForEach(filteredHistory) { conv in
+                                    HStack {
+                                        Button {
+                                            model.open(conv)
+                                        } label: {
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                Text(conv.title.isEmpty ? conv.id : conv.title)
+                                                    .font(.headline)
+                                                    .foregroundStyle(.primary)
+                                                Text("模型：\(conv.brainId ?? "未指定")")
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        }
+                                        Spacer()
+                                        Button {
+                                            model.deleteConversation(conv)
+                                        } label: {
+                                            Image(systemName: "trash")
+                                                .font(.system(size: 14))
+                                                .foregroundStyle(Color.red.opacity(0.8))
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityLabel("删除会话")
+                                    }
+                                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                        Button(role: .destructive) {
+                                            model.deleteConversation(conv)
+                                        } label: {
+                                            Label("删除", systemImage: "trash")
+                                        }
+                                    }
+                                    .contextMenu {
+                                        Button(role: .destructive) {
+                                            model.deleteConversation(conv)
+                                        } label: {
+                                            Label("删除会话", systemImage: "trash")
+                                        }
+                                        Button {
+                                            model.forkConversation(conv)
+                                        } label: {
+                                            Label("分叉会话", systemImage: "arrow.triangle.branch")
+                                        }
+                                    }
+                                }
+                                .onDelete { offsets in
+                                    model.deleteConversations(at: offsets, in: filteredHistory)
+                                }
+                            }
+                        } header: { Text("历史会话").textCase(nil) }
+                    }
                 }
                 .navigationTitle("会话")
-                .searchable(text: $query, prompt: "搜索历史会话")
+                #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+                #endif
                 .toolbar {
                     Button("完成") { model.showHistory = false }
+                }
+                .onAppear {
+                    model.reloadHistory()
+                }
+                .onDisappear {
+                    query = ""
                 }
             }
         }

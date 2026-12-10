@@ -440,10 +440,13 @@ private struct PlanAndCheckpointsScreen: View {
 private struct QueueAndSchedulerScreen: View {
     @ObservedObject var appState: AppState
     var onNavigateRoute: (String) -> Void = { _ in }
+    @ObservedObject var localData: LocalData = .shared
     var body: some View {
-        let allTasks = (try? LocalData.shared.tasks.listTasks()) ?? []
+        let allTasks = (try? localData.tasks.listTasks()) ?? []
         let queued = allTasks.filter { $0.state == "queued" || $0.state == "requeued" || $0.state == "assigned" }
         let working = allTasks.filter { $0.state == "working" || $0.state == "blocked" }
+        let completed = allTasks.filter { $0.state == "completed" || $0.state == "done" }
+        let pendingApprovals = localData.approvalStore.items.filter { $0.decision == nil }.count
         List {
             Section {
                 if queued.isEmpty {
@@ -463,7 +466,19 @@ private struct QueueAndSchedulerScreen: View {
                     }
                 }
             } header: { Text("并发执行中 / 阻塞中 (\(working.count))").textCase(nil) }
-            PrototypeRouteSections(routeId: "queue", appState: appState, onNavigateRoute: onNavigateRoute)
+            Section {
+                if allTasks.isEmpty && pendingApprovals == 0 {
+                    Text("暂无本地任务记录").foregroundStyle(.secondary)
+                } else {
+                    LabeledContent("全部任务", value: "\(allTasks.count)")
+                    LabeledContent("待执行", value: "\(queued.count)")
+                    LabeledContent("执行中", value: "\(working.count)")
+                    LabeledContent("已完成", value: "\(completed.count)")
+                    LabeledContent("待审批", value: "\(pendingApprovals)")
+                }
+                Button("新建任务") { onNavigateRoute("compose") }
+                Button("查看全部任务") { onNavigateRoute("tasks") }
+            } header: { Text("任务概览与快捷操作").textCase(nil) }
         }
     }
 }
@@ -8909,10 +8924,10 @@ public enum PrototypeCatalog {
             actBtns: []
         ),
         "queue": PrototypeSpecItem(
-            lines: [("并行上限", "3 个执行槽"), ("待执行", "3 个任务"), ("任务依赖", "审查通过后才能合并")],
+            lines: [],
             steps: [],
             selectors: [],
-            rows: [("P1 · 修复任务派发", "打开", "taskdetail"), ("P2 · UI 视觉验收", "打开", "preview"), ("P2 · 设备能力检查", "打开", "devices")],
+            rows: [],
             navBtns: [],
             actBtns: []
         ),

@@ -119,6 +119,13 @@ final class FlagshipRoutesParityTests: XCTestCase {
         XCTAssertEqual(store.auditTrail.count, 40)
     }
 
+    func testQueueSpecContainsNoHardcodedMockData() {
+        let queueSpec = PrototypeCatalog.specs["queue"]
+        XCTAssertNotNil(queueSpec)
+        XCTAssertTrue(queueSpec?.rows.isEmpty ?? false, "控制→任务中心(queue)不得保留硬编码假任务行（如 P1 · 修复任务派发）")
+        XCTAssertTrue(queueSpec?.lines.isEmpty ?? false, "控制→任务中心(queue)不得保留硬编码假统计项（如 待执行: 3 个任务）")
+    }
+
     #if canImport(UIKit)
     @MainActor
     func testAll70FlagshipRoutesRenderInSimulatorHostingController() {
