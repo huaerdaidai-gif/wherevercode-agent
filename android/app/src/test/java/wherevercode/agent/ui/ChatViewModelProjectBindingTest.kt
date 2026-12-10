@@ -446,6 +446,9 @@ class ChatViewModelProjectBindingTest {
 
         // 让观察轮次看到终态、正常结束（否则它会等 600 秒超时）。
         completeOnlyTask("分支 test/team-check-20261111 已建，提交 abc123")
+        // ScriptedRemotePort 空事件流以 awaitCancellation 保持运行，
+        // 仅把任务行置终态不会结束远端轮次；强制新对话取消 job 后应 idle。
+        assertTrue(viewModel.forceNewConversation())
         assertTrue(awaitIdle())
     }
 
@@ -464,6 +467,9 @@ class ChatViewModelProjectBindingTest {
         assertEquals("working", task.state)
 
         completeOnlyTask("分支 test/team-check-20261111 已建，提交 abc123")
+        // ScriptedRemotePort 空事件流以 awaitCancellation 保持运行，
+        // 仅把任务行置终态不会结束远端轮次；强制新对话取消 job 后应 idle。
+        assertTrue(viewModel.forceNewConversation())
         assertTrue(awaitIdle())
     }
 }
