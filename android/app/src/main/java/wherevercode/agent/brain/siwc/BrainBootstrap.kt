@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.collect
 import wherevercode.agent.AgentDiscovery
 import wherevercode.agent.AgentRunner
 import wherevercode.agent.RuntimeEnv
+import wherevercode.agent.brain.BrainAdapter
 import wherevercode.agent.brain.BrainAdapterRegistry
 import wherevercode.agent.brain.BrainConfig
 import wherevercode.agent.brain.BrainConfigStore
