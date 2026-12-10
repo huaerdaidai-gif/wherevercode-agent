@@ -302,6 +302,55 @@ class PlatformSupervisorProviderTest {
         )
     }
 
+    @Test
+    fun `list task failure keeps server pending decision total`() = runTest {
+        val cardPayload = JSONObject(
+            """{"summary":{"total_seats":1,"working_tasks":0,"reviewing_tasks":0,"needs_decision_tasks":99,"queued_tasks":0,"stalled_seats":0},"cards":[{"agent_id":"agy","name":"AGY","current_task":{"task_id":"card-decision","title":"席位卡待决","state":"needs_decision"}}]}""",
+        )
+        val (provider, _) = makeProvider { call ->
+            when (call.toolName) {
+                "agent_channel_list" -> toolSuccessEnvelope(defaultChannelListPayload())
+                "supervision_card" -> toolSuccessEnvelope(cardPayload)
+                "list_tasks" -> toolErrorEnvelope("list_tasks unavailable")
+                else -> fail("Unexpected tool call: ${call.toolName}") as Nothing
+            }
+        }
+
+        val snapshot = provider.loadSnapshot()
+
+        assertEquals(99, snapshot.summary.needsDecisionTasks)
+        assertEquals(1, snapshot.pendingDecisions.size)
+    }
+
+    @Test
+    fun `capped decision list keeps server pending decision total`() = runTest {
+        val cardPayload = JSONObject(
+            """{"summary":{"total_seats":1,"working_tasks":0,"reviewing_tasks":0,"needs_decision_tasks":99,"queued_tasks":0,"stalled_seats":0},"cards":[{"agent_id":"agy","name":"AGY","current_task":{"task_id":"card-decision","title":"席位卡待决","state":"needs_decision"}}]}""",
+        )
+        val listedArray = JSONArray()
+        repeat(50) { index ->
+            listedArray.put(JSONObject().apply {
+                put("task_id", "listed-decision-$index")
+                put("title", "列表待决 $index")
+                put("state", "needs_decision")
+            })
+        }
+        val listedPayload = JSONObject().put("tasks", listedArray)
+        val (provider, _) = makeProvider { call ->
+            when (call.toolName) {
+                "agent_channel_list" -> toolSuccessEnvelope(defaultChannelListPayload())
+                "supervision_card" -> toolSuccessEnvelope(cardPayload)
+                "list_tasks" -> toolSuccessEnvelope(listedPayload)
+                else -> fail("Unexpected tool call: ${call.toolName}") as Nothing
+            }
+        }
+
+        val snapshot = provider.loadSnapshot()
+
+        assertEquals(99, snapshot.summary.needsDecisionTasks)
+        assertEquals(51, snapshot.pendingDecisions.size)
+    }
+
     // 2. scope 分支：owner/coordinator 可见、Agent 拒绝的响应在 App 侧的处理
     @Test
     fun `owner and coordinator scopes receive supervision snapshot while agent scope error surfaces honestly`() = runTest {

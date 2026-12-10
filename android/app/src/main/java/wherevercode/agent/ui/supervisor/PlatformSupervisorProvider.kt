@@ -65,25 +65,33 @@ class PlatformSupervisorProvider(
         val result = transport.callTool("supervision_card", JSONObject())
         val seats = SupervisorSeatJson.parseSeats(result)
         val deviceGroups = SupervisorSeatJson.parseDeviceGroups(result)
-        val listedDecisions = try {
+        val listRequestLimit = 50
+        var listedDecisions: List<SupervisorDecisionTask> = emptyList()
+        var listComplete = false
+        try {
             val listResult = transport.callTool(
                 "list_tasks",
-                JSONObject().put("state", "needs_decision").put("limit", 50),
+                JSONObject().put("state", "needs_decision").put("limit", listRequestLimit),
             )
-            SupervisorDecisionJson.parseList(listResult)
+            listedDecisions = SupervisorDecisionJson.parseList(listResult)
+            listComplete = listedDecisions.size < listRequestLimit
         } catch (_: Exception) {
-            emptyList()
+            listedDecisions = emptyList()
+            listComplete = false
         }
         val pendingDecisions = SupervisorDecisionJson.mergePendingDecisions(listedDecisions, seats)
 
         val now = System.currentTimeMillis() / 1000.0
-        val parsedSummary = SupervisorSeatJson.parseSummary(result)?.copy(
-            needsDecisionTasks = pendingDecisions.size,
+        val serverSummary = SupervisorSeatJson.parseSummary(result)
+        val preservedNeedsDecisionCount = serverSummary?.needsDecisionTasks ?: pendingDecisions.size
+        val needsDecisionCount = if (listComplete) pendingDecisions.size else preservedNeedsDecisionCount
+        val parsedSummary = serverSummary?.copy(
+            needsDecisionTasks = needsDecisionCount,
         ) ?: SupervisorSummary(
             totalSeats = seats.size,
             workingTasks = seats.count { it.currentTask?.status == "claimed" || it.displayTurnState == "running" },
             reviewingTasks = seats.count { it.currentTask?.status == "reviewing" || it.displayTurnState == "reviewing" },
-            needsDecisionTasks = pendingDecisions.size,
+            needsDecisionTasks = needsDecisionCount,
             queuedTasks = seats.sumOf { it.queuedCount },
             stalledSeats = seats.count { it.isStalled(now) },
         )

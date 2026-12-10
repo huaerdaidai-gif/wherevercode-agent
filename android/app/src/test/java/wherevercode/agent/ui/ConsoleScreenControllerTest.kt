@@ -23,6 +23,7 @@ import wherevercode.agent.core.task.TaskStep
 import wherevercode.agent.core.team.MemberConnectionState
 import wherevercode.agent.core.transport.RemoteDevice
 import wherevercode.agent.ui.ConsoleSnapshot.ConsoleModule
+import wherevercode.agent.ui.ConsoleSnapshot.ConsoleSection
 import wherevercode.agent.ui.ConsoleSnapshot.Snapshot
 import wherevercode.agent.ui.EntryRegistry
 
@@ -215,6 +216,20 @@ class ConsoleScreenControllerTest {
         val controlTexts = allTexts(c.root)
         assertContains(controlTexts, "服务连接")
         assertNotContains(controlTexts, "全局运行事件流")
+    }
+
+    @Test
+    fun `back returns from events overlay to control menu`() {
+        val c = controller()
+        c.setLevel(3)
+        c.render(snapshot())
+        c.scrollToSection(ConsoleSection.LOGS)
+
+        assertTrue(c.handleBackToControl())
+        val controlTexts = allTexts(c.root)
+        assertContains(controlTexts, "服务连接")
+        assertNotContains(controlTexts, "全局运行事件流")
+        assertFalse(c.handleBackToControl())
     }
 
     @Test

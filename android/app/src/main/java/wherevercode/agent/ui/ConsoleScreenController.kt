@@ -205,6 +205,20 @@ class ConsoleScreenController(
         root.post { root.scrollTo(0, target.top) }
     }
 
+    /** 返回键先退出事件叠层；非叠层页返回 false，交给 Activity 继续路由。 */
+    fun handleBackToControl(): Boolean {
+        if (!showingLogs) return false
+        showingLogs = false
+        renderModules()
+        root.post { root.scrollTo(0, 0) }
+        return true
+    }
+
+    /** 离开控制台时清理事件叠层状态，避免下次进入仍停留在事件页。 */
+    fun clearLogsOverlayState() {
+        showingLogs = false
+    }
+
     fun setLevel(level: Int) {
         val clamped = level.coerceIn(ConsoleSnapshot.MIN_LEVEL, ConsoleSnapshot.MAX_LEVEL)
         if (clamped == freedomLevel) return

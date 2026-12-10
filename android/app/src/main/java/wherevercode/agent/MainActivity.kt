@@ -1664,18 +1664,23 @@ class MainActivity : AppCompatActivity() {
      */
     private fun newConversationAndShow() {
         if (chatViewModel.newConversation()) {
-            // V5 C3 chat-bugfix：新对话不再是旧默认会话，旧 id 作废。
-            chatHistoryStore.clearCurrentSessionId()
-            homeScreenController.reset()
-            inConversation = true
-            val defaultPartner = loadDefaultConversationPartner()
-            if (defaultPartner != null) {
-                openAgentSession(defaultPartner, forceNewSession = true)
-            } else {
-                showEntry(DrawerController.ID_NEW_CONVERSATION)
-            }
+            openNewConversationSession()
         } else {
             offerForceNewConversation()
+        }
+    }
+
+    /** 各新对话入口共用默认对话方绑定；无保存的默认 Agent 时回到本机大脑会话。 */
+    private fun openNewConversationSession() {
+        // V5 C3 chat-bugfix：新对话不再是旧默认会话，旧 id 作废。
+        chatHistoryStore.clearCurrentSessionId()
+        homeScreenController.reset()
+        inConversation = true
+        val defaultPartner = loadDefaultConversationPartner()
+        if (defaultPartner != null) {
+            openAgentSession(defaultPartner, forceNewSession = true)
+        } else {
+            showEntry(DrawerController.ID_NEW_CONVERSATION)
         }
     }
 
@@ -1691,10 +1696,7 @@ class MainActivity : AppCompatActivity() {
             .setMessage("上一轮还没结束。如果它已经卡住（长时间没反应、停止也不管用），可以强制结束它并开新对话；旧轮次会被丢弃。")
             .setPositiveButton("强制开新对话") { _, _ ->
                 if (chatViewModel.forceNewConversation()) {
-                    chatHistoryStore.clearCurrentSessionId()
-                    homeScreenController.reset()
-                    inConversation = true
-                    showEntry(DrawerController.ID_NEW_CONVERSATION)
+                    openNewConversationSession()
                 } else {
                     toast("强制开新对话失败，请重试。")
                 }
@@ -2291,6 +2293,9 @@ class MainActivity : AppCompatActivity() {
         if (entry != consoleSubpageBackTarget) consoleSubpageBackTarget = null
         if (!isSettingsEntry(entry)) lastEntry = entry
         currentEntry = entry
+        if (::consoleController.isInitialized && entry != DrawerController.ID_CONSOLE) {
+            consoleController.clearLogsOverlayState()
+        }
         screenChat.visibility = if (screen == EntryScreen.HOME) View.VISIBLE else View.GONE
         screenProjects.visibility = if (screen == EntryScreen.PROJECTS) View.VISIBLE else View.GONE
         // 项目页统一设计（Funk 2026-11-22 定，双端完全一致）：项目页自带页眉
@@ -2666,10 +2671,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (chatViewModel.newConversation()) {
-            // V5 C3 chat-bugfix：新对话不再是旧默认会话，旧 id 作废。
-            chatHistoryStore.clearCurrentSessionId()
-            inConversation = true
-            showEntry(DrawerController.ID_NEW_CONVERSATION)
+            openNewConversationSession()
         }
     }
 
@@ -17653,6 +17655,9 @@ class MainActivity : AppCompatActivity() {
         }
         if (drawerOpen) {
             closeDrawer()
+            return
+        }
+        if (::consoleController.isInitialized && consoleController.handleBackToControl()) {
             return
         }
         if (infoScreenRoot != null) {
