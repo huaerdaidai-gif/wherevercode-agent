@@ -79,24 +79,31 @@ private object InfoScreenChrome {
     }
 
     /** 长统计值单独换行，避免窄屏上右侧内容挤压或覆盖标签。 */
-    fun multilineLabeledRow(context: Context, label: String, value: String): View =
-        UiKit.vertical(context).apply {
+    fun multilineLabeledRow(context: Context, label: String, value: String): View {
+        // ScrollView 下的 wrap-content 子视图可能拿到不受限的宽度；显式按屏宽
+        // 扣除内容区和卡片内边距后设上限，确保长统计值在窄屏真实换行。
+        val valueMaxWidth = (context.resources.displayMetrics.widthPixels - dp(context, 60))
+            .coerceAtLeast(dp(context, 240))
+        val valueView = UiKit.text(context, value, 12f, R.color.text_secondary).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+            maxWidth = valueMaxWidth
+            setPadding(0, dp(context, 2), 0, 0)
+            isSingleLine = false
+            setHorizontallyScrolling(false)
+        }
+        return UiKit.vertical(context).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             )
             setPadding(0, dp(context, 6), 0, dp(context, 6))
             addView(UiKit.text(context, label, 13f, R.color.text_primary))
-            addView(UiKit.text(context, value, 12f, R.color.text_secondary).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                )
-                setPadding(0, dp(context, 2), 0, 0)
-                isSingleLine = false
-                setHorizontallyScrolling(false)
-            })
+            addView(valueView)
         }
+    }
 
     fun bodyText(context: Context, text: String): TextView =
         UiKit.text(context, text, 12f, R.color.text_secondary).apply {
