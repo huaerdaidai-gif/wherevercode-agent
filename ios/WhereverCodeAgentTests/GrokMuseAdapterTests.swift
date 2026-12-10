@@ -1,20 +1,9 @@
 import XCTest
 @testable import WhereverCodeAgent
 
-/// Grok + Muse adapters: thin vendor adapters over the shared
-/// generic client. Pinned here: stable ids, honest capability
-/// notes (model ≠ the agent product), vendor-specific
-/// not-configured wording, and one streamed happy path each.
 final class GrokMuseAdapterTests: XCTestCase {
 
     private final class GrokStore: GrokCredentialStore {
-        var key: String?
-        func saveApiKey(_ apiKey: String) { key = apiKey }
-        func loadApiKey() -> String? { key }
-        func clearApiKey() { key = nil }
-    }
-
-    private final class MuseStore: MuseCredentialStore {
         var key: String?
         func saveApiKey(_ apiKey: String) { key = apiKey }
         func loadApiKey() -> String? { key }
@@ -46,6 +35,34 @@ final class GrokMuseAdapterTests: XCTestCase {
         func get(url: String, apiKey: String) async throws -> DeepSeekConnection {
             lastUrl = url
             return FakeConnection(lines: [])
+        }
+    }
+    private final class FakeMuseChannel: MuseSeatChannelPort {
+        var postedAgentID: String?
+        var postedChannelID: String?
+        var postedText: String?
+        var replyText: String
+        var replyAgentID: String
+        var polls: [(String, String?)] = []
+
+        init(replyText: String, replyAgentID: String) {
+            self.replyText = replyText
+            self.replyAgentID = replyAgentID
+        }
+
+        func postForMuseSeat(channelID: String, text: String, agentID: String) async throws -> String {
+            postedChannelID = channelID
+            postedText = text
+            postedAgentID = agentID
+            return "request-message"
+        }
+
+        func pollForMuseSeat(channelID: String, afterID: String?) async throws -> [ChannelMessage] {
+            polls.append((channelID, afterID))
+            guard afterID != nil else { return [] }
+            return [ChannelMessage(
+                id: "reply-message", agentId: replyAgentID, agentName: replyAgentID,
+                text: replyText, replyTo: "request-message")]
         }
     }
 
@@ -97,32 +114,84 @@ final class GrokMuseAdapterTests: XCTestCase {
         XCTAssertEqual(transport.lastUrl, "https://api.x.ai/v1/chat/completions")
     }
 
-    func testMuseAdapter() async {
-        let store = MuseStore()
-        let transport = FakeTransport()
-        let adapter = MuseBrainAdapter(
-            credentialStore: store,
-            configuredModelProvider: { "muse-spark-1.3" },
-            apiClient: GenericOpenAiApiClient(transport: transport))
-        XCTAssertEqual(adapter.adapterId, "model-api-muse")
-        XCTAssertEqual(adapter.label, "Muse Spark")
-        XCTAssertEqual(adapter.capabilities().vision, false)
-        XCTAssertTrue(adapter.capabilities().notes.contains("不是个人助理 Muse"))
+    func testMuseSeatTransportUsesStructuredMentionForRequestedSeat() async throws {
+        var capturedToolName: String?
+        var capturedArguments: [String: Any] = [:]
+        let client = McpClient(
+            endpoint: URL(string: "https://platform.example/mcp")!,
+            tokenProvider: { "local-test-token" },
+            localHandler: { data, _ in
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                let params = try XCTUnwrap(body["params"] as? [String: Any])
+                capturedToolName = params["name"] as? String
+                capturedArguments = params["arguments"] as? [String: Any] ?? [:]
+                return try JSONSerialization.data(withJSONObject: [
+                    "jsonrpc": "2.0", "id": body["id"] ?? "test",
+                    "result": ["structuredContent": ["id": "posted-message"]],
+                ])
+            })
+        let channel = ChannelTransport(client: client)
+        let id = try await channel.postForMuseSeat(
+            channelID: "channel-42", text: "dispatch", agentID: "muse-seat-7")
 
-        var events = await collect(adapter.chatStream(request: ChatRequest(
-            messages: [ChatMessage(role: "user", content: "在吗")], model: "")))
+        XCTAssertEqual(id, "posted-message")
+        XCTAssertEqual(capturedToolName, "agent_channel_post")
+        XCTAssertEqual(capturedArguments["channel_id"] as? String, "channel-42")
+        XCTAssertEqual(capturedArguments["mentions"] as? [String], ["muse-seat-7"])
+    }
+
+    func testMuseSeatAdapterDispatchesToConfiguredSeatAndParsesWhitelistedToolCall() async {
+        let seatID = "muse-seat-7"
+        let toolReply = #"{"type":"tool_call","id":"call-1","name":"read_file","arguments":{"path":"/tmp/note.txt"}}"#
+        let channel = FakeMuseChannel(replyText: toolReply, replyAgentID: seatID)
+        let adapter = MuseSeatBrainAdapter(
+            seatAgentIDProvider: { seatID },
+            channelIDProvider: { "channel-42" },
+            channelProvider: { channel },
+            timeoutSeconds: 1,
+            pollIntervalNanoseconds: 0)
+        let request = ChatRequest(
+            messages: [ChatMessage(role: "user", content: "读取文件")],
+            model: seatID,
+            tools: [ToolDef(name: "read_file", description: "read a local file")])
+
+        let events = await collect(adapter.chatStream(request: request))
+        XCTAssertEqual(channel.postedAgentID, seatID)
+        XCTAssertEqual(channel.postedChannelID, "channel-42")
+        XCTAssertTrue(channel.postedText?.contains("You are Muse seat muse-seat-7") == true)
+        XCTAssertTrue(channel.postedText?.contains("read_file: read a local file") == true)
+        XCTAssertEqual(channel.polls.first?.1, nil)
+        XCTAssertEqual(channel.polls.last?.1, "request-message")
         XCTAssertEqual(events, [
-            .error(code: "not_configured",
-                   message: "未配置 Muse API Key：请在设置里填写你自己的 Meta Model API Key（只存本机 Keystore，绝不发给任何人）。",
+            .toolCall(BrainToolCall(
+                id: "call-1", name: "read_file",
+                args: ["path": .string("/tmp/note.txt")])),
+            .done(finishReason: "tool_calls"),
+        ])
+    }
+
+    func testMuseSeatAdapterRejectsToolOutsideRequestWhitelist() async {
+        let channel = FakeMuseChannel(
+            replyText: #"{"type":"tool_call","name":"delete_everything","arguments":{}}"#,
+            replyAgentID: "seat-9")
+        let adapter = MuseSeatBrainAdapter(
+            seatAgentIDProvider: { "seat-9" },
+            channelIDProvider: { "channel-1" },
+            channelProvider: { channel },
+            timeoutSeconds: 1,
+            pollIntervalNanoseconds: 0)
+        let request = ChatRequest(
+            messages: [ChatMessage(role: "user", content: "运行工具")],
+            model: "seat-9",
+            tools: [ToolDef(name: "read_file", description: "read only")])
+
+        let events = await collect(adapter.chatStream(request: request))
+        XCTAssertEqual(events, [
+            .error(code: "muse_seat_tool_not_allowed",
+                   message: "Muse 席位返回了未注册的工具名，已由本机工具注册表拒绝。",
                    retryable: false),
             .done(finishReason: "error"),
         ])
-
-        store.key = "meta-test"
-        transport.connection = FakeConnection(lines: sseLines)
-        events = await collect(adapter.chatStream(request: ChatRequest(
-            messages: [ChatMessage(role: "user", content: "在吗")], model: "")))
-        XCTAssertEqual(events, [.textDelta("你好"), .done(finishReason: "stop")])
-        XCTAssertEqual(transport.lastUrl, "https://api.meta.ai/v1/chat/completions")
+    }
     }
 }
