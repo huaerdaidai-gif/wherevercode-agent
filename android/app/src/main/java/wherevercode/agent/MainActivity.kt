@@ -14134,7 +14134,12 @@ class MainActivity : AppCompatActivity() {
             val issuer = PlatformTokenIssuer { toolName, args ->
                 transport.callTool(toolName, args)
             }
-            val result = issuer.issueToken(agentId, name)
+            // 新建席位（2026-12-11）：带 display_name 签发，目标
+            // 不存在时服务端同一步建号（显示名先用 agent_id），
+            // 已存在时不改名、不再报 Agent 不存在。
+            val result = issuer.issueToken(
+                agentId, name, displayName = agentId.trim(),
+            )
             runOnUiThread {
                 when (result) {
                     is IssueTokenResult.Issued -> showIssuedTokenDialog(result)
