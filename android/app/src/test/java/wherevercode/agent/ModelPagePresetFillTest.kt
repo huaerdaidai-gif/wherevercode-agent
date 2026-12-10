@@ -1,6 +1,8 @@
 package wherevercode.agent
 
 import android.os.Looper
+import android.view.ContextThemeWrapper
+import android.view.LayoutInflater
 import android.view.View
 import android.widget.EditText
 import androidx.appcompat.app.AlertDialog
@@ -12,6 +14,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
@@ -110,13 +113,9 @@ class ModelPagePresetFillTest {
 
     @Test
     fun `manual model form inputs have sufficient minHeight and vertical padding`() {
-        val controller = Robolectric.buildActivity(MainActivity::class.java)
-            .create()
-            .start()
-            .resume()
-            .visible()
-        val activity = controller.get()
-        val density = activity.resources.displayMetrics.density
+        val themed = ContextThemeWrapper(RuntimeEnvironment.getApplication(), R.style.Theme_WhereverCode)
+        val root = LayoutInflater.from(themed).inflate(R.layout.screen_models, null)
+        val density = themed.resources.displayMetrics.density
         val minExpectedPx = (44f * density).toInt()
 
         val fieldIds = listOf(
@@ -126,7 +125,7 @@ class ModelPagePresetFillTest {
             R.id.modelFormApiKey,
         )
         fieldIds.forEach { id ->
-            val field = activity.findViewById<EditText>(id)
+            val field = root.findViewById<EditText>(id)
             assertNotNull(field)
             assertTrue(
                 "输入框 minHeight 应至少 44dp，避免被 24dp 圆角边框压扁裁切",
@@ -135,7 +134,5 @@ class ModelPagePresetFillTest {
             assertTrue("输入框应有顶部内边距", field.paddingTop > 0)
             assertTrue("输入框应有底部内边距", field.paddingBottom > 0)
         }
-
-        controller.pause().stop().destroy()
     }
 }

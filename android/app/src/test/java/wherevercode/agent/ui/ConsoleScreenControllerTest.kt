@@ -2,6 +2,7 @@ package wherevercode.agent.ui
 
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.TextView
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -418,6 +419,31 @@ class ConsoleScreenControllerTest {
         assertTrue("事件页应有返回按钮", backBtn != null)
         backBtn!!.performClick()
         assertTrue(backed)
+    }
+
+    @Test
+    fun `usage info overlay fills container and rises above console after bringToFront`() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val container = FrameLayout(ctx)
+        val usage = UsageScreenController(ctx, onBack = {})
+        val console = controller()
+
+        // 复现 MainActivity.inflateScreens 顺序：usage 先加入，console 后加入。
+        container.addView(usage.root)
+        container.addView(console.root)
+        assertTrue(container.indexOfChild(usage.root) < container.indexOfChild(console.root))
+        assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, usage.root.layoutParams.width)
+        assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, usage.root.layoutParams.height)
+        assertTrue(usage.root.isClickable)
+        assertTrue(usage.root.isFocusable)
+
+        usage.root.visibility = View.VISIBLE
+        usage.root.bringToFront()
+        assertEquals(
+            "bringToFront 后用量覆盖层应处于 FrameLayout 最顶层，避免与控制页重叠渲染",
+            container.childCount - 1,
+            container.indexOfChild(usage.root),
+        )
     }
 
     private fun findClickableAncestorWithText(root: View, exactText: String): View? {
