@@ -361,6 +361,16 @@ class ChatViewModelProjectBindingTest {
         return !viewModel.isRunning()
     }
 
+    private fun awaitTaskState(state: String): Boolean {
+        val deadline = System.currentTimeMillis() + 10_000
+        while (System.currentTimeMillis() < deadline) {
+            val task = taskStore.listTasks(null, null).singleOrNull()
+            if (task?.state == state) return true
+            Thread.sleep(50)
+        }
+        return taskStore.listTasks(null, null).singleOrNull()?.state == state
+    }
+
     private fun completeOnlyTask(result: String) {
         val task = taskStore.listTasks(null, null).single()
         taskStore.updateTask(
@@ -434,7 +444,7 @@ class ChatViewModelProjectBindingTest {
         assertEquals("codex", task.assignedAgentId)
         // 直连默认开（大脑/Agent 边界）：消息走 startRemoteTurn，轮次行由
         // beginRemoteRound 直接落 working（非派活任务的 queued）。
-        assertEquals("working", task.state)
+        assertTrue(awaitTaskState("working"))
 
         // 让观察轮次看到终态、正常结束（否则它会等 600 秒超时）。
         completeOnlyTask("分支 test/team-check-20261111 已建，提交 abc123")
@@ -453,7 +463,7 @@ class ChatViewModelProjectBindingTest {
         assertEquals("codex", task.assignedAgentId)
         // 直连默认开（大脑/Agent 边界）：消息走 startRemoteTurn，轮次行由
         // beginRemoteRound 直接落 working（非派活任务的 queued）。
-        assertEquals("working", task.state)
+        assertTrue(awaitTaskState("working"))
 
         completeOnlyTask("分支 test/team-check-20261111 已建，提交 abc123")
         assertTrue(awaitIdle())
