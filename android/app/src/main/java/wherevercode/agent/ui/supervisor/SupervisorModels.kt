@@ -543,7 +543,7 @@ data class SupervisorDecisionTask(
         get() = when (state.lowercase()) {
             "needs_decision" -> "待决"
             "done" -> "已完成"
-            "cancelled" -> "已取消"
+            "cancelled" -> "已停止"
             "claimed" -> "执行中"
             "reviewing" -> "待审"
             "approved" -> "已通过"

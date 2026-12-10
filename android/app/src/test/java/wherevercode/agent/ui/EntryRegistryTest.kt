@@ -67,7 +67,7 @@ class EntryRegistryTest {
         assertEquals("code_editor", editor.target)
         assertEquals(Group.FEATURE.label, EntryRegistry.listSubtitle(editor))
         val suggestion = EntryRegistry.find("home_dev_app")!!
-        assertEquals("开发一个 App：", EntryRegistry.listSubtitle(suggestion))
+        assertEquals("开发一个 App", EntryRegistry.listSubtitle(suggestion))
         val usage = EntryRegistry.find("feature_usage_cost")!!
         assertTrue(EntryRegistry.listSubtitle(usage).contains("待开发"))
         EntryRegistry.ENTRIES.forEach { entry ->

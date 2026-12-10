@@ -411,7 +411,9 @@ object EntryRegistry {
         val todo = entry.todoMessage?.takeIf { it.isNotBlank() }
         if (todo != null) return todo
         val target = entry.target
-        if (target.isNotBlank() && !isEnglishRouteId(target)) return target
+        if (target.isNotBlank() && !isEnglishRouteId(target)) {
+            return target.trimEnd('：', ':')
+        }
         return entry.group.label
     }
 

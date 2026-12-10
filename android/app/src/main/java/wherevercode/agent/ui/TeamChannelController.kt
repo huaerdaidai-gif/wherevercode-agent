@@ -107,6 +107,8 @@ data class TeamChannelSnapshot(
     val ignoredChannelIds: Set<String> = emptySet(),
     /** 当前频道的层级标签（237，Issue #22）：本机 / 云端；对话层头部副标题用，私聊为空。 */
     val activeLayerLabel: String = "",
+    /** 频道名单与消息正在后台加载时显示加载态。 */
+    val loading: Boolean = false,
 )
 
 /**
@@ -935,7 +937,11 @@ class TeamChannelController(
                 }
             }
         } else if (snapshot.messages.isEmpty()) {
-            if (snapshot.notChannelMember) {
+            if (snapshot.loading) {
+                bodyContainer.addView(
+                    messagesEmptyState("正在加载频道…", "频道名单和消息加载完成后显示"),
+                )
+            } else if (snapshot.notChannelMember) {
                 bodyContainer.addView(note("无权限：你不是该频道成员。"))
             } else {
                 bodyContainer.addView(
@@ -1331,6 +1337,10 @@ class TeamChannelController(
 
     private fun fillChannelList(container: LinearLayout, snapshot: TeamChannelSnapshot) {
         container.removeAllViews()
+        if (snapshot.loading) {
+            container.addView(note("正在加载频道…"))
+            return
+        }
         val page = if (snapshot.dmMode) dmListPage(snapshot) else channelListPage(snapshot)
         page.layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
