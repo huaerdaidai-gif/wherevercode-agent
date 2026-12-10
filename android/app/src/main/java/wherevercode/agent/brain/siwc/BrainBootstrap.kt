@@ -1131,6 +1131,8 @@ object BrainBootstrap {
             if (configStore.getConfig(DEEPSEEK_BRAIN_ID) == null) {
                 configStore.saveConfig(deepSeekConfig)
             }
+        }
+
         // ---- Muse platform seat (2026-12): retire the old Spark API
         // config/key and dispatch through the existing platform channel.
         // Only the configured seat Agent ID is stored in BrainConfig;
@@ -1187,9 +1189,6 @@ object BrainBootstrap {
                 configStore.saveConfig(museConfig)
             }
         }
-            }
-        }
-
         // ---- Grok API (2026-11-11, configurable MODEL_API brain) ----
         // Same shape as DeepSeek above. Key: only in Keystore under
         // AUTH_REF. baseUrl / model: plain BrainConfig, user-editable
