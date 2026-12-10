@@ -67,7 +67,6 @@ final class BrainBootstrapTests: XCTestCase {
         XCTAssertNotNil(registry.get(ClaudeBrainAdapter.adapterId))
         XCTAssertNotNil(registry.get(MuseSeatBrainAdapter.adapterId))
         XCTAssertNil(registry.get(MuseBrainAdapter.adapterId))
-        XCTAssertNotNil(registry.get(MuseBrainAdapter.adapterId))
         XCTAssertNotNil(registry.get(CloudflareBrainAdapter.adapterId))
         // No generic config exists yet, so no generic adapter.
         XCTAssertNil(registry.get(GenericOpenAiBrainAdapter.adapterId))
