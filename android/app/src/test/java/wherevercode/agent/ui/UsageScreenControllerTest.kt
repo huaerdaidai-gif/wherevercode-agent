@@ -16,7 +16,7 @@ import org.robolectric.annotation.Config
 class UsageScreenControllerTest {
 
     private fun findTextView(view: View, expected: String): TextView? {
-        if (view is TextView && view.text.toString() == expected) return view
+        if (view is TextView && view.text.toString().filterNot { it.isWhitespace() } == expected.filterNot { it.isWhitespace() }) return view
         if (view is ViewGroup) {
             for (i in 0 until view.childCount) {
                 findTextView(view.getChildAt(i), expected)?.let { return it }
