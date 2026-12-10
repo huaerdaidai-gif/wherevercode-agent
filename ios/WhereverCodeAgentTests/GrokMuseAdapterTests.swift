@@ -245,11 +245,11 @@ final class GrokMuseAdapterTests: XCTestCase {
             pollIntervalNanoseconds: 100_000)
         let unrelatedEvents = await collect(unrelatedAdapter.chatStream(request: ChatRequest(
             messages: [ChatMessage(role: "user", content: "request B")], model: seatID)))
-        XCTAssertTrue(unrelatedEvents.contains { event in
+        XCTAssertTrue(unrelatedEvents.contains(where: { event in
             if case .error(let code, _, _) = event { return code == "muse_seat_timeout" }
             return false
-        })
-        XCTAssertFalse(unrelatedEvents.contains { if case .textDelta = $0 { return true }; return false })
+        }))
+        XCTAssertFalse(unrelatedEvents.contains(where: { if case .textDelta = $0 { return true }; return false }))
     }
 
     func testMuseSeatAdapterRejectsToolOutsideRequestWhitelist() async {
