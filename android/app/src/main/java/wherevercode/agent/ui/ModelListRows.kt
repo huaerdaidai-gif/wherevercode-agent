@@ -200,7 +200,7 @@ object ModelListRows {
             "siwc-chatgpt",
             "cloudflare-workers-ai",
             "deepseek",
-            "muse-spark",
+            "muse-seat",
             "grok",
             "claude",
             "qwen",
