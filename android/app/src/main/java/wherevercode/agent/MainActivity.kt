@@ -1668,7 +1668,12 @@ class MainActivity : AppCompatActivity() {
             chatHistoryStore.clearCurrentSessionId()
             homeScreenController.reset()
             inConversation = true
-            showEntry(DrawerController.ID_NEW_CONVERSATION)
+            val defaultPartner = loadDefaultConversationPartner()
+            if (defaultPartner != null) {
+                openAgentSession(defaultPartner, forceNewSession = true)
+            } else {
+                showEntry(DrawerController.ID_NEW_CONVERSATION)
+            }
         } else {
             offerForceNewConversation()
         }
@@ -1946,7 +1951,7 @@ class MainActivity : AppCompatActivity() {
             onOpenTasks = { openConsoleSubpage(DrawerController.ID_TASKS) },
             onOpenMcp = { openConsoleSubpage(DrawerController.ID_MCP_PLUGINS) },
             onOpenUsage = { showUsageScreen() },
-            onOpenConnections = { showEntry(DrawerController.ID_TOOLS_CONNECTIONS) },
+            onOpenConnections = { openConsoleConnectionManagement() },
             onOpenSupervision = {
                 startActivity(Intent(this, wherevercode.agent.ui.supervisor.SupervisorActivity::class.java))
             },
@@ -2366,6 +2371,11 @@ class MainActivity : AppCompatActivity() {
             }
             EntryScreen.MESSAGE_CENTER -> refreshMessageCenter()
         }
+    }
+
+    private fun openConsoleConnectionManagement() {
+        showEntry(DrawerController.ID_TOOLS_CONNECTIONS)
+        openSettingsSection(SettingsSections.Section.CONNECTIONS)
     }
 
     private fun openConsoleSubpage(entryId: String) {
@@ -3011,6 +3021,15 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("取消", null)
             .create()
 
+        content.addView(row(
+            "本机大脑（不使用 Agent）",
+            "清除 Agent 默认对话方；新对话回到本机大脑",
+        ) {
+            dialog.dismiss()
+            rememberDefaultConversationPartner(null)
+            newConversationAndShow()
+        })
+
         content.addView(header("智能建议"))
         if (suggestion != null) {
             content.addView(row(
@@ -3018,6 +3037,8 @@ class MainActivity : AppCompatActivity() {
                 suggestion.decision.shortReason,
             ) {
                 dialog.dismiss()
+                rememberDefaultConversationPartner(suggestion.agent.agentId)
+                toast("已将 ${suggestion.agent.displayName} 设为新对话默认对话方")
                 // 点建议行 = 确认建议：记下决策，下一条任务建行时绑定。
                 chatViewModel.acceptSuggestedAgent(suggestion.decision.decisionId, suggestion.agent.agentId)
                 openAgentSession(suggestion.agent)
@@ -3030,6 +3051,8 @@ class MainActivity : AppCompatActivity() {
         if (agents.isEmpty()) {
             content.addView(note("暂无已启用的 Agent：可在「Agent 与团队」中添加，或在设备配对后连接。"))
         } else {
+            val defaultPartnerId = getSharedPreferences("chat_partner_prefs", MODE_PRIVATE)
+                .getString("default_agent_id", null)
             agents.forEach { agent ->
                 val kindDesc = when {
                     agent.kind == AgentKind.DEVICE -> "设备 Agent"
@@ -3038,11 +3061,15 @@ class MainActivity : AppCompatActivity() {
                 }
                 val place = agent.deviceId ?: agent.platformHost ?: "本地/云端"
                 content.addView(row(
-                    agent.displayName + if (agent.dispatchable) "" else "（仅对话）",
+                    agent.displayName +
+                        (if (agent.agentId == defaultPartnerId) "（默认）" else "") +
+                        (if (agent.dispatchable) "" else "（仅对话）"),
                     "$kindDesc · $place",
                 ) {
                     dialog.dismiss()
                     // 点普通行 = 改派/手动选：建议作废，不再绑定。
+                    rememberDefaultConversationPartner(agent.agentId)
+                    toast("已将 ${agent.displayName} 设为新对话默认对话方")
                     chatViewModel.clearPendingRouting()
                     openAgentSession(agent)
                 })
@@ -12713,11 +12740,36 @@ class MainActivity : AppCompatActivity() {
         return slug.take(40)
     }
 
+    private fun rememberDefaultConversationPartner(agentId: String?) {
+        val prefs = getSharedPreferences("chat_partner_prefs", MODE_PRIVATE)
+        prefs.edit().apply {
+            if (agentId.isNullOrBlank()) remove("default_agent_id")
+            else putString("default_agent_id", agentId)
+        }.apply()
+    }
+
+    /** Returns the saved default only while that Agent still exists and is enabled. */
+    private fun loadDefaultConversationPartner(): AgentRecord? {
+        val prefs = getSharedPreferences("chat_partner_prefs", MODE_PRIVATE)
+        val agentId = prefs.getString("default_agent_id", null)?.takeIf { it.isNotBlank() }
+            ?: return null
+        val agent = try {
+            agentStore.getAgent(agentId)
+        } catch (_: Exception) {
+            null
+        }
+        if (agent == null || !agent.enabled) {
+            prefs.edit().remove("default_agent_id").apply()
+            return null
+        }
+        return agent
+    }
+
     /**
      * 打开与某 Agent 的独立会话（会话账本 PRIVATE 会话；消息按 Agent
      * 路由，见 [AgentChatRouter]——不再是“消息走大脑”）。
      */
-    private fun openAgentSession(agent: AgentRecord) {
+    private fun openAgentSession(agent: AgentRecord, forceNewSession: Boolean = false) {
         // Agent 开关（2026-11-12）：停用的 Agent 不开新对话——现读
         // 记录（不用传进来的旧对象，开关翻完立即生效）；已打开的会话
         // 由 sendPrompt 的发送守门拦下，不在这里处理。
@@ -12736,8 +12788,10 @@ class MainActivity : AppCompatActivity() {
         }
         Thread {
             try {
-                val existing = components.sessionLedger.listSessions("user").firstOrNull { session ->
-                    session.kind == SessionKind.PRIVATE && agent.agentId in session.members
+                val existing = if (forceNewSession) null else {
+                    components.sessionLedger.listSessions("user").firstOrNull { session ->
+                        session.kind == SessionKind.PRIVATE && agent.agentId in session.members
+                    }
                 }
                 val session = existing ?: components.sessionLedger.createSession(
                     name = agent.displayName,
