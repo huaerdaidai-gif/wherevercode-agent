@@ -106,6 +106,19 @@ class ModelPageLayoutTest {
     }
 
     @Test
+    fun `manual model inputs keep a minimum touch height`() {
+        val root = LayoutInflater.from(themed()).inflate(R.layout.screen_models, null)
+        val minimumHeight = (48 * root.resources.displayMetrics.density).toInt()
+        for (id in listOf(
+            R.id.modelFormLabel, R.id.modelFormBaseUrl,
+            R.id.modelFormModel, R.id.modelFormApiKey,
+        )) {
+            val field = root.findViewById<EditText>(id)
+            assertTrue("模型输入框触控高度不得小于 48dp（id=$id）", field.minimumHeight >= minimumHeight)
+        }
+    }
+
+    @Test
     fun `settings page restored preset block after advanced config and brain list title intact`() {
         val root = LayoutInflater.from(themed()).inflate(R.layout.screen_settings, null)
         val texts = allTexts(root)
