@@ -7526,6 +7526,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 "云端"
             },
+            loading = false,
         )
     }
 
@@ -9498,6 +9499,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         teamChannelRefreshRunning = true
+        teamChannelController.render(loadingTeamChannelSnapshot())
         Thread {
             // 频道补全二/三期前置：补发到期定时消息 + 预拉频道列表
             // （失败静默，快照用上一份缓存，不造假列表）。
@@ -9522,7 +9524,7 @@ class MainActivity : AppCompatActivity() {
             } catch (_: Exception) {
             }
             var snapshot = try {
-                buildTeamChannelSnapshot()
+                buildTeamChannelSnapshot().copy(loading = false)
             } catch (e: Exception) {
                 teamChannelNotice =
                     "频道刷新失败：${(e.message ?: e.javaClass.simpleName).take(200)}"
@@ -9746,6 +9748,26 @@ class MainActivity : AppCompatActivity() {
         teamChannelSearchResults = null
         teamChannelActiveTopicRootId = null
         showEntry(DrawerController.ID_TEAM_CHANNEL)
+    }
+
+    /** 后台刷新期间先渲染频道加载态，避免旧缓存或空名单被误认为最终结果。 */
+    private fun loadingTeamChannelSnapshot(): TeamChannelSnapshot {
+        val endpoint = teamChannelEndpoint()
+        return TeamChannelSnapshot(
+            configured = endpoint != null,
+            setupHint = "频道还没法连：请到设置里的“平台连接与令牌签发”填写平台地址、保存凭证并选择频道。",
+            channelId = endpoint?.second.orEmpty(),
+            connectionState = ChannelConnectionState.STOPPED,
+            connectionError = null,
+            members = emptyList(),
+            messages = emptyList(),
+            unreadCount = 0,
+            unreadCapped = false,
+            roundsUsed = teamChannelRoundsUsed,
+            notice = teamChannelNotice,
+            listMode = true,
+            loading = true,
+        )
     }
 
     /** 快照组装失败时的兜底渲染（只报失败原因，不丢已有消息）。 */
