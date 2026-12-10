@@ -1028,10 +1028,18 @@ public struct LocalChatHomeView: View {
         self.onSelectRoute = { _ in }
     }
 
-    private var filteredHistory: [Conversation] {
+    public static func filterConversations(_ conversations: [Conversation], query: String) -> [Conversation] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return model.history }
-        return model.history.filter { $0.title.localizedCaseInsensitiveContains(q) }
+        guard !q.isEmpty else { return conversations }
+        return conversations.filter { conv in
+            conv.title.localizedCaseInsensitiveContains(q)
+                || conv.id.localizedCaseInsensitiveContains(q)
+                || (conv.brainId?.localizedCaseInsensitiveContains(q) ?? false)
+        }
+    }
+
+    private var filteredHistory: [Conversation] {
+        Self.filterConversations(model.history, query: query)
     }
 
     public var body: some View {
@@ -1206,6 +1214,27 @@ public struct LocalChatHomeView: View {
             NavigationStack {
                 List {
                     Section {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .foregroundStyle(.secondary)
+                            TextField("搜索会话名、模型或 ID...", text: $query)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .submitLabel(.search)
+                                .accessibilityIdentifier("history.searchField")
+                            if !query.isEmpty {
+                                Button {
+                                    query = ""
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("清空搜索")
+                            }
+                        }
+                    }
+                    Section {
                         Button("新建对话") {
                             model.newConversation()
                             model.showHistory = false
@@ -1213,7 +1242,10 @@ public struct LocalChatHomeView: View {
                     }
                     Section {
                         if filteredHistory.isEmpty {
-                            Text("暂无保存的本地会话").foregroundStyle(.secondary)
+                            Text(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                 ? "暂无保存的本地会话"
+                                 : "未找到匹配的会话")
+                                .foregroundStyle(.secondary)
                         } else {
                             ForEach(filteredHistory) { conv in
                                 HStack {
@@ -1267,10 +1299,10 @@ public struct LocalChatHomeView: View {
                     } header: { Text("历史会话").textCase(nil) }
                 }
                 .navigationTitle("会话")
-                .searchable(text: $query, prompt: "搜索历史会话")
                 .toolbar {
                     Button("完成") { model.showHistory = false }
                 }
+                .onDisappear { query = "" }
             }
         }
         .toolbar {

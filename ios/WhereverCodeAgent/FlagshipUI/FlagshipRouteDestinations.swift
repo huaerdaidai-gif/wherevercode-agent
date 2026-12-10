@@ -437,34 +437,122 @@ private struct PlanAndCheckpointsScreen: View {
     }
 }
 
+internal struct QueueTaskSummary: Equatable, Sendable {
+    let queued: [LocalTask]
+    let working: [LocalTask]
+    let finished: [LocalTask]
+    let pendingApprovalCount: Int
+
+    var totalCount: Int { queued.count + working.count + finished.count }
+
+    static func build(tasks: [LocalTask], pendingApprovalCount: Int) -> QueueTaskSummary {
+        var queued: [LocalTask] = []
+        var working: [LocalTask] = []
+        var finished: [LocalTask] = []
+        for task in tasks {
+            switch task.state {
+            case "queued", "requeued", "assigned":
+                queued.append(task)
+            case "working", "blocked", "review", "reviewing":
+                working.append(task)
+            default:
+                finished.append(task)
+            }
+        }
+        return QueueTaskSummary(
+            queued: queued,
+            working: working,
+            finished: finished,
+            pendingApprovalCount: pendingApprovalCount
+        )
+    }
+}
+
 private struct QueueAndSchedulerScreen: View {
     @ObservedObject var appState: AppState
     var onNavigateRoute: (String) -> Void = { _ in }
+    @ObservedObject private var approvalStore: InteractiveApprovalStore = LocalData.shared.approvalStore
+    @State private var allTasks: [LocalTask] = []
+
+    private var summary: QueueTaskSummary {
+        let pendingApprovals = approvalStore.items.filter { $0.decision == nil }.count
+        return QueueTaskSummary.build(tasks: allTasks, pendingApprovalCount: pendingApprovals)
+    }
+
+    private func reloadTasks() {
+        allTasks = (try? LocalData.shared.tasks.listTasks()) ?? []
+    }
+
     var body: some View {
-        let allTasks = (try? LocalData.shared.tasks.listTasks()) ?? []
-        let queued = allTasks.filter { $0.state == "queued" || $0.state == "requeued" || $0.state == "assigned" }
-        let working = allTasks.filter { $0.state == "working" || $0.state == "blocked" }
+        let current = summary
         List {
             Section {
-                if queued.isEmpty {
+                if current.queued.isEmpty {
                     Text("队列为空").foregroundStyle(.secondary)
                 } else {
-                    ForEach(queued) { t in
-                        LabeledContent("\(t.title) (P\(t.priority))", value: TaskStates.displayLabel(for: t.state, isPaused: t.isPaused))
+                    ForEach(current.queued) { t in
+                        LabeledContent("\(t.title.isEmpty ? t.taskId : t.title) (P\(t.priority))", value: TaskStates.displayLabel(for: t.state, isPaused: t.isPaused))
                     }
                 }
-            } header: { Text("排队与待调度任务 (\(queued.count))").textCase(nil) }
+            } header: { Text("排队与待调度任务 (\(current.queued.count))").textCase(nil) }
+
             Section {
-                if working.isEmpty {
+                if current.working.isEmpty {
                     Text("当前无并发执行任务").foregroundStyle(.secondary)
                 } else {
-                    ForEach(working) { t in
-                        LabeledContent(t.title, value: TaskStates.displayLabel(for: t.state, isPaused: t.isPaused))
+                    ForEach(current.working) { t in
+                        LabeledContent(t.title.isEmpty ? t.taskId : t.title, value: TaskStates.displayLabel(for: t.state, isPaused: t.isPaused))
                     }
                 }
-            } header: { Text("并发执行中 / 阻塞中 (\(working.count))").textCase(nil) }
-            PrototypeRouteSections(routeId: "queue", appState: appState, onNavigateRoute: onNavigateRoute)
+            } header: { Text("并发执行中 / 阻塞中 (\(current.working.count))").textCase(nil) }
+
+            Section {
+                if current.finished.isEmpty {
+                    Text("暂无已结束任务").foregroundStyle(.secondary)
+                } else {
+                    ForEach(current.finished.prefix(20)) { t in
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text(t.title.isEmpty ? t.taskId : t.title)
+                                    .font(.subheadline)
+                                Spacer()
+                                Text(TaskStates.displayLabel(for: t.state, isPaused: t.isPaused))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if let err = t.error, !err.isEmpty {
+                                Text(err)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                        }
+                    }
+                }
+            } header: { Text("已结束任务 (\(current.finished.count))").textCase(nil) }
+
+            Section {
+                if current.pendingApprovalCount == 0 {
+                    Text("暂无待审批操作").foregroundStyle(.secondary)
+                } else {
+                    Button {
+                        onNavigateRoute("approvals")
+                    } label: {
+                        LabeledContent("待审批高危操作", value: "\(current.pendingApprovalCount) 项")
+                    }
+                }
+            } header: { Text("待审批 (\(current.pendingApprovalCount))").textCase(nil) }
+
+            Section {
+                LabeledContent("本机任务总数", value: "\(current.totalCount) 个")
+                LabeledContent("排队中", value: "\(current.queued.count) 个")
+                LabeledContent("执行 / 阻塞中", value: "\(current.working.count) 个")
+                LabeledContent("已结束", value: "\(current.finished.count) 个")
+                LabeledContent("待审批", value: "\(current.pendingApprovalCount) 项")
+            } header: { Text("当前状态摘要").textCase(nil) }
         }
+        .onAppear(perform: reloadTasks)
+        .refreshable { reloadTasks() }
     }
 }
 
@@ -8909,10 +8997,10 @@ public enum PrototypeCatalog {
             actBtns: []
         ),
         "queue": PrototypeSpecItem(
-            lines: [("并行上限", "3 个执行槽"), ("待执行", "3 个任务"), ("任务依赖", "审查通过后才能合并")],
+            lines: [],
             steps: [],
             selectors: [],
-            rows: [("P1 · 修复任务派发", "打开", "taskdetail"), ("P2 · UI 视觉验收", "打开", "preview"), ("P2 · 设备能力检查", "打开", "devices")],
+            rows: [],
             navBtns: [],
             actBtns: []
         ),
