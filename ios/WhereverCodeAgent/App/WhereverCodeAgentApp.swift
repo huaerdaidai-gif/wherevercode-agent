@@ -150,15 +150,6 @@ public final class AppState: ObservableObject {
         let keyStore = BrainKeyStore()
         self.brainConfigStore = configStore
         self.brainKeyStore = keyStore
-        let brainModel = BrainSettingsModel(configStore: configStore, keyStore: keyStore)
-        // 会员设备码登录（Qwen / Kimi / Grok）：设置页登录动作与
-        // 注册表的适配器共用同一套 manager 构造；令牌状态只存
-        // Keychain，两边读到的永远一致。
-        brainModel.deviceCodeManagers = BrainBootstrap.makeDeviceCodeManagers(
-            keyStore: keyStore)
-        KimiDeviceHeaders.deviceName = UIDevice.current.model
-        self.brainSettingsModel = brainModel
-
         let modelStore = KeyValueModelConfigStore(kv: data.kv)
         self.modelConfigStore = modelStore
         let mModel = ModelSettingsModel(
@@ -189,11 +180,47 @@ public final class AppState: ObservableObject {
         let composite = CompositeBrainConfigStore(modelStore: modelStore, brainStore: configStore)
         self.compositeBrainConfigStore = composite
 
-        self.brainRegistry = BrainBootstrap.buildRegistry(
-            configStore: composite, keyStore: keyStore)
+        let brainModel = BrainSettingsModel(configStore: composite, keyStore: keyStore)
+        // 会员设备码登录（Qwen / Kimi / Grok）：设置页登录动作与
+        // 注册表的适配器共用同一套 manager 构造；令牌状态只存
+        // Keychain，两边读到的永远一致。
+        brainModel.deviceCodeManagers = BrainBootstrap.makeDeviceCodeManagers(
+            keyStore: keyStore)
+        KimiDeviceHeaders.deviceName = UIDevice.current.model
+        self.brainSettingsModel = brainModel
+
+        // Initialize the published property before closures capture self;
+        // the live registry is assembled below once AppState is complete.
+        self.brainRegistry = BrainAdapterRegistry()
 
         brainModel.registryProvider = { [weak self] in
             self?.brainRegistry ?? BrainAdapterRegistry()
+        }
+        brainModel.onConfigSaved = { [weak self] config in
+            guard let self,
+                  self.modelConfigStore.getConfig(modelId: config.brainId) != nil else { return }
+            self.modelConfigStore.saveConfig(ModelConfig.fromBrainConfig(config))
+        }
+        brainModel.onConfigDeleted = { [weak self] config in
+            guard let self,
+                  self.modelConfigStore.getConfig(modelId: config.brainId) != nil else { return }
+            self.modelConfigStore.deleteConfig(modelId: config.brainId)
+            if BrainBootstrap.seedConfigFor(brainId: config.brainId) != nil {
+                self.modelConfigStore.markModelDeleted(modelId: config.brainId)
+            }
+        }
+        brainModel.onCurrentBrainChanged = { [weak self] brainId in
+            guard let self else { return }
+            let modelId = brainId.flatMap {
+                self.modelConfigStore.getConfig(modelId: $0) == nil ? nil : $0
+            }
+            self.modelConfigStore.setCurrentModelId(modelId)
+        }
+        brainModel.museSeatChannelIDProvider = { [weak self] in
+            self?.settings.channelID
+        }
+        brainModel.museSeatPlatformStatusProvider = { [weak self] in
+            self?.museSeatPlatformStatusSummary() ?? "平台状态暂不可用。"
         }
         brainModel.onChange = { [weak self] in self?.rebuildBrainStack() }
 
@@ -201,6 +228,9 @@ public final class AppState: ObservableObject {
             self?.brainRegistry ?? BrainAdapterRegistry()
         }
         mModel.onChange = { [weak self] in self?.rebuildBrainStack() }
+        // Initial assembly uses the same live config/channel/transport
+        // providers as subsequent config changes.
+        self.brainRegistry = makeBrainRegistry()
 
         repairCurrentBrainReference()
 
@@ -249,9 +279,39 @@ public final class AppState: ObservableObject {
     }
 
     public func rebuildBrainStack() {
-        brainRegistry = BrainBootstrap.buildRegistry(
-            configStore: compositeBrainConfigStore, keyStore: brainKeyStore)
+        brainRegistry = makeBrainRegistry()
         repairCurrentBrainReference()
+    }
+    private func makeBrainRegistry() -> BrainAdapterRegistry {
+        BrainBootstrap.buildRegistry(
+            configStore: compositeBrainConfigStore,
+            keyStore: brainKeyStore,
+            museSeatAgentIDProvider: { [weak self] in
+                self?.compositeBrainConfigStore
+                    .getConfig(brainId: BrainBootstrap.museBrainId)?.model
+            },
+            museSeatChannelIDProvider: { [weak self] in
+                self?.settings.channelID
+            },
+            museSeatChannelProvider: { [weak self] in
+                self?.makeChannelTransport()
+            })
+    }
+
+    private func museSeatPlatformStatusSummary() -> String {
+        let channelID = settings.channelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let channelLabel: String
+        if channelID.isEmpty {
+            channelLabel = "当前频道：未选择（请到平台设置中选择频道）"
+        } else if let channel = availableChannels.first(where: { $0.id == channelID }) {
+            channelLabel = "当前频道：\(channel.name)（\(channelID)）"
+        } else {
+            channelLabel = "当前频道：\(channelID)"
+        }
+        let connection = channelUsesLocalPlatform
+            ? "连接状态：本机内置平台（本地频道）"
+            : "连接状态：\(connectionSummary.reachLine)；\(connectionSummary.credentialLine)"
+        return "\(channelLabel)\n\(connection)"
     }
 
     /// P0 device fix: a stale current-brain reference (e.g. the
