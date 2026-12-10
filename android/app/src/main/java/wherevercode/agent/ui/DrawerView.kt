@@ -305,11 +305,12 @@ class DrawerView(
             row.addView(UiKit.icon(context, menu.iconRes, if (isActive) R.color.accent else R.color.text_secondary).apply {
                 layoutParams = LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(12) }
             })
+            val labelColor = if (isActive) R.color.text_primary else R.color.text_secondary
             row.addView(UiKit.text(
                 context,
                 menu.label,
                 16f,
-                R.color.text_primary,
+                labelColor,
                 bold = isActive,
             ).apply {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
