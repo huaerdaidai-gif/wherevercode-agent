@@ -14318,10 +14318,10 @@ class MainActivity : AppCompatActivity() {
                             CustomTabsIntent.Builder().build()
                                 .launchUrl(this, Uri.parse(url))
                         }
+                    },
                     museSeatChannelIdProvider = { teamChannelEndpoint()?.second },
                     museSeatTransportProvider = {
                         teamChannelEndpoint()?.let { (host, _) -> teamChannelTransport(host) }
-                    },
                     },
                 )
                 McpDispatchRuntime.configureRemoteControl(
