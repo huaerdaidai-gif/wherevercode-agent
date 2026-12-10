@@ -72,7 +72,8 @@ class MuseSeatBrainAdapter(
                 ?: throw notConfigured("尚未选择平台频道。")
             val transport = transportProvider()
                 ?: throw notConfigured("平台频道未就绪：请检查平台地址与本机凭证。")
-            val prompt = renderPrompt(request, seat)
+            val requestId = java.util.UUID.randomUUID().toString()
+            val prompt = renderPrompt(request, seat, requestId)
             if (prompt.length > MAX_POST_LENGTH) {
                 throw notConfigured("本轮上下文过长（${prompt.length} 字）；平台频道单条消息上限为 $MAX_POST_LENGTH 字，请缩短对话后重试。")
             }
@@ -89,7 +90,7 @@ class MuseSeatBrainAdapter(
                     val messages = transport.pollMessages(channel, afterId, limit = 50)
                     val found = messages.firstOrNull { message ->
                         isFromSeat(message.agentId, message.agentName, seat) &&
-                            (postedId.isBlank() || message.replyTo == null || message.replyTo == postedId)
+                            isCorrelatedReply(message.replyTo, postedId, message.text, requestId)
                     }
                     if (found != null) return@withTimeoutOrNull found
                     delay(pollIntervalMillis)
@@ -118,6 +119,25 @@ class MuseSeatBrainAdapter(
             ))
             emit(BrainEvent.Done("error"))
         }
+    }
+
+    private fun isCorrelatedReply(
+        replyTo: String?,
+        postedId: String,
+        text: String,
+        requestId: String,
+    ): Boolean {
+        val echoedRequestId = extractRequestId(text)
+        if (echoedRequestId != null && echoedRequestId != requestId) return false
+        if (postedId.isNotBlank()) {
+            return replyTo == postedId || (replyTo == null && echoedRequestId == requestId)
+        }
+        return replyTo == null && echoedRequestId == requestId
+    }
+
+    private fun extractRequestId(raw: String): String? {
+        val body = raw.trim().removeSurrounding("```json", "```").removeSurrounding("```", "```").trim()
+        return runCatching { JSONObject(body).optString("request_id").takeIf { it.isNotBlank() } }.getOrNull()
     }
 
     private fun parseReply(raw: String, request: ChatRequest): List<BrainEvent> {
@@ -151,7 +171,7 @@ class MuseSeatBrainAdapter(
     private fun isFromSeat(agentId: String, agentName: String, seatId: String): Boolean =
         agentId == seatId || PlatformAgent.sameAgent(agentName, seatId)
 
-    private fun renderPrompt(request: ChatRequest, seat: String): String {
+    private fun renderPrompt(request: ChatRequest, seat: String, requestId: String): String {
         val toolNames = request.tools.joinToString(",") { it.name }.take(1_400)
         val system = request.messages.asSequence()
             .filter { it.role == "system" }
@@ -180,9 +200,9 @@ class MuseSeatBrainAdapter(
                 }
             }
         return buildString {
-            append("[MuseSeatBrain v1] request_id=").append(java.util.UUID.randomUUID()).append('\n')
+            append("[MuseSeatBrain v1] request_id=").append(requestId).append('\n')
             append("You are Muse seat ").append(seat).append(". Answer the app inference request.\n")
-            append("Return exactly one JSON object: final {\"type\":\"final\",\"content\":\"...\"}; tool {\"type\":\"tool_call\",\"id\":\"call-id\",\"name\":\"tool_name\",\"arguments\":{...}}. Use only listed tool names, one call at a time. Tool execution and approvals are local.\n")
+            append("Return exactly one JSON object with top-level request_id equal to the request_id above in every response; final {\"type\":\"final\",\"content\":\"...\"}; tool {\"type\":\"tool_call\",\"id\":\"call-id\",\"name\":\"tool_name\",\"arguments\":{...}}. Use only listed tool names, one call at a time. Tool execution and approvals are local.\n")
             if (toolNames.isNotBlank()) append("TOOLS: ").append(toolNames).append('\n')
             if (system.isNotBlank()) append("SYSTEM: ").append(system).append('\n')
             append("CONVERSATION:\n").append(history.joinToString("\n"))
