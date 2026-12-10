@@ -119,6 +119,47 @@ final class FlagshipRoutesParityTests: XCTestCase {
         XCTAssertEqual(store.auditTrail.count, 40)
     }
 
+    func testHistorySearchFilterMatchesTitleModelAndId() {
+        let items = [
+            Conversation(id: "conv-alpha", brainId: "deepseek-chat", title: "修复搜索框", createdAtEpochSeconds: 100),
+            Conversation(id: "conv-beta", brainId: "claude-sonnet", title: "双端走查", createdAtEpochSeconds: 200),
+        ]
+
+        XCTAssertEqual(LocalChatHomeView.filterConversations(items, query: "").count, 2)
+        XCTAssertEqual(LocalChatHomeView.filterConversations(items, query: "   ").count, 2)
+        XCTAssertEqual(LocalChatHomeView.filterConversations(items, query: "搜索框").map(\.id), ["conv-alpha"])
+        XCTAssertEqual(LocalChatHomeView.filterConversations(items, query: "CLAUDE").map(\.id), ["conv-beta"])
+        XCTAssertEqual(LocalChatHomeView.filterConversations(items, query: "conv-alpha").map(\.id), ["conv-alpha"])
+        XCTAssertTrue(LocalChatHomeView.filterConversations(items, query: "不存在的会话").isEmpty)
+    }
+
+    func testQueueRouteHasNoHardcodedPlaceholderRowsOrStats() {
+        if let queueSpec = PrototypeCatalog.specs["queue"] {
+            XCTAssertTrue(queueSpec.rows.isEmpty, "队列与调度不得包含硬编码原型假任务行")
+            XCTAssertTrue(queueSpec.lines.isEmpty, "队列与调度不得包含硬编码假任务数/执行槽")
+        }
+
+        let emptySummary = QueueTaskSummary.build(tasks: [], pendingApprovalCount: 0)
+        XCTAssertEqual(emptySummary.totalCount, 0)
+        XCTAssertEqual(emptySummary.queued.count, 0)
+        XCTAssertEqual(emptySummary.working.count, 0)
+        XCTAssertEqual(emptySummary.finished.count, 0)
+        XCTAssertEqual(emptySummary.pendingApprovalCount, 0)
+
+        let sampleTasks = [
+            LocalTask(taskId: "t-1", title: "排队任务", state: "queued", priority: 1),
+            LocalTask(taskId: "t-2", title: "执行中任务", state: "working"),
+            LocalTask(taskId: "t-3", title: "失败任务", state: "failed"),
+            LocalTask(taskId: "t-4", title: "已取消任务", state: "cancelled"),
+        ]
+        let summary = QueueTaskSummary.build(tasks: sampleTasks, pendingApprovalCount: 2)
+        XCTAssertEqual(summary.totalCount, 4)
+        XCTAssertEqual(summary.queued.map(\.taskId), ["t-1"])
+        XCTAssertEqual(summary.working.map(\.taskId), ["t-2"])
+        XCTAssertEqual(summary.finished.map(\.taskId), ["t-3", "t-4"])
+        XCTAssertEqual(summary.pendingApprovalCount, 2)
+    }
+
     #if canImport(UIKit)
     @MainActor
     func testAll70FlagshipRoutesRenderInSimulatorHostingController() {
