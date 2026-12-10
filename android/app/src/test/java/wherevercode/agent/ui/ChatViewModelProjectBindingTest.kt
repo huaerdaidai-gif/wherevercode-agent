@@ -4,9 +4,7 @@ import wherevercode.agent.core.task.testTaskScheduler
 import android.content.Context
 import java.io.File
 import java.nio.file.Files
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -165,11 +163,6 @@ class ChatViewModelProjectBindingTest {
             epoch: Long,
         ): Flow<HandEvent> {
             calls += Call(target, taskId, text)
-            if (events.isEmpty()) {
-                // 绑定断言只检查 projectId / assignedAgentId；远端轮次保持
-                // 运行，避免空事件流在断言前先落到终态造成时序竞态。
-                return flow { awaitCancellation() }
-            }
             return flowOf(*events.toTypedArray())
         }
 
@@ -264,7 +257,6 @@ class ChatViewModelProjectBindingTest {
 
     @After
     fun tearDown() {
-        viewModel.forceNewConversation()
         tmpDir.deleteRecursively()
     }
 
@@ -369,6 +361,16 @@ class ChatViewModelProjectBindingTest {
         return !viewModel.isRunning()
     }
 
+    private fun awaitTaskState(state: String): Boolean {
+        val deadline = System.currentTimeMillis() + 10_000
+        while (System.currentTimeMillis() < deadline) {
+            val task = taskStore.listTasks(null, null).singleOrNull()
+            if (task?.state == state) return true
+            Thread.sleep(50)
+        }
+        return taskStore.listTasks(null, null).singleOrNull()?.state == state
+    }
+
     private fun completeOnlyTask(result: String) {
         val task = taskStore.listTasks(null, null).single()
         taskStore.updateTask(
@@ -442,13 +444,10 @@ class ChatViewModelProjectBindingTest {
         assertEquals("codex", task.assignedAgentId)
         // 直连默认开（大脑/Agent 边界）：消息走 startRemoteTurn，轮次行由
         // beginRemoteRound 直接落 working（非派活任务的 queued）。
-        assertEquals("working", task.state)
+        assertTrue(awaitTaskState("working"))
 
         // 让观察轮次看到终态、正常结束（否则它会等 600 秒超时）。
         completeOnlyTask("分支 test/team-check-20261111 已建，提交 abc123")
-        // ScriptedRemotePort 空事件流以 awaitCancellation 保持运行，
-        // 仅把任务行置终态不会结束远端轮次；强制新对话取消 job 后应 idle。
-        assertTrue(viewModel.forceNewConversation())
         assertTrue(awaitIdle())
     }
 
@@ -464,12 +463,9 @@ class ChatViewModelProjectBindingTest {
         assertEquals("codex", task.assignedAgentId)
         // 直连默认开（大脑/Agent 边界）：消息走 startRemoteTurn，轮次行由
         // beginRemoteRound 直接落 working（非派活任务的 queued）。
-        assertEquals("working", task.state)
+        assertTrue(awaitTaskState("working"))
 
         completeOnlyTask("分支 test/team-check-20261111 已建，提交 abc123")
-        // ScriptedRemotePort 空事件流以 awaitCancellation 保持运行，
-        // 仅把任务行置终态不会结束远端轮次；强制新对话取消 job 后应 idle。
-        assertTrue(viewModel.forceNewConversation())
         assertTrue(awaitIdle())
     }
 }
