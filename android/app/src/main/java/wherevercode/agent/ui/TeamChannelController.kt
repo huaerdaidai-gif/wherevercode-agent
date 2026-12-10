@@ -1598,7 +1598,6 @@ class TeamChannelController(
         if (iconDrawable != null) {
             col.addView(
                 UiKit.namedIcon(context, iconDrawable, 36, R.color.text_tertiary).apply {
-                    gravity = android.view.Gravity.CENTER
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -2647,7 +2646,6 @@ class TeamChannelController(
         }
         col.addView(
             UiKit.namedIcon(context, "ic_chat", 34, R.color.text_tertiary).apply {
-                gravity = android.view.Gravity.CENTER
             },
         )
         col.addView(
