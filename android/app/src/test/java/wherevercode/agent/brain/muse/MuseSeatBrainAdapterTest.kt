@@ -142,6 +142,19 @@ class MuseSeatBrainAdapterTest {
     }
 
     @Test
+    fun `posted reply with a conflicting request id is rejected`() = runTest {
+        val transport = FakeTransport(
+            replyText = """{\"request_id\":\"request-A\",\"type\":\"final\",\"content\":\"wrong\"}""",
+        )
+        val events = adapter(transport).chatStream(
+            ChatRequest(messages = listOf(ChatMessage("user", "request B")), model = "seat-muse-1"),
+        ).toList()
+
+        assertEquals("muse_seat_timeout", events.filterIsInstance<BrainEvent.Error>().single().code)
+        assertFalse(events.any { it is BrainEvent.TextDelta })
+    }
+
+    @Test
     fun `missing posted id accepts only an exact request id echo`() = runTest {
         val matching = FakeTransport(
             replyText = """{"request_id":"__REQUEST_ID__","type":"final","content":"matched"}""",
