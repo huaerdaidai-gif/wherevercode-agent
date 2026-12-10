@@ -47,7 +47,7 @@ public enum EntryRegistry {
         }
     }
 
-    /// 双端唯一事实主清单：共 90 条核心条目 (去重去重不删功能，稳定ID全局唯一)
+    /// 双端唯一事实主清单：共 91 条核心条目 (去重去重不删功能，稳定ID全局唯一)
     public static let ENTRIES: [Entry] = [
         // MARK: - 一、对话分组 (15 条)
         Entry(id: "home_dev_app", title: "开发一个 App", group: .homeSuggestion, status: .implemented, parentId: nil, todoMessage: nil, routeId: "chat"),
