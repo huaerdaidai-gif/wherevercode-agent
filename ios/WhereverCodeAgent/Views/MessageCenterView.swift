@@ -258,8 +258,8 @@ struct MessageCenterView: View {
             // 注册表里启用的本机 Agent（@ 到自己的 Agent 也算 @我，与
             // 频道 @ 寻址口径同族）。读注册表失败不阻断（别名兜底够用）。
             var selfNames = ["我", "本机 App", "协调者", LocalPlatform.appAgentID]
-            if !appState.channelSenderID.isEmpty {
-                selfNames.append(appState.channelSenderID)
+            if let senderID = await MainActor.run(body: { appState.channelSenderID }), !senderID.isEmpty {
+                selfNames.append(senderID)
             }
             for agent in (try? LocalData.shared.agents.listAgents()) ?? [] where agent.enabled {
                 selfNames.append(agent.agentId)
