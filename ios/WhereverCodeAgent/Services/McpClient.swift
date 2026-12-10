@@ -302,12 +302,14 @@ public struct McpClient {
     public static func unwrapToolResult(data: Data) throws -> [String: Any] {
         let json = try decodeJSON(data)
         if let error = json["error"] as? [String: Any] {
-            let detail = (error["message"] as? String ?? "平台调用失败")
+            let raw = (error["message"] as? String ?? "平台调用失败")
+            let detail = humanErrorText(fromBody: raw) ?? raw
             throw McpError.serverError(String(detail.prefix(300)))
         }
         let result = (json["result"] as? [String: Any]) ?? json
         if result["isError"] as? Bool == true {
-            let detail = firstContentText(result) ?? "平台调用失败"
+            let raw = firstContentText(result) ?? "平台调用失败"
+            let detail = humanErrorText(fromBody: raw) ?? raw
             throw McpError.serverError(String(detail.prefix(300)))
         }
         if let structured = result["structuredContent"] as? [String: Any] {
@@ -354,27 +356,73 @@ public struct McpClient {
     }
 
     /// Extract the human sentence from a platform error body, when
-    /// the body is a JSON envelope. Returns nil for plain-text
+    /// the body is a JSON envelope or structured tool error object
+    /// (`{"code": ..., "message": ...}`). Returns nil for plain-text
     /// bodies (the caller then shows the text itself, truncated).
     public static func humanErrorText(fromBody text: String) -> String? {
-        guard let data = text.data(using: .utf8),
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.first == "{",
+              let data = trimmed.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data),
               let dict = json as? [String: Any] else {
             return nil
         }
         if let error = dict["error"] as? [String: Any],
-           let message = error["message"] as? String, !message.isEmpty {
-            return String(message.prefix(200))
+           let message = error["message"] as? String,
+           !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let nested = humanErrorText(fromBody: message) ?? message
+            return String(nested.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
         }
         if let result = dict["result"] as? [String: Any],
            let content = result["content"] as? [[String: Any]] {
             for item in content where item["type"] as? String == "text" {
-                if let value = item["text"] as? String, !value.isEmpty {
-                    return String(value.prefix(200))
+                if let value = item["text"] as? String,
+                   !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let nested = humanErrorText(fromBody: value) ?? value
+                    return String(nested.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
                 }
             }
         }
+        if let message = dict["message"] as? String {
+            let clean = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty {
+                return String(clean.prefix(200))
+            }
+        }
+        if let errStr = dict["error"] as? String {
+            let clean = errStr.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty {
+                return friendlyErrorCodeText(clean) ?? String(clean.prefix(200))
+            }
+        }
+        if let code = dict["code"] as? String {
+            let clean = code.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty {
+                return friendlyErrorCodeText(clean) ?? String(clean.prefix(200))
+            }
+        }
         return nil
+    }
+
+    private static func friendlyErrorCodeText(_ code: String) -> String? {
+        switch code.lowercased() {
+        case "channel_not_found":
+            return "频道不存在"
+        case "not_a_channel_member":
+            return "你不是该频道成员，无法读取频道消息"
+        case "unauthorized", "invalid_token":
+            return "平台凭证无效或已过期"
+        case "forbidden":
+            return "当前席位无权执行此操作"
+        case "rate_limited":
+            return "请求过于频繁，请稍后再试"
+        case "task_not_found":
+            return "任务不存在"
+        case "task_state_claimed":
+            return "任务已被其他席位领取"
+        default:
+            return nil
+        }
     }
 
     // MARK: - Private helpers

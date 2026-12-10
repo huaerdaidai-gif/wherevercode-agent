@@ -104,7 +104,7 @@ public struct DevicesView: View {
             Button {
                 showAddSheet = true
             } label: {
-                Label("＋ 添加设备", systemImage: "plus.circle.fill")
+                Label("添加设备", systemImage: "plus.circle.fill")
                     .font(.subheadline.weight(.semibold))
             }
             .accessibilityIdentifier("devices.addButton")

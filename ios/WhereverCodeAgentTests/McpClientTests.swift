@@ -123,6 +123,48 @@ final class McpClientTests: XCTestCase {
         XCTAssertEqual(err.message, "平台返回 HTTP 500：服务内部错误")
     }
 
+    func testUnwrapToolResultExtractsHumanMessageFromStructuredErrorJSON() {
+        let channelNotFound = envelope(
+            text: #"{"code": "channel_not_found", "message": "频道不存在", "retryable": false, "next_action": "Call list_channels or check the channel_id."}"#,
+            isError: true
+        )
+        XCTAssertThrowsError(try McpClient.unwrapToolResult(data: channelNotFound)) { error in
+            let message = (error as? McpError)?.message ?? ""
+            XCTAssertEqual(message, "频道不存在")
+            XCTAssertFalse(message.contains("{"))
+            XCTAssertFalse(message.contains("next_action"))
+        }
+
+        let notMember = envelope(
+            text: #"{"code": "not_a_channel_member", "message": "你不是该频道成员，无法读取频道消息", "retryable": false, "next_action": "Ask a channel member to add you."}"#,
+            isError: true
+        )
+        XCTAssertThrowsError(try McpClient.unwrapToolResult(data: notMember)) { error in
+            let message = (error as? McpError)?.message ?? ""
+            XCTAssertEqual(message, "你不是该频道成员，无法读取频道消息")
+            XCTAssertFalse(message.contains("{"))
+            XCTAssertFalse(message.contains("not_a_channel_member"))
+        }
+    }
+
+    func testHttpErrorUnwrapsNestedToolErrorJSON() {
+        let nested = #"{"jsonrpc": "2.0", "id": 9, "result": {"content": [{"type": "text", "text": "{\"code\": \"channel_not_found\", \"message\": \"频道不存在\"}"}], "isError": true}}"#
+        let err = McpClient.httpError(statusCode: 404, body: Data(nested.utf8))
+        XCTAssertEqual(err.message, "平台返回 HTTP 404：频道不存在")
+        XCTAssertFalse(err.message.contains("{"))
+    }
+
+    func testHumanErrorTextMapsKnownErrorCodeWhenMessageOmitted() {
+        XCTAssertEqual(
+            McpClient.humanErrorText(fromBody: #"{"code": "channel_not_found"}"#),
+            "频道不存在"
+        )
+        XCTAssertEqual(
+            McpClient.humanErrorText(fromBody: #"{"code": "not_a_channel_member"}"#),
+            "你不是该频道成员，无法读取频道消息"
+        )
+    }
+
     func testSeatPoolJoinArgumentsContainOnlyLabelsCapabilitiesAndQuota() throws {
         let arguments = try SeatPoolRepository.makeJoinArguments(
             poolLabel: "日常工作",

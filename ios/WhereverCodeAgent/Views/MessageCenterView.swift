@@ -158,6 +158,7 @@ struct MessageCenterView: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func pendingRow(_ task: PendingTaskEntry) -> some View {
@@ -209,6 +210,7 @@ struct MessageCenterView: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func emptyHint(_ section: MessageCenterSection) -> String {
@@ -278,7 +280,8 @@ struct MessageCenterView: View {
             let listError = await MainActor.run { appState.channelListError }
             await MainActor.run { loadingChannels = false }
             if let listError {
-                await MainActor.run { errorMessage = "消息中心刷新失败：\(listError)" }
+                let readable = McpClient.humanErrorText(fromBody: listError) ?? listError
+                await MainActor.run { errorMessage = "消息中心刷新失败：\(readable)" }
                 return
             }
             let sources = channels.filter { !$0.isArchived }.map {
@@ -295,9 +298,11 @@ struct MessageCenterView: View {
             loaded.pendingTasks = Self.loadPendingTasks()
             await MainActor.run { snapshot = loaded }
         } catch {
+            let raw = (error as? McpError)?.message ?? error.localizedDescription
+            let readable = McpClient.humanErrorText(fromBody: raw) ?? raw
             await MainActor.run {
                 loadingChannels = false
-                errorMessage = "消息中心刷新失败：\(error.localizedDescription)"
+                errorMessage = "消息中心刷新失败：\(readable)"
             }
         }
     }
