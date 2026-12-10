@@ -468,9 +468,11 @@ class ConsoleScreenController(
         ))
         container.addView(controlCard(
             title = "用量",
-            subtitle = "查看模型调用消耗与任务预算策略",
+            subtitle = "查看已完成模型对话与运行事件（本机引擎日志）",
             iconRes = R.drawable.ic_settings,
-            badge = "本机记录",
+            // UsageScreenController counts real turn_done events; it does not
+            // report token totals or costs for the local engine.
+            badge = "引擎事件",
             isTodo = false,
             onClick = { onOpenUsage() },
         ))
