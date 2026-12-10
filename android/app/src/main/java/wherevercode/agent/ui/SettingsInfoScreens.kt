@@ -101,7 +101,7 @@ private object InfoScreenChrome {
                 val separator = if (index == 0) "" else " · "
                 val segmentWidth = valueView.paint.measureText(separator + segment)
                 if (index > 0 && lineWidth + segmentWidth > valueMaxWidth) {
-                    append("\\n· ")
+                    append("\n· ")
                     append(segment)
                     lineWidth = valueView.paint.measureText("· $segment")
                 } else {
