@@ -28,6 +28,14 @@ class EntryRegistryTest {
     }
 
     @Test
+    fun `all entries use linear drawable icons instead of glyph placeholders`() {
+        EntryRegistry.ENTRIES.forEach { entry ->
+            assertEquals("${entry.id} glyph should be empty", "", entry.iconGlyph)
+            assertTrue("${entry.id} missing linear icon", !entry.iconDrawable.isNullOrBlank())
+        }
+    }
+
+    @Test
     fun `home has four suggestion pills and two top entries`() {
         assertEquals(
             listOf("home_dev_app", "home_import_project", "home_organize_team", "home_automation"),
