@@ -477,6 +477,58 @@ class PlatformChannelTransportTest {
     }
 
     @Test
+    fun `callTool prefers full structuredContent over abbreviated text`() {
+        val response = JSONObject().apply {
+            put("jsonrpc", "2.0")
+            put("id", "1")
+            put("result", JSONObject().apply {
+                put("isError", false)
+                put("content", org.json.JSONArray().put(
+                    JSONObject().put("type", "text").put("text", """{"summary":{"working_tasks":1}}"""),
+                ))
+                put("structuredContent", JSONObject().apply {
+                    put("cards", org.json.JSONArray().put(JSONObject().put("agent_id", "local-app")))
+                    put("summary", JSONObject().put("working_tasks", 7).put("needs_decision_tasks", 3))
+                    put("complete", JSONObject().put("marker", "preserved"))
+                })
+            })
+        }.toString()
+        val http = ScriptedHttp(mapOf("supervision_card" to response))
+
+        val result = transport(http).callTool("supervision_card", JSONObject())
+
+        assertEquals(1, result.getJSONArray("cards").length())
+        assertEquals(7, result.getJSONObject("summary").getInt("working_tasks"))
+        assertEquals("preserved", result.getJSONObject("complete").getString("marker"))
+    }
+
+    @Test
+    fun `listTools prefers structuredContent and falls back to result tools`() {
+        val structuredResponse = JSONObject().apply {
+            put("jsonrpc", "2.0")
+            put("id", "1")
+            put("result", JSONObject().apply {
+                put("tools", org.json.JSONArray().put(JSONObject().put("name", "stale_tool")))
+                put("structuredContent", JSONObject().put(
+                    "tools",
+                    org.json.JSONArray().put(JSONObject().put("name", "server_tool")),
+                ))
+            })
+        }.toString()
+        val structuredHttp = ScriptedHttp(mapOf("" to structuredResponse))
+
+        assertEquals(listOf("server_tool"), transport(structuredHttp).listTools())
+        assertEquals("tools/list", JSONObject(structuredHttp.calls.single().bodyJson).optString("method"))
+
+        val legacyResponse = JSONObject().put(
+            "result",
+            JSONObject().put("tools", org.json.JSONArray().put(JSONObject().put("name", "legacy_tool"))),
+        ).toString()
+        val legacyHttp = ScriptedHttp(mapOf("" to legacyResponse))
+        assertEquals(listOf("legacy_tool"), transport(legacyHttp).listTools())
+    }
+
+    @Test
     fun `recall delete pin react send their tool names and arguments`() {
         val http = ScriptedHttp(
             mapOf(
