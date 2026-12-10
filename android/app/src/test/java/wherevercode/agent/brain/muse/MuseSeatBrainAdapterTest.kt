@@ -126,10 +126,10 @@ class MuseSeatBrainAdapterTest {
     @Test
     fun `interleaved null reply from another request cannot cross into this request`() = runTest {
         val transport = FakeTransport(
-            replyText = """{\"request_id\":\"__REQUEST_ID__\",\"type\":\"final\",\"content\":\"answer B\"}""",
+            replyText = """{"request_id":"__REQUEST_ID__","type":"final","content":"answer B"}""",
             replyTo = null,
             earlierReplies = listOf(
-                """{\"request_id\":\"request-A\",\"type\":\"final\",\"content\":\"answer A\"}""" to null,
+                """{"request_id":"request-A","type":"final","content":"answer A"}""" to null,
             ),
         )
         val events = adapter(transport).chatStream(
@@ -144,7 +144,7 @@ class MuseSeatBrainAdapterTest {
     @Test
     fun `missing posted id accepts only an exact request id echo`() = runTest {
         val matching = FakeTransport(
-            replyText = """{\"request_id\":\"__REQUEST_ID__\",\"type\":\"final\",\"content\":\"matched\"}""",
+            replyText = """{"request_id":"__REQUEST_ID__","type":"final","content":"matched"}""",
             replyTo = null,
             postedId = "",
         )
@@ -154,7 +154,7 @@ class MuseSeatBrainAdapterTest {
         assertEquals(listOf(BrainEvent.TextDelta("matched"), BrainEvent.Done("stop")), matchedEvents)
 
         val unrelated = FakeTransport(
-            replyText = """{\"request_id\":\"request-A\",\"type\":\"final\",\"content\":\"wrong\"}""",
+            replyText = """{"request_id":"request-A","type":"final","content":"wrong"}""",
             replyTo = null,
             postedId = "",
         )
