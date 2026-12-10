@@ -15117,8 +15117,8 @@ class MainActivity : AppCompatActivity() {
             "Muse 席位：已配置（Agent ID ${config?.model.orEmpty()}；使用当前平台连接与频道）"
         } else {
             "Muse 席位：未配置（填写席位 Agent ID；平台地址、凭证和频道沿用平台连接设置）"
-        museModels.text = "推理会以结构化 mentions 派发到选定频道，并等待该席位回复；工具仍由本机 BrainEngine 执行。"
         }
+        museModels.text = "推理会以结构化 mentions 派发到选定频道，并等待该席位回复；工具仍由本机 BrainEngine 执行."
     }
 
     private fun saveMuse() {
