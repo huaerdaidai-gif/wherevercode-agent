@@ -141,6 +141,7 @@ import urllib.request
 from awm.webhook_wake_outbox import WebhookWakeOutbox
 from p4_dispatch import PersistentPlatformAdapter, TicketLookupError, effect_status
 import device_turn_report
+import session_live
 import seat_pool
 import seat_governance_wiring
 import supervision_stream
@@ -187,10 +188,12 @@ _GITHUB_READ_CACHE = OrderedDict()
 _GITHUB_READ_CACHE_BYTES = 0
 _GITHUB_READ_CACHE_LOCK = threading.RLock()
 RESULT_BUDGET_DIFF_CHARS = 50_000
+RESULT_BUDGET_SESSION_LIVE_CHARS = 50_000
 RESULT_BUDGET_SUPERVISION_CHARS = 50_000
 RESULT_BUDGET_HARD_CAP_CHARS = 200_000
 _READ_FILE_RESULT_TOOLS = frozenset(("github_read_file",))
 _DIFF_RESULT_TOOLS = frozenset(("github_compare", "get_delivery_diff"))
+_SESSION_LIVE_RESULT_TOOLS = frozenset(("session_live_snapshot",))
 _SUPERVISION_RESULT_TOOLS = frozenset(("supervision_card",))
 MAX_GOAL_CHARS = 20_000         # start_task goal (cloud-agent tasks)
 MAX_SUMMARY_CHARS = 8_000
@@ -949,6 +952,7 @@ class Store:
         with self._lock:
             self._conn.executescript(_SCHEMA)
             self._conn.executescript(device_turn_report.SCHEMA)
+            self._conn.executescript(session_live.SCHEMA)
             self._conn.commit()
             # The coordinated-dispatch outbox is defined by the seats
             # layer (seats.py); the Store ensures it too, so a
@@ -6391,6 +6395,97 @@ class Store:
                 self._conn, agent_ids, after, limit, now,
                 PRESENCE_ONLINE_SECONDS)
 
+    # -- session live (App 会话直播) ------------------------------------
+    # Frames/inputs live in session_live.py tables; task state is
+    # never written here.  Snapshot/input are owner/coordinator tools
+    # (dispatch enforces the grant bound); publish/poll/ack are agent
+    # tools that only touch the caller's own seat.
+    def _session_live_write(self, fn):
+        with self._lock:
+            try:
+                result = fn(self._conn)
+                self._conn.commit()
+                return result
+            except session_live.SessionLiveError as exc:
+                self._conn.rollback()
+                raise V5Error(exc.message, exc.http_status, exc.code)
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def session_live_publish(self, agent_id, args, now=None):
+        now = _now() if now is None else now
+        return self._session_live_write(
+            lambda conn: session_live.publish(conn, agent_id, args, now))
+
+    def session_live_poll_inputs(self, agent_id, limit=None, now=None):
+        now = _now() if now is None else now
+        return self._session_live_write(
+            lambda conn: session_live.poll_inputs(
+                conn, agent_id, limit, now))
+
+    def session_live_ack_input(self, agent_id, input_id, now=None):
+        now = _now() if now is None else now
+        return self._session_live_write(
+            lambda conn: session_live.ack_input(
+                conn, agent_id, input_id, now))
+
+    def session_live_input(self, caller_id, args, now=None):
+        now = _now() if now is None else now
+
+        def create(conn):
+            target = args.get("agent_id") if isinstance(args, dict) else None
+            if isinstance(target, str) and target.strip():
+                row = conn.execute(
+                    "SELECT enabled FROM agents WHERE id=?",
+                    (target.strip(),)).fetchone()
+                if row is None or not row["enabled"]:
+                    raise V5Error("席位不存在或已停用", 404, "agent_not_found")
+            return session_live.create_input(
+                conn, caller_id, args, now, _new_id())
+
+        return self._session_live_write(create)
+
+    def session_live_snapshot(self, target_id, after_seq=None, limit=None,
+                              task_visible=None, now=None):
+        """Seat session snapshot in the App contract shape: current
+        session, frames (latest page or after_seq cursor), recent
+        inputs, and task-event activity for that seat.  A seat with
+        no published session returns session=None and empty frames;
+        activity still reflects its task events."""
+        now = _now() if now is None else now
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT enabled FROM agents WHERE id=?",
+                (target_id,)).fetchone()
+            if row is None or not row["enabled"]:
+                raise V5Error("席位不存在或已停用", 404, "agent_not_found")
+            rows = self._conn.execute(
+                "SELECT e.task_id, e.kind, e.text, e.at, t.title,"
+                " t.project_id, t.channel_id, t.parent_id"
+                " FROM task_events e JOIN tasks t ON t.task_id=e.task_id"
+                " WHERE t.assignee_id=? OR t.claimed_by_id=?"
+                " OR e.actor_id=?"
+                " ORDER BY e.seq DESC LIMIT 60",
+                (target_id, target_id, target_id)).fetchall()
+            activity = []
+            for r in rows:
+                item = dict(r)
+                if task_visible is not None and not task_visible(item):
+                    continue
+                activity.append({
+                    "task_id": item["task_id"], "title": item["title"],
+                    "kind": item["kind"], "text": item["text"][:500],
+                    "at": item["at"]})
+                if len(activity) >= 20:
+                    break
+            activity.reverse()
+            try:
+                return session_live.snapshot(
+                    self._conn, target_id, after_seq, limit, now, activity)
+            except session_live.SessionLiveError as exc:
+                raise V5Error(exc.message, exc.http_status, exc.code)
+
     def quota_entry(self, agent_id, last_report, presence):
         found = presence.get(agent_id) or {}
         return {"agent_id": agent_id, "quota": "unknown",
@@ -8030,6 +8125,10 @@ def _integer(desc):
 
 def _boolean(desc):
     return {"type": "boolean", "description": desc}
+
+
+def _number(desc):
+    return {"type": "number", "description": desc}
 
 
 # -- GitHub tools (2026-12-07, task 1493b073) ---------------------------------
@@ -11430,6 +11529,30 @@ AGENT_TOOL_DEFS = [
          "report": {"type": "object",
                     "description": "设备轮次报告（schema_version=1）"}},
         ["report"])},
+    {"name": "session_live_publish",
+     "description": "上报本席当前会话的一帧文本（会话直播）：session_id + 单调递增 seq，"
+                    "同 seq 同内容重放幂等、异内容冲突拒绝；换 session_id 即新会话，"
+                    "旧帧清除。只报自己，agent_id 取鉴权主体。owner/coordinator 用"
+                    "session_live_snapshot 轮询读取。",
+     "inputSchema": _schema({
+         "session_id": _string("会话 id", 120),
+         "seq": _integer("帧序号（同会话内单调递增）"),
+         "text": _string("帧文本（最多 2000 字）", 2000),
+         "kind": _string("帧类型（可选，默认 text）", 40),
+         "title": _string("会话标题（可选）", 200),
+         "state": _string("会话状态（可选，默认 running）", 40),
+         "source": _string("帧来源（可选，默认 seat）", 40)},
+        ["session_id", "seq", "text"])},
+    {"name": "session_live_poll_inputs",
+     "description": "拉取下发给本席的会话直播远程输入（指令/点按/按键），"
+                    "拉到的输入标记 delivered；执行后用 session_live_ack_input 回执。"
+                    "只能拉自己的。",
+     "inputSchema": _schema({
+         "limit": _integer("最多拉多少条（默认 20，最多 50）")})},
+    {"name": "session_live_ack_input",
+     "description": "回执一条已执行的会话直播远程输入（只能回执自己的，重复回执幂等）。",
+     "inputSchema": _schema({
+         "input_id": _string("输入 id", 120)}, ["input_id"])},
     {"name": "submit_result",
      "description": "交活。开发任务：summary 写做了什么和怎么验证的，"
                     "必须同时给出 branch、commit 或 pr_url 其中至少一个作为证据，"
@@ -12136,6 +12259,39 @@ AGENT_TOOL_DEFS = [
          "event_limit": _integer("最近事件返回条数（可选，1-20，默认 10）")})},
 ]
 
+def _session_live_tool_defs(scope_label):
+    """App 会话直播双工具：owner 与 coordinator 各一份同名定义
+    （coordinator 受 grant 限制，dispatch 统一判定）。"""
+    return [
+        {"name": "session_live_snapshot",
+         "description": f"（{scope_label}）单席位会话直播快照（轮询）：返回该席位"
+                        "当前会话、文本帧（不带 after_seq 给最近 limit 帧，带则给游标后"
+                        "的帧）、最近远程输入与任务动态。席位未上报会话时 session 为"
+                        "null、frames 为空。普通 agent 不可见不可调。",
+         "inputSchema": _schema({
+             "agent_id": _string("席位 Agent id", 120),
+             "after_seq": _integer("帧游标：只返回 seq 大于此值的帧（可选）"),
+             "limit": _integer("帧最多返回多少条（默认 50，最多 100）")},
+            ["agent_id"])},
+        {"name": "session_live_input",
+         "description": f"（{scope_label}）给单席位下发会话直播远程输入：instruction"
+                        "文本指令 / tap 点按（x/y 为 0..1 归一化坐标）/ key 按键。"
+                        "输入排队等待席位 session_live_poll_inputs 拉取并 ack；"
+                        "带 session_id 时须与席位当前会话一致，否则拒绝下发。"
+                        "idempotency_key 防重复下发。普通 agent 不可见不可调。",
+         "inputSchema": _schema({
+             "agent_id": _string("席位 Agent id", 120),
+             "kind": _string("instruction、tap 或 key", 20),
+             "text": _string("指令文本（kind=instruction 时必填）", 2000),
+             "x": _number("点按横坐标 0..1（kind=tap 时必填）"),
+             "y": _number("点按纵坐标 0..1（kind=tap 时必填）"),
+             "key": _string("按键名（kind=key 时必填）", 40),
+             "session_id": _string("目标会话 id（可选，须与当前会话一致）", 120),
+             "idempotency_key": _string("防重发编号（可选）", 120)},
+            ["agent_id", "kind"])},
+    ]
+
+
 OWNER_TOOL_DEFS = [
     {"name": "start_task",
      "description": "（项目负责人专用）派一个新任务。goal 写清楚要做什么。"
@@ -12313,6 +12469,7 @@ OWNER_TOOL_DEFS = [
                     "device_groups 按设备列出各 Agent，不跨 Agent 平均进度。"
                     "不改任何数据，也不重算席位在线判定，也不回写任务状态。一张卡一个可见席位。",
      "inputSchema": _schema({})},
+    *_session_live_tool_defs("项目负责人专用"),
     {"name": "coordinator_grant",
      "description": "（项目负责人专用）给一个带 coordinator scope 的 Agent 授权："
                     "限定项目，可选再限定频道。授权默认不存在（默认关闭），"
@@ -12466,6 +12623,7 @@ COORDINATOR_TOOL_DEFS = [
                     "device_groups 按设备列出各 Agent，不跨 Agent 平均进度。"
                     "不改任何数据，也不回写任务状态。一张卡一个可见席位。",
      "inputSchema": _schema({})},
+    *_session_live_tool_defs("coordinator 专用，受授权限制"),
     {"name": "request_rework",
      "description": "（coordinator 专用，受授权限制）对授权项目内的任务请求返工。"
                     "只记录请求与审计事件，不改任务状态：轮次推进仍走审查裁定/机主决定。"
@@ -12704,7 +12862,7 @@ class ChannelHub:
 # these tools to Worker seats, and tools/call enforces the same list, so an
 # unlisted agent-scope tool is rejected as unknown (ChatGPT P1-1 r1).
 # 规格（Funk 2026-12-08 签批，P1-1 规格修订）：白名单 = 显示 + 调用的唯一
-# 事实来源；默认全量 54 项为最小可用基线，数量不作硬指标。
+# 事实来源；默认全量 69 项为最小可用基线，数量不作硬指标。
 # P2（E1 静态席位 Profile）：按工种分固定清单，席位经 agents.tool_profile
 # 指派；未指派（空）= worker_full，行为与 P1-1 基线完全一致。不做按任务
 # 类型动态放行（MCP 客户端缓存 + 同席并发踩踏）。worker_core 23 项达成
@@ -12747,6 +12905,8 @@ _WORKER_SEAT_TOOLS = (
     "agent_channel_claim_release",
     "agent_channel_seat_heartbeat", "agent_channel_seat_unregister",
     "agent_channel_seat_instances",
+    "session_live_publish", "session_live_poll_inputs",
+    "session_live_ack_input",
 )
 _DEFAULT_WORKER_TOOL_NAMES = (
     _WORKER_CORE_TOOLS + _WORKER_GITHUB_READ_TOOLS
@@ -13159,6 +13319,30 @@ class MCPService:
         self._publish_task(row["task_id"], "created")
         return _a2a_task(row, s)
 
+    def _session_live_visible(self, agent, target_id):
+        """(visible, task_visible) for session_live_snapshot/input:
+        owner sees every seat; a coordinator only seats inside its
+        grant (itself, grant-channel members, visible-task parties),
+        matching supervision_card.  task_visible filters activity."""
+        if "owner" in agent["scopes"]:
+            return True, None
+        s = self.store
+        caller = agent["id"]
+        tasks = s.coordinator_visible_tasks(caller, None)
+        chans = s.coordinator_scope_channels(caller, tasks, project_id=None)
+        member_ids = {caller}
+        for cid in chans:
+            member_ids.update(s.channel_member_ids(cid))
+        for t in tasks:
+            member_ids.add(t["assignee_id"])
+            if t.get("reviewer_id"):
+                member_ids.add(t["reviewer_id"])
+
+        def task_visible(task, caller=caller):
+            return s.coordinator_task_visible(caller, task)
+
+        return target_id in member_ids, task_visible
+
     def _dispatch(self, agent, name, a):
         if not self._recovery_ok:
             # Startup recovery failed: the DAG/lease state on disk
@@ -13317,6 +13501,17 @@ class MCPService:
             return s.delete_pool_member(a.get("member_id"))
         if name == "submit_device_turn_report":
             return s.submit_device_turn_report(agent_id, a.get("report"))
+        if name == "session_live_publish":
+            return s.session_live_publish(agent_id, a)
+        if name == "session_live_poll_inputs":
+            unknown = sorted(set(a) - {"limit"})
+            if unknown:
+                raise V5Error(
+                    "session_live_poll_inputs 不接受参数："
+                    + "、".join(str(k) for k in unknown))
+            return s.session_live_poll_inputs(agent_id, a.get("limit"))
+        if name == "session_live_ack_input":
+            return s.session_live_ack_input(agent_id, a.get("input_id"))
         if name == "submit_result":
             verdict = a.get("verdict")
             if verdict is not None:
@@ -14142,6 +14337,25 @@ class MCPService:
                 def task_visible(task, caller=agent_id):
                     return s.coordinator_task_visible(caller, task)
             return s.supervision_cards(visible, task_visible=task_visible)
+        if name in ("session_live_snapshot", "session_live_input"):
+            target = a.get("agent_id")
+            if not isinstance(target, str) or not target.strip():
+                raise V5Error("agent_id 不能为空")
+            target = target.strip()
+            visible, task_visible = self._session_live_visible(agent, target)
+            if not visible:
+                raise V5Error("席位不存在或不在授权范围内", 404,
+                              "agent_not_found")
+            if name == "session_live_snapshot":
+                unknown = sorted(set(a) - {"agent_id", "after_seq", "limit"})
+                if unknown:
+                    raise V5Error(
+                        "session_live_snapshot 不接受参数："
+                        + "、".join(str(k) for k in unknown))
+                return s.session_live_snapshot(
+                    target, a.get("after_seq"), a.get("limit"),
+                    task_visible=task_visible)
+            return s.session_live_input(agent_id, a)
         if name in _GITHUB_TOOL_NAMES:
             return _github_dispatch(agent_id, name, a, store=s, agent=agent)
         if name in _MEMORY_TOOL_NAMES:
@@ -14232,6 +14446,10 @@ def _result_budget_for_tool(tool_name=None):
     elif tool_name in _DIFF_RESULT_TOOLS:
         budget = _env_positive_int(
             "V5_RESULT_BUDGET_DIFF_CHARS", RESULT_BUDGET_DIFF_CHARS)
+    elif tool_name in _SESSION_LIVE_RESULT_TOOLS:
+        budget = _env_positive_int(
+            "V5_RESULT_BUDGET_SESSION_LIVE_CHARS",
+            RESULT_BUDGET_SESSION_LIVE_CHARS)
     elif tool_name in _SUPERVISION_RESULT_TOOLS:
         budget = _env_positive_int(
             "V5_RESULT_BUDGET_SUPERVISION_CHARS",

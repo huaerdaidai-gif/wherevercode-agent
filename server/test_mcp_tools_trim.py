@@ -26,7 +26,7 @@ class ToolsListTrimTests(unittest.TestCase):
 
     def test_worker_gets_curated_catalog(self):
         names = self.listed(["agent"])
-        self.assertEqual(len(names), 58)
+        self.assertEqual(len(names), 69)
         self.assertIn("claim_task", names)
         self.assertIn("submit_result", names)
         self.assertNotIn("agent_channel_create", names)

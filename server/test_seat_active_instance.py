@@ -136,9 +136,11 @@ class TestSeatActiveInstance(ServerMixin, unittest.TestCase):
         # The four seat-pool management tools are Agent tools; they add four
         # entries to the coordinator and owner unions, and four worker-visible
         # tools to the seat allowlist.
-        self.assertEqual(len(agent_names), 88)
-        self.assertEqual(len(agent_names | coord_names), 104)
-        self.assertEqual(len(agent_names | coord_names | owner_names), 110)
+        # session_live: +3 agent tools (publish/poll/ack), +2 owner/
+        # coordinator tools (snapshot/input); worker full 66 -> 69.
+        self.assertEqual(len(agent_names), 91)
+        self.assertEqual(len(agent_names | coord_names), 109)
+        self.assertEqual(len(agent_names | coord_names | owner_names), 115)
         _, body = self.client.rpc("tools/list", token=self.seat_tok)
         seen = {t["name"] for t in body["result"]["tools"]}
         self.assertIn("claim_task", seen)
@@ -150,19 +152,19 @@ class TestSeatActiveInstance(ServerMixin, unittest.TestCase):
         self.assertIn("delete_pool_member", seen)
         self.assertNotIn("agent_channel_create", seen)
         self.assertNotIn("seat_set_active_instance", seen)
-        self.assertEqual(len(seen), 58)
+        self.assertEqual(len(seen), 69)
         _, body = self.client.rpc("tools/list", token=self.coord_tok)
         seen = {t["name"] for t in body["result"]["tools"]}
         self.assertIn("seat_get_active_instance", seen)
         self.assertIn("submit_device_turn_report", seen)
         self.assertNotIn("seat_set_active_instance", seen)
-        self.assertEqual(len(seen), 104)
+        self.assertEqual(len(seen), 109)
         _, body = self.client.rpc("tools/list", token=self.owner_tok)
         seen = {t["name"] for t in body["result"]["tools"]}
         self.assertIn("seat_get_active_instance", seen)
         self.assertIn("submit_device_turn_report", seen)
         self.assertIn("seat_set_active_instance", seen)
-        self.assertEqual(len(seen), 110)
+        self.assertEqual(len(seen), 115)
 
     def test_other_seat_cannot_read(self):
         self._register("iphone-1")
