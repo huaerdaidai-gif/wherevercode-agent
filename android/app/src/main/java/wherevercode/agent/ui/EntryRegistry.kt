@@ -1,10 +1,10 @@
 package wherevercode.agent.ui
 
 /**
- * 入口注册表（双端对齐 90 条唯一功能入口主清单 EntryRegistry v1.0）。
+ * 入口注册表（双端对齐唯一功能入口主清单 EntryRegistry v1.0，含会话直播共 91 条）。
  *
  * 依据 2026-11-15 谷歌网盘《WhereverCode V5 双端唯一功能主清单 v1.0（2026-11-15）.docx》
- * 与 iOS EntryRegistry.swift 100% 对齐：共 90 条核心条目（去重不删功能，稳定 ID 全局唯一）。
+ * 与 iOS EntryRegistry.swift 对齐：共 91 条条目（去重不删功能，稳定 ID 全局唯一）。
  *
  * 状态规矩：已实现点按真可用；待开发点按只给提示（todoMessage），绝不伪装已实现。
  * TODO 入口的 todoMessage 必须非空且含“待开发”。
@@ -335,6 +335,10 @@ object EntryRegistry {
         Entry("feature_supervision", "监督", Group.FEATURE,
             Status.IMPLEMENTED, TargetKind.DRAWER, DrawerController.ID_CONSOLE,
             "", "ic_approval", "nav_control", null, null),
+        Entry("feature_session_live", "会话直播", Group.FEATURE,
+            Status.IMPLEMENTED, TargetKind.DRAWER, DrawerController.ID_CONSOLE,
+            "", "ic_approval", "nav_control", null,
+            "监督页席位详情内轮询刷新会话帧，可下发指令与点按。"),
         Entry("feature_cross_sync", "跨端同步", Group.FEATURE,
             Status.TODO, TargetKind.TODO, "",
             "", "ic_refresh", "nav_control",
@@ -449,7 +453,7 @@ object EntryRegistry {
 
     /**
      * 注册表自检：返回全部违规描述，空表 = 通过。
-     * 规则：id 唯一（90 项）；TODO 必有含“待开发”的提示；
+     * 规则：id 唯一（91 项）；TODO 必有含“待开发”的提示；
      * 已实现必有非空目标；已实现 ACTION 必有已接线分发项；FEATURE 组必有已存在的父入口。
      */
     fun validate(): List<String> {
