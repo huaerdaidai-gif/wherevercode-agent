@@ -120,21 +120,6 @@ class McpPluginScreenController(
 
     private var loading = false
 
-    /** 与 iOS 同一份内置 V5 平台工具清单（名称＋一句话说明）。 */
-    private val standardV5Tools: List<Pair<String, String>> = listOf(
-        "issue_agent_token" to "签发平台 Agent 访问令牌",
-        "agent_channel_list" to "拉取可见团队频道列表",
-        "agent_channel_join" to "加入指定团队频道",
-        "agent_channel_post" to "在频道发送消息",
-        "agent_channel_messages" to "增量拉取频道历史消息",
-        "agent_my_tasks" to "拉取分配给当前 Agent 的任务",
-        "agent_task_claim" to "认领任务（2小时租约）",
-        "agent_task_progress" to "汇报任务进度并续租",
-        "agent_task_heartbeat" to "发送任务心跳续租",
-        "agent_task_submit" to "提交任务成果（分支/Commit/PR）",
-        "agent_task_release" to "释放已认领的任务",
-    )
-
     init {
         root.addView(content)
         content.addView(
@@ -192,7 +177,6 @@ class McpPluginScreenController(
         }
         state.platform?.let { platform ->
             body.addView(platformCard(platform))
-            body.addView(builtinToolsCard())
         }
         body.addView(sectionCard("MCP 服务器") {
             val actions = UiKit.horizontal(context)
@@ -314,22 +298,23 @@ class McpPluginScreenController(
                 UiKit.text(context, "发起真实 MCP tools/call 验证", 13f, R.color.text_primary, bold = true)
                     .apply { setPadding(0, 0, 0, dp(4)) },
             )
-            val toolChoices = (listOf("agent_channel_list", "agent_my_tasks", "issue_agent_token") +
-                (platform.tools ?: emptyList())).distinct()
+            val toolChoices = platform.tools.orEmpty().distinct()
             val toolSpinner = Spinner(context).apply {
                 adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, toolChoices)
-                val idx = toolChoices.indexOf(platform.callTool ?: "agent_channel_list")
-                if (idx >= 0) setSelection(idx)
+                isEnabled = toolChoices.isNotEmpty()
+                val selectedIndex = toolChoices.indexOf(platform.callTool).takeIf { it >= 0 } ?: 0
+                if (toolChoices.isNotEmpty()) setSelection(selectedIndex)
             }
             card.addView(toolSpinner)
             val callRow = UiKit.horizontal(context).apply { setPadding(0, dp(6), 0, dp(6)) }
-            callRow.addView(
-                actionButton(if (platform.calling) "正在向平台执行 tools/call…" else "执行真实 tools/call 调用") {
-                    if (!platform.calling && platform.hasToken) {
-                        onCallPlatformTool(toolChoices[toolSpinner.selectedItemPosition])
-                    }
-                },
-            )
+            val callButton = actionButton(if (platform.calling) "正在向平台执行 tools/call…" else "执行真实 tools/call 调用") {
+                if (!platform.calling && platform.hasToken && toolChoices.isNotEmpty()) {
+                    onCallPlatformTool(toolChoices[toolSpinner.selectedItemPosition])
+                }
+            }.apply {
+                isEnabled = !platform.calling && platform.hasToken && toolChoices.isNotEmpty()
+            }
+            callRow.addView(callButton)
             card.addView(callRow)
             if (platform.callSuccess != null && platform.callResult != null) {
                 val ok = platform.callSuccess == true
@@ -366,14 +351,14 @@ class McpPluginScreenController(
                 )
             }
             val tools = platform.tools
-            if (tools == null) {
+            if (tools.isNullOrEmpty()) {
                 card.addView(
                     UiKit.text(
                         context,
-                        if (platform.hasToken) {
-                            "点击上方「刷新远端 MCP 工具列表」从服务端实时拉取。"
+                        if (tools == null) {
+                            "尚未从服务端获取工具列表；当前不能执行 tools/call。"
                         } else {
-                            "当前未配置平台 Token，远端实时工具列表未拉取；下方列出本客户端已对接的标准 V5 平台工具。"
+                            "服务端 tools/list 没有返回可用工具；当前不能执行 tools/call。"
                         },
                         11f,
                         R.color.text_tertiary,
@@ -389,21 +374,6 @@ class McpPluginScreenController(
                     row.addView(UiKit.text(context, "可调用", 10f, R.color.accent, bold = true))
                     card.addView(row)
                 }
-            }
-        }
-    }
-
-    /** 客户端已内置对接的 V5 MCP 工具清单（与 iOS 同一份，规范标准）。 */
-    private fun builtinToolsCard(): LinearLayout {
-        return sectionCard("客户端已内置对接的 V5 MCP 工具（${standardV5Tools.size} 项）") { card ->
-            standardV5Tools.forEach { (name, summary) ->
-                val row = UiKit.horizontal(context).apply { setPadding(0, dp(4), 0, dp(4)) }
-                val texts = UiKit.vertical(context)
-                texts.addView(UiKit.text(context, name, 11f, R.color.text_primary, bold = true))
-                texts.addView(UiKit.text(context, summary, 10f, R.color.text_tertiary))
-                row.addView(texts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-                row.addView(UiKit.text(context, "规范标准", 10f, R.color.text_tertiary))
-                card.addView(row)
             }
         }
     }
