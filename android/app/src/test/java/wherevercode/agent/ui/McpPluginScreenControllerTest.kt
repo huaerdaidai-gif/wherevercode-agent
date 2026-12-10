@@ -2,7 +2,10 @@ package wherevercode.agent.ui
 
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Spinner
 import android.widget.TextView
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -27,13 +30,28 @@ class McpPluginScreenControllerTest {
     private val toggledPlugins = mutableListOf<Pair<String, Boolean>>()
     private var refreshCount = 0
 
-    private fun controller(): McpPluginScreenController = McpPluginScreenController(
+    private fun controller(onCallPlatformTool: (String) -> Unit = {}): McpPluginScreenController = McpPluginScreenController(
         RuntimeEnvironment.getApplication(),
         onToggleServer = { id, enabled -> toggledServers += id to enabled },
         onConnectServer = { id -> connectedServers += id },
         onTogglePlugin = { id, enabled -> toggledPlugins += id to enabled },
         onRefresh = { refreshCount++ },
+        onCallPlatformTool = onCallPlatformTool,
     )
+
+    private fun platformState(tools: List<String>?, callTool: String? = null) =
+        McpPluginScreenController.PlatformState(
+            baseUrl = "https://platform.test/mcp",
+            hasToken = true,
+            connected = true,
+            tools = tools,
+            probing = false,
+            error = null,
+            callTool = callTool,
+            callSuccess = null,
+            callResult = null,
+            calling = false,
+        )
 
     private fun state() = McpPluginScreenState(
         servers = listOf(
@@ -84,6 +102,49 @@ class McpPluginScreenControllerTest {
 
     private fun assertContains(texts: List<String>, needle: String) {
         assertTrue("expected text containing <$needle> in $texts", texts.any { it.contains(needle) })
+    }
+
+    private fun allViews(view: View): List<View> {
+        val out = mutableListOf(view)
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) out += allViews(view.getChildAt(i))
+        }
+        return out
+    }
+
+    @Test
+    fun `platform tool selector contains only tools reported by server`() {
+        val c = controller()
+        c.render(state().copy(platform = platformState(listOf("remote_only_tool"))))
+
+        val texts = allTexts(c.root)
+        assertContains(texts, "remote_only_tool")
+        assertFalse(texts.any { it.contains("agent_channel_list") })
+        assertFalse(texts.any { it.contains("agent_my_tasks") })
+        assertFalse(texts.any { it.contains("issue_agent_token") })
+        val spinner = allViews(c.root).filterIsInstance<Spinner>().single()
+        assertEquals(1, spinner.adapter.count)
+        assertEquals("remote_only_tool", spinner.adapter.getItem(0))
+    }
+
+    @Test
+    fun `empty platform tool list disables tools call and does not invoke callback`() {
+        val calledTools = mutableListOf<String>()
+        val c = controller { calledTools += it }
+        c.render(state().copy(platform = platformState(emptyList())))
+
+        val texts = allTexts(c.root)
+        assertContains(texts, "服务端 tools/list 没有返回可用工具")
+        assertFalse(texts.any { it.contains("agent_channel_list") })
+        val spinner = allViews(c.root).filterIsInstance<Spinner>().single()
+        assertEquals(0, spinner.adapter.count)
+        assertFalse(spinner.isEnabled)
+
+        val callButton = allViews(c.root).filterIsInstance<TextView>()
+            .single { it.text.toString().contains("执行真实 tools/call 调用") }
+        assertFalse(callButton.isEnabled)
+        callButton.performClick()
+        assertTrue(calledTools.isEmpty())
     }
 
     @Test

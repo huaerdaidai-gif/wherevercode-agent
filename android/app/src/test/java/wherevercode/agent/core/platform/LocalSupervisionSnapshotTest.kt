@@ -44,6 +44,16 @@ class LocalSupervisionSnapshotTest {
     ): JSONObject = service.dispatch(tool, args, agentId, agentName)
 
     @Test
+    fun `supervision roster includes local app agent without tasks`() {
+        val service = newService(ClockBox())
+
+        val card = callOwner(service, "supervision_card")
+        val seatIds = SupervisorSeatJson.parseSeats(card).map { it.id }
+
+        assertTrue(seatIds.contains(LocalPlatform.APP_AGENT_ID))
+    }
+
+    @Test
     fun `supervision_card matches platform thresholds for working stalled lease_expiring and honest local fields`() {
         val clock = ClockBox(10_000.0)
         val service = newService(clock)
