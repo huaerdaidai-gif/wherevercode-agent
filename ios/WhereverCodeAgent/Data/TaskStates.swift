@@ -160,7 +160,7 @@ public enum TaskStates {
         case "requeued": base = "重入队 (requeued)"
         case "completed": base = "已完成 (completed)"
         case "failed": base = "已失败 (failed)"
-        case "cancelled": base = "已取消 (cancelled)"
+        case "cancelled": base = "已停止 (cancelled)"
         default: base = state
         }
         return isPaused ? "\(base) · 已暂停" : base

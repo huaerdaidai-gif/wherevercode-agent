@@ -11,6 +11,19 @@ final class TaskStateMachineTests: XCTestCase {
         XCTAssertFalse(TaskStates.canonicalStates.contains("paused"), "pause 必须作为独立布尔标志位，不得成为第 11 个主状态")
     }
 
+    /// 269 双端对齐：cancelled 状态文案与安卓 SupervisorModels/KanbanStatus
+    /// 一致显示「已停止」，不再显示「已取消」（268 回归 iOS 残留项）。
+    /// 图标/抽屉 iOS 在 268 已 PASS，本单不改其实现。
+    func testCancelledLabelAlignsWithAndroidStoppedWording() {
+        XCTAssertEqual(TaskStates.label(of: "cancelled"), "已停止")
+        XCTAssertEqual(TaskStates.label(of: "canceled"), "已停止")
+        XCTAssertEqual(TaskStates.label(of: "stopped"), "已停止")
+        XCTAssertEqual(TaskStates.displayLabel(for: "cancelled"), "已停止 (cancelled)")
+        XCTAssertEqual(SupervisorTurnMapping.label("cancelled"), "已停止")
+        let task = SupervisorDecisionTask(id: "t-cancelled", title: "已停止任务", state: "cancelled")
+        XCTAssertEqual(task.displayStateLabel, "已停止")
+    }
+
     func testValidAndInvalidTransitions() throws {
         XCTAssertNoThrow(try TaskStates.validateTransition(from: "queued", to: "assigned"))
         XCTAssertNoThrow(try TaskStates.validateTransition(from: "working", to: "review"))
