@@ -6695,7 +6695,7 @@ public struct ChannelDetailWorkspaceView: View {
             case "requeued": return (.gray, "重新排队")
             case "completed": return (.green, "已交付")
             case "failed": return (.red, "执行失败")
-            case "cancelled": return (.gray, "已取消")
+            case "cancelled": return (.gray, "已停止")
             default: return (.secondary, state)
             }
         }()
