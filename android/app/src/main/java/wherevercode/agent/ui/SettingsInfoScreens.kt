@@ -94,6 +94,23 @@ private object InfoScreenChrome {
             isSingleLine = false
             setHorizontallyScrolling(false)
         }
+        val segments = value.split(" · ")
+        var lineWidth = 0f
+        valueView.text = buildString {
+            segments.forEachIndexed { index, segment ->
+                val separator = if (index == 0) "" else " · "
+                val segmentWidth = valueView.paint.measureText(separator + segment)
+                if (index > 0 && lineWidth + segmentWidth > valueMaxWidth) {
+                    append("\\n· ")
+                    append(segment)
+                    lineWidth = valueView.paint.measureText("· $segment")
+                } else {
+                    append(separator)
+                    append(segment)
+                    lineWidth += segmentWidth
+                }
+            }
+        }
         return UiKit.vertical(context).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
