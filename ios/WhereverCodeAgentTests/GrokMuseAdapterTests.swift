@@ -215,7 +215,7 @@ final class GrokMuseAdapterTests: XCTestCase {
         XCTAssertEqual(events, [.textDelta("answer B"), .done(finishReason: "stop")])
     }
 
-    // 无 postedID 时必须靠 request_id 精确关联，错配回复不得冒充本轮答案。
+    // 无 postedID 时须靠 request_id 精确关联，错配回复不得冒充本轮答案。
     func testMuseSeatAdapterRequiresExactRequestIDWhenPostedIDIsMissing() async {
         let seatID = "muse-seat-7"
         let matching = FakeMuseChannel(
