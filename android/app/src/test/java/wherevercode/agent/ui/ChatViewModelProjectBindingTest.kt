@@ -5,6 +5,7 @@ import android.content.Context
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.awaitCancellation
 import kotlinx.coroutines.flow.flowOf
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -163,6 +164,11 @@ class ChatViewModelProjectBindingTest {
             epoch: Long,
         ): Flow<HandEvent> {
             calls += Call(target, taskId, text)
+            if (events.isEmpty()) {
+                // 绑定断言只检查 projectId / assignedAgentId；远端轮次保持
+                // 运行，避免空事件流在断言前先落到终态造成时序竞态。
+                return flow { awaitCancellation() }
+            }
             return flowOf(*events.toTypedArray())
         }
 
@@ -257,6 +263,7 @@ class ChatViewModelProjectBindingTest {
 
     @After
     fun tearDown() {
+        viewModel.onCleared()
         tmpDir.deleteRecursively()
     }
 
