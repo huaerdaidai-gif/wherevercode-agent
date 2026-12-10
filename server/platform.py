@@ -141,6 +141,7 @@ import urllib.request
 from awm.webhook_wake_outbox import WebhookWakeOutbox
 from p4_dispatch import PersistentPlatformAdapter, TicketLookupError, effect_status
 import device_turn_report
+import session_live
 import seat_pool
 import seat_governance_wiring
 import supervision_stream
@@ -187,10 +188,12 @@ _GITHUB_READ_CACHE = OrderedDict()
 _GITHUB_READ_CACHE_BYTES = 0
 _GITHUB_READ_CACHE_LOCK = threading.RLock()
 RESULT_BUDGET_DIFF_CHARS = 50_000
+RESULT_BUDGET_SESSION_LIVE_CHARS = 50_000
 RESULT_BUDGET_SUPERVISION_CHARS = 50_000
 RESULT_BUDGET_HARD_CAP_CHARS = 200_000
 _READ_FILE_RESULT_TOOLS = frozenset(("github_read_file",))
 _DIFF_RESULT_TOOLS = frozenset(("github_compare", "get_delivery_diff"))
+_SESSION_LIVE_RESULT_TOOLS = frozenset(("session_live_snapshot",))
 _SUPERVISION_RESULT_TOOLS = frozenset(("supervision_card",))
 MAX_GOAL_CHARS = 20_000         # start_task goal (cloud-agent tasks)
 MAX_SUMMARY_CHARS = 8_000
@@ -949,6 +952,7 @@ class Store:
         with self._lock:
             self._conn.executescript(_SCHEMA)
             self._conn.executescript(device_turn_report.SCHEMA)
+            self._conn.executescript(session_live.SCHEMA)
             self._conn.commit()
             # The coordinated-dispatch outbox is defined by the seats
             # layer (seats.py); the Store ensures it too, so a
@@ -6391,6 +6395,97 @@ class Store:
                 self._conn, agent_ids, after, limit, now,
                 PRESENCE_ONLINE_SECONDS)
 
+    # -- session live (App 会话直播) ------------------------------------
+    # Frames/inputs live in session_live.py tables; task state is
+    # never written here.  Snapshot/input are owner/coordinator tools
+    # (dispatch enforces the grant bound); publish/poll/ack are agent
+    # tools that only touch the caller's own seat.
+    def _session_live_write(self, fn):
+        with self._lock:
+            try:
+                result = fn(self._conn)
+                self._conn.commit()
+                return result
+            except session_live.SessionLiveError as exc:
+                self._conn.rollback()
+                raise V5Error(exc.message, exc.http_status, exc.code)
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def session_live_publish(self, agent_id, args, now=None):
+        now = _now() if now is None else now
+        return self._session_live_write(
+            lambda conn: session_live.publish(conn, agent_id, args, now))
+
+    def session_live_poll_inputs(self, agent_id, limit=None, now=None):
+        now = _now() if now is None else now
+        return self._session_live_write(
+            lambda conn: session_live.poll_inputs(
+                conn, agent_id, limit, now))
+
+    def session_live_ack_input(self, agent_id, input_id, now=None):
+        now = _now() if now is None else now
+        return self._session_live_write(
+            lambda conn: session_live.ack_input(
+                conn, agent_id, input_id, now))
+
+    def session_live_input(self, caller_id, args, now=None):
+        now = _now() if now is None else now
+
+        def create(conn):
+            target = args.get("agent_id") if isinstance(args, dict) else None
+            if isinstance(target, str) and target.strip():
+                row = conn.execute(
+                    "SELECT enabled FROM agents WHERE id=?",
+                    (target.strip(),)).fetchone()
+                if row is None or not row["enabled"]:
+                    raise V5Error("席位不存在或已停用", 404, "agent_not_found")
+            return session_live.create_input(
+                conn, caller_id, args, now, _new_id())
+
+        return self._session_live_write(create)
+
+    def session_live_snapshot(self, target_id, after_seq=None, limit=None,
+                              task_visible=None, now=None):
+        """Seat session snapshot in the App contract shape: current
+        session, frames (latest page or after_seq cursor), recent
+        inputs, and task-event activity for that seat.  A seat with
+        no published session returns session=None and empty frames;
+        activity still reflects its task events."""
+        now = _now() if now is None else now
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT enabled FROM agents WHERE id=?",
+                (target_id,)).fetchone()
+            if row is None or not row["enabled"]:
+                raise V5Error("席位不存在或已停用", 404, "agent_not_found")
+            rows = self._conn.execute(
+                "SELECT e.task_id, e.kind, e.text, e.at, t.title,"
+                " t.project_id, t.channel_id, t.parent_id"
+                " FROM task_events e JOIN tasks t ON t.task_id=e.task_id"
+                " WHERE t.assignee_id=? OR t.claimed_by_id=?"
+                " OR e.actor_id=?"
+                " ORDER BY e.seq DESC LIMIT 60",
+                (target_id, target_id, target_id)).fetchall()
+            activity = []
+            for r in rows:
+                item = dict(r)
+                if task_visible is not None and not task_visible(item):
+                    continue
+                activity.append({
+                    "task_id": item["task_id"], "title": item["title"],
+                    "kind": item["kind"], "text": item["text"][:500],
+                    "at": item["at"]})
+                if len(activity) >= 20:
+                    break
+            activity.reverse()
+            try:
+                return session_live.snapshot(
+                    self._conn, target_id, after_seq, limit, now, activity)
+            except session_live.SessionLiveError as exc:
+                raise V5Error(exc.message, exc.http_status, exc.code)
+
     def quota_entry(self, agent_id, last_report, presence):
         found = presence.get(agent_id) or {}
         return {"agent_id": agent_id, "quota": "unknown",
@@ -8030,6 +8125,10 @@ def _integer(desc):
 
 def _boolean(desc):
     return {"type": "boolean", "description": desc}
+
+
+def _number(desc):
+    return {"type": "number", "description": desc}
 
 
 # -- GitHub tools (2026-12-07, task 1493b073) ---------------------------------
