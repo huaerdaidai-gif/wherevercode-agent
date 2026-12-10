@@ -139,8 +139,8 @@ public enum BrainConfigValidator {
         // authRef — validation only passes the empty login entry; the
         // inference layer refuses chat calls honestly.
         let isLoginOnly = config.extra[loginOnlyExtraKey] == "true"
+        if config.model.trimmingCharacters(in: .whitespaces).isEmpty
             && !isSiwc && !isDeviceCode && !isLoginOnly && !isMuseSeat {
-            && !isSiwc && !isDeviceCode && !isLoginOnly {
             errors.append("模型不能为空")
         }
         // baseUrl: only from user configuration, https only
