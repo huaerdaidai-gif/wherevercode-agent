@@ -492,9 +492,11 @@ final class P0DeviceAcceptanceTests: XCTestCase {
 final class EntryRegistryTests: XCTestCase {
     func testEntryRegistryValidatesWithNoErrors() {
         XCTAssertEqual(EntryRegistry.validate(), [])
-        XCTAssertEqual(EntryRegistry.ENTRIES.count, 90)
+        XCTAssertEqual(EntryRegistry.ENTRIES.count, 91)
         let uniqueIds = Set(EntryRegistry.ENTRIES.map { $0.id })
-        XCTAssertEqual(uniqueIds.count, 90)
+        XCTAssertEqual(uniqueIds.count, 91)
+        XCTAssertEqual(EntryRegistry.find("feature_session_live")?.parentId, "nav_control")
+        XCTAssertEqual(EntryRegistry.find("feature_session_live")?.routeId, "supervision")
     }
 
     @MainActor
