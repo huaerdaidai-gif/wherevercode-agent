@@ -103,7 +103,8 @@ public final class MuseSeatBrainAdapter: BrainAdapter {
                     guard let transport = transportProvider() else {
                         throw Self.configError("平台频道未就绪：请检查平台地址与本机凭证。")
                     }
-                    let prompt = try Self.renderPrompt(request, seatAgentID: seat)
+                    let requestID = UUID().uuidString
+                    let prompt = try Self.renderPrompt(request, seatAgentID: seat, requestID: requestID)
                     guard prompt.count <= ChannelTransport.maxPostLength else {
                         throw Self.configError("本轮上下文过长（\(prompt.count) 字）；平台频道单条消息上限为 \(ChannelTransport.maxPostLength) 字，请缩短对话后重试。")
                     }
@@ -123,7 +124,8 @@ public final class MuseSeatBrainAdapter: BrainAdapter {
                             channelID: channel, afterID: afterID)
                         if let reply = messages.first(where: { message in
                             Self.isFromSeat(message, seatAgentID: seat)
-                                && (postedID.isEmpty || message.replyTo == nil || message.replyTo == postedID)
+                                && Self.isCorrelatedReply(
+                                    message.replyTo, postedID: postedID, text: message.text, requestID: requestID)
                         }) {
                             try Self.emitReply(reply.text, request: request, continuation: continuation)
                             continuation.finish()
@@ -156,11 +158,15 @@ public final class MuseSeatBrainAdapter: BrainAdapter {
     /// Compact channel-safe packet; tool names are bounded by the platform's
     /// 4,000-character post limit, while the engine remains the authority for
     /// validation, approvals, and execution of all registered tools.
-    public static func renderPrompt(_ request: ChatRequest, seatAgentID: String) throws -> String {
+    public static func renderPrompt(
+        _ request: ChatRequest,
+        seatAgentID: String,
+        requestID: String = UUID().uuidString
+    ) throws -> String {
         var lines = [
-            "[MuseSeatBrain v1] request_id=\(UUID().uuidString)",
+            "[MuseSeatBrain v1] request_id=\(requestID)",
             "You are Muse seat \(seatAgentID). Answer this app inference request.",
-            "Return exactly one JSON object: final: {\"type\":\"final\",\"content\":\"...\"}; tool: {\"type\":\"tool_call\",\"id\":\"call-id\",\"name\":\"tool_name\",\"arguments\":{...}}.",
+            "Return exactly one JSON object with top-level request_id equal to the request_id above in every response: final: {\"type\":\"final\",\"content\":\"...\"}; tool: {\"type\":\"tool_call\",\"id\":\"call-id\",\"name\":\"tool_name\",\"arguments\":{...}}.",
             "Use only listed tool names. Request one tool at a time; after each tool result, continue or return final. Tool calls execute locally under the app's existing approvals.",
         ]
 
@@ -201,6 +207,36 @@ public final class MuseSeatBrainAdapter: BrainAdapter {
         lines.append("CONVERSATION:\n" + context.joined(separator: "\n"))
         let prompt = lines.joined(separator: "\n")
         return prompt
+    }
+
+    private static func isCorrelatedReply(
+        _ replyTo: String?,
+        postedID: String,
+        text: String,
+        requestID: String
+    ) -> Bool {
+        let echoedRequestID = echoedRequestID(in: text)
+        if let echoedRequestID, echoedRequestID != requestID { return false }
+        let hasPostedID = !postedID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if hasPostedID {
+            return replyTo == postedID || (replyTo == nil && echoedRequestID == requestID)
+        }
+        return replyTo == nil && echoedRequestID == requestID
+    }
+
+    private static func echoedRequestID(in raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = trimmed.hasPrefix("```")
+            ? trimmed
+                .replacingOccurrences(of: #"^```(?:json)?\s*"#, with: "", options: .regularExpression)
+                .replacingOccurrences(of: #"\s*```$"#, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            : trimmed
+        guard let data = body.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let requestID = object["request_id"] as? String,
+              !requestID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return requestID
     }
 
     private static func emitReply(
