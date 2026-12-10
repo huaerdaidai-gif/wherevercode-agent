@@ -1458,7 +1458,11 @@ class LocalChannelService(
     }
 
     private fun collectSupervisionRoster(visibleTasks: List<TaskRecord>): List<Pair<String, String>> {
-        val roster = LinkedHashMap<String, String>()
+        // The calling App is a first-class local Agent even before any task or
+        // explicit registration references it.
+        val roster = LinkedHashMap<String, String>().apply {
+            put(LocalPlatform.APP_AGENT_ID, LocalPlatform.APP_AGENT_NAME)
+        }
         for (agent in agents.values) {
             if (agent.id.isNotBlank()) {
                 val displayName = if (agent.id == LocalPlatform.APP_AGENT_ID) {
