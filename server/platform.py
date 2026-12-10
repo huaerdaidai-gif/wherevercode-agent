@@ -187,9 +187,11 @@ _GITHUB_READ_CACHE = OrderedDict()
 _GITHUB_READ_CACHE_BYTES = 0
 _GITHUB_READ_CACHE_LOCK = threading.RLock()
 RESULT_BUDGET_DIFF_CHARS = 50_000
+RESULT_BUDGET_SUPERVISION_CHARS = 50_000
 RESULT_BUDGET_HARD_CAP_CHARS = 200_000
 _READ_FILE_RESULT_TOOLS = frozenset(("github_read_file",))
 _DIFF_RESULT_TOOLS = frozenset(("github_compare", "get_delivery_diff"))
+_SUPERVISION_RESULT_TOOLS = frozenset(("supervision_card",))
 MAX_GOAL_CHARS = 20_000         # start_task goal (cloud-agent tasks)
 MAX_SUMMARY_CHARS = 8_000
 MAX_PROGRESS_CHARS = 2_000
@@ -6330,6 +6332,7 @@ class Store:
                 "activity_summary": activity_summary,
                 "report_status": report_status,
             })
+        cards.sort(key=lambda c: (not c["executing"], not c["stalled"]))
         return {"as_of": now, "bound": "visible_seats",
                 "seat_count": len(cards),
                 "stall_after_seconds": SUPERVISION_STALL_SECONDS,
@@ -14229,6 +14232,10 @@ def _result_budget_for_tool(tool_name=None):
     elif tool_name in _DIFF_RESULT_TOOLS:
         budget = _env_positive_int(
             "V5_RESULT_BUDGET_DIFF_CHARS", RESULT_BUDGET_DIFF_CHARS)
+    elif tool_name in _SUPERVISION_RESULT_TOOLS:
+        budget = _env_positive_int(
+            "V5_RESULT_BUDGET_SUPERVISION_CHARS",
+            RESULT_BUDGET_SUPERVISION_CHARS)
     else:
         budget = _env_positive_int(
             "V5_RESULT_BUDGET_DEFAULT_CHARS", RESULT_BUDGET_DEFAULT_CHARS)
