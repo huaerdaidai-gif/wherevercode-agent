@@ -618,4 +618,26 @@ class PlatformSupervisorProviderTest {
         assertEquals("sess-1", http.calls[1].arguments.getString("session_id"))
         assertEquals("idem-1", http.calls[1].arguments.getString("idempotency_key"))
     }
+
+    @Test
+    fun `session live input surfaces platform rejection as error`() = runTest {
+        val (provider, _) = makeProvider { call ->
+            when (call.toolName) {
+                "session_live_input" -> toolSuccessEnvelope(
+                    JSONObject("""{"ok":false,"error":"seat offline"}"""),
+                )
+                else -> fail("Unexpected tool: ${call.toolName}") as Nothing
+            }
+        }
+        try {
+            provider.sendSessionInput(
+                agentId = "muse3",
+                kind = SessionLiveInputKind.INSTRUCTION,
+                text = "hi",
+            )
+            fail("expected IllegalStateException")
+        } catch (e: IllegalStateException) {
+            assertEquals("seat offline", e.message)
+        }
+    }
 }
