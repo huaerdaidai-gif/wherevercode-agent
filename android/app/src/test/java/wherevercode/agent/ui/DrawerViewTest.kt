@@ -72,6 +72,7 @@ class DrawerViewTest {
         assertTrue(featureCenter != null)
         assertEquals("nav_feature_center", featureCenter?.id)
         assertTrue(featureCenter?.label?.contains("全部功能") == true)
+        // 计数随注册表增减（会话直播加入后 91 项），断言动态口径防再红。
         assertTrue(featureCenter?.label?.contains("${EntryRegistry.ENTRIES.size}") == true)
     }
 
