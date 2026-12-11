@@ -6712,7 +6712,7 @@ class MainActivity : AppCompatActivity() {
                         if (filtered.isEmpty()) {
                             taskList.addView(hint(if (tasks.isEmpty()) "当前没有分配给你的平台任务。" else "当前筛选下暂无平台任务。"))
                         } else {
-                            filtered.forEach { taskList.addView(platformTaskCard(task)) }
+                            filtered.forEach { task -> taskList.addView(platformTaskCard(task)) }
                         }
                     }.onFailure { error ->
                         taskList.addView(hint("读取平台任务失败：${error.message ?: "请检查平台连接后重试。"}"))
