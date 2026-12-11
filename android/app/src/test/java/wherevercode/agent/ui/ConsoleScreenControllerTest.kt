@@ -37,7 +37,11 @@ import wherevercode.agent.ui.EntryRegistry
 @RunWith(RobolectricTestRunner::class)
 class ConsoleScreenControllerTest {
 
-    private fun controller(hasPlatformToken: Boolean = false): ConsoleScreenController =
+    private fun controller(
+        hasPlatformToken: Boolean = false,
+        onOpenConnections: () -> Unit = {},
+        onOpenUsage: () -> Unit = {},
+    ): ConsoleScreenController =
         ConsoleScreenController(
             RuntimeEnvironment.getApplication(),
             onOpenTask = {},
@@ -46,6 +50,8 @@ class ConsoleScreenControllerTest {
             onOpenDevices = {},
             onOpenAgents = {},
             onRefresh = {},
+            onOpenConnections = onOpenConnections,
+            onOpenUsage = onOpenUsage,
             hasPlatformToken = { hasPlatformToken },
         )
 
@@ -77,7 +83,10 @@ class ConsoleScreenControllerTest {
         lastTestSummary = "远端可用",
     )
 
-    private fun snapshot(mcpTokenConfigured: Boolean = false): Snapshot = ConsoleSnapshot.build(
+    private fun snapshot(
+        mcpTokenConfigured: Boolean = false,
+        platformSummary: ConsoleSnapshot.PlatformSummary? = null,
+    ): Snapshot = ConsoleSnapshot.build(
         tasks = listOf(
             task("t1", "做计算器", "working", updatedAt = 300, leaseOwner = "local-brain"),
             task("t2", "修空响应", "queued", updatedAt = 200, assignedAgentId = "example-agent"),
@@ -96,6 +105,7 @@ class ConsoleScreenControllerTest {
         agents = listOf(agent("example-agent", "Example Agent")),
         generatedAtEpochSeconds = 300,
         mcpTokenConfigured = mcpTokenConfigured,
+        platformSummary = platformSummary,
     )
 
     /** 递归收集全部 TextView 的文字。 */
@@ -138,7 +148,12 @@ class ConsoleScreenControllerTest {
         assertContains(texts, "等待 1")
         assertContains(texts, "已完成 1")
         assertContains(texts, "设备 1 台")
-        assertContains(texts, "Agent 2 个（含本机 App）")
+        // 270：总览 Agent 数与角标/列表同一口径（成员 1，不含本机行）。
+        assertContains(texts, "Agent 1 个")
+        assertContains(texts, "1 个 Agent")
+        // 270：平台汇总未拉到显示「—」，监督角标不拿本地数冒充。
+        assertContains(texts, "平台监督：—（未拉到）")
+        assertContains(texts, "— 席")
         // 进行中任务与待审批在总览里。
         assertContains(texts, "做计算器")
         assertContains(texts, "等待审批：write_file")
@@ -153,17 +168,87 @@ class ConsoleScreenControllerTest {
     }
 
     @Test
-    fun `header chip mirrors the ios console token state`() {
-        // 照片批 E：页头 chip 与 iOS 控制页同款——无 Token 时「本地优先」，
-        // 有 Token 时「平台已配凭证」。
+    fun `270 connectivity status is not resident in header`() {
+        // 连通状态不常驻：页头无「平台已配凭证/本地优先」chip，
+        // 只在服务连接/MCP 卡角标随快照显示。
         val noToken = controller()
         noToken.render(snapshot())
-        assertContains(allTexts(noToken.root), "本地优先")
+        assertNotContains(allTexts(noToken.root), "本地优先")
         assertNotContains(allTexts(noToken.root), "平台已配凭证")
-
         val withToken = controller(hasPlatformToken = true)
-        withToken.render(snapshot())
-        assertContains(allTexts(withToken.root), "平台已配凭证")
+        withToken.render(snapshot(mcpTokenConfigured = true))
+        assertNotContains(allTexts(withToken.root), "平台已配凭证")
+        assertContains(allTexts(withToken.root), "已连接")
+    }
+
+    @Test
+    fun `270 supervision badge and overview share platform summary`() {
+        val c = controller()
+        c.setLevel(3)
+        c.render(
+            snapshot(
+                platformSummary = ConsoleSnapshot.PlatformSummary(
+                    totalSeats = 30, workingTasks = 4, reviewingTasks = 1,
+                    needsDecisionTasks = 2, queuedTasks = 7, stalledSeats = 0,
+                ),
+            ),
+        )
+        val texts = allTexts(c.root)
+        assertContains(texts, "30 席")
+        assertContains(texts, "平台监督：席位 30")
+        assertContains(texts, "执行中 4")
+        assertContains(texts, "排队 7")
+    }
+
+    @Test
+    fun `270 service connection card opens connection management and back goes to console`() {
+        // 真实页面行为：渲染控制页 → 点「服务连接」卡 → 必须触发连接管理
+        // 入口回调恰好一次；且因入口在控制页，设置返回判定必须回控制页，
+        // 不能先落设置首页（MainActivity.onSettingsBack 按此判定路由）。
+        var opened = 0
+        val c = controller(onOpenConnections = { opened++ })
+        c.setLevel(3)
+        c.render(snapshot())
+
+        val title = findTextView(c.root, "服务连接")
+        assertTrue("服务连接入口应显示", title != null)
+        (title!!.parent.parent as View).performClick()
+
+        assertEquals(1, opened)
+        assertEquals(
+            DrawerRouter.SettingsBack.CONSOLE,
+            DrawerRouter.settingsBack(fromConsole = true, hasSection = true),
+        )
+    }
+
+    @Test
+    fun `270 usage card opens usage without leaving overlay on control page`() {
+        // 真实页面行为：控制页先开事件叠层再返回，然后点「用量」卡。
+        // 用量走 onOpenUsage 覆盖层入口恰好一次；控制页本体不得残留
+        // 事件叠层（无「返回控制」/「全局运行事件流」），返回键也不再
+        // 被叠层吞掉——控制→用量不叠层。
+        var usageOpened = 0
+        val c = controller(onOpenUsage = { usageOpened++ })
+        c.setLevel(3)
+        c.render(snapshot())
+
+        val eventTitle = findTextView(c.root, "事件")
+        assertTrue("事件入口应显示", eventTitle != null)
+        (eventTitle!!.parent.parent as View).performClick()
+        assertContains(allTexts(c.root), "全局运行事件流")
+        findTextView(c.root, "返回控制")!!.performClick()
+        assertNotContains(allTexts(c.root), "全局运行事件流")
+
+        val usageTitle = findTextView(c.root, "用量")
+        assertTrue("用量入口应显示", usageTitle != null)
+        (usageTitle!!.parent.parent as View).performClick()
+
+        assertEquals(1, usageOpened)
+        val texts = allTexts(c.root)
+        assertContains(texts, "服务连接")
+        assertNotContains(texts, "返回控制")
+        assertNotContains(texts, "全局运行事件流")
+        assertFalse("无叠层时返回键不应被控制页吞掉", c.handleBackToControl())
     }
 
     @Test
@@ -367,7 +452,9 @@ class ConsoleScreenControllerTest {
         // 规范化后的根地址落在「服务连接」标准卡副标题（2026-12-02 降卡后）。
         assertContains(texts, "https://platform.example.test")
         assertNotContains(texts, "/api/open/v1/mcp")
-        assertContains(texts, "已连接")
+        // 270：快照未到角标显示「—」，不凭 Token 旧状态报已连接。
+        assertContains(texts, "—")
+        assertNotContains(texts, "已连接")
         assertNotContains(texts, "配置 Token")
 
         val without = controller()
