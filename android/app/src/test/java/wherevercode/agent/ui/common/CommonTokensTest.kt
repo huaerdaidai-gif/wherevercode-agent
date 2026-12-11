@@ -3,6 +3,7 @@ package wherevercode.agent.ui.common
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Test
+import wherevercode.agent.R
 
 /**
  * CommonTokens 常量契约测试（纯 JVM，不依赖 Android View）。
@@ -11,7 +12,10 @@ import org.junit.Test
 class CommonTokensTest {
 
     @Test
-    fun `color aliases map to distinct semantic resources`() {
+    fun `color aliases map to documented semantic resources`() {
+        assertEquals(R.color.channel_accent, CommonTokens.link)
+        assertEquals(R.color.text_primary, CommonTokens.body)
+        assertEquals(R.color.text_secondary, CommonTokens.secondary)
         assertNotEquals(CommonTokens.link, CommonTokens.body)
         assertNotEquals(CommonTokens.body, CommonTokens.secondary)
         assertNotEquals(CommonTokens.link, CommonTokens.secondary)

@@ -1,6 +1,7 @@
 package wherevercode.agent.ui.common
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -23,6 +24,22 @@ class CommonDrawerSheetTest {
         sheet.render(items)
         assertEquals(listOf("a", "b", "c"), sheet.renderedItemIds())
         assertEquals(3, sheet.itemCount())
+        assertEquals(0, sheet.indexOfChild(sheet.handleView()))
+        assertSame(sheet.handleView(), sheet.getChildAt(0))
+        assertEquals(1, sheet.indexOfChild(sheet.itemRowAt(0)))
+    }
+
+    @Test
+    fun `item subtitle is rendered inside its row`() {
+        val sheet = sheet()
+        sheet.render(
+            listOf(
+                CommonDrawerSheet.DrawerItem("a", "聊天", subtitle = "12 个会话"),
+                CommonDrawerSheet.DrawerItem("b", "项目"),
+            ),
+        )
+        assertEquals("12 个会话", sheet.subtitleTextAt(0))
+        assertEquals(null, sheet.subtitleTextAt(1))
     }
 
     @Test
@@ -43,8 +60,8 @@ class CommonDrawerSheetTest {
             CommonDrawerSheet.DrawerItem("b", "项目"),
         )
         sheet.render(items)
-        // 内部条目视图按顺序排列；触发第二个条目的点击。
-        val row = sheet.getChildAt(1) as android.widget.TextView
+        // 内部条目行按顺序排列；触发第二个条目的点击（把手位于 index 0）。
+        val row = sheet.itemRowAt(1)
         row.performClick()
         assertEquals(listOf("b"), selected)
     }

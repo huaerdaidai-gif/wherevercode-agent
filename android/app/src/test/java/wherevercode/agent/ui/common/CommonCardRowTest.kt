@@ -1,6 +1,7 @@
 package wherevercode.agent.ui.common
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -24,8 +25,24 @@ class CommonCardRowTest {
             ),
         )
         assertEquals("设备列表", row.titleText())
+        assertEquals("3 台在线", row.subtitleText())
         assertEquals("›", row.trailingText())
         assertEquals("r1", row.boundData()?.id)
+    }
+
+    @Test
+    fun `title and subtitle sit in left column, trailing stays separate`() {
+        val row = row()
+        row.bind(
+            CommonCardRow.RowData("r1", "设备列表", subtitle = "3 台在线", trailing = "›"),
+        )
+        val column = row.contentColumn()
+        assertSame(column, row.getChildAt(0))
+        assertEquals(2, column.childCount)
+        assertEquals("设备列表", (column.getChildAt(0) as android.widget.TextView).text.toString())
+        assertEquals("3 台在线", row.subtitleText())
+        val trailing = row.getChildAt(1) as android.widget.TextView
+        assertEquals("›", trailing.text.toString())
     }
 
     @Test

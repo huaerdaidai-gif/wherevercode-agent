@@ -11,7 +11,7 @@ import wherevercode.agent.R
  * 这里只给出语义别名与标准字号，避免各页面硬编码 ARGB 或散落字号。
  *
  * 语义映射（浅色 / 夜间由 colors.xml 各自提供，本类不写死 ARGB）：
- * - 可点紫 [LINK]      → R.color.accent（可点击主色）
+ * - 可点紫 [LINK]      → R.color.channel_accent（紫色可点击主色）
  * - 正文黑 [BODY]       → R.color.text_primary（一级正文）
  * - 副文灰 [SECONDARY]  → R.color.text_secondary（辅助说明）
  */
@@ -19,7 +19,7 @@ object CommonTokens {
 
     /** 可点击主色（可点紫）。 */
     @ColorRes
-    val link: Int = R.color.accent
+    val link: Int = R.color.channel_accent
 
     /** 一级正文色（正文黑）。 */
     @ColorRes
