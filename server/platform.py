@@ -1614,7 +1614,8 @@ class Store:
                 raise V5Error(f"席位 {old_id} 不存在", 404, "agent_not_found")
             existing = self._conn.execute(
                 "SELECT 1 FROM agents WHERE id=?", (new_id,)).fetchone()
-            reserved = self._conn.execute(+                "SELECT 1 FROM seat_id_aliases WHERE old_id=? AND expires_at>?",
+            reserved = self._conn.execute(
+                "SELECT 1 FROM seat_id_aliases WHERE old_id=? AND expires_at>?",
                 (new_id, stamp)).fetchone()
             if existing is not None:
                 raise V5Error(f"新 ID {new_id} 已被占用", 409,
@@ -1673,7 +1674,8 @@ class Store:
                 (new_id, stamp))
             self._conn.execute(
                 "DELETE FROM seat_id_aliases WHERE old_id=?", (old_id,))
-            self._conn.execute(+                "INSERT INTO seat_id_aliases(old_id,new_id,created_at,expires_at)"
+            self._conn.execute(
+                "INSERT INTO seat_id_aliases(old_id,new_id,created_at,expires_at)"
                 " VALUES(?,?,?,?)", (old_id, new_id, stamp, expires_at))
             if attached:
                 self._conn.execute(
