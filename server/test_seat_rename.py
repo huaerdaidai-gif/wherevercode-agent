@@ -177,46 +177,37 @@ class SeatRenameTest(unittest.TestCase):
             "SELECT assignee_id,reviewer_id,created_by FROM tasks WHERE task_id=?",
             (queued["task_id"],)).fetchone()[:], (NEW_ID, NEW_ID, NEW_ID))
         self.assertEqual(self.store._conn.execute(
-            "SELECT agent_id,mentions,text FROM messages WHERE id='message-rename-1'"
-        ).fetchone()[:],
+            "SELECT agent_id,mentions,text FROM messages WHERE id='message-rename-1'").fetchone()[:],
             (NEW_ID, json.dumps([NEW_ID]), "historical text still says @muse-2"))
         self.assertEqual(self.store._conn.execute(
-            "SELECT agent_id FROM channel_members WHERE channel_id=?", (channel_id,)
-        ).fetchone()[0], NEW_ID)
+            "SELECT agent_id FROM channel_members WHERE channel_id=?", (channel_id,)).fetchone()[0], NEW_ID)
         self.assertEqual(self.store._conn.execute(
-            "SELECT agent_id FROM seat_pool_members WHERE member_id='pool-member-rename'"
-        ).fetchone()[0], NEW_ID)
+            "SELECT agent_id FROM seat_pool_members WHERE member_id='pool-member-rename'").fetchone()[0], NEW_ID)
         self.assertEqual(self.store._conn.execute(
-            "SELECT agent_id,granted_by FROM coordinator_grants WHERE grant_id='grant-rename'"
-        ).fetchone()[:], (NEW_ID, NEW_ID))
+            "SELECT agent_id,granted_by FROM coordinator_grants WHERE grant_id='grant-rename'").fetchone()[:],
+            (NEW_ID, NEW_ID))
         self.assertEqual(self.store._conn.execute(
-            "SELECT agent_id FROM app_seat_dispatches WHERE task_id=?", (queued["task_id"],)
-        ).fetchone()[0], NEW_ID)
+            "SELECT agent_id FROM app_seat_dispatches WHERE task_id=?", (queued["task_id"],)).fetchone()[0], NEW_ID)
         self.assertEqual(self.store._conn.execute(
-            "SELECT agent_id FROM seat_active_instance WHERE instance_id='instance-rename'"
-        ).fetchone()[0], NEW_ID)
+            "SELECT agent_id FROM seat_active_instance WHERE instance_id='instance-rename'").fetchone()[0], NEW_ID)
         self.assertEqual(self.store._conn.execute(
-            "SELECT seat_id FROM message_claims WHERE message_id='message-rename-1'"
-        ).fetchone()[0], NEW_ID)
+            "SELECT seat_id FROM message_claims WHERE message_id='message-rename-1'").fetchone()[0], NEW_ID)
         self.assertEqual(self.store._conn.execute(
-            "SELECT who,actor_id FROM task_events WHERE task_id=?", (queued["task_id"],)
-        ).fetchone()[:], (NEW_ID, NEW_ID))
+            "SELECT who,actor_id FROM task_events WHERE task_id=?", (queued["task_id"],)).fetchone()[:],
+            (NEW_ID, NEW_ID))
         self.assertEqual(self.store._conn.execute(
-            "SELECT agent_id FROM session_live_sessions WHERE session_id='session-rename'"
-        ).fetchone()[0], NEW_ID)
+            "SELECT agent_id FROM session_live_sessions WHERE session_id='session-rename'").fetchone()[0], NEW_ID)
         self.assertEqual(self.store._conn.execute(
-            "SELECT agent_id,created_by FROM session_live_inputs WHERE input_id='input-rename'"
-        ).fetchone()[:], (NEW_ID, NEW_ID))
+            "SELECT agent_id,created_by FROM session_live_inputs WHERE input_id='input-rename'").fetchone()[:],
+            (NEW_ID, NEW_ID))
         self.assertEqual(self.store._conn.execute(
-            "SELECT reporter_id,result_json FROM device_turn_reports WHERE report_id='report-rename'"
-        ).fetchone()[0], NEW_ID)
+            "SELECT reporter_id,result_json FROM device_turn_reports WHERE report_id='report-rename'").fetchone()[0],
+            NEW_ID)
         report_json = json.loads(self.store._conn.execute(
-            "SELECT result_json FROM device_turn_reports WHERE report_id='report-rename'"
-        ).fetchone()[0])
+            "SELECT result_json FROM device_turn_reports WHERE report_id='report-rename'").fetchone()[0])
         self.assertEqual(report_json, {"agent_id": NEW_ID, "mentions": [NEW_ID]})
         self.assertEqual(self.store._conn.execute(
-            "SELECT agent_id FROM wake_claim_resolutions WHERE task_id=?", (queued["task_id"],)
-        ).fetchone()[0], NEW_ID)
+            "SELECT agent_id FROM wake_claim_resolutions WHERE task_id=?", (queued["task_id"],)).fetchone()[0], NEW_ID)
         outbox_row = self.store._conn.execute(
             "SELECT target_agent_id,idempotency_key,payload_json FROM webhook_wake_dispatches"
             " WHERE ref_id=?", (queued["task_id"],)).fetchone()
