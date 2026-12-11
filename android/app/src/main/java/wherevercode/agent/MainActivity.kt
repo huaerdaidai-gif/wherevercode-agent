@@ -167,6 +167,7 @@ import wherevercode.agent.ui.CreateTaskDialog
 import wherevercode.agent.ui.TaskComposer
 import wherevercode.agent.ui.TaskControlActions
 import wherevercode.agent.ui.PlatformTasksDialog
+import wherevercode.agent.ui.PlatformTaskSummary
 import wherevercode.agent.core.control.HandRemoteControlSender
 import wherevercode.agent.core.install.AssetReader
 import wherevercode.agent.core.install.DeviceInstallController
@@ -6730,12 +6731,12 @@ class MainActivity : AppCompatActivity() {
             val deliveries = mutableMapOf<String, Pair<DeliveryCard?, List<TaskStep>>>()
             filteredTasks?.forEach { task ->
                 val card = try {
-                    components.deliveryStore.cardFor(task.taskId)
+                    components!!.deliveryStore.cardFor(task.taskId)
                 } catch (_: Exception) {
                     null
                 }
                 val steps = try {
-                    components.taskStepStore.listSteps(task.taskId)
+                    components!!.taskStepStore.listSteps(task.taskId)
                 } catch (_: Exception) {
                     emptyList()
                 }
@@ -6810,7 +6811,7 @@ class MainActivity : AppCompatActivity() {
             val stepsByTask = mutableMapOf<String, List<TaskStep>>()
             tasks?.forEach { task ->
                 stepsByTask[task.taskId] = try {
-                    components.taskStepStore.listSteps(task.taskId)
+                    components!!.taskStepStore.listSteps(task.taskId)
                 } catch (e: Exception) {
                     emptyList()
                 }
@@ -6856,7 +6857,7 @@ class MainActivity : AppCompatActivity() {
             val stepsByTask = mutableMapOf<String, List<TaskStep>>()
             tasks?.forEach { task ->
                 stepsByTask[task.taskId] = try {
-                    components.taskStepStore.listSteps(task.taskId)
+                    components!!.taskStepStore.listSteps(task.taskId)
                 } catch (e: Exception) {
                     emptyList()
                 }
@@ -11116,7 +11117,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
-                components.deliveryStore.markRound(task.taskId, roundId, result)
+                components!!.deliveryStore.markRound(task.taskId, roundId, result)
                 runOnUiThread {
                     toast(message)
                     refreshTasks()
@@ -11157,7 +11158,7 @@ class MainActivity : AppCompatActivity() {
                 null
             }
             val steps = try {
-                components.taskStepStore.listSteps(taskId)
+                components!!.taskStepStore.listSteps(taskId)
             } catch (_: Exception) {
                 emptyList()
             }
@@ -14631,11 +14632,11 @@ class MainActivity : AppCompatActivity() {
                     val pump = RemoteTaskPump(
                         taskStore = components.taskStore,
                         scheduler = components.taskScheduler,
-                        stepStore = components.taskStepStore,
+                        stepStore = components!!.taskStepStore,
                         dispatcher = RemoteTaskDispatcher(
                             taskStore = components.taskStore,
                             scheduler = components.taskScheduler,
-                            stepStore = components.taskStepStore,
+                            stepStore = components!!.taskStepStore,
                             port = remoteChatPort,
                             artifactDirectory = java.io.File(filesDir, "task-artifacts"),
                             // P2：远端编码发 plan 批准后的包、完成停 review。
