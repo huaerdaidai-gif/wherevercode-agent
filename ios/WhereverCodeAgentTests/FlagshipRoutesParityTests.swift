@@ -337,6 +337,24 @@ final class FlagshipRoutesParityTests: XCTestCase {
         }
     }
 
+    func testMachineOwnerDeletesCloudChannelWithoutOwnerRole() {
+        // 机主就是 owner：云端频道角色查不到/非 owner 也进删除确认
+        for role in ["member", nil] as [String?] {
+            guard case .confirm(let hint) = CRUDEntryRules.channelDeleteDecision(
+                myRole: role, isLocal: false, isMachineOwner: true) else {
+                return XCTFail("机主删云端频道应进删除确认: \(String(describing: role))")
+            }
+            XCTAssertTrue(hint.contains("机主可删除云端频道"))
+            XCTAssertTrue(CRUDEntryRules.canDeleteChannel(
+                myRole: role, isLocal: false, isMachineOwner: true))
+        }
+        // 非机主非 owner 仍拒绝
+        guard case .denied = CRUDEntryRules.channelDeleteDecision(
+            myRole: nil, isLocal: false, isMachineOwner: false) else {
+            return XCTFail("非机主无角色不应进删除确认")
+        }
+    }
+
     func test271ReworkSeatRowMenuActionsInvokeManageAndDelete() {
         XCTAssertEqual(CRUDEntryRules.seatRowMenuLabels(), ["管理席位", "删除席位"])
         var invoked: [String] = []

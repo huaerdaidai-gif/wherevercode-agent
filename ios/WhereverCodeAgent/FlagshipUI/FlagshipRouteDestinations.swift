@@ -3882,7 +3882,8 @@ public struct ChannelsHomeView: View {
         } message: {
             Text(CRUDEntryRules.channelDeleteConfirmationHint(
                 myRole: channelPendingDelete.flatMap { myChannelRole($0.id) },
-                isLocal: channelPendingDelete?.layer == .local))
+                isLocal: channelPendingDelete?.layer == .local,
+                isMachineOwner: true))
         }
         .confirmationDialog("关闭这个私聊？", isPresented: Binding(
             get: { dmPendingClose != nil },
@@ -4578,8 +4579,10 @@ public struct ChannelsHomeView: View {
             .participantDetails.first { $0.isSelf }?.role
     }
     private func requestDeleteChannel(_ ch: V5ChannelItem) {
+        // App 使用者即机主，机主就是 owner：云端频道删除不被角色门挡。
         switch CRUDEntryRules.channelDeleteDecision(
-            myRole: myChannelRole(ch.id), isLocal: ch.layer == .local) {
+            myRole: myChannelRole(ch.id), isLocal: ch.layer == .local,
+            isMachineOwner: true) {
         case .confirm:
             channelPendingDelete = ch
         case .denied(let hint):
@@ -7517,16 +7520,18 @@ public struct ChannelSettingsSheet: View {
                 Button((archivedState ?? ch.isArchived) ? "取消归档" : "归档频道") { Task { await setArchived(!(archivedState ?? ch.isArchived)) } }.disabled(isWorking)
                 Button("删除频道", role: .destructive) {
                     if CRUDEntryRules.canDeleteChannel(
-                        myRole: myRole, isLocal: ch.layer == .local) {
+                        myRole: myRole, isLocal: ch.layer == .local,
+                        isMachineOwner: true) {
                         showDeleteConfirmation = true
                     } else {
-                        errorText = CRUDEntryRules.channelDeleteDeniedHint(myRole: myRole)
+                        errorText = CRUDEntryRules.channelDeleteDeniedHint(
+                            myRole: myRole, isMachineOwner: true)
                     }
                 }.disabled(isWorking)
                 .accessibilityIdentifier("channel.settings.delete")
                 Text(ch.layer == .local
                      ? "本地频道删除只清本机记录。"
-                     : "仅频道 owner 可删除。删除权限由服务端校验。")
+                     : "机主可删除云端频道。")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -7741,7 +7746,7 @@ public struct ChannelSettingsSheet: View {
             } message: {
                 Text(channel?.layer == .local
                      ? "这是本地频道，删除只清本机记录，删除无法撤销。"
-                     : "删除无法撤销。仅频道 owner 有权限，服务端将验证权限。")
+                     : "机主可删除云端频道，删除无法撤销，连同消息与成员记录一起删除。")
             }
             .confirmationDialog("移除频道成员？", isPresented: $showMemberRemovalConfirmation, titleVisibility: .visible) {
                 Button("移除", role: .destructive) {
