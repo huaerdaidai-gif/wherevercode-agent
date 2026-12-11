@@ -1549,6 +1549,13 @@ class TeamChannelController(
             )
             return col
         }
+        // 271 增删改入口可见：列表顶部常驻新建入口，不只藏在页头菜单。
+        col.addView(
+            UiKit.text(context, "＋ 新建频道", 14f, R.color.accent, bold = true).apply {
+                setPadding(dp(4), dp(10), dp(4), dp(10))
+                setOnClickListener { onCreateChannelDirect() }
+            },
+        )
         shown.forEach { ch -> col.addView(channelListRow(ch)) }
         return col
     }
@@ -1580,6 +1587,13 @@ class TeamChannelController(
                 },
             )
         }
+        // 271：管理入口行内可见（改名/成员/归档/删除），不再只靠长按。
+        row.addView(
+            UiKit.text(context, "管理频道 ›", 12f, R.color.accent, bold = true).apply {
+                setPadding(dp(4), dp(6), dp(4), dp(2))
+                setOnClickListener { showChannelRowMenu(ch) }
+            },
+        )
         return row
     }
 
@@ -1589,7 +1603,7 @@ class TeamChannelController(
         val mode = snap.channelNotifyModes[ch.id] ?: "全部消息"
         val ignored = ch.id in snap.ignoredChannelIds
         val items = arrayOf(
-            "频道设置",
+            "频道设置（改名/成员/删除）",
             if (mode == "静音") "取消免打扰" else "设为免打扰",
             if (ignored) "取消忽略" else "忽略消息",
             if (ch.archived) "取消归档" else "归档频道",
@@ -1725,6 +1739,13 @@ class TeamChannelController(
             },
         )
         row.addView(col)
+        // 271：私聊管理入口行内可见（设置/归档/关闭），不再只靠长按。
+        row.addView(
+            UiKit.text(context, "管理 ›", 12f, R.color.accent, bold = true).apply {
+                setPadding(dp(8), dp(8), dp(4), dp(8))
+                setOnClickListener { showDmRowMenu(dm) }
+            },
+        )
         return row
     }
 
@@ -1737,6 +1758,7 @@ class TeamChannelController(
             "私聊设置",
             if (mode == "静音") "取消免打扰" else "设为免打扰",
             if (ignored) "取消忽略" else "忽略消息",
+            if (dm.archived) "取消归档私聊" else "归档私聊",
             "关闭私聊",
         )
         android.app.AlertDialog.Builder(context)
@@ -1746,7 +1768,8 @@ class TeamChannelController(
                     0 -> onDmSettings(dm.id)
                     1 -> onSetChannelNotify(dm.id, if (mode == "静音") "全部消息" else "静音")
                     2 -> onToggleChannelIgnored(dm.id)
-                    3 -> onCloseDm(dm.id)
+                    3 -> onToggleChannelArchived(dm.id, !dm.archived)
+                    4 -> onCloseDm(dm.id)
                 }
             }
             .show()

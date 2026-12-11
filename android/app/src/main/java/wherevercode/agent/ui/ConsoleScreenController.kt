@@ -106,6 +106,12 @@ class ConsoleScreenController(
     private var loading = false
     private var loadError = false
     private var showingLogs = false
+    /** 271：控制 → Webhook 一页（入站/出站双段）叠层。 */
+    private var showingWebhook = false
+    /** 271：任务中心合一页（本地/平台分段）叠层。 */
+    private var showingTaskCenter = false
+    private var taskCenterSegment = TaskCenterRules.Segment.LOCAL
+    private var taskCenterFilter = TaskCenterRules.Filter.QUEUE
 
     // 270：连通状态不常驻——页头不再挂「平台已配凭证/本地优先」chip，
     // 连通状态只在服务连接/MCP 卡的角标里随快照显示。
@@ -179,18 +185,22 @@ class ConsoleScreenController(
         root.post { root.scrollTo(0, target.top) }
     }
 
-    /** 返回键先退出事件叠层；非叠层页返回 false，交给 Activity 继续路由。 */
+    /** 返回键先退出叠层页（事件/Webhook/任务中心）；非叠层页返回 false。 */
     fun handleBackToControl(): Boolean {
-        if (!showingLogs) return false
+        if (!showingLogs && !showingWebhook && !showingTaskCenter) return false
         showingLogs = false
+        showingWebhook = false
+        showingTaskCenter = false
         renderModules()
         root.post { root.scrollTo(0, 0) }
         return true
     }
 
-    /** 离开控制台时清理事件叠层状态，避免下次进入仍停留在事件页。 */
+    /** 离开控制台时清理叠层状态，避免下次进入仍停留在叠层页。 */
     fun clearLogsOverlayState() {
         showingLogs = false
+        showingWebhook = false
+        showingTaskCenter = false
     }
 
     fun setLevel(level: Int) {
@@ -236,6 +246,14 @@ class ConsoleScreenController(
 
         if (showingLogs) {
             renderLogsPage(current)
+            return
+        }
+        if (showingWebhook) {
+            renderWebhookPage()
+            return
+        }
+        if (showingTaskCenter) {
+            renderTaskCenterPage(current)
             return
         }
 
@@ -300,6 +318,188 @@ class ConsoleScreenController(
             current != null -> renderLogs(modulesContainer, current)
             loading -> modulesContainer.addView(note("大脑加载中，控制台暂不可读。"))
             loadError -> modulesContainer.addView(note("读取持久任务库失败；详见运行事件/日志。"))
+        }
+    }
+
+
+    /** 271 叠层页头：返回控制 + 标题（事件/Webhook/任务中心共用形态）。 */
+    private fun overlayHeader(title: String, onBack: () -> Unit): LinearLayout {
+        val header = UiKit.horizontal(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(8))
+        }
+        header.addView(
+            UiKit.text(context, "返回控制", 13f, R.color.accent, bold = true).apply {
+                setPadding(dp(8), dp(8), dp(12), dp(8))
+                setOnClickListener {
+                    onBack()
+                    renderModules()
+                    root.post { root.scrollTo(0, 0) }
+                }
+            },
+        )
+        header.addView(UiKit.text(context, title, 18f, R.color.text_primary, bold = true))
+        return header
+    }
+
+    /**
+     * 271 控制 → Webhook 一页：入站/出站双段，登记入口可见。
+     * 服务端登记接口尚未提供（已先报协调席）：登记动作诚实提示，
+     * 不伪造登记成功、不编造入站地址。
+     */
+    private fun renderWebhookPage() {
+        modulesContainer.addView(overlayHeader("Webhook") { showingWebhook = false })
+        val rootLabel = platformRoot().ifBlank { "未配置平台地址" }
+        modulesContainer.addView(note("平台地址：$rootLabel"))
+        WebhookPageRules.sections.forEach { section ->
+            val card = UiKit.vertical(context).apply {
+                setBackgroundResource(R.drawable.bg_card)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = dp(10) }
+            }
+            card.addView(UiKit.text(context, section.title, 15f, R.color.text_primary, bold = true))
+            card.addView(
+                UiKit.text(context, section.subtitle, 12f, R.color.text_secondary)
+                    .apply { setPadding(0, dp(3), 0, 0) },
+            )
+            card.addView(
+                UiKit.text(context, "暂无登记", 12f, R.color.text_tertiary)
+                    .apply { setPadding(0, dp(8), 0, 0) },
+            )
+            card.addView(
+                UiKit.text(context, section.actionLabel, 13f, R.color.accent, bold = true).apply {
+                    setBackgroundResource(R.drawable.bg_chip_accent)
+                    setPadding(dp(14), dp(8), dp(14), dp(8))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = dp(10) }
+                    setOnClickListener { onToast(section.pendingMessage) }
+                },
+            )
+            if (!WebhookPageRules.registrationAvailable) {
+                card.addView(
+                    UiKit.text(context, section.pendingMessage, 11f, R.color.home_warning)
+                        .apply { setPadding(0, dp(8), 0, 0) },
+                )
+            }
+            modulesContainer.addView(card)
+        }
+    }
+
+    /**
+     * 271 任务中心合一页（与 iOS 对齐）：本地/平台分段 +
+     * 队列/待审批/历史筛选。本地段列真实本地任务；平台段只认
+     * 平台汇总计数，未拉到显示「—」，历史总数服务端未提供明说。
+     */
+    private fun renderTaskCenterPage(current: Snapshot?) {
+        modulesContainer.addView(overlayHeader("任务中心") { showingTaskCenter = false })
+        val segmentRow = UiKit.horizontal(context).apply { setPadding(0, 0, 0, dp(8)) }
+        TaskCenterRules.Segment.values().forEach { segment ->
+            segmentRow.addView(
+                filterChip(segment.label, taskCenterSegment == segment) {
+                    taskCenterSegment = segment
+                    renderModules()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply { rightMargin = dp(8) }
+                },
+            )
+        }
+        modulesContainer.addView(segmentRow)
+        val filterRow = UiKit.horizontal(context).apply { setPadding(0, 0, 0, dp(10)) }
+        TaskCenterRules.Filter.values().forEach { filter ->
+            val count = when (taskCenterSegment) {
+                TaskCenterRules.Segment.LOCAL -> current?.let {
+                    if (filter == TaskCenterRules.Filter.PENDING) {
+                        TaskCenterRules.localPendingCount(it.tasks, it.pendingApproval != null)
+                    } else {
+                        TaskCenterRules.localTasks(it.tasks, filter).size
+                    }
+                }
+                TaskCenterRules.Segment.PLATFORM ->
+                    TaskCenterRules.platformCount(current?.platformSummary, filter)
+            }
+            filterRow.addView(
+                filterChip("${filter.label} ${count?.toString() ?: "—"}", taskCenterFilter == filter) {
+                    taskCenterFilter = filter
+                    renderModules()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply { rightMargin = dp(8) }
+                },
+            )
+        }
+        modulesContainer.addView(filterRow)
+        when {
+            current == null -> modulesContainer.addView(
+                note(if (loadError) "读取持久任务库失败；详见运行事件/日志。" else "大脑加载中，任务中心暂不可读。"),
+            )
+            taskCenterSegment == TaskCenterRules.Segment.PLATFORM -> {
+                val summary = current.platformSummary
+                if (summary == null) {
+                    modulesContainer.addView(note("平台任务汇总未拉到，暂不能显示平台段；不拿本地数冒充。"))
+                } else {
+                    modulesContainer.addView(
+                        note(
+                            "平台队列 ${summary.queuedTasks} · 执行中 ${summary.workingTasks} · " +
+                                "待审批 ${summary.needsDecisionTasks + summary.reviewingTasks}" +
+                                "（待决 ${summary.needsDecisionTasks} + 待审核 ${summary.reviewingTasks}）",
+                        ),
+                    )
+                    if (taskCenterFilter == TaskCenterRules.Filter.HISTORY) {
+                        modulesContainer.addView(note("平台历史总数服务端汇总未提供，暂不显示。"))
+                    }
+                    modulesContainer.addView(
+                        UiKit.text(context, "去监督页处理平台任务", 13f, R.color.accent, bold = true).apply {
+                            setBackgroundResource(R.drawable.bg_chip_accent)
+                            setPadding(dp(14), dp(8), dp(14), dp(8))
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.WRAP_CONTENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT,
+                            ).apply { topMargin = dp(10) }
+                            setOnClickListener { onOpenSupervision() }
+                        },
+                    )
+                }
+            }
+            else -> {
+                if (taskCenterFilter == TaskCenterRules.Filter.PENDING &&
+                    current.pendingApproval != null
+                ) {
+                    modulesContainer.addView(pendingApprovalRow(current.pendingApproval))
+                    modulesContainer.addView(
+                        UiKit.text(context, "去对话处理审批", 12f, R.color.accent, bold = true).apply {
+                            setBackgroundResource(R.drawable.bg_chip_accent)
+                            setPadding(dp(14), dp(8), dp(14), dp(8))
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.WRAP_CONTENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT,
+                            ).apply { topMargin = dp(8) }
+                            setOnClickListener { onOpenChat() }
+                        },
+                    )
+                }
+                val shown = TaskCenterRules.localTasks(current.tasks, taskCenterFilter)
+                if (shown.isEmpty()) {
+                    modulesContainer.addView(note("本地${taskCenterFilter.label}暂无任务。"))
+                } else {
+                    shown.forEach { task -> modulesContainer.addView(overviewTaskRow(task)) }
+                }
+                modulesContainer.addView(
+                    UiKit.text(context, "打开完整任务页", 12f, R.color.accent, bold = true).apply {
+                        setPadding(dp(4), dp(12), dp(4), dp(8))
+                        setOnClickListener { onOpenTasks() }
+                    },
+                )
+            }
         }
     }
 
@@ -431,22 +631,29 @@ class ConsoleScreenController(
             isTodo = snapshot != null && !snapshot.mcpTokenConfigured,
             onClick = { onOpenMcp() },
         ))
-        val webhook = webhookEntryPresentation()
         container.addView(controlCard(
             title = "Webhook",
-            subtitle = "配置 Webhook、定时巡检、触发器与自主执行护栏",
+            subtitle = "入站唤醒与出站事件回调，一页双段",
             iconRes = R.drawable.ic_clock,
-            badge = webhook.badge,
-            isTodo = webhook.todo,
-            onClick = { onToast(webhook.message) },
+            badge = "入站/出站",
+            isTodo = false,
+            onClick = {
+                showingWebhook = true
+                renderModules()
+                root.post { root.scrollTo(0, 0) }
+            },
         ))
         container.addView(controlCard(
             title = "任务中心",
-            subtitle = "全部任务、队列调整与待审批处理",
+            subtitle = "本地/平台分段，队列、待审批与历史一页看全",
             iconRes = R.drawable.ic_approval,
             badge = tasksBadge,
             isTodo = false,
-            onClick = { onOpenTasks() },
+            onClick = {
+                showingTaskCenter = true
+                renderModules()
+                root.post { root.scrollTo(0, 0) }
+            },
         ))
         container.addView(controlCard(
             title = "事件",
