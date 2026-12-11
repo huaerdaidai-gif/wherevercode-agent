@@ -7715,7 +7715,8 @@ class MainActivity : AppCompatActivity() {
             browseHasOlder = teamChannelBrowseHasOlder,
             browseHasNewer = teamChannelBrowseHasNewer,
             historyVisible = activeSummary?.historyVisible ?: true,
-            canManageHistory = myHistoryRole == "owner" || myHistoryRole == "coordinator",
+            // 机主最高权限：本机 App 操作者即机主，历史可见开关恒可管。
+            canManageHistory = true,
             showHistoryToggle = activeSummary != null && activeSummary.kind == "channel",
             sectionTab = teamChannelSectionTab,
             channelFiles = if (teamChannelFilesChannelId == activeId) {
@@ -9276,7 +9277,8 @@ class MainActivity : AppCompatActivity() {
                     }
                 },
             )
-            if (member.isSelf || member.role == "owner") {
+            // 机主最高权限：只保护机主自己，频道 owner 成员可移除。
+            if (member.isSelf) {
                 row.addView(
                     UiKit.text(this, "不可移除", 13f, R.color.text_tertiary).apply {
                         setPadding(dp(10), dp(6), 0, dp(6))

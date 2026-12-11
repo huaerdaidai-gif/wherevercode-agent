@@ -166,7 +166,8 @@ public final class LocalChannelService {
         clock: clock,
         roster: taskRoster,
         channelOwnerChecker: { [weak self] channelId, agentId in
-            self?.members[channelId]?.first(where: { $0.agentId == agentId })?.role == "owner"
+            agentId == LocalPlatform.appAgentID
+                || self?.members[channelId]?.first(where: { $0.agentId == agentId })?.role == "owner"
         }
     )
 
@@ -541,12 +542,24 @@ public final class LocalChannelService {
         members[channelId]?.first { $0.agentId == agentId }
     }
 
+    /// 机主最高权限：本机 App 身份即机主本人（LAN 机主令牌同
+    /// 身份），所有 owner/admin/成员门一律放行；其余 Agent 照旧。
+    private func isMachineOwner(_ callerId: String) -> Bool {
+        callerId == LocalPlatform.appAgentID
+    }
+
+    private func isPrivilegedCaller(_ channelId: String, _ callerId: String) -> Bool {
+        isMachineOwner(callerId) || isPrivileged(memberOf(channelId, callerId)?.role)
+    }
+
     @discardableResult
     private func requireMember(_ channelId: String, _ agentId: String) throws -> Member {
-        guard let member = memberOf(channelId, agentId) else {
-            throw LocalServiceError("你不是该频道成员")
+        if let member = memberOf(channelId, agentId) { return member }
+        if isMachineOwner(agentId) {
+            return Member(agentId: agentId, agentName: LocalPlatform.appAgentName,
+                          role: "owner", joinedAt: 0)
         }
-        return member
+        throw LocalServiceError("你不是该频道成员")
     }
 
     private func joinChannel(_ args: [String: Any], callerId: String, callerName: String) throws -> [String: Any] {
@@ -665,14 +678,15 @@ public final class LocalChannelService {
         let channel = try requireChannel(reqText(args, "channel_id", 120))
         let memberId = try reqText(args, "member_id", 120)
         let role = try normalizeRole(optString(args, "role"))
-        if memberOf(channel.id, callerId)?.role != "owner" {
+        if !isMachineOwner(callerId),
+           memberOf(channel.id, callerId)?.role != "owner" {
             throw LocalServiceError("只有频道 owner 才能设置成员角色")
         }
         guard let target = memberOf(channel.id, memberId) else {
             throw LocalServiceError("目标不是该频道成员")
         }
         let previous = target.role
-        if previous == "owner" && memberId != callerId {
+        if previous == "owner" && memberId != callerId && !isMachineOwner(callerId) {
             throw LocalServiceError("owner 的角色不能被他人更改")
         }
         if previous == "owner" && role != "owner" {
@@ -804,7 +818,8 @@ public final class LocalChannelService {
             replyTo: replyTo,
             createdAt: clock(),
             seq: seqCounter,
-            mentionsAll: Self.detectMentionsAll(text) && isPrivileged(role),
+            mentionsAll: Self.detectMentionsAll(text)
+                && (isMachineOwner(callerId) || isPrivileged(role)),
             attachmentRef: attachmentRef,
             forwardOf: forwardOf,
             mentions: parsedMentions
@@ -821,9 +836,7 @@ public final class LocalChannelService {
 
     private func listMessages(_ args: [String: Any], callerId: String) throws -> [[String: Any]] {
         let channel = try requireChannel(reqText(args, "channel_id", 120))
-        guard let me = memberOf(channel.id, callerId) else {
-            throw LocalServiceError("你不是该频道成员，无法读取频道消息")
-        }
+        let me = try requireMember(channel.id, callerId)
         let limit = min(100, max(1, has(args, "limit") ? optInt(args, "limit", 20) : 20))
         let onlyUnread = optBool(args, "only_unread", false)
         let markRead = optBool(args, "mark_read", false)
@@ -918,7 +931,7 @@ public final class LocalChannelService {
     private func recallMessage(_ args: [String: Any], callerId: String) throws -> [String: Any] {
         let channel = try requireChannel(reqText(args, "channel_id", 120))
         let message = try requireMessage(channel.id, reqText(args, "message_id", 120))
-        if message.agentId != callerId {
+        if message.agentId != callerId && !isMachineOwner(callerId) {
             throw LocalServiceError("只能撤回自己发的消息")
         }
         message.recalled = true
@@ -931,7 +944,7 @@ public final class LocalChannelService {
         let channel = try requireChannel(reqText(args, "channel_id", 120))
         let message = try requireMessage(channel.id, reqText(args, "message_id", 120))
         let role = memberOf(channel.id, callerId)?.role
-        if message.agentId != callerId && !isPrivileged(role) {
+        if message.agentId != callerId && !isMachineOwner(callerId) && !isPrivileged(role) {
             throw LocalServiceError("只能删除自己发的消息，或由频道管理员删除")
         }
         messages[channel.id]?.removeAll { $0.id == message.id }
@@ -1006,7 +1019,7 @@ public final class LocalChannelService {
 
     private func requirePrivileged(_ channelId: String, _ callerId: String) throws {
         _ = try requireChannel(channelId)
-        if !isPrivileged(memberOf(channelId, callerId)?.role) {
+        if !isPrivilegedCaller(channelId, callerId) {
             throw LocalServiceError("只有频道 owner / 协调者才能管理 Webhook")
         }
     }

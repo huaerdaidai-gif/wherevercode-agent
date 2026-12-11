@@ -3979,7 +3979,7 @@ class Store:
                 claimant = self.get_agent(agent_id) or {}
                 scopes = [s.strip() for s in
                           (claimant.get("scopes") or "").split(",")]
-                if "coordinator" not in scopes:
+                if "coordinator" not in scopes and "owner" not in scopes:
                     self._pending_claim_audit = {
                         "task_id": task_id, "agent_id": agent_id,
                         "agent_name": agent_name,
@@ -3990,8 +3990,9 @@ class Store:
                         "公开审查单只许 coordinator 席位领取",
                         403, "review_pool_coordinator_only")
                 channel_id = self._effective_channel_id(row)
-                if not self.has_grant(agent_id, row.get("project_id"),
-                                      channel_id):
+                if ("owner" not in scopes
+                        and not self.has_grant(agent_id, row.get("project_id"),
+                                               channel_id)):
                     self._pending_claim_audit = {
                         "task_id": task_id, "agent_id": agent_id,
                         "agent_name": agent_name,
@@ -5911,7 +5912,7 @@ class Store:
         with self._lock:
             if self._channel_dict(channel_id) is None:
                 raise V5Error("频道不存在", 404, "channel_not_found")
-            if self.get_member_role(channel_id, caller_id) not in PRIVILEGED_CHANNEL_ROLES:
+            if not self.is_privileged_caller(channel_id, caller_id):
                 raise V5Error("只有频道 owner 或协调员才能修改历史可见设置", 403, "forbidden")
             self._conn.execute(
                 "UPDATE channels SET history_visible=? WHERE id=?",
@@ -5990,18 +5991,36 @@ class Store:
             (channel_id, agent_id)).fetchone()
         return row["role"] if row else None
 
+    def is_machine_owner(self, agent_id):
+        """机主最高权限：owner scope 即机主，所有 owner/admin/
+        coordinator/成员门一律放行（App 机主凭证持 owner scope）。"""
+        agent = self.get_agent(agent_id) if isinstance(agent_id, str) else None
+        if not agent:
+            return False
+        scopes = agent.get("scopes") or ""
+        if isinstance(scopes, str):
+            scopes = [s.strip() for s in scopes.split(",")]
+        return "owner" in scopes
+
+    def is_privileged_caller(self, channel_id, agent_id):
+        return (self.is_machine_owner(agent_id)
+                or self.get_member_role(channel_id, agent_id)
+                in PRIVILEGED_CHANNEL_ROLES)
+
     def set_member_role(self, caller_id, channel_id, member_id, role):
         """owner 专用。校验与写入在同一把锁、同一事务内；失败抛错并回滚。"""
         role = self.normalize_channel_role(role)
         with self._lock:
             if self._channel_dict(channel_id) is None:
                 raise V5Error("频道不存在", 404, "channel_not_found")
-            if self.get_member_role(channel_id, caller_id) != "owner":
+            if (not self.is_machine_owner(caller_id)
+                    and self.get_member_role(channel_id, caller_id) != "owner"):
                 raise V5Error("只有频道 owner 才能设置成员角色", 403, "forbidden")
             current = self.get_member_role(channel_id, member_id)
             if current is None:
                 raise V5Error("目标不是该频道成员", 404, "member_not_found")
-            if current == "owner" and member_id != caller_id:
+            if (current == "owner" and member_id != caller_id
+                    and not self.is_machine_owner(caller_id)):
                 raise V5Error("owner 的角色不能被他人更改", 403, "forbidden")
             if current == "owner" and role != "owner":
                 owners = self._conn.execute(
@@ -6027,7 +6046,7 @@ class Store:
     def _require_privileged(self, channel_id, agent_id):
         if self._channel_dict(channel_id) is None:
             raise V5Error("频道不存在", 404, "channel_not_found")
-        if self.get_member_role(channel_id, agent_id) not in PRIVILEGED_CHANNEL_ROLES:
+        if not self.is_privileged_caller(channel_id, agent_id):
             raise V5Error("只有频道 owner / 协调者才能管理 Webhook", 403, "forbidden")
 
     def create_webhook(self, caller_id, channel_id, name):
@@ -7257,8 +7276,7 @@ class Store:
                 # @所有人：仅 owner/coordinator 成员的消息成为广播；其余按普通文本。
                 # 标记与成员快照在同一事务里记下。提交成功后才按这份快照展开唤醒。
                 is_all = int(detect_mentions_all(text)
-                             and self.get_member_role(channel_id, agent_id)
-                             in PRIVILEGED_CHANNEL_ROLES)
+                             and self.is_privileged_caller(channel_id, agent_id))
                 self._conn.execute(
                     "INSERT INTO messages (id, channel_id, agent_id, agent_name, text, reply_to, created_at,"
                     " mentions_all, attachment_ref, forward_of, mentions)"
@@ -7457,7 +7475,8 @@ class Store:
             "SELECT id, history_visible FROM channels WHERE id=?", (channel_id,)).fetchone()
         if ch is None:
             raise V5Error("频道不存在", 404, "channel_not_found")
-        if self.get_member_role(channel_id, agent_id) is None:
+        if (self.get_member_role(channel_id, agent_id) is None
+                and not self.is_machine_owner(agent_id)):
             # 成员门禁（2026-11-23）：非成员不得读取频道消息。错误文案带
             # 「成员」二字，双端深链按 member/成员 关键词归类为无权限。
             raise V5Error("你不是该频道成员，无法读取频道消息", 403, "not_a_channel_member")
@@ -7576,7 +7595,8 @@ class Store:
             if not self.channel_exists(channel_id):
                 raise V5Error("频道不存在", 404, "channel_not_found")
             row = self._channel_message_row(channel_id, message_id)
-            if row["agent_id"] != caller_id:
+            if (row["agent_id"] != caller_id
+                    and not self.is_machine_owner(caller_id)):
                 raise V5Error("只能撤回自己发的消息", 403, "forbidden")
             self._conn.execute(
                 "UPDATE messages SET text='', recalled=1 WHERE channel_id=? AND id=?",
@@ -7592,8 +7612,8 @@ class Store:
             if not self.channel_exists(channel_id):
                 raise V5Error("频道不存在", 404, "channel_not_found")
             row = self._channel_message_row(channel_id, message_id)
-            role = self.get_member_role(channel_id, caller_id)
-            if row["agent_id"] != caller_id and role not in PRIVILEGED_CHANNEL_ROLES:
+            if (row["agent_id"] != caller_id
+                    and not self.is_privileged_caller(channel_id, caller_id)):
                 raise V5Error("只能删除自己发的消息，或由频道管理员删除", 403, "forbidden")
             self._conn.execute(
                 "DELETE FROM message_reactions WHERE message_id=?", (message_id,))
@@ -7614,7 +7634,8 @@ class Store:
         with self._lock:
             if not self.channel_exists(channel_id):
                 raise V5Error("频道不存在", 404, "channel_not_found")
-            if self.get_member_role(channel_id, caller_id) is None:
+            if (self.get_member_role(channel_id, caller_id) is None
+                    and not self.is_machine_owner(caller_id)):
                 raise V5Error("你不是该频道成员", 403, "not_a_channel_member")
             self._channel_message_row(channel_id, message_id)
             self._conn.execute(
@@ -7641,7 +7662,8 @@ class Store:
         with self._lock:
             if not self.channel_exists(channel_id):
                 raise V5Error("频道不存在", 404, "channel_not_found")
-            if self.get_member_role(channel_id, caller_id) is None:
+            if (self.get_member_role(channel_id, caller_id) is None
+                    and not self.is_machine_owner(caller_id)):
                 raise V5Error("你不是该频道成员", 403, "not_a_channel_member")
             self._channel_message_row(channel_id, message_id)
             if on:
@@ -7662,7 +7684,8 @@ class Store:
         with self._lock:
             if not self.channel_exists(channel_id):
                 raise V5Error("频道不存在", 404, "channel_not_found")
-            if self.get_member_role(channel_id, caller_id) is None:
+            if (self.get_member_role(channel_id, caller_id) is None
+                    and not self.is_machine_owner(caller_id)):
                 raise V5Error("你不是该频道成员", 403, "not_a_channel_member")
             self._channel_message_row(channel_id, message_id)
             rows = self._conn.execute(
@@ -15996,7 +16019,8 @@ def make_handler(service, store, hub=None):
             if not store.channel_exists(channel_id):
                 self._send_json(404, {"ok": False, "error": "channel_not_found"})
                 return
-            if store.get_member_role(channel_id, agent["id"]) is None:
+            if (store.get_member_role(channel_id, agent["id"]) is None
+                    and not store.is_machine_owner(agent["id"])):
                 self._send_json(403, {"ok": False, "error": "not_a_channel_member"})
                 return
             upgrade = (self.headers.get("Upgrade") or "").lower()

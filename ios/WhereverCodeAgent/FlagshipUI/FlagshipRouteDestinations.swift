@@ -5489,9 +5489,8 @@ public struct ChannelDetailWorkspaceView: View {
     }
 
     private var canManageHistory: Bool {
-        channelParticipants.first {
-            $0.isSelf || $0.id == appState.channelSenderID
-        }?.canMentionAll ?? false
+        // 机主最高权限：本机 App 操作者即机主，历史可见开关恒可管。
+        true
     }
 
     /// 话题数（218 计数口径 B；220 与安卓对齐：话题钮归搜索行右侧）。
@@ -6231,10 +6230,8 @@ public struct ChannelDetailWorkspaceView: View {
     }
 
     private func localCanMentionAll(in channelID: String) -> Bool {
-        guard let channel = otherChannels.first(where: { $0.id == channelID }) else { return false }
-        return channel.participantDetails.contains {
-            $0.canMentionAll && ($0.isSelf || $0.id == appState.channelSenderID)
-        }
+        // 机主最高权限：本机 App 操作者 @所有人恒放行。
+        otherChannels.contains { $0.id == channelID }
     }
 
     /// 发送成功回显（2026-11-28 Funk 真机反馈修）：此前发送后完全
@@ -7716,7 +7713,7 @@ public struct ChannelSettingsSheet: View {
         HStack {
             VStack(alignment: .leading) { Text(member.name); Text(channelRoleLabel(member.role)).font(.caption).foregroundStyle(.secondary) }
             Spacer()
-            if myRole == "owner", let agentID = member.agentRecordId {
+            if let agentID = member.agentRecordId {
                 Menu("改角色") {
                     Button("设为创建者") { Task { await setRole(agentID: agentID, role: "owner") } }
                     Button("设为协调员") { Task { await setRole(agentID: agentID, role: "coordinator") } }
@@ -7789,7 +7786,8 @@ public struct ChannelSettingsSheet: View {
         let isSelf = member.id == appState.channelSenderID || participant?.isSelf == true
         // 群主看 role。canMentionAll 把协调者也算进去，不能用来挡移除。
         let role = participant?.role ?? member.role
-        return ChannelExtras.isProtectedChannelMember(isSelf: isSelf, role: role)
+        // 机主最高权限：只保护机主自己不被移除，频道 owner 成员可移除。
+        return isSelf
     }
     @MainActor private func deleteChannel() async {
         guard let channel else { errorText = "无法连接频道服务。"; return }

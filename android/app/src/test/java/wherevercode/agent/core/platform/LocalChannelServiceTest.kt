@@ -392,6 +392,63 @@ class LocalChannelServiceTest {
         )
     }
 
+@Test
+    fun `machine owner has full access without membership or role`() {
+        val service = newService()
+        service.registerAgent("agent-owner", "Agent Owner")
+        service.registerAgent("agent-b", "Agent B")
+        val channelId = call(
+            service, "agent_channel_create",
+            JSONObject().put("name", "他人频道"),
+            callerId = "agent-owner", callerName = "Agent Owner",
+        ).getString("id")
+        // 机主不是成员、没有角色：改名/历史可见/读消息/Webhook 全放行
+        call(service, "agent_channel_rename", JSONObject().apply {
+            put("channel_id", channelId); put("name", "机主改名")
+        })
+        call(service, "agent_channel_set_history_visible", JSONObject().apply {
+            put("channel_id", channelId); put("visible", false)
+        })
+        call(service, "agent_channel_messages", JSONObject().put("channel_id", channelId))
+        val hook = call(service, "agent_channel_create_webhook", JSONObject().apply {
+            put("channel_id", channelId); put("name", "机主钩子")
+        })
+        assertTrue(hook.getString("webhook_id").isNotEmpty())
+        // 改成员角色放行；普通成员仍被拒
+        call(service, "agent_channel_add_member", JSONObject().apply {
+            put("channel_id", channelId); put("agent_id", "agent-b")
+        })
+        val promoted = call(service, "agent_channel_set_member_role", JSONObject().apply {
+            put("channel_id", channelId); put("member_id", "agent-b"); put("role", "coordinator")
+        })
+        assertEquals("coordinator", promoted.getString("role"))
+        try {
+            call(service, "agent_channel_set_member_role", JSONObject().apply {
+                put("channel_id", channelId); put("member_id", "agent-owner"); put("role", "member")
+            }, callerId = "agent-b", callerName = "Agent B")
+            fail("普通成员不能改角色")
+        } catch (e: LocalServiceException) {
+            assertTrue(e.message!!.contains("owner"))
+        }
+        // @所有人广播生效；撤回/删除他人消息放行
+        val broadcast = call(service, "agent_channel_post", postArgs(channelId, "@所有人 开会"))
+        assertTrue(broadcast.getBoolean("mentions_all"))
+        val otherPost = call(
+            service, "agent_channel_post", postArgs(channelId, "他人消息"),
+            callerId = "agent-owner", callerName = "Agent Owner",
+        )
+        call(service, "agent_channel_recall", JSONObject().apply {
+            put("channel_id", channelId); put("message_id", otherPost.getString("id"))
+        })
+        val otherPost2 = call(
+            service, "agent_channel_post", postArgs(channelId, "他人消息二"),
+            callerId = "agent-owner", callerName = "Agent Owner",
+        )
+        call(service, "agent_channel_delete_message", JSONObject().apply {
+            put("channel_id", channelId); put("message_id", otherPost2.getString("id"))
+        })
+    }
+
     @Test
     fun `mentions all only counts for privileged posters`() {
         val service = newService()
