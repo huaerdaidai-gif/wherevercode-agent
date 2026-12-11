@@ -3,6 +3,7 @@ package wherevercode.agent.ui
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.ScrollView
 import android.widget.TextView
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -155,5 +156,82 @@ class TeamChannelControllerTest {
         assertTrue(hasChannelSearchInput(controller.root))
         val texts = visibleTexts(controller.root).map { it.text.toString() }
         assertTrue(texts.any { it.contains("本地频道") })
+    }
+
+    private fun hasScrollAncestor(view: View): Boolean {
+        var parent = view.parent
+        while (parent != null) {
+            if (parent is ScrollView) return true
+            parent = parent.parent
+        }
+        return false
+    }
+
+    private fun baseSnapshot() = TeamChannelSnapshot(
+        configured = true,
+        setupHint = "",
+        channelId = "c1",
+        connectionState = ChannelConnectionState.LIVE,
+        connectionError = null,
+        members = emptyList(), messages = emptyList(),
+        unreadCount = 0, unreadCapped = false, roundsUsed = 0,
+        notice = null,
+        channels = listOf(
+            wherevercode.agent.core.agent.ChannelSummary(id = "c1", name = "本地频道"),
+        ),
+        activeChannelId = "c1",
+    )
+
+    // 270: 分段与频道头固定在滚动区外，消息拉底不被卷走；
+    // 进出频道文件页反复切换不整页空白（返回行常驻固定头）。
+    @Test
+    fun `segment and channel header stay outside scroll and files page never blanks`() {
+        val controller = TeamChannelController(
+            RuntimeEnvironment.getApplication(),
+            onOpenChatWithAgent = {}, onPost = {}, onMarkRead = {}, onNewRound = {},
+            onRefresh = {}, onCreateTask = { _, _ -> },
+        )
+        controller.root.visibility = View.VISIBLE
+        controller.render(baseSnapshot())
+        val segment = visibleTexts(controller.root).first { it.text == "私聊" }
+        val header = visibleTexts(controller.root).first { it.text == "# 本地频道" }
+        assertFalse(hasScrollAncestor(segment))
+        assertFalse(hasScrollAncestor(header))
+        repeat(10) {
+            controller.render(baseSnapshot().copy(sectionTab = 1, filesLoaded = false))
+            val fileTexts = visibleTexts(controller.root)
+            assertTrue(fileTexts.any { it.text == "频道文件" })
+            assertTrue(fileTexts.any { it.text == "‹ 返回" })
+            assertFalse(
+                hasScrollAncestor(fileTexts.first { it.text == "‹ 返回" }),
+            )
+            controller.render(baseSnapshot())
+            assertTrue(
+                visibleTexts(controller.root).any { it.text == "# 本地频道" },
+            )
+        }
+    }
+
+    // 270: 缓存优先——加载中的空快照不覆盖上一帧名单，
+    // 不整页「正在加载」，只小字提示刷新中。
+    @Test
+    fun `loading empty snapshot keeps cached channel list instead of full page loading`() {
+        val controller = TeamChannelController(
+            RuntimeEnvironment.getApplication(),
+            onOpenChatWithAgent = {}, onPost = {}, onMarkRead = {}, onNewRound = {},
+            onRefresh = {}, onCreateTask = { _, _ -> },
+        )
+        controller.root.visibility = View.VISIBLE
+        controller.render(baseSnapshot().copy(listMode = true))
+        assertTrue(
+            visibleTexts(controller.root).any { it.text.contains("本地频道") },
+        )
+        controller.render(
+            baseSnapshot().copy(listMode = true, loading = true, channels = emptyList()),
+        )
+        val texts = visibleTexts(controller.root).map { it.text.toString() }
+        assertTrue(texts.any { it.contains("本地频道") })
+        assertTrue(texts.contains("刷新中…"))
+        assertFalse(texts.contains("正在加载频道…"))
     }
 }
