@@ -254,6 +254,77 @@ final class FlagshipRoutesParityTests: XCTestCase {
         XCTAssertTrue(CRUDEntryRules.channelDeleteDeniedHint(myRole: nil).contains("归档"))
     }
 
+    // 271 返工行为测试：不只断言文案，断言副作用顺序与分流。
+    func test271ReworkDirectMessageCloseServerFirstThenLocalAndRefresh() async throws {
+        var steps: [String] = []
+        try await CRUDDirectMessageCloseFlow.run(
+            serverDelete: { steps.append("serverDelete") },
+            removeLocal: { steps.append("removeLocal") },
+            refresh: { steps.append("refresh") })
+        XCTAssertEqual(steps, ["serverDelete", "removeLocal", "refresh"],
+                       "私聊关闭必须先服务端删除，成功后才移除本地并刷新")
+        XCTAssertTrue(CRUDEntryRules.directMessageCloseHint().contains("服务端删除"))
+        XCTAssertTrue(CRUDEntryRules.directMessageCloseHint().contains("归档"))
+    }
+
+    func test271ReworkDirectMessageCloseFailureKeepsLocalRow() async {
+        var steps: [String] = []
+        do {
+            try await CRUDDirectMessageCloseFlow.run(
+                serverDelete: {
+                    steps.append("serverDelete")
+                    throw NSError(domain: "test271", code: 1)
+                },
+                removeLocal: { steps.append("removeLocal") },
+                refresh: { steps.append("refresh") })
+            XCTFail("服务端删除失败必须抛错")
+        } catch {
+            XCTAssertEqual(steps, ["serverDelete"],
+                           "失败时本地行保留、不刷新、不假装关闭成功")
+        }
+    }
+
+    func test271ReworkChannelDeleteDecisionByRealRole() {
+        // owner 进确认，文案是删除承诺+服务端校验
+        guard case .confirm(let ownerHint) =
+                CRUDEntryRules.channelDeleteDecision(myRole: "owner") else {
+            return XCTFail("owner 应进删除确认")
+        }
+        XCTAssertTrue(ownerHint.contains("无法撤销"))
+        // 非 owner / 无角色只给说明，不进确认
+        for role in ["member", "admin", nil] as [String?] {
+            guard case .denied(let hint) =
+                    CRUDEntryRules.channelDeleteDecision(myRole: role) else {
+                return XCTFail("非 owner 不应进删除确认: \(String(describing: role))")
+            }
+            XCTAssertTrue(hint.contains("只有频道 owner"))
+            XCTAssertTrue(hint.contains("归档"))
+        }
+        // 确认弹窗文案随真实角色变化，不是硬编码 owner
+        XCTAssertNotEqual(
+            CRUDEntryRules.channelDeleteConfirmationHint(myRole: "owner"),
+            CRUDEntryRules.channelDeleteConfirmationHint(myRole: "member"))
+        XCTAssertEqual(
+            CRUDEntryRules.channelDeleteConfirmationHint(myRole: nil),
+            CRUDEntryRules.channelDeleteDeniedHint(myRole: nil))
+    }
+
+    func test271ReworkSeatRowMenuActionsInvokeManageAndDelete() {
+        XCTAssertEqual(CRUDEntryRules.seatRowMenuLabels(), ["管理席位", "删除席位"])
+        var invoked: [String] = []
+        let actions = [
+            CRUDMenuAction(id: "manage", label: CRUDEntryRules.manageLabel(.seat),
+                           systemImage: "slider.horizontal.3") { invoked.append("manage") },
+            CRUDMenuAction(id: "delete", label: CRUDEntryRules.deleteLabel(.seat),
+                           systemImage: "trash", isDestructive: true) { invoked.append("delete") },
+        ]
+        XCTAssertEqual(actions.map(\.label), CRUDEntryRules.seatRowMenuLabels())
+        XCTAssertFalse(actions[0].isDestructive)
+        XCTAssertTrue(actions[1].isDestructive)
+        actions.forEach { $0.action() }
+        XCTAssertEqual(invoked, ["manage", "delete"], "席位菜单两项都必须可触发")
+    }
+
     func test270MessageCenterMenuLabelIsExactlyFourChars() {
         let entry = EntryRegistry.ENTRIES.first { $0.id == "feature_message_center" }
         XCTAssertEqual(entry?.title, "消息中心")
