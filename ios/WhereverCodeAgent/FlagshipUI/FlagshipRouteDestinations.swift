@@ -7825,8 +7825,15 @@ public struct ControlHomeView: View {
         .task {
             await loadSupervisionBadge()
         }
-        .alert("【待开发】Webhook 尚未开发", isPresented: $showWebhookNotice) {
-            Button("我知道了", role: .cancel) {}
+        .sheet(isPresented: $showWebhookPage) {
+            NavigationStack {
+                WebhookManagementView(appState: appState)
+            }
+        }
+        .sheet(isPresented: $showSeatManagement) {
+            NavigationStack {
+                SeatManagementView(appState: appState)
+            }
         }
     }
 
