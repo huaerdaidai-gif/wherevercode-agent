@@ -465,17 +465,65 @@ class ConsoleScreenControllerTest {
     }
 
     @Test
-    fun `webhook card reads the registry todo instead of a hardcoded claim`() {
+    fun `webhook card opens one page with inbound and outbound sections`() {
+        // 271：控制 → Webhook 一页双段；登记待服务端接口，诚实标注。
         val entry = EntryRegistry.find("feature_unified_access")
         assertTrue(entry != null && entry.status == EntryRegistry.Status.TODO)
         assertTrue(entry!!.todoMessage!!.contains("待开发"))
-        assertTrue(entry.todoMessage!!.contains("Webhook"))
-        val shown = ConsoleScreenController.webhookEntryPresentation()
-        assertTrue(shown.todo)
-        assertEquals(entry.status.label, shown.badge)
-        assertEquals(entry.todoMessage, shown.message)
         val c = controller()
-        c.renderLoading()
-        assertContains(allTexts(c.root), shown.badge)
+        c.setLevel(3)
+        c.render(snapshot())
+        assertContains(allTexts(c.root), "入站/出站")
+        val card = findTextView(c.root, "Webhook")!!.parent.parent as View
+        card.performClick()
+        val texts = allTexts(c.root)
+        assertContains(texts, "返回控制")
+        assertContains(texts, "入站 Webhook")
+        assertContains(texts, "出站 Webhook")
+        assertContains(texts, "新增入站登记")
+        assertContains(texts, "新增出站登记")
+        assertContains(texts, "待服务端接口")
+        assertTrue(c.handleBackToControl())
+        assertContains(allTexts(c.root), "服务连接")
+        assertNotContains(allTexts(c.root), "入站 Webhook")
+    }
+
+    @Test
+    fun `task center is one page with local platform segments and filters`() {
+        // 271 任务中心合一页：本地/平台分段 + 队列/待审批/历史。
+        val c = controller()
+        c.setLevel(3)
+        c.render(
+            snapshot(
+                platformSummary = ConsoleSnapshot.PlatformSummary(
+                    totalSeats = 5,
+                    workingTasks = 2,
+                    reviewingTasks = 1,
+                    needsDecisionTasks = 3,
+                    queuedTasks = 4,
+                    stalledSeats = 0,
+                ),
+            ),
+        )
+        val card = findTextView(c.root, "任务中心")!!.parent.parent as View
+        card.performClick()
+        var texts = allTexts(c.root)
+        assertContains(texts, "返回控制")
+        assertContains(texts, "本地")
+        assertContains(texts, "平台")
+        // 本地队列：working + queued = 2；待审批：工具审批 1 + review 0 = 1。
+        assertContains(texts, "队列 2")
+        assertContains(texts, "待审批 1")
+        assertContains(texts, "历史 1")
+        assertContains(texts, "做计算器")
+        // 切平台段：计数只认平台汇总。
+        findTextView(c.root, "平台")!!.performClick()
+        texts = allTexts(c.root)
+        assertContains(texts, "队列 6")
+        assertContains(texts, "待审批 4")
+        assertContains(texts, "历史 —")
+        assertContains(texts, "去监督页处理平台任务")
+        assertTrue(c.handleBackToControl())
+        assertContains(allTexts(c.root), "服务连接")
     }
 }
