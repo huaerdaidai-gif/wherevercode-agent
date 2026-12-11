@@ -26,6 +26,26 @@ final class LanTokenRegistryTests: XCTestCase {
         XCTAssertEqual(registry.list().count, 1)
     }
 
+    func testExpiryAndDeviceFingerprintBinding() {
+        let registry = LanTokenRegistry()
+        let entry = registry.issue(agentName: "Bound")
+        XCTAssertGreaterThan(entry.expiresAtMs, 0)
+        XCTAssertNotNil(registry.authenticate(
+            token: entry.token, deviceFingerprint: "fp-a"))
+        XCTAssertNil(registry.authenticate(
+            token: entry.token, deviceFingerprint: "fp-b"))
+        XCTAssertNotNil(registry.authenticate(
+            token: entry.token, deviceFingerprint: "fp-a"))
+        let expired = LanTokenRegistry(load: {
+            "{\"entries\":[{\"token\":\"abc\",\"agent_id\":\"lan-x\","
+                + "\"agent_name\":\"Old\",\"created_at_ms\":1,"
+                + "\"expires_at_ms\":2}]}"
+        }, save: { _ in })
+        XCTAssertNil(expired.authenticate(token: "abc"))
+        let owner1 = registry.issueOwner()
+        XCTAssertEqual(registry.issueOwner().token, owner1.token)
+    }
+
     func testBlankNameFallsBackToDefault() {
         let registry = LanTokenRegistry()
         XCTAssertEqual(registry.issue(agentName: "   ").agentName, "内网成员")

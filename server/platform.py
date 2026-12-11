@@ -178,6 +178,8 @@ CLAIM_PRIORITY_SECONDS = 3      # origin-device priority window
 CLAIM_DEADLINE_SECONDS = 600    # aggregate failure notice deadline
 CLAIM_UNKNOWN_SECONDS = 180     # submitted-unknown closing window
 RATE_PER_MINUTE = 60            # tool calls per agent per fixed minute
+TOKEN_TTL_SECONDS = 90 * 24 * 3600       # agent token lifetime (security upgrade)
+TOKEN_ROTATION_WINDOW_SECONDS = 14 * 24 * 3600  # rotate when this close to expiry
 MAX_BODY_BYTES = 65_536         # max JSON-RPC request body
 MAX_RESULT_CHARS = 6_000           # default tool result text cap, Unicode code points (F13)
 RESULT_BUDGET_DEFAULT_CHARS = MAX_RESULT_CHARS
@@ -525,7 +527,7 @@ CREATE TABLE IF NOT EXISTS agent_tokens (
   token_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, name TEXT NOT NULL,
   token_hash TEXT NOT NULL UNIQUE, token_hint TEXT NOT NULL,
   created_at REAL NOT NULL, last_used_at REAL, revoked_at REAL,
-  rotated_from TEXT);
+  rotated_from TEXT, expires_at REAL, device_fingerprint TEXT);
 CREATE INDEX IF NOT EXISTS idx_agent_tokens_agent
   ON agent_tokens(agent_id, created_at);
 CREATE TABLE IF NOT EXISTS pairing_codes (
@@ -1082,6 +1084,18 @@ class Store:
             if "deleted_at" not in agent_cols:
                 self._conn.execute(
                     "ALTER TABLE agents ADD COLUMN deleted_at REAL")
+            # Security upgrade: token expiry + device fingerprint binding.
+            # Legacy rows keep expires_at NULL (grandfathered, no forced
+            # logout); every newly issued/rotated token gets a TTL.
+            tok_cols = [r[1] for r in self._conn.execute(
+                "PRAGMA table_info(agent_tokens)").fetchall()]
+            if "expires_at" not in tok_cols:
+                self._conn.execute(
+                    "ALTER TABLE agent_tokens ADD COLUMN expires_at REAL")
+            if "device_fingerprint" not in tok_cols:
+                self._conn.execute(
+                    "ALTER TABLE agent_tokens"
+                    " ADD COLUMN device_fingerprint TEXT")
             pr_cols = [r[1] for r in self._conn.execute(
                 "PRAGMA table_info(github_pr_idempotency)").fetchall()]
             if "body_hash" not in pr_cols:
@@ -1461,10 +1475,11 @@ class Store:
                 token_id = "v5tok_legacy_" + secrets.token_urlsafe(12)
                 self._conn.execute(
                     "INSERT INTO agent_tokens"
-                    " (token_id, agent_id, name, token_hash, token_hint, created_at)"
-                    " VALUES (?,?,?,?,?,?)",
+                    " (token_id, agent_id, name, token_hash, token_hint, created_at, expires_at)"
+                    " VALUES (?,?,?,?,?,?,?)",
                     (token_id, agent_id, "Agent initial token", _hash_token(token),
-                     self._token_hint(token), created_at))
+                     self._token_hint(token), created_at,
+                     created_at + TOKEN_TTL_SECONDS))
                 self._conn.commit()
             except sqlite3.IntegrityError:
                 self._conn.rollback()
@@ -1954,12 +1969,19 @@ class Store:
                 if not prior or prior["agent_id"] != agent_id or prior["revoked_at"] is not None:
                     raise V5Error("要轮换的令牌不存在或已撤销", 404)
             now = _now()
+            inherited_fp = None
+            if rotated_from:
+                fp_row = self._conn.execute(
+                    "SELECT device_fingerprint FROM agent_tokens"
+                    " WHERE token_id=?", (rotated_from,)).fetchone()
+                inherited_fp = fp_row["device_fingerprint"] if fp_row else None
             self._conn.execute(
                 "INSERT INTO agent_tokens"
-                " (token_id, agent_id, name, token_hash, token_hint, created_at, rotated_from)"
-                " VALUES (?,?,?,?,?,?,?)",
+                " (token_id, agent_id, name, token_hash, token_hint, created_at, rotated_from, expires_at, device_fingerprint)"
+                " VALUES (?,?,?,?,?,?,?,?,?)",
                 (token_id, agent_id, name.strip(), _hash_token(token),
-                 self._token_hint(token), now, rotated_from))
+                 self._token_hint(token), now, rotated_from,
+                 now + TOKEN_TTL_SECONDS, inherited_fp))
             if rotated_from:
                 self._conn.execute(
                     "UPDATE agent_tokens SET revoked_at=? WHERE token_id=? AND revoked_at IS NULL",
@@ -1981,7 +2003,9 @@ class Store:
 
     def list_agent_tokens(self, agent_id=None):
         query = ("SELECT t.token_id, t.agent_id, t.name, t.token_hint, t.created_at,"
-                 " t.last_used_at, t.revoked_at, t.rotated_from, a.scopes, a.roles, a.enabled"
+                 " t.last_used_at, t.revoked_at, t.rotated_from, t.expires_at,"
+                 " (t.device_fingerprint IS NOT NULL) AS device_bound,"
+                 " a.scopes, a.roles, a.enabled"
                  " FROM agent_tokens t LEFT JOIN agents a ON a.id=t.agent_id")
         args = ()
         if agent_id:
@@ -2102,7 +2126,9 @@ class Store:
         with self._lock:
             row = self._conn.execute(
                 "SELECT t.token_id, t.agent_id, t.name, t.token_hint, t.created_at,"
-                " t.last_used_at, t.revoked_at, t.rotated_from, a.scopes, a.roles, a.enabled"
+                " t.last_used_at, t.revoked_at, t.rotated_from, t.expires_at,"
+                 " (t.device_fingerprint IS NOT NULL) AS device_bound,"
+                 " a.scopes, a.roles, a.enabled"
                 " FROM agent_tokens t LEFT JOIN agents a ON a.id=t.agent_id"
                 " WHERE t.token_id=?",
                 (token_id,)).fetchone()
@@ -2209,11 +2235,57 @@ class Store:
             self._conn.commit()
         return access, refresh, access_exp
 
-    def authenticate(self, token, audience=None):
-        """Verify a legacy V5 token or an OAuth access token for its audience."""
-        return self.authenticate_credential(token, audience)[0]
+    def _check_token_security(self, row, device_fingerprint,
+                              bind_token_id=None):
+        """Expiry + device binding gate (security upgrade).
 
-    def authenticate_credential(self, token, audience=None):
+        Expired token -> 401 token_expired (caller rotates via
+        rotate_my_token before expiry, or owner re-issues). A bound
+        fingerprint must match; an unbound token binds to the first
+        fingerprint presented. No fingerprint presented = legacy
+        client, allowed (binding only tightens once presented)."""
+        expires_at = row["expires_at"]
+        if expires_at is not None and expires_at <= _now():
+            raise V5Error("令牌已过期，请轮换或重新签发", 401, "token_expired")
+        fp = device_fingerprint.strip() if isinstance(
+            device_fingerprint, str) else ""
+        if not fp:
+            return
+        bound = row["device_fingerprint"]
+        if bound:
+            if not hmac.compare_digest(bound, fp):
+                raise V5Error("令牌已绑定其他设备", 401,
+                              "token_device_mismatch")
+        elif bind_token_id:
+            self._conn.execute(
+                "UPDATE agent_tokens SET device_fingerprint=?"
+                " WHERE token_id=? AND device_fingerprint IS NULL",
+                (fp, bind_token_id))
+            self._conn.commit()
+
+    def rotate_my_token(self, agent_id, token_id):
+        """Self-service rotation: mint a fresh token, revoke the old.
+
+        The new plaintext is returned exactly once; expiry resets to
+        the full TTL and the device binding carries over."""
+        if not token_id:
+            raise V5Error("当前凭证不支持自助轮换，请联系机主重新签发",
+                          409, "rotation_unsupported")
+        new_token = "v5_" + secrets.token_urlsafe(32)
+        record = self.create_agent_token(
+            agent_id, "auto-rotated", new_token, rotated_from=token_id)
+        return {"token": new_token, "token_id": record["token_id"],
+                "agent_id": agent_id,
+                "expires_at": record.get("expires_at"),
+                "hint": record.get("token_hint", "")}
+
+    def authenticate(self, token, audience=None, device_fingerprint=None):
+        """Verify a legacy V5 token or an OAuth access token for its audience."""
+        return self.authenticate_credential(
+            token, audience, device_fingerprint=device_fingerprint)[0]
+
+    def authenticate_credential(self, token, audience=None,
+                                device_fingerprint=None):
         """Return (Agent, managed source token id or None) for OAuth bootstrap."""
         if not isinstance(token, str) or not token:
             raise V5Error("令牌无效或已失效", 401, "invalid_token")
@@ -2234,10 +2306,12 @@ class Store:
                     raise V5Error("令牌无效或已失效", 401, "invalid_token")
                 if oauth["source_token_id"]:
                     source = self._conn.execute(
-                        "SELECT revoked_at FROM agent_tokens WHERE token_id=? AND agent_id=?",
+                        "SELECT revoked_at, expires_at, device_fingerprint"
+                        " FROM agent_tokens WHERE token_id=? AND agent_id=?",
                         (oauth["source_token_id"], oauth["agent_id"])).fetchone()
                     if not source or source["revoked_at"] is not None:
                         raise V5Error("令牌无效或已失效", 401, "invalid_token")
+                    self._check_token_security(source, device_fingerprint)
                 agent = dict(row)
                 agent["scopes"] = agent["scopes"].split(",") if agent["scopes"] else []
                 agent["roles"] = agent["roles"].split(",") if agent["roles"] else []
@@ -2246,11 +2320,15 @@ class Store:
                 self._conn.commit()
                 return agent, oauth["source_token_id"]
             managed = self._conn.execute(
-                "SELECT token_id, agent_id, revoked_at FROM agent_tokens WHERE token_hash=?",
+                "SELECT token_id, agent_id, revoked_at, expires_at,"
+                " device_fingerprint FROM agent_tokens WHERE token_hash=?",
                 (digest,)).fetchone()
             if managed:
                 if managed["revoked_at"] is not None:
                     raise V5Error("令牌无效或已失效", 401, "invalid_token")
+                self._check_token_security(
+                    managed, device_fingerprint,
+                    bind_token_id=managed["token_id"])
                 row = self._conn.execute(
                     "SELECT id, name, scopes, roles, enabled, tool_profile"
                     " FROM agents WHERE id=?",
@@ -2265,6 +2343,12 @@ class Store:
                                    (now, managed["token_id"]))
                 self._conn.execute("UPDATE agents SET last_seen=? WHERE id=?", (now, agent["id"]))
                 self._conn.commit()
+                agent["token_id"] = managed["token_id"]
+                agent["token_expires_at"] = managed["expires_at"]
+                agent["token_rotation_due"] = bool(
+                    managed["expires_at"] is not None
+                    and managed["expires_at"] - now
+                    <= TOKEN_ROTATION_WINDOW_SECONDS)
                 return agent, managed["token_id"]
         row = self._conn.execute(
             "SELECT id, name, token_hash, scopes, roles, enabled, tool_profile"
@@ -3979,7 +4063,7 @@ class Store:
                 claimant = self.get_agent(agent_id) or {}
                 scopes = [s.strip() for s in
                           (claimant.get("scopes") or "").split(",")]
-                if "coordinator" not in scopes:
+                if "coordinator" not in scopes and "owner" not in scopes:
                     self._pending_claim_audit = {
                         "task_id": task_id, "agent_id": agent_id,
                         "agent_name": agent_name,
@@ -3990,8 +4074,9 @@ class Store:
                         "公开审查单只许 coordinator 席位领取",
                         403, "review_pool_coordinator_only")
                 channel_id = self._effective_channel_id(row)
-                if not self.has_grant(agent_id, row.get("project_id"),
-                                      channel_id):
+                if ("owner" not in scopes
+                        and not self.has_grant(agent_id, row.get("project_id"),
+                                               channel_id)):
                     self._pending_claim_audit = {
                         "task_id": task_id, "agent_id": agent_id,
                         "agent_name": agent_name,
@@ -5177,7 +5262,10 @@ class Store:
         raw = []
         source = "unavailable"
         reason = None
-        token = os.environ.get("V5_GITHUB_TOKEN")
+        try:
+            token = _github_token(repo_name)
+        except Exception:
+            token = None
         if head_ref and token:
             try:
                 data, _ = _github_http("GET", "/repos/" + repo_name + "/compare/" + urllib.parse.quote(base_ref, safe="") + "..." + urllib.parse.quote(head_ref, safe=""), token)
@@ -5911,7 +5999,7 @@ class Store:
         with self._lock:
             if self._channel_dict(channel_id) is None:
                 raise V5Error("频道不存在", 404, "channel_not_found")
-            if self.get_member_role(channel_id, caller_id) not in PRIVILEGED_CHANNEL_ROLES:
+            if not self.is_privileged_caller(channel_id, caller_id):
                 raise V5Error("只有频道 owner 或协调员才能修改历史可见设置", 403, "forbidden")
             self._conn.execute(
                 "UPDATE channels SET history_visible=? WHERE id=?",
@@ -5990,18 +6078,36 @@ class Store:
             (channel_id, agent_id)).fetchone()
         return row["role"] if row else None
 
+    def is_machine_owner(self, agent_id):
+        """机主最高权限：owner scope 即机主，所有 owner/admin/
+        coordinator/成员门一律放行（App 机主凭证持 owner scope）。"""
+        agent = self.get_agent(agent_id) if isinstance(agent_id, str) else None
+        if not agent:
+            return False
+        scopes = agent.get("scopes") or ""
+        if isinstance(scopes, str):
+            scopes = [s.strip() for s in scopes.split(",")]
+        return "owner" in scopes
+
+    def is_privileged_caller(self, channel_id, agent_id):
+        return (self.is_machine_owner(agent_id)
+                or self.get_member_role(channel_id, agent_id)
+                in PRIVILEGED_CHANNEL_ROLES)
+
     def set_member_role(self, caller_id, channel_id, member_id, role):
         """owner 专用。校验与写入在同一把锁、同一事务内；失败抛错并回滚。"""
         role = self.normalize_channel_role(role)
         with self._lock:
             if self._channel_dict(channel_id) is None:
                 raise V5Error("频道不存在", 404, "channel_not_found")
-            if self.get_member_role(channel_id, caller_id) != "owner":
+            if (not self.is_machine_owner(caller_id)
+                    and self.get_member_role(channel_id, caller_id) != "owner"):
                 raise V5Error("只有频道 owner 才能设置成员角色", 403, "forbidden")
             current = self.get_member_role(channel_id, member_id)
             if current is None:
                 raise V5Error("目标不是该频道成员", 404, "member_not_found")
-            if current == "owner" and member_id != caller_id:
+            if (current == "owner" and member_id != caller_id
+                    and not self.is_machine_owner(caller_id)):
                 raise V5Error("owner 的角色不能被他人更改", 403, "forbidden")
             if current == "owner" and role != "owner":
                 owners = self._conn.execute(
@@ -6027,7 +6133,7 @@ class Store:
     def _require_privileged(self, channel_id, agent_id):
         if self._channel_dict(channel_id) is None:
             raise V5Error("频道不存在", 404, "channel_not_found")
-        if self.get_member_role(channel_id, agent_id) not in PRIVILEGED_CHANNEL_ROLES:
+        if not self.is_privileged_caller(channel_id, agent_id):
             raise V5Error("只有频道 owner / 协调者才能管理 Webhook", 403, "forbidden")
 
     def create_webhook(self, caller_id, channel_id, name):
@@ -7257,8 +7363,7 @@ class Store:
                 # @所有人：仅 owner/coordinator 成员的消息成为广播；其余按普通文本。
                 # 标记与成员快照在同一事务里记下。提交成功后才按这份快照展开唤醒。
                 is_all = int(detect_mentions_all(text)
-                             and self.get_member_role(channel_id, agent_id)
-                             in PRIVILEGED_CHANNEL_ROLES)
+                             and self.is_privileged_caller(channel_id, agent_id))
                 self._conn.execute(
                     "INSERT INTO messages (id, channel_id, agent_id, agent_name, text, reply_to, created_at,"
                     " mentions_all, attachment_ref, forward_of, mentions)"
@@ -7457,7 +7562,8 @@ class Store:
             "SELECT id, history_visible FROM channels WHERE id=?", (channel_id,)).fetchone()
         if ch is None:
             raise V5Error("频道不存在", 404, "channel_not_found")
-        if self.get_member_role(channel_id, agent_id) is None:
+        if (self.get_member_role(channel_id, agent_id) is None
+                and not self.is_machine_owner(agent_id)):
             # 成员门禁（2026-11-23）：非成员不得读取频道消息。错误文案带
             # 「成员」二字，双端深链按 member/成员 关键词归类为无权限。
             raise V5Error("你不是该频道成员，无法读取频道消息", 403, "not_a_channel_member")
@@ -7576,7 +7682,8 @@ class Store:
             if not self.channel_exists(channel_id):
                 raise V5Error("频道不存在", 404, "channel_not_found")
             row = self._channel_message_row(channel_id, message_id)
-            if row["agent_id"] != caller_id:
+            if (row["agent_id"] != caller_id
+                    and not self.is_machine_owner(caller_id)):
                 raise V5Error("只能撤回自己发的消息", 403, "forbidden")
             self._conn.execute(
                 "UPDATE messages SET text='', recalled=1 WHERE channel_id=? AND id=?",
@@ -7592,8 +7699,8 @@ class Store:
             if not self.channel_exists(channel_id):
                 raise V5Error("频道不存在", 404, "channel_not_found")
             row = self._channel_message_row(channel_id, message_id)
-            role = self.get_member_role(channel_id, caller_id)
-            if row["agent_id"] != caller_id and role not in PRIVILEGED_CHANNEL_ROLES:
+            if (row["agent_id"] != caller_id
+                    and not self.is_privileged_caller(channel_id, caller_id)):
                 raise V5Error("只能删除自己发的消息，或由频道管理员删除", 403, "forbidden")
             self._conn.execute(
                 "DELETE FROM message_reactions WHERE message_id=?", (message_id,))
@@ -7614,7 +7721,8 @@ class Store:
         with self._lock:
             if not self.channel_exists(channel_id):
                 raise V5Error("频道不存在", 404, "channel_not_found")
-            if self.get_member_role(channel_id, caller_id) is None:
+            if (self.get_member_role(channel_id, caller_id) is None
+                    and not self.is_machine_owner(caller_id)):
                 raise V5Error("你不是该频道成员", 403, "not_a_channel_member")
             self._channel_message_row(channel_id, message_id)
             self._conn.execute(
@@ -7641,7 +7749,8 @@ class Store:
         with self._lock:
             if not self.channel_exists(channel_id):
                 raise V5Error("频道不存在", 404, "channel_not_found")
-            if self.get_member_role(channel_id, caller_id) is None:
+            if (self.get_member_role(channel_id, caller_id) is None
+                    and not self.is_machine_owner(caller_id)):
                 raise V5Error("你不是该频道成员", 403, "not_a_channel_member")
             self._channel_message_row(channel_id, message_id)
             if on:
@@ -7662,7 +7771,8 @@ class Store:
         with self._lock:
             if not self.channel_exists(channel_id):
                 raise V5Error("频道不存在", 404, "channel_not_found")
-            if self.get_member_role(channel_id, caller_id) is None:
+            if (self.get_member_role(channel_id, caller_id) is None
+                    and not self.is_machine_owner(caller_id)):
                 raise V5Error("你不是该频道成员", 403, "not_a_channel_member")
             self._channel_message_row(channel_id, message_id)
             rows = self._conn.execute(
@@ -8671,9 +8781,192 @@ _GITHUB_WRITE_TOOLS = frozenset((
 _LAST_RATE_INFO = {"remaining": None, "reset": None}
 
 
-def _github_token():
+# -- GitHub App auth (2026-12-12) --------------------------------------------
+# Preferred credential: a GitHub App installation token, minted per
+# repository and per read/write mode, valid ~1 hour and auto-renewed.
+# A leaked installation token therefore only reaches ONE repo, in ONE
+# mode, for at most an hour -- unlike the old shared PAT, which reached
+# every whitelisted repo until manually revoked. The App private key
+# never leaves the server: it only signs a 10-minute JWT (RS256) that
+# is exchanged for the installation token.
+# Config (server environment only, never code/logs/results):
+#   V5_GITHUB_APP_ID                  numeric App ID
+#   V5_GITHUB_APP_INSTALLATION_ID     numeric installation ID
+#   V5_GITHUB_APP_PRIVATE_KEY_PATH    path to the App .pem (chmod 600)
+#   V5_GITHUB_REQUIRE_APP=1           fail closed unless App configured
+# Migration: while the App env is absent the legacy V5_GITHUB_TOKEN PAT
+# still works (unless REQUIRE_APP=1); once the App env is present the
+# PAT is ignored entirely and should be deleted + revoked on GitHub.
+
+_GITHUB_APP_TOKEN_CACHE = {}
+_GITHUB_APP_TOKEN_LOCK = threading.Lock()
+_GITHUB_APP_PERMISSIONS = {
+    False: {"contents": "read", "pull_requests": "read",
+            "issues": "read", "actions": "read", "checks": "read",
+            "statuses": "read", "metadata": "read"},
+    True: {"contents": "write", "pull_requests": "write",
+           "issues": "write", "actions": "write", "checks": "read",
+           "statuses": "read", "metadata": "read"},
+}
+
+
+def _github_app_config():
+    app_id = (os.environ.get("V5_GITHUB_APP_ID") or "").strip()
+    inst = (os.environ.get("V5_GITHUB_APP_INSTALLATION_ID") or "").strip()
+    key_path = (os.environ.get(
+        "V5_GITHUB_APP_PRIVATE_KEY_PATH") or "").strip()
+    if app_id and inst and key_path:
+        return app_id, inst, key_path
+    return None
+
+
+def _b64url(raw):
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _der_read(data, pos):
+    # Minimal ASN.1 DER reader: returns (tag, content_start, end).
+    tag = data[pos]
+    pos += 1
+    first = data[pos]
+    pos += 1
+    if first & 0x80:
+        count = first & 0x7F
+        length = int.from_bytes(data[pos:pos + count], "big")
+        pos += count
+    else:
+        length = first
+    return tag, pos, pos + length
+
+
+def _der_ints(data):
+    # Integer fields of a DER SEQUENCE, in order.
+    tag, start, end = _der_read(data, 0)
+    if tag != 0x30:
+        raise ValueError("not a DER sequence")
+    ints = []
+    pos = start
+    while pos < end:
+        tag, cstart, cend = _der_read(data, pos)
+        if tag == 0x02:
+            ints.append(int.from_bytes(data[cstart:cend], "big"))
+        pos = cend
+    return ints
+
+
+def _rsa_private_numbers(pem):
+    # Parse a PKCS#8 or PKCS#1 RSA private key PEM with stdlib only
+    # (the server has no crypto dependency). Returns (n, d).
+    body = "".join(
+        line.strip() for line in pem.splitlines()
+        if line.strip() and not line.startswith("-----"))
+    der = base64.b64decode(body)
+    ints = _der_ints(der)
+    if len(ints) < 4:
+        # PKCS#8 wraps the PKCS#1 key in an OCTET STRING after the
+        # algorithm identifier; descend into it.
+        tag, start, end = _der_read(der, 0)
+        pos = start
+        inner = None
+        while pos < end:
+            tag, cstart, cend = _der_read(der, pos)
+            if tag == 0x04:
+                inner = der[cstart:cend]
+            pos = cend
+        if inner is None:
+            raise ValueError("no private key octet string")
+        ints = _der_ints(inner)
+    # PKCS#1: version, n, e, d, ...
+    return ints[1], ints[3]
+
+
+def _rs256_sign(pem, signing_input):
+    n, d = _rsa_private_numbers(pem)
+    digest = hashlib.sha256(signing_input).digest()
+    # DigestInfo prefix for SHA-256 (RFC 8017).
+    prefix = bytes.fromhex(
+        "3031300d060960864801650304020105000420")
+    size = (n.bit_length() + 7) // 8
+    tail = prefix + digest
+    padding = b"\xff" * (size - len(tail) - 3)
+    block = b"\x00\x01" + padding + b"\x00" + tail
+    sig = pow(int.from_bytes(block, "big"), d, n)
+    return sig.to_bytes(size, "big")
+
+
+def _github_app_jwt(app_id, key_path, now=None):
+    now = int(time.time()) if now is None else int(now)
+    header = _b64url(json.dumps(
+        {"alg": "RS256", "typ": "JWT"},
+        separators=(",", ":")).encode("utf-8"))
+    claims = _b64url(json.dumps(
+        {"iat": now - 60, "exp": now + 540, "iss": str(app_id)},
+        separators=(",", ":")).encode("utf-8"))
+    signing_input = (header + "." + claims).encode("ascii")
+    with open(key_path, "r", encoding="utf-8") as fh:
+        pem = fh.read()
+    return header + "." + claims + "." + _b64url(
+        _rs256_sign(pem, signing_input))
+
+
+def _github_installation_token(repo, write):
+    # One cached token per (repo, mode); renewed when <5 min remain.
+    # The request scopes the token to this single repository by name
+    # and to the least permissions for the mode.
+    config = _github_app_config()
+    if config is None:
+        raise V5Error(
+            "GitHub App 未配置：服务端环境变量 V5_GITHUB_APP_ID / "
+            "V5_GITHUB_APP_INSTALLATION_ID / "
+            "V5_GITHUB_APP_PRIVATE_KEY_PATH 缺失，已拒绝调用"
+            "（fail closed）", 503, "github_token_missing")
+    app_id, inst, key_path = config
+    cache_key = (repo, bool(write))
+    now = time.time()
+    with _GITHUB_APP_TOKEN_LOCK:
+        cached = _GITHUB_APP_TOKEN_CACHE.get(cache_key)
+        if cached and cached[1] - now > 300:
+            return cached[0]
+    jwt = _github_app_jwt(app_id, key_path)
+    payload = {
+        "repositories": [repo.split("/", 1)[1]],
+        "permissions": dict(_GITHUB_APP_PERMISSIONS[bool(write)]),
+    }
+    data, _rate = _github_http(
+        "POST", "/app/installations/" + inst + "/access_tokens",
+        jwt, payload)
+    value = data.get("token") if isinstance(data, dict) else None
+    if not value:
+        raise V5Error("GitHub App 令牌换取失败：响应无 token",
+                      502, "github_api_error")
+    expires = now + 3600
+    raw_exp = data.get("expires_at") or ""
+    try:
+        expires = time.mktime(time.strptime(
+            raw_exp, "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
+    except (ValueError, OverflowError):
+        pass
+    with _GITHUB_APP_TOKEN_LOCK:
+        _GITHUB_APP_TOKEN_CACHE[cache_key] = (value, expires)
+    _log.info("github_app_token repo=%s write=%s minted", repo, write)
+    return value
+
+
+def _github_token(repo=None, write=False):
     # Fail closed: no server-side credential, no call. The value is
     # only ever placed in the Authorization header by _github_http.
+    # GitHub App (per-repo short-lived token) wins when configured;
+    # the shared PAT is a migration fallback only.
+    if _github_app_config() is not None:
+        if not repo:
+            raise V5Error("GitHub App 令牌必须按仓库领取，repo 缺失",
+                          503, "github_token_missing")
+        return _github_installation_token(repo, write)
+    if os.environ.get("V5_GITHUB_REQUIRE_APP") == "1":
+        raise V5Error(
+            "GitHub App 未配置且 V5_GITHUB_REQUIRE_APP=1："
+            "已拒绝使用共用 PAT（fail closed）",
+            503, "github_token_missing")
     value = os.environ.get("V5_GITHUB_TOKEN")
     if not value:
         raise V5Error(
@@ -11405,7 +11698,8 @@ def _github_dispatch(agent_id, name, a, store=None, agent=None):
         repo = _github_check_repo(repo_raw)
         if name in _GITHUB_WRITE_TOOLS:
             _github_writes_enabled()
-        credential = _github_token()
+        credential = _github_token(
+            repo, write=name in _GITHUB_WRITE_TOOLS)
         if name == "github_branch_head":
             result = _github_branch_head(repo, a.get("branch"), credential)
         elif name == "github_read_file":
@@ -11569,7 +11863,7 @@ def _project_status(store, agent, a):
     agent_id = agent["id"]
     try:
         repo = _github_check_repo(repo_raw)
-        credential = _github_token()
+        credential = _github_token(repo)
         head_info = _github_branch_head(repo, branch, credential)
         open_prs = _github_list_prs(repo, "open", credential)
         closed_data, _rate = _github_http(
@@ -12085,6 +12379,12 @@ AGENT_TOOL_DEFS = [
          "task_id": _string("审查任务或原开发任务的编号", 120),
          "page": _integer("要读的页（从 1 开始）")},
         ["task_id", "page"])},
+    {"name": "rotate_my_token",
+     "description": "轮换自己的令牌（过期自动轮换的自助入口）：签发新令牌并"
+                    "立即撤销当前令牌，新令牌只在本次返回出现一次，"
+                    "有效期重置，设备绑定自动继承。临近过期"
+                    "（token_rotation_due）时应主动调用并保存新令牌。",
+     "inputSchema": _schema({}, [])},
     {"name": "agent_channel_list",
      "description": "列出你能用的频道。",
      "inputSchema": _schema({})},
@@ -12253,10 +12553,13 @@ AGENT_TOOL_DEFS = [
          "visible": _boolean("新成员是否可见全部历史")},
         ["channel_id", "visible"])},
     {"name": "agent_channel_delete",
-     "description": "删除一个频道。连同频道内的消息与成员记录一起删除，删前请先确认。",
+     "description": "删除一个频道。连同频道内的消息与成员记录一起删除。"
+                    "二次确认：confirm_channel_id 必须与 channel_id 完全一致，"
+                    "不一致或缺失一律拒绝（防误删/误调用）。",
      "inputSchema": _schema({
-         "channel_id": _string("频道编号", 120)},
-        ["channel_id"])},
+         "channel_id": _string("频道编号", 120),
+         "confirm_channel_id": _string("二次确认：重复填写 channel_id", 120)},
+        ["channel_id", "confirm_channel_id"])},
     {"name": "agent_channel_add_member",
      "description": "邀请一位 Agent 加入频道。Agent 须已存在。",
      "inputSchema": _schema({
@@ -13396,6 +13699,7 @@ _WORKER_CORE_TOOLS = (
     "memory_list", "memory_get", "memory_write_handoff", "memory_write_note",
     "memory_invalidate", "cancel_review",
     "agent_channel_list", "agent_channel_post", "agent_channel_messages",
+    "rotate_my_token",
     "project_status",
 )
 _WORKER_GITHUB_READ_TOOLS = (
@@ -14076,6 +14380,8 @@ class MCPService:
                                      execution_nonce=a.get("execution_nonce"))
         if name == "get_delivery_diff":
             return s.get_delivery_page(task_id, a.get("page"), agent_id)
+        if name == "rotate_my_token":
+            return s.rotate_my_token(agent_id, agent.get("token_id"))
         if name == "agent_channel_list":
             return {"channels": s.list_channels(agent_id)}
         if name == "agent_channel_join":
@@ -14220,6 +14526,10 @@ class MCPService:
             channel_id = a.get("channel_id")
             if not isinstance(channel_id, str) or not channel_id:
                 raise V5Error("channel_id 不能为空")
+            if a.get("confirm_channel_id") != channel_id:
+                raise V5Error(
+                    "删除频道需要二次确认：confirm_channel_id 须与"
+                    " channel_id 完全一致", 409, "confirmation_required")
             return s.delete_channel(channel_id)
         if name == "agent_channel_add_member":
             channel_id = a.get("channel_id")
@@ -15829,7 +16139,10 @@ def make_handler(service, store, hub=None):
                 self._send_json(401, {"ok": False, "error": "need_token"})
                 return
             try:
-                agent = store.authenticate(auth[len("Bearer "):].strip())
+                agent = store.authenticate(
+                    auth[len("Bearer "):].strip(),
+                    device_fingerprint=self.headers.get(
+                        "X-Device-Fingerprint"))
             except V5Error as exc:
                 self._send_json(401, {"ok": False, "error": exc.code})
                 return
@@ -15989,14 +16302,18 @@ def make_handler(service, store, hub=None):
                 self._send_json(401, {"ok": False, "error": "need_token"})
                 return
             try:
-                agent = store.authenticate(auth[len("Bearer "):].strip())
+                agent = store.authenticate(
+                    auth[len("Bearer "):].strip(),
+                    device_fingerprint=self.headers.get(
+                        "X-Device-Fingerprint"))
             except V5Error as exc:
                 self._send_json(401, {"ok": False, "error": exc.message})
                 return
             if not store.channel_exists(channel_id):
                 self._send_json(404, {"ok": False, "error": "channel_not_found"})
                 return
-            if store.get_member_role(channel_id, agent["id"]) is None:
+            if (store.get_member_role(channel_id, agent["id"]) is None
+                    and not store.is_machine_owner(agent["id"])):
                 self._send_json(403, {"ok": False, "error": "not_a_channel_member"})
                 return
             upgrade = (self.headers.get("Upgrade") or "").lower()
@@ -16081,7 +16398,10 @@ def make_handler(service, store, hub=None):
                 self._send_json(401, {"ok": False, "error": "need_token"})
                 return
             try:
-                agent = store.authenticate(auth[len("Bearer "):].strip())
+                agent = store.authenticate(
+                    auth[len("Bearer "):].strip(),
+                    device_fingerprint=self.headers.get(
+                        "X-Device-Fingerprint"))
             except V5Error as exc:
                 self._send_json(401, {"ok": False, "error": exc.message})
                 return
@@ -16237,7 +16557,10 @@ def make_handler(service, store, hub=None):
                 self._send_json(401, {"ok": False, "error": "need_token"})
                 return
             try:
-                agent = store.authenticate(auth[len("Bearer "):].strip())
+                agent = store.authenticate(
+                    auth[len("Bearer "):].strip(),
+                    device_fingerprint=self.headers.get(
+                        "X-Device-Fingerprint"))
             except V5Error as exc:
                 _log.warning("awm unauthorized (%s)", exc.message)
                 self._send_json(401, {"ok": False, "error": "invalid_token"})

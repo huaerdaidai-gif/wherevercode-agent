@@ -802,12 +802,7 @@ class TeamChannelController(
         // 且在快照的特权集里，本机发出的 @all 放行；若本机身份将来不
         // 再是协调者（特权集里没有本机），此处拦截并提示。服务端广播
         // 语义待定，本轮不另造工具名。
-        if (ChannelExtras.mentionsAllText(text) &&
-            wherevercode.agent.core.team.TeamVoice.COORDINATOR_ID !in snap.trustedAttributionPosterIds
-        ) {
-            noticeLine.text = "只有频道 owner/协调员可以 @所有人，消息未发送。"
-            return
-        }
+        // 机主最高权限：本机 App 操作者 @所有人恒放行，不再拦截。
         val error = TeamChatRules.validatePost(text, snap.roundsUsed)
         if (error != null) {
             noticeLine.text = error

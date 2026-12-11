@@ -72,12 +72,33 @@ public enum CRUDEntryRules {
         true
     }
 
-    public static func canDeleteChannel(myRole: String?) -> Bool {
-        ChannelManagementRules.canDeleteChannel(myRole: myRole)
+    /// 二次确认串（安全升级）：须与频道 id 完全一致服务端才删。
+    public static func channelDeleteConfirmMatches(
+        channelID: String, confirmChannelID: String?
+    ) -> Bool {
+        !channelID.isEmpty && confirmChannelID == channelID
+    }
+
+    /// 机主就是 owner：App 本机机主身份删频道放行 owner 门，
+    /// 本地频道直接删本地记录，云端频道也不被角色查不到挡住；
+    /// 非机主身份仍仅频道 owner 可删。
+    public static func canDeleteChannel(
+        myRole: String?, isLocal: Bool = false, isMachineOwner: Bool = false
+    ) -> Bool {
+        isMachineOwner || isLocal
+            || ChannelManagementRules.canDeleteChannel(myRole: myRole)
     }
 
     /// 非 owner 点「删除频道」时的说明（入口不藏、话说清楚）。
-    public static func channelDeleteDeniedHint(myRole: String?) -> String {
+    public static func channelDeleteDeniedHint(
+        myRole: String?, isLocal: Bool = false, isMachineOwner: Bool = false
+    ) -> String {
+        if isLocal {
+            return "这是本地频道，删除只清本机记录，删除无法撤销。"
+        }
+        if isMachineOwner {
+            return "机主可删除云端频道，删除无法撤销，连同消息与成员记录一起删除。"
+        }
         if canDeleteChannel(myRole: myRole) {
             return "删除无法撤销。仅频道 owner 有权限，服务端将验证权限。"
         }
@@ -86,16 +107,24 @@ public enum CRUDEntryRules {
 
     /// 删除确认弹窗文案必须按当前用户在该频道的真实角色动态生成，
     /// 不能硬编码 owner：非 owner 看到的是无权限说明而非删除承诺。
-    public static func channelDeleteConfirmationHint(myRole: String?) -> String {
-        channelDeleteDeniedHint(myRole: myRole)
+    public static func channelDeleteConfirmationHint(
+        myRole: String?, isLocal: Bool = false, isMachineOwner: Bool = false
+    ) -> String {
+        channelDeleteDeniedHint(
+            myRole: myRole, isLocal: isLocal, isMachineOwner: isMachineOwner)
     }
 
-    /// 点「删除频道」后的决策：owner 进二次确认，非 owner 只给说明。
-    public static func channelDeleteDecision(myRole: String?) -> ChannelDeleteDecision {
-        if canDeleteChannel(myRole: myRole) {
-            return .confirm(hint: channelDeleteConfirmationHint(myRole: myRole))
+    /// 点「删除频道」后的决策：机主/owner 进二次确认，其余只给说明。
+    public static func channelDeleteDecision(
+        myRole: String?, isLocal: Bool = false, isMachineOwner: Bool = false
+    ) -> ChannelDeleteDecision {
+        if canDeleteChannel(
+            myRole: myRole, isLocal: isLocal, isMachineOwner: isMachineOwner) {
+            return .confirm(hint: channelDeleteConfirmationHint(
+                myRole: myRole, isLocal: isLocal, isMachineOwner: isMachineOwner))
         }
-        return .denied(hint: channelDeleteDeniedHint(myRole: myRole))
+        return .denied(hint: channelDeleteDeniedHint(
+            myRole: myRole, isLocal: isLocal, isMachineOwner: isMachineOwner))
     }
 
     /// 关闭私聊的确认说明：走服务端删除（持久化），不是只从本地

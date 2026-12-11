@@ -295,7 +295,8 @@ class LocalChannelService(
         clock = clock,
         roster = taskRoster,
         channelOwnerChecker = { channelId, agentId ->
-            members[channelId]?.firstOrNull { it.agentId == agentId }?.role == "owner"
+            agentId == LocalPlatform.APP_AGENT_ID ||
+                members[channelId]?.firstOrNull { it.agentId == agentId }?.role == "owner"
         },
     )
 
@@ -449,9 +450,21 @@ class LocalChannelService(
     private fun memberOf(channelId: String, agentId: String): Member? =
         members[channelId]?.firstOrNull { it.agentId == agentId }
 
+    /** 机主最高权限：本机 App 身份即机主本人（LAN 机主令牌同
+     * 身份），所有 owner/admin/成员门一律放行；其余 Agent 照旧。 */
+    private fun isMachineOwner(callerId: String): Boolean =
+        callerId == LocalPlatform.APP_AGENT_ID
+
+    private fun isPrivilegedCaller(channelId: String, callerId: String): Boolean =
+        isMachineOwner(callerId) || isPrivileged(memberOf(channelId, callerId)?.role)
+
     private fun requireMember(channelId: String, agentId: String): Member =
         memberOf(channelId, agentId)
-            ?: throw LocalServiceException("你不是该频道成员")
+            ?: if (isMachineOwner(agentId)) {
+                Member(agentId, LocalPlatform.APP_AGENT_NAME, "owner", 0.0)
+            } else {
+                throw LocalServiceException("你不是该频道成员")
+            }
 
     private fun joinChannel(args: JSONObject, callerId: String, callerName: String): JSONObject {
         val channel = requireChannel(reqText(args, "channel_id", 120))
@@ -523,7 +536,18 @@ class LocalChannelService(
 
     private fun deleteChannel(args: JSONObject, callerId: String): JSONObject {
         val channel = requireChannel(reqText(args, "channel_id", 120))
-        if (memberOf(channel.id, callerId)?.role != "owner") {
+        // 二次确认（安全升级）：确认串须与频道 id 完全一致。
+        if (args.optString("confirm_channel_id") != channel.id) {
+            throw LocalServiceException(
+                "删除频道需要二次确认：confirm_channel_id 须与 channel_id 完全一致",
+            )
+        }
+        // 本机 App 身份（机主，含 LAN 机主令牌同 id）删本地频道放行
+        // owner 门：残留频道的 owner 可能是旧种子/他人，机主删自己
+        // 手机上的本地记录不该被挡；其余 Agent 仍须 owner。
+        if (callerId != LocalPlatform.APP_AGENT_ID &&
+            memberOf(channel.id, callerId)?.role != "owner"
+        ) {
             throw LocalServiceException("只有频道 owner 才能删除频道")
         }
         channels.remove(channel.id)
@@ -564,13 +588,14 @@ class LocalChannelService(
         val channel = requireChannel(reqText(args, "channel_id", 120))
         val memberId = reqText(args, "member_id", 120)
         val role = normalizeRole(args.optString("role", ""))
-        if (memberOf(channel.id, callerId)?.role != "owner") {
+        if (!isMachineOwner(callerId) &&
+            memberOf(channel.id, callerId)?.role != "owner") {
             throw LocalServiceException("只有频道 owner 才能设置成员角色")
         }
         val target = memberOf(channel.id, memberId)
             ?: throw LocalServiceException("目标不是该频道成员")
         val previous = target.role
-        if (previous == "owner" && memberId != callerId) {
+        if (previous == "owner" && memberId != callerId && !isMachineOwner(callerId)) {
             throw LocalServiceException("owner 的角色不能被他人更改")
         }
         if (previous == "owner" && role != "owner") {
@@ -702,7 +727,8 @@ class LocalChannelService(
             replyTo = replyTo,
             createdAt = clock(),
             seq = ++seqCounter,
-            mentionsAll = detectMentionsAll(text) && isPrivileged(role),
+            mentionsAll = detectMentionsAll(text) &&
+                (isMachineOwner(callerId) || isPrivileged(role)),
             attachmentRef = attachmentRef,
             forwardOf = forwardOf,
             mentions = mentions,
@@ -719,8 +745,7 @@ class LocalChannelService(
 
     private fun listMessages(args: JSONObject, callerId: String): List<JSONObject> {
         val channel = requireChannel(reqText(args, "channel_id", 120))
-        val me = memberOf(channel.id, callerId)
-            ?: throw LocalServiceException("你不是该频道成员，无法读取频道消息")
+        val me = requireMember(channel.id, callerId)
         val limit = (if (args.has("limit")) args.optInt("limit", 20) else 20).coerceIn(1, 100)
         val onlyUnread = args.optBoolean("only_unread", false)
         val markRead = args.optBoolean("mark_read", false)
@@ -809,7 +834,7 @@ class LocalChannelService(
     private fun recallMessage(args: JSONObject, callerId: String): JSONObject {
         val channel = requireChannel(reqText(args, "channel_id", 120))
         val message = requireMessage(channel.id, reqText(args, "message_id", 120))
-        if (message.agentId != callerId) {
+        if (message.agentId != callerId && !isMachineOwner(callerId)) {
             throw LocalServiceException("只能撤回自己发的消息")
         }
         message.recalled = true
@@ -822,7 +847,7 @@ class LocalChannelService(
         val channel = requireChannel(reqText(args, "channel_id", 120))
         val message = requireMessage(channel.id, reqText(args, "message_id", 120))
         val role = memberOf(channel.id, callerId)?.role
-        if (message.agentId != callerId && !isPrivileged(role)) {
+        if (message.agentId != callerId && !isMachineOwner(callerId) && !isPrivileged(role)) {
             throw LocalServiceException("只能删除自己发的消息，或由频道管理员删除")
         }
         messages[channel.id]?.removeAll { it.id == message.id }
@@ -882,7 +907,7 @@ class LocalChannelService(
 
     private fun requirePrivileged(channelId: String, callerId: String) {
         requireChannel(channelId)
-        if (!isPrivileged(memberOf(channelId, callerId)?.role)) {
+        if (!isPrivilegedCaller(channelId, callerId)) {
             throw LocalServiceException("只有频道 owner / 协调者才能管理 Webhook")
         }
     }

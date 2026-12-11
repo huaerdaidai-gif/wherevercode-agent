@@ -326,6 +326,7 @@ import wherevercode.agent.ui.ChatHistoryStore
 import wherevercode.agent.ui.ChatSessionRestore
 import wherevercode.agent.ui.ChatTurnView
 import wherevercode.agent.ui.ChatUiState
+import wherevercode.agent.ui.ChannelDeleteRules
 import wherevercode.agent.ui.ChatViewModel
 import wherevercode.agent.ui.ChatAttachment
 import wherevercode.agent.ui.ChatAttachmentKind
@@ -7714,7 +7715,8 @@ class MainActivity : AppCompatActivity() {
             browseHasOlder = teamChannelBrowseHasOlder,
             browseHasNewer = teamChannelBrowseHasNewer,
             historyVisible = activeSummary?.historyVisible ?: true,
-            canManageHistory = myHistoryRole == "owner" || myHistoryRole == "coordinator",
+            // 机主最高权限：本机 App 操作者即机主，历史可见开关恒可管。
+            canManageHistory = true,
             showHistoryToggle = activeSummary != null && activeSummary.kind == "channel",
             sectionTab = teamChannelSectionTab,
             channelFiles = if (teamChannelFilesChannelId == activeId) {
@@ -8935,11 +8937,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 删除频道（确认文案与 iOS 同字：仅 owner 有权限，服务端将验证权限）。 */
+    /** 删除频道：机主就是 owner，App 本机机主身份删云端/本地频道均放行。 */
     private fun deleteChannel(channelId: String) {
         requireChannelEndpoint() ?: return
+        val local = currentChannelLayer() == "local"
+        if (!ChannelDeleteRules.canDelete(isMachineOwner = true, role = null, isLocal = local)) return
         AlertDialog.Builder(this).setTitle("确定删除频道？")
-            .setMessage("删除无法撤销。仅频道 owner 有权限，服务端将验证权限。")
+            .setMessage(ChannelDeleteRules.confirmationMessage(isLocal = local))
             .setNegativeButton("取消", null)
             .setPositiveButton("删除频道") { _, _ ->
                 performChannelManagement { it.deleteChannel(channelId) }
@@ -9171,7 +9175,7 @@ class MainActivity : AppCompatActivity() {
         infoLine("成员总数：$memberTotal 人")
         actionRow(if (archived) "取消归档" else "归档频道") { confirmArchiveChannel(channelId, archived) }
         actionRow("删除频道", R.color.danger) { deleteChannel(channelId) }
-        infoLine("仅频道 owner 可删除。删除权限由服务端校验。")
+        infoLine(ChannelDeleteRules.infoLine(isLocal = currentChannelLayer() == "local"))
         sectionHeader("通知设置")
         var currentNotifyMode = notifyMode
         val notifyPrompt = UiKit.text(this, notifyModePrompt(currentNotifyMode), 12f, R.color.text_tertiary).apply {
@@ -9273,7 +9277,8 @@ class MainActivity : AppCompatActivity() {
                     }
                 },
             )
-            if (member.isSelf || member.role == "owner") {
+            // 机主最高权限：只保护机主自己，频道 owner 成员可移除。
+            if (member.isSelf) {
                 row.addView(
                     UiKit.text(this, "不可移除", 13f, R.color.text_tertiary).apply {
                         setPadding(dp(10), dp(6), 0, dp(6))

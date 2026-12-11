@@ -299,7 +299,9 @@ public struct ChannelTransport {
     public func deleteChannel(channelID: String) async throws -> [String: Any] {
         try await client.callTool(
             name: "agent_channel_delete",
-            arguments: ["channel_id": channelID])
+            // 二次确认串：服务端校验与 channel_id 完全一致才删。
+            arguments: ["channel_id": channelID,
+                        "confirm_channel_id": channelID])
     }
 
     /// Invite one agent into a channel.

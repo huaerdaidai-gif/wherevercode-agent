@@ -21,7 +21,15 @@ public final class LanTokenRegistry {
         /// 作用域（W12 角色化暴露）：agent = 干活侧；owner = 机主
         /// （agentId 即本机 App 身份，任务工具全开、tools/list 全量）。
         public var scope: String = "agent"
+        /// 过期时刻（安全升级）：0 = 旧登记无过期；新签发一律带 TTL。
+        public var expiresAtMs: Int64 = 0
+        /// 设备指纹绑定：首次带指纹鉴权时绑定，之后不符拒绝。
+        public var deviceFingerprint: String? = nil
     }
+
+    public static let tokenTTLMs: Int64 = 90 * 24 * 3600 * 1000
+    public static let ownerTokenTTLMs: Int64 = 30 * 24 * 3600 * 1000
+    public static let rotationWindowMs: Int64 = 7 * 24 * 3600 * 1000
 
     private let loadFn: () -> String?
     private let saveFn: (String) -> Void
@@ -48,7 +56,9 @@ public final class LanTokenRegistry {
             token: Self.randomHex(bytes: 16),
             agentId: agentId,
             agentName: displayName,
-            createdAtMs: Int64(Date().timeIntervalSince1970 * 1000)
+            createdAtMs: Int64(Date().timeIntervalSince1970 * 1000),
+            expiresAtMs: Int64(Date().timeIntervalSince1970 * 1000)
+                + Self.tokenTTLMs
         )
         entries[entry.token] = entry
         order.append(entry.token)
@@ -62,14 +72,23 @@ public final class LanTokenRegistry {
     public func issueOwner() -> Entry {
         lock.lock(); defer { lock.unlock() }
         if let existing = entries.values.first(where: { $0.scope == "owner" }) {
-            return existing
+            // 自动轮换：机主令牌过期或进入轮换窗口即换新、旧的撤销。
+            let now = Int64(Date().timeIntervalSince1970 * 1000)
+            if existing.expiresAtMs == 0
+                || existing.expiresAtMs - now > Self.rotationWindowMs {
+                return existing
+            }
+            entries.removeValue(forKey: existing.token)
+            order.removeAll { $0 == existing.token }
         }
         let entry = Entry(
             token: Self.randomHex(bytes: 16),
             agentId: LocalPlatform.appAgentID,
             agentName: LocalPlatform.appAgentName,
             createdAtMs: Int64(Date().timeIntervalSince1970 * 1000),
-            scope: "owner"
+            scope: "owner",
+            expiresAtMs: Int64(Date().timeIntervalSince1970 * 1000)
+                + Self.ownerTokenTTLMs
         )
         entries[entry.token] = entry
         order.append(entry.token)
@@ -78,11 +97,27 @@ public final class LanTokenRegistry {
     }
 
     /// 令牌换登记身份；未知/已撤销返回 nil。
-    public func authenticate(token: String?) -> Entry? {
+    public func authenticate(
+        token: String?, deviceFingerprint: String? = nil
+    ) -> Entry? {
         lock.lock(); defer { lock.unlock() }
         let key = (token ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if key.isEmpty { return nil }
-        return entries[key]
+        guard var entry = entries[key] else { return nil }
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        if entry.expiresAtMs > 0 && entry.expiresAtMs <= now { return nil }
+        let fp = (deviceFingerprint ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !fp.isEmpty {
+            if let bound = entry.deviceFingerprint {
+                if bound != fp { return nil }
+            } else {
+                entry.deviceFingerprint = fp
+                entries[key] = entry
+                persist()
+            }
+        }
+        return entry
     }
 
     /// 撤销一枚令牌；返回是否确有这枚令牌。
@@ -119,6 +154,8 @@ public final class LanTokenRegistry {
                     "agent_name": $0.agentName,
                     "created_at_ms": $0.createdAtMs,
                     "scope": $0.scope,
+                    "expires_at_ms": $0.expiresAtMs,
+                    "device_fingerprint": $0.deviceFingerprint ?? "",
                 ]
             }
         }
@@ -145,7 +182,12 @@ public final class LanTokenRegistry {
                 agentId: agentId,
                 agentName: name.isEmpty ? agentId : name,
                 createdAtMs: created,
-                scope: (row["scope"] as? String) ?? "agent"
+                scope: (row["scope"] as? String) ?? "agent",
+                expiresAtMs: (row["expires_at_ms"] as? NSNumber)?.int64Value ?? 0,
+                deviceFingerprint: {
+                    let fp = (row["device_fingerprint"] as? String) ?? ""
+                    return fp.isEmpty ? nil : fp
+                }()
             )
             order.append(token)
         }

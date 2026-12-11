@@ -169,7 +169,8 @@ class LocalChannelServiceTest {
         val channelId = makeChannel(service)
         call(service, "agent_channel_post", postArgs(channelId, "内部消息"))
         try {
-            call(service, "agent_channel_messages", JSONObject().put("channel_id", channelId),
+            call(service, "agent_channel_messages", JSONObject().put("channel_id", channelId)
+                    .put("confirm_channel_id", channelId),
                 callerId = "agent-b", callerName = "Agent B")
             fail("非成员读消息必须被门禁挡下")
         } catch (e: LocalServiceException) {
@@ -343,6 +344,113 @@ class LocalChannelServiceTest {
         } catch (e: LocalServiceException) {
             assertTrue(e.message!!.contains("owner"))
         }
+    }
+
+    @Test
+    fun `app identity deletes local channel without owner role`() {
+        val service = newService()
+        service.registerAgent("agent-owner", "Agent Owner")
+        service.registerAgent("agent-b", "Agent B")
+        // 残留频道：owner 是他人，本机 App 不是成员。
+        val channelId = call(
+            service, "agent_channel_create",
+            JSONObject().put("name", "本地频道"),
+            callerId = "agent-owner", callerName = "Agent Owner",
+        ).getString("id")
+        // 其他非 owner Agent 仍被拒。
+        try {
+            call(
+                service, "agent_channel_delete",
+                JSONObject().put("channel_id", channelId)
+                    .put("confirm_channel_id", channelId),
+                callerId = "agent-b", callerName = "Agent B",
+            )
+            fail("非 owner 不能删除频道")
+        } catch (e: LocalServiceException) {
+            assertTrue(e.message!!.contains("owner"))
+        }
+        // 本机 App 身份（机主）放行，删本地记录。
+        val deleted = call(
+            service, "agent_channel_delete",
+            JSONObject().put("channel_id", channelId)
+                .put("confirm_channel_id", channelId),
+        )
+        assertTrue(deleted.getBoolean("deleted"))
+        assertEquals(
+            0,
+            call(service, "agent_channel_list").getJSONArray("channels").length(),
+        )
+        // owner 本人照常可删自己的频道。
+        val ownId = call(
+            service, "agent_channel_create",
+            JSONObject().put("name", "自己的频道"),
+            callerId = "agent-owner", callerName = "Agent Owner",
+        ).getString("id")
+        assertTrue(
+            call(
+                service, "agent_channel_delete",
+                JSONObject().put("channel_id", ownId)
+                    .put("confirm_channel_id", ownId),
+                callerId = "agent-owner", callerName = "Agent Owner",
+            ).getBoolean("deleted"),
+        )
+    }
+
+@Test
+    fun `machine owner has full access without membership or role`() {
+        val service = newService()
+        service.registerAgent("agent-owner", "Agent Owner")
+        service.registerAgent("agent-b", "Agent B")
+        val channelId = call(
+            service, "agent_channel_create",
+            JSONObject().put("name", "他人频道"),
+            callerId = "agent-owner", callerName = "Agent Owner",
+        ).getString("id")
+        // 机主不是成员、没有角色：改名/历史可见/读消息/Webhook 全放行
+        call(service, "agent_channel_rename", JSONObject().apply {
+            put("channel_id", channelId); put("name", "机主改名")
+        })
+        call(service, "agent_channel_set_history_visible", JSONObject().apply {
+            put("channel_id", channelId); put("visible", false)
+        })
+        call(service, "agent_channel_messages", JSONObject().put("channel_id", channelId))
+        val hook = call(service, "agent_channel_create_webhook", JSONObject().apply {
+            put("channel_id", channelId); put("name", "机主钩子")
+        })
+        assertTrue(hook.getString("webhook_id").isNotEmpty())
+        // 改成员角色放行；普通成员仍被拒
+        call(service, "agent_channel_add_member", JSONObject().apply {
+            put("channel_id", channelId); put("agent_id", "agent-b")
+        })
+        val promoted = call(service, "agent_channel_set_member_role", JSONObject().apply {
+            put("channel_id", channelId); put("member_id", "agent-b"); put("role", "coordinator")
+        })
+        assertEquals("coordinator", promoted.getString("role"))
+        try {
+            call(service, "agent_channel_set_member_role", JSONObject().apply {
+                put("channel_id", channelId); put("member_id", "agent-owner"); put("role", "member")
+            }, callerId = "agent-b", callerName = "Agent B")
+            fail("普通成员不能改角色")
+        } catch (e: LocalServiceException) {
+            assertTrue(e.message!!.contains("owner"))
+        }
+        // @所有人广播生效；撤回/删除他人消息放行
+        val broadcast = call(service, "agent_channel_post", postArgs(channelId, "@所有人 开会"))
+        assertTrue(broadcast.getBoolean("mentions_all"))
+        val otherPost = call(
+            service, "agent_channel_post", postArgs(channelId, "他人消息"),
+            callerId = "agent-owner", callerName = "Agent Owner",
+        )
+        call(service, "agent_channel_recall", JSONObject().apply {
+            put("channel_id", channelId); put("message_id", otherPost.getString("id"))
+        })
+        val otherPost2 = call(
+            service, "agent_channel_post", postArgs(channelId, "他人消息二"),
+            callerId = "agent-owner", callerName = "Agent Owner",
+        )
+        call(service, "agent_channel_delete_message", JSONObject().apply {
+            put("channel_id", channelId); put("message_id", otherPost2.getString("id"))
+        })
     }
 
     @Test

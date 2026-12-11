@@ -70,6 +70,75 @@ final class LocalChannelServiceTests: XCTestCase {
         }
     }
 
+    func testAppIdentityDeletesLocalChannelWithoutOwnerRole() throws {
+        let service = newService()
+        // 他人建的本地频道：本机 App 不是 owner（残留频道形态）
+        let created = try call(service, "agent_channel_create",
+                               ["name": "本地频道"],
+                               callerId: "other-agent", callerName: "Other")
+        let channelId = str(created, "id")
+        XCTAssertFalse(channelId.isEmpty)
+        // 其他 Agent 非 owner 仍被拒
+        expectLocalError("只有频道 owner") {
+            try call(service, "agent_channel_delete",
+                     ["channel_id": channelId, "confirm_channel_id": channelId],
+                     callerId: "third-agent", callerName: "Third")
+        }
+        // 本机 App 身份直接删本地记录
+        let deleted = try call(service, "agent_channel_delete",
+                               ["channel_id": channelId, "confirm_channel_id": channelId])
+        XCTAssertEqual(deleted["deleted"] as? Bool, true)
+        let listed = try call(service, "agent_channel_list")
+        let channels = (listed["channels"] as? [[String: Any]]) ?? []
+        XCTAssertTrue(channels.isEmpty)
+    }
+
+func testMachineOwnerHasFullAccessWithoutMembershipOrRole() throws {
+        let service = newService()
+        service.registerAgent(agentId: "agent-b", agentName: "Agent B")
+        let created = try call(service, "agent_channel_create",
+                               ["name": "他人频道"],
+                               callerId: "other-agent", callerName: "Other")
+        let channelId = str(created, "id")
+        // 机主不是成员、没有角色：改名/历史可见/读消息/Webhook 全放行
+        _ = try call(service, "agent_channel_rename",
+                     ["channel_id": channelId, "name": "机主改名"])
+        _ = try call(service, "agent_channel_set_history_visible",
+                     ["channel_id": channelId, "visible": false])
+        _ = try call(service, "agent_channel_messages", ["channel_id": channelId])
+        let hook = try call(service, "agent_channel_create_webhook",
+                            ["channel_id": channelId, "name": "机主钩子"])
+        XCTAssertFalse(str(hook, "webhook_id").isEmpty)
+        // 改成员角色放行；普通成员仍被拒
+        _ = try call(service, "agent_channel_add_member",
+                     ["channel_id": channelId, "agent_id": "agent-b"])
+        let promoted = try call(service, "agent_channel_set_member_role", [
+            "channel_id": channelId, "member_id": "agent-b", "role": "coordinator",
+        ])
+        XCTAssertEqual(str(promoted, "role"), "coordinator")
+        expectLocalError("只有频道 owner") {
+            try call(service, "agent_channel_set_member_role", [
+                "channel_id": channelId, "member_id": "other-agent", "role": "member",
+            ], callerId: "agent-b", callerName: "Agent B")
+        }
+        // @所有人广播生效；撤回/删除他人消息放行
+        let broadcast = try call(service, "agent_channel_post",
+                                 postArgs(channelId, "@所有人 开会"))
+        XCTAssertEqual(broadcast["mentions_all"] as? Bool, true)
+        let otherPost = try call(service, "agent_channel_post",
+                                 postArgs(channelId, "他人消息"),
+                                 callerId: "other-agent", callerName: "Other")
+        _ = try call(service, "agent_channel_recall", [
+            "channel_id": channelId, "message_id": str(otherPost, "id"),
+        ])
+        let otherPost2 = try call(service, "agent_channel_post",
+                                  postArgs(channelId, "他人消息二"),
+                                  callerId: "other-agent", callerName: "Other")
+        _ = try call(service, "agent_channel_delete_message", [
+            "channel_id": channelId, "message_id": str(otherPost2, "id"),
+        ])
+    }
+
     func testFreshServiceStartsEmptyWithoutSeededChannel() throws {
         let service = newService()
         let result = try call(service, "agent_channel_list")

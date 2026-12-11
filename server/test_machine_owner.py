@@ -1,0 +1,78 @@
+"""机主最高权限：owner scope 放行所有 owner/admin/coordinator/成员门。"""
+
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from platform import Store, V5Error  # noqa: E402
+
+
+class MachineOwnerTests(unittest.TestCase):
+    CHANNEL = "chan-owner"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(os.path.join(self.tmp.name, "v5.db"))
+        # boss = 机主（owner scope，非频道成员）；chanowner = 频道
+        # owner（agent scope）；member = 普通成员。
+        for agent_id, scopes in (("boss", "agent,owner"),
+                                 ("chanowner", "agent"),
+                                 ("member", "agent")):
+            self.store._conn.execute(
+                "INSERT INTO agents (id, name, scopes, enabled, token_hash,"
+                " created_at) VALUES (?,?,?,1,?,0)",
+                (agent_id, agent_id, scopes, "hash-" + agent_id))
+        self.store._conn.execute(
+            "INSERT INTO channels (id, name, created_at, join_policy)"
+            " VALUES (?,?,0,'open')", (self.CHANNEL, "c"))
+        for agent_id, role in (("chanowner", "owner"), ("member", "member")):
+            self.store._conn.execute(
+                "INSERT INTO channel_members (channel_id, agent_id,"
+                " agent_name, joined_at, role) VALUES (?,?,?,0,?)",
+                (self.CHANNEL, agent_id, agent_id, role))
+        self.store._conn.commit()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_owner_scope_bypasses_all_channel_gates(self):
+        s = self.store
+        self.assertTrue(s.is_machine_owner("boss"))
+        self.assertFalse(s.is_machine_owner("member"))
+        # 历史可见（owner/coordinator 门）
+        s.set_history_visible("boss", self.CHANNEL, False)
+        # 改成员角色（频道 owner 门）
+        out = s.set_member_role("boss", self.CHANNEL, "member", "coordinator")
+        self.assertEqual(out["role"], "coordinator")
+        # Webhook 管理（特权门）
+        hook = s.create_webhook("boss", self.CHANNEL, "机主钩子")
+        self.assertTrue(hook["webhook_id"])
+        # 非成员读消息（成员门）
+        s.post_message("chanowner", "chanowner", self.CHANNEL, "大家好")
+        msgs = s.list_messages("boss", self.CHANNEL)
+        self.assertTrue(msgs)
+        # @所有人广播生效（特权门）
+        posted = s.post_message("boss", "boss", self.CHANNEL, "@所有人 开会")
+        self.assertTrue(posted.get("mentions_all"))
+        # 撤回/删除他人消息、置顶（作者/成员门）
+        other = s.post_message("member", "member", self.CHANNEL, "成员消息")
+        s.recall_message("boss", self.CHANNEL, other["id"])
+        other2 = s.post_message("member", "member", self.CHANNEL, "成员消息二")
+        s.pin_message("boss", self.CHANNEL, other2["id"], pinned=True)
+        s.delete_message("boss", self.CHANNEL, other2["id"])
+
+    def test_plain_member_still_denied(self):
+        s = self.store
+        with self.assertRaises(V5Error):
+            s.set_history_visible("member", self.CHANNEL, False)
+        with self.assertRaises(V5Error):
+            s.set_member_role("member", self.CHANNEL, "chanowner", "member")
+        with self.assertRaises(V5Error):
+            s.create_webhook("member", self.CHANNEL, "x")
+
+
+if __name__ == "__main__":
+    unittest.main()
