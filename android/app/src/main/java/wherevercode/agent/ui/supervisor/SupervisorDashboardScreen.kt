@@ -886,6 +886,11 @@ private fun SupervisorSeatCard(
                     }
                 }
 
+                // 271 席位增删改入口可见：卡内直达详情改席位 ID
+                // （rename_seat_id）；新增席位在控制 → Agent。
+                TextButton(onClick = onClick) {
+                    Text("管理席位（改 ID） ›", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("在场：${SupervisorTime.minutesAgo(seat.lastActionAt, now)}", fontSize = 11.sp, color = TextSecondary)
                     Spacer(Modifier.weight(1f))
