@@ -140,6 +140,21 @@ data class TeamChannelSnapshot(
  * 连接状态如实显示：WS 推送是“直播”，断了是“轮询兜底”+ 原因，
  * 绝不把兜底说成直播。没有真实数据就明标“暂无……”，绝不造假。
  */
+/** 话题抽屉条目 ID 唯一规则：rootMessageId 优先，缺失/空白回退根消息 id；都空返回 null。 */
+internal fun topicThreadDrawerId(thread: TeamThread): String? =
+    thread.rootMessageId?.takeIf { it.isNotBlank() }
+        ?: thread.messages.firstOrNull()?.messageId?.takeIf { it.isNotBlank() }
+
+/** 话题抽屉 id→thread 映射：与渲染共用同一 ID 规则，空 ID 过滤，同 ID 只留首个。 */
+internal fun topicThreadDrawerMap(threads: List<TeamThread>): Map<String, TeamThread> {
+    val out = linkedMapOf<String, TeamThread>()
+    for (thread in threads) {
+        val id = topicThreadDrawerId(thread) ?: continue
+        if (!out.containsKey(id)) out[id] = thread
+    }
+    return out
+}
+
 class TeamChannelController(
     private val context: Context,
     private val onOpenChatWithAgent: (agentId: String) -> Unit,
@@ -2012,10 +2027,15 @@ class TeamChannelController(
         }
         sheet.addView(UiKit.text(context, "自由话题列表", 17f, R.color.text_primary, bold = true))
         val drawer = CommonDrawerSheet(context)
+        val drawerThreads = topicThreadDrawerMap(topicThreads)
+        if (drawerThreads.isEmpty()) {
+            noticeLine.text = "当前频道暂无自由话题。点击任意消息下的「话题」即可发起。"
+            return
+        }
         drawer.setOnItemSelected { item ->
-            val thread = topicThreads.firstOrNull { it.rootMessageId == item.id } ?: return@setOnItemSelected
+            val thread = drawerThreads[item.id] ?: return@setOnItemSelected
             dialog.dismiss()
-            onSelectTopicThread(thread.rootMessageId)
+            onSelectTopicThread(topicThreadDrawerId(thread))
             thread.messages.firstOrNull()?.let { root ->
                 replyingTo = root
                 replyBanner.text = "回复 ${root.senderName}：${root.text.take(30)}"
@@ -2023,11 +2043,11 @@ class TeamChannelController(
             }
         }
         drawer.render(
-            topicThreads.map { thread ->
+            drawerThreads.map { (drawerId, thread) ->
                 val root = thread.messages.firstOrNull()
                 val preview = root?.let { "${it.senderName}：${it.text.take(40)}" }
                 CommonDrawerSheet.DrawerItem(
-                    id = thread.rootMessageId ?: root?.messageId.orEmpty(),
+                    id = drawerId,
                     label = thread.topicTitle ?: "话题讨论",
                     subtitle = listOf("${thread.messages.size} 条消息", preview)
                         .filterNotNull()

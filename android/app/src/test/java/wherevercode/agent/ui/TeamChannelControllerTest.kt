@@ -19,6 +19,8 @@ import org.robolectric.RuntimeEnvironment
 import wherevercode.agent.core.agent.ChannelConnectionState
 import wherevercode.agent.core.agent.ChannelSummary
 import wherevercode.agent.core.agent.PlatformChannelMessage
+import wherevercode.agent.core.team.TeamThread
+import wherevercode.agent.core.team.TeamThreadMessage
 
 @RunWith(RobolectricTestRunner::class)
 class TeamChannelControllerTest {
@@ -425,5 +427,24 @@ class TeamChannelControllerTest {
         texts = visibleTexts(controller.root).map { it.text.toString() }
         assertFalse(texts.any { it.contains("c1专属消息") })
         assertTrue(texts.contains("# 第二频道"))
+    }
+
+    @Test
+    fun `topic drawer id falls back to root message and filters blank ids`() {
+        fun msg(id: String) = TeamThreadMessage(messageId = id, senderId = "a", senderName = "A", text = "hi")
+        val withRoot = TeamThread(messages = listOf(msg("m1")), rootMessageId = "root1")
+        val fallback = TeamThread(messages = listOf(msg("m2")), rootMessageId = null)
+        val blankRoot = TeamThread(messages = listOf(msg("m3")), rootMessageId = "  ")
+        val empty = TeamThread(messages = listOf(msg("")), rootMessageId = null)
+        val noMessages = TeamThread(messages = emptyList(), rootMessageId = null)
+        val dup = TeamThread(messages = listOf(msg("m2")), rootMessageId = null)
+        assertEquals("root1", topicThreadDrawerId(withRoot))
+        assertEquals("m2", topicThreadDrawerId(fallback))
+        assertEquals("m3", topicThreadDrawerId(blankRoot))
+        assertEquals(null, topicThreadDrawerId(empty))
+        assertEquals(null, topicThreadDrawerId(noMessages))
+        val map = topicThreadDrawerMap(listOf(withRoot, fallback, blankRoot, empty, noMessages, dup))
+        assertEquals(listOf("root1", "m2", "m3"), map.keys.toList())
+        assertTrue(map["m2"] === fallback)
     }
 }
