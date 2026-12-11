@@ -7769,7 +7769,8 @@ public struct ControlHomeView: View {
     @State private var allAgents: [AgentRecord] = []
     @State private var modelsCount = 0
     @State private var pendingApprovals = 0
-    @State private var showWebhookNotice = false
+    @State private var showWebhookPage = false
+    @State private var showSeatManagement = false
     @State private var supervisionBadge = "看板"
 
     public init(
@@ -7824,8 +7825,15 @@ public struct ControlHomeView: View {
         .task {
             await loadSupervisionBadge()
         }
-        .alert("【待开发】Webhook 尚未开发", isPresented: $showWebhookNotice) {
-            Button("我知道了", role: .cancel) {}
+        .sheet(isPresented: $showWebhookPage) {
+            NavigationStack {
+                WebhookManagementView(appState: appState)
+            }
+        }
+        .sheet(isPresented: $showSeatManagement) {
+            NavigationStack {
+                SeatManagementView(appState: appState)
+            }
         }
     }
 
@@ -7970,6 +7978,14 @@ public struct ControlHomeView: View {
             )
 
             controlCard(
+                title: "席位管理",
+                subtitle: "新建席位、席位改名（rename_seat_id）与删除入口",
+                icon: "person.2.badge.gearshape",
+                badge: supervisionBadge,
+                routeId: "supervision"
+            ) { showSeatManagement = true }
+
+            controlCard(
                 title: "模型",
                 subtitle: "添加模型服务商与免费 Token，配置智能路由",
                 icon: "cube",
@@ -7987,11 +8003,11 @@ public struct ControlHomeView: View {
 
             controlCard(
                 title: "Webhook",
-                subtitle: "配置 Webhook、定时巡检、触发器与自主执行护栏",
+                subtitle: "入站 / 出站双段登记入口；服务端接口待接入，页内如实标注",
                 icon: "bolt.badge.clock",
-                badge: "待开发",
+                badge: "入站 / 出站",
                 routeId: "automation"
-            ) { showWebhookNotice = true }
+            ) { showWebhookPage = true }
 
             controlCard(
                 title: "任务中心",

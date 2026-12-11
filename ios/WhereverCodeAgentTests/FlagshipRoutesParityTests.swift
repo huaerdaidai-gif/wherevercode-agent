@@ -24,6 +24,17 @@ final class FlagshipRoutesParityTests: XCTestCase {
         XCTAssertEqual(FlagshipRoutes.routes(for: .settings).count, 9)
     }
 
+    func testWebhookAndSeatManagementHonestLabels() {
+        // 271：Webhook 入站/出站双段 + 登记入口；服务端接口缺失必须如实标注，不得假装保存/删除成功。
+        XCTAssertEqual(WebhookManagementView.inboundTitle, "入站 Webhook")
+        XCTAssertEqual(WebhookManagementView.outboundTitle, "出站 Webhook")
+        XCTAssertTrue(WebhookManagementView.serverMissingNotice.contains("服务端接口待接入"))
+        XCTAssertTrue(WebhookManagementView.registerNotSavedNotice.contains("未保存"))
+        XCTAssertTrue(SeatManagementView.deleteMissingNotice.contains("服务端接口待接入"))
+        XCTAssertTrue(SeatManagementView.deleteMissingNotice.contains("没有被删除"))
+        XCTAssertTrue(SeatManagementView.createSeatNotice.contains("issue_agent_token"))
+    }
+
     func testTaskDetailRouteRetainsRequestedTaskID() {
         let route = FlagshipRoutes.taskDetailRoute(taskID: " task-42 ")
         XCTAssertEqual(route?.id, "taskdetail")
