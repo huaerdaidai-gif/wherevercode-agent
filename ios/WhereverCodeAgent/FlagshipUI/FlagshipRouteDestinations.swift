@@ -3699,6 +3699,12 @@ public struct ChannelsHomeView: View {
     /// 切换面板是 sheet，要等它关掉再弹出新建频道。
     @State private var openCreateAfterSwitchDismiss = false
     @State private var showManagementSheet = false
+    // 271 增删改可见入口：行内菜单直达管理/删除确认，不再只靠长按。
+    @State private var settingsChannel: V5ChannelItem? = nil
+    @State private var settingsDM: V5DirectMessageItem? = nil
+    @State private var channelPendingDelete: V5ChannelItem? = nil
+    @State private var dmPendingClose: V5DirectMessageItem? = nil
+    @State private var crudNotice: String? = nil
     @State private var showPolicyAlert = false
     @State private var policyAlertMessage = ""
     // 218 深链：带 channelId 跳转失败时的定性提示（无效/无权限/不存在）
@@ -3852,6 +3858,51 @@ public struct ChannelsHomeView: View {
                 Task { await refreshChannels() }
             }
         }
+        .sheet(item: $settingsChannel) { ch in
+            ChannelSettingsSheet(appState: appState, channel: ch, dm: nil) { _ in
+                Task { await refreshChannels() }
+            }
+        }
+        .sheet(item: $settingsDM) { dm in
+            ChannelSettingsSheet(appState: appState, channel: nil, dm: dm) { _ in
+                Task { await refreshChannels() }
+            }
+        }
+        .confirmationDialog("确定删除频道？", isPresented: Binding(
+            get: { channelPendingDelete != nil },
+            set: { if !$0 { channelPendingDelete = nil } }
+        ), titleVisibility: .visible) {
+            Button("删除频道", role: .destructive) {
+                if let ch = channelPendingDelete {
+                    channelPendingDelete = nil
+                    Task { await deleteChannelFromRow(ch) }
+                }
+            }
+            Button("取消", role: .cancel) { channelPendingDelete = nil }
+        } message: {
+            Text(CRUDEntryRules.channelDeleteConfirmationHint(
+                myRole: channelPendingDelete.flatMap { myChannelRole($0.id) }))
+        }
+        .confirmationDialog("关闭这个私聊？", isPresented: Binding(
+            get: { dmPendingClose != nil },
+            set: { if !$0 { dmPendingClose = nil } }
+        ), titleVisibility: .visible) {
+            Button("关闭私聊", role: .destructive) {
+                if let dm = dmPendingClose {
+                    dmPendingClose = nil
+                    Task { await closeDirectMessage(dm) }
+                }
+            }
+            Button("取消", role: .cancel) { dmPendingClose = nil }
+        } message: {
+            Text(CRUDEntryRules.directMessageCloseHint())
+        }
+        .alert("提示", isPresented: Binding(
+            get: { crudNotice != nil },
+            set: { if !$0 { crudNotice = nil } }
+        )) {
+            Button("好", role: .cancel) { crudNotice = nil }
+        } message: { Text(crudNotice ?? "") }
         .alert("安全规范提示", isPresented: $showPolicyAlert) {
             Button("我知道了", role: .cancel) {}
         } message: {
@@ -4210,6 +4261,7 @@ public struct ChannelsHomeView: View {
         let cacheLocked = layer == .cloud && !cloudConnected
         channelGroupHeader(layer.label, showConnect: cacheLocked)
         ForEach(rows) { ch in
+          HStack(spacing: 4) {
             Button {
                 guard !cacheLocked else { return }
                 activeWorkspaceChannel = ch
@@ -4239,7 +4291,27 @@ public struct ChannelsHomeView: View {
                 } label: {
                     Label(ChannelManagementRules.archiveLabel(isArchived: ch.isArchived, isDM: false), systemImage: "archivebox")
                 }
+                Button { settingsChannel = ch } label: {
+                    Label(CRUDEntryRules.manageLabel(.channel), systemImage: "slider.horizontal.3")
+                }
+                Button(role: .destructive) { requestDeleteChannel(ch) } label: {
+                    Label(CRUDEntryRules.deleteLabel(.channel), systemImage: "trash")
+                }
             }
+            if !cacheLocked {
+                CRUDRowMenuButton(actions: [
+                    CRUDMenuAction(id: "archive", label: ChannelManagementRules.archiveLabel(isArchived: ch.isArchived, isDM: false), systemImage: "archivebox") {
+                        Task { await setChannelArchived(ch, archived: !ch.isArchived) }
+                    },
+                    CRUDMenuAction(id: "manage", label: CRUDEntryRules.manageLabel(.channel), systemImage: "slider.horizontal.3") {
+                        settingsChannel = ch
+                    },
+                    CRUDMenuAction(id: "delete", label: CRUDEntryRules.deleteLabel(.channel), systemImage: "trash", isDestructive: true) {
+                        requestDeleteChannel(ch)
+                    },
+                ], accessibilityIdentifier: "channels.row.\(ch.id).crudMenu")
+            }
+          }
         }
     }
 
@@ -4345,6 +4417,7 @@ public struct ChannelsHomeView: View {
                     .padding(.vertical, 60)
                 } else {
                     ForEach(filteredDMs) { dm in
+                      HStack(spacing: 4) {
                         Button {
                             activeWorkspaceDM = dm
                             selectedPartition = .directMessages
@@ -4372,11 +4445,23 @@ public struct ChannelsHomeView: View {
                             }
                             Divider()
                             Button(role: .destructive) {
-                                directMessages.removeAll { $0.id == dm.id }
+                                dmPendingClose = dm
                             } label: {
                                 Label("关闭私聊", systemImage: "xmark.circle")
                             }
                         }
+                        CRUDRowMenuButton(actions: [
+                            CRUDMenuAction(id: "archive", label: ChannelManagementRules.archiveLabel(isArchived: dm.isArchived, isDM: true), systemImage: "archivebox") {
+                                Task { await setDMArchived(dm, archived: !dm.isArchived) }
+                            },
+                            CRUDMenuAction(id: "manage", label: CRUDEntryRules.manageLabel(.directMessage), systemImage: "person.crop.circle") {
+                                settingsDM = dm
+                            },
+                            CRUDMenuAction(id: "close", label: CRUDEntryRules.deleteLabel(.directMessage), systemImage: "xmark.circle", isDestructive: true) {
+                                dmPendingClose = dm
+                            },
+                        ], accessibilityIdentifier: "dms.row.\(dm.id).crudMenu")
+                      }
                     }
                 }
             }
@@ -4485,6 +4570,50 @@ public struct ChannelsHomeView: View {
             await appState.loadChannels()
             loadData()
         } catch { }
+    }
+
+    private func myChannelRole(_ channelID: String) -> String? {
+        appState.availableChannels.first(where: { $0.id == channelID })?
+            .participantDetails.first { $0.isSelf }?.role
+    }
+    private func requestDeleteChannel(_ ch: V5ChannelItem) {
+        switch CRUDEntryRules.channelDeleteDecision(myRole: myChannelRole(ch.id)) {
+        case .confirm:
+            channelPendingDelete = ch
+        case .denied(let hint):
+            crudNotice = hint
+        }
+    }
+    @MainActor private func deleteChannelFromRow(_ ch: V5ChannelItem) async {
+        guard let transport = appState.makeChannelTransport() else {
+            crudNotice = "无法连接频道服务。"; return
+        }
+        do {
+            _ = try await transport.deleteChannel(channelID: ch.id)
+            if activeWorkspaceChannel?.id == ch.id { activeWorkspaceChannel = nil }
+            await refreshChannels()
+        } catch {
+            crudNotice = "删除频道失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// 271 返工：关闭私聊走服务端删除（DM 本身是频道），成功后才
+    /// 移除本地行并刷新服务端列表；失败保留本地行并报错，不假装成功。
+    @MainActor private func closeDirectMessage(_ dm: V5DirectMessageItem) async {
+        guard let transport = appState.makeChannelTransport() else {
+            crudNotice = "无法连接频道服务，私聊未关闭。"; return
+        }
+        do {
+            try await CRUDDirectMessageCloseFlow.run(
+                serverDelete: { _ = try await transport.deleteChannel(channelID: dm.id) },
+                removeLocal: {
+                    directMessages.removeAll { $0.id == dm.id }
+                    if activeWorkspaceDM?.id == dm.id { activeWorkspaceDM = nil }
+                },
+                refresh: { await refreshChannels() })
+        } catch {
+            crudNotice = "关闭私聊失败：\(error.localizedDescription)"
+        }
     }
 
     private func toggleMuteDM(_ dm: V5DirectMessageItem) {
@@ -7364,9 +7493,14 @@ public struct ChannelSettingsSheet: View {
                 LabeledContent("成员总数", value: "\(members.count) 人")
                 Button("保存名称") { Task { await rename() } }.disabled(editedName == ch.name || isWorking)
                 Button((archivedState ?? ch.isArchived) ? "取消归档" : "归档频道") { Task { await setArchived(!(archivedState ?? ch.isArchived)) } }.disabled(isWorking)
-                if ChannelManagementRules.canDeleteChannel(myRole: myRole) {
-                    Button("删除频道", role: .destructive) { showDeleteConfirmation = true }.disabled(isWorking)
-                }
+                Button("删除频道", role: .destructive) {
+                    if CRUDEntryRules.canDeleteChannel(myRole: myRole) {
+                        showDeleteConfirmation = true
+                    } else {
+                        errorText = CRUDEntryRules.channelDeleteDeniedHint(myRole: myRole)
+                    }
+                }.disabled(isWorking)
+                .accessibilityIdentifier("channel.settings.delete")
                 Text("仅频道 owner 可删除。删除权限由服务端校验。")
                     .font(.caption).foregroundStyle(.secondary)
             }
