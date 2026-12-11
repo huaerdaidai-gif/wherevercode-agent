@@ -18,7 +18,7 @@ Open source · Native Android / iOS · Local-first
 
 [All releases](https://github.com/huaerdaidai-gif/wherevercode-agent/releases) · [Latest release](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/latest)
 
-Current development build: **Build 270 (batch one merged into main; not a formal release)**. Android ships as an APK; iOS ships as an unsigned IPA that you sign and sideload yourself with tools such as Sideloadly or AltStore, subject to Apple's restrictions.
+Current development build: **Build 271 (batch one merged into main; not a formal release)**. Android ships as an APK; iOS ships as an unsigned IPA that you sign and sideload yourself with tools such as Sideloadly or AltStore, subject to Apple's restrictions.
 
 1. Install the app, then configure the models or Agents you need under "Control".
 2. On each computer or compatible terminal that will run tasks, paste the Hand install command provided by the app, start the device-side component, and complete pairing and authorization. CLI Agents must already be installed and signed in.
@@ -32,11 +32,11 @@ You may already use Codex, Claude Code, Antigravity, Grok Build or Kiro on your 
 
 Our goal: **the user owns the goals, decisions and approvals; Agents handle dispatch, execution, reporting and delivery.** No fixed vendor or permanent role is baked in; code and workspaces stay preferentially on devices you control. When cloud AI is invoked, the context you authorize is still processed by that service.
 
-## Current Capabilities (mainline, Build 270 · batch one)
+## Current Capabilities (mainline, Build 271 · batch one)
 
 | Module | Status |
 | --- | --- |
-| Build 270 batch one | Android: channel P0, Control navigation, shared components and seat-ID updates; iOS: purple-text display, Message Center, DM archiving and a consolidated single-page Task Center | Merged into main; this does not mean a formal release or end-to-end acceptance of every scenario |
+| Build 271 batch one | Android: channel P0, Control navigation, shared components and seat-ID updates; iOS: purple-text display, Message Center, DM archiving and a consolidated single-page Task Center | Merged into main; this does not mean a formal release or end-to-end acceptance of every scenario |
 | Chat & projects | Native mobile workspace; the conversation partner is chosen manually by the user (an Agent or a configured model) with no background auto-routing; project and file management |
 | Devices & Agents | One-line Hand install, pairing authorization, devices and Agents managed separately (deleting one never cascades to the other); CLI Agents on a device are auto-discovered |
 | Models | Models managed separately from Agents and devices; presets for common/free providers (enter an endpoint or a key and the model list refreshes automatically); smart routing defaults to free models only — paid models enter the pool only when the user enables them |
