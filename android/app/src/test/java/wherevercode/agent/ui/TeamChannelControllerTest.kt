@@ -1,5 +1,7 @@
 package wherevercode.agent.ui
 
+import android.app.Activity
+import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
@@ -10,9 +12,13 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.RuntimeEnvironment
 import wherevercode.agent.core.agent.ChannelConnectionState
+import wherevercode.agent.core.agent.ChannelSummary
+import wherevercode.agent.core.agent.PlatformChannelMessage
 
 @RunWith(RobolectricTestRunner::class)
 class TeamChannelControllerTest {
@@ -235,5 +241,189 @@ class TeamChannelControllerTest {
         assertTrue(texts.any { it.contains("本地频道") })
         assertTrue(texts.contains("刷新中…"))
         assertFalse(texts.contains("正在加载频道…"))
+    }
+
+    private fun idleMain() {
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    private fun layoutRoot(root: View) {
+        val width = View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY)
+        val height = View.MeasureSpec.makeMeasureSpec(1400, View.MeasureSpec.EXACTLY)
+        root.measure(width, height)
+        root.layout(0, 0, 1080, 1400)
+        idleMain()
+        root.measure(width, height)
+        root.layout(0, 0, 1080, 1400)
+    }
+
+    private fun channelMessage(id: String, text: String) = PlatformChannelMessage(
+        id = id,
+        agentId = "example-agent",
+        agentName = "Example Agent",
+        text = text,
+        createdAtSeconds = 1_794_390_000.0,
+    )
+
+    private fun twoChannels() = listOf(
+        ChannelSummary(id = "c1", name = "本地频道"),
+        ChannelSummary(id = "c2", name = "第二频道"),
+    )
+
+    private fun locationY(view: View): Int {
+        val location = IntArray(2)
+        view.getLocationOnScreen(location)
+        return location[1]
+    }
+
+    // 270 返工 A+C：先真实布局长消息流并滚到底（复现原始故障条件），
+    // 再切文件页：执行 posted 回调后 scrollY 必须复位为 0、返回行可见；
+    // 往返 10 次不空白；滚动全程分段/频道头位置不动（固定头），
+    // 切频道后固定头内容随之更新。
+    @Test
+    fun `scroll to bottom then files page resets scroll and pinned header stays`() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val controller = TeamChannelController(
+            RuntimeEnvironment.getApplication(),
+            onOpenChatWithAgent = {}, onPost = {}, onMarkRead = {}, onNewRound = {},
+            onRefresh = {}, onCreateTask = { _, _ -> },
+        )
+        controller.root.visibility = View.VISIBLE
+        activity.setContentView(controller.root)
+        val messages = (1..60).map {
+            channelMessage("m$it", "滚动消息 $it " + "长文本".repeat(10))
+        }
+        val messageSnapshot = baseSnapshot().copy(
+            channels = twoChannels(),
+            messages = messages,
+        )
+        val filesSnapshot = messageSnapshot.copy(
+            sectionTab = 1,
+            filesLoaded = true,
+            channelFiles = listOf(channelMessage("f1", "c1-file-alpha.pdf")),
+            messages = emptyList(),
+        )
+        controller.render(messageSnapshot)
+        layoutRoot(controller.root)
+        val scroll = allViews(controller.root).filterIsInstance<ScrollView>().first()
+        fun scrollToBottomAndAssert() {
+            scroll.fullScroll(View.FOCUS_DOWN)
+            idleMain()
+            layoutRoot(controller.root)
+            assertTrue(
+                "消息流应能滚到底且 scrollY 非零，实际 ${scroll.scrollY}",
+                scroll.scrollY > 0,
+            )
+        }
+        scrollToBottomAndAssert()
+        val segmentY = locationY(
+            visibleTexts(controller.root).first { it.text == "私聊" },
+        )
+        val headerY = locationY(
+            visibleTexts(controller.root).first { it.text == "# 本地频道" },
+        )
+        repeat(10) { round ->
+            controller.render(filesSnapshot)
+            idleMain()
+            layoutRoot(controller.root)
+            assertEquals("第 $round 次切文件页后 scrollY 应复位", 0, scroll.scrollY)
+            val back = visibleTexts(controller.root).first { it.text == "‹ 返回" }
+            assertTrue(back.isShown)
+            assertFalse(hasScrollAncestor(back))
+            assertTrue(
+                visibleTexts(controller.root).any { it.text == "c1-file-alpha.pdf" },
+            )
+            controller.render(messageSnapshot)
+            idleMain()
+            layoutRoot(controller.root)
+            scrollToBottomAndAssert()
+            val segment = visibleTexts(controller.root).first { it.text == "私聊" }
+            val header = visibleTexts(controller.root).first { it.text == "# 本地频道" }
+            assertTrue(segment.isShown)
+            assertTrue(header.isShown)
+            assertEquals(segmentY, locationY(segment))
+            assertEquals(headerY, locationY(header))
+        }
+        // 切频道：固定头内容更新为新频道名，分段仍常驻。
+        controller.render(
+            messageSnapshot.copy(channelId = "c2", activeChannelId = "c2"),
+        )
+        idleMain()
+        layoutRoot(controller.root)
+        val secondHeader = visibleTexts(controller.root)
+            .first { it.text == "# 第二频道" }
+        assertTrue(secondHeader.isShown)
+        assertFalse(hasScrollAncestor(secondHeader))
+        assertTrue(
+            visibleTexts(controller.root).first { it.text == "私聊" }.isShown,
+        )
+    }
+
+    // 270 返工 B：同频道文件加载中空快照保留已显示文件；
+    // 切频道后旧频道消息/文件不串台，只显示新频道加载态。
+    @Test
+    fun `cached files survive loading snapshot and never leak across channels`() {
+        val controller = TeamChannelController(
+            RuntimeEnvironment.getApplication(),
+            onOpenChatWithAgent = {}, onPost = {}, onMarkRead = {}, onNewRound = {},
+            onRefresh = {}, onCreateTask = { _, _ -> },
+        )
+        controller.root.visibility = View.VISIBLE
+        val c1Files = baseSnapshot().copy(
+            channels = twoChannels(),
+            sectionTab = 1,
+            filesLoaded = true,
+            channelFiles = listOf(channelMessage("f1", "c1-file-alpha.pdf")),
+        )
+        controller.render(c1Files)
+        assertTrue(
+            visibleTexts(controller.root).any { it.text == "c1-file-alpha.pdf" },
+        )
+        // 同频道重新加载：空快照不清空已显示文件，只加加载提示。
+        controller.render(
+            c1Files.copy(filesLoaded = false, channelFiles = emptyList()),
+        )
+        var texts = visibleTexts(controller.root).map { it.text.toString() }
+        assertTrue(texts.contains("c1-file-alpha.pdf"))
+        assertTrue(texts.contains("正在加载频道文件…"))
+        // 切到 c2 文件页加载中：不得显示 c1 的文件。
+        controller.render(
+            c1Files.copy(
+                channelId = "c2",
+                activeChannelId = "c2",
+                filesLoaded = false,
+                channelFiles = emptyList(),
+            ),
+        )
+        texts = visibleTexts(controller.root).map { it.text.toString() }
+        assertFalse(texts.contains("c1-file-alpha.pdf"))
+        assertTrue(texts.contains("正在加载频道文件…"))
+        assertTrue(texts.contains("# 第二频道"))
+        // 消息同理：c1 加载中空快照保留缓存消息，切 c2 不串台。
+        val c1Messages = baseSnapshot().copy(
+            channels = twoChannels(),
+            messages = listOf(channelMessage("m1", "c1专属消息")),
+        )
+        controller.render(c1Messages)
+        assertTrue(
+            visibleTexts(controller.root).any { it.text.contains("c1专属消息") },
+        )
+        controller.render(
+            c1Messages.copy(loading = true, messages = emptyList()),
+        )
+        assertTrue(
+            visibleTexts(controller.root).any { it.text.contains("c1专属消息") },
+        )
+        controller.render(
+            c1Messages.copy(
+                channelId = "c2",
+                activeChannelId = "c2",
+                loading = true,
+                messages = emptyList(),
+            ),
+        )
+        texts = visibleTexts(controller.root).map { it.text.toString() }
+        assertFalse(texts.any { it.contains("c1专属消息") })
+        assertTrue(texts.contains("# 第二频道"))
     }
 }
