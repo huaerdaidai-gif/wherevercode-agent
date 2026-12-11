@@ -52,6 +52,35 @@ class DrawerRoutingTest {
     }
 
     @Test
+    fun `270 home top bar actions only on chat screen`() {
+        org.junit.Assert.assertTrue(DrawerRouter.showHomeTopBarActions(EntryScreen.HOME))
+        listOf(
+            EntryScreen.CONSOLE, EntryScreen.SETTINGS, EntryScreen.TOOLS,
+            EntryScreen.AGENTS, EntryScreen.DEVICES, EntryScreen.MODELS,
+            EntryScreen.TASKS, EntryScreen.MCP_PLUGINS, EntryScreen.HISTORY,
+        ).forEach {
+            org.junit.Assert.assertFalse("$it", DrawerRouter.showHomeTopBarActions(it))
+        }
+    }
+
+    @Test
+    fun `270 connection management from console returns to console`() {
+        // 控制→连接管理（设置分节）：返回回控制页，不落设置首页。
+        assertEquals(
+            DrawerRouter.SettingsBack.CONSOLE,
+            DrawerRouter.settingsBack(fromConsole = true, hasSection = true),
+        )
+        assertEquals(
+            DrawerRouter.SettingsBack.SETTINGS_HOME,
+            DrawerRouter.settingsBack(fromConsole = false, hasSection = true),
+        )
+        assertEquals(
+            DrawerRouter.SettingsBack.LEAVE_SETTINGS,
+            DrawerRouter.settingsBack(fromConsole = false, hasSection = false),
+        )
+    }
+
+    @Test
     fun `unknown entry id routes home`() {
         assertEquals(EntryScreen.HOME, DrawerRouter.screenFor("no_such_entry"))
         assertEquals(EntryScreen.HOME, DrawerRouter.screenFor(""))
