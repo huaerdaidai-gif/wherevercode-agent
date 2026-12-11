@@ -222,6 +222,38 @@ final class FlagshipRoutesParityTests: XCTestCase {
         XCTAssertTrue(dm.isArchived)
     }
 
+    func test271CRUDVisibleEntryRules() {
+        // 增：新建入口文案
+        XCTAssertEqual(CRUDEntryRules.createLabel(.channel), "新建频道")
+        XCTAssertEqual(CRUDEntryRules.createLabel(.directMessage), "发起私聊")
+        XCTAssertEqual(CRUDEntryRules.createLabel(.seat), "添加席位")
+        // 删改入口行内常驻可见，不只藏长按/滑动/管理页深处
+        XCTAssertEqual(
+            CRUDEntryRules.visibleRowActions(.channel, isArchived: false),
+            ["归档频道", "管理频道", "删除频道"])
+        XCTAssertEqual(
+            CRUDEntryRules.visibleRowActions(.channel, isArchived: true),
+            ["移出归档", "管理频道", "删除频道"])
+        XCTAssertEqual(
+            CRUDEntryRules.visibleRowActions(.directMessage, isArchived: false),
+            ["归档私聊", "私聊设置", "关闭私聊"])
+        XCTAssertEqual(
+            CRUDEntryRules.visibleRowActions(.directMessage, isArchived: true),
+            ["移出归档", "私聊设置", "关闭私聊"])
+        XCTAssertEqual(
+            CRUDEntryRules.visibleRowActions(.seat, isArchived: false),
+            ["管理席位", "删除席位"])
+        // 删除一律二次确认；频道删除仅 owner，非 owner 有明确说明而非藏入口
+        for kind in CRUDTargetKind.allCases {
+            XCTAssertTrue(CRUDEntryRules.deleteRequiresConfirmation(kind))
+        }
+        XCTAssertTrue(CRUDEntryRules.canDeleteChannel(myRole: "owner"))
+        XCTAssertFalse(CRUDEntryRules.canDeleteChannel(myRole: "member"))
+        XCTAssertFalse(CRUDEntryRules.canDeleteChannel(myRole: nil))
+        XCTAssertTrue(CRUDEntryRules.channelDeleteDeniedHint(myRole: "member").contains("owner"))
+        XCTAssertTrue(CRUDEntryRules.channelDeleteDeniedHint(myRole: nil).contains("归档"))
+    }
+
     func test270MessageCenterMenuLabelIsExactlyFourChars() {
         let entry = EntryRegistry.ENTRIES.first { $0.id == "feature_message_center" }
         XCTAssertEqual(entry?.title, "消息中心")
