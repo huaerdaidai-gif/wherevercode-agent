@@ -515,7 +515,7 @@ CREATE TABLE IF NOT EXISTS agents (
   token_hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL,
   roles TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1,
   tool_profile TEXT NOT NULL DEFAULT '',
-  created_at REAL NOT NULL, last_seen REAL);
+  deleted_at REAL, created_at REAL NOT NULL, last_seen REAL);
 CREATE TABLE IF NOT EXISTS seat_id_aliases (
   old_id TEXT PRIMARY KEY, new_id TEXT NOT NULL,
   created_at REAL NOT NULL, expires_at REAL NOT NULL);
@@ -1079,6 +1079,9 @@ class Store:
                 self._conn.execute(
                     "ALTER TABLE agents ADD COLUMN tool_profile"
                     " TEXT NOT NULL DEFAULT ''")
+            if "deleted_at" not in agent_cols:
+                self._conn.execute(
+                    "ALTER TABLE agents ADD COLUMN deleted_at REAL")
             pr_cols = [r[1] for r in self._conn.execute(
                 "PRAGMA table_info(github_pr_idempotency)").fetchall()]
             if "body_hash" not in pr_cols:
@@ -1472,7 +1475,8 @@ class Store:
         agent_id = self.resolve_seat_id(agent_id)
         row = self._conn.execute(
             "SELECT id, name, scopes, roles, enabled, tool_profile,"
-            " created_at, last_seen FROM agents WHERE id=?", (agent_id,)).fetchone()
+            " created_at, last_seen FROM agents WHERE id=? AND deleted_at IS NULL",
+            (agent_id,)).fetchone()
         return dict(row) if row else None
 
     def resolve_seat_id(self, agent_id, now=None):
@@ -1535,7 +1539,9 @@ class Store:
                         (encoded, row[0]))
                     changed += 1
 
-        key_tables = (("events", "idempotency_key"),) if schema == "seat_rename_wake" else (
+        key_tables = (("events", "idempotency_key"),
+                      ("event_idempotency_aliases", "alias_key")) \
+            if schema == "seat_rename_wake" else (
             (("webhook_wake_dispatches", "idempotency_key"),)
             if schema == "main" else ())
         for table, column in key_tables:
@@ -1586,9 +1592,9 @@ class Store:
 
         wake_engine = getattr(self.wake_outbox, "_engine", None)
         wake_lock = getattr(wake_engine, "_lock", None)
+        self._lock.acquire()
         if wake_lock is not None:
             wake_lock.acquire()
-        self._lock.acquire()
         attached = False
         atomic = False
         stamp = _now() if now is None else float(now)
@@ -1609,7 +1615,8 @@ class Store:
             atomic = True
 
             old = self._conn.execute(
-                "SELECT id FROM agents WHERE id=?", (old_id,)).fetchone()
+                "SELECT id FROM agents WHERE id=? AND deleted_at IS NULL",
+                (old_id,)).fetchone()
             if old is None:
                 raise V5Error(f"席位 {old_id} 不存在", 404, "agent_not_found")
             existing = self._conn.execute(
@@ -1702,9 +1709,9 @@ class Store:
                     self._conn.execute("DETACH DATABASE seat_rename_wake")
                 except sqlite3.Error:
                     pass
-            self._lock.release()
             if wake_lock is not None:
                 wake_lock.release()
+            self._lock.release()
 
         if old_id in self._rate:
             self._rate[new_id] = self._rate.pop(old_id)
@@ -1719,18 +1726,161 @@ class Store:
     def list_agents(self):
         rows = self._conn.execute(
             "SELECT id, name, scopes, roles, enabled, tool_profile,"
-            " created_at, last_seen FROM agents ORDER BY created_at").fetchall()
+            " created_at, last_seen FROM agents WHERE deleted_at IS NULL"
+            " ORDER BY created_at").fetchall()
         return [dict(r) for r in rows]
 
-    def set_agent_enabled(self, agent_id, enabled):
+    def _active_task_for_seat_locked(self, agent_id):
+        columns = {r[1] for r in self._conn.execute(
+            "PRAGMA table_info(tasks)").fetchall()}
+        refs = [c for c in ("assignee_id", "reviewer_id", "claimed_by_id",
+                            "reserved_for_id") if c in columns]
+        if not refs:
+            return None
+        where = " OR ".join(f'"{c}"=?' for c in refs)
+        return self._conn.execute(
+            "SELECT task_id, state FROM tasks WHERE state NOT IN ('done','cancelled')"
+            " AND (" + where + ") ORDER BY created_at LIMIT 1",
+            tuple(agent_id for _ in refs)).fetchone()
+
+    def update_agent(self, agent_id, **changes):
+        allowed = {"name", "scopes", "roles", "enabled", "tool_profile"}
+        if not changes or set(changes) - allowed:
+            raise V5Error("至少提供一个有效的席位更新字段", 400, "invalid_argument")
         with self._lock:
-            cur = self._conn.execute(
-                "UPDATE agents SET enabled=? WHERE id=?", (1 if enabled else 0, agent_id))
+            row = self._conn.execute(
+                "SELECT id, name, scopes, roles, enabled, tool_profile"
+                " FROM agents WHERE id=? AND deleted_at IS NULL", (agent_id,)
+            ).fetchone()
+            if row is None:
+                raise V5Error(f"agent {agent_id} 不存在", 404, "agent_not_found")
+            values = {}
+            if "name" in changes:
+                name = changes["name"]
+                if not isinstance(name, str) or not name.strip() or len(name.strip()) > 100:
+                    raise V5Error("席位名称无效", 400, "invalid_argument")
+                values["name"] = name.strip()
+            if "scopes" in changes:
+                scopes = changes["scopes"]
+                if (not isinstance(scopes, (list, tuple)) or not scopes
+                        or any(not isinstance(x, str) or x not in
+                               ("agent", "owner", "coordinator") for x in scopes)):
+                    raise V5Error("scopes 必须包含 agent、owner 或 coordinator", 400,
+                                  "invalid_scopes")
+                values["scopes"] = ",".join(sorted(set(scopes)))
+            if "roles" in changes:
+                roles = changes["roles"]
+                if (not isinstance(roles, (list, tuple))
+                        or any(not isinstance(x, str) or x not in ROLES for x in roles)):
+                    raise V5Error("roles 无效", 400, "invalid_roles")
+                values["roles"] = ",".join(sorted(set(roles)))
+            if "enabled" in changes:
+                if type(changes["enabled"]) is not bool:
+                    raise V5Error("enabled 必须是布尔值", 400, "invalid_argument")
+                values["enabled"] = int(changes["enabled"])
+            if "tool_profile" in changes:
+                profile = changes["tool_profile"]
+                if not isinstance(profile, str):
+                    raise V5Error("tool_profile 无效", 400, "invalid_tool_profile")
+                profile = profile.strip()
+                if profile and profile not in _WORKER_PROFILES:
+                    raise V5Error(
+                        "tool_profile 只能是 " + " / ".join(sorted(_WORKER_PROFILES))
+                        + " 或空（全量）", 400, "invalid_tool_profile")
+                values["tool_profile"] = profile
+
+            prior_scopes = set((row["scopes"] or "").split(","))
+            next_scopes = set(values.get("scopes", row["scopes"] or "").split(","))
+            next_enabled = values.get("enabled", int(row["enabled"]))
+            if "owner" in prior_scopes and ("owner" not in next_scopes or not next_enabled):
+                remaining = self._conn.execute(
+                    "SELECT COUNT(*) FROM agents WHERE enabled=1 AND deleted_at IS NULL"
+                    " AND id<>? AND ','||scopes||',' LIKE '%,owner,%'", (agent_id,)
+                ).fetchone()[0]
+                if not remaining:
+                    raise V5Error("不能移除或禁用最后一个 owner", 409, "last_owner")
+            if int(row["enabled"]) and not next_enabled:
+                active = self._active_task_for_seat_locked(agent_id)
+                if active is not None:
+                    raise V5Error(
+                        f"席位仍关联未结任务 {active['task_id']}（{active['state']}）",
+                        409, "seat_has_active_tasks")
+            assignments = ", ".join(f"{key}=?" for key in values)
+            if assignments:
+                self._conn.execute(
+                    "UPDATE agents SET " + assignments + " WHERE id=? AND deleted_at IS NULL",
+                    tuple(values.values()) + (agent_id,))
+            if ("coordinator" in prior_scopes and "coordinator" not in next_scopes
+                    or not next_enabled):
+                self._conn.execute(
+                    "UPDATE coordinator_grants SET revoked_at=?"
+                    " WHERE agent_id=? AND revoked_at IS NULL", (_now(), agent_id))
+            if "name" in values:
+                self._conn.execute(
+                    "UPDATE channel_members SET agent_name=? WHERE agent_id=?",
+                    (values["name"], agent_id))
             self._conn.commit()
-            if cur.rowcount == 0:
-                raise V5Error(f"agent {agent_id} 不存在", 404)
         return self.get_agent(agent_id)
 
+    def assert_agent_deletable(self, agent_id):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT scopes, enabled FROM agents WHERE id=? AND deleted_at IS NULL",
+                (agent_id,)).fetchone()
+            if row is None:
+                raise V5Error(f"agent {agent_id} 不存在", 404, "agent_not_found")
+            scopes = set((row["scopes"] or "").split(","))
+            if "owner" in scopes and row["enabled"]:
+                remaining = self._conn.execute(
+                    "SELECT COUNT(*) FROM agents WHERE enabled=1 AND deleted_at IS NULL"
+                    " AND id<>? AND ','||scopes||',' LIKE '%,owner,%'", (agent_id,)
+                ).fetchone()[0]
+                if not remaining:
+                    raise V5Error("不能删除最后一个 owner", 409, "last_owner")
+            active = self._active_task_for_seat_locked(agent_id)
+            if active is not None:
+                raise V5Error(
+                    f"席位仍关联未结任务 {active['task_id']}（{active['state']}）",
+                    409, "seat_has_active_tasks")
+        return True
+
+    def soft_delete_agent(self, agent_id):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT scopes, enabled FROM agents WHERE id=? AND deleted_at IS NULL",
+                (agent_id,)).fetchone()
+            if row is None:
+                raise V5Error(f"agent {agent_id} 不存在", 404, "agent_not_found")
+            scopes = set((row["scopes"] or "").split(","))
+            if "owner" in scopes and row["enabled"]:
+                remaining = self._conn.execute(
+                    "SELECT COUNT(*) FROM agents WHERE enabled=1 AND deleted_at IS NULL"
+                    " AND id<>? AND ','||scopes||',' LIKE '%,owner,%'", (agent_id,)
+                ).fetchone()[0]
+                if not remaining:
+                    raise V5Error("不能删除最后一个 owner", 409, "last_owner")
+            active = self._active_task_for_seat_locked(agent_id)
+            if active is not None:
+                raise V5Error(
+                    f"席位仍关联未结任务 {active['task_id']}（{active['state']}）",
+                    409, "seat_has_active_tasks")
+            try:
+                self._conn.execute(
+                    "UPDATE agents SET enabled=0, deleted_at=? WHERE id=?",
+                    (_now(), agent_id))
+                self._conn.execute("DELETE FROM oauth_tokens WHERE agent_id=?", (agent_id,))
+                self._conn.execute("DELETE FROM agent_tokens WHERE agent_id=?", (agent_id,))
+                self._conn.execute(
+                    "UPDATE coordinator_grants SET revoked_at=?"
+                    " WHERE agent_id=? AND revoked_at IS NULL", (_now(), agent_id))
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return {"deleted": True, "agent_id": agent_id, "history_preserved": True}
+
+    def set_agent_enabled(self, agent_id, enabled):
+        return self.update_agent(agent_id, enabled=enabled)
     def set_agent_tool_profile(self, agent_id, profile):
         """Assign a static Worker tool profile ('' restores full).
 
@@ -1738,19 +1888,7 @@ class Store:
         later) rejects a typo instead of silently storing a profile
         name the catalog resolver would fall back from.
         """
-        profile = (profile or "").strip()
-        if profile and profile not in _WORKER_PROFILES:
-            raise V5Error(
-                "tool_profile 只能是 " + " / ".join(sorted(_WORKER_PROFILES))
-                + " 或空（全量）", 400, "invalid_tool_profile")
-        with self._lock:
-            cur = self._conn.execute(
-                "UPDATE agents SET tool_profile=? WHERE id=?",
-                (profile, agent_id))
-            self._conn.commit()
-            if cur.rowcount == 0:
-                raise V5Error(f"agent {agent_id} 不存在", 404)
-        return self.get_agent(agent_id)
+        return self.update_agent(agent_id, tool_profile=profile or "")
 
     def revoke_agent(self, agent_id):
         """Delete the agent row: its token stops working immediately."""
@@ -12714,6 +12852,60 @@ OWNER_TOOL_DEFS = [
      "description": "（项目负责人专用）列出全部 Agent 名录（含 scopes、启用状态与聚合 presence）。",
      "inputSchema": _schema({
          "project_id": _string("只看某个项目（可选）", 120)})},
+    {"name": "create_agent",
+     "description": "（项目负责人专用）创建服务端席位并一次性签发令牌；服务端只保存令牌哈希。",
+     "inputSchema": _schema({
+         "agent_id": _string("新席位 ID", 120),
+         "name": _string("显示名称", 100),
+         "scopes": {"type": "array", "items": {"type": "string"},
+                    "description": "权限：agent、owner、coordinator；默认 agent"},
+         "roles": {"type": "array", "items": {"type": "string"},
+                   "description": "任务角色列表；可选"},
+         "channel_ids": {"type": "array", "items": {"type": "string"},
+                         "description": "创建后加入的频道 ID；可选"}},
+        ["agent_id", "name"])},
+    {"name": "update_agent",
+     "description": "（项目负责人专用）更新席位名称、scopes、roles、enabled 或 tool_profile。最后一个 owner 和有未结任务的席位受保护。",
+     "inputSchema": _schema({
+         "agent_id": _string("席位 ID", 120),
+         "name": _string("新显示名称", 100),
+         "scopes": {"type": "array", "items": {"type": "string"}},
+         "roles": {"type": "array", "items": {"type": "string"}},
+         "enabled": _boolean("是否启用"),
+         "tool_profile": _string("静态 Worker 工具配置；空字符串恢复全量", 80)},
+        ["agent_id"])},
+    {"name": "delete_agent",
+     "description": "（项目负责人专用）软删除席位并撤销令牌；任务和消息历史保留。最后一个 owner 或仍关联未结任务的席位不可删除。",
+     "inputSchema": _schema({"agent_id": _string("席位 ID", 120)}, ["agent_id"])},
+    {"name": "register_webhook_seat",
+     "description": "（项目负责人专用）登记席位的出站 webhook。凭证只存 WakeEngine 私有登记库；回执只给安全状态，不回显 URL、secret 或 header_value。",
+     "inputSchema": _schema({
+         "agent_id": _string("已存在且启用的席位 ID", 120),
+         "webhook_url": _string("该席位接收唤醒的 HTTPS/HTTP webhook URL", 2000),
+         "secret": _string("该席位的 HMAC secret（16–200 字符）", 200),
+         "event_scopes": {"type": "array", "items": {"type": "string"},
+                          "description": "dispatch、review、rework、mention；默认全部"},
+         "max_concurrency": _integer("最大并发数"),
+         "max_calls": _integer("调用上限"),
+         "credits": _string("额度模式：unavailable 或 metered", 20),
+         "credit_limit": _integer("metered 模式额度上限"),
+         "timeout_seconds": {"type": "number"},
+         "slot_lease_seconds": {"type": "number"},
+         "trigger_authorized": _boolean("是否允许向该 webhook 发出唤醒"),
+         "payload_mode": _string("signed 或 minimal", 20),
+         "auth_mode": _string("hmac 或 opaque_header", 30),
+         "header_name": _string("opaque_header 模式使用的 header 名", 64),
+         "header_value": _string("opaque_header 模式凭证；不会回显", 500),
+         "rate_limit": _integer("每窗口速率上限"),
+         "window_seconds": _integer("速率窗口秒数"),
+         "daily_budget": _integer("每日预算"),
+         "budget_window_seconds": _integer("预算窗口秒数"),
+         "structured_mentions": _boolean("是否只接受结构化提及"),
+         "allowlist": {"type": "array", "items": {"type": "string"}}},
+        ["agent_id", "webhook_url", "secret"])},
+    {"name": "webhook_seat_status",
+     "description": "（项目负责人专用）查看席位 webhook 的安全登记状态；不返回 URL 或任何凭证值。",
+     "inputSchema": _schema({"agent_id": _string("席位 ID", 120)}, ["agent_id"])},
     {"name": "rename_seat_id",
      "description": "（仅项目负责人）将一个正式席位 ID 迁移为新 ID；原令牌继续有效，旧 ID 保留 30 天别名且期间不能被占用。存在进行中任务时拒绝改名，排队任务随迁。",
      "inputSchema": _schema({
@@ -14336,6 +14528,165 @@ class MCPService:
                  "enabled": bool(r["enabled"]),
                  "presence": presence.get(r["id"])}
                 for r in visible]}
+        if name == "create_agent":
+            if "owner" not in agent.get("scopes", []):
+                raise PermissionError("仅项目负责人可创建席位")
+            target_id = a.get("agent_id")
+            display_name = a.get("name")
+            scopes = a.get("scopes", ["agent"])
+            roles = a.get("roles", [])
+            channel_ids = a.get("channel_ids", [])
+            if not isinstance(target_id, str) or not target_id.strip():
+                raise V5Error("agent_id 不能为空", 400, "invalid_argument")
+            if not isinstance(display_name, str) or not display_name.strip():
+                raise V5Error("name 不能为空", 400, "invalid_argument")
+            if len(display_name.strip()) > 100:
+                raise V5Error("name 超过 100 字符", 400, "invalid_argument")
+            if (not isinstance(scopes, list) or not scopes
+                    or any(not isinstance(x, str) or x not in
+                           ("agent", "owner", "coordinator") for x in scopes)):
+                raise V5Error("scopes 必须是非空字符串列表", 400, "invalid_scopes")
+            if (not isinstance(roles, list)
+                    or any(not isinstance(x, str) or x not in ROLES for x in roles)):
+                raise V5Error("roles 必须是字符串列表", 400, "invalid_roles")
+            if (not isinstance(channel_ids, list) or len(channel_ids) > 20
+                    or any(not isinstance(c, str) or not c.strip() for c in channel_ids)):
+                raise V5Error("channel_ids 无效", 400, "invalid_argument")
+            token = TOKEN_PREFIX + secrets.token_urlsafe(32)
+            record = s.create_agent(target_id.strip(), display_name.strip(), token,
+                                    scopes, roles)
+            joined, channel_errors = [], []
+            for channel_id in channel_ids:
+                try:
+                    s.add_channel_member(channel_id.strip(), target_id.strip())
+                    joined.append(channel_id.strip())
+                except V5Error as exc:
+                    channel_errors.append({"channel_id": channel_id.strip(),
+                                           "error": exc.message})
+            return {"agent_id": target_id.strip(), "name": display_name.strip(),
+                    "token": token,
+                    "scopes": (record.get("scopes") or "").split(","),
+                    "joined_channel_ids": joined, "channel_errors": channel_errors}
+        if name == "update_agent":
+            if "owner" not in agent.get("scopes", []):
+                raise PermissionError("仅项目负责人可更新席位")
+            target_id = a.get("agent_id")
+            changes = {key: a[key] for key in
+                       ("name", "scopes", "roles", "enabled", "tool_profile")
+                       if key in a}
+            disabling = "enabled" in changes and not changes["enabled"]
+            wake_engine = getattr(self.wake_outbox, "_engine", None)
+            wake_lock = getattr(wake_engine, "_lock", None)
+            if disabling:
+                # Store writes acquire the platform lock before consulting
+                # the wake registry; keep the same order here.
+                s._lock.acquire()
+                if wake_lock is not None:
+                    wake_lock.acquire()
+                try:
+                    updated = s.update_agent(target_id, **changes)
+                    if wake_engine is not None:
+                        registered = wake_engine._agent_locked(target_id)
+                        if registered is not None and not registered["revoked"]:
+                            wake_engine.revoke(target_id, actor=agent_id)
+                finally:
+                    if wake_lock is not None:
+                        wake_lock.release()
+                    s._lock.release()
+                self.seats.retire_agent_id(target_id)
+            else:
+                updated = s.update_agent(target_id, **changes)
+            return {"agent_id": updated["id"], "name": updated["name"],
+                    "scopes": (updated.get("scopes") or "").split(","),
+                    "roles": (updated.get("roles") or "").split(",")
+                    if updated.get("roles") else [],
+                    "enabled": bool(updated.get("enabled")),
+                    "tool_profile": updated.get("tool_profile", "")}
+        if name == "delete_agent":
+            if "owner" not in agent.get("scopes", []):
+                raise PermissionError("仅项目负责人可删除席位")
+            target_id = a.get("agent_id")
+            wake_engine = getattr(self.wake_outbox, "_engine", None)
+            wake_lock = getattr(wake_engine, "_lock", None)
+            s._lock.acquire()
+            if wake_lock is not None:
+                wake_lock.acquire()
+            try:
+                target_id = s.resolve_seat_id(target_id)
+                s.assert_agent_deletable(target_id)
+                if wake_engine is not None:
+                    registered = wake_engine._agent_locked(target_id)
+                    if registered is not None and not registered["revoked"]:
+                        wake_engine.revoke(target_id, actor=agent_id)
+                result = s.soft_delete_agent(target_id)
+            finally:
+                if wake_lock is not None:
+                    wake_lock.release()
+                s._lock.release()
+            self.seats.retire_agent_id(target_id)
+            return result
+        if name == "register_webhook_seat":
+            if "owner" not in agent.get("scopes", []):
+                raise PermissionError("仅项目负责人可登记席位 webhook")
+            engine = getattr(self.wake_outbox, "_engine", None)
+            if engine is None:
+                raise V5Error("WakeEngine 未配置", 503, "wake_engine_unavailable")
+            target_id = a.get("agent_id")
+            event_scopes = a.get("event_scopes", ["dispatch", "review", "rework", "mention"])
+            if not isinstance(event_scopes, list):
+                raise V5Error("event_scopes 必须是字符串列表", 400, "invalid_argument")
+            profile_fields = (
+                "payload_mode", "auth_mode", "header_name", "header_value",
+                "rate_limit", "window_seconds", "daily_budget",
+                "budget_window_seconds", "structured_mentions", "allowlist")
+            profile = {key: a[key] for key in profile_fields if key in a}
+            wake_lock = getattr(engine, "_lock", None)
+            try:
+                s._lock.acquire()
+                try:
+                    if wake_lock is not None:
+                        wake_lock.acquire()
+                    try:
+                        seat = s.get_agent(target_id)
+                        if seat is None or not seat.get("enabled"):
+                            raise V5Error(
+                                "席位不存在或未启用", 404, "agent_not_found")
+                        engine.register_agent(
+                            target_id, webhook_url=a.get("webhook_url"),
+                            secret=a.get("secret"), scopes=event_scopes,
+                            max_concurrency=a.get("max_concurrency", 1),
+                            max_calls=a.get("max_calls", 100),
+                            credits=a.get("credits", "unavailable"),
+                            credit_limit=a.get("credit_limit"),
+                            timeout_seconds=a.get("timeout_seconds"),
+                            slot_lease_seconds=a.get("slot_lease_seconds"),
+                            trigger_authorized=a.get("trigger_authorized", True),
+                            outbound_profile=profile or None)
+                        return engine.registration_status(target_id)
+                    finally:
+                        if wake_lock is not None:
+                            wake_lock.release()
+                finally:
+                    s._lock.release()
+            except V5Error:
+                raise
+            except (TypeError, ValueError) as exc:
+                raise V5Error("webhook 登记参数无效", 400,
+                              "invalid_webhook_registration") from exc
+            except Exception as exc:
+                raise V5Error(f"webhook 登记失败：{exc}", 400,
+                              "webhook_registration_failed") from exc
+        if name == "webhook_seat_status":
+            if "owner" not in agent.get("scopes", []):
+                raise PermissionError("仅项目负责人可查看席位 webhook 状态")
+            engine = getattr(self.wake_outbox, "_engine", None)
+            if engine is None:
+                raise V5Error("WakeEngine 未配置", 503, "wake_engine_unavailable")
+            try:
+                return engine.registration_status(a.get("agent_id"))
+            except Exception as exc:
+                raise V5Error("席位 webhook 登记不存在", 404,
+                              "webhook_seat_not_found") from exc
         if name == "rename_seat_id":
             if "owner" not in agent.get("scopes", []):
                 raise PermissionError("仅项目负责人可修改席位 ID")
@@ -15960,6 +16311,8 @@ def make_handler(service, store, hub=None):
                 if not isinstance(payload, dict):
                     raise V5Error("请求体必须是 JSON 对象", 400, "bad_json")
                 # Idempotency metadata must be covered by the HMAC over the
+                # raw body; an unsigned header may not change dedupe identity.
+                effect_key = payload.get("effect_key")
                 # raw body; an unsigned header may not change dedupe identity.
                 effect_key = payload.get("effect_key")
                 msg, dup = store.post_webhook_message(
