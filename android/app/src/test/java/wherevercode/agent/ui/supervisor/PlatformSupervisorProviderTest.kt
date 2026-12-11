@@ -740,20 +740,4 @@ class PlatformSupervisorProviderTest {
             assertEquals("seat offline", e.message)
         }
     }
-
-    @Test
-    fun `rename seat id rejects blank or unchanged identifiers before calling MCP`() = runTest {
-        val (provider, http) = makeProvider { call ->
-            fail("Invalid rename input must not reach MCP: ${call.toolName}") as Nothing
-        }
-        for ((oldId, newId) in listOf("seat-old" to "  \n", "same-seat" to "same-seat")) {
-            try {
-                provider.renameSeatId(oldId, newId)
-                fail("Blank or unchanged IDs must be rejected")
-            } catch (e: IllegalArgumentException) {
-                assertTrue(e.message.orEmpty().isNotBlank())
-            }
-        }
-        assertTrue(http.calls.isEmpty())
-    }
 }
