@@ -7,6 +7,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -285,109 +286,124 @@ fun SupervisorDashboardScreen(
     var filter by remember { mutableStateOf(SupervisorFilter.ALL) }
     val showPendingDecisions = state.pendingDecisions.isNotEmpty() &&
         (filter == SupervisorFilter.ALL || filter == SupervisorFilter.WAITING)
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(12.dp),
+    // 270 监督页全页可滑：旧版外层非滚动 Column 把标题/汇总/筛选/
+    // 流水/设备组钉死在上半截，只有底部席位 LazyColumn 能在剩余
+    // 下半截滚动。整页合并为单个 LazyColumn：原固定段逐段 item，
+    // 待决/席位条目（key 不变）提升到同一滚动流，保留懒加载。
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text("席位监督", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    SupervisorConnectionBadge(connectionState = state.connectionState)
+        item(key = "supervisor_header") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("席位监督", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        SupervisorConnectionBadge(connectionState = state.connectionState)
+                    }
+                    if (state.sourceMode == SupervisorSourceMode.LOCAL || (!state.isLoading && state.errorText == null)) {
+                        Text(
+                            state.sourceMode.label,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (state.sourceMode == SupervisorSourceMode.LOCAL) {
+                                Color(0xFFB06000)
+                            } else {
+                                TextSecondary
+                            },
+                        )
+                    }
                 }
-                if (state.sourceMode == SupervisorSourceMode.LOCAL || (!state.isLoading && state.errorText == null)) {
-                    Text(
-                        state.sourceMode.label,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (state.sourceMode == SupervisorSourceMode.LOCAL) {
-                            Color(0xFFB06000)
-                        } else {
-                            TextSecondary
-                        },
+                Button(onClick = onRefresh) { Text("刷新") }
+            }
+        }
+        if (state.errorText == null && !state.isLoading || state.seats.isNotEmpty() || state.pendingDecisions.isNotEmpty()) {
+            item(key = "supervisor_summary") {
+                Column {
+                    SupervisorSummaryView(
+                        summary = state.summary,
+                        selectedFilter = filter,
+                        onSelectFilter = { filter = it },
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    if (state.pendingDecisions.isNotEmpty()) {
+                        OutlinedButton(onClick = onOpenApprovals, modifier = Modifier.fillMaxWidth()) {
+                            Text("前往任务中心待审批区（${state.pendingDecisions.size}）")
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    FilterRow(filter = filter, onSelect = { filter = it })
+                    Spacer(Modifier.height(10.dp))
+                    SupervisionLiveFeedCard(
+                        events = state.liveFeed,
+                        connectionState = state.connectionState,
                     )
                 }
-
             }
-            Button(onClick = onRefresh) { Text("刷新") }
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        if (state.errorText == null && !state.isLoading || state.seats.isNotEmpty() || state.pendingDecisions.isNotEmpty()) {
-            SupervisorSummaryView(
-                summary = state.summary,
-                selectedFilter = filter,
-                onSelectFilter = { filter = it },
-            )
-            Spacer(Modifier.height(10.dp))
-            if (state.pendingDecisions.isNotEmpty()) {
-                OutlinedButton(onClick = onOpenApprovals, modifier = Modifier.fillMaxWidth()) {
-                    Text("前往任务中心待审批区（${state.pendingDecisions.size}）")
+            state.deviceGroups.forEachIndexed { index, group ->
+                item(key = "supervisor_device_group_$index") {
+                    SupervisorDeviceGroupCard(group)
                 }
-                Spacer(Modifier.height(8.dp))
-            }
-            FilterRow(filter = filter, onSelect = { filter = it })
-            Spacer(Modifier.height(10.dp))
-            SupervisionLiveFeedCard(
-                events = state.liveFeed,
-                connectionState = state.connectionState,
-            )
-            Spacer(Modifier.height(10.dp))
-            state.deviceGroups.forEach { group ->
-                SupervisorDeviceGroupCard(group)
-                Spacer(Modifier.height(6.dp))
             }
         }
-
         when {
             state.isLoading && state.seats.isEmpty() && state.pendingDecisions.isEmpty() -> {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                    CircularProgressIndicator()
+                item(key = "supervisor_loading") {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                        CircularProgressIndicator()
+                    }
                 }
             }
-            state.errorText != null -> SupervisorErrorCard(state.errorText)
-            state.seats.isEmpty() && state.pendingDecisions.isEmpty() -> Text("暂无席位数据", color = TextSecondary)
+            state.errorText != null -> {
+                item(key = "supervisor_error") {
+                    SupervisorErrorCard(state.errorText)
+                }
+            }
+            state.seats.isEmpty() && state.pendingDecisions.isEmpty() -> {
+                item(key = "supervisor_empty") {
+                    Text("暂无席位数据", color = TextSecondary)
+                }
+            }
             else -> {
                 val visible = filterSeatsForBoard(state.seats, filter, now)
                 if (visible.isEmpty() && !showPendingDecisions) {
-                    Text("该筛选下暂无席位", color = TextSecondary)
+                    item(key = "supervisor_filter_empty") {
+                        Text("该筛选下暂无席位", color = TextSecondary)
+                    }
                 } else {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (showPendingDecisions) {
-                            item(key = "pending_decisions_header") {
-                                Text(
-                                    "待决任务（${state.pendingDecisions.size}）",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = SupervisorSeatState.NEEDS_DECISION.color(),
-                                )
-                            }
-                            items(state.pendingDecisions, key = { "decision_${it.id}" }) { task ->
-                                SupervisorPendingDecisionCard(
-                                    task = task,
-                                    now = now,
-                                    onClick = { onDecisionTaskClick(task) },
-                                )
-                            }
-                        }
-                        items(visible, key = { it.id }) { seat ->
-                            SupervisorSeatCard(
-                                seat = seat,
-                                liveActivity = state.seatLiveActivity[seat.id],
-                                now = now,
-                                onClick = { onSeatClick(seat) },
-                                onOpenTask = onOpenTask,
+                    if (showPendingDecisions) {
+                        item(key = "pending_decisions_header") {
+                            Text(
+                                "待决任务（${state.pendingDecisions.size}）",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SupervisorSeatState.NEEDS_DECISION.color(),
                             )
                         }
+                        items(state.pendingDecisions, key = { "decision_${it.id}" }) { task ->
+                            SupervisorPendingDecisionCard(
+                                task = task,
+                                now = now,
+                                onClick = { onDecisionTaskClick(task) },
+                            )
+                        }
+                    }
+                    items(visible, key = { it.id }) { seat ->
+                        SupervisorSeatCard(
+                            seat = seat,
+                            liveActivity = state.seatLiveActivity[seat.id],
+                            now = now,
+                            onClick = { onSeatClick(seat) },
+                            onOpenTask = onOpenTask,
+                        )
                     }
                 }
             }
