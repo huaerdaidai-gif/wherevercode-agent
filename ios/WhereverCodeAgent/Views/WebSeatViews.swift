@@ -133,6 +133,10 @@ private struct WebSeatManagerContent: View {
                                 WebSeatChannelPicker(appState: appState, engine: engine, seat: seat)
                             }
                             .font(.caption)
+                            Spacer()
+                            Button("删除席位", role: .destructive) { pendingDelete = seat }
+                                .font(.caption)
+                                .accessibilityIdentifier("seats.row.\(seat.seatId).delete")
                         }
                         if engine.statuses[seat.seatId] == .needsToken {
                             Button("重新签发令牌") {
