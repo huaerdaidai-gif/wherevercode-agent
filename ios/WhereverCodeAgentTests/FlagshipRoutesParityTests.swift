@@ -168,6 +168,52 @@ final class FlagshipRoutesParityTests: XCTestCase {
         XCTAssertTrue(ControlHomeView.usageSubtitleText.contains("本机引擎日志"))
     }
 
+    func test270TaskCenterFilterCoversQueuePendingHistory() {
+        XCTAssertTrue(TaskCenterFilter.queue.matchesLocal(state: "queued"))
+        XCTAssertTrue(TaskCenterFilter.queue.matchesLocal(state: "working"))
+        XCTAssertFalse(TaskCenterFilter.queue.matchesLocal(state: "completed"))
+        XCTAssertTrue(TaskCenterFilter.pendingApproval.matchesLocal(state: "review"))
+        XCTAssertTrue(TaskCenterFilter.pendingApproval.matchesLocal(state: "blocked"))
+        XCTAssertTrue(TaskCenterFilter.history.matchesLocal(state: "completed"))
+        XCTAssertTrue(TaskCenterFilter.history.matchesLocal(state: "cancelled"))
+        XCTAssertTrue(TaskCenterFilter.queue.matchesPlatform(status: "claimed"))
+        XCTAssertTrue(TaskCenterFilter.history.matchesPlatform(status: "approved"))
+        XCTAssertEqual(TaskCenterFilter.allCases.map(\.rawValue), ["全部", "队列", "待审批", "历史"])
+    }
+
+    func test270DefaultConversationClearsRecordsNotDelete() throws {
+        XCTAssertTrue(DefaultConversationRules.isDefaultConversation(id: "d1", defaultId: "d1"))
+        XCTAssertFalse(DefaultConversationRules.isDefaultConversation(id: "x", defaultId: "d1"))
+        XCTAssertFalse(DefaultConversationRules.isDefaultConversation(id: "d1", defaultId: nil))
+        XCTAssertEqual(DefaultConversationRules.destructiveMenuTitle(id: "d1", defaultId: "d1"), "清空记录")
+        XCTAssertEqual(DefaultConversationRules.destructiveMenuTitle(id: "x", defaultId: "d1"), "删除会话")
+        let store = InMemoryConversationStore()
+        let conv = try store.createConversation(brainId: nil, title: "默认会话")
+        _ = try store.addMessage(ConversationMessage(conversationId: conv.id, role: "user", content: "hi"))
+        try store.clearMessages(conversationId: conv.id)
+        XCTAssertEqual(try store.listMessages(conversationId: conv.id).count, 0)
+        XCTAssertNotNil(try store.getConversation(id: conv.id), "清空记录保留会话本体")
+    }
+
+    func test270ChannelArchiveAndOwnerDeleteRules() {
+        XCTAssertTrue(ChannelManagementRules.canDeleteChannel(myRole: "owner"))
+        XCTAssertFalse(ChannelManagementRules.canDeleteChannel(myRole: "member"))
+        XCTAssertFalse(ChannelManagementRules.canDeleteChannel(myRole: nil))
+        XCTAssertEqual(ChannelManagementRules.archiveLabel(isArchived: false, isDM: true), "归档私聊")
+        XCTAssertEqual(ChannelManagementRules.archiveLabel(isArchived: false, isDM: false), "归档频道")
+        XCTAssertEqual(ChannelManagementRules.archiveLabel(isArchived: true, isDM: true), "移出归档")
+        var dm = V5DirectMessageItem(id: "dm1", targetId: "u1", targetName: "甲", isAgent: false)
+        XCTAssertFalse(dm.isArchived)
+        dm.isArchived = true
+        XCTAssertTrue(dm.isArchived)
+    }
+
+    func test270MessageCenterMenuLabelIsExactlyFourChars() {
+        let entry = EntryRegistry.ENTRIES.first { $0.id == "feature_message_center" }
+        XCTAssertEqual(entry?.title, "消息中心")
+        XCTAssertEqual(FlagshipRoutes.all.first { $0.id == "notifications" }?.title, "消息中心")
+    }
+
     #if canImport(UIKit)
     @MainActor
     func testAll70FlagshipRoutesRenderInSimulatorHostingController() {
