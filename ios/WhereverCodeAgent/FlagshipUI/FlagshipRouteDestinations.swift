@@ -3880,7 +3880,8 @@ public struct ChannelsHomeView: View {
             }
             Button("取消", role: .cancel) { channelPendingDelete = nil }
         } message: {
-            Text(CRUDEntryRules.channelDeleteDeniedHint(myRole: "owner"))
+            Text(CRUDEntryRules.channelDeleteConfirmationHint(
+                myRole: channelPendingDelete.flatMap { myChannelRole($0.id) }))
         }
         .confirmationDialog("关闭这个私聊？", isPresented: Binding(
             get: { dmPendingClose != nil },
@@ -3888,14 +3889,13 @@ public struct ChannelsHomeView: View {
         ), titleVisibility: .visible) {
             Button("关闭私聊", role: .destructive) {
                 if let dm = dmPendingClose {
-                    directMessages.removeAll { $0.id == dm.id }
-                    if activeWorkspaceDM?.id == dm.id { activeWorkspaceDM = nil }
                     dmPendingClose = nil
+                    Task { await closeDirectMessage(dm) }
                 }
             }
             Button("取消", role: .cancel) { dmPendingClose = nil }
         } message: {
-            Text("只是从列表关闭，不删消息。想留着以后看，可以改用归档私聊。")
+            Text(CRUDEntryRules.directMessageCloseHint())
         }
         .alert("提示", isPresented: Binding(
             get: { crudNotice != nil },
@@ -4577,11 +4577,11 @@ public struct ChannelsHomeView: View {
             .participantDetails.first { $0.isSelf }?.role
     }
     private func requestDeleteChannel(_ ch: V5ChannelItem) {
-        let role = myChannelRole(ch.id)
-        if CRUDEntryRules.canDeleteChannel(myRole: role) {
+        switch CRUDEntryRules.channelDeleteDecision(myRole: myChannelRole(ch.id)) {
+        case .confirm:
             channelPendingDelete = ch
-        } else {
-            crudNotice = CRUDEntryRules.channelDeleteDeniedHint(myRole: role)
+        case .denied(let hint):
+            crudNotice = hint
         }
     }
     @MainActor private func deleteChannelFromRow(_ ch: V5ChannelItem) async {
@@ -4594,6 +4594,25 @@ public struct ChannelsHomeView: View {
             await refreshChannels()
         } catch {
             crudNotice = "删除频道失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// 271 返工：关闭私聊走服务端删除（DM 本身是频道），成功后才
+    /// 移除本地行并刷新服务端列表；失败保留本地行并报错，不假装成功。
+    @MainActor private func closeDirectMessage(_ dm: V5DirectMessageItem) async {
+        guard let transport = appState.makeChannelTransport() else {
+            crudNotice = "无法连接频道服务，私聊未关闭。"; return
+        }
+        do {
+            try await CRUDDirectMessageCloseFlow.run(
+                serverDelete: { _ = try await transport.deleteChannel(channelID: dm.id) },
+                removeLocal: {
+                    directMessages.removeAll { $0.id == dm.id }
+                    if activeWorkspaceDM?.id == dm.id { activeWorkspaceDM = nil }
+                },
+                refresh: { await refreshChannels() })
+        } catch {
+            crudNotice = "关闭私聊失败：\(error.localizedDescription)"
         }
     }
 
