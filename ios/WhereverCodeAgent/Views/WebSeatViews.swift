@@ -437,6 +437,15 @@ public struct WebSeatAddedRows: View {
                 Button("删除", role: .destructive) { pendingDelete = seat }
                     .font(.caption)
                     .accessibilityIdentifier("seats.added.\(seat.seatId).delete")
+                // 271 返工：统一常驻「…」菜单（管理席位/删除席位）。
+                CRUDRowMenuButton(actions: [
+                    CRUDMenuAction(id: "manage", label: CRUDEntryRules.manageLabel(.seat), systemImage: "slider.horizontal.3") {
+                        onOpen()
+                    },
+                    CRUDMenuAction(id: "delete", label: CRUDEntryRules.deleteLabel(.seat), systemImage: "trash", isDestructive: true) {
+                        pendingDelete = seat
+                    },
+                ], accessibilityIdentifier: "seats.added.\(seat.seatId).crudMenu")
             }
         }
         .confirmationDialog(
