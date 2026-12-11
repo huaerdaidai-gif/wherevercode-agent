@@ -129,7 +129,8 @@ enum TaskCenterFilter: String, CaseIterable, Identifiable {
     }
     func matchesPlatform(status: String) -> Bool {
         switch self {
-        case .all, .pendingApproval: return true
+        case .all: return true
+        case .pendingApproval: return ["needs_decision", "reviewing", "blocked"].contains(status)
         case .queue: return ["queued", "claimed", "working", "in_progress"].contains(status)
         case .history: return ["completed", "done", "approved", "failed", "cancelled"].contains(status)
         }
