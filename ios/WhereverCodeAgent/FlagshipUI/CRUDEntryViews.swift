@@ -81,6 +81,51 @@ public enum CRUDEntryRules {
         }
         return "只有频道 owner 能删除这个频道。你可以归档它，或请 owner 在频道管理里删除。"
     }
+
+    /// 删除确认弹窗文案必须按当前用户在该频道的真实角色动态生成，
+    /// 不能硬编码 owner：非 owner 看到的是无权限说明而非删除承诺。
+    public static func channelDeleteConfirmationHint(myRole: String?) -> String {
+        channelDeleteDeniedHint(myRole: myRole)
+    }
+
+    /// 点「删除频道」后的决策：owner 进二次确认，非 owner 只给说明。
+    public static func channelDeleteDecision(myRole: String?) -> ChannelDeleteDecision {
+        if canDeleteChannel(myRole: myRole) {
+            return .confirm(hint: channelDeleteConfirmationHint(myRole: myRole))
+        }
+        return .denied(hint: channelDeleteDeniedHint(myRole: myRole))
+    }
+
+    /// 关闭私聊的确认说明：走服务端删除（持久化），不是只从本地
+    /// 列表移除；想保留消息应改用归档。
+    public static func directMessageCloseHint() -> String {
+        "将调用服务端删除这个私聊，删除无法撤销，重启或重新拉取后不会再出现。想保留消息以后看，请改用归档私聊。"
+    }
+
+    /// 席位行内「…」菜单常驻动作（管理页与 Agent 页共用同一口径）。
+    public static func seatRowMenuLabels() -> [String] {
+        visibleRowActions(.seat, isArchived: false)
+    }
+}
+
+/// 频道删除决策（纯值，供行为测试断言 owner/非 owner 分流）。
+public enum ChannelDeleteDecision: Equatable {
+    case confirm(hint: String)
+    case denied(hint: String)
+}
+
+/// 关闭私聊的副作用顺序：先服务端删除，成功后才移除本地行并刷新
+/// 服务端列表；服务端失败时抛错，本地行保留、不刷新、不假装成功。
+public enum CRUDDirectMessageCloseFlow {
+    public static func run(
+        serverDelete: () async throws -> Void,
+        removeLocal: () -> Void,
+        refresh: () async -> Void
+    ) async throws {
+        try await serverDelete()
+        removeLocal()
+        await refresh()
+    }
 }
 
 /// 行内增删改菜单的一项。
