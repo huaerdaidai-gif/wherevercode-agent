@@ -402,6 +402,7 @@ private struct WebSeatBrowserView: View {
 public struct WebSeatAddedRows: View {
     @ObservedObject var engine: WebSeatEngine
     var onOpen: () -> Void
+    @State private var pendingDelete: WebSeatRecord?
 
     public init(engine: WebSeatEngine, onOpen: @escaping () -> Void) {
         self.engine = engine
@@ -423,7 +424,24 @@ public struct WebSeatAddedRows: View {
                     set: { engine.setEnabled(seat, enabled: $0) }
                 )).labelsHidden()
                 Button("管理") { onOpen() }.font(.caption)
+                Button("删除", role: .destructive) { pendingDelete = seat }
+                    .font(.caption)
+                    .accessibilityIdentifier("seats.added.\(seat.seatId).delete")
             }
+        }
+        .confirmationDialog(
+            "删除这个席位？它的登录状态会一并清掉。",
+            isPresented: Binding(
+                get: { pendingDelete != nil },
+                set: { if !$0 { pendingDelete = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("删除席位", role: .destructive) {
+                if let seat = pendingDelete { engine.deleteSeat(seat) }
+                pendingDelete = nil
+            }
+            Button("取消", role: .cancel) { pendingDelete = nil }
         }
     }
 }
