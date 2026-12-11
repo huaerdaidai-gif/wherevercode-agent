@@ -164,6 +164,28 @@ object ConsoleSnapshot {
         DEVICES_AGENTS(ConsoleModule.DEVICES_AGENTS),
     }
 
+    /**
+     * 270：平台监督汇总，与监督详情页同一来源（supervision_card 的
+     * summary）。null = 本轮未拉到/拉取失败，角标与总览显示「—」，
+     * 绝不拿本地 Agent 数冒充席位数，也不显示旧值。
+     */
+    data class PlatformSummary(
+        val totalSeats: Int,
+        val workingTasks: Int,
+        val reviewingTasks: Int,
+        val needsDecisionTasks: Int,
+        val queuedTasks: Int,
+        val stalledSeats: Int,
+    )
+
+    /** 270：监督角标只认平台汇总；未拉到显示「— 席」。 */
+    fun supervisionBadge(summary: PlatformSummary?): String =
+        summary?.let { "${it.totalSeats} 席" } ?: "— 席"
+
+    /** 270：计数角标未拉到（null）显示「—」，不显示旧值/中性词冒充。 */
+    fun countBadge(count: Int?, unit: String): String =
+        count?.let { "$it $unit" } ?: "— $unit"
+
     /** 一行 Agent（成员 Agent 或 App 自身），只由真实数据派生。 */
     data class ConsoleAgentRow(
         val id: String,
@@ -219,6 +241,8 @@ object ConsoleSnapshot {
          * 不是写死的“已配置”。控制台 MCP 卡角标与概览卡按钮都以此为准。
          */
         val mcpTokenConfigured: Boolean = false,
+        /** 270：平台监督汇总（与监督详情同源）；null = 未拉到，显示「—」。 */
+        val platformSummary: PlatformSummary? = null,
     ) {
         /** 进行中（assigned/working/blocked/review）：在手的工作。 */
         val activeTasks: List<TaskRecord>
@@ -288,6 +312,8 @@ object ConsoleSnapshot {
          * MCP 平台 Token 是否已配置（差异 6）：调用方（MainActivity）读真实凭证状态传入。
          */
         mcpTokenConfigured: Boolean = false,
+        /** 270：平台监督汇总（调用方与监督详情同一 provider 拉取）。 */
+        platformSummary: PlatformSummary? = null,
     ): Snapshot {
         val sortedTasks = tasks.sortedByDescending { it.updatedAt }
         val selfTasks = sortedTasks.filter { executorOf(it) is TaskExecutor.Self }
@@ -362,6 +388,7 @@ object ConsoleSnapshot {
             generatedAtEpochSeconds = generatedAtEpochSeconds,
             taskEvents = taskEvents,
             mcpTokenConfigured = mcpTokenConfigured,
+            platformSummary = platformSummary,
         )
     }
 }
