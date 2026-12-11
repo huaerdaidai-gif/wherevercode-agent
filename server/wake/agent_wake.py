@@ -309,6 +309,8 @@ def _rewrite_wake_key(key, old_id, new_id):
     if key.startswith(f"{old_id}:"):
         key = new_id + key[len(old_id):]
     return key
+
+
 def _refuse_platform_db(path: str) -> None:
     if os.path.basename(os.path.realpath(path)) == "v5.db":
         raise WakeConfigError("refusing platform database")
