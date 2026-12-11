@@ -18,8 +18,12 @@ class TaskCenterFilterTest {
 
     @Test
     fun platformFiltersMatchIosContract() {
+        assertTrue(TaskCenterFilter.ALL.matchesPlatform("queued"))
         assertTrue(TaskCenterFilter.QUEUE.matchesPlatform("claimed"))
+        assertTrue(TaskCenterFilter.QUEUE.matchesPlatform("in_progress"))
+        assertFalse(TaskCenterFilter.QUEUE.matchesPlatform("approved"))
         assertTrue(TaskCenterFilter.HISTORY.matchesPlatform("approved"))
+        assertTrue(TaskCenterFilter.HISTORY.matchesPlatform("done"))
         assertTrue(TaskCenterFilter.PENDING_APPROVAL.matchesPlatform("needs_decision"))
         assertTrue(TaskCenterFilter.PENDING_APPROVAL.matchesPlatform("reviewing"))
         assertFalse(TaskCenterFilter.PENDING_APPROVAL.matchesPlatform("queued"))

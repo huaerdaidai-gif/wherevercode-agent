@@ -6471,11 +6471,6 @@ class MainActivity : AppCompatActivity() {
         screenTasks.findViewById<View>(R.id.buttonEventRefresh).setOnClickListener { refreshEvents() }
         screenTasks.findViewById<View>(R.id.buttonTaskRefresh).setOnClickListener { refreshTasks() }
         screenTasks.findViewById<View>(R.id.buttonCreateTask).setOnClickListener { showCreateTaskDialog() }
-        screenTasks.findViewById<View>(R.id.buttonPlatformTasks).setOnClickListener {
-            taskCenterScope = TaskCenterScope.PLATFORM
-            updateTaskCenterSegments()
-            PlatformTasksDialog(this, supervisionPlatformTasksTransport()).show()
-        }
         taskScopeLocal.setOnClickListener {
             taskCenterScope = TaskCenterScope.LOCAL
             updateTaskCenterSegments()
@@ -6484,7 +6479,7 @@ class MainActivity : AppCompatActivity() {
         taskScopePlatform.setOnClickListener {
             taskCenterScope = TaskCenterScope.PLATFORM
             updateTaskCenterSegments()
-            PlatformTasksDialog(this, supervisionPlatformTasksTransport()).show()
+            refreshTasks()
         }
         mapOf(
             taskFilterAll to TaskCenterFilter.ALL,
@@ -6652,20 +6647,84 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
+    private fun parsePlatformTasks(payload: org.json.JSONObject): List<PlatformTaskSummary> {
+        val raw = payload.optJSONArray("tasks") ?: return emptyList()
+        return (0 until raw.length()).mapNotNull { index ->
+            raw.optJSONObject(index)?.let(PlatformTaskSummary::from)
+        }
+    }
+
+    /** 平台任务与本地任务共用当前页；详情仍从 V5 读取，不复制到本地 TaskStore。 */
+    private fun platformTaskCard(task: PlatformTaskSummary): View {
+        val card = UiKit.vertical(this).apply {
+            setBackgroundResource(R.drawable.bg_card)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(8) }
+            setOnClickListener {
+                PlatformTasksDialog(this@MainActivity, supervisionPlatformTasksTransport()).showTask(task.id)
+            }
+        }
+        val top = UiKit.horizontal(this)
+        top.addView(
+            UiKit.text(this, task.displayTitle, 13f, R.color.text_primary, bold = true),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        top.addView(stateChip(task.status.ifBlank { "unknown" }))
+        card.addView(top)
+        card.addView(UiKit.text(this, task.id, 10f, R.color.text_tertiary, mono = true))
+        if (task.goal.isNotBlank()) {
+            card.addView(UiKit.text(this, task.goal.take(180), 11f, R.color.text_secondary).apply {
+                setPadding(0, dp(6), 0, 0)
+            })
+        }
+        card.addView(UiKit.text(this, "平台任务 · 点击查看详情与 diff", 10f, R.color.accent).apply {
+            setPadding(0, dp(8), 0, 0)
+        })
+        return card
+    }
+
     private fun refreshTasks() {
         val components = brainComponents
-        if (components == null) {
+        val platformScope = taskCenterScope == TaskCenterScope.PLATFORM
+        if (components == null && !platformScope) {
             taskList.removeAllViews()
             taskList.addView(hint("大脑加载中，持久任务库暂不可读。"))
             return
         }
         Thread {
-            val tasks = try {
-                components.taskStore.listTasks(null, null)
+            if (platformScope) {
+                val platformResult = runCatching {
+                    val payload = supervisionPlatformTasksTransport().callTool(
+                        "list_my_tasks",
+                        org.json.JSONObject(),
+                    )
+                    parsePlatformTasks(payload)
+                }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    taskList.removeAllViews()
+                    platformResult.onSuccess { tasks ->
+                        val filtered = tasks.filter { taskCenterFilter.matchesPlatform(it.status) }
+                        if (filtered.isEmpty()) {
+                            taskList.addView(hint(if (tasks.isEmpty()) "当前没有分配给你的平台任务。" else "当前筛选下暂无平台任务。"))
+                        } else {
+                            filtered.forEach { taskList.addView(platformTaskCard(task)) }
+                        }
+                    }.onFailure { error ->
+                        taskList.addView(hint("读取平台任务失败：${error.message ?: "请检查平台连接后重试。"}"))
+                    }
+                }
+                return@Thread
+            }
+            val localTasks = try {
+                components!!.taskStore.listTasks(null, null)
             } catch (e: Exception) {
                 null
             }
-            val filteredTasks = tasks?.filter { taskCenterFilter.matchesLocal(it.state) }
+            val filteredTasks = localTasks?.filter { taskCenterFilter.matchesLocal(it.state) }
             // a-3 交付卡：后台线程一次读齐各任务的交付卡与步骤（与
             // refreshResults 的双循环同一模式，不得放主线程）。
             val deliveries = mutableMapOf<String, Pair<DeliveryCard?, List<TaskStep>>>()
@@ -6685,14 +6744,14 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 taskList.removeAllViews()
-                if (tasks == null) {
+                if (localTasks == null) {
                     taskList.addView(hint("读取持久任务库失败；详见运行事件/日志。"))
                     return@runOnUiThread
                 }
                 if (filteredTasks.isNullOrEmpty()) {
                     taskList.addView(
                         hint(
-                            if (tasks.isEmpty()) "暂时没有任务。对话任务与分派任务会在有记录时显示在这里。"
+                            if (localTasks.isEmpty()) "暂时没有任务。对话任务与分派任务会在有记录时显示在这里。"
                             else "当前筛选下暂无任务。",
                         ),
                     )
