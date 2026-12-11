@@ -1312,7 +1312,7 @@ public struct SupervisorSeatDetailView: View {
             }
             Button("返回", role: .cancel) { pendingRenameID = nil }
         } message: {
-            Text("旧 ID → 新 ID：\n\(displayedSeatID) → \(pendingRenameID ?? \"\")\n\n确认后将正式迁移席位 ID；正在执行的任务若被服务端拒绝，会显示实际错误。")
+            Text("旧 ID → 新 ID：\n\(displayedSeatID) → \(pendingRenameID ?? "")\n\n确认后将正式迁移席位 ID；正在执行的任务若被服务端拒绝，会显示实际错误。")
         }
         .sheet(item: $activeActionSheet) { action in
             actionDialogSheet(for: action)
