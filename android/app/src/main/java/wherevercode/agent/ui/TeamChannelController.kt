@@ -228,6 +228,34 @@ class TeamChannelController(
     /** 消息 + 扇出区容器：每次 render() 重建。固定头与输入栏不在其中。 */
     private val bodyContainer: LinearLayout = messageListView.content
 
+    /**
+     * 270 频道 P0：分段（频道/私聊）与频道头固定容器，挂在 root
+     * 滚动区之外。旧版把这两行加进 bodyContainer（ScrollView 内容），
+     * 消息流自动拉底后它们被卷出视口、看似消失；固定后常驻。
+     */
+    private val pinnedHeader: LinearLayout = UiKit.vertical(context).apply {
+        setPadding(dp(16), dp(8), dp(16), 0)
+        visibility = View.GONE
+    }
+
+    /** 上一帧分区键：变化时复位滚动（见 render）。 */
+    private var lastSectionKey: String? = null
+
+    /**
+     * 270 缓存优先：按频道保留上一帧非空消息/文件，及上一帧非空
+     * 频道/私聊名单。加载中的空快照不覆盖缓存，避免整页「正在
+     * 加载」与刷新空白；权威空结果（loading=false）照常生效并清缓存。
+     */
+    private var cachedMessagesChannelId: String = ""
+    private var cachedMessages: List<PlatformChannelMessage> = emptyList()
+    private var cachedFilesChannelId: String = ""
+    private var cachedFiles: List<PlatformChannelMessage> = emptyList()
+    private var cachedChannels: List<ChannelSummary> = emptyList()
+    private var cachedDmChannels: List<ChannelSummary> = emptyList()
+
+    /** 上一帧渲染签名：完全相同则跳过全量重建（轮询空转不闪白）。 */
+    private var lastRenderSignature: List<Any?>? = null
+
     /** 自动拉底上下文（当前消息流的频道+话题标识）：与上次不同 = 刚进入/切换，无条件落到最新。 */
     private var flowContextKey: String? = null
 
@@ -455,6 +483,8 @@ class TeamChannelController(
         root.addView(roundLine)
         noticeLine.setPadding(dp(16), 0, dp(16), dp(6))
         root.addView(noticeLine)
+        // 270：固定头（分段+频道头）在滚动区之外，拉底不卷走。
+        root.addView(pinnedHeader)
         // 消息列表 + 「回到最新」悬浮钮（钮叠在列表右下角，与 iOS ↓ 同位）。
         val listHost = android.widget.FrameLayout(context).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -748,8 +778,72 @@ class TeamChannelController(
         }
     }
 
-    fun render(snapshot: TeamChannelSnapshot) {
+    fun render(rawSnapshot: TeamChannelSnapshot) {
+        // 270 缓存优先 + 增量不先清空：加载中的空列表不覆盖上一帧
+        // 非空缓存（同频道消息/文件、频道/私聊名单）；先显缓存，
+        // 网络回来后新快照自然增量替换。权威空结果照常生效。
+        var snapshot = rawSnapshot
+        if (snapshot.loading && snapshot.messages.isEmpty() &&
+            cachedMessages.isNotEmpty() &&
+            cachedMessagesChannelId == snapshot.activeChannelId
+        ) {
+            snapshot = snapshot.copy(messages = cachedMessages)
+        }
+        if (!snapshot.filesLoaded && snapshot.channelFiles.isEmpty() &&
+            cachedFiles.isNotEmpty() &&
+            cachedFilesChannelId == snapshot.activeChannelId
+        ) {
+            snapshot = snapshot.copy(channelFiles = cachedFiles)
+        }
+        if (snapshot.loading && snapshot.channels.isEmpty() && cachedChannels.isNotEmpty()) {
+            snapshot = snapshot.copy(channels = cachedChannels)
+        }
+        if (snapshot.loading && snapshot.dmChannels.isEmpty() && cachedDmChannels.isNotEmpty()) {
+            snapshot = snapshot.copy(dmChannels = cachedDmChannels)
+        }
+        if (snapshot.messages.isNotEmpty()) {
+            cachedMessagesChannelId = snapshot.activeChannelId
+            cachedMessages = snapshot.messages
+        } else if (!snapshot.loading) {
+            cachedMessagesChannelId = snapshot.activeChannelId
+            cachedMessages = emptyList()
+        }
+        if (snapshot.channelFiles.isNotEmpty()) {
+            cachedFilesChannelId = snapshot.activeChannelId
+            cachedFiles = snapshot.channelFiles
+        } else if (snapshot.filesLoaded) {
+            cachedFilesChannelId = snapshot.activeChannelId
+            cachedFiles = emptyList()
+        }
+        if (snapshot.channels.isNotEmpty()) cachedChannels = snapshot.channels
+        if (snapshot.dmChannels.isNotEmpty()) cachedDmChannels = snapshot.dmChannels
         this.snapshot = snapshot
+        // 270：与上一帧完全相同（轮询/WS 空转）直接跳过全量
+        // removeAllViews 重建，避免进频道慢与刷新闪白。内部开关
+        // （搜索行/过滤/回复态）一并进签名，点按仍会重渲染。
+        val renderSignature = listOf<Any?>(
+            snapshot, searchToolsVisible, filterSender, filterRangeIndex,
+            filterKind, replyingTo, asTask, pendingAttachmentRef,
+        )
+        if (!forceStickAfterSend && renderSignature == lastRenderSignature) return
+        lastRenderSignature = renderSignature
+        // 270 文件页整页空白根因：消息流拉底后 scrollY 很大，切到
+        // 内容骤减的文件/任务/列表页无人复位，ScrollView 视口停在
+        // 内容下方空白区，连返回行都够不着，须重开 App。分区键
+        // 变化且不在消息流时复位到顶；消息流切频道走原拉底逻辑。
+        val sectionKey = "${snapshot.listMode}|${snapshot.dmMode}|" +
+            "${snapshot.sectionTab}|${snapshot.activeChannelId}"
+        if (sectionKey != lastSectionKey) {
+            val wasSectionKey = lastSectionKey
+            lastSectionKey = sectionKey
+            if (wasSectionKey != null &&
+                (snapshot.listMode || snapshot.sectionTab != 0)
+            ) {
+                messageListView.scrollView.post {
+                    messageListView.scrollView.scrollTo(0, 0)
+                }
+            }
+        }
         // 自动拉底判定要在重建内容之前取：此刻列表里还是上一帧消息，
         // 是否贴底决定新消息到达时跟不跟随（与安卓单聊 stickToBottom 同口径）。
         val stickBeforeRender = messageListView.isNearBottom()
@@ -809,6 +903,8 @@ class TeamChannelController(
             typingBanner.visibility = View.GONE
         }
         bodyContainer.removeAllViews()
+        pinnedHeader.removeAllViews()
+        pinnedHeader.visibility = View.GONE
         updateChannelHeader(snapshot)
         // 238 对齐批：列表层让正文容器撑满视口，空态才能与 iOS 一样
         // 垂直居中；对话层恢复包裹高度，消息滚动语义不变。
@@ -854,7 +950,8 @@ class TeamChannelController(
             // 提示行单独留着回显管理操作结果。
             setDialogChromeVisible(false, diagnostic != null)
             if (noticeLine.text.isNotBlank()) noticeLine.visibility = View.VISIBLE
-            bodyContainer.addView(segmentRow(snapshot))
+            pinnedHeader.visibility = View.VISIBLE
+            pinnedHeader.addView(segmentRow(snapshot))
             // 238：与 iOS 对齐——列表为空（无频道/无私聊）时不显示搜索框。
             val hasSearchableEntries = if (snapshot.dmMode) {
                 snapshot.dmChannels.isNotEmpty()
@@ -875,11 +972,13 @@ class TeamChannelController(
             bodyContainer.addView(listContainer)
             return
         }
-        // 237：分段（频道/私聊）常驻对话层（首页即对话，切换入口不丢）。
-        bodyContainer.addView(segmentRow(snapshot))
+        // 237/270：分段（频道/私聊）与频道头常驻对话层——挂固定头
+        // （滚动区外），拉底后不被卷走（旧版在滚动内容里会消失）。
+        pinnedHeader.visibility = View.VISIBLE
+        pinnedHeader.addView(segmentRow(snapshot))
         if (!snapshot.dmMode) {
             // 238 对齐批：频道选择行（iOS topWorkspaceHeader 同位）。
-            bodyContainer.addView(channelSelectorRow(snapshot))
+            pinnedHeader.addView(channelSelectorRow(snapshot))
         }
         // 全页化（Funk 2026-11-28 批准效果图，与 iOS 同构）：去掉常驻
         // 分段（消息/文件/任务）、成员行、工具行与消息中心条，消息
@@ -887,13 +986,13 @@ class TeamChannelController(
         // 输入栏整套藏起，与 iOS sheet 同式）；搜索/过滤行仅在菜单
         // 开启搜索或已有搜索结果时出现；消息中心计数进 ⋯ 菜单。
         if (!snapshot.dmMode && snapshot.sectionTab == 1) {
-            bodyContainer.addView(sectionBackRow("频道文件"))
+            pinnedHeader.addView(sectionBackRow("频道文件"))
             bodyContainer.addView(filesSection(snapshot))
             setDialogChromeVisible(false, diagnostic != null)
             return
         }
         if (!snapshot.dmMode && snapshot.sectionTab == 2) {
-            bodyContainer.addView(sectionBackRow("任务列表"))
+            pinnedHeader.addView(sectionBackRow("任务列表"))
             bodyContainer.addView(tasksSection(snapshot))
             setDialogChromeVisible(false, diagnostic != null)
             return
@@ -1337,9 +1436,16 @@ class TeamChannelController(
 
     private fun fillChannelList(container: LinearLayout, snapshot: TeamChannelSnapshot) {
         container.removeAllViews()
-        if (snapshot.loading) {
+        // 270 缓存优先：有缓存名单时 loading 只作小字提示，不整页
+        // 盖掉名单；仅无任何名单时才整页加载态。
+        if (snapshot.loading && snapshot.channels.isEmpty() &&
+            snapshot.dmChannels.isEmpty()
+        ) {
             container.addView(note("正在加载频道…"))
             return
+        }
+        if (snapshot.loading) {
+            container.addView(note("刷新中…"))
         }
         val page = if (snapshot.dmMode) dmListPage(snapshot) else channelListPage(snapshot)
         page.layoutParams = LinearLayout.LayoutParams(
@@ -2022,14 +2128,16 @@ class TeamChannelController(
                 12f, R.color.text_primary, bold = true,
             ).apply { setPadding(0, 0, 0, dp(6)) },
         )
+        // 270 缓存优先：已有文件先显，加载中只加小字提示，不藏缓存。
         if (!snapshot.filesLoaded) {
             col.addView(note("正在加载频道文件…"))
-        } else if (snapshot.channelFiles.isEmpty()) {
-            col.addView(note("暂无共享文件"))
-        } else {
+        }
+        if (snapshot.channelFiles.isNotEmpty()) {
             snapshot.channelFiles.forEach { raw ->
                 col.addView(channelFileRow(raw))
             }
+        } else if (snapshot.filesLoaded) {
+            col.addView(note("暂无共享文件"))
         }
         return col
     }
