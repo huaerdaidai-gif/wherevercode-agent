@@ -305,6 +305,8 @@ import wherevercode.agent.ui.PipelineAction
 import wherevercode.agent.ui.TaskDetailArtifacts
 import wherevercode.agent.ui.TaskDetailController
 import wherevercode.agent.ui.TurnTaskRecorder
+import wherevercode.agent.ui.TaskCenterFilter
+import wherevercode.agent.ui.TaskCenterScope
 import wherevercode.agent.ui.taskStateLabel
 import wherevercode.agent.ui.approvalOutcomeLabel
 import wherevercode.agent.ui.buildSessionListItems
@@ -784,6 +786,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var buttonChangeGoal: Button
     private lateinit var eventList: LinearLayout
     private lateinit var taskList: LinearLayout
+    /** 270：任务中心与 iOS 对齐的来源/状态筛选。 */
+    private var taskCenterScope = TaskCenterScope.LOCAL
+    private var taskCenterFilter = TaskCenterFilter.ALL
+    private lateinit var taskScopeLocal: TextView
+    private lateinit var taskScopePlatform: TextView
+    private lateinit var taskFilterAll: TextView
+    private lateinit var taskFilterQueue: TextView
+    private lateinit var taskFilterPending: TextView
+    private lateinit var taskFilterHistory: TextView
     /** 阶段 3（U4）：任务页审批等待条 + 审批历史列表。 */
     private lateinit var taskApprovalBanner: TextView
     private lateinit var approvalHistoryList: LinearLayout
@@ -6423,6 +6434,12 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------------------------------------
 
     private fun bindTasks() {
+        taskScopeLocal = screenTasks.findViewById(R.id.taskScopeLocal)
+        taskScopePlatform = screenTasks.findViewById(R.id.taskScopePlatform)
+        taskFilterAll = screenTasks.findViewById(R.id.taskFilterAll)
+        taskFilterQueue = screenTasks.findViewById(R.id.taskFilterQueue)
+        taskFilterPending = screenTasks.findViewById(R.id.taskFilterPending)
+        taskFilterHistory = screenTasks.findViewById(R.id.taskFilterHistory)
         currentStatusDot = screenTasks.findViewById(R.id.currentStatusDot)
         currentStatusText = screenTasks.findViewById(R.id.currentStatusText)
         currentStatusChip = screenTasks.findViewById(R.id.currentStatusChip)
@@ -6455,13 +6472,53 @@ class MainActivity : AppCompatActivity() {
         screenTasks.findViewById<View>(R.id.buttonTaskRefresh).setOnClickListener { refreshTasks() }
         screenTasks.findViewById<View>(R.id.buttonCreateTask).setOnClickListener { showCreateTaskDialog() }
         screenTasks.findViewById<View>(R.id.buttonPlatformTasks).setOnClickListener {
+            taskCenterScope = TaskCenterScope.PLATFORM
+            updateTaskCenterSegments()
             PlatformTasksDialog(this, supervisionPlatformTasksTransport()).show()
         }
+        taskScopeLocal.setOnClickListener {
+            taskCenterScope = TaskCenterScope.LOCAL
+            updateTaskCenterSegments()
+            refreshTasks()
+        }
+        taskScopePlatform.setOnClickListener {
+            taskCenterScope = TaskCenterScope.PLATFORM
+            updateTaskCenterSegments()
+            PlatformTasksDialog(this, supervisionPlatformTasksTransport()).show()
+        }
+        mapOf(
+            taskFilterAll to TaskCenterFilter.ALL,
+            taskFilterQueue to TaskCenterFilter.QUEUE,
+            taskFilterPending to TaskCenterFilter.PENDING_APPROVAL,
+            taskFilterHistory to TaskCenterFilter.HISTORY,
+        ).forEach { (view, filter) ->
+            view.setOnClickListener {
+                taskCenterFilter = filter
+                updateTaskCenterSegments()
+                refreshTasks()
+            }
+        }
+        updateTaskCenterSegments()
         screenTasks.findViewById<TextView>(R.id.buttonTaskSessionDetails).setOnClickListener { button ->
             val details = screenTasks.findViewById<View>(R.id.taskSessionDetails)
             val expanded = details.visibility != View.VISIBLE
             details.visibility = if (expanded) View.VISIBLE else View.GONE
             (button as TextView).text = if (expanded) "当前会话与运行事件　收起 ⌃" else "当前会话与运行事件　展开 ›"
+        }
+    }
+
+    /** 任务中心分段只改变展示口径，不改变底层任务状态或数据源。 */
+    private fun updateTaskCenterSegments() {
+        if (!::taskScopeLocal.isInitialized) return
+        val local = taskCenterScope == TaskCenterScope.LOCAL
+        taskScopeLocal.setBackgroundResource(if (local) R.drawable.bg_chip_accent else R.drawable.bg_chip)
+        taskScopePlatform.setBackgroundResource(if (local) R.drawable.bg_chip else R.drawable.bg_chip_accent)
+        taskScopeLocal.setTextColor(UiKit.color(this, if (local) R.color.accent else R.color.text_secondary))
+        taskScopePlatform.setTextColor(UiKit.color(this, if (local) R.color.text_secondary else R.color.accent))
+        val filters = listOf(taskFilterAll, taskFilterQueue, taskFilterPending, taskFilterHistory)
+        val selected = listOf(TaskCenterFilter.ALL, TaskCenterFilter.QUEUE, TaskCenterFilter.PENDING_APPROVAL, TaskCenterFilter.HISTORY)
+        filters.forEachIndexed { index, view ->
+            view.setTextColor(UiKit.color(this, if (taskCenterFilter == selected[index]) R.color.accent else R.color.text_secondary))
         }
     }
 
@@ -6608,10 +6665,11 @@ class MainActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 null
             }
+            val filteredTasks = tasks?.filter { taskCenterFilter.matchesLocal(it.state) }
             // a-3 交付卡：后台线程一次读齐各任务的交付卡与步骤（与
             // refreshResults 的双循环同一模式，不得放主线程）。
             val deliveries = mutableMapOf<String, Pair<DeliveryCard?, List<TaskStep>>>()
-            tasks?.forEach { task ->
+            filteredTasks?.forEach { task ->
                 val card = try {
                     components.deliveryStore.cardFor(task.taskId)
                 } catch (_: Exception) {
@@ -6631,10 +6689,11 @@ class MainActivity : AppCompatActivity() {
                     taskList.addView(hint("读取持久任务库失败；详见运行事件/日志。"))
                     return@runOnUiThread
                 }
-                if (tasks.isEmpty()) {
+                if (filteredTasks.isNullOrEmpty()) {
                     taskList.addView(
                         hint(
-                            "暂时没有任务。对话任务与分派任务会在有记录时显示在这里。",
+                            if (tasks.isEmpty()) "暂时没有任务。对话任务与分派任务会在有记录时显示在这里。"
+                            else "当前筛选下暂无任务。",
                         ),
                     )
                     return@runOnUiThread
@@ -6643,7 +6702,7 @@ class MainActivity : AppCompatActivity() {
                 // 逻辑任务，只占主行一张卡；轮次与重试挂在主行下方作
                 // 附属行，点进对应详情。组按主行 updatedAt 倒序，与
                 // 原列表排序一致。
-                TaskLibraryGrouping.groupLibraryTasks(tasks).forEach { group ->
+                TaskLibraryGrouping.groupLibraryTasks(filteredTasks).forEach { group ->
                     val delivery = deliveries[group.primary.taskId]
                     taskList.addView(
                         taskCard(group.primary, delivery?.first, delivery?.second ?: emptyList()),
