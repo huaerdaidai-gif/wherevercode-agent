@@ -136,6 +136,11 @@ interface SupervisorDataProvider {
         throw UnsupportedOperationException("当前数据源不支持席位 ID 迁移")
     }
 
+    /** 机主删除席位（delete_seat，二次确认后调用）；默认不支持。 */
+    suspend fun deleteSeat(seatId: String): Boolean {
+        throw UnsupportedOperationException("当前数据源不支持删除席位")
+    }
+
     /** 会话直播快照（轮询刷新，非推送）；默认不支持，界面如实展示错误。 */
     suspend fun loadSessionLive(agentId: String, afterSeq: Long? = null): SessionLiveSnapshot {
         throw UnsupportedOperationException("当前数据源不支持会话直播")
@@ -968,6 +973,9 @@ fun SupervisorSeatDetailScreen(
     var showRenameConfirmDialog by remember(seat.id) { mutableStateOf(false) }
     var newSeatIdInput by remember(seat.id) { mutableStateOf("") }
     var renamingSeatId by remember(seat.id) { mutableStateOf(false) }
+    var showDeleteSeatConfirmDialog by remember(seat.id) { mutableStateOf(false) }
+    var deletingSeat by remember(seat.id) { mutableStateOf(false) }
+    var deleteSeatFeedback by remember(seat.id) { mutableStateOf<String?>(null) }
     var renameFeedback by remember(seat.id) { mutableStateOf<String?>(null) }
     var renameResult by remember(seat.id) { mutableStateOf<SupervisorSeatIdRenameResult?>(null) }
     val scope = rememberCoroutineScope()
@@ -997,6 +1005,59 @@ fun SupervisorSeatDetailScreen(
     val effectiveTask = detailTask ?: seat.currentTask
     val availableActions = remember(effectiveTask, now) {
         effectiveTask?.let { SupervisorTaskActionMatrix.availableActions(it, now) }.orEmpty()
+    }
+
+    if (showDeleteSeatConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!deletingSeat) showDeleteSeatConfirmDialog = false },
+            title = { Text("确认删除席位？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "确认删除席位「${seat.name}」（ID：${seat.id}）？\n机主删除席位：软删除并撤销该席位令牌，任务和消息历史保留。最后一个 owner 或仍有未结任务的席位会被服务端拒绝。",
+                        fontSize = 13.sp,
+                    )
+                    if (deletingSeat) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                            CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                        }
+                    }
+                    deleteSeatFeedback?.let {
+                        Text(it, fontSize = 12.sp, color = Color(0xFFD93025))
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (!deletingSeat) {
+                            deletingSeat = true
+                            deleteSeatFeedback = null
+                            scope.launch {
+                                try {
+                                    provider.deleteSeat(seat.id)
+                                    showDeleteSeatConfirmDialog = false
+                                    onRefresh()
+                                    onBack()
+                                } catch (e: Exception) {
+                                    deleteSeatFeedback = e.message ?: "删除席位失败"
+                                } finally {
+                                    deletingSeat = false
+                                }
+                            }
+                        }
+                    },
+                    enabled = !deletingSeat,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD93025)),
+                ) { Text(if (deletingSeat) "删除中…" else "确认删除") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDeleteSeatConfirmDialog = false },
+                    enabled = !deletingSeat,
+                ) { Text("取消") }
+            },
+        )
     }
 
     if (showRenameInputDialog) {
@@ -1133,6 +1194,13 @@ fun SupervisorSeatDetailScreen(
                     },
                     enabled = !renamingSeatId,
                 ) { Text("修改席位 ID") }
+                OutlinedButton(
+                    onClick = {
+                        deleteSeatFeedback = null
+                        showDeleteSeatConfirmDialog = true
+                    },
+                    enabled = !deletingSeat,
+                ) { Text("删除席位", color = Color(0xFFD93025)) }
                 renameFeedback?.let { message ->
                     Text(
                         message,

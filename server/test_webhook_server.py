@@ -336,6 +336,28 @@ class TestOwnerWebhookSeatManagement(unittest.TestCase):
         self.assertIsNone(self.store.get_agent(target_id))
         self.assertFalse(self.engine.is_registered(target_id))
 
+    def test_delete_seat_requires_machine_owner_and_confirmation(self):
+        target_id = "seat-" + uuid.uuid4().hex[:12]
+        self.store.create_agent(target_id, "Worker", "v5_" + uuid.uuid4().hex,
+                                ["agent"], ["dev"])
+        worker = {"id": target_id, "name": "Worker", "scopes": ["agent"]}
+        with self.assertRaises(PermissionError):
+            self.service._dispatch(worker, "delete_seat", {
+                "agent_id": target_id, "confirm_agent_id": target_id})
+        with self.assertRaises(vp.V5Error) as caught:
+            self.service._dispatch(self.owner, "delete_seat", {
+                "agent_id": target_id})
+        self.assertEqual(caught.exception.code, "confirmation_required")
+        with self.assertRaises(vp.V5Error) as caught:
+            self.service._dispatch(self.owner, "delete_seat", {
+                "agent_id": target_id, "confirm_agent_id": "other"})
+        self.assertEqual(caught.exception.code, "confirmation_required")
+        self.assertIsNotNone(self.store.get_agent(target_id))
+        deleted = self.service._dispatch(self.owner, "delete_seat", {
+            "agent_id": target_id, "confirm_agent_id": target_id})
+        self.assertTrue(deleted["deleted"])
+        self.assertIsNone(self.store.get_agent(target_id))
+
     def test_delete_rejects_non_owner_and_active_task_seat(self):
         target_id = "seat-" + uuid.uuid4().hex[:12]
         self.store.create_agent(target_id, "Worker", "v5_" + uuid.uuid4().hex,

@@ -11,6 +11,7 @@ import SwiftUI
 public protocol SupervisorDataProvider: Sendable {
     func loadSnapshot() async throws -> SupervisorSnapshot
     func renameSeatID(oldID: String, newID: String) async throws -> SupervisorSeatRenameResult
+    func deleteSeat(agentID: String) async throws
     func loadTaskEvents(taskID: String) async throws -> [SupervisorTaskEvent]
     func loadTaskDetail(taskID: String) async throws -> SupervisorDecisionTask?
     func decideTask(
@@ -52,6 +53,10 @@ public extension SupervisorDataProvider {
     func renameSeatID(oldID: String, newID: String) async throws -> SupervisorSeatRenameResult {
         throw NSError(domain: "Supervisor", code: -1,
                       userInfo: [NSLocalizedDescriptionKey: "当前数据源不支持修改席位 ID"])
+    }
+    func deleteSeat(agentID: String) async throws {
+        throw NSError(domain: "Supervisor", code: -18,
+                      userInfo: [NSLocalizedDescriptionKey: "当前数据源不支持删除席位"])
     }
     func loadTaskEvents(taskID: String) async throws -> [SupervisorTaskEvent] { [] }
     func loadTaskDetail(taskID: String) async throws -> SupervisorDecisionTask? { nil }
@@ -2056,6 +2061,22 @@ public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecke
             newID: returnedNewID,
             aliasExpiresAt: aliasExpiresAt
         )
+    }
+
+    public func deleteSeat(agentID: String) async throws {
+        let trimmedID = agentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty else {
+            throw NSError(domain: "Supervisor", code: -19,
+                          userInfo: [NSLocalizedDescriptionKey: "席位 ID 不能为空"])
+        }
+        let result = try await client.callTool(
+            name: "delete_seat",
+            arguments: ["agent_id": trimmedID, "confirm_agent_id": trimmedID]
+        )
+        guard (result["deleted"] as? Bool) == true else {
+            throw NSError(domain: "Supervisor", code: -20,
+                          userInfo: [NSLocalizedDescriptionKey: "delete_seat 成功响应缺少 deleted=true"])
+        }
     }
 
     public func loadTaskDetail(taskID: String) async throws -> SupervisorDecisionTask? {

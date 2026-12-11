@@ -352,6 +352,31 @@ class PlatformSupervisorProvider(
             SupervisorSeatIdRenameResult(returnedOldId, returnedNewId, aliasExpiresAt)
         }
 
+    override suspend fun deleteSeat(seatId: String): Boolean =
+        withContext(Dispatchers.IO) {
+            val targetId = seatId.trim()
+            require(targetId.isNotEmpty()) { "席位 ID 不能为空" }
+            val result = transport.callTool(
+                "delete_seat",
+                JSONObject()
+                    .put("agent_id", targetId)
+                    .put("confirm_agent_id", targetId),
+            )
+            if (result.has("ok") && !result.isNull("ok") && !result.optBoolean("ok", true)) {
+                throw IllegalStateException(
+                    firstString(result, listOf("error", "message", "detail"))
+                        .ifBlank { "平台拒绝删除席位" },
+                )
+            }
+            if (!result.optBoolean("deleted", false)) {
+                throw IllegalStateException(
+                    firstString(result, listOf("error", "message", "detail"))
+                        .ifBlank { "平台未返回删除席位成功结果" },
+                )
+            }
+            true
+        }
+
     private fun eventLabel(kind: String, text: String): String {
         val base = when (kind) {
             "created" -> "任务创建"

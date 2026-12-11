@@ -12,8 +12,8 @@
 //   与设置页「平台令牌」同一接口：填新 Agent ID 会自动新建席位并
 //   签发，令牌只显示一次）；席位改名接既有 rename_seat_id（经
 //   PlatformSupervisorProvider.renameSeatID，与监督席位详情同一
-//   接口）；平台当前未提供删除席位接口，删除入口如实标注待接入，
-//   不假装删除。
+//   接口）；席位删除接 delete_seat（机主专用，二次确认后软删除
+//   并撤销令牌，历史保留）。
 
 import SwiftUI
 import UIKit
@@ -171,10 +171,11 @@ public struct SeatManagementView: View {
     @State private var showCreateSeat = false
     @State private var renameTarget: SupervisorSeat?
     @State private var deleteTarget: SupervisorSeat?
+    @State private var isDeletingSeat = false
 
-    /// 删除席位服务端接口缺失的诚实标注文案。
-    public static let deleteMissingNotice =
-        "服务端接口待接入：当前平台未提供删除席位接口，席位没有被删除。需要停用席位时，可先在席位池里停用该成员（set_pool_member_enabled），或联系机主处理。"
+    /// 删除席位二次确认文案（机主专用 delete_seat）。
+    public static let deleteConfirmNotice =
+        "机主删除席位：软删除并撤销该席位令牌，任务和消息历史保留。最后一个 owner 或仍有未结任务的席位会被服务端拒绝。"
     public static let createSeatNotice =
         "填一个新的 Agent ID 会自动新建席位并签发令牌（平台 issue_agent_token，需要 owner 权限）；令牌只显示一次，请立即复制给该席位。"
 
@@ -278,11 +279,45 @@ public struct SeatManagementView: View {
         }
         .alert("删除席位", isPresented: Binding(
             get: { deleteTarget != nil },
-            set: { if !$0 { deleteTarget = nil } }
+            set: { if !$0 && !isDeletingSeat { deleteTarget = nil } }
         )) {
-            Button("我知道了", role: .cancel) { deleteTarget = nil }
+            Button("取消", role: .cancel) { deleteTarget = nil }
+                .disabled(isDeletingSeat)
+            Button(isDeletingSeat ? "删除中…" : "确认删除", role: .destructive) {
+                if let seat = deleteTarget {
+                    Task { await deleteSeat(seat) }
+                }
+            }
+            .disabled(isDeletingSeat)
+            .accessibilityIdentifier("seatManagement.deleteConfirm")
         } message: {
-            Text(Self.deleteMissingNotice)
+            Text(deleteTarget.map {
+                "确认删除席位「\($0.name.isEmpty ? $0.id : $0.name)」（ID：\($0.id)）？\n\(Self.deleteConfirmNotice)"
+            } ?? Self.deleteConfirmNotice)
+        }
+    }
+
+    private func deleteSeat(_ seat: SupervisorSeat) async {
+        guard let client = appState.makeChannelMcpClient() else {
+            feedbackText = "未配置平台连接，无法删除席位。先在「设置 → 平台连接」里连接平台。"
+            feedbackIsError = true
+            deleteTarget = nil
+            return
+        }
+        isDeletingSeat = true
+        defer { isDeletingSeat = false }
+        let provider = PlatformSupervisorProvider(
+            client: client, channelID: appState.settings.channelID)
+        do {
+            try await provider.deleteSeat(agentID: seat.id)
+            feedbackText = "席位已删除：\(seat.id)（令牌已撤销，历史保留）"
+            feedbackIsError = false
+            deleteTarget = nil
+            await loadSeats()
+        } catch {
+            feedbackText = "删除席位失败：\((error as? McpError)?.message ?? error.localizedDescription)"
+            feedbackIsError = true
+            deleteTarget = nil
         }
     }
 
