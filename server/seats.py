@@ -94,6 +94,36 @@ class SeatRegistry:
                 seat["connection"] = None
                 seat["writer"] = None
 
+    def retire_agent_id(self, agent_id):
+        """Close a live App seat connection after its canonical id changes."""
+        with self._lock:
+            seat = self._seats.pop(agent_id, None)
+        if seat is None:
+            return False
+        connection = seat.get("connection")
+        if connection is not None:
+            try:
+                connection.shutdown(2, 1)
+            except OSError:
+                pass
+            try:
+                connection.close()
+            except OSError:
+                pass
+        return True
+
+    def rename_agent_id(self, old_id, new_id):
+        """Reject a live target connection and migrate while registrations are fenced."""
+        with self._lock:
+            target = self._seats.get(new_id)
+            if target is not None and target.get("connection") is not None:
+                raise SeatError(
+                    f"目标席位 ID {new_id} 已有活跃的 App 连接；请先断开后再迁移",
+                    409, "seat_rename_conflict")
+            result = self.store.rename_seat_id(old_id, new_id)
+            self.retire_agent_id(old_id)
+            return result
+
     def touch(self, agent_id, connection):
         with self._lock:
             seat = self._seats.get(agent_id)

@@ -132,6 +132,10 @@ interface SupervisorDataProvider {
         throw UnsupportedOperationException("当前数据源不支持催办")
     }
 
+    suspend fun renameSeatId(oldId: String, newId: String): SupervisorSeatIdRenameResult {
+        throw UnsupportedOperationException("当前数据源不支持席位 ID 迁移")
+    }
+
     /** 会话直播快照（轮询刷新，非推送）；默认不支持，界面如实展示错误。 */
     suspend fun loadSessionLive(agentId: String, afterSeq: Long? = null): SessionLiveSnapshot {
         throw UnsupportedOperationException("当前数据源不支持会话直播")
@@ -258,6 +262,10 @@ fun SupervisorRoot(
                 onOpenTask = onOpenTask,
                 onDecisionApplied = { refresh() },
                 onRefresh = { refresh() },
+                onSeatIdRenamed = { newId ->
+                    selectedId = newId
+                    refresh()
+                },
             )
         }
         else -> {
@@ -932,6 +940,7 @@ fun SupervisorSeatDetailScreen(
     onOpenTask: (String) -> Unit,
     onDecisionApplied: () -> Unit = {},
     onRefresh: () -> Unit = {},
+    onSeatIdRenamed: (String) -> Unit = {},
 ) {
     var events by remember(seat.id) { mutableStateOf<List<SupervisorTaskEvent>?>(null) }
     var detailTask by remember(seat.id) { mutableStateOf<SupervisorCurrentTask?>(null) }
@@ -950,6 +959,12 @@ fun SupervisorSeatDetailScreen(
     var loadingCandidates by remember(seat.id) { mutableStateOf(false) }
     var candidatesError by remember(seat.id) { mutableStateOf<String?>(null) }
     var selectedReassignAgentId by remember(seat.id) { mutableStateOf<String?>(null) }
+    var showRenameInputDialog by remember(seat.id) { mutableStateOf(false) }
+    var showRenameConfirmDialog by remember(seat.id) { mutableStateOf(false) }
+    var newSeatIdInput by remember(seat.id) { mutableStateOf("") }
+    var renamingSeatId by remember(seat.id) { mutableStateOf(false) }
+    var renameFeedback by remember(seat.id) { mutableStateOf<String?>(null) }
+    var renameResult by remember(seat.id) { mutableStateOf<SupervisorSeatIdRenameResult?>(null) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(seat.currentTask?.id, decidedState, detailReloadNonce) {
@@ -979,6 +994,115 @@ fun SupervisorSeatDetailScreen(
         effectiveTask?.let { SupervisorTaskActionMatrix.availableActions(it, now) }.orEmpty()
     }
 
+    if (showRenameInputDialog) {
+        AlertDialog(
+            onDismissRequest = { showRenameInputDialog = false },
+            title = { Text("修改席位 ID") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("输入新的席位 ID。下一步会再次确认正式迁移。", fontSize = 13.sp)
+                    OutlinedTextField(
+                        value = newSeatIdInput,
+                        onValueChange = { newSeatIdInput = it },
+                        label = { Text("新席位 ID") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        newSeatIdInput = newSeatIdInput.trim()
+                        showRenameInputDialog = false
+                        showRenameConfirmDialog = true
+                    },
+                    enabled = newSeatIdInput.trim().isNotEmpty() && newSeatIdInput.trim() != seat.id,
+                ) { Text("继续") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameInputDialog = false }) { Text("取消") }
+            },
+        )
+    }
+
+    if (showRenameConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!renamingSeatId) showRenameConfirmDialog = false },
+            title = { Text(if (renameResult == null) "确认正式迁移席位 ID？" else "席位 ID 迁移成功") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (renameResult == null) {
+                        Text(
+                            "即将正式迁移席位 ID：\n${seat.id} → $newSeatIdInput\n\n此操作会更新席位标识，并由服务端保留旧 ID 别名以兼容迁移。请确认这是预期变更。",
+                            fontSize = 13.sp,
+                        )
+                    } else {
+                        val completed = renameResult!!
+                        Text(
+                            "已完成正式迁移：\n${completed.oldId} → ${completed.newId}\n旧 ID 别名有效至：${completed.aliasExpiresAt}",
+                            fontSize = 13.sp,
+                            color = Color(0xFF1E8E3E),
+                        )
+                    }
+                    if (renamingSeatId) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                            CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                        }
+                    }
+                    renameFeedback?.takeIf { renameResult == null }?.let {
+                        Text(it, fontSize = 12.sp, color = Color(0xFFD93025))
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val completed = renameResult
+                        if (completed != null) {
+                            showRenameConfirmDialog = false
+                            onSeatIdRenamed(completed.newId)
+                        } else if (!renamingSeatId) {
+                            renamingSeatId = true
+                            renameFeedback = null
+                            scope.launch {
+                                try {
+                                    val result = provider.renameSeatId(seat.id, newSeatIdInput.trim())
+                                    renameResult = result
+                                    renameFeedback = "席位 ID 已成功迁移。"
+                                } catch (e: Exception) {
+                                    renameFeedback = e.message ?: "席位 ID 迁移失败"
+                                } finally {
+                                    renamingSeatId = false
+                                }
+                            }
+                        }
+                    },
+                    enabled = !renamingSeatId,
+                    colors = if (renameResult == null) {
+                        ButtonDefaults.buttonColors(containerColor = Color(0xFFD93025))
+                    } else {
+                        ButtonDefaults.buttonColors()
+                    },
+                ) {
+                    Text(
+                        when {
+                            renamingSeatId -> "迁移中…"
+                            renameResult != null -> "完成并刷新"
+                            else -> "确认正式迁移"
+                        },
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showRenameConfirmDialog = false },
+                    enabled = !renamingSeatId,
+                ) { Text(if (renameResult == null) "返回" else "稍后") }
+            },
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -990,6 +1114,28 @@ fun SupervisorSeatDetailScreen(
             OutlinedButton(onClick = onBack) { Text("‹ 返回") }
             Spacer(Modifier.width(10.dp))
             Text(seat.name, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                DataRow("席位 ID", seat.id)
+                OutlinedButton(
+                    onClick = {
+                        newSeatIdInput = ""
+                        renameFeedback = null
+                        renameResult = null
+                        showRenameInputDialog = true
+                    },
+                    enabled = !renamingSeatId,
+                ) { Text("修改席位 ID") }
+                renameFeedback?.let { message ->
+                    Text(
+                        message,
+                        fontSize = 12.sp,
+                        color = if (renameResult != null) Color(0xFF1E8E3E) else Color(0xFFD93025),
+                    )
+                }
+            }
         }
 
         SupervisorSeatCard(seat = seat, now = now)

@@ -506,4 +506,68 @@ final class SupervisorProviderTests: XCTestCase {
         XCTAssertEqual(group.agents[0].id, "agy")
         XCTAssertEqual(group.agents[0].name, "agy")
     }
+
+    func testRenameSeatIDCallsToolWithArgumentsAndMapsSuccessResult() async throws {
+        let recorder = CallRecorder()
+        let client = makeMockClient(recorder: recorder) { call in
+            XCTAssertEqual(call.method, "tools/call")
+            XCTAssertEqual(call.toolName, "rename_seat_id")
+            XCTAssertEqual(call.arguments["old_id"] as? String, "seat-old")
+            XCTAssertEqual(call.arguments["new_id"] as? String, "seat-new")
+            XCTAssertEqual(call.arguments.count, 2)
+            return try self.toolSuccessEnvelope([
+                "old_id": "seat-old",
+                "new_id": "seat-new",
+                "alias_expires_at": "2026-12-18T11:00:00Z",
+            ])
+        }
+        let provider = PlatformSupervisorProvider(client: client, channelID: "ch-team")
+
+        let result = try await provider.renameSeatID(oldID: "seat-old", newID: "seat-new")
+
+        XCTAssertEqual(result, SupervisorSeatRenameResult(
+            oldID: "seat-old", newID: "seat-new", aliasExpiresAt: "2026-12-18T11:00:00Z"))
+        XCTAssertEqual(recorder.calls.count, 1)
+        XCTAssertEqual(recorder.calls[0].toolName, "rename_seat_id")
+        XCTAssertEqual(recorder.calls[0].arguments["old_id"] as? String, "seat-old")
+        XCTAssertEqual(recorder.calls[0].arguments["new_id"] as? String, "seat-new")
+    }
+
+    func testRenameSeatIDPropagatesServerRejectionWithoutFabricatingSuccess() async throws {
+        let recorder = CallRecorder()
+        let client = makeMockClient(recorder: recorder) { call in
+            XCTAssertEqual(call.toolName, "rename_seat_id")
+            return try self.toolErrorEnvelope("不能迁移：存在进行中任务")
+        }
+        let provider = PlatformSupervisorProvider(client: client, channelID: "ch-team")
+
+        do {
+            _ = try await provider.renameSeatID(oldID: "seat-old", newID: "seat-new")
+            XCTFail("Server rejection must be thrown, not reported as a rename success")
+        } catch let error as McpError {
+            XCTAssertEqual(error, .serverError("不能迁移：存在进行中任务"))
+        }
+        XCTAssertEqual(recorder.calls.count, 1)
+        XCTAssertEqual(recorder.calls[0].toolName, "rename_seat_id")
+    }
+
+    func testRenameSeatIDRejectsBlankOrUnchangedIDsBeforeCallingMcp() async throws {
+        let recorder = CallRecorder()
+        let client = makeMockClient(recorder: recorder) { _ in
+            XCTFail("Invalid rename input must not reach MCP")
+            return try self.toolSuccessEnvelope([:])
+        }
+        let provider = PlatformSupervisorProvider(client: client, channelID: "ch-team")
+
+        for (oldID, newID) in [("seat-old", "  \n"), ("same-seat", "same-seat")] {
+            do {
+                _ = try await provider.renameSeatID(oldID: oldID, newID: newID)
+                XCTFail("Blank or unchanged IDs must be rejected")
+            } catch let error as NSError {
+                XCTAssertEqual(error.domain, "Supervisor")
+                XCTAssertEqual(error.code, -17)
+            }
+        }
+        XCTAssertTrue(recorder.calls.isEmpty)
+    }
 }

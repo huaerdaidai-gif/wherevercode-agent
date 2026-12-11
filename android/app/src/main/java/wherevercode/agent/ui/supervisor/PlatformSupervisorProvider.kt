@@ -321,6 +321,37 @@ class PlatformSupervisorProvider(
         }
     }
 
+    override suspend fun renameSeatId(oldId: String, newId: String): SupervisorSeatIdRenameResult =
+        withContext(Dispatchers.IO) {
+            val sourceId = oldId.trim()
+            val targetId = newId.trim()
+            require(sourceId.isNotEmpty()) { "旧席位 ID 不能为空" }
+            require(targetId.isNotEmpty()) { "新席位 ID 不能为空" }
+            require(sourceId != targetId) { "新旧席位 ID 不能相同" }
+
+            val result = transport.callTool(
+                "rename_seat_id",
+                JSONObject().put("old_id", sourceId).put("new_id", targetId),
+            )
+            if (result.has("ok") && !result.isNull("ok") && !result.optBoolean("ok", true)) {
+                throw IllegalStateException(
+                    firstString(result, listOf("error", "message", "detail"))
+                        .ifBlank { "平台拒绝席位 ID 迁移" },
+                )
+            }
+
+            val returnedOldId = firstString(result, listOf("old_id"))
+            val returnedNewId = firstString(result, listOf("new_id"))
+            val aliasExpiresAt = firstString(result, listOf("alias_expires_at"))
+            if (returnedOldId.isBlank() || returnedNewId.isBlank() || aliasExpiresAt.isBlank()) {
+                throw IllegalStateException(
+                    firstString(result, listOf("error", "message", "detail"))
+                        .ifBlank { "平台未返回完整的席位 ID 迁移结果" },
+                )
+            }
+            SupervisorSeatIdRenameResult(returnedOldId, returnedNewId, aliasExpiresAt)
+        }
+
     private fun eventLabel(kind: String, text: String): String {
         val base = when (kind) {
             "created" -> "任务创建"

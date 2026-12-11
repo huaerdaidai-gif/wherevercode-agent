@@ -110,6 +110,57 @@ class PlatformSupervisorProviderTest {
         return PlatformSupervisorProvider(transport, preferredChannelId) to http
     }
 
+    @Test
+    fun `rename seat id calls owner tool with expected arguments and returns migration result`() = runTest {
+        val (provider, http) = makeProvider { call ->
+            assertEquals("rename_seat_id", call.toolName)
+            toolSuccessEnvelope(
+                JSONObject(
+                    """{"old_id":"seat-old","new_id":"seat-new","alias_expires_at":"2027-01-10T00:00:00Z"}""",
+                ),
+            )
+        }
+
+        val result = provider.renameSeatId("seat-old", "seat-new")
+
+        assertEquals("seat-old", http.calls.single().arguments.getString("old_id"))
+        assertEquals("seat-new", http.calls.single().arguments.getString("new_id"))
+        assertEquals("seat-old", result.oldId)
+        assertEquals("seat-new", result.newId)
+        assertEquals("2027-01-10T00:00:00Z", result.aliasExpiresAt)
+    }
+
+    @Test
+    fun `rename seat id propagates provider rejection without reporting success`() = runTest {
+        val (provider, http) = makeProvider { call ->
+            assertEquals("rename_seat_id", call.toolName)
+            toolSuccessEnvelope(JSONObject("""{"ok":false,"error":"席位有进行中任务，暂不能迁移"}"""))
+        }
+
+        try {
+            provider.renameSeatId("seat-old", "seat-new")
+            fail("Expected server rejection to be surfaced")
+        } catch (e: IllegalStateException) {
+            assertEquals("席位有进行中任务，暂不能迁移", e.message)
+        }
+        assertEquals(1, http.calls.size)
+    }
+
+    @Test
+    fun `rename seat id propagates MCP tool errors`() = runTest {
+        val (provider, _) = makeProvider { call ->
+            assertEquals("rename_seat_id", call.toolName)
+            toolErrorEnvelope("仅 owner 可以迁移席位 ID")
+        }
+
+        try {
+            provider.renameSeatId("seat-old", "seat-new")
+            fail("Expected MCP tool error to be surfaced")
+        } catch (e: IOException) {
+            assertTrue(e.message.orEmpty().contains("仅 owner 可以迁移席位 ID"))
+        }
+    }
+
     // 1. mock MCP client：工具名 supervision_card、空参数调用、返回快照到模型的映射
     @Test
     fun `loadSnapshot calls supervision_card with empty arguments and maps snapshot`() = runTest {

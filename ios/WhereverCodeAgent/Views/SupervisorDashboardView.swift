@@ -10,6 +10,7 @@ import SwiftUI
 
 public protocol SupervisorDataProvider: Sendable {
     func loadSnapshot() async throws -> SupervisorSnapshot
+    func renameSeatID(oldID: String, newID: String) async throws -> SupervisorSeatRenameResult
     func loadTaskEvents(taskID: String) async throws -> [SupervisorTaskEvent]
     func loadTaskDetail(taskID: String) async throws -> SupervisorDecisionTask?
     func decideTask(
@@ -35,7 +36,23 @@ public protocol SupervisorDataProvider: Sendable {
     ) async throws -> SessionLiveInputResult
 }
 
+public struct SupervisorSeatRenameResult: Equatable, Sendable {
+    public let oldID: String
+    public let newID: String
+    public let aliasExpiresAt: String
+
+    public init(oldID: String, newID: String, aliasExpiresAt: String) {
+        self.oldID = oldID
+        self.newID = newID
+        self.aliasExpiresAt = aliasExpiresAt
+    }
+}
+
 public extension SupervisorDataProvider {
+    func renameSeatID(oldID: String, newID: String) async throws -> SupervisorSeatRenameResult {
+        throw NSError(domain: "Supervisor", code: -1,
+                      userInfo: [NSLocalizedDescriptionKey: "当前数据源不支持修改席位 ID"])
+    }
     func loadTaskEvents(taskID: String) async throws -> [SupervisorTaskEvent] { [] }
     func loadTaskDetail(taskID: String) async throws -> SupervisorDecisionTask? { nil }
     func decideTask(
@@ -212,6 +229,12 @@ public final class SupervisorDashboardViewModel: ObservableObject {
 
     public func loadTaskEvents(taskID: String) async throws -> [SupervisorTaskEvent] {
         try await provider.loadTaskEvents(taskID: taskID)
+    }
+
+    public func renameSeatID(oldID: String, newID: String) async throws -> SupervisorSeatRenameResult {
+        let result = try await provider.renameSeatID(oldID: oldID, newID: newID)
+        await refresh()
+        return result
     }
 
     public func loadTaskDetail(taskID: String) async throws -> SupervisorDecisionTask? {
@@ -1005,6 +1028,16 @@ public struct SupervisorSeatDetailView: View {
     @State private var loadingCandidates = false
     @State private var candidatesError: String?
     @State private var selectedReassignAgentID = ""
+    @State private var renameInput = ""
+    @State private var pendingRenameID: String?
+    @State private var showRenameInput = false
+    @State private var showRenameConfirmation = false
+    @State private var isRenaming = false
+    @State private var renameFeedback: String?
+    @State private var renameFeedbackIsError = false
+    @State private var renamedSeatID: String?
+
+    private var displayedSeatID: String { renamedSeatID ?? seat.id }
 
     private var effectiveTask: SupervisorCurrentTask? {
         detailTask ?? seat.currentTask
@@ -1033,6 +1066,23 @@ public struct SupervisorSeatDetailView: View {
             Section {
                 SupervisorSeatCardView(seat: seat)
                     .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+            }
+
+            Section("席位 ID") {
+                dataRow("当前 ID", displayedSeatID)
+                Button {
+                    renameInput = displayedSeatID
+                    renameFeedback = nil
+                    showRenameInput = true
+                } label: {
+                    Label(isRenaming ? "迁移中…" : "修改席位 ID", systemImage: "arrow.left.arrow.right")
+                }
+                .disabled(isRenaming)
+                if let renameFeedback {
+                    Text(renameFeedback)
+                        .font(.caption)
+                        .foregroundStyle(renameFeedbackIsError ? Color.red : Color.green)
+                }
             }
 
             Section("运行数据") {
@@ -1217,6 +1267,53 @@ public struct SupervisorSeatDetailView: View {
         .task {
             await reloadTaskDetail()
         }
+        .sheet(isPresented: $showRenameInput, onDismiss: {
+            if pendingRenameID != nil { showRenameConfirmation = true }
+        }) {
+            NavigationStack {
+                Form {
+                    Section("新席位 ID") {
+                        TextField("输入新 ID", text: $renameInput)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    Section {
+                        Text("继续后还会要求你确认一次；确认后将正式迁移席位 ID。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .navigationTitle("修改席位 ID")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") {
+                            pendingRenameID = nil
+                            showRenameInput = false
+                        }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("继续") {
+                            let newID = renameInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !newID.isEmpty, newID != displayedSeatID else { return }
+                            pendingRenameID = newID
+                            showRenameInput = false
+                        }
+                        .disabled(renameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            || renameInput.trimmingCharacters(in: .whitespacesAndNewlines) == displayedSeatID)
+                    }
+                }
+            }
+        }
+        .alert("确认正式迁移席位 ID？", isPresented: $showRenameConfirmation) {
+            Button("确认迁移", role: .destructive) {
+                guard let newID = pendingRenameID else { return }
+                Task { await renameSeatID(to: newID) }
+            }
+            Button("返回", role: .cancel) { pendingRenameID = nil }
+        } message: {
+            Text("旧 ID → 新 ID：\n\(displayedSeatID) → \(pendingRenameID ?? "")\n\n确认后将正式迁移席位 ID；正在执行的任务若被服务端拒绝，会显示实际错误。")
+        }
         .sheet(item: $activeActionSheet) { action in
             actionDialogSheet(for: action)
         }
@@ -1383,6 +1480,29 @@ public struct SupervisorSeatDetailView: View {
             nudgeState = .sent
         } catch {
             nudgeState = .failed((error as? McpError)?.message ?? error.localizedDescription)
+        }
+    }
+
+    private func renameSeatID(to newID: String) async {
+        let oldID = displayedSeatID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetID = newID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !oldID.isEmpty, !targetID.isEmpty, oldID != targetID else {
+            pendingRenameID = nil
+            return
+        }
+        isRenaming = true
+        defer {
+            isRenaming = false
+            pendingRenameID = nil
+        }
+        do {
+            let result = try await viewModel.renameSeatID(oldID: oldID, newID: targetID)
+            renamedSeatID = result.newID
+            renameFeedback = "席位 ID 已正式迁移：\(result.oldID) → \(result.newID)（旧 ID 别名有效至 \(result.aliasExpiresAt)）。"
+            renameFeedbackIsError = false
+        } catch {
+            renameFeedback = (error as? McpError)?.message ?? error.localizedDescription
+            renameFeedbackIsError = true
         }
     }
 }
@@ -1911,6 +2031,30 @@ public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecke
             deviceGroups: deviceGroups,
             sourceMode: sourceMode,
             pendingDecisions: pendingDecisions
+        )
+    }
+
+    public func renameSeatID(oldID: String, newID: String) async throws -> SupervisorSeatRenameResult {
+        let trimmedOldID = oldID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedNewID = newID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedOldID.isEmpty, !trimmedNewID.isEmpty, trimmedOldID != trimmedNewID else {
+            throw NSError(domain: "Supervisor", code: -17,
+                          userInfo: [NSLocalizedDescriptionKey: "席位 ID 不能为空，且新旧 ID 必须不同"])
+        }
+        let result = try await client.callTool(
+            name: "rename_seat_id",
+            arguments: ["old_id": trimmedOldID, "new_id": trimmedNewID]
+        )
+        guard let returnedOldID = result["old_id"] as? String,
+              let returnedNewID = result["new_id"] as? String,
+              let aliasExpiresAt = result["alias_expires_at"] as? String else {
+            throw NSError(domain: "Supervisor", code: -16,
+                          userInfo: [NSLocalizedDescriptionKey: "rename_seat_id 成功响应缺少 old_id、new_id 或 alias_expires_at"])
+        }
+        return SupervisorSeatRenameResult(
+            oldID: returnedOldID,
+            newID: returnedNewID,
+            aliasExpiresAt: aliasExpiresAt
         )
     }
 

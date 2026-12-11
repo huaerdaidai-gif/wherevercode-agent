@@ -257,6 +257,7 @@ _REF_RE = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
 _SHA_RE = re.compile(r"^[0-9a-f]{7,64}$")
 _SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 _URL_RE = re.compile(r"^https?://\S{1,2000}$")
+SEAT_ID_ALIAS_TTL_SECONDS = 30 * 24 * 60 * 60
 
 _log = logging.getLogger("v5-platform")
 
@@ -325,6 +326,9 @@ _ERROR_CONTRACT = {
     "message_not_found": (False, "Call get_channel_messages to verify the message_id."),
     "memory_not_found": (False, "Call memory_list to verify the memory id."),
     "agent_not_found": (False, "Call list_agents or check the agent id."),
+    "seat_id_reserved": (False, "Wait until the old-id alias expires before reusing this id."),
+    "seat_has_active_tasks": (False, "Complete or reassign the in-progress tasks before changing this seat id."),
+    "seat_rename_conflict": (False, "Choose an id that is not already in use and retry."),
     "member_not_found": (False, "Call list_channel_members to verify the member id."),
     "instance_not_found": (False, "Call agent_channel_seat_register to register the instance first."),
     "instance_not_registered": (False, "Call agent_channel_seat_register to register the instance first."),
@@ -512,6 +516,11 @@ CREATE TABLE IF NOT EXISTS agents (
   roles TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1,
   tool_profile TEXT NOT NULL DEFAULT '',
   created_at REAL NOT NULL, last_seen REAL);
+CREATE TABLE IF NOT EXISTS seat_id_aliases (
+  old_id TEXT PRIMARY KEY, new_id TEXT NOT NULL,
+  created_at REAL NOT NULL, expires_at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_seat_id_aliases_expiry
+  ON seat_id_aliases(expires_at);
 CREATE TABLE IF NOT EXISTS agent_tokens (
   token_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, name TEXT NOT NULL,
   token_hash TEXT NOT NULL UNIQUE, token_hint TEXT NOT NULL,
@@ -696,6 +705,63 @@ CREATE INDEX IF NOT EXISTS idx_memory_author ON memory_entries(author_id, scope_
 
 def _hash_token(token):
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+_SEAT_REFERENCE_COLUMNS = {
+    "agent_id", "source_agent_id", "target_agent_id", "seat_id",
+    "actor_id", "created_by", "granted_by", "updated_by", "claimed_by_id",
+    "assignee_id", "reviewer_id", "reserved_for_id", "author_id",
+    "reporter_id", "agent_name", "assignee_name", "reviewer_name",
+    "claimed_by_name", "author_name", "who", "actor", "new_id",
+    "new_agent_id",
+}
+_SEAT_ID_ARGUMENT_KEYS = {
+    "agent", "agent_id", "agent_ids", "seat_id", "assignee", "assignee_id",
+    "reviewer", "reviewer_id", "claimed_by_id", "reserved_for_id",
+    "actor_id", "created_by", "granted_by", "updated_by", "author_id",
+    "reporter_id", "source_agent_id", "target_agent_id", "mentions",
+}
+
+
+def _rewrite_seat_json(value, old_id, new_id, field=None):
+    """Rewrite only structured identity fields, never free-form text."""
+    if isinstance(value, dict):
+        return {key: _rewrite_seat_json(item, old_id, new_id, key)
+                for key, item in value.items()}
+    if isinstance(value, list):
+        if field in ("mentions", "agent_ids", "allowlist"):
+            return [new_id if item == old_id else item for item in value]
+        return [_rewrite_seat_json(item, old_id, new_id, field) for item in value]
+    if isinstance(value, str) and field in _SEAT_ID_ARGUMENT_KEYS and value == old_id:
+        return new_id
+    return value
+
+
+def _resolve_seat_id_args(store, arguments):
+    """Canonicalize explicit seat-id arguments, excluding old_id/new_id."""
+    def visit(value, field=None):
+        if isinstance(value, dict):
+            return {key: visit(item, key) for key, item in value.items()}
+        if isinstance(value, list):
+            if field in ("mentions", "agent_ids", "allowlist"):
+                return [store.resolve_seat_id(item) if isinstance(item, str) else item
+                        for item in value]
+            return [visit(item, field) for item in value]
+        if isinstance(value, str) and field in _SEAT_ID_ARGUMENT_KEYS:
+            return store.resolve_seat_id(value)
+        return value
+    return visit(arguments)
+
+
+def _replace_id_token(value, old_id, new_id):
+    if not isinstance(value, str):
+        return value
+    value = value.replace(f":{old_id}:", f":{new_id}:")
+    if value.endswith(f":{old_id}"):
+        value = value[:-len(old_id)] + new_id
+    if value.startswith(f"{old_id}:"):
+        value = new_id + value[len(old_id):]
+    return value
 
 
 class _LockedCursor:
@@ -1376,6 +1442,13 @@ class Store:
         roles = sorted({r for r in roles if r in ROLES})
         with self._lock:
             created_at = _now()
+            alias = self._conn.execute(
+                "SELECT 1 FROM seat_id_aliases WHERE old_id=? AND expires_at>?",
+                (agent_id, created_at)).fetchone()
+            if alias is not None:
+                raise V5Error(
+                    f"agent id {agent_id} 在旧 ID 别名保留期内不可重新占用",
+                    409, "seat_id_reserved")
             try:
                 self._conn.execute(
                     "INSERT INTO agents (id, name, token_hash, scopes, roles, created_at)"
@@ -1396,10 +1469,252 @@ class Store:
         return self.get_agent(agent_id)
 
     def get_agent(self, agent_id):
+        agent_id = self.resolve_seat_id(agent_id)
         row = self._conn.execute(
             "SELECT id, name, scopes, roles, enabled, tool_profile,"
             " created_at, last_seen FROM agents WHERE id=?", (agent_id,)).fetchone()
         return dict(row) if row else None
+
+    def resolve_seat_id(self, agent_id, now=None):
+        """Resolve a live old-id alias; a directly registered id always wins."""
+        if not isinstance(agent_id, str) or not agent_id:
+            return agent_id
+        stamp = _now() if now is None else float(now)
+        direct = self._conn.execute(
+            "SELECT 1 FROM agents WHERE id=?", (agent_id,)).fetchone()
+        if direct is not None:
+            return agent_id
+        row = self._conn.execute(
+            "SELECT new_id FROM seat_id_aliases WHERE old_id=? AND expires_at>?",
+            (agent_id, stamp)).fetchone()
+        return row["new_id"] if row is not None else agent_id
+
+    def _rewrite_identity_database(self, schema, old_id, new_id):
+        """Move known identity columns and structured identity payload fields."""
+        tables = [row[0] for row in self._conn.execute(
+            f'SELECT name FROM "{schema}".sqlite_master'
+            " WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall()]
+        changed = 0
+        for table in tables:
+            pragma = self._conn.execute(
+                f'PRAGMA "{schema}".table_info("{table}")').fetchall()
+            columns = [row[1] for row in pragma]
+            for column in columns:
+                is_agent_pk = table == "agents" and column in ("id", "agent_id")
+                if column not in _SEAT_REFERENCE_COLUMNS and not is_agent_pk:
+                    continue
+                cursor = self._conn.execute(
+                    f'UPDATE "{schema}"."{table}" SET "{column}"=?'
+                    f' WHERE "{column}"=?', (new_id, old_id))
+                changed += max(0, cursor.rowcount)
+
+        json_columns = {
+            "main": (("app_seat_events", "payload_json"),
+                     ("webhook_wake_dispatches", "payload_json"),
+                     ("device_turn_reports", "result_json"),
+                     ("messages", "mentions")),
+            "seat_rename_wake": (("events", "payload"),),
+        }.get(schema, ())
+        for table, column in json_columns:
+            if table not in tables or column not in [row[1] for row in self._conn.execute(
+                    f'PRAGMA "{schema}".table_info("{table}")').fetchall()]:
+                continue
+            rows = self._conn.execute(
+                f'SELECT rowid, "{column}" FROM "{schema}"."{table}"').fetchall()
+            for row in rows:
+                try:
+                    parsed = json.loads(row[1])
+                except (TypeError, json.JSONDecodeError):
+                    continue
+                rewritten = _rewrite_seat_json(parsed, old_id, new_id, column)
+                encoded = json.dumps(rewritten, ensure_ascii=False, sort_keys=True,
+                                     separators=(",", ":"))
+                if encoded != row[1]:
+                    self._conn.execute(
+                        f'UPDATE "{schema}"."{table}" SET "{column}"=? WHERE rowid=?',
+                        (encoded, row[0]))
+                    changed += 1
+
+        key_tables = (("events", "idempotency_key"),) if schema == "seat_rename_wake" else (
+            (("webhook_wake_dispatches", "idempotency_key"),)
+            if schema == "main" else ())
+        for table, column in key_tables:
+            if table not in tables:
+                continue
+            rows = self._conn.execute(
+                f'SELECT rowid, "{column}" FROM "{schema}"."{table}"').fetchall()
+            for row in rows:
+                value = _replace_id_token(row[1], old_id, new_id)
+                if value != row[1]:
+                    self._conn.execute(
+                        f'UPDATE "{schema}"."{table}" SET "{column}"=? WHERE rowid=?',
+                        (value, row[0]))
+                    changed += 1
+
+        if schema == "seat_rename_wake" and "meta" in tables:
+            old_key, new_key = "outbound:" + old_id, "outbound:" + new_id
+            if self._conn.execute(
+                    'SELECT 1 FROM "seat_rename_wake".meta WHERE k=?',
+                    (old_key,)).fetchone():
+                self._conn.execute(
+                    'UPDATE "seat_rename_wake".meta SET k=? WHERE k=?',
+                    (new_key, old_key))
+                changed += 1
+            profiles = self._conn.execute(
+                "SELECT k, v FROM \"seat_rename_wake\".meta WHERE k LIKE 'outbound:%'").fetchall()
+            for row in profiles:
+                try:
+                    parsed = json.loads(row["v"])
+                except (TypeError, json.JSONDecodeError):
+                    continue
+                rewritten = _rewrite_seat_json(parsed, old_id, new_id, "profile")
+                if rewritten != parsed:
+                    self._conn.execute(
+                        'UPDATE "seat_rename_wake".meta SET v=? WHERE k=?',
+                        (json.dumps(rewritten, ensure_ascii=False, sort_keys=True), row["k"]))
+                    changed += 1
+        return changed
+
+    def rename_seat_id(self, old_id, new_id, now=None):
+        """Atomically rename a seat across the platform and attached wake DB."""
+        if not isinstance(old_id, str) or not _ID_RE.fullmatch(old_id):
+            raise V5Error("old_id 格式无效", 400, "invalid_argument")
+        if not isinstance(new_id, str) or not _ID_RE.fullmatch(new_id):
+            raise V5Error("new_id 格式无效", 400, "invalid_argument")
+        if old_id == new_id:
+            raise V5Error("新旧席位 ID 必须不同", 400, "invalid_argument")
+
+        wake_engine = getattr(self.wake_outbox, "_engine", None)
+        wake_lock = getattr(wake_engine, "_lock", None)
+        if wake_lock is not None:
+            wake_lock.acquire()
+        self._lock.acquire()
+        attached = False
+        atomic = False
+        stamp = _now() if now is None else float(now)
+        expires_at = stamp + SEAT_ID_ALIAS_TTL_SECONDS
+        try:
+            if self._txn_depth:
+                raise V5Error("不能在已有事务中改席位 ID", 409, "write_failed")
+            if wake_engine is not None:
+                wake_path = os.path.realpath(wake_engine._path)
+                main_path = os.path.realpath(self.db_path)
+                if wake_path == main_path:
+                    raise V5Error("唤醒库路径与主库相同，改名已拒绝", 409,
+                                  "write_failed")
+                self._conn.execute(
+                    "ATTACH DATABASE ? AS seat_rename_wake", (wake_path,))
+                attached = True
+            self._begin_atomic()
+            atomic = True
+
+            old = self._conn.execute(
+                "SELECT id FROM agents WHERE id=?", (old_id,)).fetchone()
+            if old is None:
+                raise V5Error(f"席位 {old_id} 不存在", 404, "agent_not_found")
+            existing = self._conn.execute(
+                "SELECT 1 FROM agents WHERE id=?", (new_id,)).fetchone()
+            reserved = self._conn.execute(
+                "SELECT 1 FROM seat_id_aliases WHERE old_id=? AND expires_at>?",
+                (new_id, stamp)).fetchone()
+            if existing is not None:
+                raise V5Error(f"新 ID {new_id} 已被占用", 409,
+                              "seat_rename_conflict")
+            if reserved is not None:
+                raise V5Error(
+                    f"新 ID {new_id} 仍在旧 ID 别名保留期內，至别名到期后才能使用",
+                    409, "seat_id_reserved")
+            if attached:
+                wake_existing = self._conn.execute(
+                    'SELECT 1 FROM "seat_rename_wake".agents WHERE agent_id=?',
+                    (new_id,)).fetchone()
+                wake_reserved = self._conn.execute(
+                    'SELECT 1 FROM "seat_rename_wake".agent_id_aliases'
+                    ' WHERE old_agent_id=? AND expires_at>?', (new_id, stamp)).fetchone()
+                if wake_existing is not None:
+                    raise V5Error(f"唤醒库中的新 ID {new_id} 已存在", 409,
+                                  "seat_rename_conflict")
+                if wake_reserved is not None:
+                    raise V5Error(f"唤醒库仍保留旧 ID {new_id}", 409,
+                                  "seat_id_reserved")
+
+            task_columns = [row[1] for row in self._conn.execute(
+                'PRAGMA main.table_info("tasks")').fetchall()]
+            task_refs = [column for column in (
+                "assignee_id", "reviewer_id", "claimed_by_id", "reserved_for_id")
+                if column in task_columns]
+            active = None
+            if task_refs:
+                predicate = " OR ".join(f'"{column}"=?' for column in task_refs)
+                active = self._conn.execute(
+                    "SELECT task_id, state FROM tasks WHERE state NOT IN "
+                    "('queued','blocked','done','cancelled') AND (" + predicate + ") "
+                    "ORDER BY created_at LIMIT 1", tuple(old_id for _ in task_refs)
+                ).fetchone()
+            if active is not None:
+                raise V5Error(
+                    f"席位 {old_id} 仍关联进行中的任务 {active['task_id']} "
+                    f"（{active['state']}）；请完成或重新分派后再改 ID",
+                    409, "seat_has_active_tasks")
+
+            queued_count = 0
+            if task_refs:
+                predicate = " OR ".join(f'"{column}"=?' for column in task_refs)
+                queued_count = self._conn.execute(
+                    "SELECT COUNT(*) FROM tasks WHERE state IN ('queued','blocked') AND ("
+                    + predicate + ")", tuple(old_id for _ in task_refs)).fetchone()[0]
+
+            changed = self._rewrite_identity_database("main", old_id, new_id)
+            if attached:
+                changed += self._rewrite_identity_database(
+                    "seat_rename_wake", old_id, new_id)
+
+            self._conn.execute(
+                "DELETE FROM seat_id_aliases WHERE old_id=? AND expires_at<=?",
+                (new_id, stamp))
+            self._conn.execute(
+                "DELETE FROM seat_id_aliases WHERE old_id=?", (old_id,))
+            self._conn.execute(
+                "INSERT INTO seat_id_aliases(old_id,new_id,created_at,expires_at)"
+                " VALUES(?,?,?,?)", (old_id, new_id, stamp, expires_at))
+            if attached:
+                self._conn.execute(
+                    'DELETE FROM "seat_rename_wake".agent_id_aliases'
+                    ' WHERE old_agent_id=? AND expires_at<=?', (new_id, stamp))
+                self._conn.execute(
+                    'DELETE FROM "seat_rename_wake".agent_id_aliases'
+                    ' WHERE old_agent_id=?', (old_id,))
+                self._conn.execute(
+                    'INSERT INTO "seat_rename_wake".agent_id_aliases'
+                    '(old_agent_id,new_agent_id,created_at,expires_at) VALUES(?,?,?,?)',
+                    (old_id, new_id, stamp, expires_at))
+
+            self._end_atomic(ok=True)
+            atomic = False
+        except BaseException:
+            if atomic:
+                self._end_atomic(ok=False)
+                atomic = False
+            raise
+        finally:
+            if attached:
+                try:
+                    self._conn.execute("DETACH DATABASE seat_rename_wake")
+                except sqlite3.Error:
+                    pass
+            self._lock.release()
+            if wake_lock is not None:
+                wake_lock.release()
+
+        if old_id in self._rate:
+            self._rate[new_id] = self._rate.pop(old_id)
+        return {
+            "ok": True, "old_id": old_id, "new_id": new_id,
+            "alias_expires_at": time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                                               time.gmtime(expires_at)),
+            "alias_ttl_days": 30, "queued_tasks_migrated": queued_count,
+            "references_migrated": changed,
+        }
 
     def list_agents(self):
         rows = self._conn.execute(
@@ -1477,6 +1792,13 @@ class Store:
                     raise V5Error("Agent 不存在或已停用", 404)
                 if not _ID_RE.match(agent_id or ""):
                     raise V5Error("agent id 格式无效")
+                alias = self._conn.execute(
+                    "SELECT 1 FROM seat_id_aliases WHERE old_id=? AND expires_at>?",
+                    (agent_id, _now())).fetchone()
+                if alias is not None:
+                    raise V5Error(
+                        f"agent id {agent_id} 在旧 ID 别名保留期内不可重新占用",
+                        409, "seat_id_reserved")
                 display = display_name.strip() \
                     if isinstance(display_name, str) else ""
                 self._conn.execute(
@@ -12392,6 +12714,11 @@ OWNER_TOOL_DEFS = [
      "description": "（项目负责人专用）列出全部 Agent 名录（含 scopes、启用状态与聚合 presence）。",
      "inputSchema": _schema({
          "project_id": _string("只看某个项目（可选）", 120)})},
+    {"name": "rename_seat_id",
+     "description": "（仅项目负责人）将一个正式席位 ID 迁移为新 ID；原令牌继续有效，旧 ID 保留 30 天别名且期间不能被占用。存在进行中任务时拒绝改名，排队任务随迁。",
+     "inputSchema": _schema({
+         "old_id": _string("当前席位 ID", 120),
+         "new_id": _string("目标席位 ID", 120)}, ["old_id", "new_id"])},
     {"name": "decide_task",
      "description": "（项目负责人专用）对一个“等你决定”的任务做决定："
                     "done 表示确认完成，cancel 表示取消；对已通过审查"
@@ -12707,7 +13034,8 @@ COORDINATOR_TOOL_DEFS = [
 # Allowed keys are the union of the tool's declared schemas across the
 # agent / owner / coordinator tool sets.
 _STRICT_ARG_TOOLS = ("submit_result", "claim_task", "report_progress",
-                     "start_rework", "decide_task", "rebind_submission")
+                     "start_rework", "decide_task", "rebind_submission",
+                     "rename_seat_id")
 
 
 def _strict_arg_keys():
@@ -13364,6 +13692,7 @@ class MCPService:
                     f"（未知参数不会再被静默忽略）：该工具只接受这些参数："
                     f"{legal}{hint}", 400, "unknown_parameter")
         s = self.store
+        a = _resolve_seat_id_args(s, a)
         agent_id, agent_name = agent["id"], agent["name"]
         task_id = a.get("task_id")
         if name == "onboard":
@@ -14007,6 +14336,15 @@ class MCPService:
                  "enabled": bool(r["enabled"]),
                  "presence": presence.get(r["id"])}
                 for r in visible]}
+        if name == "rename_seat_id":
+            if "owner" not in agent.get("scopes", []):
+                raise PermissionError("仅项目负责人可修改席位 ID")
+            # Fence registrations while checking that the target id has no
+            # live App connection; the old connection retires after commit.
+            try:
+                return self.seats.rename_agent_id(a.get("old_id"), a.get("new_id"))
+            except SeatError as exc:
+                raise V5Error(exc.message, exc.http_status, exc.code) from exc
         if name == "decide_task":
             if "owner" in agent["scopes"]:
                 result = s.decide_task(task_id, a.get("action"),
