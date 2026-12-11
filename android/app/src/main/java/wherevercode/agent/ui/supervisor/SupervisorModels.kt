@@ -12,6 +12,12 @@ object SupervisorSpec {
     const val LEASE_EXPIRING_BEFORE_SECONDS = 600.0
 }
 
+data class SupervisorSeatIdRenameResult(
+    val oldId: String,
+    val newId: String,
+    val aliasExpiresAt: String,
+)
+
 data class SupervisorCurrentTask(
     val id: String,
     val title: String,
