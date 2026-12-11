@@ -428,6 +428,7 @@ class TeamChannelControllerTest {
         assertTrue(texts.contains("# 第二频道"))
     }
     // 271：多频道缓存——A→B→A 来回切消息/文件都命中各自缓存，
+    // (CI 复核触发：上一轮仅无关的 LanPlatformServerTest 时序用例失败。)
     // 无加载页、不串台；进出文件页不互清缓存。
     @Test
     fun `switching channels back and forth hits per channel cache without loading`() {
