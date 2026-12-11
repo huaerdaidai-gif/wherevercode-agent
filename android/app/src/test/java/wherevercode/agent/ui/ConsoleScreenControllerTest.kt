@@ -37,7 +37,11 @@ import wherevercode.agent.ui.EntryRegistry
 @RunWith(RobolectricTestRunner::class)
 class ConsoleScreenControllerTest {
 
-    private fun controller(hasPlatformToken: Boolean = false): ConsoleScreenController =
+    private fun controller(
+        hasPlatformToken: Boolean = false,
+        onOpenConnections: () -> Unit = {},
+        onOpenUsage: () -> Unit = {},
+    ): ConsoleScreenController =
         ConsoleScreenController(
             RuntimeEnvironment.getApplication(),
             onOpenTask = {},
@@ -46,6 +50,8 @@ class ConsoleScreenControllerTest {
             onOpenDevices = {},
             onOpenAgents = {},
             onRefresh = {},
+            onOpenConnections = onOpenConnections,
+            onOpenUsage = onOpenUsage,
             hasPlatformToken = { hasPlatformToken },
         )
 
@@ -192,6 +198,57 @@ class ConsoleScreenControllerTest {
         assertContains(texts, "平台监督：席位 30")
         assertContains(texts, "执行中 4")
         assertContains(texts, "排队 7")
+    }
+
+    @Test
+    fun `270 service connection card opens connection management and back goes to console`() {
+        // 真实页面行为：渲染控制页 → 点「服务连接」卡 → 必须触发连接管理
+        // 入口回调恰好一次；且因入口在控制页，设置返回判定必须回控制页，
+        // 不能先落设置首页（MainActivity.onSettingsBack 按此判定路由）。
+        var opened = 0
+        val c = controller(onOpenConnections = { opened++ })
+        c.setLevel(3)
+        c.render(snapshot())
+
+        val title = findTextView(c.root, "服务连接")
+        assertTrue("服务连接入口应显示", title != null)
+        (title!!.parent.parent as View).performClick()
+
+        assertEquals(1, opened)
+        assertEquals(
+            DrawerRouter.SettingsBack.CONSOLE,
+            DrawerRouter.settingsBack(fromConsole = true, hasSection = true),
+        )
+    }
+
+    @Test
+    fun `270 usage card opens usage without leaving overlay on control page`() {
+        // 真实页面行为：控制页先开事件叠层再返回，然后点「用量」卡。
+        // 用量走 onOpenUsage 覆盖层入口恰好一次；控制页本体不得残留
+        // 事件叠层（无「返回控制」/「全局运行事件流」），返回键也不再
+        // 被叠层吞掉——控制→用量不叠层。
+        var usageOpened = 0
+        val c = controller(onOpenUsage = { usageOpened++ })
+        c.setLevel(3)
+        c.render(snapshot())
+
+        val eventTitle = findTextView(c.root, "事件")
+        assertTrue("事件入口应显示", eventTitle != null)
+        (eventTitle!!.parent.parent as View).performClick()
+        assertContains(allTexts(c.root), "全局运行事件流")
+        findTextView(c.root, "返回控制")!!.performClick()
+        assertNotContains(allTexts(c.root), "全局运行事件流")
+
+        val usageTitle = findTextView(c.root, "用量")
+        assertTrue("用量入口应显示", usageTitle != null)
+        (usageTitle!!.parent.parent as View).performClick()
+
+        assertEquals(1, usageOpened)
+        val texts = allTexts(c.root)
+        assertContains(texts, "服务连接")
+        assertNotContains(texts, "返回控制")
+        assertNotContains(texts, "全局运行事件流")
+        assertFalse("无叠层时返回键不应被控制页吞掉", c.handleBackToControl())
     }
 
     @Test
