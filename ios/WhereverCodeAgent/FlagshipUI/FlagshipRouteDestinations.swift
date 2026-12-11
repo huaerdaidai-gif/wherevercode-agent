@@ -7769,7 +7769,8 @@ public struct ControlHomeView: View {
     @State private var allAgents: [AgentRecord] = []
     @State private var modelsCount = 0
     @State private var pendingApprovals = 0
-    @State private var showWebhookNotice = false
+    @State private var showWebhookPage = false
+    @State private var showSeatManagement = false
     @State private var supervisionBadge = "看板"
 
     public init(
