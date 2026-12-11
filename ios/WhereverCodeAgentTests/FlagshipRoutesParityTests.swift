@@ -320,6 +320,23 @@ final class FlagshipRoutesParityTests: XCTestCase {
             CRUDEntryRules.channelDeleteDeniedHint(myRole: nil))
     }
 
+    func testLocalChannelDeleteBypassesOwnerGate() {
+        // 本地残留频道（云端报不存在、无 owner 角色）机主直接删本地记录
+        for role in ["member", nil] as [String?] {
+            guard case .confirm(let hint) = CRUDEntryRules.channelDeleteDecision(
+                myRole: role, isLocal: true) else {
+                return XCTFail("本地频道应进删除确认: \(String(describing: role))")
+            }
+            XCTAssertTrue(hint.contains("本地频道"))
+            XCTAssertTrue(CRUDEntryRules.canDeleteChannel(myRole: role, isLocal: true))
+        }
+        // 云端非 owner 仍拒绝
+        guard case .denied = CRUDEntryRules.channelDeleteDecision(
+            myRole: nil, isLocal: false) else {
+            return XCTFail("云端无角色不应进删除确认")
+        }
+    }
+
     func test271ReworkSeatRowMenuActionsInvokeManageAndDelete() {
         XCTAssertEqual(CRUDEntryRules.seatRowMenuLabels(), ["管理席位", "删除席位"])
         var invoked: [String] = []

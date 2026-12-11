@@ -619,7 +619,10 @@ public final class LocalChannelService {
 
     private func deleteChannel(_ args: [String: Any], callerId: String) throws -> [String: Any] {
         let channel = try requireChannel(reqText(args, "channel_id", 120))
-        if memberOf(channel.id, callerId)?.role != "owner" {
+        // 本机 App 身份是机主本人：本地残留频道（旧种子/他人建的）
+        // 直接删本地记录，不被 owner 门挡住；其余 Agent 仍须 owner。
+        if callerId != LocalPlatform.appAgentID,
+           memberOf(channel.id, callerId)?.role != "owner" {
             throw LocalServiceError("只有频道 owner 才能删除频道")
         }
         channels.removeValue(forKey: channel.id)

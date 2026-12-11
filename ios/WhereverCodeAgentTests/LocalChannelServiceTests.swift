@@ -70,6 +70,29 @@ final class LocalChannelServiceTests: XCTestCase {
         }
     }
 
+    func testAppIdentityDeletesLocalChannelWithoutOwnerRole() throws {
+        let service = newService()
+        // 他人建的本地频道：本机 App 不是 owner（残留频道形态）
+        let created = try call(service, "agent_channel_create",
+                               ["name": "本地频道"],
+                               callerId: "other-agent", callerName: "Other")
+        let channelId = str(created, "id")
+        XCTAssertFalse(channelId.isEmpty)
+        // 其他 Agent 非 owner 仍被拒
+        expectLocalError("只有频道 owner") {
+            try call(service, "agent_channel_delete",
+                     ["channel_id": channelId],
+                     callerId: "third-agent", callerName: "Third")
+        }
+        // 本机 App 身份直接删本地记录
+        let deleted = try call(service, "agent_channel_delete",
+                               ["channel_id": channelId])
+        XCTAssertEqual(deleted["deleted"] as? Bool, true)
+        let listed = try call(service, "agent_channel_list")
+        let channels = (listed["channels"] as? [[String: Any]]) ?? []
+        XCTAssertTrue(channels.isEmpty)
+    }
+
     func testFreshServiceStartsEmptyWithoutSeededChannel() throws {
         let service = newService()
         let result = try call(service, "agent_channel_list")

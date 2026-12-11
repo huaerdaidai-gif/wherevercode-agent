@@ -3881,7 +3881,8 @@ public struct ChannelsHomeView: View {
             Button("取消", role: .cancel) { channelPendingDelete = nil }
         } message: {
             Text(CRUDEntryRules.channelDeleteConfirmationHint(
-                myRole: channelPendingDelete.flatMap { myChannelRole($0.id) }))
+                myRole: channelPendingDelete.flatMap { myChannelRole($0.id) },
+                isLocal: channelPendingDelete?.layer == .local))
         }
         .confirmationDialog("关闭这个私聊？", isPresented: Binding(
             get: { dmPendingClose != nil },
@@ -4577,7 +4578,8 @@ public struct ChannelsHomeView: View {
             .participantDetails.first { $0.isSelf }?.role
     }
     private func requestDeleteChannel(_ ch: V5ChannelItem) {
-        switch CRUDEntryRules.channelDeleteDecision(myRole: myChannelRole(ch.id)) {
+        switch CRUDEntryRules.channelDeleteDecision(
+            myRole: myChannelRole(ch.id), isLocal: ch.layer == .local) {
         case .confirm:
             channelPendingDelete = ch
         case .denied(let hint):
@@ -4585,6 +4587,26 @@ public struct ChannelsHomeView: View {
         }
     }
     @MainActor private func deleteChannelFromRow(_ ch: V5ChannelItem) async {
+        // 本地频道直接删本机账本记录，不走云端 transport/owner 门
+        // （残留本地频道在云端报「频道不存在」，云端删不掉）。
+        if ch.layer == .local {
+            guard let service = LocalPlatform.serviceOrNull() else {
+                crudNotice = "本地频道服务未就绪。"; return
+            }
+            do {
+                _ = try service.dispatch(
+                    tool: "agent_channel_delete",
+                    args: ["channel_id": ch.id],
+                    callerId: LocalPlatform.appAgentID,
+                    callerName: LocalPlatform.appAgentName)
+                channels.removeAll { $0.id == ch.id }
+                if activeWorkspaceChannel?.id == ch.id { activeWorkspaceChannel = nil }
+                loadData()
+            } catch {
+                crudNotice = "删除频道失败：\(error.localizedDescription)"
+            }
+            return
+        }
         guard let transport = appState.makeChannelTransport() else {
             crudNotice = "无法连接频道服务。"; return
         }
@@ -7494,14 +7516,17 @@ public struct ChannelSettingsSheet: View {
                 Button("保存名称") { Task { await rename() } }.disabled(editedName == ch.name || isWorking)
                 Button((archivedState ?? ch.isArchived) ? "取消归档" : "归档频道") { Task { await setArchived(!(archivedState ?? ch.isArchived)) } }.disabled(isWorking)
                 Button("删除频道", role: .destructive) {
-                    if CRUDEntryRules.canDeleteChannel(myRole: myRole) {
+                    if CRUDEntryRules.canDeleteChannel(
+                        myRole: myRole, isLocal: ch.layer == .local) {
                         showDeleteConfirmation = true
                     } else {
                         errorText = CRUDEntryRules.channelDeleteDeniedHint(myRole: myRole)
                     }
                 }.disabled(isWorking)
                 .accessibilityIdentifier("channel.settings.delete")
-                Text("仅频道 owner 可删除。删除权限由服务端校验。")
+                Text(ch.layer == .local
+                     ? "本地频道删除只清本机记录。"
+                     : "仅频道 owner 可删除。删除权限由服务端校验。")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -7714,7 +7739,9 @@ public struct ChannelSettingsSheet: View {
                 Button("删除频道", role: .destructive) { Task { await deleteChannel() } }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("删除无法撤销。仅频道 owner 有权限，服务端将验证权限。")
+                Text(channel?.layer == .local
+                     ? "这是本地频道，删除只清本机记录，删除无法撤销。"
+                     : "删除无法撤销。仅频道 owner 有权限，服务端将验证权限。")
             }
             .confirmationDialog("移除频道成员？", isPresented: $showMemberRemovalConfirmation, titleVisibility: .visible) {
                 Button("移除", role: .destructive) {
@@ -7760,11 +7787,26 @@ public struct ChannelSettingsSheet: View {
         return ChannelExtras.isProtectedChannelMember(isSelf: isSelf, role: role)
     }
     @MainActor private func deleteChannel() async {
-        guard let channel, let transport = appState.makeChannelTransport() else { errorText = "无法连接频道服务。"; return }
+        guard let channel else { errorText = "无法连接频道服务。"; return }
         isWorking = true
         defer { isWorking = false }
         do {
-            _ = try await transport.deleteChannel(channelID: channel.id)
+            if channel.layer == .local {
+                // 本地频道直接删本机账本记录，不走云端 owner 门。
+                guard let service = LocalPlatform.serviceOrNull() else {
+                    errorText = "本地频道服务未就绪。"; return
+                }
+                _ = try service.dispatch(
+                    tool: "agent_channel_delete",
+                    args: ["channel_id": channel.id],
+                    callerId: LocalPlatform.appAgentID,
+                    callerName: LocalPlatform.appAgentName)
+            } else {
+                guard let transport = appState.makeChannelTransport() else {
+                    errorText = "无法连接频道服务。"; return
+                }
+                _ = try await transport.deleteChannel(channelID: channel.id)
+            }
             await appState.loadChannels()
             onMembersChanged?([])
             dismiss()
