@@ -5262,7 +5262,10 @@ class Store:
         raw = []
         source = "unavailable"
         reason = None
-        token = os.environ.get("V5_GITHUB_TOKEN")
+        try:
+            token = _github_token(repo_name)
+        except Exception:
+            token = None
         if head_ref and token:
             try:
                 data, _ = _github_http("GET", "/repos/" + repo_name + "/compare/" + urllib.parse.quote(base_ref, safe="") + "..." + urllib.parse.quote(head_ref, safe=""), token)
@@ -8778,9 +8781,192 @@ _GITHUB_WRITE_TOOLS = frozenset((
 _LAST_RATE_INFO = {"remaining": None, "reset": None}
 
 
-def _github_token():
+# -- GitHub App auth (2026-12-12) --------------------------------------------
+# Preferred credential: a GitHub App installation token, minted per
+# repository and per read/write mode, valid ~1 hour and auto-renewed.
+# A leaked installation token therefore only reaches ONE repo, in ONE
+# mode, for at most an hour -- unlike the old shared PAT, which reached
+# every whitelisted repo until manually revoked. The App private key
+# never leaves the server: it only signs a 10-minute JWT (RS256) that
+# is exchanged for the installation token.
+# Config (server environment only, never code/logs/results):
+#   V5_GITHUB_APP_ID                  numeric App ID
+#   V5_GITHUB_APP_INSTALLATION_ID     numeric installation ID
+#   V5_GITHUB_APP_PRIVATE_KEY_PATH    path to the App .pem (chmod 600)
+#   V5_GITHUB_REQUIRE_APP=1           fail closed unless App configured
+# Migration: while the App env is absent the legacy V5_GITHUB_TOKEN PAT
+# still works (unless REQUIRE_APP=1); once the App env is present the
+# PAT is ignored entirely and should be deleted + revoked on GitHub.
+
+_GITHUB_APP_TOKEN_CACHE = {}
+_GITHUB_APP_TOKEN_LOCK = threading.Lock()
+_GITHUB_APP_PERMISSIONS = {
+    False: {"contents": "read", "pull_requests": "read",
+            "issues": "read", "actions": "read", "checks": "read",
+            "statuses": "read", "metadata": "read"},
+    True: {"contents": "write", "pull_requests": "write",
+           "issues": "write", "actions": "write", "checks": "read",
+           "statuses": "read", "metadata": "read"},
+}
+
+
+def _github_app_config():
+    app_id = (os.environ.get("V5_GITHUB_APP_ID") or "").strip()
+    inst = (os.environ.get("V5_GITHUB_APP_INSTALLATION_ID") or "").strip()
+    key_path = (os.environ.get(
+        "V5_GITHUB_APP_PRIVATE_KEY_PATH") or "").strip()
+    if app_id and inst and key_path:
+        return app_id, inst, key_path
+    return None
+
+
+def _b64url(raw):
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _der_read(data, pos):
+    # Minimal ASN.1 DER reader: returns (tag, content_start, end).
+    tag = data[pos]
+    pos += 1
+    first = data[pos]
+    pos += 1
+    if first & 0x80:
+        count = first & 0x7F
+        length = int.from_bytes(data[pos:pos + count], "big")
+        pos += count
+    else:
+        length = first
+    return tag, pos, pos + length
+
+
+def _der_ints(data):
+    # Integer fields of a DER SEQUENCE, in order.
+    tag, start, end = _der_read(data, 0)
+    if tag != 0x30:
+        raise ValueError("not a DER sequence")
+    ints = []
+    pos = start
+    while pos < end:
+        tag, cstart, cend = _der_read(data, pos)
+        if tag == 0x02:
+            ints.append(int.from_bytes(data[cstart:cend], "big"))
+        pos = cend
+    return ints
+
+
+def _rsa_private_numbers(pem):
+    # Parse a PKCS#8 or PKCS#1 RSA private key PEM with stdlib only
+    # (the server has no crypto dependency). Returns (n, d).
+    body = "".join(
+        line.strip() for line in pem.splitlines()
+        if line.strip() and not line.startswith("-----"))
+    der = base64.b64decode(body)
+    ints = _der_ints(der)
+    if len(ints) < 4:
+        # PKCS#8 wraps the PKCS#1 key in an OCTET STRING after the
+        # algorithm identifier; descend into it.
+        tag, start, end = _der_read(der, 0)
+        pos = start
+        inner = None
+        while pos < end:
+            tag, cstart, cend = _der_read(der, pos)
+            if tag == 0x04:
+                inner = der[cstart:cend]
+            pos = cend
+        if inner is None:
+            raise ValueError("no private key octet string")
+        ints = _der_ints(inner)
+    # PKCS#1: version, n, e, d, ...
+    return ints[1], ints[3]
+
+
+def _rs256_sign(pem, signing_input):
+    n, d = _rsa_private_numbers(pem)
+    digest = hashlib.sha256(signing_input).digest()
+    # DigestInfo prefix for SHA-256 (RFC 8017).
+    prefix = bytes.fromhex(
+        "3031300d060960864801650304020105000420")
+    size = (n.bit_length() + 7) // 8
+    tail = prefix + digest
+    padding = b"\xff" * (size - len(tail) - 3)
+    block = b"\x00\x01" + padding + b"\x00" + tail
+    sig = pow(int.from_bytes(block, "big"), d, n)
+    return sig.to_bytes(size, "big")
+
+
+def _github_app_jwt(app_id, key_path, now=None):
+    now = int(time.time()) if now is None else int(now)
+    header = _b64url(json.dumps(
+        {"alg": "RS256", "typ": "JWT"},
+        separators=(",", ":")).encode("utf-8"))
+    claims = _b64url(json.dumps(
+        {"iat": now - 60, "exp": now + 540, "iss": str(app_id)},
+        separators=(",", ":")).encode("utf-8"))
+    signing_input = (header + "." + claims).encode("ascii")
+    with open(key_path, "r", encoding="utf-8") as fh:
+        pem = fh.read()
+    return header + "." + claims + "." + _b64url(
+        _rs256_sign(pem, signing_input))
+
+
+def _github_installation_token(repo, write):
+    # One cached token per (repo, mode); renewed when <5 min remain.
+    # The request scopes the token to this single repository by name
+    # and to the least permissions for the mode.
+    config = _github_app_config()
+    if config is None:
+        raise V5Error(
+            "GitHub App 未配置：服务端环境变量 V5_GITHUB_APP_ID / "
+            "V5_GITHUB_APP_INSTALLATION_ID / "
+            "V5_GITHUB_APP_PRIVATE_KEY_PATH 缺失，已拒绝调用"
+            "（fail closed）", 503, "github_token_missing")
+    app_id, inst, key_path = config
+    cache_key = (repo, bool(write))
+    now = time.time()
+    with _GITHUB_APP_TOKEN_LOCK:
+        cached = _GITHUB_APP_TOKEN_CACHE.get(cache_key)
+        if cached and cached[1] - now > 300:
+            return cached[0]
+    jwt = _github_app_jwt(app_id, key_path)
+    payload = {
+        "repositories": [repo.split("/", 1)[1]],
+        "permissions": dict(_GITHUB_APP_PERMISSIONS[bool(write)]),
+    }
+    data, _rate = _github_http(
+        "POST", "/app/installations/" + inst + "/access_tokens",
+        jwt, payload)
+    value = data.get("token") if isinstance(data, dict) else None
+    if not value:
+        raise V5Error("GitHub App 令牌换取失败：响应无 token",
+                      502, "github_api_error")
+    expires = now + 3600
+    raw_exp = data.get("expires_at") or ""
+    try:
+        expires = time.mktime(time.strptime(
+            raw_exp, "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
+    except (ValueError, OverflowError):
+        pass
+    with _GITHUB_APP_TOKEN_LOCK:
+        _GITHUB_APP_TOKEN_CACHE[cache_key] = (value, expires)
+    _log.info("github_app_token repo=%s write=%s minted", repo, write)
+    return value
+
+
+def _github_token(repo=None, write=False):
     # Fail closed: no server-side credential, no call. The value is
     # only ever placed in the Authorization header by _github_http.
+    # GitHub App (per-repo short-lived token) wins when configured;
+    # the shared PAT is a migration fallback only.
+    if _github_app_config() is not None:
+        if not repo:
+            raise V5Error("GitHub App 令牌必须按仓库领取，repo 缺失",
+                          503, "github_token_missing")
+        return _github_installation_token(repo, write)
+    if os.environ.get("V5_GITHUB_REQUIRE_APP") == "1":
+        raise V5Error(
+            "GitHub App 未配置且 V5_GITHUB_REQUIRE_APP=1："
+            "已拒绝使用共用 PAT（fail closed）",
+            503, "github_token_missing")
     value = os.environ.get("V5_GITHUB_TOKEN")
     if not value:
         raise V5Error(
@@ -11512,7 +11698,8 @@ def _github_dispatch(agent_id, name, a, store=None, agent=None):
         repo = _github_check_repo(repo_raw)
         if name in _GITHUB_WRITE_TOOLS:
             _github_writes_enabled()
-        credential = _github_token()
+        credential = _github_token(
+            repo, write=name in _GITHUB_WRITE_TOOLS)
         if name == "github_branch_head":
             result = _github_branch_head(repo, a.get("branch"), credential)
         elif name == "github_read_file":
@@ -11676,7 +11863,7 @@ def _project_status(store, agent, a):
     agent_id = agent["id"]
     try:
         repo = _github_check_repo(repo_raw)
-        credential = _github_token()
+        credential = _github_token(repo)
         head_info = _github_branch_head(repo, branch, credential)
         open_prs = _github_list_prs(repo, "open", credential)
         closed_data, _rate = _github_http(
