@@ -261,16 +261,51 @@ class TeamChannelController(
     private var lastSectionKey: String? = null
 
     /**
-     * 270 缓存优先：按频道保留上一帧非空消息/文件，及上一帧非空
-     * 频道/私聊名单。加载中的空快照不覆盖缓存，避免整页「正在
-     * 加载」与刷新空白；权威空结果（loading=false）照常生效并清缓存。
+     * 270/271 缓存优先：按频道保留上一帧非空消息/文件，及上一帧
+     * 非空频道/私聊名单。加载中的空快照不覆盖缓存，避免整页
+     * 「正在加载」与刷新空白；权威空结果照常生效并清该频道缓存。
+     * 271：缓存必须是多频道 LRU——270 单槽位只记最后一个频道，
+     * A→B→A 来回切必然失效、每回都重显加载。最多留 8 个频道。
      */
-    private var cachedMessagesChannelId: String = ""
-    private var cachedMessages: List<PlatformChannelMessage> = emptyList()
-    private var cachedFilesChannelId: String = ""
-    private var cachedFiles: List<PlatformChannelMessage> = emptyList()
+    private val cachedMessagesByChannel =
+        LinkedHashMap<String, List<PlatformChannelMessage>>(16, 0.75f, true)
+    private val cachedFilesByChannel =
+        LinkedHashMap<String, List<PlatformChannelMessage>>(16, 0.75f, true)
     private var cachedChannels: List<ChannelSummary> = emptyList()
     private var cachedDmChannels: List<ChannelSummary> = emptyList()
+
+    private fun putChannelCache(
+        cache: LinkedHashMap<String, List<PlatformChannelMessage>>,
+        channelId: String,
+        value: List<PlatformChannelMessage>,
+    ) {
+        if (channelId.isBlank()) return
+        cache[channelId] = value
+        while (cache.size > 8) {
+            cache.remove(cache.keys.first())
+        }
+    }
+
+    /**
+     * 271 行 View 复用：消息/文件卡按内容键缓存，跨 render、跨频道
+     * 切换复用同一 View，不再每帧新建全部卡片并重跑 Markdown 渲染
+     * （真机卡壳假死主因之一）。上限 400 行，LRU 淘汰只丢引用，
+     * 已挂载的行不受影响。同一行在一帧内出现两次（重复 id）时
+     * 第二次走新建不进缓存（rowsInUse 守卫），避免重复挂载崩溃。
+     */
+    private val messageRowCache =
+        LinkedHashMap<List<Any?>, LinearLayout>(64, 0.75f, true)
+    private val fileRowCache =
+        LinkedHashMap<List<Any?>, LinearLayout>(64, 0.75f, true)
+
+    /** 本帧已挂载的行：同一行一帧出现两次时第二次新建，不抢已挂载的。 */
+    private val rowsInUse = mutableSetOf<LinearLayout>()
+
+    private fun trimRowCache(cache: LinkedHashMap<*, LinearLayout>) {
+        while (cache.size > 400) {
+            cache.remove(cache.keys.first())
+        }
+    }
 
     /** 上一帧渲染签名：完全相同则跳过全量重建（轮询空转不闪白）。 */
     private var lastRenderSignature: List<Any?>? = null
@@ -802,15 +837,18 @@ class TeamChannelController(
         // 非空缓存（同频道消息/文件、频道/私聊名单）；先显缓存，
         // 网络回来后新快照自然增量替换。权威空结果照常生效。
         var snapshot = rawSnapshot
+        // 271：按频道查多槽缓存，来回切频道命中各自缓存、无加载页；
+        // 只补本频道缓存，绝不串台。
+        val cacheChannelId = snapshot.activeChannelId.ifBlank { snapshot.channelId }
+        val cachedMessages = cachedMessagesByChannel[cacheChannelId]
         if (snapshot.loading && snapshot.messages.isEmpty() &&
-            cachedMessages.isNotEmpty() &&
-            cachedMessagesChannelId == snapshot.activeChannelId
+            !cachedMessages.isNullOrEmpty()
         ) {
             snapshot = snapshot.copy(messages = cachedMessages)
         }
+        val cachedFiles = cachedFilesByChannel[cacheChannelId]
         if (!snapshot.filesLoaded && snapshot.channelFiles.isEmpty() &&
-            cachedFiles.isNotEmpty() &&
-            cachedFilesChannelId == snapshot.activeChannelId
+            !cachedFiles.isNullOrEmpty()
         ) {
             snapshot = snapshot.copy(channelFiles = cachedFiles)
         }
@@ -820,32 +858,22 @@ class TeamChannelController(
         if (snapshot.loading && snapshot.dmChannels.isEmpty() && cachedDmChannels.isNotEmpty()) {
             snapshot = snapshot.copy(dmChannels = cachedDmChannels)
         }
+        // 271：权威空结果只在本页签内清缓存——文件页快照常带空
+        // messages、消息页快照常带空 channelFiles，跨页签互清会让
+        // 进出文件页后消息/文件又变回加载态。
         if (snapshot.messages.isNotEmpty()) {
-            cachedMessagesChannelId = snapshot.activeChannelId
-            cachedMessages = snapshot.messages
-        } else if (!snapshot.loading) {
-            cachedMessagesChannelId = snapshot.activeChannelId
-            cachedMessages = emptyList()
+            putChannelCache(cachedMessagesByChannel, cacheChannelId, snapshot.messages)
+        } else if (!snapshot.loading && snapshot.sectionTab == 0 && !snapshot.listMode) {
+            cachedMessagesByChannel.remove(cacheChannelId)
         }
         if (snapshot.channelFiles.isNotEmpty()) {
-            cachedFilesChannelId = snapshot.activeChannelId
-            cachedFiles = snapshot.channelFiles
-        } else if (snapshot.filesLoaded) {
-            cachedFilesChannelId = snapshot.activeChannelId
-            cachedFiles = emptyList()
+            putChannelCache(cachedFilesByChannel, cacheChannelId, snapshot.channelFiles)
+        } else if (snapshot.filesLoaded && snapshot.sectionTab == 1) {
+            cachedFilesByChannel.remove(cacheChannelId)
         }
         if (snapshot.channels.isNotEmpty()) cachedChannels = snapshot.channels
         if (snapshot.dmChannels.isNotEmpty()) cachedDmChannels = snapshot.dmChannels
         this.snapshot = snapshot
-        // 270：与上一帧完全相同（轮询/WS 空转）直接跳过全量
-        // removeAllViews 重建，避免进频道慢与刷新闪白。内部开关
-        // （搜索行/过滤/回复态）一并进签名，点按仍会重渲染。
-        val renderSignature = listOf<Any?>(
-            snapshot, searchToolsVisible, filterSender, filterRangeIndex,
-            filterKind, replyingTo, asTask, pendingAttachmentRef,
-        )
-        if (!forceStickAfterSend && renderSignature == lastRenderSignature) return
-        lastRenderSignature = renderSignature
         // 270 文件页整页空白根因：消息流拉底后 scrollY 很大，切到
         // 内容骤减的文件/任务/列表页无人复位，ScrollView 视口停在
         // 内容下方空白区，连返回行都够不着，须重开 App。分区键
@@ -921,6 +949,37 @@ class TeamChannelController(
         } else {
             typingBanner.visibility = View.GONE
         }
+        // 271 正文签名：只比会影响正文/固定头的内容。连接状态、诊断
+        // 原文、轮次、临时提示、正在输入、成员在线态（presence）都
+        // 只影响上方已更新的轻量头部行——270 把整个 snapshot 进签名，
+        // 这些易变字段一跳就全量重建全部消息/文件卡，主线程卡壳
+        // 假死。loading/filesLoaded 在已有缓存内容时同样归一化，
+        // 后台刷新不重建、也不再闪加载字样。成员只取正文用到的
+        // id+显示名（在线数已在连接行更新）。
+        val bodySnapshot = snapshot.copy(
+            connectionState = ChannelConnectionState.LIVE,
+            connectionError = if (diagnostic != null) "diagnostic" else null,
+            members = emptyList(),
+            dmCandidates = emptyList(),
+            roundsUsed = 0,
+            notice = null,
+            typingSenderName = null,
+            loading = snapshot.loading && snapshot.messages.isEmpty() &&
+                (!snapshot.listMode ||
+                    (snapshot.channels.isEmpty() && snapshot.dmChannels.isEmpty())),
+            filesLoaded = snapshot.filesLoaded || snapshot.channelFiles.isNotEmpty(),
+        )
+        val renderSignature = listOf<Any?>(
+            bodySnapshot,
+            snapshot.members.map { it.agentId to it.displayName },
+            snapshot.dmCandidates.map { it.agentId to it.displayName },
+            searchToolsVisible, filterSender, filterRangeIndex,
+            filterKind, replyingTo, asTask, pendingAttachmentRef,
+            channelListQuery,
+        )
+        if (!forceStickAfterSend && renderSignature == lastRenderSignature) return
+        lastRenderSignature = renderSignature
+        rowsInUse.clear()
         bodyContainer.removeAllViews()
         pinnedHeader.removeAllViews()
         pinnedHeader.visibility = View.GONE
@@ -1040,6 +1099,7 @@ class TeamChannelController(
             } else {
                 // 全量对齐批：iOS 搜索结果上方无结果说明行，此处不再加。
                 var searchPrevDayStart = Long.MIN_VALUE
+                val searchById = searchResults.associateBy { it.id }
                 searchResults.forEach { raw ->
                     val (divider, newDayStart) =
                         dayDividerIfNeeded(raw.createdAtSeconds, searchPrevDayStart, dividerNowSec)
@@ -1047,7 +1107,7 @@ class TeamChannelController(
                     divider?.let { bodyContainer.addView(it) }
                     val rowView = messageRow(
                         teamMessageFromChannel(raw, snapshot.trustedAttributionPosterIds),
-                        ChannelExtras.replyQuote(searchResults, raw),
+                        replyQuoteOf(searchById, raw),
                         isOwn = raw.agentId in snapshot.selfAgentIds,
                     )
                     rowView.setOnClickListener { onJumpToMessage(raw) }
@@ -1105,16 +1165,17 @@ class TeamChannelController(
             bodyContainer.addView(threadHeader)
             val msgs = activeThread?.messages ?: allViews.filter { it.messageId == activeRootId || it.replyToId == activeRootId }
             var threadPrevDayStart = Long.MIN_VALUE
+            val messagesById = snapshot.messages.associateBy { it.id }
             msgs.forEach { view ->
                 val (divider, newDayStart) =
                     dayDividerIfNeeded(view.createdAtSeconds, threadPrevDayStart, dividerNowSec)
                 threadPrevDayStart = newDayStart
                 divider?.let { bodyContainer.addView(it) }
-                val raw = snapshot.messages.firstOrNull { it.id == view.messageId }
+                val raw = messagesById[view.messageId]
                 bodyContainer.addView(
                     messageRow(
                         view,
-                        raw?.let { ChannelExtras.replyQuote(snapshot.messages, it) },
+                        raw?.let { replyQuoteOf(messagesById, it) },
                         isOwn = view.senderId in snapshot.selfAgentIds,
                     ),
                 )
@@ -1123,6 +1184,9 @@ class TeamChannelController(
             // 221 与 iOS 对齐：主消息流平铺——不按任务分串、不加串头，
             // 每条一张卡片按时间顺序排；话题聚焦走话题分支与话题清单。
             var flowPrevDayStart = Long.MIN_VALUE
+            // 271：引用与任务卡先建索引，避免逐条线性扫描 O(n^2)。
+            val flowById = snapshot.messages.associateBy { it.id }
+            val cardsBySource = snapshot.taskCards.groupBy { it.sourceMessageId }
             snapshot.messages.forEach { raw ->
                 val (divider, newDayStart) =
                     dayDividerIfNeeded(raw.createdAtSeconds, flowPrevDayStart, dividerNowSec)
@@ -1132,14 +1196,13 @@ class TeamChannelController(
                 bodyContainer.addView(
                     messageRow(
                         view,
-                        ChannelExtras.replyQuote(snapshot.messages, raw),
+                        replyQuoteOf(flowById, raw),
                         isOwn = view.senderId in snapshot.selfAgentIds,
                     ),
                 )
                 // 全量对齐批一（9.17）：从本条消息关联出的任务卡就地跟在
                 // 消息下方成卡（带状态与详情入口），不再只躺在任务分节。
-                snapshot.taskCards
-                    .filter { it.sourceMessageId == raw.id }
+                cardsBySource[raw.id].orEmpty()
                     .forEach { card ->
                         bodyContainer.addView(taskCardView(card, snapshot.members))
                     }
@@ -1455,9 +1518,8 @@ class TeamChannelController(
             container.addView(note("正在加载频道…"))
             return
         }
-        if (snapshot.loading) {
-            container.addView(note("刷新中…"))
-        }
+        // 271：已有缓存名单时后台刷新不加「刷新中…」字样，
+        // 来回切/刷新无加载感；无名单的整页加载态在上方已处理。
         val page = if (snapshot.dmMode) dmListPage(snapshot) else channelListPage(snapshot)
         page.layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
@@ -1498,6 +1560,13 @@ class TeamChannelController(
             )
             return col
         }
+        // 271 增删改入口可见：列表顶部常驻新建入口，不只藏在页头菜单。
+        col.addView(
+            UiKit.text(context, "＋ 新建频道", 14f, R.color.accent, bold = true).apply {
+                setPadding(dp(4), dp(10), dp(4), dp(10))
+                setOnClickListener { onCreateChannelDirect() }
+            },
+        )
         shown.forEach { ch -> col.addView(channelListRow(ch)) }
         return col
     }
@@ -1518,6 +1587,13 @@ class TeamChannelController(
             showChannelRowMenu(ch)
             true
         }
+        // 271：管理入口行内可见（改名/成员/归档/删除），不再只靠长按。
+        row.addView(
+            UiKit.text(context, "管理频道 ›", 12f, R.color.accent, bold = true).apply {
+                setPadding(dp(4), dp(6), dp(4), dp(2))
+                setOnClickListener { showChannelRowMenu(ch) }
+            },
+        )
         row.layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -1531,7 +1607,7 @@ class TeamChannelController(
         val mode = snap.channelNotifyModes[ch.id] ?: "全部消息"
         val ignored = ch.id in snap.ignoredChannelIds
         val items = arrayOf(
-            "频道设置",
+            "频道设置（改名/成员/删除）",
             if (mode == "静音") "取消免打扰" else "设为免打扰",
             if (ignored) "取消忽略" else "忽略消息",
             if (ch.archived) "取消归档" else "归档频道",
@@ -1667,6 +1743,13 @@ class TeamChannelController(
             },
         )
         row.addView(col)
+        // 271：私聊管理入口行内可见（设置/归档/关闭），不再只靠长按。
+        row.addView(
+            UiKit.text(context, "管理 ›", 12f, R.color.accent, bold = true).apply {
+                setPadding(dp(8), dp(8), dp(4), dp(8))
+                setOnClickListener { showDmRowMenu(dm) }
+            },
+        )
         return row
     }
 
@@ -1679,6 +1762,7 @@ class TeamChannelController(
             "私聊设置",
             if (mode == "静音") "取消免打扰" else "设为免打扰",
             if (ignored) "取消忽略" else "忽略消息",
+            if (dm.archived) "取消归档私聊" else "归档私聊",
             "关闭私聊",
         )
         android.app.AlertDialog.Builder(context)
@@ -1688,7 +1772,8 @@ class TeamChannelController(
                     0 -> onDmSettings(dm.id)
                     1 -> onSetChannelNotify(dm.id, if (mode == "静音") "全部消息" else "静音")
                     2 -> onToggleChannelIgnored(dm.id)
-                    3 -> onCloseDm(dm.id)
+                    3 -> onToggleChannelArchived(dm.id, !dm.archived)
+                    4 -> onCloseDm(dm.id)
                 }
             }
             .show()
@@ -1917,6 +2002,7 @@ class TeamChannelController(
         }
         var highlightView: View? = null
         var browsePrevDayStart = Long.MIN_VALUE
+        val browseById = browse.associateBy { it.id }
         val browseNowSec = System.currentTimeMillis() / 1000.0
         browse.forEach { raw ->
             val (divider, newDayStart) =
@@ -1925,7 +2011,7 @@ class TeamChannelController(
             divider?.let { col.addView(it) }
             val rowView = messageRow(
                 teamMessageFromChannel(raw, snapshot.trustedAttributionPosterIds),
-                ChannelExtras.replyQuote(browse, raw),
+                replyQuoteOf(browseById, raw),
                 isOwn = raw.agentId in snapshot.selfAgentIds,
                 highlight = raw.id == snapshot.browseHighlightId,
             )
@@ -2126,8 +2212,9 @@ class TeamChannelController(
                 12f, R.color.text_primary, bold = true,
             ).apply { setPadding(0, 0, 0, dp(6)) },
         )
-        // 270 缓存优先：已有文件先显，加载中只加小字提示，不藏缓存。
-        if (!snapshot.filesLoaded) {
+        // 270/271 缓存优先：已有文件直接显，后台刷新不加加载字样；
+        // 仅无任何文件且未加载完时才显示加载提示。
+        if (!snapshot.filesLoaded && snapshot.channelFiles.isEmpty()) {
             col.addView(note("正在加载频道文件…"))
         }
         if (snapshot.channelFiles.isNotEmpty()) {
@@ -2194,7 +2281,30 @@ class TeamChannelController(
      * 打开引用／下载（仅链接型）／分享链接或复制引用／从频道移除，
      * 动作按引用类型显隐，不做空按钮。
      */
+    /** 271：文件行复用（见 fileRowCache）；内容变了键就变、自动新建。 */
     private fun channelFileRow(raw: PlatformChannelMessage): LinearLayout {
+        // 显式字段键：不依赖消息对象本身的 equals 实现。
+        val key = listOf<Any?>(
+            raw.id, raw.agentName, raw.text, raw.createdAtSeconds, raw.attachmentRef,
+        )
+        val cached = fileRowCache[key]
+        if (cached != null && cached !in rowsInUse) {
+            // 文件行挂在 section 容器里，整页重建后 parent 仍是旧
+            // 容器（非空），复用前先摘下；本帧已用的不抢（见 rowsInUse）。
+            (cached.parent as? android.view.ViewGroup)?.removeView(cached)
+            rowsInUse += cached
+            return cached
+        }
+        val row = buildChannelFileRow(raw)
+        rowsInUse += row
+        if (cached == null) {
+            fileRowCache[key] = row
+            trimRowCache(fileRowCache)
+        }
+        return row
+    }
+
+    private fun buildChannelFileRow(raw: PlatformChannelMessage): LinearLayout {
         val entry = parseChannelFileEntry(raw)
         val row = UiKit.vertical(context).apply {
             setBackgroundResource(R.drawable.bg_card)
@@ -2556,7 +2666,55 @@ class TeamChannelController(
      * 动作（回复/发起话题/置顶/反应/转发/已读/撤回/删除/复制/转为
      * 正式任务）收进长按菜单，与 iOS 长按菜单同集合同顺序。
      */
+    /** 271：回复引用 O(1) 查父消息，文案与 ChannelExtras.replyQuote 同口径。 */
+    private fun replyQuoteOf(
+        byId: Map<String, PlatformChannelMessage>,
+        message: PlatformChannelMessage,
+    ): String? {
+        val parent = message.replyTo?.let { byId[it] } ?: return null
+        val excerpt = ChannelExtras.displayText(parent).replace("\n", " ").take(40)
+        return "｜回复：$excerpt"
+    }
+
+    /**
+     * 271：消息行复用（见 messageRowCache）。复用前清掉搜索/浏览
+     * 分支可能挂的点按跳转，长按菜单在 buildMessageRow 内按
+     * message/isOwn 绑定、已进缓存键，不会串。
+     */
     private fun messageRow(
+        message: TeamThreadMessage,
+        replyQuote: String? = null,
+        isOwn: Boolean = false,
+        highlight: Boolean = false,
+    ): LinearLayout {
+        // 显式字段键（行面 + 长按菜单用到的全部字段），不依赖
+        // TeamThreadMessage 本身的 equals 实现。
+        val key = listOf<Any?>(
+            message.messageId, message.senderName, message.createdAtSeconds,
+            message.text, message.forwardOf, message.attachmentRef,
+            message.reactions, message.recalled, message.pinned,
+            replyQuote, isOwn, highlight,
+        )
+        val cached = messageRowCache[key]
+        if (cached != null && cached !in rowsInUse) {
+            // 浏览/搜索行挂在 section 容器里，复用前先从旧容器摘下；
+            // 本帧已挂载的同一行不抢，重复 id 走新建。
+            (cached.parent as? android.view.ViewGroup)?.removeView(cached)
+            cached.setOnClickListener(null)
+            cached.isClickable = false
+            rowsInUse += cached
+            return cached
+        }
+        val row = buildMessageRow(message, replyQuote, isOwn, highlight)
+        rowsInUse += row
+        if (cached == null) {
+            messageRowCache[key] = row
+            trimRowCache(messageRowCache)
+        }
+        return row
+    }
+
+    private fun buildMessageRow(
         message: TeamThreadMessage,
         replyQuote: String? = null,
         isOwn: Boolean = false,

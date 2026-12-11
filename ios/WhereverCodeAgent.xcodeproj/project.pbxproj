@@ -104,6 +104,7 @@
 		DA000000000000000000F60A = {isa = PBXBuildFile; fileRef = DA000000000000000000F609; };
 		DA000000000000000000F60C = {isa = PBXBuildFile; fileRef = DA000000000000000000F60B; };
 		DA000000000000000000F60E = {isa = PBXBuildFile; fileRef = DA000000000000000000F60D; };
+		DA000000000000000000F712 = {isa = PBXBuildFile; fileRef = DA000000000000000000F711; };
 		F17729830897440A9E54F002 = {isa = PBXBuildFile; fileRef = F17729830897440A9E54F001; };
 		2A3B9E2C913ADDDB16F1CD99 = {isa = PBXBuildFile; fileRef = 892AEB362C95AAE0B8B13531; };
 		2FAFA8646A910CE4490E1BBD = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelFeed.swift; sourceTree = "<group>"; };
@@ -205,10 +206,12 @@
 			DA000000000000000000F60A,
 			DA000000000000000000F60C,
 			DA000000000000000000F60E,
+			DA000000000000000000F712,
 			9CCD70432011961B094C8FCE,
 			DA0000000000000000000074,
 			DA0000000000000000000084,
 			DA0000000000000000000076,
+			DA000000000000000000F802,
 			DA0000000000000000000003,
 			DA0000000000000000000005,
 			DA0000000000000000000007,
@@ -357,6 +360,7 @@
 		DA000000000000000000F609 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupervisorModels.swift; sourceTree = "<group>"; };
 		DA000000000000000000F60B = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupervisorSeatCardView.swift; sourceTree = "<group>"; };
 		DA000000000000000000F60D = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupervisorDashboardView.swift; sourceTree = "<group>"; };
+		DA000000000000000000F711 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebhookSeatManagementView.swift; sourceTree = "<group>"; };
 		ABD4D6AD9705B560B2E73A9F = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
 			A3F100000000000000000008,
 				1C0DE00000000000000000A6,
@@ -448,6 +452,7 @@
 			DA000000000000000000F607,
 			DA000000000000000000F60B,
 			DA000000000000000000F60D,
+			DA000000000000000000F711,
 			918CC59A2183C5FAA462994B,
 			DA0000000000000000000E11,
 			0EC43C27AE6A9F51433ABA31,
@@ -463,6 +468,7 @@
 			DA0000000000000000000073,
 			DA0000000000000000000083,
 			DA0000000000000000000075,
+			DA000000000000000000F801,
 		); name = FlagshipUI; path = FlagshipUI; sourceTree = "<group>"; };
 		C6036759D6AA8FB498EF9EC9 = {isa = XCConfigurationList; buildConfigurations = (
 			47214D5C5C54BFCD442E61C8,
@@ -804,6 +810,8 @@
 		DA0000000000000000000074 = {isa = PBXBuildFile; fileRef = DA0000000000000000000073; };
 		DA0000000000000000000083 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlagshipRouteDestinations.swift; sourceTree = "<group>"; };
 		DA0000000000000000000084 = {isa = PBXBuildFile; fileRef = DA0000000000000000000083; };
+		DA000000000000000000F801 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CRUDEntryViews.swift; sourceTree = "<group>"; };
+		DA000000000000000000F802 = {isa = PBXBuildFile; fileRef = DA000000000000000000F801; };
 		DA0000000000000000000075 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppFlagshipCapabilities.swift; sourceTree = "<group>"; };
 		DA0000000000000000000076 = {isa = PBXBuildFile; fileRef = DA0000000000000000000075; };
 	};

@@ -118,6 +118,16 @@ private struct WebSeatManagerContent: View {
                             Text(engine.statuses[seat.seatId]?.label ?? "休息中")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                            // 271 返工：席位行常驻「…」菜单（管理/删除），
+                            // 与频道/私聊统一入口，不只靠文字按钮/滑动。
+                            CRUDRowMenuButton(actions: [
+                                CRUDMenuAction(id: "manage", label: CRUDEntryRules.manageLabel(.seat), systemImage: "slider.horizontal.3") {
+                                    loginSeat = seat
+                                },
+                                CRUDMenuAction(id: "delete", label: CRUDEntryRules.deleteLabel(.seat), systemImage: "trash", isDestructive: true) {
+                                    pendingDelete = seat
+                                },
+                            ], accessibilityIdentifier: "seats.row.\(seat.seatId).crudMenu")
                         }
                         HStack(spacing: 14) {
                             Button("打开 / 登录") { loginSeat = seat }
@@ -133,6 +143,10 @@ private struct WebSeatManagerContent: View {
                                 WebSeatChannelPicker(appState: appState, engine: engine, seat: seat)
                             }
                             .font(.caption)
+                            Spacer()
+                            Button("删除席位", role: .destructive) { pendingDelete = seat }
+                                .font(.caption)
+                                .accessibilityIdentifier("seats.row.\(seat.seatId).delete")
                         }
                         if engine.statuses[seat.seatId] == .needsToken {
                             Button("重新签发令牌") {
@@ -398,6 +412,7 @@ private struct WebSeatBrowserView: View {
 public struct WebSeatAddedRows: View {
     @ObservedObject var engine: WebSeatEngine
     var onOpen: () -> Void
+    @State private var pendingDelete: WebSeatRecord?
 
     public init(engine: WebSeatEngine, onOpen: @escaping () -> Void) {
         self.engine = engine
@@ -419,7 +434,33 @@ public struct WebSeatAddedRows: View {
                     set: { engine.setEnabled(seat, enabled: $0) }
                 )).labelsHidden()
                 Button("管理") { onOpen() }.font(.caption)
+                Button("删除", role: .destructive) { pendingDelete = seat }
+                    .font(.caption)
+                    .accessibilityIdentifier("seats.added.\(seat.seatId).delete")
+                // 271 返工：统一常驻「…」菜单（管理席位/删除席位）。
+                CRUDRowMenuButton(actions: [
+                    CRUDMenuAction(id: "manage", label: CRUDEntryRules.manageLabel(.seat), systemImage: "slider.horizontal.3") {
+                        onOpen()
+                    },
+                    CRUDMenuAction(id: "delete", label: CRUDEntryRules.deleteLabel(.seat), systemImage: "trash", isDestructive: true) {
+                        pendingDelete = seat
+                    },
+                ], accessibilityIdentifier: "seats.added.\(seat.seatId).crudMenu")
             }
+        }
+        .confirmationDialog(
+            "删除这个席位？它的登录状态会一并清掉。",
+            isPresented: Binding(
+                get: { pendingDelete != nil },
+                set: { if !$0 { pendingDelete = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("删除席位", role: .destructive) {
+                if let seat = pendingDelete { engine.deleteSeat(seat) }
+                pendingDelete = nil
+            }
+            Button("取消", role: .cancel) { pendingDelete = nil }
         }
     }
 }

@@ -143,7 +143,8 @@ class SeatRenameTest(unittest.TestCase):
         self.outbox.record_claim_resolution(queued["task_id"], OLD_ID, claim_attempt=1)
         wake_event = self.engine.ingest_task(
             task_id="wake-task-rename", target_agent_id=OLD_ID, kind="dispatch",
-            now=NOW, payload={"assignee_id": OLD_ID, "mentions": [OLD_ID]})
+            now=NOW, payload={"assignee_id": OLD_ID, "mentions": [OLD_ID]},
+            effect_key="effect-rename-alias")
         self.assertTrue(wake_event["accepted"])
         self.store._conn.commit()
 
@@ -220,6 +221,14 @@ class SeatRenameTest(unittest.TestCase):
             (wake_event["event_id"],)).fetchone()
         self.assertEqual(wake_row["target_agent_id"], NEW_ID)
         self.assertIn(NEW_ID, wake_row["idempotency_key"])
+        alias_row = self.engine._conn.execute(
+            "SELECT alias_key,event_id FROM event_idempotency_aliases"
+            " WHERE event_id=?", (wake_event["event_id"],)).fetchone()
+        self.assertEqual(alias_row["alias_key"], f"awm:effect-rename-alias:{NEW_ID}")
+        replayed_awm = self.engine.ingest_awm_envelope({
+            "effect_key": "effect-rename-alias", "assignee_id": OLD_ID}, now=NOW + 1)
+        self.assertTrue(replayed_awm["duplicate"])
+        self.assertEqual(replayed_awm["event_id"], wake_event["event_id"])
         self.assertEqual(json.loads(wake_row["payload"])["assignee_id"], NEW_ID)
         alias_profile = self.engine.outbound_status(NEW_ID)
         self.assertEqual(alias_profile["allowlist"], [NEW_ID])

@@ -9,6 +9,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -222,8 +223,8 @@ class TeamChannelControllerTest {
         }
     }
 
-    // 270: 缓存优先——加载中的空快照不覆盖上一帧名单，
-    // 不整页「正在加载」，只小字提示刷新中。
+    // 270/271: 缓存优先——加载中的空快照不覆盖上一帧名单，
+    // 不整页「正在加载」，后台刷新也不加加载字样。
     @Test
     fun `loading empty snapshot keeps cached channel list instead of full page loading`() {
         val controller = TeamChannelController(
@@ -241,7 +242,7 @@ class TeamChannelControllerTest {
         )
         val texts = visibleTexts(controller.root).map { it.text.toString() }
         assertTrue(texts.any { it.contains("本地频道") })
-        assertTrue(texts.contains("刷新中…"))
+        assertFalse(texts.contains("刷新中…"))
         assertFalse(texts.contains("正在加载频道…"))
     }
 
@@ -381,13 +382,13 @@ class TeamChannelControllerTest {
         assertTrue(
             visibleTexts(controller.root).any { it.text == "c1-file-alpha.pdf" },
         )
-        // 同频道重新加载：空快照不清空已显示文件，只加加载提示。
+        // 同频道重新加载：空快照不清空已显示文件，也不闪加载字样。
         controller.render(
             c1Files.copy(filesLoaded = false, channelFiles = emptyList()),
         )
         var texts = visibleTexts(controller.root).map { it.text.toString() }
         assertTrue(texts.contains("c1-file-alpha.pdf"))
-        assertTrue(texts.contains("正在加载频道文件…"))
+        assertFalse(texts.contains("正在加载频道文件…"))
         // 切到 c2 文件页加载中：不得显示 c1 的文件。
         controller.render(
             c1Files.copy(
@@ -427,6 +428,123 @@ class TeamChannelControllerTest {
         texts = visibleTexts(controller.root).map { it.text.toString() }
         assertFalse(texts.any { it.contains("c1专属消息") })
         assertTrue(texts.contains("# 第二频道"))
+    }
+    // 271：多频道缓存——A→B→A 来回切消息/文件都命中各自缓存，
+    // (CI 复核触发：上一轮仅无关的 LanPlatformServerTest 时序用例失败。)
+    // 无加载页、不串台；进出文件页不互清缓存。
+    @Test
+    fun `switching channels back and forth hits per channel cache without loading`() {
+        val controller = TeamChannelController(
+            RuntimeEnvironment.getApplication(),
+            onOpenChatWithAgent = {}, onPost = {}, onMarkRead = {}, onNewRound = {},
+            onRefresh = {}, onCreateTask = { _, _ -> },
+        )
+        controller.root.visibility = View.VISIBLE
+        val c1Messages = baseSnapshot().copy(
+            channels = twoChannels(),
+            messages = listOf(channelMessage("m1", "c1专属消息")),
+        )
+        val c2Messages = c1Messages.copy(
+            channelId = "c2", activeChannelId = "c2",
+            messages = listOf(channelMessage("m2", "c2专属消息")),
+        )
+        repeat(3) {
+            controller.render(c1Messages)
+            controller.render(c2Messages)
+            // 切回 c1 时后台加载中空快照：应直接显 c1 缓存。
+            controller.render(c1Messages.copy(loading = true, messages = emptyList()))
+            var texts = visibleTexts(controller.root).map { it.text.toString() }
+            assertTrue(texts.any { it.contains("c1专属消息") })
+            assertFalse(texts.any { it.contains("c2专属消息") })
+            assertFalse(texts.contains("正在加载频道…"))
+            controller.render(c2Messages.copy(loading = true, messages = emptyList()))
+            texts = visibleTexts(controller.root).map { it.text.toString() }
+            assertTrue(texts.any { it.contains("c2专属消息") })
+            assertFalse(texts.any { it.contains("c1专属消息") })
+            assertFalse(texts.contains("正在加载频道…"))
+        }
+        // 文件同理，且文件页空 messages 不清消息缓存。
+        val c1Files = baseSnapshot().copy(
+            channels = twoChannels(), sectionTab = 1, filesLoaded = true,
+            channelFiles = listOf(channelMessage("f1", "c1-file-alpha.pdf")),
+        )
+        val c2Files = c1Files.copy(
+            channelId = "c2", activeChannelId = "c2",
+            channelFiles = listOf(channelMessage("f2", "c2-file-beta.pdf")),
+        )
+        controller.render(c1Files)
+        controller.render(c2Files)
+        controller.render(c1Files.copy(filesLoaded = false, channelFiles = emptyList()))
+        var texts = visibleTexts(controller.root).map { it.text.toString() }
+        assertTrue(texts.contains("c1-file-alpha.pdf"))
+        assertFalse(texts.contains("c2-file-beta.pdf"))
+        assertFalse(texts.contains("正在加载频道文件…"))
+        controller.render(c2Files.copy(filesLoaded = false, channelFiles = emptyList()))
+        texts = visibleTexts(controller.root).map { it.text.toString() }
+        assertTrue(texts.contains("c2-file-beta.pdf"))
+        assertFalse(texts.contains("c1-file-alpha.pdf"))
+        assertFalse(texts.contains("正在加载频道文件…"))
+        // 从文件页回消息页：c2 消息缓存仍在，无加载页。
+        controller.render(c2Messages.copy(loading = true, messages = emptyList()))
+        texts = visibleTexts(controller.root).map { it.text.toString() }
+        assertTrue(texts.any { it.contains("c2专属消息") })
+        assertFalse(texts.contains("正在加载频道…"))
+    }
+
+    private fun rowOfText(controller: TeamChannelController, text: String): View =
+        visibleTexts(controller.root).first { it.text.toString() == text }.parent as View
+
+    // 271：typing/notice/连接状态/loading 等易变字段只更新头部行，
+    // 不全量重建消息卡（同一行 View 实例）；追加新消息时旧行复用。
+    @Test
+    fun `volatile fields do not rebuild message rows and append reuses rows`() {
+        val controller = TeamChannelController(
+            RuntimeEnvironment.getApplication(),
+            onOpenChatWithAgent = {}, onPost = {}, onMarkRead = {}, onNewRound = {},
+            onRefresh = {}, onCreateTask = { _, _ -> },
+        )
+        controller.root.visibility = View.VISIBLE
+        val messages = (1..30).map { channelMessage("m$it", "卡壳消息 $it") }
+        val snapshot = baseSnapshot().copy(channels = twoChannels(), messages = messages)
+        controller.render(snapshot)
+        val firstRow = rowOfText(controller, "卡壳消息 1")
+        val lastRow = rowOfText(controller, "卡壳消息 30")
+        controller.render(
+            snapshot.copy(
+                typingSenderName = "Funk",
+                notice = "临时提示",
+                connectionState = ChannelConnectionState.POLLING,
+                loading = true,
+            ),
+        )
+        assertSame(firstRow, rowOfText(controller, "卡壳消息 1"))
+        assertSame(lastRow, rowOfText(controller, "卡壳消息 30"))
+        val texts = visibleTexts(controller.root).map { it.text.toString() }
+        assertTrue(texts.any { it.contains("Funk 正在输入") })
+        assertTrue(texts.any { it.contains("轮询兜底") })
+        assertFalse(texts.contains("正在加载频道…"))
+        // 追加一条：正文重建但旧行复用同一 View，不重跑 Markdown。
+        controller.render(
+            snapshot.copy(messages = messages + channelMessage("m31", "卡壳消息 31")),
+        )
+        assertSame(firstRow, rowOfText(controller, "卡壳消息 1"))
+        assertSame(lastRow, rowOfText(controller, "卡壳消息 30"))
+        assertTrue(
+            visibleTexts(controller.root).any { it.text.toString() == "卡壳消息 31" },
+        )
+        // 文件行同样复用：进文件页→回消息→再进文件页，同一文件行实例。
+        val filesSnapshot = snapshot.copy(
+            sectionTab = 1, filesLoaded = true, messages = emptyList(),
+            channelFiles = listOf(channelMessage("f1", "c1-file-alpha.pdf")),
+        )
+        controller.render(filesSnapshot)
+        val fileRow = rowOfText(controller, "c1-file-alpha.pdf")
+        controller.render(snapshot)
+        controller.render(filesSnapshot.copy(filesLoaded = false, channelFiles = emptyList()))
+        assertSame(fileRow, rowOfText(controller, "c1-file-alpha.pdf"))
+        assertFalse(
+            visibleTexts(controller.root).any { it.text.toString() == "正在加载频道文件…" },
+        )
     }
 
     @Test
