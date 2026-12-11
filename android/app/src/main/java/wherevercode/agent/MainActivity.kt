@@ -352,6 +352,7 @@ import wherevercode.agent.ui.EventLogGrouping
 import wherevercode.agent.ui.McpPluginScreenController
 import wherevercode.agent.ui.DrawerBadges
 import wherevercode.agent.ui.DrawerController
+import wherevercode.agent.ui.ActivityNavigationCoordinator
 import wherevercode.agent.ui.DrawerRouter
 import wherevercode.agent.ui.DrawerView
 import wherevercode.agent.ui.EntryRegistry
@@ -2278,6 +2279,34 @@ class MainActivity : AppCompatActivity() {
      * 建新对话是 newConversationAndShow() 的动作（抽屉“新对话”点按、
      * 顶栏“新建”按钮、会话列表“新对话”各走自己的 newConversation()）。
      */
+    /**
+     * 270：Activity 导航协调器（页面可见性/顶栏/信息覆盖层/设置返回
+     * 的唯一执行处，Robolectric 可用真实 View 驱动同一套代码）。
+     */
+    private fun navigationCoordinator(): ActivityNavigationCoordinator =
+        ActivityNavigationCoordinator(
+            screens = listOf(
+                screenChat to setOf(EntryScreen.HOME),
+                screenProjects to setOf(EntryScreen.PROJECTS),
+                screenTasks to setOf(EntryScreen.TASKS),
+                screenAgents to setOf(EntryScreen.AGENTS, EntryScreen.DEVICES),
+                screenSettings to setOf(EntryScreen.SETTINGS, EntryScreen.TOOLS),
+                screenModels to setOf(EntryScreen.MODELS),
+                sessionListController.root to setOf(EntryScreen.HISTORY),
+                screenResults to setOf(EntryScreen.RESULTS),
+                screenHelp to setOf(EntryScreen.HELP),
+                screenConsole to setOf(EntryScreen.CONSOLE),
+                screenMcpPlugins to setOf(EntryScreen.MCP_PLUGINS),
+                screenTeamChannel to setOf(EntryScreen.TEAM_CHANNEL),
+                screenMessageCenter to setOf(EntryScreen.MESSAGE_CENTER),
+            ),
+            topBar = findViewById(R.id.topBar),
+            homeTopBarActions = listOf(
+                findViewById(R.id.buttonSearch),
+                findViewById(R.id.buttonBell),
+            ),
+        )
+
     private fun showEntry(entryId: String) {
         hideTaskDetail()
         // 270：切屏先收信息覆盖层（用量等），不让覆盖层残留到新屏叠层。
@@ -2306,38 +2335,13 @@ class MainActivity : AppCompatActivity() {
         if (::consoleController.isInitialized && entry != DrawerController.ID_CONSOLE) {
             consoleController.clearLogsOverlayState()
         }
-        screenChat.visibility = if (screen == EntryScreen.HOME) View.VISIBLE else View.GONE
-        screenProjects.visibility = if (screen == EntryScreen.PROJECTS) View.VISIBLE else View.GONE
-        // 项目页统一设计（Funk 2026-11-22 定，双端完全一致）：项目页自带页眉
-        // （☰＋项目＋新建项目，与 iOS 同式），进项目页时藏掉全局顶栏，
-        // 离开恢复；页内 ☰ 仍开同一个抽屉。221 起频道页同式（☰＋频道＋＋新建）。
-        findViewById<View>(R.id.topBar).visibility =
-            if (screen == EntryScreen.PROJECTS || screen == EntryScreen.TEAM_CHANNEL) {
-                View.GONE
-            } else {
-                View.VISIBLE
-            }
-        // 270：搜索/新建只在对话页，二级页不残留首页顶栏动作（汉堡保留开抽屉）。
-        val homeActions = if (DrawerRouter.showHomeTopBarActions(screen)) View.VISIBLE else View.GONE
-        findViewById<View>(R.id.buttonSearch).visibility = homeActions
-        findViewById<View>(R.id.buttonBell).visibility = homeActions
-        screenTasks.visibility = if (screen == EntryScreen.TASKS) View.VISIBLE else View.GONE
-        screenAgents.visibility =
-            if (screen == EntryScreen.AGENTS || screen == EntryScreen.DEVICES) View.VISIBLE else View.GONE
+        // 270：屏幕可见性/顶栏/搜索新建收放统一走导航协调器
+        // （项目页/频道页自带页眉藏全局顶栏、搜索新建只在对话页，
+        // 规则与原逐屏赋值一致，见 ActivityNavigationCoordinator）。
+        navigationCoordinator().applyEntry(screen)
         if (screen == EntryScreen.AGENTS || screen == EntryScreen.DEVICES) {
             configureAgentScreenForDevices(screen == EntryScreen.DEVICES)
         }
-        screenSettings.visibility =
-            if (screen == EntryScreen.SETTINGS || screen == EntryScreen.TOOLS) View.VISIBLE else View.GONE
-        screenModels.visibility = if (screen == EntryScreen.MODELS) View.VISIBLE else View.GONE
-        sessionListController.root.visibility =
-            if (screen == EntryScreen.HISTORY) View.VISIBLE else View.GONE
-        screenResults.visibility = if (screen == EntryScreen.RESULTS) View.VISIBLE else View.GONE
-        screenHelp.visibility = if (screen == EntryScreen.HELP) View.VISIBLE else View.GONE
-        screenConsole.visibility = if (screen == EntryScreen.CONSOLE) View.VISIBLE else View.GONE
-        screenMcpPlugins.visibility = if (screen == EntryScreen.MCP_PLUGINS) View.VISIBLE else View.GONE
-        screenTeamChannel.visibility = if (screen == EntryScreen.TEAM_CHANNEL) View.VISIBLE else View.GONE
-        screenMessageCenter.visibility = if (screen == EntryScreen.MESSAGE_CENTER) View.VISIBLE else View.GONE
         // 离开控制台即停自动刷新（不空转耗电）；进入时由 CONSOLE 分支起 ticker。
         if (screen != EntryScreen.CONSOLE) stopConsoleTicker()
         // 离开频道即停 WS 订阅与兜底轮询（不空转耗电）；进入时由 TEAM_CHANNEL 分支重起。
@@ -2404,11 +2408,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun openConsoleConnectionManagement() {
         // 270：与其它控制子页一样记返回目标，返回回控制页而非设置首页。
-        consoleSubpageBackTarget = DrawerController.ID_TOOLS_CONNECTIONS.takeIf {
-            currentEntry == DrawerController.ID_CONSOLE
-        }
-        showEntry(DrawerController.ID_TOOLS_CONNECTIONS)
-        openSettingsSection(SettingsSections.Section.CONNECTIONS)
+        consoleSubpageBackTarget = navigationCoordinator().openConnectionManagement(
+            currentEntry = currentEntry,
+            consoleEntryId = DrawerController.ID_CONSOLE,
+            toolsEntryId = DrawerController.ID_TOOLS_CONNECTIONS,
+            showEntry = { showEntry(it) },
+            openConnectionsSection = {
+                openSettingsSection(SettingsSections.Section.CONNECTIONS)
+            },
+        )
     }
 
     private fun openConsoleSubpage(entryId: String) {
@@ -2473,18 +2481,19 @@ class MainActivity : AppCompatActivity() {
 
     /** 设置页头返回键：在分节里先回首页，在首页才离开设置。 */
     private fun onSettingsBack() {
-        // 270：从控制页进的连接管理，返回直接回控制页。
-        val fromConsole = consoleSubpageBackTarget != null &&
-            currentEntry == consoleSubpageBackTarget
-        when (DrawerRouter.settingsBack(fromConsole, settingsSection != null)) {
-            DrawerRouter.SettingsBack.CONSOLE -> {
+        // 270：从控制页进的连接管理，返回直接回控制页（协调器执行）。
+        navigationCoordinator().handleSettingsBack(
+            consoleBackTarget = consoleSubpageBackTarget,
+            currentEntry = currentEntry,
+            hasSection = settingsSection != null,
+            clearConsoleBack = {
                 consoleSubpageBackTarget = null
                 settingsSection = null
-                showEntry(DrawerController.ID_CONSOLE)
-            }
-            DrawerRouter.SettingsBack.SETTINGS_HOME -> showSettingsHome()
-            DrawerRouter.SettingsBack.LEAVE_SETTINGS -> hideSettings()
-        }
+            },
+            showConsole = { showEntry(DrawerController.ID_CONSOLE) },
+            showSettingsHome = { showSettingsHome() },
+            leaveSettings = { hideSettings() },
+        )
     }
 
     private fun hideSettings() {
@@ -11113,29 +11122,19 @@ class MainActivity : AppCompatActivity() {
     // ── 设置信息三屏（批五）：覆盖层开关 ─────────────────────────────
 
     private fun showInfoScreen(root: View) {
-        infoScreenRoot?.visibility = View.GONE
-        infoScreenRoot = root
-        root.visibility = View.VISIBLE
-        // 270：覆盖层添加序早于控制等后加屏，必须提到最前，
-        // 否则控制→用量被控制页盖住成叠层。
-        root.bringToFront()
-        // 270：二级覆盖层不残留首页搜索/新建。
-        findViewById<View>(R.id.buttonSearch).visibility = View.GONE
-        findViewById<View>(R.id.buttonBell).visibility = View.GONE
+        // 270：整屏切换走导航协调器——收掉全部入口屏、覆盖层提到
+        // 最前、搜索/新建收起，控制→用量不再叠层。
+        infoScreenRoot = navigationCoordinator().showInfoOverlay(infoScreenRoot, root)
         root.post { (root as? android.widget.ScrollView)?.fullScroll(View.FOCUS_UP) }
     }
 
     private fun hideInfoScreens() {
-        infoScreenRoot?.visibility = View.GONE
+        // 270：关闭覆盖层并恢复当前入口屏（搜索/新建只在对话页恢复）。
+        navigationCoordinator().hideInfoOverlay(
+            infoScreenRoot,
+            DrawerRouter.screenFor(currentEntry),
+        )
         infoScreenRoot = null
-        // 270：揭开覆盖层后，搜索/新建只在对话页恢复。
-        val homeActions = if (currentEntry == DrawerController.ID_NEW_CONVERSATION) {
-            View.VISIBLE
-        } else {
-            View.GONE
-        }
-        findViewById<View>(R.id.buttonSearch).visibility = homeActions
-        findViewById<View>(R.id.buttonBell).visibility = homeActions
         // 从个人资料等覆盖层返回时刷新设置首页用户卡（昵称保存后立即生效，不等重进设置）
         if (::settingsHomeController.isInitialized) settingsHomeController.render()
     }
