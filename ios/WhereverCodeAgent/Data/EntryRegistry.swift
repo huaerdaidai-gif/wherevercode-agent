@@ -80,7 +80,7 @@ public enum EntryRegistry {
         Entry(id: "feature_browser_workbench", title: "浏览器工作台", group: .feature, status: .todo, parentId: "nav_projects", todoMessage: "浏览器工作台待开发（服务端浏览器快照服务未接入）", routeId: "browser"),
         Entry(id: "feature_test_matrix", title: "测试矩阵", group: .feature, status: .todo, parentId: "nav_projects", todoMessage: "测试矩阵待开发（仅作为内置契约核对视图，机械检查未运行）", routeId: "testmatrix"),
         Entry(id: "feature_plan_checkpoints", title: "计划与检查点", group: .feature, status: .todo, parentId: "nav_running_tasks", todoMessage: "计划与检查点待开发（已在任务流水线内呈现，独立配置页尚未开发）", routeId: "plan"),
-        Entry(id: "feature_queue_schedule", title: "队列与调度", group: .feature, status: .todo, parentId: "nav_running_tasks", todoMessage: "队列与调度待开发（尚未开发）", routeId: "queue"),
+        Entry(id: "feature_queue_schedule", title: "队列与调度", group: .feature, status: .implemented, parentId: "nav_running_tasks", todoMessage: nil, routeId: "queue"),
         Entry(id: "feature_code_review", title: "代码审查", group: .feature, status: .todo, parentId: "nav_running_tasks", todoMessage: "代码审查待开发（已在任务流水线内呈现，独立配置页尚未开发）", routeId: "review"),
         Entry(id: "feature_create_task", title: "新建任务", group: .feature, status: .implemented, parentId: "nav_running_tasks", todoMessage: nil, routeId: "compose"),
         Entry(id: "feature_auto_loop", title: "Auto-loop 自主循环", group: .feature, status: .todo, parentId: "nav_projects", todoMessage: "Auto-loop 自主循环待开发（尚未开发）", routeId: "autoloop"),

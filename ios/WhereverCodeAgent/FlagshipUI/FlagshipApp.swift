@@ -245,6 +245,8 @@ public struct FlagshipDrawerView: View {
     @Binding public var searchChatQuery: String
     public var onSelectConversation: (Conversation) -> Void
     public var onDeleteConversation: ((Conversation) -> Void)?
+    public var onClearConversation: ((Conversation) -> Void)?
+    public var defaultConversationID: String?
     public var onOpenSettings: () -> Void
     public var onNewChat: () -> Void
     public var onOpenFeatureCenter: () -> Void
@@ -257,6 +259,8 @@ public struct FlagshipDrawerView: View {
         searchChatQuery: Binding<String>,
         onSelectConversation: @escaping (Conversation) -> Void,
         onDeleteConversation: ((Conversation) -> Void)? = nil,
+        onClearConversation: ((Conversation) -> Void)? = nil,
+        defaultConversationID: String? = nil,
         onOpenSettings: @escaping () -> Void,
         onNewChat: @escaping () -> Void,
         onOpenFeatureCenter: @escaping () -> Void = {}
@@ -266,6 +270,8 @@ public struct FlagshipDrawerView: View {
         self._searchChatQuery = searchChatQuery
         self.onSelectConversation = onSelectConversation
         self.onDeleteConversation = onDeleteConversation
+        self.onClearConversation = onClearConversation
+        self.defaultConversationID = defaultConversationID
         self.onOpenSettings = onOpenSettings
         self.onNewChat = onNewChat
         self.onOpenFeatureCenter = onOpenFeatureCenter
@@ -408,7 +414,21 @@ public struct FlagshipDrawerView: View {
                                     }
                                     .accessibilityIdentifier("drawer.conversation.\(conv.id)")
 
-                                    if let onDelete = onDeleteConversation {
+                                    if DefaultConversationRules.isDefaultConversation(id: conv.id, defaultId: defaultConversationID) {
+                                        if let onClear = onClearConversation {
+                                            Button {
+                                                onClear(conv)
+                                                loadRecentConversations()
+                                            } label: {
+                                                Image(systemName: "eraser")
+                                                    .font(.system(size: 12))
+                                                    .foregroundStyle(Color.red.opacity(0.7))
+                                                    .padding(6)
+                                            }
+                                            .buttonStyle(.plain)
+                                            .accessibilityLabel("清空记录")
+                                        }
+                                    } else if let onDelete = onDeleteConversation {
                                         Button {
                                             onDelete(conv)
                                             loadRecentConversations()
@@ -426,7 +446,16 @@ public struct FlagshipDrawerView: View {
                                 .padding(.vertical, 8)
                                 .background(Color.white.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
                                 .contextMenu {
-                                    if let onDelete = onDeleteConversation {
+                                    if DefaultConversationRules.isDefaultConversation(id: conv.id, defaultId: defaultConversationID) {
+                                        if let onClear = onClearConversation {
+                                            Button(role: .destructive) {
+                                                onClear(conv)
+                                                loadRecentConversations()
+                                            } label: {
+                                                Label("清空记录", systemImage: "eraser")
+                                            }
+                                        }
+                                    } else if let onDelete = onDeleteConversation {
                                         Button(role: .destructive) {
                                             onDelete(conv)
                                             loadRecentConversations()
@@ -726,6 +755,10 @@ public struct FlagshipShellView: View {
                     onDeleteConversation: { conv in
                         chatModel.deleteConversation(conv)
                     },
+                    onClearConversation: { conv in
+                        chatModel.clearConversationRecords(conv)
+                    },
+                    defaultConversationID: chatModel.defaultConversationID,
                     onOpenSettings: {
                         isSettingsOpen = true
                     },

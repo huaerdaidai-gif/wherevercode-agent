@@ -88,6 +88,31 @@ public enum ConversationStoreError: Error, Equatable {
     case duplicateConversation(String)
 }
 
+/// 270 默认会话口径：启动恢复的当前会话（chatPrefs.currentSessionId）
+/// 为默认会话，只显示「清空记录」、不显示删除；其余会话显示删除。
+public enum DefaultConversationRules {
+    public static func isDefaultConversation(id: String, defaultId: String?) -> Bool {
+        guard let defaultId, !defaultId.isEmpty else { return false }
+        return id == defaultId
+    }
+    public static func destructiveMenuTitle(id: String, defaultId: String?) -> String {
+        isDefaultConversation(id: id, defaultId: defaultId) ? "清空记录" : "删除会话"
+    }
+}
+
+/// 270 频道管理纯规则：删除仅 owner 可见（服务端仍二次校验），
+/// 归档文案私聊/频道同口径。供单测断言。
+/// 注：原计划放 FlagshipRouteDestinations.swift，因该文件 628586 字节
+/// 经 V5 接口读取/补丁持续 IncompleteRead，先落此小文件保证可编译；
+/// Flagship 批次落地时勿重复定义。
+public enum ChannelManagementRules {
+    public static func canDeleteChannel(myRole: String?) -> Bool { myRole == "owner" }
+    public static func archiveLabel(isArchived: Bool, isDM: Bool) -> String {
+        if isArchived { return "移出归档" }
+        return isDM ? "归档私聊" : "归档频道"
+    }
+}
+
 public protocol ConversationStore {
     func createConversation(brainId: String?, title: String) throws -> Conversation
     func getConversation(id: String) throws -> Conversation?
@@ -100,6 +125,8 @@ public protocol ConversationStore {
     func updateConversationBrain(id: String, brainId: String?) throws
     @discardableResult
     func deleteConversation(id: String) throws -> Bool
+    /// 270 默认会话清空记录：只删消息，保留会话本体。
+    func clearMessages(conversationId: String) throws
     @discardableResult
     func addMessage(_ message: ConversationMessage) throws -> ConversationMessage
     /// All messages in insertion order; with a limit, the last N.
@@ -168,6 +195,11 @@ public final class InMemoryConversationStore: ConversationStore {
         lock.lock(); defer { lock.unlock() }
         messages.removeValue(forKey: id)
         return conversations.removeValue(forKey: id) != nil
+    }
+
+    public func clearMessages(conversationId: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        if messages[conversationId] != nil { messages[conversationId] = [] }
     }
 
     @discardableResult
@@ -315,6 +347,10 @@ public final class SQLiteConversationStore: ConversationStore {
             try db.execute("DELETE FROM conversations WHERE id = ?", [.text(id)])
             return (before.first?["c"]?.intValue ?? 0) > 0
         }
+    }
+
+    public func clearMessages(conversationId: String) throws {
+        try db.execute("DELETE FROM conversation_messages WHERE conversationId = ?", [.text(conversationId)])
     }
 
     @discardableResult

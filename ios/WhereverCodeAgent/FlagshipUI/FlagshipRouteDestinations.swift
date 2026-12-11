@@ -70,7 +70,8 @@ public struct FlagshipRouteDestinationView: View {
         case "plan":
             PlanAndCheckpointsScreen(appState: appState, onNavigateRoute: onNavigateRoute)
         case "queue":
-            QueueAndSchedulerScreen(appState: appState, onNavigateRoute: onNavigateRoute)
+            // 270 任务中心合一页：队列路由落到任务中心队列筛选，不再独立页。
+            TasksView(appState: appState, onNavigateRoute: onNavigateRoute, initialFilter: .queue)
         case "approvals":
             ApprovalsCenterScreen(appState: appState, onNavigateRoute: onNavigateRoute)
         case "review":
@@ -1380,7 +1381,7 @@ private struct TerminalAndExecutionTargetScreen: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Label("当前平台不支持本地任意 Shell / 进程 (unsupported_on_platform)", systemImage: "nosign")
                             .font(.subheadline.bold())
-                            .foregroundStyle(.purple)
+                            .foregroundStyle(.primary)
                         Text("iOS App Sandbox 严格禁止 fork/exec、posix_spawn 或像 Android/Termux 一样运行 bash/python/git 外部二进制。本工程绝不提供假终端提示符，亦绝不把远端执行伪装为 iPhone 本机终端。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -3454,6 +3455,7 @@ public struct V5DirectMessageItem: Identifiable, Equatable, Hashable {
     public var unreadCount: Int
     public var isMuted: Bool
     public var isIgnored: Bool
+    public var isArchived: Bool
 
     public init(
         id: String,
@@ -3465,7 +3467,8 @@ public struct V5DirectMessageItem: Identifiable, Equatable, Hashable {
         lastMessageTime: String = "12:00",
         unreadCount: Int = 0,
         isMuted: Bool = false,
-        isIgnored: Bool = false
+        isIgnored: Bool = false,
+        isArchived: Bool = false
     ) {
         self.id = id
         self.targetId = targetId
@@ -3477,6 +3480,7 @@ public struct V5DirectMessageItem: Identifiable, Equatable, Hashable {
         self.unreadCount = unreadCount
         self.isMuted = isMuted
         self.isIgnored = isIgnored
+        self.isArchived = isArchived
     }
 }
 
@@ -4031,7 +4035,7 @@ public struct ChannelsHomeView: View {
                 Button {
                     onNavigateRoute("notifications")
                 } label: {
-                    Label("打开消息中心", systemImage: "tray.full")
+                    Label("消息中心", systemImage: "tray.full")
                 }
                 .accessibilityIdentifier("channels.action.messageCenter")
             } label: {
@@ -4231,9 +4235,9 @@ public struct ChannelsHomeView: View {
                     Label(ch.isIgnored ? "取消忽略" : "忽略消息", systemImage: "eye.slash")
                 }
                 Button {
-                    showManagementSheet = true
+                    Task { await setChannelArchived(ch, archived: !ch.isArchived) }
                 } label: {
-                    Label(ch.isArchived ? "移出归档" : "归档频道", systemImage: "archivebox")
+                    Label(ChannelManagementRules.archiveLabel(isArchived: ch.isArchived, isDM: false), systemImage: "archivebox")
                 }
             }
         }
@@ -4361,6 +4365,11 @@ public struct ChannelsHomeView: View {
                             } label: {
                                 Label(dm.isIgnored ? "取消忽略" : "忽略消息", systemImage: "eye.slash")
                             }
+                            Button {
+                                Task { await setDMArchived(dm, archived: !dm.isArchived) }
+                            } label: {
+                                Label(ChannelManagementRules.archiveLabel(isArchived: dm.isArchived, isDM: true), systemImage: "archivebox")
+                            }
                             Divider()
                             Button(role: .destructive) {
                                 directMessages.removeAll { $0.id == dm.id }
@@ -4392,6 +4401,9 @@ public struct ChannelsHomeView: View {
                     Text(dm.targetName)
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(Color(red: 0.16, green: 0.15, blue: 0.14))
+                    if dm.isArchived {
+                        Text("（已归档）").font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
                     Text(dm.isAgent ? "Agent" : "用户")
                         .font(.system(size: 10, weight: .bold))
                         .padding(.horizontal, 5)
@@ -4451,6 +4463,28 @@ public struct ChannelsHomeView: View {
         if let idx = channels.firstIndex(where: { $0.id == ch.id }) {
             channels[idx].isArchived.toggle()
         }
+    }
+
+    /// 270 频道/私聊归档直调平台 API（DM 本身是频道，复用同一接口），
+    /// 成功后刷新频道列表并同步本地行状态；失败不假装成功。
+    @MainActor private func setChannelArchived(_ ch: V5ChannelItem, archived: Bool) async {
+        guard let transport = appState.makeChannelTransport() else { return }
+        do {
+            _ = try await transport.setChannelArchived(channelID: ch.id, archived: archived)
+            if let idx = channels.firstIndex(where: { $0.id == ch.id }) { channels[idx].isArchived = archived }
+            await appState.loadChannels()
+            loadData()
+        } catch { }
+    }
+
+    @MainActor private func setDMArchived(_ dm: V5DirectMessageItem, archived: Bool) async {
+        guard let transport = appState.makeChannelTransport() else { return }
+        do {
+            _ = try await transport.setChannelArchived(channelID: dm.id, archived: archived)
+            if let idx = directMessages.firstIndex(where: { $0.id == dm.id }) { directMessages[idx].isArchived = archived }
+            await appState.loadChannels()
+            loadData()
+        } catch { }
     }
 
     private func toggleMuteDM(_ dm: V5DirectMessageItem) {
@@ -4571,7 +4605,8 @@ public struct ChannelsHomeView: View {
                 targetRole: peer?.role ?? "私聊",
                 lastMessageText: c.lastMessageText ?? "",
                 // 全量对齐批四（2.2）：私聊行时间与频道行同源同规（原写死空串）。
-                lastMessageTime: channelListTimeLabel(c.lastMessageAt)
+                lastMessageTime: channelListTimeLabel(c.lastMessageAt),
+                isArchived: c.isArchived
             )
         }
 
@@ -7329,7 +7364,9 @@ public struct ChannelSettingsSheet: View {
                 LabeledContent("成员总数", value: "\(members.count) 人")
                 Button("保存名称") { Task { await rename() } }.disabled(editedName == ch.name || isWorking)
                 Button((archivedState ?? ch.isArchived) ? "取消归档" : "归档频道") { Task { await setArchived(!(archivedState ?? ch.isArchived)) } }.disabled(isWorking)
-                Button("删除频道", role: .destructive) { showDeleteConfirmation = true }.disabled(isWorking)
+                if ChannelManagementRules.canDeleteChannel(myRole: myRole) {
+                    Button("删除频道", role: .destructive) { showDeleteConfirmation = true }.disabled(isWorking)
+                }
                 Text("仅频道 owner 可删除。删除权限由服务端校验。")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -7341,6 +7378,9 @@ public struct ChannelSettingsSheet: View {
                 LabeledContent("对象姓名", value: d.targetName)
                 LabeledContent("身份类型", value: d.isAgent ? "平台 Agent" : "团队成员")
                 LabeledContent("归属角色", value: d.targetRole)
+                Button(ChannelManagementRules.archiveLabel(isArchived: archivedState ?? d.isArchived, isDM: true)) {
+                    Task { await setArchived(!(archivedState ?? d.isArchived)) }
+                }.disabled(isWorking)
             }
         }
     }
@@ -7564,8 +7604,9 @@ public struct ChannelSettingsSheet: View {
         await perform { try await transport.renameChannel(channelID: channel.id, name: editedName.trimmingCharacters(in: .whitespacesAndNewlines)) }
     }
     @MainActor private func setArchived(_ archived: Bool) async {
-        guard let channel, let transport = appState.makeChannelTransport() else { errorText = "无法连接频道服务。"; return }
-        await perform { try await transport.setChannelArchived(channelID: channel.id, archived: archived) }
+        guard let transport = appState.makeChannelTransport() else { errorText = "无法连接频道服务。"; return }
+        let targetID = channel?.id ?? dm?.id ?? channelId
+        await perform { try await transport.setChannelArchived(channelID: targetID, archived: archived) }
         if errorText == nil { archivedState = archived }
     }
     @MainActor private func add(agentID: String) async {
@@ -8817,7 +8858,7 @@ private struct SettingsIntelligenceAndExtensionsScreen: View {
                                 HStack(spacing: 8) {
                                     Text("能力状态: \(plugin.capabilityState)")
                                         .font(.caption2)
-                                        .foregroundStyle(plugin.capabilityState == "已实际执行" ? .purple : (plugin.capabilityState == "可调用" ? .orange : .blue))
+                                        .foregroundStyle(.secondary)
                                     Spacer()
                                     Button(plugin.status == "已启用" ? "禁用" : (plugin.status == "未安装" ? "安装并启用" : "启用")) {
                                         plugins = V5PluginManager.togglePlugin(id: plugin.id)
