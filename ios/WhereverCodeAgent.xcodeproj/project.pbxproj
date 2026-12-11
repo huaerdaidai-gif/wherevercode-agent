@@ -209,6 +209,7 @@
 			DA0000000000000000000074,
 			DA0000000000000000000084,
 			DA0000000000000000000076,
+			DA000000000000000000F802,
 			DA0000000000000000000003,
 			DA0000000000000000000005,
 			DA0000000000000000000007,
@@ -463,6 +464,7 @@
 			DA0000000000000000000073,
 			DA0000000000000000000083,
 			DA0000000000000000000075,
+			DA000000000000000000F801,
 		); name = FlagshipUI; path = FlagshipUI; sourceTree = "<group>"; };
 		C6036759D6AA8FB498EF9EC9 = {isa = XCConfigurationList; buildConfigurations = (
 			47214D5C5C54BFCD442E61C8,
@@ -804,6 +806,8 @@
 		DA0000000000000000000074 = {isa = PBXBuildFile; fileRef = DA0000000000000000000073; };
 		DA0000000000000000000083 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlagshipRouteDestinations.swift; sourceTree = "<group>"; };
 		DA0000000000000000000084 = {isa = PBXBuildFile; fileRef = DA0000000000000000000083; };
+		DA000000000000000000F801 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CRUDEntryViews.swift; sourceTree = "<group>"; };
+		DA000000000000000000F802 = {isa = PBXBuildFile; fileRef = DA000000000000000000F801; };
 		DA0000000000000000000075 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppFlagshipCapabilities.swift; sourceTree = "<group>"; };
 		DA0000000000000000000076 = {isa = PBXBuildFile; fileRef = DA0000000000000000000075; };
 	};
