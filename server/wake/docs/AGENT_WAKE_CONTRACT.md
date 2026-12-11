@@ -10,11 +10,11 @@
 
 | 来源 | 提交点之后调用 | 幂等键 | 唤醒 |
 |---|---|---|---|
-| 平台新插入的正式派单 `Store.create_task` | `ingest_task(kind="dispatch")` | 无 effect 时 `task:{task_id}:{agent}:dispatch`；有 effect 时 `awm:{effect}:{agent}` | 是，且仅当本次插入了新行 |
-| 平台新插入的审查任务 | `ingest_task(kind="review")` | 同上，kind 为 review | 是，同样只在新插入时 |
-| 新轮次真正开启 | `ingest_task(kind="rework", round_no=N)` 或带新的 effect_key | `task:{id}:{agent}:rework:{N}`，或 `awm:{new_effect}:{agent}` | 是 |
+| 平台新插入的正式派单 `Store.create_task` | `ingest_task(kind="dispatch")` | `task:{task_id}:{agent}:dispatch`；有 effect 时另登记 `awm:{effect}:{agent}` alias | 是，且仅当本次插入了新行 |
+| 平台新插入的审查任务 | `ingest_task(kind="review")` | `task:{task_id}:{agent}:review`；有 effect 时另登记 AWM alias | 是，同样只在新插入时 |
+| 新轮次真正开启 | `ingest_task(kind="rework", round_no=N)` 或带新的 effect_key | `task:{id}:{agent}:rework:{N}`；有 effect 时另登记 AWM alias | 是 |
 | 频道消息 `Store.post_message` 提交之后 | `ingest_channel_message` | `mention:{message_id}:{agent}` | 仅定向 `@agent_id` |
-| AWM `push_sender` | `as_awm_push_sender` → `ingest_awm_envelope` | `awm:{effect_key}:{agent}` | 是，与上表 effect 键相同，因此不会再开一单 |
+| AWM `push_sender` | `as_awm_push_sender` → `ingest_awm_envelope` | 有 task_id 时使用与平台相同的任务键，并登记 `awm:{effect_key}:{agent}` alias；无 task_id 时用 AWM 键 | 是，同一任务或 effect 只建一个唤醒 |
 | `Store.request_rework` | 不调用 | — | 否。它只写 `rework_pending` 和审计事件，不推进轮次 |
 | `SeatRegistry.enqueue_task` / `app_seat_dispatches` | 不调用 | 席位表 `task_id` 唯一 | 否。这是 App 席位 outbox |
 | `sweep_pending_dispatches` | 不调用 | — | 否。启动补派只补席位 outbox |
@@ -30,7 +30,7 @@
 
 - 受派者是 App 席位：只写 `app_seat_dispatches`。不要调用唤醒库。
 - 受派者是已注册的 Webhook Agent：平台任务提交成功后只调用 `ingest_task`。不要再 `enqueue_task`。
-- 该派单同时带有 AWM `effect_key`：`ingest_task(..., effect_key=...)` 与 AWM `push_sender` 共用 `awm:{effect_key}:{agent_id}`。谁先到谁占这一条，后者是 duplicate，只发一次 HTTP。
+- 该派单同时带有 AWM `effect_key`：平台与带 `task_id` 的 AWM push 共用任务级规范键；唤醒库另存 `awm:{effect_key}:{agent_id}` alias，因此旧式无 `task_id` 的同 effect 重放也只命中同一事件、只发一次 HTTP。
 - 新返工轮次必须使用新的 `round_no` 或 AWM `resend` 出来的新 effect。把旧 effect_key 再传一次会被当成重复，这是故意的。
 - `request_rework` 成功不等于返工已经开始，禁止因此唤醒。
 
