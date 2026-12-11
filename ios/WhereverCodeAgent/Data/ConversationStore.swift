@@ -100,6 +100,19 @@ public enum DefaultConversationRules {
     }
 }
 
+/// 270 频道管理纯规则：删除仅 owner 可见（服务端仍二次校验），
+/// 归档文案私聊/频道同口径。供单测断言。
+/// 注：原计划放 FlagshipRouteDestinations.swift，因该文件 628586 字节
+/// 经 V5 接口读取/补丁持续 IncompleteRead，先落此小文件保证可编译；
+/// Flagship 批次落地时勿重复定义。
+public enum ChannelManagementRules {
+    public static func canDeleteChannel(myRole: String?) -> Bool { myRole == "owner" }
+    public static func archiveLabel(isArchived: Bool, isDM: Bool) -> String {
+        if isArchived { return "移出归档" }
+        return isDM ? "归档私聊" : "归档频道"
+    }
+}
+
 public protocol ConversationStore {
     func createConversation(brainId: String?, title: String) throws -> Conversation
     func getConversation(id: String) throws -> Conversation?
