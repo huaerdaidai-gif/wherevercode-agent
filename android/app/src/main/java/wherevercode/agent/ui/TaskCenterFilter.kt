@@ -13,7 +13,7 @@ enum class TaskCenterFilter(val label: String) {
     ALL("全部"),
     QUEUE("队列"),
     PENDING_APPROVAL("待审批"),
-    HISTORY("历史"),
+    HISTORY("历史");
 
     fun matchesLocal(state: String): Boolean = when (this) {
         ALL -> true
