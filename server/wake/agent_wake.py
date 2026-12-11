@@ -122,7 +122,8 @@ _HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 _BLOCKED_HEADER_NAMES = frozenset((
     "content-type", "x-webhook-signature", "x-webhook-timestamp", "x-webhook-event",
 ))
-_MINIMAL_FIELDS = frozenset(("event_id", "channel_id", "message_id", "task_id", "target_id"))
+_MINIMAL_FIELDS = frozenset(("event_id", "channel_id", "message_id", "task_id",
+                             "target_id"))
 _PROFILE_FIELDS = frozenset((
     "payload_mode", "auth_mode", "header_name", "header_value",
     "rate_limit", "window_seconds", "daily_budget", "budget_window_seconds",
@@ -535,6 +536,7 @@ class WebhookTransport:
                 "source_ref": event["source_ref"],
                 "cursor": event["seq"],
                 "created_at": event["created_at"],
+                "assignee_id": event["target_agent_id"],
                 "payload": json.loads(event["payload"]),
             }
             body = _canonical(body_obj)
@@ -598,6 +600,8 @@ def _task_row_to_ingest(task, task_id, target_agent_id, kind,
         payload = {}
         if isinstance(task_id, str):
             payload["task_id"] = task_id
+        if isinstance(target_agent_id, str):
+            payload["assignee_id"] = target_agent_id
         title = task.get("title")
         if isinstance(title, str) and title:
             payload["title"] = title[:200]
@@ -622,6 +626,7 @@ class AgentWakeEngine:
         # a fresh session for nothing (2026-12-08 evidence:
         # reassign two minutes after delivery, three resends).
         self._task_still_assigned = task_still_assigned
+        path = os.fspath(path)
         _refuse_platform_db(path)
         parent = os.path.dirname(path)
         if parent:
@@ -637,13 +642,26 @@ class AgentWakeEngine:
         self._pumps_in_flight = 0
         self._recovered_unknown = 0
         self._enqueue_listeners = []
-        self._conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
-        self._conn.row_factory = sqlite3.Row
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA synchronous=FULL")
-        self._conn.execute("PRAGMA foreign_keys=ON")
-        self._migrate()
-        self._recover(time.time() if now is None else float(now))
+        self._secure_store_files()
+        old_umask = os.umask(0o077)
+        try:
+            self._conn = sqlite3.connect(
+                path, isolation_level=None, check_same_thread=False)
+        finally:
+            os.umask(old_umask)
+        try:
+            self._secure_store_files()
+            self._conn.row_factory = sqlite3.Row
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._secure_store_files()
+            self._conn.execute("PRAGMA synchronous=FULL")
+            self._conn.execute("PRAGMA foreign_keys=ON")
+            self._migrate()
+            self._secure_store_files()
+            self._recover(time.time() if now is None else float(now))
+        except Exception:
+            self._conn.close()
+            raise
 
     # -- durability -------------------------------------------------------
 
@@ -772,6 +790,18 @@ class AgentWakeEngine:
                 pass
             self._conn.close()
 
+    def _secure_store_files(self) -> None:
+        """Keep the database and SQLite sidecars readable only by this user."""
+        if self._path == ":memory:":
+            return
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            try:
+                os.chmod(self._path + suffix, 0o600)
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                raise WakeConfigError(
+                    "wake database files must have owner-only permissions") from exc
     def __enter__(self):
         return self
 
@@ -801,7 +831,8 @@ class AgentWakeEngine:
                        slot_lease_seconds: Optional[float] = None,
                        transport: str = "webhook",
                        trigger_authorized: bool = True,
-                       now: Optional[float] = None) -> dict:
+                       now: Optional[float] = None,
+                       outbound_profile: Optional[dict] = None) -> dict:
         agent_id = _check_id(agent_id, "agent_id")
         if transport == "mcp":
             raise WakeConfigError("MCP is not an active wake transport")
@@ -853,6 +884,10 @@ class AgentWakeEngine:
                 if alias is not None and self._agent_locked(agent_id) is None:
                     raise WakeConfigError(
                         "agent_id is reserved by an active old-id alias")
+                clean_profile = None
+                if outbound_profile is not None:
+                    clean_profile = _clean_profile(
+                        outbound_profile, self._read_profile_locked(agent_id))
                 existing = self._conn.execute(
                     "SELECT agent_id, secret, calls_started, credits_reported, credits_complete, "
                     "revoked FROM agents WHERE agent_id=?", (agent_id,)).fetchone()
@@ -882,6 +917,22 @@ class AgentWakeEngine:
                          max_concurrency, max_calls, credits, credit_limit, armed, timeout,
                          lease, stamp, agent_id))
                     action = "reconfigure"
+                if clean_profile is not None:
+                    self._conn.execute(
+                        "INSERT INTO meta (k, v) VALUES (?, ?) "
+                        "ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                        (self._profile_key(agent_id),
+                         json.dumps(clean_profile, sort_keys=True)))
+                    self._audit_locked(
+                        "outbound_profile", "operator", agent_id, None,
+                        "payload={payload_mode} auth={auth_mode} structured={structured} "
+                        "rate={rate} daily={daily}".format(
+                            payload_mode=clean_profile["payload_mode"],
+                            auth_mode=clean_profile["auth_mode"],
+                            structured=int(clean_profile["structured_mentions"]),
+                            rate=clean_profile["rate_limit"],
+                            daily=clean_profile["daily_budget"],
+                        ), stamp)
                 self._audit_locked(action, "operator", agent_id, None,
                                    f"transport={transport} credits={credits}", stamp)
                 self._commit()
@@ -1027,6 +1078,37 @@ class AgentWakeEngine:
         view["agent_id"] = agent_id
         return view
 
+    def registration_status(self, agent_id: str) -> dict:
+        """Return registration state without exposing URL or credentials."""
+        agent_id = self.resolve_agent_id(_check_id(agent_id, "agent_id"))
+        with self._lock:
+            row = self._agent_locked(agent_id)
+            if row is None:
+                raise WakeRouteError("unknown agent")
+            profile = _public_profile(self._read_profile_locked(agent_id))
+            return {
+                "agent_id": agent_id,
+                "registered": True,
+                "transport": row["transport"],
+                "trigger_authorized": bool(row["trigger_authorized"]),
+                "revoked": bool(row["revoked"]),
+                "scopes": row["scopes"].split(",") if row["scopes"] else [],
+                "webhook_url_set": bool(row["webhook_url"]),
+                "secret_configured": bool(row["secret"]),
+                "outbound": profile,
+            }
+
+    def is_registered(self, agent_id: str) -> bool:
+        """Whether this seat has a live, authorized wake transport."""
+        agent_id = self.resolve_agent_id(_check_id(agent_id, "agent_id"))
+        with self._lock:
+            row = self._agent_locked(agent_id)
+            if (row is None or row["revoked"]
+                    or not row["trigger_authorized"]):
+                return False
+            if row["transport"] == "webhook":
+                return bool(row["webhook_url"])
+            return row["transport"] in self._extra_transports
     # -- ingest -----------------------------------------------------------
 
     def ingest_task(self, *, task_id: Optional[str] = None,
@@ -1064,6 +1146,7 @@ class AgentWakeEngine:
         # The wake always carries its task id (minimal-payload mode
         # requires it, and the pending-timeout resend keys off it).
         body["task_id"] = task_id
+        body["assignee_id"] = target_agent_id
         # Every task wake carries its delivery attempt number. The
         # pending-timeout resend bumps it; the idempotency key for a
         # resend is the original key suffixed with the new attempt, so
@@ -1072,14 +1155,26 @@ class AgentWakeEngine:
             body["wake_attempt"] = max(0, body["wake_attempt"])
         else:
             body["wake_attempt"] = 0
+        aliases = ()
         if effect_key is not None:
             if not isinstance(effect_key, str) or not _EFFECT_KEY_RE.fullmatch(effect_key):
                 raise WakeRouteError("effect_key invalid")
-            # Same key the AWM push sender uses, so the two planes cannot
-            # each start an execution for one effect.
-            idem = f"awm:{effect_key}:{target_agent_id}"
-            source_ref = f"effect:{effect_key}"
             body.setdefault("effect_key", effect_key)
+            # A task-backed AWM wake shares the platform's canonical task
+            # key, while retaining the effect key as an alias so older and
+            # taskless AWM replays still resolve to the same event.
+            if kind == "rework":
+                if not isinstance(round_no, int) or round_no < 1 or round_no > 99:
+                    raise WakeRouteError("rework requires round_no 1..99")
+                idem = f"task:{task_id}:{target_agent_id}:rework:{round_no}"
+                source_ref = f"task:{task_id}:round:{round_no}"
+            elif task_id:
+                idem = f"task:{task_id}:{target_agent_id}:{kind}"
+                source_ref = f"task:{task_id}"
+            else:
+                idem = f"awm:{effect_key}:{target_agent_id}"
+                source_ref = f"effect:{effect_key}"
+            aliases = (f"awm:{effect_key}:{target_agent_id}",)
         elif kind == "rework":
             if not isinstance(round_no, int) or round_no < 1 or round_no > 99:
                 raise WakeRouteError("rework requires round_no 1..99")
@@ -1091,6 +1186,7 @@ class AgentWakeEngine:
         return self._enqueue(
             idempotency_key=idem, kind=kind, target_agent_id=target_agent_id,
             source_agent_id=source_agent_id, source_ref=source_ref,
+            idempotency_aliases=aliases,
             payload=body, now=now)
 
     def ingest_channel_message(self, *, message_id: str, channel_id: str,
@@ -1179,11 +1275,12 @@ class AgentWakeEngine:
             now=now)
 
     def ingest_awm_envelope(self, envelope: dict, now: Optional[float] = None) -> dict:
-        """Accept an AWM dispatch or wake signal. Same effect+agent is one wake."""
+        """Accept an AWM signal; task-backed wakes share platform task keys."""
         if not isinstance(envelope, dict):
             raise WakeError("envelope must be an object")
         effect_key = envelope.get("effect_key")
-        if not isinstance(effect_key, str) or not effect_key or len(effect_key) > 200:
+        if (not isinstance(effect_key, str)
+                or not _EFFECT_KEY_RE.fullmatch(effect_key)):
             raise WakeRouteError("effect_key required")
         assignee = envelope.get("assignee_id")
         agent = envelope.get("agent_id")
@@ -1192,13 +1289,25 @@ class AgentWakeEngine:
         target = assignee or agent
         target = _check_id(target, "target_agent_id")
         hinted = envelope.get("task_kind")
-        kind = hinted if hinted in EVENT_KINDS else "dispatch"
+        kind = hinted if hinted in ("dispatch", "review", "rework") else "dispatch"
         payload = {
             "effect_key": effect_key,
             "awm_kind": str(envelope.get("kind") or ""),
+            "assignee_id": target,
         }
-        if isinstance(envelope.get("task_id"), str):
-            payload["task_id"] = envelope["task_id"]
+        task_id = envelope.get("task_id")
+        if isinstance(task_id, str) and task_id:
+            hinted_round = envelope.get("round", envelope.get("round_no"))
+            if kind == "rework":
+                if (not isinstance(hinted_round, int) or isinstance(hinted_round, bool)
+                        or not 1 <= hinted_round <= 99):
+                    hinted_round = 2
+            else:
+                hinted_round = 0
+            return self.ingest_task(
+                task_id=task_id, target_agent_id=target, kind=kind,
+                source_agent_id="awm", round_no=hinted_round,
+                payload=payload, effect_key=effect_key, now=now)
         if isinstance(envelope.get("message_id"), str):
             payload["awm_message_id"] = envelope["message_id"]
         result = self._enqueue(
@@ -1226,25 +1335,45 @@ class AgentWakeEngine:
         return _send
 
     def _enqueue(self, *, idempotency_key, kind, target_agent_id,
-                 source_agent_id, source_ref, payload, now) -> dict:
+                 source_agent_id, source_ref, payload, now,
+                 idempotency_aliases=()) -> dict:
         original_target = target_agent_id
         target_agent_id = self.resolve_agent_id(target_agent_id, now)
         if target_agent_id != original_target:
             idempotency_key = _rewrite_wake_key(
                 idempotency_key, original_target, target_agent_id)
+            idempotency_aliases = tuple(
+                _rewrite_wake_key(alias, original_target, target_agent_id)
+                for alias in idempotency_aliases)
             payload = _rewrite_wake_identity(payload, original_target, target_agent_id)
         if isinstance(source_agent_id, str) and source_agent_id != "system":
             source_agent_id = self.resolve_agent_id(source_agent_id, now)
         stamp = time.time() if now is None else float(now)
         payload_json = _canonical(payload).decode("utf-8")
         created_event_id = None
+        lookup_keys = tuple(dict.fromkeys((idempotency_key,) + tuple(idempotency_aliases)))
         with self._lock:
             self._begin()
             try:
+                key_marks = ",".join("?" for _ in lookup_keys)
                 prior = self._conn.execute(
-                    "SELECT event_id, state, target_agent_id FROM events WHERE idempotency_key=?",
-                    (idempotency_key,)).fetchone()
+                    "SELECT event_id, state, target_agent_id FROM events"
+                    " WHERE idempotency_key IN (" + key_marks + ")"
+                    " ORDER BY CASE WHEN idempotency_key=? THEN 0 ELSE 1 END LIMIT 1",
+                    lookup_keys + (idempotency_key,)).fetchone()
+                if prior is None:
+                    prior = self._conn.execute(
+                        "SELECT e.event_id, e.state, e.target_agent_id"
+                        " FROM event_idempotency_aliases a JOIN events e"
+                        " ON e.event_id=a.event_id WHERE a.alias_key IN (" + key_marks + ")"
+                        " ORDER BY CASE WHEN a.alias_key=? THEN 0 ELSE 1 END LIMIT 1",
+                        lookup_keys + (idempotency_key,)).fetchone()
                 if prior is not None:
+                    for alias in idempotency_aliases:
+                        self._conn.execute(
+                            "INSERT OR IGNORE INTO event_idempotency_aliases"
+                            " (alias_key, event_id, created_at) VALUES (?,?,?)",
+                            (alias, prior["event_id"], stamp))
                     self._audit_locked("duplicate", source_agent_id, prior["target_agent_id"],
                                        prior["event_id"], "idempotent replay", stamp)
                     self._commit()
@@ -1280,6 +1409,11 @@ class AgentWakeEngine:
                     " VALUES (?,?,?,?,?,?,?,?, 'queued', ?, ?)",
                     (event_id, seq, idempotency_key, kind, target_agent_id,
                      source_agent_id, source_ref, payload_json, stamp, stamp))
+                for alias in idempotency_aliases:
+                    self._conn.execute(
+                        "INSERT OR IGNORE INTO event_idempotency_aliases"
+                        " (alias_key, event_id, created_at) VALUES (?,?,?)",
+                        (alias, event_id, stamp))
                 self._audit_locked("enqueue", source_agent_id, target_agent_id, event_id,
                                    f"kind={kind}", stamp)
                 self._commit()
@@ -2537,6 +2671,13 @@ CREATE TABLE IF NOT EXISTS events (
     updated_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_events_target_seq ON events(target_agent_id, seq);
+CREATE TABLE IF NOT EXISTS event_idempotency_aliases (
+    alias_key TEXT PRIMARY KEY,
+    event_id TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_event_idempotency_aliases_event
+    ON event_idempotency_aliases(event_id);
 CREATE TABLE IF NOT EXISTS deliveries (
     event_id TEXT PRIMARY KEY,
     agent_id TEXT NOT NULL,
