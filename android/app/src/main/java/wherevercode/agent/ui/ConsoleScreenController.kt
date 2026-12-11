@@ -12,6 +12,8 @@ import wherevercode.agent.core.task.TaskRecord
 import wherevercode.agent.ui.ConsoleSnapshot.ConsoleModule
 import wherevercode.agent.ui.ConsoleSnapshot.ConsoleSection
 import wherevercode.agent.ui.ConsoleSnapshot.Snapshot
+import wherevercode.agent.ui.common.CommonSecondaryHeader
+import wherevercode.agent.ui.common.CommonTokens
 
 /**
  * V5 控制台（2026-11-11，控制台第一版）。
@@ -263,7 +265,7 @@ class ConsoleScreenController(
             )
             hidden.forEach { module ->
                 row.addView(
-                    UiKit.text(context, module.title, 11f, R.color.accent).apply {
+                    UiKit.text(context, module.title, 11f, CommonTokens.link).apply {
                         setBackgroundResource(R.drawable.bg_chip)
                         setPadding(dp(9), dp(5), dp(9), dp(5))
                         setOnClickListener { showModule(module) }
@@ -279,21 +281,13 @@ class ConsoleScreenController(
     }
 
     private fun renderLogsPage(current: Snapshot?) {
-        val header = UiKit.horizontal(context).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(8))
+        val header = CommonSecondaryHeader(context)
+        header.setTitle("事件")
+        header.setOnBack {
+            showingLogs = false
+            renderModules()
+            root.post { root.scrollTo(0, 0) }
         }
-        header.addView(
-            UiKit.text(context, "返回控制", 13f, R.color.accent, bold = true).apply {
-                setPadding(dp(8), dp(8), dp(12), dp(8))
-                setOnClickListener {
-                    showingLogs = false
-                    renderModules()
-                    root.post { root.scrollTo(0, 0) }
-                }
-            },
-        )
-        header.addView(UiKit.text(context, "事件", 18f, R.color.text_primary, bold = true))
         modulesContainer.addView(header)
 
         when {
@@ -529,7 +523,7 @@ class ConsoleScreenController(
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
         )
         header.addView(
-            UiKit.text(context, if (module in collapsedModules) "展开" else "折叠", 11f, R.color.accent).apply {
+            UiKit.text(context, if (module in collapsedModules) "展开" else "折叠", 11f, CommonTokens.link).apply {
                 setPadding(dp(8), dp(4), dp(8), dp(4))
                 setOnClickListener {
                     if (module in collapsedModules) collapsedModules.remove(module)
@@ -769,7 +763,7 @@ class ConsoleScreenController(
     }
 
     private fun artifactRow(path: String): TextView =
-        UiKit.text(context, "▸ $path", 12f, R.color.accent, mono = true).apply {
+        UiKit.text(context, "▸ $path", 12f, CommonTokens.link, mono = true).apply {
             setBackgroundResource(R.drawable.bg_card)
             setPadding(dp(10), dp(9), dp(10), dp(9))
             setOnClickListener { onOpenFile(path) }
@@ -924,7 +918,7 @@ class ConsoleScreenController(
                 visibility = View.GONE
                 setPadding(0, dp(4), 0, 0)
             }
-            val detailToggle = UiKit.text(context, "查看连接诊断", 10f, R.color.accent).apply {
+            val detailToggle = UiKit.text(context, "查看连接诊断", 10f, CommonTokens.link).apply {
                 setPadding(0, dp(3), 0, 0)
                 setOnClickListener {
                     detail.visibility = if (detail.visibility == View.VISIBLE) View.GONE else View.VISIBLE
@@ -998,7 +992,7 @@ class ConsoleScreenController(
                     10f,
                     R.color.text_tertiary,
                 ).apply { visibility = View.GONE; setPadding(0, dp(4), 0, 0) }
-                val detailsToggle = UiKit.text(context, "查看网络诊断", 10f, R.color.accent).apply {
+                val detailsToggle = UiKit.text(context, "查看网络诊断", 10f, CommonTokens.link).apply {
                     setPadding(0, dp(4), 0, 0)
                     setOnClickListener {
                         networkDetails.visibility = if (networkDetails.visibility == View.VISIBLE) View.GONE else View.VISIBLE

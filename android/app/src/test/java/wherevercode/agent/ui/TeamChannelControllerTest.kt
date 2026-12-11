@@ -209,9 +209,9 @@ class TeamChannelControllerTest {
             controller.render(baseSnapshot().copy(sectionTab = 1, filesLoaded = false))
             val fileTexts = visibleTexts(controller.root)
             assertTrue(fileTexts.any { it.text == "频道文件" })
-            assertTrue(fileTexts.any { it.text == "‹ 返回" })
+            assertTrue(fileTexts.any { it.text == "‹" })
             assertFalse(
-                hasScrollAncestor(fileTexts.first { it.text == "‹ 返回" }),
+                hasScrollAncestor(fileTexts.first { it.text == "‹" }),
             )
             controller.render(baseSnapshot())
             assertTrue(
@@ -327,7 +327,7 @@ class TeamChannelControllerTest {
             idleMain()
             layoutRoot(controller.root)
             assertEquals("第 $round 次切文件页后 scrollY 应复位", 0, scroll.scrollY)
-            val back = visibleTexts(controller.root).first { it.text == "‹ 返回" }
+            val back = visibleTexts(controller.root).first { it.text == "‹" }
             assertTrue(back.isShown)
             assertFalse(hasScrollAncestor(back))
             assertTrue(

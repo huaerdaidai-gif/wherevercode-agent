@@ -33,6 +33,10 @@ import wherevercode.agent.core.team.TeamThreadMessage
 import wherevercode.agent.core.team.groupTopicThreads
 import wherevercode.agent.core.team.teamMessageFromChannel
 import wherevercode.agent.core.team.teamThreadTitle
+import wherevercode.agent.ui.common.CommonCardRow
+import wherevercode.agent.ui.common.CommonDrawerSheet
+import wherevercode.agent.ui.common.CommonSecondaryHeader
+import wherevercode.agent.ui.common.CommonTokens
 
 /** 频道页快照（MainActivity 在后台线程组装；本控制器不读 store、不造数据）。 */
 data class TeamChannelSnapshot(
@@ -295,7 +299,7 @@ class TeamChannelController(
     private val noticeLine: TextView = UiKit.text(context, "", 11f, R.color.text_tertiary)
     /** 重连/刷新行与底部输入栏（对话框铬）：未配时藏掉，配好后回来。 */
     private lateinit var inputBar: LinearLayout
-    private val diagnosticToggle: TextView = UiKit.text(context, "查看连接诊断", 10f, R.color.accent).apply {
+    private val diagnosticToggle: TextView = UiKit.text(context, "查看连接诊断", 10f, CommonTokens.link).apply {
         visibility = View.GONE
         setPadding(dp(16), 0, dp(16), dp(3))
     }
@@ -335,7 +339,7 @@ class TeamChannelController(
         }
     }
 
-    private val replyBanner: TextView = UiKit.text(context, "", 11f, R.color.accent).apply {
+    private val replyBanner: TextView = UiKit.text(context, "", 11f, CommonTokens.link).apply {
         visibility = View.GONE
         setPadding(dp(16), 0, dp(16), dp(2))
         setOnClickListener { clearReply() }
@@ -1070,14 +1074,14 @@ class TeamChannelController(
                 )
                 gravity = android.view.Gravity.CENTER_VERTICAL
                 addView(
-                    UiKit.text(context, "当前话题：$bannerTitle", 12f, R.color.accent, bold = true).apply {
+                    UiKit.text(context, "当前话题：$bannerTitle", 12f, CommonTokens.link, bold = true).apply {
                         layoutParams = LinearLayout.LayoutParams(
                             0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
                         )
                     },
                 )
                 addView(
-                    UiKit.text(context, "返回全部", 12f, R.color.accent, bold = true).apply {
+                    UiKit.text(context, "返回全部", 12f, CommonTokens.link, bold = true).apply {
                         setPadding(dp(10), dp(2), dp(2), dp(2))
                         setOnClickListener { clearReply() }
                     },
@@ -1164,7 +1168,7 @@ class TeamChannelController(
             ).apply { setPadding(0, 0, dp(10), 0) },
         )
         row.addView(
-            UiKit.text(context, "标为已读", 12f, R.color.accent, bold = true).apply {
+            UiKit.text(context, "标为已读", 12f, CommonTokens.link, bold = true).apply {
                 setBackgroundResource(R.drawable.bg_chip_accent)
                 setPadding(dp(10), dp(6), dp(10), dp(6))
                 setOnClickListener { onMarkRead() }
@@ -1357,20 +1361,12 @@ class TeamChannelController(
         ).show()
     }
 
-    /** 文件/任务全页顶行：‹ 返回 + 标题（点返回回到消息页）。 */
-    private fun sectionBackRow(title: String): LinearLayout {
-        val row = UiKit.horizontal(context).apply {
-            gravity = android.view.Gravity.CENTER_VERTICAL
-            setPadding(0, dp(2), 0, dp(8))
-        }
-        row.addView(
-            UiKit.text(context, "‹ 返回", 14f, R.color.accent, bold = true).apply {
-                setPadding(0, dp(4), dp(12), dp(4))
-                setOnClickListener { onSectionTabChange(0) }
-            },
-        )
-        row.addView(UiKit.text(context, title, 16f, R.color.text_primary, bold = true))
-        return row
+    /** 文件/任务全页顶行：复用公共二级顶栏（返回 + 标题）。 */
+    private fun sectionBackRow(title: String): CommonSecondaryHeader {
+        val header = CommonSecondaryHeader(context)
+        header.setTitle(title)
+        header.setOnBack { onSectionTabChange(0) }
+        return header
     }
 
     // ---- 第一层列表页（频道区对齐 iOS，Funk 2026-11-25 批） ----
@@ -1491,33 +1487,26 @@ class TeamChannelController(
         return col
     }
 
-    private fun channelListRow(ch: ChannelSummary): LinearLayout {
-        val row = UiKit.vertical(context).apply {
-            setPadding(dp(4), dp(10), dp(4), dp(10))
-            setOnClickListener { onSwitchChannel(ch.id) }
-            setOnLongClickListener {
-                showChannelRowMenu(ch)
-                true
-            }
-        }
-        row.addView(
-            UiKit.text(
-                context,
-                "# " + ch.name + (if (ch.archived) "（已归档）" else ""),
-                15f,
-                R.color.text_primary,
-                bold = true,
-            ),
-        )
+    private fun channelListRow(ch: ChannelSummary): CommonCardRow {
+        val row = CommonCardRow(context)
         val memberCount = ch.participantDetails.size.takeIf { it > 0 }
             ?: ch.participantIds.size
-        if (memberCount > 0) {
-            row.addView(
-                UiKit.text(context, "$memberCount 位成员", 11f, R.color.text_tertiary).apply {
-                    setPadding(0, dp(2), 0, 0)
-                },
-            )
+        row.bind(
+            CommonCardRow.RowData(
+                id = ch.id,
+                title = "# " + ch.name + (if (ch.archived) "（已归档）" else ""),
+                subtitle = if (memberCount > 0) "$memberCount 位成员" else null,
+            ),
+        )
+        row.setOnRowClick { onSwitchChannel(ch.id) }
+        row.setOnLongClickListener {
+            showChannelRowMenu(ch)
+            true
         }
+        row.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { bottomMargin = dp(8) }
         return row
     }
 
@@ -1771,7 +1760,7 @@ class TeamChannelController(
             row.addView(
                 UiKit.text(
                     context, "搜索", 12f,
-                    if (searchInput.text.isNullOrBlank()) R.color.text_tertiary else R.color.accent,
+                    if (searchInput.text.isNullOrBlank()) R.color.text_tertiary else CommonTokens.link,
                     bold = true,
                 ).apply {
                     setPadding(dp(10), dp(6), dp(4), dp(6))
@@ -1786,7 +1775,7 @@ class TeamChannelController(
             UiKit.text(
                 context,
                 if (snapshot.searchResults == null && topicCount > 0) "话题 ($topicCount)" else "话题",
-                12f, R.color.accent, bold = true,
+                12f, CommonTokens.link, bold = true,
             ).apply {
                 setPadding(dp(10), dp(6), dp(4), dp(6))
                 layoutParams = LinearLayout.LayoutParams(
@@ -1816,7 +1805,7 @@ class TeamChannelController(
     // ---- №12 搜索过滤 / 工具行 / 历史浏览 / @ 选择器 ----
 
     private fun smallChip(label: String, first: Boolean = false, onClick: () -> Unit): TextView =
-        UiKit.text(context, label, 11f, R.color.accent).apply {
+        UiKit.text(context, label, 11f, CommonTokens.link).apply {
             setPadding(dp(10), dp(5), dp(10), dp(5))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -1979,7 +1968,7 @@ class TeamChannelController(
         mentionBar.removeAllViews()
         matches.forEachIndexed { index, name ->
             mentionBar.addView(
-                UiKit.text(context, "@$name", 12f, R.color.accent, bold = true).apply {
+                UiKit.text(context, "@$name", 12f, CommonTokens.link, bold = true).apply {
                     setBackgroundResource(R.drawable.bg_chip)
                     setPadding(dp(10), dp(5), dp(10), dp(5))
                     layoutParams = LinearLayout.LayoutParams(
@@ -2014,7 +2003,7 @@ class TeamChannelController(
             return
         }
         // 全量对齐批：与 iOS 话题 sheet 同式——标题「自由话题列表」，条目
-        // 三行（标题／N 条消息／发送者：预览），底部 sheet 呈现。
+        // 标题／N 条消息／发送者预览；抽屉条目复用公共 CommonDrawerSheet。
         val dialog = android.app.Dialog(context)
         dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
         val sheet = UiKit.vertical(context).apply {
@@ -2022,42 +2011,31 @@ class TeamChannelController(
             setPadding(dp(20), dp(16), dp(20), dp(20))
         }
         sheet.addView(UiKit.text(context, "自由话题列表", 17f, R.color.text_primary, bold = true))
-        topicThreads.forEach { thread ->
-            val root = thread.messages.firstOrNull()
-            val row = UiKit.vertical(context).apply {
-                setPadding(0, dp(12), 0, dp(12))
-                isClickable = true
-                isFocusable = true
-                setOnClickListener {
-                    dialog.dismiss()
-                    onSelectTopicThread(thread.rootMessageId)
-                    if (root != null) {
-                        replyingTo = root
-                        replyBanner.text = "回复 ${root.senderName}：${root.text.take(30)}"
-                        replyBanner.visibility = View.VISIBLE
-                    }
-                }
+        val drawer = CommonDrawerSheet(context)
+        drawer.setOnItemSelected { item ->
+            val thread = topicThreads.firstOrNull { it.rootMessageId == item.id } ?: return@setOnItemSelected
+            dialog.dismiss()
+            onSelectTopicThread(thread.rootMessageId)
+            thread.messages.firstOrNull()?.let { root ->
+                replyingTo = root
+                replyBanner.text = "回复 ${root.senderName}：${root.text.take(30)}"
+                replyBanner.visibility = View.VISIBLE
             }
-            row.addView(
-                UiKit.text(
-                    context, thread.topicTitle ?: "话题讨论",
-                    14f, R.color.text_primary, bold = true,
-                ),
-            )
-            row.addView(
-                UiKit.text(context, "${thread.messages.size} 条消息", 11f, R.color.text_tertiary)
-                    .apply { setPadding(0, dp(2), 0, 0) },
-            )
-            if (root != null) {
-                row.addView(
-                    UiKit.text(
-                        context, "${root.senderName}：${root.text.take(40)}",
-                        11f, R.color.text_tertiary,
-                    ).apply { setPadding(0, dp(2), 0, 0) },
-                )
-            }
-            sheet.addView(row)
         }
+        drawer.render(
+            topicThreads.map { thread ->
+                val root = thread.messages.firstOrNull()
+                val preview = root?.let { "${it.senderName}：${it.text.take(40)}" }
+                CommonDrawerSheet.DrawerItem(
+                    id = thread.rootMessageId ?: root?.messageId.orEmpty(),
+                    label = thread.topicTitle ?: "话题讨论",
+                    subtitle = listOf("${thread.messages.size} 条消息", preview)
+                        .filterNotNull()
+                        .joinToString(" · "),
+                )
+            },
+        )
+        sheet.addView(drawer)
         dialog.setContentView(sheet)
         dialog.show()
         dialog.window?.let { window ->
@@ -2418,7 +2396,7 @@ class TeamChannelController(
         }
         if (card.taskId.isNotEmpty()) {
             cardView.addView(
-                UiKit.text(context, "查看详情 ›", 11f, R.color.accent, bold = true)
+                UiKit.text(context, "查看详情 ›", 11f, CommonTokens.link, bold = true)
                     .apply { setPadding(0, dp(4), 0, 0) },
             )
         }
@@ -2531,7 +2509,7 @@ class TeamChannelController(
                 },
             )
             row.addView(
-                UiKit.text(context, "取消", 11f, R.color.accent, bold = true).apply {
+                UiKit.text(context, "取消", 11f, CommonTokens.link, bold = true).apply {
                     setPadding(dp(8), dp(3), dp(8), dp(3))
                     setOnClickListener { onCancelScheduled(item.id) }
                 },
@@ -2648,7 +2626,7 @@ class TeamChannelController(
         col.addView(msgTv)
         message.attachmentRef?.takeIf { it.isNotBlank() }?.let { ref ->
             col.addView(
-                UiKit.text(context, "附件：$ref", 11f, R.color.accent).apply {
+                UiKit.text(context, "附件：$ref", 11f, CommonTokens.link).apply {
                     setPadding(0, dp(2), 0, 0)
                     setOnClickListener { onOpenAttachmentRef(ref) }
                 },

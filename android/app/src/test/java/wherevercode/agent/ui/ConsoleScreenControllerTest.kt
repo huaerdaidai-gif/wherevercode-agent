@@ -236,7 +236,7 @@ class ConsoleScreenControllerTest {
         assertTrue("事件入口应显示", eventTitle != null)
         (eventTitle!!.parent.parent as View).performClick()
         assertContains(allTexts(c.root), "全局运行事件流")
-        findTextView(c.root, "返回控制")!!.performClick()
+        findTextView(c.root, "‹")!!.performClick()
         assertNotContains(allTexts(c.root), "全局运行事件流")
 
         val usageTitle = findTextView(c.root, "用量")
@@ -246,7 +246,7 @@ class ConsoleScreenControllerTest {
         assertEquals(1, usageOpened)
         val texts = allTexts(c.root)
         assertContains(texts, "服务连接")
-        assertNotContains(texts, "返回控制")
+        assertNotContains(texts, "‹")
         assertNotContains(texts, "全局运行事件流")
         assertFalse("无叠层时返回键不应被控制页吞掉", c.handleBackToControl())
     }
@@ -293,11 +293,11 @@ class ConsoleScreenControllerTest {
         eventCard.performClick()
 
         val eventTexts = allTexts(c.root)
-        assertContains(eventTexts, "返回控制")
+        assertContains(eventTexts, "‹")
         assertContains(eventTexts, "全局运行事件流")
         assertContains(eventTexts, "回复已完成")
 
-        findTextView(c.root, "返回控制")!!.performClick()
+        findTextView(c.root, "‹")!!.performClick()
         val controlTexts = allTexts(c.root)
         assertContains(controlTexts, "服务连接")
         assertNotContains(controlTexts, "全局运行事件流")

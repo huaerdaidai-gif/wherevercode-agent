@@ -1,6 +1,7 @@
 package wherevercode.agent.ui
 
 import wherevercode.agent.R
+import wherevercode.agent.ui.common.CommonTokens
 
 import android.app.Activity
 import android.content.Context
@@ -349,7 +350,7 @@ class ChatTurnView(
             setBackgroundResource(R.drawable.bg_system_note)
         }
         addView(errorDetails)
-        errorDetailsToggle = UiKit.text(context, "查看原始诊断", 11f, R.color.accent).apply {
+        errorDetailsToggle = UiKit.text(context, "查看原始诊断", 11f, CommonTokens.link).apply {
             visibility = GONE
             setPadding(dp(4), dp(2), dp(4), dp(4))
             setOnClickListener {
@@ -617,13 +618,13 @@ class ChatTurnView(
         likeIcon.setColorFilter(
             UiKit.color(
                 context,
-                if (state == true) R.color.accent else R.color.text_secondary,
+                if (state == true) CommonTokens.link else R.color.text_secondary,
             ),
         )
         dislikeIcon.setColorFilter(
             UiKit.color(
                 context,
-                if (state == false) R.color.accent else R.color.text_secondary,
+                if (state == false) CommonTokens.link else R.color.text_secondary,
             ),
         )
     }
@@ -690,7 +691,7 @@ class ChatTurnView(
         readAloudIcon.setColorFilter(
             UiKit.color(
                 context,
-                if (readingAloud) R.color.accent else R.color.text_secondary,
+                if (readingAloud) CommonTokens.link else R.color.text_secondary,
             ),
         )
     }
