@@ -187,7 +187,11 @@ final class FlagshipRoutesParityTests: XCTestCase {
         XCTAssertFalse(TaskCenterFilter.pendingApproval.matchesPlatform(status: "approved"))
         XCTAssertFalse(TaskCenterFilter.pendingApproval.matchesPlatform(status: "completed"))
         XCTAssertFalse(TaskCenterFilter.pendingApproval.matchesPlatform(status: "cancelled"))
+        XCTAssertFalse(TaskCenterFilter.pendingApproval.matchesPlatform(status: "working"))
+        XCTAssertFalse(TaskCenterFilter.pendingApproval.matchesPlatform(status: "done"))
         XCTAssertTrue(TaskCenterFilter.all.matchesPlatform(status: "queued"))
+        XCTAssertTrue(TaskCenterFilter.all.matchesPlatform(status: "working"))
+        XCTAssertTrue(TaskCenterFilter.all.matchesPlatform(status: "done"))
         XCTAssertEqual(TaskCenterFilter.allCases.map(\.rawValue), ["全部", "队列", "待审批", "历史"])
     }
 
