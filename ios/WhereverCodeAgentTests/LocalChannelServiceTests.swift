@@ -81,12 +81,12 @@ final class LocalChannelServiceTests: XCTestCase {
         // 其他 Agent 非 owner 仍被拒
         expectLocalError("只有频道 owner") {
             try call(service, "agent_channel_delete",
-                     ["channel_id": channelId],
+                     ["channel_id": channelId, "confirm_channel_id": channelId],
                      callerId: "third-agent", callerName: "Third")
         }
         // 本机 App 身份直接删本地记录
         let deleted = try call(service, "agent_channel_delete",
-                               ["channel_id": channelId])
+                               ["channel_id": channelId, "confirm_channel_id": channelId])
         XCTAssertEqual(deleted["deleted"] as? Bool, true)
         let listed = try call(service, "agent_channel_list")
         let channels = (listed["channels"] as? [[String: Any]]) ?? []

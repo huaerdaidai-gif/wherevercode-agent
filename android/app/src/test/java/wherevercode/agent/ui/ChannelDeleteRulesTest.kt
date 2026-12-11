@@ -21,4 +21,13 @@ class ChannelDeleteRulesTest {
         assertTrue(ChannelDeleteRules.canDelete(isMachineOwner = false, role = "owner", isLocal = false))
         assertTrue(ChannelDeleteRules.canDelete(isMachineOwner = false, role = null, isLocal = true))
     }
+
+    @Test
+    fun `delete requires second confirmation matching channel id`() {
+        assertTrue(ChannelDeleteRules.requiresConfirmation())
+        assertTrue(ChannelDeleteRules.confirmMatches("chan-1", "chan-1"))
+        assertFalse(ChannelDeleteRules.confirmMatches("chan-1", "chan-2"))
+        assertFalse(ChannelDeleteRules.confirmMatches("chan-1", null))
+        assertFalse(ChannelDeleteRules.confirmMatches("", ""))
+    }
 }

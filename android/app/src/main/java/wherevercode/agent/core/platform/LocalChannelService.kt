@@ -536,6 +536,12 @@ class LocalChannelService(
 
     private fun deleteChannel(args: JSONObject, callerId: String): JSONObject {
         val channel = requireChannel(reqText(args, "channel_id", 120))
+        // 二次确认（安全升级）：确认串须与频道 id 完全一致。
+        if (args.optString("confirm_channel_id") != channel.id) {
+            throw LocalServiceException(
+                "删除频道需要二次确认：confirm_channel_id 须与 channel_id 完全一致",
+            )
+        }
         // 本机 App 身份（机主，含 LAN 机主令牌同 id）删本地频道放行
         // owner 门：残留频道的 owner 可能是旧种子/他人，机主删自己
         // 手机上的本地记录不该被挡；其余 Agent 仍须 owner。

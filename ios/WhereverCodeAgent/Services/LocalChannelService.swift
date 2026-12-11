@@ -632,6 +632,11 @@ public final class LocalChannelService {
 
     private func deleteChannel(_ args: [String: Any], callerId: String) throws -> [String: Any] {
         let channel = try requireChannel(reqText(args, "channel_id", 120))
+        // 二次确认（安全升级）：确认串须与频道 id 完全一致。
+        if (args["confirm_channel_id"] as? String) != channel.id {
+            throw LocalServiceError(
+                "删除频道需要二次确认：confirm_channel_id 须与 channel_id 完全一致")
+        }
         // 本机 App 身份是机主本人：本地残留频道（旧种子/他人建的）
         // 直接删本地记录，不被 owner 门挡住；其余 Agent 仍须 owner。
         if callerId != LocalPlatform.appAgentID,

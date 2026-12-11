@@ -15,6 +15,12 @@ object ChannelDeleteRules {
         if (isLocal) "删除只清本机记录，无法撤销。"
         else "机主可删除云端频道，删除无法撤销，连同消息与成员记录一起删除。"
 
+    /** 二次确认（安全升级）：删除一律二次确认，确认串须与频道 id 一致。 */
+    fun requiresConfirmation(): Boolean = true
+
+    fun confirmMatches(channelId: String, confirmChannelId: String?): Boolean =
+        channelId.isNotBlank() && confirmChannelId == channelId
+
     fun infoLine(isLocal: Boolean): String =
         if (isLocal) "本地频道删除只清本机记录。"
         else "机主可删除云端频道。"

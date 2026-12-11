@@ -4599,7 +4599,7 @@ public struct ChannelsHomeView: View {
             do {
                 _ = try service.dispatch(
                     tool: "agent_channel_delete",
-                    args: ["channel_id": ch.id],
+                    args: ["channel_id": ch.id, "confirm_channel_id": ch.id],
                     callerId: LocalPlatform.appAgentID,
                     callerName: LocalPlatform.appAgentName)
                 channels.removeAll { $0.id == ch.id }
@@ -7801,7 +7801,7 @@ public struct ChannelSettingsSheet: View {
                 }
                 _ = try service.dispatch(
                     tool: "agent_channel_delete",
-                    args: ["channel_id": channel.id],
+                    args: ["channel_id": channel.id, "confirm_channel_id": channel.id],
                     callerId: LocalPlatform.appAgentID,
                     callerName: LocalPlatform.appAgentName)
             } else {

@@ -907,7 +907,11 @@ class PlatformChannelMcpTransport(
     /** 删除频道（破坏性动作：调用方必须先经用户确认）。 */
     fun deleteChannel(channelId: String): JSONObject = toolsCall(
         "agent_channel_delete",
-        JSONObject().apply { put("channel_id", channelId) },
+        JSONObject().apply {
+            put("channel_id", channelId)
+            // 二次确认串：服务端校验与 channel_id 完全一致才删。
+            put("confirm_channel_id", channelId)
+        },
     )
 
     /** 邀请一位 Agent 加入频道。 */

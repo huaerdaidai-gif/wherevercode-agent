@@ -72,6 +72,13 @@ public enum CRUDEntryRules {
         true
     }
 
+    /// 二次确认串（安全升级）：须与频道 id 完全一致服务端才删。
+    public static func channelDeleteConfirmMatches(
+        channelID: String, confirmChannelID: String?
+    ) -> Bool {
+        !channelID.isEmpty && confirmChannelID == channelID
+    }
+
     /// 机主就是 owner：App 本机机主身份删频道放行 owner 门，
     /// 本地频道直接删本地记录，云端频道也不被角色查不到挡住；
     /// 非机主身份仍仅频道 owner 可删。

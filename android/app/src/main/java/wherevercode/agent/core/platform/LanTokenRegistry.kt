@@ -28,6 +28,10 @@ class LanTokenRegistry(
         /** 作用域（W12 角色化暴露）：agent = 干活侧；owner = 机主
          * （agentId 即本机 App 身份，任务工具全开、tools/list 全量）。 */
         val scope: String = "agent",
+        /** 过期时刻（安全升级）：0 = 旧登记无过期；新签发一律带 TTL。 */
+        val expiresAtMs: Long = 0L,
+        /** 设备指纹绑定：首次带指纹鉴权时绑定，之后不符拒绝。 */
+        val deviceFingerprint: String? = null,
     )
 
     private val entries = LinkedHashMap<String, Entry>()
@@ -49,6 +53,7 @@ class LanTokenRegistry(
             agentId = agentId,
             agentName = name,
             createdAtMs = System.currentTimeMillis(),
+            expiresAtMs = System.currentTimeMillis() + TOKEN_TTL_MS,
         )
         entries[entry.token] = entry
         persist()
@@ -62,13 +67,23 @@ class LanTokenRegistry(
      */
     @Synchronized
     fun issueOwner(): Entry {
-        entries.values.firstOrNull { it.scope == "owner" }?.let { return it }
+        val now = System.currentTimeMillis()
+        entries.values.firstOrNull { it.scope == "owner" }?.let { existing ->
+            // 自动轮换：机主令牌过期或进入轮换窗口即换新、旧的撤销。
+            if (existing.expiresAtMs == 0L ||
+                existing.expiresAtMs - now > ROTATION_WINDOW_MS
+            ) {
+                return existing
+            }
+            entries.remove(existing.token)
+        }
         val entry = Entry(
             token = randomHex(16),
             agentId = LocalPlatform.APP_AGENT_ID,
             agentName = LocalPlatform.APP_AGENT_NAME,
             createdAtMs = System.currentTimeMillis(),
             scope = "owner",
+            expiresAtMs = System.currentTimeMillis() + OWNER_TOKEN_TTL_MS,
         )
         entries[entry.token] = entry
         persist()
@@ -77,10 +92,23 @@ class LanTokenRegistry(
 
     /** 令牌换登记身份；未知/已撤销返回 null。 */
     @Synchronized
-    fun authenticate(token: String?): Entry? {
+    fun authenticate(token: String?, deviceFingerprint: String? = null): Entry? {
         val key = token?.trim().orEmpty()
         if (key.isBlank()) return null
-        return entries[key]
+        val entry = entries[key] ?: return null
+        if (entry.expiresAtMs in 1..System.currentTimeMillis()) return null
+        val fp = deviceFingerprint?.trim().orEmpty()
+        if (fp.isNotEmpty()) {
+            val bound = entry.deviceFingerprint
+            if (bound != null && bound != fp) return null
+            if (bound == null) {
+                val updated = entry.copy(deviceFingerprint = fp)
+                entries[key] = updated
+                persist()
+                return updated
+            }
+        }
+        return entry
     }
 
     /** 撤销一枚令牌；返回是否确有这枚令牌。 */
@@ -94,6 +122,12 @@ class LanTokenRegistry(
     /** 当前全部登记（界面展示用，含令牌本身——只给宿主本机界面看）。 */
     @Synchronized
     fun list(): List<Entry> = entries.values.toList()
+
+    companion object {
+        const val TOKEN_TTL_MS: Long = 90L * 24 * 3600 * 1000
+        const val OWNER_TOKEN_TTL_MS: Long = 30L * 24 * 3600 * 1000
+        const val ROTATION_WINDOW_MS: Long = 7L * 24 * 3600 * 1000
+    }
 
     private fun randomHex(bytes: Int): String {
         val raw = ByteArray(bytes)
@@ -111,6 +145,8 @@ class LanTokenRegistry(
                         put("agent_name", entry.agentName)
                         put("created_at_ms", entry.createdAtMs)
                         put("scope", entry.scope)
+                        put("expires_at_ms", entry.expiresAtMs)
+                        entry.deviceFingerprint?.let { put("device_fingerprint", it) }
                     })
                 }
             })
@@ -145,6 +181,9 @@ class LanTokenRegistry(
                 agentName = row.optString("agent_name", "").ifBlank { agentId },
                 createdAtMs = row.optLong("created_at_ms", 0L),
                 scope = row.optString("scope", "agent"),
+                expiresAtMs = row.optLong("expires_at_ms", 0L),
+                deviceFingerprint = row.optString("device_fingerprint", "")
+                    .ifBlank { null },
             )
         }
     }

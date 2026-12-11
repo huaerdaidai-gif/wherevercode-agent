@@ -178,6 +178,8 @@ CLAIM_PRIORITY_SECONDS = 3      # origin-device priority window
 CLAIM_DEADLINE_SECONDS = 600    # aggregate failure notice deadline
 CLAIM_UNKNOWN_SECONDS = 180     # submitted-unknown closing window
 RATE_PER_MINUTE = 60            # tool calls per agent per fixed minute
+TOKEN_TTL_SECONDS = 90 * 24 * 3600       # agent token lifetime (security upgrade)
+TOKEN_ROTATION_WINDOW_SECONDS = 14 * 24 * 3600  # rotate when this close to expiry
 MAX_BODY_BYTES = 65_536         # max JSON-RPC request body
 MAX_RESULT_CHARS = 6_000           # default tool result text cap, Unicode code points (F13)
 RESULT_BUDGET_DEFAULT_CHARS = MAX_RESULT_CHARS
@@ -525,7 +527,7 @@ CREATE TABLE IF NOT EXISTS agent_tokens (
   token_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, name TEXT NOT NULL,
   token_hash TEXT NOT NULL UNIQUE, token_hint TEXT NOT NULL,
   created_at REAL NOT NULL, last_used_at REAL, revoked_at REAL,
-  rotated_from TEXT);
+  rotated_from TEXT, expires_at REAL, device_fingerprint TEXT);
 CREATE INDEX IF NOT EXISTS idx_agent_tokens_agent
   ON agent_tokens(agent_id, created_at);
 CREATE TABLE IF NOT EXISTS pairing_codes (
@@ -1082,6 +1084,18 @@ class Store:
             if "deleted_at" not in agent_cols:
                 self._conn.execute(
                     "ALTER TABLE agents ADD COLUMN deleted_at REAL")
+            # Security upgrade: token expiry + device fingerprint binding.
+            # Legacy rows keep expires_at NULL (grandfathered, no forced
+            # logout); every newly issued/rotated token gets a TTL.
+            tok_cols = [r[1] for r in self._conn.execute(
+                "PRAGMA table_info(agent_tokens)").fetchall()]
+            if "expires_at" not in tok_cols:
+                self._conn.execute(
+                    "ALTER TABLE agent_tokens ADD COLUMN expires_at REAL")
+            if "device_fingerprint" not in tok_cols:
+                self._conn.execute(
+                    "ALTER TABLE agent_tokens"
+                    " ADD COLUMN device_fingerprint TEXT")
             pr_cols = [r[1] for r in self._conn.execute(
                 "PRAGMA table_info(github_pr_idempotency)").fetchall()]
             if "body_hash" not in pr_cols:
@@ -1461,10 +1475,11 @@ class Store:
                 token_id = "v5tok_legacy_" + secrets.token_urlsafe(12)
                 self._conn.execute(
                     "INSERT INTO agent_tokens"
-                    " (token_id, agent_id, name, token_hash, token_hint, created_at)"
-                    " VALUES (?,?,?,?,?,?)",
+                    " (token_id, agent_id, name, token_hash, token_hint, created_at, expires_at)"
+                    " VALUES (?,?,?,?,?,?,?)",
                     (token_id, agent_id, "Agent initial token", _hash_token(token),
-                     self._token_hint(token), created_at))
+                     self._token_hint(token), created_at,
+                     created_at + TOKEN_TTL_SECONDS))
                 self._conn.commit()
             except sqlite3.IntegrityError:
                 self._conn.rollback()
@@ -1954,12 +1969,19 @@ class Store:
                 if not prior or prior["agent_id"] != agent_id or prior["revoked_at"] is not None:
                     raise V5Error("要轮换的令牌不存在或已撤销", 404)
             now = _now()
+            inherited_fp = None
+            if rotated_from:
+                fp_row = self._conn.execute(
+                    "SELECT device_fingerprint FROM agent_tokens"
+                    " WHERE token_id=?", (rotated_from,)).fetchone()
+                inherited_fp = fp_row["device_fingerprint"] if fp_row else None
             self._conn.execute(
                 "INSERT INTO agent_tokens"
-                " (token_id, agent_id, name, token_hash, token_hint, created_at, rotated_from)"
-                " VALUES (?,?,?,?,?,?,?)",
+                " (token_id, agent_id, name, token_hash, token_hint, created_at, rotated_from, expires_at, device_fingerprint)"
+                " VALUES (?,?,?,?,?,?,?,?,?)",
                 (token_id, agent_id, name.strip(), _hash_token(token),
-                 self._token_hint(token), now, rotated_from))
+                 self._token_hint(token), now, rotated_from,
+                 now + TOKEN_TTL_SECONDS, inherited_fp))
             if rotated_from:
                 self._conn.execute(
                     "UPDATE agent_tokens SET revoked_at=? WHERE token_id=? AND revoked_at IS NULL",
@@ -1981,7 +2003,9 @@ class Store:
 
     def list_agent_tokens(self, agent_id=None):
         query = ("SELECT t.token_id, t.agent_id, t.name, t.token_hint, t.created_at,"
-                 " t.last_used_at, t.revoked_at, t.rotated_from, a.scopes, a.roles, a.enabled"
+                 " t.last_used_at, t.revoked_at, t.rotated_from, t.expires_at,"
+                 " (t.device_fingerprint IS NOT NULL) AS device_bound,"
+                 " a.scopes, a.roles, a.enabled"
                  " FROM agent_tokens t LEFT JOIN agents a ON a.id=t.agent_id")
         args = ()
         if agent_id:
@@ -2102,7 +2126,9 @@ class Store:
         with self._lock:
             row = self._conn.execute(
                 "SELECT t.token_id, t.agent_id, t.name, t.token_hint, t.created_at,"
-                " t.last_used_at, t.revoked_at, t.rotated_from, a.scopes, a.roles, a.enabled"
+                " t.last_used_at, t.revoked_at, t.rotated_from, t.expires_at,"
+                 " (t.device_fingerprint IS NOT NULL) AS device_bound,"
+                 " a.scopes, a.roles, a.enabled"
                 " FROM agent_tokens t LEFT JOIN agents a ON a.id=t.agent_id"
                 " WHERE t.token_id=?",
                 (token_id,)).fetchone()
@@ -2209,11 +2235,57 @@ class Store:
             self._conn.commit()
         return access, refresh, access_exp
 
-    def authenticate(self, token, audience=None):
-        """Verify a legacy V5 token or an OAuth access token for its audience."""
-        return self.authenticate_credential(token, audience)[0]
+    def _check_token_security(self, row, device_fingerprint,
+                              bind_token_id=None):
+        """Expiry + device binding gate (security upgrade).
 
-    def authenticate_credential(self, token, audience=None):
+        Expired token -> 401 token_expired (caller rotates via
+        rotate_my_token before expiry, or owner re-issues). A bound
+        fingerprint must match; an unbound token binds to the first
+        fingerprint presented. No fingerprint presented = legacy
+        client, allowed (binding only tightens once presented)."""
+        expires_at = row["expires_at"]
+        if expires_at is not None and expires_at <= _now():
+            raise V5Error("令牌已过期，请轮换或重新签发", 401, "token_expired")
+        fp = device_fingerprint.strip() if isinstance(
+            device_fingerprint, str) else ""
+        if not fp:
+            return
+        bound = row["device_fingerprint"]
+        if bound:
+            if not hmac.compare_digest(bound, fp):
+                raise V5Error("令牌已绑定其他设备", 401,
+                              "token_device_mismatch")
+        elif bind_token_id:
+            self._conn.execute(
+                "UPDATE agent_tokens SET device_fingerprint=?"
+                " WHERE token_id=? AND device_fingerprint IS NULL",
+                (fp, bind_token_id))
+            self._conn.commit()
+
+    def rotate_my_token(self, agent_id, token_id):
+        """Self-service rotation: mint a fresh token, revoke the old.
+
+        The new plaintext is returned exactly once; expiry resets to
+        the full TTL and the device binding carries over."""
+        if not token_id:
+            raise V5Error("当前凭证不支持自助轮换，请联系机主重新签发",
+                          409, "rotation_unsupported")
+        new_token = "v5_" + secrets.token_urlsafe(32)
+        record = self.create_agent_token(
+            agent_id, "auto-rotated", new_token, rotated_from=token_id)
+        return {"token": new_token, "token_id": record["token_id"],
+                "agent_id": agent_id,
+                "expires_at": record.get("expires_at"),
+                "hint": record.get("token_hint", "")}
+
+    def authenticate(self, token, audience=None, device_fingerprint=None):
+        """Verify a legacy V5 token or an OAuth access token for its audience."""
+        return self.authenticate_credential(
+            token, audience, device_fingerprint=device_fingerprint)[0]
+
+    def authenticate_credential(self, token, audience=None,
+                                device_fingerprint=None):
         """Return (Agent, managed source token id or None) for OAuth bootstrap."""
         if not isinstance(token, str) or not token:
             raise V5Error("令牌无效或已失效", 401, "invalid_token")
@@ -2234,10 +2306,12 @@ class Store:
                     raise V5Error("令牌无效或已失效", 401, "invalid_token")
                 if oauth["source_token_id"]:
                     source = self._conn.execute(
-                        "SELECT revoked_at FROM agent_tokens WHERE token_id=? AND agent_id=?",
+                        "SELECT revoked_at, expires_at, device_fingerprint"
+                        " FROM agent_tokens WHERE token_id=? AND agent_id=?",
                         (oauth["source_token_id"], oauth["agent_id"])).fetchone()
                     if not source or source["revoked_at"] is not None:
                         raise V5Error("令牌无效或已失效", 401, "invalid_token")
+                    self._check_token_security(source, device_fingerprint)
                 agent = dict(row)
                 agent["scopes"] = agent["scopes"].split(",") if agent["scopes"] else []
                 agent["roles"] = agent["roles"].split(",") if agent["roles"] else []
@@ -2246,11 +2320,15 @@ class Store:
                 self._conn.commit()
                 return agent, oauth["source_token_id"]
             managed = self._conn.execute(
-                "SELECT token_id, agent_id, revoked_at FROM agent_tokens WHERE token_hash=?",
+                "SELECT token_id, agent_id, revoked_at, expires_at,"
+                " device_fingerprint FROM agent_tokens WHERE token_hash=?",
                 (digest,)).fetchone()
             if managed:
                 if managed["revoked_at"] is not None:
                     raise V5Error("令牌无效或已失效", 401, "invalid_token")
+                self._check_token_security(
+                    managed, device_fingerprint,
+                    bind_token_id=managed["token_id"])
                 row = self._conn.execute(
                     "SELECT id, name, scopes, roles, enabled, tool_profile"
                     " FROM agents WHERE id=?",
@@ -2265,6 +2343,12 @@ class Store:
                                    (now, managed["token_id"]))
                 self._conn.execute("UPDATE agents SET last_seen=? WHERE id=?", (now, agent["id"]))
                 self._conn.commit()
+                agent["token_id"] = managed["token_id"]
+                agent["token_expires_at"] = managed["expires_at"]
+                agent["token_rotation_due"] = bool(
+                    managed["expires_at"] is not None
+                    and managed["expires_at"] - now
+                    <= TOKEN_ROTATION_WINDOW_SECONDS)
                 return agent, managed["token_id"]
         row = self._conn.execute(
             "SELECT id, name, token_hash, scopes, roles, enabled, tool_profile"
@@ -12108,6 +12192,12 @@ AGENT_TOOL_DEFS = [
          "task_id": _string("审查任务或原开发任务的编号", 120),
          "page": _integer("要读的页（从 1 开始）")},
         ["task_id", "page"])},
+    {"name": "rotate_my_token",
+     "description": "轮换自己的令牌（过期自动轮换的自助入口）：签发新令牌并"
+                    "立即撤销当前令牌，新令牌只在本次返回出现一次，"
+                    "有效期重置，设备绑定自动继承。临近过期"
+                    "（token_rotation_due）时应主动调用并保存新令牌。",
+     "inputSchema": _schema({}, [])},
     {"name": "agent_channel_list",
      "description": "列出你能用的频道。",
      "inputSchema": _schema({})},
@@ -12276,10 +12366,13 @@ AGENT_TOOL_DEFS = [
          "visible": _boolean("新成员是否可见全部历史")},
         ["channel_id", "visible"])},
     {"name": "agent_channel_delete",
-     "description": "删除一个频道。连同频道内的消息与成员记录一起删除，删前请先确认。",
+     "description": "删除一个频道。连同频道内的消息与成员记录一起删除。"
+                    "二次确认：confirm_channel_id 必须与 channel_id 完全一致，"
+                    "不一致或缺失一律拒绝（防误删/误调用）。",
      "inputSchema": _schema({
-         "channel_id": _string("频道编号", 120)},
-        ["channel_id"])},
+         "channel_id": _string("频道编号", 120),
+         "confirm_channel_id": _string("二次确认：重复填写 channel_id", 120)},
+        ["channel_id", "confirm_channel_id"])},
     {"name": "agent_channel_add_member",
      "description": "邀请一位 Agent 加入频道。Agent 须已存在。",
      "inputSchema": _schema({
@@ -13419,6 +13512,7 @@ _WORKER_CORE_TOOLS = (
     "memory_list", "memory_get", "memory_write_handoff", "memory_write_note",
     "memory_invalidate", "cancel_review",
     "agent_channel_list", "agent_channel_post", "agent_channel_messages",
+    "rotate_my_token",
     "project_status",
 )
 _WORKER_GITHUB_READ_TOOLS = (
@@ -14099,6 +14193,8 @@ class MCPService:
                                      execution_nonce=a.get("execution_nonce"))
         if name == "get_delivery_diff":
             return s.get_delivery_page(task_id, a.get("page"), agent_id)
+        if name == "rotate_my_token":
+            return s.rotate_my_token(agent_id, agent.get("token_id"))
         if name == "agent_channel_list":
             return {"channels": s.list_channels(agent_id)}
         if name == "agent_channel_join":
@@ -14243,6 +14339,10 @@ class MCPService:
             channel_id = a.get("channel_id")
             if not isinstance(channel_id, str) or not channel_id:
                 raise V5Error("channel_id 不能为空")
+            if a.get("confirm_channel_id") != channel_id:
+                raise V5Error(
+                    "删除频道需要二次确认：confirm_channel_id 须与"
+                    " channel_id 完全一致", 409, "confirmation_required")
             return s.delete_channel(channel_id)
         if name == "agent_channel_add_member":
             channel_id = a.get("channel_id")
@@ -15852,7 +15952,10 @@ def make_handler(service, store, hub=None):
                 self._send_json(401, {"ok": False, "error": "need_token"})
                 return
             try:
-                agent = store.authenticate(auth[len("Bearer "):].strip())
+                agent = store.authenticate(
+                    auth[len("Bearer "):].strip(),
+                    device_fingerprint=self.headers.get(
+                        "X-Device-Fingerprint"))
             except V5Error as exc:
                 self._send_json(401, {"ok": False, "error": exc.code})
                 return
@@ -16012,7 +16115,10 @@ def make_handler(service, store, hub=None):
                 self._send_json(401, {"ok": False, "error": "need_token"})
                 return
             try:
-                agent = store.authenticate(auth[len("Bearer "):].strip())
+                agent = store.authenticate(
+                    auth[len("Bearer "):].strip(),
+                    device_fingerprint=self.headers.get(
+                        "X-Device-Fingerprint"))
             except V5Error as exc:
                 self._send_json(401, {"ok": False, "error": exc.message})
                 return
@@ -16105,7 +16211,10 @@ def make_handler(service, store, hub=None):
                 self._send_json(401, {"ok": False, "error": "need_token"})
                 return
             try:
-                agent = store.authenticate(auth[len("Bearer "):].strip())
+                agent = store.authenticate(
+                    auth[len("Bearer "):].strip(),
+                    device_fingerprint=self.headers.get(
+                        "X-Device-Fingerprint"))
             except V5Error as exc:
                 self._send_json(401, {"ok": False, "error": exc.message})
                 return
@@ -16261,7 +16370,10 @@ def make_handler(service, store, hub=None):
                 self._send_json(401, {"ok": False, "error": "need_token"})
                 return
             try:
-                agent = store.authenticate(auth[len("Bearer "):].strip())
+                agent = store.authenticate(
+                    auth[len("Bearer "):].strip(),
+                    device_fingerprint=self.headers.get(
+                        "X-Device-Fingerprint"))
             except V5Error as exc:
                 _log.warning("awm unauthorized (%s)", exc.message)
                 self._send_json(401, {"ok": False, "error": "invalid_token"})

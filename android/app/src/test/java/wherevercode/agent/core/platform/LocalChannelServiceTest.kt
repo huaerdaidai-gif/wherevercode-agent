@@ -169,7 +169,8 @@ class LocalChannelServiceTest {
         val channelId = makeChannel(service)
         call(service, "agent_channel_post", postArgs(channelId, "内部消息"))
         try {
-            call(service, "agent_channel_messages", JSONObject().put("channel_id", channelId),
+            call(service, "agent_channel_messages", JSONObject().put("channel_id", channelId)
+                    .put("confirm_channel_id", channelId),
                 callerId = "agent-b", callerName = "Agent B")
             fail("非成员读消息必须被门禁挡下")
         } catch (e: LocalServiceException) {
@@ -370,7 +371,8 @@ class LocalChannelServiceTest {
         // 本机 App 身份（机主）放行，删本地记录。
         val deleted = call(
             service, "agent_channel_delete",
-            JSONObject().put("channel_id", channelId),
+            JSONObject().put("channel_id", channelId)
+                .put("confirm_channel_id", channelId),
         )
         assertTrue(deleted.getBoolean("deleted"))
         assertEquals(
@@ -386,7 +388,8 @@ class LocalChannelServiceTest {
         assertTrue(
             call(
                 service, "agent_channel_delete",
-                JSONObject().put("channel_id", ownId),
+                JSONObject().put("channel_id", ownId)
+                    .put("confirm_channel_id", ownId),
                 callerId = "agent-owner", callerName = "Agent Owner",
             ).getBoolean("deleted"),
         )

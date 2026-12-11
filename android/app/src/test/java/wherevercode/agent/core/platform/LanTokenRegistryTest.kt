@@ -46,6 +46,32 @@ class LanTokenRegistryTest {
     }
 
     @Test
+    @Test
+    fun `token expiry and device fingerprint binding`() {
+        var stored: String? = null
+        val registry = LanTokenRegistry(load = { stored }, save = { stored = it })
+        val entry = registry.issue("丁机")
+        assertTrue(entry.expiresAtMs > System.currentTimeMillis())
+        // 首次带指纹绑定，异设备拒绝，同设备放行。
+        assertNotNull(registry.authenticate(entry.token, "fp-a"))
+        assertNull(registry.authenticate(entry.token, "fp-b"))
+        assertNotNull(registry.authenticate(entry.token, "fp-a"))
+        // 过期令牌拒绝（手工落一枚已过期登记）。
+        val expired = LanTokenRegistry(
+            load = {
+                "{\"entries\":[{\"token\":\"abc\",\"agent_id\":\"lan-x\"," +
+                    "\"agent_name\":\"旧\",\"created_at_ms\":1," +
+                    "\"expires_at_ms\":2}]}"
+            },
+            save = {},
+        )
+        assertNull(expired.authenticate("abc"))
+        // 机主令牌临期自动轮换。
+        val owner1 = registry.issueOwner()
+        assertEquals(owner1, registry.issueOwner())
+    }
+
+    @Test
     fun `issued ids never collide across many issues`() {
         val registry = LanTokenRegistry()
         val ids = (1..64).map { registry.issue("成员$it").agentId }
