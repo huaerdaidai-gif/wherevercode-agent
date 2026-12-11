@@ -52,7 +52,7 @@ from typing import Callable, Optional
 
 _log = logging.getLogger("wake.agent_wake")
 
-SCHEMA = 5
+SCHEMA = 6
 EVENT_KINDS = ("dispatch", "mention", "review", "rework")
 # The slot is delivery-only: it is held while the POST is in flight
 # (state "leased") and released the moment the transport outcome is
@@ -283,6 +283,32 @@ def _check_id(value: str, field: str) -> str:
     return value
 
 
+_WAKE_ID_FIELDS = {
+    "agent_id", "source_agent_id", "target_agent_id", "assignee_id",
+    "reviewer_id", "created_by", "target_id", "mentions",
+}
+
+
+def _rewrite_wake_identity(value, old_id, new_id, field=None):
+    if isinstance(value, dict):
+        return {key: _rewrite_wake_identity(item, old_id, new_id, key)
+                for key, item in value.items()}
+    if isinstance(value, list):
+        if field == "mentions":
+            return [new_id if item == old_id else item for item in value]
+        return [_rewrite_wake_identity(item, old_id, new_id, field) for item in value]
+    if isinstance(value, str) and field in _WAKE_ID_FIELDS and value == old_id:
+        return new_id
+    return value
+
+
+def _rewrite_wake_key(key, old_id, new_id):
+    key = key.replace(f":{old_id}:", f":{new_id}:")
+    if key.endswith(f":{old_id}"):
+        key = key[:-len(old_id)] + new_id
+    if key.startswith(f"{old_id}:"):
+        key = new_id + key[len(old_id):]
+    return key
 def _refuse_platform_db(path: str) -> None:
     if os.path.basename(os.path.realpath(path)) == "v5.db":
         raise WakeConfigError("refusing platform database")
@@ -752,6 +778,19 @@ class AgentWakeEngine:
 
     # -- agents -----------------------------------------------------------
 
+    def resolve_agent_id(self, agent_id: str, now: Optional[float] = None) -> str:
+        """Resolve an unexpired alias; a directly registered id takes priority."""
+        if not isinstance(agent_id, str) or not agent_id:
+            return agent_id
+        stamp = time.time() if now is None else float(now)
+        with self._lock:
+            if self._agent_locked(agent_id) is not None:
+                return agent_id
+            row = self._conn.execute(
+                "SELECT new_agent_id FROM agent_id_aliases"
+                " WHERE old_agent_id=? AND expires_at>?", (agent_id, stamp)).fetchone()
+            return row["new_agent_id"] if row is not None else agent_id
+
     def register_agent(self, agent_id: str, *, webhook_url: str, secret: str,
                        scopes=EVENT_KINDS, max_concurrency: int = 1,
                        max_calls: int = 100, credits: str = "unavailable",
@@ -806,6 +845,12 @@ class AgentWakeEngine:
         with self._lock:
             self._begin()
             try:
+                alias = self._conn.execute(
+                    "SELECT 1 FROM agent_id_aliases"
+                    " WHERE old_agent_id=? AND expires_at>?", (agent_id, stamp)).fetchone()
+                if alias is not None and self._agent_locked(agent_id) is None:
+                    raise WakeConfigError(
+                        "agent_id is reserved by an active old-id alias")
                 existing = self._conn.execute(
                     "SELECT agent_id, secret, calls_started, credits_reported, credits_complete, "
                     "revoked FROM agents WHERE agent_id=?", (agent_id,)).fetchone()
@@ -886,7 +931,7 @@ class AgentWakeEngine:
 
     def revoke(self, agent_id: str, actor: str = "operator",
                now: Optional[float] = None) -> dict:
-        agent_id = _check_id(agent_id, "agent_id")
+        agent_id = self.resolve_agent_id(_check_id(agent_id, "agent_id"), now)
         actor = _check_id(actor, "actor") if actor != "operator" else actor
         stamp = time.time() if now is None else float(now)
         with self._lock:
@@ -909,7 +954,7 @@ class AgentWakeEngine:
     def authorize_trigger(self, agent_id: str, webhook_url: str, *,
                           actor: str = "operator", now: Optional[float] = None) -> dict:
         """Store a live trigger target. Does not POST."""
-        agent_id = _check_id(agent_id, "agent_id")
+        agent_id = self.resolve_agent_id(_check_id(agent_id, "agent_id"), now)
         webhook_url = _check_webhook_url(webhook_url)
         if _placeholder_host(webhook_url):
             raise WakeConfigError("placeholder host is not a live trigger")
@@ -942,7 +987,7 @@ class AgentWakeEngine:
         An opaque header value is kept in this wake database and is not
         written into the audit line.
         """
-        agent_id = _check_id(agent_id, "agent_id")
+        agent_id = self.resolve_agent_id(_check_id(agent_id, "agent_id"), now)
         stamp = time.time() if now is None else float(now)
         with self._lock:
             self._begin()
@@ -972,7 +1017,7 @@ class AgentWakeEngine:
         return self.outbound_status(agent_id)
 
     def outbound_status(self, agent_id: str) -> dict:
-        agent_id = _check_id(agent_id, "agent_id")
+        agent_id = self.resolve_agent_id(_check_id(agent_id, "agent_id"))
         with self._lock:
             if self._agent_locked(agent_id) is None:
                 raise WakeRouteError("unknown agent")
@@ -1053,7 +1098,7 @@ class AgentWakeEngine:
                                now: Optional[float] = None) -> list:
         message_id = _check_id(message_id, "message_id")
         channel_id = _check_id(channel_id, "channel_id")
-        sender_id = _check_id(sender_id, "sender_id")
+        sender_id = self.resolve_agent_id(_check_id(sender_id, "sender_id"), now)
         stamp = time.time() if now is None else float(now)
         if forward_of:
             self._note("suppress_forward", sender_id, None,
@@ -1068,7 +1113,12 @@ class AgentWakeEngine:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT agent_id FROM agents ORDER BY agent_id").fetchall()
-        mentioned = directed_mentions(text, [r["agent_id"] for r in rows])
+            aliases = self._conn.execute(
+                "SELECT old_agent_id FROM agent_id_aliases WHERE expires_at>?",
+                (stamp,)).fetchall()
+        known_ids = [r["agent_id"] for r in rows]
+        known_ids.extend(r["old_agent_id"] for r in aliases)
+        mentioned = directed_mentions(text, known_ids)
         if not mentioned:
             return []
         results = []
@@ -1175,6 +1225,14 @@ class AgentWakeEngine:
 
     def _enqueue(self, *, idempotency_key, kind, target_agent_id,
                  source_agent_id, source_ref, payload, now) -> dict:
+        original_target = target_agent_id
+        target_agent_id = self.resolve_agent_id(target_agent_id, now)
+        if target_agent_id != original_target:
+            idempotency_key = _rewrite_wake_key(
+                idempotency_key, original_target, target_agent_id)
+            payload = _rewrite_wake_identity(payload, original_target, target_agent_id)
+        if isinstance(source_agent_id, str) and source_agent_id != "system":
+            source_agent_id = self.resolve_agent_id(source_agent_id, now)
         stamp = time.time() if now is None else float(now)
         payload_json = _canonical(payload).decode("utf-8")
         created_event_id = None
@@ -1916,7 +1974,7 @@ class AgentWakeEngine:
     # -- reads ------------------------------------------------------------
 
     def quota(self, agent_id: str) -> dict:
-        agent_id = _check_id(agent_id, "agent_id")
+        agent_id = self.resolve_agent_id(_check_id(agent_id, "agent_id"))
         with self._lock:
             row = self._conn.execute("SELECT * FROM agents WHERE agent_id=?",
                                      (agent_id,)).fetchone()
@@ -1955,7 +2013,7 @@ class AgentWakeEngine:
     def list_events(self, agent_id: str, secret: str, after_cursor: int = 0,
                     limit: int = 50) -> dict:
         """Permission-isolated read. Does not release slots or count a call."""
-        agent_id = _check_id(agent_id, "agent_id")
+        agent_id = self.resolve_agent_id(_check_id(agent_id, "agent_id"))
         if not isinstance(after_cursor, int) or after_cursor < 0:
             raise WakeError("cursor invalid")
         if not isinstance(limit, int) or limit < 1 or limit > 100:
@@ -1971,7 +2029,7 @@ class AgentWakeEngine:
 
     def ack_cursor(self, agent_id: str, secret: str, cursor: int,
                    now: Optional[float] = None) -> dict:
-        agent_id = _check_id(agent_id, "agent_id")
+        agent_id = self.resolve_agent_id(_check_id(agent_id, "agent_id"), now)
         if not isinstance(cursor, int) or cursor < 0:
             raise WakeError("cursor invalid")
         stamp = time.time() if now is None else float(now)
@@ -2002,7 +2060,7 @@ class AgentWakeEngine:
         return [dict(r) for r in rows]
 
     def held_slots(self, agent_id: str) -> int:
-        agent_id = _check_id(agent_id, "agent_id")
+        agent_id = self.resolve_agent_id(_check_id(agent_id, "agent_id"))
         with self._lock:
             return self._held_locked(agent_id)
 
@@ -2054,6 +2112,7 @@ class AgentWakeEngine:
         return data if isinstance(data, dict) else {}
 
     def _profile(self, agent_id: str) -> dict:
+        agent_id = self.resolve_agent_id(agent_id)
         with self._lock:
             return self._read_profile_locked(agent_id)
 
@@ -2454,6 +2513,14 @@ CREATE TABLE IF NOT EXISTS agents (
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS agent_id_aliases (
+    old_agent_id TEXT PRIMARY KEY,
+    new_agent_id TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    expires_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_id_aliases_expiry
+    ON agent_id_aliases(expires_at);
 CREATE TABLE IF NOT EXISTS events (
     event_id TEXT PRIMARY KEY,
     seq INTEGER NOT NULL UNIQUE,
