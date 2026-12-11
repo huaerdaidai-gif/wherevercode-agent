@@ -15959,7 +15959,9 @@ def make_handler(service, store, hub=None):
                     raise V5Error("请求体不是合法的 JSON", 400, "bad_json")
                 if not isinstance(payload, dict):
                     raise V5Error("请求体必须是 JSON 对象", 400, "bad_json")
-                effect_key = payload.get("effect_key") or self.headers.get("X-Effect-Key")
+                # Idempotency metadata must be covered by the HMAC over the
+                # raw body; an unsigned header may not change dedupe identity.
+                effect_key = payload.get("effect_key")
                 msg, dup = store.post_webhook_message(
                     hook, payload.get("text"), effect_key, payload.get("sender_name"))
             except V5Error as exc:
