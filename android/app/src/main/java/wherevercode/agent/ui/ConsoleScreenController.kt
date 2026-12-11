@@ -107,16 +107,10 @@ class ConsoleScreenController(
     private var loadError = false
     private var showingLogs = false
 
-    /**
-     * 页头状态 chip（照片批 E，与 iOS 控制页页头同款）：圆点 + 文案，
-     * 有平台 Token 时绿点「平台已配凭证」，无 Token 时橙点「本地优先」。
-     * 固定头建一次，render 时按 [hasPlatformToken] 刷新（见 updateStatusChip）。
-     */
-    private val statusChipDot: View = View(context).apply {
-        setBackgroundResource(R.drawable.bg_dot_warning)
-    }
-    private val statusChipText: TextView =
-        UiKit.text(context, "本地优先", 11f, R.color.text_secondary, bold = true)
+    // 270：连通状态不常驻——页头不再挂「平台已配凭证/本地优先」chip，
+    // 连通状态只在服务连接/MCP 卡的角标里随快照显示。
+    /** 本轮渲染的模型数（角标与总览共用同一读数）；快照未到为 null。 */
+    private var renderedModelsCount: Int? = null
 
     init {
         root.addView(content)
@@ -127,17 +121,6 @@ class ConsoleScreenController(
             },
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
         )
-        val statusChip = UiKit.horizontal(context).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundResource(R.drawable.bg_chip)
-            setPadding(dp(10), dp(5), dp(10), dp(5))
-        }
-        statusChip.addView(
-            statusChipDot,
-            LinearLayout.LayoutParams(dp(8), dp(8)).apply { rightMargin = dp(6) },
-        )
-        statusChip.addView(statusChipText)
-        titleRow.addView(statusChip)
         content.addView(titleRow)
         val refreshRow = UiKit.horizontal(context).apply { setPadding(0, 0, 0, dp(10)) }
         refreshRow.addView(
@@ -152,18 +135,9 @@ class ConsoleScreenController(
         renderLoading()
     }
 
-    /** 页头状态 chip 刷新：与 iOS 控制页页头同一口径（有平台 Token → 平台已配凭证）。 */
-    private fun updateStatusChip() {
-        val hasToken = hasPlatformToken()
-        statusChipText.text = if (hasToken) "平台已配凭证" else "本地优先"
-        statusChipDot.setBackgroundResource(
-            if (hasToken) R.drawable.bg_dot_success else R.drawable.bg_dot_warning,
-        )
-    }
-
     /** 大脑未建好时：只说暂不可读，不伪造空总览。 */
     fun renderLoading() {
-        updateStatusChip()
+        renderedModelsCount = null
         loading = true
         loadError = false
         snapshot = null
@@ -174,7 +148,7 @@ class ConsoleScreenController(
 
     /** 读任务库失败时：明说失败，不渲染空总览。 */
     fun renderError() {
-        updateStatusChip()
+        renderedModelsCount = null
         loading = false
         loadError = true
         snapshot = null
@@ -254,8 +228,9 @@ class ConsoleScreenController(
     }
 
     private fun renderModules() {
-        updateStatusChip()
         val current = snapshot
+        // 270：模型数本轮只读一次，角标与总览同一读数；无快照不读旧值。
+        renderedModelsCount = if (current != null) modelsCount() else null
         modulesContainer.removeAllViews()
         moduleHeaders.clear()
 
@@ -383,25 +358,25 @@ class ConsoleScreenController(
             return card
         }
 
-        val devicesBadge = if (snapshot != null) "${snapshot.devices.size} 台设备" else "设备"
-        val agentsBadge = if (snapshot != null) "${snapshot.memberAgentCount} 个 Agent" else "Agent"
-        val modelsBadge = modelsCount().let { if (it > 0) "$it 个模型" else "模型" }
+        // 270：角标与详情同源同一快照；快照/平台汇总未拉到显示「—」，
+        // 不显示旧值，也不拿本地数冒充平台席位数。
+        val devicesBadge = ConsoleSnapshot.countBadge(snapshot?.devices?.size, "台设备")
+        val agentsBadge = ConsoleSnapshot.countBadge(snapshot?.memberAgentCount, "个 Agent")
+        val modelsBadge = ConsoleSnapshot.countBadge(renderedModelsCount, "个模型")
         val pendingCount = if (snapshot?.pendingApproval != null) 1 else 0
         val tasksBadge = when {
-            snapshot == null -> "任务"
+            snapshot == null -> "队列 —"
             pendingCount > 0 -> "$pendingCount 待审批"
             else -> "队列 ${snapshot.queuedTasks.size}"
         }
-
-        // 服务连接：由原概览大面板降为标准卡（与 iOS 同口径）；
-        // 概览四数字（已登记 Agent/执行中/排队待审/待决）并入监督看板汇总。
         val serviceBadge = when {
-            snapshot == null -> if (hasPlatformToken()) "已连接" else "未配置"
+            snapshot == null -> "—"
             snapshot.mcpTokenConfigured -> "已连接"
             else -> "未配置"
         }
         container.addView(controlCard(
             title = "服务连接",
+
             subtitle = platformRoot().ifBlank { "未配置" },
             iconRes = R.drawable.ic_dashboard,
             badge = serviceBadge,
@@ -428,7 +403,7 @@ class ConsoleScreenController(
             title = "监督",
             subtitle = "席位健康度、当前任务与实时事件流",
             iconRes = R.drawable.ic_gauge,
-            badge = if (snapshot != null) "${snapshot.memberAgentCount} 席" else "看板",
+            badge = ConsoleSnapshot.supervisionBadge(snapshot?.platformSummary),
             isTodo = false,
             onClick = { onOpenSupervision() },
         ))
@@ -443,12 +418,13 @@ class ConsoleScreenController(
         // 差异 6（2026-11-19）：MCP 角标不再写死“已配置”，读快照里的真实凭证状态。
         // 快照为空（加载中/读库失败）时只写中性词，不谎报。
         val mcpBadge = when {
-            snapshot == null -> "MCP"
+            snapshot == null -> "—"
             snapshot.mcpTokenConfigured -> "已配置 Token"
             else -> "未配 Token"
         }
         container.addView(controlCard(
             title = "MCP",
+
             subtitle = "保存或签发平台 Token、探测远端工具清单",
             iconRes = R.drawable.ic_puzzle,
             badge = mcpBadge,
@@ -589,18 +565,36 @@ class ConsoleScreenController(
         section.addView(
             UiKit.text(
                 context,
-                "任务：进行中 ${snapshot.activeTasks.size} · 等待 ${snapshot.queuedTasks.size} · " +
+                "本机任务：进行中 ${snapshot.activeTasks.size} · 等待 ${snapshot.queuedTasks.size} · " +
                     "已完成 ${snapshot.completedCount} · 失败 ${snapshot.failedCount} · " +
                     "已停止 ${snapshot.cancelledCount}",
                 12f,
                 R.color.text_primary,
             ).apply { setPadding(0, dp(8), 0, 0) },
         )
+        // 270：平台监督与监督详情/监督角标同一汇总；未拉到显示「—」，
+        // 不再让总览只剩本机全 0 冒充全局。
+        val platform = snapshot.platformSummary
         section.addView(
             UiKit.text(
                 context,
-                "设备 ${snapshot.devices.size} 台 · Agent ${snapshot.agents.size} 个（含本机 App） · " +
-                    "模型 ${modelsCount()} 个 · " +
+                if (platform == null) {
+                    "平台监督：—（未拉到）"
+                } else {
+                    "平台监督：席位 ${platform.totalSeats} · 执行中 ${platform.workingTasks} · " +
+                        "排队 ${platform.queuedTasks} · 待决 ${platform.needsDecisionTasks} · " +
+                        "审查 ${platform.reviewingTasks} · 停摆 ${platform.stalledSeats}"
+                },
+                12f,
+                R.color.text_primary,
+            ).apply { setPadding(0, dp(4), 0, 0) },
+        )
+        section.addView(
+            UiKit.text(
+                context,
+                // 270：Agent 数与 Agent 角标/列表同一口径（成员数，不含本机行）。
+                "设备 ${snapshot.devices.size} 台 · Agent ${snapshot.memberAgentCount} 个 · " +
+                    "模型 ${renderedModelsCount ?: 0} 个 · " +
                     "待审批 ${if (snapshot.pendingApproval != null) 1 else 0} 个",
                 12f,
                 R.color.text_primary,
