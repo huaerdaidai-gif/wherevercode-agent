@@ -299,6 +299,9 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.7.3")
     testImplementation("org.robolectric:robolectric:4.11.1")
+    // 270 返工：监督页整页滚动 Compose UI 回归（Robolectric 下跑）。
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
     // Real org.json for unit tests: the android.jar on the unit-test
     // classpath only has stubs that throw RuntimeException ("Stub!").
     // testImplementation only — the APK keeps using the framework copy.
