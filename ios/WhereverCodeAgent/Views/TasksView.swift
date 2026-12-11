@@ -66,6 +66,7 @@ struct TaskRow: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(task.displayTitle)
                 .font(.headline)
+                .foregroundStyle(.primary)
             if !task.status.isEmpty {
                 Text(task.status)
                     .font(.caption)
@@ -109,6 +110,32 @@ struct TasksNotConnectedContentView: View {
     }
 }
 
+/// 270 任务中心合一页筛选：本地/平台分段之下再分队列/待审批/历史。
+/// 纯函数口径，供单测直接断言；本地状态与 TaskStates 十状态对齐，
+/// 平台状态为服务端原始字符串（queued/claimed/needs_decision 等）。
+enum TaskCenterFilter: String, CaseIterable, Identifiable {
+    case all = "全部"
+    case queue = "队列"
+    case pendingApproval = "待审批"
+    case history = "历史"
+    var id: String { rawValue }
+    func matchesLocal(state: String) -> Bool {
+        switch self {
+        case .all: return true
+        case .queue: return ["queued", "assigned", "requeued", "working"].contains(state)
+        case .pendingApproval: return ["review", "rework", "blocked"].contains(state)
+        case .history: return ["completed", "failed", "cancelled"].contains(state)
+        }
+    }
+    func matchesPlatform(status: String) -> Bool {
+        switch self {
+        case .all, .pendingApproval: return true
+        case .queue: return ["queued", "claimed", "working", "in_progress"].contains(status)
+        case .history: return ["completed", "done", "approved", "failed", "cancelled"].contains(status)
+        }
+    }
+}
+
 struct TasksView: View {
     @ObservedObject private var appState: AppState
     var onNavigateRoute: (String) -> Void = { _ in }
@@ -116,16 +143,19 @@ struct TasksView: View {
     init() {
         self.appState = AppState()
         _showPlatform = State(initialValue: false)
-        _pendingApprovals = State(initialValue: false)
+        _filter = State(initialValue: .all)
     }
-    init(appState: AppState, onNavigateRoute: @escaping (String) -> Void = { _ in }, initialPendingApprovals: Bool = false) {
+    init(appState: AppState, onNavigateRoute: @escaping (String) -> Void = { _ in }, initialPendingApprovals: Bool = false, initialFilter: TaskCenterFilter? = nil) {
         self.appState = appState
         self.onNavigateRoute = onNavigateRoute
         _showPlatform = State(initialValue: initialPendingApprovals)
-        _pendingApprovals = State(initialValue: initialPendingApprovals)
+        _filter = State(initialValue: initialFilter ?? (initialPendingApprovals ? .pendingApproval : .all))
     }
     @State private var showPlatform = false
-    @State private var pendingApprovals = false
+    @State private var filter: TaskCenterFilter = .all
+    private var pendingApprovals: Bool { filter == .pendingApproval }
+    private var filteredLocalTasks: [LocalTask] { localTasks.filter { filter.matchesLocal(state: $0.state) } }
+    private var filteredPlatformTasks: [AgentTask] { tasks.filter { filter.matchesPlatform(status: $0.status) } }
     @State private var localTasks: [LocalTask] = []
     @State private var localError: String?
     @State private var tasks: [AgentTask] = []
@@ -140,6 +170,11 @@ struct TasksView: View {
                     Text("平台任务").tag(true)
                 }.pickerStyle(.segmented).padding(.horizontal, 16)
                     .accessibilityIdentifier("tasks.scope")
+                Picker("任务筛选", selection: $filter) {
+                    ForEach(TaskCenterFilter.allCases) { f in Text(f.rawValue).tag(f) }
+                }.pickerStyle(.segmented).padding(.horizontal, 16).padding(.top, 8)
+                    .accessibilityIdentifier("tasks.filter")
+                    .onChange(of: filter) { _ in Task { await loadTasks() } }
                 if !showPlatform {
                     List {
                         Section {
@@ -160,8 +195,8 @@ struct TasksView: View {
                         } header: { Text("任务状态概览").textCase(nil) }
                         Section {
                             if let localError { Text(localError).foregroundStyle(.red) }
-                            if localTasks.isEmpty { Text("暂无本地任务，可点击上方「＋ 新建任务」创建。").foregroundStyle(.secondary) }
-                            ForEach(localTasks, id: \.taskId) { task in
+                            if filteredLocalTasks.isEmpty { Text(localTasks.isEmpty ? "暂无本地任务，可点击上方「＋ 新建任务」创建。" : "该筛选下暂无本地任务。").foregroundStyle(.secondary) }
+                            ForEach(filteredLocalTasks, id: \.taskId) { task in
                                 NavigationLink {
                                     LocalTaskDetailScreen(task: task, onUpdated: {
                                         localTasks = (try? LocalData.shared.tasks.listTasks()) ?? []
@@ -172,12 +207,13 @@ struct TasksView: View {
                                     VStack(alignment: .leading, spacing: 6) {
                                         Text(task.title.isEmpty ? task.taskId : task.title)
                                             .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(.primary)
                                         Text(TaskStates.displayLabel(for: task.state, isPaused: task.isPaused))
                                             .font(.caption).foregroundStyle(.secondary)
                                     }
                                 }
                             }
-                        } header: { Text("本地任务（\(localTasks.count)）").textCase(nil) }
+                        } header: { Text("本地任务（\(filteredLocalTasks.count)/\(localTasks.count)）").textCase(nil) }
                     }
                 } else if !appState.isConfigured {
                     TasksNotConnectedContentView(
@@ -189,7 +225,7 @@ struct TasksView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     TaskListContentView(
-                        tasks: tasks,
+                        tasks: filteredPlatformTasks,
                         loadError: errorMessage,
                         isPendingApprovalList: pendingApprovals,
                         onRetry: { Task { await loadTasks() } },
@@ -197,7 +233,7 @@ struct TasksView: View {
                     )
                 }
             }
-            .navigationTitle("任务")
+            .navigationTitle("任务中心")
             .toolbar {
                 if appState.isConfigured {
                     Button("刷新") { Task { await loadTasks() } }
