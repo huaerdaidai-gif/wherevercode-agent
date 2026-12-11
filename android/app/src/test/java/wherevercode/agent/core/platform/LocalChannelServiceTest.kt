@@ -361,7 +361,8 @@ class LocalChannelServiceTest {
         try {
             call(
                 service, "agent_channel_delete",
-                JSONObject().put("channel_id", channelId),
+                JSONObject().put("channel_id", channelId)
+                    .put("confirm_channel_id", channelId),
                 callerId = "agent-b", callerName = "Agent B",
             )
             fail("非 owner 不能删除频道")
