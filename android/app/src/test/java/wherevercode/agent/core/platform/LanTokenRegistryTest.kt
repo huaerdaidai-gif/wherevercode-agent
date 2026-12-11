@@ -46,7 +46,6 @@ class LanTokenRegistryTest {
     }
 
     @Test
-    @Test
     fun `token expiry and device fingerprint binding`() {
         var stored: String? = null
         val registry = LanTokenRegistry(load = { stored }, save = { stored = it })
