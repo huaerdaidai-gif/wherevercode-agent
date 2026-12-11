@@ -523,7 +523,12 @@ class LocalChannelService(
 
     private fun deleteChannel(args: JSONObject, callerId: String): JSONObject {
         val channel = requireChannel(reqText(args, "channel_id", 120))
-        if (memberOf(channel.id, callerId)?.role != "owner") {
+        // 本机 App 身份（机主，含 LAN 机主令牌同 id）删本地频道放行
+        // owner 门：残留频道的 owner 可能是旧种子/他人，机主删自己
+        // 手机上的本地记录不该被挡；其余 Agent 仍须 owner。
+        if (callerId != LocalPlatform.APP_AGENT_ID &&
+            memberOf(channel.id, callerId)?.role != "owner"
+        ) {
             throw LocalServiceException("只有频道 owner 才能删除频道")
         }
         channels.remove(channel.id)
