@@ -67,7 +67,10 @@ class CommonDrawerSheet(context: Context) : LinearLayout(context) {
                 orientation = VERTICAL
                 tag = item.id
                 isClickable = item.enabled
-                setOnClickListener { onItemSelected?.invoke(item) }
+                isFocusable = item.enabled
+                if (item.enabled) {
+                    setOnClickListener { onItemSelected?.invoke(item) }
+                }
             }
 
             val vPad = UiKit.dp(context, CommonTokens.Spacing.MD)

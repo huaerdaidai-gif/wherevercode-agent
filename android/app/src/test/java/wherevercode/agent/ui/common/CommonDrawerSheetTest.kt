@@ -1,6 +1,7 @@
 package wherevercode.agent.ui.common
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -67,14 +68,24 @@ class CommonDrawerSheetTest {
     }
 
     @Test
-    fun `disabled item keeps id but row is non-clickable`() {
+    fun `disabled row performClick does not invoke callback`() {
         val sheet = sheet()
+        val selected = mutableListOf<String>()
+        sheet.setOnItemSelected { selected += it.id }
         sheet.render(
             listOf(
                 CommonDrawerSheet.DrawerItem("a", "可用", enabled = true),
                 CommonDrawerSheet.DrawerItem("b", "禁用", enabled = false),
             ),
         )
-        assertEquals(listOf("a", "b"), sheet.renderedItemIds())
+
+        val disabledRow = sheet.itemRowAt(1)
+        assertFalse(disabledRow.isClickable)
+        disabledRow.performClick()
+        assertEquals(emptyList<String>(), selected)
+
+        val enabledRow = sheet.itemRowAt(0)
+        enabledRow.performClick()
+        assertEquals(listOf("a"), selected)
     }
 }
