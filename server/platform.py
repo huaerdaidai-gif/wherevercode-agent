@@ -164,8 +164,8 @@ CLAIM_LEASE_SECONDS = 180       # web-seat claim lease; exceeds typical cloud tu
 # Rotation is allowed only after this much silence since the last
 # nonce-authenticated report, submit, or release, and at most once
 # per task per interval. Heartbeats do not reset the silence clock.
-NONCE_SILENT_SECONDS = 15 * 60
-NONCE_ROTATION_INTERVAL = 30 * 60
+NONCE_SILENT_SECONDS = 0  # nonce丢失即时恢复，同席位重领轮换
+NONCE_ROTATION_INTERVAL = 0
 CLAIM_MAX_TOTAL_SECONDS = 600   # bounded renewal window per holder (10 minutes)
 PRESENCE_ONLINE_SECONDS = 45    # seat-instance heartbeat lease: fresh = online/background
 PRESENCE_HEARTBEAT_SECONDS = 15 # advised client heartbeat cadence
