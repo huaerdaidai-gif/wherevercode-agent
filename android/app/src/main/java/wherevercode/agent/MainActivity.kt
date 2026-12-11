@@ -444,6 +444,16 @@ class MainActivity : AppCompatActivity() {
     private var consoleSection: ConsoleSnapshot.ConsoleSection? = null
     /** 上次渲染的控制台快照签名（内容不变不重建，避免 5 秒刷新打断阅读）。 */
     private var lastConsoleSig: String? = null
+
+    /** 270：平台监督汇总（与监督详情同一 provider）；null = 未拉到，角标显示「—」。 */
+    @Volatile
+    private var consolePlatformSummary: ConsoleSnapshot.PlatformSummary? = null
+
+    @Volatile
+    private var consolePlatformSummaryFetchedAtMs: Long = 0L
+
+    @Volatile
+    private var consolePlatformFetchRunning = false
     /** 正在进行的控制台刷新（后台线程）；进行中时新刷新跳过，等下一轮。 */
     @Volatile
     private var consoleRefreshRunning = false
@@ -2270,6 +2280,8 @@ class MainActivity : AppCompatActivity() {
      */
     private fun showEntry(entryId: String) {
         hideTaskDetail()
+        // 270：切屏先收信息覆盖层（用量等），不让覆盖层残留到新屏叠层。
+        if (infoScreenRoot != null) hideInfoScreens()
         val screen = DrawerRouter.screenFor(entryId)
         val entry = when (screen) {
             EntryScreen.HOME -> DrawerController.ID_NEW_CONVERSATION
@@ -2305,6 +2317,10 @@ class MainActivity : AppCompatActivity() {
             } else {
                 View.VISIBLE
             }
+        // 270：搜索/新建只在对话页，二级页不残留首页顶栏动作（汉堡保留开抽屉）。
+        val homeActions = if (DrawerRouter.showHomeTopBarActions(screen)) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.buttonSearch).visibility = homeActions
+        findViewById<View>(R.id.buttonBell).visibility = homeActions
         screenTasks.visibility = if (screen == EntryScreen.TASKS) View.VISIBLE else View.GONE
         screenAgents.visibility =
             if (screen == EntryScreen.AGENTS || screen == EntryScreen.DEVICES) View.VISIBLE else View.GONE
@@ -2361,6 +2377,11 @@ class MainActivity : AppCompatActivity() {
             EntryScreen.RESULTS -> refreshResults()
             EntryScreen.HELP -> Unit
             EntryScreen.CONSOLE -> {
+                // 270：汇总过期先清旧值（显示「—」），拉到新汇总再显示。
+                if (System.currentTimeMillis() - consolePlatformSummaryFetchedAtMs > 60_000L) {
+                    consolePlatformSummary = null
+                    lastConsoleSig = null
+                }
                 refreshConsole()
                 startConsoleTicker()
             }
@@ -2382,6 +2403,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openConsoleConnectionManagement() {
+        // 270：与其它控制子页一样记返回目标，返回回控制页而非设置首页。
+        consoleSubpageBackTarget = DrawerController.ID_TOOLS_CONNECTIONS.takeIf {
+            currentEntry == DrawerController.ID_CONSOLE
+        }
         showEntry(DrawerController.ID_TOOLS_CONNECTIONS)
         openSettingsSection(SettingsSections.Section.CONNECTIONS)
     }
@@ -2448,7 +2473,18 @@ class MainActivity : AppCompatActivity() {
 
     /** 设置页头返回键：在分节里先回首页，在首页才离开设置。 */
     private fun onSettingsBack() {
-        if (settingsSection != null) showSettingsHome() else hideSettings()
+        // 270：从控制页进的连接管理，返回直接回控制页。
+        val fromConsole = consoleSubpageBackTarget != null &&
+            currentEntry == consoleSubpageBackTarget
+        when (DrawerRouter.settingsBack(fromConsole, settingsSection != null)) {
+            DrawerRouter.SettingsBack.CONSOLE -> {
+                consoleSubpageBackTarget = null
+                settingsSection = null
+                showEntry(DrawerController.ID_CONSOLE)
+            }
+            DrawerRouter.SettingsBack.SETTINGS_HOME -> showSettingsHome()
+            DrawerRouter.SettingsBack.LEAVE_SETTINGS -> hideSettings()
+        }
     }
 
     private fun hideSettings() {
@@ -6683,6 +6719,7 @@ class MainActivity : AppCompatActivity() {
         }
         if (consoleRefreshRunning) return
         consoleRefreshRunning = true
+        fetchConsolePlatformSummaryIfStale()
         Thread {
             val tasks = try {
                 components.taskStore.listTasks(null, null)
@@ -6751,6 +6788,8 @@ class MainActivity : AppCompatActivity() {
                     // 只算一次，只有配对记录的也算一台）。
                     pairings = pairingRecords,
                     mcpTokenConfigured = platformCredentialStore.loadPlatformToken() != null,
+                    // 270：监督角标/总览与监督详情同一平台汇总，未拉到为 null 显示「—」。
+                    platformSummary = consolePlatformSummary,
                 )
             }
             runOnUiThread {
@@ -7218,6 +7257,46 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
+    /**
+     * 270：拉平台监督汇总，与监督详情页同一 provider/传输
+     * （supervisionPlatformTasksTransport + PlatformSupervisorProvider
+     * 的 supervision_card summary）。60 秒内不重拉；失败清旧值，
+     * 角标/总览显示「—」，不显示旧值。
+     */
+    private fun fetchConsolePlatformSummaryIfStale() {
+        if (consolePlatformFetchRunning) return
+        if (System.currentTimeMillis() - consolePlatformSummaryFetchedAtMs <= 60_000L) return
+        consolePlatformFetchRunning = true
+        Thread {
+            val summary = try {
+                val provider = wherevercode.agent.ui.supervisor.PlatformSupervisorProvider(
+                    transport = supervisionPlatformTasksTransport(),
+                )
+                val s = runBlocking { provider.loadSnapshot() }.summary
+                ConsoleSnapshot.PlatformSummary(
+                    totalSeats = s.totalSeats,
+                    workingTasks = s.workingTasks,
+                    reviewingTasks = s.reviewingTasks,
+                    needsDecisionTasks = s.needsDecisionTasks,
+                    queuedTasks = s.queuedTasks,
+                    stalledSeats = s.stalledSeats,
+                )
+            } catch (_: Exception) {
+                null
+            }
+            consolePlatformSummary = summary
+            consolePlatformSummaryFetchedAtMs = System.currentTimeMillis()
+            consolePlatformFetchRunning = false
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (currentEntry == DrawerController.ID_CONSOLE) {
+                    lastConsoleSig = null
+                    refreshConsole()
+                }
+            }
+        }.start()
+    }
+
     /** 控制台快照签名：任务状态/更新时间 + 待审批 + 事件数 + 审批历史数 + 设备/Agent 数。 */
     private fun consoleSig(snapshot: ConsoleSnapshot.Snapshot): String {
         val pendingPart = snapshot.pendingApproval?.let {
@@ -7235,6 +7314,7 @@ class MainActivity : AppCompatActivity() {
             append("|devices:").append(snapshot.devices.size)
             append("|agents:").append(snapshot.agents.size)
             append("|mcpToken:").append(snapshot.mcpTokenConfigured)
+            append("|platform:").append(snapshot.platformSummary?.toString() ?: "none")
         }
     }
 
@@ -11036,12 +11116,26 @@ class MainActivity : AppCompatActivity() {
         infoScreenRoot?.visibility = View.GONE
         infoScreenRoot = root
         root.visibility = View.VISIBLE
+        // 270：覆盖层添加序早于控制等后加屏，必须提到最前，
+        // 否则控制→用量被控制页盖住成叠层。
+        root.bringToFront()
+        // 270：二级覆盖层不残留首页搜索/新建。
+        findViewById<View>(R.id.buttonSearch).visibility = View.GONE
+        findViewById<View>(R.id.buttonBell).visibility = View.GONE
         root.post { (root as? android.widget.ScrollView)?.fullScroll(View.FOCUS_UP) }
     }
 
     private fun hideInfoScreens() {
         infoScreenRoot?.visibility = View.GONE
         infoScreenRoot = null
+        // 270：揭开覆盖层后，搜索/新建只在对话页恢复。
+        val homeActions = if (currentEntry == DrawerController.ID_NEW_CONVERSATION) {
+            View.VISIBLE
+        } else {
+            View.GONE
+        }
+        findViewById<View>(R.id.buttonSearch).visibility = homeActions
+        findViewById<View>(R.id.buttonBell).visibility = homeActions
         // 从个人资料等覆盖层返回时刷新设置首页用户卡（昵称保存后立即生效，不等重进设置）
         if (::settingsHomeController.isInitialized) settingsHomeController.render()
     }
