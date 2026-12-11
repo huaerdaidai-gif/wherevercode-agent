@@ -264,7 +264,6 @@ fun SupervisorRoot(
                     selectedId = newId
                     refresh()
                 },
-
             )
         }
         else -> {
@@ -949,7 +948,6 @@ fun SupervisorSeatDetailScreen(
     var renamingSeatId by remember(seat.id) { mutableStateOf(false) }
     var renameFeedback by remember(seat.id) { mutableStateOf<String?>(null) }
     var renameResult by remember(seat.id) { mutableStateOf<SupervisorSeatIdRenameResult?>(null) }
-
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(seat.currentTask?.id, decidedState, detailReloadNonce) {
