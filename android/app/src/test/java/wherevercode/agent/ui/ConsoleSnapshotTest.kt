@@ -360,6 +360,19 @@ class ConsoleSnapshotTest {
     }
 
     @Test
+    fun `270 supervision badge uses platform summary and dash when not fetched`() {
+        // 未拉到显示「— 席」，不拿本地 Agent 数冒充。
+        assertEquals("— 席", ConsoleSnapshot.supervisionBadge(null))
+        val summary = ConsoleSnapshot.PlatformSummary(
+            totalSeats = 30, workingTasks = 4, reviewingTasks = 1,
+            needsDecisionTasks = 2, queuedTasks = 7, stalledSeats = 0,
+        )
+        assertEquals("30 席", ConsoleSnapshot.supervisionBadge(summary))
+        assertEquals("— 个 Agent", ConsoleSnapshot.countBadge(null, "个 Agent"))
+        assertEquals("0 个 Agent", ConsoleSnapshot.countBadge(0, "个 Agent"))
+    }
+
+    @Test
     fun `member connection labels never show raw enum names`() {
         assertEquals("未连接（等待安排）", ConsoleSnapshot.memberConnectionLabel(MemberConnectionState.NOT_CONNECTED))
         assertEquals("已连接", ConsoleSnapshot.memberConnectionLabel(MemberConnectionState.CONNECTED))
