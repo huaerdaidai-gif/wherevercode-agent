@@ -77,7 +77,10 @@ class ConsoleScreenControllerTest {
         lastTestSummary = "远端可用",
     )
 
-    private fun snapshot(mcpTokenConfigured: Boolean = false): Snapshot = ConsoleSnapshot.build(
+    private fun snapshot(
+        mcpTokenConfigured: Boolean = false,
+        platformSummary: ConsoleSnapshot.PlatformSummary? = null,
+    ): Snapshot = ConsoleSnapshot.build(
         tasks = listOf(
             task("t1", "做计算器", "working", updatedAt = 300, leaseOwner = "local-brain"),
             task("t2", "修空响应", "queued", updatedAt = 200, assignedAgentId = "example-agent"),
@@ -96,6 +99,7 @@ class ConsoleScreenControllerTest {
         agents = listOf(agent("example-agent", "Example Agent")),
         generatedAtEpochSeconds = 300,
         mcpTokenConfigured = mcpTokenConfigured,
+        platformSummary = platformSummary,
     )
 
     /** 递归收集全部 TextView 的文字。 */
@@ -138,7 +142,12 @@ class ConsoleScreenControllerTest {
         assertContains(texts, "等待 1")
         assertContains(texts, "已完成 1")
         assertContains(texts, "设备 1 台")
-        assertContains(texts, "Agent 2 个（含本机 App）")
+        // 270：总览 Agent 数与角标/列表同一口径（成员 1，不含本机行）。
+        assertContains(texts, "Agent 1 个")
+        assertContains(texts, "1 个 Agent")
+        // 270：平台汇总未拉到显示「—」，监督角标不拿本地数冒充。
+        assertContains(texts, "平台监督：—（未拉到）")
+        assertContains(texts, "— 席")
         // 进行中任务与待审批在总览里。
         assertContains(texts, "做计算器")
         assertContains(texts, "等待审批：write_file")
@@ -153,17 +162,36 @@ class ConsoleScreenControllerTest {
     }
 
     @Test
-    fun `header chip mirrors the ios console token state`() {
-        // 照片批 E：页头 chip 与 iOS 控制页同款——无 Token 时「本地优先」，
-        // 有 Token 时「平台已配凭证」。
+    fun `270 connectivity status is not resident in header`() {
+        // 连通状态不常驻：页头无「平台已配凭证/本地优先」chip，
+        // 只在服务连接/MCP 卡角标随快照显示。
         val noToken = controller()
         noToken.render(snapshot())
-        assertContains(allTexts(noToken.root), "本地优先")
+        assertNotContains(allTexts(noToken.root), "本地优先")
         assertNotContains(allTexts(noToken.root), "平台已配凭证")
-
         val withToken = controller(hasPlatformToken = true)
-        withToken.render(snapshot())
-        assertContains(allTexts(withToken.root), "平台已配凭证")
+        withToken.render(snapshot(mcpTokenConfigured = true))
+        assertNotContains(allTexts(withToken.root), "平台已配凭证")
+        assertContains(allTexts(withToken.root), "已连接")
+    }
+
+    @Test
+    fun `270 supervision badge and overview share platform summary`() {
+        val c = controller()
+        c.setLevel(3)
+        c.render(
+            snapshot(
+                platformSummary = ConsoleSnapshot.PlatformSummary(
+                    totalSeats = 30, workingTasks = 4, reviewingTasks = 1,
+                    needsDecisionTasks = 2, queuedTasks = 7, stalledSeats = 0,
+                ),
+            ),
+        )
+        val texts = allTexts(c.root)
+        assertContains(texts, "30 席")
+        assertContains(texts, "平台监督：席位 30")
+        assertContains(texts, "执行中 4")
+        assertContains(texts, "排队 7")
     }
 
     @Test
@@ -367,7 +395,9 @@ class ConsoleScreenControllerTest {
         // 规范化后的根地址落在「服务连接」标准卡副标题（2026-12-02 降卡后）。
         assertContains(texts, "https://platform.example.test")
         assertNotContains(texts, "/api/open/v1/mcp")
-        assertContains(texts, "已连接")
+        // 270：快照未到角标显示「—」，不凭 Token 旧状态报已连接。
+        assertContains(texts, "—")
+        assertNotContains(texts, "已连接")
         assertNotContains(texts, "配置 Token")
 
         val without = controller()
