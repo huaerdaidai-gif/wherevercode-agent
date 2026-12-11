@@ -20,6 +20,8 @@ import org.robolectric.RuntimeEnvironment
 import wherevercode.agent.core.agent.ChannelConnectionState
 import wherevercode.agent.core.agent.ChannelSummary
 import wherevercode.agent.core.agent.PlatformChannelMessage
+import wherevercode.agent.core.team.TeamThread
+import wherevercode.agent.core.team.TeamThreadMessage
 
 @RunWith(RobolectricTestRunner::class)
 class TeamChannelControllerTest {
@@ -210,9 +212,9 @@ class TeamChannelControllerTest {
             controller.render(baseSnapshot().copy(sectionTab = 1, filesLoaded = false))
             val fileTexts = visibleTexts(controller.root)
             assertTrue(fileTexts.any { it.text == "频道文件" })
-            assertTrue(fileTexts.any { it.text == "‹ 返回" })
+            assertTrue(fileTexts.any { it.text == "‹" })
             assertFalse(
-                hasScrollAncestor(fileTexts.first { it.text == "‹ 返回" }),
+                hasScrollAncestor(fileTexts.first { it.text == "‹" }),
             )
             controller.render(baseSnapshot())
             assertTrue(
@@ -328,7 +330,7 @@ class TeamChannelControllerTest {
             idleMain()
             layoutRoot(controller.root)
             assertEquals("第 $round 次切文件页后 scrollY 应复位", 0, scroll.scrollY)
-            val back = visibleTexts(controller.root).first { it.text == "‹ 返回" }
+            val back = visibleTexts(controller.root).first { it.text == "‹" }
             assertTrue(back.isShown)
             assertFalse(hasScrollAncestor(back))
             assertTrue(
@@ -543,5 +545,24 @@ class TeamChannelControllerTest {
         assertFalse(
             visibleTexts(controller.root).any { it.text.toString() == "正在加载频道文件…" },
         )
+    }
+
+    @Test
+    fun `topic drawer id falls back to root message and filters blank ids`() {
+        fun msg(id: String) = TeamThreadMessage(messageId = id, senderId = "a", senderName = "A", text = "hi")
+        val withRoot = TeamThread(messages = listOf(msg("m1")), rootMessageId = "root1")
+        val fallback = TeamThread(messages = listOf(msg("m2")), rootMessageId = null)
+        val blankRoot = TeamThread(messages = listOf(msg("m3")), rootMessageId = "  ")
+        val empty = TeamThread(messages = listOf(msg("")), rootMessageId = null)
+        val noMessages = TeamThread(messages = emptyList(), rootMessageId = null)
+        val dup = TeamThread(messages = listOf(msg("m2")), rootMessageId = null)
+        assertEquals("root1", topicThreadDrawerId(withRoot))
+        assertEquals("m2", topicThreadDrawerId(fallback))
+        assertEquals("m3", topicThreadDrawerId(blankRoot))
+        assertEquals(null, topicThreadDrawerId(empty))
+        assertEquals(null, topicThreadDrawerId(noMessages))
+        val map = topicThreadDrawerMap(listOf(withRoot, fallback, blankRoot, empty, noMessages, dup))
+        assertEquals(listOf("root1", "m2", "m3"), map.keys.toList())
+        assertTrue(map["m2"] === fallback)
     }
 }
