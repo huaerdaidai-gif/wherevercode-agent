@@ -272,12 +272,15 @@ class TeamChannelController(
      * 切换复用同一 View，不再每帧新建全部卡片并重跑 Markdown 渲染
      * （真机卡壳假死主因之一）。上限 400 行，LRU 淘汰只丢引用，
      * 已挂载的行不受影响。同一行在一帧内出现两次（重复 id）时
-     * 第二次 parent 非空，走新建不进缓存，避免重复挂载崩溃。
+     * 第二次走新建不进缓存（rowsInUse 守卫），避免重复挂载崩溃。
      */
     private val messageRowCache =
         LinkedHashMap<List<Any?>, LinearLayout>(64, 0.75f, true)
     private val fileRowCache =
         LinkedHashMap<List<Any?>, LinearLayout>(64, 0.75f, true)
+
+    /** 本帧已挂载的行：同一行一帧出现两次时第二次新建，不抢已挂载的。 */
+    private val rowsInUse = mutableSetOf<LinearLayout>()
 
     private fun trimRowCache(cache: LinkedHashMap<*, LinearLayout>) {
         while (cache.size > 400) {
@@ -957,6 +960,7 @@ class TeamChannelController(
         )
         if (!forceStickAfterSend && renderSignature == lastRenderSignature) return
         lastRenderSignature = renderSignature
+        rowsInUse.clear()
         bodyContainer.removeAllViews()
         pinnedHeader.removeAllViews()
         pinnedHeader.visibility = View.GONE
@@ -2263,8 +2267,15 @@ class TeamChannelController(
             raw.id, raw.agentName, raw.text, raw.createdAtSeconds, raw.attachmentRef,
         )
         val cached = fileRowCache[key]
-        if (cached != null && cached.parent == null) return cached
+        if (cached != null && cached !in rowsInUse) {
+            // 文件行挂在 section 容器里，整页重建后 parent 仍是旧
+            // 容器（非空），复用前先摘下；本帧已用的不抢（见 rowsInUse）。
+            (cached.parent as? android.view.ViewGroup)?.removeView(cached)
+            rowsInUse += cached
+            return cached
+        }
         val row = buildChannelFileRow(raw)
+        rowsInUse += row
         if (cached == null) {
             fileRowCache[key] = row
             trimRowCache(fileRowCache)
@@ -2664,12 +2675,17 @@ class TeamChannelController(
             replyQuote, isOwn, highlight,
         )
         val cached = messageRowCache[key]
-        if (cached != null && cached.parent == null) {
+        if (cached != null && cached !in rowsInUse) {
+            // 浏览/搜索行挂在 section 容器里，复用前先从旧容器摘下；
+            // 本帧已挂载的同一行不抢，重复 id 走新建。
+            (cached.parent as? android.view.ViewGroup)?.removeView(cached)
             cached.setOnClickListener(null)
             cached.isClickable = false
+            rowsInUse += cached
             return cached
         }
         val row = buildMessageRow(message, replyQuote, isOwn, highlight)
+        rowsInUse += row
         if (cached == null) {
             messageRowCache[key] = row
             trimRowCache(messageRowCache)
