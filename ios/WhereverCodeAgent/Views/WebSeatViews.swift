@@ -118,6 +118,16 @@ private struct WebSeatManagerContent: View {
                             Text(engine.statuses[seat.seatId]?.label ?? "休息中")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                            // 271 返工：席位行常驻「…」菜单（管理/删除），
+                            // 与频道/私聊统一入口，不只靠文字按钮/滑动。
+                            CRUDRowMenuButton(actions: [
+                                CRUDMenuAction(id: "manage", label: CRUDEntryRules.manageLabel(.seat), systemImage: "slider.horizontal.3") {
+                                    loginSeat = seat
+                                },
+                                CRUDMenuAction(id: "delete", label: CRUDEntryRules.deleteLabel(.seat), systemImage: "trash", isDestructive: true) {
+                                    pendingDelete = seat
+                                },
+                            ], accessibilityIdentifier: "seats.row.\(seat.seatId).crudMenu")
                         }
                         HStack(spacing: 14) {
                             Button("打开 / 登录") { loginSeat = seat }
