@@ -88,6 +88,18 @@ public enum ConversationStoreError: Error, Equatable {
     case duplicateConversation(String)
 }
 
+/// 270 默认会话口径：启动恢复的当前会话（chatPrefs.currentSessionId）
+/// 为默认会话，只显示「清空记录」、不显示删除；其余会话显示删除。
+public enum DefaultConversationRules {
+    public static func isDefaultConversation(id: String, defaultId: String?) -> Bool {
+        guard let defaultId, !defaultId.isEmpty else { return false }
+        return id == defaultId
+    }
+    public static func destructiveMenuTitle(id: String, defaultId: String?) -> String {
+        isDefaultConversation(id: id, defaultId: defaultId) ? "清空记录" : "删除会话"
+    }
+}
+
 public protocol ConversationStore {
     func createConversation(brainId: String?, title: String) throws -> Conversation
     func getConversation(id: String) throws -> Conversation?
@@ -100,6 +112,8 @@ public protocol ConversationStore {
     func updateConversationBrain(id: String, brainId: String?) throws
     @discardableResult
     func deleteConversation(id: String) throws -> Bool
+    /// 270 默认会话清空记录：只删消息，保留会话本体。
+    func clearMessages(conversationId: String) throws
     @discardableResult
     func addMessage(_ message: ConversationMessage) throws -> ConversationMessage
     /// All messages in insertion order; with a limit, the last N.
@@ -168,6 +182,11 @@ public final class InMemoryConversationStore: ConversationStore {
         lock.lock(); defer { lock.unlock() }
         messages.removeValue(forKey: id)
         return conversations.removeValue(forKey: id) != nil
+    }
+
+    public func clearMessages(conversationId: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        if messages[conversationId] != nil { messages[conversationId] = [] }
     }
 
     @discardableResult
@@ -315,6 +334,10 @@ public final class SQLiteConversationStore: ConversationStore {
             try db.execute("DELETE FROM conversations WHERE id = ?", [.text(id)])
             return (before.first?["c"]?.intValue ?? 0) > 0
         }
+    }
+
+    public func clearMessages(conversationId: String) throws {
+        try db.execute("DELETE FROM conversation_messages WHERE conversationId = ?", [.text(conversationId)])
     }
 
     @discardableResult
