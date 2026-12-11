@@ -41,6 +41,23 @@ enum class EntryScreen {
 }
 
 object DrawerRouter {
+
+    /** 270：首页顶栏的搜索/新建只在对话页出现，二级页不残留。 */
+    fun showHomeTopBarActions(screen: EntryScreen): Boolean = screen == EntryScreen.HOME
+
+    /** 270：设置屏返回去向。 */
+    enum class SettingsBack { CONSOLE, SETTINGS_HOME, LEAVE_SETTINGS }
+
+    /**
+     * 270：从控制页进连接管理（设置分节）时，返回必须回控制页，
+     * 不能先落设置首页；普通设置分节才回设置首页。
+     */
+    fun settingsBack(fromConsole: Boolean, hasSection: Boolean): SettingsBack = when {
+        fromConsole -> SettingsBack.CONSOLE
+        hasSection -> SettingsBack.SETTINGS_HOME
+        else -> SettingsBack.LEAVE_SETTINGS
+    }
+
     /** 消息中心的路由 id（注册表翻转前的可达入口，见 EntryScreen.MESSAGE_CENTER）。 */
     const val ID_MESSAGE_CENTER: String = "message_center"
 
