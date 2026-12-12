@@ -33,6 +33,9 @@ _URI_CONTROL_RE = re.compile(r"[\x00-\x20\x7f\\]")
 # production, sandbox, and test hosts, each with /r/ and /a/ paths.
 # Keep a small hard cap while accepting that documented set.
 MAX_DCR_REDIRECT_URIS = 10
+# Gemini sends an opaque OAuth state of roughly 1.3 KB. Keep a hard
+# bound, but do not reject that documented client behaviour.
+MAX_AUTHORIZE_STATE_LENGTH = 4096
 GOOGLE_REDIRECT_HOSTS = frozenset({
     "oauth-redirect.googleusercontent.com",
     "oauth-redirect-sandbox.googleusercontent.com",
@@ -295,36 +298,46 @@ class V5OAuth:
         })
 
     def _authorize_values(self, params):
+        client, request, error, _reason = self._authorize_values_detailed(params)
+        return client, request, error
+
+    def _authorize_values_detailed(self, params):
         client_id = _first(params, "client_id")
         redirect_uri = _first(params, "redirect_uri")
         client = self._client_for(client_id, redirect_uri)
         if not client:
-            return None, None, "invalid_client"
-        if (_first(params, "response_type") != "code"
-                or _first(params, "code_challenge_method") != "S256"
-                or not _PKCE_RE.fullmatch(_first(params, "code_challenge"))
-                or not _first(params, "state")
-                or len(_first(params, "state")) > 512
-                or _first(params, "resource") != MCP_RESOURCE):
-            return client, None, "invalid_request"
+            return None, None, "invalid_client", "client_or_redirect_mismatch"
+        if _first(params, "response_type") != "code":
+            return client, None, "invalid_request", "response_type_invalid"
+        if _first(params, "code_challenge_method") != "S256":
+            return client, None, "invalid_request", "pkce_method_invalid"
+        if not _PKCE_RE.fullmatch(_first(params, "code_challenge")):
+            return client, None, "invalid_request", "code_challenge_invalid"
+        state = _first(params, "state")
+        if not state:
+            return client, None, "invalid_request", "state_missing"
+        if len(state) > MAX_AUTHORIZE_STATE_LENGTH:
+            return client, None, "invalid_request", "state_too_long"
+        if _first(params, "resource") != MCP_RESOURCE:
+            return client, None, "invalid_request", "resource_mismatch"
         requested_scopes = _first(params, "scope", "v5").split()
         if requested_scopes != ["v5"]:
-            return client, None, "invalid_scope"
+            return client, None, "invalid_scope", "scope_invalid"
         return client, {
             "client_id": client_id,
             "client_name": client["client_name"],
             "redirect_uri": redirect_uri,
-            "state": _first(params, "state"),
+            "state": state,
             "code_challenge": _first(params, "code_challenge"),
             "resource": MCP_RESOURCE,
             "scope": "v5",
-        }, None
+        }, None, "ok"
 
     def _authorize_page(self, handler, params):
         started = time.monotonic()
-        client, request, error = self._authorize_values(params)
+        client, request, error, reason = self._authorize_values_detailed(params)
         if error:
-            self._diag("authorize_get", error, started)
+            self._authorize_diag(params, bool(client), error, reason, started)
             if client:
                 self._authorization_error(handler, _first(params, "redirect_uri"),
                                           _first(params, "state"), error)
@@ -335,7 +348,7 @@ class V5OAuth:
         with self._lock:
             self._expire_locked()
             self._forms[_digest(nonce)] = (time.time() + AUTH_FORM_SECONDS, request)
-        self._diag("authorize_get", "form_created", started)
+        self._authorize_diag(params, True, "form_created", reason, started)
         client_name = html.escape(request["client_name"])
         nonce_html = html.escape(nonce, quote=True)
         document = f"""<!doctype html><html lang="en"><meta charset="utf-8">
@@ -521,6 +534,46 @@ class V5OAuth:
             response["refresh_token"] = refresh
         _json(handler, 200, response)
         self._diag("token_exchange", "success", started)
+
+    @staticmethod
+    def _authorize_diag(params, client_found, result, reason, started):
+        # Diagnostic metadata only: presence, lengths, and match booleans.
+        # Never log parameter values (state/code/token/secret/client data).
+        def present(name):
+            return str(bool(_first(params, name))).lower()
+
+        def length(name):
+            return len(_first(params, name))
+
+        scope_ok = _first(params, "scope", "v5").split() == ["v5"]
+        _oauth_log.info(
+            "oauth_diag stage=authorize_get result=%s reason=%s "
+            "client_found=%s client_id_present=%s client_id_len=%d "
+            "redirect_uri_present=%s redirect_uri_len=%d "
+            "response_type_present=%s response_type_len=%d response_type_ok=%s "
+            "state_present=%s state_len=%d "
+            "resource_present=%s resource_len=%d resource_match=%s "
+            "code_challenge_present=%s code_challenge_len=%d "
+            "code_challenge_valid=%s pkce_method_present=%s "
+            "pkce_method_len=%d pkce_method_ok=%s "
+            "scope_present=%s scope_len=%d scope_ok=%s "
+            "duration_ms=%d pid=%d",
+            result, reason, str(bool(client_found)).lower(),
+            present("client_id"), length("client_id"),
+            present("redirect_uri"), length("redirect_uri"),
+            present("response_type"), length("response_type"),
+            str(_first(params, "response_type") == "code").lower(),
+            present("state"), length("state"),
+            present("resource"), length("resource"),
+            str(_first(params, "resource") == MCP_RESOURCE).lower(),
+            present("code_challenge"), length("code_challenge"),
+            str(bool(_PKCE_RE.fullmatch(
+                _first(params, "code_challenge")))).lower(),
+            present("code_challenge_method"),
+            length("code_challenge_method"),
+            str(_first(params, "code_challenge_method") == "S256").lower(),
+            present("scope"), length("scope"), str(scope_ok).lower(),
+            max(0, int((time.monotonic() - started) * 1000)), os.getpid())
 
     @staticmethod
     def _diag(stage, result, started):
