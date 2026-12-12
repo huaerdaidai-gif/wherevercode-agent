@@ -30,8 +30,8 @@ final class FlagshipRoutesParityTests: XCTestCase {
         XCTAssertEqual(WebhookManagementView.outboundTitle, "出站 Webhook")
         XCTAssertTrue(WebhookManagementView.serverMissingNotice.contains("服务端接口待接入"))
         XCTAssertTrue(WebhookManagementView.registerNotSavedNotice.contains("未保存"))
-        XCTAssertTrue(SeatManagementView.deleteMissingNotice.contains("服务端接口待接入"))
-        XCTAssertTrue(SeatManagementView.deleteMissingNotice.contains("没有被删除"))
+        XCTAssertTrue(SeatManagementView.deleteConfirmNotice.contains("机主删除席位"))
+        XCTAssertTrue(SeatManagementView.deleteConfirmNotice.contains("撤销该席位令牌"))
         XCTAssertTrue(SeatManagementView.createSeatNotice.contains("issue_agent_token"))
     }
 

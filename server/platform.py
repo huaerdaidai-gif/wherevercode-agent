@@ -13180,6 +13180,12 @@ OWNER_TOOL_DEFS = [
     {"name": "delete_agent",
      "description": "（项目负责人专用）软删除席位并撤销令牌；任务和消息历史保留。最后一个 owner 或仍关联未结任务的席位不可删除。",
      "inputSchema": _schema({"agent_id": _string("席位 ID", 120)}, ["agent_id"])},
+    {"name": "delete_seat",
+     "description": "（机主专用）删除席位：软删除并撤销令牌，任务和消息历史保留。二次确认：confirm_agent_id 必须与 agent_id 完全一致。最后一个 owner 或仍关联未结任务的席位不可删除。",
+     "inputSchema": _schema({
+         "agent_id": _string("席位 ID", 120),
+         "confirm_agent_id": _string("二次确认：重复填写 agent_id", 120)},
+        ["agent_id", "confirm_agent_id"])},
     {"name": "register_webhook_seat",
      "description": "（项目负责人专用）登记席位的出站 webhook。凭证只存 WakeEngine 私有登记库；回执只给安全状态，不回显 URL、secret 或 header_value。",
      "inputSchema": _schema({
@@ -14912,10 +14918,17 @@ class MCPService:
                     if updated.get("roles") else [],
                     "enabled": bool(updated.get("enabled")),
                     "tool_profile": updated.get("tool_profile", "")}
-        if name == "delete_agent":
-            if "owner" not in agent.get("scopes", []):
-                raise PermissionError("仅项目负责人可删除席位")
+        if name in ("delete_agent", "delete_seat"):
+            if not s.is_machine_owner(agent_id):
+                raise PermissionError("仅机主可删除席位")
             target_id = a.get("agent_id")
+            if name == "delete_seat":
+                if not isinstance(target_id, str) or not target_id:
+                    raise V5Error("agent_id 不能为空")
+                if a.get("confirm_agent_id") != target_id:
+                    raise V5Error(
+                        "删除席位需要二次确认：confirm_agent_id 须与"
+                        " agent_id 完全一致", 409, "confirmation_required")
             wake_engine = getattr(self.wake_outbox, "_engine", None)
             wake_lock = getattr(wake_engine, "_lock", None)
             s._lock.acquire()
