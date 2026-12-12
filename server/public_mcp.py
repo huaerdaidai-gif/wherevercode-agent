@@ -481,6 +481,7 @@ class PublicMCP:
 <style>body{{font:16px system-ui;max-width:34rem;margin:10vh auto;padding:1rem;color:#202124}}button{{padding:.7rem 1rem}}.note{{color:#555}}.warn{{color:#b3261e}}.code{{font-size:2rem;letter-spacing:.3rem;font-weight:700}}</style>
 <h1>Authorize {name}{verified}</h1>
 <p>Callback domain: <strong>{html.escape(callback_host)}</strong></p>
+<p class="note">Request {html.escape(auth_id[:8])} · started {time.strftime("%H:%M:%S", time.localtime())} (server time). Match this with the pending request in the app.</p>
 <p>Requested read-only access:</p><ul>{scope_items}</ul>
 <p class="note">Open the WhereverCode app on your own device, enable the
 pairing window, and enter this matching code to approve. Never enter a
@@ -758,6 +759,15 @@ code someone else sent you. No token or password is asked for here.</p>
                     self._audit("pairing_window_opened", "ok")
                     self._conn.commit()
                 _send_json(handler, 200, {"ok": True, "expires_at": expires})
+            elif method == "GET" and parts == ["pairing-window"]:
+                with self.store._lock:
+                    row = self._conn.execute(
+                        "SELECT expires_at FROM public_pairing_window"
+                        " WHERE id=1").fetchone()
+                expires = row["expires_at"] if row else 0
+                _send_json(handler, 200, {"ok": True,
+                                          "open": expires > _now(),
+                                          "expires_at": expires})
             elif method == "GET" and parts == ["authorization-requests"]:
                 _send_json(handler, 200, {"ok": True, "requests":
                                           self._pending_requests()})

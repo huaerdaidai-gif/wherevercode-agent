@@ -138,7 +138,8 @@ public struct ConnectedAppsView: View {
         .sheet(item: $approveTarget) { request in
             ConnectedAppApproveFormView(
                 request: request,
-                pairingOpen: pairingRemaining > 0
+                pairingRemaining: pairingRemaining,
+                onOpenPairingWindow: { await openPairingWindow() }
             ) { matchingCode, grantMessagesRead in
                 await approve(
                     request, matchingCode: matchingCode,
@@ -173,6 +174,9 @@ public struct ConnectedAppsView: View {
                         .foregroundStyle(.orange)
                 }
             }
+            Text("请求 \(String(request.id.prefix(8))) · \(Date(timeIntervalSince1970: request.createdAt).formatted(date: .omitted, time: .standard)) 发起")
+                .font(.caption)
+                .foregroundStyle(.secondary)
             Text("回调域名：\(request.callbackHost)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -182,7 +186,7 @@ public struct ConnectedAppsView: View {
             Button {
                 approveTarget = request
             } label: {
-                Label("批准", systemImage: "checkmark.circle")
+                Text("批准")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
@@ -191,7 +195,7 @@ public struct ConnectedAppsView: View {
             Button(role: .destructive) {
                 Task { await deny(request) }
             } label: {
-                Label("拒绝", systemImage: "xmark.circle")
+                Text("拒绝")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)
@@ -233,7 +237,7 @@ public struct ConnectedAppsView: View {
                 Button(role: .destructive) {
                     revokeTarget = authorization
                 } label: {
-                    Label("撤销连接", systemImage: "link.badge.plus")
+                    Label("撤销连接", systemImage: "xmark.circle")
                         .font(.caption)
                 }
                 .disabled(busyID == authorization.id)
@@ -279,6 +283,13 @@ public struct ConnectedAppsView: View {
         do {
             pending = try await client.pendingRequests()
             authorizations = try await client.authorizations()
+            if let expiry = try? await client.pairingWindowExpiry(),
+               expiry > Date().timeIntervalSince1970 {
+                pairingExpiresAt = expiry
+                nowEpoch = Date().timeIntervalSince1970
+            } else {
+                pairingExpiresAt = nil
+            }
             loadErrorText = nil
         } catch {
             loadErrorText =
@@ -377,7 +388,8 @@ public struct ConnectedAppsView: View {
 /// 不关闭表单冒充成功。
 private struct ConnectedAppApproveFormView: View {
     let request: PublicMcpPendingRequest
-    let pairingOpen: Bool
+    let pairingRemaining: Int
+    var onOpenPairingWindow: () async -> Void = {}
     /// 返回 nil 表示批准成功；返回文本表示服务端错误。
     var onApprove: (String, Bool) async -> String?
 
@@ -408,10 +420,17 @@ private struct ConnectedAppApproveFormView: View {
                 }
 
                 Section {
-                    if !pairingOpen {
-                        Text("配对窗口未开启。先回上一页开启配对窗口，再回来输入匹配码批准。")
+                    if pairingRemaining > 0 {
+                        Text("配对窗口开启中，还剩 \(pairingRemaining) 秒。")
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                    } else {
+                        Text("配对窗口未开启，先开启再输入匹配码批准。")
                             .font(.caption)
                             .foregroundStyle(.orange)
+                        Button("开启配对窗口（5 分钟）") {
+                            Task { await onOpenPairingWindow() }
+                        }
                     }
                     TextField("授权网页上的匹配码", text: $matchingCode)
                         .keyboardType(.numberPad)
@@ -445,7 +464,7 @@ private struct ConnectedAppApproveFormView: View {
                             Task { await submit() }
                         }
                         .disabled(
-                            matchingCode
+                            pairingRemaining <= 0 || matchingCode
                                 .trimmingCharacters(
                                     in: .whitespacesAndNewlines).isEmpty)
                         .accessibilityIdentifier("connectedApps.approveSubmit")

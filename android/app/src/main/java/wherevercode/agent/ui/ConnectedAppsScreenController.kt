@@ -195,7 +195,8 @@ class ConnectedAppsScreenController(
         row.addView(
             UiKit.text(
                 context,
-                "回调域名　${request.callbackHost.ifBlank { "未知" }}\n" +
+                "请求 ${request.id.take(8)} · ${formatTime(request.createdAtEpochSec)} 发起\n" +
+                    "回调域名　${request.callbackHost.ifBlank { "未知" }}\n" +
                     "申请范围　${PublicMcpOwnerClient.scopesLabel(request.requestedScopes)}",
                 11f,
                 R.color.text_tertiary,
@@ -214,8 +215,16 @@ class ConnectedAppsScreenController(
         row.addView(grantMessages)
         val actions = UiKit.horizontal(context).apply { setPadding(0, dp(6), 0, 0) }
         val approveBusy = state.busyAction == "approve:${request.id}"
-        actions.addView(actionButton(if (approveBusy) "批准中…" else "批准") {
-            if (state.busyAction == null) {
+        val pairingOpen = (state.pairingExpiresAtEpochSec ?: 0L) >
+            System.currentTimeMillis() / 1000
+        actions.addView(actionButton(
+            when {
+                approveBusy -> "批准中…"
+                pairingOpen -> "批准"
+                else -> "批准（先开配对窗口）"
+            },
+        ) {
+            if (state.busyAction == null && pairingOpen) {
                 onApprove(request.id, codeInput.text.toString(), grantMessages.isChecked)
             }
         })
