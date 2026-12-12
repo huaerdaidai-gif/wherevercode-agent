@@ -164,5 +164,30 @@ class UnifiedWebSeatTests(unittest.TestCase):
         self.assertTrue(cleared["standby"])
 
 
+    def test_global_preset_catalog_regions_and_levels(self):
+        self.assertEqual(len(web_seat_sites.PRESETS), 31)
+        regions = {p["region"] for p in web_seat_sites.PRESETS}
+        self.assertTrue({"北美", "欧洲", "中东", "印度", "日本", "韩国",
+                         "东南亚", "以色列", "中国"} <= regions)
+        levels = {p["provider_id"]: p["verification_level"]
+                  for p in web_seat_sites.PRESETS}
+        self.assertEqual(levels["claude"], "verified_driver")
+        self.assertEqual(
+            levels["gemini"], "connector_verified_embedded_unverified")
+        self.assertTrue(all(
+            level == "candidate_unverified"
+            for provider, level in levels.items()
+            if provider not in {"claude", "gemini"}))
+        for url, seat in [
+            ("https://copilot.microsoft.com/", "copilot-web"),
+            ("https://chat.mistral.ai/", "mistral-web"),
+            ("https://chat.sakana.ai/", "sakana-web"),
+            ("https://yuanbao.tencent.com/", "yuanbao-web"),
+        ]:
+            site = web_seat_sites.normalize_site({"entry_url": url})
+            self.assertEqual(site["seat_id"], seat)
+            self.assertEqual(site["readiness"], "observe_only")
+            self.assertFalse(site["connector_verified"])
+
 if __name__ == "__main__":
     unittest.main()

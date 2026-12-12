@@ -161,7 +161,12 @@ class WebSeatManager(
                 )
                 row.addView(UiKit.text(
                     activity,
-                    if (preset.connectorVerified) "预设" else "预设 · 未实测",
+                    when (preset.verificationLevel) {
+                        "verified_driver" -> "${preset.region} · 驱动已实测"
+                        "connector_verified_embedded_unverified" ->
+                            "${preset.region} · 连接器已实测/内嵌未实测"
+                        else -> "${preset.region} · 候选未实测"
+                    },
                     13f, R.color.text_secondary,
                 ))
             }

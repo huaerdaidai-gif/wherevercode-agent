@@ -17,18 +17,31 @@
 
 ## 预设与实测门
 
-预设不是硬上限。当前定义层覆盖 Claude、Gemini、GPT、Meta AI、Grok、
-豆包、DeepSeek、千问、Kimi；自定义站点可继续扩展。
+预设不是硬上限，自定义入口不限名单。当前目录按地区覆盖 31 个候选：
 
-- Claude 使用已有已验证专用驱动。
-- Gemini 连接器已实测可绑定同一 `gemini-web` 身份；内嵌通用驱动仍须
-  过实测门。
-- GPT、Meta AI、Grok、豆包、DeepSeek、千问、Kimi 当前标
-  `unverified` / `ready=false` / `observe_only`。Meta AI 另标连接器
-  未验证：在内嵌登录、发送、抽取、完成判定四门和连接器领单提交实测
-  完成前，只能聊天/审查回帖。
-- 通用驱动席位出生只观察。登录、发送、抽取、完成判定四门全过后才
-  自动应答；任一门未过都不抢答。
+- 北美：Claude、Gemini、GPT Chat、Meta AI、Grok、Microsoft Copilot、
+  Perplexity、Poe、Pi、You.com、Cohere Coral。
+- 欧洲：Mistral Le Chat、Aleph Alpha、HuggingChat。
+- 中东：Falcon / TII、G42。
+- 印度：Krutrim / Kruti、Sarvam。
+- 日本：Sakana Chat、rinna。
+- 韩国：NAVER HyperCLOVA X / CLOVA、Kakao AI。
+- 东南亚：Sea AI。
+- 以色列：AI21。
+- 中国：豆包、DeepSeek、通义千问、Kimi、智谱清言、文心一言、腾讯元宝。
+
+实测等级只有三档：
+
+- `verified_driver`：Claude，专用内嵌驱动已实测。
+- `connector_verified_embedded_unverified`：Gemini，连接器已实测，
+  内嵌通用驱动仍须过四门。
+- `candidate_unverified`：其余全部候选。包括无公开聊天网页、只有企业/
+  API/应用入口的平台；预设只预填名称/网址并识别身份，出生
+  `ready=false`、`observe_only`，不得标可用。
+
+通用驱动席位出生只观察。登录、发送、抽取、完成判定四门全过后才
+自动应答；任一门未过都不抢答。没有已验证连接器的站点只能聊天/
+审查回帖，不能真领单提交。
 
 ## 当值语义
 

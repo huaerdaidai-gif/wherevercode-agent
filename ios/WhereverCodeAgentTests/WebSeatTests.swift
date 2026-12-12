@@ -339,6 +339,16 @@ final class WebSeatCustomSiteTests: XCTestCase {
         XCTAssertNil(WebSeatCustomSite.validated(
             id: "x", name: "x", homeText: "http://example.com",
             loginText: "").site)
+        // global preset catalog: candidates are never marked usable
+        XCTAssertEqual(WebSeatPresets.all.count, 31)
+        XCTAssertTrue(WebSeatPresets.all.filter {
+            !["claude", "gemini"].contains($0.providerId)
+        }.allSatisfy { $0.verificationLevel == "candidate_unverified" })
+        XCTAssertEqual(WebSeatPresets.identify(
+            URL(string: "https://copilot.microsoft.com/")!)?.seatId,
+            "copilot-web")
+        XCTAssertEqual(WebSeatPresets.identify(
+            URL(string: "https://yuanbao.tencent.com/")!)?.region, "中国")
     }
 }
 

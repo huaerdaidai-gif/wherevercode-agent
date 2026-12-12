@@ -275,7 +275,11 @@ private struct WebSeatManagerContent: View {
                             showCustomForm = true
                         }
                         Spacer()
-                        Text(preset.providerId == "claude" ? "预设" : "预设 · 未实测")
+                        Text(preset.verificationLevel == "verified_driver"
+                             ? "\(preset.region) · 驱动已实测"
+                             : preset.verificationLevel == "connector_verified_embedded_unverified"
+                             ? "\(preset.region) · 连接器已实测/内嵌未实测"
+                             : "\(preset.region) · 候选未实测")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }

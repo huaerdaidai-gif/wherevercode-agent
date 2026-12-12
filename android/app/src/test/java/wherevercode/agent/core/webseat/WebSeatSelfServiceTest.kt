@@ -121,6 +121,13 @@ class WebSeatSelfServiceTest {
             WebSeatPresets.stableSeatId("https://www.meta.ai/", ""),
         )
         assertFalse(WebSeatPresets.identify("https://www.meta.ai/")!!.connectorVerified)
+        // global preset catalog: candidates are never marked usable
+        assertTrue(WebSeatPresets.ALL.size == 31)
+        assertTrue(WebSeatPresets.ALL.filter {
+            it.providerId !in setOf("claude", "gemini")
+        }.all { it.verificationLevel == "candidate_unverified" })
+        assertTrue(WebSeatPresets.identify("https://copilot.microsoft.com/")!!.seatId == "copilot-web")
+        assertTrue(WebSeatPresets.identify("https://yuanbao.tencent.com/")!!.region == "中国")
         assertNull(WebSeatPresets.identify("https://chatgpt.com.evil.example/"))
         val one = WebSeatPresets.stableSeatId(
             "https://gemini.google.com/app", "免费号1")
