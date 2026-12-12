@@ -495,7 +495,7 @@ code someone else sent you. No token or password is asked for here.</p>
         _send(handler, 200, document.encode(), "text/html; charset=utf-8", (
             ("Content-Security-Policy",
              "default-src 'none'; style-src 'unsafe-inline';"
-             " form-action 'self'; base-uri 'none';"
+             " form-action 'self' http://127.0.0.1:* http://localhost:* https:; base-uri 'none';"
              " frame-ancestors 'none'"),
             ("X-Frame-Options", "DENY")))
 
@@ -524,7 +524,7 @@ code someone else sent you. No token or password is asked for here.</p>
                     "SELECT * FROM public_authorizations WHERE id=?",
                     (auth_id,)).fetchone()
             status = row["status"]
-            if status == "approved":
+            if status in ("approved", "code_issued"):
                 code = "wcpubcode_" + secrets.token_urlsafe(32)
                 self._conn.execute(
                     "INSERT INTO public_oauth_codes"
