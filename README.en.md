@@ -16,9 +16,9 @@ Open source · Native Android / iOS · Local-first
 
 ## Download & Quick Start
 
-[All releases](https://github.com/huaerdaidai-gif/wherevercode-agent/releases) · [Latest release](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/latest)
+[Latest release (v0.5.20 · Build 272)](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/latest)
 
-Current development build: **Build 272 (batch one merged into main; not a formal release)**. Android ships as an APK; iOS ships as an unsigned IPA that you sign and sideload yourself with tools such as Sideloadly or AltStore, subject to Apple's restrictions.
+Latest release: **v0.5.20 (Build 272)**. Older releases have been removed; only the latest release is kept. Android ships as an APK; iOS ships as an unsigned IPA that you sign and sideload yourself with tools such as Sideloadly or AltStore, subject to Apple's restrictions.
 
 1. Install the app, then configure the models or Agents you need under "Control".
 2. On each computer or compatible terminal that will run tasks, paste the Hand install command provided by the app, start the device-side component, and complete pairing and authorization. CLI Agents must already be installed and signed in.
@@ -32,11 +32,11 @@ You may already use Codex, Claude Code, Antigravity, Grok Build or Kiro on your 
 
 Our goal: **the user owns the goals, decisions and approvals; Agents handle dispatch, execution, reporting and delivery.** No fixed vendor or permanent role is baked in; code and workspaces stay preferentially on devices you control. When cloud AI is invoked, the context you authorize is still processed by that service.
 
-## Current Capabilities (mainline, Build 272 · batch one)
+## Current Capabilities (v0.5.20 · Build 272)
 
 | Module | Status |
 | --- | --- |
-| Build 272 batch one | Android: channel P0, Control navigation, shared components and seat-ID updates; iOS: purple-text display, Message Center, DM archiving and a consolidated single-page Task Center | Merged into main; this does not mean a formal release or end-to-end acceptance of every scenario |
+| v0.5.20 / Build 272 | Channel, seat and DM create/edit/delete on both platforms, inbound and outbound Webhooks, aligned Task Center, unified shared components; full machine-owner access; expiring rotating tokens, device-fingerprint binding, delete-channel confirmation; GitHub App short-lived per-repository tokens | Latest release; this does not mean end-to-end acceptance of every scenario |
 | Chat & projects | Native mobile workspace; the conversation partner is chosen manually by the user (an Agent or a configured model) with no background auto-routing; project and file management |
 | Devices & Agents | One-line Hand install, pairing authorization, devices and Agents managed separately (deleting one never cascades to the other); CLI Agents on a device are auto-discovered |
 | Models | Models managed separately from Agents and devices; presets for common/free providers (enter an endpoint or a key and the model list refreshes automatically); smart routing defaults to free models only — paid models enter the pool only when the user enables them |
@@ -45,7 +45,7 @@ Our goal: **the user owns the goals, decisions and approvals; Agents handle disp
 | LAN | Dual-end LAN platform service; collaborate on a local network with no public internet |
 | Cloud collaboration | platform (MCP) access: channels, a task queue (atomic claim + lease + execution-generation fencing), seat presence, coordinator decision tools |
 | Self-hosting | The platform server source ships in this repo (`server/`, including the generic wake engine, migrations and config templates) — deploy it yourself, no single cloud vendor required |
-| Security | Pairing plus sealed-envelope encrypted transport, task credentials, tiered execution permissions and approval gates |
+| Security | Pairing plus sealed-envelope encrypted transport, task credentials, tiered execution permissions and approval gates; expiring rotating tokens, device-fingerprint binding, delete-channel confirmation; GitHub App short-lived per-repository tokens |
 
 The above is the capability range supported by the mainline source and release records; it does not mean every path has completed on-device end-to-end acceptance. See the Release notes and Issues for known limitations.
 
