@@ -116,6 +116,8 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
     public let lastActionAt: Date?
     public let currentTask: SupervisorCurrentTask?
     public let queuedCount: Int
+    public let reviewingCount: Int
+    public let reviewingTasks: [SupervisorCurrentTask]
     public let turnState: String?
     public let stage: String?
     public let deviceId: String?
@@ -182,6 +184,8 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         lastActionAt: Date?,
         currentTask: SupervisorCurrentTask?,
         queuedCount: Int,
+        reviewingCount: Int = 0,
+        reviewingTasks: [SupervisorCurrentTask] = [],
         turnState: String? = nil,
         stage: String? = nil,
         deviceId: String? = nil,
@@ -210,6 +214,8 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         self.lastActionAt = lastActionAt
         self.currentTask = currentTask
         self.queuedCount = queuedCount
+        self.reviewingCount = reviewingCount
+        self.reviewingTasks = reviewingTasks
         self.turnState = turnState
         self.stage = stage
         self.deviceId = deviceId
@@ -271,6 +277,10 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
             self.currentTask = nil
         }
         self.queuedCount = SupervisorJson.int(dict, keys: ["queued_count", "queued"])
+        let reviewing = SupervisorJson.array(dict, keys: ["reviewing_tasks"]) ?? []
+        self.reviewingTasks = reviewing.compactMap(SupervisorCurrentTask.init(dict:))
+        let declaredReviewing = SupervisorJson.int(dict, keys: ["reviewing_count"])
+        self.reviewingCount = declaredReviewing > 0 ? declaredReviewing : reviewing.count
         self.turnState = SupervisorJson.string(turn, keys: ["state"])
         self.stage = SupervisorJson.string(turn, keys: ["stage"])
         self.deviceId = SupervisorJson.string(turn, keys: ["device_id"])

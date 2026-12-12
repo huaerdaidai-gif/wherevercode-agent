@@ -54,6 +54,8 @@ data class SupervisorSeat(
     val lastActionAt: Double?,
     val currentTask: SupervisorCurrentTask?,
     val queuedCount: Int,
+    val reviewingCount: Int = 0,
+    val reviewingTasks: List<SupervisorCurrentTask> = emptyList(),
     val turnState: String? = null,
     val stage: String? = null,
     val deviceId: String? = null,
@@ -164,6 +166,11 @@ object SupervisorSeatJson {
             lastActionAt = presence?.let { firstDouble(it, listOf("last_action_at", "last_seen", "last_action_at_epoch")) },
             currentTask = task,
             queuedCount = firstInt(obj, listOf("queued_count", "queued")),
+            reviewingCount = firstInt(obj, listOf("reviewing_count")).takeIf { it > 0 }
+                ?: (obj.optJSONArray("reviewing_tasks")?.length() ?: 0),
+            reviewingTasks = obj.optJSONArray("reviewing_tasks")?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::parseTask) }
+            } ?: emptyList(),
             turnState = firstString(turn, listOf("state")).ifBlank { null },
             stage = firstString(turn, listOf("stage")).ifBlank { null },
             deviceId = firstString(turn, listOf("device_id")).ifBlank { null },

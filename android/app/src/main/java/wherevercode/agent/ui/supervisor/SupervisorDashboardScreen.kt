@@ -895,7 +895,7 @@ private fun SupervisorSeatCard(
                     Text("在场：${SupervisorTime.minutesAgo(seat.lastActionAt, now)}", fontSize = 11.sp, color = TextSecondary)
                     Spacer(Modifier.weight(1f))
                     Text(
-                        "排队 ${seat.queuedCount}",
+                        "排队 ${seat.queuedCount} · 待审 ${seat.reviewingCount}",
                         fontSize = 11.sp,
                         color = TextSecondary,
                         modifier = Modifier
@@ -1175,6 +1175,8 @@ fun SupervisorSeatDetailScreen(
                     seat.currentTask?.leaseExpiresAt?.let { supervisorCountdown(it - now) } ?: "—",
                 )
                 DataRow("排队数", "${seat.queuedCount}")
+                DataRow("待审数", "${seat.reviewingCount}")
+                seat.reviewingTasks.forEach { DataRow("待审", it.title.ifBlank { it.id }) }
             }
         }
 
