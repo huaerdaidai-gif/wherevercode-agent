@@ -40,6 +40,7 @@ class McpPluginScreenController(
     private val onClearPlatformToken: () -> Unit = {},
     private val onProbePlatformTools: () -> Unit = {},
     private val onCallPlatformTool: (String) -> Unit = {},
+    private val onOpenConnectedApps: () -> Unit = {},
 ) {
     /**
      * MCP 服务器表单（添加/编辑共用；existingId 为空 = 添加，
@@ -154,6 +155,12 @@ class McpPluginScreenController(
             minHeight = dp(48)
             setPadding(0, dp(12), 0, dp(12))
             setOnClickListener { onManifests() }
+        })
+        // 公开 MCP 机主确认面入口：可见行，不藏手势。
+        content.addView(UiKit.text(context, "已连接应用 · 批准外部应用连接", 13f, R.color.accent, bold = true).apply {
+            minHeight = dp(48)
+            setPadding(0, dp(12), 0, dp(12))
+            setOnClickListener { onOpenConnectedApps() }
         })
         content.addView(body)
     }

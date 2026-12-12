@@ -353,6 +353,8 @@ import wherevercode.agent.ui.ConsoleSnapshot
 import wherevercode.agent.ui.ConsoleWsFeed
 import wherevercode.agent.ui.EventGroupViews
 import wherevercode.agent.ui.EventLogGrouping
+import wherevercode.agent.core.agent.PublicMcpOwnerClient
+import wherevercode.agent.ui.ConnectedAppsScreenController
 import wherevercode.agent.ui.McpPluginScreenController
 import wherevercode.agent.ui.DrawerBadges
 import wherevercode.agent.ui.DrawerController
@@ -466,6 +468,9 @@ class MainActivity : AppCompatActivity() {
     /** V5 MCP / 插件（2026-11-11）：扩展管理屏（抽屉“扩展与资源”分组进入）。 */
     private lateinit var screenMcpPlugins: View
     private lateinit var mcpPluginController: McpPluginScreenController
+    /** 公开 MCP「已连接应用」确认屏（MCP / 插件页入口进入）。 */
+    private lateinit var connectedAppsController: ConnectedAppsScreenController
+    private var connectedAppsState = ConnectedAppsScreenController.State()
     /** 正在进行的 MCP/插件刷新（后台线程）；进行中时新刷新跳过，等下一轮。 */
     @Volatile
     private var mcpPluginsRefreshRunning = false
@@ -2001,10 +2006,21 @@ class MainActivity : AppCompatActivity() {
             onClearPlatformToken = { clearMcpPlatformToken() },
             onProbePlatformTools = { probeMcpPlatformTools() },
             onCallPlatformTool = { tool -> callMcpPlatformTool(tool) },
+            onOpenConnectedApps = { openConnectedApps() },
         )
         screenMcpPlugins = mcpPluginController.root
         container.addView(screenMcpPlugins)
         screenMcpPlugins.visibility = View.GONE
+        connectedAppsController = ConnectedAppsScreenController(
+            this,
+            onBack = { closeConnectedApps() },
+            onRefresh = { refreshConnectedApps() },
+            onOpenPairingWindow = { openPublicMcpPairingWindow() },
+            onApprove = { id, code, grant -> approveConnectedApp(id, code, grant) },
+            onDeny = { id -> denyConnectedApp(id) },
+            onRevoke = { id -> revokeConnectedApp(id) },
+        )
+        container.addView(connectedAppsController.root)
         teamChannelController = TeamChannelController(
             this,
             onOpenChatWithAgent = { agentId ->
@@ -7197,6 +7213,140 @@ class MainActivity : AppCompatActivity() {
             mcpPlatformCalling = false
             runOnUiThread { refreshMcpPlugins() }
         }.start()
+    }
+
+    // ── 公开 MCP「已连接应用」（机主确认面） ─────────────────────────
+
+    /** owner API 客户端：地址与凭证走现有平台连接配置，不让用户再填。 */
+    private fun publicMcpOwnerClient() = PublicMcpOwnerClient(
+        baseUrlProvider = {
+            val host = resolvedPlatformHost()
+            if (PlatformAgent.isLanAddress(host)) "http://$host" else "https://$host"
+        },
+        tokenProvider = { platformCredentialStore.loadPlatformToken() },
+    )
+
+    private fun openConnectedApps() {
+        screenMcpPlugins.visibility = View.GONE
+        connectedAppsController.root.visibility = View.VISIBLE
+        refreshConnectedApps()
+    }
+
+    private fun closeConnectedApps() {
+        connectedAppsController.root.visibility = View.GONE
+        screenMcpPlugins.visibility = View.VISIBLE
+        refreshMcpPlugins()
+    }
+
+    private fun renderConnectedApps() {
+        if (::connectedAppsController.isInitialized) {
+            connectedAppsController.render(connectedAppsState)
+        }
+    }
+
+    /** 拉待确认 + 已连接两份列表；失败如实显示服务端错误，保留旧列表。 */
+    private fun refreshConnectedApps(notice: String? = null) {
+        connectedAppsState = connectedAppsState.copy(loading = true, error = null)
+        renderConnectedApps()
+        Thread {
+            try {
+                val client = publicMcpOwnerClient()
+                val pending = client.pendingRequests()
+                val authorizations = client.authorizations()
+                connectedAppsState = connectedAppsState.copy(
+                    loading = false,
+                    error = null,
+                    notice = notice,
+                    pending = pending,
+                    authorizations = authorizations,
+                    busyAction = null,
+                )
+            } catch (e: Exception) {
+                connectedAppsState = connectedAppsState.copy(
+                    loading = false,
+                    error = (e.message ?: "加载失败").take(300),
+                    busyAction = null,
+                )
+            }
+            runOnUiThread { renderConnectedApps() }
+        }.start()
+    }
+
+    private fun runConnectedAppsAction(
+        action: String,
+        notice: String,
+        block: (PublicMcpOwnerClient) -> Unit,
+    ) {
+        if (connectedAppsState.busyAction != null) return
+        connectedAppsState = connectedAppsState.copy(
+            busyAction = action,
+            error = null,
+            notice = null,
+        )
+        renderConnectedApps()
+        Thread {
+            try {
+                block(publicMcpOwnerClient())
+                runOnUiThread { refreshConnectedApps(notice = notice) }
+            } catch (e: Exception) {
+                connectedAppsState = connectedAppsState.copy(
+                    busyAction = null,
+                    error = (e.message ?: "操作失败").take(300),
+                )
+                runOnUiThread { renderConnectedApps() }
+            }
+        }.start()
+    }
+
+    private fun openPublicMcpPairingWindow() {
+        if (connectedAppsState.busyAction != null) return
+        connectedAppsState = connectedAppsState.copy(
+            busyAction = ConnectedAppsScreenController.ACTION_PAIRING,
+            error = null,
+            notice = null,
+        )
+        renderConnectedApps()
+        Thread {
+            try {
+                val expires = publicMcpOwnerClient().openPairingWindow()
+                connectedAppsState = connectedAppsState.copy(
+                    busyAction = null,
+                    pairingExpiresAtEpochSec = expires,
+                    notice = "配对窗口已开启，请在外部应用的授权页核对匹配码后批准。",
+                )
+            } catch (e: Exception) {
+                connectedAppsState = connectedAppsState.copy(
+                    busyAction = null,
+                    error = (e.message ?: "开启配对窗口失败").take(300),
+                )
+            }
+            runOnUiThread { renderConnectedApps() }
+        }.start()
+    }
+
+    private fun approveConnectedApp(id: String, code: String, grantMessages: Boolean) {
+        if (code.isBlank()) {
+            connectedAppsState = connectedAppsState.copy(
+                error = "请先输入网页上的一次性匹配码。",
+            )
+            renderConnectedApps()
+            return
+        }
+        runConnectedAppsAction("approve:$id", "已批准连接。") { client ->
+            client.approve(id, code, grantMessages)
+        }
+    }
+
+    private fun denyConnectedApp(id: String) {
+        runConnectedAppsAction("deny:$id", "已拒绝该请求。") { client ->
+            client.deny(id)
+        }
+    }
+
+    private fun revokeConnectedApp(id: String) {
+        runConnectedAppsAction("revoke:$id", "已撤销，该应用立即失去访问权限。") { client ->
+            client.revoke(id)
+        }
     }
 
     /** MCP 服务器启用开关：停用即断开；写注册表，后台做完刷新本屏。 */
@@ -17829,6 +17979,12 @@ class MainActivity : AppCompatActivity() {
             } else {
                 super.onBackPressed()
             }
+            return
+        }
+        if (::connectedAppsController.isInitialized &&
+            connectedAppsController.root.visibility == View.VISIBLE
+        ) {
+            closeConnectedApps()
             return
         }
         if (drawerOpen) {

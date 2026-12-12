@@ -1,9 +1,10 @@
-# V5 平台服务端 — 私有基线
+# V5 平台服务端
 
-WhereverCode V5 平台服务端的生产源码（MCP over HTTPS：频道、任务、
-认领、席位在线状态）。**私有仓库。未经新一轮脱敏审查，不得公开**——
-代码注释与 argparse 默认值含有运维细节（文件头 docstring 中的生产
-主机/IP、作为默认值的绝对部署路径）。
+WhereverCode V5 平台服务端源码（MCP over HTTPS：频道、任务、
+认领、席位在线状态），随仓库一同开源。部署者自己的生产配置、
+数据库与凭证不属于源码，绝不提交进仓库。自托管只读公开 MCP
+入口（`/public/mcp`）见 `docs/public-mcp-self-hosting.md`；内部
+端点与席位权限模型不变，公开令牌不能调用内部工具。
 
 [简体中文](README.md) · [English](README.en.md) · [日本語](README.ja.md)
 

@@ -7949,6 +7949,7 @@ public struct ControlHomeView: View {
     @State private var modelsCount = 0
     @State private var pendingApprovals = 0
     @State private var showWebhookPage = false
+    @State private var showConnectedApps = false
     @State private var showSeatManagement = false
     @State private var supervisionBadge = "看板"
 
@@ -8012,6 +8013,11 @@ public struct ControlHomeView: View {
         .sheet(isPresented: $showSeatManagement) {
             NavigationStack {
                 SeatManagementView(appState: appState)
+            }
+        }
+        .sheet(isPresented: $showConnectedApps) {
+            NavigationStack {
+                ConnectedAppsView(appState: appState)
             }
         }
     }
@@ -8187,6 +8193,14 @@ public struct ControlHomeView: View {
                 badge: "入站 / 出站",
                 routeId: "automation"
             ) { showWebhookPage = true }
+
+            controlCard(
+                title: "已连接应用",
+                subtitle: "批准外部 AI 客户端只读连接，查看与撤销授权",
+                icon: "app.connected.to.app.below.fill",
+                badge: "只读授权",
+                routeId: "connections"
+            ) { showConnectedApps = true }
 
             controlCard(
                 title: "任务中心",

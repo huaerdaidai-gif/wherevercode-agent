@@ -343,6 +343,10 @@ class UrlConnectionPlatformHttpClient(
                     ?: obj.optJSONObject("error")
                         ?.optString("message", "")
                         ?.takeIf { it.isNotBlank() }
+                    // 公开 MCP owner API 错误体 {ok:false,error,message}：
+                    // 顶层 message/error 字符串同样如实透出。
+                    ?: obj.optString("message", "").takeIf { it.isNotBlank() }
+                    ?: obj.optString("error", "").takeIf { it.isNotBlank() }
             } catch (_: Exception) {
                 null
             }?.take(200)
@@ -439,7 +443,7 @@ class UrlConnectionPlatformHttpClient(
             if (status !in 200..299) {
                 throw PlatformHttpException(
                     statusCode = status,
-                    message = "平台返回 HTTP $status",
+                    message = httpErrorMessage(status, body),
                     retryAfterMs = PlatformHttpException.parseRetryAfterMs(connection.getHeaderField("Retry-After")),
                 )
             }
