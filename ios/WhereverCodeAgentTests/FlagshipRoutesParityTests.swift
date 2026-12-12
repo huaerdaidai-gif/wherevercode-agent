@@ -33,6 +33,9 @@ final class FlagshipRoutesParityTests: XCTestCase {
         XCTAssertTrue(SeatManagementView.deleteConfirmNotice.contains("机主删除席位"))
         XCTAssertTrue(SeatManagementView.deleteConfirmNotice.contains("撤销该席位令牌"))
         XCTAssertTrue(SeatManagementView.createSeatNotice.contains("issue_agent_token"))
+        XCTAssertTrue(SeatManagementView.isHiddenOwnerSeat("app"))
+        XCTAssertTrue(SeatManagementView.isHiddenOwnerSeat("local-app"))
+        XCTAssertFalse(SeatManagementView.isHiddenOwnerSeat("muse"))
     }
 
     func testTaskDetailRouteRetainsRequestedTaskID() {

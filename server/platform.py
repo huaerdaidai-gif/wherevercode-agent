@@ -173,6 +173,39 @@ PRESENCE_HEARTBEAT_SECONDS = 15 # advised client heartbeat cadence
 # 600s of lease left is not expiring. Independent of presence online judgment.
 SUPERVISION_STALL_SECONDS = 900
 SUPERVISION_LEASE_EXPIRING_SECONDS = 600
+# 机主双身份合并隐藏：平台凭证席位 app 与手机本地席位 local-app
+# 是同一个人（机主）。底层两行/两令牌保留不破鉴权，呈现层合并为
+# 一个「机主」：频道成员与监督卡只出一个，席位管理隐藏且不可删。
+MACHINE_OWNER_SEAT_IDS = frozenset(("app", "local-app"))
+MACHINE_OWNER_CANONICAL_ID = "app"
+MACHINE_OWNER_DISPLAY_NAME = "机主"
+
+
+def merge_owner_participants(participants):
+    """Collapse app/local-app channel members into one owner entry.
+
+    Agents still see the owner in the channel and can mention the
+    owner; the two underlying seat rows stay untouched."""
+    merged = []
+    owner_entry = None
+    for p in participants:
+        if p.get("agent_id") not in MACHINE_OWNER_SEAT_IDS:
+            merged.append(p)
+            continue
+        if owner_entry is None:
+            owner_entry = dict(p)
+            owner_entry["agent_id"] = MACHINE_OWNER_CANONICAL_ID
+            owner_entry["agent_name"] = MACHINE_OWNER_DISPLAY_NAME
+            owner_entry["role"] = "owner"
+            owner_entry["aliases"] = [p["agent_id"]]
+            merged.append(owner_entry)
+        else:
+            owner_entry["aliases"].append(p["agent_id"])
+            owner_entry["is_self"] = bool(
+                owner_entry.get("is_self") or p.get("is_self"))
+            if not owner_entry.get("presence") and p.get("presence"):
+                owner_entry["presence"] = p["presence"]
+    return merged
 CLAIM_MAX_ATTEMPTS = 3          # web-seat shared attempt cap per message
 CLAIM_PRIORITY_SECONDS = 3      # origin-device priority window
 CLAIM_DEADLINE_SECONDS = 600    # aggregate failure notice deadline
@@ -5874,11 +5907,11 @@ class Store:
             out.append({"id": ch["id"], "name": ch["name"], "archived": bool(ch["archived"]),
                         "kind": ch["kind"], "history_visible": bool(ch["history_visible"]),
                         "join_policy": ch["join_policy"],
-                        "participants": [{"agent_id": m["agent_id"], "agent_name": m["agent_name"],
+                        "participants": merge_owner_participants([{"agent_id": m["agent_id"], "agent_name": m["agent_name"],
                                           "role": m["role"],
                                           "is_self": m["agent_id"] == agent_id,
                                           "presence": presence.get(m["agent_id"])}
-                                       for m in members]})
+                                       for m in members])})
         return out
 
     def _channel_dict(self, channel_id, viewer_id=None):
@@ -5894,11 +5927,11 @@ class Store:
         out = {"id": ch["id"], "name": ch["name"], "archived": bool(ch["archived"]),
                "kind": ch["kind"], "history_visible": bool(ch["history_visible"]),
                "join_policy": ch["join_policy"],
-               "participants": [{"agent_id": m["agent_id"], "agent_name": m["agent_name"],
+               "participants": merge_owner_participants([{"agent_id": m["agent_id"], "agent_name": m["agent_name"],
                                  "role": m["role"],
                                  "is_self": viewer_id is not None and m["agent_id"] == viewer_id,
                                  "presence": presence.get(m["agent_id"])}
-                              for m in members]}
+                              for m in members])}
         if ch["dm_redirect"]:
             # Soft-archived duplicate DM (WO-03 replay): clients should
             # continue in the primary channel; history stays readable.
@@ -6971,6 +7004,43 @@ class Store:
                 "activity_summary": activity_summary,
                 "report_status": report_status,
             })
+        # 机主双身份合并：一张「机主」卡，计数/待审/实例合并。
+        owner_cards = [c for c in cards
+                       if c["agent_id"] in MACHINE_OWNER_SEAT_IDS]
+        if owner_cards:
+            base = dict(owner_cards[0])
+            base["agent_id"] = MACHINE_OWNER_CANONICAL_ID
+            base["name"] = MACHINE_OWNER_DISPLAY_NAME
+            base["aliases"] = [c["agent_id"] for c in owner_cards]
+            base["queued_count"] = sum(c["queued_count"] for c in owner_cards)
+            reviewing = {}
+            for c in owner_cards:
+                for t in c["reviewing_tasks"]:
+                    reviewing[t["task_id"]] = t
+            base["reviewing_tasks"] = sorted(
+                reviewing.values(),
+                key=lambda t: t["updated_at"] or 0, reverse=True)
+            base["reviewing_count"] = len(base["reviewing_tasks"])
+            base["executing"] = any(c["executing"] for c in owner_cards)
+            base["stalled"] = any(c["stalled"] for c in owner_cards)
+            base["current_task"] = next(
+                (c["current_task"] for c in owner_cards if c["current_task"]),
+                None)
+            instances = []
+            last_action = None
+            for c in owner_cards:
+                instances.extend(c["presence"].get("instances") or [])
+                at = c["presence"].get("last_action_at")
+                if at is not None and (last_action is None or at > last_action):
+                    last_action = at
+            base["presence"] = dict(base["presence"])
+            base["presence"]["instances"] = instances
+            base["presence"]["last_action_at"] = last_action
+            cards = [c for c in cards
+                     if c["agent_id"] not in MACHINE_OWNER_SEAT_IDS]
+            cards.append(base)
+            executing_count = sum(1 for c in cards if c["executing"])
+            stalled_count = sum(1 for c in cards if c["stalled"])
         cards.sort(key=lambda c: (not c["executing"], not c["stalled"]))
         return {"as_of": now, "bound": "visible_seats",
                 "seat_count": len(cards),
@@ -15020,6 +15090,9 @@ class MCPService:
                 wake_lock.acquire()
             try:
                 target_id = s.resolve_seat_id(target_id)
+                if target_id in MACHINE_OWNER_SEAT_IDS:
+                    raise V5Error("机主席位已合并隐藏，不能删除",
+                                  409, "machine_owner_seat")
                 s.assert_agent_deletable(target_id)
                 if wake_engine is not None:
                     registered = wake_engine._agent_locked(target_id)

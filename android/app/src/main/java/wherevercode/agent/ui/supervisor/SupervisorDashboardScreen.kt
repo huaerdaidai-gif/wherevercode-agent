@@ -1185,6 +1185,13 @@ fun SupervisorSeatDetailScreen(
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 DataRow("席位 ID", seat.id)
+                if (seat.id == "app" || seat.id == "local-app") {
+                    Text(
+                        "机主身份已合并隐藏，不可改名或删除。",
+                        fontSize = 12.sp,
+                        color = TextSecondary,
+                    )
+                } else {
                 OutlinedButton(
                     onClick = {
                         newSeatIdInput = ""
@@ -1201,6 +1208,7 @@ fun SupervisorSeatDetailScreen(
                     },
                     enabled = !deletingSeat,
                 ) { Text("删除席位", color = Color(0xFFD93025)) }
+                }
                 renameFeedback?.let { message ->
                     Text(
                         message,
