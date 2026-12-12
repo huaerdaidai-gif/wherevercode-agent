@@ -186,6 +186,7 @@ public struct ConnectedAppsView: View {
                     Label("批准", systemImage: "checkmark.circle")
                         .font(.caption)
                 }
+                .buttonStyle(.borderless)
                 .disabled(busyID == request.id)
                 .accessibilityIdentifier("connectedApps.approve.\(request.id)")
                 Button(role: .destructive) {
@@ -194,6 +195,7 @@ public struct ConnectedAppsView: View {
                     Label("拒绝", systemImage: "xmark.circle")
                         .font(.caption)
                 }
+                .buttonStyle(.borderless)
                 .disabled(busyID == request.id)
                 .accessibilityIdentifier("connectedApps.deny.\(request.id)")
             }
