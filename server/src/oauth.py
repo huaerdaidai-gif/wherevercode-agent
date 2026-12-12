@@ -29,6 +29,17 @@ AUTH_FORM_SECONDS = 300
 MAX_OAUTH_BODY = 65_536
 _PKCE_RE = re.compile(r"^[A-Za-z0-9._~-]{43,128}$")
 _URI_CONTROL_RE = re.compile(r"[\x00-\x20\x7f\\]")
+# Gemini registers six Google-hosted callbacks in one DCR request:
+# production, sandbox, and test hosts, each with /r/ and /a/ paths.
+# Keep a small hard cap while accepting that documented set.
+MAX_DCR_REDIRECT_URIS = 10
+GOOGLE_REDIRECT_HOSTS = frozenset({
+    "oauth-redirect.googleusercontent.com",
+    "oauth-redirect-sandbox.googleusercontent.com",
+    "oauth-redirect-test.googleusercontent.com",
+})
+_GOOGLE_REDIRECT_PATH_RE = re.compile(
+    r"^/(?:r|a)/[A-Za-z0-9][A-Za-z0-9._~-]*$")
 _oauth_log = logging.getLogger("v5-oauth-diagnostic")
 
 
@@ -185,6 +196,14 @@ class V5OAuth:
         if "*" in host or "*" in uri:
             return False
         if scheme == "https":
+            if host.rstrip(".").lower() in GOOGLE_REDIRECT_HOSTS:
+                # Google callbacks are exact, app-specific paths. Do not
+                # accept query strings, explicit ports, or path prefixes
+                # on these hosts; DCR/authorize exact matching still
+                # applies to the complete URI string.
+                return (port is None and not parsed.query
+                        and bool(_GOOGLE_REDIRECT_PATH_RE.fullmatch(
+                            parsed.path)))
             # HTTPS callbacks may be hosted by any client. The server never
             # fetches the URL; exact string matching prevents redirect drift.
             if "%" in host:
@@ -231,6 +250,7 @@ class V5OAuth:
             return False
 
     def _register(self, handler):
+        started = time.monotonic()
         try:
             size = int(handler.headers.get("Content-Length") or 0)
             payload = json.loads(handler.rfile.read(size)) if 0 < size <= MAX_OAUTH_BODY else None
@@ -240,9 +260,11 @@ class V5OAuth:
             _json(handler, 400, {"error": "invalid_client_metadata"})
             return
         redirects = payload.get("redirect_uris")
-        if (not isinstance(redirects, list) or not redirects or len(redirects) > 5
+        if (not isinstance(redirects, list) or not redirects
+                or len(redirects) > MAX_DCR_REDIRECT_URIS
                 or not all(self._valid_redirect(uri) for uri in redirects)
                 or len(set(redirects)) != len(redirects)):
+            self._diag("register", "invalid_redirect_uri", started)
             _json(handler, 400, {"error": "invalid_redirect_uri"})
             return
         if payload.get("token_endpoint_auth_method", "none") != "none":
@@ -260,6 +282,7 @@ class V5OAuth:
             _json(handler, 400, {"error": "invalid_client_metadata"})
             return
         client_id = self.store.register_oauth_client(name.strip(), redirects, grants)
+        self._diag("register", "success", started)
         _json(handler, 201, {
             "client_id": client_id,
             "client_id_issued_at": int(time.time()),
