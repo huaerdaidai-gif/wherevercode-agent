@@ -112,6 +112,43 @@ def _redirect(handler, uri, params):
     handler.end_headers()
 
 
+def _form_action_source(redirect_uri):
+    """Return the exact callback origin allowed after the authorize form.
+
+    Browsers apply CSP form-action to the redirect that follows a form
+    submission. The redirect URI has already exact-matched the client's
+    registered allow-list; expose only its origin, never a broad scheme.
+    """
+    try:
+        parsed = urlsplit(redirect_uri)
+        scheme = parsed.scheme.lower()
+        host = parsed.hostname
+        port = parsed.port
+    except (TypeError, ValueError):
+        return ""
+    if scheme not in ("https", "http") or not host:
+        return ""
+    if parsed.username is not None or parsed.password is not None:
+        return ""
+    host = host.rstrip(".").lower()
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            host = host.encode("idna").decode("ascii")
+        except UnicodeError:
+            return ""
+        label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+        if not re.fullmatch(rf"{label}(?:\.{label})*", host):
+            return ""
+        authority = host
+    else:
+        authority = f"[{host}]" if address.version == 6 else host
+    if port is not None:
+        authority += f":{port}"
+    return f"{scheme}://{authority}"
+
+
 class V5OAuth:
     """OAuth endpoints bound to the existing V5 agent/token store."""
 
@@ -398,8 +435,13 @@ class V5OAuth:
 <input type="hidden" name="transaction" value="{nonce_html}">
 <label>V5 agent token<input type="password" name="v5_token" required autocomplete="current-password" spellcheck="false"></label>
 <button type="submit">Authorize V5 MCP</button></form></html>""".encode("utf-8")
+        callback_source = _form_action_source(request["redirect_uri"])
+        form_action = "'self'" + (f" {callback_source}" if callback_source else "")
         _write(handler, 200, document, "text/html; charset=utf-8", (
-            ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"),
+            ("Content-Security-Policy",
+             "default-src 'none'; style-src 'unsafe-inline'; "
+             f"form-action {form_action}; base-uri 'none'; "
+             "frame-ancestors 'none'"),
             ("X-Frame-Options", "DENY"),
         ))
 
