@@ -20,7 +20,11 @@ import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 MCP_RESOURCE = os.environ.get("MCP_RESOURCE", "http://127.0.0.1:8765/api/open/v1/mcp")
+PUBLIC_MCP_PATH = "/public/mcp"
+PUBLIC_SCOPES = ("wherevercode.read", "wherevercode.messages.read")
 OAUTH_ISSUER = os.environ.get("OAUTH_ISSUER", "http://127.0.0.1:8765")
+PUBLIC_MCP_RESOURCE = os.environ.get(
+    "PUBLIC_MCP_RESOURCE", OAUTH_ISSUER.rstrip("/") + PUBLIC_MCP_PATH)
 RESOURCE_METADATA = OAUTH_ISSUER + "/.well-known/oauth-protected-resource"
 ACCESS_TOKEN_SECONDS = 3600
 REFRESH_TOKEN_SECONDS = 30 * 24 * 3600
@@ -107,6 +111,8 @@ class V5OAuth:
         # the exact callback result briefly so that retry is idempotent.
         self._form_results = {}  # hashed nonce -> (expires, redirect URI, code, state)
         self._codes = {}  # hashed, single-use codes -> agent id + PKCE binding
+        self.public = None  # PublicMCP, injected by platform.make_handler
+        self._register_hits = {}  # client IP -> [timestamps], DCR rate limit
 
     @staticmethod
     def challenge(error=None):
@@ -116,6 +122,10 @@ class V5OAuth:
         return ", ".join(fields)
 
     def get(self, handler, path, query_string):
+        if (path == "/.well-known/oauth-protected-resource" + PUBLIC_MCP_PATH
+                and self.public is not None):
+            _json(handler, 200, self.public.resource_metadata())
+            return True
         if path in ("/.well-known/oauth-protected-resource",
                     "/.well-known/oauth-protected-resource/api/open/v1/mcp"):
             _json(handler, 200, {
@@ -135,11 +145,17 @@ class V5OAuth:
                 "grant_types_supported": ["authorization_code", "refresh_token"],
                 "token_endpoint_auth_methods_supported": ["none"],
                 "code_challenge_methods_supported": ["S256"],
-                "scopes_supported": ["v5"],
+                "client_id_metadata_document_supported": True,
+                "scopes_supported": ["v5", *PUBLIC_SCOPES],
             })
             return True
         if path == "/oauth/authorize":
-            self._authorize_page(handler, parse_qs(query_string, keep_blank_values=True))
+            params = parse_qs(query_string, keep_blank_values=True)
+            if (_first(params, "resource") == PUBLIC_MCP_RESOURCE
+                    and self.public is not None):
+                self.public.authorize_page(handler, params)
+            else:
+                self._authorize_page(handler, params)
             return True
         return False
 
@@ -149,6 +165,9 @@ class V5OAuth:
             return True
         if path == "/oauth/authorize":
             self._authorize_submit(handler)
+            return True
+        if path == "/oauth/authorize/complete" and self.public is not None:
+            self.public.authorize_complete(handler)
             return True
         if path == "/oauth/token":
             self._token(handler)
@@ -231,6 +250,22 @@ class V5OAuth:
             return False
 
     def _register(self, handler):
+        ip = handler.client_address[0] if handler.client_address else "?"
+        now = time.time()
+        with self._lock:
+            hits = [t for t in self._register_hits.get(ip, [])
+                    if now - t < 3600]
+            if len(hits) >= 30:
+                self._register_hits[ip] = hits
+                _json(handler, 429, {"error": "temporarily_unavailable"})
+                return
+            hits.append(now)
+            self._register_hits[ip] = hits
+        if self.public is not None:
+            try:
+                self.public.cleanup_expired_clients()
+            except Exception:
+                pass
         try:
             size = int(handler.headers.get("Content-Length") or 0)
             payload = json.loads(handler.rfile.read(size)) if 0 < size <= MAX_OAUTH_BODY else None
@@ -269,6 +304,7 @@ class V5OAuth:
             "response_types": responses,
             "token_endpoint_auth_method": "none",
             "application_type": "web",
+            "client_name_verified": False,
         })
 
     def _authorize_values(self, params):
@@ -284,6 +320,7 @@ class V5OAuth:
                 or len(_first(params, "state")) > 512
                 or _first(params, "resource") != MCP_RESOURCE):
             return client, None, "invalid_request"
+        self.store.touch_oauth_client(client_id)
         requested_scopes = _first(params, "scope", "v5").split()
         if requested_scopes != ["v5"]:
             return client, None, "invalid_scope"
@@ -439,6 +476,9 @@ class V5OAuth:
         grant = _first(form, "grant_type")
         client_id = _first(form, "client_id")
         resource = _first(form, "resource")
+        if resource == PUBLIC_MCP_RESOURCE and self.public is not None:
+            self.public.token(handler, form)
+            return
         client = self.store.get_oauth_client(client_id)
         if not client or resource != MCP_RESOURCE:
             self._diag("token_post", "invalid_client_or_resource", started)

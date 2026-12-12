@@ -146,6 +146,8 @@ import seat_pool
 import seat_governance_wiring
 import supervision_stream
 from oauth import MCP_RESOURCE, OAUTH_ISSUER, V5OAuth
+import public_mcp
+from public_mcp import PublicMCP
 from seats import SeatError, SeatRegistry
 from mcp_governance import (
     ToolTelemetry, annotate_tool_defs, search_tools, resolve_worker_profile,
@@ -624,7 +626,8 @@ CREATE TABLE IF NOT EXISTS oauth_clients (
   client_id TEXT PRIMARY KEY, client_name TEXT NOT NULL,
   redirect_uris TEXT NOT NULL,
   grant_types TEXT NOT NULL DEFAULT '["authorization_code","refresh_token"]',
-  created_at REAL NOT NULL);
+  created_at REAL NOT NULL,
+  verified INTEGER NOT NULL DEFAULT 0, expires_at REAL);
 CREATE TABLE IF NOT EXISTS oauth_tokens (
   token_hash TEXT PRIMARY KEY, token_type TEXT NOT NULL,
   agent_id TEXT NOT NULL, client_id TEXT NOT NULL, resource TEXT NOT NULL,
@@ -1019,6 +1022,16 @@ class Store:
         self._conn.execute("PRAGMA foreign_keys=ON")
         with self._lock:
             self._conn.executescript(_SCHEMA)
+            self._conn.executescript(public_mcp.SCHEMA)
+            _oc_cols = [r[1] for r in self._conn.execute(
+                "PRAGMA table_info(oauth_clients)").fetchall()]
+            if "verified" not in _oc_cols:
+                self._conn.execute(
+                    "ALTER TABLE oauth_clients ADD COLUMN verified"
+                    " INTEGER NOT NULL DEFAULT 0")
+            if "expires_at" not in _oc_cols:
+                self._conn.execute(
+                    "ALTER TABLE oauth_clients ADD COLUMN expires_at REAL")
             self._conn.executescript(device_turn_report.SCHEMA)
             self._conn.executescript(session_live.SCHEMA)
             self._conn.commit()
@@ -2139,14 +2152,27 @@ class Store:
         """Persist a public DCR client; redirect URIs were allowlisted upstream."""
         client_id = "v5client_" + secrets.token_urlsafe(24)
         with self._lock:
+            now = _now()
             self._conn.execute(
                 "INSERT INTO oauth_clients"
-                " (client_id, client_name, redirect_uris, grant_types, created_at)"
-                " VALUES (?,?,?,?,?)",
+                " (client_id, client_name, redirect_uris, grant_types,"
+                " created_at, verified, expires_at)"
+                " VALUES (?,?,?,?,?,0,?)",
                 (client_id, client_name, json.dumps(redirect_uris),
-                 json.dumps(list(grant_types)), _now()))
+                 json.dumps(list(grant_types)), now,
+                 now + 30 * 24 * 3600))
             self._conn.commit()
         return client_id
+
+    def touch_oauth_client(self, client_id):
+        """Extend a DCR client's expiry on use so active internal
+        clients are never cleaned up from under a live seat."""
+        with self._lock:
+            self._conn.execute(
+                "UPDATE oauth_clients SET expires_at=?"
+                " WHERE client_id=? AND verified=0",
+                (_now() + 30 * 24 * 3600, client_id))
+            self._conn.commit()
 
     def get_oauth_client(self, client_id):
         if not isinstance(client_id, str) or not client_id:
@@ -16098,6 +16124,8 @@ def make_handler(service, store, hub=None):
     # same hub to both so posts actually reach subscribers.
     hub = hub if hub is not None else ChannelHub()
     oauth = V5OAuth(store)
+    public = PublicMCP(store)
+    oauth.public = public
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -16484,6 +16512,8 @@ def make_handler(service, store, hub=None):
         def do_GET(self):
             parsed = urlparse(self.path)
             path = parsed.path
+            if public.handle_owner_api(self, "GET", path):
+                return
             if oauth.get(self, path, parsed.query):
                 return
             if path == "/.well-known/agent.json":
@@ -16739,6 +16769,11 @@ def make_handler(service, store, hub=None):
 
         def do_POST(self):
             path = urlparse(self.path).path
+            if path == public_mcp.PUBLIC_PATH:
+                public.handle_mcp(self)
+                return
+            if public.handle_owner_api(self, "POST", path):
+                return
             if path.startswith(WEBHOOK_PATH_PREFIX) and "/" not in path[len(WEBHOOK_PATH_PREFIX):]:
                 self._handle_channel_webhook(path[len(WEBHOOK_PATH_PREFIX):])
                 return

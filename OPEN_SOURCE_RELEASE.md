@@ -1,6 +1,6 @@
 # Public release procedure (maintainer only)
 
-**Status: NOT APPROVED FOR PUBLIC RELEASE.** This branch removes the shared Android debug keystore from its current tree, but the existing repository history and other refs may still expose it.
+**Status: source published; release hygiene still applies.** This repository is public and the source is open. That does not by itself approve any packaged release or marketplace listing: the historical shared Android debug keystore may still be reachable in old history or refs, so the checks below remain in force before publishing builds or submitting to any directory. The self-hosted read-only public MCP surface is documented in `docs/public-mcp-self-hosting.md`; it is not listed in the ChatGPT/Codex plugin directory or any other marketplace.
 
 ## Release boundaries
 
