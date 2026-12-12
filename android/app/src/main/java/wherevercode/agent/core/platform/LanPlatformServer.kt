@@ -252,8 +252,6 @@ class LanPlatformServer(
             "Upgrade: websocket\r\n" +
             "Connection: Upgrade\r\n" +
             "Sec-WebSocket-Accept: $accept\r\n\r\n"
-        out.write(head.toByteArray(Charsets.ISO_8859_1))
-        out.flush()
 
         client.soTimeout = 0 // 长连接：读循环靠 close/对端关闭收尾，不用读超时。
         wsSockets += client
@@ -269,7 +267,23 @@ class LanPlatformServer(
                 runCatching { client.close() }
             }
         }
-        service.addMessageListener(channelId, listener)
+        // 先注册监听、再发 101，且握手写入持 writeLock：对端一读到
+        // 101 就发帖时监听必已在册，不漏推；注册后、握手前到达的
+        // 事件被 writeLock 挡到握手之后，不会与 101 头交错。
+        // （旧序先发 101 后注册，CI 负载下帖子赶在注册前到达即
+        // 永久漏推，读帧等满超时——LanPlatformServerTest 红的根因。）
+        synchronized(writeLock) {
+            service.addMessageListener(channelId, listener)
+            try {
+                out.write(head.toByteArray(Charsets.ISO_8859_1))
+                out.flush()
+            } catch (_: Exception) {
+                service.removeMessageListener(channelId, listener)
+                wsSockets -= client
+                runCatching { client.close() }
+                return
+            }
+        }
         try {
             while (true) {
                 val frame = readClientFrame(input) ?: break
