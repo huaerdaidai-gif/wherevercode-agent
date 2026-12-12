@@ -179,26 +179,24 @@ public struct ConnectedAppsView: View {
             Text("申请：\(request.requestedScopes.map(PublicMcpScope.label).joined(separator: "；"))")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            HStack(spacing: 16) {
-                Button {
-                    approveTarget = request
-                } label: {
-                    Label("批准", systemImage: "checkmark.circle")
-                        .font(.caption)
-                }
-                .buttonStyle(.borderless)
-                .disabled(busyID == request.id)
-                .accessibilityIdentifier("connectedApps.approve.\(request.id)")
-                Button(role: .destructive) {
-                    Task { await deny(request) }
-                } label: {
-                    Label("拒绝", systemImage: "xmark.circle")
-                        .font(.caption)
-                }
-                .buttonStyle(.borderless)
-                .disabled(busyID == request.id)
-                .accessibilityIdentifier("connectedApps.deny.\(request.id)")
+            Button {
+                approveTarget = request
+            } label: {
+                Label("批准", systemImage: "checkmark.circle")
+                    .frame(maxWidth: .infinity)
             }
+            .buttonStyle(.borderedProminent)
+            .disabled(busyID == request.id)
+            .accessibilityIdentifier("connectedApps.approve.\(request.id)")
+            Button(role: .destructive) {
+                Task { await deny(request) }
+            } label: {
+                Label("拒绝", systemImage: "xmark.circle")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .disabled(busyID == request.id)
+            .accessibilityIdentifier("connectedApps.deny.\(request.id)")
         }
         .padding(.vertical, 2)
     }
