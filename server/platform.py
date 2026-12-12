@@ -3315,6 +3315,39 @@ class Store:
         self._end_atomic(ok=True)
         return task
 
+    def ensure_review_children(self, reviewer_id=None):
+        """Legacy repair: a work task in REVIEWING must have an open
+        review child assigned to its reviewer (or unbound in the pool).
+        Older pack-lane submissions opened the child only after diff
+        delivery, so a dead pack seat stranded the review forever and
+        the reviewer could never claim it. Idempotent."""
+        with self._lock:
+            query = ("SELECT * FROM tasks WHERE kind='work' AND state=?")
+            values = [REVIEWING]
+            if reviewer_id is not None:
+                query += " AND reviewer_id=?"
+                values.append(reviewer_id)
+            rows = [dict(r) for r in self._conn.execute(query, values).fetchall()]
+            opened = []
+            for work in rows:
+                child = self._conn.execute(
+                    "SELECT task_id FROM tasks WHERE parent_id=? AND kind='review'"
+                    " AND state NOT IN (?,?) ORDER BY created_at DESC LIMIT 1",
+                    (work["task_id"], DONE, CANCELLED)).fetchone()
+                if child is not None:
+                    continue
+                rid = self._open_review(
+                    work, summary=work.get("summary"), branch=work.get("branch"),
+                    commit=work.get("commit_sha"), pr_url=work.get("pr_url"))
+                self._event(work["task_id"], "平台", "review_opened",
+                            f"已交给 {work['reviewer_name']} 审查"
+                            if work.get("reviewer_id") else
+                            "未指定审查人：已进入公开审查池，等待 coordinator 席位领取审查")
+                opened.append(rid)
+            if opened:
+                self._commit()
+            return opened
+
     def for_assignee(self, agent_id):
         """Tasks an agent may act on: its own queued/claimed tasks, FIFO.
 
@@ -3338,6 +3371,7 @@ class Store:
         assignee can see what is coming; claim_task still refuses them
         until the flow layer releases them to queued."""
         self.expire_leases()
+        self.ensure_review_children(reviewer_id=agent_id)
         rows = self._conn.execute(
             "SELECT * FROM tasks WHERE (state IN (?,?,?)"
             " AND (assignee_id=? OR claimed_by_id=?)) OR"
@@ -4868,7 +4902,8 @@ class Store:
                          QUEUED, row["round"], row["max_rounds"],
                          summary, branch, commit, pr_url, now, now,
                          row.get("channel_id"), row.get("source_message_id")))
-                    self._event(task_id, "平台", "pack_opened", "已排递代码活，改动递到后自动开审查")
+                    self._open_review(row, summary=summary, branch=branch, commit=commit, pr_url=pr_url)
+                    self._event(task_id, "平台", "pack_opened", "已排递代码活，并已生成审查子单指派审查人")
                 elif row["reviewer_id"]:
                     self._update(task_id, expected_version=opened_version,
                                  state=REVIEWING, **fields)
@@ -5171,7 +5206,15 @@ class Store:
                             state=DONE, lease_until=None,
                             claimed_by_id=None, claimed_by_name=None)
                         work = self._row(work_id)
-                        if work["reviewer_id"]:
+                        existing_review = self._conn.execute(
+                            "SELECT task_id FROM tasks WHERE parent_id=? AND kind='review'"
+                            " AND state NOT IN (?,?) LIMIT 1",
+                            (work_id, DONE, CANCELLED)).fetchone()
+                        if existing_review is not None:
+                            self._event(
+                                work_id, "平台", "review_opened",
+                                f"递代码完成（{total_pages} 页），审查子单已生成")
+                        elif work["reviewer_id"]:
                             self._open_review(
                                 work, summary=work["summary"],
                                 branch=work["branch"],
@@ -6733,7 +6776,7 @@ class Store:
         empty = {"as_of": now, "bound": "visible_seats", "seat_count": 0,
                  "stall_after_seconds": SUPERVISION_STALL_SECONDS,
                  "lease_expiring_within_seconds": SUPERVISION_LEASE_EXPIRING_SECONDS,
-                 "executing_count": 0, "stalled_count": 0,
+                 "executing_count": 0, "stalled_count": 0, "reviewing_count": 0,
                  "cards": [], "device_groups": []}
         if not ids:
             return empty
@@ -6745,11 +6788,12 @@ class Store:
                 " ORDER BY agent_id, instance_id" % marks, tuple(ids)).fetchall()
             open_rows = self._conn.execute(
                 "SELECT task_id, title, state, assignee_id, claimed_by_id,"
-                " lease_until, updated_at, project_id, channel_id, parent_id"
-                " FROM tasks WHERE state IN (?,?)"
-                " AND (assignee_id IN (%s) OR claimed_by_id IN (%s))"
-                % (marks, marks),
-                (CLAIMED, QUEUED, *ids, *ids)).fetchall()
+                " reviewer_id, lease_until, updated_at, project_id, channel_id, parent_id"
+                " FROM tasks WHERE state IN (?,?,?)"
+                " AND (assignee_id IN (%s) OR claimed_by_id IN (%s)"
+                " OR reviewer_id IN (%s))"
+                % (marks, marks, marks),
+                (CLAIMED, QUEUED, REVIEWING, *ids, *ids, *ids)).fetchall()
         open_rows = [dict(r) for r in open_rows]
         if task_visible is not None:
             open_rows = [r for r in open_rows if task_visible(r)]
@@ -6798,6 +6842,27 @@ class Store:
         for r in open_rows:
             if r["state"] == QUEUED and r["assignee_id"] in ids:
                 queued[r["assignee_id"]] = queued.get(r["assignee_id"], 0) + 1
+        id_set = set(ids)
+        reviewing_by_seat = {}
+        reviewing_task_ids = set()
+        for r in open_rows:
+            if r["state"] != REVIEWING:
+                continue
+            reviewing_task_ids.add(r["task_id"])
+            for seat, role in ((r.get("reviewer_id"), "reviewer"),
+                               (r.get("assignee_id"), "executor"),
+                               (r.get("claimed_by_id"), "executor")):
+                if seat not in id_set:
+                    continue
+                entries = reviewing_by_seat.setdefault(seat, {})
+                if r["task_id"] not in entries or role == "reviewer":
+                    entries[r["task_id"]] = {
+                        "task_id": r["task_id"], "title": r["title"],
+                        "state": r["state"], "role": role,
+                        "updated_at": r["updated_at"],
+                        "assignee_id": r.get("assignee_id"),
+                        "reviewer_id": r.get("reviewer_id"),
+                    }
         id_set = set(ids)
         chosen = {}
         for r in claimed_rows:
@@ -6892,6 +6957,10 @@ class Store:
                 },
                 "current_task": current,
                 "queued_count": queued.get(aid, 0),
+                "reviewing_count": len(reviewing_by_seat.get(aid, {})),
+                "reviewing_tasks": sorted(
+                    reviewing_by_seat.get(aid, {}).values(),
+                    key=lambda t: t["updated_at"] or 0, reverse=True),
                 "executing": executing,
                 "stalled": flags["stalled"],
                 "seconds_since_progress": flags["seconds_since_progress"],
@@ -6909,6 +6978,7 @@ class Store:
                 "lease_expiring_within_seconds": SUPERVISION_LEASE_EXPIRING_SECONDS,
                 "executing_count": executing_count,
                 "stalled_count": stalled_count,
+                "reviewing_count": len(reviewing_task_ids),
                 "cards": cards,
                 "device_groups": device_groups}
 
@@ -6922,7 +6992,8 @@ class Store:
             agent_rows, now=now, task_visible=task_visible)
         return {"stall_after_seconds": cards["stall_after_seconds"],
                 "executing_count": cards["executing_count"],
-                "stalled_count": cards["stalled_count"]}
+                "stalled_count": cards["stalled_count"],
+                "reviewing_count": cards.get("reviewing_count", 0)}
 
     def submit_device_turn_report(self, reporter_id, report, now=None):
         """Persist one device turn report. Does not write tasks.
@@ -14580,7 +14651,16 @@ class MCPService:
                                    a.get("cloud_channel_id")):
                     raise V5Error("没有该项目/频道的 coordinator 授权",
                                   403, "grant_required")
-            agent_arg = a.get("agent")
+            # Designated assignee aliases: callers naturally pass
+            # assignee/assignee_id/agent_id; ignoring them silently
+            # dropped the task into the public pool where any seat
+            # could claim it (2026-12-11 collision). Accept all
+            # spellings, refuse conflicting ones.
+            _agent_values = {a[k] for k in ("agent", "assignee", "assignee_id", "agent_id")
+                             if a.get(k) is not None}
+            if len(_agent_values) > 1:
+                raise V5Error("agent/assignee 指定冲突，请只写一个指定人")
+            agent_arg = _agent_values.pop() if _agent_values else None
             pool_label = a.get("pool_label")
             pool_task_type = a.get("pool_task_type") or "work"
             if agent_arg is not None and (not isinstance(agent_arg, str)
@@ -14612,7 +14692,11 @@ class MCPService:
                 target = s.get_agent(agent_arg)
                 if target is None:
                     raise V5Error(f"agent {agent_arg} 不存在")
-            reviewer_id = a.get("reviewer")
+            _reviewer_values = {a[k] for k in ("reviewer", "reviewer_id")
+                                if a.get(k) is not None}
+            if len(_reviewer_values) > 1:
+                raise V5Error("reviewer 指定冲突，请只写一个审查人")
+            reviewer_id = _reviewer_values.pop() if _reviewer_values else None
             reviewer_name = None
             if reviewer_id is not None:
                 reviewer = s.get_agent(reviewer_id)

@@ -1112,6 +1112,8 @@ public struct SupervisorSeatDetailView: View {
                 if let message = seat.progressMessage, !message.isEmpty { dataRow("进度说明", message) }
                 dataRow("租约剩余", leaseText)
                 dataRow("排队数", "\(seat.queuedCount)")
+                dataRow("待审数", "\(seat.reviewingCount)")
+                ForEach(seat.reviewingTasks) { task in dataRow("待审", task.title.isEmpty ? task.id : task.title) }
             }
 
             SessionLiveSectionView(seat: seat, viewModel: viewModel)

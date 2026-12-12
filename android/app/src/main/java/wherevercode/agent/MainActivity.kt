@@ -2695,13 +2695,23 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun deleteDefaultConversation() {
-        val sessionId = chatViewModel.currentSessionId()
+        // 默认卡是合成行：删的必须是存下的默认会话 id，而不是当前
+        // 正在看的会话。之前只删 currentSessionId，用户在别的会话
+        // 时点默认卡删除，默认记录还在，卡看起来删不掉。
+        val wasDefault = chatViewModel.isDefaultSession()
+        val ids = listOfNotNull(
+            chatHistoryStore.loadCurrentSessionId(),
+            chatViewModel.currentSessionId()?.takeIf { wasDefault },
+        ).distinct()
         val components = brainComponents
         Thread {
             try {
-                if (sessionId != null) {
-                    components?.sessionLedger?.deleteSession(sessionId)
-                    components?.conversationStore?.deleteConversation(sessionId)
+                for (id in ids) {
+                    components?.sessionLedger?.listSessions("user")
+                        ?.filter { it.sessionId == id || it.name == "chat:$id" }
+                        ?.forEach { components.sessionLedger.deleteSession(it.sessionId) }
+                    components?.sessionLedger?.deleteSession(id)
+                    components?.conversationStore?.deleteConversation(id)
                 }
             } catch (_: Exception) {
             }
@@ -2709,9 +2719,9 @@ class MainActivity : AppCompatActivity() {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 chatHistoryStore.clear()
                 chatHistoryStore.clearCurrentSessionId()
-                chatViewModel.newConversation()
+                if (wasDefault) chatViewModel.newConversation()
                 refreshSessionList()
-                toast("已删除当前对话。")
+                toast("已删除默认对话。")
             }
         }.start()
     }
