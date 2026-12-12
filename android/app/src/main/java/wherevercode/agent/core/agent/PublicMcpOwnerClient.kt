@@ -86,6 +86,10 @@ class PublicMcpOwnerClient(
         return parseAuthorizations(body.optJSONArray("authorizations"))
     }
 
+    fun cleanupAuthorizations() {
+        post("authorizations/cleanup", JSONObject())
+    }
+
     fun revoke(authorizationId: String) {
         post("authorizations/$authorizationId/revoke", JSONObject())
     }

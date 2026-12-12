@@ -114,6 +114,15 @@ public struct ConnectedAppsView: View {
                     ForEach(authorizations) { authorization in
                         authorizationRow(authorization)
                     }
+                    if authorizations.contains(where: { $0.isRevoked }) {
+                        Button(role: .destructive) {
+                            Task { await cleanup() }
+                        } label: {
+                            Label("清理已撤销记录", systemImage: "trash")
+                        }
+                        .disabled(busyID == "cleanup")
+                        .accessibilityIdentifier("connectedApps.cleanup")
+                    }
                 }
             } header: {
                 Text("已连接").textCase(nil)
@@ -381,6 +390,23 @@ public struct ConnectedAppsView: View {
             feedbackIsError = true
         }
     }
+
+    private func cleanup() async {
+        guard let client = makeClient() else {
+            feedbackText = notConfiguredText
+            feedbackIsError = true
+            return
+        }
+        busyID = "cleanup"
+        defer { busyID = nil }
+        do {
+            try await client.cleanupAuthorizations()
+            await load()
+        } catch {
+            loadErrorText = error.localizedDescription
+        }
+    }
+
 }
 
 /// 批准表单：输入授权网页上的一次性匹配码；读取频道消息默认

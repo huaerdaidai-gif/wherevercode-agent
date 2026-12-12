@@ -329,6 +329,15 @@ public struct PublicMcpOwnerClient {
         return try Self.parseAuthorizations(data: data, statusCode: status)
     }
 
+    public func cleanupAuthorizations() async throws {
+        let request = try makeRequest(
+            method: "POST",
+            path: "api/open/v1/public-mcp/authorizations/cleanup",
+            jsonBody: [:])
+        let (data, status) = try await perform(request)
+        try Self.checkOK(data: data, statusCode: status)
+    }
+
     public func revoke(authorizationID: String) async throws {
         let request = try makeRequest(
             method: "POST",
