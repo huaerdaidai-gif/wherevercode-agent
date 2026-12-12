@@ -277,6 +277,14 @@ public struct PublicMcpOwnerClient {
         return try Self.parsePairingWindowExpiry(data: data, statusCode: status)
     }
 
+    public func pairingWindowExpiry() async throws -> Double {
+        let request = try makeRequest(
+            method: "GET",
+            path: "api/open/v1/public-mcp/pairing-window")
+        let (data, status) = try await perform(request)
+        return try Self.parsePairingWindowExpiry(data: data, statusCode: status)
+    }
+
     public func pendingRequests() async throws -> [PublicMcpPendingRequest] {
         let request = try makeRequest(
             method: "GET",

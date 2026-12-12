@@ -33,6 +33,7 @@ class PublicMcpOwnerClient(
         val callbackHost: String,
         val requestedScopes: List<String>,
         val expiresAtEpochSec: Long,
+        val createdAtEpochSec: Long = 0L,
     )
 
     data class Authorization(
@@ -50,6 +51,12 @@ class PublicMcpOwnerClient(
     fun openPairingWindow(seconds: Int = DEFAULT_PAIRING_SECONDS): Long {
         val body = post("pairing-window", pairingWindowBody(seconds))
         return body.optLong("expires_at", 0L)
+    }
+
+    /** 配对窗口状态：返回到期时刻（epoch 秒），0 = 未开启。 */
+    fun pairingWindowExpiry(): Long {
+        val body = get("pairing-window")
+        return if (body.optBoolean("open", false)) body.optLong("expires_at", 0L) else 0L
     }
 
     fun pendingRequests(): List<PendingRequest> {
@@ -147,6 +154,7 @@ class PublicMcpOwnerClient(
                     callbackHost = row.optString("callback_host", ""),
                     requestedScopes = stringList(row.optJSONArray("requested_scopes")),
                     expiresAtEpochSec = row.optLong("expires_at", 0L),
+                    createdAtEpochSec = row.optLong("created_at", 0L),
                 )
             }.filter { it.id.isNotBlank() }
         }

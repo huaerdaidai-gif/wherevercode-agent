@@ -7249,12 +7249,16 @@ class MainActivity : AppCompatActivity() {
                 val client = publicMcpOwnerClient()
                 val pending = client.pendingRequests()
                 val authorizations = client.authorizations()
+                val pairingExpiry = runCatching { client.pairingWindowExpiry() }
+                    .getOrDefault(0L)
                 connectedAppsState = connectedAppsState.copy(
                     loading = false,
                     error = null,
                     notice = notice,
                     pending = pending,
                     authorizations = authorizations,
+                    pairingExpiresAtEpochSec =
+                        pairingExpiry.takeIf { it > System.currentTimeMillis() / 1000 },
                     busyAction = null,
                 )
             } catch (e: Exception) {
