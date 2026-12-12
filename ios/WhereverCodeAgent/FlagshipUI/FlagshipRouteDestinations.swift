@@ -8188,7 +8188,7 @@ public struct ControlHomeView: View {
 
             controlCard(
                 title: "Webhook",
-                subtitle: "入站 / 出站双段登记入口；服务端接口待接入，页内如实标注",
+                subtitle: "入站频道 Webhook 列表/新建/删除，出站席位唤醒登记，内网监听端口",
                 icon: "bolt.badge.clock",
                 badge: "入站 / 出站",
                 routeId: "automation"

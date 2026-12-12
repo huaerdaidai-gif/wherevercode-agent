@@ -1,8 +1,13 @@
 package wherevercode.agent.ui
 
 import android.content.Context
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
+import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -65,6 +70,8 @@ class ConsoleScreenController(
     private val platformRoot: () -> String = { "" },
     /** 本机是否已保存平台 Token。无 Token 时总览按钮是「配置 Token」。 */
     private val hasPlatformToken: () -> Boolean = { false },
+    /** Webhook 页动作（MainActivity 接线到 teamChannelTransport）；未接线为 null。 */
+    private val webhookActions: WebhookActions? = null,
 ) {
     val root: ScrollView = ScrollView(context).apply {
         visibility = View.GONE
@@ -110,6 +117,22 @@ class ConsoleScreenController(
     private var showingLogs = false
     /** 271：控制 → Webhook 一页（入站/出站双段）叠层。 */
     private var showingWebhook = false
+
+    // Webhook 表单状态（渲染重建不丢输入；端口持久化在 console_prefs）。
+    private var webhookChannelsRequested = false
+    private var webhookSelectedChannelId: String? = null
+    private var webhookInboundName = ""
+    private var webhookInboundPortText: String? = null
+    private var webhookRegistrations: List<WebhookRegistration> = emptyList()
+    private var webhookListLoadedFor: String? = null
+    private var webhookStatus: String? = null
+    private var webhookCreatedDetail: String? = null
+    private var webhookOutboundName = ""
+    private var webhookOutboundUrl = ""
+    private var webhookOutboundPortText = WebhookPageRules.DEFAULT_PORT.toString()
+    private val webhookOutboundEvents = mutableSetOf("dispatch", "review", "rework", "mention")
+    private var webhookOutboundDetail: String? = null
+    private var webhookBusy = false
     /** 271：任务中心合一页（本地/平台分段）叠层。 */
     private var showingTaskCenter = false
     private var taskCenterSegment = TaskCenterRules.Segment.LOCAL
@@ -192,6 +215,7 @@ class ConsoleScreenController(
         if (!showingLogs && !showingWebhook && !showingTaskCenter) return false
         showingLogs = false
         showingWebhook = false
+        webhookChannelsRequested = false
         showingTaskCenter = false
         renderModules()
         root.post { root.scrollTo(0, 0) }
@@ -202,6 +226,7 @@ class ConsoleScreenController(
     fun clearLogsOverlayState() {
         showingLogs = false
         showingWebhook = false
+        webhookChannelsRequested = false
         showingTaskCenter = false
     }
 
@@ -337,50 +362,384 @@ class ConsoleScreenController(
     }
 
     /**
-     * 271 控制 → Webhook 一页：入站/出站双段，登记入口可见。
-     * 服务端登记接口尚未提供（已先报协调席）：登记动作诚实提示，
-     * 不伪造登记成功、不编造入站地址。
+     * 控制 → Webhook 一页：入站/出站双段真表单。
+     * 入站选频道（chips）+ 名称 + 本机监听端口，经
+     * [WebhookActions] 走既有 teamChannelTransport 创建/列表/删除，
+     * 创建后显示 POST 地址与一次性密钥；出站填名称/回调地址/端口/
+     * 事件范围，登记走服务端 register_webhook_seat。
+     * 未接线（webhookActions=null）时表单照常呈现、动作诚实提示，
+     * 绝不伪造登记成功。
      */
     private fun renderWebhookPage() {
-        modulesContainer.addView(overlayHeader("Webhook") { showingWebhook = false })
+        modulesContainer.addView(
+            overlayHeader("Webhook") {
+                showingWebhook = false
+                webhookChannelsRequested = false
+            },
+        )
         val rootLabel = platformRoot().ifBlank { "未配置平台地址" }
         modulesContainer.addView(note("平台地址：$rootLabel"))
-        WebhookPageRules.sections.forEach { section ->
-            val card = UiKit.vertical(context).apply {
-                setBackgroundResource(R.drawable.bg_card)
-                setPadding(dp(14), dp(12), dp(14), dp(12))
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply { bottomMargin = dp(10) }
+        val actions = webhookActions
+        if (actions != null && !webhookChannelsRequested) {
+            webhookChannelsRequested = true
+            actions.refreshChannels {
+                if (showingWebhook) renderModules()
             }
-            card.addView(UiKit.text(context, section.title, 15f, R.color.text_primary, bold = true))
-            card.addView(
-                UiKit.text(context, section.subtitle, 12f, R.color.text_secondary)
-                    .apply { setPadding(0, dp(3), 0, 0) },
-            )
-            card.addView(
-                UiKit.text(context, "暂无登记", 12f, R.color.text_tertiary)
-                    .apply { setPadding(0, dp(8), 0, 0) },
-            )
-            card.addView(
-                UiKit.text(context, section.actionLabel, 13f, R.color.accent, bold = true).apply {
-                    setBackgroundResource(R.drawable.bg_chip_accent)
-                    setPadding(dp(14), dp(8), dp(14), dp(8))
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                    ).apply { topMargin = dp(10) }
-                    setOnClickListener { onToast(section.pendingMessage) }
-                },
-            )
-            if (!WebhookPageRules.registrationAvailable) {
-                card.addView(
-                    UiKit.text(context, section.pendingMessage, 11f, R.color.home_warning)
-                        .apply { setPadding(0, dp(8), 0, 0) },
+        }
+        val channels = actions?.channels().orEmpty()
+        if (webhookSelectedChannelId == null ||
+            channels.none { it.id == webhookSelectedChannelId }
+        ) {
+            webhookSelectedChannelId = channels.firstOrNull()?.id
+        }
+        val selectedChannelId = webhookSelectedChannelId
+        if (actions != null && selectedChannelId != null &&
+            webhookListLoadedFor != selectedChannelId && !webhookBusy
+        ) {
+            loadInboundWebhooks(actions, selectedChannelId)
+        }
+        if (webhookInboundPortText == null) {
+            webhookInboundPortText = prefs
+                .getInt(KEY_WEBHOOK_PORT, WebhookPageRules.DEFAULT_PORT)
+                .toString()
+        }
+
+        // ---- 入站 ----
+        val inboundSection = WebhookPageRules.sections[0]
+        val inbound = webhookCard(inboundSection.title, inboundSection.subtitle)
+        inbound.addView(webhookNote(inboundSection.note))
+        if (channels.isEmpty()) {
+            inbound.addView(webhookNote("暂无可选频道：先在频道页建频道或等频道列表拉回。"))
+        } else {
+            val chipRow = UiKit.horizontal(context)
+            channels.forEach { channel ->
+                chipRow.addView(
+                    filterChip(channel.name, channel.id == selectedChannelId) {
+                        webhookSelectedChannelId = channel.id
+                        renderModules()
+                    },
                 )
             }
-            modulesContainer.addView(card)
+            inbound.addView(
+                HorizontalScrollView(context).apply {
+                    isHorizontalScrollBarEnabled = false
+                    addView(chipRow)
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = dp(8) }
+                },
+            )
+        }
+        inbound.addView(webhookFieldLabel("名称"))
+        inbound.addView(
+            webhookField("入帖来源显示名，如 CI 通知", webhookInboundName) {
+                webhookInboundName = it
+            },
+        )
+        inbound.addView(webhookFieldLabel("本机监听端口"))
+        inbound.addView(
+            webhookField(
+                "默认 ${WebhookPageRules.DEFAULT_PORT}（1024–65535）",
+                webhookInboundPortText.orEmpty(),
+                numeric = true,
+            ) { webhookInboundPortText = it },
+        )
+        inbound.addView(
+            webhookButton(inboundSection.actionLabel) {
+                createInboundWebhook(actions, selectedChannelId)
+            },
+        )
+        webhookCreatedDetail?.let { inbound.addView(webhookNote(it)) }
+        webhookStatus?.let { inbound.addView(webhookNote(it)) }
+        inbound.addView(webhookFieldLabel("已登记"))
+        if (webhookRegistrations.isEmpty()) {
+            inbound.addView(webhookNote("暂无登记"))
+        } else {
+            webhookRegistrations.forEach { registration ->
+                val row = UiKit.vertical(context).apply {
+                    setPadding(0, dp(6), 0, dp(6))
+                }
+                row.addView(
+                    UiKit.text(context, registration.name, 13f, R.color.text_primary, bold = true),
+                )
+                row.addView(
+                    UiKit.text(
+                        context,
+                        "POST ${registration.postAddress}",
+                        11f,
+                        R.color.text_secondary,
+                    ).apply { setPadding(0, dp(2), 0, 0) },
+                )
+                row.addView(
+                    UiKit.text(context, "删除", 12f, R.color.home_warning, bold = true).apply {
+                        setBackgroundResource(R.drawable.bg_chip)
+                        setPadding(dp(10), dp(5), dp(10), dp(5))
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                        ).apply { topMargin = dp(6) }
+                        setOnClickListener {
+                            deleteInboundWebhook(actions, selectedChannelId, registration.id)
+                        }
+                    },
+                )
+                inbound.addView(row)
+            }
+        }
+        inbound.addView(
+            webhookButton("刷新列表") {
+                webhookListLoadedFor = null
+                renderModules()
+            },
+        )
+        modulesContainer.addView(inbound)
+
+        // ---- 出站 ----
+        val outboundSection = WebhookPageRules.sections[1]
+        val outbound = webhookCard(outboundSection.title, outboundSection.subtitle)
+        outbound.addView(webhookNote(outboundSection.note))
+        outbound.addView(webhookFieldLabel("名称"))
+        outbound.addView(
+            webhookField("席位名称（登记 id 由名称派生）", webhookOutboundName) {
+                webhookOutboundName = it
+            },
+        )
+        outbound.addView(webhookFieldLabel("回调地址"))
+        outbound.addView(
+            webhookField("https://example.com/webhook", webhookOutboundUrl) {
+                webhookOutboundUrl = it
+            },
+        )
+        outbound.addView(webhookFieldLabel("端口"))
+        outbound.addView(
+            webhookField(
+                "默认 ${WebhookPageRules.DEFAULT_PORT}（1024–65535）",
+                webhookOutboundPortText,
+                numeric = true,
+            ) { webhookOutboundPortText = it },
+        )
+        outbound.addView(webhookFieldLabel("事件"))
+        val eventRow = UiKit.horizontal(context)
+        WebhookPageRules.eventScopes.forEach { (scope, label) ->
+            eventRow.addView(
+                filterChip(label, scope in webhookOutboundEvents) {
+                    if (scope in webhookOutboundEvents) {
+                        webhookOutboundEvents.remove(scope)
+                    } else {
+                        webhookOutboundEvents.add(scope)
+                    }
+                    renderModules()
+                },
+            )
+        }
+        outbound.addView(
+            HorizontalScrollView(context).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(eventRow)
+            },
+        )
+        outbound.addView(
+            webhookButton(outboundSection.actionLabel) {
+                registerOutboundWebhook(actions)
+            },
+        )
+        webhookOutboundDetail?.let { outbound.addView(webhookNote(it)) }
+        modulesContainer.addView(outbound)
+    }
+
+    private fun webhookCard(title: String, subtitle: String): LinearLayout {
+        val card = UiKit.vertical(context).apply {
+            setBackgroundResource(R.drawable.bg_card)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(10) }
+        }
+        card.addView(UiKit.text(context, title, 15f, R.color.text_primary, bold = true))
+        card.addView(
+            UiKit.text(context, subtitle, 12f, R.color.text_secondary)
+                .apply { setPadding(0, dp(3), 0, 0) },
+        )
+        return card
+    }
+
+    private fun webhookNote(text: String): TextView =
+        UiKit.text(context, text, 11f, R.color.text_tertiary)
+            .apply { setPadding(0, dp(8), 0, 0) }
+
+    private fun webhookFieldLabel(text: String): TextView =
+        UiKit.text(context, text, 12f, R.color.text_secondary, bold = true)
+            .apply { setPadding(0, dp(10), 0, dp(4)) }
+
+    private fun webhookField(
+        hint: String,
+        value: String,
+        numeric: Boolean = false,
+        onChange: (String) -> Unit,
+    ): EditText = EditText(context).apply {
+        this.hint = hint
+        setText(value)
+        setSelection(text.length)
+        isSingleLine = true
+        inputType = if (numeric) {
+            InputType.TYPE_CLASS_NUMBER
+        } else {
+            InputType.TYPE_CLASS_TEXT
+        }
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        )
+        addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                onChange(s?.toString().orEmpty())
+            }
+        })
+    }
+
+    private fun webhookButton(label: String, onClick: () -> Unit): TextView =
+        UiKit.text(context, label, 13f, R.color.accent, bold = true).apply {
+            setBackgroundResource(R.drawable.bg_chip_accent)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(10) }
+            setOnClickListener { onClick() }
+        }
+
+    private fun loadInboundWebhooks(actions: WebhookActions, channelId: String) {
+        // 先占位防渲染重入反复拉；失败靠「刷新列表」重试。
+        webhookListLoadedFor = channelId
+        webhookBusy = true
+        actions.listInbound(channelId) { registrations, error ->
+            webhookBusy = false
+            if (error != null) {
+                webhookStatus = "取 Webhook 列表失败：$error"
+            } else {
+                webhookRegistrations = registrations
+            }
+            if (showingWebhook) renderModules()
+        }
+    }
+
+    private fun createInboundWebhook(actions: WebhookActions?, channelId: String?) {
+        if (webhookBusy) {
+            onToast("正在处理，请稍候。")
+            return
+        }
+        if (actions == null) {
+            onToast("Webhook 登记尚未接线。")
+            return
+        }
+        if (channelId.isNullOrBlank()) {
+            onToast("请先选择频道。")
+            return
+        }
+        val name = webhookInboundName.trim()
+        if (name.isEmpty()) {
+            onToast("请填写入站 Webhook 名称。")
+            return
+        }
+        val port = WebhookPageRules.parsePort(webhookInboundPortText)
+        if (port == null) {
+            onToast("端口须在 ${WebhookPageRules.MIN_PORT}–${WebhookPageRules.MAX_PORT} 之间。")
+            return
+        }
+        prefs.edit().putInt(KEY_WEBHOOK_PORT, port).apply()
+        webhookBusy = true
+        webhookStatus = "正在创建入站登记…"
+        renderModules()
+        actions.createInbound(channelId, name, port) { created, error ->
+            webhookBusy = false
+            if (error != null || created == null) {
+                webhookStatus = "建 Webhook 失败：${error ?: "平台无返回"}"
+            } else {
+                webhookStatus = "入站登记已创建（本机监听端口 $port）。"
+                webhookCreatedDetail = "POST 地址：${created.postAddress}\n" +
+                    "密钥（只显示这一次，请自行保存）：${created.secretValue}" +
+                    if (created.signatureNote.isNotBlank()) {
+                        "\n${created.signatureNote}"
+                    } else {
+                        ""
+                    }
+                webhookListLoadedFor = null
+            }
+            if (showingWebhook) renderModules()
+        }
+    }
+
+    private fun deleteInboundWebhook(
+        actions: WebhookActions?,
+        channelId: String?,
+        webhookId: String,
+    ) {
+        if (webhookBusy) {
+            onToast("正在处理，请稍候。")
+            return
+        }
+        if (actions == null || channelId.isNullOrBlank()) {
+            onToast("Webhook 登记尚未接线。")
+            return
+        }
+        webhookBusy = true
+        actions.deleteInbound(channelId, webhookId) { error ->
+            webhookBusy = false
+            webhookStatus = if (error != null) {
+                "删 Webhook 失败：$error"
+            } else {
+                "Webhook 已删除，原地址立即失效。"
+            }
+            if (error == null) webhookListLoadedFor = null
+            if (showingWebhook) renderModules()
+        }
+    }
+
+    private fun registerOutboundWebhook(actions: WebhookActions?) {
+        if (webhookBusy) {
+            onToast("正在处理，请稍候。")
+            return
+        }
+        if (actions == null) {
+            onToast("Webhook 登记尚未接线。")
+            return
+        }
+        val name = webhookOutboundName.trim()
+        val url = webhookOutboundUrl.trim()
+        if (name.isEmpty()) {
+            onToast("请填写出站 Webhook 名称。")
+            return
+        }
+        if (!url.startsWith("https://") && !url.startsWith("http://")) {
+            onToast("回调地址须以 http:// 或 https:// 开头。")
+            return
+        }
+        val port = WebhookPageRules.parsePort(webhookOutboundPortText)
+        if (port == null) {
+            onToast("端口须在 ${WebhookPageRules.MIN_PORT}–${WebhookPageRules.MAX_PORT} 之间。")
+            return
+        }
+        if (webhookOutboundEvents.isEmpty()) {
+            onToast("请至少选一个事件。")
+            return
+        }
+        webhookBusy = true
+        webhookOutboundDetail = "正在登记出站 Webhook…"
+        renderModules()
+        val scopes = WebhookPageRules.eventScopes.map { it.first }
+            .filter { it in webhookOutboundEvents }
+        actions.registerOutbound(name, url, port, scopes) { detail, error ->
+            webhookBusy = false
+            webhookOutboundDetail = if (error != null) {
+                "出站登记失败：$error"
+            } else {
+                detail ?: "出站登记已提交。"
+            }
+            if (showingWebhook) renderModules()
         }
     }
 
@@ -1326,6 +1685,7 @@ class ConsoleScreenController(
 
     companion object {
         private const val KEY_LEVEL = "freedom_level"
+        const val KEY_WEBHOOK_PORT = "webhook_port"
         private const val KEY_HIDDEN = "hidden_modules"
 
         /**
@@ -1394,3 +1754,53 @@ data class WebhookEntryPresentation(
     val message: String,
     val todo: Boolean,
 )
+
+/** Webhook 页可选频道（MainActivity 从频道列表缓存供数）。 */
+data class WebhookChannelOption(val id: String, val name: String)
+
+/** 一条已登记入站 Webhook（不含密钥，服务端只存哈希）。 */
+data class WebhookRegistration(
+    val id: String,
+    val name: String,
+    val postAddress: String,
+)
+
+/** 入站创建回执：POST 地址 + 一次性密钥 + 签名说明。 */
+data class WebhookCreated(
+    val postAddress: String,
+    val secretValue: String,
+    val signatureNote: String = "",
+)
+
+/**
+ * Webhook 页动作口：MainActivity 实现，内部走既有
+ * teamChannelTransport（入站 create/list/delete、出站
+ * register_webhook_seat）并在本机开入帖监听。
+ * 所有回调必须在 UI 线程调用；error 非空即失败原文，不假成功。
+ */
+interface WebhookActions {
+    fun channels(): List<WebhookChannelOption>
+    fun refreshChannels(done: () -> Unit)
+    fun listInbound(
+        channelId: String,
+        done: (List<WebhookRegistration>, String?) -> Unit,
+    )
+    fun createInbound(
+        channelId: String,
+        name: String,
+        port: Int,
+        done: (WebhookCreated?, String?) -> Unit,
+    )
+    fun deleteInbound(
+        channelId: String,
+        webhookId: String,
+        done: (String?) -> Unit,
+    )
+    fun registerOutbound(
+        name: String,
+        url: String,
+        port: Int,
+        eventScopes: List<String>,
+        done: (String?, String?) -> Unit,
+    )
+}

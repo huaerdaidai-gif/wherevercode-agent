@@ -1,6 +1,10 @@
 package wherevercode.agent.core.platform
 
+import java.net.Socket
+import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 import java.util.concurrent.TimeUnit
 import org.json.JSONArray
 import org.json.JSONObject
@@ -525,6 +529,105 @@ class LocalChannelServiceTest {
         val after = call(service, "agent_channel_list_webhooks",
             JSONObject().put("channel_id", channelId))
         assertEquals(0, after.getJSONArray("webhooks").length())
+    }
+
+    /** 与服务端同口径签名：key = sha256_hex(secret) 的 ASCII 字节。 */
+    private fun webhookSignature(secretValue: String, body: ByteArray): String {
+        val hashHex = MessageDigest.getInstance("SHA-256")
+            .digest(secretValue.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(hashHex.toByteArray(Charsets.US_ASCII), "HmacSHA256"))
+        return "sha256=" + mac.doFinal(body).joinToString("") { "%02x".format(it) }
+    }
+
+    @Test
+    fun `webhook ingest verifies hmac and posts once per effect key`() {
+        val service = newService()
+        val channelId = makeChannel(service)
+        val created = call(service, "agent_channel_create_webhook", JSONObject().apply {
+            put("channel_id", channelId)
+            put("name", "CI 通知")
+        })
+        val webhookId = created.getString("webhook_id")
+        val secretValue = created.getString("secret")
+        val body = JSONObject().apply {
+            put("text", "构建完成")
+            put("effect_key", "build-1")
+        }.toString().toByteArray(Charsets.UTF_8)
+
+        // 未知 id → 404；坏签名 → 401；超限 → 413。
+        assertEquals(404, service.ingestWebhookPost("whk_nope", body, "sha256=00").status)
+        assertEquals(401, service.ingestWebhookPost(webhookId, body, "sha256=00").status)
+        assertEquals(
+            413,
+            service.ingestWebhookPost(
+                webhookId,
+                ByteArray(LocalChannelService.MAX_WEBHOOK_BODY_BYTES + 1),
+                webhookSignature(secretValue, ByteArray(0)),
+            ).status,
+        )
+
+        val ok = service.ingestWebhookPost(
+            webhookId, body, webhookSignature(secretValue, body),
+        )
+        assertEquals(200, ok.status)
+        assertFalse(ok.body.getBoolean("duplicate"))
+        val message = ok.body.getJSONObject("message")
+        assertEquals("构建完成", message.getString("text"))
+        assertEquals("[Webhook] CI 通知", message.getString("agent_name"))
+
+        // 同 effect_key 重投只回原消息，不重复落帖。
+        val again = service.ingestWebhookPost(
+            webhookId, body, webhookSignature(secretValue, body),
+        )
+        assertEquals(200, again.status)
+        assertTrue(again.body.getBoolean("duplicate"))
+        val listed = messagesOf(
+            call(service, "agent_channel_messages", JSONObject().put("channel_id", channelId)),
+        )
+        assertEquals(1, listed.size)
+    }
+
+    @Test
+    fun `webhook listener serves post over a real socket`() {
+        val service = newService()
+        val channelId = makeChannel(service)
+        val created = call(service, "agent_channel_create_webhook", JSONObject().apply {
+            put("channel_id", channelId)
+            put("name", "CI 通知")
+        })
+        val webhookId = created.getString("webhook_id")
+        val secretValue = created.getString("secret")
+        val body = JSONObject().apply {
+            put("text", "监听入帖")
+            put("effect_key", "listen-1")
+        }.toString().toByteArray(Charsets.UTF_8)
+        val port = service.startWebhookListener(0)
+        try {
+            assertTrue(port > 0)
+            assertEquals(port, service.webhookListenerPort())
+            val response = Socket("127.0.0.1", port).use { socket ->
+                socket.soTimeout = 5_000
+                val head = "POST /api/open/v1/channel-webhooks/$webhookId HTTP/1.1\r\n" +
+                    "Host: 127.0.0.1\r\n" +
+                    "Content-Type: application/json\r\n" +
+                    "Content-Length: ${body.size}\r\n" +
+                    "X-Webhook-Signature: ${webhookSignature(secretValue, body)}\r\n" +
+                    "Connection: close\r\n\r\n"
+                socket.getOutputStream().apply {
+                    write(head.toByteArray(Charsets.US_ASCII))
+                    write(body)
+                    flush()
+                }
+                socket.getInputStream().readBytes().toString(Charsets.UTF_8)
+            }
+            assertTrue(response.startsWith("HTTP/1.1 200"))
+            assertTrue(response.contains("监听入帖"))
+        } finally {
+            service.stopWebhookListener()
+        }
+        assertEquals(null, service.webhookListenerPort())
     }
 
     @Test

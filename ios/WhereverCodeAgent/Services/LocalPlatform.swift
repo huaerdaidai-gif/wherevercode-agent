@@ -8,6 +8,7 @@
 // 远程平台仍是原来的路：设置里存了远程凭证时频道端点优先远程，
 // 本地层只是新装/未配置时的底座（平台自由切换是三层三期）。
 
+import Darwin
 import Foundation
 
 public enum LocalPlatform {
@@ -61,6 +62,64 @@ public enum LocalPlatform {
     /// 内网服务开关的持久化键（与安卓 lanPrefs 同口径：开过就记住，
     /// App 重启自动恢复监听；iOS 宿主仅前台，后台系统暂停即不可达）。
     public static let lanServiceEnabledKey = "lan_platform.service_enabled"
+
+    /// 内网监听端口的持久化键（Webhook 页可改；保存即重启监听）。
+    public static let lanPortKey = "lan_platform.port"
+    public static let lanPortRange = 1024...65535
+
+    /// 当前内网监听端口：已保存且在合法区间用保存值，否则默认 18744。
+    public static func lanPort(defaults: UserDefaults = .standard) -> UInt16 {
+        let saved = defaults.integer(forKey: lanPortKey)
+        guard lanPortRange.contains(saved) else { return LanPlatformServer.defaultPort }
+        return UInt16(saved)
+    }
+
+    /// 保存内网端口（1024–65535）。合法才落盘；监听在跑（或已启用
+    /// 待恢复）时立即以新端口重启。返回 false = 端口不合法、未保存。
+    @discardableResult
+    public static func setLanPort(_ port: Int, defaults: UserDefaults = .standard) -> Bool {
+        guard lanPortRange.contains(port) else { return false }
+        defaults.set(port, forKey: lanPortKey)
+        lock.lock(); defer { lock.unlock() }
+        let wasRunning = lanServer?.isRunning ?? false
+        if wasRunning || defaults.bool(forKey: lanServiceEnabledKey) {
+            lanServer?.stop()
+            lanServer = nil
+            _ = startLanServerLocked()
+        }
+        return true
+    }
+
+    /// 本机首选局域网 IPv4（私有段优先，尾网 100. 次选；与设置页
+    /// 原 lanIpv4Address 同口径）。读不到返回 nil，调用方如实标注，
+    /// 不拿 127.0.0.1 冒充局域网地址。
+    public static func lanIPv4Address() -> String? {
+        var fallback: String?
+        var interfaces: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&interfaces) == 0, let first = interfaces else { return nil }
+        defer { freeifaddrs(interfaces) }
+        var current: UnsafeMutablePointer<ifaddrs>? = first
+        while let iface = current {
+            defer { current = iface.pointee.ifa_next }
+            guard let addr = iface.pointee.ifa_addr,
+                  addr.pointee.sa_family == UInt8(AF_INET) else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            let result = getnameinfo(
+                addr, socklen_t(addr.pointee.sa_len), &host,
+                socklen_t(host.count), nil, 0, NI_NUMERICHOST)
+            guard result == 0 else { continue }
+            let ip = String(cString: host)
+            if ip.hasPrefix("127.") { continue }
+            if LanAddress.isLanAddress(ip) {
+                if ip.hasPrefix("100.") {
+                    if fallback == nil { fallback = ip }
+                } else {
+                    return ip
+                }
+            }
+        }
+        return fallback
+    }
 
     /// 安装本地服务（幂等；已装直接返回）。须在任何频道调用之前完成。
     public static func install() {
@@ -158,7 +217,8 @@ public enum LocalPlatform {
         if lanServer == nil {
             lanServer = LanPlatformServer(
                 serviceProvider: { LocalPlatform.serviceOrNull() },
-                registry: registry
+                registry: registry,
+                port: lanPort()
             )
         }
         return lanServer?.start() ?? false

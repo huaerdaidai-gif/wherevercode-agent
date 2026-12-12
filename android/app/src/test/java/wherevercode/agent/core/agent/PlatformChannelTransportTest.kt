@@ -710,12 +710,46 @@ class PlatformChannelTransportTest {
         val http = ScriptedHttp(
             mapOf("agent_channel_create_webhook" to envelope("""{"webhook_id":"whk_1"}""")),
         )
-        transport(http).createChannelWebhook("chan-1")
+        transport(http).createChannelWebhook("chan-1", "CI 通知")
         val params = JSONObject(http.calls.single().bodyJson).getJSONObject("params")
         assertEquals("agent_channel_create_webhook", params.getString("name"))
         val args = params.getJSONObject("arguments")
         assertEquals("chan-1", args.getString("channel_id"))
-        assertEquals("WhereverCode App", args.getString("name"))
+        assertEquals("CI 通知", args.getString("name"))
+    }
+
+    @Test
+    fun `register outbound webhook calls register_webhook_seat with schema args`() {
+        val http = ScriptedHttp(
+            mapOf("register_webhook_seat" to envelope("""{"ok":true}""")),
+        )
+        val result = transport(http).registerOutboundWebhook(
+            name = "Manus 1",
+            webhookUrl = "https://example.com/hook",
+            port = 18745,
+            eventScopes = listOf("dispatch", "mention"),
+        )
+        val params = JSONObject(http.calls.single().bodyJson).getJSONObject("params")
+        assertEquals("register_webhook_seat", params.getString("name"))
+        val args = params.getJSONObject("arguments")
+        assertEquals("manus-1", args.getString("agent_id"))
+        assertEquals("https://example.com/hook", args.getString("webhook_url"))
+        assertTrue(args.getString("secret").length in 16..200)
+        assertEquals(18745, args.getInt("port"))
+        val scopes = args.getJSONArray("event_scopes")
+        assertEquals(listOf("dispatch", "mention"), (0 until scopes.length()).map { scopes.getString(it) })
+        // 生成的密钥带回一次供接收方配置，且与提交的一致。
+        assertEquals(args.getString("secret"), result.getString("generated_secret"))
+        assertEquals("manus-1", result.getString("agent_id"))
+    }
+
+    @Test
+    fun `outbound webhook slug falls back for non ascii names`() {
+        assertEquals("ci-bot", PlatformChannelMcpTransport.webhookAgentIdSlug("CI Bot!"))
+        assertTrue(
+            PlatformChannelMcpTransport.webhookAgentIdSlug("中文席位")
+                .startsWith("webhook-"),
+        )
     }
 
     @Test

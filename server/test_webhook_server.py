@@ -2,6 +2,8 @@
 
 import json
 import os
+import socket
+import subprocess
 import sqlite3
 import stat
 import sys
@@ -336,6 +338,68 @@ class TestOwnerWebhookSeatManagement(unittest.TestCase):
         self.assertIsNone(self.store.get_agent(target_id))
         self.assertFalse(self.engine.is_registered(target_id))
 
+    def _make_seat(self):
+        target_id = "port-seat-" + uuid.uuid4().hex[:10]
+        self.store.create_agent(target_id, "Port Seat",
+                                "v5_" + uuid.uuid4().hex, ["agent"], [])
+        return target_id
+
+    def test_register_webhook_seat_port_merges_and_exposes_listener(self):
+        target_id = self._make_seat()
+        registered = self.service._dispatch(self.owner, "register_webhook_seat", {
+            "agent_id": target_id,
+            "webhook_url": "https://seat.example.test/wake?x=1",
+            "secret": "wake-secret-port-merge-123",
+            "port": 18766,
+        })
+        row = self.engine._conn.execute(
+            "SELECT webhook_url FROM agents WHERE agent_id=?",
+            (target_id,)).fetchone()
+        self.assertEqual(row["webhook_url"],
+                         "https://seat.example.test:18766/wake?x=1")
+        # No separate listener bound in this assembly.
+        self.assertFalse(registered["webhook_listener"])
+        self.assertIsNone(registered["webhook_port"])
+        self.service.webhook_listener_port = 18766
+        status = self.service._dispatch(
+            self.owner, "webhook_seat_status", {"agent_id": target_id})
+        self.assertTrue(status["webhook_listener"])
+        self.assertEqual(status["webhook_port"], 18766)
+        # Same port already in the URL is accepted unchanged.
+        again = self.service._dispatch(self.owner, "register_webhook_seat", {
+            "agent_id": target_id,
+            "webhook_url": "https://seat.example.test:18766/wake",
+            "secret": "wake-secret-port-merge-123",
+            "port": 18766,
+        })
+        self.assertTrue(again["webhook_listener"])
+        self.assertEqual(again["webhook_port"], 18766)
+
+    def test_register_webhook_seat_port_conflict_and_invalid(self):
+        target_id = self._make_seat()
+        base = {"agent_id": target_id,
+                "secret": "wake-secret-port-conflict-1"}
+        with self.assertRaises(vp.V5Error) as caught:
+            self.service._dispatch(self.owner, "register_webhook_seat", {
+                **base, "webhook_url": "https://seat.example.test:9999/wake",
+                "port": 18766})
+        self.assertEqual(caught.exception.http_status, 409)
+        self.assertEqual(caught.exception.code, "webhook_port_conflict")
+        for bad_port in (0, 65536, -1, "18766", True, 1.5):
+            with self.assertRaises(vp.V5Error) as caught:
+                self.service._dispatch(self.owner, "register_webhook_seat", {
+                    **base, "webhook_url": "https://seat.example.test/wake",
+                    "port": bad_port})
+            self.assertEqual(caught.exception.http_status, 400, bad_port)
+            self.assertEqual(caught.exception.code, "invalid_webhook_port")
+        for bad_url in ("", "seat.example.test/wake", "ftp://h.test/wake",
+                        "https://seat.example.test:notaport/wake"):
+            with self.assertRaises(vp.V5Error) as caught:
+                self.service._dispatch(self.owner, "register_webhook_seat", {
+                    **base, "webhook_url": bad_url, "port": 18766})
+            self.assertEqual(caught.exception.http_status, 400, bad_url)
+        self.assertFalse(self.engine.is_registered(target_id))
+
     def test_delete_seat_requires_machine_owner_and_confirmation(self):
         target_id = "seat-" + uuid.uuid4().hex[:12]
         self.store.create_agent(target_id, "Worker", "v5_" + uuid.uuid4().hex,
@@ -376,6 +440,172 @@ class TestOwnerWebhookSeatManagement(unittest.TestCase):
         self.assertEqual(caught.exception.code, "seat_has_active_tasks")
         self.assertIsNotNone(self.store.get_agent(target_id))
         self.assertIsNotNone(self.store.get_task(task_id))
+
+
+class TestMergeWebhookUrlPort(unittest.TestCase):
+    def test_merge_variants(self):
+        merge = vp.merge_webhook_url_port
+        self.assertEqual(merge("https://h.test/wake", None),
+                         "https://h.test/wake")
+        self.assertEqual(merge("http://127.0.0.1/wake", 18766),
+                         "http://127.0.0.1:18766/wake")
+        self.assertEqual(merge("http://[::1]/wake#frag", 18766),
+                         "http://[::1]:18766/wake#frag")
+        self.assertEqual(merge("https://user:pw@h.test/wake", 8443),
+                         "https://user:pw@h.test:8443/wake")
+        self.assertEqual(merge("https://h.test:8443/wake", 8443),
+                         "https://h.test:8443/wake")
+
+
+class TestResolveWebhookListener(unittest.TestCase):
+    def test_cli_env_and_defaults(self):
+        resolve = vp.resolve_webhook_listener
+        self.assertEqual(resolve(None, None, {}, "0.0.0.0"),
+                         ("0.0.0.0", None))
+        self.assertEqual(
+            resolve(None, None, {"V5_WEBHOOK_PORT": "18766",
+                                 "V5_WEBHOOK_HOST": "127.0.0.1"}, "0.0.0.0"),
+            ("127.0.0.1", 18766))
+        self.assertEqual(
+            resolve("127.0.0.1", 9999, {"V5_WEBHOOK_PORT": "18766"},
+                    "0.0.0.0"),
+            ("127.0.0.1", 9999))
+        self.assertEqual(resolve(None, None, {"V5_WEBHOOK_PORT": "  "},
+                                 "0.0.0.0"), ("0.0.0.0", None))
+        for bad in ("0", "65536", "abc", "1.5"):
+            with self.assertRaises(ValueError):
+                resolve(None, None, {"V5_WEBHOOK_PORT": bad}, "0.0.0.0")
+        with self.assertRaises(ValueError):
+            resolve(None, 70000, {}, "0.0.0.0")
+
+
+class TestWebhookOnlyListener(unittest.TestCase):
+    """Separate listener: signed channel-webhook POST only, rest 404;
+    the main-port route and health keep working and expose the fields."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="webhook-listener-")
+        self.store = Store(os.path.join(self.tmp.name, "v5.db"))
+        self.hub = vp.ChannelHub()
+        self.service = MCPService(self.store, self.hub)
+        self.main_server = vp.ThreadingHTTPServer(
+            ("127.0.0.1", 0), make_handler(self.service, self.store, self.hub))
+        self.main_server.daemon_threads = True
+        self.main_port = self.main_server.server_address[1]
+        threading.Thread(target=self.main_server.serve_forever,
+                         daemon=True).start()
+        self.webhook_server = vp.start_webhook_listener(
+            self.service, self.store, self.hub, "127.0.0.1", 0)
+        self.webhook_port = self.webhook_server.server_address[1]
+        owner_id = "owner-" + uuid.uuid4().hex[:12]
+        self.store.create_agent(owner_id, "Owner",
+                                "v5_" + uuid.uuid4().hex, ["owner"], [])
+        channel_id = self.store.v5_channel_id()
+        with self.store._lock:
+            self.store._conn.execute(
+                "INSERT OR REPLACE INTO channel_members"
+                " (channel_id, agent_id, agent_name, joined_at, role)"
+                " VALUES (?,?,?,?, 'owner')",
+                (channel_id, owner_id, "owner", time_now()))
+            self.store._conn.commit()
+        hook = self.store.create_webhook(owner_id, channel_id, "hook")
+        self.webhook_id = hook["webhook_id"]
+        self.secret_hash = vp._hash_token(hook["secret"])
+
+    def tearDown(self):
+        self.webhook_server.shutdown()
+        self.webhook_server.server_close()
+        self.main_server.shutdown()
+        self.main_server.server_close()
+        self.store.close()
+        self.tmp.cleanup()
+
+    def _request(self, port, method, path, body=None, signature=None):
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}{path}", data=body, method=method)
+        if signature is not None:
+            req.add_header("X-Webhook-Signature", "sha256=" + signature)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as response:
+                raw = response.read()
+                return response.status, json.loads(raw) if raw else {}
+        except urllib.error.HTTPError as exc:
+            raw = exc.read()
+            return exc.code, json.loads(raw) if raw else {}
+
+    def test_webhook_only_listener_and_main_route_unchanged(self):
+        body = b'{"effect_key":"listener-key-1","text":"via listener"}'
+        signature = self.store.webhook_signature(self.secret_hash, body)
+        path = vp.WEBHOOK_PATH_PREFIX + self.webhook_id
+        status, payload = self._request(
+            self.webhook_port, "POST", path, body, signature)
+        self.assertEqual(status, 200)
+        self.assertFalse(payload["duplicate"])
+        # Bad signature on the listener is the same HMAC rejection.
+        status, payload = self._request(
+            self.webhook_port, "POST", path, body, "0" * 64)
+        self.assertEqual(status, 401)
+        self.assertEqual(payload["error"], "invalid_signature")
+        # Everything else on the webhook listener is 404.
+        for method, other in (
+                ("GET", "/"), ("GET", "/api/open/v1/mcp/health"),
+                ("GET", path), ("POST", "/api/open/v1/mcp"),
+                ("POST", vp.WEBHOOK_PATH_PREFIX),
+                ("POST", path + "/extra"), ("PUT", path),
+                ("DELETE", path)):
+            status, _ = self._request(
+                self.webhook_port, method, other,
+                b"{}" if method in ("POST", "PUT") else None)
+            self.assertEqual(status, 404, (method, other))
+        # Main port: webhook route unchanged, health exposes listener.
+        body2 = b'{"effect_key":"listener-key-2","text":"via main"}'
+        status, payload = self._request(
+            self.main_port, "POST", path, body2,
+            self.store.webhook_signature(self.secret_hash, body2))
+        self.assertEqual(status, 200)
+        status, health = self._request(
+            self.main_port, "GET", "/api/open/v1/mcp/health")
+        self.assertEqual(status, 200)
+        self.assertTrue(health["webhook_listener"])
+        self.assertEqual(health["webhook_port"], self.webhook_port)
+        self.assertEqual(self.service.webhook_listener_port,
+                         self.webhook_port)
+
+    def test_occupied_webhook_port_raises(self):
+        with self.assertRaises(OSError):
+            vp.start_webhook_listener(
+                self.service, self.store, self.hub, "127.0.0.1",
+                self.webhook_port)
+
+
+class TestWebhookListenerStartup(unittest.TestCase):
+    def test_occupied_webhook_port_fails_startup(self):
+        blocker = socket.socket()
+        blocker.bind(("127.0.0.1", 0))
+        blocker.listen(1)
+        occupied = blocker.getsockname()[1]
+        free = socket.socket()
+        free.bind(("127.0.0.1", 0))
+        main_port = free.getsockname()[1]
+        free.close()
+        here = os.path.dirname(os.path.abspath(__file__))
+        env = dict(os.environ, V5_DISCOVERY_OFF="1")
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                proc = subprocess.run(
+                    [sys.executable, os.path.join(here, "platform.py"),
+                     "--no-tls", "--host", "127.0.0.1",
+                     "--port", str(main_port),
+                     "--webhook-host", "127.0.0.1",
+                     "--webhook-port", str(occupied),
+                     "--db", os.path.join(tmp, "v5.db")],
+                    capture_output=True, text=True, timeout=60, env=env,
+                    cwd=here)
+        finally:
+            blocker.close()
+        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("webhook listener failed to bind",
+                      proc.stdout + proc.stderr)
 
 
 if __name__ == "__main__":

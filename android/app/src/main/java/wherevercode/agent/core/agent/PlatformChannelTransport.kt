@@ -858,16 +858,83 @@ class PlatformChannelMcpTransport(
         JSONObject().apply { put("agent_id", agentId) },
     )
 
-    /** 给频道建一个入帖 Webhook（令牌只在本次返回里出现一次，用户自管）。 */
-    fun createChannelWebhook(channelId: String): JSONObject = toolsCall(
-        "agent_channel_create_webhook",
-        JSONObject().apply {
-            put("channel_id", channelId)
-            // 服务端创建接口必填 name（实测缺了回 409）；App 不向用户
-            // 索取名字，统一用固定名，用户可在列表里按创建时间区分。
-            put("name", "WhereverCode App")
-        },
-    )
+    /**
+     * 给频道建一个入帖 Webhook（密钥只在本次返回里出现一次，用户自管）。
+     * [name] 为入帖消息的来源显示名（服务端必填，1–100 字）；
+     * 频道设置页的旧入口不传名，回落固定名。
+     */
+    fun createChannelWebhook(
+        channelId: String,
+        name: String = "WhereverCode App",
+    ): JSONObject {
+        val cleanName = name.trim()
+        require(cleanName.isNotEmpty() && cleanName.length <= 100) {
+            "Webhook 名称不能为空且不能超过 100 个字符"
+        }
+        return toolsCall(
+            "agent_channel_create_webhook",
+            JSONObject().apply {
+                put("channel_id", channelId)
+                put("name", cleanName)
+            },
+        )
+    }
+
+    /**
+     * 登记出站 Webhook（席位唤醒回调），走服务端真实工具
+     * `register_webhook_seat`（项目负责人专用）。参数名按服务端
+     * inputSchema：`agent_id` / `webhook_url` / `secret` 必填，
+     * `event_scopes` 取 dispatch/review/rework/mention；
+     * `port` 为服务端正在补的字段，随登记一并提交。
+     *
+     * 表单只收名称/地址/端口/事件：`agent_id` 由名称 slug 派生
+     * （须是已存在且启用的席位，否则服务端原样报错，不假成功）；
+     * [secretValue] 未给时本机生成 32 位十六进制密钥并在返回的
+     * `generated_secret` 里带回一次，供接收方验签配置，服务端
+     * 回执本身不回显密钥。
+     */
+    fun registerOutboundWebhook(
+        name: String,
+        webhookUrl: String,
+        port: Int,
+        eventScopes: List<String> = listOf("dispatch", "review", "rework", "mention"),
+        secretValue: String? = null,
+    ): JSONObject {
+        val cleanName = name.trim()
+        require(cleanName.isNotEmpty()) { "出站 Webhook 名称不能为空" }
+        val cleanUrl = webhookUrl.trim()
+        require(
+            cleanUrl.startsWith("https://") || cleanUrl.startsWith("http://"),
+        ) { "回调地址须以 http:// 或 https:// 开头" }
+        require(port in 1024..65535) { "端口须在 1024–65535 之间" }
+        val scopes = eventScopes.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        require(scopes.isNotEmpty() && scopes.all { it in OUTBOUND_EVENT_SCOPES }) {
+            "事件范围只能是 dispatch / review / rework / mention"
+        }
+        val provided = secretValue?.trim().orEmpty()
+        require(provided.isEmpty() || provided.length in 16..200) {
+            "签名密钥须为 16–200 个字符"
+        }
+        val generated = if (provided.isEmpty()) {
+            UUID.randomUUID().toString().replace("-", "")
+        } else {
+            provided
+        }
+        val agentId = webhookAgentIdSlug(cleanName)
+        val result = toolsCall(
+            "register_webhook_seat",
+            JSONObject().apply {
+                put("agent_id", agentId)
+                put("webhook_url", cleanUrl)
+                put("secret", generated)
+                put("event_scopes", JSONArray(scopes))
+                put("port", port)
+            },
+        )
+        result.put("agent_id", agentId)
+        if (provided.isEmpty()) result.put("generated_secret", generated)
+        return result
+    }
 
     // ---- 频道管理（频道补全一期）----
     // 工具名按既有 agent_channel_* 命名惯例。注意：当前平台服务端尚未
@@ -1066,4 +1133,24 @@ class PlatformChannelMcpTransport(
             put("webhook_id", webhookId)
         },
     )
+
+    companion object {
+        private val OUTBOUND_EVENT_SCOPES =
+            setOf("dispatch", "review", "rework", "mention")
+
+        /**
+         * 出站登记的席位 id 由名称派生：小写、非字母数字折成连字符；
+         * 名称全是非 ASCII（如纯中文）时用名称哈希兜底，保证非空稳定。
+         */
+        fun webhookAgentIdSlug(name: String): String {
+            val slug = name.trim().lowercase()
+                .replace(Regex("[^a-z0-9]+"), "-")
+                .trim('-')
+                .take(120)
+                .trim('-')
+            if (slug.isNotEmpty()) return slug
+            val hash = name.trim().hashCode().toUInt().toString(16).padStart(8, '0')
+            return "webhook-$hash"
+        }
+    }
 }

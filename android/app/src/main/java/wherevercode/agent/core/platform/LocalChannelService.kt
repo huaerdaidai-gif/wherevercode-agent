@@ -1,7 +1,13 @@
 package wherevercode.agent.core.platform
 
+import java.io.BufferedInputStream
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URLDecoder
 import java.security.MessageDigest
 import java.util.UUID
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -106,6 +112,13 @@ class LocalChannelService(
     private val reactions = HashMap<String, LinkedHashMap<String, LinkedHashSet<String>>>()
     private val readMarkers = HashMap<String, String>()
     private val webhooks = mutableListOf<Webhook>()
+
+    /** 本机入帖监听（ServerSocket）；null = 未监听。 */
+    @Volatile
+    private var webhookServerSocket: ServerSocket? = null
+
+    @Volatile
+    private var webhookListenerThread: Thread? = null
     private val effectKeys = HashMap<String, String>()
     private var seqCounter = 0L
     private var storedDefaultChannelId: String = ""
@@ -903,7 +916,7 @@ class LocalChannelService(
         }
     }
 
-    // ---- Webhook 记录（入帖端点随内网层开通；记录与权限语义先与服务端一致） ----
+    // ---- Webhook 记录与本机入帖监听（记录/权限/验签语义与服务端一致） ----
 
     private fun requirePrivileged(channelId: String, callerId: String) {
         requireChannel(channelId)
@@ -928,7 +941,7 @@ class LocalChannelService(
             put("secret", secret)
             put("url_path", WEBHOOK_PATH_PREFIX + webhookId)
             put("signature", "请求头 X-Webhook-Signature: sha256=HMAC_SHA256(key=sha256_hex(secret), body)")
-            put("note", "secret 只在这一次返回，库里只存哈希，丢了只能删掉重建。本地模式的入帖端点随内网层（三层二期）开通。")
+            put("note", "secret 只在这一次返回，库里只存哈希，丢了只能删掉重建。本地模式经本机监听端口入帖（控制 → Webhook 页开启）。")
         }
     }
 
@@ -955,6 +968,251 @@ class LocalChannelService(
         webhooks.removeAll { it.id == webhookId && it.channelId == channel.id }
         persist()
         return JSONObject().put("deleted", true).put("webhook_id", webhookId)
+    }
+
+    /** 一次入帖处理结果：HTTP 状态码 + 回包 JSON（监听与单测共用）。 */
+    data class WebhookIngestResult(val status: Int, val body: JSONObject)
+
+    /**
+     * 处理一次入帖 POST（与服务端 `_handle_channel_webhook` 同口径）：
+     * 未知 webhook_id → 404；签名无效 → 401；请求体超
+     * [MAX_WEBHOOK_BODY_BYTES] → 413；JSON/字段不合法 → 400；
+     * 频道已归档 → 409。验签：`X-Webhook-Signature: sha256=` +
+     * HMAC_SHA256(key=secretHash 的 ASCII 字节, 原始请求体) 十六进制，
+     * 与服务端 `webhook_signature(secret_hash, body)` 一致——库里只存
+     * 哈希，哈希本身即验签钥匙。落帖复用 [postMessage]（effect_key
+     * 幂等、实时推送同路），发帖人记 `webhook:<id>`、显示名
+     * `[Webhook] <sender_name 或登记名>`，不触发任何 Agent 执行。
+     */
+    @Synchronized
+    fun ingestWebhookPost(
+        webhookId: String,
+        body: ByteArray,
+        signatureHeader: String?,
+    ): WebhookIngestResult {
+        if (body.size > MAX_WEBHOOK_BODY_BYTES) {
+            return webhookError(413, "too_large", "请求体超过 $MAX_WEBHOOK_BODY_BYTES 字节")
+        }
+        val hook = webhooks.firstOrNull { it.id == webhookId }
+            ?: return webhookError(404, "webhook_not_found", "Webhook 不存在")
+        val provided = signatureHeader?.trim().orEmpty()
+            .removePrefix("sha256=").removePrefix("SHA256=").lowercase()
+        val expected = hmacSha256Hex(hook.secretHash, body)
+        val signatureOk = provided.isNotEmpty() && MessageDigest.isEqual(
+            expected.toByteArray(Charsets.US_ASCII),
+            provided.toByteArray(Charsets.US_ASCII),
+        )
+        if (!signatureOk) {
+            return webhookError(401, "invalid_signature", "签名无效")
+        }
+        val payload = try {
+            JSONObject(body.toString(Charsets.UTF_8))
+        } catch (_: Exception) {
+            return webhookError(400, "bad_json", "请求体不是合法的 JSON 对象")
+        }
+        val effectKey = payload.optString("effect_key", "").trim()
+        if (!EFFECT_KEY_RE.matches(effectKey)) {
+            return webhookError(
+                400, "bad_effect_key",
+                "effect_key 必填，且为 1-120 位字母数字/._:-",
+            )
+        }
+        val channel = channels[hook.channelId]
+            ?: return webhookError(404, "channel_not_found", "频道不存在")
+        if (channel.archived) {
+            return webhookError(409, "channel_archived", "频道已归档，拒绝入帖")
+        }
+        val senderName = payload.optString("sender_name", "").trim()
+            .ifBlank { hook.name }.take(100)
+        val callerId = "webhook:" + hook.id
+        val duplicate = effectKeys["${channel.id}|$callerId|$effectKey"] != null
+        val message = try {
+            postMessage(
+                JSONObject().apply {
+                    put("channel_id", channel.id)
+                    put("text", payload.optString("text", ""))
+                    put("effect_key", effectKey)
+                },
+                callerId,
+                "[Webhook] $senderName",
+            )
+        } catch (e: LocalServiceException) {
+            return webhookError(400, "bad_request", e.message ?: "入帖参数无效")
+        }
+        return WebhookIngestResult(
+            200,
+            JSONObject().apply {
+                put("ok", true)
+                put("duplicate", duplicate)
+                put("message", message)
+            },
+        )
+    }
+
+    private fun webhookError(status: Int, code: String, message: String) =
+        WebhookIngestResult(
+            status,
+            JSONObject().apply {
+                put("ok", false)
+                put("error", code)
+                put("message", message)
+            },
+        )
+
+    private fun hmacSha256Hex(key: String, body: ByteArray): String {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(key.toByteArray(Charsets.US_ASCII), "HmacSHA256"))
+        return mac.doFinal(body).joinToString("") { "%02x".format(it) }
+    }
+
+    /** 当前监听端口；未监听返回 null。 */
+    fun webhookListenerPort(): Int? = webhookServerSocket?.localPort
+
+    /**
+     * 开本机入帖监听：`POST /api/open/v1/channel-webhooks/<id>`。
+     * [port] 须在 1024–65535（表单层已校验）；0 表示系统分配
+     * （单测用），返回实际监听端口。已在同端口监听直接返回；
+     * 换端口先停旧监听。绑定失败（端口占用等）原样抛 IOException，
+     * 调用方如实呈现，绝不假装已监听。
+     */
+    @Synchronized
+    fun startWebhookListener(port: Int): Int {
+        require(port == 0 || port in 1024..65535) { "端口须在 1024–65535 之间" }
+        webhookServerSocket?.let { current ->
+            if (!current.isClosed && (port == 0 || current.localPort == port)) {
+                return current.localPort
+            }
+        }
+        stopWebhookListenerLocked()
+        val server = ServerSocket(port).apply { reuseAddress = true }
+        webhookServerSocket = server
+        val thread = Thread({
+            while (!server.isClosed) {
+                val client = try {
+                    server.accept()
+                } catch (_: Exception) {
+                    break
+                }
+                Thread { handleWebhookClient(client) }.apply {
+                    isDaemon = true
+                    name = "webhook-ingest-client"
+                    start()
+                }
+            }
+        }, "webhook-ingest-listener")
+        thread.isDaemon = true
+        webhookListenerThread = thread
+        thread.start()
+        return server.localPort
+    }
+
+    /** 停本机入帖监听（幂等）。 */
+    @Synchronized
+    fun stopWebhookListener() = stopWebhookListenerLocked()
+
+    private fun stopWebhookListenerLocked() {
+        val server = webhookServerSocket
+        webhookServerSocket = null
+        webhookListenerThread = null
+        try {
+            server?.close()
+        } catch (_: Exception) {
+        }
+    }
+
+    /** 一条 HTTP 连接：只认入帖 POST，其余 404；超限 413 不读体。 */
+    private fun handleWebhookClient(client: Socket) {
+        client.use { socket ->
+            socket.soTimeout = 10_000
+            val input = BufferedInputStream(socket.getInputStream())
+            val requestLine = readHttpLine(input) ?: return
+            val parts = requestLine.split(" ")
+            if (parts.size < 2) return
+            val method = parts[0].uppercase()
+            val path = parts[1].substringBefore('?')
+            val headers = HashMap<String, String>()
+            while (true) {
+                val line = readHttpLine(input) ?: return
+                if (line.isEmpty()) break
+                val colon = line.indexOf(':')
+                if (colon > 0) {
+                    headers[line.substring(0, colon).trim().lowercase()] =
+                        line.substring(colon + 1).trim()
+                }
+            }
+            val result = when {
+                method != "POST" || !path.startsWith(WEBHOOK_PATH_PREFIX) ->
+                    webhookError(404, "not_found", "路径不存在")
+                else -> {
+                    val length = headers["content-length"]?.toIntOrNull() ?: -1
+                    when {
+                        length < 0 ->
+                            webhookError(400, "bad_request", "缺少 Content-Length")
+                        length > MAX_WEBHOOK_BODY_BYTES ->
+                            webhookError(
+                                413, "too_large",
+                                "请求体超过 $MAX_WEBHOOK_BODY_BYTES 字节",
+                            )
+                        else -> {
+                            val body = readExactly(input, length)
+                            val rawId = path.removePrefix(WEBHOOK_PATH_PREFIX)
+                                .substringBefore('/')
+                            val webhookId = try {
+                                URLDecoder.decode(rawId, "UTF-8")
+                            } catch (_: Exception) {
+                                rawId
+                            }
+                            ingestWebhookPost(
+                                webhookId, body, headers["x-webhook-signature"],
+                            )
+                        }
+                    }
+                }
+            }
+            val payload = result.body.toString().toByteArray(Charsets.UTF_8)
+            val reason = when (result.status) {
+                200 -> "OK"
+                400 -> "Bad Request"
+                401 -> "Unauthorized"
+                404 -> "Not Found"
+                409 -> "Conflict"
+                413 -> "Payload Too Large"
+                else -> "Error"
+            }
+            val head = "HTTP/1.1 ${result.status} $reason\r\n" +
+                "Content-Type: application/json; charset=utf-8\r\n" +
+                "Content-Length: ${payload.size}\r\n" +
+                "Connection: close\r\n\r\n"
+            val output = socket.getOutputStream()
+            output.write(head.toByteArray(Charsets.US_ASCII))
+            output.write(payload)
+            output.flush()
+        }
+    }
+
+    private fun readHttpLine(input: BufferedInputStream): String? {
+        val bytes = ArrayList<Byte>(128)
+        while (bytes.size <= 8192) {
+            val next = input.read()
+            if (next < 0) {
+                if (bytes.isEmpty()) return null
+                break
+            }
+            if (next == '\n'.code) break
+            if (next != '\r'.code) bytes.add(next.toByte())
+        }
+        return bytes.toByteArray().toString(Charsets.US_ASCII)
+    }
+
+    private fun readExactly(input: BufferedInputStream, length: Int): ByteArray {
+        val body = ByteArray(length)
+        var offset = 0
+        while (offset < length) {
+            val read = input.read(body, offset, length - offset)
+            if (read < 0) break
+            offset += read
+        }
+        return if (offset == length) body else body.copyOf(offset)
     }
 
     // ---- 工具函数 -------------------------------------------------------------
@@ -1534,6 +1792,7 @@ class LocalChannelService(
         const val DEFAULT_CHANNEL_NAME: String = "本地频道"
         const val MAX_POST_CHARS: Int = 4000
         const val WEBHOOK_PATH_PREFIX: String = "/api/open/v1/channel-webhooks/"
+        const val MAX_WEBHOOK_BODY_BYTES: Int = 65_536
         const val SUPERVISION_STALL_SECONDS: Double = 900.0
         const val SUPERVISION_LEASE_EXPIRING_SECONDS: Double = 600.0
         private const val SUPERVISION_PAGE_CAP: Int = 200
