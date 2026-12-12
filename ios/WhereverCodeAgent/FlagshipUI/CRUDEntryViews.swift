@@ -5,7 +5,7 @@
 // 归档/删除不好用）。主流软件做法：每行右侧常驻「…」菜单按钮
 // （44pt 命中区），归档/管理/删除一眼可见；删除一律二次确认，
 // 频道删除仅 owner 可执行，非 owner 点到时明确说明而不是把入口
-// 藏掉。纯规则与 UI 分离，供单测断言。私聊关闭走服务端删除优先：
+// 藏掉。纯规则与 UI 分离，供单测断言。私聊删除走服务端删除优先：
 // 服务端成功后才移除本地行并刷新列表，失败保留并报错。频道删除
 // 确认文案按当前真实角色动态生成，非 owner 不承诺可删除。
 
@@ -38,7 +38,7 @@ public enum CRUDEntryRules {
     public static func deleteLabel(_ kind: CRUDTargetKind) -> String {
         switch kind {
         case .channel: return "删除频道"
-        case .directMessage: return "关闭私聊"
+        case .directMessage: return "删除私聊"
         case .seat: return "删除席位"
         }
     }
@@ -127,7 +127,7 @@ public enum CRUDEntryRules {
             myRole: myRole, isLocal: isLocal, isMachineOwner: isMachineOwner))
     }
 
-    /// 关闭私聊的确认说明：走服务端删除（持久化），不是只从本地
+    /// 删除私聊的确认说明：走服务端删除（持久化），不是只从本地
     /// 列表移除；想保留消息应改用归档。
     public static func directMessageCloseHint() -> String {
         "将调用服务端删除这个私聊，删除无法撤销，重启或重新拉取后不会再出现。想保留消息以后看，请改用归档私聊。"
@@ -145,7 +145,7 @@ public enum ChannelDeleteDecision: Equatable {
     case denied(hint: String)
 }
 
-/// 关闭私聊的副作用顺序：先服务端删除，成功后才移除本地行并刷新
+/// 删除私聊的副作用顺序：先服务端删除，成功后才移除本地行并刷新
 /// 服务端列表；服务端失败时抛错，本地行保留、不刷新、不假装成功。
 public enum CRUDDirectMessageCloseFlow {
     public static func run(

@@ -247,10 +247,10 @@ final class FlagshipRoutesParityTests: XCTestCase {
             ["移出归档", "管理频道", "删除频道"])
         XCTAssertEqual(
             CRUDEntryRules.visibleRowActions(.directMessage, isArchived: false),
-            ["归档私聊", "私聊设置", "关闭私聊"])
+            ["归档私聊", "私聊设置", "删除私聊"])
         XCTAssertEqual(
             CRUDEntryRules.visibleRowActions(.directMessage, isArchived: true),
-            ["移出归档", "私聊设置", "关闭私聊"])
+            ["移出归档", "私聊设置", "删除私聊"])
         XCTAssertEqual(
             CRUDEntryRules.visibleRowActions(.seat, isArchived: false),
             ["管理席位", "删除席位"])

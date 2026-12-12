@@ -224,7 +224,7 @@ class TeamChannelController(
     private val onRemoveChannelFile: (String) -> Unit = {},
     /** 全量对齐批四：列表行长按——切换「忽略消息」（会话级，主 Activity 持有集合）。 */
     private val onToggleChannelIgnored: (String) -> Unit = {},
-    /** 全量对齐批四：私聊行长按——关闭私聊（会话级隐藏，与 iOS 内存删除同口径）。 */
+    /** 全量对齐批四：私聊行长按——删除私聊（二次确认后真删，与 iOS 同口径）。 */
     private val onCloseDm: (String) -> Unit = {},
 ) {
     val root: LinearLayout = UiKit.vertical(context).apply {
@@ -1738,7 +1738,7 @@ class TeamChannelController(
             },
         )
         row.addView(col)
-        // 271：私聊管理入口行内可见（设置/归档/关闭），不再只靠长按。
+        // 271：私聊管理入口行内可见（设置/归档/删除），不再只靠长按。
         row.addView(
             UiKit.text(context, "管理 ›", 12f, R.color.accent, bold = true).apply {
                 setPadding(dp(8), dp(8), dp(4), dp(8))
@@ -1748,7 +1748,7 @@ class TeamChannelController(
         return row
     }
 
-    /** 私聊行长按菜单（全量对齐批四 2.6：与 iOS 行长按同目——私聊设置（安卓并集项）/免打扰/忽略消息/关闭私聊）。 */
+    /** 私聊行长按菜单（全量对齐批四 2.6：与 iOS 行长按同目——私聊设置（安卓并集项）/免打扰/忽略消息/删除私聊）。 */
     private fun showDmRowMenu(dm: ChannelSummary) {
         val snap = snapshot ?: return
         val mode = snap.channelNotifyModes[dm.id] ?: "全部消息"
@@ -1758,7 +1758,7 @@ class TeamChannelController(
             if (mode == "静音") "取消免打扰" else "设为免打扰",
             if (ignored) "取消忽略" else "忽略消息",
             if (dm.archived) "取消归档私聊" else "归档私聊",
-            "关闭私聊",
+            "删除私聊",
         )
         android.app.AlertDialog.Builder(context)
             .setTitle(dm.name)
