@@ -129,7 +129,7 @@ class ConsoleScreenController(
     private var webhookCreatedDetail: String? = null
     private var webhookOutboundName = ""
     private var webhookOutboundUrl = ""
-    private var webhookOutboundPortText = WebhookPageRules.DEFAULT_PORT.toString()
+    private var webhookOutboundPortText = ""
     private val webhookOutboundEvents = mutableSetOf("dispatch", "review", "rework", "mention")
     private var webhookOutboundDetail: String? = null
     private var webhookBusy = false
@@ -511,10 +511,10 @@ class ConsoleScreenController(
                 webhookOutboundUrl = it
             },
         )
-        outbound.addView(webhookFieldLabel("端口"))
+        outbound.addView(webhookFieldLabel("端口（公网地址留空）"))
         outbound.addView(
             webhookField(
-                "默认 ${WebhookPageRules.DEFAULT_PORT}（1024–65535）",
+                "留空用地址默认端口；内网地址才填（1024–65535）",
                 webhookOutboundPortText,
                 numeric = true,
             ) { webhookOutboundPortText = it },
@@ -718,8 +718,8 @@ class ConsoleScreenController(
             onToast("回调地址须以 http:// 或 https:// 开头。")
             return
         }
-        val port = WebhookPageRules.parsePort(webhookOutboundPortText)
-        if (port == null) {
+        val port = WebhookPageRules.parseOptionalPort(webhookOutboundPortText)
+        if (port == -1) {
             onToast("端口须在 ${WebhookPageRules.MIN_PORT}–${WebhookPageRules.MAX_PORT} 之间。")
             return
         }
@@ -1799,7 +1799,7 @@ interface WebhookActions {
     fun registerOutbound(
         name: String,
         url: String,
-        port: Int,
+        port: Int?,
         eventScopes: List<String>,
         done: (String?, String?) -> Unit,
     )

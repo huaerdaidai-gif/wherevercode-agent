@@ -9403,7 +9403,7 @@ class MainActivity : AppCompatActivity() {
         override fun registerOutbound(
             name: String,
             url: String,
-            port: Int,
+            port: Int?,
             eventScopes: List<String>,
             done: (String?, String?) -> Unit,
         ) {
