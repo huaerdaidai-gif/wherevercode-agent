@@ -327,6 +327,7 @@ public final class WebSeatEngine: ObservableObject {
         try? store.saveSeat(updated)
         reloadSeats()
         refreshStatus(updated)
+        restartLoop(updated)
         return failure
     }
 
@@ -447,9 +448,16 @@ public final class WebSeatEngine: ObservableObject {
         try? store.saveSeat(updated)
         reloadSeats()
         if running && updated.enabled && store.hasToken(seatId: seat.seatId) {
-            loops[seat.seatId]?.cancel()
-            startLoop(updated)
+            restartLoop(updated)
         }
+    }
+
+    private func restartLoop(_ seat: WebSeatRecord) {
+        guard running, seat.enabled, store.hasToken(seatId: seat.seatId)
+        else { return }
+        loops[seat.seatId]?.cancel()
+        loops.removeValue(forKey: seat.seatId)
+        startLoop(seat)
     }
 
     // MARK: - Poll loop
@@ -568,7 +576,8 @@ public final class WebSeatEngine: ObservableObject {
             }
             try? await transport.seatHeartbeat(
                 instance: seat.seatId, state: "online",
-                healthy: statuses[seat.seatId] == .online, accepting: true)
+                healthy: statuses[seat.seatId] == .online,
+                accepting: accepting && statuses[seat.seatId] == .online)
             try? await Task.sleep(nanoseconds: 15_000_000_000)
         }
     }
@@ -618,7 +627,9 @@ public final class WebSeatEngine: ObservableObject {
             && active.instanceId != seat.seatId {
             return true
         }
-        let effectiveRoot = root ?? (message.replyTo ?? message.id)
+        let rawRoot = root ?? message.replyTo ?? message.id
+        let effectiveRoot = isDM && message.replyTo == nil
+            ? "dm:\(channelId)" : "\(channelId)|\(rawRoot)"
         let stripped = WebSeatGate.stripMentions(message.text, handles: site.mentionHandles)
         let question = stripped.isEmpty ? message.text : stripped
         let seatSession = session(for: seat)
@@ -716,10 +727,10 @@ public final class WebSeatEngine: ObservableObject {
                     effectKey: "webseat-\(seat.seatId)-\(message.id)-\(index)",
                     claimMessageID: index == 0 ? message.id : nil,
                     claimVersion: index == 0 ? claimVersion : nil)
-                if !postedId.isEmpty { runtime.msgRoot[postedId] = effectiveRoot }
+                if !postedId.isEmpty { runtime.msgRoot[postedId] = rawRoot }
             }
             if !href.isEmpty { runtime.threads[effectiveRoot] = href }
-            runtime.msgRoot[message.id] = effectiveRoot
+            runtime.msgRoot[message.id] = rawRoot
             runtime.softRounds.removeValue(forKey: message.id)
             statuses[seat.seatId] = .online
             return true

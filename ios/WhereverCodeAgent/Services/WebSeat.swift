@@ -1062,17 +1062,7 @@ public enum WebSeatScriptLibrary {
 
     public static func builtinSet(driverId: String) -> WebSeatScriptSet {
         switch driverId {
-        case WebSeatDriverKind.generic:
-            return WebSeatScriptSet(
-                probe: GenericSeatScripts.probe,
-                focusProbe: GenericSeatScripts.focusProbe,
-                insertTemplate: GenericSeatScripts.insertTemplate,
-                send: GenericSeatScripts.send,
-                sendEnter: GenericSeatScripts.sendByEnter,
-                confirm: GenericSeatScripts.confirm,
-                extract: GenericSeatScripts.extract,
-                health: GenericSeatScripts.health)
-        default:
+        case "claude-web":
             return WebSeatScriptSet(
                 probe: ClaudeSeatScripts.probe,
                 focusProbe: ClaudeSeatScripts.focusProbe,
@@ -1082,6 +1072,16 @@ public enum WebSeatScriptLibrary {
                 confirm: ClaudeSeatScripts.confirm,
                 extract: ClaudeSeatScripts.extractLast,
                 health: ClaudeSeatScripts.health)
+        default:
+            return WebSeatScriptSet(
+                probe: GenericSeatScripts.probe,
+                focusProbe: GenericSeatScripts.focusProbe,
+                insertTemplate: GenericSeatScripts.insertTemplate,
+                send: GenericSeatScripts.send,
+                sendEnter: GenericSeatScripts.sendByEnter,
+                confirm: GenericSeatScripts.confirm,
+                extract: GenericSeatScripts.extract,
+                health: GenericSeatScripts.health)
         }
     }
 }
@@ -1147,7 +1147,13 @@ public final class WebSeatSession {
         self.seat = seat
         self.resolved = resolved
             ?? seat.site.map { WebSeatResolvedSite(builtin: $0) }
-            ?? WebSeatResolvedSite(builtin: .claude)
+            ?? WebSeatResolvedSite(
+                custom: WebSeatCustomSite(
+                    id: seat.customSiteId ?? "unresolved",
+                    name: seat.displayName,
+                    homeURL: URL(string: "about:blank")!,
+                    loginURL: URL(string: "about:blank")!),
+                platformAgentId: seat.platformAgentId)
         self.scripts = scripts ?? WebSeatScriptLibrary.builtinSet(driverId: seat.driverId)
         let config = WKWebViewConfiguration()
         config.websiteDataStore = WKWebsiteDataStore(
