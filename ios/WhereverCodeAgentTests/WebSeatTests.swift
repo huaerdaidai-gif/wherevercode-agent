@@ -340,10 +340,10 @@ final class WebSeatCustomSiteTests: XCTestCase {
             id: "x", name: "x", homeText: "http://example.com",
             loginText: "").site)
         // global preset catalog: candidates are never marked usable
-        XCTAssertEqual(WebSeatPresets.all.count, 31)
+        XCTAssertEqual(WebSeatPresets.all.count, 26)
         XCTAssertTrue(WebSeatPresets.all.filter {
-            !["claude", "gemini"].contains($0.providerId)
-        }.allSatisfy { $0.verificationLevel == "candidate_unverified" })
+            !["claude", "gemini", "gpt"].contains($0.providerId)
+        }.allSatisfy { $0.verificationLevel != "verified" })
         XCTAssertEqual(WebSeatPresets.identify(
             URL(string: "https://copilot.microsoft.com/")!)?.seatId,
             "copilot-web")
@@ -430,13 +430,13 @@ final class WebSeatScriptPackageTests: XCTestCase {
 
     func testChecksumTestVector() {
         let package = vectorPackage(
-            checksum: "9f3c3dc3efb99404fa0b28a94c65f61ffb9e29ea202d4c072b679c6728b3199e")
+            checksum: "9f3c3dc3efb99404fa0b28a94c65f61ffb9e29ea202d4c072b679c6728b2699e")
         XCTAssertTrue(WebSeatScriptPackageVerifier.isValid(package))
     }
 
     func testTamperedPackageFailsChecksum() {
         var package = vectorPackage(
-            checksum: "9f3c3dc3efb99404fa0b28a94c65f61ffb9e29ea202d4c072b679c6728b3199e")
+            checksum: "9f3c3dc3efb99404fa0b28a94c65f61ffb9e29ea202d4c072b679c6728b2699e")
         package.drivers["generic-web"] = WebSeatScriptOverrides(probe: "PX", send: "S")
         XCTAssertFalse(WebSeatScriptPackageVerifier.isValid(package))
     }

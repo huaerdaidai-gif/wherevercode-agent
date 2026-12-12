@@ -162,10 +162,10 @@ class WebSeatManager(
                 row.addView(UiKit.text(
                     activity,
                     when (preset.verificationLevel) {
-                        "verified_driver" -> "${preset.region} · 驱动已实测"
-                        "connector_verified_embedded_unverified" ->
-                            "${preset.region} · 连接器已实测/内嵌未实测"
-                        else -> "${preset.region} · 候选未实测"
+                        "verified" -> "${preset.region} · 已实测（本机仍须四门）"
+                        "first_batch_unverified" ->
+                            "${preset.region} · 首批待实测"
+                        else -> "${preset.region} · 二批候选未实测"
                     },
                     13f, R.color.text_secondary,
                 ))

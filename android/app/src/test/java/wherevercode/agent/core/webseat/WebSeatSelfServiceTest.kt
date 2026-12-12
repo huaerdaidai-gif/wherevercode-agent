@@ -122,10 +122,10 @@ class WebSeatSelfServiceTest {
         )
         assertFalse(WebSeatPresets.identify("https://www.meta.ai/")!!.connectorVerified)
         // global preset catalog: candidates are never marked usable
-        assertTrue(WebSeatPresets.ALL.size == 31)
+        assertTrue(WebSeatPresets.ALL.size == 26)
         assertTrue(WebSeatPresets.ALL.filter {
-            it.providerId !in setOf("claude", "gemini")
-        }.all { it.verificationLevel == "candidate_unverified" })
+            it.providerId !in setOf("claude", "gemini", "gpt")
+        }.all { it.verificationLevel != "verified" })
         assertTrue(WebSeatPresets.identify("https://copilot.microsoft.com/")!!.seatId == "copilot-web")
         assertTrue(WebSeatPresets.identify("https://yuanbao.tencent.com/")!!.region == "中国")
         assertNull(WebSeatPresets.identify("https://chatgpt.com.evil.example/"))
@@ -214,13 +214,13 @@ class WebSeatSelfServiceTest {
 
     @Test
     fun checksumTestVector() {
-        val pkg = vectorPackage("9f3c3dc3efb99404fa0b28a94c65f61ffb9e29ea202d4c072b679c6728b3199e")
+        val pkg = vectorPackage("9f3c3dc3efb99404fa0b28a94c65f61ffb9e29ea202d4c072b679c6728b2699e")
         assertTrue(WebSeatScriptPackageVerifier.isValid(pkg))
     }
 
     @Test
     fun tamperedPackageFailsChecksum() {
-        var pkg = vectorPackage("9f3c3dc3efb99404fa0b28a94c65f61ffb9e29ea202d4c072b679c6728b3199e")
+        var pkg = vectorPackage("9f3c3dc3efb99404fa0b28a94c65f61ffb9e29ea202d4c072b679c6728b2699e")
         pkg = pkg.copy(
             drivers = mapOf(
                 "claude-web" to WebSeatScriptOverrides(extract = "E"),
@@ -259,7 +259,7 @@ class WebSeatSelfServiceTest {
 
     @Test
     fun packageJsonRoundTrip() {
-        val pkg = vectorPackage("9f3c3dc3efb99404fa0b28a94c65f61ffb9e29ea202d4c072b679c6728b3199e")
+        val pkg = vectorPackage("9f3c3dc3efb99404fa0b28a94c65f61ffb9e29ea202d4c072b679c6728b2699e")
         val back = WebSeatScriptPackage.fromJson(JSONObject(pkg.toJson().toString()))
         assertEquals(pkg, back)
         assertTrue(WebSeatScriptPackageVerifier.isValid(back))

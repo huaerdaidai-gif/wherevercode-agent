@@ -17,31 +17,28 @@
 
 ## 预设与实测门
 
-预设不是硬上限，自定义入口不限名单。当前目录按地区覆盖 31 个候选：
+预设不是硬上限，自定义入口不限名单。工作预设目录按全球逐家分析分级，
+共 26 条；无公开聊天网页、陪聊/角色、企业 API 或已关停的平台不入
+工作预设，用户仍可自填网址走通用驱动观察档。
 
-- 北美：Claude、Gemini、GPT Chat、Meta AI、Grok、Microsoft Copilot、
-  Perplexity、Poe、Pi、You.com、Cohere Coral。
-- 欧洲：Mistral Le Chat、Aleph Alpha、HuggingChat。
-- 中东：Falcon / TII、G42。
-- 印度：Krutrim / Kruti、Sarvam。
-- 日本：Sakana Chat、rinna。
-- 韩国：NAVER HyperCLOVA X / CLOVA、Kakao AI。
-- 东南亚：Sea AI。
-- 以色列：AI21。
-- 中国：豆包、DeepSeek、通义千问、Kimi、智谱清言、文心一言、腾讯元宝。
+- **已实测**：ChatGPT、Claude、Gemini。ChatGPT 内嵌登录与自动回复、
+  正式连接器协调/审查已实测，但免费号自定义 MCP 写权限仍分级；
+  Claude 内嵌已实测，连接器真领单未验证且地区/额度/风控最高；
+  Gemini 内嵌登录、自动回复与连接器真领单已实测，公开版资格按
+  账号、地区、套餐分级，写操作需人工确认。
+- **首批待实测**：Mistral Le Chat/Vibe、HuggingChat、DeepSeek、豆包、
+  通义千问国内站、腾讯元宝、Kimi、Sakana Chat。只能标候选。
+- **二批候选未实测**：Perplexity、Grok、Meta AI、Microsoft Copilot、
+  Poe、智谱清言、文心、Sarvam Indus、Falcon/TII、MiniMax Agent、
+  讯飞星火、阶跃 AI，以及千问/Kimi/智谱的海外独立条目。
+- **仅自定义或不入工作预设**：Pi、Character.AI、Replika、JanitorAI、
+  You.com、Cohere、Aleph Alpha、AI21、G42/Jais、Krutrim、rinna、
+  CLOVA X、Kanana、Sea Sailor、SEA-LION、海螺等。
 
-实测等级只有三档：
-
-- `verified_driver`：Claude，专用内嵌驱动已实测。
-- `connector_verified_embedded_unverified`：Gemini，连接器已实测，
-  内嵌通用驱动仍须过四门。
-- `candidate_unverified`：其余全部候选。包括无公开聊天网页、只有企业/
-  API/应用入口的平台；预设只预填名称/网址并识别身份，出生
-  `ready=false`、`observe_only`，不得标可用。
-
-通用驱动席位出生只观察。登录、发送、抽取、完成判定四门全过后才
-自动应答；任一门未过都不抢答。没有已验证连接器的站点只能聊天/
-审查回帖，不能真领单提交。
+Meta AI 消费版无用户自加自定义 MCP 公开入口，只能作聊天候选，
+不得标可领单。所有未实测预设出生 `ready=false`、`observe_only`；
+即使已实测平台，每台设备/每个账号实例仍须过登录、发送、抽取、
+完成判定四门才自动应答。未过领单门不得写可领单、可提交或无人值守。
 
 ## 当值语义
 

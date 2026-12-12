@@ -165,19 +165,23 @@ class UnifiedWebSeatTests(unittest.TestCase):
 
 
     def test_global_preset_catalog_regions_and_levels(self):
-        self.assertEqual(len(web_seat_sites.PRESETS), 31)
+        self.assertEqual(len(web_seat_sites.PRESETS), 26)
         regions = {p["region"] for p in web_seat_sites.PRESETS}
-        self.assertTrue({"北美", "欧洲", "中东", "印度", "日本", "韩国",
-                         "东南亚", "以色列", "中国"} <= regions)
+        self.assertTrue({"北美", "欧洲", "中东", "印度", "日本",
+                         "中国", "全球"} <= regions)
         levels = {p["provider_id"]: p["verification_level"]
                   for p in web_seat_sites.PRESETS}
-        self.assertEqual(levels["claude"], "verified_driver")
-        self.assertEqual(
-            levels["gemini"], "connector_verified_embedded_unverified")
+        for provider in ("claude", "gemini", "gpt"):
+            self.assertEqual(levels[provider], "verified")
+        for provider in ("mistral", "huggingchat", "deepseek", "doubao",
+                         "qwen", "yuanbao", "kimi", "sakana"):
+            self.assertEqual(levels[provider], "first_batch_unverified")
         self.assertTrue(all(
-            level == "candidate_unverified"
+            level == "second_batch_unverified"
             for provider, level in levels.items()
-            if provider not in {"claude", "gemini"}))
+            if level not in {"verified", "first_batch_unverified"}))
+        self.assertNotIn("pi", levels)
+        self.assertNotIn("cohere", levels)
         for url, seat in [
             ("https://copilot.microsoft.com/", "copilot-web"),
             ("https://chat.mistral.ai/", "mistral-web"),
