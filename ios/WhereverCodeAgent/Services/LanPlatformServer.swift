@@ -4,7 +4,8 @@
 // 本地账本 LocalChannelService 以与公网平台完全相同的线协议挂到
 // 局域网——同网设备用现成的平台客户端连进来，就是多了一位普通
 // 成员，全功能不依赖公网。这里只做三件事：HTTP 上的 MCP
-// tools/call、WS 订阅推送、令牌鉴权（LanTokenRegistry）；一切频道
+// tools/call、WS 订阅推送、令牌鉴权（LanTokenRegistry）、入站
+// Webhook 入帖（HMAC 验签）；一切频道
 // 语义（成员门禁、4000 字、幂等、角色保护）仍由账本 dispatch
 // 执行，本类不复制规则。与安卓 LanPlatformServer 同协议同口径。
 //
@@ -167,7 +168,49 @@ public final class LanPlatformServer {
         if req.method == "POST", path == Self.mcpPath {
             return handleMcp(req)
         }
+        if req.method == "POST", path.hasPrefix(LocalChannelService.webhookPathPrefix) {
+            return handleInboundWebhook(req, path: path)
+        }
         return Self.jsonError(404, "not found")
+    }
+
+    /// 入站 Webhook：POST /api/open/v1/channel-webhooks/<id>。
+    /// 不走成员令牌鉴权——HMAC 签名（X-Webhook-Signature）即凭证，
+    /// 验签与入帖都在账本 handleInboundWebhook（与服务端同语义）。
+    /// 状态码与服务端对齐：签名无效 401、请求体问题 400、
+    /// 频道已归档 409、本地服务未启动 503。
+    private func handleInboundWebhook(_ req: HttpRequest, path: String) -> HttpResponse {
+        let webhookId = String(path.dropFirst(LocalChannelService.webhookPathPrefix.count))
+            .removingPercentEncoding ?? ""
+        guard !webhookId.isEmpty, !webhookId.contains("/") else {
+            return Self.jsonError(404, "not found")
+        }
+        guard let service = serviceProvider() else {
+            return Self.jsonError(503, "本地平台服务未启动")
+        }
+        guard let body = req.body, !body.isEmpty else {
+            return Self.jsonError(400, "请求体不能为空")
+        }
+        do {
+            let result = try service.handleInboundWebhook(
+                webhookId: webhookId,
+                signatureHeader: req.headers["x-webhook-signature"],
+                body: body)
+            let text = (try? JSONSerialization.data(withJSONObject: result))
+                .flatMap { String(data: $0, encoding: .utf8) } ?? "{\"ok\":true}"
+            return HttpResponse(status: 200, body: text, contentType: "application/json")
+        } catch let error as LocalServiceError {
+            let status: Int
+            switch error.message {
+            case "签名无效": status = 401
+            case "频道已归档，拒绝入帖": status = 409
+            case "频道不存在": status = 404
+            default: status = 400
+            }
+            return Self.jsonError(status, error.message)
+        } catch {
+            return Self.jsonError(400, "入帖失败")
+        }
     }
 
     private func handleMcp(_ req: HttpRequest) -> HttpResponse {

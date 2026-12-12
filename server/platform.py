@@ -134,7 +134,7 @@ import uuid
 import io
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlparse, urlsplit, urlunsplit
 import urllib.error
 import urllib.request
 
@@ -340,6 +340,85 @@ class V5Error(Exception):
         self.message = message
         self.http_status = http_status
         self.code = code or "v5_error"
+
+
+# --- separate webhook listener (fix/webhook-port-local-20261212) ----------
+# Optional second listener (--webhook-port/V5_WEBHOOK_PORT, host via
+# --webhook-host/V5_WEBHOOK_HOST) serving ONLY
+# POST /api/open/v1/channel-webhooks/<id> with the same HMAC handler as
+# the main port; every other path/method is 404. The main-port route is
+# unchanged. Unset port = no second listener.
+
+def webhook_listener_fields(service):
+    """Safe listener state exposed by register/status/health."""
+    port = getattr(service, "webhook_listener_port", None) if service else None
+    return {"webhook_listener": port is not None, "webhook_port": port}
+
+
+def merge_webhook_url_port(webhook_url, port):
+    """Merge an optional register_webhook_seat `port` into webhook_url.
+
+    port absent/None returns webhook_url unchanged. Invalid port or URL
+    is a 400; a URL already carrying a different port is a 409 conflict;
+    the same port is accepted as-is.
+    """
+    if port is None:
+        return webhook_url
+    if isinstance(port, bool) or not isinstance(port, int) \
+            or not 1 <= port <= 65535:
+        raise V5Error("port 必须是 1-65535 的整数", 400,
+                      "invalid_webhook_port")
+    if not isinstance(webhook_url, str) or not webhook_url.strip():
+        raise V5Error("webhook_url 无效", 400, "invalid_webhook_url")
+    url = webhook_url.strip()
+    try:
+        parts = urlsplit(url)
+        existing = parts.port
+        host = parts.hostname
+    except ValueError:
+        raise V5Error("webhook_url 无效", 400,
+                      "invalid_webhook_url") from None
+    if parts.scheme not in ("http", "https") or not host:
+        raise V5Error("webhook_url 必须是带主机的 http/https URL", 400,
+                      "invalid_webhook_url")
+    if existing is not None:
+        if existing != port:
+            raise V5Error(
+                f"webhook_url 已带端口 {existing}，与 port {port} 冲突",
+                409, "webhook_port_conflict")
+        return url
+    netloc = ""
+    if parts.username:
+        netloc += parts.username
+        if parts.password:
+            netloc += ":" + parts.password
+        netloc += "@"
+    netloc += f"[{host}]" if ":" in host else host
+    netloc += f":{port}"
+    return urlunsplit((parts.scheme, netloc, parts.path, parts.query,
+                       parts.fragment))
+
+
+def resolve_webhook_listener(cli_host, cli_port, env, default_host):
+    """(host, port|None) for the optional webhook listener.
+
+    CLI wins over V5_WEBHOOK_HOST/V5_WEBHOOK_PORT; host falls back to the
+    main bind host. No port anywhere = listener disabled. A malformed or
+    out-of-range port raises ValueError so startup fails loudly.
+    """
+    host = cli_host or env.get("V5_WEBHOOK_HOST") or default_host
+    raw = cli_port if cli_port is not None else env.get("V5_WEBHOOK_PORT")
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return host, None
+    try:
+        port = int(raw.strip()) if isinstance(raw, str) else int(raw)
+    except (TypeError, ValueError):
+        raise ValueError(
+            "--webhook-port/V5_WEBHOOK_PORT 必须是 1-65535 的整数") from None
+    if isinstance(raw, bool) or not 1 <= port <= 65535:
+        raise ValueError(
+            "--webhook-port/V5_WEBHOOK_PORT 必须是 1-65535 的整数")
+    return host, port
 
 
 # -- MCP error contract (P0-1, task aa711ebc) -------------------------------
@@ -13358,6 +13437,8 @@ OWNER_TOOL_DEFS = [
      "inputSchema": _schema({
          "agent_id": _string("已存在且启用的席位 ID", 120),
          "webhook_url": _string("该席位接收唤醒的 HTTPS/HTTP webhook URL", 2000),
+         "port": _integer("可选：合并进 webhook_url 的端口（1-65535）；"
+                          "与 URL 已有端口冲突时 409，无效时 400"),
          "secret": _string("该席位的 HMAC secret（16–200 字符）", 200),
          "event_scopes": {"type": "array", "items": {"type": "string"},
                           "description": "dispatch、review、rework、mention；默认全部"},
@@ -13971,6 +14052,9 @@ class MCPService:
         # Webhook-seat auto-wake outbox. Optional: existing assemblies
         # that do not attach one keep the App-seat-only dispatch behavior.
         self.wake_outbox = wake_outbox
+        # Bound port of the optional separate webhook listener; main()
+        # sets it after a successful bind, None = listener disabled.
+        self.webhook_listener_port = None
         if wake_outbox is not None:
             store.attach_wake_outbox(wake_outbox)
         self.agent_tools = {d["name"]: d for d in AGENT_TOOL_DEFS}
@@ -15146,6 +15230,8 @@ class MCPService:
                 "rate_limit", "window_seconds", "daily_budget",
                 "budget_window_seconds", "structured_mentions", "allowlist")
             profile = {key: a[key] for key in profile_fields if key in a}
+            webhook_url = merge_webhook_url_port(
+                a.get("webhook_url"), a.get("port"))
             wake_lock = getattr(engine, "_lock", None)
             try:
                 s._lock.acquire()
@@ -15158,7 +15244,7 @@ class MCPService:
                             raise V5Error(
                                 "席位不存在或未启用", 404, "agent_not_found")
                         engine.register_agent(
-                            target_id, webhook_url=a.get("webhook_url"),
+                            target_id, webhook_url=webhook_url,
                             secret=a.get("secret"), scopes=event_scopes,
                             max_concurrency=a.get("max_concurrency", 1),
                             max_calls=a.get("max_calls", 100),
@@ -15168,7 +15254,9 @@ class MCPService:
                             slot_lease_seconds=a.get("slot_lease_seconds"),
                             trigger_authorized=a.get("trigger_authorized", True),
                             outbound_profile=profile or None)
-                        return engine.registration_status(target_id)
+                        result = engine.registration_status(target_id)
+                        result.update(webhook_listener_fields(self))
+                        return result
                     finally:
                         if wake_lock is not None:
                             wake_lock.release()
@@ -15189,10 +15277,12 @@ class MCPService:
             if engine is None:
                 raise V5Error("WakeEngine 未配置", 503, "wake_engine_unavailable")
             try:
-                return engine.registration_status(a.get("agent_id"))
+                result = engine.registration_status(a.get("agent_id"))
             except Exception as exc:
                 raise V5Error("席位 webhook 登记不存在", 404,
                               "webhook_seat_not_found") from exc
+            result.update(webhook_listener_fields(self))
+            return result
         if name == "rename_seat_id":
             if "owner" not in agent.get("scopes", []):
                 raise PermissionError("仅项目负责人可修改席位 ID")
@@ -16288,7 +16378,7 @@ def _json_body(handler):
         raise V5Error("请求体不是合法的 JSON", 400)
 
 
-def make_handler(service, store, hub=None):
+def make_handler(service, store, hub=None, webhook_only=False):
     # WS subscribers share the hub with the MCP service (publish on post).
     # A fresh hub here keeps old call sites working; main() passes the
     # same hub to both so posts actually reach subscribers.
@@ -16302,6 +16392,25 @@ def make_handler(service, store, hub=None):
 
         def log_message(self, *args):
             pass  # metadata-only logging below; no request paths in logs
+
+        def _reject_other_method(self):
+            # Webhook-only listener: everything but the channel-webhook
+            # POST is 404. Main listener keeps its 501 for these methods.
+            if webhook_only:
+                self._send_json(404, {"ok": False, "error": "not_found"})
+            else:
+                self._send_json(501, {"ok": False,
+                                      "error": "not_implemented"})
+
+        do_PUT = _reject_other_method
+        do_DELETE = _reject_other_method
+        do_PATCH = _reject_other_method
+        do_OPTIONS = _reject_other_method
+
+        def do_HEAD(self):
+            self.send_response(404 if webhook_only else 501)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
         def _send_json(self, status, obj, headers=()):
             session_id = getattr(self, "_mcp_session_id", "")
@@ -16682,6 +16791,9 @@ def make_handler(service, store, hub=None):
         def do_GET(self):
             parsed = urlparse(self.path)
             path = parsed.path
+            if webhook_only:
+                self._send_json(404, {"ok": False, "error": "not_found"})
+                return
             if public.handle_owner_api(self, "GET", path):
                 return
             if oauth.get(self, path, parsed.query):
@@ -16696,7 +16808,8 @@ def make_handler(service, store, hub=None):
                 if service.ready:
                     self._send_json(200, {"ok": True, "server": SERVER_NAME,
                                           "version": VERSION, "endpoint": "/api/open/v1/mcp",
-                                          "ready": True})
+                                          "ready": True,
+                                          **webhook_listener_fields(service)})
                 else:
                     # Anonymous endpoint: never expose the raw recovery
                     # exception text (it may contain database paths,
@@ -16707,7 +16820,8 @@ def make_handler(service, store, hub=None):
                     self._send_json(503, {"ok": False, "server": SERVER_NAME,
                                           "version": VERSION, "endpoint": "/api/open/v1/mcp",
                                           "ready": False,
-                                          "recovery_error": "recovery_failed"})
+                                          "recovery_error": "recovery_failed",
+                                          **webhook_listener_fields(service)})
             elif path == "/api/open/v1/channel/ws":
                 channel_id = parse_qs(parsed.query).get("channel_id", [None])[0]
                 if not channel_id:
@@ -16939,6 +17053,15 @@ def make_handler(service, store, hub=None):
 
         def do_POST(self):
             path = urlparse(self.path).path
+            if webhook_only:
+                webhook_id = path[len(WEBHOOK_PATH_PREFIX):] \
+                    if path.startswith(WEBHOOK_PATH_PREFIX) else ""
+                if webhook_id and "/" not in webhook_id:
+                    self._handle_channel_webhook(webhook_id)
+                else:
+                    self._send_json(404, {"ok": False,
+                                          "error": "not_found"})
+                return
             if path == public_mcp.PUBLIC_PATH:
                 public.handle_mcp(self)
                 return
@@ -17123,6 +17246,33 @@ class DiscoveryResponder:
                 continue
 
 
+def make_webhook_server(service, store, hub, host, port):
+    """Bind (but do not serve) the webhook-only listener.
+
+    Binding happens here so an occupied port raises OSError at startup
+    instead of silently serving without the listener. Plain HTTP: the
+    route is HMAC-signed exactly as on the main port.
+    """
+    server = ThreadingHTTPServer(
+        (host, port), make_handler(service, store, hub, webhook_only=True))
+    server.daemon_threads = True
+    return server
+
+
+def start_webhook_listener(service, store, hub, host, port):
+    """Bind and serve the webhook-only listener in a daemon thread.
+
+    Records the actual bound port on the service (health/register/status
+    expose it) and returns the server. OSError propagates to the caller.
+    """
+    server = make_webhook_server(service, store, hub, host, port)
+    service.webhook_listener_port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True,
+                              name="webhook-listener")
+    thread.start()
+    return server
+
+
 def main():
     import argparse
 
@@ -17137,6 +17287,13 @@ def main():
                         help="TLS private key (env V5_TLS_KEY); required unless --no-tls")
     parser.add_argument("--no-tls", action="store_true",
                         help="plain HTTP (local testing only, never on the VPS)")
+    parser.add_argument("--webhook-host", default=None,
+                        help="bind host for the optional separate webhook "
+                             "listener (env V5_WEBHOOK_HOST, else --host)")
+    parser.add_argument("--webhook-port", type=int, default=None,
+                        help="optional separate plain-HTTP listener serving "
+                             "only POST /api/open/v1/channel-webhooks/<id> "
+                             "(env V5_WEBHOOK_PORT); unset = disabled")
     parser.add_argument("--lease-seconds", type=int, default=None,
                         help="override lease for tests (env V5_LEASE_SECONDS also works)")
     args = parser.parse_args()
@@ -17145,6 +17302,11 @@ def main():
     args.host = args.host if args.host != "0.0.0.0" else os.environ.get("V5_BIND_HOST", "0.0.0.0")
     if args.port == 443 and os.environ.get("V5_PORT"):
         args.port = int(os.environ["V5_PORT"])
+    try:
+        args.webhook_host, args.webhook_port = resolve_webhook_listener(
+            args.webhook_host, args.webhook_port, os.environ, args.host)
+    except ValueError as exc:
+        parser.error(str(exc))
     args.db = args.db or os.environ.get("V5_DB_PATH") or "data/v5.db"
     args.cert = args.cert or os.environ.get("V5_TLS_CERT")
     args.key = args.key or os.environ.get("V5_TLS_KEY")
@@ -17204,7 +17366,23 @@ def main():
             _log.info("lan discovery responder on UDP %d", discovery.port)
         except Exception:
             _log.exception("lan discovery responder failed to start; serving without it")
+    webhook_server = None
     try:
+        if args.webhook_port is not None:
+            try:
+                webhook_server = start_webhook_listener(
+                    service, store, hub, args.webhook_host, args.webhook_port)
+            except OSError as exc:
+                # Occupied/invalid webhook port fails startup: never
+                # silently serve without the requested listener.
+                raise SystemExit(
+                    f"webhook listener failed to bind "
+                    f"{args.webhook_host}:{args.webhook_port}: {exc}"
+                ) from None
+            _log.info("webhook listener on http://%s:%d "
+                      "(POST %s<id> only)",
+                      args.webhook_host, args.webhook_port,
+                      WEBHOOK_PATH_PREFIX)
         if not args.no_tls:
             import ssl
 
@@ -17221,6 +17399,9 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        if webhook_server is not None:
+            webhook_server.shutdown()
+            webhook_server.server_close()
         if driver is not None:
             try:
                 driver.stop()

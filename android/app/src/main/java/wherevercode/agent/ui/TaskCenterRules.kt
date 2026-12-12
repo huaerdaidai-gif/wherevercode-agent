@@ -62,36 +62,60 @@ object TaskCenterRules {
 }
 
 /**
- * 271 Webhook 页双段规则：控制 → Webhook 一页，入站/出站两段。
+ * Webhook 页双段规则：控制 → Webhook 一页，入站/出站两段。
  *
- * 服务端登记接口尚未提供（已向协调席先报）：页面只展示双段结构与
- * 登记入口，登记动作诚实提示待服务端，绝不伪造登记成功或编造
- * 入站地址。接口就绪后把 [registrationAvailable] 翻转并接线。
+ * 入站走平台既有 `agent_channel_create_webhook` /
+ * `agent_channel_list_webhooks` / `agent_channel_delete_webhook`；
+ * 出站走服务端 `register_webhook_seat`（项目负责人专用）。
+ * 本机入帖监听端口默认 [DEFAULT_PORT]，只接受
+ * [MIN_PORT]–[MAX_PORT]（避开系统特权端口与 65535 以上无效值）。
  */
 object WebhookPageRules {
 
-    /** 服务端登记接口是否已就绪。 */
-    const val registrationAvailable: Boolean = false
+    /** 登记接口已就绪（入站频道 Webhook + 出站席位登记）。 */
+    const val registrationAvailable: Boolean = true
+
+    const val DEFAULT_PORT: Int = 18745
+    const val MIN_PORT: Int = 1024
+    const val MAX_PORT: Int = 65535
+
+    /** 出站事件范围（与服务端 register_webhook_seat 的 event_scopes 同词）。 */
+    val eventScopes: List<Pair<String, String>> = listOf(
+        "dispatch" to "派单",
+        "review" to "审查",
+        "rework" to "返工",
+        "mention" to "提及",
+    )
+
+    fun isValidPort(port: Int): Boolean = port in MIN_PORT..MAX_PORT
+
+    /** 表单端口文本 → 端口；空白回落默认端口，非法返回 null。 */
+    fun parsePort(raw: String?): Int? {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty()) return DEFAULT_PORT
+        val port = text.toIntOrNull() ?: return null
+        return port.takeIf { isValidPort(it) }
+    }
 
     data class Section(
         val title: String,
         val subtitle: String,
         val actionLabel: String,
-        val pendingMessage: String,
+        val note: String,
     )
 
     val sections: List<Section> = listOf(
         Section(
             title = "入站 Webhook",
-            subtitle = "外部系统回调平台，唤醒指定席位或频道",
+            subtitle = "外部系统往频道入帖（POST + HMAC 签名）",
             actionLabel = "新增入站登记",
-            pendingMessage = "入站登记待服务端接口：登记接口尚未提供，暂不能生成入站地址",
+            note = "创建后显示 POST 地址与一次性密钥；密钥只显示这一次。",
         ),
         Section(
             title = "出站 Webhook",
-            subtitle = "任务/频道事件回调到外部系统",
+            subtitle = "任务/频道事件回调到外部系统（席位唤醒）",
             actionLabel = "新增出站登记",
-            pendingMessage = "出站登记待服务端接口：登记接口尚未提供，暂不能保存回调地址",
+            note = "登记走 register_webhook_seat，端口随登记提交并入回调地址。",
         ),
     )
 }

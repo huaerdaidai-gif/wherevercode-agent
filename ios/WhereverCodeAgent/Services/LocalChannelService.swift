@@ -1020,7 +1020,7 @@ public final class LocalChannelService {
         ]
     }
 
-    // ---- Webhook 记录（入帖端点随内网层开通；记录与权限语义先与服务端一致） ----
+    // ---- Webhook 记录与入帖（记录/权限/验签语义与服务端一致） ----
 
     private func requirePrivileged(_ channelId: String, _ callerId: String) throws {
         _ = try requireChannel(channelId)
@@ -1047,7 +1047,7 @@ public final class LocalChannelService {
             "secret": secret,
             "url_path": Self.webhookPathPrefix + webhookId,
             "signature": "请求头 X-Webhook-Signature: sha256=HMAC_SHA256(key=sha256_hex(secret), body)",
-            "note": "secret 只在这一次返回，库里只存哈希，丢了只能删掉重建。本地模式的入帖端点随内网层（三层二期）开通。",
+            "note": "secret 只在这一次返回，库里只存哈希，丢了只能删掉重建。入帖地址为本机局域网地址加 url_path（内网服务开启时可达）。",
         ]
     }
 
@@ -1074,6 +1074,89 @@ public final class LocalChannelService {
         webhooks.removeAll { $0.id == webhookId && $0.channelId == channel.id }
         persist()
         return ["deleted": true, "webhook_id": webhookId]
+    }
+
+    /// 入站 Webhook 入帖（内网监听 POST webhookPathPrefix+<id> 转到
+    /// 这里；与服务端 _handle_channel_webhook 同语义）：HMAC-SHA256
+    /// 验签，key = sha256_hex(secret) 的 ASCII 字节（即库里存的
+    /// secretHash 本身），签名头 X-Webhook-Signature: sha256=<hex>。
+    /// 请求体须为 JSON 对象 {text, effect_key, sender_name?}；
+    /// effect_key 必填且同 Webhook 内去重（重复投递回原消息、
+    /// duplicate=true）。只写消息并走本地推送，不触发 Agent 执行。
+    /// 失败抛 LocalServiceError，文案与服务端同口径；签名无效与
+    /// Webhook 不存在同文案，不泄露存在性。
+    public func handleInboundWebhook(
+        webhookId: String, signatureHeader: String?, body: Data
+    ) throws -> [String: Any] {
+        lock.lock(); defer { lock.unlock() }
+        var sig = (signatureHeader ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if sig.lowercased().hasPrefix("sha256=") { sig = String(sig.dropFirst(7)) }
+        let hook = webhooks.first { $0.id == webhookId }
+        var verified = false
+        if let hook, !sig.isEmpty {
+            let key = SymmetricKey(data: Data(hook.secretHash.utf8))
+            let mac = HMAC<SHA256>.authenticationCode(for: body, using: key)
+            let expected = mac.map { String(format: "%02x", $0) }.joined()
+            verified = Self.constantTimeEqual(expected, sig.lowercased())
+        }
+        guard let hook, verified else {
+            throw LocalServiceError("签名无效")
+        }
+        guard let parsed = try? JSONSerialization.jsonObject(with: body),
+              let payload = parsed as? [String: Any] else {
+            throw LocalServiceError("请求体必须是 JSON 对象")
+        }
+        let text = try reqText(payload, "text", Self.maxPostChars)
+        let effectKey = optString(payload, "effect_key")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.isValidEffectKey(effectKey) else {
+            throw LocalServiceError("effect_key 必填，且为 1-120 位字母数字/._:-")
+        }
+        guard let channel = channels[hook.channelId] else {
+            throw LocalServiceError("频道不存在")
+        }
+        if channel.archived {
+            throw LocalServiceError("频道已归档，拒绝入帖")
+        }
+        let callerId = "webhook:" + hook.id
+        let dedupeKey = "\(channel.id)|\(callerId)|\(effectKey)"
+        if let priorId = effectKeys[dedupeKey],
+           let prior = (messages[channel.id] ?? []).first(where: { $0.id == priorId }) {
+            return ["ok": true, "duplicate": true,
+                    "message": messageJson(prior, viewerId: callerId)]
+        }
+        let senderRaw = optString(payload, "sender_name")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let display = "[Webhook] " + String((senderRaw.isEmpty ? hook.name : senderRaw).prefix(100))
+        seqCounter += 1
+        let message = Message(
+            id: newId(),
+            channelId: channel.id,
+            agentId: callerId,
+            agentName: display,
+            text: text,
+            replyTo: nil,
+            createdAt: clock(),
+            seq: seqCounter,
+            mentionsAll: false,
+            attachmentRef: nil,
+            forwardOf: nil,
+            mentions: nil
+        )
+        messages[channel.id, default: []].append(message)
+        effectKeys[dedupeKey] = message.id
+        persist()
+        let json = messageJson(message, viewerId: callerId)
+        fireMessage(channelId: channel.id, messageJson: json)
+        return ["ok": true, "duplicate": false, "message": json]
+    }
+
+    private static func constantTimeEqual(_ a: String, _ b: String) -> Bool {
+        let ab = Array(a.utf8), bb = Array(b.utf8)
+        guard ab.count == bb.count else { return false }
+        var diff: UInt8 = 0
+        for i in ab.indices { diff |= ab[i] ^ bb[i] }
+        return diff == 0
     }
 
     // ---- 工具函数 -------------------------------------------------------------

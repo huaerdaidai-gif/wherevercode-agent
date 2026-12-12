@@ -332,6 +332,11 @@ import wherevercode.agent.ui.ChatAttachment
 import wherevercode.agent.ui.ChatAttachmentKind
 import wherevercode.agent.ui.ChatAttachments
 import wherevercode.agent.ui.ConsoleScreenController
+import wherevercode.agent.ui.WebhookActions
+import wherevercode.agent.ui.WebhookChannelOption
+import wherevercode.agent.ui.WebhookCreated
+import wherevercode.agent.ui.WebhookPageRules
+import wherevercode.agent.ui.WebhookRegistration
 import wherevercode.agent.ui.PrivacyScreenController
 import wherevercode.agent.ui.ProfileScreenController
 import wherevercode.agent.ui.UsageScreenController
@@ -1409,6 +1414,10 @@ class MainActivity : AppCompatActivity() {
         // 跨设备层（三期）：有平台凭证就武装席位上行（云端派单落本地、
         // 本地事件回流云端镜像）；没配凭证就不连，不假装在线。
         LocalPlatform.armSeatUplink(applicationContext)
+        // 入站 Webhook 本机监听：上次在控制 → Webhook 页设过端口就
+        // 随启动恢复（console_prefs/webhook_port）；没设过不开，
+        // 不占端口。进程被杀监听即停，下次启动再恢复。
+        restoreWebhookListener()
         setContentView(R.layout.activity_main)
         // 70 屏旗舰导航深链（双端组装第一轮）：FlagshipActivity 经 extra 指定
         // 要打开的既有入口；等首帧后再分发，保证各屏控制器已绑定完成。
@@ -1987,6 +1996,7 @@ class MainActivity : AppCompatActivity() {
             onToast = { msg -> toast(msg) },
             platformRoot = { normalizedConsolePlatformRoot() },
             hasPlatformToken = { hasSavedPlatformToken() },
+            webhookActions = webhookConsoleActions(),
         )
         screenConsole = consoleController.root
         container.addView(screenConsole)
@@ -9199,6 +9209,233 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread { refreshTeamChannel() }
             }
         }.start()
+    }
+
+    /** 启动恢复入站 Webhook 本机监听（端口存 console_prefs，未设不开）。 */
+    private fun restoreWebhookListener() {
+        val prefs = getSharedPreferences("console_prefs", MODE_PRIVATE)
+        if (!prefs.contains(ConsoleScreenController.KEY_WEBHOOK_PORT)) return
+        val port = prefs.getInt(
+            ConsoleScreenController.KEY_WEBHOOK_PORT,
+            WebhookPageRules.DEFAULT_PORT,
+        )
+        if (!WebhookPageRules.isValidPort(port)) return
+        Thread {
+            try {
+                LocalPlatform.serviceOrNull()?.startWebhookListener(port)
+            } catch (e: Exception) {
+                runOnUiThread {
+                    toast(
+                        "Webhook 监听端口 $port 开启失败：" +
+                            (e.message ?: e.javaClass.simpleName).take(120),
+                    )
+                }
+            }
+        }.start()
+    }
+
+    /** 本机局域网 IPv4（入站 POST 地址用）；取不到返回 null。 */
+    private fun lanIpv4Address(): String? = try {
+        java.net.NetworkInterface.getNetworkInterfaces().toList()
+            .filter { it.isUp && !it.isLoopback }
+            .flatMap { it.inetAddresses.toList() }
+            .firstOrNull { it is java.net.Inet4Address && !it.isLoopbackAddress }
+            ?.hostAddress
+    } catch (_: Exception) {
+        null
+    }
+
+    /**
+     * 入站 POST 地址：本地层走本机监听（局域网 IP:端口 + url_path）；
+     * 远程平台走平台根地址 + url_path。url_path 以服务端返回为准。
+     */
+    private fun webhookPostAddress(host: String, urlPath: String, port: Int): String {
+        val path = if (urlPath.startsWith("/")) urlPath else "/$urlPath"
+        return if (LocalPlatform.isLocalHost(host)) {
+            "http://${lanIpv4Address() ?: "127.0.0.1"}:$port$path"
+        } else {
+            normalizedConsolePlatformRoot().ifBlank { host.trimEnd('/') } + path
+        }
+    }
+
+    /**
+     * 控制 → Webhook 页动作接线：入站 create/list/delete 与出站登记
+     * 全走既有 [teamChannelTransport]；创建入站时同步开本机监听并
+     * 记住端口（重启恢复）。回调一律回 UI 线程，失败原文透出。
+     */
+    private fun webhookConsoleActions(): WebhookActions = object : WebhookActions {
+        override fun channels(): List<WebhookChannelOption> =
+            teamChannelChannelsCache
+                .filter { it.kind != "dm" && !it.archived }
+                .map { WebhookChannelOption(it.id, it.name.ifBlank { it.id }) }
+
+        override fun refreshChannels(done: () -> Unit) {
+            val endpoint = teamChannelEndpoint()
+            if (endpoint == null) {
+                done()
+                return
+            }
+            Thread {
+                try {
+                    teamChannelChannelsCache =
+                        teamChannelTransport(endpoint.first).listChannels()
+                } catch (_: Exception) {
+                    // 拉不到保留旧缓存；页面如实显示暂无/旧列表。
+                }
+                runOnUiThread { done() }
+            }.start()
+        }
+
+        override fun listInbound(
+            channelId: String,
+            done: (List<WebhookRegistration>, String?) -> Unit,
+        ) {
+            val endpoint = teamChannelEndpoint()
+            if (endpoint == null) {
+                done(emptyList(), "频道还没配好")
+                return
+            }
+            val host = endpoint.first
+            val port = getSharedPreferences("console_prefs", MODE_PRIVATE).getInt(
+                ConsoleScreenController.KEY_WEBHOOK_PORT,
+                WebhookPageRules.DEFAULT_PORT,
+            )
+            Thread {
+                try {
+                    val result = teamChannelTransport(host).listChannelWebhooks(channelId)
+                    val hooks = result.optJSONArray("webhooks")
+                    val items = mutableListOf<WebhookRegistration>()
+                    if (hooks != null) {
+                        for (i in 0 until hooks.length()) {
+                            val hook = hooks.optJSONObject(i) ?: continue
+                            val id = hook.optString("webhook_id", "")
+                            if (id.isBlank()) continue
+                            items += WebhookRegistration(
+                                id = id,
+                                name = hook.optString("name", "").ifBlank { id },
+                                postAddress = webhookPostAddress(
+                                    host,
+                                    hook.optString(
+                                        "url_path",
+                                        "/api/open/v1/channel-webhooks/$id",
+                                    ),
+                                    port,
+                                ),
+                            )
+                        }
+                    }
+                    runOnUiThread { done(items, null) }
+                } catch (e: Exception) {
+                    val message = (e.message ?: e.javaClass.simpleName).take(200)
+                    runOnUiThread { done(emptyList(), message) }
+                }
+            }.start()
+        }
+
+        override fun createInbound(
+            channelId: String,
+            name: String,
+            port: Int,
+            done: (WebhookCreated?, String?) -> Unit,
+        ) {
+            val endpoint = teamChannelEndpoint()
+            if (endpoint == null) {
+                done(null, "频道还没配好")
+                return
+            }
+            val host = endpoint.first
+            Thread {
+                try {
+                    val result = teamChannelTransport(host)
+                        .createChannelWebhook(channelId, name)
+                    getSharedPreferences("console_prefs", MODE_PRIVATE).edit()
+                        .putInt(ConsoleScreenController.KEY_WEBHOOK_PORT, port)
+                        .apply()
+                    var listenerNote = ""
+                    try {
+                        LocalPlatform.serviceOrNull()?.startWebhookListener(port)
+                    } catch (e: Exception) {
+                        listenerNote = "本机监听端口 $port 开启失败：" +
+                            (e.message ?: e.javaClass.simpleName).take(120)
+                    }
+                    val created = WebhookCreated(
+                        postAddress = webhookPostAddress(
+                            host,
+                            result.optString("url_path", ""),
+                            port,
+                        ),
+                        secretValue = result.optString("secret", ""),
+                        signatureNote = listOf(
+                            result.optString("signature", ""),
+                            listenerNote,
+                        ).filter { it.isNotBlank() }.joinToString("\n"),
+                    )
+                    runOnUiThread { done(created, null) }
+                } catch (e: Exception) {
+                    val message = (e.message ?: e.javaClass.simpleName).take(200)
+                    runOnUiThread { done(null, message) }
+                }
+            }.start()
+        }
+
+        override fun deleteInbound(
+            channelId: String,
+            webhookId: String,
+            done: (String?) -> Unit,
+        ) {
+            val endpoint = teamChannelEndpoint()
+            if (endpoint == null) {
+                done("频道还没配好")
+                return
+            }
+            val host = endpoint.first
+            Thread {
+                try {
+                    teamChannelTransport(host).deleteChannelWebhook(channelId, webhookId)
+                    runOnUiThread { done(null) }
+                } catch (e: Exception) {
+                    val message = (e.message ?: e.javaClass.simpleName).take(200)
+                    runOnUiThread { done(message) }
+                }
+            }.start()
+        }
+
+        override fun registerOutbound(
+            name: String,
+            url: String,
+            port: Int,
+            eventScopes: List<String>,
+            done: (String?, String?) -> Unit,
+        ) {
+            val endpoint = teamChannelEndpoint()
+            if (endpoint == null) {
+                done(null, "频道还没配好")
+                return
+            }
+            val host = endpoint.first
+            Thread {
+                try {
+                    val result = teamChannelTransport(host).registerOutboundWebhook(
+                        name = name,
+                        webhookUrl = url,
+                        port = port,
+                        eventScopes = eventScopes,
+                    )
+                    val generated = result.optString("generated_secret", "")
+                    val detail = buildString {
+                        append("出站登记已提交（席位 ${result.optString("agent_id", "")}）。")
+                        if (generated.isNotBlank()) {
+                            append("\n签名密钥（只显示这一次，请配到接收方）：")
+                            append(generated)
+                        }
+                    }
+                    runOnUiThread { done(detail, null) }
+                } catch (e: Exception) {
+                    val message = (e.message ?: e.javaClass.simpleName).take(200)
+                    runOnUiThread { done(null, message) }
+                }
+            }.start()
+        }
     }
 
     /** 通知档归一（与 iOS 同词）：全部消息/仅@我/静音；旧值（全部/免打扰）读时迁移。 */

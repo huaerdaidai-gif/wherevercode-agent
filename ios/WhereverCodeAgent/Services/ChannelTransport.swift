@@ -391,6 +391,36 @@ public struct ChannelTransport {
             arguments: ["channel_id": channelID])
     }
 
+    // MARK: - Outbound webhook seat (server register_webhook_seat)
+    //
+    // Real server tool (server/platform.py): owner-only; required
+    // agent_id (an existing, enabled seat) + webhook_url + secret
+    // (16-200 chars); optional event_scopes subset of
+    // dispatch/review/rework/mention (default all). The receipt
+    // never echoes the URL or secret. McpClient.callTool is the
+    // generic tool call underneath, so no new transport is needed.
+    // On the local platform this tool does not exist and the local
+    // ledger's real "没有这个工具" error surfaces untouched.
+
+    /// Register (or replace) a seat's outbound wake webhook.
+    public func registerWebhookSeat(
+        agentID: String, webhookURL: String, secret: String,
+        eventScopes: [String]? = nil
+    ) async throws -> [String: Any] {
+        var args: [String: Any] = [
+            "agent_id": agentID, "webhook_url": webhookURL, "secret": secret,
+        ]
+        if let eventScopes, !eventScopes.isEmpty { args["event_scopes"] = eventScopes }
+        return try await client.callTool(name: "register_webhook_seat", arguments: args)
+    }
+
+    /// Safe registration status for a seat's outbound webhook
+    /// (server webhook_seat_status; never returns URL or secrets).
+    public func webhookSeatStatus(agentID: String) async throws -> [String: Any] {
+        try await client.callTool(
+            name: "webhook_seat_status", arguments: ["agent_id": agentID])
+    }
+
     /// Delete one of a channel's inbound webhooks (server-side delete).
     public func deleteChannelWebhook(channelID: String, webhookID: String) async throws -> [String: Any] {
         try await client.callTool(

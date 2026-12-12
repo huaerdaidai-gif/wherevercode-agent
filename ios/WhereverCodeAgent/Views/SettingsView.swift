@@ -476,7 +476,7 @@ struct SettingsView: View {
 
     private var lanServiceAddressText: String {
         if let ip = Self.lanIpv4Address() {
-            return "\(ip):\(LanPlatformServer.defaultPort)"
+            return "\(ip):\(LocalPlatform.lanPort())"
         }
         return "本机地址读取失败"
     }

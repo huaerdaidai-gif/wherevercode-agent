@@ -63,9 +63,26 @@ class TaskCenterRulesTest {
     }
 
     @Test
-    fun `webhook page has inbound and outbound sections pending server api`() {
+    fun `webhook page has inbound and outbound sections with registration open`() {
         assertEquals(listOf("入站 Webhook", "出站 Webhook"), WebhookPageRules.sections.map { it.title })
-        assertFalse(WebhookPageRules.registrationAvailable)
-        assertTrue(WebhookPageRules.sections.all { it.pendingMessage.contains("待服务端") })
+        assertTrue(WebhookPageRules.registrationAvailable)
+        assertEquals(
+            listOf("dispatch", "review", "rework", "mention"),
+            WebhookPageRules.eventScopes.map { it.first },
+        )
+    }
+
+    @Test
+    fun `webhook port defaults to 18745 and validates range`() {
+        assertEquals(18745, WebhookPageRules.DEFAULT_PORT)
+        assertEquals(18745, WebhookPageRules.parsePort(""))
+        assertEquals(18745, WebhookPageRules.parsePort(null))
+        assertEquals(1024, WebhookPageRules.parsePort("1024"))
+        assertEquals(65535, WebhookPageRules.parsePort("65535"))
+        assertNull(WebhookPageRules.parsePort("1023"))
+        assertNull(WebhookPageRules.parsePort("65536"))
+        assertNull(WebhookPageRules.parsePort("abc"))
+        assertTrue(WebhookPageRules.isValidPort(18745))
+        assertFalse(WebhookPageRules.isValidPort(80))
     }
 }

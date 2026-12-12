@@ -466,7 +466,7 @@ class ConsoleScreenControllerTest {
 
     @Test
     fun `webhook card opens one page with inbound and outbound sections`() {
-        // 271：控制 → Webhook 一页双段；登记待服务端接口，诚实标注。
+        // 控制 → Webhook 一页双段真表单：入站本机监听端口 + 出站登记。
         val entry = EntryRegistry.find("feature_unified_access")
         assertTrue(entry != null && entry.status == EntryRegistry.Status.TODO)
         assertTrue(entry!!.todoMessage!!.contains("待开发"))
@@ -482,7 +482,8 @@ class ConsoleScreenControllerTest {
         assertContains(texts, "出站 Webhook")
         assertContains(texts, "新增入站登记")
         assertContains(texts, "新增出站登记")
-        assertContains(texts, "待服务端接口")
+        assertContains(texts, "本机监听端口")
+        assertNotContains(texts, "待服务端接口")
         assertTrue(c.handleBackToControl())
         assertContains(allTexts(c.root), "服务连接")
         assertNotContains(allTexts(c.root), "入站 Webhook")
