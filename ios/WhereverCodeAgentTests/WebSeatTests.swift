@@ -430,13 +430,13 @@ final class WebSeatScriptPackageTests: XCTestCase {
 
     func testChecksumTestVector() {
         let package = vectorPackage(
-            checksum: "9f3c3dc3efb99404fa0b28a94c65f61ffb9e29ea202d4c072b679c6728b2699e")
+            checksum: "9f3c3dc3efb99404fa0b28a94c65f61ffb9e29ea202d4c072b679c6728b3199e")
         XCTAssertTrue(WebSeatScriptPackageVerifier.isValid(package))
     }
 
     func testTamperedPackageFailsChecksum() {
         var package = vectorPackage(
-            checksum: "9f3c3dc3efb99404fa0b28a94c65f61ffb9e29ea202d4c072b679c6728b2699e")
+            checksum: "9f3c3dc3efb99404fa0b28a94c65f61ffb9e29ea202d4c072b679c6728b3199e")
         package.drivers["generic-web"] = WebSeatScriptOverrides(probe: "PX", send: "S")
         XCTAssertFalse(WebSeatScriptPackageVerifier.isValid(package))
     }

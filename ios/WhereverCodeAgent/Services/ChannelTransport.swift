@@ -265,6 +265,42 @@ public struct ChannelTransport {
                 "adopt_existing": true, "channel_ids": channelIds])
     }
 
+    /// One unified web-seat site definition as stored on the
+    /// platform (`web_seat_site_list`): the definition syncs
+    /// across devices so another device can join the same stable
+    /// seat as a new instance; login state never syncs.
+    public struct WebSeatSiteDefinition: Equatable, Sendable, Identifiable {
+        public var seatId: String = ""
+        public var name: String = ""
+        public var displayName: String = ""
+        public var entryUrl: String = ""
+        public var loginUrl: String = ""
+        public var accountLabel: String = ""
+        public var dutyRole: String = "review"
+        public var providerId: String = ""
+
+        public var id: String { seatId }
+    }
+
+    /// All site definitions on the platform, for joining a seat
+    /// another device already added. Owner transport only; the
+    /// server's real error surfaces untouched when it refuses.
+    public func webSeatSites() async throws -> [WebSeatSiteDefinition] {
+        let result = try await client.callTool(name: "web_seat_site_list")
+        let raw = result["sites"] as? [[String: Any]] ?? []
+        return raw.map { dict in
+            WebSeatSiteDefinition(
+                seatId: dict["seat_id"] as? String ?? "",
+                name: dict["name"] as? String ?? "",
+                displayName: dict["display_name"] as? String ?? "",
+                entryUrl: dict["entry_url"] as? String ?? "",
+                loginUrl: dict["login_url"] as? String ?? "",
+                accountLabel: dict["account_label"] as? String ?? "",
+                dutyRole: dict["duty_role"] as? String ?? "review",
+                providerId: dict["provider_id"] as? String ?? "")
+        }.filter { !$0.seatId.isEmpty && !$0.entryUrl.isEmpty }
+    }
+
     public func pollMessages(
         channelID: String,
         afterID: String? = nil,

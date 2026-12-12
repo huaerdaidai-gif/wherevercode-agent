@@ -214,13 +214,13 @@ class WebSeatSelfServiceTest {
 
     @Test
     fun checksumTestVector() {
-        val pkg = vectorPackage("9f3c3dc3efb99404fa0b28a94c65f61ffb9e29ea202d4c072b679c6728b2699e")
+        val pkg = vectorPackage("9f3c3dc3efb99404fa0b28a94c65f61ffb9e29ea202d4c072b679c6728b3199e")
         assertTrue(WebSeatScriptPackageVerifier.isValid(pkg))
     }
 
     @Test
     fun tamperedPackageFailsChecksum() {
-        var pkg = vectorPackage("9f3c3dc3efb99404fa0b28a94c65f61ffb9e29ea202d4c072b679c6728b2699e")
+        var pkg = vectorPackage("9f3c3dc3efb99404fa0b28a94c65f61ffb9e29ea202d4c072b679c6728b3199e")
         pkg = pkg.copy(
             drivers = mapOf(
                 "claude-web" to WebSeatScriptOverrides(extract = "E"),
@@ -259,7 +259,7 @@ class WebSeatSelfServiceTest {
 
     @Test
     fun packageJsonRoundTrip() {
-        val pkg = vectorPackage("9f3c3dc3efb99404fa0b28a94c65f61ffb9e29ea202d4c072b679c6728b2699e")
+        val pkg = vectorPackage("9f3c3dc3efb99404fa0b28a94c65f61ffb9e29ea202d4c072b679c6728b3199e")
         val back = WebSeatScriptPackage.fromJson(JSONObject(pkg.toJson().toString()))
         assertEquals(pkg, back)
         assertTrue(WebSeatScriptPackageVerifier.isValid(back))

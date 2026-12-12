@@ -31,9 +31,8 @@
 - **二批候选未实测**：Perplexity、Grok、Meta AI、Microsoft Copilot、
   Poe、智谱清言、文心、Sarvam Indus、Falcon/TII、MiniMax Agent、
   讯飞星火、阶跃 AI，以及千问/Kimi/智谱的海外独立条目。
-- **仅自定义或不入工作预设**：Pi、Character.AI、Replika、JanitorAI、
-  You.com、Cohere、Aleph Alpha、AI21、G42/Jais、Krutrim、rinna、
-  CLOVA X、Kanana、Sea Sailor、SEA-LION、海螺等。
+- **不入工作预设**：陪聊/角色、无公开聊天网页、企业 API、已关停或
+  创作类平台不预置、不展示为候选；用户自填未知站点仍走自定义入口。
 
 Meta AI 消费版无用户自加自定义 MCP 公开入口，只能作聊天候选，
 不得标可领单。所有未实测预设出生 `ready=false`、`observe_only`；

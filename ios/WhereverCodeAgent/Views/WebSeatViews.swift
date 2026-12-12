@@ -94,6 +94,10 @@ private struct WebSeatManagerContent: View {
     @State private var showCustomForm = false
     @State private var formName = ""
     @State private var formHome = ""
+    @State private var platformSites: [ChannelTransport.WebSeatSiteDefinition] = []
+    @State private var platformSitesError: String?
+    @State private var platformSitesLoaded = false
+    @State private var joiningSeatId: String?
 
     var body: some View {
         List {
@@ -267,6 +271,47 @@ private struct WebSeatManagerContent: View {
             }
 
             Section {
+                if let platformSitesError {
+                    Text(platformSitesError)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("重新拉取") {
+                        Task { await loadPlatformSites() }
+                    }
+                    .font(.caption)
+                } else if !platformSitesLoaded {
+                    Text("正在拉取平台已有站点…")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } else if joinablePlatformSites.isEmpty {
+                    Text("平台上没有其他设备添加的站点，或都已加入本机。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(joinablePlatformSites) { site in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(site.displayName.isEmpty ? site.name : site.displayName)
+                                .font(.subheadline.weight(.semibold))
+                            Text(platformSiteDetail(site))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("加入本机") {
+                            Task { await joinPlatformSite(site) }
+                        }
+                        .font(.caption)
+                        .disabled(joiningSeatId != nil)
+                    }
+                }
+            } header: {
+                Text("平台已有站点").textCase(nil)
+            } footer: {
+                Text("其他设备已添加的站点定义，加入后本机成为同一席位的实例，登录态留在本机。")
+            }
+
+            Section {
                 ForEach(WebSeatPresets.all, id: \.providerId) { preset in
                     HStack {
                         Button("＋ \(preset.name)") {
@@ -331,6 +376,7 @@ private struct WebSeatManagerContent: View {
                 Text("登录在官网页面里完成，密码只输在网页里，不经过 App。添加后席位会加入你现有的全部频道，可在「服务的频道」里改。自定义站点用通用驱动：先只观察，在 App 里实测一轮真实收发通过后才开始自动应答。")
             }
         }
+        .task { await loadPlatformSites() }
         .sheet(isPresented: $showCustomForm) {
             WebSeatCustomSiteForm(
                 initialName: formName, initialHome: formHome
@@ -374,6 +420,62 @@ private struct WebSeatManagerContent: View {
                 pendingDelete = nil
             }
             Button("取消", role: .cancel) { pendingDelete = nil }
+        }
+    }
+
+    /// Platform definitions this device has not joined yet: a
+    /// definition whose stable seat id is already a local seat's
+    /// platformAgentId is the same seat, not a new one.
+    private var joinablePlatformSites: [ChannelTransport.WebSeatSiteDefinition] {
+        let localIds = Set(engine.seats.map { $0.platformAgentId })
+        return platformSites.filter { !localIds.contains($0.seatId) }
+    }
+
+    private func platformSiteDetail(
+        _ site: ChannelTransport.WebSeatSiteDefinition
+    ) -> String {
+        var parts: [String] = []
+        if !site.accountLabel.isEmpty { parts.append(site.accountLabel) }
+        parts.append("职责 \(site.dutyRole == "dev" ? "开发" : site.dutyRole == "chat" ? "聊天" : site.dutyRole == "review" ? "审查" : site.dutyRole)")
+        return parts.joined(separator: " · ")
+    }
+
+    private func loadPlatformSites() async {
+        guard let client = appState.makeMcpClient() else {
+            platformSitesError = "未连接平台，无法拉取平台已有站点。"
+            platformSitesLoaded = true
+            return
+        }
+        do {
+            platformSites = try await ChannelTransport(client: client).webSeatSites()
+            platformSitesError = nil
+        } catch {
+            platformSitesError = "拉取平台已有站点失败：\(error)"
+        }
+        platformSitesLoaded = true
+    }
+
+    /// Join a platform definition as this device's instance of
+    /// the same stable seat, through the same addCustomSite path
+    /// as the form. dutySelf stays false: joining never steals
+    /// duty from the device that is answering now.
+    private func joinPlatformSite(
+        _ site: ChannelTransport.WebSeatSiteDefinition
+    ) async {
+        guard joiningSeatId == nil else { return }
+        joiningSeatId = site.seatId
+        defer { joiningSeatId = nil }
+        let (record, error) = await engine.addCustomSite(
+            name: site.name.isEmpty ? site.displayName : site.name,
+            homeText: site.entryUrl, loginText: site.loginUrl,
+            channelIds: appState.availableChannels.map { $0.id },
+            accountLabel: site.accountLabel, dutyRole: site.dutyRole,
+            dutySelf: false)
+        await loadPlatformSites()
+        if let error {
+            errorText = error
+        } else if let record {
+            loginSeat = record
         }
     }
 }
