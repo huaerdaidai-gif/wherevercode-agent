@@ -16,9 +16,9 @@ Open source · Native Android / iOS · Local-first
 
 ## Download & Quick Start
 
-[Latest release (v0.5.20 · Build 272)](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/latest)
+[Latest release (v0.5.21 · Build 273)](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/latest)
 
-Latest release: **v0.5.20 (Build 272)**. Older releases have been removed; only the latest release is kept. Android ships as an APK; iOS ships as an unsigned IPA that you sign and sideload yourself with tools such as Sideloadly or AltStore, subject to Apple's restrictions.
+Latest release: **v0.5.21 (Build 273)**. Older releases have been removed; only the latest release is kept. Android ships as an APK; iOS ships as an unsigned IPA that you sign and sideload yourself with tools such as Sideloadly or AltStore, subject to Apple's restrictions.
 
 1. Install the app, then configure the models or Agents you need under "Control".
 2. On each computer or compatible terminal that will run tasks, paste the Hand install command provided by the app, start the device-side component, and complete pairing and authorization. CLI Agents must already be installed and signed in.
@@ -32,11 +32,11 @@ You may already use Codex, Claude Code, Antigravity, Grok Build or Kiro on your 
 
 Our goal: **the user owns the goals, decisions and approvals; Agents handle dispatch, execution, reporting and delivery.** No fixed vendor or permanent role is baked in; code and workspaces stay preferentially on devices you control. When cloud AI is invoked, the context you authorize is still processed by that service.
 
-## Current Capabilities (v0.5.20 · Build 272)
+## Current Capabilities (v0.5.21 · Build 273)
 
 | Module | Status |
 | --- | --- |
-| v0.5.20 / Build 272 | Channel, seat and DM create/edit/delete on both platforms, inbound and outbound Webhooks, aligned Task Center, unified shared components; full machine-owner access; expiring rotating tokens, device-fingerprint binding, delete-channel confirmation; GitHub App short-lived per-repository tokens | Latest release; this does not mean end-to-end acceptance of every scenario |
+| v0.5.21 / Build 273 | Channel, seat and DM create/edit/delete on both platforms, inbound and outbound Webhooks, aligned Task Center, unified shared components; full machine-owner access; expiring rotating tokens, device-fingerprint binding, delete-channel confirmation; GitHub App short-lived per-repository tokens | Latest release; this does not mean end-to-end acceptance of every scenario |
 | Chat & projects | Native mobile workspace; the conversation partner is chosen manually by the user (an Agent or a configured model) with no background auto-routing; project and file management |
 | Devices & Agents | One-line Hand install, pairing authorization, devices and Agents managed separately (deleting one never cascades to the other); CLI Agents on a device are auto-discovered |
 | Models | Models managed separately from Agents and devices; presets for common/free providers (enter an endpoint or a key and the model list refreshes automatically); smart routing defaults to free models only — paid models enter the pool only when the user enables them |
