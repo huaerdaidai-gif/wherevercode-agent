@@ -610,7 +610,7 @@ data class WebSeatCustomSite(
             val host = uri.host.lowercase()
             val privateHost = host == "localhost" || host.startsWith("127.") ||
                 host.startsWith("10.") || host.startsWith("192.168.") ||
-                Regex("^172\.(1[6-9]|2[0-9]|3[01])\..*").matches(host)
+                Regex("^172\\.(1[6-9]|2[0-9]|3[01])\\..*").matches(host)
             if (scheme == "http" && !privateHost) return null
             return trimmed.substringBefore('#')
         }
