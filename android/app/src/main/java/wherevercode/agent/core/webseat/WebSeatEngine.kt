@@ -718,6 +718,8 @@ class WebSeatEngine(
 
     /** 席位详情用：每个席位身份在平台登记的设备实例（按 seatId 分组缓存）。 */
     val instances = mutableMapOf<String, List<PlatformChannelMcpTransport.SeatInstanceInfo>>()
+    val activeInstances =
+        mutableMapOf<String, PlatformChannelMcpTransport.SeatActiveInstanceInfo>()
 
     /** 拉取该席位身份的全部设备实例（平台仅允许看自己的）。 */
     fun refreshInstances(seat: WebSeatRecord) {
@@ -725,10 +727,40 @@ class WebSeatEngine(
         val transport = transportFor(seat)
         scope.launch {
             val list = runCatching { transport.seatInstances() }.getOrNull() ?: return@launch
+            val active = runCatching { transport.seatActiveInstance() }.getOrNull()
+            var changed = false
             if (instances[seat.seatId] != list) {
                 instances[seat.seatId] = list
-                notifyChanged()
+                changed = true
             }
+            if (active != null && activeInstances[seat.seatId] != active) {
+                activeInstances[seat.seatId] = active
+                changed = true
+            }
+            if (changed) notifyChanged()
+        }
+    }
+
+    fun setDuty(
+        seat: WebSeatRecord,
+        instanceId: String?,
+        onDone: ((String?) -> Unit)? = null,
+    ) {
+        val appTransport = appTransportProvider()
+        if (appTransport == null) {
+            onDone?.invoke("未连接平台，无法设置当值设备。")
+            return
+        }
+        scope.launch {
+            val error = try {
+                appTransport.seatSetActiveInstance(seat.platformAgentId, instanceId)
+                null
+            } catch (e: Exception) {
+                e.message ?: "设置当值失败"
+            }
+            refreshInstances(seat)
+            notifyChanged()
+            onDone?.invoke(error)
         }
     }
 
@@ -885,6 +917,10 @@ class WebSeatEngine(
         }
         scope.launch {
             val ok = sessionFor(seat).probeLogin()
+            if (ok && !seat.verifiedLogin) {
+                seat.verifiedLogin = true
+                store.saveSeat(seat)
+            }
             statuses[seat.seatId] = when {
                 !ok -> WebSeatStatus.NEEDS_LOGIN
                 seat.isGenericDriver && !seat.verificationReady -> WebSeatStatus.NEEDS_VERIFY
@@ -901,21 +937,15 @@ class WebSeatEngine(
      * （null 表示成功）。须在后台线程调用（签发是阻塞 HTTP）。
      */
     fun addSeat(site: WebSeatSite, channelIds: List<String>): Pair<WebSeatRecord, String?> {
-        val suffix = java.util.UUID.randomUUID().toString().substring(0, 4).lowercase()
-        val record = WebSeatRecord(
-            seatId = "${site.driverId}-$suffix",
-            driverId = site.driverId,
-            displayName = site.displayName,
-            platformAgentId = site.platformAgentId,
-            channelIds = channelIds,
+        // Presets only prefill the unified custom-site form.
+        val custom = WebSeatCustomSite(
+            id = "preset-${site.platformAgentId}",
+            name = site.shortName,
+            homeUrl = site.homeUrl,
+            loginUrl = site.homeUrl,
         )
-        store.saveSeat(record)
-        syncAgentRecord(record)
-        val error = provision(record)
-        refreshStatus(record)
-        if (running && error == null) startLoop(record)
-        notifyChanged()
-        return Pair(record, error)
+        store.saveCustomSite(custom)
+        return addSeatForCustomSite(custom, channelIds, dutySelf = true)
     }
 
     fun customSites(): List<WebSeatCustomSite> = store.listCustomSites()
@@ -924,17 +954,43 @@ class WebSeatEngine(
     fun addSeatForCustomSite(
         site: WebSeatCustomSite,
         channelIds: List<String>,
+        dutySelf: Boolean = true,
     ): Pair<WebSeatRecord, String?> {
+        val platformAgentId = site.platformAgentId
+        seats().firstOrNull { it.platformAgentId == platformAgentId }?.let { existing ->
+            existing.channelIds = (existing.channelIds + channelIds).distinct()
+            existing.accountLabel = site.accountLabel
+            existing.dutyRole = site.dutyRole
+            existing.providerId = site.providerId
+            existing.pendingDutySelf = dutySelf
+            store.saveSeat(existing)
+            syncAgentRecord(existing)
+            // Re-adding the same account re-syncs the definition and
+            // reissues this device instance token; it never creates a
+            // second platform identity.
+            val error = provision(existing)
+            refreshStatus(existing)
+            if (running && error == null) startLoop(existing)
+            notifyChanged()
+            return Pair(existing, error)
+        }
         val suffix = java.util.UUID.randomUUID().toString().substring(0, 4).lowercase()
-        val agentSuffix = java.util.UUID.randomUUID().toString()
-            .replace("-", "").substring(0, 8)
+        val preset = site.preset
         val record = WebSeatRecord(
-            seatId = "${WebSeatDriverKind.GENERIC}-$suffix",
-            driverId = WebSeatDriverKind.GENERIC,
+            seatId = "${platformAgentId}-$suffix",
+            driverId = if (preset?.providerId == "claude") {
+                "claude-web"
+            } else {
+                WebSeatDriverKind.GENERIC
+            },
             displayName = site.displayName,
-            platformAgentId = "web-custom-$agentSuffix",
+            platformAgentId = platformAgentId,
             channelIds = channelIds,
             customSiteId = site.id,
+            accountLabel = site.accountLabel,
+            dutyRole = site.dutyRole,
+            providerId = site.providerId,
+            pendingDutySelf = dutySelf,
         )
         store.saveSeat(record)
         syncAgentRecord(record)
@@ -954,13 +1010,17 @@ class WebSeatEngine(
         homeText: String,
         loginText: String,
         channelIds: List<String>,
+        accountLabel: String = "",
+        dutyRole: String = "review",
+        dutySelf: Boolean = true,
     ): Pair<WebSeatRecord?, String?> {
-        val id = "custom-" + java.util.UUID.randomUUID().toString()
-            .replace("-", "").substring(0, 8)
-        val (site, error) = WebSeatCustomSite.validate(id, name, homeText, loginText)
-        if (site == null) return Pair(null, error)
+        val provisional = WebSeatCustomSite.validate(
+            "pending", name, homeText, loginText, accountLabel, dutyRole,
+        )
+        val validated = provisional.first ?: return Pair(null, provisional.second)
+        val site = validated.copy(id = "site-${validated.platformAgentId}")
         store.saveCustomSite(site)
-        val (record, seatError) = addSeatForCustomSite(site, channelIds)
+        val (record, seatError) = addSeatForCustomSite(site, channelIds, dutySelf)
         return Pair(record, seatError)
     }
 
@@ -994,6 +1054,7 @@ class WebSeatEngine(
                 failure = e.message
             }
             val fresh = seats().firstOrNull { it.seatId == seat.seatId } ?: seat
+            if (sessionFor(seat).probeLogin()) fresh.verifiedLogin = true
             if (marks.sendConfirmed) fresh.verifiedSend = true
             if (marks.replyExtracted) fresh.verifiedExtract = true
             if (marks.completionObserved) fresh.verifiedCompletion = true
@@ -1034,6 +1095,21 @@ class WebSeatEngine(
     fun provision(seat: WebSeatRecord): String? {
         val appTransport = appTransportProvider()
             ?: return "未连接平台：先在设置里连好平台，再添加席位。"
+        val custom = store.customSite(seat.customSiteId)
+        if (custom != null) {
+            try {
+                appTransport.webSeatSiteUpsert(
+                    name = custom.name,
+                    entryUrl = custom.homeUrl,
+                    loginUrl = custom.loginUrl,
+                    accountLabel = custom.accountLabel,
+                    dutyRole = custom.dutyRole,
+                    channelIds = seat.channelIds,
+                )
+            } catch (e: Exception) {
+                return e.message ?: "统一站点定义同步失败"
+            }
+        }
         val issuer = PlatformTokenIssuer { name, args -> appTransport.callTool(name, args) }
         return when (val result = issuer.issueToken(
             seat.platformAgentId, "App 网页席位",
@@ -1239,6 +1315,13 @@ class WebSeatEngine(
                 seat.seatId, alias = "Android 手机", platform = "android",
                 state = "online", healthy = loggedIn, accepting = accepting,
             )
+            if (seat.pendingDutySelf) {
+                appTransportProvider()?.seatSetActiveInstance(
+                    seat.platformAgentId, seat.seatId,
+                )
+                seat.pendingDutySelf = false
+                store.saveSeat(seat)
+            }
         }
         while (running && loops[seat.seatId]?.isActive == true) {
             discoverChannels(seat, runtime, transport, watched)
@@ -1313,6 +1396,19 @@ class WebSeatEngine(
             runtime.msgRoot[message.id] = root
         }
         if (!hit) return true
+        // Duty gate first: standby instances must not touch the composer.
+        // Server claim repeats the check atomically; query failure is
+        // fail-closed and does not advance the cursor.
+        val active = try {
+            transport.seatActiveInstance()
+        } catch (e: Exception) {
+            return false
+        }
+        activeInstances[seat.seatId] = active
+        val unified = seat.customSiteId != null
+        if ((unified || active.instanceId != null) &&
+            active.instanceId != seat.seatId
+        ) return true
         val effectiveRoot = root ?: (message.replyTo ?: message.id)
         val stripped = WebSeatGate.stripMentions(message.text, site.mentionHandles)
         val question = stripped.ifEmpty { message.text }
@@ -1376,7 +1472,9 @@ class WebSeatEngine(
             }
         }
         when (claim.state) {
-            "completed", "unknown", "exhausted" -> return true
+            "completed", "unknown", "exhausted", "standby",
+            "duty_offline", "instance_required",
+            "instance_not_registered" -> return true
             "claimed" -> Unit
             else -> return false
         }

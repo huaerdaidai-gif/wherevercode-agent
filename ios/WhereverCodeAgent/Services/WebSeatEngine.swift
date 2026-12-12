@@ -37,6 +37,8 @@ public final class WebSeatEngine: ObservableObject {
     /// Platform-side device instances per seat (seat detail page):
     /// every device currently registered for the seat identity.
     @Published public private(set) var instances: [String: [ChannelTransport.SeatInstanceInfo]] = [:]
+    @Published public private(set) var activeInstances:
+        [String: ChannelTransport.SeatActiveInstanceInfo] = [:]
 
     private let store: WebSeatStore
     private let endpoint: URL
@@ -144,7 +146,16 @@ public final class WebSeatEngine: ObservableObject {
             return
         }
         let ok = await session(for: seat).probeLogin()
-        statuses[seat.seatId] = ok ? .online : .needsLogin
+        if ok && !seat.verifiedLogin {
+            var updated = seat
+            updated.verifiedLogin = true
+            try? store.saveSeat(updated)
+            reloadSeats()
+        }
+        statuses[seat.seatId] = ok
+            ? (seat.isGenericDriver && !seat.verificationReady
+                ? .needsVerify : .online)
+            : .needsLogin
     }
 
     public func reloadSeats() {
@@ -184,6 +195,22 @@ public final class WebSeatEngine: ObservableObject {
         if let list = try? await transport.seatInstances() {
             instances[seat.seatId] = list
         }
+        if let active = try? await transport.seatActiveInstance() {
+            activeInstances[seat.seatId] = active
+        }
+    }
+
+    public func setDuty(_ seat: WebSeatRecord, instanceId: String?) async -> String? {
+        guard let appClient else { return "未连接平台，无法设置当值设备。" }
+        let transport = ChannelTransport(client: appClient)
+        do {
+            try await transport.seatSetActiveInstance(
+                agentId: seat.platformAgentId, instanceId: instanceId)
+            await refreshInstances(seat)
+            return nil
+        } catch {
+            return "\(error)"
+        }
     }
 
     // MARK: - Seat management
@@ -192,30 +219,44 @@ public final class WebSeatEngine: ObservableObject {
     /// the owner's credential. Returns the record and an optional
     /// user-readable provisioning error.
     public func addSeat(site: WebSeatSite, channelIds: [String]) async -> (WebSeatRecord, String?) {
-        let suffix = String(UUID().uuidString.prefix(4)).lowercased()
-        var record = WebSeatRecord(
-            seatId: "\(site.driverId)-\(suffix)", site: site,
-            dataStoreId: UUID().uuidString)
-        record.channelIds = channelIds
-        try? store.saveSeat(record)
+        // Presets only prefill the unified custom-site form.
+        let custom = WebSeatCustomSite(
+            id: "preset-\(site.platformAgentId)", name: site.shortName,
+            homeURL: site.homeURL, loginURL: site.homeURL)
+        try? store.saveCustomSite(custom)
         reloadSeats()
-        let error = await provision(record)
-        refreshStatus(record)
-        if running && error == nil { startLoop(record) }
-        return (record, error)
+        return await addSeatForCustomSite(custom, channelIds: channelIds, dutySelf: true)
     }
 
     /// Create a seat for a user-defined site (the entry must
     /// already be saved). Same provisioning as a built-in seat.
-    public func addSeatForCustomSite(_ custom: WebSeatCustomSite, channelIds: [String]) async -> (WebSeatRecord, String?) {
+    public func addSeatForCustomSite(
+        _ custom: WebSeatCustomSite, channelIds: [String], dutySelf: Bool = true
+    ) async -> (WebSeatRecord, String?) {
+        let platformAgentId = custom.platformAgentId
+        if var existing = seats.first(where: {
+            $0.platformAgentId == platformAgentId
+        }) {
+            existing.channelIds = Array(Set(existing.channelIds + channelIds))
+            existing.accountLabel = custom.accountLabel
+            existing.dutyRole = custom.dutyRole
+            existing.providerId = custom.providerId
+            existing.pendingDutySelf = dutySelf
+            try? store.saveSeat(existing)
+            reloadSeats()
+            let error = await provision(existing)
+            refreshStatus(existing)
+            if running && error == nil { startLoop(existing) }
+            return (existing, error)
+        }
         let suffix = String(UUID().uuidString.prefix(4)).lowercased()
-        let agentSuffix = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8))
         var record = WebSeatRecord(
-            seatId: "\(WebSeatDriverKind.generic)-\(suffix)",
+            seatId: "\(platformAgentId)-\(suffix)",
             customSite: custom,
-            platformAgentId: "web-custom-\(agentSuffix)",
+            platformAgentId: platformAgentId,
             dataStoreId: UUID().uuidString)
         record.channelIds = channelIds
+        record.pendingDutySelf = dutySelf
         try? store.saveSeat(record)
         reloadSeats()
         let error = await provision(record)
@@ -228,17 +269,25 @@ public final class WebSeatEngine: ObservableObject {
     /// custom entry (marked 「自定义」, stored separately), then
     /// create its seat. The seat is born observe-only; it starts
     /// answering only after the live verification round.
-    public func addCustomSite(name: String, homeText: String, loginText: String, channelIds: [String]) async -> (WebSeatRecord?, String?) {
-        let id = "custom-" + String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8))
-        let (site, error) = WebSeatCustomSite.validated(id: id, name: name, homeText: homeText, loginText: loginText)
-        guard let site else { return (nil, error) }
+    public func addCustomSite(
+        name: String, homeText: String, loginText: String,
+        channelIds: [String], accountLabel: String = "",
+        dutyRole: String = "review", dutySelf: Bool = true
+    ) async -> (WebSeatRecord?, String?) {
+        let provisional = WebSeatCustomSite.validated(
+            id: "pending", name: name, homeText: homeText,
+            loginText: loginText, accountLabel: accountLabel,
+            dutyRole: dutyRole)
+        guard var site = provisional.site else { return (nil, provisional.error) }
+        site.id = "site-\(site.platformAgentId)"
         do {
             try store.saveCustomSite(site)
         } catch {
             return (nil, "保存自定义站点失败。")
         }
         reloadSeats()
-        let (record, seatError) = await addSeatForCustomSite(site, channelIds: channelIds)
+        let (record, seatError) = await addSeatForCustomSite(
+            site, channelIds: channelIds, dutySelf: dutySelf)
         return (record, seatError)
     }
 
@@ -271,6 +320,7 @@ public final class WebSeatEngine: ObservableObject {
             failure = "\(error)"
         }
         var updated = seat
+        if await session(for: seat).probeLogin() { updated.verifiedLogin = true }
         if marks.sendConfirmed { updated.verifiedSend = true }
         if marks.replyExtracted { updated.verifiedExtract = true }
         if marks.completionObserved { updated.verifiedCompletion = true }
@@ -306,6 +356,20 @@ public final class WebSeatEngine: ObservableObject {
     public func provision(_ seat: WebSeatRecord) async -> String? {
         guard let appClient else {
             return "未连接平台：先在设置里连好平台，再添加席位。"
+        }
+        if let custom = store.customSite(id: seat.customSiteId) {
+            let transport = ChannelTransport(client: appClient)
+            do {
+                try await transport.webSeatSiteUpsert(
+                    name: custom.name,
+                    entryUrl: custom.homeURL.absoluteString,
+                    loginUrl: custom.loginURL.absoluteString,
+                    accountLabel: custom.accountLabel,
+                    dutyRole: custom.dutyRole,
+                    channelIds: seat.channelIds)
+            } catch {
+                return "\(error)"
+            }
         }
         let issuer = PlatformTokenIssuer(callTool: { name, args in
             try await appClient.callTool(name: name, arguments: args)
@@ -471,6 +535,16 @@ public final class WebSeatEngine: ObservableObject {
         try? await transport.seatRegister(
             instance: seat.seatId, alias: "iPhone", platform: "ios",
             state: "online", healthy: loggedIn, accepting: accepting)
+        if seat.pendingDutySelf, let appClient {
+            let ownerTransport = ChannelTransport(client: appClient)
+            if (try? await ownerTransport.seatSetActiveInstance(
+                agentId: seat.platformAgentId, instanceId: seat.seatId)) != nil {
+                var updated = seat
+                updated.pendingDutySelf = false
+                try? store.saveSeat(updated)
+                reloadSeats()
+            }
+        }
         while !Task.isCancelled && running {
             await discoverChannels(seat, runtime: runtime, transport: transport, watched: &watched)
             for channelId in watched {
@@ -534,6 +608,16 @@ public final class WebSeatEngine: ObservableObject {
             runtime.msgRoot[message.id] = root
         }
         guard hit else { return true }
+        // Duty gate first: standby instances must not touch composer.
+        guard let active = try? await transport.seatActiveInstance() else {
+            return false
+        }
+        activeInstances[seat.seatId] = active
+        let unified = seat.customSiteId != nil
+        if (unified || active.instanceId != nil)
+            && active.instanceId != seat.seatId {
+            return true
+        }
         let effectiveRoot = root ?? (message.replyTo ?? message.id)
         let stripped = WebSeatGate.stripMentions(message.text, handles: site.mentionHandles)
         let question = stripped.isEmpty ? message.text : stripped
@@ -591,7 +675,8 @@ public final class WebSeatEngine: ObservableObject {
             }
         }
         switch claim.state {
-        case "completed", "unknown", "exhausted":
+        case "completed", "unknown", "exhausted", "standby",
+             "duty_offline", "instance_required", "instance_not_registered":
             return true
         case "claimed":
             break

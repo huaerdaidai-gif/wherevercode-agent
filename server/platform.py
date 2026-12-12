@@ -145,6 +145,7 @@ import session_live
 import seat_pool
 import seat_governance_wiring
 import supervision_stream
+import web_seat_sites
 from oauth import MCP_RESOURCE, OAUTH_ISSUER, V5OAuth
 import public_mcp
 from public_mcp import PublicMCP
@@ -776,6 +777,22 @@ CREATE TABLE IF NOT EXISTS seat_active_instance (
   instance_id TEXT NOT NULL,
   updated_by TEXT NOT NULL,
   updated_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS web_seat_sites (
+  seat_id TEXT PRIMARY KEY,
+  site_key TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL, display_name TEXT NOT NULL,
+  entry_url TEXT NOT NULL, login_url TEXT NOT NULL, origin TEXT NOT NULL,
+  provider_id TEXT NOT NULL, driver_id TEXT NOT NULL,
+  driver_verified INTEGER NOT NULL DEFAULT 0,
+  account_label TEXT NOT NULL DEFAULT '',
+  duty_role TEXT NOT NULL DEFAULT 'review',
+  created_by TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS web_seat_aliases (
+  old_id TEXT PRIMARY KEY, target_id TEXT NOT NULL,
+  created_by TEXT NOT NULL, created_at REAL NOT NULL,
+  reason TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS idx_web_seat_aliases_target
+  ON web_seat_aliases(target_id);
 CREATE TABLE IF NOT EXISTS seat_session_presence (
   agent_id TEXT PRIMARY KEY,
   last_action_at REAL NOT NULL,
@@ -1624,6 +1641,18 @@ class Store:
         if not isinstance(agent_id, str) or not agent_id:
             return agent_id
         stamp = _now() if now is None else float(now)
+        # A merged web-seat identity is permanent: its old token/bridge
+        # keeps working, but every structured reference canonicalizes to
+        # the one stable seat.  This deliberately wins over the retained
+        # old agents row (kept for history/audit).
+        try:
+            merged = self._conn.execute(
+                "SELECT target_id FROM web_seat_aliases WHERE old_id=?",
+                (agent_id,)).fetchone()
+        except sqlite3.OperationalError:
+            merged = None
+        if merged is not None:
+            return merged["target_id"]
         direct = self._conn.execute(
             "SELECT 1 FROM agents WHERE id=?", (agent_id,)).fetchone()
         if direct is not None:
@@ -2417,6 +2446,24 @@ class Store:
                 "expires_at": record.get("expires_at"),
                 "hint": record.get("token_hint", "")}
 
+    def _canonical_agent_dict(self, row):
+        """Map a merged old identity's credential to the stable seat."""
+        agent = dict(row)
+        canonical = self.resolve_seat_id(agent["id"])
+        if canonical != agent["id"]:
+            target = self._conn.execute(
+                "SELECT id, name, scopes, roles, enabled, tool_profile"
+                " FROM agents WHERE id=?", (canonical,)).fetchone()
+            if not target or not target["enabled"]:
+                raise V5Error("令牌无效或已失效", 401, "invalid_token")
+            authenticated_as = agent["id"]
+            agent = dict(target)
+            agent["authenticated_agent_id"] = authenticated_as
+            agent["alias_from"] = authenticated_as
+        agent["scopes"] = agent["scopes"].split(",") if agent["scopes"] else []
+        agent["roles"] = agent["roles"].split(",") if agent["roles"] else []
+        return agent
+
     def authenticate(self, token, audience=None, device_fingerprint=None):
         """Verify a legacy V5 token or an OAuth access token for its audience."""
         return self.authenticate_credential(
@@ -2450,9 +2497,7 @@ class Store:
                     if not source or source["revoked_at"] is not None:
                         raise V5Error("令牌无效或已失效", 401, "invalid_token")
                     self._check_token_security(source, device_fingerprint)
-                agent = dict(row)
-                agent["scopes"] = agent["scopes"].split(",") if agent["scopes"] else []
-                agent["roles"] = agent["roles"].split(",") if agent["roles"] else []
+                agent = self._canonical_agent_dict(row)
                 self._conn.execute("UPDATE agents SET last_seen=? WHERE id=?",
                                    (_now(), agent["id"]))
                 self._conn.commit()
@@ -2471,11 +2516,10 @@ class Store:
                     "SELECT id, name, scopes, roles, enabled, tool_profile"
                     " FROM agents WHERE id=?",
                     (managed["agent_id"],)).fetchone()
-                if not row or not row["enabled"]:
+                if not row or (not row["enabled"] and
+                               self.resolve_seat_id(row["id"]) == row["id"]):
                     raise V5Error("令牌无效或已失效", 401, "invalid_token")
-                agent = dict(row)
-                agent["scopes"] = agent["scopes"].split(",") if agent["scopes"] else []
-                agent["roles"] = agent["roles"].split(",") if agent["roles"] else []
+                agent = self._canonical_agent_dict(row)
                 now = _now()
                 self._conn.execute("UPDATE agent_tokens SET last_used_at=? WHERE token_id=?",
                                    (now, managed["token_id"]))
@@ -2493,11 +2537,9 @@ class Store:
             " FROM agents").fetchall()
         for r in row:
             if hmac.compare_digest(r["token_hash"], digest):
-                if not r["enabled"]:
+                if not r["enabled"] and self.resolve_seat_id(r["id"]) == r["id"]:
                     raise V5Error("令牌无效或已失效", 401, "invalid_token")
-                agent = dict(r)
-                agent["scopes"] = agent["scopes"].split(",") if agent["scopes"] else []
-                agent["roles"] = agent["roles"].split(",") if agent["roles"] else []
+                agent = self._canonical_agent_dict(r)
                 with self._lock:
                     self._conn.execute(
                         "UPDATE agents SET last_seen=? WHERE id=?", (_now(), agent["id"]))
@@ -6552,10 +6594,15 @@ class Store:
                 self._seat_instance_row_dict(r, r["instance_id"] in answering)
             )
         presence = self._presence_map([agent_id]).get(agent_id)
+        active = self.get_active_instance(agent_id)
+        for item in active_instances:
+            item["is_active"] = item["instance_id"] == active["instance_id"]
+            item["duty"] = "active" if item["is_active"] else "standby"
         projected = {
             "agent_id": agent_id,
             "instances": active_instances,
             "presence": presence,
+            "active_instance": active,
         }
         projected["client_projection"] = (
             seat_governance_wiring.project_dual_client_view(projected)
@@ -6662,9 +6709,19 @@ class Store:
         The instance must already exist in seat_instances. This does not
         register, heartbeat, or change that row. Unset stays "no row".
         """
-        seat_id = _text(seat_id, "agent_id", 120)
-        instance_id = _text(instance_id, "instance_id", 120)
+        seat_id = self.resolve_seat_id(_text(seat_id, "agent_id", 120))
         updated_by = _text(updated_by, "updated_by", 120)
+        if instance_id is None or instance_id == "":
+            with self._lock:
+                self._conn.execute(
+                    "DELETE FROM seat_active_instance WHERE agent_id=?",
+                    (seat_id,))
+                self._web_seat_audit_locked(
+                    updated_by, "seat_set_active_instance",
+                    f"{seat_id} -> standby")
+                self._conn.commit()
+            return self.get_active_instance(seat_id)
+        instance_id = _text(instance_id, "instance_id", 120)
         agent = self.get_agent(seat_id)
         if agent is None or not agent.get("enabled"):
             raise V5Error("席位不存在", 404, "agent_not_found")
@@ -6684,6 +6741,9 @@ class Store:
                 " updated_by=excluded.updated_by,"
                 " updated_at=excluded.updated_at",
                 (seat_id, instance_id, updated_by, now))
+            self._web_seat_audit_locked(
+                updated_by, "seat_set_active_instance",
+                f"{seat_id} -> {instance_id}")
             self._conn.commit()
         return self.get_active_instance(seat_id)
 
@@ -6702,6 +6762,284 @@ class Store:
         return {"agent_id": row["agent_id"], "instance_id": row["instance_id"],
                 "updated_by": row["updated_by"], "updated_at": row["updated_at"],
                 "standby": False, "semantics": "active_instance"}
+
+
+    # ---- unified custom web seats -------------------------------------
+    def _web_seat_audit_locked(self, actor_id, tool_name, summary):
+        actor = self.get_agent(actor_id) or {}
+        self._conn.execute(
+            "INSERT INTO seat_tool_events"
+            " (at, agent_id, agent_name, tool_name, summary)"
+            " VALUES (?,?,?,?,?)",
+            (_now(), actor_id, actor.get("name") or actor_id,
+             tool_name, summary[:500]))
+
+    @staticmethod
+    def _web_seat_site_dict(row):
+        if row is None:
+            return None
+        item = dict(row)
+        item["driver_verified"] = bool(item["driver_verified"])
+        item["readiness"] = "ready" if item["driver_verified"] else "observe_only"
+        item["required_gates"] = ["login", "send", "extract", "completion"]
+        return item
+
+    def web_seat_site(self, seat_id):
+        seat_id = self.resolve_seat_id(seat_id)
+        row = self._conn.execute(
+            "SELECT * FROM web_seat_sites WHERE seat_id=?",
+            (seat_id,)).fetchone()
+        return self._web_seat_site_dict(row)
+
+    def list_web_seat_sites(self):
+        rows = self._conn.execute(
+            "SELECT * FROM web_seat_sites ORDER BY provider_id, seat_id"
+        ).fetchall()
+        return [self._web_seat_site_dict(row) for row in rows]
+
+    def upsert_web_seat_site(self, owner_id, payload, adopt_existing=False,
+                             channel_ids=None):
+        """Create/join the one stable seat for a provider account.
+
+        The definition syncs across devices; login state never does.
+        Repeating the same origin+account label returns the same seat.
+        An existing agent with the derived id is adopted only when the
+        owner explicitly says so (Gemini's gemini-web / Claude's
+        claude-web), preventing a custom URL from hijacking an identity.
+        """
+        try:
+            site = web_seat_sites.normalize_site(payload)
+        except web_seat_sites.WebSeatSiteError as exc:
+            raise V5Error(str(exc), 400, "invalid_web_seat_site") from exc
+        if channel_ids is None:
+            channel_ids = []
+        if (not isinstance(channel_ids, list) or len(channel_ids) > 20
+                or any(not isinstance(c, str) or not c.strip()
+                       for c in channel_ids)):
+            raise V5Error("channel_ids 无效", 400, "invalid_argument")
+        now = _now()
+        created_agent = False
+        created_site = False
+        with self._lock:
+            by_key = self._conn.execute(
+                "SELECT * FROM web_seat_sites WHERE site_key=?",
+                (site["site_key"],)).fetchone()
+            if by_key is not None and by_key["seat_id"] != site["seat_id"]:
+                raise V5Error("该站点账号已绑定另一个席位", 409,
+                              "web_seat_site_conflict")
+            existing_site = self._conn.execute(
+                "SELECT * FROM web_seat_sites WHERE seat_id=?",
+                (site["seat_id"],)).fetchone()
+            if existing_site is not None and \
+                    existing_site["site_key"] != site["site_key"]:
+                raise V5Error("稳定席位 ID 已绑定其他站点账号", 409,
+                              "web_seat_site_conflict")
+            agent = self._conn.execute(
+                "SELECT * FROM agents WHERE id=?", (site["seat_id"],)).fetchone()
+            if agent is not None and existing_site is None and not adopt_existing:
+                raise V5Error(
+                    "席位已存在；确认这是同一账号后用 adopt_existing 收养",
+                    409, "web_seat_adopt_required")
+            if agent is not None:
+                scopes = set((agent["scopes"] or "").split(",")) - {""}
+                if scopes - {"agent"}:
+                    raise V5Error(
+                        "不能把带 owner/coordinator 权限的席位收敛为网页席位",
+                        409, "web_seat_privileged_seat")
+                if agent["deleted_at"] is not None:
+                    raise V5Error("席位已删除", 409, "web_seat_deleted")
+            try:
+                if agent is None:
+                    self._conn.execute(
+                        "INSERT INTO agents"
+                        " (id,name,token_hash,scopes,roles,enabled,created_at,tool_profile)"
+                        " VALUES (?,?,?,'agent',?,1,?,?)",
+                        (site["seat_id"], site["display_name"],
+                         _hash_token(secrets.token_urlsafe(32)),
+                         site["roles"], now, site["tool_profile"]))
+                    created_agent = True
+                else:
+                    # Duty is part of the synced definition.  Updating it
+                    # is an owner action and is audited below.
+                    self._conn.execute(
+                        "UPDATE agents SET name=?, roles=?, tool_profile=?,"
+                        " enabled=1 WHERE id=?",
+                        (site["display_name"], site["roles"],
+                         site["tool_profile"], site["seat_id"]))
+                if existing_site is None:
+                    self._conn.execute(
+                        "INSERT INTO web_seat_sites"
+                        " (seat_id,site_key,name,display_name,entry_url,login_url,"
+                        " origin,provider_id,driver_id,driver_verified,"
+                        " account_label,duty_role,created_by,created_at,updated_at)"
+                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (site["seat_id"], site["site_key"], site["name"],
+                         site["display_name"], site["entry_url"],
+                         site["login_url"], site["origin"],
+                         site["provider_id"], site["driver_id"],
+                         1 if site["driver_verified"] else 0,
+                         site["account_label"], site["duty_role"],
+                         owner_id, now, now))
+                    created_site = True
+                else:
+                    self._conn.execute(
+                        "UPDATE web_seat_sites SET name=?,display_name=?,"
+                        " entry_url=?,login_url=?,duty_role=?,updated_at=?"
+                        " WHERE seat_id=?",
+                        (site["name"], site["display_name"],
+                         site["entry_url"], site["login_url"],
+                         site["duty_role"], now, site["seat_id"]))
+                self._web_seat_audit_locked(
+                    owner_id, "web_seat_site_upsert",
+                    f"{site['seat_id']} {site['provider_id']} {site['duty_role']}")
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        joined, errors = [], []
+        for channel_id in channel_ids:
+            try:
+                self.add_channel_member(channel_id.strip(), site["seat_id"])
+                joined.append(channel_id.strip())
+            except V5Error as exc:
+                errors.append({"channel_id": channel_id.strip(),
+                               "error": exc.message})
+        result = self.web_seat_site(site["seat_id"])
+        result.update({"created_agent": created_agent,
+                       "created_site": created_site,
+                       "joined_channel_ids": joined,
+                       "channel_errors": errors})
+        return result
+
+    def merge_web_seat_alias(self, owner_id, old_id, target_id, reason=""):
+        """Merge an old web/bridge identity into the stable seat.
+
+        History rows keep the old id; structured references and old
+        tokens canonicalize through web_seat_aliases.  Queued work and
+        channel memberships move, instances move, and the old agent is
+        disabled so it no longer appears as a second live seat.
+        Privileged identities are never merged (chatgpt coordinator
+        stays separate from a future gpt-web worker seat).
+        """
+        old_id = _text(old_id, "old_id", 120)
+        target_id = _text(target_id, "target_id", 120)
+        reason = _text(reason, "reason", 500, required=False) or ""
+        if old_id == target_id:
+            raise V5Error("新旧席位 ID 必须不同", 400, "invalid_argument")
+        if self.resolve_seat_id(old_id) != old_id:
+            raise V5Error("旧身份已经是别名", 409, "web_seat_alias_exists")
+        target_id = self.resolve_seat_id(target_id)
+        now = _now()
+        with self._lock:
+            old = self._conn.execute(
+                "SELECT * FROM agents WHERE id=?", (old_id,)).fetchone()
+            target = self._conn.execute(
+                "SELECT * FROM agents WHERE id=? AND deleted_at IS NULL",
+                (target_id,)).fetchone()
+            if old is None or target is None:
+                raise V5Error("席位不存在", 404, "agent_not_found")
+            for row in (old, target):
+                scopes = set((row["scopes"] or "").split(",")) - {""}
+                if scopes - {"agent"}:
+                    raise V5Error(
+                        "带 owner/coordinator 权限的身份不能合并为网页席位",
+                        409, "web_seat_privileged_seat")
+            if self.web_seat_site(target_id) is None:
+                raise V5Error("目标席位尚无统一站点定义", 409,
+                              "web_seat_site_required")
+            active = self._conn.execute(
+                "SELECT task_id,state FROM tasks WHERE state NOT IN"
+                " ('queued','blocked','done','cancelled') AND"
+                " (assignee_id=? OR reviewer_id=? OR claimed_by_id=?)"
+                " ORDER BY created_at LIMIT 1",
+                (old_id, old_id, old_id)).fetchone()
+            if active is not None:
+                raise V5Error(
+                    f"旧身份仍有进行中任务 {active['task_id']}，先收尾再合并",
+                    409, "seat_has_active_tasks")
+            try:
+                self._conn.execute(
+                    "INSERT INTO web_seat_aliases"
+                    " (old_id,target_id,created_by,created_at,reason)"
+                    " VALUES (?,?,?,?,?)",
+                    (old_id, target_id, owner_id, now, reason))
+                # Queued work follows the account; terminal history does not.
+                for column in ("assignee_id", "reviewer_id", "reserved_for_id"):
+                    self._conn.execute(
+                        f"UPDATE tasks SET {column}=? WHERE {column}=?"
+                        " AND state IN ('queued','blocked')",
+                        (target_id, old_id))
+                memberships = self._conn.execute(
+                    "SELECT channel_id FROM channel_members WHERE agent_id=?",
+                    (old_id,)).fetchall()
+                for row in memberships:
+                    self._conn.execute(
+                        "INSERT INTO channel_members"
+                        " (channel_id,agent_id,agent_name,joined_at)"
+                        " VALUES (?,?,?,?)"
+                        " ON CONFLICT(channel_id,agent_id) DO UPDATE SET"
+                        " agent_name=excluded.agent_name",
+                        (row["channel_id"], target_id, target["name"], now))
+                self._conn.execute(
+                    "DELETE FROM channel_members WHERE agent_id=?", (old_id,))
+                instances = self._conn.execute(
+                    "SELECT * FROM seat_instances WHERE agent_id=?",
+                    (old_id,)).fetchall()
+                moved_instances = []
+                for row in instances:
+                    instance_id = row["instance_id"]
+                    clash = self._conn.execute(
+                        "SELECT 1 FROM seat_instances"
+                        " WHERE agent_id=? AND instance_id=?",
+                        (target_id, instance_id)).fetchone()
+                    if clash:
+                        instance_id = f"{old_id}:{instance_id}"[:120]
+                    self._conn.execute(
+                        "INSERT INTO seat_instances"
+                        " (agent_id,instance_id,alias,platform,state,healthy,"
+                        " accepting,last_seen,created_at,updated_at)"
+                        " VALUES (?,?,?,?,?,?,?,?,?,?)"
+                        " ON CONFLICT(agent_id,instance_id) DO UPDATE SET"
+                        " alias=excluded.alias,platform=excluded.platform,"
+                        " state=excluded.state,healthy=excluded.healthy,"
+                        " accepting=excluded.accepting,"
+                        " last_seen=excluded.last_seen,updated_at=excluded.updated_at",
+                        (target_id, instance_id, row["alias"], row["platform"],
+                         row["state"], row["healthy"], row["accepting"],
+                         row["last_seen"], row["created_at"], now))
+                    moved_instances.append(instance_id)
+                self._conn.execute(
+                    "DELETE FROM seat_instances WHERE agent_id=?", (old_id,))
+                old_active = self._conn.execute(
+                    "SELECT instance_id FROM seat_active_instance"
+                    " WHERE agent_id=?", (old_id,)).fetchone()
+                target_active = self._conn.execute(
+                    "SELECT instance_id FROM seat_active_instance"
+                    " WHERE agent_id=?", (target_id,)).fetchone()
+                if old_active is not None and target_active is None:
+                    moved = old_active["instance_id"]
+                    if moved not in moved_instances and moved_instances:
+                        moved = moved_instances[0]
+                    self._conn.execute(
+                        "INSERT INTO seat_active_instance"
+                        " (agent_id,instance_id,updated_by,updated_at)"
+                        " VALUES (?,?,?,?)",
+                        (target_id, moved, owner_id, now))
+                self._conn.execute(
+                    "DELETE FROM seat_active_instance WHERE agent_id=?",
+                    (old_id,))
+                self._conn.execute(
+                    "UPDATE agents SET enabled=0 WHERE id=?", (old_id,))
+                self._web_seat_audit_locked(
+                    owner_id, "web_seat_alias_merge",
+                    f"{old_id} -> {target_id} {reason}".strip())
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return {"ok": True, "old_id": old_id, "target_id": target_id,
+                "moved_instances": moved_instances,
+                "history_preserved": True}
 
     def note_session_presence(self, agent_id, tool_name):
         """Refresh one seat's session presence. Never raises.
@@ -7364,6 +7702,7 @@ class Store:
 
     def claim_message(self, agent_id, channel_id, message_id, instance=None,
                       origin=False, probe_only=False):
+        agent_id = self.resolve_seat_id(agent_id)
         self._sweep_claim_notices()
         ch = self._conn.execute(
             "SELECT id FROM channels WHERE id=?", (channel_id,)).fetchone()
@@ -7377,6 +7716,46 @@ class Store:
         now = _now()
         with self._lock:
             row = self._claim_row(channel_id, message_id, agent_id)
+            live_holder = bool(
+                row is not None and instance
+                and row["holder_instance"] == instance
+                and row["state"] in ("claimed", "submitted")
+                and row["expires_at"] and row["expires_at"] > now)
+            if not live_holder:
+                active = self.get_active_instance(agent_id)
+                unified = self.web_seat_site(agent_id) is not None
+                if unified or active["instance_id"] is not None:
+                    if active["instance_id"] is None:
+                        return {"state": "standby",
+                                "semantics": "all_instances_standby",
+                                "active_instance_id": None,
+                                "attempts": row["attempts"] if row else 0}
+                    if not instance:
+                        return {"state": "instance_required",
+                                "active_instance_id": active["instance_id"],
+                                "attempts": row["attempts"] if row else 0}
+                    if instance != active["instance_id"]:
+                        return {"state": "standby",
+                                "semantics": "active_instance",
+                                "active_instance_id": active["instance_id"],
+                                "attempts": row["attempts"] if row else 0}
+                    duty = self._conn.execute(
+                        "SELECT * FROM seat_instances"
+                        " WHERE agent_id=? AND instance_id=?",
+                        (agent_id, instance)).fetchone()
+                    if duty is None:
+                        return {"state": "instance_not_registered",
+                                "active_instance_id": active["instance_id"],
+                                "attempts": row["attempts"] if row else 0}
+                    if (duty["state"] == "offline" or not duty["healthy"]
+                            or not duty["accepting"]
+                            or now - duty["last_seen"] > PRESENCE_ONLINE_SECONDS):
+                        # No silent failover: owner must choose another
+                        # duty instance or bring this one back.
+                        return {"state": "duty_offline",
+                                "semantics": "no_automatic_failover",
+                                "active_instance_id": active["instance_id"],
+                                "attempts": row["attempts"] if row else 0}
             if row is None:
                 self._conn.execute(
                     "INSERT INTO message_claims (channel_id, message_id, seat_id,"
@@ -12845,6 +13224,10 @@ AGENT_TOOL_DEFS = [
          "channel_id": _string("频道编号", 120),
          "webhook_id": _string("Webhook 编号", 120)},
         ["channel_id", "webhook_id"])},
+    {"name": "web_seat_site_get",
+     "description": "读取本席位的统一自定义站点定义（跨设备同步；不含登录态/密码）。"
+                    "未收敛到统一模型的席位返回 site=null。",
+     "inputSchema": _schema({}, [])},
     {"name": "seat_get_active_instance",
      "description": "读取席位的当值实例，供桥轮询。不传 agent_id 读自己；"
                     "只有项目负责人可以读其他席位。"
@@ -13567,6 +13950,33 @@ OWNER_TOOL_DEFS = [
      "description": "（项目负责人专用）查看某个 Agent 当前有效的 coordinator 授权。",
      "inputSchema": _schema({
          "agent_id": _string("要查看的 Agent id", 120)}, ["agent_id"])},
+    {"name": "web_seat_site_upsert",
+     "description": "（仅项目负责人）创建或加入统一自定义网页席位：一个平台账号一个稳定席位，"
+                    "多设备只是实例。已知站点自动识别驱动，未知站点通用驱动 observe_only。"
+                    "账号备注只作区分、绝不填密码；职责 review/dev/chat。"
+                    "已有同名席位须 adopt_existing=true 才收养，防冒充。",
+     "inputSchema": _schema({
+         "name": _string("站点名称（可选，已知站点自动填）", 80),
+         "entry_url": _string("入口网址", 2048),
+         "login_url": _string("登录网址（可选）", 2048),
+         "account_label": _string("账号备注（可选，多账号区分；勿填密码）", 60),
+         "duty_role": _string("职责 review/dev/chat（默认 review）", 20),
+         "adopt_existing": _boolean("确认收养已有稳定席位（可选）"),
+         "channel_ids": {"type": "array", "items": {"type": "string"},
+                         "description": "顺带加入的频道 id（可选）"}},
+        ["entry_url"])},
+    {"name": "web_seat_site_list",
+     "description": "（仅项目负责人）列出全部统一自定义站点定义，供其他设备加入已有席位。",
+     "inputSchema": _schema({}, [])},
+    {"name": "web_seat_alias_merge",
+     "description": "（仅项目负责人）把旧 web-custom/桥身份合并到稳定网页席位："
+                    "历史保留，旧令牌与结构化引用 canonicalize 到目标，"
+                    "排队任务/频道成员/实例迁移。特权身份拒绝合并。",
+     "inputSchema": _schema({
+         "old_id": _string("旧席位 id", 120),
+         "target_id": _string("稳定席位 id", 120),
+         "reason": _string("合并理由（可选，审计）", 500)},
+        ["old_id", "target_id"])},
     {"name": "seat_set_active_instance",
      "description": "（仅项目负责人）把一个席位的当值实例设为指定 instance_id。"
                     "一个席位至多一个当值实例，再次调用就是改当值。"
@@ -13574,11 +13984,12 @@ OWNER_TOOL_DEFS = [
                     "且与登记时的 instance 相同。本工具不登记、不心跳、"
                     "不改 seat_instances 那一行。"
                     "没设过当值时没有记录：全部实例待命，不默认抢答。"
+                    "instance_id 传空字符串取消当值、回到全部待命。"
                     "coordinator 与普通 agent 不能调用。",
      "inputSchema": _schema({
          "agent_id": _string("席位 Agent id", 120),
-         "instance_id": _string("当值实例 id（与 seat_register 的 instance 一致）", 120)},
-        ["agent_id", "instance_id"])},
+         "instance_id": _string("当值实例 id（空字符串=取消当值）", 120)},
+        ["agent_id"])},
 ]
 
 
@@ -13989,13 +14400,24 @@ _WORKER_SEAT_TOOLS = (
 _DEFAULT_WORKER_TOOL_NAMES = (
     _WORKER_CORE_TOOLS + _WORKER_GITHUB_READ_TOOLS
     + _WORKER_GITHUB_WRITE_TOOLS + _WORKER_SEAT_TOOLS
+    + ("web_seat_site_get",)
 )
 _WORKER_PROFILES = {
     "worker_core": frozenset(_WORKER_CORE_TOOLS),
-    "worker_review": frozenset(_WORKER_CORE_TOOLS + _WORKER_GITHUB_READ_TOOLS),
+    # Web seats bind the connector and the embedded/bridge instance to
+    # the same identity, so review/dev profiles must include the seat
+    # runtime (register/heartbeat/claim/active-instance) or the duty
+    # gate could never be exercised by the seat itself.
+    "worker_review": frozenset(
+        _WORKER_CORE_TOOLS + _WORKER_GITHUB_READ_TOOLS + _WORKER_SEAT_TOOLS
+        + ("web_seat_site_get",)),
     "worker_code": frozenset(
         _WORKER_CORE_TOOLS + _WORKER_GITHUB_READ_TOOLS
-        + _WORKER_GITHUB_WRITE_TOOLS),
+        + _WORKER_GITHUB_WRITE_TOOLS + _WORKER_SEAT_TOOLS
+        + ("web_seat_site_get",)),
+    "worker_chat": frozenset((
+        "agent_channel_list", "agent_channel_post", "agent_channel_messages",
+        "web_seat_site_get") + _WORKER_SEAT_TOOLS),
     "worker_full": frozenset(_DEFAULT_WORKER_TOOL_NAMES),
 }
 
@@ -14709,6 +15131,24 @@ class MCPService:
                 raise V5Error("只能查看自己或同频道成员的实例明细",
                               403, "instances_forbidden")
             return s.seat_instances(target)
+        if name == "web_seat_site_get":
+            return {"site": s.web_seat_site(agent_id)}
+        if name == "web_seat_site_upsert":
+            if "owner" not in agent["scopes"]:
+                raise V5Error("未知工具")
+            return s.upsert_web_seat_site(
+                agent_id, a, adopt_existing=bool(a.get("adopt_existing")),
+                channel_ids=a.get("channel_ids") or [])
+        if name == "web_seat_site_list":
+            if "owner" not in agent["scopes"]:
+                raise V5Error("未知工具")
+            return {"sites": s.list_web_seat_sites()}
+        if name == "web_seat_alias_merge":
+            if "owner" not in agent["scopes"]:
+                raise V5Error("未知工具")
+            return s.merge_web_seat_alias(
+                agent_id, a.get("old_id"), a.get("target_id"),
+                a.get("reason") or "")
         if name == "seat_get_active_instance":
             target = a.get("agent_id") or agent_id
             if not isinstance(target, str) or not target.strip():

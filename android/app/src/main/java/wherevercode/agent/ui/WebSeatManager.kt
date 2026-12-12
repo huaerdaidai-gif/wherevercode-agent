@@ -29,6 +29,7 @@ import wherevercode.agent.core.agent.PlatformChannelMcpTransport
 import wherevercode.agent.core.webseat.WebSeatCustomSite
 import wherevercode.agent.core.webseat.WebSeatEngine
 import wherevercode.agent.core.webseat.WebSeatRecord
+import wherevercode.agent.core.webseat.WebSeatPresets
 import wherevercode.agent.core.webseat.WebSeatSite
 import wherevercode.agent.core.webseat.WebSeatStatus
 import wherevercode.agent.core.webseat.WebSeatStore
@@ -134,29 +135,37 @@ class WebSeatManager(
             ).apply { setPadding(0, dp(6), 0, 0) },
         )
         root.addView(sectionTitle("添加席位"))
-        for (site in WebSeatSite.ALL) {
-            val existing = seats.firstOrNull { it.driverId == site.driverId }
+        for (preset in WebSeatPresets.ALL) {
+            val existing = seats.firstOrNull { it.platformAgentId == preset.seatId }
+            val row = UiKit.horizontal(activity).apply {
+                setBackgroundResource(R.drawable.bg_card)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+            }
             if (existing != null) {
-                val row = UiKit.horizontal(activity).apply {
-                    setBackgroundResource(R.drawable.bg_card)
-                    setPadding(dp(14), dp(12), dp(14), dp(12))
-                }
                 row.addView(
-                    UiKit.text(activity, site.displayName, 15f, R.color.text_primary),
+                    UiKit.text(activity, "${preset.name}（网页版）", 15f, R.color.text_primary),
                     LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
                 )
                 row.addView(UiKit.text(activity, "已添加", 13f, R.color.text_secondary))
-                root.addView(row)
             } else {
-                val add = UiKit.text(
-                    activity, "＋ 添加 ${site.displayName}", 15f, R.color.accent, bold = true,
-                ).apply {
-                    setBackgroundResource(R.drawable.bg_card)
-                    setPadding(dp(14), dp(12), dp(14), dp(12))
-                    setOnClickListener { addSeat(site) }
-                }
-                root.addView(add)
+                row.addView(
+                    UiKit.text(
+                        activity, "＋ 添加 ${preset.name}（网页版）",
+                        15f, R.color.accent, bold = true,
+                    ).apply {
+                        setOnClickListener {
+                            showCustomSiteForm(preset.name, preset.entryUrl)
+                        }
+                    },
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+                )
+                row.addView(UiKit.text(
+                    activity,
+                    if (preset.connectorVerified) "预设" else "预设 · 未实测",
+                    13f, R.color.text_secondary,
+                ))
             }
+            root.addView(row)
         }
         for (custom in engine.customSites()) {
             val existing = seats.firstOrNull { it.customSiteId == custom.id }
@@ -217,6 +226,17 @@ class WebSeatManager(
             UiKit.text(activity, statusLabel(seat), 13f, R.color.text_secondary),
         )
         card.addView(header)
+        val dutyLabel = when (seat.dutyRole) {
+            "dev" -> "开发"
+            "chat" -> "聊天"
+            else -> "审查"
+        }
+        card.addView(UiKit.text(
+            activity,
+            listOf(seat.platformAgentId, seat.accountLabel, dutyLabel)
+                .filter { it.isNotBlank() }.joinToString(" · "),
+            12f, R.color.text_secondary,
+        ))
         val actions = UiKit.horizontal(activity).apply { setPadding(0, dp(8), 0, 0) }
         actions.addView(actionButton("打开 / 登录") { openBrowser(seat) })
         actions.addView(actionButton("重新检测") {
@@ -259,7 +279,8 @@ class WebSeatManager(
         toggleRow.addView(toggle)
         card.addView(toggleRow)
         if (seat.isGenericDriver) {
-            val gates = "发送 ${if (seat.verifiedSend) "✓" else "…"} · " +
+            val gates = "登录 ${if (seat.verifiedLogin) "✓" else "…"} · " +
+                "发送 ${if (seat.verifiedSend) "✓" else "…"} · " +
                 "抽取 ${if (seat.verifiedExtract) "✓" else "…"} · " +
                 "完成 ${if (seat.verifiedCompletion) "✓" else "…"}"
             card.addView(
@@ -312,7 +333,43 @@ class WebSeatManager(
                         else -> " · 离线"
                     },
                 )
-                card.addView(UiKit.text(activity, line.toString(), 12f, R.color.text_secondary))
+                if (inst.isActive) line.append(" · 当值")
+                val row = UiKit.horizontal(activity)
+                row.addView(
+                    UiKit.text(activity, line.toString(), 12f, R.color.text_secondary),
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+                )
+                if (!inst.isActive) {
+                    row.addView(actionButton("设为当值") {
+                        engine.setDuty(seat, inst.instanceId) { error ->
+                            activity.runOnUiThread {
+                                render()
+                                toast(error ?: "已设为当值")
+                            }
+                        }
+                    })
+                }
+                card.addView(row)
+            }
+            val active = engine.activeInstances[seat.seatId]
+            card.addView(UiKit.text(
+                activity,
+                if (active?.instanceId == null) {
+                    "当值：全部待命（统一席位不会自动应答）"
+                } else {
+                    "当值：${active.instanceId}；掉线不自动切换"
+                },
+                12f, R.color.text_secondary,
+            ))
+            if (active?.instanceId != null) {
+                card.addView(actionButton("取消当值（全部待命）") {
+                    engine.setDuty(seat, null) { error ->
+                        activity.runOnUiThread {
+                            render()
+                            toast(error ?: "已取消当值")
+                        }
+                    }
+                })
             }
         }
         return card
@@ -363,22 +420,59 @@ class WebSeatManager(
         }.start()
     }
 
-    /** 自助加站表单：站名 + 入口网址 + 登录网址（可空）。 */
-    private fun showCustomSiteForm() {
-        val nameInput = EditText(activity).apply { hint = "站点名称（如：我的助手站）" }
-        val homeInput = EditText(activity).apply { hint = "入口网址 https://example.com/chat" }
-        val loginInput = EditText(activity).apply { hint = "登录网址（可空，空着就用入口网址）" }
+    /** 统一自定义站点表单：预设只预填名称/网址。 */
+    private fun showCustomSiteForm(
+        presetName: String = "",
+        presetUrl: String = "",
+    ) {
+        val nameInput = EditText(activity).apply {
+            hint = "站点名称（如：Gemini）"
+            setText(presetName)
+        }
+        val homeInput = EditText(activity).apply {
+            hint = "入口网址 https://example.com/chat"
+            setText(presetUrl)
+        }
+        val loginInput = EditText(activity).apply {
+            hint = "登录网址（可空，空着就用入口网址）"
+        }
+        val accountInput = EditText(activity).apply {
+            hint = "账号备注（多账号区分，勿填密码）"
+        }
+        val dutyInput = EditText(activity).apply {
+            hint = "职责：审查 / 开发 / 聊天"
+            setText("审查")
+        }
+        val dutySelf = Switch(activity).apply {
+            text = "本机当值"
+            isChecked = true
+        }
         val form = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(8))
             addView(nameInput)
             addView(homeInput)
             addView(loginInput)
+            addView(accountInput)
+            addView(dutyInput)
+            addView(dutySelf)
+            addView(UiKit.text(
+                activity,
+                "同一平台账号只建一个稳定席位，其他设备加入为实例。" +
+                    "未实测站点先只观察，过登录/发送/抽取/完成判定门后才自动应答。" +
+                    "无连接器验证的站点只能聊天/审查回帖，不能真领单提交。",
+                12f, R.color.text_secondary,
+            ))
         }
         AlertDialog.Builder(activity)
             .setTitle("自定义站点")
             .setView(form)
             .setPositiveButton("添加") { _, _ ->
+                val dutyRole = when (dutyInput.text.toString().trim()) {
+                    "开发", "dev" -> "dev"
+                    "聊天", "chat" -> "chat"
+                    else -> "review"
+                }
                 toast("正在添加站点并签发令牌…")
                 Thread {
                     val (record, error) = engine.addCustomSite(
@@ -386,6 +480,9 @@ class WebSeatManager(
                         homeInput.text.toString(),
                         loginInput.text.toString(),
                         fetchChannelIds(),
+                        accountLabel = accountInput.text.toString(),
+                        dutyRole = dutyRole,
+                        dutySelf = dutySelf.isChecked,
                     )
                     activity.runOnUiThread {
                         render()

@@ -185,6 +185,14 @@ public struct ChannelTransport {
         public var accepting: Bool = false
         public var lastSeen: Double = 0
         public var answering: Bool = false
+        public var isActive: Bool = false
+    }
+
+    public struct SeatActiveInstanceInfo: Equatable, Sendable {
+        public var agentId: String = ""
+        public var instanceId: String? = nil
+        public var standby: Bool = true
+        public var semantics: String = "all_instances_standby"
     }
 
     public func seatRegister(instance: String, alias: String, platform: String,
@@ -218,8 +226,43 @@ public struct ChannelTransport {
                 healthy: (dict["healthy"] as? Bool) ?? false,
                 accepting: (dict["accepting"] as? Bool) ?? false,
                 lastSeen: (dict["last_seen"] as? NSNumber)?.doubleValue ?? 0,
-                answering: (dict["answering"] as? Bool) ?? false)
+                answering: (dict["answering"] as? Bool) ?? false,
+                isActive: (dict["is_active"] as? Bool) ?? false)
         }
+    }
+
+
+    public func seatActiveInstance(agentId: String? = nil) async throws -> SeatActiveInstanceInfo {
+        var args: [String: Any] = [:]
+        if let agentId, !agentId.isEmpty { args["agent_id"] = agentId }
+        let result = try await client.callTool(
+            name: "seat_get_active_instance", arguments: args)
+        let instance = result["instance_id"] as? String
+        return SeatActiveInstanceInfo(
+            agentId: result["agent_id"] as? String ?? agentId ?? "",
+            instanceId: (instance?.isEmpty == false) ? instance : nil,
+            standby: (result["standby"] as? Bool) ?? true,
+            semantics: result["semantics"] as? String
+                ?? "all_instances_standby")
+    }
+
+    /// Owner transport only; nil clears duty to all-standby.
+    public func seatSetActiveInstance(agentId: String, instanceId: String?) async throws {
+        _ = try await client.callTool(
+            name: "seat_set_active_instance",
+            arguments: ["agent_id": agentId, "instance_id": instanceId ?? ""])
+    }
+
+    public func webSeatSiteUpsert(
+        name: String, entryUrl: String, loginUrl: String,
+        accountLabel: String, dutyRole: String, channelIds: [String]
+    ) async throws {
+        _ = try await client.callTool(
+            name: "web_seat_site_upsert",
+            arguments: [
+                "name": name, "entry_url": entryUrl, "login_url": loginUrl,
+                "account_label": accountLabel, "duty_role": dutyRole,
+                "adopt_existing": true, "channel_ids": channelIds])
     }
 
     public func pollMessages(

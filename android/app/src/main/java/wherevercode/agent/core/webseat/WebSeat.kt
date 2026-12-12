@@ -83,6 +83,11 @@ data class WebSeatRecord(
     var verifiedSend: Boolean = false,
     var verifiedExtract: Boolean = false,
     var verifiedCompletion: Boolean = false,
+    var verifiedLogin: Boolean = false,
+    var accountLabel: String = "",
+    var dutyRole: String = "review",
+    var providerId: String = "custom",
+    var pendingDutySelf: Boolean = false,
 ) {
     val site: WebSeatSite? get() = WebSeatSite.site(driverId)
 
@@ -90,7 +95,8 @@ data class WebSeatRecord(
 
     /** 内置驱动按构造已验证；通用驱动须三项实测全过才算就绪。 */
     val verificationReady: Boolean
-        get() = !isGenericDriver || (verifiedSend && verifiedExtract && verifiedCompletion)
+        get() = !isGenericDriver ||
+            (verifiedLogin && verifiedSend && verifiedExtract && verifiedCompletion)
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("seatId", seatId)
@@ -104,6 +110,11 @@ data class WebSeatRecord(
         put("verifiedSend", verifiedSend)
         put("verifiedExtract", verifiedExtract)
         put("verifiedCompletion", verifiedCompletion)
+        put("verifiedLogin", verifiedLogin)
+        put("accountLabel", accountLabel)
+        put("dutyRole", dutyRole)
+        put("providerId", providerId)
+        put("pendingDutySelf", pendingDutySelf)
     }
 
     companion object {
@@ -127,6 +138,11 @@ data class WebSeatRecord(
                 verifiedSend = obj.optBoolean("verifiedSend", false),
                 verifiedExtract = obj.optBoolean("verifiedExtract", false),
                 verifiedCompletion = obj.optBoolean("verifiedCompletion", false),
+                verifiedLogin = obj.optBoolean("verifiedLogin", false),
+                accountLabel = obj.optString("accountLabel", ""),
+                dutyRole = obj.optString("dutyRole", "review").ifBlank { "review" },
+                providerId = obj.optString("providerId", "custom").ifBlank { "custom" },
+                pendingDutySelf = obj.optBoolean("pendingDutySelf", false),
             )
         }
     }
@@ -513,8 +529,16 @@ data class WebSeatCustomSite(
     val homeUrl: String,
     val loginUrl: String,
     val createdAtEpochSeconds: Long = 0,
+    val accountLabel: String = "",
+    val dutyRole: String = "review",
 ) {
-    val displayName: String get() = "$name（网页版）"
+    val displayName: String
+        get() = if (accountLabel.isBlank()) "$name（网页版）"
+        else "$name（网页版） · $accountLabel"
+    val preset: WebSeatPreset? get() = WebSeatPresets.identify(homeUrl)
+    val providerId: String get() = preset?.providerId ?: "custom"
+    val platformAgentId: String
+        get() = WebSeatPresets.stableSeatId(homeUrl, accountLabel)
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -522,6 +546,8 @@ data class WebSeatCustomSite(
         put("homeUrl", homeUrl)
         put("loginUrl", loginUrl)
         put("createdAtEpochSeconds", createdAtEpochSeconds)
+        put("accountLabel", accountLabel)
+        put("dutyRole", dutyRole)
     }
 
     companion object {
@@ -531,6 +557,8 @@ data class WebSeatCustomSite(
             homeUrl = obj.getString("homeUrl"),
             loginUrl = obj.optString("loginUrl").ifEmpty { obj.getString("homeUrl") },
             createdAtEpochSeconds = obj.optLong("createdAtEpochSeconds", 0),
+            accountLabel = obj.optString("accountLabel", ""),
+            dutyRole = obj.optString("dutyRole", "review").ifBlank { "review" },
         )
 
         /** 表单校验（纯函数，可单测）：名称非空、网址须是带主机的 http(s)。 */
@@ -539,9 +567,18 @@ data class WebSeatCustomSite(
             name: String,
             homeText: String,
             loginText: String,
+            accountLabel: String = "",
+            dutyRole: String = "review",
         ): Pair<WebSeatCustomSite?, String?> {
-            val trimmedName = name.trim()
+            val preset = WebSeatPresets.identify(homeText)
+            val trimmedName = name.trim().ifEmpty { preset?.name ?: "" }
             if (trimmedName.isEmpty()) return Pair(null, "请填写站点名称。")
+            if (accountLabel.trim().length > 60) {
+                return Pair(null, "账号备注不能超过 60 个字符（勿填密码）。")
+            }
+            if (dutyRole !in setOf("review", "dev", "chat")) {
+                return Pair(null, "职责只能是审查、开发或聊天。")
+            }
             val home = parseHttpUrl(homeText)
                 ?: return Pair(null, "入口网址不对：需要完整的 http(s) 网址。")
             val loginRaw = loginText.trim()
@@ -551,7 +588,12 @@ data class WebSeatCustomSite(
                 parseHttpUrl(loginRaw)
                     ?: return Pair(null, "登录网址不对：需要完整的 http(s) 网址。")
             }
-            return Pair(WebSeatCustomSite(id, trimmedName, home, login), null)
+            return Pair(
+                WebSeatCustomSite(
+                    id, trimmedName, home, login,
+                    accountLabel = accountLabel.trim(), dutyRole = dutyRole,
+                ), null,
+            )
         }
 
         private fun parseHttpUrl(text: String): String? {
@@ -564,8 +606,13 @@ data class WebSeatCustomSite(
             }
             val scheme = uri.scheme?.lowercase()
             if (scheme != "http" && scheme != "https") return null
-            if (uri.host.isNullOrEmpty()) return null
-            return trimmed
+            if (uri.host.isNullOrEmpty() || uri.userInfo != null) return null
+            val host = uri.host.lowercase()
+            val privateHost = host == "localhost" || host.startsWith("127.") ||
+                host.startsWith("10.") || host.startsWith("192.168.") ||
+                Regex("^172\.(1[6-9]|2[0-9]|3[01])\..*").matches(host)
+            if (scheme == "http" && !privateHost) return null
+            return trimmed.substringBefore('#')
         }
     }
 }
@@ -599,18 +646,117 @@ class ResolvedWebSeatSite(
                 isCustom = false,
             )
 
-        fun custom(site: WebSeatCustomSite, platformAgentId: String): ResolvedWebSeatSite =
-            ResolvedWebSeatSite(
-                driverId = WebSeatDriverKind.GENERIC,
+        fun custom(site: WebSeatCustomSite, platformAgentId: String): ResolvedWebSeatSite {
+            val preset = site.preset
+            return ResolvedWebSeatSite(
+                // Only Claude has a verified dedicated embedded driver.
+                // Every other preset is definition-layer + generic driver
+                // observe-only until login/send/extract/completion pass.
+                driverId = if (preset?.providerId == "claude") {
+                    "claude-web"
+                } else {
+                    WebSeatDriverKind.GENERIC
+                },
                 displayName = site.displayName,
                 homeUrl = site.homeUrl,
                 loginUrl = site.loginUrl,
-                mentionHandles = listOf("@${site.displayName}", "@$platformAgentId", "@所有人"),
+                mentionHandles = listOf(
+                    "@${site.displayName}", "@$platformAgentId", "@所有人",
+                ) + (preset?.mentionHandles ?: emptyList()),
                 platformAgentId = platformAgentId,
                 isCustom = true,
             )
+        }
     }
 }
+
+/** Known-site presets for the one custom-site form. Not a cap. */
+data class WebSeatPreset(
+    val providerId: String,
+    val name: String,
+    val hosts: List<String>,
+    val entryUrl: String,
+    val seatId: String,
+    val mentionHandles: List<String>,
+    val connectorVerified: Boolean = false,
+)
+
+object WebSeatPresets {
+    val ALL = listOf(
+        WebSeatPreset("claude", "Claude", listOf("claude.ai"),
+            "https://claude.ai/new", "claude-web",
+            listOf("@Claude（网页版）", "@claude-web")),
+        WebSeatPreset("gemini", "Gemini", listOf("gemini.google.com"),
+            "https://gemini.google.com/app", "gemini-web",
+            listOf("@Gemini（网页版）", "@gemini-web", "@Gemini"),
+            connectorVerified = true),
+        WebSeatPreset("gpt", "GPT Chat", listOf("chatgpt.com", "chat.openai.com"),
+            "https://chatgpt.com/", "gpt-web",
+            listOf("@GPT Chat（网页版）", "@gpt-web")),
+        WebSeatPreset("meta", "Meta AI", listOf("meta.ai", "www.meta.ai"),
+            "https://www.meta.ai/", "meta-web",
+            listOf("@Meta AI（网页版）", "@meta-web", "@Meta AI")),
+        WebSeatPreset("grok", "Grok", listOf("grok.com"),
+            "https://grok.com/", "grok-web",
+            listOf("@Grok（网页版）", "@grok-web", "@Grok")),
+        WebSeatPreset("doubao", "豆包", listOf("doubao.com", "www.doubao.com"),
+            "https://www.doubao.com/chat/", "doubao-web",
+            listOf("@豆包（网页版）", "@doubao-web", "@豆包")),
+        WebSeatPreset("deepseek", "DeepSeek",
+            listOf("chat.deepseek.com", "deepseek.com"),
+            "https://chat.deepseek.com/", "deepseek-web",
+            listOf("@DeepSeek（网页版）", "@deepseek-web", "@DeepSeek")),
+        WebSeatPreset("qwen", "千问", listOf("qianwen.com", "tongyi.aliyun.com"),
+            "https://www.qianwen.com/", "qwen-web",
+            listOf("@千问（网页版）", "@qwen-web", "@千问")),
+        WebSeatPreset("kimi", "Kimi", listOf("kimi.com", "kimi.moonshot.cn"),
+            "https://www.kimi.com/", "kimi-web",
+            listOf("@Kimi（网页版）", "@kimi-web", "@Kimi")),
+    )
+
+    fun identify(url: String): WebSeatPreset? {
+        val host = try {
+            java.net.URI(url.trim()).host?.lowercase()?.trimEnd('.')
+        } catch (e: Exception) {
+            null
+        } ?: return null
+        return ALL.firstOrNull { preset ->
+            preset.hosts.any { host == it || host.endsWith(".$it") }
+        }
+    }
+
+    fun origin(url: String): String {
+        val uri = java.net.URI(url.trim())
+        val scheme = uri.scheme.lowercase()
+        val host = uri.host.lowercase().trimEnd('.')
+        val port = uri.port
+        val defaultPort = if (scheme == "https") 443 else 80
+        return if (port == -1 || port == defaultPort) {
+            "$scheme://$host"
+        } else {
+            "$scheme://$host:$port"
+        }
+    }
+
+    fun stableSeatId(url: String, accountLabel: String): String {
+        val preset = identify(url)
+        val label = accountLabel.trim().lowercase()
+        if (preset != null && label.isEmpty()) return preset.seatId
+        val origin = origin(url)
+        val base = if (preset != null) {
+            "${preset.providerId}-web"
+        } else {
+            val host = java.net.URI(url.trim()).host.lowercase()
+            "web-" + host.replace(Regex("[^a-z0-9]+"), "-").trim('-').take(40)
+        }
+        val material = if (label.isEmpty()) origin else "$origin\n$label"
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(material.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }.take(8)
+        return "$base-$digest"
+    }
+}
+
 /** 通用兜底驱动的页面脚本（与 iOS GenericSeatScripts 逐字一致）。 */
 object GenericSeatScripts {
     const val PROBE: String = """(() => { const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;         const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));         const wcComposer = () => { const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; }; const ce = wcComposer();         return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), msgs: document.querySelectorAll('[data-testid*="message" i], [data-message]').length, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"""

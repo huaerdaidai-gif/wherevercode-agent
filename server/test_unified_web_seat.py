@@ -1,0 +1,168 @@
+import os
+import tempfile
+import unittest
+import uuid
+
+import platform as vp
+import web_seat_sites
+
+
+def token():
+    return "v5_" + uuid.uuid4().hex + uuid.uuid4().hex[:11]
+
+
+class UnifiedWebSeatTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = vp.Store(os.path.join(self.tmp.name, "v5.db"))
+        self.store.create_agent("app", "App", "owner-cred",
+                                ["agent", "owner"], [])
+        self.channel = self.store.create_channel("app", "App", "V5", "open")
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def test_presets_are_not_a_cap_and_unverified_observe_only(self):
+        for url, seat, provider in (
+            ("https://claude.ai/new", "claude-web", "claude"),
+            ("https://gemini.google.com/app", "gemini-web", "gemini"),
+            ("https://chatgpt.com/", "gpt-web", "gpt"),
+            ("https://www.meta.ai/", "meta-web", "meta"),
+            ("https://grok.com/", "grok-web", "grok"),
+            ("https://www.doubao.com/chat/", "doubao-web", "doubao"),
+            ("https://chat.deepseek.com/", "deepseek-web", "deepseek"),
+            ("https://www.qianwen.com/", "qwen-web", "qwen"),
+            ("https://www.kimi.com/", "kimi-web", "kimi"),
+        ):
+            site = web_seat_sites.normalize_site({"entry_url": url})
+            self.assertEqual(site["seat_id"], seat)
+            self.assertEqual(site["provider_id"], provider)
+            if provider != "claude":
+                self.assertEqual(site["readiness"], "observe_only")
+                self.assertEqual(
+                    site["required_gates"],
+                    ("login", "send", "extract", "completion"))
+        meta = web_seat_sites.normalize_site(
+            {"entry_url": "https://www.meta.ai/"})
+        self.assertFalse(meta["connector_verified"])
+        custom = web_seat_sites.normalize_site(
+            {"name": "Mine", "entry_url": "https://example.com/chat"})
+        self.assertEqual(custom["provider_id"], "custom")
+        self.assertTrue(custom["seat_id"].startswith("web-example-com-"))
+
+    def test_url_security_and_account_label_identity(self):
+        for bad in ("javascript:alert(1)", "file:///etc/passwd",
+                    "https://user:pass@example.com/chat",
+                    "http://example.com/chat"):
+            with self.assertRaises(web_seat_sites.WebSeatSiteError):
+                web_seat_sites.normalize_site({"entry_url": bad})
+        one = web_seat_sites.normalize_site({
+            "entry_url": "https://gemini.google.com/app",
+            "account_label": "免费号1"})
+        two = web_seat_sites.normalize_site({
+            "entry_url": "https://gemini.google.com/app",
+            "account_label": "免费号2"})
+        self.assertNotEqual(one["seat_id"], two["seat_id"])
+        self.assertTrue(one["seat_id"].startswith("gemini-web-"))
+
+    def test_upsert_same_account_same_seat_and_duty_profile(self):
+        first = self.store.upsert_web_seat_site("app", {
+            "entry_url": "https://gemini.google.com/app",
+            "duty_role": "review"}, channel_ids=[self.channel["id"]])
+        second = self.store.upsert_web_seat_site("app", {
+            "entry_url": "https://gemini.google.com/app",
+            "duty_role": "review"})
+        self.assertEqual(first["seat_id"], "gemini-web")
+        self.assertTrue(first["created_agent"])
+        self.assertFalse(second["created_agent"])
+        agent = self.store.get_agent("gemini-web")
+        self.assertEqual(agent["roles"], "review")
+        self.assertEqual(agent["tool_profile"], "worker_review")
+        self.assertIn("gemini-web",
+                      self.store.channel_member_ids(self.channel["id"]))
+
+    def test_adopt_existing_requires_explicit_owner_confirmation(self):
+        self.store.create_agent("gemini-web", "Gemini Web（MCP）", "cred",
+                                ["agent"], ["dev", "review"])
+        with self.assertRaises(vp.V5Error) as ctx:
+            self.store.upsert_web_seat_site("app", {
+                "entry_url": "https://gemini.google.com/app"})
+        self.assertEqual(ctx.exception.code, "web_seat_adopt_required")
+        site = self.store.upsert_web_seat_site("app", {
+            "entry_url": "https://gemini.google.com/app",
+            "duty_role": "review"}, adopt_existing=True)
+        self.assertEqual(site["seat_id"], "gemini-web")
+        self.assertEqual(self.store.get_agent("gemini-web")["roles"], "review")
+
+    def test_privileged_chatgpt_is_not_converged(self):
+        self.store.create_agent("gpt-web", "GPT", "cred",
+                                ["agent", "coordinator"], [])
+        with self.assertRaises(vp.V5Error) as ctx:
+            self.store.upsert_web_seat_site("app", {
+                "entry_url": "https://chatgpt.com/"}, adopt_existing=True)
+        self.assertEqual(ctx.exception.code, "web_seat_privileged_seat")
+
+    def test_merge_old_identity_canonicalizes_token_and_history(self):
+        self.store.upsert_web_seat_site("app", {
+            "entry_url": "https://gemini.google.com/app",
+            "duty_role": "review"}, channel_ids=[self.channel["id"]])
+        old_token = token()
+        self.store.create_agent("web-custom-0bb600da", "Gemini（网页版）",
+                                "old-cred", ["agent"], [])
+        self.store.create_agent_token(
+            "web-custom-0bb600da", "iPhone", old_token)
+        self.store.add_channel_member(
+            self.channel["id"], "web-custom-0bb600da")
+        self.store.seat_register(
+            "web-custom-0bb600da", "iphone-1", alias="iPhone",
+            platform="ios", healthy=True, accepting=True)
+        result = self.store.merge_web_seat_alias(
+            "app", "web-custom-0bb600da", "gemini-web", "same account")
+        self.assertTrue(result["ok"])
+        authed = self.store.authenticate(old_token)
+        self.assertEqual(authed["id"], "gemini-web")
+        self.assertEqual(authed["alias_from"], "web-custom-0bb600da")
+        self.assertEqual(
+            self.store.resolve_seat_id("web-custom-0bb600da"), "gemini-web")
+        instances = self.store.seat_instances("gemini-web")["instances"]
+        self.assertEqual([i["instance_id"] for i in instances], ["iphone-1"])
+        self.assertNotIn("web-custom-0bb600da",
+                         self.store.channel_member_ids(self.channel["id"]))
+
+    def test_duty_gate_standby_active_and_offline_no_failover(self):
+        self.store.upsert_web_seat_site("app", {
+            "entry_url": "https://gemini.google.com/app",
+            "duty_role": "review"}, channel_ids=[self.channel["id"]])
+        msg = self.store.post_message(
+            "app", "App", self.channel["id"], "@Gemini（网页版） review")
+        claim = self.store.claim_message(
+            "gemini-web", self.channel["id"], msg["id"], instance="iphone-1")
+        self.assertEqual(claim["state"], "standby")
+        self.store.seat_register(
+            "gemini-web", "iphone-1", alias="iPhone", platform="ios",
+            healthy=True, accepting=True)
+        self.store.seat_register(
+            "gemini-web", "mac-1", alias="Mac", platform="mac",
+            healthy=True, accepting=True)
+        self.store.set_active_instance("gemini-web", "iphone-1", "app")
+        standby = self.store.claim_message(
+            "gemini-web", self.channel["id"], msg["id"], instance="mac-1")
+        self.assertEqual(standby["state"], "standby")
+        active = self.store.claim_message(
+            "gemini-web", self.channel["id"], msg["id"], instance="iphone-1", origin=True)
+        self.assertEqual(active["state"], "claimed")
+        self.store.release_claim(
+            "gemini-web", "Gemini", self.channel["id"], msg["id"],
+            active["claim_version"], "not_submitted")
+        self.store.seat_unregister("gemini-web", "iphone-1")
+        offline = self.store.claim_message(
+            "gemini-web", self.channel["id"], msg["id"], instance="iphone-1")
+        self.assertEqual(offline["state"], "duty_offline")
+        self.assertEqual(offline["semantics"], "no_automatic_failover")
+        cleared = self.store.set_active_instance("gemini-web", "", "app")
+        self.assertTrue(cleared["standby"])
+
+
+if __name__ == "__main__":
+    unittest.main()

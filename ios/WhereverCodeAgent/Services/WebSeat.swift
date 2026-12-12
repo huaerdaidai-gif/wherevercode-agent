@@ -83,25 +83,49 @@ public struct WebSeatCustomSite: Codable, Equatable, Identifiable, Sendable {
     public var homeURL: URL
     public var loginURL: URL
     public var createdAtEpochSeconds: Int64 = 0
+    public var accountLabel: String = ""
+    public var dutyRole: String = "review"
 
-    public init(id: String, name: String, homeURL: URL, loginURL: URL) {
+    public init(id: String, name: String, homeURL: URL, loginURL: URL,
+                accountLabel: String = "", dutyRole: String = "review") {
         self.id = id
         self.name = name
         self.homeURL = homeURL
         self.loginURL = loginURL
+        self.accountLabel = accountLabel
+        self.dutyRole = dutyRole
     }
 
-    public var displayName: String { "\(name)（网页版）" }
+    public var displayName: String {
+        accountLabel.isEmpty ? "\(name)（网页版）"
+            : "\(name)（网页版） · \(accountLabel)"
+    }
+    public var preset: WebSeatPreset? { WebSeatPresets.identify(homeURL) }
+    public var providerId: String { preset?.providerId ?? "custom" }
+    public var platformAgentId: String {
+        WebSeatPresets.stableSeatId(url: homeURL, accountLabel: accountLabel)
+    }
 
     /// Validate raw form input. Returns the site, or a
     /// user-readable error. Only http/https URLs with a host are
     /// accepted — anything else can never load in the seat's
     /// embedded browser anyway.
     public static func validated(
-        id: String, name: String, homeText: String, loginText: String
+        id: String, name: String, homeText: String, loginText: String,
+        accountLabel: String = "", dutyRole: String = "review"
     ) -> (site: WebSeatCustomSite?, error: String?) {
-        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let preset = URL(string: homeText.trimmingCharacters(
+            in: .whitespacesAndNewlines)).flatMap { WebSeatPresets.identify($0) }
+        var trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedName.isEmpty { trimmedName = preset?.name ?? "" }
         guard !trimmedName.isEmpty else { return (nil, "先给站点起个名字。") }
+        guard accountLabel.trimmingCharacters(
+            in: .whitespacesAndNewlines).count <= 60 else {
+            return (nil, "账号备注不能超过 60 个字符（勿填密码）。")
+        }
+        guard ["review", "dev", "chat"].contains(dutyRole) else {
+            return (nil, "职责只能是审查、开发或聊天。")
+        }
         guard let home = webURL(homeText) else {
             return (nil, "入口网址不对：要以 http:// 或 https:// 开头、带域名。")
         }
@@ -110,7 +134,11 @@ public struct WebSeatCustomSite: Codable, Equatable, Identifiable, Sendable {
         guard let login else {
             return (nil, "登录网址不对：要以 http:// 或 https:// 开头、带域名。")
         }
-        return (WebSeatCustomSite(id: id, name: trimmedName, homeURL: home, loginURL: login), nil)
+        return (WebSeatCustomSite(
+            id: id, name: trimmedName, homeURL: home, loginURL: login,
+            accountLabel: accountLabel.trimmingCharacters(
+                in: .whitespacesAndNewlines),
+            dutyRole: dutyRole), nil)
     }
 
     private static func webURL(_ text: String) -> URL? {
@@ -118,8 +146,131 @@ public struct WebSeatCustomSite: Codable, Equatable, Identifiable, Sendable {
         guard let url = URL(string: trimmed),
               let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
+              url.user == nil, url.password == nil,
               let host = url.host, !host.isEmpty else { return nil }
-        return url
+        let lowerHost = host.lowercased()
+        let privateHost = lowerHost == "localhost"
+            || lowerHost.hasPrefix("127.") || lowerHost.hasPrefix("10.")
+            || lowerHost.hasPrefix("192.168.")
+        if scheme == "http" && !privateHost { return nil }
+        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        components?.fragment = nil
+        return components?.url
+    }
+}
+
+extension WebSeatCustomSite {
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        homeURL = try c.decode(URL.self, forKey: .homeURL)
+        loginURL = try c.decode(URL.self, forKey: .loginURL)
+        createdAtEpochSeconds = try c.decodeIfPresent(
+            Int64.self, forKey: .createdAtEpochSeconds) ?? 0
+        accountLabel = try c.decodeIfPresent(
+            String.self, forKey: .accountLabel) ?? ""
+        dutyRole = try c.decodeIfPresent(String.self, forKey: .dutyRole) ?? "review"
+    }
+}
+
+/// Known-site presets for the one custom-site form. Not a cap.
+public struct WebSeatPreset: Equatable, Sendable {
+    public let providerId: String
+    public let name: String
+    public let hosts: [String]
+    public let entryURL: URL
+    public let seatId: String
+    public let mentionHandles: [String]
+    public let connectorVerified: Bool
+}
+
+public enum WebSeatPresets {
+    public static let all: [WebSeatPreset] = [
+        .init(providerId: "claude", name: "Claude", hosts: ["claude.ai"],
+              entryURL: URL(string: "https://claude.ai/new")!,
+              seatId: "claude-web",
+              mentionHandles: ["@Claude（网页版）", "@claude-web"],
+              connectorVerified: false),
+        .init(providerId: "gemini", name: "Gemini",
+              hosts: ["gemini.google.com"],
+              entryURL: URL(string: "https://gemini.google.com/app")!,
+              seatId: "gemini-web",
+              mentionHandles: ["@Gemini（网页版）", "@gemini-web", "@Gemini"],
+              connectorVerified: true),
+        .init(providerId: "gpt", name: "GPT Chat",
+              hosts: ["chatgpt.com", "chat.openai.com"],
+              entryURL: URL(string: "https://chatgpt.com/")!,
+              seatId: "gpt-web",
+              mentionHandles: ["@GPT Chat（网页版）", "@gpt-web"],
+              connectorVerified: false),
+        .init(providerId: "meta", name: "Meta AI",
+              hosts: ["meta.ai", "www.meta.ai"],
+              entryURL: URL(string: "https://www.meta.ai/")!,
+              seatId: "meta-web",
+              mentionHandles: ["@Meta AI（网页版）", "@meta-web", "@Meta AI"],
+              connectorVerified: false),
+        .init(providerId: "grok", name: "Grok", hosts: ["grok.com"],
+              entryURL: URL(string: "https://grok.com/")!,
+              seatId: "grok-web",
+              mentionHandles: ["@Grok（网页版）", "@grok-web", "@Grok"],
+              connectorVerified: false),
+        .init(providerId: "doubao", name: "豆包",
+              hosts: ["doubao.com", "www.doubao.com"],
+              entryURL: URL(string: "https://www.doubao.com/chat/")!,
+              seatId: "doubao-web",
+              mentionHandles: ["@豆包（网页版）", "@doubao-web", "@豆包"],
+              connectorVerified: false),
+        .init(providerId: "deepseek", name: "DeepSeek",
+              hosts: ["chat.deepseek.com", "deepseek.com"],
+              entryURL: URL(string: "https://chat.deepseek.com/")!,
+              seatId: "deepseek-web",
+              mentionHandles: ["@DeepSeek（网页版）", "@deepseek-web", "@DeepSeek"],
+              connectorVerified: false),
+        .init(providerId: "qwen", name: "千问",
+              hosts: ["qianwen.com", "tongyi.aliyun.com"],
+              entryURL: URL(string: "https://www.qianwen.com/")!,
+              seatId: "qwen-web",
+              mentionHandles: ["@千问（网页版）", "@qwen-web", "@千问"],
+              connectorVerified: false),
+        .init(providerId: "kimi", name: "Kimi",
+              hosts: ["kimi.com", "kimi.moonshot.cn"],
+              entryURL: URL(string: "https://www.kimi.com/")!,
+              seatId: "kimi-web",
+              mentionHandles: ["@Kimi（网页版）", "@kimi-web", "@Kimi"],
+              connectorVerified: false),
+    ]
+
+    public static func identify(_ url: URL) -> WebSeatPreset? {
+        guard let host = url.host?.lowercased() else { return nil }
+        return all.first { preset in
+            preset.hosts.contains { host == $0 || host.hasSuffix("." + $0) }
+        }
+    }
+
+    public static func stableSeatId(url: URL, accountLabel: String) -> String {
+        let preset = identify(url)
+        let label = accountLabel.trimmingCharacters(
+            in: .whitespacesAndNewlines).lowercased()
+        if let preset, label.isEmpty { return preset.seatId }
+        let scheme = (url.scheme ?? "https").lowercased()
+        let host = (url.host ?? "site").lowercased()
+        let defaultPort = scheme == "https" ? 443 : 80
+        let origin = (url.port == nil || url.port == defaultPort)
+            ? "\(scheme)://\(host)" : "\(scheme)://\(host):\(url.port!)"
+        let base: String
+        if let preset {
+            base = "\(preset.providerId)-web"
+        } else {
+            let slug = host.replacingOccurrences(
+                of: "[^a-z0-9]+", with: "-", options: .regularExpression)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+            base = "web-" + String(slug.prefix(40))
+        }
+        let material = label.isEmpty ? origin : "\(origin)\n\(label)"
+        let digest = SHA256.hash(data: Data(material.utf8))
+            .map { String(format: "%02x", $0) }.joined().prefix(8)
+        return "\(base)-\(digest)"
     }
 }
 
@@ -147,11 +298,15 @@ public struct WebSeatResolvedSite: Equatable, Sendable {
     }
 
     public init(custom site: WebSeatCustomSite, platformAgentId: String) {
-        self.driverId = WebSeatDriverKind.generic
+        // Only Claude has a verified dedicated embedded driver; other
+        // presets remain generic + observe-only until four gates pass.
+        self.driverId = site.preset?.providerId == "claude"
+            ? "claude-web" : WebSeatDriverKind.generic
         self.displayName = site.displayName
         self.homeURL = site.homeURL
         self.loginURL = site.loginURL
         self.mentionHandles = ["@\(site.displayName)", "@\(platformAgentId)", "@所有人"]
+            + (site.preset?.mentionHandles ?? [])
         self.platformAgentId = platformAgentId
         self.isCustom = true
     }
@@ -188,6 +343,11 @@ public struct WebSeatRecord: Codable, Equatable, Identifiable, Sendable {
     public var verifiedSend: Bool = false
     public var verifiedExtract: Bool = false
     public var verifiedCompletion: Bool = false
+    public var verifiedLogin: Bool = false
+    public var accountLabel: String = ""
+    public var dutyRole: String = "review"
+    public var providerId: String = "custom"
+    public var pendingDutySelf: Bool = false
 
     public init(seatId: String, site: WebSeatSite, dataStoreId: String) {
         self.seatId = seatId
@@ -199,11 +359,15 @@ public struct WebSeatRecord: Codable, Equatable, Identifiable, Sendable {
 
     public init(seatId: String, customSite: WebSeatCustomSite, platformAgentId: String, dataStoreId: String) {
         self.seatId = seatId
-        self.driverId = WebSeatDriverKind.generic
+        self.driverId = customSite.preset?.providerId == "claude"
+            ? "claude-web" : WebSeatDriverKind.generic
         self.displayName = customSite.displayName
         self.platformAgentId = platformAgentId
         self.dataStoreId = dataStoreId
         self.customSiteId = customSite.id
+        self.accountLabel = customSite.accountLabel
+        self.dutyRole = customSite.dutyRole
+        self.providerId = customSite.providerId
     }
 
     public var site: WebSeatSite? { WebSeatSite.site(driverId: driverId) }
@@ -215,7 +379,8 @@ public struct WebSeatRecord: Codable, Equatable, Identifiable, Sendable {
     /// 内置驱动按构造已验证（恒 true）；通用驱动须三项实测全过。
     /// 与 Android WebSeatRecord.verificationReady 同一口径。
     public var verificationReady: Bool {
-        !isGenericDriver || (verifiedSend && verifiedExtract && verifiedCompletion)
+        !isGenericDriver || (verifiedLogin && verifiedSend
+            && verifiedExtract && verifiedCompletion)
     }
 }
 
@@ -238,6 +403,11 @@ extension WebSeatRecord {
         verifiedSend = try c.decodeIfPresent(Bool.self, forKey: .verifiedSend) ?? false
         verifiedExtract = try c.decodeIfPresent(Bool.self, forKey: .verifiedExtract) ?? false
         verifiedCompletion = try c.decodeIfPresent(Bool.self, forKey: .verifiedCompletion) ?? false
+        verifiedLogin = try c.decodeIfPresent(Bool.self, forKey: .verifiedLogin) ?? false
+        accountLabel = try c.decodeIfPresent(String.self, forKey: .accountLabel) ?? ""
+        dutyRole = try c.decodeIfPresent(String.self, forKey: .dutyRole) ?? "review"
+        providerId = try c.decodeIfPresent(String.self, forKey: .providerId) ?? "custom"
+        pendingDutySelf = try c.decodeIfPresent(Bool.self, forKey: .pendingDutySelf) ?? false
     }
 }
 
@@ -302,6 +472,11 @@ public final class WebSeatStore {
     /// Remove only the catalog entry. Seats bound to it are the
     /// engine's concern (it deletes them first); built-in seats
     /// and other custom entries are never touched here.
+    public func customSite(id: String?) -> WebSeatCustomSite? {
+        guard let id else { return nil }
+        return (try? listCustomSites())?.first { $0.id == id }
+    }
+
     public func deleteCustomSite(id: String) throws {
         var sites = try listCustomSites()
         sites.removeAll { $0.id == id }

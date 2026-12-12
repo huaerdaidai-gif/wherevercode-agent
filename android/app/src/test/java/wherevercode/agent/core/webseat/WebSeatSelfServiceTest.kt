@@ -83,6 +83,8 @@ class WebSeatSelfServiceTest {
         record.verifiedExtract = true
         assertFalse(record.verificationReady)
         record.verifiedCompletion = true
+        assertFalse(record.verificationReady)
+        record.verifiedLogin = true
         assertTrue(record.verificationReady)
     }
 
@@ -106,6 +108,32 @@ class WebSeatSelfServiceTest {
         val builtin = ResolvedWebSeatSite.builtin(WebSeatSite.CLAUDE, "claude-web")
         assertFalse(builtin.usesGenericDriver)
         assertFalse(builtin.isCustom)
+    }
+
+    @Test
+    fun unifiedPresetsAndStableIdentity() {
+        assertEquals(
+            "gemini-web",
+            WebSeatPresets.stableSeatId("https://gemini.google.com/app", ""),
+        )
+        assertEquals(
+            "meta-web",
+            WebSeatPresets.stableSeatId("https://www.meta.ai/", ""),
+        )
+        assertFalse(WebSeatPresets.identify("https://www.meta.ai/")!!.connectorVerified)
+        assertNull(WebSeatPresets.identify("https://chatgpt.com.evil.example/"))
+        val one = WebSeatPresets.stableSeatId(
+            "https://gemini.google.com/app", "免费号1")
+        val two = WebSeatPresets.stableSeatId(
+            "https://gemini.google.com/app", "免费号2")
+        assertTrue(one.startsWith("gemini-web-"))
+        assertFalse(one == two)
+        assertNull(
+            WebSeatCustomSite.validate(
+                "c1", "x", "https://user:pass@example.com/chat", "").first)
+        assertNull(
+            WebSeatCustomSite.validate(
+                "c1", "x", "http://example.com/chat", "").first)
     }
 
     // MARK: 通用驱动挑选器

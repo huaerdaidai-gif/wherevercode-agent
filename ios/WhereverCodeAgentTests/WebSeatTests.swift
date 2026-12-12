@@ -313,7 +313,32 @@ final class WebSeatCustomSiteTests: XCTestCase {
         record.verifiedExtract = true
         XCTAssertFalse(record.verificationReady)
         record.verifiedCompletion = true
+        XCTAssertFalse(record.verificationReady)
+        record.verifiedLogin = true
         XCTAssertTrue(record.verificationReady)
+    }
+
+    func testUnifiedPresetsStableIdentityAndMetaUnverified() {
+        let gemini = WebSeatCustomSite.validated(
+            id: "pending", name: "",
+            homeText: "https://gemini.google.com/app",
+            loginText: "").site
+        XCTAssertEqual(gemini?.name, "Gemini")
+        XCTAssertEqual(gemini?.platformAgentId, "gemini-web")
+        let labelled = WebSeatCustomSite.validated(
+            id: "pending", name: "Gemini",
+            homeText: "https://gemini.google.com/app",
+            loginText: "", accountLabel: "主号").site
+        XCTAssertNotEqual(labelled?.platformAgentId, "gemini-web")
+        XCTAssertTrue(labelled?.platformAgentId.hasPrefix("gemini-web-") ?? false)
+        let meta = WebSeatPresets.all.first { $0.providerId == "meta" }
+        XCTAssertEqual(meta?.seatId, "meta-web")
+        XCTAssertFalse(meta?.connectorVerified ?? true)
+        XCTAssertNil(WebSeatPresets.identify(
+            URL(string: "https://chatgpt.com.evil.example/")!))
+        XCTAssertNil(WebSeatCustomSite.validated(
+            id: "x", name: "x", homeText: "http://example.com",
+            loginText: "").site)
     }
 }
 
