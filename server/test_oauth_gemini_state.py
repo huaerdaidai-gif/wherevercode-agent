@@ -1,4 +1,5 @@
 """Regression tests for Gemini's long opaque OAuth authorize state."""
+import html
 import io
 import os
 import re
@@ -120,8 +121,12 @@ class GeminiAuthorizeStateTests(unittest.TestCase):
         submit = _Handler(form)
         oauth._authorize_submit(submit)
 
-        self.assertEqual(submit.status, 302)
-        location = submit.header("Location")
+        self.assertEqual(submit.status, 200)
+        refresh = re.search(
+            r'content="0;url=([^"]+)"',
+            submit.wfile.getvalue().decode("utf-8"))
+        self.assertIsNotNone(refresh)
+        location = html.unescape(refresh.group(1))
         returned = parse_qs(urlsplit(location).query)
         self.assertEqual(returned["state"], [state])
         self.assertTrue(returned["code"][0].startswith("v5code_"))

@@ -1,8 +1,11 @@
 """Regression tests for CSP form-action on the internal authorize page."""
+import html
 import io
 import os
+import re
 import sys
 import unittest
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -31,6 +34,11 @@ class _Store:
     def touch_oauth_client(self, client_id):
         pass
 
+    def authenticate_credential(self, credential):
+        if credential != "test-agent-credential":
+            raise ValueError("invalid credential")
+        return {"id": "gemini-web"}, "source-token-id"
+
 
 class _Handler:
     def __init__(self):
@@ -53,6 +61,10 @@ class _Handler:
     def header(self, name):
         return dict(self.response_headers)[name]
 
+    @property
+    def body(self):
+        return self.wfile.getvalue().decode("utf-8")
+
 
 def _params(redirect_uri=GOOGLE_REDIRECT):
     return {
@@ -65,6 +77,26 @@ def _params(redirect_uri=GOOGLE_REDIRECT):
         "resource": [MCP_RESOURCE],
         "scope": ["v5"],
     }
+
+
+def _submit_authorization(oauth, redirect_uri=GOOGLE_REDIRECT):
+    page = _Handler()
+    oauth._authorize_page(page, _params(redirect_uri))
+    match = re.search(r'name="transaction" value="([^"]+)"', page.body)
+    assert match, page.body
+    return _post_authorization(oauth, match.group(1))
+
+
+def _post_authorization(oauth, transaction):
+    body = urlencode({
+        "transaction": transaction,
+        "v5_token": "test-agent-credential",
+    }).encode("utf-8")
+    handler = _Handler()
+    handler.headers = {"Content-Length": str(len(body))}
+    handler.rfile = io.BytesIO(body)
+    oauth._authorize_submit(handler)
+    return handler
 
 
 class AuthorizeCspTests(unittest.TestCase):
@@ -80,6 +112,47 @@ class AuthorizeCspTests(unittest.TestCase):
             csp,
         )
         self.assertNotIn("form-action 'self' https:;", csp)
+
+    def test_google_relay_uses_non_form_navigation(self):
+        oauth = V5OAuth(_Store())
+        page = _Handler()
+        oauth._authorize_page(page, _params())
+        transaction = re.search(
+            r'name="transaction" value="([^"]+)"', page.body).group(1)
+
+        handler = _post_authorization(oauth, transaction)
+
+        self.assertEqual(handler.status, 200)
+        self.assertNotIn("Location", dict(handler.response_headers))
+        self.assertIn('<meta http-equiv="refresh" content="0;url=', handler.body)
+        self.assertIn(">Continue</a>", handler.body)
+        self.assertNotIn("form-action", handler.header("Content-Security-Policy"))
+        refresh = re.search(r'content="0;url=([^"]+)"', handler.body).group(1)
+        location = html.unescape(refresh)
+        parsed = urlsplit(location)
+        self.assertEqual(
+            f"{parsed.scheme}://{parsed.netloc}{parsed.path}", GOOGLE_REDIRECT)
+        values = parse_qs(parsed.query)
+        self.assertTrue(values["code"][0].startswith("v5code_"))
+        self.assertEqual(values["state"], ["test-state"])
+
+        duplicate = _post_authorization(oauth, transaction)
+        self.assertEqual(duplicate.status, 200)
+        duplicate_refresh = re.search(
+            r'content="0;url=([^"]+)"', duplicate.body).group(1)
+        self.assertEqual(html.unescape(duplicate_refresh), location)
+
+    def test_ordinary_callback_keeps_standard_redirect(self):
+        redirect_uri = "https://client.example.com/oauth/callback"
+        handler = _submit_authorization(
+            V5OAuth(_Store(redirect_uri)), redirect_uri)
+
+        self.assertEqual(handler.status, 302)
+        location = handler.header("Location")
+        self.assertTrue(location.startswith(redirect_uri + "?"))
+        values = parse_qs(urlsplit(location).query)
+        self.assertTrue(values["code"][0].startswith("v5code_"))
+        self.assertEqual(values["state"], ["test-state"])
 
     def test_loopback_callback_keeps_explicit_port(self):
         redirect_uri = "http://127.0.0.1:49152/callback"

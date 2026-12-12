@@ -112,6 +112,62 @@ def _redirect(handler, uri, params):
     handler.end_headers()
 
 
+def _is_google_redirect_relay(uri):
+    """Return whether uri is one of Google's account-linking relays.
+
+    The relay answers with a second redirect to another Google origin.
+    Chrome and Safari apply the authorize page's CSP form-action to every
+    hop in a form submission's redirect chain, so allowing only this
+    first origin still leaves the browser on the authorize page.
+    """
+    try:
+        parsed = urlsplit(uri)
+        port = parsed.port
+    except (TypeError, ValueError):
+        return False
+    return (
+        parsed.scheme.lower() == "https"
+        and (parsed.hostname or "").rstrip(".").lower()
+        in GOOGLE_REDIRECT_HOSTS
+        and port is None
+        and parsed.username is None
+        and parsed.password is None
+        and not parsed.query
+        and not parsed.fragment
+        and bool(_GOOGLE_REDIRECT_PATH_RE.fullmatch(parsed.path))
+    )
+
+
+def _authorize_callback(handler, uri, params):
+    """Send the browser to the validated OAuth callback.
+
+    Ordinary clients keep the standard 302. Google's relay needs a
+    non-form navigation because its own second redirect would otherwise
+    be checked against the authorize page's form-action policy. The
+    callback URI has already exact-matched the registered allow-list.
+    """
+    if not _is_google_redirect_relay(uri):
+        _redirect(handler, uri, params)
+        return "redirect_sent"
+    separator = "&" if "?" in uri else "?"
+    location = uri + separator + urlencode(params)
+    escaped = html.escape(location, quote=True)
+    document = f"""<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="refresh" content="0;url={escaped}">
+<title>Continue authorization</title>
+<style>body{{font:16px system-ui;max-width:34rem;margin:10vh auto;padding:1rem;color:#202124}}</style>
+<p>Authorization complete. Continuing to Google…</p>
+<p><a href="{escaped}">Continue</a></p></html>""".encode("utf-8")
+    _write(handler, 200, document, "text/html; charset=utf-8", (
+        ("Content-Security-Policy",
+         "default-src 'none'; style-src 'unsafe-inline'; "
+         "base-uri 'none'; frame-ancestors 'none'"),
+        ("X-Frame-Options", "DENY"),
+    ))
+    return "relay_interstitial_sent"
+
+
 def _form_action_source(redirect_uri):
     """Return the exact callback origin allowed after the authorize form.
 
@@ -485,10 +541,10 @@ class V5OAuth:
                     result = "transaction_not_found"
         if previous:
             self._diag("authorize_post_transaction", result, started)
-            _redirect(handler, redirect_uri, {
+            mode = _authorize_callback(handler, redirect_uri, {
                 "code": previous_code, "state": previous_state, "iss": OAUTH_ISSUER,
             })
-            self._diag("authorize_post", "duplicate_redirect_replayed", started)
+            self._diag("authorize_post", "duplicate_" + mode, started)
             return
         if not transaction:
             self._diag("authorize_post_transaction", result, started)
@@ -532,10 +588,10 @@ class V5OAuth:
             self._form_results[digest] = (
                 time.time() + AUTH_FORM_SECONDS,
                 request["redirect_uri"], code, request["state"])
-        _redirect(handler, request["redirect_uri"], {
+        mode = _authorize_callback(handler, request["redirect_uri"], {
             "code": code, "state": request["state"], "iss": OAUTH_ISSUER,
         })
-        self._diag("authorize_post", "redirect_sent", started)
+        self._diag("authorize_post", mode, started)
 
     def _authorization_error(self, handler, redirect_uri, state, error):
         values = {"error": error, "iss": OAUTH_ISSUER}
