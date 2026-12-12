@@ -9234,17 +9234,6 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
-    /** 本机局域网 IPv4（入站 POST 地址用）；取不到返回 null。 */
-    private fun lanIpv4Address(): String? = try {
-        java.net.NetworkInterface.getNetworkInterfaces().toList()
-            .filter { it.isUp && !it.isLoopback }
-            .flatMap { it.inetAddresses.toList() }
-            .firstOrNull { it is java.net.Inet4Address && !it.isLoopbackAddress }
-            ?.hostAddress
-    } catch (_: Exception) {
-        null
-    }
-
     /**
      * 入站 POST 地址：本地层走本机监听（局域网 IP:端口 + url_path）；
      * 远程平台走平台根地址 + url_path。url_path 以服务端返回为准。
