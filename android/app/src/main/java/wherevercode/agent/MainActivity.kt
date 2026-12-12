@@ -591,7 +591,7 @@ class MainActivity : AppCompatActivity() {
     private var teamChannelDmMode = false
     /** 全量对齐批四：会话级「忽略消息」集合（与 iOS 内存态同口径，不落盘）。 */
     private val teamChannelIgnoredIds = mutableSetOf<String>()
-    /** 全量对齐批四：会话级已关闭私聊集合（与 iOS 关闭私聊的内存删除同口径，不落盘）。 */
+    /** 全量对齐批四：已删除私聊集合（服务端删除成功后本地隐藏兜底，与 iOS 删除私聊同口径，不落盘）。 */
     private val teamChannelClosedDmIds = mutableSetOf<String>()
     /** 频道区第一层列表页（对齐 iOS，Funk 2026-11-25 批）：true = 列表层，点频道/私聊行才进对话层。 */
     private var teamChannelListMode = true
@@ -2107,11 +2107,7 @@ class MainActivity : AppCompatActivity() {
                 if (!teamChannelIgnoredIds.add(id)) teamChannelIgnoredIds.remove(id)
                 refreshTeamChannel()
             },
-            onCloseDm = { id ->
-                teamChannelClosedDmIds += id
-                if (teamChannelActiveId == id) teamChannelListMode = true
-                refreshTeamChannel()
-            },
+            onCloseDm = { id -> confirmDeleteDm(id) },
             onToggleChannelArchived = { id, archived -> confirmArchiveChannel(id, archived) },
             onShowLinkTasks = { sourceId -> showLinkTasksDialog(sourceId) },
             onRemoveChannelFile = { messageId -> removeChannelFile(messageId) },
@@ -8008,7 +8004,7 @@ class MainActivity : AppCompatActivity() {
             actions += onArchiveToggle
         }
         if (onCloseDm != null) {
-            labels += "关闭私聊"
+            labels += "删除私聊"
             actions += onCloseDm
         }
         android.app.AlertDialog.Builder(this)
@@ -8327,12 +8323,7 @@ class MainActivity : AppCompatActivity() {
                                         dialog?.dismiss()
                                         showDmSettings(ch.id)
                                     },
-                                    onCloseDm = {
-                                        teamChannelClosedDmIds += ch.id
-                                        if (teamChannelActiveId == ch.id) teamChannelListMode = true
-                                        fill()
-                                        refreshTeamChannel()
-                                    },
+                                    onCloseDm = { confirmDeleteDm(ch.id) { fill() } },
                                 )
                             },
                         ) {
@@ -8382,12 +8373,7 @@ class MainActivity : AppCompatActivity() {
                                         dialog?.dismiss()
                                         showDmSettings(ch.id)
                                     },
-                                    onCloseDm = {
-                                        teamChannelClosedDmIds += ch.id
-                                        if (teamChannelActiveId == ch.id) teamChannelListMode = true
-                                        fill()
-                                        refreshTeamChannel()
-                                    },
+                                    onCloseDm = { confirmDeleteDm(ch.id) { fill() } },
                                 )
                             },
                             ) {
@@ -9107,6 +9093,40 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("取消", null)
             .setPositiveButton("删除频道") { _, _ ->
                 performChannelManagement { it.deleteChannel(channelId) }
+            }.show()
+    }
+
+    /** 删除私聊：二次确认后走服务端/本地账本真删（DM 本身是频道，
+     * 与 iOS 删除私聊同口径）；成功才本地隐藏并刷新，失败保留并报错。 */
+    private fun confirmDeleteDm(dmId: String, onDeleted: () -> Unit = {}) {
+        AlertDialog.Builder(this).setTitle("确定删除私聊？")
+            .setMessage("将删除这个私聊，删除无法撤销，重启或重新拉取后不会再出现。想保留消息以后看，请改用归档私聊。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("删除私聊") { _, _ ->
+                val host = if (localPanelChannels().any { it.id == dmId }) {
+                    LocalPlatform.LOCAL_HOST
+                } else {
+                    teamChannelEndpoint()?.first
+                }
+                if (host == null) { toast("频道未连接；私聊未删除。"); return@setPositiveButton }
+                val transport = PlatformChannelMcpTransport(
+                    tokenProvider = channelTokenProvider(host),
+                    endpoint = PlatformAgent.mcpEndpoint(host),
+                )
+                Thread {
+                    val result = try {
+                        transport.deleteChannel(dmId)
+                        teamChannelClosedDmIds += dmId
+                        if (teamChannelActiveId == dmId) teamChannelListMode = true
+                        "私聊已删除。"
+                    } catch (e: Exception) {
+                        "删除私聊失败：${(e.message ?: e.javaClass.simpleName).take(180)}"
+                    }
+                    runOnUiThread {
+                        teamChannelNotice = result; toast(result)
+                        onDeleted(); refreshTeamChannel()
+                    }
+                }.start()
             }.show()
     }
 

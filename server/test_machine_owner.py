@@ -64,6 +64,32 @@ class MachineOwnerTests(unittest.TestCase):
         s.pin_message("boss", self.CHANNEL, other2["id"], pinned=True)
         s.delete_message("boss", self.CHANNEL, other2["id"])
 
+    def test_owner_seats_merged_and_hidden(self):
+        s = self.store
+        for agent_id, name in (("app", "V5 App"), ("local-app", "手机 App")):
+            s._conn.execute(
+                "INSERT INTO agents (id, name, scopes, enabled, token_hash,"
+                " created_at) VALUES (?,?,?,1,?,0)",
+                (agent_id, name, "agent,owner", "hash-" + agent_id))
+            s._conn.execute(
+                "INSERT INTO channel_members (channel_id, agent_id,"
+                " agent_name, joined_at, role) VALUES (?,?,?,0,'owner')",
+                (self.CHANNEL, agent_id, name))
+        s._conn.commit()
+        chans = s.list_channels("member")
+        parts = [p for c in chans if c["id"] == self.CHANNEL
+                 for p in c["participants"]]
+        owners = [p for p in parts if p["agent_name"] == "机主"]
+        self.assertEqual(len(owners), 1)
+        self.assertEqual(owners[0]["agent_id"], "app")
+        self.assertEqual(sorted(owners[0]["aliases"]), ["app", "local-app"])
+        self.assertFalse(any(p["agent_id"] == "local-app" for p in parts))
+        cards = s.supervision_cards(s.list_agents())["cards"]
+        owner_cards = [c for c in cards if c["name"] == "机主"]
+        self.assertEqual(len(owner_cards), 1)
+        self.assertEqual(sorted(owner_cards[0]["aliases"]),
+                         ["app", "local-app"])
+
     def test_plain_member_still_denied(self):
         s = self.store
         with self.assertRaises(V5Error):

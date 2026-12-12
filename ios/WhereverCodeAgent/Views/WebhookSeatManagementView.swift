@@ -176,6 +176,13 @@ public struct SeatManagementView: View {
     /// 删除席位二次确认文案（机主专用 delete_seat）。
     public static let deleteConfirmNotice =
         "机主删除席位：软删除并撤销该席位令牌，任务和消息历史保留。最后一个 owner 或仍有未结任务的席位会被服务端拒绝。"
+    /// 机主双身份（app / local-app）合并隐藏：不在席位管理列出，
+    /// 也不可改名/删除；频道里合并为一个「机主」成员。
+    public static let hiddenOwnerSeatIDs: Set<String> = ["app", "local-app"]
+    public static func isHiddenOwnerSeat(_ id: String) -> Bool {
+        hiddenOwnerSeatIDs.contains(id)
+    }
+    public static let ownerHiddenNotice = "机主身份已合并隐藏，不在此列。"
     public static let createSeatNotice =
         "填一个新的 Agent ID 会自动新建席位并签发令牌（平台 issue_agent_token，需要 owner 权限）；令牌只显示一次，请立即复制给该席位。"
 
@@ -207,6 +214,9 @@ public struct SeatManagementView: View {
             }
 
             Section("现有席位") {
+                Text(Self.ownerHiddenNotice)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 if isLoading && seats.isEmpty {
                     HStack {
                         Spacer()
@@ -217,12 +227,12 @@ public struct SeatManagementView: View {
                     Text(loadErrorText)
                         .font(.subheadline)
                         .foregroundStyle(.red)
-                } else if seats.isEmpty {
+                } else if seats.filter({ !Self.isHiddenOwnerSeat($0.id) }).isEmpty {
                     Text("暂无席位数据（未连平台或平台暂无席位）。")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 } else {
-                    ForEach(seats) { seat in
+                    ForEach(seats.filter { !Self.isHiddenOwnerSeat($0.id) }) { seat in
                         VStack(alignment: .leading, spacing: 6) {
                             Text(seat.name.isEmpty ? seat.id : seat.name)
                                 .font(.subheadline.weight(.semibold))

@@ -208,7 +208,7 @@ object EntryRegistry {
         Entry("feature_direct_message", "私聊服务", Group.FEATURE,
             Status.IMPLEMENTED, TargetKind.DRAWER, DrawerController.ID_TEAM_CHANNEL,
             "", "ic_chat", "nav_channels", null,
-            "频道页私聊分段：发起私聊、行内管理（设置/归档/关闭）入口可见。"),
+            "频道页私聊分段：发起私聊、行内管理（设置/归档/删除）入口可见。"),
         Entry("feature_team_space", "团队空间", Group.FEATURE,
             Status.TODO, TargetKind.TODO, "",
             "", "ic_team", "nav_channels",

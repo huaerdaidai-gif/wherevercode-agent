@@ -33,6 +33,9 @@ final class FlagshipRoutesParityTests: XCTestCase {
         XCTAssertTrue(SeatManagementView.deleteConfirmNotice.contains("机主删除席位"))
         XCTAssertTrue(SeatManagementView.deleteConfirmNotice.contains("撤销该席位令牌"))
         XCTAssertTrue(SeatManagementView.createSeatNotice.contains("issue_agent_token"))
+        XCTAssertTrue(SeatManagementView.isHiddenOwnerSeat("app"))
+        XCTAssertTrue(SeatManagementView.isHiddenOwnerSeat("local-app"))
+        XCTAssertFalse(SeatManagementView.isHiddenOwnerSeat("muse"))
     }
 
     func testTaskDetailRouteRetainsRequestedTaskID() {
@@ -247,10 +250,10 @@ final class FlagshipRoutesParityTests: XCTestCase {
             ["移出归档", "管理频道", "删除频道"])
         XCTAssertEqual(
             CRUDEntryRules.visibleRowActions(.directMessage, isArchived: false),
-            ["归档私聊", "私聊设置", "关闭私聊"])
+            ["归档私聊", "私聊设置", "删除私聊"])
         XCTAssertEqual(
             CRUDEntryRules.visibleRowActions(.directMessage, isArchived: true),
-            ["移出归档", "私聊设置", "关闭私聊"])
+            ["移出归档", "私聊设置", "删除私聊"])
         XCTAssertEqual(
             CRUDEntryRules.visibleRowActions(.seat, isArchived: false),
             ["管理席位", "删除席位"])
