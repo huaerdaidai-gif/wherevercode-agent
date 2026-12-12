@@ -798,6 +798,25 @@ code someone else sent you. No token or password is asked for here.</p>
                                 row["client_id"])
                     self._conn.commit()
                 _send_json(handler, 200, {"ok": True, "revoked": parts[1]})
+            elif (method == "POST" and parts == ["authorizations", "cleanup"]):
+                _read_body(handler)
+                with self.store._lock:
+                    ids = [r["id"] for r in self._conn.execute(
+                        "SELECT id FROM public_authorizations"
+                        " WHERE status IN ('revoked','expired','denied')")]
+                    for auth_id in ids:
+                        self._conn.execute(
+                            "DELETE FROM public_oauth_tokens"
+                            " WHERE authorization_id=?", (auth_id,))
+                        self._conn.execute(
+                            "DELETE FROM public_oauth_codes"
+                            " WHERE authorization_id=?", (auth_id,))
+                    self._conn.execute(
+                        "DELETE FROM public_authorizations"
+                        " WHERE status IN ('revoked','expired','denied')")
+                    self._audit("authorizations_cleanup", "ok", None, None)
+                    self._conn.commit()
+                _send_json(handler, 200, {"ok": True, "deleted": len(ids)})
             elif method == "GET" and parts == ["audit"]:
                 with self.store._lock:
                     rows = self._conn.execute(

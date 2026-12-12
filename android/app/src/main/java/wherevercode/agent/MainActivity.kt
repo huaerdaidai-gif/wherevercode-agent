@@ -2019,6 +2019,7 @@ class MainActivity : AppCompatActivity() {
             onApprove = { id, code, grant -> approveConnectedApp(id, code, grant) },
             onDeny = { id -> denyConnectedApp(id) },
             onRevoke = { id -> revokeConnectedApp(id) },
+            onCleanup = { cleanupConnectedApps() },
         )
         container.addView(connectedAppsController.root)
         teamChannelController = TeamChannelController(
@@ -7346,6 +7347,12 @@ class MainActivity : AppCompatActivity() {
     private fun revokeConnectedApp(id: String) {
         runConnectedAppsAction("revoke:$id", "已撤销，该应用立即失去访问权限。") { client ->
             client.revoke(id)
+        }
+    }
+
+    private fun cleanupConnectedApps() {
+        runConnectedAppsAction("cleanup", "已清理撤销记录。") { client ->
+            client.cleanupAuthorizations()
         }
     }
 

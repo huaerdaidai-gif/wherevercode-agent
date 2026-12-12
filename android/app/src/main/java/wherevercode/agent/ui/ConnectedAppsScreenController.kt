@@ -35,6 +35,7 @@ class ConnectedAppsScreenController(
     private val onApprove: (String, String, Boolean) -> Unit,
     private val onDeny: (String) -> Unit,
     private val onRevoke: (String) -> Unit,
+    private val onCleanup: () -> Unit = {},
 ) {
     data class State(
         val loading: Boolean = false,
@@ -246,6 +247,13 @@ class ConnectedAppsScreenController(
             } else {
                 state.authorizations.forEach { auth ->
                     card.addView(authorizationRow(state, auth))
+                }
+                if (state.authorizations.any {
+                        it.status in listOf("revoked", "expired", "denied")
+                    }) {
+                    card.addView(actionButton("清理已撤销记录") {
+                        if (state.busyAction == null) onCleanup()
+                    })
                 }
             }
         }
