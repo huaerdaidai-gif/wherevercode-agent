@@ -15243,17 +15243,42 @@ class MCPService:
                         if seat is None or not seat.get("enabled"):
                             raise V5Error(
                                 "席位不存在或未启用", 404, "agent_not_found")
-                        engine.register_agent(
-                            target_id, webhook_url=webhook_url,
-                            secret=a.get("secret"), scopes=event_scopes,
+                        register_kwargs = dict(
+                            webhook_url=webhook_url,
+                            secret=a.get("secret"),
+                            scopes=event_scopes,
                             max_concurrency=a.get("max_concurrency", 1),
                             max_calls=a.get("max_calls", 100),
                             credits=a.get("credits", "unavailable"),
                             credit_limit=a.get("credit_limit"),
                             timeout_seconds=a.get("timeout_seconds"),
                             slot_lease_seconds=a.get("slot_lease_seconds"),
-                            trigger_authorized=a.get("trigger_authorized", True),
-                            outbound_profile=profile or None)
+                            trigger_authorized=a.get("trigger_authorized", True))
+                        # Deployed wake engines older than the profile
+                        # merge lack outbound_profile; passing it raised
+                        # TypeError, masked as "参数无效" for every
+                        # registration (2026-12-12 manus4). Only pass
+                        # what the engine accepts; apply the profile
+                        # through set_outbound_profile when needed.
+                        import inspect as _inspect
+                        try:
+                            _params = _inspect.signature(
+                                engine.register_agent).parameters
+                        except (TypeError, ValueError):
+                            _params = {}
+                        _profile_applied = False
+                        if "outbound_profile" in _params:
+                            register_kwargs["outbound_profile"] = profile or None
+                            _profile_applied = True
+                        engine.register_agent(target_id, **register_kwargs)
+                        if profile and not _profile_applied:
+                            _setter = getattr(
+                                engine, "set_outbound_profile", None)
+                            if _setter is None:
+                                raise V5Error(
+                                    "WakeEngine 版本不支持 outbound_profile",
+                                    503, "wake_engine_outdated")
+                            _setter(target_id, profile)
                         result = engine.registration_status(target_id)
                         result.update(webhook_listener_fields(self))
                         return result
@@ -15265,7 +15290,7 @@ class MCPService:
             except V5Error:
                 raise
             except (TypeError, ValueError) as exc:
-                raise V5Error("webhook 登记参数无效", 400,
+                raise V5Error(f"webhook 登记参数无效：{exc}", 400,
                               "invalid_webhook_registration") from exc
             except Exception as exc:
                 raise V5Error(f"webhook 登记失败：{exc}", 400,

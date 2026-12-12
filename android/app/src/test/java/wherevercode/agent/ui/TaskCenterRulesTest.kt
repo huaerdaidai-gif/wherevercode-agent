@@ -82,6 +82,12 @@ class TaskCenterRulesTest {
         assertNull(WebhookPageRules.parsePort("1023"))
         assertNull(WebhookPageRules.parsePort("65536"))
         assertNull(WebhookPageRules.parsePort("abc"))
+        // 出站端口留空 = 不带端口（公网地址默认端口），非法 = -1。
+        assertNull(WebhookPageRules.parseOptionalPort(""))
+        assertNull(WebhookPageRules.parseOptionalPort(null))
+        assertEquals(18745, WebhookPageRules.parseOptionalPort("18745"))
+        assertEquals(-1, WebhookPageRules.parseOptionalPort("80"))
+        assertEquals(-1, WebhookPageRules.parseOptionalPort("abc"))
         assertTrue(WebhookPageRules.isValidPort(18745))
         assertFalse(WebhookPageRules.isValidPort(80))
     }

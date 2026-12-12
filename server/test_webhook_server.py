@@ -400,6 +400,41 @@ class TestOwnerWebhookSeatManagement(unittest.TestCase):
             self.assertEqual(caught.exception.http_status, 400, bad_url)
         self.assertFalse(self.engine.is_registered(target_id))
 
+    def test_register_webhook_seat_with_legacy_engine_signature(self):
+        # Deployed wake engines predating the profile merge have no
+        # outbound_profile parameter; registration must still succeed
+        # (2026-12-12: every attempt failed "参数无效").
+        target_id = self._make_seat()
+        original = self.engine.register_agent
+        def legacy_register(agent_id, *, webhook_url, secret, scopes,
+                            max_concurrency, max_calls, credits,
+                            credit_limit, timeout_seconds,
+                            slot_lease_seconds, trigger_authorized):
+            return original(
+                agent_id, webhook_url=webhook_url, secret=secret,
+                scopes=scopes, max_concurrency=max_concurrency,
+                max_calls=max_calls, credits=credits,
+                credit_limit=credit_limit,
+                timeout_seconds=timeout_seconds,
+                slot_lease_seconds=slot_lease_seconds,
+                trigger_authorized=trigger_authorized)
+        self.engine.register_agent = legacy_register
+        try:
+            registered = self.service._dispatch(
+                self.owner, "register_webhook_seat", {
+                    "agent_id": target_id,
+                    "webhook_url": "https://api.example.test/hook",
+                    "secret": "wake-secret-legacy-engine-1",
+                    "payload_mode": "minimal",
+                })
+        finally:
+            self.engine.register_agent = original
+        self.assertTrue(registered["webhook_url_set"])
+        row = self.engine._conn.execute(
+            "SELECT webhook_url FROM agents WHERE agent_id=?",
+            (target_id,)).fetchone()
+        self.assertEqual(row["webhook_url"], "https://api.example.test/hook")
+
     def test_delete_seat_requires_machine_owner_and_confirmation(self):
         target_id = "seat-" + uuid.uuid4().hex[:12]
         self.store.create_agent(target_id, "Worker", "v5_" + uuid.uuid4().hex,

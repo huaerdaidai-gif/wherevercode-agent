@@ -896,7 +896,7 @@ class PlatformChannelMcpTransport(
     fun registerOutboundWebhook(
         name: String,
         webhookUrl: String,
-        port: Int,
+        port: Int? = null,
         eventScopes: List<String> = listOf("dispatch", "review", "rework", "mention"),
         secretValue: String? = null,
     ): JSONObject {
@@ -906,7 +906,7 @@ class PlatformChannelMcpTransport(
         require(
             cleanUrl.startsWith("https://") || cleanUrl.startsWith("http://"),
         ) { "回调地址须以 http:// 或 https:// 开头" }
-        require(port in 1024..65535) { "端口须在 1024–65535 之间" }
+        require(port == null || port in 1024..65535) { "端口须在 1024–65535 之间" }
         val scopes = eventScopes.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         require(scopes.isNotEmpty() && scopes.all { it in OUTBOUND_EVENT_SCOPES }) {
             "事件范围只能是 dispatch / review / rework / mention"
@@ -928,7 +928,7 @@ class PlatformChannelMcpTransport(
                 put("webhook_url", cleanUrl)
                 put("secret", generated)
                 put("event_scopes", JSONArray(scopes))
-                put("port", port)
+                if (port != null) put("port", port)
             },
         )
         result.put("agent_id", agentId)

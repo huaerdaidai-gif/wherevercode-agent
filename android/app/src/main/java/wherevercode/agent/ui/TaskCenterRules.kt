@@ -97,6 +97,18 @@ object WebhookPageRules {
         return port.takeIf { isValidPort(it) }
     }
 
+    /**
+     * 出站端口文本 → 可选端口：空白 = null（不带端口，公网地址
+     * 用默认 443/80；2026-12-12 实机默认补内网端口致唤醒必失败），
+     * 非法返回 -1 哨兵由调用方报错。
+     */
+    fun parseOptionalPort(raw: String?): Int? {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty()) return null
+        val port = text.toIntOrNull() ?: return -1
+        return if (isValidPort(port)) port else -1
+    }
+
     data class Section(
         val title: String,
         val subtitle: String,
@@ -115,7 +127,7 @@ object WebhookPageRules {
             title = "出站 Webhook",
             subtitle = "任务/频道事件回调到外部系统（席位唤醒）",
             actionLabel = "新增出站登记",
-            note = "登记走 register_webhook_seat，端口随登记提交并入回调地址。",
+            note = "登记走 register_webhook_seat；公网地址（如 Manus）端口留空，内网地址才填端口。",
         ),
     )
 }

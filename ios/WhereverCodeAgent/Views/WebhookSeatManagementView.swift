@@ -51,7 +51,7 @@ public struct WebhookManagementView: View {
     public static let inboundNotice =
         "外部系统 POST 到入帖地址即可把事件发进所选频道（请求体 JSON：text + effect_key，签名头 X-Webhook-Signature: sha256=HMAC_SHA256(key=sha256_hex(secret), body)）。secret 只在新建时显示一次，库里只存哈希，丢了只能删掉重建。"
     public static let outboundNotice =
-        "登记席位的出站唤醒 Webhook（服务端 register_webhook_seat，项目负责人专用）：agent_id 由登记名称生成，席位须已存在且启用；接收地址未写端口时自动补当前内网监听端口。"
+        "登记席位的出站唤醒 Webhook（服务端 register_webhook_seat，项目负责人专用）：agent_id 由登记名称生成，席位须已存在且启用；公网地址（如 Manus）不要填端口，内网地址未写端口时自动补当前内网监听端口。"
 
     public init(appState: AppState) {
         self.appState = appState
@@ -449,8 +449,10 @@ public struct WebhookManagementView: View {
     }
 
     /// 接收地址规范化：无协议补 http://；只收 http/https 且须有
-    /// 主机；未写端口时补 defaultPort（当前内网监听端口），已写
-    /// 端口须在 1–65535。不合法返回 nil。
+    /// 主机；未写端口时仅内网/本机地址补 defaultPort（当前内网
+    /// 监听端口），公网地址（如 api.manus.im）保持默认端口，
+    /// 绝不补内网端口（2026-12-12 实机：补上 18744 唤醒必失败）；
+    /// 已写端口须在 1–65535。不合法返回 nil。
     public static func normalizedOutboundURL(_ raw: String, defaultPort: UInt16) -> String? {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty { return nil }
@@ -464,10 +466,34 @@ public struct WebhookManagementView: View {
         }
         if let port = components.port {
             guard (1...65535).contains(port) else { return nil }
-        } else {
+        } else if isPrivateOrLocalHost(host) {
             components.port = Int(defaultPort)
         }
         return components.url?.absoluteString
+    }
+
+    /// 内网/本机主机判定：localhost、.local、环回/私有/链路本地
+    /// IPv4 与 IPv6 环回/ULA/链路本地。只有这类地址才补内网端口。
+    public static func isPrivateOrLocalHost(_ host: String) -> Bool {
+        let h = host.lowercased()
+        if h == "localhost" || h.hasSuffix(".local") || h == "::1" {
+            return true
+        }
+        if h.hasPrefix("fe80:") || h.hasPrefix("fc") && h.contains(":")
+            || h.hasPrefix("fd") && h.contains(":") {
+            return true
+        }
+        let parts = h.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4, parts.allSatisfy({ (0...255).contains($0) })
+        else { return false }
+        switch (parts[0], parts[1]) {
+        case (10, _), (127, _), (192, 168), (169, 254):
+            return true
+        case (172, 16...31), (100, 64...127):
+            return true
+        default:
+            return false
+        }
     }
 
     /// 事件范围解析：逗号/空格分隔，只收服务端四值
@@ -547,7 +573,7 @@ private struct WebhookRegisterFormView: View {
                             "agent_id（由名称生成）",
                             value: WebhookManagementView.slug(fromName: trimmedName).isEmpty
                                 ? "—" : WebhookManagementView.slug(fromName: trimmedName))
-                        TextField("接收地址（如 https://example.com/hook，未写端口自动补 \(LocalPlatform.lanPort())）", text: $endpointText)
+                        TextField("接收地址（如 https://api.manus.im/...，公网地址不填端口）", text: $endpointText)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .keyboardType(.URL)
