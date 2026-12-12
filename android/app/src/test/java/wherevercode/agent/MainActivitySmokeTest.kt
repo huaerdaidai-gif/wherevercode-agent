@@ -66,8 +66,9 @@ class MainActivitySmokeTest {
         // feature_message_center 仍 TODO，翻转留到组装步）
         // + 3 个设置信息屏（控制对齐批五，2026-11-27：个人资料/隐私与
         // 安全/用量，覆盖层，排在 6 个屏之后、任务详情之前）；
+        // + 1 个已连接应用屏（公开 MCP 机主确认页，MCP/插件页顶部入口进入）；
         // 初始入口是新对话（首页），聊天屏 VISIBLE，其余全部 GONE。
-        assertEquals(17, container.childCount)
+        assertEquals(18, container.childCount)
         assertEquals(View.VISIBLE, container.getChildAt(0).visibility)
         assertEquals(View.GONE, container.getChildAt(1).visibility)
         assertEquals(View.GONE, container.getChildAt(2).visibility)

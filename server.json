@@ -1,0 +1,19 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "xyz.cococolo/wherevercode",
+  "description": "Read-only view of a self-hosted WhereverCode instance: projects, agents, channels, tasks, reviews.",
+  "version": "1.0.0",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://{host}/public/mcp",
+      "variables": {
+        "host": {
+          "description": "Hostname of your own WhereverCode instance",
+          "isRequired": true,
+          "isSecret": false
+        }
+      }
+    }
+  ]
+}
