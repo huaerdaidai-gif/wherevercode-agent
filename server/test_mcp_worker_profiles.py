@@ -1,6 +1,8 @@
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -47,6 +49,24 @@ class WorkerProfileCatalogTests(unittest.TestCase):
             agent,
         )
 
+    # Stage 2 (2026-12-13): worker_review converged 60 -> 28, the
+    # minimal pure-review set. Exact membership is pinned so a tool
+    # cannot creep back in without a deliberate test change.
+    EXPECTED_REVIEW = {
+        "list_my_tasks", "claim_task", "report_progress", "heartbeat",
+        "submit_result", "release_task", "get_work_context",
+        "get_delivery_diff", "inbox_poll",
+        "github_get_pr", "github_compare", "github_read_file",
+        "github_branch_head", "github_get_commit", "github_list_tree",
+        "github_search_code", "github_get_pr_checks",
+        "agent_channel_list", "agent_channel_messages",
+        "agent_channel_post", "agent_channel_claim",
+        "agent_channel_claim_renew", "agent_channel_claim_release",
+        "agent_channel_seat_register", "agent_channel_seat_heartbeat",
+        "agent_channel_seat_instances", "seat_get_active_instance",
+        "web_seat_site_get",
+    }
+
     def test_profile_counts_and_nesting(self):
         core = vp._WORKER_PROFILES["worker_core"]
         review = vp._WORKER_PROFILES["worker_review"]
@@ -54,10 +74,16 @@ class WorkerProfileCatalogTests(unittest.TestCase):
         full = vp._WORKER_PROFILES["worker_full"]
         self.assertLessEqual(len(core), 25)
         self.assertEqual(len(core), 24)
-        self.assertEqual(len(review), 60)
+        self.assertEqual(len(review), 28)
+        self.assertEqual(review, self.EXPECTED_REVIEW)
         self.assertEqual(len(code), 71)
         self.assertEqual(len(full), 71)
-        self.assertTrue(core < review < code <= full)
+        # Review is no longer a superset of core (memory/cancel_review
+        # and friends are development tools); it stays inside code/full
+        # and holds zero GitHub write tools.
+        self.assertFalse(core <= review)
+        self.assertTrue(review < code <= full)
+        self.assertFalse(review & set(vp._WORKER_GITHUB_WRITE_TOOLS))
         agent_names = {d["name"] for d in vp.AGENT_TOOL_DEFS}
         self.assertTrue(full <= agent_names)
         # The full profile is exactly the P1-1/P1-2 baseline set.
@@ -95,14 +121,29 @@ class WorkerProfileCatalogTests(unittest.TestCase):
 
     def test_review_profile_reads_without_writes(self):
         names = self.listed(["agent"], "worker_review")
+        self.assertEqual(names, self.EXPECTED_REVIEW)
         self.assertIn("github_read_file", names)
         self.assertIn("github_compare", names)
         self.assertNotIn("github_commit_files", names)
         self.assertNotIn("github_open_pr", names)
-        response = self.call("github_commit_files", ["agent"], "worker_review")
-        self.assertTrue(response["result"]["isError"])
-        error = json.loads(response["result"]["content"][0]["text"])
-        self.assertEqual(error["code"], "unknown_tool")
+        # Development/coordinator tools dropped in the 60 -> 28
+        # convergence must be neither listed nor callable.
+        for dropped in ("memory_list", "memory_get",
+                        "memory_write_handoff", "memory_write_note",
+                        "memory_invalidate", "cancel_review", "onboard",
+                        "start_rework", "attach_delivery_diff",
+                        "task_summary", "rotate_my_token",
+                        "project_status", "github_list_prs",
+                        "github_check_pr", "github_get_issue",
+                        "agent_channel_join", "agent_channel_open_dm",
+                        "list_seat_pools", "session_live_publish"):
+            self.assertNotIn(dropped, names)
+        for denied in ("github_commit_files", "memory_list",
+                       "cancel_review"):
+            response = self.call(denied, ["agent"], "worker_review")
+            self.assertTrue(response["result"]["isError"], denied)
+            error = json.loads(response["result"]["content"][0]["text"])
+            self.assertEqual(error["code"], "unknown_tool", denied)
 
     def test_code_profile_has_github_and_web_seat_runtime(self):
         names = self.listed(["agent"], "worker_code")
@@ -201,6 +242,20 @@ class WorkerProfileStoreTests(unittest.TestCase):
             self.assertEqual(authed["tool_profile"], "")
         finally:
             store.close()
+
+
+class AdminToolProfileChoiceTests(unittest.TestCase):
+    def test_set_tool_profile_offers_worker_chat(self):
+        # worker_chat existed in _WORKER_PROFILES but was missing from
+        # the admin CLI choices, so chat seats could not be assigned
+        # through the supported surface.
+        here = os.path.dirname(os.path.abspath(__file__))
+        proc = subprocess.run(
+            [sys.executable, os.path.join(here, "admin.py"),
+             "set-tool-profile", "--help"],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("worker_chat", proc.stdout)
 
 
 if __name__ == "__main__":

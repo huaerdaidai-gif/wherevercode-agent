@@ -13,7 +13,7 @@ Usage (in the server directory):
     python3 admin.py disable-agent --agent <agent-id>
     python3 admin.py enable-agent --agent <agent-id>
     python3 admin.py set-tool-profile --agent <agent-id> \
-        --profile worker_core|worker_review|worker_code|worker_full|none
+        --profile worker_core|worker_review|worker_code|worker_chat|worker_full|none
     python3 admin.py channel-id            # print the V5 channel id
     python3 admin.py list-tasks [--project <id>] [--limit N]
     python3 admin.py show-task --task <task-id>
@@ -195,7 +195,7 @@ def main():
     p.add_argument("--agent", required=True)
     p.add_argument("--profile", required=True,
                    choices=["worker_core", "worker_review", "worker_code",
-                            "worker_full", "none"])
+                            "worker_chat", "worker_full", "none"])
     sub.add_parser("channel-id", help=f"打印 {V5_CHANNEL_NAME} 频道 id")
     p = sub.add_parser("list-tasks", help="列出开发任务")
     p.add_argument("--project", default=None)
