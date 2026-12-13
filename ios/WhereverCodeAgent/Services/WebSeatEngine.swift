@@ -225,13 +225,13 @@ public final class WebSeatEngine: ObservableObject {
             homeURL: site.homeURL, loginURL: site.homeURL)
         try? store.saveCustomSite(custom)
         reloadSeats()
-        return await addSeatForCustomSite(custom, channelIds: channelIds, dutySelf: true)
+        return await addSeatForCustomSite(custom, channelIds: channelIds, dutySelf: false)
     }
 
     /// Create a seat for a user-defined site (the entry must
     /// already be saved). Same provisioning as a built-in seat.
     public func addSeatForCustomSite(
-        _ custom: WebSeatCustomSite, channelIds: [String], dutySelf: Bool = true
+        _ custom: WebSeatCustomSite, channelIds: [String], dutySelf: Bool = false
     ) async -> (WebSeatRecord, String?) {
         let platformAgentId = custom.platformAgentId
         if var existing = seats.first(where: {
@@ -272,7 +272,7 @@ public final class WebSeatEngine: ObservableObject {
     public func addCustomSite(
         name: String, homeText: String, loginText: String,
         channelIds: [String], accountLabel: String = "",
-        dutyRole: String = "review", dutySelf: Bool = true
+        dutyRole: String = "review", dutySelf: Bool = false
     ) async -> (WebSeatRecord?, String?) {
         let provisional = WebSeatCustomSite.validated(
             id: "pending", name: name, homeText: homeText,

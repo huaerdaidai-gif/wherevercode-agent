@@ -2586,7 +2586,7 @@ private struct AddAgentSheet: View {
             "event": "test_notification",
             "source": "v5-app",
             "agent_id": targetId,
-            "text": "WhereverCode V5 App 测试通知：只验证 webhook 端点可达，请忽略，不要当作真实任务。"
+            "text": "WhereverCode 测试通知：只验证 webhook 端点可达，请忽略，不要当作真实任务。"
         ]
         var req = URLRequest(url: url)
         req.httpMethod = "POST"

@@ -664,7 +664,7 @@ class WebSeatManager(
         }
         val dutySelf = Switch(activity).apply {
             text = "本机当值"
-            isChecked = true
+            isChecked = false
         }
         val form = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL

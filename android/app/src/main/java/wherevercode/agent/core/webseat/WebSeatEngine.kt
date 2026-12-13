@@ -945,7 +945,7 @@ class WebSeatEngine(
             loginUrl = site.homeUrl,
         )
         store.saveCustomSite(custom)
-        return addSeatForCustomSite(custom, channelIds, dutySelf = true)
+        return addSeatForCustomSite(custom, channelIds, dutySelf = false)
     }
 
     fun customSites(): List<WebSeatCustomSite> = store.listCustomSites()
@@ -954,7 +954,7 @@ class WebSeatEngine(
     fun addSeatForCustomSite(
         site: WebSeatCustomSite,
         channelIds: List<String>,
-        dutySelf: Boolean = true,
+        dutySelf: Boolean = false,
     ): Pair<WebSeatRecord, String?> {
         val platformAgentId = site.platformAgentId
         seats().firstOrNull { it.platformAgentId == platformAgentId }?.let { existing ->
@@ -1012,7 +1012,7 @@ class WebSeatEngine(
         channelIds: List<String>,
         accountLabel: String = "",
         dutyRole: String = "review",
-        dutySelf: Boolean = true,
+        dutySelf: Boolean = false,
     ): Pair<WebSeatRecord?, String?> {
         val provisional = WebSeatCustomSite.validate(
             "pending", name, homeText, loginText, accountLabel, dutyRole,
