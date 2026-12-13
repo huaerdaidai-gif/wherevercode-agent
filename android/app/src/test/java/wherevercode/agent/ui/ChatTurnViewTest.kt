@@ -90,6 +90,7 @@ class ChatTurnViewTest {
         speakerIsBrain: Boolean = true,
         usage: TurnUsage? = null,
         routeLabel: String? = null,
+        taskAttribution: TurnTaskAttribution? = null,
     ): ChatTurnUi = ChatTurnUi(
         id = id,
         userText = userText,
@@ -107,6 +108,7 @@ class ChatTurnViewTest {
         speaker = speaker,
         speakerIsBrain = speakerIsBrain,
         routeLabel = routeLabel,
+        taskAttribution = taskAttribution,
     )
 
     private fun themedContext() = ContextThemeWrapper(
@@ -669,5 +671,51 @@ class ChatTurnViewTest {
 
         val rendered = texts(view).map { it.text.toString() }
         assertTrue(rendered.contains("AGENT"))
+    }
+
+    @Test
+    fun `dm middle task turn folds process shows chips and no persistent buttons`() {
+        val view = ChatTurnView(themedContext())
+        view.bind(
+            doneTurn(
+                id = "turn-dm-middle",
+                assistantText = "结论：已交付 report.pdf 与 notes.md，另见 report.pdf。",
+                speaker = "Example Agent",
+                speakerIsBrain = false,
+                taskAttribution = TurnTaskAttribution("task123456", "做报告"),
+            ),
+        )
+        val shown = visibleTexts(view)
+        // 结论正文直露 + 状态行内标签 + 过程折叠行（默认收起步骤）。
+        assertTrue(shown.any { it.contains("结论：已交付") })
+        assertTrue(shown.contains("已完成"))
+        assertTrue(shown.contains("已完成 ›"))
+        assertFalse(shown.any { it.contains("对方已回复") })
+        // 成果芯片去重；内部字段与三按钮不常驻。
+        assertTrue(described(view, "交付文件 report.pdf") != null)
+        assertTrue(described(view, "交付文件 notes.md") != null)
+        assertEquals(1, shown.count { it == "report.pdf" })
+        assertFalse(shown.any { it == "暂停任务" || it == "任务中心" || it == "交付成果" })
+        assertFalse(shown.any { it.contains("working") || it == "P0" })
+        // 点开过程折叠看真实状态步骤。
+        described(view, "处理过程")!!.performClick()
+        assertTrue(visibleTexts(view).any { it.contains("对方已回复") })
+        // 底部图标行在轮次结束后出现。
+        assertTrue(icon(view, "复制") != null)
+        assertTrue((icon(view, "复制")!!.parent as View).visibility == View.VISIBLE)
+    }
+
+    @Test
+    fun `dm middle chips exclude files already shown as attachment cards`() {
+        val view = ChatTurnView(themedContext())
+        view.bind(
+            doneTurn(
+                id = "turn-dm-chips",
+                assistantText = "已交付 report.pdf。",
+                attachments = listOf(ChatAttachmentUi("k1", "report.pdf", "https://example.invalid/r")),
+            ),
+        )
+        assertNull(described(view, "交付文件 report.pdf"))
+        assertTrue(described(view, "打开附件：report.pdf") != null)
     }
 }
