@@ -74,12 +74,12 @@ object InstallFlow {
             InstallMethod.QR_PAIR -> InstallStep.Guidance(
                 os = os,
                 method = method,
-                text = "已装 V5 App 的 Android 设备走局域网发现或直接配对；Termux 里跑 Hand 的设备用“已装 Hand，直接配对”。扫码配对暂未实现。",
+                text = "已装 WhereverCode 的 Android 设备走局域网发现或直接配对；Termux 里跑 Hand 的设备用“已装 Hand，直接配对”。扫码配对暂未实现。",
             )
             InstallMethod.GUIDANCE -> InstallStep.Guidance(
                 os = os,
                 method = method,
-                text = "iOS 按合法签名安装/配对，不承诺静默安装。先在目标 iOS 设备上装好 V5 App（或 Hand），再用“已装 Hand，直接配对”。",
+                text = "iOS 按合法签名安装/配对，不承诺静默安装。先在目标 iOS 设备上装好 WhereverCode（或 Hand），再用“已装 Hand，直接配对”。",
             )
             InstallMethod.ADAPTER -> InstallStep.Guidance(
                 os = os,

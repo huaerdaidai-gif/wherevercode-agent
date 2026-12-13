@@ -614,7 +614,7 @@ private struct WebSeatCustomSiteForm: View {
     @State private var login = ""
     @State private var accountLabel = ""
     @State private var dutyRole = "review"
-    @State private var dutySelf = true
+    @State private var dutySelf = false
 
     var body: some View {
         NavigationStack {

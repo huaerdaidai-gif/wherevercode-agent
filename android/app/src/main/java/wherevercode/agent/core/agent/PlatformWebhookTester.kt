@@ -100,7 +100,7 @@ object PlatformWebhookTester {
             put("event", TEST_EVENT)
             put("source", "v5-app")
             put("agent_id", platformAgentId)
-            put("text", "WhereverCode V5 App 测试通知：只验证 webhook 端点可达，请忽略，不要当作真实任务。")
+            put("text", "WhereverCode 测试通知：只验证 webhook 端点可达，请忽略，不要当作真实任务。")
         }.toString()
         val headers = mutableMapOf<String, String>()
         val key = signingKey?.takeIf { it.isNotBlank() }
