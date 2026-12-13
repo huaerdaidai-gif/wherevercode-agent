@@ -118,6 +118,7 @@ public enum ChannelManagementRules {
 /// 一行「已处理 Ns ›」折叠；状态只做行内中文标签，内部字段
 /// （working / 优先级 P 等）永不外露，未知状态宁可不显示也不露原值；
 /// 交付成果以回复末尾文件芯片呈现（正文提及的文件名去重提取）。
+/// 安卓对应实现：DmMiddlePresentation.kt + ChatTurnView。
 public enum DmMiddlePresentation {
     /// 内部任务状态 → 行内标签。未知/空状态返回 nil（不外露原值）。
     public static func statusLabel(state: String?, isPaused: Bool = false) -> String? {

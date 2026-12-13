@@ -10,6 +10,7 @@ package wherevercode.agent.ui
  * （正文提及的文件名去重提取）；底部图标行只在轮次结束且有正文
  * 时出现，暂停任务/任务中心/交付成果三按钮不常驻。纯 JVM，
  * 可直接单测；[ChatTurnView] 只负责按这些规则渲染。
+ * iOS 对应实现：ConversationStore.swift 的 DmMiddlePresentation。
  */
 object DmMiddlePresentation {
 
