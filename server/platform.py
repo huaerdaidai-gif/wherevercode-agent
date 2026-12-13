@@ -14353,9 +14353,12 @@ class ChannelHub:
 # 事实来源；默认全量 69 项为最小可用基线，数量不作硬指标。
 # P2（E1 静态席位 Profile）：按工种分固定清单，席位经 agents.tool_profile
 # 指派；未指派（空）= worker_full，行为与 P1-1 基线完全一致。不做按任务
-# 类型动态放行（MCP 客户端缓存 + 同席并发踩踏）。worker_core 23 项达成
-# 25 项以下；worker_review 去掉 GitHub 写面与席位工具；worker_code 含
-# 全部 GitHub 工具，进一步瘦身靠 E2 GitHub 粗粒度聚合（另单）。
+# 类型动态放行（MCP 客户端缓存 + 同席并发踩踏）。worker_core 24 项达成
+# 25 项以下；worker_review 为 28 项最小纯审查集（2026-12-13 阶段2由 60
+# 收敛：只留领单/进度/提交、只读 GitHub 核查、频道与席位运行时，删
+# memory/cancel_review/onboard/start_rework 等开发面工具，生产核查审查
+# 席近期零调用被删工具）；worker_code 含全部 GitHub 工具，进一步瘦身
+# 靠 E2 GitHub 粗粒度聚合（另单）。
 _WORKER_CORE_TOOLS = (
     "onboard", "inbox_poll", "list_my_tasks", "claim_task", "start_rework",
     "report_progress", "heartbeat", "submit_result", "task_summary",
@@ -14402,15 +14405,33 @@ _DEFAULT_WORKER_TOOL_NAMES = (
     + _WORKER_GITHUB_WRITE_TOOLS + _WORKER_SEAT_TOOLS
     + ("web_seat_site_get",)
 )
+# Minimal pure-review set (28): claim/progress/submit a review, read the
+# delivery and the repo (read-only GitHub, zero writes), and the channel
+# seat runtime. Web seats bind the connector and the embedded/bridge
+# instance to the same identity, so the seat runtime
+# (register/heartbeat/claim/active-instance) must stay or the duty gate
+# could never be exercised by the seat itself. Deliberately NOT a
+# superset of worker_core: memory_*, cancel_review, onboard,
+# start_rework, attach_delivery_diff, rotate_my_token, project_status
+# and the wider GitHub/seat surfaces are development or coordinator
+# tools a reviewer must not hold.
+_WORKER_REVIEW_TOOLS = (
+    "list_my_tasks", "claim_task", "report_progress", "heartbeat",
+    "submit_result", "release_task", "get_work_context",
+    "get_delivery_diff", "inbox_poll",
+    "github_get_pr", "github_compare", "github_read_file",
+    "github_branch_head", "github_get_commit", "github_list_tree",
+    "github_search_code", "github_get_pr_checks",
+    "agent_channel_list", "agent_channel_messages", "agent_channel_post",
+    "agent_channel_claim", "agent_channel_claim_renew",
+    "agent_channel_claim_release",
+    "agent_channel_seat_register", "agent_channel_seat_heartbeat",
+    "agent_channel_seat_instances", "seat_get_active_instance",
+    "web_seat_site_get",
+)
 _WORKER_PROFILES = {
     "worker_core": frozenset(_WORKER_CORE_TOOLS),
-    # Web seats bind the connector and the embedded/bridge instance to
-    # the same identity, so review/dev profiles must include the seat
-    # runtime (register/heartbeat/claim/active-instance) or the duty
-    # gate could never be exercised by the seat itself.
-    "worker_review": frozenset(
-        _WORKER_CORE_TOOLS + _WORKER_GITHUB_READ_TOOLS + _WORKER_SEAT_TOOLS
-        + ("web_seat_site_get",)),
+    "worker_review": frozenset(_WORKER_REVIEW_TOOLS),
     "worker_code": frozenset(
         _WORKER_CORE_TOOLS + _WORKER_GITHUB_READ_TOOLS
         + _WORKER_GITHUB_WRITE_TOOLS + _WORKER_SEAT_TOOLS
