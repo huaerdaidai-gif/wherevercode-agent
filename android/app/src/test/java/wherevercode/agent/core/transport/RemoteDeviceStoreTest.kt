@@ -204,6 +204,20 @@ class RemoteDeviceStoreTest {
     }
 
     @Test
+    fun `default folder defaults blank round trips and rejects newline`() {
+        // A16：手动连接工作路径（默认授权目录）落盘；旧记录缺省空。
+        assertEquals("", vps().defaultFolder)
+        val store: RemoteDeviceStore = InMemoryRemoteDeviceStore()
+        store.saveDevice(vps().copy(defaultFolder = "~/Projects"))
+        assertEquals("~/Projects", store.getDevice("remote-host")?.defaultFolder)
+        assertTrue(
+            RemoteDeviceValidation.validate(vps().copy(defaultFolder = "~/a\n~/b"))
+                .any { it.contains("默认授权目录") },
+        )
+        assertTrue(RemoteDeviceValidation.validate(vps().copy(defaultFolder = "~/Work")).isEmpty())
+    }
+
+    @Test
     fun `buildRemoteDeviceRows carries route label`() {
         val rows = buildRemoteDeviceRows(
             listOf(vps().copy(publicHost = "203.0.113.10")),
