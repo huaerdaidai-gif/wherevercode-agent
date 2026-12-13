@@ -61,6 +61,10 @@ public final class WebSeatEngine: ObservableObject {
         var attempts: [String: Int] = [:]
         var softRounds: [String: Int] = [:]
         var dmChannels: Set<String> = []
+        /// Direct-DM replies already generated but not yet posted
+        /// (post failed on tunnel jitter): retry posts these
+        /// instead of re-asking the page.
+        var pendingDirectReplies: [String: String] = [:]
         var channelMemberIds: [String: Set<String>] = [:]
         /// Channels whose cursor was initialised (a nil cursor is
         /// a valid "nothing seen yet" state, so track this apart).
@@ -792,35 +796,66 @@ public final class WebSeatEngine: ObservableObject {
         let health = await seatSession.healthGate()
         if health != .ok {
             statuses[seat.seatId] = health == .hardLogin ? .needsLogin : .resting
-            _ = try? await transport.postMessageEx(
-                channelID: channelId,
-                text: health == .hardLogin
-                    ? "发送失败：网页席位未登录，请在席位页登录后重试。"
-                    : "发送失败：网页席位暂时不可用，请稍后重试。",
-                replyTo: message.id,
-                effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-fail")
+            do {
+                _ = try await transport.postMessageEx(
+                    channelID: channelId,
+                    text: health == .hardLogin
+                        ? "发送失败：网页席位未登录，请在席位页登录后重试。"
+                        : "发送失败：网页席位暂时不可用，请稍后重试。",
+                    replyTo: message.id,
+                    effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-fail")
+            } catch {
+                // Notice itself could not land (tunnel jitter):
+                // do not consume the message, retry next cycle.
+                return false
+            }
             return true
         }
         let root = "dm:\(channelId)"
+        let reply: String
+        if let pending = runtime.pendingDirectReplies[message.id] {
+            reply = pending
+        } else {
+            do {
+                let (answer, href) = try await seatSession.ask(
+                    question: message.text,
+                    target: runtime.threads[root] ?? "new",
+                    onSubmitted: {})
+                reply = answer
+                if !href.isEmpty { runtime.threads[root] = href }
+                runtime.pendingDirectReplies[message.id] = answer
+            } catch {
+                // Transient ask failure: retry a few cycles
+                // before posting an honest failure notice.
+                let key = "dm:\(message.id)"
+                let attempt = (runtime.attempts[key] ?? 0) + 1
+                runtime.attempts[key] = attempt
+                if attempt < 3 { return false }
+                do {
+                    _ = try await transport.postMessageEx(
+                        channelID: channelId,
+                        text: "发送失败：\(error.localizedDescription)",
+                        replyTo: message.id,
+                        effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-fail")
+                } catch {
+                    return false
+                }
+                return true
+            }
+        }
         do {
-            let (reply, href) = try await seatSession.ask(
-                question: message.text,
-                target: runtime.threads[root] ?? "new",
-                onSubmitted: {})
             for (index, chunk) in Self.chunkText(reply).enumerated() {
                 _ = try await transport.postMessageEx(
                     channelID: channelId, text: chunk, replyTo: message.id,
                     effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-\(index)")
             }
-            if !href.isEmpty { runtime.threads[root] = href }
-            statuses[seat.seatId] = .online
         } catch {
-            _ = try? await transport.postMessageEx(
-                channelID: channelId,
-                text: "发送失败：\(error.localizedDescription)",
-                replyTo: message.id,
-                effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-fail")
+            // Reply generated but posting hit tunnel jitter:
+            // keep it pending, cursor must not advance.
+            return false
         }
+        runtime.pendingDirectReplies[message.id] = nil
+        statuses[seat.seatId] = .online
         return true
     }
 

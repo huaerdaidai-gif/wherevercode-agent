@@ -603,13 +603,31 @@ public final class LocalChatModel: ObservableObject {
                         guard let dmChannelId = dm["id"] as? String, !dmChannelId.isEmpty else {
                             throw NSError(domain: "WebSeatChat", code: 1, userInfo: [NSLocalizedDescriptionKey: "打不开与该席位的私聊通道。"])
                         }
-                        let postedId = try await transport.postMessage(channelID: dmChannelId, text: outgoing)
+                        // Idempotent post: a network-lost error may mean
+                        // the message already landed (tunnel jitter);
+                        // retry once with the same effect key, the
+                        // server dedupes instead of double-posting.
+                        let effectKey = "webseat-chat-\(UUID().uuidString)"
+                        let postedId: String
+                        do {
+                            postedId = try await transport.postMessageEx(
+                                channelID: dmChannelId, text: outgoing, effectKey: effectKey)
+                        } catch {
+                            try await Task.sleep(nanoseconds: 2_000_000_000)
+                            postedId = try await transport.postMessageEx(
+                                channelID: dmChannelId, text: outgoing, effectKey: effectKey)
+                        }
                         self.streaming = "\(agent.displayName) 正在回复…"
                         var replyText: String? = nil
                         let deadline = Date().addingTimeInterval(180)
                         while replyText == nil, Date() < deadline {
                             try await Task.sleep(nanoseconds: 3_000_000_000)
-                            let incoming = try await transport.pollMessages(channelID: dmChannelId, afterID: postedId, limit: 20)
+                            // Transient poll failure (tunnel jitter /
+                            // network connection lost) must not fail
+                            // the whole turn: the message already
+                            // landed, keep polling until the deadline
+                            // (Android WebSeatChatBridge parity).
+                            let incoming = (try? await transport.pollMessages(channelID: dmChannelId, afterID: postedId, limit: 20)) ?? []
                             if let reply = incoming.first(where: { $0.agentId == seatAgentId && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
                                 replyText = reply.text
                             }
