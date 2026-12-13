@@ -112,6 +112,8 @@ public enum ChannelManagementRules {
         return isDM ? "归档私聊" : "归档频道"
     }
 }
+// DmMiddlePresentation（折叠/芯片/图标行 + muse4 GPT 呈现与按轮去重）
+// 在 DmMiddlePresentation.swift，与 Android DmMiddlePresentation.kt 同口径。
 
 /// 单聊中间区纯规则：内部状态/优先级永不外露，过程只收成一行，
 /// 一条用户消息只对应一轮回复（同 task 同正文的重复助手消息去重，

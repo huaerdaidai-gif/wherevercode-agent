@@ -92,6 +92,7 @@ class ChatTurnViewTest {
         routeLabel: String? = null,
         reasoning: String = "",
         elapsedSeconds: Long? = 12,
+        taskAttribution: TurnTaskAttribution? = null,
     ): ChatTurnUi = ChatTurnUi(
         id = id,
         userText = userText,
@@ -110,6 +111,7 @@ class ChatTurnViewTest {
         speaker = speaker,
         speakerIsBrain = speakerIsBrain,
         routeLabel = routeLabel,
+        taskAttribution = taskAttribution,
     )
 
     private fun themedContext() = ContextThemeWrapper(
@@ -803,5 +805,51 @@ class ChatTurnViewTest {
         assertEquals(1, rendered.count { it == "文档 · report.md" })
         // 无常驻三按钮。
         assertFalse(rendered.any { it in listOf("暂停任务", "任务中心", "交付成果") })
+    }
+
+    @Test
+    fun `dm middle task turn folds process shows chips and no persistent buttons`() {
+        // muse4 GPT 呈现叠加：任务轮次无思考/工具也有一行过程折叠，
+        // 正文提及的交付文件出芯片；芯片/折叠语义按已合成口径
+        // （文档 · 文件名 / 展开处理过程）。
+        val view = ChatTurnView(themedContext(), onCopy = {})
+        view.bind(
+            doneTurn(
+                id = "turn-dm-middle-gpt",
+                assistantText = "结论：已交付 report.pdf 与 notes.md，另见 report.pdf。",
+                speaker = "Example Agent",
+                speakerIsBrain = false,
+                taskAttribution = TurnTaskAttribution("task123456", "做报告"),
+            ),
+        )
+        val shown = visibleTexts(view)
+        assertTrue(shown.any { it.contains("结论：已交付") })
+        assertTrue(shown.contains("已完成"))
+        assertTrue(shown.contains("已完成 ›"))
+        assertFalse(shown.any { it.contains("对方已回复") })
+        assertTrue(described(view, "打开成果文件 report.pdf") != null)
+        assertTrue(described(view, "打开成果文件 notes.md") != null)
+        assertEquals(1, shown.count { it == "文档 · report.pdf" })
+        assertFalse(shown.any { it == "暂停任务" || it == "任务中心" || it == "交付成果" })
+        assertFalse(shown.any { it.contains("working") || it == "P0" })
+        described(view, "展开处理过程")!!.performClick()
+        assertTrue(visibleTexts(view).any { it.contains("对方已回复") })
+        assertTrue(icon(view, "复制") != null)
+        assertTrue((icon(view, "复制")!!.parent as View).visibility == View.VISIBLE)
+    }
+
+    @Test
+    fun `dm middle chips exclude files already shown as attachment chips`() {
+        val view = ChatTurnView(themedContext())
+        view.bind(
+            doneTurn(
+                id = "turn-dm-chips-gpt",
+                assistantText = "已交付 report.pdf。",
+                attachments = listOf(ChatAttachmentUi("k1", "report.pdf", "https://example.invalid/r")),
+            ),
+        )
+        // 附件芯片与正文芯片同名只出一张，不重复。
+        assertEquals(1, visibleTexts(view).count { it == "文档 · report.pdf" })
+        assertTrue(described(view, "打开成果文件 report.pdf") != null)
     }
 }

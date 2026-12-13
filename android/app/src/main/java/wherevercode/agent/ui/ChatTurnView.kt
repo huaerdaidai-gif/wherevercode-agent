@@ -71,6 +71,8 @@ class ChatTurnView(
     private val regenerateIcon: ImageView
     /** 折叠行容器（dmFoldRow）：过程折叠行在此，过程体在其后。 */
     private val foldContainer: LinearLayout
+    /** muse4 GPT 呈现：无思考/工具的任务轮次，折叠展开的真实状态步骤。 */
+    private val processStepsView: TextView
     private val toolContainer: LinearLayout
     private val attachmentContainer: LinearLayout
     private val notesContainer: LinearLayout
@@ -184,6 +186,12 @@ class ChatTurnView(
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         }
         addView(foldContainer)
+        processStepsView = UiKit.text(context, "", 12f, R.color.home_text_secondary).apply {
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setPadding(0, dp(2), 0, dp(4))
+            visibility = GONE
+        }
+        addView(processStepsView)
         addView(processBody)
         assistantBubble = UiKit.text(context, "", 15f, R.color.home_text).apply {
             setPadding(0, dp(4), 0, dp(4))
@@ -296,7 +304,13 @@ class ChatTurnView(
             elapsedSeconds = turn.elapsedSeconds ?: 0,
             stepCount = turn.toolCalls.size,
             rawState = turn.status.name,
-            artifactFileNames = turn.attachments.map { it.name },
+            // 成果芯片 = 附件 + 正文提及的交付文件（muse4 GPT 呈现
+            // fileChips，附件已呈现的排除）；plan 内再去重保序。
+            artifactFileNames = turn.attachments.map { it.name } +
+                DmMiddlePresentation.fileChips(
+                    turn.assistantText,
+                    excluding = turn.attachments.map { it.name }.toSet(),
+                ),
             supportedActions = supportedActions,
         )
         val systemOnly = turn.userText.isBlank() &&
@@ -329,7 +343,7 @@ class ChatTurnView(
             } else {
                 speaker
             }
-            statusChip.text = plan.statusTag ?: statusLabel(turn.status)
+            statusChip.text = plan.statusTag ?: DmMiddlePresentation.turnStatusLabel(turn.status)
             statusChip.setTextColor(UiKit.color(context, statusColor(turn.status)))
             statusChip.setBackgroundResource(statusChipBackground(turn.status))
         } else {
@@ -384,7 +398,7 @@ class ChatTurnView(
 
         // V5 聊天清理 20261111：操作图标行只在轮次结束且有助手正文时出现。
         // 运行中整行隐藏（避免中途复制半截回复）。
-        val finishedWithText = turn.status != TurnStatus.RUNNING && turn.assistantText.isNotBlank()
+        val finishedWithText = DmMiddlePresentation.showsActionRow(turn.status, turn.assistantText)
         actionRow.visibility = if (finishedWithText) VISIBLE else GONE
         actionRow.removeAllViews()
         if (finishedWithText) {
@@ -467,6 +481,8 @@ class ChatTurnView(
             ?: "处理中…"
         foldContainer.removeAllViews()
         if (process) {
+            processStepsView.visibility = GONE
+            processStepsView.text = ""
             // 折叠行文案走 plan.foldLabel（终态「已处理 Ns ›」，时长
             // 未知报步数）；只有思考、无工具步骤时 foldLabel 为 null，
             // 回落已处理时长/「已处理」。运行中这一行兼作最新状态行
@@ -491,8 +507,32 @@ class ChatTurnView(
             )
             processHeader.visibility = GONE
             processText.text = ""
+        } else if (!running && turn.taskAttribution != null &&
+            turn.assistantText.isNotBlank()
+        ) {
+            // muse4 GPT 呈现叠加：任务轮次无思考/工具时，过程仍收
+            // 成一行状态折叠（「已完成 ›」），点开看真实状态步骤，
+            // 不编造工具步骤；与有过程时的 dmFoldRow 同一折叠行。
+            processBody.visibility = GONE
+            processHeader.visibility = GONE
+            processText.text = ""
+            processStepsView.text = DmMiddlePresentation.processStepsForTurn(turn.status)
+                .joinToString("\n") { "· $it" }
+            foldContainer.addView(
+                dmFoldRow(
+                    context,
+                    "${DmMiddlePresentation.turnStatusLabel(turn.status)} ›",
+                    processStepsView,
+                    initiallyExpanded = processExpanded,
+                ) { expanded ->
+                    processToggled = true
+                    processExpanded = expanded
+                },
+            )
         } else {
             processBody.visibility = GONE
+            processStepsView.visibility = GONE
+            processStepsView.text = ""
             processHeader.visibility = if (running) VISIBLE else GONE
             processText.text = if (running) statusText else ""
         }
@@ -675,17 +715,6 @@ class ChatTurnView(
         setPadding(0, dp(4), 0, dp(2))
         setLineSpacing(dp(2).toFloat(), 1f)
         layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
-    }
-
-    private fun statusLabel(status: TurnStatus): String = when (status) {
-        TurnStatus.RUNNING -> "生成中"
-        TurnStatus.DONE -> "完成"
-        TurnStatus.EMPTY -> "空响应"
-        TurnStatus.ERROR -> "错误"
-        TurnStatus.CANCELLED -> "已取消"
-        TurnStatus.PAUSED -> "已暂停"
-        TurnStatus.STOPPED -> "已停止"
-        TurnStatus.GOAL_CHANGED -> "已改目标"
     }
 
     private fun friendlyError(raw: String): String {

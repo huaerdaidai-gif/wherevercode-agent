@@ -186,6 +186,99 @@ public enum DmMiddlePresentation {
             return true
         }
     }
+    // ---- muse4 GPT 呈现叠加（2026-12-13 merge）----
+
+    /// 内部任务状态 → 行内标签。未知/空状态返回 nil（不外露原值）。
+    public static func statusLabel(state: String?, isPaused: Bool = false) -> String? {
+        if isPaused { return "已暂停" }
+        switch (state ?? "").lowercased() {
+        case "queued", "pending", "waiting": return "等待中"
+        case "working", "running", "claimed", "in_progress": return "进行中"
+        case "completed", "complete", "done", "succeeded": return "已完成"
+        case "failed", "error": return "失败"
+        case "cancelled", "canceled", "stopped": return "已停止"
+        case "paused": return "已暂停"
+        default: return nil
+        }
+    }
+
+    /// 过程折叠行文案：「已处理 Ns ›」（满分钟写 Mm Ss）。负数/未知不显示。
+    public static func processLabel(elapsedSeconds: Int64?) -> String? {
+        guard let elapsedSeconds, elapsedSeconds >= 0 else { return nil }
+        if elapsedSeconds < 60 { return "已处理 \(elapsedSeconds)s ›" }
+        return "已处理 \(elapsedSeconds / 60)m \(elapsedSeconds % 60)s ›"
+    }
+
+    /// 本轮耗时：用户消息 → 回复消息的时间差（秒）；倒挂/缺失返回 nil。
+    public static func elapsedSeconds(userAt: Int64?, replyAt: Int64) -> Int64? {
+        guard let userAt, replyAt >= userAt else { return nil }
+        return replyAt - userAt
+    }
+
+    /// 展开过程折叠后看到的步骤：只写真实状态，不编造工具步骤。
+    public static func processSteps(state: String?, isPaused: Bool = false) -> [String] {
+        switch statusLabel(state: state, isPaused: isPaused) {
+        case "已完成": return ["已发送", "对方已回复"]
+        case "进行中": return ["已发送", "正在处理"]
+        case "等待中": return ["已发送", "等待处理"]
+        case "已暂停": return ["已发送", "已暂停"]
+        case "已停止": return ["已发送", "已停止"]
+        case "失败": return ["已发送", "处理失败"]
+        default: return ["已发送"]
+        }
+    }
+
+    /// 一问一答去重：同 taskId 且内容相同的后续回复丢弃；无 user 消息
+    /// 相隔的连续同内容回复也只留一条。去重按轮次清理：新 user 轮次
+    /// 重置 seen 集合，跨轮（中间有 user）的相同回复保留——同 taskId
+    /// 跨轮相同回复也不丢。
+    public static func deduplicated(_ messages: [ConversationMessage]) -> [ConversationMessage] {
+        var seenTaskReply: Set<String> = []
+        var lastKeptReply: String? = nil
+        var out: [ConversationMessage] = []
+        for message in messages {
+            if message.role == "user" {
+                seenTaskReply.removeAll()
+                lastKeptReply = nil
+                out.append(message)
+                continue
+            }
+            let body = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            if message.role == "assistant", !body.isEmpty {
+                if let taskId = message.taskId, !taskId.isEmpty {
+                    let key = taskId + "\u{1}" + body
+                    if seenTaskReply.contains(key) { continue }
+                    seenTaskReply.insert(key)
+                } else if body == lastKeptReply {
+                    continue
+                }
+                lastKeptReply = body
+            }
+            out.append(message)
+        }
+        return out
+    }
+
+    /// 回复正文里提及的交付文件名（芯片）：已知扩展名、去重、保序、上限 6。
+    public static func fileChips(in content: String) -> [String] {
+        let pattern = "[A-Za-z0-9_\\-一-鿿]+(?:\\.[A-Za-z0-9]+)?\\.(?:pdf|docx?|xlsx?|pptx?|md|txt|csv|json|zip|png|jpe?g|gif|webp|mp3|mp4|swift|kt|py|js|ts|html|css)\\b"
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+            return []
+        }
+        let range = NSRange(content.startIndex..., in: content)
+        var seen: Set<String> = []
+        var chips: [String] = []
+        for match in regex.matches(in: content, range: range) {
+            guard let r = Range(match.range, in: content) else { continue }
+            let name = String(content[r])
+            let key = name.lowercased()
+            if seen.contains(key) { continue }
+            seen.insert(key)
+            chips.append(name)
+            if chips.count >= 6 { break }
+        }
+        return chips
+    }
 }
 
 /// 折叠行：点按切换步骤区显隐；文案来自 `DmMiddlePresentation.foldLabel`。

@@ -83,12 +83,15 @@ public final class LocalChatModel: ObservableObject {
     /// Internal protocol messages (tool calls, tool results) are filtered out so that
     /// the user never sees multiple duplicate "Assistant" bubbles for a single turn.
     public var visibleMessages: [ConversationMessage] {
-        DmMiddleRules.deduplicated(messages.filter { msg in
+        // 单聊中间区一问一答：先 DmMiddleRules 去同 id/连续同 task
+        // 同正文，再 muse4 GPT 去重按轮次重置（新 user 轮次清 seen，
+        // 同 taskId 跨轮相同回复保留，不误丢）。
+        DmMiddlePresentation.deduplicated(DmMiddleRules.deduplicated(messages.filter { msg in
             if msg.role == "tool" { return false }
             if msg.source.hasPrefix("tool-call:") || msg.source.hasPrefix("tool:") { return false }
             if msg.role != "user" && msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
             return true
-        })
+        }))
     }
 
     // MARK: Session config + draft persistence + default resources (P0)
@@ -1403,13 +1406,27 @@ public struct LocalChatHomeView: View {
         }
     }
 
-    /// 回复底部小图标行：走 DmMiddlePresentation.plan +
-    /// DmBottomActionRow（与 Android 同序同义），只放已真实支持的
-    /// 复制/朗读/分享；反馈与更多暂无后端支持，不显示、不做假按钮。
-    /// 成果芯片由 TaskDeliverableChip 按任务 result 单独呈现，
-    /// 这里不从正文解析文件名、不伪造芯片。
+    /// 回复尾部：正文提及的交付文件芯片（muse4 GPT 呈现 fileChips，
+    /// 与 TaskDeliverableChip 按任务 result 出的芯片同名去重）+
+    /// 底部小图标行（DmMiddlePresentation.plan + DmBottomActionRow，
+    /// 与 Android 同序同义），只放已真实支持的复制/朗读/分享；
+    /// 反馈与更多暂无后端支持，不显示、不做假按钮。
     @ViewBuilder
     private func dmMiddleFooter(_ message: ConversationMessage) -> some View {
+        let deliverableName = message.taskId.flatMap { taskId in
+            (try? LocalData.shared.tasks.listTasks())?
+                .first(where: { $0.taskId == taskId })
+                .flatMap { DmMiddleRules.deliverableFileName(result: $0.result) }
+        }
+        let contentChips = DmMiddlePresentation.fileChips(in: message.content)
+            .filter { $0.lowercased() != deliverableName?.lowercased() }
+        if !contentChips.isEmpty {
+            DmArtifactChipRow(
+                chips: DmMiddlePresentation.artifactChips(fileNames: contentChips)
+            ) { _ in
+                onSelectRoute("artifacts")
+            }
+        }
         let plan = DmMiddlePresentation.plan(
             elapsedSeconds: 0,
             stepCount: message.toolCalls.count,
