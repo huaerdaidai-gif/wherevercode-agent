@@ -1421,17 +1421,24 @@ public enum WebSeatError: Error, Equatable {
 /// page composer otherwise makes the hidden WKWebView first
 /// responder, popping the keyboard (with the system chevron +
 /// checkmark accessory bar) over the chat. Only the visible
-/// login browser may take the keyboard; the accessory bar is
-/// suppressed everywhere.
+/// login browser may take the keyboard, and it keeps the normal
+/// system accessory bar; hidden hosting forbids both.
 public final class WebSeatWebView: WKWebView {
     public var keyboardAllowed = false {
         didSet { if !keyboardAllowed { resignFirstResponder() } }
     }
     #if os(iOS)
     public override var canBecomeFirstResponder: Bool { keyboardAllowed }
-    public override var inputAccessoryView: UIView? { nil }
+    public override var inputAccessoryView: UIView? {
+        keyboardAllowed ? super.inputAccessoryView : nil
+    }
     #endif
 }
+
+/// Page-side blur run after a confirmed send (both ends): the
+/// composer must not keep DOM focus behind the host UI.
+public let webSeatBlurScript =
+    "(() => { const ae = document.activeElement; if (ae && ae.blur) ae.blur(); return document.activeElement === document.body ? 'blurred' : 'still-focused'; })()"
 
 @MainActor
 public final class WebSeatSession {
@@ -1477,6 +1484,13 @@ public final class WebSeatSession {
 
     private func evalString(_ js: String) async -> String? {
         (try? await webView.evaluateJavaScript(js)) as? String
+    }
+
+    /// 发送确认后明确失焦（双端同口径）：页面输入框 blur +
+    /// 原生 resignFirstResponder。失败不影响已确认的发送。
+    private func blurAfterSend() async {
+        _ = await evalString(webSeatBlurScript)
+        webView.resignFirstResponder()
     }
 
     public func probe() async -> WebSeatProbe? {
@@ -1757,6 +1771,7 @@ public final class WebSeatSession {
                 health: await healthSummary())
         }
         trace("CONFIRM", "send confirmed")
+        await blurAfterSend()
         // Send is confirmed: tell the platform right away, so the
         // claim is marked submitted — after that, even if this
         // device freezes and the lease expires, no other device
@@ -1858,6 +1873,7 @@ public final class WebSeatSession {
                 health: await healthSummary())
         }
         marks?.sendConfirmed = true
+        await blurAfterSend()
         await onSubmitted?()
         // EXTRACT — pick the new reply from the candidates; the
         // round completes when the stop control is gone and the

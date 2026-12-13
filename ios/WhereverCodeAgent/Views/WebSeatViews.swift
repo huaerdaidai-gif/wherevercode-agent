@@ -23,6 +23,12 @@ struct WebViewBox: UIViewRepresentable {
     func updateUIView(_ uiView: WebSeatWebView, context: Context) {
         uiView.keyboardAllowed = interactive
     }
+    static func dismantleUIView(_ uiView: WebSeatWebView, coordinator: ()) {
+        // Leaving the visible login browser (or the hidden host)
+        // must never leave the seat holding the keyboard.
+        uiView.keyboardAllowed = false
+        uiView.resignFirstResponder()
+    }
 }
 
 /// Keeps every seat's web view attached to the hierarchy so page

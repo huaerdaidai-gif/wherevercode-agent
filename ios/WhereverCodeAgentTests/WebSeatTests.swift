@@ -5,6 +5,7 @@
 // page-script contract. Pure logic only; no WebView, no network.
 
 import Foundation
+import JavaScriptCore
 import WebKit
 import XCTest
 @testable import WhereverCodeAgent
@@ -361,6 +362,38 @@ final class WebSeatTests: XCTestCase {
         let raw = try await web.evaluateJavaScript(js) as? String ?? "{}"
         let data = Data(raw.utf8)
         return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+    }
+
+    @MainActor
+    func testHiddenSeatWebViewForbidsKeyboardVisibleLoginAllows() {
+        let webView = WebSeatWebView(frame: .zero)
+        XCTAssertFalse(webView.keyboardAllowed)
+        #if os(iOS)
+        XCTAssertFalse(webView.canBecomeFirstResponder)
+        XCTAssertNil(webView.inputAccessoryView)
+        webView.keyboardAllowed = true
+        XCTAssertTrue(webView.canBecomeFirstResponder)
+        webView.keyboardAllowed = false
+        XCTAssertFalse(webView.canBecomeFirstResponder)
+        XCTAssertNil(webView.inputAccessoryView)
+        #endif
+    }
+
+    func testBlurScriptActuallyBlursActiveElement() {
+        // Run the real script against a fake DOM: after a
+        // confirmed send the composer must lose DOM focus.
+        let context = JSContext()!
+        context.evaluateScript("""
+            var document = { body: { tag: 'body' }, activeElement: null };
+            document.activeElement = {
+                tag: 'composer',
+                blur: function() { document.activeElement = document.body; }
+            };
+            """)
+        let result = context.evaluateScript(webSeatBlurScript)?.toString()
+        XCTAssertEqual(result, "blurred")
+        XCTAssertEqual(
+            context.evaluateScript("document.activeElement.tag")?.toString(), "body")
     }
 
     func testExtractScriptTargetsLastRow() {

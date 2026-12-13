@@ -16,6 +16,7 @@ import android.app.AlertDialog
 import android.app.Dialog
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -59,7 +60,12 @@ class WebSeatHost(private val activity: Activity) : WebSeatWebViewHost {
         }
     }
 
-    override fun createWebView(): WebView = WebView(activity)
+    override fun createWebView(): WebView = WebView(activity).apply {
+        // Born hidden-hosted: never focusable until the visible
+        // login browser explicitly enables it (openBrowser).
+        isFocusable = false
+        isFocusableInTouchMode = false
+    }
 
     override fun attachBackground(webView: WebView) {
         detach(webView)
@@ -69,6 +75,10 @@ class WebSeatHost(private val activity: Activity) : WebSeatWebViewHost {
         webView.isFocusable = false
         webView.isFocusableInTouchMode = false
         webView.clearFocus()
+        // Returning from the visible login browser must not leave
+        // its soft keyboard floating over the host UI.
+        (activity.getSystemService(Activity.INPUT_METHOD_SERVICE) as? InputMethodManager)
+            ?.hideSoftInputFromWindow(webView.windowToken, 0)
         container.addView(
             webView,
             FrameLayout.LayoutParams(

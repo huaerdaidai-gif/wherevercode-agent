@@ -6348,8 +6348,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun hideKeyboard() {
+        // 发送后明确失焦（双端同口径）：只藏键盘不清焦点，回复
+        // 重绘/席位兜底都可能把键盘重新带起来。
+        val token = inputPrompt.windowToken
+        inputPrompt.clearFocus()
         val manager = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
-        manager.hideSoftInputFromWindow(inputPrompt.windowToken, 0)
+        manager.hideSoftInputFromWindow(token, 0)
     }
 
     private fun renderChat(state: ChatUiState) {

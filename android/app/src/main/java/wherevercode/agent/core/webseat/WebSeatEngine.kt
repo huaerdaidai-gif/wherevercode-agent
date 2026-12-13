@@ -56,6 +56,26 @@ interface WebSeatWebViewHost {
 }
 
 /**
+ * 发送兜底的原生回车：只把按键投给席位 WebView 本身，绝不
+ * requestFocus——隐藏托管的席位不得抢宿主输入框的焦点（抢了
+ * 软键盘会盖到聊天上，宿主输入框还会被顶掉焦点）。页面输入框
+ * 的 DOM 焦点在打字阶段已由脚本 focus() 落好。
+ */
+internal fun dispatchEnterWithoutFocus(view: WebView) {
+    val now = android.os.SystemClock.uptimeMillis()
+    view.dispatchKeyEvent(
+        KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 0),
+    )
+    view.dispatchKeyEvent(
+        KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER, 0),
+    )
+}
+
+/** 发送确认后明确失焦：页面 activeElement blur + 原生 clearFocus。 */
+internal const val WEB_SEAT_BLUR_SCRIPT: String =
+    "(() => { const ae = document.activeElement; if (ae && ae.blur) ae.blur(); return document.activeElement === document.body ? 'blurred' : 'still-focused'; })()"
+
+/**
  * 一个席位的浏览器会话：持有它的 WebView，提问流程与 Mac 桥已
  * 验证的 v2.2 纪律一致——打字前先校验页面确实是目标对话（新对
  * 话须消息列表为空、续话须网址对上，连过两次探针），回复只认
@@ -129,6 +149,16 @@ class WebSeatSession(
             }
         }
         return raw?.trim('"')?.toIntOrNull() ?: 0
+    }
+
+    /**
+     * 发送确认后明确失焦（双端同口径）：页面输入框 blur + 原生
+     * clearFocus，隐藏席位不许把软键盘留/带到宿主界面上。
+     * 失焦失败不影响已确认的发送。
+     */
+    private suspend fun blurAfterSend() {
+        evalString(WEB_SEAT_BLUR_SCRIPT)
+        withContext(Dispatchers.Main) { webViewOnMain().clearFocus() }
     }
 
     /** 读最后一行 assistant 回复的正文（没有回复行时为空串）。 */
@@ -429,16 +459,9 @@ class WebSeatSession(
                 }
             }
             if (!sent) {
+                // 兜底回车不得重抢宿主焦点：只投键、不 requestFocus。
                 withContext(Dispatchers.Main) {
-                    val view = webViewOnMain()
-                    view.requestFocus()
-                    val now = android.os.SystemClock.uptimeMillis()
-                    view.dispatchKeyEvent(
-                        KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 0),
-                    )
-                    view.dispatchKeyEvent(
-                        KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER, 0),
-                    )
+                    dispatchEnterWithoutFocus(webViewOnMain())
                 }
                 trace("send fell back to native enter")
             }
@@ -455,6 +478,7 @@ class WebSeatSession(
                 }
             }
             trace("send confirmed")
+            blurAfterSend()
             // 已确认提交：立刻通知平台落「已提交」标记——之后本机
             // 就算被冻结、租约过期，别的设备也不许接手重复提问。
             onSubmitted?.invoke()
@@ -632,6 +656,7 @@ class WebSeatSession(
                 throw WebSeatException("发送未确认（无新消息块、输入框未清空）。")
             }
             marks?.sendConfirmed = true
+            blurAfterSend()
             onSubmitted?.invoke()
 
             phase = "EXTRACT"
