@@ -492,8 +492,8 @@ public final class WebSeatEngine: ObservableObject {
     ) async {
         guard let channels = try? await transport.listChannels() else { return }
         runtime.dmChannels = Set(channels.filter {
-            $0.kind == "dm" && $0.participants.contains(ownerAgentId)
-                && $0.participants.contains(seat.platformAgentId)
+            $0.kind == "dm" && $0.participantIds.contains(ownerAgentId)
+                && $0.participantIds.contains(seat.platformAgentId)
         }.map { $0.id })
         runtime.channelMemberIds.removeAll(keepingCapacity: true)
         for channel in channels {
