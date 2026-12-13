@@ -408,17 +408,45 @@ fun mergePlatformChannelMembers(
     local: List<TeamChannelMember>,
     participants: List<ChannelParticipant>,
 ): List<TeamChannelMember> {
-    val merged = local.toMutableList()
+    // D02 防线：本地表先按稳定席位 id 去重（镜像 webseat-x 与
+    // 平台 x 同席只留先到的一条），索引同时登记 agentId、
+    // stableSeatId 与两者的归一化形，平台参与者任一形命中即合并。
+    val merged = mutableListOf<TeamChannelMember>()
     val indexById = HashMap<String, Int>()
-    merged.forEachIndexed { i, member -> indexById.putIfAbsent(member.agentId, i) }
+    fun register(member: TeamChannelMember, idx: Int) {
+        indexById.putIfAbsent(member.agentId, idx)
+        indexById.putIfAbsent(member.stableSeatId, idx)
+        indexById.putIfAbsent(canonicalSeatId(member.agentId), idx)
+        indexById.putIfAbsent(canonicalSeatId(member.stableSeatId), idx)
+    }
+    for (member in local) {
+        if (indexById.containsKey(member.agentId) ||
+            indexById.containsKey(canonicalSeatId(member.stableSeatId))
+        ) {
+            continue
+        }
+        register(member, merged.size)
+        merged += member
+    }
     for (participant in participants) {
         val idx = indexById[participant.agentId]
+            ?: indexById[canonicalSeatId(participant.agentId)]
         if (idx != null) {
             // 平台 is_self 是「本机在平台上的身份」的真值信号：本地同 id
             // 条目保留在前、显示名不被覆盖，但 self 标记必须回写——否则
             // 私聊名单排不掉自己（2026-11-21 验收实证：名单混进 app-qa）。
             // 角色同样以平台为准回写（角色管理 UI 与徽标都读它）。
             var entry = merged[idx]
+            // 镜像别名命中时把 agentId 归一到稳定席位 id：私聊
+            // 发起用的是平台 id（claude-web），不是本地镜像 id
+            // （webseat-claude-web）。
+            val canonicalId = canonicalSeatId(participant.agentId)
+            if (entry.agentId != canonicalId &&
+                (canonicalSeatId(entry.agentId) == canonicalId ||
+                    canonicalSeatId(entry.stableSeatId) == canonicalId)
+            ) {
+                entry = entry.copy(agentId = canonicalId, stableSeatId = canonicalId)
+            }
             if (participant.isSelf && !entry.isSelf) {
                 entry = entry.copy(isSelf = true)
             }
@@ -430,10 +458,10 @@ fun mergePlatformChannelMembers(
                 entry = entry.copy(presenceState = participant.presenceState)
             }
             merged[idx] = entry
+            register(entry, idx)
             continue
         }
-        indexById[participant.agentId] = merged.size
-        merged += TeamChannelMember(
+        val added = TeamChannelMember(
             agentId = participant.agentId,
             displayName = participant.agentName,
             isLocalApp = false,
@@ -441,7 +469,10 @@ fun mergePlatformChannelMembers(
             presenceState = participant.presenceState,
             isSelf = participant.isSelf,
             role = participant.role?.takeIf { it.isNotBlank() } ?: "member",
+            stableSeatId = participant.agentId,
         )
+        register(added, merged.size)
+        merged += added
     }
     return merged
 }
