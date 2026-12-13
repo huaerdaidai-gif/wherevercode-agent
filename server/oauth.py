@@ -9,12 +9,15 @@ V5 SQLite database.
 import base64
 import hashlib
 import html
+import http.client
 import ipaddress
 import json
 import logging
 import os
 import re
 import secrets
+import socket
+import ssl
 import threading
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -48,6 +51,23 @@ GOOGLE_REDIRECT_HOSTS = frozenset({
 _GOOGLE_REDIRECT_PATH_RE = re.compile(
     r"^/(?:r|a)/[A-Za-z0-9][A-Za-z0-9._~-]*$")
 _oauth_log = logging.getLogger("v5-oauth-diagnostic")
+# Client ID Metadata Documents (CIMD): the client_id is an HTTPS URL whose
+# JSON document is the client registration. Fetching it is an outbound
+# request triggered by an unauthenticated authorize/token call, so every
+# layer is bounded: canonical public URL, public DNS answers only, connect
+# to the validated address (no DNS-rebinding window), TLS verification
+# against the original host, no redirects, small body, short cache.
+MAX_CIMD_CLIENT_ID_LENGTH = 512
+MAX_CIMD_DOCUMENT_BYTES = 65_536
+CIMD_FETCH_TIMEOUT_SECONDS = 5
+CIMD_CACHE_MAX_ENTRIES = 128
+CIMD_CACHE_DEFAULT_SECONDS = 300
+CIMD_CACHE_MAX_SECONDS = 3600
+CIMD_NEGATIVE_CACHE_SECONDS = 30
+_CIMD_BLOCKED_SUFFIXES = (
+    ".local", ".internal", ".home", ".lan", ".corp", ".onion", ".invalid",
+    ".example", ".test",
+)
 
 
 def _b64url(value):
@@ -205,11 +225,207 @@ def _form_action_source(redirect_uri):
     return f"{scheme}://{authority}"
 
 
+class _CimdError(Exception):
+    """A CIMD client_id or document failed validation."""
+
+
+def _cimd_url_parts(client_id):
+    """Validate a CIMD client_id URL and return (host, path).
+
+    Only a canonical public HTTPS document URL is accepted: no userinfo,
+    query, fragment, explicit port, IP literal, single-label or
+    non-public suffix host. The document must later name this exact
+    string as its client_id.
+    """
+    if (not isinstance(client_id, str) or not client_id
+            or len(client_id) > MAX_CIMD_CLIENT_ID_LENGTH
+            or _URI_CONTROL_RE.search(client_id) or "\\" in client_id
+            or "#" in client_id):
+        raise _CimdError("invalid client_id")
+    try:
+        parsed = urlsplit(client_id)
+        port = parsed.port
+    except (TypeError, ValueError):
+        raise _CimdError("invalid client_id") from None
+    host = parsed.hostname or ""
+    if (parsed.scheme != "https" or not host or port is not None
+            or parsed.username is not None or parsed.password is not None
+            or parsed.query or not parsed.path or parsed.path == "/"
+            or "%2e" in parsed.path.lower()):
+        raise _CimdError("invalid client_id")
+    if host != host.lower() or host.endswith(".") or "_" in host:
+        raise _CimdError("invalid client_id")
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        raise _CimdError("invalid client_id")
+    if host == "localhost" or "." not in host or host.endswith(
+            _CIMD_BLOCKED_SUFFIXES):
+        raise _CimdError("invalid client_id")
+    try:
+        ascii_host = host.encode("idna").decode("ascii")
+    except UnicodeError:
+        raise _CimdError("invalid client_id") from None
+    label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    if not re.fullmatch(rf"{label}(?:\.{label})+", ascii_host):
+        raise _CimdError("invalid client_id")
+    return ascii_host, parsed.path
+
+
+def _resolve_public_addresses(host):
+    """Resolve host and require every answer to be a global address."""
+    try:
+        infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
+    except OSError:
+        raise _CimdError("unresolvable client_id host") from None
+    addresses = []
+    for info in infos:
+        address = info[4][0]
+        try:
+            parsed = ipaddress.ip_address(address)
+        except ValueError:
+            raise _CimdError("invalid DNS answer") from None
+        if not parsed.is_global:
+            raise _CimdError("non-public DNS answer")
+        if address not in addresses:
+            addresses.append(address)
+    if not addresses:
+        raise _CimdError("unresolvable client_id host")
+    return addresses[:8]
+
+
+def _cimd_transport(host, address, path, timeout):
+    """HTTPS GET to a pre-validated address, TLS verified for host.
+
+    Connecting to the validated address while keeping SNI and certificate
+    verification on the original host removes the DNS-rebinding window
+    between the public-address check and the connection.
+    """
+    raw = socket.create_connection((address, 443), timeout=timeout)
+    try:
+        context = ssl.create_default_context()
+        wrapped = context.wrap_socket(raw, server_hostname=host)
+    except Exception:
+        raw.close()
+        raise
+    connection = http.client.HTTPSConnection(
+        host, 443, timeout=timeout, context=context)
+    connection.sock = wrapped
+    try:
+        connection.request("GET", path, headers={
+            "Accept": "application/json",
+            "User-Agent": "WhereverCode-OAuth-CIMD/1",
+            "Connection": "close",
+        })
+        response = connection.getresponse()
+        headers = {name.lower(): value
+                   for name, value in response.getheaders()}
+        body = response.read(MAX_CIMD_DOCUMENT_BYTES + 1)
+        return response.status, headers, body
+    finally:
+        connection.close()
+
+
+def _cimd_cache_seconds(headers):
+    control = headers.get("cache-control", "").lower()
+    if "no-store" in control or "no-cache" in control:
+        return 0
+    match = re.search(r"max-age=(\d+)", control)
+    if match:
+        return min(int(match.group(1)), CIMD_CACHE_MAX_SECONDS)
+    return CIMD_CACHE_DEFAULT_SECONDS
+
+
+def _fetch_cimd_document(client_id, resolver=None, transport=None):
+    """Fetch and parse a CIMD document; return (document, cache_seconds)."""
+    host, path = _cimd_url_parts(client_id)
+    addresses = (resolver or _resolve_public_addresses)(host)
+    deadline = time.monotonic() + CIMD_FETCH_TIMEOUT_SECONDS
+    last_error = None
+    for address in addresses:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            status, headers, body = (transport or _cimd_transport)(
+                host, address, path, remaining)
+        except Exception as exc:  # network/TLS failure: try next address
+            last_error = exc
+            continue
+        if status != 200:
+            raise _CimdError("CIMD document not available")
+        content_type = headers.get("content-type", "").split(";")[0].strip().lower()
+        if content_type != "application/json" and not (
+                content_type.startswith("application/")
+                and content_type.endswith("+json")):
+            raise _CimdError("CIMD document is not JSON")
+        if len(body) > MAX_CIMD_DOCUMENT_BYTES:
+            raise _CimdError("CIMD document too large")
+        try:
+            document = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise _CimdError("CIMD document is not JSON") from None
+        if not isinstance(document, dict):
+            raise _CimdError("CIMD document is not an object")
+        return document, _cimd_cache_seconds(headers)
+    raise _CimdError("CIMD document fetch failed") from last_error
+
+
+def _client_from_cimd_document(client_id, document, valid_redirect):
+    """Validate a CIMD document into the internal client shape."""
+    if document.get("client_id") != client_id:
+        raise _CimdError("CIMD client_id mismatch")
+    if "client_secret" in document or "client_secret_expires_at" in document:
+        raise _CimdError("CIMD document carries a secret")
+    # This server only supports public clients at the token endpoint.
+    # An absent method defaults to client_secret_basic in OAuth client
+    # metadata, so require the explicit public-client declaration.
+    if document.get("token_endpoint_auth_method") != "none":
+        raise _CimdError("CIMD token auth method unsupported")
+    name = document.get("client_name")
+    if (not isinstance(name, str) or not name.strip() or len(name) > 100
+            or any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in name)):
+        raise _CimdError("CIMD client_name invalid")
+    redirects = document.get("redirect_uris")
+    if (not isinstance(redirects, list) or not redirects
+            or len(redirects) > MAX_DCR_REDIRECT_URIS
+            or not all(valid_redirect(uri) for uri in redirects)
+            or len(set(redirects)) != len(redirects)):
+        raise _CimdError("CIMD redirect_uris invalid")
+    grants = document.get("grant_types",
+                          ["authorization_code", "refresh_token"])
+    if (not isinstance(grants, list)
+            or not all(isinstance(g, str) for g in grants)
+            or "authorization_code" not in grants):
+        raise _CimdError("CIMD grant_types invalid")
+    # Extra grants the document declares (for example a JWT-bearer grant
+    # for other flows) are not granted here; keep only what this server
+    # actually issues.
+    supported_grants = [g for g in ("authorization_code", "refresh_token")
+                        if g in grants]
+    responses = document.get("response_types", ["code"])
+    if (not isinstance(responses, list) or "code" not in responses
+            or not all(isinstance(r, str) for r in responses)):
+        raise _CimdError("CIMD response_types invalid")
+    return {
+        "client_id": client_id,
+        "client_name": name.strip(),
+        "redirect_uris": list(redirects),
+        "grant_types": supported_grants,
+        "cimd": True,
+    }
+
+
 class V5OAuth:
     """OAuth endpoints bound to the existing V5 agent/token store."""
 
-    def __init__(self, store):
+    def __init__(self, store, cimd_fetcher=None):
         self.store = store
+        self._cimd_fetcher = cimd_fetcher or _fetch_cimd_document
+        self._cimd_cache = {}  # client_id -> (expires, client or None)
+        self._cimd_lock = threading.Lock()
         self._lock = threading.RLock()
         self._forms = {}  # hashed, single-use form nonces -> validated request
         self._expired_forms = {}  # hashed -> expiration time, diagnostics only
@@ -252,7 +468,7 @@ class V5OAuth:
                 "grant_types_supported": ["authorization_code", "refresh_token"],
                 "token_endpoint_auth_methods_supported": ["none"],
                 "code_challenge_methods_supported": ["S256"],
-                "client_id_metadata_document_supported": False,
+                "client_id_metadata_document_supported": True,
                 "scopes_supported": ["v5", *PUBLIC_SCOPES],
             })
             return True
@@ -281,8 +497,42 @@ class V5OAuth:
             return True
         return False
 
+    def _resolve_client(self, client_id):
+        """Resolve a DCR client from the store or a CIMD client by URL.
+
+        Used identically at authorize and token time so a CIMD identity
+        is revalidated against its published document at both stages.
+        """
+        if isinstance(client_id, str) and client_id.startswith("https://"):
+            return self._resolve_cimd_client(client_id)
+        return self.store.get_oauth_client(client_id)
+
+    def _resolve_cimd_client(self, client_id):
+        now = time.time()
+        with self._cimd_lock:
+            cached = self._cimd_cache.get(client_id)
+            if cached and cached[0] > now:
+                return cached[1]
+            try:
+                document, cache_seconds = self._cimd_fetcher(client_id)
+                client = _client_from_cimd_document(
+                    client_id, document, self._valid_redirect)
+            except Exception:
+                client, cache_seconds = None, CIMD_NEGATIVE_CACHE_SECONDS
+            if len(self._cimd_cache) >= CIMD_CACHE_MAX_ENTRIES:
+                expired = [key for key, value in self._cimd_cache.items()
+                           if value[0] <= now]
+                for key in expired:
+                    del self._cimd_cache[key]
+                while len(self._cimd_cache) >= CIMD_CACHE_MAX_ENTRIES:
+                    oldest = min(self._cimd_cache,
+                                 key=lambda key: self._cimd_cache[key][0])
+                    del self._cimd_cache[oldest]
+            self._cimd_cache[client_id] = (now + cache_seconds, client)
+            return client
+
     def _client_for(self, client_id, redirect_uri):
-        client = self.store.get_oauth_client(client_id)
+        client = self._resolve_client(client_id)
         if not client or not any(self._redirect_matches(registered, redirect_uri)
                                  for registered in client["redirect_uris"]):
             return None
@@ -360,6 +610,8 @@ class V5OAuth:
                         and original.query == actual.query)
             if not loopback:
                 return False
+            if original_host == "localhost":
+                return True
             return ipaddress.ip_address(original_host).is_loopback
         except (ValueError, TypeError):
             return False
@@ -449,7 +701,8 @@ class V5OAuth:
             return client, None, "invalid_request", "state_too_long"
         if _first(params, "resource") != MCP_RESOURCE:
             return client, None, "invalid_request", "resource_mismatch"
-        self.store.touch_oauth_client(client_id)
+        if not client.get("cimd"):
+            self.store.touch_oauth_client(client_id)
         requested_scopes = _first(params, "scope", "v5").split()
         if requested_scopes != ["v5"]:
             return client, None, "invalid_scope", "scope_invalid"
@@ -613,7 +866,7 @@ class V5OAuth:
         if resource == PUBLIC_MCP_RESOURCE and self.public is not None:
             self.public.token(handler, form)
             return
-        client = self.store.get_oauth_client(client_id)
+        client = self._resolve_client(client_id)
         if not client or resource != MCP_RESOURCE:
             self._diag("token_post", "invalid_client_or_resource", started)
             _json(handler, 400, {"error": "invalid_client" if not client else "invalid_target"})

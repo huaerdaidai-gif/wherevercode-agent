@@ -101,13 +101,13 @@ def _post_authorization(oauth, transaction):
 
 
 class AuthorizeCspTests(unittest.TestCase):
-    def test_discovery_advertises_dcr_not_cimd(self):
+    def test_discovery_advertises_cimd_and_dcr(self):
         handler = _Handler()
         self.assertTrue(V5OAuth(_Store()).get(
             handler, "/.well-known/oauth-authorization-server", ""))
         metadata = json.loads(handler.body)
         self.assertIs(
-            metadata["client_id_metadata_document_supported"], False)
+            metadata["client_id_metadata_document_supported"], True)
         self.assertTrue(metadata["registration_endpoint"].endswith(
             "/oauth/register"))
 
