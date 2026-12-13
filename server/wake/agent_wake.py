@@ -885,9 +885,28 @@ class AgentWakeEngine:
                     raise WakeConfigError(
                         "agent_id is reserved by an active old-id alias")
                 clean_profile = None
-                if outbound_profile is not None:
+                prior_profile = self._read_profile_locked(agent_id)
+                profile_update = dict(outbound_profile or {})
+                effective_auth = profile_update.get(
+                    "auth_mode", prior_profile.get("auth_mode"))
+                if (effective_auth == "opaque_header"
+                        and "header_value" not in profile_update):
+                    # App registration only sends `secret`; for an
+                    # opaque-header seat that value IS the credential,
+                    # so sync it into the profile header. Without this
+                    # the stale header_value survives re-registration
+                    # and every wake 401s (manus1, 2026-12-13).
+                    header_name = profile_update.get(
+                        "header_name", prior_profile.get("header_name"))
+                    value = secret
+                    if (isinstance(header_name, str)
+                            and header_name.lower() == "authorization"
+                            and not value.lower().startswith("bearer ")):
+                        value = "Bearer " + value
+                    profile_update["header_value"] = value
+                if profile_update:
                     clean_profile = _clean_profile(
-                        outbound_profile, self._read_profile_locked(agent_id))
+                        profile_update, prior_profile)
                 existing = self._conn.execute(
                     "SELECT agent_id, secret, calls_started, credits_reported, credits_complete, "
                     "revoked FROM agents WHERE agent_id=?", (agent_id,)).fetchone()

@@ -344,6 +344,29 @@ class TestOwnerWebhookSeatManagement(unittest.TestCase):
                                 "v5_" + uuid.uuid4().hex, ["agent"], [])
         return target_id
 
+    def test_reregister_syncs_secret_into_opaque_header(self):
+        # manus1 regression: App re-registration sends only `secret`;
+        # the opaque Authorization header must follow it, not keep the
+        # stale value that 401s every wake.
+        target_id = "seat-" + uuid.uuid4().hex[:12]
+        self.service._dispatch(self.owner, "create_agent", {
+            "agent_id": target_id, "name": "Opaque Seat",
+            "scopes": ["agent"], "roles": ["dev"]})
+        self.service._dispatch(self.owner, "register_webhook_seat", {
+            "agent_id": target_id,
+            "webhook_url": "https://seat.example.test/wake",
+            "secret": "old-credential-value-123456",
+            "payload_mode": "minimal", "auth_mode": "opaque_header",
+            "header_name": "Authorization",
+            "header_value": "Bearer old-credential-value-123456"})
+        self.service._dispatch(self.owner, "register_webhook_seat", {
+            "agent_id": target_id,
+            "webhook_url": "https://seat.example.test/wake",
+            "secret": "new-credential-value-654321"})
+        profile = self.engine._profile(target_id)
+        self.assertEqual(profile["header_value"],
+                         "Bearer new-credential-value-654321")
+
     def test_register_webhook_seat_port_merges_and_exposes_listener(self):
         target_id = self._make_seat()
         registered = self.service._dispatch(self.owner, "register_webhook_seat", {
