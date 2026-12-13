@@ -204,6 +204,10 @@ class ChatTurnView(
             }
             visibility = GONE
         }
+        processStepsView = UiKit.text(context, "", 12f, R.color.home_text_secondary).apply {
+            setLineSpacing(dp(2).toFloat(), 1f)
+            visibility = GONE
+        }
         processHeader = UiKit.text(context, "", 12f, R.color.home_text_secondary).apply {
             isClickable = true
             isFocusable = true
@@ -214,10 +218,6 @@ class ChatTurnView(
             }
         }
         processContainer.addView(processHeader)
-        processStepsView = UiKit.text(context, "", 12f, R.color.home_text_secondary).apply {
-            setLineSpacing(dp(2).toFloat(), 1f)
-            visibility = GONE
-        }
         processContainer.addView(processStepsView)
         addView(processContainer)
 
