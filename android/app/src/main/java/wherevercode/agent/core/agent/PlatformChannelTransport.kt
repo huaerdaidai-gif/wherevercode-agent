@@ -620,6 +620,7 @@ class PlatformChannelMcpTransport(
         val accepting: Boolean = false,
         val lastSeen: Double = 0.0,
         val answering: Boolean = false,
+        val isActive: Boolean = false,
     )
 
     /** 登记本机为席位身份的一个实例（上岗）。alias 只传泛化标签，不传系统设备名（常含真名）。 */
@@ -686,10 +687,67 @@ class PlatformChannelMcpTransport(
                 accepting = item.optBoolean("accepting", false),
                 lastSeen = item.optDouble("last_seen", 0.0),
                 answering = item.optBoolean("answering", false),
+                isActive = item.optBoolean("is_active", false),
             )
         }
         return out
     }
+
+
+    data class SeatActiveInstanceInfo(
+        val agentId: String,
+        val instanceId: String?,
+        val standby: Boolean,
+        val semantics: String,
+    )
+
+    fun seatActiveInstance(agentId: String? = null): SeatActiveInstanceInfo {
+        val args = JSONObject()
+        if (!agentId.isNullOrBlank()) args.put("agent_id", agentId)
+        val result = toolsCall("seat_get_active_instance", args)
+        return SeatActiveInstanceInfo(
+            agentId = result.optString("agent_id", agentId ?: ""),
+            instanceId = result.optString("instance_id", "").ifBlank { null },
+            standby = result.optBoolean("standby", true),
+            semantics = result.optString("semantics", "all_instances_standby"),
+        )
+    }
+
+    /** Owner transport only; empty instance clears duty to all-standby. */
+    fun seatSetActiveInstance(agentId: String, instanceId: String?) {
+        toolsCall(
+            "seat_set_active_instance",
+            JSONObject().apply {
+                put("agent_id", agentId)
+                put("instance_id", instanceId ?: "")
+            },
+        )
+    }
+
+    fun webSeatSiteUpsert(
+        name: String,
+        entryUrl: String,
+        loginUrl: String,
+        accountLabel: String,
+        dutyRole: String,
+        channelIds: List<String>,
+    ): JSONObject = toolsCall(
+        "web_seat_site_upsert",
+        JSONObject().apply {
+            put("name", name)
+            put("entry_url", entryUrl)
+            put("login_url", loginUrl)
+            put("account_label", accountLabel)
+            put("duty_role", dutyRole)
+            // The App form is the owner's explicit convergence action.
+            put("adopt_existing", true)
+            put("channel_ids", org.json.JSONArray(channelIds))
+        },
+    )
+
+    fun webSeatSites(): org.json.JSONArray =
+        toolsCall("web_seat_site_list", JSONObject())
+            .optJSONArray("sites") ?: org.json.JSONArray()
 
     override suspend fun pollMessages(
         channelId: String,

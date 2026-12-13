@@ -92,6 +92,12 @@ private struct WebSeatManagerContent: View {
     @State private var pendingDelete: WebSeatRecord?
     @State private var pendingDeleteCustom: WebSeatCustomSite?
     @State private var showCustomForm = false
+    @State private var formName = ""
+    @State private var formHome = ""
+    @State private var platformSites: [ChannelTransport.WebSeatSiteDefinition] = []
+    @State private var platformSitesError: String?
+    @State private var platformSitesLoaded = false
+    @State private var joiningSeatId: String?
 
     var body: some View {
         List {
@@ -170,6 +176,7 @@ private struct WebSeatManagerContent: View {
                                 Text("自定义站点 · 通用驱动")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
+                                Text("登录 \(seat.verifiedLogin ? "✓" : "…")").font(.caption2)
                                 Text("发送 \(seat.verifiedSend ? "✓" : "…")").font(.caption2)
                                 Text("抽取 \(seat.verifiedExtract ? "✓" : "…")").font(.caption2)
                                 Text("完成 \(seat.verifiedCompletion ? "✓" : "…")").font(.caption2)
@@ -192,6 +199,9 @@ private struct WebSeatManagerContent: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
+                        Text("身份 \(seat.platformAgentId)\(seat.accountLabel.isEmpty ? "" : " · \(seat.accountLabel)") · 职责 \(seat.dutyRole == "dev" ? "开发" : seat.dutyRole == "chat" ? "聊天" : "审查")")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                         if let list = engine.instances[seat.seatId], !list.isEmpty {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("在岗设备")
@@ -201,6 +211,9 @@ private struct WebSeatManagerContent: View {
                                     HStack(spacing: 6) {
                                         Text(inst.alias.isEmpty ? inst.instanceId : inst.alias)
                                             .font(.caption)
+                                        if inst.isActive {
+                                            Text("当值").font(.caption2).foregroundStyle(.blue)
+                                        }
                                         if inst.instanceId == seat.seatId {
                                             Text("这台设备")
                                                 .font(.caption2)
@@ -215,6 +228,32 @@ private struct WebSeatManagerContent: View {
                                         Text(inst.state == "online" ? "在线" : inst.state == "background" ? "后台休眠" : "离线")
                                             .font(.caption2)
                                             .foregroundStyle(.secondary)
+                                        if !inst.isActive {
+                                            Button("设为当值") {
+                                                Task {
+                                                    errorText = await engine.setDuty(
+                                                        seat, instanceId: inst.instanceId)
+                                                }
+                                            }
+                                            .font(.caption2)
+                                        }
+                                    }
+                                }
+                                HStack {
+                                    Text(engine.activeInstances[seat.seatId]?.instanceId == nil
+                                         ? "当值：未设置，全部待命，不自动应答"
+                                         : "当值离线时不自动切换，请手动选择")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    if engine.activeInstances[seat.seatId]?.instanceId != nil {
+                                        Button("取消当值（全部待命）") {
+                                            Task {
+                                                errorText = await engine.setDuty(
+                                                    seat, instanceId: nil)
+                                            }
+                                        }
+                                        .font(.caption2)
                                     }
                                 }
                             }
@@ -232,28 +271,62 @@ private struct WebSeatManagerContent: View {
             }
 
             Section {
-                ForEach(WebSeatSite.all, id: \.driverId) { site in
-                    if engine.seats.contains(where: { $0.driverId == site.driverId }) {
-                        HStack {
-                            Text(site.displayName)
-                            Spacer()
-                            Text("已添加")
-                                .font(.caption)
+                if let platformSitesError {
+                    Text(platformSitesError)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("重新拉取") {
+                        Task { await loadPlatformSites() }
+                    }
+                    .font(.caption)
+                } else if !platformSitesLoaded {
+                    Text("正在拉取平台已有站点…")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } else if joinablePlatformSites.isEmpty {
+                    Text("平台上没有其他设备添加的站点，或都已加入本机。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(joinablePlatformSites) { site in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(site.displayName.isEmpty ? site.name : site.displayName)
+                                .font(.subheadline.weight(.semibold))
+                            Text(platformSiteDetail(site))
+                                .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
-                    } else {
-                        Button("＋ 添加 \(site.displayName)") {
-                            Task {
-                                let (record, error) = await engine.addSeat(
-                                    site: site,
-                                    channelIds: appState.availableChannels.map { $0.id })
-                                if let error {
-                                    errorText = error
-                                } else {
-                                    loginSeat = record
-                                }
-                            }
+                        Spacer()
+                        Button("加入本机") {
+                            Task { await joinPlatformSite(site) }
                         }
+                        .font(.caption)
+                        .disabled(joiningSeatId != nil)
+                    }
+                }
+            } header: {
+                Text("平台已有站点").textCase(nil)
+            } footer: {
+                Text("其他设备已添加的站点定义，加入后本机成为同一席位的实例，登录态留在本机。")
+            }
+
+            Section {
+                ForEach(WebSeatPresets.all, id: \.providerId) { preset in
+                    HStack {
+                        Button("＋ \(preset.name)") {
+                            formName = preset.name
+                            formHome = preset.entryURL.absoluteString
+                            showCustomForm = true
+                        }
+                        Spacer()
+                        Text(preset.verificationLevel == "verified"
+                             ? "\(preset.region) · 已实测（本机仍须四门）"
+                             : preset.verificationLevel == "first_batch_unverified"
+                             ? "\(preset.region) · 首批待实测"
+                             : "\(preset.region) · 二批候选未实测")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                     }
                 }
                 ForEach(engine.customSites) { custom in
@@ -294,19 +367,26 @@ private struct WebSeatManagerContent: View {
                         }
                     }
                 }
-                Button("＋ 自定义站点（填网址添加）") { showCustomForm = true }
+                Button("＋ 自定义站点（填网址添加）") {
+                    formName = ""; formHome = ""; showCustomForm = true
+                }
             } header: {
                 Text("添加席位").textCase(nil)
             } footer: {
                 Text("登录在官网页面里完成，密码只输在网页里，不经过 App。添加后席位会加入你现有的全部频道，可在「服务的频道」里改。自定义站点用通用驱动：先只观察，在 App 里实测一轮真实收发通过后才开始自动应答。")
             }
         }
+        .task { await loadPlatformSites() }
         .sheet(isPresented: $showCustomForm) {
-            WebSeatCustomSiteForm { name, home, login in
+            WebSeatCustomSiteForm(
+                initialName: formName, initialHome: formHome
+            ) { name, home, login, label, duty, dutySelf in
                 Task {
                     let (record, error) = await engine.addCustomSite(
                         name: name, homeText: home, loginText: login,
-                        channelIds: appState.availableChannels.map { $0.id })
+                        channelIds: appState.availableChannels.map { $0.id },
+                        accountLabel: label, dutyRole: duty,
+                        dutySelf: dutySelf)
                     if let error {
                         errorText = error
                     } else if let record {
@@ -340,6 +420,62 @@ private struct WebSeatManagerContent: View {
                 pendingDelete = nil
             }
             Button("取消", role: .cancel) { pendingDelete = nil }
+        }
+    }
+
+    /// Platform definitions this device has not joined yet: a
+    /// definition whose stable seat id is already a local seat's
+    /// platformAgentId is the same seat, not a new one.
+    private var joinablePlatformSites: [ChannelTransport.WebSeatSiteDefinition] {
+        let localIds = Set(engine.seats.map { $0.platformAgentId })
+        return platformSites.filter { !localIds.contains($0.seatId) }
+    }
+
+    private func platformSiteDetail(
+        _ site: ChannelTransport.WebSeatSiteDefinition
+    ) -> String {
+        var parts: [String] = []
+        if !site.accountLabel.isEmpty { parts.append(site.accountLabel) }
+        parts.append("职责 \(site.dutyRole == "dev" ? "开发" : site.dutyRole == "chat" ? "聊天" : site.dutyRole == "review" ? "审查" : site.dutyRole)")
+        return parts.joined(separator: " · ")
+    }
+
+    private func loadPlatformSites() async {
+        guard let client = appState.makeMcpClient() else {
+            platformSitesError = "未连接平台，无法拉取平台已有站点。"
+            platformSitesLoaded = true
+            return
+        }
+        do {
+            platformSites = try await ChannelTransport(client: client).webSeatSites()
+            platformSitesError = nil
+        } catch {
+            platformSitesError = "拉取平台已有站点失败：\(error)"
+        }
+        platformSitesLoaded = true
+    }
+
+    /// Join a platform definition as this device's instance of
+    /// the same stable seat, through the same addCustomSite path
+    /// as the form. dutySelf stays false: joining never steals
+    /// duty from the device that is answering now.
+    private func joinPlatformSite(
+        _ site: ChannelTransport.WebSeatSiteDefinition
+    ) async {
+        guard joiningSeatId == nil else { return }
+        joiningSeatId = site.seatId
+        defer { joiningSeatId = nil }
+        let (record, error) = await engine.addCustomSite(
+            name: site.name.isEmpty ? site.displayName : site.name,
+            homeText: site.entryUrl, loginText: site.loginUrl,
+            channelIds: appState.availableChannels.map { $0.id },
+            accountLabel: site.accountLabel, dutyRole: site.dutyRole,
+            dutySelf: false)
+        await loadPlatformSites()
+        if let error {
+            errorText = error
+        } else if let record {
+            loginSeat = record
         }
     }
 }
@@ -469,55 +605,74 @@ public struct WebSeatAddedRows: View {
 /// Validation lives in WebSeatCustomSite.validated; the error
 /// surfaces in the manager's error row after submit.
 private struct WebSeatCustomSiteForm: View {
-    var onSubmit: (String, String, String) -> Void
+    var initialName: String = ""
+    var initialHome: String = ""
+    var onSubmit: (String, String, String, String, String, Bool) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var home = ""
     @State private var login = ""
+    @State private var accountLabel = ""
+    @State private var dutyRole = "review"
+    @State private var dutySelf = true
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
                     TextField("站点名称（如：我的助手站）", text: $name)
-                } header: {
-                    Text("名称").textCase(nil)
-                }
+                } header: { Text("名称").textCase(nil) }
                 Section {
                     TextField("https://example.com/chat", text: $home)
                         .keyboardType(.URL)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
-                } header: {
-                    Text("入口网址").textCase(nil)
-                } footer: {
-                    Text("席位打开后进入的聊天页面网址。")
+                } header: { Text("入口网址").textCase(nil) } footer: {
+                    Text("已知站点只预填并识别驱动；一个平台账号对应一个稳定席位，其他设备加入同一席位成为实例。")
                 }
                 Section {
                     TextField("可空，空着就用入口网址", text: $login)
                         .keyboardType(.URL)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
-                } header: {
-                    Text("登录网址").textCase(nil)
-                } footer: {
+                } header: { Text("登录网址").textCase(nil) } footer: {
                     Text("登录在网页里完成，密码只输在网页里，不经过 App。")
                 }
                 Section {
-                    Text("新站点用通用驱动：添加后先只观察，你实测一轮真实收发通过后才开始自动应答。")
+                    TextField("如：主号 / 工作号（勿填密码）", text: $accountLabel)
+                } header: { Text("账号备注").textCase(nil) } footer: {
+                    Text("同一平台多个账号靠备注区分席位；站点定义跨设备同步，登录态只留本机。")
+                }
+                Section {
+                    Picker("职责", selection: $dutyRole) {
+                        Text("审查").tag("review")
+                        Text("开发").tag("dev")
+                        Text("聊天").tag("chat")
+                    }
+                    Toggle("本机当值", isOn: $dutySelf)
+                } header: { Text("职责与当值").textCase(nil) } footer: {
+                    Text("只有当值设备自动发送生成；未设当值则全部待命。当值离线不自动切换。")
+                }
+                Section {
+                    Text("未实测站点先只观察：登录、发送、抽取、完成判定四门全过才自动应答。没有已验证连接器的站点只能聊天/审查回帖，不能真领单提交。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("自定义站点")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                if name.isEmpty { name = initialName }
+                if home.isEmpty { home = initialHome }
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button("添加") {
-                        onSubmit(name, home, login)
+                        onSubmit(name, home, login, accountLabel,
+                                 dutyRole, dutySelf)
                         dismiss()
                     }
                 }

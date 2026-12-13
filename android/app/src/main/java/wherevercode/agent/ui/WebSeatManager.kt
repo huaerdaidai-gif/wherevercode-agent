@@ -24,11 +24,13 @@ import android.widget.EditText
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONArray
 import wherevercode.agent.R
 import wherevercode.agent.core.agent.PlatformChannelMcpTransport
 import wherevercode.agent.core.webseat.WebSeatCustomSite
 import wherevercode.agent.core.webseat.WebSeatEngine
 import wherevercode.agent.core.webseat.WebSeatRecord
+import wherevercode.agent.core.webseat.WebSeatPresets
 import wherevercode.agent.core.webseat.WebSeatSite
 import wherevercode.agent.core.webseat.WebSeatStatus
 import wherevercode.agent.core.webseat.WebSeatStore
@@ -86,6 +88,12 @@ class WebSeatManager(
     private var dialog: Dialog? = null
     private var content: LinearLayout? = null
 
+    /** 平台已有站点定义（web_seat_site_list 拉取缓存）；null = 还没拉到。 */
+    private var platformSites: List<PlatformWebSeatSite>? = null
+    private var platformSitesError: String? = null
+    private var platformSitesLoading = false
+    private val joiningPlatformSeatIds = mutableSetOf<String>()
+
     init {
         engine.onStatusesChanged = {
             activity.runOnUiThread { render() }
@@ -105,6 +113,7 @@ class WebSeatManager(
         }
         dialog = d
         render()
+        fetchPlatformSites()
         d.show()
         d.window?.setLayout(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -133,30 +142,44 @@ class WebSeatManager(
                 12f, R.color.text_secondary,
             ).apply { setPadding(0, dp(6), 0, 0) },
         )
+        renderPlatformSites(root, seats)
         root.addView(sectionTitle("添加席位"))
-        for (site in WebSeatSite.ALL) {
-            val existing = seats.firstOrNull { it.driverId == site.driverId }
+        for (preset in WebSeatPresets.ALL) {
+            val existing = seats.firstOrNull { it.platformAgentId == preset.seatId }
+            val row = UiKit.horizontal(activity).apply {
+                setBackgroundResource(R.drawable.bg_card)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+            }
             if (existing != null) {
-                val row = UiKit.horizontal(activity).apply {
-                    setBackgroundResource(R.drawable.bg_card)
-                    setPadding(dp(14), dp(12), dp(14), dp(12))
-                }
                 row.addView(
-                    UiKit.text(activity, site.displayName, 15f, R.color.text_primary),
+                    UiKit.text(activity, "${preset.name}（网页版）", 15f, R.color.text_primary),
                     LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
                 )
                 row.addView(UiKit.text(activity, "已添加", 13f, R.color.text_secondary))
-                root.addView(row)
             } else {
-                val add = UiKit.text(
-                    activity, "＋ 添加 ${site.displayName}", 15f, R.color.accent, bold = true,
-                ).apply {
-                    setBackgroundResource(R.drawable.bg_card)
-                    setPadding(dp(14), dp(12), dp(14), dp(12))
-                    setOnClickListener { addSeat(site) }
-                }
-                root.addView(add)
+                row.addView(
+                    UiKit.text(
+                        activity, "＋ 添加 ${preset.name}（网页版）",
+                        15f, R.color.accent, bold = true,
+                    ).apply {
+                        setOnClickListener {
+                            showCustomSiteForm(preset.name, preset.entryUrl)
+                        }
+                    },
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+                )
+                row.addView(UiKit.text(
+                    activity,
+                    when (preset.verificationLevel) {
+                        "verified" -> "${preset.region} · 已实测（本机仍须四门）"
+                        "first_batch_unverified" ->
+                            "${preset.region} · 首批待实测"
+                        else -> "${preset.region} · 二批候选未实测"
+                    },
+                    13f, R.color.text_secondary,
+                ))
             }
+            root.addView(row)
         }
         for (custom in engine.customSites()) {
             val existing = seats.firstOrNull { it.customSiteId == custom.id }
@@ -217,6 +240,13 @@ class WebSeatManager(
             UiKit.text(activity, statusLabel(seat), 13f, R.color.text_secondary),
         )
         card.addView(header)
+        val dutyLabel = dutyLabel(seat.dutyRole)
+        card.addView(UiKit.text(
+            activity,
+            listOf(seat.platformAgentId, seat.accountLabel, dutyLabel)
+                .filter { it.isNotBlank() }.joinToString(" · "),
+            12f, R.color.text_secondary,
+        ))
         val actions = UiKit.horizontal(activity).apply { setPadding(0, dp(8), 0, 0) }
         actions.addView(actionButton("打开 / 登录") { openBrowser(seat) })
         actions.addView(actionButton("重新检测") {
@@ -259,7 +289,8 @@ class WebSeatManager(
         toggleRow.addView(toggle)
         card.addView(toggleRow)
         if (seat.isGenericDriver) {
-            val gates = "发送 ${if (seat.verifiedSend) "✓" else "…"} · " +
+            val gates = "登录 ${if (seat.verifiedLogin) "✓" else "…"} · " +
+                "发送 ${if (seat.verifiedSend) "✓" else "…"} · " +
                 "抽取 ${if (seat.verifiedExtract) "✓" else "…"} · " +
                 "完成 ${if (seat.verifiedCompletion) "✓" else "…"}"
             card.addView(
@@ -312,7 +343,43 @@ class WebSeatManager(
                         else -> " · 离线"
                     },
                 )
-                card.addView(UiKit.text(activity, line.toString(), 12f, R.color.text_secondary))
+                if (inst.isActive) line.append(" · 当值")
+                val row = UiKit.horizontal(activity)
+                row.addView(
+                    UiKit.text(activity, line.toString(), 12f, R.color.text_secondary),
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+                )
+                if (!inst.isActive) {
+                    row.addView(actionButton("设为当值") {
+                        engine.setDuty(seat, inst.instanceId) { error ->
+                            activity.runOnUiThread {
+                                render()
+                                toast(error ?: "已设为当值")
+                            }
+                        }
+                    })
+                }
+                card.addView(row)
+            }
+            val active = engine.activeInstances[seat.seatId]
+            card.addView(UiKit.text(
+                activity,
+                if (active?.instanceId == null) {
+                    "当值：全部待命（统一席位不会自动应答）"
+                } else {
+                    "当值：${active.instanceId}；掉线不自动切换"
+                },
+                12f, R.color.text_secondary,
+            ))
+            if (active?.instanceId != null) {
+                card.addView(actionButton("取消当值（全部待命）") {
+                    engine.setDuty(seat, null) { error ->
+                        activity.runOnUiThread {
+                            render()
+                            toast(error ?: "已取消当值")
+                        }
+                    }
+                })
             }
         }
         return card
@@ -363,22 +430,268 @@ class WebSeatManager(
         }.start()
     }
 
-    /** 自助加站表单：站名 + 入口网址 + 登录网址（可空）。 */
-    private fun showCustomSiteForm() {
-        val nameInput = EditText(activity).apply { hint = "站点名称（如：我的助手站）" }
-        val homeInput = EditText(activity).apply { hint = "入口网址 https://example.com/chat" }
-        val loginInput = EditText(activity).apply { hint = "登录网址（可空，空着就用入口网址）" }
+    private fun dutyLabel(role: String): String = when (role) {
+        "dev" -> "开发"
+        "chat" -> "聊天"
+        else -> "审查"
+    }
+
+    /**
+     * 「平台已有站点」分节：其他设备已添加的站点定义，过滤掉本机
+     * 已有的 platformAgentId 后逐条给「加入本机」。只读缓存状态，
+     * 拉取在 [fetchPlatformSites] 后台跑，render 不触发网络。
+     */
+    private fun renderPlatformSites(root: LinearLayout, seats: List<WebSeatRecord>) {
+        root.addView(sectionTitle("平台已有站点"))
+        root.addView(
+            UiKit.text(
+                activity,
+                "其他设备已添加的站点定义，加入后本机成为同一席位的实例，登录态留在本机。",
+                12f, R.color.text_secondary,
+            ).apply { setPadding(0, 0, 0, dp(6)) },
+        )
+        val error = platformSitesError
+        val sites = platformSites
+        when {
+            error != null -> {
+                root.addView(noteCard(error))
+                val retryRow = UiKit.horizontal(activity).apply {
+                    setPadding(0, dp(6), 0, 0)
+                }
+                retryRow.addView(actionButton("重新拉取") { fetchPlatformSites() })
+                root.addView(retryRow)
+            }
+            sites == null -> root.addView(noteCard("正在拉取平台已有站点…"))
+            else -> {
+                val localIds = seats.map { it.platformAgentId }.toSet()
+                val available = sites.filter { it.seatId !in localIds }
+                if (available.isEmpty()) {
+                    root.addView(
+                        noteCard("平台上暂无可加入的站点：其他设备添加的站点会出现在这里，已加入本机的不在此列。"),
+                    )
+                } else {
+                    available.forEach { site -> root.addView(platformSiteRow(site)) }
+                }
+            }
+        }
+    }
+
+    private fun platformSiteRow(site: PlatformWebSeatSite): LinearLayout {
+        val row = UiKit.horizontal(activity).apply {
+            setBackgroundResource(R.drawable.bg_card)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        val texts = UiKit.vertical(activity)
+        texts.addView(
+            UiKit.text(activity, site.displayName, 15f, R.color.text_primary),
+        )
+        texts.addView(
+            UiKit.text(
+                activity,
+                listOf(
+                    site.seatId,
+                    site.accountLabel,
+                    dutyLabel(site.dutyRole),
+                    site.providerId.takeIf { it.isNotBlank() && it != "custom" } ?: "",
+                ).filter { it.isNotBlank() }.joinToString(" · "),
+                12f, R.color.text_secondary,
+            ),
+        )
+        if (site.entryUrl.isNotBlank()) {
+            texts.addView(
+                UiKit.text(activity, site.entryUrl, 12f, R.color.text_secondary),
+            )
+        }
+        row.addView(
+            texts,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        val joining = site.seatId in joiningPlatformSeatIds
+        row.addView(actionButton(if (joining) "加入中…" else "加入本机") {
+            if (!joining) joinPlatformSite(site)
+        })
+        return row
+    }
+
+    /** 后台拉平台已有站点定义；无平台连接或拉取失败只显示可读提示。 */
+    private fun fetchPlatformSites() {
+        if (platformSitesLoading) return
+        val transport = try {
+            appTransportProvider()
+        } catch (e: Exception) {
+            platformSitesError =
+                "拉取平台已有站点失败：${e.message ?: e.javaClass.simpleName}"
+            render()
+            return
+        }
+        if (transport == null) {
+            platformSites = null
+            platformSitesError =
+                "未连接平台：先在设置里连好平台，这里会显示其他设备已添加的站点。"
+            render()
+            return
+        }
+        platformSitesLoading = true
+        platformSitesError = null
+        render()
+        Thread {
+            val result = try {
+                Result.success(parsePlatformSites(transport.webSeatSites()))
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            activity.runOnUiThread {
+                platformSitesLoading = false
+                result
+                    .onSuccess {
+                        platformSites = it
+                        platformSitesError = null
+                    }
+                    .onFailure {
+                        platformSitesError =
+                            "拉取平台已有站点失败：${it.message ?: it.javaClass.simpleName}"
+                    }
+                render()
+            }
+        }.start()
+    }
+
+    private fun parsePlatformSites(array: JSONArray): List<PlatformWebSeatSite> {
+        val out = mutableListOf<PlatformWebSeatSite>()
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val seatId = obj.optString("seat_id").trim()
+            val entryUrl = obj.optString("entry_url").trim()
+            if (seatId.isEmpty() || entryUrl.isEmpty()) continue
+            val accountLabel = obj.optString("account_label").trim()
+            val displayName = obj.optString("display_name").trim()
+            // addCustomSite 传 name（非 display_name），免得本地再拼一层
+            // 「（网页版） · 账号备注」后缀。
+            val name = obj.optString("name").trim().ifBlank {
+                displayName
+                    .removeSuffix(
+                        if (accountLabel.isEmpty()) "" else " · $accountLabel",
+                    )
+                    .removeSuffix("（网页版）")
+                    .trim()
+            }
+            if (name.isEmpty()) continue
+            val dutyRole = obj.optString("duty_role", "review").trim().lowercase()
+                .takeIf { it in setOf("review", "dev", "chat") } ?: "review"
+            out.add(
+                PlatformWebSeatSite(
+                    seatId = seatId,
+                    name = name,
+                    displayName = displayName.ifBlank {
+                        if (accountLabel.isEmpty()) {
+                            "$name（网页版）"
+                        } else {
+                            "$name（网页版） · $accountLabel"
+                        }
+                    },
+                    entryUrl = entryUrl,
+                    loginUrl = obj.optString("login_url").trim(),
+                    accountLabel = accountLabel,
+                    dutyRole = dutyRole,
+                    providerId = obj.optString("provider_id").trim(),
+                ),
+            )
+        }
+        return out.distinctBy { it.seatId }
+    }
+
+    /**
+     * 加入平台已有站点：走与自定义站点表单同一条 addCustomSite 路径，
+     * 同入口网址 + 账号备注派生同一稳定 platformAgentId，本机只是
+     * 该席位的新实例；dutySelf=false，不抢当值。
+     */
+    private fun joinPlatformSite(site: PlatformWebSeatSite) {
+        if (!joiningPlatformSeatIds.add(site.seatId)) return
+        render()
+        toast("正在加入本机并签发令牌…")
+        Thread {
+            val (record, error) = try {
+                engine.addCustomSite(
+                    site.name,
+                    site.entryUrl,
+                    site.loginUrl,
+                    fetchChannelIds(),
+                    accountLabel = site.accountLabel,
+                    dutyRole = site.dutyRole,
+                    dutySelf = false,
+                )
+            } catch (e: Exception) {
+                Pair(null, e.message ?: "加入失败")
+            }
+            activity.runOnUiThread {
+                joiningPlatformSeatIds.remove(site.seatId)
+                render()
+                if (error != null) {
+                    toast(error)
+                } else if (record != null) {
+                    toast("已加入本机：${record.displayName}，请在本机登录。")
+                    if (dialog != null) openBrowser(record)
+                    fetchPlatformSites()
+                } else {
+                    toast("加入失败：平台没有返回席位。")
+                }
+            }
+        }.start()
+    }
+
+    /** 统一自定义站点表单：预设只预填名称/网址。 */
+    private fun showCustomSiteForm(
+        presetName: String = "",
+        presetUrl: String = "",
+    ) {
+        val nameInput = EditText(activity).apply {
+            hint = "站点名称（如：Gemini）"
+            setText(presetName)
+        }
+        val homeInput = EditText(activity).apply {
+            hint = "入口网址 https://example.com/chat"
+            setText(presetUrl)
+        }
+        val loginInput = EditText(activity).apply {
+            hint = "登录网址（可空，空着就用入口网址）"
+        }
+        val accountInput = EditText(activity).apply {
+            hint = "账号备注（多账号区分，勿填密码）"
+        }
+        val dutyInput = EditText(activity).apply {
+            hint = "职责：审查 / 开发 / 聊天"
+            setText("审查")
+        }
+        val dutySelf = Switch(activity).apply {
+            text = "本机当值"
+            isChecked = true
+        }
         val form = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(8))
             addView(nameInput)
             addView(homeInput)
             addView(loginInput)
+            addView(accountInput)
+            addView(dutyInput)
+            addView(dutySelf)
+            addView(UiKit.text(
+                activity,
+                "同一平台账号只建一个稳定席位，其他设备加入为实例。" +
+                    "未实测站点先只观察，过登录/发送/抽取/完成判定门后才自动应答。" +
+                    "无连接器验证的站点只能聊天/审查回帖，不能真领单提交。",
+                12f, R.color.text_secondary,
+            ))
         }
         AlertDialog.Builder(activity)
             .setTitle("自定义站点")
             .setView(form)
             .setPositiveButton("添加") { _, _ ->
+                val dutyRole = when (dutyInput.text.toString().trim()) {
+                    "开发", "dev" -> "dev"
+                    "聊天", "chat" -> "chat"
+                    else -> "review"
+                }
                 toast("正在添加站点并签发令牌…")
                 Thread {
                     val (record, error) = engine.addCustomSite(
@@ -386,6 +699,9 @@ class WebSeatManager(
                         homeInput.text.toString(),
                         loginInput.text.toString(),
                         fetchChannelIds(),
+                        accountLabel = accountInput.text.toString(),
+                        dutyRole = dutyRole,
+                        dutySelf = dutySelf.isChecked,
                     )
                     activity.runOnUiThread {
                         render()
@@ -522,3 +838,16 @@ class WebSeatManager(
 
     private fun dp(value: Int): Int = UiKit.dp(activity, value)
 }
+
+/** 平台已有站点定义（web_seat_site_list 一条）；不含登录态。 */
+private data class PlatformWebSeatSite(
+    /** 稳定席位编号，即本机加入后的 platformAgentId。 */
+    val seatId: String,
+    val name: String,
+    val displayName: String,
+    val entryUrl: String,
+    val loginUrl: String,
+    val accountLabel: String,
+    val dutyRole: String,
+    val providerId: String,
+)

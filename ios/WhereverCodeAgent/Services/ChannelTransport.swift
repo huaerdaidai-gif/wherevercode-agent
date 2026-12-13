@@ -185,6 +185,14 @@ public struct ChannelTransport {
         public var accepting: Bool = false
         public var lastSeen: Double = 0
         public var answering: Bool = false
+        public var isActive: Bool = false
+    }
+
+    public struct SeatActiveInstanceInfo: Equatable, Sendable {
+        public var agentId: String = ""
+        public var instanceId: String? = nil
+        public var standby: Bool = true
+        public var semantics: String = "all_instances_standby"
     }
 
     public func seatRegister(instance: String, alias: String, platform: String,
@@ -218,8 +226,79 @@ public struct ChannelTransport {
                 healthy: (dict["healthy"] as? Bool) ?? false,
                 accepting: (dict["accepting"] as? Bool) ?? false,
                 lastSeen: (dict["last_seen"] as? NSNumber)?.doubleValue ?? 0,
-                answering: (dict["answering"] as? Bool) ?? false)
+                answering: (dict["answering"] as? Bool) ?? false,
+                isActive: (dict["is_active"] as? Bool) ?? false)
         }
+    }
+
+
+    public func seatActiveInstance(agentId: String? = nil) async throws -> SeatActiveInstanceInfo {
+        var args: [String: Any] = [:]
+        if let agentId, !agentId.isEmpty { args["agent_id"] = agentId }
+        let result = try await client.callTool(
+            name: "seat_get_active_instance", arguments: args)
+        let instance = result["instance_id"] as? String
+        return SeatActiveInstanceInfo(
+            agentId: result["agent_id"] as? String ?? agentId ?? "",
+            instanceId: (instance?.isEmpty == false) ? instance : nil,
+            standby: (result["standby"] as? Bool) ?? true,
+            semantics: result["semantics"] as? String
+                ?? "all_instances_standby")
+    }
+
+    /// Owner transport only; nil clears duty to all-standby.
+    public func seatSetActiveInstance(agentId: String, instanceId: String?) async throws {
+        _ = try await client.callTool(
+            name: "seat_set_active_instance",
+            arguments: ["agent_id": agentId, "instance_id": instanceId ?? ""])
+    }
+
+    public func webSeatSiteUpsert(
+        name: String, entryUrl: String, loginUrl: String,
+        accountLabel: String, dutyRole: String, channelIds: [String]
+    ) async throws {
+        _ = try await client.callTool(
+            name: "web_seat_site_upsert",
+            arguments: [
+                "name": name, "entry_url": entryUrl, "login_url": loginUrl,
+                "account_label": accountLabel, "duty_role": dutyRole,
+                "adopt_existing": true, "channel_ids": channelIds])
+    }
+
+    /// One unified web-seat site definition as stored on the
+    /// platform (`web_seat_site_list`): the definition syncs
+    /// across devices so another device can join the same stable
+    /// seat as a new instance; login state never syncs.
+    public struct WebSeatSiteDefinition: Equatable, Sendable, Identifiable {
+        public var seatId: String = ""
+        public var name: String = ""
+        public var displayName: String = ""
+        public var entryUrl: String = ""
+        public var loginUrl: String = ""
+        public var accountLabel: String = ""
+        public var dutyRole: String = "review"
+        public var providerId: String = ""
+
+        public var id: String { seatId }
+    }
+
+    /// All site definitions on the platform, for joining a seat
+    /// another device already added. Owner transport only; the
+    /// server's real error surfaces untouched when it refuses.
+    public func webSeatSites() async throws -> [WebSeatSiteDefinition] {
+        let result = try await client.callTool(name: "web_seat_site_list")
+        let raw = result["sites"] as? [[String: Any]] ?? []
+        return raw.map { dict in
+            WebSeatSiteDefinition(
+                seatId: dict["seat_id"] as? String ?? "",
+                name: dict["name"] as? String ?? "",
+                displayName: dict["display_name"] as? String ?? "",
+                entryUrl: dict["entry_url"] as? String ?? "",
+                loginUrl: dict["login_url"] as? String ?? "",
+                accountLabel: dict["account_label"] as? String ?? "",
+                dutyRole: dict["duty_role"] as? String ?? "review",
+                providerId: dict["provider_id"] as? String ?? "")
+        }.filter { !$0.seatId.isEmpty && !$0.entryUrl.isEmpty }
     }
 
     public func pollMessages(
