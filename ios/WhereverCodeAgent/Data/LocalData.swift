@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 import PhotosUI
 import UniformTypeIdentifiers
 
@@ -931,6 +932,11 @@ public final class LocalChatModel: ObservableObject {
     }
 }
 
+/// 单聊中间区任务呈现（返修 def2d4c2）：不再常驻三按钮
+/// （暂停任务 / 任务中心 / 交付成果），不再外露 working / P0 等内部
+/// 字段。过程收成一行折叠、状态只做行内标签、成果做文件芯片，
+/// 全部由 DmMiddlePresentation.plan 驱动（与 Android 同口径）；
+/// 暂停/任务中心走既有独立入口，芯片点按进成果页。
 public struct AgentTaskInlineCard: View {
     public let taskId: String
     @ObservedObject private var localData: LocalData = .shared
