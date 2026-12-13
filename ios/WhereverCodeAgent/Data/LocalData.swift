@@ -935,8 +935,11 @@ public final class LocalChatModel: ObservableObject {
 
 // DmMiddleRules 纯规则在 ConversationStore.swift（SPM 纯逻辑目标可测）。
 
-/// 过程折叠行（原常驻任务卡收敛为一行）：「已处理 Ns ›」+ 状态行内标签，
-/// 点开看映射后的步骤。无常驻三按钮，不外露内部状态词与优先级。
+/// 过程折叠行（原常驻任务卡收敛为一行）：「已处理 Ns」+ 状态行内标签，
+/// 点开看映射后的步骤。无常驻三按钮（暂停任务 / 任务中心 / 交付成果），
+/// 不外露 working / P0 等内部字段；暂停/任务中心走既有独立入口。
+/// 成果芯片与底部小图标行走 DmMiddlePresentation.plan（与 Android
+/// 同口径），见 TaskDeliverableChip / dmMiddleFooter。
 public struct AgentTaskInlineCard: View {
     public let taskId: String
     @ObservedObject private var localData: LocalData = .shared
@@ -1017,24 +1020,15 @@ public struct TaskDeliverableChip: View {
     public var body: some View {
         let task = (try? localData.tasks.listTasks())?.first(where: { $0.taskId == taskId })
         Group {
+            // 只在 result 本身是单个交付文件时出芯片（不解析正文、
+            // 不伪造芯片）；芯片呈现走 plan 同口径的 DmArtifactChipRow，
+            // 点按进交付成果页。
             if let name = DmMiddleRules.deliverableFileName(result: task?.result) {
-                Button {
+                DmArtifactChipRow(
+                    chips: DmMiddlePresentation.artifactChips(fileNames: [name])
+                ) { _ in
                     onNavigateRoute("artifacts")
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "doc")
-                            .font(.caption)
-                        Text(name)
-                            .font(.caption)
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color(red: 0.93, green: 0.92, blue: 0.89), in: Capsule())
-                    .foregroundStyle(Color(red: 0.20, green: 0.19, blue: 0.18))
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("交付文件 \(name)")
             }
         }
     }
@@ -1074,45 +1068,6 @@ private final class ReplySpeaker: NSObject, ObservableObject, AVSpeechSynthesize
     }
 }
 
-/// 回复底部小图标行：只放已真实支持的复制/朗读/分享；
-/// 反馈与更多暂无后端支持，按要求不显示、不做假按钮。
-public struct ReplyActionRow: View {
-    public let text: String
-    @State private var copied = false
-    @StateObject private var speaker = ReplySpeaker()
-
-    public init(text: String) {
-        self.text = text
-    }
-
-    public var body: some View {
-        HStack(spacing: 18) {
-            Button {
-                UIPasteboard.general.string = text
-                copied = true
-            } label: {
-                Image(systemName: copied ? "checkmark" : "doc.on.doc")
-            }
-            .accessibilityLabel("复制")
-            Button {
-                speaker.toggle(text)
-            } label: {
-                Image(systemName: speaker.isSpeaking ? "stop.circle" : "speaker.wave.2")
-            }
-            .accessibilityLabel(speaker.isSpeaking ? "停止朗读" : "朗读")
-            ShareLink(item: text) {
-                Image(systemName: "square.and.arrow.up")
-            }
-            .accessibilityLabel("分享")
-            Spacer()
-        }
-        .font(.system(size: 13))
-        .foregroundStyle(.secondary)
-        .buttonStyle(.plain)
-        .padding(.top, 2)
-    }
-}
-
 /// Claude 极简风格对话首页（严格遵循设计冻结要求：顶部圆按钮、中部 ∞ 品牌字标与问候、底部悬浮胶囊输入栏，无底部 Tab Bar、无功能宫格、无首页统计卡片）
 public struct LocalChatHomeView: View {
     @ObservedObject public var appState: AppState
@@ -1121,6 +1076,7 @@ public struct LocalChatHomeView: View {
     public var onSelectRoute: (String) -> Void
 
     @State private var greetingDismissed = false
+    @StateObject private var replySpeaker = ReplySpeaker()
     @State private var query = ""
     @FocusState private var inputFocused: Bool
 
@@ -1300,7 +1256,7 @@ public struct LocalChatHomeView: View {
                                         TaskDeliverableChip(taskId: tid, onNavigateRoute: onSelectRoute)
                                     }
                                     if message.role != "user" {
-                                        ReplyActionRow(text: message.content)
+                                        dmMiddleFooter(message)
                                     }
                                 }
                                 .frame(maxWidth: .infinity, alignment: message.role == "user" ? .trailing : .leading)
@@ -1445,6 +1401,42 @@ public struct LocalChatHomeView: View {
                 Button("完成") { inputFocused = false }
             }
         }
+    }
+
+    /// 回复底部小图标行：走 DmMiddlePresentation.plan +
+    /// DmBottomActionRow（与 Android 同序同义），只放已真实支持的
+    /// 复制/朗读/分享；反馈与更多暂无后端支持，不显示、不做假按钮。
+    /// 成果芯片由 TaskDeliverableChip 按任务 result 单独呈现，
+    /// 这里不从正文解析文件名、不伪造芯片。
+    @ViewBuilder
+    private func dmMiddleFooter(_ message: ConversationMessage) -> some View {
+        let plan = DmMiddlePresentation.plan(
+            elapsedSeconds: 0,
+            stepCount: message.toolCalls.count,
+            rawState: nil,
+            artifactFileNames: [],
+            supportedActions: [.copy, .readAloud, .share]
+        )
+        DmBottomActionRow(actions: plan.bottomActions) { action in
+            switch action {
+            case .copy:
+                UIPasteboard.general.string = message.content
+            case .readAloud:
+                replySpeaker.toggle(message.content)
+            case .share:
+                shareMessage(message.content)
+            case .feedback, .more:
+                break
+            }
+        }
+    }
+
+    private func shareMessage(_ text: String) {
+        let activity = UIActivityViewController(activityItems: [text], applicationActivities: nil)
+        let scene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first
+        scene?.keyWindow?.rootViewController?.present(activity, animated: true)
     }
 
     @ViewBuilder

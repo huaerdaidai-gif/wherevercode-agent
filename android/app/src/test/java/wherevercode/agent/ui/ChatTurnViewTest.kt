@@ -217,12 +217,12 @@ class ChatTurnViewTest {
 
         val rendered = texts(view)
         assertTrue(rendered.any { it.text.toString().contains("deepseek_http_500") })
-        assertTrue(rendered.any { it.text.toString() == "错误" })
+        assertTrue(rendered.any { it.text.toString() == "失败" })
     }
 
     @Test
     fun `finished turn shows one action icon row and no usage line`() {
-        val view = ChatTurnView(themedContext())
+        val view = ChatTurnView(themedContext(), onCopy = {}, onRegenerate = {})
         view.bind(doneTurn(id = "turn-meta"))
 
         // V5 聊天清理 20261111：用量行已拿掉（用量是技术细节，不占聊天
@@ -231,17 +231,24 @@ class ChatTurnViewTest {
         assertFalse(rendered.any { it.contains("用量") })
         assertFalse(rendered.any { it == "复制" })
         assertFalse(rendered.any { it == "重新生成" })
-        val descriptions = listOf("复制", "分享", "朗读", "赞", "踩", "重新生成")
+        // 固定序：复制 / 反馈(赞) / 踩 / 朗读 / 分享 / 重新生成；
+        // 更多无真支持动作不显示。
+        val descriptions = listOf("复制", "反馈", "踩", "朗读", "分享", "重新生成")
         val icons = descriptions.map { icon(view, it) }
         icons.forEach { assertTrue(it != null) }
-        val parent = icons.first()!!.parent as View
+        assertNull(icon(view, "更多"))
+        val parent = icons.first()!!.parent as ViewGroup
         assertTrue(parent.visibility == View.VISIBLE)
         icons.forEach { assertTrue(it!!.parent == parent) }
+        val order = (0 until parent.childCount).map {
+            parent.getChildAt(it).contentDescription?.toString()
+        }
+        assertEquals(descriptions, order)
     }
 
     @Test
     fun `running turn hides the action icon row`() {
-        val view = ChatTurnView(themedContext())
+        val view = ChatTurnView(themedContext(), onCopy = {}, onRegenerate = {})
         view.bind(
             doneTurn(
                 id = "turn-running",
@@ -251,10 +258,8 @@ class ChatTurnViewTest {
             ),
         )
 
-        val copy = icon(view, "复制")
-        assertTrue(copy != null)
-        // 运行中整行隐藏（父容器 GONE），避免中途复制半截回复。
-        assertTrue((copy!!.parent as View).visibility == View.GONE)
+        // 运行中整行不建（不支持中途复制半截回复），图标不存在。
+        assertNull(icon(view, "复制"))
     }
 
     @Test
@@ -318,7 +323,7 @@ class ChatTurnViewTest {
     }
 
     @Test
-    fun `attachment renders as a card with file name and type`() {
+    fun `attachment renders as a chip at reply end with file name and type`() {
         val view = ChatTurnView(themedContext())
         view.bind(
             doneTurn(
@@ -335,9 +340,13 @@ class ChatTurnViewTest {
         )
 
         val rendered = texts(view).map { it.text.toString() }
-        assertTrue(rendered.contains("calculator.html"))
-        assertTrue(rendered.contains("HTML · 临时链接"))
-        assertTrue(described(view, "打开附件：calculator.html") != null)
+        assertTrue(rendered.contains("网页 · calculator.html"))
+        assertTrue(described(view, "打开成果文件 calculator.html") != null)
+        // 芯片在正文之后（回复末尾），不在正文前。
+        assertTrue(
+            rendered.indexOf("已经做好了，点卡片打开。") <
+                rendered.indexOf("网页 · calculator.html"),
+        )
     }
 
     @Test
@@ -347,11 +356,11 @@ class ChatTurnViewTest {
 
         val rendered = texts(view).map { it.text.toString() }
         assertFalse(rendered.any { it.contains("临时链接") })
-        assertNull(described(view, "打开附件：calculator.html"))
+        assertNull(described(view, "打开成果文件 calculator.html"))
     }
 
     @Test
-    fun `attachment without a link still shows the card without a temp-link note`() {
+    fun `attachment without a link still shows the chip without a temp-link note`() {
         val view = ChatTurnView(themedContext())
         view.bind(
             doneTurn(
@@ -361,8 +370,7 @@ class ChatTurnViewTest {
         )
 
         val rendered = texts(view).map { it.text.toString() }
-        assertTrue(rendered.contains("notes.txt"))
-        assertTrue(rendered.contains("文本"))
+        assertTrue(rendered.contains("文档 · notes.txt"))
         assertFalse(rendered.any { it.contains("临时链接") })
     }
 
@@ -371,7 +379,7 @@ class ChatTurnViewTest {
         val view = ChatTurnView(themedContext())
         view.bind(doneTurn(id = "turn-feedback"))
 
-        val like = icon(view, "赞")!!
+        val like = icon(view, "反馈")!!
         val dislike = icon(view, "踩")!!
         like.performClick()
         assertTrue(like.isSelected)
@@ -500,14 +508,14 @@ class ChatTurnViewTest {
             ),
         )
 
-        // 终态过程只占一行「已处理 12s」，步骤默认折叠。
+        // 终态过程只占一行折叠行「已处理 12s ›」（plan.foldLabel），步骤默认折叠。
         val rendered = texts(view).map { it.text.toString() }
-        assertTrue(rendered.contains("已处理 12s"))
+        assertTrue(rendered.contains("已处理 12s ›"))
         assertFalse(visibleTexts(view).any { it == "读取文件" })
         assertFalse(visibleTexts(view).any { it == "运行" })
 
-        // 点过程行展开看步骤（含分类汇总）；再点收起。
-        val header = described(view, "处理过程")!!
+        // 点折叠行展开看步骤（含分类汇总）；再点收起。
+        val header = described(view, "展开处理过程")!!
         header.performClick()
         assertTrue(visibleTexts(view).any { it == "已读取 1 个文件、运行 1 条命令" })
         assertTrue(visibleTexts(view).any { it == "读取文件" })
@@ -547,11 +555,13 @@ class ChatTurnViewTest {
             ),
         )
 
-        // 运行中过程行兼作状态行且默认展开，步骤可见。
-        val header = described(view, "处理过程")
+        // 运行中折叠行兼作状态行且默认展开（trailing-live），
+        // 步骤以中文标签可见，原始工具名不外露。
+        val header = described(view, "收起处理过程")
         assertTrue(header != null && header.visibility == View.VISIBLE)
         assertTrue(visibleTexts(view).any { it == "读取文件" })
         assertTrue(visibleTexts(view).any { it == "运行" })
+        assertFalse(visibleTexts(view).any { it == "read_file" || it == "Bash" })
     }
 
     @Test
@@ -566,9 +576,10 @@ class ChatTurnViewTest {
             ),
         )
 
-        val header = described(view, "处理过程")
+        // 单个工具也收进折叠行，终态默认折叠。
+        val header = described(view, "展开处理过程")
         assertTrue(header != null && header.visibility == View.VISIBLE)
-        assertTrue(visibleTexts(view).contains("已处理 12s"))
+        assertTrue(visibleTexts(view).contains("已处理 12s ›"))
         assertFalse(visibleTexts(view).any { it == "读取文件" })
     }
 
@@ -587,6 +598,7 @@ class ChatTurnViewTest {
         )
 
         val rendered = texts(view).map { it.text.toString() }
+        assertTrue(rendered.contains("已处理 12s ›"))
         assertTrue(rendered.contains("已读取 1 个文件、修改 1 个文件、运行 1 条命令（1 条失败）"))
     }
 
@@ -693,9 +705,9 @@ class ChatTurnViewTest {
             ),
         )
         val rendered = texts(view).map { it.text.toString() }
-        assertEquals(1, rendered.count { it == "report.pdf" })
+        assertEquals(1, rendered.count { it == "文档 · report.pdf" })
         assertEquals(1, rendered.count { it == "同一条备注" })
-        assertTrue(rendered.indexOf("结论在这里。") < rendered.indexOf("report.pdf"))
+        assertTrue(rendered.indexOf("结论在这里。") < rendered.indexOf("文档 · report.pdf"))
     }
 
     @Test
@@ -737,7 +749,7 @@ class ChatTurnViewTest {
 
         // 展开过程行，再展开工具步骤卡：展开态全部内容都不许外露
         // working/P0（reasoning、工具参数、工具结果/摘要、步骤文本）。
-        described(view, "处理过程")!!.performClick()
+        described(view, "展开处理过程")!!.performClick()
         val stepLabel = texts(view).first { it.text.toString() == "读取文件" }
         (stepLabel.parent as View).performClick()
 
@@ -757,17 +769,39 @@ class ChatTurnViewTest {
 
     @Test
     fun `action row order is copy feedback read share regenerate`() {
-        val view = ChatTurnView(themedContext())
+        val view = ChatTurnView(themedContext(), onCopy = {}, onRegenerate = {})
         view.bind(doneTurn(id = "turn-action-order"))
         val order = mutableListOf<String>()
         fun walk(view: View) {
             val desc = view.contentDescription?.toString()
-            if (desc in listOf("复制", "赞", "踩", "朗读", "分享", "重新生成")) order += desc!!
+            if (desc in listOf("复制", "反馈", "踩", "朗读", "分享", "重新生成")) order += desc!!
             if (view is android.view.ViewGroup) {
                 for (index in 0 until view.childCount) walk(view.getChildAt(index))
             }
         }
         walk(view)
-        assertEquals(listOf("复制", "赞", "踩", "朗读", "分享", "重新生成"), order)
+        assertEquals(listOf("复制", "反馈", "踩", "朗读", "分享", "重新生成"), order)
+    }
+
+    @Test
+    fun `dm middle wiring status tag chip dedupe and no resident buttons`() {
+        val view = ChatTurnView(themedContext(), onCopy = {}, onRegenerate = {})
+        view.bind(
+            doneTurn(
+                id = "turn-dm-middle",
+                attachments = listOf(
+                    ChatAttachmentUi(key = "f1", name = "out/report.md", url = null),
+                    ChatAttachmentUi(key = "f2", name = "report.md", url = null),
+                ),
+            ),
+        )
+        val rendered = visibleTexts(view)
+        // 状态行内标签走 plan.statusTag（DONE -> 已完成），内部字段不外露。
+        assertTrue(rendered.contains("已完成"))
+        assertFalse(rendered.any { it.contains("working") || it.contains("P0") })
+        // 成果芯片去重：同名只一张。
+        assertEquals(1, rendered.count { it == "文档 · report.md" })
+        // 无常驻三按钮。
+        assertFalse(rendered.any { it in listOf("暂停任务", "任务中心", "交付成果") })
     }
 }
