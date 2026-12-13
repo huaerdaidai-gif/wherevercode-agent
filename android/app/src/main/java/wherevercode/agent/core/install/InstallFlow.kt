@@ -92,3 +92,92 @@ object InstallFlow {
     /** 是否终态（不用再往下走）。 */
     fun isTerminal(step: InstallStep): Boolean = step is InstallStep.Installed || step is InstallStep.Failed
 }
+
+/**
+ * Hand 安装页单页结构（A16 返修，与 iOS InstallGuideSheet 对齐）：
+ * 选系统分段 → 一键安装命令 → 操作说明 → 卸载命令（Mac/Linux/VPS）
+ * → 工作路径（默认授权目录）。Android 超集（SSH 一键安装、分享安装包、
+ * 已装直接配对）不删，收进页面「更多 / 高级」区，见
+ * DeviceInstallController。纯逻辑，可单测。
+ */
+object InstallGuide {
+    /** 工作路径默认值（与 iOS 手动连接「默认授权目录」默认 ~/Projects 一致）。 */
+    const val DEFAULT_WORK_PATH: String = "~/Projects"
+
+    /** 目标系统副标题（与 iOS DeviceTargetOs.subtitle 同文案）。 */
+    fun subtitleFor(os: DeviceOs): String = when (os) {
+        DeviceOs.MAC -> "macOS 12+ · LaunchAgent 守护服务"
+        DeviceOs.LINUX -> "Ubuntu / Debian / CentOS · systemd 用户服务"
+        DeviceOs.WINDOWS -> "Windows 10/11 / Server · PowerShell 脚本"
+        DeviceOs.VPS -> "云端 VPS / 远程 Linux 主机"
+        DeviceOs.ANDROID -> "移动端算力节点 · Termux 执行宿主 / Tailscale 专网"
+        DeviceOs.IOS -> "本机沙盒与审批中心"
+        DeviceOs.CLOUD -> "API / Bot / MCP 适配器或连接器，无需安装 Hand"
+    }
+
+    /**
+     * 单页「一键安装命令」区展示的命令。Mac/Linux/VPS/Windows 用既有
+     * 本机安装命令（安装包经「更多 / 高级 → 分享安装包」导出，不从
+     * 服务器下载）；Android/iOS/云端无本机命令，给与 iOS 同口径的说明。
+     */
+    fun installCommandFor(os: DeviceOs, bundle: HandInstallBundle): String = when (os) {
+        DeviceOs.MAC, DeviceOs.LINUX, DeviceOs.VPS ->
+            InstallCommand.unixLocalCommand(bundle.version, "~/wherevercode-v5-hand-install")
+        DeviceOs.WINDOWS ->
+            InstallCommand.windowsLocalCommand(bundle.version, "\$env:LOCALAPPDATA\\WhereverCode\\V5Hand")
+        DeviceOs.ANDROID ->
+            "在目标 Android 设备的 Termux 里装好 Hand 后，回到本 App 用扫码或手动连接配对；Termux 暂无一键安装命令。"
+        DeviceOs.IOS ->
+            "iOS 作为控制端和审批中心，在沙盒内运行，无需安装 Hand 服务端。"
+        DeviceOs.CLOUD ->
+            "云端 Agent 走 API / Bot / MCP 等适配器或连接器接入，无需在远端安装 Hand 服务。"
+    }
+
+    /** 单页「操作说明」步骤（与 iOS stepInstructions 同结构，Android 适配安装包分享）。 */
+    fun stepInstructionsFor(os: DeviceOs): List<String> = when (os) {
+        DeviceOs.MAC -> listOf(
+            "先在下方「更多 / 高级」里分享安装包，把 4 个文件传到 Mac 的 ~/wherevercode-v5-hand-install 目录。",
+            "在 Mac 任意终端（系统终端、iTerm、VS Code 终端或 SSH）运行上方安装命令。",
+            "脚本自动配置 Python 环境与 LaunchAgent 守护服务；与 Paseo 等工具并行运行互不冲突。",
+            "装好后 Hand 会自动在局域网广播，回到 App 即可自动发现或手动连接；配对后可授权新老项目，默认授权目录见下方工作路径。",
+        )
+        DeviceOs.LINUX, DeviceOs.VPS -> listOf(
+            "先在下方「更多 / 高级」里分享安装包，把 4 个文件传到目标机的 ~/wherevercode-v5-hand-install 目录。",
+            "在 Linux 主机或 VPS 终端（SSH 会话、tmux 或控制台）运行上方安装命令。",
+            "脚本配置 systemd 用户服务监听 18743 端口；与 Paseo 等工具并行运行不冲突。",
+            "输出末尾打印 6 位配对码与指纹；在 App 确认局域网发现或填入 IP 配对，可授权新老项目，默认授权目录见下方工作路径。",
+        )
+        DeviceOs.WINDOWS -> listOf(
+            "先在下方「更多 / 高级」里分享安装包，把 4 个文件传到 Windows 的 %LOCALAPPDATA%\\WhereverCode\\V5Hand 目录。",
+            "在 Windows PowerShell 或终端中粘贴并执行上方安装命令。",
+            "脚本自动配置后台服务；与 Paseo 等工具并行运行不冲突。",
+            "运行完成后展示配对码与指纹，回到 App 填入配对码完成连接；配对后可授权新老项目，默认授权目录见下方工作路径。",
+        )
+        DeviceOs.ANDROID -> listOf(
+            "在 Android 手机打开 Termux 终端装好并启动 Hand（18743 服务）；与 Paseo 等工具并行不冲突。",
+            "装好后打印配对码与 IP（含 Tailscale 专网），回到 App 用扫码或手动连接配对，可授权新老项目。",
+        )
+        DeviceOs.IOS -> listOf(
+            "iOS 作为控制端和审批中心在沙盒内运行，无需部署 Hand 服务端。",
+            "先在目标 iOS 设备上装好 WhereverCode（或 Hand），再用手动连接配对。",
+        )
+        DeviceOs.CLOUD -> listOf(
+            "云端 Agent 不装 Hand，走 API / Bot / MCP 等适配器或连接器接入。在 Agent 页添加对应 Agent 即可。",
+        )
+    }
+
+    /**
+     * 单页「卸载命令」区：仅 Mac/Linux/VPS 展示（与 iOS 一致），
+     * 其余系统返回 null（不展示该区）。
+     */
+    fun uninstallCommandFor(os: DeviceOs): String? = when (os) {
+        DeviceOs.MAC, DeviceOs.LINUX, DeviceOs.VPS ->
+            InstallCommand.uninstallCommand("~/wherevercode-v5-hand-install")
+        else -> null
+    }
+
+    /** 单页「工作路径」区说明：装后配对承接默认授权目录。 */
+    fun workPathNote(): String =
+        "默认授权目录：配对成功后作为这台设备的默认授权目录保存（与 iOS 手动连接一致）；" +
+            "之后仍可在设备详情里改授权目录，或配对后从已发现的 Agent 文件夹里选项目。"
+}

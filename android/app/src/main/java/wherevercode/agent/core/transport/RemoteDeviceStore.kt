@@ -58,6 +58,14 @@ data class RemoteDevice(
      * 从未 hello 成功）。只在真实 hello 成功时更新，绝不编造。
      */
     val handVersion: String = "",
+    /**
+     * 默认授权目录 / 工作路径（A16 返修，与 iOS 手动连接「默认授权目录」
+     * 一致）：添加设备（手动连接 / Hand 安装后配对）时填写，默认
+     * ~/Projects；"" = 未填（旧记录或扫码/发现等无此字段的入口）。
+     * 只存路径字符串，不代表已授权——真正授权仍走配对后的项目添加
+     * 与设备详情授权流程。
+     */
+    val defaultFolder: String = "",
 ) {
     /** 是否填了公网直连地址。 */
     fun hasPublicAddress(): Boolean = publicHost.isNotBlank()
@@ -105,6 +113,11 @@ object RemoteDeviceValidation {
             validateHost(device.publicHost, "公网直连地址", errors)
         }
         if (device.port !in 1..65535) errors += "端口必须在 1~65535 之间"
+        // 默认授权目录可空（旧记录/无此字段入口）；填了不许含换行，
+        // 避免把多行文本当路径存下来。
+        if (device.defaultFolder.any { it == '\n' || it == '\r' }) {
+            errors += "默认授权目录不能含换行"
+        }
         return errors
     }
 
@@ -183,6 +196,7 @@ class SharedPreferencesRemoteDeviceStore(context: Context) : RemoteDeviceStore {
             obj.put("displayName", device.displayName)
             obj.put("host", device.host)
             obj.put("publicHost", device.publicHost)
+            obj.put("defaultFolder", device.defaultFolder)
             obj.put("port", device.port)
             obj.put("addedAtEpochSeconds", device.addedAtEpochSeconds)
             obj.put("lastSeenEpochSeconds", device.lastSeenEpochSeconds)
@@ -211,6 +225,8 @@ class SharedPreferencesRemoteDeviceStore(context: Context) : RemoteDeviceStore {
                 displayName = obj.optString("displayName", ""),
                 host = obj.optString("host", ""),
                 publicHost = obj.optString("publicHost", ""),
+                // 旧记录没有默认授权目录时缺省 ""，不伪造、不迁移失败。
+                defaultFolder = obj.optString("defaultFolder", ""),
                 port = obj.optInt("port", 0),
                 addedAtEpochSeconds = obj.optLong("addedAtEpochSeconds", 0),
                 // 旧记录没有这两个字段时缺省 0 / ""（从未在线 / 状态未知），

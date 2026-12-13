@@ -7,7 +7,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.text.InputType
+import android.widget.Button
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -34,14 +36,24 @@ class DeviceInstallController(
     private val activity: Activity,
     private val assetReader: AssetReader,
     private val sessionFactory: SshSessionFactory,
-    /** 装好后：MainActivity 去 hello → 指纹 → 配对。 */
-    private val onPairInstalled: (displayName: String, host: String, port: Int) -> Unit,
-    /** 已装 Hand：打开现有的手动配对表单。 */
-    private val onPairExisting: () -> Unit,
+    /** 装好后：MainActivity 去 hello → 指纹 → 配对（带工作路径/默认授权目录）。 */
+    private val onPairInstalled: (displayName: String, host: String, port: Int, workPath: String) -> Unit,
+    /** 已装 Hand：打开手动配对表单，并预填工作路径/默认授权目录。 */
+    private val onPairExisting: (workPath: String) -> Unit,
 ) {
     private var bundle: HandInstallBundle? = null
 
-    /** 流程入口：先读安装包，再选安装路线（通用脚本在前、V5 一键安装在后）。 */
+    /** 单页当前选中的目标系统（与 iOS 分段器默认 Mac 一致）。 */
+    private var selectedOs: DeviceOs = DeviceOs.MAC
+
+    /** 单页工作路径输入（默认授权目录，装后配对时承接）。 */
+    private var workPathInput: EditText? = null
+
+    private fun currentWorkPath(): String =
+        workPathInput?.text?.toString()?.trim()?.ifBlank { InstallGuide.DEFAULT_WORK_PATH }
+            ?: InstallGuide.DEFAULT_WORK_PATH
+
+    /** 流程入口：先读安装包，再打开与 iOS 对齐的单页安装页。 */
     fun start() {
         Thread {
             val loaded = try {
@@ -55,62 +67,147 @@ class DeviceInstallController(
                     return@runOnUiThread
                 }
                 bundle = loaded
-                showRouteSelector()
+                showInstallGuidePage()
             }
         }.start()
     }
 
     /**
-     * 安装路线选择（maintainer 2026-11-11 10:30 定：通用在前、独有在后）。
-     * 路 1（局域网发现 + 配对）不在这个控制器里——它在 MainActivity
-     * 的添加设备流程里先走，走到这里说明设备上还没 Hand、要装一个。
+     * Hand 安装页（A16 返修，与 iOS InstallGuideSheet 单页结构对齐）：
+     * 选择目标设备系统（分段）→ 一键安装命令（复制）→ 操作说明 →
+     * 卸载命令（Mac/Linux/VPS）→ 工作路径（默认授权目录）→
+     * 更多 / 高级（Android 超集收纳区：SSH 一键安装、分享安装包、
+     * 已装 Hand 直接配对、其余安装方式，不删功能）。
+     * 切系统只刷新本页内容，不再多级跳转选方式/选系统/选装法。
      */
-    private fun showRouteSelector() {
-        val routes = listOf(InstallRoute.GENERIC_SCRIPT, InstallRoute.V5_SSH)
-        AlertDialog.Builder(activity)
-            .setTitle("在新设备上安装 Hand：选方式")
-            .setItems(
-                routes.map { "${it.displayName}\n${it.note}" }.toTypedArray(),
-            ) { _, which ->
-                showOsSelector(routes[which])
+    private fun showInstallGuidePage() {
+        val b = bundle ?: return
+        val content = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+        }
+        val scroll = ScrollView(activity).apply { addView(content) }
+        lateinit var render: () -> Unit
+        render = {
+            val os = selectedOs
+            val savedWorkPath = workPathInput?.text?.toString()
+            content.removeAllViews()
+            fun header(text: String) = TextView(activity).apply {
+                this.text = text
+                textSize = 15f
+                setPadding(0, dp(14), 0, dp(6))
             }
-            .setNegativeButton("取消", null)
-            .show()
-    }
-
-    private fun showOsSelector(route: InstallRoute) {
-        val options = DeviceOs.values()
-        AlertDialog.Builder(activity)
-            .setTitle("添加设备：选系统")
-            .setItems(options.map { it.displayName }.toTypedArray()) { _, which ->
-                showMethodSelector(options[which], route)
+            fun body(text: String) = TextView(activity).apply {
+                this.text = text
+                setTextIsSelectable(true)
+                setPadding(0, dp(2), 0, dp(2))
             }
-            .setNegativeButton("取消", null)
-            .show()
-    }
-
-    private fun showMethodSelector(os: DeviceOs, route: InstallRoute) {
-        val methods = installMethodsFor(os, route)
-        AlertDialog.Builder(activity)
-            .setTitle("添加设备：${os.displayName} 怎么装")
-            .setItems(methods.map { it.displayName }.toTypedArray()) { _, which ->
-                val method = methods[which]
-                val b = bundle ?: return@setItems
-                when (val step = InstallFlow.stepAfterMethod(os, method, b)) {
-                    is InstallStep.SshForm -> showSshForm(step.os)
-                    is InstallStep.ShowCommand -> showCommandDialog(step)
-                    is InstallStep.Guidance -> {
-                        if (method == InstallMethod.EXISTING_HAND) {
-                            onPairExisting()
-                        } else {
-                            showGuidanceDialog(step)
+            // 1) 选择目标设备系统（分段：横向滚动按钮行，选中项加 ●）
+            content.addView(header("选择目标设备系统"))
+            val segmentRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            for (option in DeviceOs.values()) {
+                segmentRow.addView(Button(activity).apply {
+                    text = if (option == os) "● ${option.displayName}" else option.displayName
+                    setOnClickListener {
+                        if (selectedOs != option) {
+                            selectedOs = option
+                            render()
                         }
                     }
-                    else -> Unit
+                })
+            }
+            content.addView(HorizontalScrollView(activity).apply { addView(segmentRow) })
+            content.addView(body(InstallGuide.subtitleFor(os)))
+            // 2) 一键安装命令 + 复制
+            content.addView(header("一键安装命令"))
+            val command = InstallGuide.installCommandFor(os, b)
+            content.addView(body(command))
+            content.addView(Button(activity).apply {
+                text = "复制命令"
+                setOnClickListener { copyText("安装命令", command) }
+            })
+            // 3) 操作说明
+            content.addView(header("操作说明"))
+            InstallGuide.stepInstructionsFor(os).forEachIndexed { index, step ->
+                content.addView(body("${index + 1}. $step"))
+            }
+            // 4) 卸载命令（仅 Mac/Linux/VPS，与 iOS 一致）
+            InstallGuide.uninstallCommandFor(os)?.let { uninstall ->
+                content.addView(header("卸载命令"))
+                content.addView(body(uninstall))
+                content.addView(Button(activity).apply {
+                    text = "复制卸载命令"
+                    setOnClickListener { copyText("卸载命令", uninstall) }
+                })
+            }
+            // 5) 工作路径（默认授权目录，装后配对承接）
+            content.addView(header("工作路径"))
+            workPathInput = EditText(activity).apply {
+                hint = "默认授权目录（如 ~/Projects）"
+                setText(savedWorkPath ?: InstallGuide.DEFAULT_WORK_PATH)
+                setSingleLine(true)
+                inputType = InputType.TYPE_CLASS_TEXT
+            }
+            content.addView(workPathInput)
+            content.addView(body(InstallGuide.workPathNote()))
+            // 6) 更多 / 高级：Android 超集（不删功能，默认收起）
+            val advanced = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = android.view.View.GONE
+            }
+            content.addView(Button(activity).apply {
+                text = "更多 / 高级"
+                setOnClickListener {
+                    advanced.visibility =
+                        if (advanced.visibility == android.view.View.VISIBLE) {
+                            android.view.View.GONE
+                        } else {
+                            android.view.View.VISIBLE
+                        }
+                }
+            })
+            advanced.addView(body("通用一键运行脚本在上方命令区；以下为 Android 额外方式："))
+            for (method in installMethodsFor(os)) {
+                advanced.addView(Button(activity).apply {
+                    text = method.displayName
+                    setOnClickListener { startMethod(os, method) }
+                })
+            }
+            advanced.addView(Button(activity).apply {
+                text = "分享安装包"
+                setOnClickListener { shareBundle() }
+            })
+            advanced.addView(Button(activity).apply {
+                text = "我已装好，继续配对"
+                setOnClickListener { onPairExisting(currentWorkPath()) }
+            })
+            content.addView(advanced)
+        }
+        render()
+        AlertDialog.Builder(activity)
+            .setTitle("在新设备上安装 Hand")
+            .setView(scroll)
+            .setPositiveButton("完成", null)
+            .show()
+    }
+
+    /** 高级区选中的安装方式：走既有 SSH 表单 / 命令 / 指引流程。 */
+    private fun startMethod(os: DeviceOs, method: InstallMethod) {
+        val b = bundle ?: return
+        when (val step = InstallFlow.stepAfterMethod(os, method, b)) {
+            is InstallStep.SshForm -> showSshForm(step.os)
+            is InstallStep.ShowCommand -> showCommandDialog(step)
+            is InstallStep.Guidance -> {
+                if (method == InstallMethod.EXISTING_HAND) {
+                    onPairExisting(currentWorkPath())
+                } else {
+                    showGuidanceDialog(step)
                 }
             }
-            .setNegativeButton("取消", null)
-            .show()
+            else -> Unit
+        }
     }
 
     private fun showGuidanceDialog(step: InstallStep.Guidance) {
@@ -285,7 +382,7 @@ class DeviceInstallController(
                     when (outcome) {
                         is InstallOutcome.Installed -> {
                             toast("Hand 已装好：${outcome.deviceId}，正在配对…")
-                            onPairInstalled(displayName, outcome.host, outcome.port)
+                            onPairInstalled(displayName, outcome.host, outcome.port, currentWorkPath())
                         }
                         is InstallOutcome.Failed -> {
                             AlertDialog.Builder(activity)
@@ -357,7 +454,7 @@ class DeviceInstallController(
                 copyText("安装命令", step.command)
             }
             .setNeutralButton("分享安装包") { _, _ -> shareBundle() }
-            .setNegativeButton("我已装好，继续配对") { _, _ -> onPairExisting() }
+            .setNegativeButton("我已装好，继续配对") { _, _ -> onPairExisting(currentWorkPath()) }
             .show()
     }
 
