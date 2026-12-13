@@ -172,6 +172,7 @@ import wherevercode.agent.core.control.HandRemoteControlSender
 import wherevercode.agent.core.install.AssetReader
 import wherevercode.agent.core.install.DeviceInstallController
 import wherevercode.agent.core.install.HandInstallBundleLoader
+import wherevercode.agent.core.install.InstallGuide
 import wherevercode.agent.core.install.JschSshSessionFactory
 import wherevercode.agent.core.mcp.HandAdminResult
 import wherevercode.agent.core.mcp.HandClient
@@ -3620,15 +3621,20 @@ class MainActivity : AppCompatActivity() {
             activity = this,
             assetReader = assetReader,
             sessionFactory = JschSshSessionFactory(),
-            onPairInstalled = { displayName, host, port ->
-                probeAndAddRemoteDevice(displayName, host, port)
+            onPairInstalled = { displayName, host, port, workPath ->
+                probeAndAddRemoteDevice(displayName, host, port, workPath = workPath)
             },
-            onPairExisting = { showManualRemoteDeviceForm() },
+            onPairExisting = { workPath -> showManualRemoteDeviceForm(workPath) },
         ).start()
     }
 
-    /** 手动配对表单（已装 Hand 的设备：填显示名 + 主机 + 端口 → 连接）。 */
-    private fun showManualRemoteDeviceForm() {
+    /**
+     * 手动配对表单（A16 返修，与 iOS 手动连接对齐）：名称 / 主机 +
+     * 高级设置（端口 / 公网直连 / 工作路径），工作路径即默认授权目录
+     * （默认 ~/Projects，Hand 安装页过来的预填值优先）。
+     * 配对成功后工作路径存入 RemoteDevice.defaultFolder。
+     */
+    private fun showManualRemoteDeviceForm(prefillWorkPath: String = InstallGuide.DEFAULT_WORK_PATH) {
         val nameInput = EditText(this).apply {
             hint = "显示名，如：远程设备"
             setSingleLine(true)
@@ -3650,35 +3656,59 @@ class MainActivity : AppCompatActivity() {
             setSingleLine(true)
             inputType = InputType.TYPE_CLASS_NUMBER
         }
+        // 工作路径 / 默认授权目录（A16，与 iOS 一致）：高级设置内，
+        // 默认 ~/Projects，可改任意默认目录，配对后落盘。
+        val workPathInput = EditText(this).apply {
+            hint = "默认授权目录（如 ~/Projects）"
+            setText(prefillWorkPath.ifBlank { InstallGuide.DEFAULT_WORK_PATH })
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        val advanced = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            addView(TextView(this@MainActivity).apply { text = "端口（默认 18743）" })
+            addView(portInput)
+            addView(publicHostInput)
+            addView(TextView(this@MainActivity).apply { text = "工作路径" })
+            addView(workPathInput)
+        }
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), dp(8))
             addView(nameInput)
             addView(hostInput)
-            addView(publicHostInput)
-            addView(portInput)
+            addView(Button(this@MainActivity).apply {
+                text = "高级设置（端口 / 公网直连 / 工作路径）"
+                setOnClickListener {
+                    advanced.visibility =
+                        if (advanced.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                }
+            })
+            addView(advanced)
         }
         AlertDialog.Builder(this)
             .setTitle("添加远程设备")
-            .setMessage("填 VPS 的 Tailscale IP 与 Hand 端口（默认 18743）。有公网直连地址可再填一行：连接优先走公网，连不上自动回落内网。连接后会请你核对服务端指纹，确认后才配对。")
+            .setMessage("填 VPS 的 Tailscale IP 与 Hand 端口（默认 18743）。有公网直连地址可在高级设置里再填一行：连接优先走公网，连不上自动回落内网。工作路径（默认授权目录）也在高级设置里。连接后会请你核对服务端指纹，确认后才配对。")
             .setView(container)
             .setPositiveButton("连接") { _, _ ->
                 val displayName = nameInput.text.toString().trim()
                 val host = hostInput.text.toString().trim()
                 val publicHost = publicHostInput.text.toString().trim()
+                val workPath = workPathInput.text.toString().trim()
                 val port = portInput.text.toString().trim().toIntOrNull()
                     ?: DirectTransport.HAND_PORT
                 if (displayName.isEmpty() || host.isEmpty()) {
                     toast("请填写显示名与主机。")
                     return@setPositiveButton
                 }
-                probeAndAddRemoteDevice(displayName, host, port, publicHost)
+                probeAndAddRemoteDevice(displayName, host, port, publicHost, workPath)
             }
             .setNegativeButton("取消", null)
             .show()
     }
 
-    private fun probeAndAddRemoteDevice(displayName: String, host: String, port: Int, publicHost: String = "") {
+    private fun probeAndAddRemoteDevice(displayName: String, host: String, port: Int, publicHost: String = "", workPath: String = "") {
         // agy 拦截（控制对齐批一，2026-11-27，与 iOS 同口径）：agy 是
         // Agent，不得登记为设备——名字填 agy 或对方 hello 自报 agy
         // 都当场拦下，指引去 Agent 页添加。
@@ -3714,7 +3744,7 @@ class MainActivity : AppCompatActivity() {
                         toast("agy 是 Agent，不得登记为设备。请在 Agent 页面添加。")
                         return@runOnUiThread
                     }
-                    showPairingDialog(displayName, host, port, hello, publicHost)
+                    showPairingDialog(displayName, host, port, hello, publicHost, workPath)
                 }
             } catch (e: Exception) {
                 runOnUiThread { toast("连接失败：${e.message}") }
@@ -3740,6 +3770,7 @@ class MainActivity : AppCompatActivity() {
         port: Int,
         hello: RemoteHello,
         publicHost: String = "",
+        workPath: String = "",
     ) {
         val fingerprint = MessageDigest.getInstance("SHA-256").digest(hello.publicKey)
             .joinToString("") { "%02x".format(it) }
@@ -3869,7 +3900,7 @@ class MainActivity : AppCompatActivity() {
                     toast("配对码必须是 6 位数字。")
                     return@setPositiveButton
                 }
-                confirmPairingWithCode(displayName, host, port, hello, fingerprint, code, publicHost)
+                confirmPairingWithCode(displayName, host, port, hello, fingerprint, code, publicHost, workPath)
             }
             .setNegativeButton("取消", null)
             .show()
@@ -3884,6 +3915,7 @@ class MainActivity : AppCompatActivity() {
         fingerprint: String,
         code: String,
         publicHost: String = "",
+        workPath: String = "",
     ) {
         toast("正在向 ${hello.displayName} 发送配对确认…")
         Thread {
@@ -3910,12 +3942,12 @@ class MainActivity : AppCompatActivity() {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     when (result) {
                         PairConfirmResult.Approved -> {
-                            confirmRemoteDevice(displayName, host, port, hello, fingerprint, publicHost)
+                            confirmRemoteDevice(displayName, host, port, hello, fingerprint, publicHost, workPath)
                         }
                         is PairConfirmResult.Rejected -> {
                             // 码错/锁定：服务端原话就是原因，留在配对对话框里重填。
                             toast(result.reason)
-                            showPairingDialog(displayName, host, port, hello, publicHost)
+                            showPairingDialog(displayName, host, port, hello, publicHost, workPath)
                         }
                         is PairConfirmResult.Failed -> {
                             toast(result.reason)
@@ -3935,6 +3967,7 @@ class MainActivity : AppCompatActivity() {
         hello: RemoteHello,
         fingerprint: String,
         publicHost: String = "",
+        workPath: String = "",
     ) {
         Thread {
             try {
@@ -3965,6 +3998,10 @@ class MainActivity : AppCompatActivity() {
                     // 代码为准；控制面/建项目/collab/git 基线一律关着）。
                     capabilities = handServerCapabilities(),
                     protocolCapabilities = handServerProtocolCapabilities(),
+                    // A16：手动连接/安装页填的工作路径（默认授权目录）
+                    // 落盘；本次没填（扫码/发现等入口）则保留旧记录的，
+                    // 不拿空值覆盖。
+                    defaultFolder = workPath.trim().ifBlank { existing?.defaultFolder ?: "" },
                 )
                 val deviceErrors = RemoteDeviceValidation.validate(device)
                 if (deviceErrors.isNotEmpty()) {
