@@ -2,6 +2,7 @@ package wherevercode.agent.ui
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -210,5 +211,36 @@ class ChatTimelineTest {
         assertEquals("Example Agent", agent.speaker)
         assertFalse(agent.speakerIsBrain)
         assertEquals("正在连接 Example Agent…", agent.placeholder)
+    }
+
+    @Test
+    fun `elapsed seconds are real for live turns and null for restored turns`() {
+        val timeline = ChatTimeline()
+        val turnId = timeline.beginUserTurn("读 README", "DeepSeek")
+        timeline.finishTurn(turnId, TurnStatus.DONE)
+        val live = timeline.snapshot().turns.single()
+        assertTrue(live.elapsedSeconds != null && live.elapsedSeconds!! >= 0)
+
+        val restored = ChatTimeline()
+        restored.restoreTurn("旧问题", "旧回复", TurnStatus.DONE, null)
+        assertNull(restored.snapshot().turns.single().elapsedSeconds)
+    }
+
+    @Test
+    fun `duplicate notes and duplicate deliverables keep one copy`() {
+        val timeline = ChatTimeline()
+        val turnId = timeline.beginUserTurn("做报告", "Manus")
+        timeline.appendNote(turnId, "同一条备注")
+        timeline.appendNote(turnId, "同一条备注")
+        timeline.addAttachments(
+            turnId,
+            listOf(
+                ChatAttachmentUi("file-1", "report.pdf", "https://example.invalid/r"),
+                ChatAttachmentUi("file-2", "report.pdf", "https://example.invalid/r"),
+            ),
+        )
+        val turn = timeline.snapshot().turns.single()
+        assertEquals(1, turn.notes.size)
+        assertEquals(1, turn.attachments.size)
     }
 }
