@@ -160,13 +160,16 @@ public enum DmMiddlePresentation {
     }
 
     /// 一问一答去重：同 taskId 且内容相同的后续回复丢弃；无 user 消息
-    /// 相隔的连续同内容回复也只留一条。跨轮（中间有 user）的相同回复保留。
+    /// 相隔的连续同内容回复也只留一条。去重按轮次清理：新 user 轮次
+    /// 重置 seen 集合，跨轮（中间有 user）的相同回复保留——同 taskId
+    /// 跨轮相同回复也不丢。
     public static func deduplicated(_ messages: [ConversationMessage]) -> [ConversationMessage] {
         var seenTaskReply: Set<String> = []
         var lastKeptReply: String? = nil
         var out: [ConversationMessage] = []
         for message in messages {
             if message.role == "user" {
+                seenTaskReply.removeAll()
                 lastKeptReply = nil
                 out.append(message)
                 continue
