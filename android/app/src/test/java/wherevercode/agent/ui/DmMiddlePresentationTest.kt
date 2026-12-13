@@ -64,6 +64,17 @@ class DmMiddlePresentationTest {
     }
 
     @Test
+    fun `artifact file names extracted from result text deduped`() {
+        val names = DmMiddlePresentation.artifactFileNamesIn(
+            "已交付 out/report.md 与 shot.png，report.md 重复，普通词不算",
+        )
+        assertEquals(listOf("report.md", "shot.png"), names)
+        assertEquals(emptyList<String>(), DmMiddlePresentation.artifactFileNamesIn(null))
+        assertEquals("已完成", DmMiddlePresentation.statusTag("done"))
+        assertEquals("进行中", DmMiddlePresentation.statusTag("RUNNING"))
+    }
+
+    @Test
     fun `plan never shows working card or resident buttons`() {
         val plan = DmMiddlePresentation.plan(
             elapsedSeconds = 8,

@@ -30,11 +30,18 @@
   `DmBottomActionRow`），单测
   `ios/WhereverCodeAgentTests/DmMiddlePresentationTests.swift`。
 
-单聊页接线（各端负责人在自己文件里完成，本单不抢改）：
-Android 在 `ChatTurnView` 终态轮次以折叠行替代工具组汇总文案口径、
-成果芯片移到正文末尾；iOS 在 `LocalData.swift` 消息区以折叠行 +
-行内状态标签替代 `AgentTaskInlineCard` 的三按钮卡。接线时只调用
-上面的纯逻辑取文案/标签/芯片/动作集，保证双端形态一致。
+单聊页接线（返修 def2d4c2 已落地）：Android `ChatTurnView.bind`
+以 `DmMiddlePresentation.plan` 驱动状态行内标签、工具过程折叠行
+（`dmFoldRow`，终态 ≥2 步收成「已处理 N 步 › · 汇总」）、正文末尾
+成果芯片（`dmArtifactChipRow`，去重保序）与底部小图标行
+（`dmBottomActionRow`，复制/反馈/朗读/分享固定序，更多不支持不
+显示，踩紧跟反馈、重新生成行末）；iOS `LocalData.swift` 消息区
+以同一 plan 驱动任务折叠行+行内标签+成果芯片（`AgentTaskInlineCard`
+不再出三按钮、不外露 working/P0）、同一任务只在第一条消息下出卡
+（`dedupeTurnCards`）、回复末尾芯片与底部小图标行（复制/分享，
+反馈/朗读/更多不支持不显示）。`DmMiddlePresentation.swift` 与其
+单测已注册进 `project.pbxproj`（文件引用/构建文件/分组/Sources
+四处），Xcode 构建与 SPM 同含。
 
 ## 验收口径
 

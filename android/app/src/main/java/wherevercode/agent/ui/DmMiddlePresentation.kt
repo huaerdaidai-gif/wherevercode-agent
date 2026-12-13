@@ -2,6 +2,7 @@ package wherevercode.agent.ui
 
 import android.content.Context
 import android.view.View
+import android.widget.ImageView
 import android.widget.LinearLayout
 import wherevercode.agent.R
 
@@ -85,6 +86,9 @@ object DmMiddlePresentation {
             "completed", "done", "approved" -> "已完成"
             "failed", "error" -> "失败"
             "cancelled", "canceled" -> "已取消"
+            "empty" -> "空响应"
+            "stopped" -> "已停止"
+            "goal_changed" -> "已改目标"
             else -> null
         }
 
@@ -103,6 +107,7 @@ object DmMiddlePresentation {
     private fun kindLabel(fileName: String): String =
         when (fileName.substringAfterLast('.', "").lowercase()) {
             "md", "txt", "pdf", "doc", "docx" -> "文档"
+            "html", "htm" -> "网页"
             "png", "jpg", "jpeg", "webp", "gif" -> "图片"
             "csv", "xls", "xlsx" -> "表格"
             "kt", "swift", "py", "js", "ts", "json" -> "代码"
@@ -112,6 +117,21 @@ object DmMiddlePresentation {
     /** 底部动作固定顺序：复制 / 反馈 / 朗读 / 分享 / 更多；不支持的不显示。 */
     fun bottomActions(supported: Set<BottomAction>): List<BottomAction> =
         BottomAction.entries.filter { it in supported }
+
+    /**
+     * 从结论/成果文本里提取成果文件名（iOS 任务 result 无结构化附件字段
+     * 时用；Android 有结构化 attachments 时直接传文件名列表）。
+     * 只认已知扩展名，去重保序，不把普通词当文件。
+     */
+    fun artifactFileNamesIn(text: String?): List<String> {
+        if (text.isNullOrBlank()) return emptyList()
+        val pattern = Regex(
+            """[\w\-./\\]+\.(?:md|txt|pdf|docx?|html?|png|jpe?g|webp|gif|csv|xlsx?|kt|swift|py|js|ts|json)""",
+            RegexOption.IGNORE_CASE,
+        )
+        return artifactChips(pattern.findAll(text).map { it.value }.toList())
+            .map { it.fileName }
+    }
 
     /**
      * 一问一答去重：同一轮次（turnId）只保留第一张卡；同一任务
@@ -141,6 +161,8 @@ fun dmFoldRow(
     context: Context,
     label: String,
     stepsView: View,
+    initiallyExpanded: Boolean = false,
+    onToggle: ((Boolean) -> Unit)? = null,
 ): View {
     val row = UiKit.text(context, label, 12f, R.color.text_secondary).apply {
         setPadding(UiKit.dp(context, 2), UiKit.dp(context, 4), UiKit.dp(context, 2), UiKit.dp(context, 4))
@@ -148,12 +170,16 @@ fun dmFoldRow(
         isFocusable = true
         contentDescription = "展开处理过程"
     }
-    stepsView.visibility = View.GONE
+    row.tag = "dm-fold-row"
+    stepsView.visibility = if (initiallyExpanded) View.VISIBLE else View.GONE
+    row.text = if (initiallyExpanded) label.replace('›', '⌄') else label
+    row.contentDescription = if (initiallyExpanded) "收起处理过程" else "展开处理过程"
     row.setOnClickListener {
         val expand = stepsView.visibility != View.VISIBLE
         stepsView.visibility = if (expand) View.VISIBLE else View.GONE
         row.text = if (expand) label.replace('›', '⌄') else label
         row.contentDescription = if (expand) "收起处理过程" else "展开处理过程"
+        onToggle?.invoke(expand)
     }
     return row
 }
@@ -197,7 +223,8 @@ fun dmArtifactChipRow(
     return row
 }
 
-/** 底部小图标行（文字标签兜底无图标资源动作）；无动作返回 null。 */
+/** 底部小图标行：双端同为小图标（与 iOS DmBottomActionRow 同序同义），
+ *  文字只作无障碍标签；无动作返回 null。 */
 fun dmBottomActionRow(
     context: Context,
     actions: List<DmMiddlePresentation.BottomAction>,
@@ -211,14 +238,28 @@ fun dmBottomActionRow(
         )
     }
     for (action in actions) {
-        val view = UiKit.text(context, action.label, 11f, R.color.text_secondary).apply {
+        val iconRes = when (action) {
+            DmMiddlePresentation.BottomAction.COPY -> R.drawable.ic_copy
+            DmMiddlePresentation.BottomAction.FEEDBACK -> R.drawable.ic_thumb_up
+            DmMiddlePresentation.BottomAction.READ_ALOUD -> R.drawable.ic_volume
+            DmMiddlePresentation.BottomAction.SHARE -> R.drawable.ic_share
+            DmMiddlePresentation.BottomAction.MORE -> R.drawable.ic_more
+        }
+        val view = ImageView(context).apply {
+            setImageResource(iconRes)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setColorFilter(UiKit.color(context, R.color.text_secondary))
             setPadding(
-                UiKit.dp(context, 6), UiKit.dp(context, 4),
-                UiKit.dp(context, 6), UiKit.dp(context, 4),
+                UiKit.dp(context, 8), UiKit.dp(context, 8),
+                UiKit.dp(context, 8), UiKit.dp(context, 8),
             )
+            layoutParams = LinearLayout.LayoutParams(
+                UiKit.dp(context, 36), UiKit.dp(context, 36),
+            ).apply { marginEnd = UiKit.dp(context, 2) }
+            tag = action.name
+            contentDescription = action.label
             isClickable = true
             isFocusable = true
-            contentDescription = action.label
             setOnClickListener { onAction(action) }
         }
         row.addView(view)

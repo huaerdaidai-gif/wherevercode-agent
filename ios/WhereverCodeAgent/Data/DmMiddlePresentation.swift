@@ -109,6 +109,12 @@ public enum DmMiddlePresentation {
             return "失败"
         case "cancelled", "canceled":
             return "已取消"
+        case "empty":
+            return "空响应"
+        case "stopped":
+            return "已停止"
+        case "goal_changed":
+            return "已改目标"
         default:
             return nil
         }
@@ -132,6 +138,7 @@ public enum DmMiddlePresentation {
     private static func kindLabel(fileName: String) -> String {
         switch (fileName.split(separator: ".").last.map(String.init) ?? "").lowercased() {
         case "md", "txt", "pdf", "doc", "docx": return "文档"
+        case "html", "htm": return "网页"
         case "png", "jpg", "jpeg", "webp", "gif": return "图片"
         case "csv", "xls", "xlsx": return "表格"
         case "kt", "swift", "py", "js", "ts", "json": return "代码"
@@ -142,6 +149,22 @@ public enum DmMiddlePresentation {
     /// 底部动作固定顺序：复制 / 反馈 / 朗读 / 分享 / 更多；不支持的不显示。
     public static func bottomActions(supported: Set<BottomAction>) -> [BottomAction] {
         BottomAction.allCases.filter { supported.contains($0) }
+    }
+
+    /// 从结论/成果文本里提取成果文件名（任务 result 无结构化附件字段
+    /// 时用）。只认已知扩展名，去重保序，不把普通词当文件。
+    public static func artifactFileNames(in text: String?) -> [String] {
+        guard let text, !text.isEmpty else { return [] }
+        let pattern = "[\\w\\-./\\\\]+\\.(?:md|txt|pdf|docx?|html?|png|jpe?g|webp|gif|csv|xlsx?|kt|swift|py|js|ts|json)"
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+            return []
+        }
+        let range = NSRange(text.startIndex..., in: text)
+        let names = regex.matches(in: text, range: range).compactMap { match -> String? in
+            guard let r = Range(match.range, in: text) else { return nil }
+            return String(text[r])
+        }
+        return artifactChips(fileNames: names).map(\.fileName)
     }
 
     /// 一问一答去重：同一轮次（turnId）只保留第一张卡；同一任务

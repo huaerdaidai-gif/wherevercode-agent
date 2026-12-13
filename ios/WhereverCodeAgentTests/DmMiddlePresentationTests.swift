@@ -60,6 +60,15 @@ final class DmMiddlePresentationTests: XCTestCase {
         XCTAssertEqual(deduped.map(\.turn), ["t1", "t3", "t4"])
     }
 
+    func testArtifactFileNamesExtractedFromResultTextDeduped() {
+        let names = DmMiddlePresentation.artifactFileNames(
+            in: "已交付 out/report.md 与 shot.png，report.md 重复，普通词不算"
+        )
+        XCTAssertEqual(names, ["report.md", "shot.png"])
+        XCTAssertEqual(DmMiddlePresentation.artifactFileNames(in: nil), [])
+        XCTAssertEqual(DmMiddlePresentation.statusTag(rawState: "done"), "已完成")
+    }
+
     func testPlanNeverShowsWorkingCardOrResidentButtons() {
         let plan = DmMiddlePresentation.plan(
             elapsedSeconds: 8,
