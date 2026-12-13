@@ -317,7 +317,7 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(insert["editorOk"] as? Bool, true)
         // Internal state diverges from DOM text -> must not claim ok.
         _ = try await web.evaluateJavaScript(
-            "document.querySelector('.ql-editor').__quill={getText:()=>'stale'}")
+            "document.querySelector('.ql-editor').__quill={getText:()=>'stale'}; true")
         let stale = try await evalJSON(web, set.insert(question: question))
         XCTAssertEqual(stale["exact"] as? Bool, true)
         XCTAssertEqual(stale["editorOk"] as? Bool, false)

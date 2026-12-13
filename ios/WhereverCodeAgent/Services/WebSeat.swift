@@ -1154,7 +1154,7 @@ public enum SiteSeatScripts {
         const wcSendBtn = () => wcPick(\(jsList(spec.send))); \
         const wcNorm = s => (s || '').replace(/\\r\\n?/g, '\\n').split('\\n').map(x => x.trim()).filter(x => x.length).join('\\n'); \
         const wcText = ce => wcNorm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || '')); \
-        const wcCands = () => { const out = []; const seen = new Set(); document.querySelectorAll("\(spec.replies)").forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }); return out; }; \
+        const wcCands = () => { const out = []; const seen = new Set(); document.querySelectorAll(\(jsList([spec.replies]))[0]).forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }); return out; }; \
         const wcStop = () => \(jsList(spec.stop)).some(sel => !!document.querySelector(sel));
         """
         let geminiState = spec.gemini ? """
