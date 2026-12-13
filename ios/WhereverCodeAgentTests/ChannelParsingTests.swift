@@ -111,6 +111,25 @@ final class ChannelParsingTests: XCTestCase {
         XCTAssertEqual(channels[1].displayName, "ch-2")
     }
 
+    func testChannelParticipantIdsUseAgentIdsNotDisplayNames() {
+        // Server sends participants as objects; `participants`
+        // keeps display names for UI, identity checks (DM
+        // discovery) must read agent IDs via participantIds.
+        let dict: [String: Any] = [
+            "channels": [
+                ["id": "dm-1", "name": "ChatGPT（网页版）", "kind": "dm",
+                 "participants": [
+                    ["agent_id": "app", "agent_name": "机主", "role": "owner"],
+                    ["agent_id": "gpt-web", "agent_name": "ChatGPT（网页版）", "role": "member"],
+                 ] as [[String: Any]]] as [String: Any],
+            ]
+        ]
+        let channels = ChannelInfo.list(from: dict)
+        XCTAssertEqual(channels.count, 1)
+        XCTAssertEqual(channels[0].participants, ["机主", "ChatGPT（网页版）"])
+        XCTAssertEqual(channels[0].participantIds, ["app", "gpt-web"])
+    }
+
     func testChannelListDecodingReadsArchivedFlag() {
         // Phase-1 channel management: archived parses tolerantly,
         // absent means not archived.

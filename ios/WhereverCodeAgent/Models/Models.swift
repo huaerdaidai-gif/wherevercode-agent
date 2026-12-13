@@ -304,6 +304,14 @@ public struct ChannelInfo: Identifiable, Equatable, Hashable, Codable, Sendable 
     /// True for direct-message channels (phase-3 DM, scheme A segment).
     public var isDM: Bool { kind == "dm" }
 
+    /// Member agent IDs. `participants` carries display names (for
+    /// UI), so identity checks must use this — comparing names
+    /// against agent IDs never matches and DM discovery silently
+    /// finds nothing (2026-12-13 gpt-web DM root cause).
+    public var participantIds: [String] {
+        participantDetails.isEmpty ? participants : participantDetails.map(\.id)
+    }
+
     private enum CodingKeys: String, CodingKey {
         case id, name, participants, participantDetails, lastMessageText, isArchived, kind, historyVisible, lastMessageAt
     }
