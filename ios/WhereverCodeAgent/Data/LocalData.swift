@@ -66,11 +66,25 @@ public final class LocalChatModel: ObservableObject {
         if isSending && sendingConversationID == conversation.id {
             cancelTurnForNavigation()
         }
-        try? data.conversations.clearMessages(conversationId: conversation.id)
-        // Title comes from the first message; clearing must reset
-        // it too, otherwise the drawer row looks undeleted.
-        try? data.conversations.updateConversationTitle(
-            id: conversation.id, title: "新对话")
+        // Atomic clear + title reset to 新对话 (title comes from
+        // the first message; without the reset the drawer row
+        // looks undeleted). Storage failure must not fake
+        // success: keep the visible messages and say so.
+        do {
+            let cleared = try data.conversations.clearConversation(
+                id: conversation.id, title: "新对话")
+            guard cleared else {
+                reload()
+                error = "清空记录失败：该会话已不存在。"
+                errorConversationID = conversation.id
+                return
+            }
+        } catch {
+            reload()
+            self.error = "清空记录失败：\(error.localizedDescription)"
+            errorConversationID = conversation.id
+            return
+        }
         if conversationID == conversation.id { messages = [] }
         reload()
     }
@@ -436,9 +450,32 @@ public final class LocalChatModel: ObservableObject {
             cancelTurnForNavigation()
         }
         let id = conversation.id
-        _ = try? data.conversations.deleteConversation(id: id)
-        try? data.kv.set("chat.draft.\(id)", nil)
-        try? data.kv.set("chat.sessionConfig.\(id)", nil)
+        // True delete, verified: storage failure (or the row
+        // still being there afterwards) must not fake success —
+        // keep the current conversation on screen and say so.
+        do {
+            _ = try data.conversations.deleteConversation(id: id)
+            if try data.conversations.getConversation(id: id) != nil {
+                reload()
+                error = "删除会话失败：记录仍在，请重试。"
+                errorConversationID = id
+                return
+            }
+        } catch {
+            reload()
+            self.error = "删除会话失败：\(error.localizedDescription)"
+            errorConversationID = id
+            return
+        }
+        do {
+            try data.kv.set("chat.draft.\(id)", nil)
+            try data.kv.set("chat.sessionConfig.\(id)", nil)
+        } catch {
+            // The conversation itself is gone; only its draft /
+            // session config may linger. Surface it, don't hide it.
+            self.error = "会话已删除，但草稿清理失败：\(error.localizedDescription)"
+            errorConversationID = nil
+        }
         if conversationID == id {
             conversationID = nil
             data.chatPrefs.currentSessionId = nil

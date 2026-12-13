@@ -406,6 +406,71 @@ final class LocalChatHomeTests: XCTestCase {
         XCTAssertEqual(data.chatPrefs.currentSessionId, conversation.id)
     }
 
+    func testDeleteDefaultConversationTrulyDeletesAndClearResetsTitle() throws {
+        let state = AppState()
+        let data = try LocalData.inMemory()
+        let conversation = try data.conversations.createConversation(brainId: nil, title: "默认对话标题")
+        try data.conversations.addMessage(ConversationMessage(id: "message-1", conversationId: conversation.id,
+            role: "user", content: "已有消息", source: "user", createdAtEpochSeconds: 1))
+        data.chatPrefs.currentSessionId = conversation.id
+        let model = LocalChatModel(appState: state, data: data)
+        XCTAssertTrue(model.isDefaultConversation(conversation))
+
+        // Clear: messages gone, title back to 新对话, row survives.
+        model.clearConversationRecords(conversation)
+        XCTAssertNil(model.error)
+        XCTAssertTrue(model.messages.isEmpty)
+        XCTAssertEqual(try data.conversations.getConversation(id: conversation.id)?.title, "新对话")
+        XCTAssertTrue(try data.conversations.listMessages(conversationId: conversation.id).isEmpty)
+
+        // Delete the default/current conversation: really gone,
+        // current pointer cleared, history no longer lists it.
+        model.deleteConversation(conversation)
+        XCTAssertNil(model.error)
+        XCTAssertNil(model.conversationID)
+        XCTAssertNil(data.chatPrefs.currentSessionId)
+        XCTAssertNil(try data.conversations.getConversation(id: conversation.id))
+        XCTAssertTrue(model.history.isEmpty)
+
+        // A new conversation can be created right after deletion.
+        model.appendSystemNotice("重新开始")
+        let recreatedID = try XCTUnwrap(model.conversationID)
+        XCTAssertNotEqual(recreatedID, conversation.id)
+        XCTAssertEqual(model.messages.map(\.content), ["重新开始"])
+        XCTAssertEqual(model.history.map(\.id), [recreatedID])
+    }
+
+    func testDeleteStorageFailureDoesNotFakeSuccess() throws {
+        let state = AppState()
+        let data = try LocalData.inMemory()
+        let conversation = try data.conversations.createConversation(brainId: nil, title: "默认对话")
+        try data.conversations.addMessage(ConversationMessage(id: "message-1", conversationId: conversation.id,
+            role: "user", content: "已有消息", source: "user", createdAtEpochSeconds: 1))
+        data.chatPrefs.currentSessionId = conversation.id
+        let model = LocalChatModel(appState: state, data: data)
+        // Break storage underneath the model.
+        try data.database.execute("DROP TABLE conversations")
+        model.deleteConversation(conversation)
+        XCTAssertTrue(model.error?.contains("删除会话失败") == true)
+        XCTAssertEqual(model.conversationID, conversation.id)
+        XCTAssertEqual(model.messages.map(\.content), ["已有消息"])
+    }
+
+    func testClearStorageFailureDoesNotFakeSuccess() throws {
+        let state = AppState()
+        let data = try LocalData.inMemory()
+        let conversation = try data.conversations.createConversation(brainId: nil, title: "默认对话")
+        try data.conversations.addMessage(ConversationMessage(id: "message-1", conversationId: conversation.id,
+            role: "user", content: "已有消息", source: "user", createdAtEpochSeconds: 1))
+        data.chatPrefs.currentSessionId = conversation.id
+        let model = LocalChatModel(appState: state, data: data)
+        try data.database.execute("DROP TABLE conversation_messages")
+        model.clearConversationRecords(conversation)
+        XCTAssertTrue(model.error?.contains("清空记录失败") == true)
+        XCTAssertEqual(model.messages.map(\.content), ["已有消息"])
+        XCTAssertEqual(try data.conversations.getConversation(id: conversation.id)?.title, "默认对话")
+    }
+
     func testNavigationWhileReplyingOpensNewConversation() throws {
         // Replying never locks navigation: a new conversation
         // opens, the running turn keeps its state, no error.

@@ -104,6 +104,37 @@ final class DataLayerTests: XCTestCase {
         XCTAssertFalse(try data.conversations.deleteConversation(id: conversation.id))
     }
 
+    func testClearConversationResetsTitleAndEmptiesMessages() throws {
+        let data = try makeData()
+        let conversation = try data.conversations.createConversation(
+            brainId: nil, title: "第一条消息的标题")
+        try data.conversations.addMessage(message("m1", conversation: conversation.id, at: 1))
+        XCTAssertTrue(try data.conversations.clearConversation(
+            id: conversation.id, title: "新对话"))
+        XCTAssertEqual(try data.conversations.getConversation(id: conversation.id)?.title, "新对话")
+        XCTAssertTrue(try data.conversations.listMessages(conversationId: conversation.id).isEmpty)
+        // The conversation itself survives and accepts new history.
+        try data.conversations.addMessage(message("m2", conversation: conversation.id, at: 2))
+        XCTAssertEqual(
+            try data.conversations.listMessages(conversationId: conversation.id).map(\.id),
+            ["m2"])
+        XCTAssertFalse(try data.conversations.clearConversation(id: "missing", title: "新对话"))
+    }
+
+    func testDeletedConversationRecreatesEmptyAndHistoryRestoresOthers() throws {
+        let data = try makeData()
+        let keep = try data.conversations.createConversation(brainId: nil, title: "保留的会话")
+        let gone = try data.conversations.createConversation(brainId: nil, title: "默认对话")
+        try data.conversations.addMessage(message("m1", conversation: gone.id, at: 1))
+        XCTAssertTrue(try data.conversations.deleteConversation(id: gone.id))
+        XCTAssertEqual(try data.conversations.listConversations().map(\.id), [keep.id])
+        let recreated = try data.conversations.getOrCreateConversation(
+            id: gone.id, brainId: nil, title: "新对话")
+        XCTAssertEqual(recreated.title, "新对话")
+        XCTAssertTrue(try data.conversations.listMessages(conversationId: gone.id).isEmpty)
+        XCTAssertEqual(try data.conversations.getConversation(id: keep.id)?.title, "保留的会话")
+    }
+
     func testToolCallsRoundTripAndCorruptCellTolerance() throws {
         let data = try makeData()
         let conversation = try data.conversations.createConversation(brainId: nil, title: "t")

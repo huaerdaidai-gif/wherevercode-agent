@@ -303,6 +303,8 @@ import wherevercode.agent.core.task.TriageRouter
 import wherevercode.agent.core.transport.DiscoveredPeer
 import wherevercode.agent.core.transport.LanTransport
 import wherevercode.agent.ui.SessionListController
+import wherevercode.agent.ui.SessionDeletion
+import wherevercode.agent.ui.SessionDeletionOutcome
 import wherevercode.agent.ui.PipelineAction
 import wherevercode.agent.ui.TaskDetailArtifacts
 import wherevercode.agent.ui.TaskDetailController
@@ -2675,7 +2677,6 @@ class MainActivity : AppCompatActivity() {
             } else {
                 sessionId
             }
-            var removed = false
             val relatedSessionIds = try {
                 components?.sessionLedger?.listSessions("user")
                     ?.filter { it.name == "chat:$conversationId" }
@@ -2690,23 +2691,43 @@ class MainActivity : AppCompatActivity() {
             // Pre-fix rows used random metadata ids while their ledger
             // messages used the chat conversation id. Clear every matching
             // alias only after the explicit delete confirmation above.
-            relatedSessionIds.forEach { relatedId ->
-                try {
-                    removed = (components?.sessionLedger?.deleteSession(relatedId) == true) || removed
-                } catch (_: Exception) {
-                }
-            }
-            try {
-                if (components?.conversationStore?.deleteConversation(conversationId) == true) {
-                    removed = true
-                }
-            } catch (_: Exception) {
+            // 存储失败/删后仍在 = FAILED，不假成功、不切走当前会话。
+            val outcome = if (components == null) {
+                SessionDeletionOutcome.FAILED
+            } else {
+                SessionDeletion.deleteAll(
+                    relatedSessionIds,
+                    deleteOne = { relatedId ->
+                        var removed = components.sessionLedger.deleteSession(relatedId)
+                        if (relatedId == conversationId) {
+                            removed = components.conversationStore
+                                .deleteConversation(conversationId) || removed
+                        }
+                        removed
+                    },
+                    stillExists = { relatedId ->
+                        components.sessionLedger.getSession(relatedId) != null ||
+                            (relatedId == conversationId &&
+                                components.conversationStore
+                                    .getConversation(conversationId) != null)
+                    },
+                )
             }
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                if (chatViewModel.currentSessionId() == conversationId) chatViewModel.newConversation()
+                if (outcome != SessionDeletionOutcome.FAILED &&
+                    chatViewModel.currentSessionId() == conversationId
+                ) {
+                    chatViewModel.newConversation()
+                }
                 refreshSessionList()
-                toast(if (removed) "已删除会话。" else "该会话已不存在。")
+                toast(
+                    when (outcome) {
+                        SessionDeletionOutcome.DELETED -> "已删除会话。"
+                        SessionDeletionOutcome.ALREADY_GONE -> "该会话已不存在。"
+                        SessionDeletionOutcome.FAILED -> "删除会话失败：记录仍在，请重试。"
+                    },
+                )
             }
         }.start()
     }
@@ -2738,18 +2759,42 @@ class MainActivity : AppCompatActivity() {
         ).distinct()
         val components = brainComponents
         Thread {
-            try {
-                for (id in ids) {
-                    components?.sessionLedger?.listSessions("user")
-                        ?.filter { it.sessionId == id || it.name == "chat:$id" }
-                        ?.forEach { components.sessionLedger.deleteSession(it.sessionId) }
-                    components?.sessionLedger?.deleteSession(id)
-                    components?.conversationStore?.deleteConversation(id)
-                }
-            } catch (_: Exception) {
+            // 真删并复核：失败时不报已删除、不清快照/已存 id、
+            // 不切走当前对话——快照清了记录还在，重启还会恢复
+            // 出来，看起来就是「删不掉」。
+            val outcome = when {
+                ids.isEmpty() -> SessionDeletionOutcome.ALREADY_GONE
+                components == null -> SessionDeletionOutcome.FAILED
+                else -> SessionDeletion.deleteAll(
+                    ids,
+                    deleteOne = { id ->
+                        var removed = false
+                        components.sessionLedger.listSessions("user")
+                            .filter { it.sessionId == id || it.name == "chat:$id" }
+                            .forEach {
+                                removed = components.sessionLedger
+                                    .deleteSession(it.sessionId) || removed
+                            }
+                        removed = components.sessionLedger.deleteSession(id) || removed
+                        removed = components.conversationStore
+                            .deleteConversation(id) || removed
+                        removed
+                    },
+                    stillExists = { id ->
+                        components.sessionLedger.getSession(id) != null ||
+                            components.sessionLedger.listSessions("user")
+                                .any { it.name == "chat:$id" } ||
+                            components.conversationStore.getConversation(id) != null
+                    },
+                )
             }
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
+                if (outcome == SessionDeletionOutcome.FAILED) {
+                    refreshSessionList()
+                    toast("删除默认对话失败：记录仍在，请重试。")
+                    return@runOnUiThread
+                }
                 chatHistoryStore.clear()
                 chatHistoryStore.clearCurrentSessionId()
                 if (wasDefault) chatViewModel.newConversation()

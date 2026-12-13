@@ -180,4 +180,60 @@ class ConversationRoomStoreTest {
         assertTrue(store.listMessages(conversation.id).isEmpty())
         assertFalse(store.deleteConversation(conversation.id))
     }
+
+    @Test
+    fun `clearConversation empties messages and resets title to new conversation`() {
+        val conversation = store.createConversation("brain-a", "第一条消息的标题")
+        store.addMessage(
+            Message(
+                id = "m1",
+                conversationId = conversation.id,
+                role = "user",
+                content = "你好",
+                source = "user",
+                createdAtEpochSeconds = 1_700_000_000L,
+            ),
+        )
+        assertTrue(store.clearConversation(conversation.id, "新对话"))
+        assertEquals("新对话", store.getConversation(conversation.id)?.title)
+        assertTrue(store.listMessages(conversation.id).isEmpty())
+        // The conversation itself survives and accepts new history.
+        store.addMessage(
+            Message(
+                id = "m2",
+                conversationId = conversation.id,
+                role = "user",
+                content = "清空后再聊",
+                source = "user",
+                createdAtEpochSeconds = 1_700_000_100L,
+            ),
+        )
+        assertEquals(
+            listOf("清空后再聊"),
+            store.listMessages(conversation.id).map { it.content },
+        )
+        assertFalse(store.clearConversation("missing", "新对话"))
+    }
+
+    @Test
+    fun `deleted default conversation recreates empty and history restores others`() {
+        val keep = store.createConversation(null, "保留的会话")
+        val gone = store.createConversation(null, "默认对话")
+        store.addMessage(
+            Message(
+                id = "m1",
+                conversationId = gone.id,
+                role = "user",
+                content = "旧消息",
+                source = "user",
+                createdAtEpochSeconds = 1_700_000_000L,
+            ),
+        )
+        assertTrue(store.deleteConversation(gone.id))
+        assertEquals(listOf(keep.id), store.listConversations().map { it.id })
+        val recreated = store.getOrCreateConversation(gone.id, null, "新对话")
+        assertEquals("新对话", recreated.title)
+        assertTrue(store.listMessages(gone.id).isEmpty())
+        assertEquals("保留的会话", store.getConversation(keep.id)?.title)
+    }
 }

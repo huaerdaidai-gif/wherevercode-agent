@@ -145,6 +145,9 @@ interface ConversationDao {
     @Query("UPDATE conversations SET brainId = :brainId WHERE id = :id")
     fun updateBrain(id: String, brainId: String?): Int
 
+    @Query("UPDATE conversations SET title = :title WHERE id = :id")
+    fun updateTitle(id: String, title: String): Int
+
     @Query("DELETE FROM conversations WHERE id = :id")
     fun deleteById(id: String): Int
 
@@ -249,6 +252,18 @@ class RoomConversationStore(private val db: TaskDatabase) : ConversationStore {
                 deleted = conversations.deleteById(id) == 1
             })
             deleted
+        }
+
+    override fun clearConversation(id: String, title: String): Boolean =
+        synchronized(lock) {
+            var cleared = false
+            db.runInTransaction(Runnable {
+                if (conversations.getById(id) != null) {
+                    messages.deleteByConversation(id)
+                    cleared = conversations.updateTitle(id, title) == 1
+                }
+            })
+            cleared
         }
 
     override fun addMessage(message: Message): Message {
