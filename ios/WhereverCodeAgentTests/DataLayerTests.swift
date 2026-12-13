@@ -316,3 +316,80 @@ final class DataLayerTests: XCTestCase {
         XCTAssertEqual(cache.load().count, 0)
     }
 }
+/// 单聊中间区呈现规则（2026-12-13）：一问一答去重、状态行内标签
+/// 不外露内部字段、过程折叠文案、交付文件芯片提取。
+final class DmMiddlePresentationTests: XCTestCase {
+
+    private func msg(
+        _ id: String, role: String, content: String, at: Int64 = 0, taskId: String? = nil
+    ) -> ConversationMessage {
+        ConversationMessage(
+            id: id, conversationId: "c1", role: role, content: content,
+            source: "test", createdAtEpochSeconds: at, taskId: taskId)
+    }
+
+    func testStatusLabelNeverExposesInternalState() {
+        XCTAssertEqual(DmMiddlePresentation.statusLabel(state: "working"), "进行中")
+        XCTAssertEqual(DmMiddlePresentation.statusLabel(state: "completed"), "已完成")
+        XCTAssertEqual(DmMiddlePresentation.statusLabel(state: "cancelled"), "已停止")
+        XCTAssertEqual(DmMiddlePresentation.statusLabel(state: "working", isPaused: true), "已暂停")
+        XCTAssertNil(DmMiddlePresentation.statusLabel(state: "P0"))
+        XCTAssertNil(DmMiddlePresentation.statusLabel(state: "some_internal_state"))
+        XCTAssertNil(DmMiddlePresentation.statusLabel(state: nil))
+    }
+
+    func testProcessLabelAndElapsed() {
+        XCTAssertEqual(DmMiddlePresentation.processLabel(elapsedSeconds: 12), "已处理 12s ›")
+        XCTAssertEqual(DmMiddlePresentation.processLabel(elapsedSeconds: 83), "已处理 1m 23s ›")
+        XCTAssertNil(DmMiddlePresentation.processLabel(elapsedSeconds: nil))
+        XCTAssertNil(DmMiddlePresentation.processLabel(elapsedSeconds: -1))
+        XCTAssertEqual(DmMiddlePresentation.elapsedSeconds(userAt: 100, replyAt: 112), 12)
+        XCTAssertNil(DmMiddlePresentation.elapsedSeconds(userAt: 112, replyAt: 100))
+        XCTAssertNil(DmMiddlePresentation.elapsedSeconds(userAt: nil, replyAt: 100))
+    }
+
+    func testProcessStepsAreHonestStateOnly() {
+        XCTAssertEqual(
+            DmMiddlePresentation.processSteps(state: "completed"),
+            ["已发送", "对方已回复"])
+        XCTAssertEqual(
+            DmMiddlePresentation.processSteps(state: "working"),
+            ["已发送", "正在处理"])
+        XCTAssertEqual(DmMiddlePresentation.processSteps(state: "???"), ["已发送"])
+    }
+
+    func testDeduplicatedOneReplyPerUserMessage() {
+        let messages = [
+            msg("u1", role: "user", content: "做个报告", taskId: "t1"),
+            msg("a1", role: "assistant", content: "报告好了", taskId: "t1"),
+            msg("a2", role: "assistant", content: "报告好了", taskId: "t1"),
+            msg("u2", role: "user", content: "再来一份", taskId: "t2"),
+            msg("a3", role: "assistant", content: "报告好了", taskId: "t2"),
+        ]
+        XCTAssertEqual(
+            DmMiddlePresentation.deduplicated(messages).map(\.id),
+            ["u1", "a1", "u2", "a3"])
+    }
+
+    func testDeduplicatedConsecutiveRepliesWithoutTask() {
+        let messages = [
+            msg("u1", role: "user", content: "在吗"),
+            msg("a1", role: "assistant", content: "在的"),
+            msg("a2", role: "assistant", content: "在的"),
+            msg("u2", role: "user", content: "在吗"),
+            msg("a3", role: "assistant", content: "在的"),
+        ]
+        XCTAssertEqual(
+            DmMiddlePresentation.deduplicated(messages).map(\.id),
+            ["u1", "a1", "u2", "a3"])
+    }
+
+    func testFileChipsExtractDedupeAndCap() {
+        let content = "已交付 report.pdf 和 数据表.xlsx，另见 report.pdf 与 notes.md。"
+        XCTAssertEqual(
+            DmMiddlePresentation.fileChips(in: content),
+            ["report.pdf", "数据表.xlsx", "notes.md"])
+        XCTAssertEqual(DmMiddlePresentation.fileChips(in: "没有文件，只是聊天。"), [])
+    }
+}
+
