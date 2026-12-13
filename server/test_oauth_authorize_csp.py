@@ -1,5 +1,6 @@
 """Regression tests for CSP form-action on the internal authorize page."""
 import html
+import json
 import io
 import os
 import re
@@ -100,6 +101,16 @@ def _post_authorization(oauth, transaction):
 
 
 class AuthorizeCspTests(unittest.TestCase):
+    def test_discovery_advertises_dcr_not_cimd(self):
+        handler = _Handler()
+        self.assertTrue(V5OAuth(_Store()).get(
+            handler, "/.well-known/oauth-authorization-server", ""))
+        metadata = json.loads(handler.body)
+        self.assertIs(
+            metadata["client_id_metadata_document_supported"], False)
+        self.assertTrue(metadata["registration_endpoint"].endswith(
+            "/oauth/register"))
+
     def test_google_callback_origin_is_allowed_exactly(self):
         handler = _Handler()
         V5OAuth(_Store())._authorize_page(handler, _params())
