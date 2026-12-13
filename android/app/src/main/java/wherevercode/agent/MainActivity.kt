@@ -4738,7 +4738,16 @@ class MainActivity : AppCompatActivity() {
     private fun showAddProjectFlow(forProjectId: String? = null) {
         val usable = usableProjectHostDevices()
         if (usable.isEmpty()) {
-            toast("还没有能托管项目的已配对设备：请先在设备页添加并配对一台 Hand 设备。")
+            // A10：远程项目可跳设备页——没设备时不只 toast，给直达入口
+            // （与 iOS 远程来源跳设备页同去向）。
+            AlertDialog.Builder(this)
+                .setTitle("远程设备上的文件夹")
+                .setMessage("还没有能托管项目的已配对设备：先去设备页添加并配对一台 Hand 设备，再回来选它上面的文件夹。")
+                .setPositiveButton("去设备页") { _, _ ->
+                    showEntry(DrawerController.ID_DEVICES)
+                }
+                .setNegativeButton("取消", null)
+                .show()
             return
         }
         if (usable.size == 1) {
@@ -4754,9 +4763,14 @@ class MainActivity : AppCompatActivity() {
             "选一台设备，下一步选一个文件夹作为项目之家。",
             rows.map {
                 "${it.device.displayName} · ${it.device.host}:${it.device.port} · ${it.stateLabel}"
-            },
+            } + "去设备页添加 / 配对设备",
         ) { which ->
-            showAddProjectPickOpenFolder(rows[which].device.deviceId, forProjectId)
+            // A10：选设备时也可跳设备页（添加/配对新设备）。
+            if (which >= rows.size) {
+                showEntry(DrawerController.ID_DEVICES)
+            } else {
+                showAddProjectPickOpenFolder(rows[which].device.deviceId, forProjectId)
+            }
         }
     }
 
@@ -4836,24 +4850,54 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 填项目名（默认取文件夹名）+ 可选仓库地址，确认后注册项目 + 指定家。 */
-    private fun showAddProjectNameDialog(deviceId: String, folder: String) {
-        val nameInput = EditText(this).apply {
-            hint = "项目名，如：wherevercode-agent"
-            setText(folderBasename(folder))
-            setSingleLine(true)
-        }
-        val repoInput = EditText(this).apply {
-            hint = "仓库地址（可选），如 https://github.com/owner/repo 或 https://huggingface.co/spaces/owner/name"
-            setSingleLine(true)
-            inputType = InputType.TYPE_CLASS_TEXT
+    /**
+     * A10 统一新建项目表单：本机 / 远程 / git 三种来源、首页与
+     * 项目页双入口共用同一形态——与 iOS 同四字段同序同提示
+     * （名称、Git 仓库地址（可选）、默认分支、工作区路径，
+     * 见 [NewProjectForm.fieldHints]）。只负责呈现与收集，
+     * 规整校验走 [NewProjectForm]，存项目走各来源既有路径。
+     */
+    private fun showNewProjectForm(
+        title: String,
+        message: String,
+        initial: NewProjectForm.Input,
+        positiveLabel: String,
+        onSubmit: (NewProjectForm.Input) -> Unit,
+    ) {
+        val values = listOf(initial.name, initial.repoUrl, initial.branch, initial.workspacePath)
+        val inputs = NewProjectForm.fieldHints.mapIndexed { index, hintText ->
+            EditText(this).apply {
+                hint = hintText
+                setText(values[index])
+                setSingleLine(true)
+                inputType = InputType.TYPE_CLASS_TEXT
+            }
         }
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), dp(8))
-            addView(nameInput)
-            addView(repoInput)
+            inputs.forEach { addView(it) }
         }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setView(container)
+            .setPositiveButton(positiveLabel) { _, _ ->
+                onSubmit(
+                    NewProjectForm.Input(
+                        name = inputs[0].text.toString(),
+                        repoUrl = inputs[1].text.toString(),
+                        branch = inputs[2].text.toString(),
+                        workspacePath = inputs[3].text.toString(),
+                    ),
+                )
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    /** 远程新建：统一四字段表单，确认后注册项目 + 指定设备家。 */
+    private fun showAddProjectNameDialog(deviceId: String, folder: String) {
         // .git 落在网盘同步目录里会被同步损坏：只警告，不拦截（见
         // SyncFolderWarning）。文件夹照样可以当作家。
         val syncWarning = syncFolderWarning(folder)
@@ -4861,17 +4905,27 @@ class MainActivity : AppCompatActivity() {
             append("家：${deviceDisplayName(deviceId)} · $folder\n项目只住在这台设备上，不会复制到别处。")
             if (syncWarning != null) append("\n$syncWarning")
         }
-        AlertDialog.Builder(this)
-            .setTitle("添加项目")
-            .setMessage(message)
-            .setView(container)
-            .setPositiveButton("添加项目") { _, _ ->
-                val name = nameInput.text.toString().trim()
-                val repo = repoInput.text.toString().trim().ifEmpty { null }
-                saveProject(name, deviceId, folder, repo)
+        showNewProjectForm(
+            title = "新建项目",
+            message = message,
+            initial = NewProjectForm.Input(
+                name = folderBasename(folder),
+                repoUrl = "",
+                branch = NewProjectForm.DEFAULT_BRANCH,
+                workspacePath = folder,
+            ),
+            positiveLabel = "添加项目",
+        ) { input ->
+            val normalized = NewProjectForm.normalizeFolderProject(input, local = false)
+            if (normalized.error != null) {
+                toast(normalized.error)
+                return@showNewProjectForm
             }
-            .setNegativeButton("取消", null)
-            .show()
+            saveProject(
+                normalized.name, deviceId, normalized.workspacePath,
+                normalized.repoUrl, normalized.branch,
+            )
+        }
     }
 
     /**
@@ -4880,7 +4934,13 @@ class MainActivity : AppCompatActivity() {
      * 完整动作；想只注册项目请走“注册项目”）。文件夹占用冲突由 store
      * 拒绝并如实报错。
      */
-    private fun saveProject(name: String, deviceId: String, folder: String, repoUrl: String?) {
+    private fun saveProject(
+        name: String,
+        deviceId: String,
+        folder: String,
+        repoUrl: String?,
+        branch: String = NewProjectForm.DEFAULT_BRANCH,
+    ) {
         if (name.isBlank()) {
             toast("请填写项目名。")
             return
@@ -4890,7 +4950,12 @@ class MainActivity : AppCompatActivity() {
         // wherevercode-agent 时行名完全一样，只能靠副标题区分，极易点错）。
         val displayName = uniqueProjectDisplayName(name, existingProjectNames())
         try {
-            projectStore.saveProject(Project(projectId = slug, name = displayName, repoUrl = repoUrl))
+            projectStore.saveProject(
+                Project(
+                    projectId = slug, name = displayName,
+                    repoUrl = repoUrl, defaultBranch = branch,
+                ),
+            )
         } catch (e: Exception) {
             toast("添加项目失败：${e.message}")
             return
