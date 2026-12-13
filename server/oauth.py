@@ -736,14 +736,14 @@ class V5OAuth:
         nonce_html = html.escape(nonce, quote=True)
         document = f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Authorize V5 MCP</title>
+<title>Authorize WhereverCode</title>
 <style>body{{font:16px system-ui;max-width:34rem;margin:10vh auto;padding:1rem;color:#202124}}input{{box-sizing:border-box;width:100%;padding:.8rem;margin:.5rem 0 1rem}}button{{padding:.7rem 1rem}}.note{{color:#555}}</style>
 <h1>Authorize {client_name}</h1>
-<p class="note">Enter an existing V5 agent token. This grants only the permissions already assigned to that agent. The token is sent to V5 over HTTPS and is not placed in the URL.</p>
+<p class="note">Enter an existing WhereverCode agent token. This grants only the permissions already assigned to that agent. The token is sent to WhereverCode over HTTPS and is not placed in the URL.</p>
 <form method="post" action="/oauth/authorize" autocomplete="off">
 <input type="hidden" name="transaction" value="{nonce_html}">
-<label>V5 agent token<input type="password" name="v5_token" required autocomplete="current-password" spellcheck="false"></label>
-<button type="submit">Authorize V5 MCP</button></form></html>""".encode("utf-8")
+<label>WhereverCode agent token<input type="password" name="v5_token" required autocomplete="current-password" spellcheck="false"></label>
+<button type="submit">Authorize WhereverCode</button></form></html>""".encode("utf-8")
         callback_source = _form_action_source(request["redirect_uri"])
         form_action = "'self'" + (f" {callback_source}" if callback_source else "")
         _write(handler, 200, document, "text/html; charset=utf-8", (
@@ -815,8 +815,8 @@ class V5OAuth:
             agent, source_token_id = self.store.authenticate_credential(token)
         except Exception:
             self._diag("authorize_post_token", "invalid_token", started)
-            document = ("<!doctype html><html><meta charset=utf-8><title>V5 MCP</title>"
-                        "<p>V5 token is invalid or disabled. Start authorization again.</p></html>")
+            document = ("<!doctype html><html><meta charset=utf-8><title>WhereverCode</title>"
+                        "<p>WhereverCode token is invalid or disabled. Start authorization again.</p></html>")
             _write(handler, 401, document.encode("utf-8"), "text/html; charset=utf-8", (
                 ("Content-Security-Policy", "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"),
                 ("X-Frame-Options", "DENY"),
