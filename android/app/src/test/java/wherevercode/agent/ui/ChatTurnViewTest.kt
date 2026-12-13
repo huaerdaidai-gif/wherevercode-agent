@@ -718,6 +718,44 @@ class ChatTurnViewTest {
     }
 
     @Test
+    fun `expanded process scrubs internal fields from reasoning args and result`() {
+        val view = ChatTurnView(themedContext())
+        val turn = doneTurn(
+            id = "turn-expanded-internal",
+            reasoning = "working P0 先看目录",
+            toolCalls = listOf(
+                ChatToolCallUi(
+                    id = "call-1",
+                    name = "read_file",
+                    args = "{\"status\": \"working\", \"priority\": \"P0\", \"path\": \"README.md\"}",
+                    status = ToolCallStatus.SUCCESS,
+                    resultSummary = "working P0 读取成功",
+                ),
+            ),
+        )
+        view.bind(turn)
+
+        // 展开过程行，再展开工具步骤卡：展开态全部内容都不许外露
+        // working/P0（reasoning、工具参数、工具结果/摘要、步骤文本）。
+        described(view, "处理过程")!!.performClick()
+        val stepLabel = texts(view).first { it.text.toString() == "读取文件" }
+        (stepLabel.parent as View).performClick()
+
+        val shown = visibleTexts(view)
+        assertFalse(shown.any { it.contains("working") })
+        assertFalse(shown.any { it.contains("P0") })
+        assertTrue(shown.any { it == "处理中 先看目录" })
+        assertTrue(shown.any { it.contains("README.md") && it.contains("处理中") })
+        assertTrue(shown.any { it == "处理中 读取成功" })
+        // 折叠态的视图树里也不留原文；只清呈现层，模型字段保留。
+        val rendered = texts(view).map { it.text.toString() }
+        assertFalse(rendered.any { it.contains("working") || it.contains("P0") })
+        assertTrue(turn.reasoning.contains("working"))
+        assertTrue(turn.toolCalls.single().args.contains("P0"))
+        assertTrue(turn.toolCalls.single().resultSummary!!.contains("working"))
+    }
+
+    @Test
     fun `action row order is copy feedback read share regenerate`() {
         val view = ChatTurnView(themedContext())
         view.bind(doneTurn(id = "turn-action-order"))
