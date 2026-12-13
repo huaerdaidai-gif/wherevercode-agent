@@ -16,6 +16,7 @@ import android.text.style.StyleSpan
 import android.text.style.TypefaceSpan
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -87,17 +88,11 @@ class ChatTurnView(
     private val assistantBubble: TextView
     private val usageLine: TextView
     private val actionRow: LinearLayout
-    private val copyIcon: ImageView
-    private val shareIcon: ImageView
-    private val readAloudIcon: ImageView
-    private val likeIcon: ImageView
     private val dislikeIcon: ImageView
     private val regenerateIcon: ImageView
     private val protocolChip: TextView
+    private val foldContainer: LinearLayout
     private val toolContainer: LinearLayout
-    private val toolGroupHeader: LinearLayout
-    private val toolGroupText: TextView
-    private val toolGroupChevron: ImageView
     private val attachmentContainer: LinearLayout
     private val notesContainer: LinearLayout
     private val errorCard: TextView
@@ -107,7 +102,6 @@ class ChatTurnView(
     private val statusFooter: TextView
 
     private val toolCards = LinkedHashMap<String, ToolCallCardView>()
-    private val attachmentCards = LinkedHashMap<String, ArtifactCardView>()
     private var reasoningExpanded = false
     /** 工具组折叠状态（本实例只绑一轮，见 bind 的轮次切换复位）。 */
     private var toolGroupExpanded = false
@@ -217,42 +211,21 @@ class ChatTurnView(
         }
         addView(reasoningCard)
 
+        // 单聊中间区返修（def2d4c2）：过程折叠行容器在工具卡容器之前，
+        // 折叠行由 DmMiddlePresentation.plan + dmFoldRow 驱动（见
+        // syncToolCards）；终态工具 ≥2 时收成一行「已处理 N 步 › · 汇总」，
+        // 运行中不收、单个工具不收。
+        foldContainer = UiKit.vertical(context).apply {
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        }
+        addView(foldContainer)
+
         // V5 C2-3-R1b（v6-collab.js:412 appendLiveTimeline）：步骤行插在
         // 回答气泡前——工具卡容器先于助手气泡加入，时间线先步骤后正文。
         toolContainer = UiKit.vertical(context).apply {
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         }
         addView(toolContainer)
-
-        // 老项目流式参照（只学思路：重复的操作行收成一行可折叠汇总，
-        // 不是照搬模板——新项目按自己的 README/设计做，见 V5-UI.md）。
-        // 终态轮次工具 ≥2 个时，工具卡收进这行汇总头之下，点按展开；
-        // 运行中不收（进行中的那组保持展开），单个工具不收。
-        toolGroupHeader = UiKit.horizontal(context).apply {
-            setPadding(dp(11), dp(9), dp(8), dp(9))
-            isClickable = true
-            isFocusable = true
-            contentDescription = "工具组"
-            visibility = GONE
-        }
-        toolGroupText = UiKit.text(context, "", 12f, R.color.home_text_secondary).apply {
-            layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
-        }
-        toolGroupHeader.addView(toolGroupText)
-        toolGroupChevron = UiKit.icon(context, R.drawable.ic_chevron, 16, R.color.text_tertiary)
-        toolGroupHeader.addView(toolGroupChevron)
-        toolGroupHeader.setOnClickListener {
-            toolGroupExpanded = !toolGroupExpanded
-            boundTurn?.let { syncToolCards(it) }
-        }
-        toolContainer.addView(toolGroupHeader)
-
-        // V5 聊天清理 20261111：任务产物卡片插在回答气泡前（产物先于正文，
-        // 与工具卡同序）；没有附件时容器为空，不凭空造卡片。
-        attachmentContainer = UiKit.vertical(context).apply {
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
-        }
-        addView(attachmentContainer)
 
         assistantBubble = UiKit.text(context, "", 15f, R.color.home_text).apply {
             background = UiKit.rounded(context, R.color.home_card, 16, R.color.home_card_border, 1)
@@ -264,6 +237,14 @@ class ChatTurnView(
             visibility = GONE
         }
         addView(assistantBubble)
+
+        // 单聊中间区返修（def2d4c2）：成果芯片在回复正文末尾（不再在
+        // 正文前出大卡片），由 plan.artifactChips + dmArtifactChipRow
+        // 渲染；无成果时容器为空、不占位。
+        attachmentContainer = UiKit.vertical(context).apply {
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        }
+        addView(attachmentContainer)
 
         // 用量行（maintainer 2026-11-11：按对话方智能出现）：11sp 副文色小字，
         // 只在轮次结束、有助手层、说话者是大脑/模型、且真有数字时出现；
@@ -286,30 +267,15 @@ class ChatTurnView(
             }
             visibility = GONE
         }
-        copyIcon = actionIcon(context, R.drawable.ic_copy, "复制").apply {
-            setOnClickListener { boundTurn?.let { onCopy?.invoke(it.assistantText) } }
-        }
-        actionRow.addView(copyIcon)
-        shareIcon = actionIcon(context, R.drawable.ic_share, "分享").apply {
-            setOnClickListener { boundTurn?.let { shareText(it.assistantText) } }
-        }
-        actionRow.addView(shareIcon)
-        readAloudIcon = actionIcon(context, R.drawable.ic_volume, "朗读").apply {
-            setOnClickListener { boundTurn?.let { toggleReadAloud(it.assistantText) } }
-        }
-        actionRow.addView(readAloudIcon)
-        likeIcon = actionIcon(context, R.drawable.ic_thumb_up, "赞").apply {
-            setOnClickListener { boundTurn?.let { setFeedback(it.id, true) } }
-        }
-        actionRow.addView(likeIcon)
+        // 底部小图标行由 dmBottomActionRow 按 plan.bottomActions 固定序
+        // （复制/反馈/朗读/分享/更多，不支持不显示）在 bind 时重建；
+        // 踩与重新生成是既有动作，分别紧跟反馈、行末插入（见 bind）。
         dislikeIcon = actionIcon(context, R.drawable.ic_thumb_down, "踩").apply {
             setOnClickListener { boundTurn?.let { setFeedback(it.id, false) } }
         }
-        actionRow.addView(dislikeIcon)
         regenerateIcon = actionIcon(context, R.drawable.ic_refresh, "重新生成").apply {
             setOnClickListener { boundTurn?.let { onRegenerate?.invoke(it.userText) } }
         }
-        actionRow.addView(regenerateIcon)
         addView(actionRow)
 
         protocolChip = UiKit.text(
@@ -382,6 +348,22 @@ class ChatTurnView(
         // 工具组折叠回到默认收起，上一轮的展开状态不带到新轮次。
         if (boundTurn?.id != turn.id) toolGroupExpanded = false
         boundTurn = turn
+        // 单聊中间区呈现计划（双端同口径）：折叠文案、状态行内标签、
+        // 成果芯片、底部动作集都从这里取，不再各写一套。时长本轮无
+        // 可靠字段，传 0 只报步数、不编造秒数；更多无真支持动作不显示。
+        val supportedActions = mutableSetOf(
+            DmMiddlePresentation.BottomAction.FEEDBACK,
+            DmMiddlePresentation.BottomAction.READ_ALOUD,
+            DmMiddlePresentation.BottomAction.SHARE,
+        )
+        if (onCopy != null) supportedActions += DmMiddlePresentation.BottomAction.COPY
+        val plan = DmMiddlePresentation.plan(
+            elapsedSeconds = 0,
+            stepCount = turn.toolCalls.size,
+            rawState = turn.status.name,
+            artifactFileNames = turn.attachments.map { it.name },
+            supportedActions = supportedActions,
+        )
         val systemOnly = turn.userText.isBlank() &&
             turn.assistantText.isBlank() &&
             turn.toolCalls.isEmpty() &&
@@ -412,7 +394,7 @@ class ChatTurnView(
             } else {
                 speaker
             }
-            statusChip.text = statusLabel(turn.status)
+            statusChip.text = plan.statusTag ?: statusLabel(turn.status)
             statusChip.setTextColor(UiKit.color(context, statusColor(turn.status)))
             statusChip.setBackgroundResource(statusChipBackground(turn.status))
         } else {
@@ -478,7 +460,7 @@ class ChatTurnView(
             assistantBubble.visibility = GONE
         }
 
-        syncAttachmentCards(turn)
+        syncAttachmentCards(turn, plan)
 
         // 用量行按对话方智能出现（maintainer 2026-11-11）：只在轮次结束、有助手
         // 层、说话者是大脑/模型、且真有数字时显示；Agent 轮次没有用量概念，
@@ -495,13 +477,40 @@ class ChatTurnView(
         // 运行中整行隐藏（避免中途复制半截回复）。
         val finishedWithText = turn.status != TurnStatus.RUNNING && turn.assistantText.isNotBlank()
         actionRow.visibility = if (finishedWithText) VISIBLE else GONE
+        actionRow.removeAllViews()
         if (finishedWithText) {
+            dmBottomActionRow(context, plan.bottomActions) { action ->
+                val current = boundTurn ?: return@dmBottomActionRow
+                when (action) {
+                    DmMiddlePresentation.BottomAction.COPY ->
+                        onCopy?.invoke(current.assistantText)
+                    DmMiddlePresentation.BottomAction.FEEDBACK ->
+                        setFeedback(current.id, true)
+                    DmMiddlePresentation.BottomAction.READ_ALOUD ->
+                        toggleReadAloud(current.assistantText)
+                    DmMiddlePresentation.BottomAction.SHARE ->
+                        shareText(current.assistantText)
+                    DmMiddlePresentation.BottomAction.MORE -> Unit
+                }
+            }?.let { row ->
+                (dislikeIcon.parent as? ViewGroup)?.removeView(dislikeIcon)
+                (row as LinearLayout).addView(
+                    dislikeIcon,
+                    minOf(2, row.childCount),
+                )
+                if (onRegenerate != null) {
+                    (regenerateIcon.parent as? ViewGroup)?.removeView(regenerateIcon)
+                    row.addView(regenerateIcon)
+                }
+                actionRow.addView(row)
+            }
             applyFeedback(turn.id)
+            applyReadAloudTint()
         }
 
         protocolChip.visibility = if (turn.protocolRedacted) VISIBLE else GONE
 
-        syncToolCards(turn)
+        syncToolCards(turn, plan)
 
         notesContainer.removeAllViews()
         turn.notes.forEach { note ->
@@ -546,19 +555,23 @@ class ChatTurnView(
         tts = null
     }
 
-    private fun syncToolCards(turn: ChatTurnUi) {
-        // 老项目流式参照（只学思路）：终态轮次工具 ≥2 个时收成一组，
-        // 默认折叠、点汇总头展开；运行中那组保持展开（进行中的活不藏），
-        // 单个工具不成组。工具卡本身的状态（失败自动展开等）不受影响。
+    private fun syncToolCards(turn: ChatTurnUi, plan: DmMiddlePresentation.Plan) {
+        // 终态轮次工具 ≥2 个时收成一行折叠（plan.foldLabel + 种类汇总），
+        // 默认折叠、点折叠行展开；运行中保持展开，单个工具不成组。
         val groupable = turn.status != TurnStatus.RUNNING && turn.toolCalls.size >= 2
-        if (groupable) {
-            toolGroupHeader.visibility = VISIBLE
-            toolGroupText.text = toolCallGroupSummary(turn.toolCalls)
-            toolGroupChevron.rotation = if (toolGroupExpanded) 90f else 0f
+        foldContainer.removeAllViews()
+        if (groupable && plan.foldLabel != null) {
+            foldContainer.addView(
+                dmFoldRow(
+                    context,
+                    "${plan.foldLabel} · ${toolCallGroupSummary(turn.toolCalls)}",
+                    toolContainer,
+                    initiallyExpanded = toolGroupExpanded,
+                ) { expanded -> toolGroupExpanded = expanded },
+            )
         } else {
-            toolGroupHeader.visibility = GONE
+            toolContainer.visibility = VISIBLE
         }
-        val cardsVisible = !groupable || toolGroupExpanded
         val wanted = turn.toolCalls.map { it.id }.toSet()
         val stale = toolCards.keys.filter { it !in wanted }
         stale.forEach { id ->
@@ -569,22 +582,27 @@ class ChatTurnView(
                 ToolCallCardView(context).also { toolContainer.addView(it) }
             }
             card.bind(call)
-            card.visibility = if (cardsVisible) VISIBLE else GONE
+            card.visibility = VISIBLE
         }
     }
 
-    private fun syncAttachmentCards(turn: ChatTurnUi) {
-        val wanted = turn.attachments.map { it.key }.toSet()
-        val stale = attachmentCards.keys.filter { it !in wanted }
-        stale.forEach { key ->
-            attachmentCards.remove(key)?.let { attachmentContainer.removeView(it) }
-        }
-        turn.attachments.forEach { attachment ->
-            val card = attachmentCards.getOrPut(attachment.key) {
-                ArtifactCardView(context).also { attachmentContainer.addView(it) }
+    private fun syncAttachmentCards(turn: ChatTurnUi, plan: DmMiddlePresentation.Plan) {
+        // 成果芯片（plan 已去重保序）在正文末尾；点按按文件名回查附件
+        // 打开其链接，无链接只展示、不编链接。
+        attachmentContainer.removeAllViews()
+        dmArtifactChipRow(context, plan.artifactChips) { fileName ->
+            val attachment = turn.attachments.firstOrNull {
+                it.name.substringAfterLast('/') == fileName
             }
-            card.bind(attachment)
-        }
+            val url = attachment?.url?.takeIf { it.isNotBlank() } ?: return@dmArtifactChipRow
+            try {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+            } catch (_: Exception) {
+                // 没有可打开的目标时静默，不崩。
+            }
+        }?.let { attachmentContainer.addView(it) }
     }
 
     /** 操作行里的一枚图标按钮：36dp 触区、20dp 图标、副文色。 */
@@ -613,9 +631,12 @@ class ChatTurnView(
 
     private fun applyFeedback(turnId: String) {
         val state = feedback[turnId]
-        likeIcon.isSelected = state == true
+        val likeIcon = findViewWithTag<ImageView>(
+            DmMiddlePresentation.BottomAction.FEEDBACK.name,
+        )
+        likeIcon?.isSelected = state == true
         dislikeIcon.isSelected = state == false
-        likeIcon.setColorFilter(
+        likeIcon?.setColorFilter(
             UiKit.color(
                 context,
                 if (state == true) CommonTokens.link else R.color.text_secondary,
@@ -688,6 +709,9 @@ class ChatTurnView(
     }
 
     private fun applyReadAloudTint() {
+        val readAloudIcon = findViewWithTag<ImageView>(
+            DmMiddlePresentation.BottomAction.READ_ALOUD.name,
+        ) ?: return
         readAloudIcon.setColorFilter(
             UiKit.color(
                 context,
@@ -867,165 +891,6 @@ class ChatTurnView(
     }
 
     private fun dp(value: Int): Int = UiKit.dp(context, value)
-}
-
-/**
- * V5 聊天清理 20261111：任务产物卡片——图标 + 文件名 + 类型，点按打开
- * （系统浏览器/查看器）。只渲染已有的附件：没有附件就不建卡片；附件没有
- * 链接时卡片只展示、不响应点按，绝不编链接。
- */
-private class ArtifactCardView(context: Context) : LinearLayout(context) {
-
-    private val iconBadge: LinearLayout
-    private val icon: ImageView
-    private val thumbView: ImageView
-    private val titleText: TextView
-    private val typeText: TextView
-    private var boundUrl: String? = null
-
-    init {
-        orientation = HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        background = UiKit.rounded(context, R.color.home_card, 14, R.color.home_card_border, 1)
-        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(4)
-            bottomMargin = dp(4)
-        }
-        setPadding(dp(12), dp(11), dp(12), dp(11))
-        isClickable = true
-        isFocusable = true
-
-        iconBadge = LinearLayout(context).apply {
-            orientation = VERTICAL
-            gravity = Gravity.CENTER
-            background = UiKit.rounded(context, R.color.accent_soft, 10)
-            layoutParams = LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(12) }
-        }
-        icon = UiKit.icon(context, R.drawable.ic_file, 22, R.color.accent)
-        iconBadge.addView(icon)
-        addView(iconBadge)
-
-        // V5 按主流改（maintainer 2026-11-11）：本地图片附件的缩略图（64dp，
-        // CENTER_CROP）。只在 bind 成功解出缩略图时显示，否则回落到
-        // 文件图标徽章——解不出来也不留空白框。
-        thumbView = ImageView(context).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
-            layoutParams = LayoutParams(dp(64), dp(64)).apply { marginEnd = dp(12) }
-            visibility = GONE
-        }
-        addView(thumbView)
-
-        val texts = UiKit.vertical(context).apply {
-            layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
-        }
-        titleText = UiKit.text(context, "", 14f, R.color.home_text, bold = true).apply {
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-        }
-        texts.addView(titleText)
-        typeText = UiKit.text(context, "", 11f, R.color.home_text_secondary).apply {
-            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(3)
-            }
-        }
-        texts.addView(typeText)
-        addView(texts)
-
-        addView(UiKit.icon(context, R.drawable.ic_chevron, 18, R.color.text_tertiary))
-
-        setOnClickListener {
-            val url = boundUrl?.takeIf { it.isNotBlank() } ?: return@setOnClickListener
-            try {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                // V5 按主流改：本地附件是 FileProvider content URI，接收方
-                // 需要一次性读权限，不加这个会打不开。
-                if (url.startsWith("content://")) {
-                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(intent)
-            } catch (_: Exception) {
-                // 链接打不开时静默，不崩。
-            }
-        }
-    }
-
-    fun bind(attachment: ChatAttachmentUi) {
-        titleText.text = attachment.name
-        val typeLabel = artifactTypeLabel(attachment.name)
-        typeText.text = if (attachment.url.isNullOrBlank()) {
-            typeLabel
-        } else {
-            "$typeLabel · 临时链接"
-        }
-        boundUrl = attachment.url?.takeIf { it.isNotBlank() }
-        contentDescription = "打开附件：${attachment.name}"
-        // V5 按主流改：本地图片附件显示缩略图；远程链接（Manus 产物等）
-        // 不在主线程碰网络，永远只显示文件图标。
-        val thumb = loadLocalThumbnail(attachment)
-        if (thumb != null) {
-            thumbView.setImageBitmap(thumb)
-            thumbView.visibility = VISIBLE
-            iconBadge.visibility = GONE
-        } else {
-            thumbView.setImageBitmap(null)
-            thumbView.visibility = GONE
-            iconBadge.visibility = VISIBLE
-        }
-    }
-
-    /**
-     * 本地图片缩略图（目标边 256px，下采样解码，快）。
-     * 只读 content:// 本地 URI；http(s) 远程链接、非图片、解码失败
-     * 一律返回 null（调用方回落文件图标，不崩、不留白）。
-     */
-    private fun loadLocalThumbnail(attachment: ChatAttachmentUi): android.graphics.Bitmap? {
-        val url = attachment.url?.takeIf { it.startsWith("content://") } ?: return null
-        val ext = attachment.name.substringAfterLast('.', "").lowercase()
-        if (ext !in setOf("jpg", "jpeg", "png", "webp", "gif")) return null
-        return try {
-            val uri = Uri.parse(url)
-            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
-            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-            var sampleSize = 1
-            val longest = maxOf(bounds.outWidth, bounds.outHeight)
-            while (longest / sampleSize > 256) sampleSize *= 2
-            val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = sampleSize }
-            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun dp(value: Int): Int = UiKit.dp(context, value)
-}
-
-/**
- * 产物类型标签：只按文件名后缀给 honest 的通用类型；未知后缀不编，
- * 回落到“文件”。Manus API 不提供文件 +/- 行数，卡片不显示行数。
- */
-internal fun artifactTypeLabel(fileName: String): String {
-    val ext = fileName.substringAfterLast('.', "").lowercase()
-    return when (ext) {
-        "html", "htm" -> "HTML"
-        "pdf" -> "PDF"
-        "py" -> "Python"
-        "js", "mjs", "cjs" -> "JavaScript"
-        "ts", "tsx" -> "TypeScript"
-        "kt", "kts" -> "Kotlin"
-        "java" -> "Java"
-        "md", "markdown" -> "Markdown"
-        "txt" -> "文本"
-        "json" -> "JSON"
-        "csv" -> "CSV"
-        "png", "jpg", "jpeg", "gif", "webp" -> "图片"
-        "zip", "tar", "gz" -> "压缩包"
-        "mp3", "wav", "ogg" -> "音频"
-        "mp4", "mov" -> "视频"
-        else -> if (ext.length in 1..5) ext.uppercase() else "文件"
-    }
 }
 
 /**
