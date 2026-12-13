@@ -1,6 +1,8 @@
+import AVFoundation
 import Foundation
 import SwiftUI
 import PhotosUI
+import UIKit
 import UniformTypeIdentifiers
 
 // `LocalData` core store facade lives in `LocalDataStore.swift` so pure-logic
@@ -81,12 +83,12 @@ public final class LocalChatModel: ObservableObject {
     /// Internal protocol messages (tool calls, tool results) are filtered out so that
     /// the user never sees multiple duplicate "Assistant" bubbles for a single turn.
     public var visibleMessages: [ConversationMessage] {
-        messages.filter { msg in
+        DmMiddleRules.deduplicated(messages.filter { msg in
             if msg.role == "tool" { return false }
             if msg.source.hasPrefix("tool-call:") || msg.source.hasPrefix("tool:") { return false }
             if msg.role != "user" && msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
             return true
-        }
+        })
     }
 
     // MARK: Session config + draft persistence + default resources (P0)
@@ -931,7 +933,153 @@ public final class LocalChatModel: ObservableObject {
     }
 }
 
+/// 单聊中间区纯规则：内部状态/优先级永不外露，过程只收成一行，
+/// 一条用户消息只对应一轮回复（同 task 同正文的重复助手消息去重，
+/// 过程折叠只锚定该 task 的最后一条非用户消息，不重复出卡）。
+public enum DmMiddleRules {
+    public static func statusLabel(state: String?, isPaused: Bool) -> String {
+        if isPaused { return "已暂停" }
+        switch (state ?? "").lowercased() {
+        case "completed", "done", "succeeded", "success": return "已完成"
+        case "failed", "error": return "未完成"
+        case "cancelled", "canceled": return "已取消"
+        case "blocked", "needs_decision", "needs_attention": return "等待处理"
+        case "review", "in_review": return "待确认"
+        case "queued", "assigned", "pending", "pending_claim": return "排队中"
+        default: return "处理中"
+        }
+    }
+
+    public static func elapsedSeconds(
+        createdAt: Int64, startedAt: Int64?, finishedAt: Int64?,
+        updatedAt: Int64, now: Int64, isFinished: Bool
+    ) -> Int64 {
+        let start = (startedAt ?? 0) > 0 ? startedAt! : createdAt
+        guard start > 0 else { return 0 }
+        let end: Int64
+        if let finishedAt, finishedAt > 0 { end = finishedAt }
+        else if isFinished { end = max(updatedAt, start) }
+        else { end = now }
+        return max(0, end - start)
+    }
+
+    public static func processLine(elapsedSeconds: Int64) -> String {
+        elapsedSeconds <= 0 ? "已处理 <1s" : "已处理 \(elapsedSeconds)s"
+    }
+
+    /// 步骤只显示映射后的中文标签，绝不透传事件 note（可能含内部 id/状态词）。
+    public static func stepLabel(kind: String, toState: String?) -> String {
+        if kind == "created" { return "已收到" }
+        switch (toState ?? "").lowercased() {
+        case "completed", "done", "succeeded", "success": return "已完成"
+        case "failed", "error": return "未完成"
+        case "cancelled", "canceled": return "已取消"
+        case "blocked", "needs_decision": return "等待处理"
+        case "queued", "assigned": return "排队中"
+        default: return "开始处理"
+        }
+    }
+
+    /// 交付成果只在 result 本身是单个文件路径时做文件芯片；正文结论不解析、不伪造芯片。
+    public static func deliverableFileName(result: String?) -> String? {
+        guard let raw = result?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty, !raw.contains("\n"), !raw.contains(" ") else { return nil }
+        let name = (raw as NSString).lastPathComponent
+        guard name.contains("."), !name.hasPrefix("."), name.count <= 120 else { return nil }
+        return name
+    }
+
+    public static func deduplicated(_ messages: [ConversationMessage]) -> [ConversationMessage] {
+        var seenIDs = Set<String>()
+        var out: [ConversationMessage] = []
+        for message in messages {
+            if !seenIDs.insert(message.id).inserted { continue }
+            if let last = out.last, last.role != "user", message.role != "user",
+               let taskId = message.taskId, last.taskId == taskId,
+               last.content == message.content { continue }
+            out.append(message)
+        }
+        return out
+    }
+
+    public static func isProcessAnchor(
+        _ message: ConversationMessage, in messages: [ConversationMessage]
+    ) -> Bool {
+        guard message.role != "user", let taskId = message.taskId else { return false }
+        return messages.last(where: { $0.role != "user" && $0.taskId == taskId })?.id == message.id
+    }
+}
+
+/// 过程折叠行（原常驻任务卡收敛为一行）：「已处理 Ns ›」+ 状态行内标签，
+/// 点开看映射后的步骤。无常驻三按钮，不外露内部状态词与优先级。
 public struct AgentTaskInlineCard: View {
+    public let taskId: String
+    @ObservedObject private var localData: LocalData = .shared
+    public var onNavigateRoute: (String) -> Void
+    @State private var expanded = false
+
+    public init(taskId: String, onNavigateRoute: @escaping (String) -> Void) {
+        self.taskId = taskId
+        self.onNavigateRoute = onNavigateRoute
+    }
+
+    public var body: some View {
+        let task = (try? localData.tasks.listTasks())?.first(where: { $0.taskId == taskId })
+        let now = Int64(Date().timeIntervalSince1970)
+        let elapsed = task.map {
+            DmMiddleRules.elapsedSeconds(
+                createdAt: $0.createdAt, startedAt: $0.startedAt,
+                finishedAt: $0.finishedAt, updatedAt: $0.updatedAt,
+                now: now, isFinished: $0.finishedAt != nil)
+        } ?? 0
+        DisclosureGroup(isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(Array(stepLabels(task).enumerated()), id: \.offset) { _, step in
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Text(step)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(.top, 4)
+        } label: {
+            HStack(spacing: 8) {
+                Text(DmMiddleRules.processLine(elapsedSeconds: elapsed))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text(DmMiddleRules.statusLabel(state: task?.state, isPaused: task?.isPaused ?? false))
+                    .font(.caption2.bold())
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.orange.opacity(0.15), in: Capsule())
+                    .foregroundStyle(.orange)
+                Spacer()
+            }
+        }
+        .tint(.secondary)
+    }
+
+    private func stepLabels(_ task: LocalTask?) -> [String] {
+        guard let task else { return ["处理中"] }
+        let events = (try? localData.tasks.listEvents(taskId: task.taskId)) ?? []
+        var labels: [String] = []
+        for event in events {
+            let label = DmMiddleRules.stepLabel(kind: event.kind, toState: event.toState)
+            if labels.last != label { labels.append(label) }
+        }
+        if labels.isEmpty {
+            labels = [DmMiddleRules.statusLabel(state: task.state, isPaused: task.isPaused)]
+        }
+        return labels
+    }
+}
+
+/// 交付成果文件芯片：只在确有交付文件时出现在回复末尾，点击进交付成果页。
+public struct TaskDeliverableChip: View {
     public let taskId: String
     @ObservedObject private var localData: LocalData = .shared
     public var onNavigateRoute: (String) -> Void
@@ -943,72 +1091,100 @@ public struct AgentTaskInlineCard: View {
 
     public var body: some View {
         let task = (try? localData.tasks.listTasks())?.first(where: { $0.taskId == taskId })
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "cpu")
-                    .font(.caption)
-                    .foregroundStyle(Color(red: 0.82, green: 0.49, blue: 0.35))
-                Text(task?.title ?? "Agent 执行任务")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Color(red: 0.16, green: 0.15, blue: 0.14))
-                Spacer()
-                Text(task?.state ?? "working")
-                    .font(.caption2.bold())
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Color.orange.opacity(0.15), in: Capsule())
-                    .foregroundStyle(.orange)
-            }
-
-            if let t = task {
-                Text("状态：\(t.state) · 优先级：P\(t.priority) · 独立暂停位：\(t.isPaused ? "已暂停" : "运行中")")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-
-            HStack(spacing: 8) {
-                Button {
-                    if let t = task {
-                        _ = try? localData.tasks.setPaused(taskId: t.taskId, isPaused: !t.isPaused)
-                    }
-                } label: {
-                    Text(task?.isPaused == true ? "继续执行" : "暂停任务")
-                        .font(.caption2.weight(.medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color(red: 0.92, green: 0.91, blue: 0.88), in: Capsule())
-                        .foregroundStyle(Color(red: 0.20, green: 0.19, blue: 0.18))
-                }
-
-                Button {
-                    onNavigateRoute("tasks")
-                } label: {
-                    Text("任务中心")
-                        .font(.caption2.weight(.medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color(red: 0.92, green: 0.91, blue: 0.88), in: Capsule())
-                        .foregroundStyle(Color(red: 0.20, green: 0.19, blue: 0.18))
-                }
-
+        Group {
+            if let name = DmMiddleRules.deliverableFileName(result: task?.result) {
                 Button {
                     onNavigateRoute("artifacts")
                 } label: {
-                    Text("交付成果")
-                        .font(.caption2.weight(.medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color(red: 0.92, green: 0.91, blue: 0.88), in: Capsule())
-                        .foregroundStyle(Color(red: 0.20, green: 0.19, blue: 0.18))
+                    HStack(spacing: 6) {
+                        Image(systemName: "doc")
+                            .font(.caption)
+                        Text(name)
+                            .font(.caption)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color(red: 0.93, green: 0.92, blue: 0.89), in: Capsule())
+                    .foregroundStyle(Color(red: 0.20, green: 0.19, blue: 0.18))
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("交付文件 \(name)")
             }
         }
-        .padding(12)
-        .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .stroke(Color(red: 0.89, green: 0.88, blue: 0.85), lineWidth: 1)
-        )
+    }
+}
+
+private final class ReplySpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
+    private let synthesizer = AVSpeechSynthesizer()
+    @Published var isSpeaking = false
+
+    override init() {
+        super.init()
+        synthesizer.delegate = self
+    }
+
+    func toggle(_ text: String) {
+        if synthesizer.isSpeaking {
+            synthesizer.stopSpeaking(at: .immediate)
+            isSpeaking = false
+            return
+        }
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
+        synthesizer.speak(utterance)
+        isSpeaking = true
+    }
+
+    func speechSynthesizer(
+        _ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance
+    ) {
+        DispatchQueue.main.async { self.isSpeaking = false }
+    }
+
+    func speechSynthesizer(
+        _ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance
+    ) {
+        DispatchQueue.main.async { self.isSpeaking = false }
+    }
+}
+
+/// 回复底部小图标行：只放已真实支持的复制/朗读/分享；
+/// 反馈与更多暂无后端支持，按要求不显示、不做假按钮。
+public struct ReplyActionRow: View {
+    public let text: String
+    @State private var copied = false
+    @StateObject private var speaker = ReplySpeaker()
+
+    public init(text: String) {
+        self.text = text
+    }
+
+    public var body: some View {
+        HStack(spacing: 18) {
+            Button {
+                UIPasteboard.general.string = text
+                copied = true
+            } label: {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+            }
+            .accessibilityLabel("复制")
+            Button {
+                speaker.toggle(text)
+            } label: {
+                Image(systemName: speaker.isSpeaking ? "stop.circle" : "speaker.wave.2")
+            }
+            .accessibilityLabel(speaker.isSpeaking ? "停止朗读" : "朗读")
+            ShareLink(item: text) {
+                Image(systemName: "square.and.arrow.up")
+            }
+            .accessibilityLabel("分享")
+            Spacer()
+        }
+        .font(.system(size: 13))
+        .foregroundStyle(.secondary)
+        .buttonStyle(.plain)
+        .padding(.top, 2)
     }
 }
 
@@ -1167,26 +1343,39 @@ public struct LocalChatHomeView: View {
                                             .foregroundStyle(.secondary)
                                         if message.role != "user" { Spacer() }
                                     }
+                                    if message.role != "user", let tid = message.taskId,
+                                       DmMiddleRules.isProcessAnchor(message, in: model.visibleMessages) {
+                                        AgentTaskInlineCard(taskId: tid, onNavigateRoute: onSelectRoute)
+                                    }
+                                    // 结论正文直露：助手回复不再套气泡卡，用户消息保留原气泡。
                                     Text(message.content)
                                         .font(.system(size: 15))
                                         .lineSpacing(4)
                                         .foregroundStyle(Color(red: 0.16, green: 0.15, blue: 0.14))
                                         .textSelection(.enabled)
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 11)
+                                        .padding(.horizontal, message.role == "user" ? 14 : 0)
+                                        .padding(.vertical, message.role == "user" ? 11 : 2)
                                         .background(
                                             message.role == "user"
                                                 ? Color(red: 0.93, green: 0.92, blue: 0.89)
-                                                : Color.white
+                                                : Color.clear
                                         )
                                         .clipShape(RoundedRectangle(cornerRadius: 16))
                                         .overlay(
                                             RoundedRectangle(cornerRadius: 16)
-                                                .stroke(Color(red: 0.89, green: 0.88, blue: 0.85), lineWidth: 1)
+                                                .stroke(
+                                                    message.role == "user"
+                                                        ? Color(red: 0.89, green: 0.88, blue: 0.85)
+                                                        : Color.clear,
+                                                    lineWidth: 1)
                                         )
 
-                                    if let tid = message.taskId {
-                                        AgentTaskInlineCard(taskId: tid, onNavigateRoute: onSelectRoute)
+                                    if message.role != "user", let tid = message.taskId,
+                                       DmMiddleRules.isProcessAnchor(message, in: model.visibleMessages) {
+                                        TaskDeliverableChip(taskId: tid, onNavigateRoute: onSelectRoute)
+                                    }
+                                    if message.role != "user" {
+                                        ReplyActionRow(text: message.content)
                                     }
                                 }
                                 .frame(maxWidth: .infinity, alignment: message.role == "user" ? .trailing : .leading)
