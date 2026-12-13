@@ -332,8 +332,10 @@ object WebSeatGate {
         // but the server also sends [] on owner DMs where the peer is the
         // implicit recipient: owner DM is the one exception, it goes
         // direct. Non-empty list is authoritative over body text.
+        val fromOwner = senderId == ownerAgentId ||
+            senderId == "app" || senderId == "local-app"
         if (mentions != null && mentions.isEmpty()) {
-            return mentionsAll || (isDM && senderId == ownerAgentId)
+            return mentionsAll || (isDM && fromOwner)
         }
         if (!mentions.isNullOrEmpty()) {
             if (mentions.any { it.isBlank() || it != it.trim() }) {
@@ -358,7 +360,7 @@ object WebSeatGate {
             if (handle == "@所有人") text.contains(handle) else containsExactHandle(text, handle)
         }
         if (mentioned) return true
-        if (senderId != ownerAgentId) return false
+        if (!fromOwner) return false
         if (isDM) return true
         val otherOnly = otherHandles.any { text.contains(it) }
         return threadRoot != null && !otherOnly

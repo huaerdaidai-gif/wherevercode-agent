@@ -74,7 +74,11 @@ public final class WebSeatEngine: ObservableObject {
     public init(store: WebSeatStore, endpoint: URL, ownerAgentId: String, appClient: McpClient?, agentRegistry: AgentRegistryStore? = nil) {
         self.store = store
         self.endpoint = endpoint
-        self.ownerAgentId = ownerAgentId
+        // The server canonicalises the owner to "app" (app/local-app
+        // are one machine owner); a registry-derived id such as
+        // "local-app" must not make DM discovery/gate miss owner DMs.
+        self.ownerAgentId = (ownerAgentId == "local-app" || ownerAgentId.isEmpty)
+            ? "app" : ownerAgentId
         self.appClient = appClient
         self.agentRegistry = agentRegistry
     }
@@ -548,8 +552,11 @@ public final class WebSeatEngine: ObservableObject {
     ) async {
         guard let channels = try? await transport.listChannels() else { return }
         runtime.dmChannels = Set(channels.filter {
-            $0.kind == "dm" && $0.participantIds.contains(ownerAgentId)
+            $0.kind == "dm"
                 && $0.participantIds.contains(seat.platformAgentId)
+                && ($0.participantIds.contains(ownerAgentId)
+                    || $0.participantIds.contains("app")
+                    || $0.participantIds.contains("local-app"))
         }.map { $0.id })
         runtime.channelMemberIds.removeAll(keepingCapacity: true)
         for channel in channels {
@@ -584,7 +591,11 @@ public final class WebSeatEngine: ObservableObject {
         transport: ChannelTransport, runtime: SeatRuntime, channelId: String
     ) async {
         let page = (try? await transport.pollMessages(channelID: channelId, afterID: nil)) ?? []
-        let cutoff = Date().timeIntervalSince1970 - 120.0
+        // Owner DMs get a wide window: a message sent while the App
+        // was closed/backgrounded must still be answered on return,
+        // never silently skipped by the 120s channel cursor.
+        let window = runtime.dmChannels.contains(channelId) ? 1800.0 : 120.0
+        let cutoff = Date().timeIntervalSince1970 - window
         runtime.cursors[channelId] = page.last { $0.createdAtSeconds <= cutoff }?.id
     }
 
@@ -606,14 +617,20 @@ public final class WebSeatEngine: ObservableObject {
         try? await transport.seatRegister(
             instance: seat.seatId, alias: "iPhone", platform: "ios",
             state: "online", healthy: loggedIn, accepting: accepting)
-        if seat.pendingDutySelf, let appClient {
-            let ownerTransport = ChannelTransport(client: appClient)
-            if (try? await ownerTransport.seatSetActiveInstance(
-                agentId: seat.platformAgentId, instanceId: seat.seatId)) != nil {
-                var updated = seat
-                updated.pendingDutySelf = false
-                try? store.saveSeat(updated)
-                reloadSeats()
+        if seat.pendingDutySelf {
+            // One-shot, fresh-only: a stale pending flag (legacy
+            // record, failed apply) must never steal duty on a
+            // later engine start. Clear + persist BEFORE applying.
+            var updated = seat
+            updated.pendingDutySelf = false
+            try? store.saveSeat(updated)
+            reloadSeats()
+            let age = Date().timeIntervalSince1970
+                - Double(seat.createdAtEpochSeconds)
+            if seat.createdAtEpochSeconds > 0, age < 600, let appClient {
+                let ownerTransport = ChannelTransport(client: appClient)
+                _ = try? await ownerTransport.seatSetActiveInstance(
+                    agentId: seat.platformAgentId, instanceId: seat.seatId)
             }
         }
         while !Task.isCancelled && running {
@@ -857,6 +874,15 @@ public final class WebSeatEngine: ObservableObject {
         // (Channel @ stays observe-only until verified.)
         let seatSession = session(for: seat)
         let health = await seatSession.healthGate()
+        if health == .soft {
+            // Page still loading is transient: retry a few cycles
+            // instead of posting a failure / consuming silently.
+            let key = "dm-health:\(message.id)"
+            let rounds = (runtime.softRounds[key] ?? 0) + 1
+            runtime.softRounds[key] = rounds
+            if rounds < 4 { return false }
+            runtime.softRounds.removeValue(forKey: key)
+        }
         if health != .ok {
             statuses[seat.seatId] = health == .hardLogin ? .needsLogin : .resting
             do {

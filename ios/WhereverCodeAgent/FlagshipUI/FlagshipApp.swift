@@ -414,21 +414,7 @@ public struct FlagshipDrawerView: View {
                                     }
                                     .accessibilityIdentifier("drawer.conversation.\(conv.id)")
 
-                                    if DefaultConversationRules.isDefaultConversation(id: conv.id, defaultId: defaultConversationID) {
-                                        if let onClear = onClearConversation {
-                                            Button {
-                                                onClear(conv)
-                                                loadRecentConversations()
-                                            } label: {
-                                                Image(systemName: "eraser")
-                                                    .font(.system(size: 12))
-                                                    .foregroundStyle(Color.red.opacity(0.7))
-                                                    .padding(6)
-                                            }
-                                            .buttonStyle(.plain)
-                                            .accessibilityLabel("清空记录")
-                                        }
-                                    } else if let onDelete = onDeleteConversation {
+                                    if let onDelete = onDeleteConversation {
                                         Button {
                                             onDelete(conv)
                                             loadRecentConversations()
@@ -446,16 +432,15 @@ public struct FlagshipDrawerView: View {
                                 .padding(.vertical, 8)
                                 .background(Color.white.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
                                 .contextMenu {
-                                    if DefaultConversationRules.isDefaultConversation(id: conv.id, defaultId: defaultConversationID) {
-                                        if let onClear = onClearConversation {
-                                            Button(role: .destructive) {
-                                                onClear(conv)
-                                                loadRecentConversations()
-                                            } label: {
-                                                Label("清空记录", systemImage: "eraser")
-                                            }
+                                    if let onClear = onClearConversation {
+                                        Button(role: .destructive) {
+                                            onClear(conv)
+                                            loadRecentConversations()
+                                        } label: {
+                                            Label("清空记录", systemImage: "eraser")
                                         }
-                                    } else if let onDelete = onDeleteConversation {
+                                    }
+                                    if let onDelete = onDeleteConversation {
                                         Button(role: .destructive) {
                                             onDelete(conv)
                                             loadRecentConversations()

@@ -700,8 +700,10 @@ public enum WebSeatGate {
         // but the server also sends [] on owner DMs where the peer is the
         // implicit recipient: owner DM is the one exception, it goes
         // direct. Non-empty array is authoritative over body text.
+        let fromOwner = senderId == ownerAgentId
+            || senderId == "app" || senderId == "local-app"
         if let mentions, mentions.isEmpty {
-            return mentionsAll || (isDM && senderId == ownerAgentId)
+            return mentionsAll || (isDM && fromOwner)
         }
         if let mentions {
             if mentions.contains(where: {
@@ -728,7 +730,7 @@ public enum WebSeatGate {
             return containsExactHandle(text, handle: handle)
         }
         if mentioned { return true }
-        if senderId != ownerAgentId { return false }
+        if !fromOwner { return false }
         if isDM { return true }
         let otherOnly = otherHandles.contains { text.contains($0) }
         return threadRoot != nil && !otherOnly

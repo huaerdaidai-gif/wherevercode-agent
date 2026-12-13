@@ -43,6 +43,20 @@ class WebSeatGateTest {
     )
 
     @Test
+    fun ownerAliasDMTriggersWhenRegistryIdDiffers() {
+        assertTrue(
+            WebSeatGate.shouldRespond(
+                senderId = "app", ownerAgentId = "local-app",
+                seatAgentId = "gemini-web", text = "你好",
+                threadRoot = null, isDM = true,
+                handles = listOf("@Gemini"), otherHandles = emptyList(),
+                mentions = null,
+                channelMemberIds = setOf("app", "gemini-web"),
+            ),
+        )
+    }
+
+    @Test
     fun ownerMentionTriggers() {
         assertTrue(gate("app", "@Claude（网页版）在吗"))
     }

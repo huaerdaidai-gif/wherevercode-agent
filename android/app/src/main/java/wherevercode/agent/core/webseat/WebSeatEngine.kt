@@ -1284,8 +1284,10 @@ class WebSeatEngine(
         runtime.dmChannels = channels
             .filter {
                 it.kind == "dm" &&
-                    it.participantIds.contains(ownerAgentId) &&
-                    it.participantIds.contains(seat.platformAgentId)
+                    it.participantIds.contains(seat.platformAgentId) &&
+                    (it.participantIds.contains(ownerAgentId) ||
+                        it.participantIds.contains("app") ||
+                        it.participantIds.contains("local-app"))
             }
             .map { it.id }
             .toSet()
@@ -1339,7 +1341,8 @@ class WebSeatEngine(
         } catch (e: Exception) {
             emptyList()
         }
-        val cutoff = System.currentTimeMillis() / 1000.0 - 120.0
+        val window = if (runtime.dmChannels.contains(channelId)) 1800.0 else 120.0
+        val cutoff = System.currentTimeMillis() / 1000.0 - window
         runtime.cursors[channelId] = page.lastOrNull { it.createdAtSeconds <= cutoff }?.id
     }
 
@@ -1365,11 +1368,17 @@ class WebSeatEngine(
                 state = "online", healthy = loggedIn, accepting = accepting,
             )
             if (seat.pendingDutySelf) {
-                appTransportProvider()?.seatSetActiveInstance(
-                    seat.platformAgentId, seat.seatId,
-                )
+                // One-shot, fresh-only: stale pending flags (legacy
+                // records, failed apply) never steal duty on a later
+                // start. Clear + persist BEFORE applying.
                 seat.pendingDutySelf = false
                 store.saveSeat(seat)
+                val age = System.currentTimeMillis() / 1000 - seat.createdAtEpochSeconds
+                if (seat.createdAtEpochSeconds > 0 && age < 600) {
+                    appTransportProvider()?.seatSetActiveInstance(
+                        seat.platformAgentId, seat.seatId,
+                    )
+                }
             }
         }
         while (running && loops[seat.seatId]?.isActive == true) {
@@ -1432,6 +1441,13 @@ class WebSeatEngine(
         // and record the gates reached. Never silently consume.
         val session = sessionFor(seat)
         val health = session.healthGate()
+        if (health == WebSeatSession.Health.SOFT) {
+            val key = "dm-health:${message.id}"
+            val rounds = (runtime.softRounds[key] ?: 0) + 1
+            runtime.softRounds[key] = rounds
+            if (rounds < 4) return false
+            runtime.softRounds.remove(key)
+        }
         if (health != WebSeatSession.Health.OK) {
             statuses[seat.seatId] = if (health == WebSeatSession.Health.HARD_LOGIN) {
                 WebSeatStatus.NEEDS_LOGIN

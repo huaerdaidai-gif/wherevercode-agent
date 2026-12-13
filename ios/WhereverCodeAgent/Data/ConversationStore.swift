@@ -203,6 +203,7 @@ public protocol ConversationStore {
     func getOrCreateConversation(id: String, brainId: String?, title: String) throws -> Conversation
     func listConversations() throws -> [Conversation]
     func updateConversationBrain(id: String, brainId: String?) throws
+    func updateConversationTitle(id: String, title: String) throws
     @discardableResult
     func deleteConversation(id: String) throws -> Bool
     /// 270 默认会话清空记录：只删消息，保留会话本体。
@@ -268,6 +269,11 @@ public final class InMemoryConversationStore: ConversationStore {
     public func updateConversationBrain(id: String, brainId: String?) throws {
         lock.lock(); defer { lock.unlock() }
         conversations[id]?.brainId = brainId
+    }
+
+    public func updateConversationTitle(id: String, title: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        conversations[id]?.title = title
     }
 
     @discardableResult
@@ -417,6 +423,12 @@ public final class SQLiteConversationStore: ConversationStore {
         try db.execute(
             "UPDATE conversations SET brainId = ? WHERE id = ?",
             [brainId.map(SQLiteValue.text) ?? .null, .text(id)])
+    }
+
+    public func updateConversationTitle(id: String, title: String) throws {
+        try db.execute(
+            "UPDATE conversations SET title = ? WHERE id = ?",
+            [.text(title), .text(id)])
     }
 
     @discardableResult

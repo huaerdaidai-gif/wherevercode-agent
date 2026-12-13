@@ -41,6 +41,16 @@ final class WebSeatTests: XCTestCase {
 
     // MARK: Gate — @whoever is @'d answers; bots never trigger
 
+    func testOwnerAliasDMTriggersWhenRegistryIdDiffers() {
+        // Registry-derived owner id may be local-app/custom while the
+        // server canonicalises the DM sender to app.
+        XCTAssertTrue(WebSeatGate.shouldRespond(
+            senderId: "app", ownerAgentId: "local-app",
+            seatAgentId: "gemini-web", text: "你好", threadRoot: nil,
+            isDM: true, handles: ["@Gemini"], otherHandles: [],
+            mentions: nil, channelMemberIds: Set(["app", "gemini-web"])))
+    }
+
     func testOwnerMentionTriggers() {
         XCTAssertTrue(gate(sender: "app", text: "@Claude（网页版）在吗"))
         XCTAssertTrue(gate(sender: "app", text: "@所有人 都看看"))
