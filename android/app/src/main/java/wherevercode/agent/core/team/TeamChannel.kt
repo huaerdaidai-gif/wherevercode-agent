@@ -515,10 +515,31 @@ fun channelRosterMembers(
 fun dmCandidates(
     members: List<TeamChannelMember>,
     selfIds: Set<String> = emptySet(),
-): List<TeamChannelMember> =
+): List<TeamChannelMember> {
     // 服务端 participants 实测不带 is_self（2026-11-22 实查），isSelf 常为 false；
     // 本机平台身份以 selfIds 为准绳兜底排除（调用方传本机口径的身份集合）。
-    members.filterNot { it.isLocalApp || it.isSelf || it.agentId in selfIds }
+    // D02 最后一道防线：即便上游名单仍混入同一席位的镜像与平台
+    // 两条（webseat-claude-web + claude-web），私聊名单按稳定
+    // 席位 id 只留一条，agentId 归一到平台 id 再发起私聊。
+    val selfCanonical = selfIds.map { canonicalSeatId(it) }.toSet()
+    val seen = mutableSetOf<String>()
+    return members.mapNotNull { member ->
+        if (member.isLocalApp || member.isSelf ||
+            member.agentId in selfIds ||
+            canonicalSeatId(member.agentId) in selfCanonical ||
+            canonicalSeatId(member.stableSeatId) in selfCanonical
+        ) {
+            return@mapNotNull null
+        }
+        val key = canonicalSeatId(member.stableSeatId)
+        if (!seen.add(key)) return@mapNotNull null
+        if (member.agentId != key && canonicalSeatId(member.agentId) == key) {
+            member.copy(agentId = key, stableSeatId = key)
+        } else {
+            member
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // 团队对话按任务分串 + 发言权（2026-11-12，回复归属修复的团队部分）。
