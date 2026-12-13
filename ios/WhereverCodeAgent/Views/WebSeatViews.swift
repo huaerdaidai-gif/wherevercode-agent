@@ -11,9 +11,18 @@ import WebKit
 /// SwiftUI. The same web view is hosted hidden by WebSeatHostView
 /// and shown here for login; UIKit moves it between the two.
 struct WebViewBox: UIViewRepresentable {
-    let webView: WKWebView
-    func makeUIView(context: Context) -> WKWebView { webView }
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    let webView: WebSeatWebView
+    /// Only the visible login browser may raise the keyboard;
+    /// the hidden background host must never (JS focus in the
+    /// page would pop the keyboard over the chat).
+    var interactive: Bool = false
+    func makeUIView(context: Context) -> WebSeatWebView {
+        webView.keyboardAllowed = interactive
+        return webView
+    }
+    func updateUIView(_ uiView: WebSeatWebView, context: Context) {
+        uiView.keyboardAllowed = interactive
+    }
 }
 
 /// Keeps every seat's web view attached to the hierarchy so page
@@ -537,7 +546,7 @@ private struct WebSeatBrowserView: View {
 
     var body: some View {
         NavigationStack {
-            WebViewBox(webView: engine.session(for: seat).webView)
+            WebViewBox(webView: engine.session(for: seat).webView, interactive: true)
                 .ignoresSafeArea(edges: .bottom)
                 .navigationTitle(seat.displayName)
                 .navigationBarTitleDisplayMode(.inline)

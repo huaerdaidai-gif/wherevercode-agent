@@ -205,6 +205,19 @@ final class WebSeatTests: XCTestCase {
         XCTAssertTrue(js.contains("\\u") || js.contains("\\n") || js.contains("\\\""))
     }
 
+    func testGenericScriptsTargetGPTAndGeminiShapes() {
+        // GPT: #prompt-textarea composer, send-button, assistant rows.
+        XCTAssertTrue(GenericSeatScripts.probe.contains("#prompt-textarea"))
+        XCTAssertTrue(GenericSeatScripts.send.contains("send-button"))
+        XCTAssertTrue(GenericSeatScripts.extract.contains("data-message-author-role"))
+        // Gemini: Quill composer, Send message, model-response rows.
+        XCTAssertTrue(GenericSeatScripts.probe.contains("ql-editor"))
+        XCTAssertTrue(GenericSeatScripts.send.contains("Send message"))
+        XCTAssertTrue(GenericSeatScripts.extract.contains("model-response"))
+        // Insert must not depend on native keyboard focus.
+        XCTAssertTrue(GenericSeatScripts.insertTemplate.contains("beforeinput"))
+    }
+
     func testExtractScriptTargetsLastRow() {
         let js = ClaudeSeatScripts.extractLast
         XCTAssertTrue(js.contains("asst[asst.length - 1]"))

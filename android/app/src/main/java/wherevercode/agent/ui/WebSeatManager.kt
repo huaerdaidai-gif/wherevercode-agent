@@ -63,6 +63,12 @@ class WebSeatHost(private val activity: Activity) : WebSeatWebViewHost {
 
     override fun attachBackground(webView: WebView) {
         detach(webView)
+        // Background seat must never raise the soft keyboard:
+        // JS focus() into the page composer would otherwise pop
+        // it over the chat (same root cause as iOS).
+        webView.isFocusable = false
+        webView.isFocusableInTouchMode = false
+        webView.clearFocus()
         container.addView(
             webView,
             FrameLayout.LayoutParams(
@@ -734,6 +740,8 @@ class WebSeatManager(
         val session = engine.sessionFor(seat)
         val webView = session.webViewOnMain()
         host.detach(webView)
+        webView.isFocusable = true
+        webView.isFocusableInTouchMode = true
         val root = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         val bar = UiKit.horizontal(activity).apply {
             setPadding(dp(12), dp(10), dp(12), dp(10))

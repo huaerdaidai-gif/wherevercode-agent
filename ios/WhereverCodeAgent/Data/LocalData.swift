@@ -1400,6 +1400,11 @@ public struct LocalChatHomeView: View {
         }
         .background(Color(red: 0.98, green: 0.976, blue: 0.968).ignoresSafeArea())
         .onAppear { model.consumePendingProjectBindIfNeeded() }
+        .onChange(of: model.isSending) { _, sending in
+            // Sending must never (re)raise the keyboard: reply
+            // state rebuilds can restore focus in SwiftUI.
+            if sending { inputFocused = false }
+        }
         .sheet(isPresented: $model.showHistory) {
             NavigationStack {
                 List {

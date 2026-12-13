@@ -16,6 +16,9 @@
 import CryptoKit
 import Foundation
 import WebKit
+#if canImport(UIKit)
+import UIKit
+#endif
 
 // MARK: - Site catalog
 
@@ -927,6 +930,8 @@ public enum GenericSeatScripts {
     /// selectors first; a leaf-block sweep of <main> as fallback.
     private static let candidatesFn = """
         const wcCands = () => { const out = []; \
+        const asst = document.querySelectorAll('[data-message-author-role="assistant"] .markdown, [data-message-author-role="assistant"], model-response message-content, model-response .model-response-text, .model-response-text'); \
+        if (asst.length) { const seen = new Set(); asst.forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }); return out; } \
         const sels = '[data-testid*="message" i], [data-message], [class*="message" i], [class*="markdown" i], [class*="prose" i]'; \
         document.querySelectorAll(sels).forEach(el => { const t = (el.innerText || '').trim(); if (t) out.push(t); }); \
         if (out.length === 0) { const main = document.querySelector('main') || document.body; \
@@ -937,7 +942,9 @@ public enum GenericSeatScripts {
     private static let pickComposer = """
         const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly; \
         const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]')); \
-        const wcComposer = () => { const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; };
+        const wcComposer = () => { const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt" i]', 'textarea[data-testid="prompt-textarea"]']; \
+        for (const sel of pri) { const el = document.querySelector(sel); if (wcVis(el)) return el; } \
+        const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; };
         """
 
     public static let probe = """
@@ -974,6 +981,12 @@ public enum GenericSeatScripts {
         if (!ok || (ce.innerText || '').trim().length === 0) { \
         try { const dt = new DataTransfer(); dt.setData('text/plain', q); \
         ce.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); } catch (e) {} } \
+        if ((ce.innerText || '').indexOf(q.slice(0, 20)) < 0) { \
+        try { ce.dispatchEvent(new InputEvent('beforeinput', {inputType: 'insertText', data: q, bubbles: true, cancelable: true})); } catch (e) {} } \
+        if ((ce.innerText || '').indexOf(q.slice(0, 20)) < 0) { \
+        const esc = q.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); \
+        ce.innerHTML = '<p>' + esc + '</p>'; \
+        ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: q, bubbles: true})); } \
         ok = (ce.innerText || '').indexOf(q.slice(0, 20)) >= 0; } \
         return JSON.stringify({ok: ok, typed: q.length}); })()
         """
@@ -984,9 +997,11 @@ public enum GenericSeatScripts {
     }
 
     public static let send = """
-        (() => { const vis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0; \
+        (() => { const vis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && e.getAttribute('aria-disabled') !== 'true'; \
+        const pri = ['button[data-testid="send-button"]', '#composer-submit-button', 'button[aria-label="Send message"]', 'button[aria-label*="Send prompt" i]', 'button.send-button', 'button[data-test-id="send-button"]']; \
+        for (const sel of pri) { const el = document.querySelector(sel); if (vis(el)) { el.click(); return 'clicked'; } } \
         const btns = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"]')); \
-        const b = btns.find(x => vis(x) && !x.disabled && /send|发送|提交|submit/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.textContent || '') + ' ' + (x.value || ''))); \
+        const b = btns.find(x => vis(x) && /send|发送|提交|submit/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.textContent || '') + ' ' + (x.value || '')) && !/stop|voice|dictat|停止|语音/i.test(x.getAttribute('aria-label') || '')); \
         if (b) { b.click(); return 'clicked'; } return 'no-send-btn'; })()
         """
 
@@ -1009,8 +1024,8 @@ public enum GenericSeatScripts {
     /// native picker decides what the reply is.
     public static let extract = """
         (() => { \(candidatesFn) \
-        const stop = Array.from(document.querySelectorAll('button, [role="button"]')) \
-        .some(x => /stop|停止/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.textContent || ''))); \
+        const stop = !!document.querySelector('button[data-testid="stop-button"]') || Array.from(document.querySelectorAll('button, [role="button"]')) \
+        .some(x => /stop|停止生成|停止/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.textContent || ''))); \
         return JSON.stringify({stop: stop, candidates: wcCands(), href: location.href}); })()
         """
 
@@ -1249,10 +1264,25 @@ public enum WebSeatError: Error, Equatable {
 /// conversation, href match to continue one — two consecutive
 /// probes), and accept the reply only from the NEW assistant row
 /// that appears after sending.
+/// Seat web view that must never raise the software keyboard
+/// while hosted hidden behind the app UI: JS focus() into the
+/// page composer otherwise makes the hidden WKWebView first
+/// responder, popping the keyboard (with the system chevron +
+/// checkmark accessory bar) over the chat. Only the visible
+/// login browser may take the keyboard; the accessory bar is
+/// suppressed everywhere.
+public final class WebSeatWebView: WKWebView {
+    public var keyboardAllowed = false {
+        didSet { if !keyboardAllowed { resignFirstResponder() } }
+    }
+    public override var canBecomeFirstResponder: Bool { keyboardAllowed }
+    public override var inputAccessoryView: UIView? { nil }
+}
+
 @MainActor
 public final class WebSeatSession {
     public let seat: WebSeatRecord
-    public let webView: WKWebView
+    public let webView: WebSeatWebView
     /// The site this session points at (built-in or custom).
     public let resolved: WebSeatResolvedSite
     /// The page scripts this session runs (built-in defaults
@@ -1274,7 +1304,7 @@ public final class WebSeatSession {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = WKWebsiteDataStore(
             forIdentifier: UUID(uuidString: seat.dataStoreId) ?? UUID())
-        self.webView = WKWebView(
+        self.webView = WebSeatWebView(
             frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
     }
 

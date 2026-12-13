@@ -206,6 +206,14 @@ class WebSeatSelfServiceTest {
         assertTrue(GenericSeatScripts.SEND.contains("send"))
         assertTrue(GenericSeatScripts.EXTRACT.contains("candidates"))
         assertTrue(GenericSeatScripts.EXTRACT.contains("message"))
+        // GPT/Gemini site shapes, mirroring iOS.
+        assertTrue(GenericSeatScripts.PROBE.contains("#prompt-textarea"))
+        assertTrue(GenericSeatScripts.PROBE.contains("ql-editor"))
+        assertTrue(GenericSeatScripts.SEND.contains("send-button"))
+        assertTrue(GenericSeatScripts.SEND.contains("Send message"))
+        assertTrue(GenericSeatScripts.EXTRACT.contains("data-message-author-role"))
+        assertTrue(GenericSeatScripts.EXTRACT.contains("model-response"))
+        assertTrue(GenericSeatScripts.INSERT_TEMPLATE.contains("beforeinput"))
     }
 
     @Test
