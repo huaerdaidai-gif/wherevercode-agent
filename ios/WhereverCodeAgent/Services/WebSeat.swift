@@ -470,6 +470,9 @@ public struct WebSeatRecord: Codable, Equatable, Identifiable, Sendable {
     public var dutyRole: String = "review"
     public var providerId: String = "custom"
     public var pendingDutySelf: Bool = false
+    /// When pendingDutySelf was set by the user's latest choice;
+    /// freshness is judged from this, never seat creation time.
+    public var pendingDutyAtEpochSeconds: Int64 = 0
     /// Last duty-set failure, persisted across restart, shown in UI.
     public var dutyError: String = ""
     public var dutyErrorAtEpochSeconds: Int64 = 0
@@ -541,6 +544,8 @@ extension WebSeatRecord {
         dutyRole = try c.decodeIfPresent(String.self, forKey: .dutyRole) ?? "review"
         providerId = try c.decodeIfPresent(String.self, forKey: .providerId) ?? "custom"
         pendingDutySelf = try c.decodeIfPresent(Bool.self, forKey: .pendingDutySelf) ?? false
+        pendingDutyAtEpochSeconds = try c.decodeIfPresent(
+            Int64.self, forKey: .pendingDutyAtEpochSeconds) ?? 0
         dutyError = try c.decodeIfPresent(String.self, forKey: .dutyError) ?? ""
         dutyErrorAtEpochSeconds = try c.decodeIfPresent(
             Int64.self, forKey: .dutyErrorAtEpochSeconds) ?? 0

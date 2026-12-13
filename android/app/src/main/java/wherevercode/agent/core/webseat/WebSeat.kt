@@ -88,6 +88,9 @@ data class WebSeatRecord(
     var dutyRole: String = "review",
     var providerId: String = "custom",
     var pendingDutySelf: Boolean = false,
+    /** When pendingDutySelf was set by the user's latest choice;
+     * freshness is judged from this, never seat creation time. */
+    var pendingDutyAtEpochSeconds: Long = 0,
     /** Last duty-set failure, persisted so it survives restart and
      * is shown in the seat page instead of vanishing. */
     var dutyError: String = "",
@@ -129,6 +132,7 @@ data class WebSeatRecord(
         put("dutyRole", dutyRole)
         put("providerId", providerId)
         put("pendingDutySelf", pendingDutySelf)
+        put("pendingDutyAtEpochSeconds", pendingDutyAtEpochSeconds)
         put("dutyError", dutyError)
         put("dutyErrorAtEpochSeconds", dutyErrorAtEpochSeconds)
         put("providerThreads", JSONObject(providerThreads as Map<*, *>))
@@ -166,6 +170,7 @@ data class WebSeatRecord(
                 dutyRole = obj.optString("dutyRole", "review").ifBlank { "review" },
                 providerId = obj.optString("providerId", "custom").ifBlank { "custom" },
                 pendingDutySelf = obj.optBoolean("pendingDutySelf", false),
+                pendingDutyAtEpochSeconds = obj.optLong("pendingDutyAtEpochSeconds", 0),
                 dutyError = obj.optString("dutyError", ""),
                 dutyErrorAtEpochSeconds = obj.optLong("dutyErrorAtEpochSeconds", 0),
                 providerThreads = threads,

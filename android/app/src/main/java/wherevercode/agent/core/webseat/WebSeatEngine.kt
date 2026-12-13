@@ -769,6 +769,16 @@ class WebSeatEngine(
         }
     }
 
+    /** Persist every duty-set outcome (success clears, failure
+     * records message + time) so it survives restart. */
+    private fun persistDutyOutcome(seat: WebSeatRecord, error: String?) {
+        val fresh = freshSeat(seat)
+        fresh.dutyError = error ?: ""
+        fresh.dutyErrorAtEpochSeconds =
+            if (error == null) 0 else System.currentTimeMillis() / 1000
+        store.saveSeat(fresh)
+    }
+
     fun setDuty(
         seat: WebSeatRecord,
         instanceId: String?,
@@ -776,7 +786,10 @@ class WebSeatEngine(
     ) {
         val appTransport = appTransportProvider()
         if (appTransport == null) {
-            onDone?.invoke("未连接平台，无法设置当值设备。")
+            val error = "未连接平台，无法设置当值设备。"
+            persistDutyOutcome(seat, error)
+            notifyChanged()
+            onDone?.invoke(error)
             return
         }
         scope.launch {
@@ -786,11 +799,7 @@ class WebSeatEngine(
             } catch (e: Exception) {
                 e.message ?: "设置当值失败"
             }
-            val fresh = freshSeat(seat)
-            fresh.dutyError = error ?: ""
-            fresh.dutyErrorAtEpochSeconds =
-                if (error == null) 0 else System.currentTimeMillis() / 1000
-            store.saveSeat(fresh)
+            persistDutyOutcome(seat, error)
             refreshInstances(seat)
             notifyChanged()
             onDone?.invoke(error)
@@ -1001,6 +1010,8 @@ class WebSeatEngine(
             // driverId is val on the record; effectiveDriverId derives
             // from providerId, so stale generic records upgrade in place.
             existing.pendingDutySelf = dutySelf
+            existing.pendingDutyAtEpochSeconds =
+                if (dutySelf) System.currentTimeMillis() / 1000 else 0
             store.saveSeat(existing)
             syncAgentRecord(existing)
             // Re-adding the same account re-syncs the definition and
@@ -1025,6 +1036,8 @@ class WebSeatEngine(
             dutyRole = site.dutyRole,
             providerId = site.providerId,
             pendingDutySelf = dutySelf,
+            pendingDutyAtEpochSeconds =
+                if (dutySelf) System.currentTimeMillis() / 1000 else 0,
         )
         store.saveSeat(record)
         syncAgentRecord(record)
@@ -1404,10 +1417,12 @@ class WebSeatEngine(
                 // records, failed apply) never steal duty on a later
                 // start. Clear + persist BEFORE applying; the result
                 // (success or explicit error) is persisted too.
+                val pendingAt = seat.pendingDutyAtEpochSeconds
                 seat.pendingDutySelf = false
+                seat.pendingDutyAtEpochSeconds = 0
                 store.saveSeat(seat)
-                val age = System.currentTimeMillis() / 1000 - seat.createdAtEpochSeconds
-                val error = if (seat.createdAtEpochSeconds <= 0 || age >= 600) {
+                val age = System.currentTimeMillis() / 1000 - pendingAt
+                val error = if (pendingAt <= 0 || age < 0 || age >= 600) {
                     "当值设置已过期，未自动抢当值，请手动选择当值设备。"
                 } else {
                     try {
@@ -1421,11 +1436,7 @@ class WebSeatEngine(
                         e.message ?: "设置当值失败"
                     }
                 }
-                val fresh = freshSeat(seat)
-                fresh.dutyError = error ?: ""
-                fresh.dutyErrorAtEpochSeconds =
-                    if (error == null) 0 else System.currentTimeMillis() / 1000
-                store.saveSeat(fresh)
+                persistDutyOutcome(seat, error)
                 notifyChanged()
             }
         }

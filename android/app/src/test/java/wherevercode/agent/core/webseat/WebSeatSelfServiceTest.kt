@@ -237,13 +237,19 @@ class WebSeatSelfServiceTest {
         val record = WebSeatRecord(
             seatId = "gemini-web-abcd", driverId = "gemini-web",
             displayName = "Gemini", platformAgentId = "gemini-web",
-            providerId = "gemini", pendingDutySelf = false,
+            providerId = "gemini", pendingDutySelf = true,
+            createdAtEpochSeconds = 1,
+            pendingDutyAtEpochSeconds = 999_999,
             dutyError = "instance_offline", dutyErrorAtEpochSeconds = 123,
         )
         val restored = WebSeatRecord.fromJson(record.toJson())
         assertEquals("instance_offline", restored.dutyError)
         assertEquals(123L, restored.dutyErrorAtEpochSeconds)
-        assertFalse(restored.pendingDutySelf)
+        // Old seat, freshly chosen for duty: pending timestamp is
+        // independent of creation time and round-trips.
+        assertTrue(restored.pendingDutySelf)
+        assertEquals(1L, restored.createdAtEpochSeconds)
+        assertEquals(999_999L, restored.pendingDutyAtEpochSeconds)
     }
 
     @Test

@@ -230,12 +230,11 @@ extension ConversationStore {
         _ = try addMessage(message)
     }
 
-    public func clearConversation(id: String, title: String) throws -> Bool {
-        guard try getConversation(id: id) != nil else { return false }
-        try clearMessages(conversationId: id)
-        try updateConversationTitle(id: id, title: title)
-        return true
-    }
+    // No default clearConversation: the contract is atomic, so
+    // every conformer must implement it in one transaction/lock
+    // (SQLiteConversationStore: db.transaction;
+    // InMemoryConversationStore: single lock). A two-step default
+    // could leave title reset with messages intact on failure.
 }
 
 /// In-memory implementation with the same contract (Android ships

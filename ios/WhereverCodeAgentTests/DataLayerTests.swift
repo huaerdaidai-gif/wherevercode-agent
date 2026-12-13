@@ -121,6 +121,18 @@ final class DataLayerTests: XCTestCase {
         XCTAssertFalse(try data.conversations.clearConversation(id: "missing", title: "新对话"))
     }
 
+    func testInMemoryClearConversationIsAtomicShape() throws {
+        let store = InMemoryConversationStore()
+        let conversation = try store.createConversation(
+            brainId: nil, title: "第一条消息的标题")
+        try store.addMessage(message("m1", conversation: conversation.id, at: 1))
+        XCTAssertTrue(try store.clearConversation(
+            id: conversation.id, title: "新对话"))
+        XCTAssertEqual(try store.getConversation(id: conversation.id)?.title, "新对话")
+        XCTAssertTrue(try store.listMessages(conversationId: conversation.id).isEmpty)
+        XCTAssertFalse(try store.clearConversation(id: "missing", title: "新对话"))
+    }
+
     func testDeletedConversationRecreatesEmptyAndHistoryRestoresOthers() throws {
         let data = try makeData()
         let keep = try data.conversations.createConversation(brainId: nil, title: "保留的会话")

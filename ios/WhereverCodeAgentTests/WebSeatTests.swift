@@ -83,14 +83,18 @@ final class WebSeatTests: XCTestCase {
         var record = WebSeatRecord(
             seatId: "gemini-web-abcd", customSite: site,
             platformAgentId: "gemini-web", dataStoreId: UUID().uuidString)
-        record.pendingDutySelf = false
+        record.createdAtEpochSeconds = 1
+        record.pendingDutySelf = true
+        record.pendingDutyAtEpochSeconds = 999_999
         record.dutyError = "instance_offline"
         record.dutyErrorAtEpochSeconds = 123
         let data = try JSONEncoder().encode(record)
         let restored = try JSONDecoder().decode(WebSeatRecord.self, from: data)
         XCTAssertEqual(restored.dutyError, "instance_offline")
         XCTAssertEqual(restored.dutyErrorAtEpochSeconds, 123)
-        XCTAssertFalse(restored.pendingDutySelf)
+        XCTAssertTrue(restored.pendingDutySelf)
+        XCTAssertEqual(restored.createdAtEpochSeconds, 1)
+        XCTAssertEqual(restored.pendingDutyAtEpochSeconds, 999_999)
         XCTAssertEqual(restored.effectiveDriverId, "gemini-web")
     }
 

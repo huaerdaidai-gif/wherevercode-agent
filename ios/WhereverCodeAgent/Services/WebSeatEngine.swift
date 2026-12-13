@@ -265,6 +265,8 @@ public final class WebSeatEngine: ObservableObject {
             existing.dutyRole = custom.dutyRole
             existing.providerId = custom.providerId
             existing.pendingDutySelf = dutySelf
+            existing.pendingDutyAtEpochSeconds = dutySelf
+                ? Int64(Date().timeIntervalSince1970) : 0
             try? store.saveSeat(existing)
             reloadSeats()
             let error = await provision(existing)
@@ -280,6 +282,8 @@ public final class WebSeatEngine: ObservableObject {
             dataStoreId: UUID().uuidString)
         record.channelIds = channelIds
         record.pendingDutySelf = dutySelf
+        record.pendingDutyAtEpochSeconds = dutySelf
+            ? Int64(Date().timeIntervalSince1970) : 0
         try? store.saveSeat(record)
         reloadSeats()
         let error = await provision(record)
@@ -640,11 +644,12 @@ public final class WebSeatEngine: ObservableObject {
             // persist the outcome too.
             var updated = seat
             updated.pendingDutySelf = false
+            updated.pendingDutyAtEpochSeconds = 0
             try? store.saveSeat(updated)
             reloadSeats()
             let age = Date().timeIntervalSince1970
-                - Double(seat.createdAtEpochSeconds)
-            if seat.createdAtEpochSeconds <= 0 || age >= 600 {
+                - Double(seat.pendingDutyAtEpochSeconds)
+            if seat.pendingDutyAtEpochSeconds <= 0 || age < 0 || age >= 600 {
                 persistDutyError(
                     seat, "当值设置已过期，未自动抢当值，请手动选择当值设备。")
             } else if let appClient {
