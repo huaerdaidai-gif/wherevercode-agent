@@ -2423,6 +2423,7 @@ public struct ChatComposerBar: View {
                         }
                     }
                 }
+            } leading: {
                 Menu {
                     // I08 对齐 Android PlusMenuSheet 两组：添加到对话
                     // （相机/照片/文件+网页搜索开关）/ 切换上下文
