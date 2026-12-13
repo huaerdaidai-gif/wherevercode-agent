@@ -60,6 +60,25 @@ final class DataLayerTests: XCTestCase {
         XCTAssertEqual(try data.conversations.listMessagesForTask(taskId: "task-9").map(\.id), ["m3"])
     }
 
+    func testDmMiddleRulesHideInternalStateAndDedupeTurn() {
+        XCTAssertEqual(DmMiddleRules.statusLabel(state: "working", isPaused: false), "处理中")
+        XCTAssertEqual(DmMiddleRules.statusLabel(state: "completed", isPaused: false), "已完成")
+        XCTAssertEqual(DmMiddleRules.statusLabel(state: "working", isPaused: true), "已暂停")
+        XCTAssertFalse(DmMiddleRules.statusLabel(state: "working", isPaused: false).contains("working"))
+        XCTAssertEqual(DmMiddleRules.processLine(elapsedSeconds: 12), "已处理 12s")
+        XCTAssertEqual(DmMiddleRules.elapsedSeconds(
+            createdAt: 100, startedAt: 110, finishedAt: 122,
+            updatedAt: 122, now: 999, isFinished: true), 12)
+        XCTAssertEqual(DmMiddleRules.deliverableFileName(result: "/tmp/report.pdf"), "report.pdf")
+        XCTAssertNil(DmMiddleRules.deliverableFileName(result: "已完成，请查看"))
+        let user = message("u1", conversation: "c", role: "user", content: "做", at: 1, taskId: "t1")
+        let reply = message("a1", conversation: "c", role: "assistant", content: "好", at: 2, taskId: "t1")
+        let duplicate = message("a2", conversation: "c", role: "assistant", content: "好", at: 3, taskId: "t1")
+        XCTAssertEqual(DmMiddleRules.deduplicated([user, reply, duplicate]).map(\.id), ["u1", "a1"])
+        XCTAssertTrue(DmMiddleRules.isProcessAnchor(reply, in: [user, reply]))
+        XCTAssertFalse(DmMiddleRules.isProcessAnchor(user, in: [user, reply]))
+    }
+
     func testAddMessageToUnknownConversationThrows() throws {
         let data = try makeData()
         XCTAssertThrowsError(try data.conversations.addMessage(message("x", conversation: "nope", at: 1))) { error in
