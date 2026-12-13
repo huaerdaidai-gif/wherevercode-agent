@@ -22,14 +22,17 @@ import wherevercode.agent.brain.generic.GenericOpenAiPresets
  * - CLI 连接的身份是 cliBinary，不是 model 字段；未配二进制时整行
  *   不出现（没有 CLI 是正常态，不拿“未发现”占位）。
  * - Gemini 仅登录、不能用推理，状态行如实写明（沿用大脑列表口径）。
- * - 平台 / 云端 Agent 不是模型连接，不进本列表。
+ * - 平台 / 云端 Agent 不是模型连接，不进本列表；唯一例外是内置
+ *   种子 muse-seat（Muse 席位，D03）：它在十个种子里占一位，
+ *   旧口径不入任何分组导致总数 10、可见 9。现单列「平台席位」
+ *   组呈现，与 iOS 同口径；其余平台/云端 Agent 仍不入列。
  */
 object ModelListRows {
 
     /** 已添加模型一行（MainActivity 据此渲染，不在 Activity 里拼文案）。 */
     data class ModelListRow(
         val brainId: String,
-        /** 分组标题：模型 API / CLI 会员 / 订阅授权。 */
+        /** 分组标题：模型 API / CLI 会员 / 订阅授权 / 平台席位。 */
         val groupTitle: String,
         val title: String,
         /** 当前模型名；CLI 行为 null（身份是 cliBinary，已在状态文案里）。 */
@@ -164,24 +167,32 @@ object ModelListRows {
     fun formErrors(errors: List<String>): List<String> =
         errors.map { if (it == BRAIN_NAME_REQUIRED_ERROR) NAME_REQUIRED_ERROR else it }
 
+    /** 内置 Muse 席位种子 id（与 BrainBootstrap 的 muse-seat 同值）。 */
+    const val MUSE_SEAT_BRAIN_ID: String = "muse-seat"
+
     /**
-     * 连接 → 分组标题；平台 / 云端 Agent 不是模型，返回 null 不入列。
+     * 连接 → 分组标题；平台 / 云端 Agent 不是模型，返回 null 不入列，
+     * 唯 muse-seat 种子单列「平台席位」（D03：十个种子全可见、
+     * 总数与分组条目数一致，与 iOS 同口径）。
      * cli-membership 的 kind 是 SUBSCRIPTION（借会员额度），但呈现上
      * 它就是“CLI 会员”一组，按 brainId 先行判定，不跟订阅授权混排。
      */
     fun groupTitle(config: BrainConfig): String? = when {
         config.brainId == "cli-membership" -> "CLI 会员"
+        config.brainId == MUSE_SEAT_BRAIN_ID &&
+            config.kind == BrainKind.PLATFORM_AGENT -> "平台席位"
         config.kind == BrainKind.MODEL_API -> "模型 API"
         config.kind == BrainKind.AGENT_RUNTIME -> "CLI 会员"
         config.kind == BrainKind.SUBSCRIPTION -> "订阅授权"
         else -> null
     }
 
-    /** 分组顺序：模型 API → CLI 会员 → 订阅授权。 */
+    /** 分组顺序：模型 API → CLI 会员 → 订阅授权 → 平台席位。 */
     private fun groupRank(groupTitle: String): Int = when (groupTitle) {
         "模型 API" -> 0
         "CLI 会员" -> 1
-        else -> 2
+        "订阅授权" -> 2
+        else -> 3
     }
 
     /**
@@ -253,6 +264,21 @@ object ModelListRows {
                     detailText = null,
                     statusText = BrainLoginRows.GEMINI_LOGIN_ONLY_NOTE,
                     isCurrent = false,
+                )
+                config.brainId == MUSE_SEAT_BRAIN_ID &&
+                    config.kind == BrainKind.PLATFORM_AGENT -> ModelListRow(
+                    brainId = config.brainId,
+                    groupTitle = group,
+                    title = config.label,
+                    // 席位身份存在 model 字段（平台 Agent ID），
+                    // 不是模型名、更不是 API Key 状态。
+                    detailText = config.model.takeIf { it.isNotBlank() },
+                    statusText = if (isConfigured(config.brainId)) {
+                        "席位已配置"
+                    } else {
+                        "席位未配置"
+                    },
+                    isCurrent = config.brainId == currentBrainId,
                 )
                 DeviceCodeConfigs.isDeviceCodeBrainId(config.brainId) -> ModelListRow(
                     brainId = config.brainId,
