@@ -90,11 +90,13 @@ class ChatTurnViewTest {
         speakerIsBrain: Boolean = true,
         usage: TurnUsage? = null,
         routeLabel: String? = null,
+        reasoning: String = "",
+        elapsedSeconds: Long? = 12,
     ): ChatTurnUi = ChatTurnUi(
         id = id,
         userText = userText,
         assistantText = assistantText,
-        reasoning = "",
+        reasoning = reasoning,
         protocolRedacted = false,
         toolCalls = toolCalls,
         notes = notes,
@@ -102,6 +104,7 @@ class ChatTurnViewTest {
         error = null,
         revision = 1,
         statusNote = statusNote,
+        elapsedSeconds = elapsedSeconds,
         attachments = attachments,
         usage = usage,
         speaker = speaker,
@@ -149,12 +152,17 @@ class ChatTurnViewTest {
         assertTrue("assistant prose should be exactly one bubble", assistant.size == 1)
         assertFalse(assistant.single().text.toString().contains("read_file"))
         assertFalse(assistant.single().text.toString().contains("README.md"))
-        assertTrue(rendered.any { it.text.toString() == "read_file" })
+        // 中间区（2026-12-13）：过程收成一行「已处理 Ns」，原始工具名/
+        // 协议隔离等内部字段不外露；步骤展开体内是中文动作标签。
+        assertFalse(rendered.any { it.text.toString() == "read_file" })
         assertTrue(rendered.any { it.text.toString().contains("README.md") })
         assertTrue(rendered.any { it.text.toString().contains("读取成功") })
         assertTrue(rendered.any { it.text.toString().contains("思考过程") })
-        assertTrue(rendered.any { it.text.toString().contains("已隔离原始工具协议") })
+        assertFalse(rendered.any { it.text.toString().contains("已隔离原始工具协议") })
+        assertFalse(rendered.any { it.text.toString().contains("DSML") })
         assertFalse(assistant.single().text.toString().contains("DSML"))
+        // 结论正文直露：无气泡卡背景。
+        assertNull(assistant.single().background)
     }
 
     @Test
@@ -282,7 +290,7 @@ class ChatTurnViewTest {
     }
 
     @Test
-    fun `finished turn keeps the route label while the status line drops`() {
+    fun `finished turn hides route label and status line as internal fields`() {
         val view = ChatTurnView(themedContext())
         view.bind(
             doneTurn(
@@ -294,9 +302,9 @@ class ChatTurnViewTest {
             ),
         )
 
-        // 路线标注是持久的：轮次结束后仍在，不像 transient 状态行那样消失。
+        // 路线标注是内部字段，中间区不外露；状态行终态消失。
         val rendered = texts(view).map { it.text.toString() }
-        assertTrue(rendered.any { it == "直连 Example Agent（大脑已关闭）" })
+        assertFalse(rendered.any { it == "直连 Example Agent（大脑已关闭）" })
         assertFalse(rendered.any { it == "正在启动 Example Agent…已等待 0 秒" })
     }
 
@@ -436,16 +444,16 @@ class ChatTurnViewTest {
         )
 
         val rendered = texts(view)
-        // V5 C2-3-R1b（v6-collab.js:412）：步骤行插在回答气泡前。
-        val toolIndex = rendered.indexOfFirst { it.text.toString() == "read_file" }
+        // 过程折叠行在结论正文前，结论直露。
+        val processIndex = rendered.indexOfFirst { it.text.toString().startsWith("已处理") }
         val answerIndex = rendered.indexOfFirst { it.text.toString() == "最终答案" }
-        assertTrue(toolIndex >= 0)
+        assertTrue(processIndex >= 0)
         assertTrue(answerIndex >= 0)
-        assertTrue(toolIndex < answerIndex)
+        assertTrue(processIndex < answerIndex)
     }
 
     @Test
-    fun `tool card shows the Chinese action label with the tool name`() {
+    fun `tool step shows Chinese action label without raw tool name`() {
         val context = ContextThemeWrapper(
             RuntimeEnvironment.getApplication(),
             R.style.Theme_WhereverCode,
@@ -475,13 +483,12 @@ class ChatTurnViewTest {
         )
 
         val rendered = texts(view)
-        // V5 C2-3-R1b（agent_runners.py:61）：中文动作标签 + 工具名原样保留。
         assertTrue(rendered.any { it.text.toString() == "读取文件" })
-        assertTrue(rendered.any { it.text.toString() == "read_file" })
+        assertFalse(rendered.any { it.text.toString() == "read_file" })
     }
 
     @Test
-    fun `finished turn with two tool calls folds them under one group header`() {
+    fun `finished turn folds process into one elapsed line`() {
         val view = ChatTurnView(themedContext())
         view.bind(
             doneTurn(
@@ -493,19 +500,20 @@ class ChatTurnViewTest {
             ),
         )
 
-        // 老项目流式参照（只学思路）：终态轮次工具 ≥2 个收成一行汇总，默认折叠。
+        // 终态过程只占一行「已处理 12s」，步骤默认折叠。
         val rendered = texts(view).map { it.text.toString() }
-        assertTrue(rendered.contains("已读取 1 个文件、运行 1 条命令"))
-        assertFalse(visibleTexts(view).any { it == "read_file" })
-        assertFalse(visibleTexts(view).any { it == "Bash" })
+        assertTrue(rendered.contains("已处理 12s"))
+        assertFalse(visibleTexts(view).any { it == "读取文件" })
+        assertFalse(visibleTexts(view).any { it == "运行" })
 
-        // 点汇总头展开，逐张卡片出现；再点收起。
-        val header = described(view, "工具组")!!
+        // 点过程行展开看步骤（含分类汇总）；再点收起。
+        val header = described(view, "处理过程")!!
         header.performClick()
-        assertTrue(visibleTexts(view).any { it == "read_file" })
-        assertTrue(visibleTexts(view).any { it == "Bash" })
+        assertTrue(visibleTexts(view).any { it == "已读取 1 个文件、运行 1 条命令" })
+        assertTrue(visibleTexts(view).any { it == "读取文件" })
+        assertTrue(visibleTexts(view).any { it == "运行" })
         header.performClick()
-        assertFalse(visibleTexts(view).any { it == "read_file" })
+        assertFalse(visibleTexts(view).any { it == "读取文件" })
     }
 
     @Test
@@ -539,15 +547,15 @@ class ChatTurnViewTest {
             ),
         )
 
-        // 进行中的那组保持展开（老项目 trailing-live 规则），不收汇总头。
-        val header = described(view, "工具组")
-        assertTrue(header == null || header.visibility == View.GONE)
-        assertTrue(visibleTexts(view).any { it == "read_file" })
-        assertTrue(visibleTexts(view).any { it == "Bash" })
+        // 运行中过程行兼作状态行且默认展开，步骤可见。
+        val header = described(view, "处理过程")
+        assertTrue(header != null && header.visibility == View.VISIBLE)
+        assertTrue(visibleTexts(view).any { it == "读取文件" })
+        assertTrue(visibleTexts(view).any { it == "运行" })
     }
 
     @Test
-    fun `single tool call never folds`() {
+    fun `single tool call also folds into the process line`() {
         val view = ChatTurnView(themedContext())
         view.bind(
             doneTurn(
@@ -558,13 +566,14 @@ class ChatTurnViewTest {
             ),
         )
 
-        val header = described(view, "工具组")
-        assertTrue(header == null || header.visibility == View.GONE)
-        assertTrue(visibleTexts(view).any { it == "read_file" })
+        val header = described(view, "处理过程")
+        assertTrue(header != null && header.visibility == View.VISIBLE)
+        assertTrue(visibleTexts(view).contains("已处理 12s"))
+        assertFalse(visibleTexts(view).any { it == "读取文件" })
     }
 
     @Test
-    fun `group header counts kinds and failures`() {
+    fun `process body summary counts kinds and failures`() {
         val view = ChatTurnView(themedContext())
         view.bind(
             doneTurn(
@@ -669,5 +678,58 @@ class ChatTurnViewTest {
 
         val rendered = texts(view).map { it.text.toString() }
         assertTrue(rendered.contains("AGENT"))
+    }
+
+    @Test
+    fun `deliverable chip sits after prose and duplicate chips and notes dedupe`() {
+        val view = ChatTurnView(themedContext())
+        val chip = ChatAttachmentUi("file-1", "report.pdf", "https://example.invalid/report.pdf")
+        view.bind(
+            doneTurn(
+                id = "turn-chip-order",
+                assistantText = "结论在这里。",
+                attachments = listOf(chip, chip.copy(key = "file-2")),
+                notes = listOf("同一条备注", "同一条备注"),
+            ),
+        )
+        val rendered = texts(view).map { it.text.toString() }
+        assertEquals(1, rendered.count { it == "report.pdf" })
+        assertEquals(1, rendered.count { it == "同一条备注" })
+        assertTrue(rendered.indexOf("结论在这里。") < rendered.indexOf("report.pdf"))
+    }
+
+    @Test
+    fun `internal status words never reach the middle area`() {
+        val view = ChatTurnView(themedContext())
+        view.bind(
+            doneTurn(
+                id = "turn-internal",
+                userText = "执行",
+                assistantText = "",
+                status = TurnStatus.RUNNING,
+                statusNote = "working P0 任务执行中",
+                notes = listOf("working 状态已同步"),
+            ),
+        )
+        val rendered = visibleTexts(view)
+        assertFalse(rendered.any { it.contains("working") })
+        assertFalse(rendered.any { it.contains("P0") })
+        assertTrue(rendered.any { it.contains("处理中") })
+    }
+
+    @Test
+    fun `action row order is copy feedback read share regenerate`() {
+        val view = ChatTurnView(themedContext())
+        view.bind(doneTurn(id = "turn-action-order"))
+        val order = mutableListOf<String>()
+        fun walk(view: View) {
+            val desc = view.contentDescription?.toString()
+            if (desc in listOf("复制", "赞", "踩", "朗读", "分享", "重新生成")) order += desc!!
+            if (view is android.view.ViewGroup) {
+                for (index in 0 until view.childCount) walk(view.getChildAt(index))
+            }
+        }
+        walk(view)
+        assertEquals(listOf("复制", "赞", "踩", "朗读", "分享", "重新生成"), order)
     }
 }
