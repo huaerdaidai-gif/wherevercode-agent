@@ -1041,13 +1041,13 @@ public enum GenericSeatScripts {
         if (!ok || (ce.innerText || '').trim().length === 0) { \
         try { const dt = new DataTransfer(); dt.setData('text/plain', q); \
         ce.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); } catch (e) {} } \
-        if ((ce.innerText || '').replace(/\s+/g, ' ').trim() !== q.replace(/\s+/g, ' ').trim()) { \
+        if ((ce.innerText || '').replace(/\\s+/g, ' ').trim() !== q.replace(/\\s+/g, ' ').trim()) { \
         try { ce.dispatchEvent(new InputEvent('beforeinput', {inputType: 'insertText', data: q, bubbles: true, cancelable: true})); } catch (e) {} } \
-        if ((ce.innerText || '').replace(/\s+/g, ' ').trim() !== q.replace(/\s+/g, ' ').trim()) { \
+        if ((ce.innerText || '').replace(/\\s+/g, ' ').trim() !== q.replace(/\\s+/g, ' ').trim()) { \
         const esc = q.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); \
         ce.innerHTML = '<p>' + esc + '</p>'; \
         ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: q, bubbles: true})); } \
-        ok = (ce.innerText || '').replace(/\s+/g, ' ').trim() === q.replace(/\s+/g, ' ').trim(); } \
+        ok = (ce.innerText || '').replace(/\\s+/g, ' ').trim() === q.replace(/\\s+/g, ' ').trim(); } \
         return JSON.stringify({ok: ok, typed: q.length}); })()
         """
 
