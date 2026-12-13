@@ -791,7 +791,7 @@ class WebSeatEngine(
                 platformAgentId = seat.platformAgentId,
                 isCustom = seat.customSiteId != null,
             )
-            WebSeatSession(seat, host, resolved, store.scriptSet(seat.driverId))
+            WebSeatSession(seat, host, resolved, store.scriptSet(resolved.driverId))
         }
 
     fun seats(): List<WebSeatRecord> = store.listSeats()
@@ -966,6 +966,8 @@ class WebSeatEngine(
             existing.accountLabel = site.accountLabel
             existing.dutyRole = site.dutyRole
             existing.providerId = site.providerId
+            // driverId is val on the record; effectiveDriverId derives
+            // from providerId, so stale generic records upgrade in place.
             existing.pendingDutySelf = dutySelf
             store.saveSeat(existing)
             syncAgentRecord(existing)
@@ -982,11 +984,7 @@ class WebSeatEngine(
         val preset = site.preset
         val record = WebSeatRecord(
             seatId = "${platformAgentId}-$suffix",
-            driverId = if (preset?.providerId == "claude") {
-                "claude-web"
-            } else {
-                WebSeatDriverKind.GENERIC
-            },
+            driverId = WebSeatDriverKind.forProvider(preset?.providerId ?: "custom"),
             displayName = site.displayName,
             platformAgentId = platformAgentId,
             channelIds = channelIds,

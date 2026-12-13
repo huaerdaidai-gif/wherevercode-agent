@@ -5,6 +5,7 @@
 // page-script contract. Pure logic only; no WebView, no network.
 
 import Foundation
+import WebKit
 import XCTest
 @testable import WhereverCodeAgent
 
@@ -205,17 +206,120 @@ final class WebSeatTests: XCTestCase {
         XCTAssertTrue(js.contains("\\u") || js.contains("\\n") || js.contains("\\\""))
     }
 
-    func testGenericScriptsTargetGPTAndGeminiShapes() {
-        // GPT: #prompt-textarea composer, send-button, assistant rows.
-        XCTAssertTrue(GenericSeatScripts.probe.contains("#prompt-textarea"))
-        XCTAssertTrue(GenericSeatScripts.send.contains("send-button"))
-        XCTAssertTrue(GenericSeatScripts.extract.contains("data-message-author-role"))
-        // Gemini: Quill composer, Send message, model-response rows.
-        XCTAssertTrue(GenericSeatScripts.probe.contains("ql-editor"))
-        XCTAssertTrue(GenericSeatScripts.send.contains("Send message"))
-        XCTAssertTrue(GenericSeatScripts.extract.contains("model-response"))
-        // Insert must not depend on native keyboard focus.
-        XCTAssertTrue(GenericSeatScripts.insertTemplate.contains("beforeinput"))
+    func testProviderIdSelectsDedicatedDriverForStaleGenericRecord() {
+        XCTAssertEqual(WebSeatDriverKind.forProvider("gpt", fallbackDriverId: "generic-web"), "gpt-web")
+        XCTAssertEqual(WebSeatDriverKind.forProvider("gemini", fallbackDriverId: "generic-web"), "gemini-web")
+        let gpt = WebSeatScriptLibrary.builtinSet(driverId: "gpt-web")
+        let gemini = WebSeatScriptLibrary.builtinSet(driverId: "gemini-web")
+        XCTAssertTrue(gpt.probe.contains("#prompt-textarea"))
+        XCTAssertFalse(gpt.probe.contains("ql-editor"))
+        XCTAssertTrue(gemini.probe.contains("ql-editor"))
+        XCTAssertFalse(gemini.probe.contains("#prompt-textarea"))
+        XCTAssertFalse(gpt.insertTemplate.contains("slice(0, 20)"))
+        XCTAssertFalse(gemini.insertTemplate.contains("slice(0, 20)"))
+    }
+
+    /// Real DOM execution in WKWebView (not string assertions):
+    /// GPT-shaped page, long question, editor enables send on input.
+    @MainActor
+    func testGPTDriverInsertSendExtractInRealDOM() async throws {
+        let html = """
+        <html><body>
+        <div data-message-author-role="assistant"><div class="markdown">旧回复</div></div>
+        <div id="prompt-textarea" contenteditable="true" style="width:300px;height:60px"></div>
+        <button data-testid="send-button" disabled style="width:60px;height:30px">Send</button>
+        <script>
+        const ce=document.getElementById('prompt-textarea');
+        const btn=document.querySelector('[data-testid="send-button"]');
+        ce.addEventListener('input',()=>{btn.disabled=ce.innerText.trim().length===0;});
+        btn.addEventListener('click',()=>{window.__sent=ce.innerText;});
+        </script></body></html>
+        """
+        let web = try await loadedWebView(html)
+        let set = WebSeatScriptLibrary.builtinSet(driverId: "gpt-web")
+        let question = "这是一个超过二十个字符的完整问题，必须逐字比对不能截断"
+        let insert = try await evalJSON(web, set.insert(question: question))
+        XCTAssertEqual(insert["ok"] as? Bool, true, "\(insert)")
+        XCTAssertEqual(insert["exact"] as? Bool, true)
+        let send = try await web.evaluateJavaScript(set.send) as? String
+        XCTAssertEqual(send, "clicked")
+        let sent = try await web.evaluateJavaScript("window.__sent") as? String
+        XCTAssertEqual(sent?.trimmingCharacters(in: .whitespacesAndNewlines), question)
+        let extract = try await evalJSON(web, set.extract)
+        XCTAssertEqual((extract["candidates"] as? [String])?.last, "旧回复")
+    }
+
+    /// Gemini Quill-shaped page: ql-blank + send state are the
+    /// editor-internal signals; stale Quill text must fail insert.
+    @MainActor
+    func testGeminiDriverQuillStateInRealDOM() async throws {
+        let html = """
+        <html><body>
+        <model-response><message-content>Gemini旧回复</message-content></model-response>
+        <rich-textarea><div class="ql-editor ql-blank" contenteditable="true" style="width:300px;height:60px"><p><br></p></div></rich-textarea>
+        <button aria-label="Send message" disabled style="width:60px;height:30px">Send</button>
+        <script>
+        const ce=document.querySelector('.ql-editor');
+        const btn=document.querySelector('[aria-label="Send message"]');
+        ce.__quill={getText:()=>ce.innerText};
+        ce.addEventListener('input',()=>{
+          const empty=ce.innerText.trim().length===0;
+          ce.classList.toggle('ql-blank',empty); btn.disabled=empty;});
+        </script></body></html>
+        """
+        let web = try await loadedWebView(html)
+        let set = WebSeatScriptLibrary.builtinSet(driverId: "gemini-web")
+        let question = "Gemini完整问题超过二十个字符逐字比对"
+        let insert = try await evalJSON(web, set.insert(question: question))
+        XCTAssertEqual(insert["ok"] as? Bool, true, "\(insert)")
+        XCTAssertEqual(insert["editorOk"] as? Bool, true)
+        // Internal state diverges from DOM text -> must not claim ok.
+        _ = try await web.evaluateJavaScript(
+            "document.querySelector('.ql-editor').__quill={getText:()=>'stale'}")
+        let stale = try await evalJSON(web, set.insert(question: question))
+        XCTAssertEqual(stale["exact"] as? Bool, true)
+        XCTAssertEqual(stale["editorOk"] as? Bool, false)
+        XCTAssertEqual(stale["ok"] as? Bool, false)
+    }
+
+    /// An editor that truncates to 20 chars must fail full compare.
+    @MainActor
+    func testInsertFailsWhenEditorTruncates() async throws {
+        let html = """
+        <html><body>
+        <div id="prompt-textarea" contenteditable="true" style="width:300px;height:60px"></div>
+        <button data-testid="send-button" disabled style="width:60px;height:30px">Send</button>
+        <script>
+        const ce=document.getElementById('prompt-textarea');
+        const btn=document.querySelector('[data-testid="send-button"]');
+        ce.addEventListener('input',()=>{
+          if(ce.innerText.length>20) ce.innerText=ce.innerText.slice(0,20);
+          btn.disabled=ce.innerText.trim().length===0;});
+        </script></body></html>
+        """
+        let web = try await loadedWebView(html)
+        let set = WebSeatScriptLibrary.builtinSet(driverId: "gpt-web")
+        let insert = try await evalJSON(
+            web, set.insert(question: "一二三四五六七八九十一二三四五六七八九十一二三四五"))
+        XCTAssertEqual(insert["exact"] as? Bool, false, "\(insert)")
+        XCTAssertEqual(insert["ok"] as? Bool, false)
+    }
+
+    @MainActor
+    private func loadedWebView(_ html: String) async throws -> WKWebView {
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let delegate = LoadWaiter()
+        web.navigationDelegate = delegate
+        web.loadHTMLString(html, baseURL: nil)
+        try await delegate.wait()
+        return web
+    }
+
+    @MainActor
+    private func evalJSON(_ web: WKWebView, _ js: String) async throws -> [String: Any] {
+        let raw = try await web.evaluateJavaScript(js) as? String ?? "{}"
+        let data = Data(raw.utf8)
+        return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
     }
 
     func testExtractScriptTargetsLastRow() {
@@ -536,5 +640,20 @@ final class WebSeatScriptPackageTests: XCTestCase {
         XCTAssertTrue(store.installDriverPackage(signed))
         XCTAssertEqual(store.scriptSet(driverId: WebSeatDriverKind.generic).probe,
                        GenericSeatScripts.probe)
+    }
+}
+
+
+@MainActor
+private final class LoadWaiter: NSObject, WKNavigationDelegate {
+    private var continuation: CheckedContinuation<Void, Error>?
+    func wait() async throws {
+        try await withCheckedThrowingContinuation { continuation = $0 }
+    }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        continuation?.resume(); continuation = nil
+    }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        continuation?.resume(throwing: error); continuation = nil
     }
 }

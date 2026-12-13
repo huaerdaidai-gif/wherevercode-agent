@@ -90,7 +90,7 @@ public final class WebSeatEngine: ObservableObject {
         let created = WebSeatSession(
             seat: seat,
             resolved: store.resolvedSite(for: seat),
-            scripts: store.scriptSet(driverId: seat.driverId))
+            scripts: store.scriptSet(driverId: store.resolvedSite(for: seat)?.driverId ?? seat.effectiveDriverId))
         sessions[seat.seatId] = created
         return created
     }
