@@ -2341,6 +2341,7 @@ public struct ChatComposerBar: View {
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var showFileImporter = false
     @State private var showCamera = false
+    @State private var showProjectPicker = false
 
     private var partnerLabel: String {
         if let ag = model.selectedAgent {
@@ -2422,12 +2423,29 @@ public struct ChatComposerBar: View {
                         }
                     }
                 }
-            } leading: {
                 Menu {
-                    Button { showCamera = true } label: { Label("相机", systemImage: "camera") }
-                    Button { showPhotoPicker = true } label: { Label("照片", systemImage: "photo") }
-                    Button { showFileImporter = true } label: { Label("文件", systemImage: "doc") }
-                    Button { onSelectRoute("mcp") } label: { Label("插件", systemImage: "puzzlepiece.extension") }
+                    // I08 对齐 Android PlusMenuSheet 两组：添加到对话
+                    // （相机/照片/文件+网页搜索开关）/ 切换上下文
+                    // （项目/选 Agent/选设备）+ 工具与连接行。
+                    Section("添加到对话") {
+                        Button { showCamera = true } label: { Label("相机", systemImage: "camera") }
+                        Button { showPhotoPicker = true } label: { Label("照片", systemImage: "photo") }
+                        Button { showFileImporter = true } label: { Label("文件", systemImage: "doc") }
+                        Toggle(isOn: $model.webSearchEnabled) {
+                            Label("网页搜索", systemImage: "magnifyingglass")
+                        }
+                        .accessibilityIdentifier("home.plusMenu.webSearch")
+                    }
+                    Section("切换上下文") {
+                        Button { showProjectPicker = true } label: { Label("项目", systemImage: "folder") }
+                        Button { showModelSheet = true } label: { Label("选 Agent", systemImage: "person.crop.circle") }
+                        Button { onSelectRoute("devices") } label: { Label("选设备", systemImage: "iphone") }
+                    }
+                    Section {
+                        Button { onSelectRoute("connections") } label: { Label("工具与连接", systemImage: "wrench.and.screwdriver") }
+                        Button { onSelectRoute("mcp") } label: { Label("插件", systemImage: "puzzlepiece.extension") }
+                    }
+                } label: {
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 17, weight: .medium))
@@ -2461,6 +2479,11 @@ public struct ChatComposerBar: View {
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
+        .sheet(isPresented: $showProjectPicker) {
+            ProjectPickerSheet(model: model)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
         .sheet(isPresented: $showModelSheet) {
             ModelAndAgentSheet(
                 model: model,
