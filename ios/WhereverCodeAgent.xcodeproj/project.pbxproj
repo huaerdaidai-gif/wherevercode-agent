@@ -62,6 +62,7 @@
 			A1B2C3D4E5F6000000000021,
 			A1B2C3D4E5F6000000000031,
 			DA0000000000000000000012,
+			D4D100000000000000000003,
 			DA000000000000000000003B,
 			DA0000000000000000000043,
 			DA000000000000000000004D,
@@ -224,6 +225,7 @@
 			DA000000000000000000000F,
 			DA0000000000000000000011,
 			D4C100000000000000000002,
+			D4D100000000000000000002,
 				DA000000000000000000009B,
 			8AE3EE43D06F281BFB338F66,
 			D2F8A62EC32897E7406C54CD,
@@ -380,6 +382,7 @@
 			A1B2C3D4E5F6000000000022,
 			A1B2C3D4E5F6000000000032,
 			DA0000000000000000000013,
+			D4D100000000000000000004,
 			DA000000000000000000003C,
 			DA0000000000000000000044,
 			DA000000000000000000004E,
@@ -623,6 +626,10 @@
 		DA0000000000000000000011 = {isa = PBXBuildFile; fileRef = DA0000000000000000000010; };
 		D4C100000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalDataStore.swift; sourceTree = "<group>"; };
 		D4C100000000000000000002 = {isa = PBXBuildFile; fileRef = D4C100000000000000000001; };
+		D4D100000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DmMiddlePresentation.swift; sourceTree = "<group>"; };
+		D4D100000000000000000002 = {isa = PBXBuildFile; fileRef = D4D100000000000000000001; };
+		D4D100000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DmMiddlePresentationTests.swift; sourceTree = "<group>"; };
+		D4D100000000000000000004 = {isa = PBXBuildFile; fileRef = D4D100000000000000000003; };
 		DA000000000000000000009A = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntryRegistry.swift; sourceTree = "<group>"; };
 		DA000000000000000000009B = {isa = PBXBuildFile; fileRef = DA000000000000000000009A; };
 		DA0000000000000000000012 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataLayerTests.swift; sourceTree = "<group>"; };
@@ -639,6 +646,7 @@
 			DA000000000000000000000E,
 			DA0000000000000000000010,
 			D4C100000000000000000001,
+			D4D100000000000000000001,
 				DA000000000000000000009A,
 		); name = Data; path = Data; sourceTree = "<group>"; };
 		DA000000000000000000CACE = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelListCache.swift; sourceTree = "<group>"; };
@@ -829,4 +837,3 @@
 	};
 	rootObject = 5CD759D4193846E4910FD9BB;
 }
-
