@@ -349,12 +349,15 @@ class ChatTurnView(
 
         // 过程一行折叠：思考 + 工具步骤收进「已处理 Ns ›」；
         // 运行中这一行就是最新状态（scrub 内部状态词），不另出状态行。
-        reasoningTitle.visibility = if (turn.reasoning.isNotBlank()) VISIBLE else GONE
-        reasoningBody.visibility = if (turn.reasoning.isNotBlank()) VISIBLE else GONE
-        reasoningBody.text = turn.reasoning
+        // 展开态统一 scrub：reasoning/步骤汇总含 working/P0 等内部
+        // 字段时只清呈现层，模型字段原样保留；清完为空就不出块。
+        val reasoningText = scrubInternalFields(turn.reasoning)
+        reasoningTitle.visibility = if (reasoningText.isNotBlank()) VISIBLE else GONE
+        reasoningBody.visibility = if (reasoningText.isNotBlank()) VISIBLE else GONE
+        reasoningBody.text = reasoningText
         toolSummaryText.visibility = if (turn.toolCalls.isNotEmpty()) VISIBLE else GONE
         toolSummaryText.text =
-            if (turn.toolCalls.isNotEmpty()) toolCallGroupSummary(turn.toolCalls) else ""
+            if (turn.toolCalls.isNotEmpty()) scrubInternalFields(toolCallGroupSummary(turn.toolCalls)) else ""
         syncToolCards(turn)
         applyProcessVisibility(turn)
 
@@ -413,7 +416,7 @@ class ChatTurnView(
     }
 
     private fun hasProcess(turn: ChatTurnUi): Boolean =
-        turn.reasoning.isNotBlank() || turn.toolCalls.isNotEmpty()
+        scrubInternalFields(turn.reasoning).isNotBlank() || turn.toolCalls.isNotEmpty()
 
     /**
      * 过程折叠行文案与可见性：有过程（思考/工具）或运行中才出现，
@@ -890,13 +893,15 @@ private class ArtifactCardView(context: Context) : LinearLayout(context) {
 
 /**
  * 内部状态词 scrub（2026-12-13）：working/P0 等内部字段永不外露到
- * 中间区状态/备注文案；working 换成人话「处理中」，P0 直接去掉。
- * 只处理状态/备注这类平台文案，不改正文结论。
+ * 中间区任何呈现文案——状态/备注，以及展开态的 reasoning、步骤
+ * 标签/汇总、工具参数与工具结果/摘要统一走这里；working 换成人话
+ * 「处理中」，P0 直接去掉。只清呈现层，模型字段保留，不改正文结论。
+ * 连续空格只在行内折叠，保留参数 JSON 的换行与缩进。
  */
 internal fun scrubInternalFields(text: String): String = text
     .replace(Regex("(?i)(?<![A-Za-z])working(?![A-Za-z])"), "处理中")
     .replace(Regex("(?<![A-Za-z0-9])P0(?![0-9A-Za-z])"), "")
-    .replace(Regex("[ \t]{2,}"), " ")
+    .replace(Regex("(?<=\S)[ \t]{2,}"), " ")
     .trim()
 
 /**
@@ -1078,25 +1083,31 @@ private class ToolCallCardView(context: Context) : LinearLayout(context) {
     fun bind(call: ChatToolCallUi) {
         val label = ToolActionLabels.labelFor(call.name)
         // 未映射的原始工具名不外露，回落通用步骤名。
-        actionLabel.text = if (label == call.name) "执行步骤" else label
+        actionLabel.text = scrubInternalFields(if (label == call.name) "执行步骤" else label)
         statusDot.setTextColor(UiKit.color(context, toolColor(call.status)))
-        statusText.text = toolLabel(call.status)
+        statusText.text = scrubInternalFields(toolLabel(call.status))
         statusText.setTextColor(UiKit.color(context, toolColor(call.status)))
-        if (call.args.isBlank() || call.args == "{}") {
+        // 展开态参数/结果统一 scrub：含 working/P0 时只清呈现层，
+        // 模型字段保留；清完为空（或空对象）就不出块。
+        val presentedArgs = scrubInternalFields(call.args)
+        if (presentedArgs.isBlank() || presentedArgs == "{}") {
             argsLabel.visibility = GONE
             argsText.visibility = GONE
+            argsText.text = ""
         } else {
             argsLabel.visibility = VISIBLE
             argsText.visibility = VISIBLE
-            argsText.text = call.args
+            argsText.text = presentedArgs
         }
-        if (call.resultSummary.isNullOrBlank()) {
+        val presentedResult = call.resultSummary?.let { scrubInternalFields(it) }
+        if (presentedResult.isNullOrBlank()) {
             resultLabel.visibility = GONE
             resultText.visibility = GONE
+            resultText.text = ""
         } else {
             resultLabel.visibility = VISIBLE
             resultText.visibility = VISIBLE
-            resultText.text = call.resultSummary
+            resultText.text = presentedResult
             resultText.setTextColor(
                 UiKit.color(
                     context,
