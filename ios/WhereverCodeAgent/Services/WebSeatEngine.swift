@@ -77,8 +77,7 @@ public final class WebSeatEngine: ObservableObject {
         // The server canonicalises the owner to "app" (app/local-app
         // are one machine owner); a registry-derived id such as
         // "local-app" must not make DM discovery/gate miss owner DMs.
-        self.ownerAgentId = (ownerAgentId == "local-app" || ownerAgentId.isEmpty)
-            ? "app" : ownerAgentId
+        self.ownerAgentId = OwnerIdentity.normalize(ownerAgentId)
         self.appClient = appClient
         self.agentRegistry = agentRegistry
     }
@@ -554,9 +553,9 @@ public final class WebSeatEngine: ObservableObject {
         runtime.dmChannels = Set(channels.filter {
             $0.kind == "dm"
                 && $0.participantIds.contains(seat.platformAgentId)
-                && ($0.participantIds.contains(ownerAgentId)
-                    || $0.participantIds.contains("app")
-                    || $0.participantIds.contains("local-app"))
+                && $0.participantIds.contains {
+                    OwnerIdentity.isOwner(senderId: $0, ownerAgentId: ownerAgentId)
+                }
         }.map { $0.id })
         runtime.channelMemberIds.removeAll(keepingCapacity: true)
         for channel in channels {
@@ -594,9 +593,10 @@ public final class WebSeatEngine: ObservableObject {
         // Owner DMs get a wide window: a message sent while the App
         // was closed/backgrounded must still be answered on return,
         // never silently skipped by the 120s channel cursor.
-        let window = runtime.dmChannels.contains(channelId) ? 1800.0 : 120.0
-        let cutoff = Date().timeIntervalSince1970 - window
-        runtime.cursors[channelId] = page.last { $0.createdAtSeconds <= cutoff }?.id
+        runtime.cursors[channelId] = WebSeatCursorPolicy.initialCursor(
+            messages: page.map { (id: $0.id, createdAtSeconds: $0.createdAtSeconds) },
+            nowSeconds: Date().timeIntervalSince1970,
+            isDM: runtime.dmChannels.contains(channelId))
     }
 
     private func runSeat(_ seat: WebSeatRecord, runtime: SeatRuntime) async {
@@ -695,7 +695,7 @@ public final class WebSeatEngine: ObservableObject {
                 NSLog("WebSeatEngine: ignored doorbell channel=%@ message=%@ reason=%@",
                       channelId, message.id, reason)
             })
-        if let root, message.agentId == ownerAgentId {
+        if let root, OwnerIdentity.isOwner(senderId: message.agentId, ownerAgentId: ownerAgentId) {
             runtime.msgRoot[message.id] = root
         }
         guard hit else { return true }
@@ -747,7 +747,7 @@ public final class WebSeatEngine: ObservableObject {
             if health == .soft {
                 let rounds = (runtime.softRounds[message.id] ?? 0) + 1
                 runtime.softRounds[message.id] = rounds
-                if rounds < 4 { return false }
+                if SoftRetryPolicy.decide(roundsSoFar: rounds) == .retry { return false }
             }
             _ = try? await transport.claimMessage(
                 channelID: channelId, messageID: message.id,
@@ -880,7 +880,7 @@ public final class WebSeatEngine: ObservableObject {
             let key = "dm-health:\(message.id)"
             let rounds = (runtime.softRounds[key] ?? 0) + 1
             runtime.softRounds[key] = rounds
-            if rounds < 4 { return false }
+            if SoftRetryPolicy.decide(roundsSoFar: rounds) == .retry { return false }
             runtime.softRounds.removeValue(forKey: key)
         }
         if health != .ok {

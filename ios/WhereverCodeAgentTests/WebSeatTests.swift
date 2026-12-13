@@ -52,6 +52,28 @@ final class WebSeatTests: XCTestCase {
             mentions: nil, channelMemberIds: Set(["app", "gemini-web"])))
     }
 
+    func testOwnerIdentityNormalizationAndCursorAndSoftPolicy() {
+        XCTAssertEqual(OwnerIdentity.normalize("local-app"), "app")
+        XCTAssertEqual(OwnerIdentity.normalize(""), "app")
+        XCTAssertTrue(OwnerIdentity.isOwner(senderId: "app", ownerAgentId: "local-app"))
+        XCTAssertTrue(OwnerIdentity.isOwner(senderId: "local-app", ownerAgentId: "app"))
+        XCTAssertFalse(OwnerIdentity.isOwner(senderId: "gemini-web", ownerAgentId: "app"))
+        let now = 10000.0
+        let msgs: [(id: String, createdAtSeconds: Double)] = [
+            ("old", now - 1801), ("edge", now - 1800),
+            ("dm-fresh", now - 600), ("chan-fresh", now - 60),
+        ]
+        XCTAssertEqual(
+            WebSeatCursorPolicy.initialCursor(messages: msgs, nowSeconds: now, isDM: true),
+            "edge")
+        XCTAssertEqual(
+            WebSeatCursorPolicy.initialCursor(messages: msgs, nowSeconds: now, isDM: false),
+            "dm-fresh")
+        XCTAssertEqual(SoftRetryPolicy.decide(roundsSoFar: 1), .retry)
+        XCTAssertEqual(SoftRetryPolicy.decide(roundsSoFar: 3), .retry)
+        XCTAssertEqual(SoftRetryPolicy.decide(roundsSoFar: 4), .terminalNotice)
+    }
+
     func testOwnerMentionTriggers() {
         XCTAssertTrue(gate(sender: "app", text: "@Claude（网页版）在吗"))
         XCTAssertTrue(gate(sender: "app", text: "@所有人 都看看"))

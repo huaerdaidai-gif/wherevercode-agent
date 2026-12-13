@@ -686,6 +686,41 @@ public final class WebSeatStore {
     }
 }
 
+
+/// Owner identity: server canonicalises machine owner to "app";
+/// registry-derived "local-app"/blank are the same owner.
+public enum OwnerIdentity {
+    public static func normalize(_ id: String) -> String {
+        let t = id.trimmingCharacters(in: .whitespaces)
+        return (t.isEmpty || t == "local-app") ? "app" : t
+    }
+    public static func isOwner(senderId: String, ownerAgentId: String) -> Bool {
+        normalize(senderId) == normalize(ownerAgentId)
+    }
+}
+
+/// Initial cursor: owner DMs replay up to 1800s, channels 120s.
+public enum WebSeatCursorPolicy {
+    public static func windowSeconds(isDM: Bool) -> Double { isDM ? 1800 : 120 }
+    public static func initialCursor(
+        messages: [(id: String, createdAtSeconds: Double)],
+        nowSeconds: Double, isDM: Bool
+    ) -> String? {
+        let cutoff = nowSeconds - windowSeconds(isDM: isDM)
+        return messages.last { $0.createdAtSeconds <= cutoff }?.id
+    }
+}
+
+/// SOFT health is transient: retry without consuming; bounded
+/// rounds then explicit notice / probe-only claim. Never silent.
+public enum SoftRetryPolicy {
+    public static let maxRounds = 4
+    public enum Decision: Equatable { case retry, terminalNotice }
+    public static func decide(roundsSoFar: Int) -> Decision {
+        roundsSoFar < maxRounds ? .retry : .terminalNotice
+    }
+}
+
 // MARK: - Trigger gate (pure; unit-tested)
 
 public enum WebSeatGate {
@@ -722,8 +757,8 @@ public enum WebSeatGate {
         // but the server also sends [] on owner DMs where the peer is the
         // implicit recipient: owner DM is the one exception, it goes
         // direct. Non-empty array is authoritative over body text.
-        let fromOwner = senderId == ownerAgentId
-            || senderId == "app" || senderId == "local-app"
+        let fromOwner = OwnerIdentity.isOwner(
+            senderId: senderId, ownerAgentId: ownerAgentId)
         if let mentions, mentions.isEmpty {
             return mentionsAll || (isDM && fromOwner)
         }

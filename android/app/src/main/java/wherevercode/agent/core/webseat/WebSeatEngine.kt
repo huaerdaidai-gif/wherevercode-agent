@@ -700,11 +700,13 @@ class WebSeatEngine(
     private val endpointProvider: () -> String,
     /** 机主自己的平台传输（签发席位令牌用）；平台未配置时为 null。 */
     private val appTransportProvider: () -> PlatformChannelMcpTransport?,
-    /** 机主在平台上的 Agent 编号（App 本体固定为 app）。 */
-    private val ownerAgentId: String = "app",
+    /** 机主在平台上的 Agent 编号（规范化见 OwnerIdentity）。 */
+    ownerAgentId: String = "app",
     /** Agent 登记表（席位镜像成可选对话方用）；未注入时不镜像。 */
     private val agentStore: wherevercode.agent.core.agent.AgentStore? = null,
 ) {
+    private val ownerAgentId: String = OwnerIdentity.normalize(ownerAgentId)
+
     @Volatile
     var running: Boolean = false
         private set
@@ -1283,9 +1285,9 @@ class WebSeatEngine(
             .filter {
                 it.kind == "dm" &&
                     it.participantIds.contains(seat.platformAgentId) &&
-                    (it.participantIds.contains(ownerAgentId) ||
-                        it.participantIds.contains("app") ||
-                        it.participantIds.contains("local-app"))
+                    it.participantIds.any {
+                        OwnerIdentity.isOwner(it, ownerAgentId)
+                    }
             }
             .map { it.id }
             .toSet()
@@ -1339,9 +1341,11 @@ class WebSeatEngine(
         } catch (e: Exception) {
             emptyList()
         }
-        val window = if (runtime.dmChannels.contains(channelId)) 1800.0 else 120.0
-        val cutoff = System.currentTimeMillis() / 1000.0 - window
-        runtime.cursors[channelId] = page.lastOrNull { it.createdAtSeconds <= cutoff }?.id
+        runtime.cursors[channelId] = WebSeatCursorPolicy.initialCursor(
+            page.map { it.id to it.createdAtSeconds },
+            System.currentTimeMillis() / 1000.0,
+            runtime.dmChannels.contains(channelId),
+        )
     }
 
     private suspend fun runSeat(seat: WebSeatRecord, runtime: SeatRuntime) {
@@ -1443,7 +1447,8 @@ class WebSeatEngine(
             val key = "dm-health:${message.id}"
             val rounds = (runtime.softRounds[key] ?: 0) + 1
             runtime.softRounds[key] = rounds
-            if (rounds < 4) return false
+            if (SoftRetryPolicy.decide(rounds) ==
+                SoftRetryPolicy.Decision.RETRY) return false
             runtime.softRounds.remove(key)
         }
         if (health != WebSeatSession.Health.OK) {
@@ -1563,7 +1568,7 @@ class WebSeatEngine(
                 Log.w("WebSeatEngine", "ignored doorbell channel=$channelId message=${message.id} reason=$reason")
             },
         )
-        if (root != null && message.agentId == ownerAgentId) {
+        if (root != null && OwnerIdentity.isOwner(message.agentId, ownerAgentId)) {
             runtime.msgRoot[message.id] = root
         }
         if (!hit) return true
@@ -1617,7 +1622,8 @@ class WebSeatEngine(
             if (health == WebSeatSession.Health.SOFT) {
                 val rounds = (runtime.softRounds[message.id] ?: 0) + 1
                 runtime.softRounds[message.id] = rounds
-                if (rounds < 4) return false
+                if (SoftRetryPolicy.decide(rounds) ==
+                    SoftRetryPolicy.Decision.RETRY) return false
             }
             try {
                 transport.claimMessage(channelId, message.id, instance, probeOnly = true)
