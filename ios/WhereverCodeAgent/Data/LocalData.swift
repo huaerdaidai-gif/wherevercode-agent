@@ -42,6 +42,12 @@ public final class LocalChatModel: ObservableObject {
     @Published public var error: String? = nil
     @Published public var streaming: String = ""
     @Published public var isSending: Bool = false
+    /// Conversation the in-flight turn belongs to. Navigation
+    /// (new/open/delete-other) stays unlocked while it replies;
+    /// streaming/error UI only shows in that conversation.
+    @Published public var sendingConversationID: String? = nil
+    @Published public var errorConversationID: String? = nil
+    private var suppressCancelError = false
     @Published public var showHistory: Bool = false
     /// Project source / working path bound to this conversation
     /// (independent of the brain/model selection).
@@ -57,10 +63,46 @@ public final class LocalChatModel: ObservableObject {
         DefaultConversationRules.isDefaultConversation(id: conversation.id, defaultId: defaultConversationID)
     }
     public func clearConversationRecords(_ conversation: Conversation) {
-        guard !isSending else { error = "正在回复中，无法清空记录"; return }
+        if isSending && sendingConversationID == conversation.id {
+            cancelTurnForNavigation()
+        }
         try? data.conversations.clearMessages(conversationId: conversation.id)
-        if conversationID == conversation.id { messages = []; streaming = "" }
+        if conversationID == conversation.id { messages = [] }
         reload()
+    }
+
+    /// Cancel the in-flight turn because its conversation is being
+    /// deleted/cleared. The turn task unwinds on its own; no
+    /// "回复已停止" error is shown for a deliberate navigation.
+    private func cancelTurnForNavigation() {
+        suppressCancelError = true
+        currentTurn?.cancel()
+        sendingConversationID = nil
+        streaming = ""
+    }
+
+    private func setTurnError(_ message: String?) {
+        error = message
+        errorConversationID = sendingConversationID ?? conversationID
+    }
+
+    private func noteTurnCancelled() {
+        if suppressCancelError {
+            suppressCancelError = false
+        } else {
+            setTurnError("回复已停止")
+        }
+    }
+
+    /// Finish a local turn task through the legal state path
+    /// working -> review -> completed. Direct working->completed
+    /// is illegal and was silently swallowed, leaving "处理中".
+    private func finishTask(_ taskId: String, note: String) {
+        let state = (try? data.tasks.getTask(taskId: taskId))??.state
+        if state == "working" {
+            _ = try? data.tasks.transition(taskId: taskId, to: "review", note: note)
+        }
+        _ = try? data.tasks.transition(taskId: taskId, to: "completed", note: note)
     }
     public unowned let appState: AppState
     public let eventLog: InMemoryEventLog
@@ -323,10 +365,8 @@ public final class LocalChatModel: ObservableObject {
     }
 
     public func newConversation() {
-        guard !isSending else {
-            error = "请等待当前回复完成后新建对话"
-            return
-        }
+        // Replying in another conversation never locks creating a
+        // new one; that turn keeps running in the background.
         persistDraft()
         conversationID = nil
         data.chatPrefs.currentSessionId = nil
@@ -346,18 +386,17 @@ public final class LocalChatModel: ObservableObject {
             selectedAgent = nil
         }
         messages = []
-        streaming = ""
-        error = nil
     }
 
     public func open(_ conversation: Conversation) {
-        guard !isSending else { return }
         persistDraft()
         conversationID = conversation.id
         data.chatPrefs.currentSessionId = conversation.id
         selectedBrain = conversation.brainId ?? appState.brainConfigStore.currentBrainId() ?? ""
-        error = nil
-        streaming = ""
+        if errorConversationID == conversation.id {
+            error = nil
+            errorConversationID = nil
+        }
         restoreSessionConfig()
         showHistory = false
         reload()
@@ -388,9 +427,8 @@ public final class LocalChatModel: ObservableObject {
     public func deleteConversation(_ conversation: Conversation) {
         // 270 默认会话不删除：任何删除入口误触都转为清空记录。
         if isDefaultConversation(conversation) { clearConversationRecords(conversation); return }
-        guard !isSending else {
-            error = "正在回复中，无法删除会话"
-            return
+        if isSending && sendingConversationID == conversation.id {
+            cancelTurnForNavigation()
         }
         let id = conversation.id
         _ = try? data.conversations.deleteConversation(id: id)
@@ -400,7 +438,6 @@ public final class LocalChatModel: ObservableObject {
             conversationID = nil
             data.chatPrefs.currentSessionId = nil
             messages = []
-            streaming = ""
             draft = ""
             selectedBrain = defaultBrainId
             if let defAid = defaultAgentId, !defAid.isEmpty {
@@ -420,7 +457,13 @@ public final class LocalChatModel: ObservableObject {
     }
 
     public func startSending() {
-        guard currentTurn == nil, !isSending else { return }
+        guard currentTurn == nil, !isSending else {
+            if isSending {
+                error = "上一条还在回复中，稍等片刻再发。"
+                errorConversationID = conversationID
+            }
+            return
+        }
         currentTurn = Task {
             await send()
             currentTurn = nil
@@ -443,6 +486,8 @@ public final class LocalChatModel: ObservableObject {
         currentTurn?.cancel()
         currentTurn = nil
         isSending = false
+        sendingConversationID = nil
+        streaming = ""
         if let cid = conversationID {
             eventLog.append(conversationId: cid, kind: "STOPPED", detail: "已停止：剩余工具调用不再执行。")
         }
@@ -539,10 +584,12 @@ public final class LocalChatModel: ObservableObject {
             // 单选模式：当前明确选定了 Agent，由目标 Agent 独立且完整回复，绝不触发大脑二次回复
             isSending = true
             error = nil
+            errorConversationID = nil
             streaming = ""
             var activeTaskId: String? = nil
             defer {
                 isSending = false
+                sendingConversationID = nil
                 streaming = ""
                 reload()
             }
@@ -558,6 +605,7 @@ public final class LocalChatModel: ObservableObject {
                     persistSessionConfig()
                 }
                 guard let id = conversationID else { return }
+                sendingConversationID = id
                 draft = ""
                 persistDraft()
                 let outgoing = text + attachmentContext()
@@ -585,7 +633,7 @@ public final class LocalChatModel: ObservableObject {
                     guard let seatAgentId = agent.platformAgentId,
                           let transport = appState.makeChannelTransport() else {
                         let errMsg = "平台未连接：先在设置里连好平台，网页席位才能对话。"
-                        self.error = errMsg
+                        setTurnError(errMsg)
                         if let tid = activeTaskId {
                             _ = try? data.tasks.transition(taskId: tid, to: "failed", note: errMsg)
                         }
@@ -608,14 +656,19 @@ public final class LocalChatModel: ObservableObject {
                         // retry once with the same effect key, the
                         // server dedupes instead of double-posting.
                         let effectKey = "webseat-chat-\(UUID().uuidString)"
+                        // This App conversation maps to its own
+                        // provider thread via thread_key.
+                        let threadKey = "app-conversation:\(id)"
                         let postedId: String
                         do {
                             postedId = try await transport.postMessageEx(
-                                channelID: dmChannelId, text: outgoing, effectKey: effectKey)
+                                channelID: dmChannelId, text: outgoing,
+                                effectKey: effectKey, threadKey: threadKey)
                         } catch {
                             try await Task.sleep(nanoseconds: 2_000_000_000)
                             postedId = try await transport.postMessageEx(
-                                channelID: dmChannelId, text: outgoing, effectKey: effectKey)
+                                channelID: dmChannelId, text: outgoing,
+                                effectKey: effectKey, threadKey: threadKey)
                         }
                         self.streaming = "\(agent.displayName) 正在回复…"
                         var replyText: String? = nil
@@ -628,7 +681,11 @@ public final class LocalChatModel: ObservableObject {
                             // landed, keep polling until the deadline
                             // (Android WebSeatChatBridge parity).
                             let incoming = (try? await transport.pollMessages(channelID: dmChannelId, afterID: postedId, limit: 20)) ?? []
-                            if let reply = incoming.first(where: { $0.agentId == seatAgentId && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                            if let reply = incoming.first(where: {
+                                $0.agentId == seatAgentId
+                                    && ($0.threadKey == threadKey || $0.replyTo == postedId)
+                                    && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            }) {
                                 replyText = reply.text
                             }
                         }
@@ -639,13 +696,13 @@ public final class LocalChatModel: ObservableObject {
                             source: agent.displayName, taskId: activeTaskId)
                         try? data.conversations.appendMessage(assistantMsg)
                         if let tid = activeTaskId {
-                            _ = try? data.tasks.transition(taskId: tid, to: "completed", note: timedOut ? "消息已送达席位私聊，等待回复" : "网页席位已在私聊回复")
+                            finishTask(tid, note: timedOut ? "消息已送达席位私聊，等待回复" : "网页席位已在私聊回复")
                         }
                     } catch is CancellationError {
                         throw CancellationError()
                     } catch {
                         let errorText = SecretRedactor.redact(error.localizedDescription)
-                        self.error = errorText
+                        setTurnError(errorText)
                         if let tid = activeTaskId {
                             _ = try? data.tasks.transition(taskId: tid, to: "failed", note: errorText)
                         }
@@ -659,7 +716,7 @@ public final class LocalChatModel: ObservableObject {
 
                 guard agent.kind == .device else {
                     let errMsg = "当前选中的 Agent 类型「\(agent.kind.rawValue)」在 iOS 端尚未开放直接对话。"
-                    self.error = errMsg
+                    setTurnError(errMsg)
                     if let tid = activeTaskId {
                         _ = try? data.tasks.transition(taskId: tid, to: "failed", note: errMsg)
                     }
@@ -680,7 +737,7 @@ public final class LocalChatModel: ObservableObject {
                     if let tid = activeTaskId {
                         _ = try? data.tasks.transition(taskId: tid, to: "failed", note: errMsg)
                     }
-                    self.error = errMsg
+                    setTurnError(errMsg)
                     let assistantMsg = ConversationMessage(
                         conversationId: id,
                         role: "assistant",
@@ -756,22 +813,22 @@ public final class LocalChatModel: ObservableObject {
                 try? data.conversations.appendMessage(assistantMsg)
 
                 if let tid = activeTaskId {
-                    _ = try? data.tasks.transition(taskId: tid, to: "completed", note: "Agent 执行完毕")
+                    finishTask(tid, note: "Agent 执行完毕")
                 }
             } catch is CancellationError {
-                self.error = "回复已停止"
+                noteTurnCancelled()
                 if let tid = activeTaskId {
                     _ = try? data.tasks.transition(taskId: tid, to: "cancelled", note: "任务已取消")
                 }
                 reload()
             } catch {
                 let errorText = SecretRedactor.redact(error.localizedDescription)
-                self.error = errorText
+                setTurnError(errorText)
                 if let tid = activeTaskId {
                     _ = try? data.tasks.transition(taskId: tid, to: "failed", note: errorText)
                 }
                 let failMsg = ConversationMessage(
-                    conversationId: conversationID ?? "conv",
+                    conversationId: sendingConversationID ?? conversationID ?? "conv",
                     role: "assistant",
                     content: "任务执行失败：\(errorText)",
                     source: agent.displayName,
@@ -779,7 +836,7 @@ public final class LocalChatModel: ObservableObject {
                 )
                 try? data.conversations.appendMessage(failMsg)
                 reload()
-                if messages.last?.content != text { draft = text }
+                if sendingConversationID == conversationID, messages.last?.content != text { draft = text }
             }
             return
         }
@@ -793,10 +850,12 @@ public final class LocalChatModel: ObservableObject {
         selectedBrain = resolvedBrain
         isSending = true
         error = nil
+        errorConversationID = nil
         streaming = ""
         var activeTaskId: String? = nil
         defer {
             isSending = false
+            sendingConversationID = nil
             streaming = ""
             reload()
         }
@@ -812,6 +871,7 @@ public final class LocalChatModel: ObservableObject {
                 persistSessionConfig()
             }
             guard let id = conversationID else { return }
+            sendingConversationID = id
             draft = ""
             persistDraft()
             let outgoing = text + attachmentContext()
@@ -893,27 +953,27 @@ public final class LocalChatModel: ObservableObject {
                 try Task.checkCancellation()
                 switch event {
                 case .textDelta(let delta): streaming += delta
-                case .error(let info): error = info.message
+                case .error(let info): setTurnError(info.message)
                 default: break
                 }
             }
 
             if let tid = activeTaskId {
-                _ = try? data.tasks.transition(taskId: tid, to: "completed", note: "Agent 任务轮次完成")
+                finishTask(tid, note: "Agent 任务轮次完成")
             }
         } catch is CancellationError {
-            self.error = "回复已停止"
+            noteTurnCancelled()
             if let tid = activeTaskId {
                 _ = try? data.tasks.transition(taskId: tid, to: "cancelled", note: "任务已取消")
             }
             reload()
         } catch {
             let errorText = SecretRedactor.redact(error.localizedDescription)
-            self.error = errorText
+            setTurnError(errorText)
             if let tid = activeTaskId {
                 _ = try? data.tasks.transition(taskId: tid, to: "failed", note: errorText)
                 let failMsg = ConversationMessage(
-                    conversationId: conversationID ?? "conv",
+                    conversationId: sendingConversationID ?? conversationID ?? "conv",
                     role: "assistant",
                     content: "任务执行失败：\(errorText)",
                     source: "系统",
@@ -922,7 +982,7 @@ public final class LocalChatModel: ObservableObject {
                 try? data.conversations.appendMessage(failMsg)
             }
             reload()
-            if messages.last?.content != text { draft = text }
+            if sendingConversationID == conversationID, messages.last?.content != text { draft = text }
         }
     }
 
@@ -1229,7 +1289,7 @@ public struct LocalChatHomeView: View {
                 scrollTargetID: model.visibleMessages.last?.id,
                 onTapContent: { inputFocused = false }
             ) {
-                        if model.visibleMessages.isEmpty && !model.isSending && !greetingDismissed {
+                        if model.visibleMessages.isEmpty && !(model.isSending && model.sendingConversationID == model.conversationID) && !greetingDismissed {
                             Spacer(minLength: 88)
                             VStack(spacing: 14) {
                                 Text("∞")
@@ -1305,7 +1365,7 @@ public struct LocalChatHomeView: View {
                         }
 
             } trailing: {
-                if model.isSending {
+                if model.isSending && model.sendingConversationID == model.conversationID {
                     HStack(spacing: 8) {
                         ProgressView()
                         Text(model.streaming.isEmpty ? "正在等待模型回复…" : model.streaming)
@@ -1315,7 +1375,8 @@ public struct LocalChatHomeView: View {
                     .padding(.vertical, 8)
                 }
 
-                if let err = model.error {
+                if let err = model.error,
+                   model.errorConversationID == nil || model.errorConversationID == model.conversationID {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
@@ -1433,12 +1494,6 @@ public struct LocalChatHomeView: View {
                     Button("完成") { model.showHistory = false }
                 }
                 .onDisappear { query = "" }
-            }
-        }
-        .toolbar {
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button("完成") { inputFocused = false }
             }
         }
     }
@@ -2411,10 +2466,15 @@ public struct ChatComposerBar: View {
                 placeholder: "向 Agent 提问或分派任务",
                 layout: .stacked,
                 sendButtonStyle: .blackCircle,
-                isSending: model.isSending,
+                isSending: model.isSending && model.sendingConversationID == model.conversationID,
                 focused: focused,
                 onTextChange: { model.persistDraft() },
-                onSend: { model.startSending() },
+                onSend: {
+                    // Resign focus explicitly so SwiftUI does not
+                    // restore the keyboard on reply-state rebuilds.
+                    focused.wrappedValue = false
+                    model.startSending()
+                },
                 onStop: { model.stopSending() },
                 onEmptyAction: { onSelectRoute("voice") },
                 emptyActionIcon: "waveform",

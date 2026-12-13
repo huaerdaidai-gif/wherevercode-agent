@@ -92,6 +92,7 @@ class LocalChannelService(
         val attachmentRef: String?,
         val forwardOf: String?,
         val mentions: List<String>? = null,
+        val threadKey: String? = null,
         var pinned: Boolean = false,
         var recalled: Boolean = false,
     )
@@ -663,6 +664,7 @@ class LocalChannelService(
             if (message.mentions != null) put("mentions", JSONArray(message.mentions))
             if (!message.attachmentRef.isNullOrBlank()) put("attachment_ref", message.attachmentRef)
             if (!message.forwardOf.isNullOrBlank()) put("forward_of", message.forwardOf)
+            if (!message.threadKey.isNullOrBlank()) put("thread_key", message.threadKey)
             if (message.recalled) put("recalled", true)
             if (message.pinned) put("pinned", true)
         }
@@ -690,6 +692,9 @@ class LocalChannelService(
             if (it.length > 120) throw LocalServiceException("reply_to 格式无效")
         }
         val forwardOf = args.optString("forward_of", "").trim().ifBlank { null }
+        val threadKey = args.optString("thread_key", "").trim().ifBlank { null }?.also {
+            if (it.length > 200) throw LocalServiceException("thread_key 格式无效")
+        }
         val mentions: List<String>? = if (args.has("mentions") && !args.isNull("mentions")) {
             val raw = args.opt("mentions")
             if (raw !is JSONArray || raw.length() > 32) {
@@ -745,6 +750,7 @@ class LocalChannelService(
             attachmentRef = attachmentRef,
             forwardOf = forwardOf,
             mentions = mentions,
+            threadKey = threadKey,
         )
         messages.getOrPut(channel.id) { mutableListOf() } += message
         if (effectKey.isNotBlank()) {
@@ -1303,6 +1309,7 @@ class LocalChannelService(
                         if (message.mentions != null) put("mentions", JSONArray(message.mentions))
                         if (message.attachmentRef != null) put("attachment_ref", message.attachmentRef)
                         if (message.forwardOf != null) put("forward_of", message.forwardOf)
+                        if (message.threadKey != null) put("thread_key", message.threadKey)
                         put("pinned", message.pinned)
                         put("recalled", message.recalled)
                     })
@@ -1441,6 +1448,7 @@ class LocalChannelService(
                 attachmentRef = row.optString("attachment_ref", "").ifBlank { null },
                 forwardOf = row.optString("forward_of", "").ifBlank { null },
                 mentions = restoredMentions,
+                threadKey = row.optString("thread_key", "").ifBlank { null },
                 pinned = row.optBoolean("pinned", false),
                 recalled = row.optBoolean("recalled", false),
             )

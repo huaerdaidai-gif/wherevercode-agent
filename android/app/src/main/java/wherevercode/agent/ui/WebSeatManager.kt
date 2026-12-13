@@ -393,7 +393,7 @@ class WebSeatManager(
 
     private fun fetchChannelIds(): List<String> = try {
         appTransportProvider()?.listChannels()
-            ?.filter { !it.archived }
+            ?.filter { !it.archived && it.kind != "dm" }
             ?.map { it.id }
             ?: emptyList()
     } catch (e: Exception) {
@@ -772,11 +772,19 @@ class WebSeatManager(
 
     private fun pickChannels(seat: WebSeatRecord) {
         Thread {
-            val channels = try {
-                appTransportProvider()?.listChannels()?.filter { !it.archived } ?: emptyList()
+            val all = try {
+                appTransportProvider()?.listChannels() ?: emptyList()
             } catch (e: Exception) {
                 emptyList()
             }
+            // Real channels only: DMs are not served channels.
+            // Prune DM ids wrongly stored on the seat.
+            val dmIds = all.filter { it.kind == "dm" }.map { it.id }.toSet()
+            val cleaned = seat.channelIds.filter { it !in dmIds }
+            if (cleaned != seat.channelIds) {
+                engine.setChannels(seat, cleaned)
+            }
+            val channels = all.filter { !it.archived && it.kind != "dm" }
             activity.runOnUiThread {
                 if (channels.isEmpty()) {
                     toast("还没有可加入的频道（先连好平台、建好频道）。")

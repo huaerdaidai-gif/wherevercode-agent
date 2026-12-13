@@ -93,6 +93,9 @@ public struct ChannelMessage: Identifiable, Equatable, Hashable, Codable, Sendab
     public let mentionsInvalidReason: String?
     /// Server-authorized @all broadcast marker; absent on older servers means false.
     public let mentionsAll: Bool
+    /// Opaque conversation-thread routing key (App conversation ->
+    /// provider thread). Routing only, never displayed.
+    public let threadKey: String?
 
     public init(
         id: String,
@@ -109,7 +112,8 @@ public struct ChannelMessage: Identifiable, Equatable, Hashable, Codable, Sendab
         isAgent: Bool? = nil,
         mentions: [String]? = nil,
         mentionsInvalidReason: String? = nil,
-        mentionsAll: Bool = false
+        mentionsAll: Bool = false,
+        threadKey: String? = nil
     ) {
         self.id = id
         self.agentId = agentId
@@ -126,6 +130,7 @@ public struct ChannelMessage: Identifiable, Equatable, Hashable, Codable, Sendab
         self.mentions = mentions
         self.mentionsInvalidReason = mentionsInvalidReason
         self.mentionsAll = mentionsAll
+        self.threadKey = threadKey
     }
 
     public var createdAt: Date {
@@ -140,7 +145,7 @@ public struct ChannelMessage: Identifiable, Equatable, Hashable, Codable, Sendab
     private enum CodingKeys: String, CodingKey {
         case id, agentId, agentName, isAgent, text, replyTo, createdAtSeconds
         case recalled, pinned, reactions, attachmentRef, forwardOf
-        case mentions, mentionsInvalidReason, mentionsAll
+        case mentions, mentionsInvalidReason, mentionsAll, threadKey
     }
 
     /// Tolerant decoding: payloads/caches written before phase-2 lack
@@ -162,6 +167,7 @@ public struct ChannelMessage: Identifiable, Equatable, Hashable, Codable, Sendab
         mentions = try c.decodeIfPresent([String].self, forKey: .mentions)
         mentionsInvalidReason = try c.decodeIfPresent(String.self, forKey: .mentionsInvalidReason)
         mentionsAll = try c.decodeIfPresent(Bool.self, forKey: .mentionsAll) ?? false
+        threadKey = try c.decodeIfPresent(String.self, forKey: .threadKey)
     }
 
     /// Build from a decoded tool-result dictionary. Returns nil when the
@@ -221,7 +227,8 @@ public struct ChannelMessage: Identifiable, Equatable, Hashable, Codable, Sendab
             isAgent: dict["is_agent"] as? Bool,
             mentions: mentions,
             mentionsInvalidReason: mentionsInvalidReason,
-            mentionsAll: mentionsAll
+            mentionsAll: mentionsAll,
+            threadKey: stringField(dict, keys: ["thread_key"])
         )
     }
 

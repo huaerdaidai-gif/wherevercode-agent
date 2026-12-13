@@ -350,9 +350,10 @@ class WebSeatSession(
         question: String,
         target: String,
         onSubmitted: (suspend () -> Unit)? = null,
+        marks: GenericAskMarks? = null,
     ): Pair<String, String> {
         if (resolved.usesGenericDriver) {
-            val outcome = askGeneric(question, target, onSubmitted, null)
+            val outcome = askGeneric(question, target, onSubmitted, marks)
             return Pair(outcome.text, outcome.href)
         }
         val want = if (target == "new") resolved.homeUrl else target
@@ -1218,9 +1219,47 @@ class WebSeatEngine(
             endpoint = endpointProvider(),
         )
 
+    private fun freshSeat(seat: WebSeatRecord): WebSeatRecord =
+        seats().firstOrNull { it.seatId == seat.seatId } ?: seat
+
+    private fun rememberThread(
+        seat: WebSeatRecord,
+        runtime: SeatRuntime,
+        root: String,
+        href: String,
+    ) {
+        if (href.isEmpty()) return
+        runtime.threads[root] = href
+        val fresh = freshSeat(seat)
+        fresh.providerThreads[root] = href
+        while (fresh.providerThreads.size > 200) {
+            val stale = fresh.providerThreads.keys.firstOrNull { it != root } ?: break
+            fresh.providerThreads.remove(stale)
+        }
+        store.saveSeat(fresh)
+    }
+
+    private suspend fun recordVerificationGates(
+        seat: WebSeatRecord,
+        marks: GenericAskMarks?,
+        session: WebSeatSession,
+    ) {
+        if (!seat.isGenericDriver || marks == null) return
+        val fresh = freshSeat(seat)
+        if (session.probeLogin()) fresh.verifiedLogin = true
+        if (marks.sendConfirmed) fresh.verifiedSend = true
+        if (marks.replyExtracted) fresh.verifiedExtract = true
+        if (marks.completionObserved) fresh.verifiedCompletion = true
+        store.saveSeat(fresh)
+        notifyChanged()
+    }
+
     private fun startLoop(seat: WebSeatRecord) {
         if (loops.containsKey(seat.seatId)) return
         val runtime = runtimes.getOrPut(seat.seatId) { SeatRuntime() }
+        if (runtime.threads.isEmpty()) {
+            runtime.threads.putAll(freshSeat(seat).providerThreads)
+        }
         loops[seat.seatId] = scope.launch { runSeat(seat, runtime) }
     }
 
@@ -1254,7 +1293,14 @@ class WebSeatEngine(
             val memberIds = channel.participantIds.filter { it.isNotBlank() }.toSet()
             if (memberIds.isEmpty()) null else channel.id to memberIds
         }.toMap()
-        for (id in seat.channelIds) {
+        val dmKindIds = channels.filter { it.kind == "dm" }.map { it.id }.toSet()
+        val servedIds = seat.channelIds.filter { it !in dmKindIds }
+        if (servedIds != seat.channelIds) {
+            val fresh = freshSeat(seat)
+            fresh.channelIds = servedIds
+            store.saveSeat(fresh)
+        }
+        for (id in servedIds) {
             if (id !in watched) watched.add(id)
         }
         for (dm in runtime.dmChannels) {
@@ -1350,11 +1396,13 @@ class WebSeatEngine(
                     }
                 }
             }
+            val fresh = freshSeat(seat)
+            val acceptingNow = !(fresh.isGenericDriver && !fresh.verificationReady)
             runCatching {
                 transport.seatHeartbeat(
                     seat.seatId, state = "online",
                     healthy = statuses[seat.seatId] == WebSeatStatus.ONLINE,
-                    accepting = accepting,
+                    accepting = acceptingNow,
                 )
             }
             delay(15_000)
@@ -1379,11 +1427,9 @@ class WebSeatEngine(
         channelId: String,
         message: wherevercode.agent.core.agent.PlatformChannelMessage,
     ): Boolean {
-        if (seat.isGenericDriver && !seat.verificationReady) {
-            statuses[seat.seatId] = WebSeatStatus.NEEDS_VERIFY
-            notifyChanged()
-            return true
-        }
+        // Owner single-chat is a real send/receive round even for
+        // an unverified generic-driver seat: ask the embedded page
+        // and record the gates reached. Never silently consume.
         val session = sessionFor(seat)
         val health = session.healthGate()
         if (health != WebSeatSession.Health.OK) {
@@ -1403,6 +1449,7 @@ class WebSeatEngine(
                     },
                     replyTo = message.id,
                     effectKey = "webseat-direct-${seat.seatId}-${message.id}-fail",
+                    threadKey = message.threadKey,
                 )
                 true
             } catch (e: CancellationException) {
@@ -1411,19 +1458,24 @@ class WebSeatEngine(
                 false // notice could not land; retry next cycle
             }
         }
-        val root = "dm:$channelId"
+        val root = message.threadKey ?: "dm:$channelId"
+        val marks = if (seat.isGenericDriver) GenericAskMarks() else null
         val reply = runtime.pendingDirectReplies[message.id] ?: try {
             val (answer, href) = session.ask(
                 question = message.text,
-                target = runtime.threads[root] ?: "new",
+                target = runtime.threads[root]
+                    ?: freshSeat(seat).providerThreads[root] ?: "new",
                 onSubmitted = {},
+                marks = marks,
             )
-            if (href.isNotEmpty()) runtime.threads[root] = href
+            rememberThread(seat, runtime, root, href)
+            recordVerificationGates(seat, marks, session)
             runtime.pendingDirectReplies[message.id] = answer
             answer
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            recordVerificationGates(seat, marks, session)
             val key = "dm:${message.id}"
             val attempt = (runtime.attempts[key] ?: 0) + 1
             runtime.attempts[key] = attempt
@@ -1434,6 +1486,7 @@ class WebSeatEngine(
                     text = "发送失败：${e.message ?: "网页席位无回复"}",
                     replyTo = message.id,
                     effectKey = "webseat-direct-${seat.seatId}-${message.id}-fail",
+                    threadKey = message.threadKey,
                 )
                 true
             } catch (ce: CancellationException) {
@@ -1449,10 +1502,17 @@ class WebSeatEngine(
                     text = chunk,
                     replyTo = message.id,
                     effectKey = "webseat-direct-${seat.seatId}-${message.id}-$index",
+                    threadKey = message.threadKey,
                 )
             }
             runtime.pendingDirectReplies.remove(message.id)
-            statuses[seat.seatId] = WebSeatStatus.ONLINE
+            val fresh = freshSeat(seat)
+            statuses[seat.seatId] =
+                if (fresh.isGenericDriver && !fresh.verificationReady) {
+                    WebSeatStatus.NEEDS_VERIFY
+                } else {
+                    WebSeatStatus.ONLINE
+                }
             notifyChanged()
             true
         } catch (e: CancellationException) {
@@ -1511,7 +1571,7 @@ class WebSeatEngine(
         if ((unified || active.instanceId != null) &&
             active.instanceId != seat.seatId
         ) return true
-        val effectiveRoot = root ?: (message.replyTo ?: message.id)
+        val effectiveRoot = message.threadKey ?: (root ?: (message.replyTo ?: message.id))
         val stripped = WebSeatGate.stripMentions(message.text, site.mentionHandles)
         val question = stripped.ifEmpty { message.text }
         val session = sessionFor(seat)
@@ -1520,7 +1580,8 @@ class WebSeatEngine(
         // 实测门：通用驱动席位未过三项实测前只观察、不自动应答。
         // 与健康门同纪律——只登记跳过、把消息留给其他席位，
         // 状态如实标「待实测」，绝不抢答。
-        if (seat.isGenericDriver && !seat.verificationReady) {
+        val fresh = freshSeat(seat)
+        if (fresh.isGenericDriver && !fresh.verificationReady) {
             try {
                 transport.claimMessage(channelId, message.id, instance, probeOnly = true)
             } catch (ignored: Exception) {
@@ -1618,10 +1679,11 @@ class WebSeatEngine(
                     effectKey = "webseat-${seat.seatId}-${message.id}-$index",
                     claimMessageId = if (index == 0) message.id else null,
                     claimVersion = if (index == 0) claimVersion else null,
+                    threadKey = message.threadKey,
                 )
                 if (postedId.isNotEmpty()) runtime.msgRoot[postedId] = effectiveRoot
             }
-            if (href.isNotEmpty()) runtime.threads[effectiveRoot] = href
+            rememberThread(seat, runtime, effectiveRoot, href)
             runtime.msgRoot[message.id] = effectiveRoot
             runtime.softRounds.remove(message.id)
             statuses[seat.seatId] = WebSeatStatus.ONLINE

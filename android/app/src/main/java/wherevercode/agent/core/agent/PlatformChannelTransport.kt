@@ -45,6 +45,8 @@ data class PlatformChannelMessage(
     val mentionsInvalidReason: String? = null,
     /** Server-authorized @all broadcast marker. */
     val mentionsAll: Boolean = false,
+    /** Opaque conversation-thread routing key; never displayed. */
+    val threadKey: String? = null,
 )
 
 /** 一条表情反应的聚合（平台 reactions 数组一项）。 */
@@ -156,6 +158,7 @@ fun parsePlatformChannelMessage(obj: JSONObject): PlatformChannelMessage {
         mentions = mentions,
         mentionsInvalidReason = mentionsInvalidReason,
         mentionsAll = mentionsAll,
+        threadKey = obj.optString("thread_key", "").takeIf { it.isNotBlank() },
     )
 }
 
@@ -509,6 +512,7 @@ class PlatformChannelMcpTransport(
         claimMessageId: String? = null,
         claimVersion: Int? = null,
         mentions: List<String>? = null,
+        threadKey: String? = null,
     ): String {
         val result = toolsCall(
             "agent_channel_post",
@@ -522,6 +526,7 @@ class PlatformChannelMcpTransport(
                 if (!claimMessageId.isNullOrBlank()) put("claim_message_id", claimMessageId)
                 if (claimVersion != null) put("claim_version", claimVersion)
                 if (mentions != null) put("mentions", JSONArray(mentions))
+                if (!threadKey.isNullOrBlank()) put("thread_key", threadKey)
             },
         )
         return result.optString("id", "").ifBlank {

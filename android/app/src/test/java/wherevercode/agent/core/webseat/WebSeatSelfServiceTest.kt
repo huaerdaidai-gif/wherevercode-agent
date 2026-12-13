@@ -69,6 +69,23 @@ class WebSeatSelfServiceTest {
     }
 
     @Test
+    fun providerThreadsJsonRoundTrip() {
+        val record = WebSeatRecord(
+            seatId = "gpt-web-1",
+            driverId = "gpt-web",
+            displayName = "GPT",
+            platformAgentId = "gpt-web",
+        )
+        record.providerThreads["app-conversation:conv-1"] =
+            "https://chatgpt.com/c/abc"
+        val back = WebSeatRecord.fromJson(JSONObject(record.toJson().toString()))
+        assertEquals(
+            "https://chatgpt.com/c/abc",
+            back.providerThreads["app-conversation:conv-1"],
+        )
+    }
+
+    @Test
     fun genericSeatVerificationGatesDerive() {
         var record = WebSeatRecord(
             seatId = "generic-web-1",

@@ -2580,10 +2580,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openSession(sessionId: String, label: String) {
-        if (chatViewModel.isRunning()) {
-            toast("上一轮还在执行，先停止或等它结束，再切换会话。")
-            return
-        }
+        // Replying never locks switching; switchSession stops the
+        // current turn first.
         // V5 C3 chat-bugfix：时间线从 Room 恢复，不只读内存。
         // switchSession 只读内存时间线，重启后点开会话曾是空时间线。
         val components = brainComponents
@@ -2651,10 +2649,6 @@ class MainActivity : AppCompatActivity() {
      * 运行中拒绝删除（与切换/新建同一口径）。
      */
     private fun confirmDeleteSession(sessionId: String, label: String) {
-        if (chatViewModel.isRunning()) {
-            toast("上一轮还在执行，先停止或等它结束，再删除会话。")
-            return
-        }
         AlertDialog.Builder(this)
             .setTitle("删除会话")
             .setMessage("删除会话“$label”？该对话的全部消息记录都会删除，无法恢复。")
@@ -2664,6 +2658,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun deleteSession(sessionId: String) {
+        if (chatViewModel.isRunning() &&
+            chatViewModel.currentSessionId() == sessionId
+        ) {
+            chatViewModel.stopTurnForNavigation()
+        }
         val components = brainComponents
         Thread {
             val sessionName = try {
@@ -2717,10 +2716,6 @@ class MainActivity : AppCompatActivity() {
      * 快照 + 已存会话 id，切回新空对话。
      */
     private fun confirmDeleteDefaultConversation() {
-        if (chatViewModel.isRunning()) {
-            toast("上一轮还在执行，先停止或等它结束，再删除对话。")
-            return
-        }
         AlertDialog.Builder(this)
             .setTitle("删除当前对话")
             .setMessage("删除当前默认对话？该对话的全部消息记录与快照都会删除，无法恢复。")
@@ -2734,6 +2729,9 @@ class MainActivity : AppCompatActivity() {
         // 正在看的会话。之前只删 currentSessionId，用户在别的会话
         // 时点默认卡删除，默认记录还在，卡看起来删不掉。
         val wasDefault = chatViewModel.isDefaultSession()
+        if (wasDefault && chatViewModel.isRunning()) {
+            chatViewModel.stopTurnForNavigation()
+        }
         val ids = listOfNotNull(
             chatHistoryStore.loadCurrentSessionId(),
             chatViewModel.currentSessionId()?.takeIf { wasDefault },
@@ -2767,10 +2765,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun newConversationFromList() {
-        if (chatViewModel.isRunning()) {
-            offerForceNewConversation()
-            return
-        }
         if (chatViewModel.newConversation()) {
             openNewConversationSession()
         }

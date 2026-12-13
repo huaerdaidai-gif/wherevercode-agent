@@ -88,6 +88,8 @@ data class WebSeatRecord(
     var dutyRole: String = "review",
     var providerId: String = "custom",
     var pendingDutySelf: Boolean = false,
+    /** App conversation thread root -> provider conversation URL (persisted). */
+    var providerThreads: MutableMap<String, String> = mutableMapOf(),
 ) {
     val site: WebSeatSite? get() = WebSeatSite.site(driverId)
 
@@ -115,6 +117,7 @@ data class WebSeatRecord(
         put("dutyRole", dutyRole)
         put("providerId", providerId)
         put("pendingDutySelf", pendingDutySelf)
+        put("providerThreads", JSONObject(providerThreads as Map<*, *>))
     }
 
     companion object {
@@ -124,6 +127,12 @@ data class WebSeatRecord(
             if (arr != null) {
                 for (i in 0 until arr.length()) {
                     arr.optString(i).takeIf { it.isNotBlank() }?.let { channels.add(it) }
+                }
+            }
+            val threads = mutableMapOf<String, String>()
+            obj.optJSONObject("providerThreads")?.let { raw ->
+                for (key in raw.keys()) {
+                    raw.optString(key).takeIf { it.isNotBlank() }?.let { threads[key] = it }
                 }
             }
             return WebSeatRecord(
@@ -143,6 +152,7 @@ data class WebSeatRecord(
                 dutyRole = obj.optString("dutyRole", "review").ifBlank { "review" },
                 providerId = obj.optString("providerId", "custom").ifBlank { "custom" },
                 pendingDutySelf = obj.optBoolean("pendingDutySelf", false),
+                providerThreads = threads,
             )
         }
     }

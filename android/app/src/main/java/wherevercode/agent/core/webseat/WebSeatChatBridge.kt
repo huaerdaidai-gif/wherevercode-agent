@@ -74,10 +74,32 @@ class WebSeatChatBridge(
                 emit(PlatformChatEvent.Failed("打不开与该席位的私聊通道。"))
                 return@flow
             }
-            val postedId = transport.postMessage(channelId, prompt.trim())
+            // This App conversation maps to its own provider
+            // thread via thread_key; idempotent post retries once
+            // on tunnel jitter (server dedupes by effect key).
+            val threadKey = "app-conversation:$conversationId"
+            val effectKey = "webseat-chat-" + java.util.UUID.randomUUID().toString()
+            val postedId = try {
+                withContext(Dispatchers.IO) {
+                    transport.postMessageEx(
+                        channelId = channelId, text = prompt.trim(),
+                        effectKey = effectKey, threadKey = threadKey,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                delay(2000)
+                withContext(Dispatchers.IO) {
+                    transport.postMessageEx(
+                        channelId = channelId, text = prompt.trim(),
+                        effectKey = effectKey, threadKey = threadKey,
+                    )
+                }
+            }
             emit(PlatformChatEvent.Progress("已发到 ${agent.displayName} 的私聊，正在等它回复…"))
             val reply = withTimeoutOrNull(timeoutMs) {
-                pollForReply(transport, channelId, postedId, targetId)
+                pollForReply(transport, channelId, postedId, targetId, threadKey)
             }
             if (reply == null) {
                 emit(
@@ -105,6 +127,7 @@ class WebSeatChatBridge(
         channelId: String,
         postedId: String,
         targetId: String,
+        threadKey: String,
     ): PlatformChannelMessage? {
         var afterId: String? = postedId.takeIf { it.isNotBlank() }
         while (true) {
@@ -118,7 +141,9 @@ class WebSeatChatBridge(
             }
             for (msg in messages) {
                 if (msg.id.isNotBlank()) afterId = msg.id
-                if (msg.agentId == targetId && msg.text.isNotBlank() && msg.id != postedId) {
+                if (msg.agentId == targetId && msg.text.isNotBlank() && msg.id != postedId &&
+                    (msg.threadKey == threadKey || msg.replyTo == postedId)
+                ) {
                     return msg
                 }
             }

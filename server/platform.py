@@ -707,7 +707,7 @@ CREATE TABLE IF NOT EXISTS messages (
   text TEXT NOT NULL, reply_to TEXT, created_at REAL NOT NULL,
   pinned INTEGER NOT NULL DEFAULT 0,
   recalled INTEGER NOT NULL DEFAULT 0,
-  forward_of TEXT);
+  forward_of TEXT, thread_key TEXT);
 CREATE TABLE IF NOT EXISTS message_reactions (
   message_id TEXT NOT NULL, emoji TEXT NOT NULL, agent_id TEXT NOT NULL,
   PRIMARY KEY(message_id, emoji, agent_id));
@@ -1511,7 +1511,8 @@ class Store:
             for column, declaration in (
                     ("pinned", "INTEGER NOT NULL DEFAULT 0"),
                     ("recalled", "INTEGER NOT NULL DEFAULT 0"),
-                    ("forward_of", "TEXT")):
+                    ("forward_of", "TEXT"),
+                    ("thread_key", "TEXT")):
                 if column not in message_cols:
                     self._conn.execute(
                         f"ALTER TABLE messages ADD COLUMN {column} {declaration}")
@@ -7895,7 +7896,7 @@ class Store:
     def post_message(self, agent_id, agent_name, channel_id, text, reply_to=None,
                      attachment_ref=None, forward_of=None,
                      claim_message_id=None, claim_version=None, mentions=None,
-                     idempotency_key=None):
+                     idempotency_key=None, thread_key=None):
         text = _text(text, "text", 4000)
         if attachment_ref is not None:
             if not isinstance(attachment_ref, str):
@@ -7907,6 +7908,13 @@ class Store:
             if not isinstance(forward_of, str):
                 raise V5Error("forward_of 格式无效")
             forward_of = forward_of.strip() or None
+        # thread_key: opaque conversation-thread routing key (App
+        # single-chat conversation -> provider thread). Stored and
+        # echoed verbatim; never displayed, never a wake basis.
+        if thread_key is not None:
+            if not isinstance(thread_key, str) or len(thread_key) > 200:
+                raise V5Error("thread_key 格式无效")
+            thread_key = thread_key.strip() or None
         ch = self._conn.execute(
             "SELECT id FROM channels WHERE id=?", (channel_id,)).fetchone()
         if ch is None:
@@ -7939,7 +7947,8 @@ class Store:
             content_hash = hashlib.sha256(json.dumps(
                 {"channel_id": channel_id, "text": text,
                  "reply_to": reply_to, "attachment_ref": attachment_ref,
-                 "forward_of": forward_of, "mentions": mentions},
+                 "forward_of": forward_of, "mentions": mentions,
+                 "thread_key": thread_key},
                 sort_keys=True).encode("utf-8")).hexdigest()
         msg_id = _new_id()
         broadcast_members = []
@@ -7997,10 +8006,10 @@ class Store:
                              and self.is_privileged_caller(channel_id, agent_id))
                 self._conn.execute(
                     "INSERT INTO messages (id, channel_id, agent_id, agent_name, text, reply_to, created_at,"
-                    " mentions_all, attachment_ref, forward_of, mentions)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    " mentions_all, attachment_ref, forward_of, mentions, thread_key)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                     (msg_id, channel_id, agent_id, agent_name, text, reply_to, _now(), is_all,
-                     attachment_ref, forward_of, mentions_json))
+                     attachment_ref, forward_of, mentions_json, thread_key))
                 self._conn.execute(
                     "INSERT INTO channel_members (channel_id, agent_id, agent_name, joined_at)"
                     " VALUES (?,?,?,?) ON CONFLICT(channel_id, agent_id) DO UPDATE SET"
@@ -8140,7 +8149,7 @@ class Store:
     def _message_dict(self, msg_id, viewer_id=None):
         row = self._conn.execute(
             "SELECT id, channel_id, agent_id, agent_name, text, reply_to, created_at, source,"
-            " mentions_all, attachment_ref, pinned, recalled, forward_of, mentions"
+            " mentions_all, attachment_ref, pinned, recalled, forward_of, mentions, thread_key"
             " FROM messages WHERE id=?", (msg_id,)).fetchone()
         return self._msg_public(row, viewer_id=viewer_id) if row else None
 
@@ -8173,6 +8182,9 @@ class Store:
         forward_of = d.pop("forward_of", None)
         if isinstance(forward_of, str) and forward_of:
             d["forward_of"] = forward_of
+        thread_key = d.pop("thread_key", None)
+        if isinstance(thread_key, str) and thread_key:
+            d["thread_key"] = thread_key
         reactions = self._conn.execute(
             "SELECT emoji, COUNT(*) AS count, "
             "MAX(CASE WHEN agent_id=? THEN 1 ELSE 0 END) AS mine "
@@ -8212,7 +8224,7 @@ class Store:
         if before_id:
             before_cursor = self._message_cursor(channel_id, before_id)
         query = ("SELECT id, channel_id, agent_id, agent_name, text, reply_to, created_at, source, mentions,"
-                 " mentions_all, attachment_ref, pinned, recalled, forward_of"
+                 " mentions_all, attachment_ref, pinned, recalled, forward_of, thread_key"
                  " FROM messages WHERE channel_id=?")
         params = [channel_id]
         if pinned_only:
@@ -13040,6 +13052,7 @@ AGENT_TOOL_DEFS = [
          "reply_to": _string("回复的消息编号（可选）", 120),
          "attachment_ref": _string("附件引用（可选，引用制：只存引用字符串）", 500),
          "forward_of": _string("转发来源消息编号（可选）", 120),
+         "thread_key": _string("对话线程路由键（可选，不透明字符串）", 200),
          "claim_message_id": _string("认领回复对应的触发消息编号（可选，网页席位认领流程用）", 120),
          "claim_version": _integer("认领版本（可选，与 claim_message_id 配套）"),
          "mentions": {"type": "array", "items": {"type": "string"},
@@ -15111,7 +15124,8 @@ class MCPService:
                                  claim_message_id=a.get("claim_message_id"),
                                  claim_version=a.get("claim_version"),
                                  mentions=a.get("mentions"),
-                                 idempotency_key=a.get("idempotency_key"))
+                                 idempotency_key=a.get("idempotency_key"),
+                                 thread_key=a.get("thread_key"))
             if self._hub is not None:  # live push to WS subscribers (P3)
                 self._hub.publish(channel_id, msg)
             return msg
