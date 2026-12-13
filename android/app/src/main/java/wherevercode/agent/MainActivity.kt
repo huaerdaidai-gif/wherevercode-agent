@@ -342,6 +342,8 @@ import wherevercode.agent.ui.ProfileScreenController
 import wherevercode.agent.ui.UsageScreenController
 import wherevercode.agent.ui.ChatComposerView
 import wherevercode.agent.ui.MessageListView
+import wherevercode.agent.ui.AgentPickerLabels
+import wherevercode.agent.ui.NewProjectForm
 import wherevercode.agent.ui.SettingsHomeController
 import wherevercode.agent.ui.SettingsSections
 import wherevercode.agent.ui.TeamChannelController
@@ -1887,6 +1889,15 @@ class MainActivity : AppCompatActivity() {
                     "settings_privacy" -> showPrivacyScreen()
                     "settings_usage" -> showUsageScreen()
                     "seat_pool" -> seatPoolManager.show()
+                    // A14：设置行直达真实落点——Webhook 控制台一页、语音听写。
+                    "settings_webhook" -> {
+                        showEntry(DrawerController.ID_CONSOLE)
+                        consoleController.openWebhookPage()
+                    }
+                    "settings_voice" -> {
+                        showEntry(DrawerController.ID_NEW_CONVERSATION)
+                        launchVoiceDictation()
+                    }
                     else -> showEntry(entryId)
                 }
             },
@@ -3133,8 +3144,8 @@ class MainActivity : AppCompatActivity() {
                 suggestion.decision.shortReason,
             ) {
                 dialog.dismiss()
-                rememberDefaultConversationPartner(suggestion.agent.agentId)
-                toast("已将 ${suggestion.agent.displayName} 设为新对话默认对话方")
+                // A09：点行只选当前对话方，不顺手改默认；设为默认走
+                // 下方每行的「设为默认」按钮（与 iOS 同口径）。
                 // 点建议行 = 确认建议：记下决策，下一条任务建行时绑定。
                 chatViewModel.acceptSuggestedAgent(suggestion.decision.decisionId, suggestion.agent.agentId)
                 openAgentSession(suggestion.agent)
@@ -3147,28 +3158,70 @@ class MainActivity : AppCompatActivity() {
         if (agents.isEmpty()) {
             content.addView(note("暂无已启用的 Agent：可在「Agent 与团队」中添加，或在设备配对后连接。"))
         } else {
-            val defaultPartnerId = getSharedPreferences("chat_partner_prefs", MODE_PRIVATE)
+            var defaultPartnerId = getSharedPreferences("chat_partner_prefs", MODE_PRIVATE)
                 .getString("default_agent_id", null)
-            agents.forEach { agent ->
-                val kindDesc = when {
-                    agent.kind == AgentKind.DEVICE -> "设备 Agent"
-                    agent.platformAgentId != null -> "平台 Agent"
-                    else -> "云端 Agent"
+            // A09：每行独立「设为默认」按钮 + 本地/云端/远程设备标签
+            // （AgentPickerLabels）；点行只选当前对话方，不改默认。
+            val defaultButtons = mutableMapOf<String, Button>()
+            val subtitleViews = mutableMapOf<String, TextView>()
+            fun refreshDefaultMarks() {
+                agents.forEach { other ->
+                    val isDefault = other.agentId == defaultPartnerId
+                    defaultButtons[other.agentId]?.apply {
+                        text = AgentPickerLabels.setDefaultLabel(isDefault)
+                        isEnabled = !isDefault
+                    }
+                    subtitleViews[other.agentId]?.text =
+                        AgentPickerLabels.subtitle(other, isDefault)
                 }
-                val place = agent.deviceId ?: agent.platformHost ?: "本地/云端"
-                content.addView(row(
-                    agent.displayName +
-                        (if (agent.agentId == defaultPartnerId) "（默认）" else "") +
-                        (if (agent.dispatchable) "" else "（仅对话）"),
-                    "$kindDesc · $place",
-                ) {
+            }
+            agents.forEach { agent ->
+                val line = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                }
+                val texts = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(2), dp(8), dp(2), dp(8))
+                    layoutParams = LinearLayout.LayoutParams(
+                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
+                    )
+                }
+                texts.addView(TextView(this).apply {
+                    text = AgentPickerLabels.title(agent)
+                    textSize = 16f
+                })
+                val subtitle = TextView(this).apply {
+                    text = AgentPickerLabels.subtitle(agent, agent.agentId == defaultPartnerId)
+                    textSize = 12f
+                    setTextColor(gray)
+                    setPadding(0, dp(2), 0, 0)
+                }
+                subtitleViews[agent.agentId] = subtitle
+                texts.addView(subtitle)
+                tappable(texts)
+                texts.setOnClickListener {
                     dialog.dismiss()
-                    // 点普通行 = 改派/手动选：建议作废，不再绑定。
-                    rememberDefaultConversationPartner(agent.agentId)
-                    toast("已将 ${agent.displayName} 设为新对话默认对话方")
+                    // 点普通行 = 改派/手动选：建议作废，不再绑定；
+                    // 不顺手改默认（设为默认走右侧按钮）。
                     chatViewModel.clearPendingRouting()
                     openAgentSession(agent)
-                })
+                }
+                line.addView(texts)
+                val setDefault = Button(this).apply {
+                    text = AgentPickerLabels.setDefaultLabel(agent.agentId == defaultPartnerId)
+                    isEnabled = agent.agentId != defaultPartnerId
+                    textSize = 12f
+                    setOnClickListener {
+                        rememberDefaultConversationPartner(agent.agentId)
+                        defaultPartnerId = agent.agentId
+                        refreshDefaultMarks()
+                        toast("已将 ${agent.displayName} 设为默认对话方")
+                    }
+                }
+                defaultButtons[agent.agentId] = setDefault
+                line.addView(setDefault)
+                content.addView(line)
             }
         }
 
