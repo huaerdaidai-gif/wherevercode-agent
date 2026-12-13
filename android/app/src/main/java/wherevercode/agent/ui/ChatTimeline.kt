@@ -124,6 +124,12 @@ data class ChatTurnUi(
      * 占位永不持久化（恢复出的轮次 placeholder 为 null）。
      */
     val placeholder: String? = null,
+    /**
+     * 单聊中间区（2026-12-13）：本轮真实耗时（秒），过程折叠行
+     * 「已处理 Ns ›」用。运行中为已用时，终态为总耗时；恢复出的
+     * 旧轮次没有真实起止时间，为 null，界面不编数字。
+     */
+    val elapsedSeconds: Long? = null,
 ) {
     val hasToolCalls: Boolean get() = toolCalls.isNotEmpty()
 }
@@ -186,6 +192,9 @@ class ChatTimeline {
         /** 本轮走的路线的持久标注（见 ChatTurnUi.routeLabel）；null = 不标。 */
         var routeLabel: String? = null
         var placeholder: String? = null
+        var finishedAtMillis: Long? = null
+        /** 恢复轮次没有真实起止时间，耗时不可知（不编）。 */
+        var durationKnown: Boolean = true
         var revision: Long = 0
         /** 进行中的状态（最新一条；终态后界面不再显示）。 */
         var statusNote: String? = null
@@ -254,7 +263,11 @@ class ChatTimeline {
     fun appendNote(turnId: String?, note: String) {
         val target = turnId?.let { turns[it] } ?: turns.values.lastOrNull() ?: return
         if (note.isBlank()) return
-        target.notes += SecretRedactor.redact(note, 4000)
+        val cleaned = SecretRedactor.redact(note, 4000)
+        // 一条用户消息只对应一轮回复：同一条备注重复上报只留一份，
+        // 中间区不重复出卡/出行。
+        if (cleaned in target.notes) return
+        target.notes += cleaned
         touch(target)
     }
 
@@ -279,6 +292,11 @@ class ChatTimeline {
         var changed = false
         for (attachment in attachments) {
             if (attachment.name.isBlank()) continue
+            // 同一份交付成果换 key 重复上报也只留一个文件芯片。
+            val duplicate = target.attachments.values.any {
+                it.name == attachment.name && it.url == attachment.url
+            }
+            if (duplicate) continue
             if (target.attachments.put(attachment.key, attachment) == null) changed = true
         }
         if (changed) touch(target)
@@ -464,6 +482,7 @@ class ChatTimeline {
         turn.speakerIsBrain = speakerIsBrain
         turn.taskAttribution = taskAttribution
         turn.routeLabel = routeLabel
+        turn.durationKnown = false
         turn.revision = revision + 1
         turns[id] = turn
         revision += 1
@@ -478,6 +497,7 @@ class ChatTimeline {
     ) {
         val turn = turns[turnId] ?: return
         turn.status = status
+        if (turn.finishedAtMillis == null) turn.finishedAtMillis = System.currentTimeMillis()
         if (!error.isNullOrBlank()) turn.error = SecretRedactor.redact(error, 4000)
         // V5 C2-3-R1b（v6-app.js:510）：占位终态处理。出错且正文为空时，
         // 占位改写为错误原文（已脱敏），error 字段清掉，避免错误卡重复；
@@ -541,6 +561,12 @@ class ChatTimeline {
                 speakerIsBrain = turn.speakerIsBrain,
                 taskAttribution = turn.taskAttribution,
                 routeLabel = turn.routeLabel,
+                elapsedSeconds = if (turn.durationKnown) {
+                    (((turn.finishedAtMillis ?: System.currentTimeMillis()) -
+                        turn.createdAtMillis) / 1000).coerceAtLeast(0)
+                } else {
+                    null
+                },
             )
         },
         running = running,
