@@ -157,7 +157,7 @@ from mcp_governance import (
 from taskflow import TaskFlow, TaskFlowError
 
 VERSION = "1.3.0"
-SERVER_NAME = "V5-Platform"
+SERVER_NAME = "WhereverCode"
 
 # --- limits (same as the old platform where it matters) -------------------
 LEASE_SECONDS = 7200            # 2-hour claim lease
@@ -3529,7 +3529,7 @@ class Store:
             return opened
 
     def for_assignee(self, agent_id):
-        """Tasks an agent may act on: its own queued/claimed tasks, FIFO.
+        """Tasks an agent may act on: its own dispatched/queued/claimed tasks, FIFO.
 
         Public pool (Funk ruling 2026-12-06, task c616dda3): a queued
         task with NO assignee - an unbound work task, or an unbound
@@ -3553,13 +3553,13 @@ class Store:
         self.expire_leases()
         self.ensure_review_children(reviewer_id=agent_id)
         rows = self._conn.execute(
-            "SELECT * FROM tasks WHERE (state IN (?,?,?)"
+            "SELECT * FROM tasks WHERE (state IN (?,?,?,?)"
             " AND (assignee_id=? OR claimed_by_id=?)) OR"
             " (state IN (?,?) AND kind='work' AND rework_pending=1"
             " AND assignee_id=? AND round<max_rounds) OR"
             " (state=? AND assignee_id IS NULL AND kind IN ('work','review'))"
             " ORDER BY created_at",
-            (QUEUED, CLAIMED, BLOCKED, agent_id, agent_id,
+            (DISPATCHED, QUEUED, CLAIMED, BLOCKED, agent_id, agent_id,
              NEEDS_DECISION, APPROVED, agent_id, QUEUED)).fetchall()
         visible = []
         for r in rows:
@@ -3639,8 +3639,7 @@ class Store:
             }
             if st in (QUEUED, DISPATCHED):
                 groups["pending_claim"].append(item)
-                if st == QUEUED:
-                    actionable += 1
+                actionable += 1
             elif st == CLAIMED:
                 groups["in_progress"].append(item)
                 actionable += 1
@@ -4379,7 +4378,7 @@ class Store:
                     self._end_atomic(ok=True)
                     return result
                 raise V5Error("任务已被别人领走", 409, "task_state_claimed")
-            if row["state"] != QUEUED:
+            if row["state"] not in (QUEUED, DISPATCHED):
                 raise V5Error(f"任务当前状态是{STATE_LABELS.get(row['state'], row['state'])}，领不了",
                               409, "task_state_" + row["state"])
             public = row["assignee_id"] is None
@@ -4425,6 +4424,13 @@ class Store:
                          generation_nonce=nonce, nonce_epoch=0,
                          last_nonce_rotation_at=None,
                          last_nonce_activity_at=now, **bind)
+            # Connector claim of an App-routed task: close the dispatch
+            # outbox in the same transaction so a later App ack/flush
+            # cannot redeliver or roll the claimed task back.
+            self._conn.execute(
+                "UPDATE app_seat_dispatches SET status='superseded',"
+                " acked_at=? WHERE task_id=? AND status IN"
+                " ('pending','sent','blocked')", (now, task_id))
             self._event(task_id, agent_name, "claimed",
                         (f"{agent_name} 从公开池领走了这个任务" if public
                          else f"{agent_name} 接手了")
@@ -9067,8 +9073,8 @@ def _a2a_card(host):
     the public IP is whatever the caller connected to)."""
     base = f"https://{host}" if host else "https://" + os.environ.get("V5_PUBLIC_HOST", "localhost")
     return {
-        "name": "WhereverCode V5",
-        "description": "WhereverCode V5 平台端点：任务队列 + 频道。"
+        "name": "WhereverCode",
+        "description": "WhereverCode 平台端点：任务队列 + 频道。"
                        "第三方 Agent 发现我们后，可以发任务（message/send）、"
                        "查任务（tasks/get）、订阅进度流（tasks/resubscribe + WS）。",
         "url": base + "/api/open/v1/a2a",
@@ -9085,7 +9091,7 @@ def _a2a_card(host):
              "description": "按验收标准审查分支改动，给 approve 或 changes_requested。",
              "tags": ["review"]},
             {"id": "channel-messaging", "name": "频道消息",
-             "description": "在 V5 频道里收发短消息。",
+             "description": "在 WhereverCode 频道里收发短消息。",
              "tags": ["channel"]},
         ],
         "authentication": {"schemes": ["Bearer"]},
@@ -14568,7 +14574,7 @@ class MCPService:
                 "protocolVersion": version,
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": SERVER_NAME, "version": VERSION},
-                "instructions": "这是 WhereverCode V5 平台端点：任务队列 + 频道。"
+                "instructions": "这是 WhereverCode 平台端点：任务队列 + 频道。"
                                 "先调 tools/list 看能用的工具，再调 tools/call 做事。"
                                 "任务走领单—进度—交单的流程，租约 2 小时，"
                                 "heartbeat 只续租不报进度。"})
