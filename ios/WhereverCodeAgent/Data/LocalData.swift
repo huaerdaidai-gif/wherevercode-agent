@@ -32,6 +32,11 @@ public final class LocalChatModel: ObservableObject {
     @Published public var selectedBrain: String = ""
     @Published public var selectedAgent: AgentRecord? = nil
     @Published public var selectedExecutionTarget: String = "local_brain"
+    /// I08 网页搜索开关（对齐 Android PlusMenuSheet：默认关、持久化；
+    /// 开启后本机大脑回答前先联网搜，见 BrainEngine webSearchEnabled）。
+    @Published public var webSearchEnabled: Bool = false {
+        didSet { try? data.kv.set("chat.webSearchEnabled", webSearchEnabled ? "1" : nil) }
+    }
     @Published public var activeProjectId: String? = nil
     @Published public var attachedFiles: [String] = []
     @Published public var error: String? = nil
@@ -68,6 +73,7 @@ public final class LocalChatModel: ObservableObject {
         self.eventLog = data.eventLog
         self.selectedBrain = ""
         self.selectedAgent = nil
+        self.webSearchEnabled = ((try? data.kv.get("chat.webSearchEnabled")) ?? nil) == "1"
         self.conversationID = data.chatPrefs.currentSessionId
         self.defaultConversationID = data.chatPrefs.currentSessionId
         if let id = conversationID, let conversation = try? data.conversations.getConversation(id: id) {
@@ -198,6 +204,18 @@ public final class LocalChatModel: ObservableObject {
 
     public func selectAgentInCurrentSession(_ agent: AgentRecord?) {
         selectedAgent = agent
+        persistSessionConfig()
+    }
+
+    /// I07 本机大脑（不使用 Agent）：对齐 Android 选择对话方首行——
+    /// 清除 Agent 默认对话方，当前会话回到本机大脑；无已选大脑时
+    /// 回退到默认大脑（仍为空则发送时如实提示配置模型）。
+    public func selectLocalBrainInCurrentSession() {
+        defaultAgentId = nil
+        selectedAgent = nil
+        if selectedBrain.isEmpty {
+            selectedBrain = defaultBrainId
+        }
         persistSessionConfig()
     }
 
@@ -851,7 +869,8 @@ public final class LocalChatModel: ObservableObject {
                 brainIdOverride: selectedBrain,
                 allowFailover: isGreetingOrSmallTalk,
                 taskId: activeTaskId,
-                imageDataUrls: images
+                imageDataUrls: images,
+                webSearchEnabled: webSearchEnabled
             ) {
                 try Task.checkCancellation()
                 switch event {
@@ -2191,7 +2210,8 @@ public func createProjectFromGitForm(name: String, repoUrl: String?, branch: Str
         ?? ProjectWithHomes(project: proj, homes: [loc], activeHome: loc)
 }
 
-/// 对话方选择器（严格遵循定版规范：仅列出可选 Agent，整节移除已配置模型，单选规则仅提 Agent）
+/// 对话方选择器（I07：首行「本机大脑（不使用 Agent）」对齐 Android，
+/// 其后智能建议与可选 Agent；整节不列已配置模型）
 public struct ModelAndAgentSheet: View {
     @ObservedObject var model: LocalChatModel
     var onManageAgents: () -> Void
@@ -2221,6 +2241,27 @@ public struct ModelAndAgentSheet: View {
         let agents = availableAgents
         NavigationStack {
             List {
+                Section {
+                    Button {
+                        model.selectLocalBrainInCurrentSession()
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("本机大脑（不使用 Agent）")
+                                    .foregroundStyle(.primary)
+                                Text("清除 Agent 默认对话方；新对话回到本机大脑")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if model.selectedAgent == nil {
+                                Image(systemName: "checkmark").foregroundStyle(.blue)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("chat.partner.localBrain")
+                }
+
                 Section {
                     if let suggestion = suggestedAgent(from: agents) {
                         Button {
@@ -2282,7 +2323,7 @@ public struct ModelAndAgentSheet: View {
                 Section {
                     Button("管理 Agent") { dismiss(); onManageAgents() }
                 } footer: {
-                    Text("单选规则：对话框仅保留一个勾选的 Agent，由用户自选对话方。")
+                    Text("单选规则：对话框仅保留一个勾选的对话方（本机大脑或一个 Agent），由用户自选。")
                 }
             }
             .navigationTitle("选择对话方")
@@ -2300,6 +2341,7 @@ public struct ChatComposerBar: View {
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var showFileImporter = false
     @State private var showCamera = false
+    @State private var showProjectPicker = false
 
     private var partnerLabel: String {
         if let ag = model.selectedAgent {
@@ -2313,7 +2355,7 @@ public struct ChatComposerBar: View {
             return label + (ag.dispatchable ? "" : "（仅对话）")
         }
         let cfg = model.appState.compositeBrainConfigStore.getConfig(brainId: model.selectedBrain)
-        guard let cfg else { return "选择对话方" }
+        guard let cfg else { return "本机大脑（不使用 Agent）" }
         return cfg.model.isEmpty ? cfg.label : cfg.model
     }
 
@@ -2383,10 +2425,27 @@ public struct ChatComposerBar: View {
                 }
             } leading: {
                 Menu {
-                    Button { showCamera = true } label: { Label("相机", systemImage: "camera") }
-                    Button { showPhotoPicker = true } label: { Label("照片", systemImage: "photo") }
-                    Button { showFileImporter = true } label: { Label("文件", systemImage: "doc") }
-                    Button { onSelectRoute("mcp") } label: { Label("插件", systemImage: "puzzlepiece.extension") }
+                    // I08 对齐 Android PlusMenuSheet 两组：添加到对话
+                    // （相机/照片/文件+网页搜索开关）/ 切换上下文
+                    // （项目/选 Agent/选设备）+ 工具与连接行。
+                    Section("添加到对话") {
+                        Button { showCamera = true } label: { Label("相机", systemImage: "camera") }
+                        Button { showPhotoPicker = true } label: { Label("照片", systemImage: "photo") }
+                        Button { showFileImporter = true } label: { Label("文件", systemImage: "doc") }
+                        Toggle(isOn: $model.webSearchEnabled) {
+                            Label("网页搜索", systemImage: "magnifyingglass")
+                        }
+                        .accessibilityIdentifier("home.plusMenu.webSearch")
+                    }
+                    Section("切换上下文") {
+                        Button { showProjectPicker = true } label: { Label("项目", systemImage: "folder") }
+                        Button { showModelSheet = true } label: { Label("选 Agent", systemImage: "person.crop.circle") }
+                        Button { onSelectRoute("devices") } label: { Label("选设备", systemImage: "iphone") }
+                    }
+                    Section {
+                        Button { onSelectRoute("connections") } label: { Label("工具与连接", systemImage: "wrench.and.screwdriver") }
+                        Button { onSelectRoute("mcp") } label: { Label("插件", systemImage: "puzzlepiece.extension") }
+                    }
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 17, weight: .medium))
@@ -2420,6 +2479,11 @@ public struct ChatComposerBar: View {
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
+        .sheet(isPresented: $showProjectPicker) {
+            ProjectPickerSheet(model: model)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
         .sheet(isPresented: $showModelSheet) {
             ModelAndAgentSheet(
                 model: model,

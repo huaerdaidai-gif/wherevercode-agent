@@ -131,7 +131,10 @@ public struct FlagshipRouteDestinationView: View {
         // 消息中心复用既有 notifications 路由。
         case "notifications":
             MessageCenterView(route: route, appState: appState, onNavigateRoute: onNavigateRoute)
-        case "activity", "audit", "usage", "sync", "recovery", "baseline":
+        case "activity":
+            // I09 独立事件页：任务状态轨迹（审计），不再混在系统子页。
+            EventTrailScreen(onNavigateRoute: onNavigateRoute)
+        case "audit", "usage", "sync", "recovery", "baseline":
             ConsoleSystemSubScreen(route: route, appState: appState, onNavigateRoute: onNavigateRoute)
         case "autoloop", "loopguard", "templates", "automation", "automaker", "triggers", "wakepolicy":
             ConsoleAutomationSubScreen(route: route, appState: appState, chatModel: chatModel, onNavigateRoute: onNavigateRoute)
@@ -8830,6 +8833,80 @@ private struct OnboardingLocalFirstScreen: View {
             } header: { Text("欢迎使用 WhereverCode").textCase(nil) }
             PrototypeRouteSections(routeId: "onboarding", appState: appState, onNavigateRoute: onNavigateRoute)
         }
+    }
+}
+
+
+/// I09 独立事件页：任务状态轨迹（审计）+ 实时事件流 + 审批审计流水。
+/// 数据只读本机真实记录：LocalTaskStore.task_events（每次状态迁移
+/// 同事务落行）、InMemoryEventLog、approvalStore.auditTrail；
+/// 无记录时如实显示空态，不编造轨迹。
+public enum EventTrailPresentation {
+    public static func taskEventLine(_ event: TaskEvent) -> String {
+        let from = event.fromState ?? "—"
+        let to = event.toState ?? "—"
+        let note = (event.note?.isEmpty == false) ? " · \(event.note!)" : ""
+        return "\(event.kind)：\(from) → \(to)\(note)"
+    }
+}
+
+private struct EventTrailScreen: View {
+    var onNavigateRoute: (String) -> Void
+    @ObservedObject var eventLog: InMemoryEventLog = LocalData.shared.eventLog
+    @State private var refreshTick = 0
+
+    var body: some View {
+        let _ = refreshTick
+        let tasks = Array(((try? LocalData.shared.tasks.listTasks()) ?? []).prefix(50))
+        let events = eventLog.listEvents()
+        let auditTrail = LocalData.shared.approvalStore.auditTrail
+        List {
+            Section {
+                if tasks.isEmpty {
+                    Text("暂无本机任务，尚无任务状态轨迹").foregroundStyle(.secondary)
+                } else {
+                    ForEach(tasks) { task in
+                        let trail = (try? LocalData.shared.tasks.listEvents(taskId: task.taskId)) ?? []
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(task.title.isEmpty ? task.taskId : task.title)
+                                .font(.subheadline.weight(.semibold))
+                            Text("当前状态：\(task.state) · 轨迹 \(trail.count) 条")
+                                .font(.caption).foregroundStyle(.secondary)
+                            ForEach(trail) { event in
+                                Text(EventTrailPresentation.taskEventLine(event))
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                        .accessibilityIdentifier("events.taskTrail.\(task.taskId)")
+                    }
+                }
+            } header: { Text("任务状态轨迹（审计）").textCase(nil) }
+
+            Section {
+                if events.isEmpty {
+                    Text("暂无实时事件").foregroundStyle(.secondary)
+                } else {
+                    ForEach(events) { ev in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("[#\(ev.seq)] \(ev.kind)").font(.caption.bold())
+                            Text(ev.detail).font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            } header: { Text("实时事件流 (\(events.count) 条)").textCase(nil) }
+
+            Section {
+                if auditTrail.isEmpty {
+                    Text("暂无工具、审批与唤醒审计记录").foregroundStyle(.secondary)
+                } else {
+                    ForEach(auditTrail, id: \.self) { line in
+                        Text(line).font(.system(.caption2, design: .monospaced))
+                    }
+                }
+            } header: { Text("审计流水 (\(auditTrail.count) 条)").textCase(nil) }
+        }
+        .accessibilityIdentifier("events.trailPage")
+        .refreshable { refreshTick += 1 }
     }
 }
 

@@ -38,6 +38,20 @@ final class FlagshipRoutesParityTests: XCTestCase {
         XCTAssertFalse(SeatManagementView.isHiddenOwnerSeat("muse"))
     }
 
+
+    // I07/I08/I09 返修（2026-12-14）：本机大脑行、加号菜单三项、
+    // 独立事件页任务状态轨迹的纯逻辑/注册表断言。
+    func testI09EventTrailLineAndEntryImplemented() {
+        let event = TaskEvent(taskId: "t1", kind: "state", fromState: "queued", toState: "working", note: "分派", createdAtEpochSeconds: 1)
+        XCTAssertEqual(EventTrailPresentation.taskEventLine(event), "state：queued → working · 分派")
+        let bare = TaskEvent(taskId: "t1", kind: "created", fromState: nil, toState: "queued", note: nil, createdAtEpochSeconds: 1)
+        XCTAssertEqual(EventTrailPresentation.taskEventLine(bare), "created：— → queued")
+        let entry = EntryRegistry.find("feature_events_notifications")
+        XCTAssertEqual(entry?.status, .implemented)
+        XCTAssertEqual(entry?.routeId, "activity")
+        XCTAssertEqual(FlagshipRoutes.route(for: "activity")?.title, "事件页 · 任务状态轨迹")
+    }
+
     func testTaskDetailRouteRetainsRequestedTaskID() {
         let route = FlagshipRoutes.taskDetailRoute(taskID: " task-42 ")
         XCTAssertEqual(route?.id, "taskdetail")
