@@ -265,6 +265,46 @@ public struct ChannelParticipant: Equatable, Hashable, Codable, Sendable {
         self.presenceInstanceCount = presenceInstanceCount
     }
 
+    /// Stable seat id (D02 dedupe key): the local web-seat mirror id
+    /// is `webseat-<seatId>` while the platform participant id is
+    /// `<seatId>` (e.g. webseat-claude-web / claude-web) — the same
+    /// seat. DM candidate lists must dedupe on this key, not raw id.
+    public var stableSeatId: String {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix("webseat-")
+            ? String(trimmed.dropFirst("webseat-".count))
+            : trimmed
+    }
+
+    /// Dedupe by stable seat id, first occurrence wins, order kept.
+    /// When a mirror alias (`webseat-x`) and the platform id (`x`)
+    /// both appear, the surviving entry is normalized to the
+    /// platform id so starting a DM targets the real seat.
+    public static func deduplicatedByStableSeatId(
+        _ participants: [ChannelParticipant]
+    ) -> [ChannelParticipant] {
+        var seen = Set<String>()
+        var result: [ChannelParticipant] = []
+        for participant in participants {
+            let key = participant.stableSeatId
+            guard seen.insert(key).inserted else { continue }
+            if participant.id != key {
+                result.append(ChannelParticipant(
+                    id: key,
+                    name: participant.name,
+                    role: participant.role,
+                    isAgent: participant.isAgent,
+                    isSelf: participant.isSelf,
+                    presenceState: participant.presenceState,
+                    presenceLastSeen: participant.presenceLastSeen,
+                    presenceInstanceCount: participant.presenceInstanceCount))
+            } else {
+                result.append(participant)
+            }
+        }
+        return result
+    }
+
     public var canMentionAll: Bool {
         guard let role else { return false }
         return ["owner", "coordinator", "所有者", "项目主管", "协调者"].contains(
@@ -292,8 +332,15 @@ public struct ChannelInfo: Identifiable, Equatable, Hashable, Codable, Sendable 
     public init(id: String, name: String, participants: [String] = [], lastMessageText: String? = nil, isArchived: Bool = false, kind: String = "channel", participantDetails: [ChannelParticipant] = [], historyVisible: Bool = true, lastMessageAt: Double? = nil) {
         self.id = id
         self.name = name
-        self.participants = participants
-        self.participantDetails = participantDetails
+        // D02 defense at the model layer: every consumer (DM
+        // candidate picker, member rows, counts) sees one entry
+        // per stable seat id, even if the wire list carried both
+        // the mirror alias and the platform id.
+        let dedupedDetails = ChannelParticipant.deduplicatedByStableSeatId(participantDetails)
+        self.participants = participants.count == participantDetails.count
+            ? dedupedDetails.map(\.name)
+            : participants
+        self.participantDetails = dedupedDetails
         self.lastMessageText = lastMessageText
         self.isArchived = isArchived
         self.kind = kind
@@ -322,8 +369,13 @@ public struct ChannelInfo: Identifiable, Equatable, Hashable, Codable, Sendable 
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
-        participants = try c.decodeIfPresent([String].self, forKey: .participants) ?? []
-        participantDetails = try c.decodeIfPresent([ChannelParticipant].self, forKey: .participantDetails) ?? []
+        let decodedParticipants = try c.decodeIfPresent([String].self, forKey: .participants) ?? []
+        let decodedDetails = try c.decodeIfPresent([ChannelParticipant].self, forKey: .participantDetails) ?? []
+        let dedupedDetails = ChannelParticipant.deduplicatedByStableSeatId(decodedDetails)
+        participants = decodedParticipants.count == decodedDetails.count
+            ? dedupedDetails.map(\.name)
+            : decodedParticipants
+        participantDetails = dedupedDetails
         lastMessageText = try c.decodeIfPresent(String.self, forKey: .lastMessageText)
         isArchived = try c.decodeIfPresent(Bool.self, forKey: .isArchived) ?? false
         kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "channel"
