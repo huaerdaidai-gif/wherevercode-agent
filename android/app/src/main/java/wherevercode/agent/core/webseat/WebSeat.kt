@@ -318,23 +318,26 @@ object WebSeatGate {
             diagnostic?.invoke("invalid_mentions:$mentionsInvalidReason")
             return false
         }
-        if (mentions != null) {
+        // The server sends mentions=[] for every message without a
+        // structured @ (owner DMs included), so an empty list means
+        // "no structured recipients", not "addressed to nobody": fall
+        // through to the legacy owner/DM rules below. Only a non-empty
+        // list is authoritative over body text.
+        if (!mentions.isNullOrEmpty()) {
             if (mentions.any { it.isBlank() || it != it.trim() }) {
                 diagnostic?.invoke("invalid_mentions:invalid_member_id")
                 return false
             }
-            if (mentions.isNotEmpty()) {
-                val members = channelMemberIds
-                if (members == null) {
-                    diagnostic?.invoke("invalid_mentions:member_snapshot_unavailable")
-                    return false
-                }
-                if (mentions.any { it !in members }) {
-                    diagnostic?.invoke("invalid_mentions:non_member_id")
-                    return false
-                }
+            val members = channelMemberIds
+            if (members == null) {
+                diagnostic?.invoke("invalid_mentions:member_snapshot_unavailable")
+                return false
             }
-            // Server-authorized broadcasts are explicit; otherwise the array
+            if (mentions.any { it !in members }) {
+                diagnostic?.invoke("invalid_mentions:non_member_id")
+                return false
+            }
+            // Server-authorized broadcasts are explicit; otherwise the list
             // takes precedence over body text and owner-thread fallback.
             return mentionsAll || seatAgentId in mentions
         }
