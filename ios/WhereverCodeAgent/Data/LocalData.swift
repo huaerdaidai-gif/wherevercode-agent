@@ -1176,8 +1176,13 @@ public struct LocalChatHomeView: View {
                                                 .stroke(Color(red: 0.89, green: 0.88, blue: 0.85), lineWidth: 1)
                                         )
 
-                                    if let tid = message.taskId {
+                                    if let tid = message.taskId,
+                                       dmTaskCardMessageIds.contains(message.id) {
                                         AgentTaskInlineCard(taskId: tid, onNavigateRoute: onSelectRoute)
+                                    }
+
+                                    if message.role != "user" {
+                                        dmMiddleFooter(message)
                                     }
                                 }
                                 .frame(maxWidth: .infinity, alignment: message.role == "user" ? .trailing : .leading)
@@ -1322,6 +1327,52 @@ public struct LocalChatHomeView: View {
                 Button("完成") { inputFocused = false }
             }
         }
+    }
+
+    /// 一问一答去重：同一任务跨多条消息只在第一条下出任务呈现，
+    /// 不重复出卡（DmMiddlePresentation.dedupeTurnCards）。
+    private var dmTaskCardMessageIds: Set<String> {
+        Set(
+            DmMiddlePresentation.dedupeTurnCards(
+                model.visibleMessages,
+                turnId: { $0.id },
+                taskId: { $0.taskId }
+            ).map(\.id)
+        )
+    }
+
+    /// 回复末尾：成果芯片 + 底部小图标行（复制/分享真支持；
+    /// 反馈/朗读/更多 iOS 单聊暂不支持，按口径不显示）。
+    @ViewBuilder
+    private func dmMiddleFooter(_ message: ConversationMessage) -> some View {
+        let plan = DmMiddlePresentation.plan(
+            elapsedSeconds: 0,
+            stepCount: message.toolCalls.count,
+            rawState: nil,
+            artifactFileNames: DmMiddlePresentation.artifactFileNames(in: message.content),
+            supportedActions: [.copy, .share]
+        )
+        DmArtifactChipRow(chips: plan.artifactChips) { _ in
+            onSelectRoute("artifacts")
+        }
+        DmBottomActionRow(actions: plan.bottomActions) { action in
+            switch action {
+            case .copy:
+                UIPasteboard.general.string = message.content
+            case .share:
+                shareMessage(message.content)
+            case .feedback, .readAloud, .more:
+                break
+            }
+        }
+    }
+
+    private func shareMessage(_ text: String) {
+        let activity = UIActivityViewController(activityItems: [text], applicationActivities: nil)
+        let scene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first
+        scene?.keyWindow?.rootViewController?.present(activity, animated: true)
     }
 
     @ViewBuilder
