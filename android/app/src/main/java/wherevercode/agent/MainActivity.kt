@@ -4918,7 +4918,7 @@ class MainActivity : AppCompatActivity() {
         ) { input ->
             val normalized = NewProjectForm.normalizeFolderProject(input, local = false)
             if (normalized.error != null) {
-                toast(normalized.error)
+                toast(normalized.error ?: "表单不合法，请检查后重试。")
                 return@showNewProjectForm
             }
             saveProject(
@@ -5204,7 +5204,7 @@ class MainActivity : AppCompatActivity() {
                 input, fallbackName = parsed.repoName, repoValid = true,
             )
             if (normalized.error != null) {
-                toast(normalized.error)
+                toast(normalized.error ?: "表单不合法，请检查后重试。")
                 return@showNewProjectForm
             }
             createOrAttachGitHostProject(
@@ -5556,7 +5556,7 @@ class MainActivity : AppCompatActivity() {
         ) { input ->
             val normalized = NewProjectForm.normalizeFolderProject(input, local = true)
             if (normalized.error != null) {
-                toast(normalized.error)
+                toast(normalized.error ?: "表单不合法，请检查后重试。")
                 return@showNewProjectForm
             }
             saveLocalProject(
