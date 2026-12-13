@@ -24,40 +24,26 @@ import androidx.annotation.DrawableRes
 import java.util.Locale
 
 /**
- * One chat turn, rendered as layers instead of one concatenated string:
+ * One chat turn — 单聊中间消息区（2026-12-13 定版，严格最小范围：
+ * 只改中间区，顶栏/输入区/沙盒胶囊/任务中心独立按钮/频道不在本文件）：
  *
  *   user bubble
- *   Agent header + status
- *   collapsible reasoning
- *   collapsible tool-call cards (arguments + result inside each card)
- *   artifact cards (task products: icon + file name + type, tap to open)
- *   assistant prose bubble (Markdown 轻量渲染，见 [MarkdownLite])
+ *   Agent header + 行内状态标签（状态只出现这一处）
+ *   过程一行折叠「已处理 Ns ›」（思考 + 工具步骤都在里面，点开看；
+ *     运行中默认展开且这一行就是最新状态，不再另出状态行/任务卡）
+ *   结论正文直露（无气泡卡）
+ *   交付成果文件芯片（回复末尾，点按打开）
  *   usage line, only when the speaker is a brain/model and real numbers
- *     came back (maintainer 2026-11-11: the page shows the current partner's
- *     real info — a remote Agent has no usage concept, and a brain that
- *     returned no numbers shows nothing, never "unknown")
- *   action icon row (copy / share / read aloud / like / dislike /
- *     regenerate — 只在轮次结束且有助手正文时出现)
- *   isolated-protocol notice
- *   notes / error
- *   one subtle status line while running (latest status only — the
- *     progress state never becomes a bubble, and it disappears when
- *     the reply arrives)
+ *     came back (never "unknown")
+ *   notes（去重、纯文本行）/ error
+ *   回复底部小图标行（复制/反馈/朗读/分享/重新生成；不支持的不显示，
+ *     只在轮次结束且有助手正文时出现）
  *
- * The agent header shows the turn's speaker (brain name for brain turns,
- * agent display name for agent turns — in team mode this is how you can
- * tell which member replied); "AGENT" is only the fallback when the
- * speaker is unknown (restored old turns).
- *
- * Tool-call grouping (old project workbench.js groupOperations, native
- * Kotlin — NOT copied JS): a finished turn with 2+ tool calls folds its
- * cards under one group header ("已运行 N 条命令", or the kind-count
- * summary "已读取 N 个文件、运行 M 条命令"); tap expands. A running
- * turn never folds — the live run stays unfolded, exactly like the old
- * trailing-live rule. One call never folds.
- *
- * Tool calls and results never become prose in the assistant bubble. Raw
- * DSML never reaches this class at all: [ChatTimeline] sanitizes it.
+ * 一条用户消息只对应一轮回复：本视图只绑一轮，备注/附件去重后渲染，
+ * 不重复出卡。任务归属、路线标注、协议隔离等内部字段不在中间区外露
+ * （模型字段保留，界面不渲染）；working/P0 等内部状态词在状态/备注
+ * 文案里 scrub 掉。工具步骤展开后只显示中文动作标签，不显示原始
+ * 工具名。Raw DSML never reaches this class: [ChatTimeline] sanitizes it.
  */
 class ChatTurnView(
     context: Context,
@@ -69,21 +55,14 @@ class ChatTurnView(
     private val agentHeader: LinearLayout
     private val agentLabel: TextView
     private val statusChip: TextView
-    /**
-     * 大脑/Agent 边界（maintainer 2026-11-12）：任务归属行——Agent 回复属于
-     * 哪个任务（任务编号短形式 + 标题）。有归属时才显示，绝不让 Agent
-     * 回复裸贴进无关对话。
-     */
-    private val taskAttributionLine: TextView
-    /**
-     * 大脑/Agent 边界（maintainer 2026-11-12）：路线标注行——本轮走的路
-     * （直连/意图不明）的持久标注。
-     */
-    private val routeLabelLine: TextView
-    private val reasoningCard: LinearLayout
+    /** 过程折叠行：「已处理 Ns ›」，点开看思考与工具步骤。 */
+    private val processHeader: LinearLayout
+    private val processText: TextView
+    private val processChevron: ImageView
+    private val processBody: LinearLayout
     private val reasoningTitle: TextView
-    private val reasoningChevron: ImageView
     private val reasoningBody: TextView
+    private val toolSummaryText: TextView
     private val assistantBubble: TextView
     private val usageLine: TextView
     private val actionRow: LinearLayout
@@ -93,24 +72,19 @@ class ChatTurnView(
     private val likeIcon: ImageView
     private val dislikeIcon: ImageView
     private val regenerateIcon: ImageView
-    private val protocolChip: TextView
     private val toolContainer: LinearLayout
-    private val toolGroupHeader: LinearLayout
-    private val toolGroupText: TextView
-    private val toolGroupChevron: ImageView
     private val attachmentContainer: LinearLayout
     private val notesContainer: LinearLayout
     private val errorCard: TextView
     private val errorDetailsToggle: TextView
     private val errorDetails: TextView
     private val errorRetry: TextView
-    private val statusFooter: TextView
 
     private val toolCards = LinkedHashMap<String, ToolCallCardView>()
     private val attachmentCards = LinkedHashMap<String, ArtifactCardView>()
-    private var reasoningExpanded = false
-    /** 工具组折叠状态（本实例只绑一轮，见 bind 的轮次切换复位）。 */
-    private var toolGroupExpanded = false
+    /** 过程折叠状态：运行中默认展开、终态默认收起；用户点过后以用户为准。 */
+    private var processExpanded = false
+    private var processToggled = false
     private var boundTurn: ChatTurnUi? = null
     /** 本地赞/踩（只记在界面上，没有服务端投票接口，不发往任何地方）。 */
     private val feedback = HashMap<String, Boolean>()
@@ -163,107 +137,75 @@ class ChatTurnView(
         agentHeader.addView(statusChip)
         addView(agentHeader)
 
-        taskAttributionLine = UiKit.text(context, "", 10f, R.color.home_text_secondary).apply {
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(2)
-                bottomMargin = dp(4)
-            }
-            visibility = GONE
-        }
-        addView(taskAttributionLine)
-
-        // 大脑/Agent 边界（maintainer 2026-11-12）：路线标注行——本轮走的路
-        // （直连/意图不明）的持久标注，抬头下方小字常驻显示；无标注
-        // 时不显示、不留旧文案。
-        routeLabelLine = UiKit.text(context, "", 10f, R.color.home_text_secondary).apply {
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(2)
-                bottomMargin = dp(4)
-            }
-            visibility = GONE
-        }
-        addView(routeLabelLine)
-
-        reasoningCard = UiKit.vertical(context).apply {
-            background = UiKit.rounded(context, R.color.home_card, 14, R.color.home_card_border, 1)
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(6)
-            }
-            visibility = GONE
-        }
-        val reasoningHeader = UiKit.horizontal(context).apply {
-            setPadding(dp(11), dp(9), dp(9), dp(9))
+        // 过程一行折叠（2026-12-13）：思考与工具步骤全收进这一行，
+        // 「已处理 Ns ›」点开看步骤；运行中这一行兼作最新状态行，
+        // 不再另出 working 任务卡/状态行/常驻按钮。
+        processHeader = UiKit.horizontal(context).apply {
+            setPadding(0, dp(6), 0, dp(6))
             isClickable = true
             isFocusable = true
+            contentDescription = "处理过程"
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+            visibility = GONE
         }
-        reasoningTitle = UiKit.text(context, "思考过程", 11f, R.color.home_text_secondary, bold = true)
-        reasoningHeader.addView(
-            reasoningTitle,
-            LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f),
-        )
-        reasoningChevron = UiKit.icon(context, R.drawable.ic_chevron, 16, R.color.text_tertiary)
-        reasoningHeader.addView(reasoningChevron)
+        processText = UiKit.text(context, "", 12f, R.color.home_text_secondary)
+        processHeader.addView(processText)
+        processChevron = UiKit.icon(context, R.drawable.ic_chevron, 14, R.color.text_tertiary).apply {
+            layoutParams = LayoutParams(dp(14), dp(14)).apply { marginStart = dp(2) }
+        }
+        processHeader.addView(processChevron)
+        processHeader.setOnClickListener {
+            val turn = boundTurn ?: return@setOnClickListener
+            if (!hasProcess(turn)) return@setOnClickListener
+            processToggled = true
+            processExpanded = !processExpanded
+            applyProcessVisibility(turn)
+        }
+        addView(processHeader)
+
+        processBody = UiKit.vertical(context).apply {
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+            visibility = GONE
+        }
+        reasoningTitle = UiKit.text(context, "思考过程", 11f, R.color.home_text_secondary, bold = true).apply {
+            setPadding(0, dp(4), 0, dp(2))
+            visibility = GONE
+        }
+        processBody.addView(reasoningTitle)
         reasoningBody = UiKit.text(context, "", 12f, R.color.home_text_secondary).apply {
-            setPadding(dp(12), dp(9), dp(12), dp(11))
+            setPadding(0, dp(2), 0, dp(6))
             setLineSpacing(dp(2).toFloat(), 1f)
             visibility = GONE
         }
-        reasoningCard.addView(reasoningHeader)
-        reasoningCard.addView(reasoningBody)
-        reasoningHeader.setOnClickListener {
-            reasoningExpanded = !reasoningExpanded
-            reasoningBody.visibility = if (reasoningExpanded) VISIBLE else GONE
-            reasoningChevron.rotation = if (reasoningExpanded) 90f else 0f
+        processBody.addView(reasoningBody)
+        toolSummaryText = UiKit.text(context, "", 12f, R.color.home_text_secondary).apply {
+            setPadding(0, dp(2), 0, dp(2))
+            visibility = GONE
         }
-        addView(reasoningCard)
-
-        // V5 C2-3-R1b（v6-collab.js:412 appendLiveTimeline）：步骤行插在
-        // 回答气泡前——工具卡容器先于助手气泡加入，时间线先步骤后正文。
+        processBody.addView(toolSummaryText)
         toolContainer = UiKit.vertical(context).apply {
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         }
-        addView(toolContainer)
+        processBody.addView(toolContainer)
+        addView(processBody)
 
-        // 老项目流式参照（只学思路：重复的操作行收成一行可折叠汇总，
-        // 不是照搬模板——新项目按自己的 README/设计做，见 V5-UI.md）。
-        // 终态轮次工具 ≥2 个时，工具卡收进这行汇总头之下，点按展开；
-        // 运行中不收（进行中的那组保持展开），单个工具不收。
-        toolGroupHeader = UiKit.horizontal(context).apply {
-            setPadding(dp(11), dp(9), dp(8), dp(9))
-            isClickable = true
-            isFocusable = true
-            contentDescription = "工具组"
-            visibility = GONE
-        }
-        toolGroupText = UiKit.text(context, "", 12f, R.color.home_text_secondary).apply {
-            layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
-        }
-        toolGroupHeader.addView(toolGroupText)
-        toolGroupChevron = UiKit.icon(context, R.drawable.ic_chevron, 16, R.color.text_tertiary)
-        toolGroupHeader.addView(toolGroupChevron)
-        toolGroupHeader.setOnClickListener {
-            toolGroupExpanded = !toolGroupExpanded
-            boundTurn?.let { syncToolCards(it) }
-        }
-        toolContainer.addView(toolGroupHeader)
-
-        // V5 聊天清理 20261111：任务产物卡片插在回答气泡前（产物先于正文，
-        // 与工具卡同序）；没有附件时容器为空，不凭空造卡片。
-        attachmentContainer = UiKit.vertical(context).apply {
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
-        }
-        addView(attachmentContainer)
-
+        // 结论正文直露（2026-12-13）：不再套气泡卡，纯正文。
         assistantBubble = UiKit.text(context, "", 15f, R.color.home_text).apply {
-            background = UiKit.rounded(context, R.color.home_card, 16, R.color.home_card_border, 1)
-            setPadding(dp(14), dp(11), dp(14), dp(11))
+            setPadding(0, dp(4), 0, dp(4))
             setLineSpacing(dp(3).toFloat(), 1f)
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(6)
+                bottomMargin = dp(2)
             }
             visibility = GONE
         }
         addView(assistantBubble)
+
+        // 交付成果做回复末尾文件芯片（2026-12-13）：正文之后、图标行之前；
+        // 没有附件时容器为空，不凭空造芯片。
+        attachmentContainer = UiKit.vertical(context).apply {
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        }
+        addView(attachmentContainer)
 
         // 用量行（maintainer 2026-11-11：按对话方智能出现）：11sp 副文色小字，
         // 只在轮次结束、有助手层、说话者是大脑/模型、且真有数字时出现；
@@ -275,57 +217,6 @@ class ChatTurnView(
             visibility = GONE
         }
         addView(usageLine)
-
-        // V5 聊天清理 20261111：回复下方一排小图标（复制 / 分享 / 朗读 /
-        // 赞 / 踩 / 重新生成），替代原来的文字链接。
-        // 只在轮次结束且有助手正文时出现；运行中整行隐藏，避免中途复制
-        // 半截回复。赞/踩只记在本地界面，没有服务端投票接口。
-        actionRow = UiKit.horizontal(context).apply {
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(6)
-            }
-            visibility = GONE
-        }
-        copyIcon = actionIcon(context, R.drawable.ic_copy, "复制").apply {
-            setOnClickListener { boundTurn?.let { onCopy?.invoke(it.assistantText) } }
-        }
-        actionRow.addView(copyIcon)
-        shareIcon = actionIcon(context, R.drawable.ic_share, "分享").apply {
-            setOnClickListener { boundTurn?.let { shareText(it.assistantText) } }
-        }
-        actionRow.addView(shareIcon)
-        readAloudIcon = actionIcon(context, R.drawable.ic_volume, "朗读").apply {
-            setOnClickListener { boundTurn?.let { toggleReadAloud(it.assistantText) } }
-        }
-        actionRow.addView(readAloudIcon)
-        likeIcon = actionIcon(context, R.drawable.ic_thumb_up, "赞").apply {
-            setOnClickListener { boundTurn?.let { setFeedback(it.id, true) } }
-        }
-        actionRow.addView(likeIcon)
-        dislikeIcon = actionIcon(context, R.drawable.ic_thumb_down, "踩").apply {
-            setOnClickListener { boundTurn?.let { setFeedback(it.id, false) } }
-        }
-        actionRow.addView(dislikeIcon)
-        regenerateIcon = actionIcon(context, R.drawable.ic_refresh, "重新生成").apply {
-            setOnClickListener { boundTurn?.let { onRegenerate?.invoke(it.userText) } }
-        }
-        actionRow.addView(regenerateIcon)
-        addView(actionRow)
-
-        protocolChip = UiKit.text(
-            context,
-            "已隔离原始工具协议（DSML），未进入聊天气泡",
-            10f,
-            R.color.warning,
-        ).apply {
-            setBackgroundResource(R.drawable.bg_chip_warning)
-            setPadding(dp(10), dp(5), dp(10), dp(5))
-            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(6)
-            }
-            visibility = GONE
-        }
-        addView(protocolChip)
 
         notesContainer = UiKit.vertical(context).apply {
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
@@ -367,20 +258,49 @@ class ChatTurnView(
         }
         addView(errorRetry)
 
-        statusFooter = UiKit.text(context, "", 11f, R.color.home_text_secondary).apply {
+        // 回复底部小图标行（2026-12-13 顺序：复制/反馈/朗读/分享/
+        // 重新生成；“更多”无真实功能，不显示，不造死按钮）。
+        // 只在轮次结束且有助手正文时出现；运行中整行隐藏。
+        // 赞/踩只记在本地界面，没有服务端投票接口。
+        actionRow = UiKit.horizontal(context).apply {
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(4)
-                bottomMargin = dp(8)
+                topMargin = dp(2)
+                bottomMargin = dp(6)
             }
             visibility = GONE
         }
-        addView(statusFooter)
+        copyIcon = actionIcon(context, R.drawable.ic_copy, "复制").apply {
+            setOnClickListener { boundTurn?.let { onCopy?.invoke(it.assistantText) } }
+        }
+        actionRow.addView(copyIcon)
+        likeIcon = actionIcon(context, R.drawable.ic_thumb_up, "赞").apply {
+            setOnClickListener { boundTurn?.let { setFeedback(it.id, true) } }
+        }
+        actionRow.addView(likeIcon)
+        dislikeIcon = actionIcon(context, R.drawable.ic_thumb_down, "踩").apply {
+            setOnClickListener { boundTurn?.let { setFeedback(it.id, false) } }
+        }
+        actionRow.addView(dislikeIcon)
+        readAloudIcon = actionIcon(context, R.drawable.ic_volume, "朗读").apply {
+            setOnClickListener { boundTurn?.let { toggleReadAloud(it.assistantText) } }
+        }
+        actionRow.addView(readAloudIcon)
+        shareIcon = actionIcon(context, R.drawable.ic_share, "分享").apply {
+            setOnClickListener { boundTurn?.let { shareText(it.assistantText) } }
+        }
+        actionRow.addView(shareIcon)
+        regenerateIcon = actionIcon(context, R.drawable.ic_refresh, "重新生成").apply {
+            setOnClickListener { boundTurn?.let { onRegenerate?.invoke(it.userText) } }
+        }
+        actionRow.addView(regenerateIcon)
+        addView(actionRow)
     }
 
     fun bind(turn: ChatTurnUi) {
         // 本实例只绑一轮（MainActivity 按轮次 id 复用视图）；轮次换了，
-        // 工具组折叠回到默认收起，上一轮的展开状态不带到新轮次。
-        if (boundTurn?.id != turn.id) toolGroupExpanded = false
+        // 过程折叠回到默认（运行中展开/终态收起），不带上一轮状态。
+        if (boundTurn?.id != turn.id) processToggled = false
+        if (!processToggled) processExpanded = turn.status == TurnStatus.RUNNING
         boundTurn = turn
         val systemOnly = turn.userText.isBlank() &&
             turn.assistantText.isBlank() &&
@@ -424,89 +344,50 @@ class ChatTurnView(
             statusChip.text = ""
         }
 
-        // 大脑/Agent 边界（maintainer 2026-11-12）：任务归属行——本轮回复属于
-        // 哪个任务。编号只显示短形式（前 8 位），标题过长截断；无归属
-        // 时不留旧文案（本文件惯例：隐藏的视图不带 stale 文本）。
-        val attribution = turn.taskAttribution
-        if (attribution != null && headerVisible) {
-            val shortId = attribution.taskId.take(8)
-            val title = attribution.taskTitle.trim().let {
-                if (it.length > 40) it.take(40) + "…" else it
-            }
-            taskAttributionLine.text = if (title.isBlank()) {
-                "任务 · $shortId"
-            } else {
-                "任务 · $shortId · $title"
-            }
-            taskAttributionLine.visibility = VISIBLE
-        } else {
-            taskAttributionLine.text = ""
-            taskAttributionLine.visibility = GONE
-        }
+        // 任务归属/路线标注是内部字段，中间区不外露（2026-12-13）：
+        // 模型字段保留供追踪，界面只留说话者 + 行内状态标签。
 
-        // 大脑/Agent 边界（maintainer 2026-11-12）：路线标注行——本轮走的路
-        // （直连/意图不明）常驻显示；无标注或 header 隐藏时不显示、
-        // 不留旧文案。
-        val routeLabel = turn.routeLabel
-        if (!routeLabel.isNullOrBlank() && headerVisible) {
-            routeLabelLine.text = routeLabel
-            routeLabelLine.visibility = VISIBLE
-        } else {
-            routeLabelLine.text = ""
-            routeLabelLine.visibility = GONE
-        }
-
-        if (turn.reasoning.isNotBlank()) {
-            reasoningCard.visibility = VISIBLE
-            reasoningTitle.text = "思考过程 · ${turn.reasoning.length} 字"
-            reasoningBody.text = turn.reasoning
-        } else {
-            reasoningCard.visibility = GONE
-        }
+        // 过程一行折叠：思考 + 工具步骤收进「已处理 Ns ›」；
+        // 运行中这一行就是最新状态（scrub 内部状态词），不另出状态行。
+        reasoningTitle.visibility = if (turn.reasoning.isNotBlank()) VISIBLE else GONE
+        reasoningBody.visibility = if (turn.reasoning.isNotBlank()) VISIBLE else GONE
+        reasoningBody.text = turn.reasoning
+        toolSummaryText.visibility = if (turn.toolCalls.isNotEmpty()) VISIBLE else GONE
+        toolSummaryText.text =
+            if (turn.toolCalls.isNotEmpty()) toolCallGroupSummary(turn.toolCalls) else ""
+        syncToolCards(turn)
+        applyProcessVisibility(turn)
 
         if (turn.assistantText.isNotBlank()) {
             assistantBubble.visibility = VISIBLE
             assistantBubble.setTextColor(UiKit.color(context, R.color.home_text))
             assistantBubble.text = renderMarkdown(turn.assistantText)
         } else if (turn.status == TurnStatus.RUNNING && !turn.placeholder.isNullOrBlank()) {
-            // V5 C2-3-R1b（v6-app.js:510）：运行中且正文未到，占位先贴在
-            // 助手气泡里（副文色），首段正文到后整体替换。
+            // 运行中且正文未到，占位直露（副文色），首段正文到后整体替换。
             assistantBubble.visibility = VISIBLE
             assistantBubble.setTextColor(UiKit.color(context, R.color.home_text_secondary))
             assistantBubble.text = turn.placeholder
         } else {
             assistantBubble.visibility = GONE
+            assistantBubble.text = ""
         }
 
         syncAttachmentCards(turn)
 
         // 用量行按对话方智能出现（maintainer 2026-11-11）：只在轮次结束、有助手
-        // 层、说话者是大脑/模型、且真有数字时显示；Agent 轮次没有用量概念，
-        // 大脑没返回数字时也不显示“未知”这种废话。
+        // 层、说话者是大脑/模型、且真有数字时显示；不显示“未知”。
         val usage = usageText(turn.usage)
         val showUsage = turn.status != TurnStatus.RUNNING &&
             turn.speakerIsBrain && usage != null && hasAssistantLayer
         usageLine.visibility = if (showUsage) VISIBLE else GONE
-        // 隐藏时不留旧文案（本文件惯例：隐藏的视图不带 stale 文本），
-        // 否则 GONE 的行仍会在视图树里被看到。
         usageLine.text = if (showUsage) usage else ""
 
-        // V5 聊天清理 20261111：操作图标行只在轮次结束且有助手正文时出现。
-        // 运行中整行隐藏（避免中途复制半截回复）。
-        val finishedWithText = turn.status != TurnStatus.RUNNING && turn.assistantText.isNotBlank()
-        actionRow.visibility = if (finishedWithText) VISIBLE else GONE
-        if (finishedWithText) {
-            applyFeedback(turn.id)
-        }
-
-        protocolChip.visibility = if (turn.protocolRedacted) VISIBLE else GONE
-
-        syncToolCards(turn)
-
+        // 备注去重后纯文本行渲染，不重复出卡；内部状态词 scrub。
         notesContainer.removeAllViews()
-        turn.notes.forEach { note ->
-            notesContainer.addView(noteView(note))
-        }
+        turn.notes.map { scrubInternalFields(it) }.filter { it.isNotBlank() }
+            .distinct().forEach { note ->
+                notesContainer.addView(noteView(note))
+            }
 
         if (turn.status == TurnStatus.ERROR && !turn.error.isNullOrBlank()) {
             errorCard.visibility = VISIBLE
@@ -523,17 +404,37 @@ class ChatTurnView(
             errorRetry.visibility = GONE
         }
 
-        // V5 聊天清理 20261111：进行中的状态只占一行 subtle 状态行——
-        // 最新一条状态，没有就回落到“工具执行中…”/“正在生成…”；回复到了
-        // （轮次结束）就直接消失，绝不逐条贴成气泡、绝不连刷。
-        if (turn.status == TurnStatus.RUNNING) {
-            val runningTool = turn.toolCalls.any { it.status == ToolCallStatus.RUNNING }
-            statusFooter.visibility = VISIBLE
-            statusFooter.text = turn.statusNote?.takeIf { it.isNotBlank() }
-                ?: if (runningTool) "工具执行中…" else "正在生成…"
-        } else {
-            statusFooter.visibility = GONE
+        // 回复底部小图标行：只在轮次结束且有助手正文时出现。
+        val finishedWithText = turn.status != TurnStatus.RUNNING && turn.assistantText.isNotBlank()
+        actionRow.visibility = if (finishedWithText) VISIBLE else GONE
+        if (finishedWithText) {
+            applyFeedback(turn.id)
         }
+    }
+
+    private fun hasProcess(turn: ChatTurnUi): Boolean =
+        turn.reasoning.isNotBlank() || turn.toolCalls.isNotEmpty()
+
+    /**
+     * 过程折叠行文案与可见性：有过程（思考/工具）或运行中才出现，
+     * 全程只占一行。终态「已处理 Ns」（耗时未知时不编数字，只写
+     * 「已处理」）；运行中写最新状态（scrub 后），无状态时写处理中。
+     */
+    private fun applyProcessVisibility(turn: ChatTurnUi) {
+        val process = hasProcess(turn)
+        val running = turn.status == TurnStatus.RUNNING
+        processHeader.visibility = if (process || running) VISIBLE else GONE
+        processText.text = when {
+            running -> turn.statusNote?.takeIf { it.isNotBlank() }
+                ?.let { scrubInternalFields(it) }
+                ?: turn.elapsedSeconds?.let { "处理中 ${it}s" }
+                ?: "处理中…"
+            turn.elapsedSeconds != null -> "已处理 ${turn.elapsedSeconds}s"
+            else -> "已处理"
+        }
+        processChevron.visibility = if (process) VISIBLE else GONE
+        processChevron.rotation = if (processExpanded) 90f else 0f
+        processBody.visibility = if (process && processExpanded) VISIBLE else GONE
     }
 
     override fun onDetachedFromWindow() {
@@ -547,18 +448,8 @@ class ChatTurnView(
     }
 
     private fun syncToolCards(turn: ChatTurnUi) {
-        // 老项目流式参照（只学思路）：终态轮次工具 ≥2 个时收成一组，
-        // 默认折叠、点汇总头展开；运行中那组保持展开（进行中的活不藏），
-        // 单个工具不成组。工具卡本身的状态（失败自动展开等）不受影响。
-        val groupable = turn.status != TurnStatus.RUNNING && turn.toolCalls.size >= 2
-        if (groupable) {
-            toolGroupHeader.visibility = VISIBLE
-            toolGroupText.text = toolCallGroupSummary(turn.toolCalls)
-            toolGroupChevron.rotation = if (toolGroupExpanded) 90f else 0f
-        } else {
-            toolGroupHeader.visibility = GONE
-        }
-        val cardsVisible = !groupable || toolGroupExpanded
+        // 工具步骤都在过程折叠体内：折叠由 processBody 统一控制，
+        // 单个/多个工具同口径，不再各自出卡占中间区。
         val wanted = turn.toolCalls.map { it.id }.toSet()
         val stale = toolCards.keys.filter { it !in wanted }
         stale.forEach { id ->
@@ -569,17 +460,18 @@ class ChatTurnView(
                 ToolCallCardView(context).also { toolContainer.addView(it) }
             }
             card.bind(call)
-            card.visibility = if (cardsVisible) VISIBLE else GONE
+            card.visibility = VISIBLE
         }
     }
 
     private fun syncAttachmentCards(turn: ChatTurnUi) {
-        val wanted = turn.attachments.map { it.key }.toSet()
+        val attachments = turn.attachments.distinctBy { it.name to it.url }
+        val wanted = attachments.map { it.key }.toSet()
         val stale = attachmentCards.keys.filter { it !in wanted }
         stale.forEach { key ->
             attachmentCards.remove(key)?.let { attachmentContainer.removeView(it) }
         }
-        turn.attachments.forEach { attachment ->
+        attachments.forEach { attachment ->
             val card = attachmentCards.getOrPut(attachment.key) {
                 ArtifactCardView(context).also { attachmentContainer.addView(it) }
             }
@@ -702,13 +594,9 @@ class ChatTurnView(
         11f,
         R.color.home_text_secondary,
     ).apply {
-        background = UiKit.rounded(context, R.color.home_card, 12, R.color.home_card_border, 1)
-        setPadding(dp(11), dp(9), dp(11), dp(9))
+        setPadding(0, dp(4), 0, dp(2))
         setLineSpacing(dp(2).toFloat(), 1f)
-        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(5)
-            bottomMargin = dp(2)
-        }
+        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
     }
 
     private fun statusLabel(status: TurnStatus): String = when (status) {
@@ -870,9 +758,9 @@ class ChatTurnView(
 }
 
 /**
- * V5 聊天清理 20261111：任务产物卡片——图标 + 文件名 + 类型，点按打开
- * （系统浏览器/查看器）。只渲染已有的附件：没有附件就不建卡片；附件没有
- * 链接时卡片只展示、不响应点按，绝不编链接。
+ * 交付成果文件芯片（2026-12-13）：回复末尾的紧凑芯片——图标 + 文件名
+ * + 类型，点按打开（系统浏览器/查看器）。只渲染已有的附件：没有附件
+ * 就不建芯片；附件没有链接时只展示、不响应点按，绝不编链接。
  */
 private class ArtifactCardView(context: Context) : LinearLayout(context) {
 
@@ -886,22 +774,22 @@ private class ArtifactCardView(context: Context) : LinearLayout(context) {
     init {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        background = UiKit.rounded(context, R.color.home_card, 14, R.color.home_card_border, 1)
-        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+        background = UiKit.rounded(context, R.color.home_card, 999, R.color.home_card_border, 1)
+        layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(4)
             bottomMargin = dp(4)
         }
-        setPadding(dp(12), dp(11), dp(12), dp(11))
+        setPadding(dp(10), dp(6), dp(12), dp(6))
         isClickable = true
         isFocusable = true
 
         iconBadge = LinearLayout(context).apply {
             orientation = VERTICAL
             gravity = Gravity.CENTER
-            background = UiKit.rounded(context, R.color.accent_soft, 10)
-            layoutParams = LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(12) }
+            background = UiKit.rounded(context, R.color.accent_soft, 999)
+            layoutParams = LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(8) }
         }
-        icon = UiKit.icon(context, R.drawable.ic_file, 22, R.color.accent)
+        icon = UiKit.icon(context, R.drawable.ic_file, 16, R.color.accent)
         iconBadge.addView(icon)
         addView(iconBadge)
 
@@ -910,15 +798,15 @@ private class ArtifactCardView(context: Context) : LinearLayout(context) {
         // 文件图标徽章——解不出来也不留空白框。
         thumbView = ImageView(context).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            layoutParams = LayoutParams(dp(64), dp(64)).apply { marginEnd = dp(12) }
+            layoutParams = LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(8) }
             visibility = GONE
         }
         addView(thumbView)
 
         val texts = UiKit.vertical(context).apply {
-            layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
         }
-        titleText = UiKit.text(context, "", 14f, R.color.home_text, bold = true).apply {
+        titleText = UiKit.text(context, "", 13f, R.color.home_text, bold = true).apply {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
@@ -930,8 +818,6 @@ private class ArtifactCardView(context: Context) : LinearLayout(context) {
         }
         texts.addView(typeText)
         addView(texts)
-
-        addView(UiKit.icon(context, R.drawable.ic_chevron, 18, R.color.text_tertiary))
 
         setOnClickListener {
             val url = boundUrl?.takeIf { it.isNotBlank() } ?: return@setOnClickListener
@@ -1001,6 +887,17 @@ private class ArtifactCardView(context: Context) : LinearLayout(context) {
 
     private fun dp(value: Int): Int = UiKit.dp(context, value)
 }
+
+/**
+ * 内部状态词 scrub（2026-12-13）：working/P0 等内部字段永不外露到
+ * 中间区状态/备注文案；working 换成人话「处理中」，P0 直接去掉。
+ * 只处理状态/备注这类平台文案，不改正文结论。
+ */
+internal fun scrubInternalFields(text: String): String = text
+    .replace(Regex("(?i)(?<![A-Za-z])working(?![A-Za-z])"), "处理中")
+    .replace(Regex("(?<![A-Za-z0-9])P0(?![0-9A-Za-z])"), "")
+    .replace(Regex("[ \t]{2,}"), " ")
+    .trim()
 
 /**
  * 产物类型标签：只按文件名后缀给 honest 的通用类型；未知后缀不编，
@@ -1100,7 +997,6 @@ private class ToolCallCardView(context: Context) : LinearLayout(context) {
 
     private val statusDot: TextView
     private val actionLabel: TextView
-    private val nameText: TextView
     private val statusText: TextView
     private val chevron: ImageView
     private val body: LinearLayout
@@ -1132,16 +1028,10 @@ private class ToolCallCardView(context: Context) : LinearLayout(context) {
             }
         }
         header.addView(statusDot)
-        // V5 C2-3-R1b（agent_runners.py:61）：中文动作标签加粗在前，
-        // 工具名（等宽灰字）仍保留原样——现有测试按原名断言，不断。
-        actionLabel = UiKit.text(context, "", 12f, R.color.home_text, bold = true).apply {
-            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = dp(6)
-            }
-        }
-        header.addView(actionLabel)
-        nameText = UiKit.text(context, "tool", 12f, R.color.home_text, bold = true, mono = true)
-        header.addView(nameText, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        // 步骤只显示中文动作标签（2026-12-13）：原始工具名是内部
+        // 字段，不外露；参数/结果在展开体内照常可查。
+        actionLabel = UiKit.text(context, "", 12f, R.color.home_text, bold = true)
+        header.addView(actionLabel, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         statusText = UiKit.text(context, "", 10f, R.color.home_text_secondary)
         header.addView(statusText)
         chevron = UiKit.icon(context, R.drawable.ic_chevron, 16, R.color.text_tertiary).apply {
@@ -1186,8 +1076,9 @@ private class ToolCallCardView(context: Context) : LinearLayout(context) {
     }
 
     fun bind(call: ChatToolCallUi) {
-        actionLabel.text = ToolActionLabels.labelFor(call.name)
-        nameText.text = call.name
+        val label = ToolActionLabels.labelFor(call.name)
+        // 未映射的原始工具名不外露，回落通用步骤名。
+        actionLabel.text = if (label == call.name) "执行步骤" else label
         statusDot.setTextColor(UiKit.color(context, toolColor(call.status)))
         statusText.text = toolLabel(call.status)
         statusText.setTextColor(UiKit.color(context, toolColor(call.status)))
