@@ -11,8 +11,11 @@ import wherevercode.agent.R
  * 设置首页（照片批 F，与 iOS 设置页 AccountSettingsView 同构）：
  * 用户卡 + 分节菜单行，点一行进对应分节（旧长表单的对应块，
  * 内容一字不动，见 [SettingsSections]）或跳到独立页。
- * 没有真实功能的行点开给诚实「待开发」提示（与 iOS 同口径：
- * 如 Webhook 在 iOS 也是待开发提示）。
+ * A14：与 iOS 设置页同行同序补齐备份与恢复、Webhook 唤醒与
+ * 自动触发、语音与多模态、消息与通知、长期记忆、项目上下文
+ * 规则、Agent 偏好与技能。有真实落点的行（Webhook 控制台页、
+ * 语音听写、消息中心）给箭头可进入；没有真实功能的行标
+ * 「待开发」徽标且不留可进入箭头，点开只给诚实提示。
  *
  * 本控制器只管首页这一屏的呈现与点击路由，不读任何 store；
  * 平台状态文案由调用方以 [platformStatus] 现取传入。
@@ -77,6 +80,7 @@ class SettingsHomeController(
                 Row("仓库授权", Dest.Section(SettingsSections.Section.REPOS)),
                 Row("隐私与安全", Dest.Screen("settings_privacy")),
                 Row("跨端同步", Dest.Section(SettingsSections.Section.HAND)),
+                Row("备份与恢复", Dest.Todo("备份与恢复")),
                 Row("用量与预算", Dest.Screen("settings_usage")),
             ),
         ),
@@ -86,7 +90,13 @@ class SettingsHomeController(
                 Row("模型配置", Dest.Screen(DrawerController.ID_MODELS)),
                 Row("平台连接与令牌签发", Dest.Section(SettingsSections.Section.TOKEN)),
                 Row("插件与工具", Dest.Screen(DrawerController.ID_MCP_PLUGINS)),
+                Row("Webhook 唤醒与自动触发", Dest.Screen("settings_webhook")),
+                Row("语音与多模态", Dest.Screen("settings_voice")),
+                Row("消息与通知", Dest.Screen("notifications")),
+                Row("长期记忆", Dest.Todo("长期记忆")),
+                Row("项目上下文规则", Dest.Todo("项目上下文规则")),
                 Row("工作区", Dest.Section(SettingsSections.Section.WORKSPACE)),
+                Row("Agent 偏好与技能", Dest.Todo("Agent 偏好与技能")),
                 Row("切换深色模式", Dest.Theme),
                 Row("首次使用指南", Dest.Screen(DrawerController.ID_HELP)),
                 Row("自主度", Dest.Section(SettingsSections.Section.AUTONOMY)),
@@ -244,7 +254,12 @@ class SettingsHomeController(
             UiKit.text(context, row.title, 14f, R.color.text_primary),
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
         )
-        line.addView(UiKit.text(context, "›", 16f, R.color.text_tertiary))
+        if (row.dest is Dest.Todo) {
+            // 未实现入口：标「待开发」且不留可进入箭头误导（A14）。
+            line.addView(UiKit.text(context, "待开发", 12f, R.color.text_tertiary))
+        } else {
+            line.addView(UiKit.text(context, "›", 16f, R.color.text_tertiary))
+        }
         return line
     }
 
