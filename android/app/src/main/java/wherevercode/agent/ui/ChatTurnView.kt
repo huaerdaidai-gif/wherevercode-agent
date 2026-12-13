@@ -901,7 +901,7 @@ private class ArtifactCardView(context: Context) : LinearLayout(context) {
 internal fun scrubInternalFields(text: String): String = text
     .replace(Regex("(?i)(?<![A-Za-z])working(?![A-Za-z])"), "处理中")
     .replace(Regex("(?<![A-Za-z0-9])P0(?![0-9A-Za-z])"), "")
-    .replace(Regex("(?<=\S)[ \t]{2,}"), " ")
+    .replace(Regex("(?<=\\S)[ \\t]{2,}"), " ")
     .trim()
 
 /**
