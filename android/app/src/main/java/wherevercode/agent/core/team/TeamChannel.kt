@@ -233,7 +233,17 @@ data class TeamChannelMember(
     val role: String = "member",
     /** 平台聚合在线状态（席位实例登记）：online / background / offline；无数据时为 null。 */
     val presenceState: String? = null,
+    /**
+     * 稳定席位 id（D02 去重键）：平台身份优先。网页席位的本地镜像
+     * agentId 是 `webseat-<seatId>`、平台参与者 id 是 `<seatId>`
+     * （如 webseat-claude-web / claude-web），两者是同一席位，
+     * 名单合并与私聊候选必须按此键去重，不能只比 agentId。
+     */
+    val stableSeatId: String = agentId,
 )
+
+/** 席位 id 归一化：剥掉本地镜像前缀 `webseat-`，其余原样（trim 后）。 */
+fun canonicalSeatId(agentId: String): String = agentId.trim().removePrefix("webseat-")
 
 /** 频道角色的中文标签；成员档不加后缀返回空串。 */
 fun channelRoleLabel(role: String): String = when (role) {
@@ -367,12 +377,18 @@ fun buildChannelMembers(agents: List<AgentRecord>): List<TeamChannelMember> {
     // 也不参与 @ 中转）；记录本身不删，重新启用后下一刷新即回来（热插拔）。
     for (agent in agents) {
         if (!agent.enabled) continue
-        if (!seen.add(agent.agentId)) continue
+        // D02：按稳定席位 id 去重——同一席位的本地镜像
+        // （webseat-claude-web，platformAgentId=claude-web）与平台
+        // 记录（claude-web）只留一条。
+        val stableSeatId = agent.platformAgentId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: canonicalSeatId(agent.agentId)
+        if (!seen.add(canonicalSeatId(stableSeatId))) continue
         members += TeamChannelMember(
             agentId = agent.agentId,
             displayName = agent.displayName,
             isLocalApp = false,
             isPlatformAgent = agent.brainKind == BrainKind.PLATFORM_AGENT,
+            stableSeatId = stableSeatId,
         )
     }
     return members
