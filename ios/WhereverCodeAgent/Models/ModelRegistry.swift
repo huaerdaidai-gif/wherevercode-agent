@@ -502,7 +502,7 @@ public final class ModelSettingsModel: ObservableObject {
         return nil
     }
 
-    // MARK: - 模型分组（对齐三分组：模型 API / CLI 会员 / 订阅授权，本地模型并入模型 API）
+    // MARK: - 模型分组（模型 API / CLI 会员 / 订阅授权 / 平台席位，本地模型并入模型 API）
 
     public var modelApis: [ModelConfig] {
         configs.filter { $0.kind == .modelApi }
@@ -518,6 +518,23 @@ public final class ModelSettingsModel: ObservableObject {
 
     public var subscriptions: [ModelConfig] {
         configs.filter { $0.kind == .subscription }
+    }
+
+    /// D03: the seeded Muse seat (muse-seat, PLATFORM_AGENT) is one
+    /// of the ten built-in seeds but used to fall outside every
+    /// group — total 10, visible 9. It now has its own 平台席位
+    /// group (same rule as Android ModelListRows); other platform /
+    /// cloud agents still never enter the model list.
+    public var platformSeats: [ModelConfig] {
+        configs.filter {
+            $0.modelId == BrainBootstrap.museBrainId && $0.kind == .platformAgent
+        }
+    }
+
+    /// Visible grouped total: the number the model page header
+    /// shows, always equal to the sum of the group rows.
+    public var groupedModelCount: Int {
+        modelApis.count + cliBrains.count + subscriptions.count + platformSeats.count
     }
 }
 
