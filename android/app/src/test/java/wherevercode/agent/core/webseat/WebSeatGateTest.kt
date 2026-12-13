@@ -96,7 +96,7 @@ class WebSeatGateTest {
         assertFalse(gate("app", "@Claude（网页版）", mentions = emptyList()))
         assertFalse(gate("app", "@Claude（网页版）", mentions = listOf("gpt-chat")))
         assertTrue(gate("app", "@Claude（网页版）", mentions = null))
-        assertFalse(gate("app", "私聊正文", dm = true, mentions = emptyList()))
+        assertTrue(gate("app", "私聊正文", dm = true, mentions = emptyList()))
         assertTrue(gate("app", "私聊正文", dm = true, mentions = null))
     }
 

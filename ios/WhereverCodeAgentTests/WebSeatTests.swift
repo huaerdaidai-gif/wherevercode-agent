@@ -91,7 +91,7 @@ final class WebSeatTests: XCTestCase {
         XCTAssertFalse(gate(sender: "app", text: "@Claude（网页版）", mentions: []))
         XCTAssertFalse(gate(sender: "app", text: "@Claude（网页版）", mentions: ["gpt-chat"]))
         XCTAssertTrue(gate(sender: "app", text: "@Claude（网页版）", mentions: nil))
-        XCTAssertFalse(gate(sender: "app", text: "私聊正文", isDM: true, mentions: []))
+        XCTAssertTrue(gate(sender: "app", text: "私聊正文", isDM: true, mentions: []))
         XCTAssertTrue(gate(sender: "app", text: "私聊正文", isDM: true, mentions: nil))
     }
 

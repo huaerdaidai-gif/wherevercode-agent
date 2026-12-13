@@ -691,6 +691,13 @@ public enum WebSeatGate {
             diagnostic?("invalid_mentions:\(mentionsInvalidReason)")
             return false
         }
+        // Empty mentions wakes nobody in a channel (structured contract),
+        // but the server also sends [] on owner DMs where the peer is the
+        // implicit recipient: owner DM is the one exception, it goes
+        // direct. Non-empty array is authoritative over body text.
+        if let mentions, mentions.isEmpty {
+            return mentionsAll || (isDM && senderId == ownerAgentId)
+        }
         if let mentions {
             if mentions.contains(where: {
                 $0.isEmpty || $0 != $0.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -698,15 +705,13 @@ public enum WebSeatGate {
                 diagnostic?("invalid_mentions:invalid_member_id")
                 return false
             }
-            if !mentions.isEmpty {
-                guard let channelMemberIds else {
-                    diagnostic?("invalid_mentions:member_snapshot_unavailable")
-                    return false
-                }
-                if mentions.contains(where: { !channelMemberIds.contains($0) }) {
-                    diagnostic?("invalid_mentions:non_member_id")
-                    return false
-                }
+            guard let channelMemberIds else {
+                diagnostic?("invalid_mentions:member_snapshot_unavailable")
+                return false
+            }
+            if mentions.contains(where: { !channelMemberIds.contains($0) }) {
+                diagnostic?("invalid_mentions:non_member_id")
+                return false
             }
             // A server-authorized broadcast is explicit and independent of
             // the individual recipient array; otherwise the array wins over text.

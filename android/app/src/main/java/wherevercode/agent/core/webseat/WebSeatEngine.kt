@@ -1365,6 +1365,80 @@ class WebSeatEngine(
      * 再向平台认领（同席位同一时刻只许一台设备答），失败按阶段
      * 释放认领；失败通知由平台汇总发一条，设备不再各自发。
      */
+    /** Direct single-chat: feed the embedded page on this device,
+     *  no platform claim, no task dispatch, no duty gate. Reply is
+     *  posted back into the DM for history; failure posts one honest
+     *  notice and consumes the message. */
+    private suspend fun handleDirectDM(
+        seat: WebSeatRecord,
+        runtime: SeatRuntime,
+        transport: PlatformChannelMcpTransport,
+        channelId: String,
+        message: wherevercode.agent.core.agent.PlatformChannelMessage,
+    ): Boolean {
+        if (seat.isGenericDriver && !seat.verificationReady) {
+            statuses[seat.seatId] = WebSeatStatus.NEEDS_VERIFY
+            notifyChanged()
+            return true
+        }
+        val session = sessionFor(seat)
+        val health = session.healthGate()
+        if (health != WebSeatSession.Health.OK) {
+            statuses[seat.seatId] = if (health == WebSeatSession.Health.HARD_LOGIN) {
+                WebSeatStatus.NEEDS_LOGIN
+            } else {
+                WebSeatStatus.RESTING
+            }
+            notifyChanged()
+            try {
+                transport.postMessageEx(
+                    channelId = channelId,
+                    text = if (health == WebSeatSession.Health.HARD_LOGIN) {
+                        "发送失败：网页席位未登录，请在席位页登录后重试。"
+                    } else {
+                        "发送失败：网页席位暂时不可用，请稍后重试。"
+                    },
+                    replyTo = message.id,
+                    effectKey = "webseat-direct-${seat.seatId}-${message.id}-fail",
+                )
+            } catch (ignored: Exception) {
+            }
+            return true
+        }
+        val root = "dm:$channelId"
+        try {
+            val (reply, href) = session.ask(
+                question = message.text,
+                target = runtime.threads[root] ?: "new",
+                onSubmitted = {},
+            )
+            chunkWebSeatText(reply).forEachIndexed { index, chunk ->
+                transport.postMessageEx(
+                    channelId = channelId,
+                    text = chunk,
+                    replyTo = message.id,
+                    effectKey = "webseat-direct-${seat.seatId}-${message.id}-$index",
+                )
+            }
+            if (href.isNotEmpty()) runtime.threads[root] = href
+            statuses[seat.seatId] = WebSeatStatus.ONLINE
+            notifyChanged()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            try {
+                transport.postMessageEx(
+                    channelId = channelId,
+                    text = "发送失败：${e.message ?: "网页席位无回复"}",
+                    replyTo = message.id,
+                    effectKey = "webseat-direct-${seat.seatId}-${message.id}-fail",
+                )
+            } catch (ignored: Exception) {
+            }
+        }
+        return true
+    }
+
     private suspend fun handle(
         seat: WebSeatRecord,
         site: ResolvedWebSeatSite,
@@ -1396,6 +1470,11 @@ class WebSeatEngine(
             runtime.msgRoot[message.id] = root
         }
         if (!hit) return true
+        // 单聊直连：owner 私聊不走 claim/派单/当值，直接喂本机内嵌页，
+        // 回复贴回私聊留历史。频道消息仍走下面的 claim 纪律。
+        if (isDM) {
+            return handleDirectDM(seat, runtime, transport, channelId, message)
+        }
         // Duty gate first: standby instances must not touch the composer.
         // Server claim repeats the check atomically; query failure is
         // fail-closed and does not advance the cursor.

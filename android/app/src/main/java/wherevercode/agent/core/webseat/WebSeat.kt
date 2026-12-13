@@ -318,23 +318,28 @@ object WebSeatGate {
             diagnostic?.invoke("invalid_mentions:$mentionsInvalidReason")
             return false
         }
-        if (mentions != null) {
+        // Empty mentions wakes nobody in a channel (structured contract),
+        // but the server also sends [] on owner DMs where the peer is the
+        // implicit recipient: owner DM is the one exception, it goes
+        // direct. Non-empty list is authoritative over body text.
+        if (mentions != null && mentions.isEmpty()) {
+            return mentionsAll || (isDM && senderId == ownerAgentId)
+        }
+        if (!mentions.isNullOrEmpty()) {
             if (mentions.any { it.isBlank() || it != it.trim() }) {
                 diagnostic?.invoke("invalid_mentions:invalid_member_id")
                 return false
             }
-            if (mentions.isNotEmpty()) {
-                val members = channelMemberIds
-                if (members == null) {
-                    diagnostic?.invoke("invalid_mentions:member_snapshot_unavailable")
-                    return false
-                }
-                if (mentions.any { it !in members }) {
-                    diagnostic?.invoke("invalid_mentions:non_member_id")
-                    return false
-                }
+            val members = channelMemberIds
+            if (members == null) {
+                diagnostic?.invoke("invalid_mentions:member_snapshot_unavailable")
+                return false
             }
-            // Server-authorized broadcasts are explicit; otherwise the array
+            if (mentions.any { it !in members }) {
+                diagnostic?.invoke("invalid_mentions:non_member_id")
+                return false
+            }
+            // Server-authorized broadcasts are explicit; otherwise the list
             // takes precedence over body text and owner-thread fallback.
             return mentionsAll || seatAgentId in mentions
         }
