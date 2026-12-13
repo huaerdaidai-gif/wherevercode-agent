@@ -149,11 +149,12 @@ public struct ModelSettingsView: View {
     @ViewBuilder
     private var addedModelsSection: some View {
         Section {
-        } header: { Text("已添加的模型").textCase(nil) }
+        } header: { Text("已添加的模型（\(model.groupedModelCount)）").textCase(nil) }
 
         addedModelGroup(model.modelApis, kind: .modelApi, title: "模型 API")
         addedModelGroup(model.cliBrains, kind: .agentRuntime, title: "CLI 会员")
         addedModelGroup(model.subscriptions, kind: .subscription, title: "订阅授权")
+        addedModelGroup(model.platformSeats, kind: .platformAgent, title: "平台席位")
     }
 
     private func addedModelGroup(_ configs: [ModelConfig], kind: BrainKind, title: String) -> some View {
@@ -230,6 +231,13 @@ public struct ModelSettingsView: View {
     }
 
     private func rowSubtitle(config: ModelConfig) -> String {
+        if config.kind == .platformAgent {
+            // 席位身份存在 model 字段（平台 Agent ID），不是模型名、
+            // 更不是 API Key 状态（与安卓同口径）。
+            return config.model.isEmpty
+                ? "平台席位 · 席位未配置"
+                : "\(config.model) · 平台席位"
+        }
         if config.kind == .subscription {
             // 订阅授权行只报登录状态（与安卓同口径）：ChatGPT 看 SIWC
             // 凭证，其余会员在 iOS 上尚未接入登录，一律未登录。

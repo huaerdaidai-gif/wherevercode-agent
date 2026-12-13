@@ -454,6 +454,15 @@ public struct BrainSettingsView: View {
     private var subscriptions: [BrainConfig] {
         model.configs.filter { $0.kind == .subscription }
     }
+    private var platformSeats: [BrainConfig] {
+        model.configs.filter {
+            $0.brainId == BrainBootstrap.museBrainId && $0.kind == .platformAgent
+        }
+    }
+    private var groupedModelCount: Int {
+        modelApis.count + localModels.count + cliBrains.count
+            + subscriptions.count + platformSeats.count
+    }
 
     @ViewBuilder
     private var addedModelsSection: some View {
@@ -490,8 +499,15 @@ public struct BrainSettingsView: View {
                         modelRow(config: config)
                     }
                 }
+
+                if !platformSeats.isEmpty {
+                    SectionHeaderView(title: "平台席位")
+                    ForEach(platformSeats, id: \.brainId) { config in
+                        modelRow(config: config)
+                    }
+                }
             }
-        } header: { Text("已添加的模型").textCase(nil) }
+        } header: { Text("已添加的模型（\(groupedModelCount)）").textCase(nil) }
     }
 
     @ViewBuilder

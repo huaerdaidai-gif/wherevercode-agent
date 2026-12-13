@@ -22,6 +22,25 @@ final class ChannelCollaborationTests: XCTestCase {
         XCTAssertFalse(channels.last?.participantDetails.first?.canMentionAll ?? true)
     }
 
+    func testD02ParticipantDedupeByStableSeatId() {
+        // D02: mirror alias webseat-claude-web + platform id
+        // claude-web are one seat; the DM candidate list must show
+        // a single Claude（网页版） row targeting the platform id.
+        let channel = ChannelInfo(
+            id: "ch-team", name: "团队",
+            participants: ["Claude（网页版）", "Claude（网页版）", "Claude（网页版）", "Codex"],
+            participantDetails: [
+                ChannelParticipant(id: "webseat-claude-web", name: "Claude（网页版）", role: "member", isAgent: true, isSelf: false),
+                ChannelParticipant(id: "claude-web", name: "Claude（网页版）", role: "member", isAgent: true, isSelf: false),
+                ChannelParticipant(id: "claude-web", name: "Claude（网页版）", role: "member", isAgent: true, isSelf: false),
+                ChannelParticipant(id: "codex", name: "Codex", role: "member", isAgent: true, isSelf: false),
+            ])
+        XCTAssertEqual(channel.participantDetails.map(\.id), ["claude-web", "codex"])
+        XCTAssertEqual(channel.participantDetails.map(\.stableSeatId), ["claude-web", "codex"])
+        XCTAssertEqual(channel.participants, ["Claude（网页版）", "Codex"])
+        XCTAssertEqual(channel.participantIds, ["claude-web", "codex"])
+    }
+
     func testDiscussionPostAndReceiptUseTheSelectedChannel() async throws {
         let transport = makeTransport { name, arguments in
             XCTAssertEqual(arguments["channel_id"] as? String, "ch-team")

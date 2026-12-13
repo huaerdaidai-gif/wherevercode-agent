@@ -27,6 +27,7 @@ class TeamChannelTest {
         kind: AgentKind = AgentKind.DEVICE,
         brainKind: BrainKind = BrainKind.AGENT_RUNTIME,
         adapterId: String = "test-adapter",
+        platformAgentId: String? = null,
     ) = AgentRecord(
         agentId = agentId,
         displayName = displayName,
@@ -35,6 +36,7 @@ class TeamChannelTest {
         brainKind = brainKind,
         adapterId = adapterId,
         binary = "test",
+        platformAgentId = platformAgentId,
     )
 
     @Test
@@ -329,6 +331,53 @@ class TeamChannelTest {
         )
         val result = dmCandidates(members, selfIds = setOf("app-qa"))
         assertEquals(listOf("app", "muse"), result.map { it.agentId })
+    }
+
+    @Test
+    fun `D02 web seat mirror and platform participant merge into one member`() {
+        // D02 根源：本地镜像 webseat-claude-web（platformAgentId=
+        // claude-web）与平台参与者 claude-web 同名同席，旧合并只比
+        // agentId 必现两条「Claude（网页版）」。
+        val local = buildChannelMembers(
+            listOf(
+                record(
+                    "webseat-claude-web", "Claude（网页版）",
+                    kind = AgentKind.CLOUD, brainKind = BrainKind.PLATFORM_AGENT,
+                    adapterId = "web-seat", platformAgentId = "claude-web",
+                ),
+            ),
+        )
+        val merged = mergePlatformChannelMembers(
+            local,
+            listOf(
+                ChannelParticipant(agentId = "claude-web", agentName = "Claude（网页版）"),
+                ChannelParticipant(agentId = "webseat-claude-web", agentName = "Claude（网页版）"),
+                ChannelParticipant(agentId = "codex", agentName = "Codex"),
+            ),
+        )
+        assertEquals(listOf("local-app", "claude-web", "codex"), merged.map { it.agentId })
+        assertEquals(
+            1,
+            merged.count { it.displayName == "Claude（网页版）" },
+        )
+        // 私聊名单同样只一条，且发起 id 是平台 id 不是镜像 id。
+        assertEquals(
+            listOf("claude-web", "codex"),
+            dmCandidates(merged).map { it.agentId },
+        )
+    }
+
+    @Test
+    fun `D02 dmCandidates dedupes mirror alias even without upstream merge`() {
+        val members = listOf(
+            TeamChannelMember(agentId = "local-app", displayName = "本机 App", isLocalApp = true),
+            TeamChannelMember(agentId = "webseat-claude-web", displayName = "Claude（网页版）", isPlatformAgent = true),
+            TeamChannelMember(agentId = "claude-web", displayName = "Claude（网页版）", isPlatformAgent = true),
+            TeamChannelMember(agentId = "claude-web", displayName = "Claude（网页版）副本", isPlatformAgent = true),
+        )
+        val result = dmCandidates(members)
+        assertEquals(listOf("claude-web"), result.map { it.agentId })
+        assertEquals("claude-web", result.single().stableSeatId)
     }
 
     @Test
