@@ -16,6 +16,9 @@
 import CryptoKit
 import Foundation
 import WebKit
+#if canImport(UIKit)
+import UIKit
+#endif
 
 // MARK: - Site catalog
 
@@ -71,6 +74,20 @@ public struct WebSeatSite: Equatable, Sendable {
 /// user-defined site is driven by the generic fallback driver.
 public enum WebSeatDriverKind {
     public static let generic = "generic-web"
+    public static let gpt = "gpt-web"
+    public static let gemini = "gemini-web"
+    public static let claude = "claude-web"
+
+    public static func forProvider(
+        _ providerId: String, fallbackDriverId: String = generic
+    ) -> String {
+        switch providerId.lowercased() {
+        case "gpt": return gpt
+        case "gemini": return gemini
+        case "claude": return claude
+        default: return fallbackDriverId == claude ? claude : generic
+        }
+    }
 }
 
 /// A user-defined web-seat site (self-service add-a-site): the
@@ -389,7 +406,7 @@ public struct WebSeatResolvedSite: Equatable, Sendable {
     public let platformAgentId: String
     public let isCustom: Bool
 
-    public var usesGenericDriver: Bool { driverId == WebSeatDriverKind.generic }
+    public var usesGenericDriver: Bool { driverId != WebSeatDriverKind.claude }
 
     public init(builtin site: WebSeatSite) {
         self.driverId = site.driverId
@@ -402,10 +419,11 @@ public struct WebSeatResolvedSite: Equatable, Sendable {
     }
 
     public init(custom site: WebSeatCustomSite, platformAgentId: String) {
-        // Only Claude has a verified dedicated embedded driver; other
-        // presets remain generic + observe-only until four gates pass.
-        self.driverId = site.preset?.providerId == "claude"
-            ? "claude-web" : WebSeatDriverKind.generic
+        // GPT/Gemini/Claude run provider-specific drivers selected
+        // by providerId; unknown sites use generic. GPT/Gemini still
+        // need live gates for channel answering.
+        self.driverId = WebSeatDriverKind.forProvider(
+            site.preset?.providerId ?? "custom")
         self.displayName = site.displayName
         self.homeURL = site.homeURL
         self.loginURL = site.loginURL
@@ -452,6 +470,12 @@ public struct WebSeatRecord: Codable, Equatable, Identifiable, Sendable {
     public var dutyRole: String = "review"
     public var providerId: String = "custom"
     public var pendingDutySelf: Bool = false
+    /// When pendingDutySelf was set by the user's latest choice;
+    /// freshness is judged from this, never seat creation time.
+    public var pendingDutyAtEpochSeconds: Int64 = 0
+    /// Last duty-set failure, persisted across restart, shown in UI.
+    public var dutyError: String = ""
+    public var dutyErrorAtEpochSeconds: Int64 = 0
     /// App conversation thread root -> provider conversation URL.
     /// Persisted so reopening an App conversation continues the
     /// same provider thread; a new App conversation starts fresh.
@@ -467,8 +491,7 @@ public struct WebSeatRecord: Codable, Equatable, Identifiable, Sendable {
 
     public init(seatId: String, customSite: WebSeatCustomSite, platformAgentId: String, dataStoreId: String) {
         self.seatId = seatId
-        self.driverId = customSite.preset?.providerId == "claude"
-            ? "claude-web" : WebSeatDriverKind.generic
+        self.driverId = WebSeatDriverKind.forProvider(customSite.providerId)
         self.displayName = customSite.displayName
         self.platformAgentId = platformAgentId
         self.dataStoreId = dataStoreId
@@ -480,7 +503,12 @@ public struct WebSeatRecord: Codable, Equatable, Identifiable, Sendable {
 
     public var site: WebSeatSite? { WebSeatSite.site(driverId: driverId) }
 
-    public var isGenericDriver: Bool { driverId == WebSeatDriverKind.generic }
+    /// Provider identity wins over a stale stored driver id (seats
+    /// created before GPT/Gemini dedicated drivers carry generic).
+    public var effectiveDriverId: String {
+        WebSeatDriverKind.forProvider(providerId, fallbackDriverId: driverId)
+    }
+    public var isGenericDriver: Bool { effectiveDriverId != WebSeatDriverKind.claude }
 
     /// All three live-verification gates passed — only then may a
     /// generic-driver seat answer channel messages on its own.
@@ -516,6 +544,11 @@ extension WebSeatRecord {
         dutyRole = try c.decodeIfPresent(String.self, forKey: .dutyRole) ?? "review"
         providerId = try c.decodeIfPresent(String.self, forKey: .providerId) ?? "custom"
         pendingDutySelf = try c.decodeIfPresent(Bool.self, forKey: .pendingDutySelf) ?? false
+        pendingDutyAtEpochSeconds = try c.decodeIfPresent(
+            Int64.self, forKey: .pendingDutyAtEpochSeconds) ?? 0
+        dutyError = try c.decodeIfPresent(String.self, forKey: .dutyError) ?? ""
+        dutyErrorAtEpochSeconds = try c.decodeIfPresent(
+            Int64.self, forKey: .dutyErrorAtEpochSeconds) ?? 0
         providerThreads = try c.decodeIfPresent([String: String].self, forKey: .providerThreads) ?? [:]
     }
 }
@@ -664,6 +697,41 @@ public final class WebSeatStore {
     }
 }
 
+
+/// Owner identity: server canonicalises machine owner to "app";
+/// registry-derived "local-app"/blank are the same owner.
+public enum OwnerIdentity {
+    public static func normalize(_ id: String) -> String {
+        let t = id.trimmingCharacters(in: .whitespaces)
+        return (t.isEmpty || t == "local-app") ? "app" : t
+    }
+    public static func isOwner(senderId: String, ownerAgentId: String) -> Bool {
+        normalize(senderId) == normalize(ownerAgentId)
+    }
+}
+
+/// Initial cursor: owner DMs replay up to 1800s, channels 120s.
+public enum WebSeatCursorPolicy {
+    public static func windowSeconds(isDM: Bool) -> Double { isDM ? 1800 : 120 }
+    public static func initialCursor(
+        messages: [(id: String, createdAtSeconds: Double)],
+        nowSeconds: Double, isDM: Bool
+    ) -> String? {
+        let cutoff = nowSeconds - windowSeconds(isDM: isDM)
+        return messages.last { $0.createdAtSeconds <= cutoff }?.id
+    }
+}
+
+/// SOFT health is transient: retry without consuming; bounded
+/// rounds then explicit notice / probe-only claim. Never silent.
+public enum SoftRetryPolicy {
+    public static let maxRounds = 4
+    public enum Decision: Equatable { case retry, terminalNotice }
+    public static func decide(roundsSoFar: Int) -> Decision {
+        roundsSoFar < maxRounds ? .retry : .terminalNotice
+    }
+}
+
 // MARK: - Trigger gate (pure; unit-tested)
 
 public enum WebSeatGate {
@@ -700,8 +768,10 @@ public enum WebSeatGate {
         // but the server also sends [] on owner DMs where the peer is the
         // implicit recipient: owner DM is the one exception, it goes
         // direct. Non-empty array is authoritative over body text.
+        let fromOwner = OwnerIdentity.isOwner(
+            senderId: senderId, ownerAgentId: ownerAgentId)
         if let mentions, mentions.isEmpty {
-            return mentionsAll || (isDM && senderId == ownerAgentId)
+            return mentionsAll || (isDM && fromOwner)
         }
         if let mentions {
             if mentions.contains(where: {
@@ -728,7 +798,7 @@ public enum WebSeatGate {
             return containsExactHandle(text, handle: handle)
         }
         if mentioned { return true }
-        if senderId != ownerAgentId { return false }
+        if !fromOwner { return false }
         if isDM { return true }
         let otherOnly = otherHandles.contains { text.contains($0) }
         return threadRoot != nil && !otherOnly
@@ -925,6 +995,8 @@ public enum GenericSeatScripts {
     /// selectors first; a leaf-block sweep of <main> as fallback.
     private static let candidatesFn = """
         const wcCands = () => { const out = []; \
+        const asst = document.querySelectorAll('[data-message-author-role="assistant"] .markdown, [data-message-author-role="assistant"], model-response message-content, model-response .model-response-text, .model-response-text'); \
+        if (asst.length) { const seen = new Set(); asst.forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }); return out; } \
         const sels = '[data-testid*="message" i], [data-message], [class*="message" i], [class*="markdown" i], [class*="prose" i]'; \
         document.querySelectorAll(sels).forEach(el => { const t = (el.innerText || '').trim(); if (t) out.push(t); }); \
         if (out.length === 0) { const main = document.querySelector('main') || document.body; \
@@ -935,7 +1007,9 @@ public enum GenericSeatScripts {
     private static let pickComposer = """
         const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly; \
         const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]')); \
-        const wcComposer = () => { const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; };
+        const wcComposer = () => { const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt" i]', 'textarea[data-testid="prompt-textarea"]']; \
+        for (const sel of pri) { const el = document.querySelector(sel); if (wcVis(el)) return el; } \
+        const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; };
         """
 
     public static let probe = """
@@ -972,7 +1046,13 @@ public enum GenericSeatScripts {
         if (!ok || (ce.innerText || '').trim().length === 0) { \
         try { const dt = new DataTransfer(); dt.setData('text/plain', q); \
         ce.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); } catch (e) {} } \
-        ok = (ce.innerText || '').indexOf(q.slice(0, 20)) >= 0; } \
+        if ((ce.innerText || '').replace(/\\s+/g, ' ').trim() !== q.replace(/\\s+/g, ' ').trim()) { \
+        try { ce.dispatchEvent(new InputEvent('beforeinput', {inputType: 'insertText', data: q, bubbles: true, cancelable: true})); } catch (e) {} } \
+        if ((ce.innerText || '').replace(/\\s+/g, ' ').trim() !== q.replace(/\\s+/g, ' ').trim()) { \
+        const esc = q.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); \
+        ce.innerHTML = '<p>' + esc + '</p>'; \
+        ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: q, bubbles: true})); } \
+        ok = (ce.innerText || '').replace(/\\s+/g, ' ').trim() === q.replace(/\\s+/g, ' ').trim(); } \
         return JSON.stringify({ok: ok, typed: q.length}); })()
         """
 
@@ -982,9 +1062,11 @@ public enum GenericSeatScripts {
     }
 
     public static let send = """
-        (() => { const vis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0; \
+        (() => { const vis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && e.getAttribute('aria-disabled') !== 'true'; \
+        const pri = ['button[data-testid="send-button"]', '#composer-submit-button', 'button[aria-label="Send message"]', 'button[aria-label*="Send prompt" i]', 'button.send-button', 'button[data-test-id="send-button"]']; \
+        for (const sel of pri) { const el = document.querySelector(sel); if (vis(el)) { el.click(); return 'clicked'; } } \
         const btns = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"]')); \
-        const b = btns.find(x => vis(x) && !x.disabled && /send|发送|提交|submit/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.textContent || '') + ' ' + (x.value || ''))); \
+        const b = btns.find(x => vis(x) && /send|发送|提交|submit/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.textContent || '') + ' ' + (x.value || '')) && !/stop|voice|dictat|停止|语音/i.test(x.getAttribute('aria-label') || '')); \
         if (b) { b.click(); return 'clicked'; } return 'no-send-btn'; })()
         """
 
@@ -1007,8 +1089,8 @@ public enum GenericSeatScripts {
     /// native picker decides what the reply is.
     public static let extract = """
         (() => { \(candidatesFn) \
-        const stop = Array.from(document.querySelectorAll('button, [role="button"]')) \
-        .some(x => /stop|停止/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.textContent || ''))); \
+        const stop = !!document.querySelector('button[data-testid="stop-button"]') || Array.from(document.querySelectorAll('button, [role="button"]')) \
+        .some(x => /stop|停止生成|停止/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.textContent || ''))); \
         return JSON.stringify({stop: stop, candidates: wcCands(), href: location.href}); })()
         """
 
@@ -1026,6 +1108,94 @@ public enum GenericSeatScripts {
         let lower = href.lowercased()
         return composer && !lower.contains("/login") && !lower.contains("/signin")
             && !lower.contains("/auth") && !lower.contains("登录")
+    }
+}
+
+
+/// Provider-specific GPT/Gemini drivers (mirror of Android
+/// SiteSeatScripts). Every selector belongs to exactly one
+/// provider. Insert succeeds only when the WHOLE normalized
+/// composer text equals the question AND editor state agrees
+/// (send enabled; Gemini Quill not blank / Quill text matching).
+public enum SiteSeatScripts {
+    private struct Spec {
+        let composer: [String]
+        let send: [String]
+        let stop: [String]
+        let replies: String
+        let gemini: Bool
+    }
+
+    private static func spec(_ providerId: String) -> Spec {
+        if providerId == "gpt" {
+            return Spec(
+                composer: ["#prompt-textarea", "textarea[data-testid=\"prompt-textarea\"]"],
+                send: ["button[data-testid=\"send-button\"]", "#composer-submit-button", "button[aria-label*=\"Send prompt\" i]"],
+                stop: ["button[data-testid=\"stop-button\"]"],
+                replies: "[data-message-author-role=\"assistant\"] .markdown, [data-message-author-role=\"assistant\"]",
+                gemini: false)
+        }
+        return Spec(
+            composer: ["rich-textarea .ql-editor", ".ql-editor[contenteditable=\"true\"]"],
+            send: ["button[aria-label=\"Send message\"]", "button.send-button", "button[data-test-id=\"send-button\"]"],
+            stop: ["button[aria-label*=\"Stop response\" i]", "button[aria-label*=\"停止生成\"]"],
+            replies: "model-response message-content, model-response .model-response-text, .model-response-text",
+            gemini: true)
+    }
+
+    private static func jsList(_ values: [String]) -> String {
+        "[" + values.map {
+            "\"" + $0.replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"") + "\""
+        }.joined(separator: ",") + "]"
+    }
+
+    public static func scriptSet(providerId: String) -> WebSeatScriptSet {
+        let spec = spec(providerId)
+        let pre = """
+        const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly; \
+        const wcPick = sels => { for (const sel of sels) { const el = document.querySelector(sel); if (wcVis(el)) return el; } return null; }; \
+        const wcComposer = () => wcPick(\(jsList(spec.composer))); \
+        const wcSendBtn = () => wcPick(\(jsList(spec.send))); \
+        const wcNorm = s => (s || '').replace(/\\r\\n?/g, '\\n').split('\\n').map(x => x.trim()).filter(x => x.length).join('\\n'); \
+        const wcText = ce => wcNorm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || '')); \
+        const wcCands = () => { const out = []; const seen = new Set(); document.querySelectorAll(\(jsList([spec.replies]))[0]).forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }); return out; }; \
+        const wcStop = () => \(jsList(spec.stop)).some(sel => !!document.querySelector(sel));
+        """
+        let geminiState = spec.gemini ? """
+        const host = ce.closest('rich-textarea'); \
+        const quill = ce.__quill || (host && host.__quill); \
+        const quillOk = !quill || typeof quill.getText !== 'function' || wcNorm(quill.getText()) === wcNorm(q); \
+        const editorOk = !ce.classList.contains('ql-blank') && quillOk;
+        """ : "const editorOk = true;"
+        return WebSeatScriptSet(
+            probe: "(() => { \(pre) const ce = wcComposer(); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), msgs: wcCands().length, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()",
+            focusProbe: "(() => { \(pre) const ce = wcComposer(); if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); ce.focus(); return JSON.stringify({ok: document.activeElement === ce}); })()",
+            insertTemplate: """
+            (() => { \(pre) const ce = wcComposer(); \
+            if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); \
+            const q = __WC_QUESTION_JSON__; ce.focus(); \
+            const exact = () => wcText(ce) === wcNorm(q); \
+            const selectAll = () => { const sel = window.getSelection(); const range = document.createRange(); range.selectNodeContents(ce); sel.removeAllRanges(); sel.addRange(range); }; \
+            if (ce.tagName === 'TEXTAREA' || ce.tagName === 'INPUT') { \
+            const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ce), 'value').set; \
+            setter.call(ce, q); ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: q, bubbles: true})); \
+            } else { selectAll(); \
+            try { document.execCommand('insertText', false, q); } catch (e) {} \
+            if (!exact()) { try { const dt = new DataTransfer(); dt.setData('text/plain', q); selectAll(); ce.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); } catch (e) {} } \
+            if (!exact()) { try { selectAll(); ce.dispatchEvent(new InputEvent('beforeinput', {inputType: 'insertText', data: q, bubbles: true, cancelable: true})); } catch (e) {} } \
+            if (!exact()) { ce.innerHTML = q.split('\\n').map(line => '<p>' + line.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') + '</p>').join(''); ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: q, bubbles: true})); } } \
+            \(geminiState) \
+            const btn = wcSendBtn(); \
+            const sendReady = !!btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true'; \
+            const ok = exact() && editorOk && sendReady; \
+            return JSON.stringify({ok: ok, exact: exact(), editorOk: editorOk, sendReady: sendReady, typed: q.length, actual: wcText(ce).length}); })()
+            """,
+            send: "(() => { \(pre) const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()",
+            sendEnter: "(() => { \(pre) const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()",
+            confirm: "(() => { \(pre) const ce = wcComposer(); return JSON.stringify({path: location.pathname, blocks: wcCands().length, composerEmpty: !ce || wcText(ce).length === 0}); })()",
+            extract: "(() => { \(pre) return JSON.stringify({stop: wcStop(), candidates: wcCands(), href: location.href}); })()",
+            health: "(() => { try { \(pre) return JSON.stringify({href: location.href, title: document.title, vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, eds: wcComposer() ? 1 : 0, body: (document.body ? document.body.innerText : '').slice(0, 200)}); } catch (e) { return JSON.stringify({err: '' + e}); } })()")
     }
 }
 
@@ -1176,6 +1346,10 @@ public enum WebSeatScriptLibrary {
 
     public static func builtinSet(driverId: String) -> WebSeatScriptSet {
         switch driverId {
+        case WebSeatDriverKind.gpt:
+            return SiteSeatScripts.scriptSet(providerId: "gpt")
+        case WebSeatDriverKind.gemini:
+            return SiteSeatScripts.scriptSet(providerId: "gemini")
         case "claude-web":
             return WebSeatScriptSet(
                 probe: ClaudeSeatScripts.probe,
@@ -1247,10 +1421,34 @@ public enum WebSeatError: Error, Equatable {
 /// conversation, href match to continue one — two consecutive
 /// probes), and accept the reply only from the NEW assistant row
 /// that appears after sending.
+/// Seat web view that must never raise the software keyboard
+/// while hosted hidden behind the app UI: JS focus() into the
+/// page composer otherwise makes the hidden WKWebView first
+/// responder, popping the keyboard (with the system chevron +
+/// checkmark accessory bar) over the chat. Only the visible
+/// login browser may take the keyboard, and it keeps the normal
+/// system accessory bar; hidden hosting forbids both.
+public final class WebSeatWebView: WKWebView {
+    public var keyboardAllowed = false {
+        didSet { if !keyboardAllowed { resignFirstResponder() } }
+    }
+    #if os(iOS)
+    public override var canBecomeFirstResponder: Bool { keyboardAllowed }
+    public override var inputAccessoryView: UIView? {
+        keyboardAllowed ? super.inputAccessoryView : nil
+    }
+    #endif
+}
+
+/// Page-side blur run after a confirmed send (both ends): the
+/// composer must not keep DOM focus behind the host UI.
+public let webSeatBlurScript =
+    "(() => { const ae = document.activeElement; if (ae && ae.blur) ae.blur(); return document.activeElement === document.body ? 'blurred' : 'still-focused'; })()"
+
 @MainActor
 public final class WebSeatSession {
     public let seat: WebSeatRecord
-    public let webView: WKWebView
+    public let webView: WebSeatWebView
     /// The site this session points at (built-in or custom).
     public let resolved: WebSeatResolvedSite
     /// The page scripts this session runs (built-in defaults
@@ -1268,11 +1466,11 @@ public final class WebSeatSession {
                     homeURL: URL(string: "about:blank")!,
                     loginURL: URL(string: "about:blank")!),
                 platformAgentId: seat.platformAgentId)
-        self.scripts = scripts ?? WebSeatScriptLibrary.builtinSet(driverId: seat.driverId)
+        self.scripts = scripts ?? WebSeatScriptLibrary.builtinSet(driverId: seat.effectiveDriverId)
         let config = WKWebViewConfiguration()
         config.websiteDataStore = WKWebsiteDataStore(
             forIdentifier: UUID(uuidString: seat.dataStoreId) ?? UUID())
-        self.webView = WKWebView(
+        self.webView = WebSeatWebView(
             frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
     }
 
@@ -1291,6 +1489,13 @@ public final class WebSeatSession {
 
     private func evalString(_ js: String) async -> String? {
         (try? await webView.evaluateJavaScript(js)) as? String
+    }
+
+    /// 发送确认后明确失焦（双端同口径）：页面输入框 blur +
+    /// 原生 resignFirstResponder。失败不影响已确认的发送。
+    private func blurAfterSend() async {
+        _ = await evalString(webSeatBlurScript)
+        webView.resignFirstResponder()
     }
 
     public func probe() async -> WebSeatProbe? {
@@ -1571,6 +1776,7 @@ public final class WebSeatSession {
                 health: await healthSummary())
         }
         trace("CONFIRM", "send confirmed")
+        await blurAfterSend()
         // Send is confirmed: tell the platform right away, so the
         // claim is marked submitted — after that, even if this
         // device freezes and the lease expires, no other device
@@ -1672,6 +1878,7 @@ public final class WebSeatSession {
                 health: await healthSummary())
         }
         marks?.sendConfirmed = true
+        await blurAfterSend()
         await onSubmitted?()
         // EXTRACT — pick the new reply from the candidates; the
         // round completes when the stop control is gone and the

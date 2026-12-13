@@ -6735,10 +6735,17 @@ class Store:
         now = _now()
         with self._lock:
             registered = self._conn.execute(
-                "SELECT 1 FROM seat_instances WHERE agent_id=? AND instance_id=?",
+                "SELECT * FROM seat_instances WHERE agent_id=? AND instance_id=?",
                 (seat_id, instance_id)).fetchone()
             if registered is None:
                 raise V5Error("实例未登记", 404, "instance_not_registered")
+            # An offline/stale instance must never take duty: it
+            # would block the online instance while answering
+            # nothing (Android-offline-steals-duty root cause).
+            if (registered["state"] == "offline"
+                    or now - registered["last_seen"] > PRESENCE_ONLINE_SECONDS):
+                raise V5Error("实例离线，不能设为当值", 409,
+                              "instance_offline")
             self._conn.execute(
                 "INSERT INTO seat_active_instance"
                 " (agent_id, instance_id, updated_by, updated_at)"
@@ -7742,10 +7749,24 @@ class Store:
                                 "active_instance_id": active["instance_id"],
                                 "attempts": row["attempts"] if row else 0}
                     if instance != active["instance_id"]:
-                        return {"state": "standby",
-                                "semantics": "active_instance",
-                                "active_instance_id": active["instance_id"],
-                                "attempts": row["attempts"] if row else 0}
+                        duty_row = self._conn.execute(
+                            "SELECT * FROM seat_instances"
+                            " WHERE agent_id=? AND instance_id=?",
+                            (agent_id, active["instance_id"])).fetchone()
+                        duty_stale = (
+                            duty_row is None
+                            or duty_row["state"] == "offline"
+                            or now - duty_row["last_seen"]
+                            > PRESENCE_ONLINE_SECONDS)
+                        if not duty_stale:
+                            return {"state": "standby",
+                                    "semantics": "active_instance",
+                                    "active_instance_id": active["instance_id"],
+                                    "attempts": row["attempts"] if row else 0}
+                        # Duty instance is offline: it must not block
+                        # the online instance forever. Fall through
+                        # and let this fresh instance claim (the duty
+                        # pointer itself is left untouched).
                     duty = self._conn.execute(
                         "SELECT * FROM seat_instances"
                         " WHERE agent_id=? AND instance_id=?",

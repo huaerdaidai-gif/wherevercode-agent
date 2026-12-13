@@ -88,12 +88,27 @@ data class WebSeatRecord(
     var dutyRole: String = "review",
     var providerId: String = "custom",
     var pendingDutySelf: Boolean = false,
+    /** When pendingDutySelf was set by the user's latest choice;
+     * freshness is judged from this, never seat creation time. */
+    var pendingDutyAtEpochSeconds: Long = 0,
+    /** Last duty-set failure, persisted so it survives restart and
+     * is shown in the seat page instead of vanishing. */
+    var dutyError: String = "",
+    var dutyErrorAtEpochSeconds: Long = 0,
     /** App conversation thread root -> provider conversation URL (persisted). */
     var providerThreads: MutableMap<String, String> = mutableMapOf(),
 ) {
     val site: WebSeatSite? get() = WebSeatSite.site(driverId)
 
-    val isGenericDriver: Boolean get() = driverId == WebSeatDriverKind.GENERIC
+    /** Provider identity wins over a stale stored driver id: seats
+     * created before the GPT/Gemini dedicated drivers existed carry
+     * generic-web, but must run their provider driver now. */
+    val effectiveDriverId: String
+        get() = WebSeatDriverKind.forProvider(providerId, driverId)
+
+    /** Candidate-flow drivers (generic + GPT/Gemini dedicated) still
+     * need live verification; only Claude is verified by construction. */
+    val isGenericDriver: Boolean get() = effectiveDriverId != "claude-web"
 
     /** 内置驱动按构造已验证；通用驱动须三项实测全过才算就绪。 */
     val verificationReady: Boolean
@@ -117,6 +132,9 @@ data class WebSeatRecord(
         put("dutyRole", dutyRole)
         put("providerId", providerId)
         put("pendingDutySelf", pendingDutySelf)
+        put("pendingDutyAtEpochSeconds", pendingDutyAtEpochSeconds)
+        put("dutyError", dutyError)
+        put("dutyErrorAtEpochSeconds", dutyErrorAtEpochSeconds)
         put("providerThreads", JSONObject(providerThreads as Map<*, *>))
     }
 
@@ -152,6 +170,9 @@ data class WebSeatRecord(
                 dutyRole = obj.optString("dutyRole", "review").ifBlank { "review" },
                 providerId = obj.optString("providerId", "custom").ifBlank { "custom" },
                 pendingDutySelf = obj.optBoolean("pendingDutySelf", false),
+                pendingDutyAtEpochSeconds = obj.optLong("pendingDutyAtEpochSeconds", 0),
+                dutyError = obj.optString("dutyError", ""),
+                dutyErrorAtEpochSeconds = obj.optLong("dutyErrorAtEpochSeconds", 0),
                 providerThreads = threads,
             )
         }
@@ -301,6 +322,41 @@ class WebSeatStore(
     }
 }
 
+
+/** Owner identity: server canonicalises machine owner to "app";
+ * registry-derived "local-app"/blank are the same owner. One
+ * normalization used by gate, DM discovery and thread tracking. */
+object OwnerIdentity {
+    fun normalize(id: String): String {
+        val t = id.trim()
+        return if (t.isEmpty() || t == "local-app") "app" else t
+    }
+    fun isOwner(senderId: String, ownerAgentId: String): Boolean =
+        normalize(senderId) == normalize(ownerAgentId)
+}
+
+/** Initial cursor policy: owner DMs replay up to 1800s (sent while
+ * App closed), channels only 120s. Returns id to stop at. */
+object WebSeatCursorPolicy {
+    fun windowSeconds(isDM: Boolean): Double = if (isDM) 1800.0 else 120.0
+    fun initialCursor(
+        messages: List<Pair<String, Double>>, nowSeconds: Double, isDM: Boolean,
+    ): String? {
+        val cutoff = nowSeconds - windowSeconds(isDM)
+        return messages.lastOrNull { it.second <= cutoff }?.first
+    }
+}
+
+/** SOFT health (page loading) is transient: retry without
+ * consuming; only after the bounded rounds may the caller post an
+ * explicit failure notice / probe-only claim. Never silent. */
+object SoftRetryPolicy {
+    const val MAX_ROUNDS = 4
+    enum class Decision { RETRY, TERMINAL_NOTICE }
+    fun decide(roundsSoFar: Int): Decision =
+        if (roundsSoFar < MAX_ROUNDS) Decision.RETRY else Decision.TERMINAL_NOTICE
+}
+
 /** 触发闸（纯函数，与 iOS WebSeatGate 同逻辑、同样可单测）。 */
 object WebSeatGate {
     /**
@@ -332,8 +388,9 @@ object WebSeatGate {
         // but the server also sends [] on owner DMs where the peer is the
         // implicit recipient: owner DM is the one exception, it goes
         // direct. Non-empty list is authoritative over body text.
+        val fromOwner = OwnerIdentity.isOwner(senderId, ownerAgentId)
         if (mentions != null && mentions.isEmpty()) {
-            return mentionsAll || (isDM && senderId == ownerAgentId)
+            return mentionsAll || (isDM && fromOwner)
         }
         if (!mentions.isNullOrEmpty()) {
             if (mentions.any { it.isBlank() || it != it.trim() }) {
@@ -358,7 +415,7 @@ object WebSeatGate {
             if (handle == "@所有人") text.contains(handle) else containsExactHandle(text, handle)
         }
         if (mentioned) return true
-        if (senderId != ownerAgentId) return false
+        if (!fromOwner) return false
         if (isDM) return true
         val otherOnly = otherHandles.any { text.contains(it) }
         return threadRoot != null && !otherOnly
@@ -529,6 +586,17 @@ object ClaudeSeatScripts {
 /** 驱动编号。generic = 通用兜底驱动（目录外站点共用一份启发式脚本）。 */
 object WebSeatDriverKind {
     const val GENERIC = "generic-web"
+    const val GPT = "gpt-web"
+    const val GEMINI = "gemini-web"
+    const val CLAUDE = "claude-web"
+
+    fun forProvider(providerId: String, fallbackDriverId: String = GENERIC): String =
+        when (providerId.lowercase()) {
+            "gpt" -> GPT
+            "gemini" -> GEMINI
+            "claude" -> CLAUDE
+            else -> if (fallbackDriverId == CLAUDE) CLAUDE else GENERIC
+        }
 
     /** 内置脚本包的版本号：平台下发的包必须比它新才装。 */
     const val BUILTIN_PACKAGE_VERSION = 1
@@ -642,7 +710,7 @@ class ResolvedWebSeatSite(
     val platformAgentId: String,
     val isCustom: Boolean,
 ) {
-    val usesGenericDriver: Boolean get() = driverId == WebSeatDriverKind.GENERIC
+    val usesGenericDriver: Boolean get() = driverId != WebSeatDriverKind.CLAUDE
 
     fun otherHandles(): List<String> {
         val own = mentionHandles.toSet()
@@ -664,14 +732,13 @@ class ResolvedWebSeatSite(
         fun custom(site: WebSeatCustomSite, platformAgentId: String): ResolvedWebSeatSite {
             val preset = site.preset
             return ResolvedWebSeatSite(
-                // Only Claude has a verified dedicated embedded driver.
-                // Every other preset is definition-layer + generic driver
-                // observe-only until login/send/extract/completion pass.
-                driverId = if (preset?.providerId == "claude") {
-                    "claude-web"
-                } else {
-                    WebSeatDriverKind.GENERIC
-                },
+                // GPT/Gemini/Claude each run a provider-specific
+                // driver selected by providerId; unknown sites use
+                // generic. GPT/Gemini still need live gates for
+                // channel answering (owner DM is the test round).
+                driverId = WebSeatDriverKind.forProvider(
+                    preset?.providerId ?: "custom",
+                ),
                 displayName = site.displayName,
                 homeUrl = site.homeUrl,
                 loginUrl = site.loginUrl,
@@ -861,21 +928,21 @@ object WebSeatPresets {
 
 /** 通用兜底驱动的页面脚本（与 iOS GenericSeatScripts 逐字一致）。 */
 object GenericSeatScripts {
-    const val PROBE: String = """(() => { const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;         const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));         const wcComposer = () => { const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; }; const ce = wcComposer();         return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), msgs: document.querySelectorAll('[data-testid*="message" i], [data-message]').length, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"""
+    const val PROBE: String = """(() => {         const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;  const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));  const wcComposer = () => { const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt" i]', 'textarea[data-testid="prompt-textarea"]'];  for (const sel of pri) { const el = document.querySelector(sel); if (wcVis(el)) return el; }  const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; };  const ce = wcComposer();  return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), msgs: document.querySelectorAll('[data-testid*="message" i], [data-message]').length, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"""
 
-    const val FOCUS_PROBE: String = """(() => { const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;         const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));         const wcComposer = () => { const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; }; const ce = wcComposer();         if (!ce) return JSON.stringify({ok: false, err: 'no-composer'});         ce.focus();         return JSON.stringify({ok: document.activeElement === ce}); })()"""
+    const val FOCUS_PROBE: String = """(() => {         const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;  const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));  const wcComposer = () => { const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt" i]', 'textarea[data-testid="prompt-textarea"]'];  for (const sel of pri) { const el = document.querySelector(sel); if (wcVis(el)) return el; }  const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; };  const ce = wcComposer();  if (!ce) return JSON.stringify({ok: false, err: 'no-composer'});  ce.focus();  return JSON.stringify({ok: document.activeElement === ce}); })()"""
 
-    const val INSERT_TEMPLATE: String = """(() => { const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;         const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));         const wcComposer = () => { const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; }; const ce = wcComposer();         if (!ce) return JSON.stringify({ok: false, err: 'no-composer'});         const q = __WC_QUESTION_JSON__;         ce.focus();         let ok = false;         if (ce.tagName === 'TEXTAREA' || ce.tagName === 'INPUT') {         const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ce), 'value').set;         setter.call(ce, q);         ce.dispatchEvent(new Event('input', {bubbles: true}));         ok = ce.value === q;         } else {         const sel = window.getSelection(); const range = document.createRange();         range.selectNodeContents(ce); range.collapse(false);         sel.removeAllRanges(); sel.addRange(range);         try { ok = document.execCommand('insertText', false, q); } catch (e) { ok = false; }         if (!ok || (ce.innerText || '').trim().length === 0) {         try { const dt = new DataTransfer(); dt.setData('text/plain', q);         ce.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); } catch (e) {} }         ok = (ce.innerText || '').indexOf(q.slice(0, 20)) >= 0; }         return JSON.stringify({ok: ok, typed: q.length}); })()"""
+    const val INSERT_TEMPLATE: String = """(() => {         const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;  const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));  const wcComposer = () => { const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt" i]', 'textarea[data-testid="prompt-textarea"]'];  for (const sel of pri) { const el = document.querySelector(sel); if (wcVis(el)) return el; }  const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; };  const ce = wcComposer();  if (!ce) return JSON.stringify({ok: false, err: 'no-composer'});  const q = __WC_QUESTION_JSON__;  ce.focus();  let ok = false;  if (ce.tagName === 'TEXTAREA' || ce.tagName === 'INPUT') {  const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ce), 'value').set;  setter.call(ce, q);  ce.dispatchEvent(new Event('input', {bubbles: true}));  ok = ce.value === q;  } else {  const sel = window.getSelection(); const range = document.createRange();  range.selectNodeContents(ce); range.collapse(false);  sel.removeAllRanges(); sel.addRange(range);  try { ok = document.execCommand('insertText', false, q); } catch (e) { ok = false; }  if (!ok || (ce.innerText || '').trim().length === 0) {  try { const dt = new DataTransfer(); dt.setData('text/plain', q);  ce.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); } catch (e) {} }  if ((ce.innerText || '').replace(/\s+/g, ' ').trim() !== q.replace(/\s+/g, ' ').trim()) {  try { ce.dispatchEvent(new InputEvent('beforeinput', {inputType: 'insertText', data: q, bubbles: true, cancelable: true})); } catch (e) {} }  if ((ce.innerText || '').replace(/\s+/g, ' ').trim() !== q.replace(/\s+/g, ' ').trim()) {  const esc = q.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');  ce.innerHTML = '<p>' + esc + '</p>';  ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: q, bubbles: true})); }  ok = (ce.innerText || '').replace(/\s+/g, ' ').trim() === q.replace(/\s+/g, ' ').trim(); }  return JSON.stringify({ok: ok, typed: q.length}); })()"""
 
-    const val SEND: String = """(() => { const vis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0;         const btns = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"]'));         const b = btns.find(x => vis(x) && !x.disabled && /send|发送|提交|submit/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.textContent || '') + ' ' + (x.value || '')));         if (b) { b.click(); return 'clicked'; } return 'no-send-btn'; })()"""
+    const val SEND: String = """(() => { const vis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && e.getAttribute('aria-disabled') !== 'true';  const pri = ['button[data-testid="send-button"]', '#composer-submit-button', 'button[aria-label="Send message"]', 'button[aria-label*="Send prompt" i]', 'button.send-button', 'button[data-test-id="send-button"]'];  for (const sel of pri) { const el = document.querySelector(sel); if (vis(el)) { el.click(); return 'clicked'; } }  const btns = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"]'));  const b = btns.find(x => vis(x) && /send|发送|提交|submit/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.textContent || '') + ' ' + (x.value || '')) && !/stop|voice|dictat|停止|语音/i.test(x.getAttribute('aria-label') || ''));  if (b) { b.click(); return 'clicked'; } return 'no-send-btn'; })()"""
 
-    const val SEND_BY_ENTER: String = """(() => { const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;         const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));         const wcComposer = () => { const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; }; const ce = wcComposer();         if (!ce) return 'no-composer'; ce.focus();         ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true}));         return 'enter'; })()"""
+    const val SEND_BY_ENTER: String = """(() => {         const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;  const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));  const wcComposer = () => { const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt" i]', 'textarea[data-testid="prompt-textarea"]'];  for (const sel of pri) { const el = document.querySelector(sel); if (wcVis(el)) return el; }  const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; };  const ce = wcComposer();  if (!ce) return 'no-composer'; ce.focus();  ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true}));  return 'enter'; })()"""
 
-    const val CONFIRM: String = """(() => { const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;         const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));         const wcComposer = () => { const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; }; const wcCands = () => { const out = [];         const sels = '[data-testid*="message" i], [data-message], [class*="message" i], [class*="markdown" i], [class*="prose" i]';         document.querySelectorAll(sels).forEach(el => { const t = (el.innerText || '').trim(); if (t) out.push(t); });         if (out.length === 0) { const main = document.querySelector('main') || document.body;         if (main) { main.querySelectorAll('p, li, pre, blockquote').forEach(el => { const t = (el.innerText || '').trim(); if (t.length > 1) out.push(t); }); } }         return out; }; const ce = wcComposer();         const txt = ce ? ((ce.value !== undefined ? ce.value : ce.innerText) || '').trim() : '';         return JSON.stringify({path: location.pathname, blocks: wcCands().length, composerEmpty: txt.length === 0}); })()"""
+    const val CONFIRM: String = """(() => {         const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;  const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));  const wcComposer = () => { const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt" i]', 'textarea[data-testid="prompt-textarea"]'];  for (const sel of pri) { const el = document.querySelector(sel); if (wcVis(el)) return el; }  const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; };         const wcCands = () => { const out = [];  const asst = document.querySelectorAll('[data-message-author-role="assistant"] .markdown, [data-message-author-role="assistant"], model-response message-content, model-response .model-response-text, .model-response-text');  if (asst.length) { const seen = new Set(); asst.forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }); return out; }  const sels = '[data-testid*="message" i], [data-message], [class*="message" i], [class*="markdown" i], [class*="prose" i]';  document.querySelectorAll(sels).forEach(el => { const t = (el.innerText || '').trim(); if (t) out.push(t); });  if (out.length === 0) { const main = document.querySelector('main') || document.body;  if (main) { main.querySelectorAll('p, li, pre, blockquote').forEach(el => { const t = (el.innerText || '').trim(); if (t.length > 1) out.push(t); }); } }  return out; };  const ce = wcComposer();  const txt = ce ? ((ce.value !== undefined ? ce.value : ce.innerText) || '').trim() : '';  return JSON.stringify({path: location.pathname, blocks: wcCands().length, composerEmpty: txt.length === 0}); })()"""
 
-    const val EXTRACT: String = """(() => { const wcCands = () => { const out = [];         const sels = '[data-testid*="message" i], [data-message], [class*="message" i], [class*="markdown" i], [class*="prose" i]';         document.querySelectorAll(sels).forEach(el => { const t = (el.innerText || '').trim(); if (t) out.push(t); });         if (out.length === 0) { const main = document.querySelector('main') || document.body;         if (main) { main.querySelectorAll('p, li, pre, blockquote').forEach(el => { const t = (el.innerText || '').trim(); if (t.length > 1) out.push(t); }); } }         return out; }; const stop = Array.from(document.querySelectorAll('button, [role="button"]'))         .some(x => /stop|停止/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.textContent || '')));         return JSON.stringify({stop: stop, candidates: wcCands(), href: location.href}); })()"""
+    const val EXTRACT: String = """(() => {         const wcCands = () => { const out = [];  const asst = document.querySelectorAll('[data-message-author-role="assistant"] .markdown, [data-message-author-role="assistant"], model-response message-content, model-response .model-response-text, .model-response-text');  if (asst.length) { const seen = new Set(); asst.forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }); return out; }  const sels = '[data-testid*="message" i], [data-message], [class*="message" i], [class*="markdown" i], [class*="prose" i]';  document.querySelectorAll(sels).forEach(el => { const t = (el.innerText || '').trim(); if (t) out.push(t); });  if (out.length === 0) { const main = document.querySelector('main') || document.body;  if (main) { main.querySelectorAll('p, li, pre, blockquote').forEach(el => { const t = (el.innerText || '').trim(); if (t.length > 1) out.push(t); }); } }  return out; };  const stop = !!document.querySelector('button[data-testid="stop-button"]') || Array.from(document.querySelectorAll('button, [role="button"]'))  .some(x => /stop|停止生成|停止/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.textContent || '')));  return JSON.stringify({stop: stop, candidates: wcCands(), href: location.href}); })()"""
 
-    const val HEALTH: String = """(() => { try { return JSON.stringify({href: location.href, title: document.title,         vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight,         eds: document.querySelectorAll('textarea, [contenteditable="true"], [contenteditable=""]').length,         body: (document.body ? document.body.innerText : '').slice(0, 200)}); }         catch (e) { return JSON.stringify({err: '' + e}); } })()"""
+    const val HEALTH: String = """(() => { try { return JSON.stringify({href: location.href, title: document.title,  vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight,  eds: document.querySelectorAll('textarea, [contenteditable="true"], [contenteditable=""]').length,  body: (document.body ? document.body.innerText : '').slice(0, 200)}); }  catch (e) { return JSON.stringify({err: '' + e}); } })()"""
 
     fun insert(question: String): String = INSERT_TEMPLATE.replace(
         WebSeatScriptSet.QUESTION_PLACEHOLDER,
@@ -887,6 +954,104 @@ object GenericSeatScripts {
         val lower = href.lowercase()
         return composer && !lower.contains("/login") && !lower.contains("/signin") &&
             !lower.contains("/auth") && !href.contains("登录")
+    }
+}
+
+
+/**
+ * Provider-specific GPT/Gemini drivers. Unlike GenericSeatScripts,
+ * every selector below belongs to exactly one provider: a GPT seat
+ * never probes Gemini DOM and vice versa. Insert succeeds only when
+ * the WHOLE normalized composer text equals the question AND the
+ * editor's own state agrees (send control enabled; Gemini Quill not
+ * blank / Quill text matching when the instance is reachable).
+ */
+object SiteSeatScripts {
+    private data class Spec(
+        val composer: List<String>,
+        val send: List<String>,
+        val stop: List<String>,
+        val replies: String,
+        val gemini: Boolean,
+    )
+
+    private fun spec(providerId: String): Spec = when (providerId) {
+        "gpt" -> Spec(
+            composer = listOf("#prompt-textarea", "textarea[data-testid=\"prompt-textarea\"]"),
+            send = listOf("button[data-testid=\"send-button\"]", "#composer-submit-button", "button[aria-label*=\"Send prompt\" i]"),
+            stop = listOf("button[data-testid=\"stop-button\"]"),
+            replies = "[data-message-author-role=\"assistant\"] .markdown, [data-message-author-role=\"assistant\"]",
+            gemini = false,
+        )
+        else -> Spec(
+            composer = listOf("rich-textarea .ql-editor", ".ql-editor[contenteditable=\"true\"]"),
+            send = listOf("button[aria-label=\"Send message\"]", "button.send-button", "button[data-test-id=\"send-button\"]"),
+            stop = listOf("button[aria-label*=\"Stop response\" i]", "button[aria-label*=\"停止生成\"]"),
+            replies = "model-response message-content, model-response .model-response-text, .model-response-text",
+            gemini = true,
+        )
+    }
+
+    private fun jsList(values: List<String>): String =
+        values.joinToString(",", "[", "]") { "\"" + it.replace("\\", "\\\\").replace("\"", "\\\"") + "\"" }
+
+    private fun prelude(spec: Spec): String = """
+        const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;
+        const wcPick = sels => { for (const sel of sels) { const el = document.querySelector(sel); if (wcVis(el)) return el; } return null; };
+        const wcComposer = () => wcPick(${jsList(spec.composer)});
+        const wcSendBtn = () => wcPick(${jsList(spec.send)});
+        const wcNorm = s => (s || '').replace(/\r\n?/g, '\n').split('\n').map(x => x.trim()).filter(x => x.length).join('\n');
+        const wcText = ce => wcNorm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || ''));
+        const wcCands = () => { const out = []; const seen = new Set();
+          document.querySelectorAll(${jsList(listOf(spec.replies))}[0]).forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } });
+          return out; };
+        const wcStop = () => ${jsList(spec.stop)}.some(sel => !!document.querySelector(sel));
+    """.trimIndent().replace("\n", " ")
+
+    fun scriptSet(providerId: String): WebSeatScriptSet {
+        val spec = spec(providerId)
+        val pre = prelude(spec)
+        val probe = "(() => { $pre const ce = wcComposer(); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), msgs: wcCands().length, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"
+        val focus = "(() => { $pre const ce = wcComposer(); if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); ce.focus(); return JSON.stringify({ok: document.activeElement === ce}); })()"
+        val geminiState = if (spec.gemini) """
+            const host = ce.closest('rich-textarea');
+            const quill = ce.__quill || (host && host.__quill);
+            const quillOk = !quill || typeof quill.getText !== 'function' || wcNorm(quill.getText()) === wcNorm(q);
+            const editorOk = !ce.classList.contains('ql-blank') && quillOk;
+        """ else "const editorOk = true;"
+        val insert = """(() => { $pre const ce = wcComposer();
+            if (!ce) return JSON.stringify({ok: false, err: 'no-composer'});
+            const q = __WC_QUESTION_JSON__; ce.focus();
+            const exact = () => wcText(ce) === wcNorm(q);
+            const selectAll = () => { const sel = window.getSelection(); const range = document.createRange();
+              range.selectNodeContents(ce); sel.removeAllRanges(); sel.addRange(range); };
+            if (ce.tagName === 'TEXTAREA' || ce.tagName === 'INPUT') {
+              const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ce), 'value').set;
+              setter.call(ce, q); ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: q, bubbles: true}));
+            } else {
+              selectAll();
+              try { document.execCommand('insertText', false, q); } catch (e) {}
+              if (!exact()) { try { const dt = new DataTransfer(); dt.setData('text/plain', q);
+                selectAll(); ce.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); } catch (e) {} }
+              if (!exact()) { try { selectAll();
+                ce.dispatchEvent(new InputEvent('beforeinput', {inputType: 'insertText', data: q, bubbles: true, cancelable: true})); } catch (e) {} }
+              if (!exact()) { const esc = q.split('\n').map(line => '<p>' +
+                line.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') + '</p>').join('');
+                ce.innerHTML = esc;
+                ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: q, bubbles: true})); }
+            }
+            $geminiState
+            const btn = wcSendBtn();
+            const sendReady = !!btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true';
+            const ok = exact() && editorOk && sendReady;
+            return JSON.stringify({ok: ok, exact: exact(), editorOk: editorOk, sendReady: sendReady, typed: q.length, actual: wcText(ce).length});
+          })()""".replace("\n", " ")
+        val send = "(() => { $pre const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()"
+        val enter = "(() => { $pre const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()"
+        val confirm = "(() => { $pre const ce = wcComposer(); return JSON.stringify({path: location.pathname, blocks: wcCands().length, composerEmpty: !ce || wcText(ce).length === 0}); })()"
+        val extract = "(() => { $pre return JSON.stringify({stop: wcStop(), candidates: wcCands(), href: location.href}); })()"
+        val health = "(() => { try { $pre return JSON.stringify({href: location.href, title: document.title, vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, eds: wcComposer() ? 1 : 0, body: (document.body ? document.body.innerText : '').slice(0, 200)}); } catch (e) { return JSON.stringify({err: '' + e}); } })()"
+        return WebSeatScriptSet(probe, focus, insert, send, enter, confirm, extract, health)
     }
 }
 
@@ -1061,6 +1226,8 @@ object WebSeatScriptPackageRules {
 /** 内置脚本集（脚本包未装/拉取失败时的回退版，版本 1）。 */
 object WebSeatScriptLibrary {
     fun builtinSet(driverId: String): WebSeatScriptSet = when (driverId) {
+        WebSeatDriverKind.GPT -> SiteSeatScripts.scriptSet("gpt")
+        WebSeatDriverKind.GEMINI -> SiteSeatScripts.scriptSet("gemini")
         WebSeatDriverKind.GENERIC -> WebSeatScriptSet(
             probe = GenericSeatScripts.PROBE,
             focusProbe = GenericSeatScripts.FOCUS_PROBE,

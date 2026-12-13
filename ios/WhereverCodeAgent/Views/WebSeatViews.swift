@@ -11,9 +11,24 @@ import WebKit
 /// SwiftUI. The same web view is hosted hidden by WebSeatHostView
 /// and shown here for login; UIKit moves it between the two.
 struct WebViewBox: UIViewRepresentable {
-    let webView: WKWebView
-    func makeUIView(context: Context) -> WKWebView { webView }
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    let webView: WebSeatWebView
+    /// Only the visible login browser may raise the keyboard;
+    /// the hidden background host must never (JS focus in the
+    /// page would pop the keyboard over the chat).
+    var interactive: Bool = false
+    func makeUIView(context: Context) -> WebSeatWebView {
+        webView.keyboardAllowed = interactive
+        return webView
+    }
+    func updateUIView(_ uiView: WebSeatWebView, context: Context) {
+        uiView.keyboardAllowed = interactive
+    }
+    static func dismantleUIView(_ uiView: WebSeatWebView, coordinator: ()) {
+        // Leaving the visible login browser (or the hidden host)
+        // must never leave the seat holding the keyboard.
+        uiView.keyboardAllowed = false
+        uiView.resignFirstResponder()
+    }
 }
 
 /// Keeps every seat's web view attached to the hierarchy so page
@@ -198,6 +213,11 @@ private struct WebSeatManagerContent: View {
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
+                        }
+                        if !seat.dutyError.isEmpty {
+                            Text("当值设置失败：\(seat.dutyError)")
+                                .font(.caption2)
+                                .foregroundStyle(.red)
                         }
                         Text("身份 \(seat.platformAgentId)\(seat.accountLabel.isEmpty ? "" : " · \(seat.accountLabel)") · 职责 \(seat.dutyRole == "dev" ? "开发" : seat.dutyRole == "chat" ? "聊天" : "审查")")
                             .font(.caption2)
@@ -537,7 +557,7 @@ private struct WebSeatBrowserView: View {
 
     var body: some View {
         NavigationStack {
-            WebViewBox(webView: engine.session(for: seat).webView)
+            WebViewBox(webView: engine.session(for: seat).webView, interactive: true)
                 .ignoresSafeArea(edges: .bottom)
                 .navigationTitle(seat.displayName)
                 .navigationBarTitleDisplayMode(.inline)

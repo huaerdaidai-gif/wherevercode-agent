@@ -203,10 +203,16 @@ public protocol ConversationStore {
     func getOrCreateConversation(id: String, brainId: String?, title: String) throws -> Conversation
     func listConversations() throws -> [Conversation]
     func updateConversationBrain(id: String, brainId: String?) throws
+    func updateConversationTitle(id: String, title: String) throws
     @discardableResult
     func deleteConversation(id: String) throws -> Bool
     /// 270 默认会话清空记录：只删消息，保留会话本体。
     func clearMessages(conversationId: String) throws
+    /// 清空记录并把标题重置（如「新对话」）：两步必须原子，
+    /// 不许出现标题已重置但消息还在（或反之）的假清空。
+    /// 会话不存在返回 false，存储失败抛错——调用方不得假成功。
+    @discardableResult
+    func clearConversation(id: String, title: String) throws -> Bool
     @discardableResult
     func addMessage(_ message: ConversationMessage) throws -> ConversationMessage
     /// All messages in insertion order; with a limit, the last N.
@@ -223,6 +229,12 @@ extension ConversationStore {
     public func appendMessage(_ message: ConversationMessage) throws {
         _ = try addMessage(message)
     }
+
+    // No default clearConversation: the contract is atomic, so
+    // every conformer must implement it in one transaction/lock
+    // (SQLiteConversationStore: db.transaction;
+    // InMemoryConversationStore: single lock). A two-step default
+    // could leave title reset with messages intact on failure.
 }
 
 /// In-memory implementation with the same contract (Android ships
@@ -270,6 +282,11 @@ public final class InMemoryConversationStore: ConversationStore {
         conversations[id]?.brainId = brainId
     }
 
+    public func updateConversationTitle(id: String, title: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        conversations[id]?.title = title
+    }
+
     @discardableResult
     public func deleteConversation(id: String) throws -> Bool {
         lock.lock(); defer { lock.unlock() }
@@ -280,6 +297,15 @@ public final class InMemoryConversationStore: ConversationStore {
     public func clearMessages(conversationId: String) throws {
         lock.lock(); defer { lock.unlock() }
         if messages[conversationId] != nil { messages[conversationId] = [] }
+    }
+
+    @discardableResult
+    public func clearConversation(id: String, title: String) throws -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard conversations[id] != nil else { return false }
+        messages[id] = []
+        conversations[id]?.title = title
+        return true
     }
 
     @discardableResult
@@ -419,6 +445,12 @@ public final class SQLiteConversationStore: ConversationStore {
             [brainId.map(SQLiteValue.text) ?? .null, .text(id)])
     }
 
+    public func updateConversationTitle(id: String, title: String) throws {
+        try db.execute(
+            "UPDATE conversations SET title = ? WHERE id = ?",
+            [.text(title), .text(id)])
+    }
+
     @discardableResult
     public func deleteConversation(id: String) throws -> Bool {
         try db.transaction {
@@ -431,6 +463,17 @@ public final class SQLiteConversationStore: ConversationStore {
 
     public func clearMessages(conversationId: String) throws {
         try db.execute("DELETE FROM conversation_messages WHERE conversationId = ?", [.text(conversationId)])
+    }
+
+    @discardableResult
+    public func clearConversation(id: String, title: String) throws -> Bool {
+        try db.transaction {
+            let before = try db.query("SELECT COUNT(*) AS c FROM conversations WHERE id = ?", [.text(id)])
+            guard (before.first?["c"]?.intValue ?? 0) > 0 else { return false }
+            try db.execute("DELETE FROM conversation_messages WHERE conversationId = ?", [.text(id)])
+            try db.execute("UPDATE conversations SET title = ? WHERE id = ?", [.text(title), .text(id)])
+            return true
+        }
     }
 
     @discardableResult

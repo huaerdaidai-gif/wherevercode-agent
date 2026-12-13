@@ -66,7 +66,25 @@ public final class LocalChatModel: ObservableObject {
         if isSending && sendingConversationID == conversation.id {
             cancelTurnForNavigation()
         }
-        try? data.conversations.clearMessages(conversationId: conversation.id)
+        // Atomic clear + title reset to 新对话 (title comes from
+        // the first message; without the reset the drawer row
+        // looks undeleted). Storage failure must not fake
+        // success: keep the visible messages and say so.
+        do {
+            let cleared = try data.conversations.clearConversation(
+                id: conversation.id, title: "新对话")
+            guard cleared else {
+                reload()
+                error = "清空记录失败：该会话已不存在。"
+                errorConversationID = conversation.id
+                return
+            }
+        } catch {
+            reload()
+            self.error = "清空记录失败：\(error.localizedDescription)"
+            errorConversationID = conversation.id
+            return
+        }
         if conversationID == conversation.id { messages = [] }
         reload()
     }
@@ -425,15 +443,39 @@ public final class LocalChatModel: ObservableObject {
     }
 
     public func deleteConversation(_ conversation: Conversation) {
-        // 270 默认会话不删除：任何删除入口误触都转为清空记录。
-        if isDefaultConversation(conversation) { clearConversationRecords(conversation); return }
+        // Every conversation is deletable, including the current /
+        // default one (Android parity; Funk 2026-12-14: the default
+        // conversation could neither be deleted nor cleared).
         if isSending && sendingConversationID == conversation.id {
             cancelTurnForNavigation()
         }
         let id = conversation.id
-        _ = try? data.conversations.deleteConversation(id: id)
-        try? data.kv.set("chat.draft.\(id)", nil)
-        try? data.kv.set("chat.sessionConfig.\(id)", nil)
+        // True delete, verified: storage failure (or the row
+        // still being there afterwards) must not fake success —
+        // keep the current conversation on screen and say so.
+        do {
+            _ = try data.conversations.deleteConversation(id: id)
+            if try data.conversations.getConversation(id: id) != nil {
+                reload()
+                error = "删除会话失败：记录仍在，请重试。"
+                errorConversationID = id
+                return
+            }
+        } catch {
+            reload()
+            self.error = "删除会话失败：\(error.localizedDescription)"
+            errorConversationID = id
+            return
+        }
+        do {
+            try data.kv.set("chat.draft.\(id)", nil)
+            try data.kv.set("chat.sessionConfig.\(id)", nil)
+        } catch {
+            // The conversation itself is gone; only its draft /
+            // session config may linger. Surface it, don't hide it.
+            self.error = "会话已删除，但草稿清理失败：\(error.localizedDescription)"
+            errorConversationID = nil
+        }
         if conversationID == id {
             conversationID = nil
             data.chatPrefs.currentSessionId = nil
@@ -1245,20 +1287,19 @@ public struct LocalChatHomeView: View {
                 if model.conversationID != nil {
                     Button {
                         if let convId = model.conversationID, let conv = model.history.first(where: { $0.id == convId }) {
-                            if model.isDefaultConversation(conv) { model.clearConversationRecords(conv) }
-                            else { model.deleteConversation(conv) }
+                            model.deleteConversation(conv)
                         } else {
                             model.newConversation()
                         }
                     } label: {
-                        Image(systemName: model.conversationID != nil && model.conversationID == model.defaultConversationID ? "eraser" : "trash")
+                        Image(systemName: "trash")
                             .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(Color.red.opacity(0.8))
                             .frame(width: 38, height: 38)
                             .background(Color.white, in: Circle())
                             .overlay(Circle().stroke(Color(red: 0.87, green: 0.86, blue: 0.84), lineWidth: 1))
                     }
-                    .accessibilityLabel(model.conversationID != nil && model.conversationID == model.defaultConversationID ? "清空记录" : "删除当前会话")
+                    .accessibilityLabel("删除当前会话")
                 }
 
                 Button {
@@ -1396,6 +1437,11 @@ public struct LocalChatHomeView: View {
         }
         .background(Color(red: 0.98, green: 0.976, blue: 0.968).ignoresSafeArea())
         .onAppear { model.consumePendingProjectBindIfNeeded() }
+        .onChange(of: model.isSending) { _, sending in
+            // Sending must never (re)raise the keyboard: reply
+            // state rebuilds can restore focus in SwiftUI.
+            if sending { inputFocused = false }
+        }
         .sheet(isPresented: $model.showHistory) {
             NavigationStack {
                 List {
@@ -1449,32 +1495,32 @@ public struct LocalChatHomeView: View {
                                     }
                                     Spacer()
                                     Button {
-                                        if model.isDefaultConversation(conv) { model.clearConversationRecords(conv) }
-                                        else { model.deleteConversation(conv) }
+                                        model.deleteConversation(conv)
                                     } label: {
-                                        Image(systemName: model.isDefaultConversation(conv) ? "eraser" : "trash")
+                                        Image(systemName: "trash")
                                             .font(.system(size: 14))
                                             .foregroundStyle(Color.red.opacity(0.8))
                                     }
                                     .buttonStyle(.plain)
-                                    .accessibilityLabel(model.isDefaultConversation(conv) ? "清空记录" : "删除会话")
+                                    .accessibilityLabel("删除会话")
                                 }
                                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                     Button(role: .destructive) {
-                                        if model.isDefaultConversation(conv) { model.clearConversationRecords(conv) }
-                                        else { model.deleteConversation(conv) }
+                                        model.deleteConversation(conv)
                                     } label: {
-                                        Label(model.isDefaultConversation(conv) ? "清空记录" : "删除",
-                                              systemImage: model.isDefaultConversation(conv) ? "eraser" : "trash")
+                                        Label("删除", systemImage: "trash")
                                     }
                                 }
                                 .contextMenu {
                                     Button(role: .destructive) {
-                                        if model.isDefaultConversation(conv) { model.clearConversationRecords(conv) }
-                                        else { model.deleteConversation(conv) }
+                                        model.clearConversationRecords(conv)
                                     } label: {
-                                        Label(model.isDefaultConversation(conv) ? "清空记录" : "删除会话",
-                                              systemImage: model.isDefaultConversation(conv) ? "eraser" : "trash")
+                                        Label("清空记录", systemImage: "eraser")
+                                    }
+                                    Button(role: .destructive) {
+                                        model.deleteConversation(conv)
+                                    } label: {
+                                        Label("删除会话", systemImage: "trash")
                                     }
                                     Button {
                                         model.forkConversation(conv)

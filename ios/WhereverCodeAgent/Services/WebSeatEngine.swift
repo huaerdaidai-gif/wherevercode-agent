@@ -74,7 +74,10 @@ public final class WebSeatEngine: ObservableObject {
     public init(store: WebSeatStore, endpoint: URL, ownerAgentId: String, appClient: McpClient?, agentRegistry: AgentRegistryStore? = nil) {
         self.store = store
         self.endpoint = endpoint
-        self.ownerAgentId = ownerAgentId
+        // The server canonicalises the owner to "app" (app/local-app
+        // are one machine owner); a registry-derived id such as
+        // "local-app" must not make DM discovery/gate miss owner DMs.
+        self.ownerAgentId = OwnerIdentity.normalize(ownerAgentId)
         self.appClient = appClient
         self.agentRegistry = agentRegistry
     }
@@ -86,7 +89,7 @@ public final class WebSeatEngine: ObservableObject {
         let created = WebSeatSession(
             seat: seat,
             resolved: store.resolvedSite(for: seat),
-            scripts: store.scriptSet(driverId: seat.driverId))
+            scripts: store.scriptSet(driverId: store.resolvedSite(for: seat)?.driverId ?? seat.effectiveDriverId))
         sessions[seat.seatId] = created
         return created
     }
@@ -205,16 +208,32 @@ public final class WebSeatEngine: ObservableObject {
     }
 
     public func setDuty(_ seat: WebSeatRecord, instanceId: String?) async -> String? {
-        guard let appClient else { return "未连接平台，无法设置当值设备。" }
+        guard let appClient else {
+            persistDutyError(seat, "未连接平台，无法设置当值设备。")
+            return "未连接平台，无法设置当值设备。"
+        }
         let transport = ChannelTransport(client: appClient)
         do {
             try await transport.seatSetActiveInstance(
                 agentId: seat.platformAgentId, instanceId: instanceId)
+            persistDutyError(seat, nil)
             await refreshInstances(seat)
             return nil
         } catch {
+            persistDutyError(seat, "\(error)")
             return "\(error)"
         }
+    }
+
+    /// Persist duty-set outcome on the seat record: failure stays
+    /// visible after restart instead of vanishing with the toast.
+    private func persistDutyError(_ seat: WebSeatRecord, _ error: String?) {
+        mutateSeat(seat) {
+            $0.dutyError = error ?? ""
+            $0.dutyErrorAtEpochSeconds = error == nil
+                ? 0 : Int64(Date().timeIntervalSince1970)
+        }
+        reloadSeats()
     }
 
     // MARK: - Seat management
@@ -246,6 +265,8 @@ public final class WebSeatEngine: ObservableObject {
             existing.dutyRole = custom.dutyRole
             existing.providerId = custom.providerId
             existing.pendingDutySelf = dutySelf
+            existing.pendingDutyAtEpochSeconds = dutySelf
+                ? Int64(Date().timeIntervalSince1970) : 0
             try? store.saveSeat(existing)
             reloadSeats()
             let error = await provision(existing)
@@ -261,6 +282,8 @@ public final class WebSeatEngine: ObservableObject {
             dataStoreId: UUID().uuidString)
         record.channelIds = channelIds
         record.pendingDutySelf = dutySelf
+        record.pendingDutyAtEpochSeconds = dutySelf
+            ? Int64(Date().timeIntervalSince1970) : 0
         try? store.saveSeat(record)
         reloadSeats()
         let error = await provision(record)
@@ -548,8 +571,11 @@ public final class WebSeatEngine: ObservableObject {
     ) async {
         guard let channels = try? await transport.listChannels() else { return }
         runtime.dmChannels = Set(channels.filter {
-            $0.kind == "dm" && $0.participantIds.contains(ownerAgentId)
+            $0.kind == "dm"
                 && $0.participantIds.contains(seat.platformAgentId)
+                && $0.participantIds.contains {
+                    OwnerIdentity.isOwner(senderId: $0, ownerAgentId: ownerAgentId)
+                }
         }.map { $0.id })
         runtime.channelMemberIds.removeAll(keepingCapacity: true)
         for channel in channels {
@@ -584,8 +610,13 @@ public final class WebSeatEngine: ObservableObject {
         transport: ChannelTransport, runtime: SeatRuntime, channelId: String
     ) async {
         let page = (try? await transport.pollMessages(channelID: channelId, afterID: nil)) ?? []
-        let cutoff = Date().timeIntervalSince1970 - 120.0
-        runtime.cursors[channelId] = page.last { $0.createdAtSeconds <= cutoff }?.id
+        // Owner DMs get a wide window: a message sent while the App
+        // was closed/backgrounded must still be answered on return,
+        // never silently skipped by the 120s channel cursor.
+        runtime.cursors[channelId] = WebSeatCursorPolicy.initialCursor(
+            messages: page.map { (id: $0.id, createdAtSeconds: $0.createdAtSeconds) },
+            nowSeconds: Date().timeIntervalSince1970,
+            isDM: runtime.dmChannels.contains(channelId))
     }
 
     private func runSeat(_ seat: WebSeatRecord, runtime: SeatRuntime) async {
@@ -606,14 +637,32 @@ public final class WebSeatEngine: ObservableObject {
         try? await transport.seatRegister(
             instance: seat.seatId, alias: "iPhone", platform: "ios",
             state: "online", healthy: loggedIn, accepting: accepting)
-        if seat.pendingDutySelf, let appClient {
-            let ownerTransport = ChannelTransport(client: appClient)
-            if (try? await ownerTransport.seatSetActiveInstance(
-                agentId: seat.platformAgentId, instanceId: seat.seatId)) != nil {
-                var updated = seat
-                updated.pendingDutySelf = false
-                try? store.saveSeat(updated)
-                reloadSeats()
+        if seat.pendingDutySelf {
+            // One-shot, fresh-only: a stale pending flag (legacy
+            // record, failed apply) must never steal duty on a
+            // later engine start. Clear + persist BEFORE applying;
+            // persist the outcome too.
+            var updated = seat
+            updated.pendingDutySelf = false
+            updated.pendingDutyAtEpochSeconds = 0
+            try? store.saveSeat(updated)
+            reloadSeats()
+            let age = Date().timeIntervalSince1970
+                - Double(seat.pendingDutyAtEpochSeconds)
+            if seat.pendingDutyAtEpochSeconds <= 0 || age < 0 || age >= 600 {
+                persistDutyError(
+                    seat, "当值设置已过期，未自动抢当值，请手动选择当值设备。")
+            } else if let appClient {
+                let ownerTransport = ChannelTransport(client: appClient)
+                do {
+                    try await ownerTransport.seatSetActiveInstance(
+                        agentId: seat.platformAgentId, instanceId: seat.seatId)
+                    persistDutyError(seat, nil)
+                } catch {
+                    persistDutyError(seat, "\(error)")
+                }
+            } else {
+                persistDutyError(seat, "未连接平台，无法设置当值设备。")
             }
         }
         while !Task.isCancelled && running {
@@ -678,7 +727,7 @@ public final class WebSeatEngine: ObservableObject {
                 NSLog("WebSeatEngine: ignored doorbell channel=%@ message=%@ reason=%@",
                       channelId, message.id, reason)
             })
-        if let root, message.agentId == ownerAgentId {
+        if let root, OwnerIdentity.isOwner(senderId: message.agentId, ownerAgentId: ownerAgentId) {
             runtime.msgRoot[message.id] = root
         }
         guard hit else { return true }
@@ -730,7 +779,7 @@ public final class WebSeatEngine: ObservableObject {
             if health == .soft {
                 let rounds = (runtime.softRounds[message.id] ?? 0) + 1
                 runtime.softRounds[message.id] = rounds
-                if rounds < 4 { return false }
+                if SoftRetryPolicy.decide(roundsSoFar: rounds) == .retry { return false }
             }
             _ = try? await transport.claimMessage(
                 channelID: channelId, messageID: message.id,
@@ -857,6 +906,15 @@ public final class WebSeatEngine: ObservableObject {
         // (Channel @ stays observe-only until verified.)
         let seatSession = session(for: seat)
         let health = await seatSession.healthGate()
+        if health == .soft {
+            // Page still loading is transient: retry a few cycles
+            // instead of posting a failure / consuming silently.
+            let key = "dm-health:\(message.id)"
+            let rounds = (runtime.softRounds[key] ?? 0) + 1
+            runtime.softRounds[key] = rounds
+            if SoftRetryPolicy.decide(roundsSoFar: rounds) == .retry { return false }
+            runtime.softRounds.removeValue(forKey: key)
+        }
         if health != .ok {
             statuses[seat.seatId] = health == .hardLogin ? .needsLogin : .resting
             do {

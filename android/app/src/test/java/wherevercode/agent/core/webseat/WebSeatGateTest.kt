@@ -43,6 +43,44 @@ class WebSeatGateTest {
     )
 
     @Test
+    fun ownerAliasDMTriggersWhenRegistryIdDiffers() {
+        assertTrue(
+            WebSeatGate.shouldRespond(
+                senderId = "app", ownerAgentId = "local-app",
+                seatAgentId = "gemini-web", text = "你好",
+                threadRoot = null, isDM = true,
+                handles = listOf("@Gemini"), otherHandles = emptyList(),
+                mentions = null,
+                channelMemberIds = setOf("app", "gemini-web"),
+            ),
+        )
+    }
+
+    @Test
+    fun ownerIdentityNormalizationAndCursorAndSoftPolicy() {
+        assertEquals("app", OwnerIdentity.normalize("local-app"))
+        assertEquals("app", OwnerIdentity.normalize(""))
+        assertEquals("app", OwnerIdentity.normalize(" app "))
+        assertTrue(OwnerIdentity.isOwner("app", "local-app"))
+        assertTrue(OwnerIdentity.isOwner("local-app", "app"))
+        assertFalse(OwnerIdentity.isOwner("gemini-web", "app"))
+        val now = 10000.0
+        val msgs = listOf(
+            "old" to now - 1801, "edge" to now - 1800,
+            "dm-fresh" to now - 600, "chan-fresh" to now - 60,
+        )
+        // DM: stop at edge, 600s-old owner DM still replayed.
+        assertEquals("edge", WebSeatCursorPolicy.initialCursor(msgs, now, true))
+        // Channel: stop at dm-fresh, only last 120s replayed.
+        assertEquals("dm-fresh", WebSeatCursorPolicy.initialCursor(msgs, now, false))
+        // SOFT: retry (no consume) then terminal explicit notice.
+        assertEquals(SoftRetryPolicy.Decision.RETRY, SoftRetryPolicy.decide(1))
+        assertEquals(SoftRetryPolicy.Decision.RETRY, SoftRetryPolicy.decide(3))
+        assertEquals(
+            SoftRetryPolicy.Decision.TERMINAL_NOTICE, SoftRetryPolicy.decide(4))
+    }
+
+    @Test
     fun ownerMentionTriggers() {
         assertTrue(gate("app", "@Claude（网页版）在吗"))
     }

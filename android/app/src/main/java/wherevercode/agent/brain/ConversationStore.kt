@@ -80,6 +80,15 @@ interface ConversationStore {
     fun listConversations(): List<Conversation>
     fun updateConversationBrain(id: String, brainId: String?)
     fun deleteConversation(id: String): Boolean
+
+    /**
+     * Clear a conversation's messages and reset its title (e.g.
+     * to 新对话) atomically — never title-reset-but-messages-kept.
+     * Returns false when the conversation does not exist; storage
+     * failures throw. Callers must not report fake success.
+     * (iOS ConversationStore.clearConversation parity.)
+     */
+    fun clearConversation(id: String, title: String): Boolean
     fun addMessage(message: Message): Message
     fun listMessages(conversationId: String, limit: Int? = null): List<Message>
     /** M2 M8: all messages bound to [taskId], across conversations. */
@@ -142,6 +151,14 @@ class InMemoryConversationStore : ConversationStore {
         synchronized(lock) {
             messages.remove(id)
             conversations.remove(id) != null
+        }
+
+    override fun clearConversation(id: String, title: String): Boolean =
+        synchronized(lock) {
+            val current = conversations[id] ?: return@synchronized false
+            messages[id] = mutableListOf()
+            conversations[id] = current.copy(title = title)
+            true
         }
 
     override fun addMessage(message: Message): Message {

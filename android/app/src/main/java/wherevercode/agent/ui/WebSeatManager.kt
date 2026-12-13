@@ -16,6 +16,7 @@ import android.app.AlertDialog
 import android.app.Dialog
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -59,10 +60,25 @@ class WebSeatHost(private val activity: Activity) : WebSeatWebViewHost {
         }
     }
 
-    override fun createWebView(): WebView = WebView(activity)
+    override fun createWebView(): WebView = WebView(activity).apply {
+        // Born hidden-hosted: never focusable until the visible
+        // login browser explicitly enables it (openBrowser).
+        isFocusable = false
+        isFocusableInTouchMode = false
+    }
 
     override fun attachBackground(webView: WebView) {
         detach(webView)
+        // Background seat must never raise the soft keyboard:
+        // JS focus() into the page composer would otherwise pop
+        // it over the chat (same root cause as iOS).
+        webView.isFocusable = false
+        webView.isFocusableInTouchMode = false
+        webView.clearFocus()
+        // Returning from the visible login browser must not leave
+        // its soft keyboard floating over the host UI.
+        (activity.getSystemService(Activity.INPUT_METHOD_SERVICE) as? InputMethodManager)
+            ?.hideSoftInputFromWindow(webView.windowToken, 0)
         container.addView(
             webView,
             FrameLayout.LayoutParams(
@@ -323,6 +339,12 @@ class WebSeatManager(
                     ),
                 )
             }
+        }
+        if (seat.dutyError.isNotBlank()) {
+            card.addView(UiKit.text(
+                activity, "当值设置失败：${seat.dutyError}",
+                12f, R.color.text_secondary,
+            ))
         }
         // 在岗设备（平台席位实例登记）：这个身份现在在哪些设备上岗。
         val instanceList = engine.instances[seat.seatId].orEmpty()
@@ -734,6 +756,8 @@ class WebSeatManager(
         val session = engine.sessionFor(seat)
         val webView = session.webViewOnMain()
         host.detach(webView)
+        webView.isFocusable = true
+        webView.isFocusableInTouchMode = true
         val root = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         val bar = UiKit.horizontal(activity).apply {
             setPadding(dp(12), dp(10), dp(12), dp(10))

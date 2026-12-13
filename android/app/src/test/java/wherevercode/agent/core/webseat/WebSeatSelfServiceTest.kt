@@ -206,6 +206,50 @@ class WebSeatSelfServiceTest {
         assertTrue(GenericSeatScripts.SEND.contains("send"))
         assertTrue(GenericSeatScripts.EXTRACT.contains("candidates"))
         assertTrue(GenericSeatScripts.EXTRACT.contains("message"))
+        assertTrue(GenericSeatScripts.INSERT_TEMPLATE.contains("beforeinput"))
+        assertFalse(GenericSeatScripts.INSERT_TEMPLATE.contains("slice(0, 20)"))
+    }
+
+    @Test
+    fun providerIdSelectsDedicatedDriverForStaleGenericRecord() {
+        assertEquals("gpt-web", WebSeatDriverKind.forProvider("gpt", "generic-web"))
+        assertEquals("gemini-web", WebSeatDriverKind.forProvider("gemini", "generic-web"))
+        val stale = WebSeatRecord(
+            seatId = "gemini-web-abcd", driverId = "generic-web",
+            displayName = "Gemini", platformAgentId = "gemini-web",
+            providerId = "gemini",
+        )
+        assertEquals("gemini-web", stale.effectiveDriverId)
+        val gpt = WebSeatScriptLibrary.builtinSet("gpt-web")
+        val gemini = WebSeatScriptLibrary.builtinSet("gemini-web")
+        // Dedicated drivers are isolated: no cross-provider selectors.
+        assertTrue(gpt.probe.contains("#prompt-textarea"))
+        assertFalse(gpt.probe.contains("ql-editor"))
+        assertTrue(gemini.probe.contains("ql-editor"))
+        assertFalse(gemini.probe.contains("#prompt-textarea"))
+        assertFalse(gpt.insertTemplate.contains("slice(0, 20)"))
+        assertFalse(gemini.insertTemplate.contains("slice(0, 20)"))
+        assertTrue(gemini.insertTemplate.contains("ql-blank"))
+    }
+
+    @Test
+    fun dutyErrorPersistsInRecordJson() {
+        val record = WebSeatRecord(
+            seatId = "gemini-web-abcd", driverId = "gemini-web",
+            displayName = "Gemini", platformAgentId = "gemini-web",
+            providerId = "gemini", pendingDutySelf = true,
+            createdAtEpochSeconds = 1,
+            pendingDutyAtEpochSeconds = 999_999,
+            dutyError = "instance_offline", dutyErrorAtEpochSeconds = 123,
+        )
+        val restored = WebSeatRecord.fromJson(record.toJson())
+        assertEquals("instance_offline", restored.dutyError)
+        assertEquals(123L, restored.dutyErrorAtEpochSeconds)
+        // Old seat, freshly chosen for duty: pending timestamp is
+        // independent of creation time and round-trips.
+        assertTrue(restored.pendingDutySelf)
+        assertEquals(1L, restored.createdAtEpochSeconds)
+        assertEquals(999_999L, restored.pendingDutyAtEpochSeconds)
     }
 
     @Test

@@ -638,7 +638,12 @@ public struct DialogComposerView<Above: View, Leading: View, Accessory: View, Be
             Button { onEmptyAction() } label: { stateIcon(systemName: emptyActionIcon, fontSize: 13) }
                 .dialogAccessibilityLabel(emptyActionLabel)
         } else {
-            Button { onSend() } label: { sendIcon }
+            Button {
+                // 发送后明确失焦（双端同口径）：先收焦点再发，
+                // 回复重绘不许把键盘带回来。
+                focused?.wrappedValue = false
+                onSend()
+            } label: { sendIcon }
                 .disabled(sendDisabled)
                 .dialogAccessibilityID(sendAccessibilityID)
         }

@@ -56,6 +56,26 @@ interface WebSeatWebViewHost {
 }
 
 /**
+ * 发送兜底的原生回车：只把按键投给席位 WebView 本身，绝不
+ * requestFocus——隐藏托管的席位不得抢宿主输入框的焦点（抢了
+ * 软键盘会盖到聊天上，宿主输入框还会被顶掉焦点）。页面输入框
+ * 的 DOM 焦点在打字阶段已由脚本 focus() 落好。
+ */
+internal fun dispatchEnterWithoutFocus(view: WebView) {
+    val now = android.os.SystemClock.uptimeMillis()
+    view.dispatchKeyEvent(
+        KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 0),
+    )
+    view.dispatchKeyEvent(
+        KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER, 0),
+    )
+}
+
+/** 发送确认后明确失焦：页面 activeElement blur + 原生 clearFocus。 */
+internal const val WEB_SEAT_BLUR_SCRIPT: String =
+    "(() => { const ae = document.activeElement; if (ae && ae.blur) ae.blur(); return document.activeElement === document.body ? 'blurred' : 'still-focused'; })()"
+
+/**
  * 一个席位的浏览器会话：持有它的 WebView，提问流程与 Mac 桥已
  * 验证的 v2.2 纪律一致——打字前先校验页面确实是目标对话（新对
  * 话须消息列表为空、续话须网址对上，连过两次探针），回复只认
@@ -129,6 +149,16 @@ class WebSeatSession(
             }
         }
         return raw?.trim('"')?.toIntOrNull() ?: 0
+    }
+
+    /**
+     * 发送确认后明确失焦（双端同口径）：页面输入框 blur + 原生
+     * clearFocus，隐藏席位不许把软键盘留/带到宿主界面上。
+     * 失焦失败不影响已确认的发送。
+     */
+    private suspend fun blurAfterSend() {
+        evalString(WEB_SEAT_BLUR_SCRIPT)
+        withContext(Dispatchers.Main) { webViewOnMain().clearFocus() }
     }
 
     /** 读最后一行 assistant 回复的正文（没有回复行时为空串）。 */
@@ -429,16 +459,9 @@ class WebSeatSession(
                 }
             }
             if (!sent) {
+                // 兜底回车不得重抢宿主焦点：只投键、不 requestFocus。
                 withContext(Dispatchers.Main) {
-                    val view = webViewOnMain()
-                    view.requestFocus()
-                    val now = android.os.SystemClock.uptimeMillis()
-                    view.dispatchKeyEvent(
-                        KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 0),
-                    )
-                    view.dispatchKeyEvent(
-                        KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER, 0),
-                    )
+                    dispatchEnterWithoutFocus(webViewOnMain())
                 }
                 trace("send fell back to native enter")
             }
@@ -455,6 +478,7 @@ class WebSeatSession(
                 }
             }
             trace("send confirmed")
+            blurAfterSend()
             // 已确认提交：立刻通知平台落「已提交」标记——之后本机
             // 就算被冻结、租约过期，别的设备也不许接手重复提问。
             onSubmitted?.invoke()
@@ -632,6 +656,7 @@ class WebSeatSession(
                 throw WebSeatException("发送未确认（无新消息块、输入框未清空）。")
             }
             marks?.sendConfirmed = true
+            blurAfterSend()
             onSubmitted?.invoke()
 
             phase = "EXTRACT"
@@ -700,11 +725,13 @@ class WebSeatEngine(
     private val endpointProvider: () -> String,
     /** 机主自己的平台传输（签发席位令牌用）；平台未配置时为 null。 */
     private val appTransportProvider: () -> PlatformChannelMcpTransport?,
-    /** 机主在平台上的 Agent 编号（App 本体固定为 app）。 */
-    private val ownerAgentId: String = "app",
+    /** 机主在平台上的 Agent 编号（规范化见 OwnerIdentity）。 */
+    ownerAgentId: String = "app",
     /** Agent 登记表（席位镜像成可选对话方用）；未注入时不镜像。 */
     private val agentStore: wherevercode.agent.core.agent.AgentStore? = null,
 ) {
+    private val ownerAgentId: String = OwnerIdentity.normalize(ownerAgentId)
+
     @Volatile
     var running: Boolean = false
         private set
@@ -742,6 +769,16 @@ class WebSeatEngine(
         }
     }
 
+    /** Persist every duty-set outcome (success clears, failure
+     * records message + time) so it survives restart. */
+    private fun persistDutyOutcome(seat: WebSeatRecord, error: String?) {
+        val fresh = freshSeat(seat)
+        fresh.dutyError = error ?: ""
+        fresh.dutyErrorAtEpochSeconds =
+            if (error == null) 0 else System.currentTimeMillis() / 1000
+        store.saveSeat(fresh)
+    }
+
     fun setDuty(
         seat: WebSeatRecord,
         instanceId: String?,
@@ -749,7 +786,10 @@ class WebSeatEngine(
     ) {
         val appTransport = appTransportProvider()
         if (appTransport == null) {
-            onDone?.invoke("未连接平台，无法设置当值设备。")
+            val error = "未连接平台，无法设置当值设备。"
+            persistDutyOutcome(seat, error)
+            notifyChanged()
+            onDone?.invoke(error)
             return
         }
         scope.launch {
@@ -759,6 +799,7 @@ class WebSeatEngine(
             } catch (e: Exception) {
                 e.message ?: "设置当值失败"
             }
+            persistDutyOutcome(seat, error)
             refreshInstances(seat)
             notifyChanged()
             onDone?.invoke(error)
@@ -791,7 +832,7 @@ class WebSeatEngine(
                 platformAgentId = seat.platformAgentId,
                 isCustom = seat.customSiteId != null,
             )
-            WebSeatSession(seat, host, resolved, store.scriptSet(seat.driverId))
+            WebSeatSession(seat, host, resolved, store.scriptSet(resolved.driverId))
         }
 
     fun seats(): List<WebSeatRecord> = store.listSeats()
@@ -966,7 +1007,11 @@ class WebSeatEngine(
             existing.accountLabel = site.accountLabel
             existing.dutyRole = site.dutyRole
             existing.providerId = site.providerId
+            // driverId is val on the record; effectiveDriverId derives
+            // from providerId, so stale generic records upgrade in place.
             existing.pendingDutySelf = dutySelf
+            existing.pendingDutyAtEpochSeconds =
+                if (dutySelf) System.currentTimeMillis() / 1000 else 0
             store.saveSeat(existing)
             syncAgentRecord(existing)
             // Re-adding the same account re-syncs the definition and
@@ -982,11 +1027,7 @@ class WebSeatEngine(
         val preset = site.preset
         val record = WebSeatRecord(
             seatId = "${platformAgentId}-$suffix",
-            driverId = if (preset?.providerId == "claude") {
-                "claude-web"
-            } else {
-                WebSeatDriverKind.GENERIC
-            },
+            driverId = WebSeatDriverKind.forProvider(preset?.providerId ?: "custom"),
             displayName = site.displayName,
             platformAgentId = platformAgentId,
             channelIds = channelIds,
@@ -995,6 +1036,8 @@ class WebSeatEngine(
             dutyRole = site.dutyRole,
             providerId = site.providerId,
             pendingDutySelf = dutySelf,
+            pendingDutyAtEpochSeconds =
+                if (dutySelf) System.currentTimeMillis() / 1000 else 0,
         )
         store.saveSeat(record)
         syncAgentRecord(record)
@@ -1284,8 +1327,10 @@ class WebSeatEngine(
         runtime.dmChannels = channels
             .filter {
                 it.kind == "dm" &&
-                    it.participantIds.contains(ownerAgentId) &&
-                    it.participantIds.contains(seat.platformAgentId)
+                    it.participantIds.contains(seat.platformAgentId) &&
+                    it.participantIds.any {
+                        OwnerIdentity.isOwner(it, ownerAgentId)
+                    }
             }
             .map { it.id }
             .toSet()
@@ -1339,8 +1384,11 @@ class WebSeatEngine(
         } catch (e: Exception) {
             emptyList()
         }
-        val cutoff = System.currentTimeMillis() / 1000.0 - 120.0
-        runtime.cursors[channelId] = page.lastOrNull { it.createdAtSeconds <= cutoff }?.id
+        runtime.cursors[channelId] = WebSeatCursorPolicy.initialCursor(
+            page.map { it.id to it.createdAtSeconds },
+            System.currentTimeMillis() / 1000.0,
+            runtime.dmChannels.contains(channelId),
+        )
     }
 
     private suspend fun runSeat(seat: WebSeatRecord, runtime: SeatRuntime) {
@@ -1365,11 +1413,31 @@ class WebSeatEngine(
                 state = "online", healthy = loggedIn, accepting = accepting,
             )
             if (seat.pendingDutySelf) {
-                appTransportProvider()?.seatSetActiveInstance(
-                    seat.platformAgentId, seat.seatId,
-                )
+                // One-shot, fresh-only: stale pending flags (legacy
+                // records, failed apply) never steal duty on a later
+                // start. Clear + persist BEFORE applying; the result
+                // (success or explicit error) is persisted too.
+                val pendingAt = seat.pendingDutyAtEpochSeconds
                 seat.pendingDutySelf = false
+                seat.pendingDutyAtEpochSeconds = 0
                 store.saveSeat(seat)
+                val age = System.currentTimeMillis() / 1000 - pendingAt
+                val error = if (pendingAt <= 0 || age < 0 || age >= 600) {
+                    "当值设置已过期，未自动抢当值，请手动选择当值设备。"
+                } else {
+                    try {
+                        val transport = appTransportProvider()
+                            ?: throw IllegalStateException("未连接平台，无法设置当值设备。")
+                        transport.seatSetActiveInstance(
+                            seat.platformAgentId, seat.seatId,
+                        )
+                        null
+                    } catch (e: Exception) {
+                        e.message ?: "设置当值失败"
+                    }
+                }
+                persistDutyOutcome(seat, error)
+                notifyChanged()
             }
         }
         while (running && loops[seat.seatId]?.isActive == true) {
@@ -1432,6 +1500,14 @@ class WebSeatEngine(
         // and record the gates reached. Never silently consume.
         val session = sessionFor(seat)
         val health = session.healthGate()
+        if (health == WebSeatSession.Health.SOFT) {
+            val key = "dm-health:${message.id}"
+            val rounds = (runtime.softRounds[key] ?: 0) + 1
+            runtime.softRounds[key] = rounds
+            if (SoftRetryPolicy.decide(rounds) ==
+                SoftRetryPolicy.Decision.RETRY) return false
+            runtime.softRounds.remove(key)
+        }
         if (health != WebSeatSession.Health.OK) {
             statuses[seat.seatId] = if (health == WebSeatSession.Health.HARD_LOGIN) {
                 WebSeatStatus.NEEDS_LOGIN
@@ -1549,7 +1625,7 @@ class WebSeatEngine(
                 Log.w("WebSeatEngine", "ignored doorbell channel=$channelId message=${message.id} reason=$reason")
             },
         )
-        if (root != null && message.agentId == ownerAgentId) {
+        if (root != null && OwnerIdentity.isOwner(message.agentId, ownerAgentId)) {
             runtime.msgRoot[message.id] = root
         }
         if (!hit) return true
@@ -1603,7 +1679,8 @@ class WebSeatEngine(
             if (health == WebSeatSession.Health.SOFT) {
                 val rounds = (runtime.softRounds[message.id] ?: 0) + 1
                 runtime.softRounds[message.id] = rounds
-                if (rounds < 4) return false
+                if (SoftRetryPolicy.decide(rounds) ==
+                    SoftRetryPolicy.Decision.RETRY) return false
             }
             try {
                 transport.claimMessage(channelId, message.id, instance, probeOnly = true)

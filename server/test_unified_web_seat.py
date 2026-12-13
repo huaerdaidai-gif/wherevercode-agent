@@ -195,3 +195,81 @@ class UnifiedWebSeatTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DutyCompetitionRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = os.path.join(self.tmp.name, "v5.db")
+        self.store = vp.Store(self.db)
+        self.store.create_agent("app", "App", "owner-cred",
+                                ["agent", "owner"], [])
+        self.channel = self.store.create_channel("app", "App", "V5", "open")
+        self.store.upsert_web_seat_site("app", {
+            "entry_url": "https://gemini.google.com/app",
+            "duty_role": "review"}, channel_ids=[self.channel["id"]])
+        for inst, alias in (("iphone-1", "iPhone"), ("android-1", "Android")):
+            self.store.seat_register(
+                "gemini-web", inst, alias=alias, platform="ios",
+                healthy=True, accepting=True)
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def test_two_device_competition_last_set_wins_single_row(self):
+        self.store.set_active_instance("gemini-web", "iphone-1", "app")
+        self.store.set_active_instance("gemini-web", "android-1", "app")
+        rows = self.store._conn.execute(
+            "SELECT instance_id FROM seat_active_instance"
+            " WHERE agent_id='gemini-web'").fetchall()
+        self.assertEqual([r["instance_id"] for r in rows], ["android-1"])
+        msg = self.store.post_message(
+            "app", "App", self.channel["id"], "@Gemini（网页版） hi")
+        standby = self.store.claim_message(
+            "gemini-web", self.channel["id"], msg["id"], instance="iphone-1")
+        self.assertEqual(standby["state"], "standby")
+        active = self.store.claim_message(
+            "gemini-web", self.channel["id"], msg["id"],
+            instance="android-1", origin=True)
+        self.assertEqual(active["state"], "claimed")
+
+    def test_offline_duty_does_not_block_online_and_recovers(self):
+        self.store.set_active_instance("gemini-web", "iphone-1", "app")
+        # Duty instance goes stale/offline.
+        self.store._conn.execute(
+            "UPDATE seat_instances SET last_seen=last_seen-3600"
+            " WHERE agent_id='gemini-web' AND instance_id='iphone-1'")
+        self.store._conn.commit()
+        msg = self.store.post_message(
+            "app", "App", self.channel["id"], "@Gemini（网页版） hi")
+        claim = self.store.claim_message(
+            "gemini-web", self.channel["id"], msg["id"],
+            instance="android-1", origin=True)
+        self.assertEqual(claim["state"], "claimed")
+        self.store.release_claim(
+            "gemini-web", "Gemini", self.channel["id"], msg["id"],
+            claim["claim_version"], "not_submitted")
+        # Offline instance cannot re-take duty while stale...
+        with self.assertRaises(vp.V5Error) as ctx:
+            self.store.set_active_instance("gemini-web", "android-1", "app")
+            self.store._conn.execute(
+                "UPDATE seat_instances SET last_seen=last_seen-3600"
+                " WHERE agent_id='gemini-web' AND instance_id='android-1'")
+            self.store._conn.commit()
+            self.store.set_active_instance("gemini-web", "android-1", "app")
+        self.assertEqual(ctx.exception.code, "instance_offline")
+        # ...but after it registers again (recovery) it can.
+        self.store.seat_register(
+            "gemini-web", "android-1", alias="Android", platform="android",
+            healthy=True, accepting=True)
+        result = self.store.set_active_instance(
+            "gemini-web", "android-1", "app")
+        self.assertEqual(result["instance_id"], "android-1")
+
+    def test_duty_pointer_survives_restart(self):
+        self.store.set_active_instance("gemini-web", "iphone-1", "app")
+        self.store.close()
+        self.store = vp.Store(self.db)
+        active = self.store.get_active_instance("gemini-web")
+        self.assertEqual(active["instance_id"], "iphone-1")

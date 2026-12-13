@@ -237,3 +237,26 @@ class TestSeatActiveInstance(ServerMixin, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestOfflineDutyRejected(ServerMixin, unittest.TestCase):
+    def setUp(self):
+        self.start_server()
+        self.owner_id, self.owner_tok = self.make_owner()
+        self.seat_id, self.seat_tok = self.make_agent(name="gemini-web")
+
+    def tearDown(self):
+        self.stop_server()
+
+    def test_offline_instance_cannot_take_duty(self):
+        self.store.seat_register(self.seat_id, "android-1",
+                                 alias="Android", platform="android")
+        self.store._conn.execute(
+            "UPDATE seat_instances SET last_seen=last_seen-3600"
+            " WHERE agent_id=? AND instance_id=?",
+            (self.seat_id, "android-1"))
+        self.store._conn.commit()
+        with self.assertRaises(vp.V5Error) as ctx:
+            self.store.set_active_instance(
+                self.seat_id, "android-1", self.owner_id)
+        self.assertEqual(ctx.exception.code, "instance_offline")
