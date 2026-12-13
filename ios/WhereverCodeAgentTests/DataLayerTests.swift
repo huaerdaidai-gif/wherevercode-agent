@@ -371,6 +371,20 @@ final class DmMiddlePresentationTests: XCTestCase {
             ["u1", "a1", "u2", "a3"])
     }
 
+    func testDeduplicatedSameTaskSameReplyAcrossRoundsKept() {
+        // 回归：seenTaskReply 曾贯穿整个数组，同 taskId 跨轮相同回复被误丢。
+        let messages = [
+            msg("u1", role: "user", content: "做个报告", taskId: "t1"),
+            msg("a1", role: "assistant", content: "报告好了", taskId: "t1"),
+            msg("a2", role: "assistant", content: "报告好了", taskId: "t1"),
+            msg("u2", role: "user", content: "再确认一次", taskId: "t1"),
+            msg("a3", role: "assistant", content: "报告好了", taskId: "t1"),
+        ]
+        XCTAssertEqual(
+            DmMiddlePresentation.deduplicated(messages).map(\.id),
+            ["u1", "a1", "u2", "a3"])
+    }
+
     func testDeduplicatedConsecutiveRepliesWithoutTask() {
         let messages = [
             msg("u1", role: "user", content: "在吗"),
