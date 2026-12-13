@@ -466,9 +466,61 @@ public final class WebSeatEngine: ObservableObject {
 
     // MARK: - Poll loop
 
+    /// Freshest stored record (verification gates / thread map may
+    /// have moved since the loop captured its copy).
+    private func freshSeat(_ seat: WebSeatRecord) -> WebSeatRecord {
+        (try? store.listSeats())?.first { $0.seatId == seat.seatId } ?? seat
+    }
+
+    private func mutateSeat(
+        _ seat: WebSeatRecord, _ change: (inout WebSeatRecord) -> Void
+    ) {
+        var record = freshSeat(seat)
+        change(&record)
+        try? store.saveSeat(record)
+        reloadSeats()
+    }
+
+    /// Remember provider thread URL for a thread root, in memory
+    /// and persisted on the seat record (survives App restart).
+    private func rememberThread(
+        _ seat: WebSeatRecord, runtime: SeatRuntime,
+        root: String, href: String
+    ) {
+        guard !href.isEmpty else { return }
+        runtime.threads[root] = href
+        mutateSeat(seat) { record in
+            record.providerThreads[root] = href
+            while record.providerThreads.count > 200 {
+                guard let stale = record.providerThreads.keys
+                    .first(where: { $0 != root }) else { break }
+                record.providerThreads.removeValue(forKey: stale)
+            }
+        }
+    }
+
+    /// Record verification gates a real ask round actually reached
+    /// (owner single-chat counts: it is a real send/receive round).
+    private func recordVerificationGates(
+        _ seat: WebSeatRecord, marks: GenericAskMarks?,
+        session: WebSeatSession
+    ) async {
+        guard seat.isGenericDriver, let marks else { return }
+        let loggedIn = await session.probeLogin()
+        mutateSeat(seat) { record in
+            if loggedIn { record.verifiedLogin = true }
+            if marks.sendConfirmed { record.verifiedSend = true }
+            if marks.replyExtracted { record.verifiedExtract = true }
+            if marks.completionObserved { record.verifiedCompletion = true }
+        }
+    }
+
     private func startLoop(_ seat: WebSeatRecord) {
         guard loops[seat.seatId] == nil else { return }
         let runtime = runtimes[seat.seatId] ?? SeatRuntime()
+        if runtime.threads.isEmpty {
+            runtime.threads = freshSeat(seat).providerThreads
+        }
         runtimes[seat.seatId] = runtime
         loops[seat.seatId] = Task { [weak self] in
             await self?.runSeat(seat, runtime: runtime)
@@ -507,7 +559,14 @@ public final class WebSeatEngine: ObservableObject {
                 runtime.channelMemberIds[channel.id] = Set(memberIds)
             }
         }
-        for id in seat.channelIds where !watched.contains(id) { watched.append(id) }
+        // Served channels are real channels only: prune DM ids
+        // wrongly stored there (DMs are watched separately below).
+        let dmKindIds = Set(channels.filter { $0.kind == "dm" }.map { $0.id })
+        let servedIds = seat.channelIds.filter { !dmKindIds.contains($0) }
+        if servedIds != seat.channelIds {
+            mutateSeat(seat) { $0.channelIds = servedIds }
+        }
+        for id in servedIds where !watched.contains(id) { watched.append(id) }
         for dm in runtime.dmChannels where !watched.contains(dm) { watched.append(dm) }
         for channelId in watched where !runtime.initializedChannels.contains(channelId) {
             try? await transport.joinChannel(channelID: channelId)
@@ -578,10 +637,12 @@ public final class WebSeatEngine: ObservableObject {
                     }
                 }
             }
+            let fresh = freshSeat(seat)
+            let acceptingNow = !(fresh.isGenericDriver && !fresh.verificationReady)
             try? await transport.seatHeartbeat(
                 instance: seat.seatId, state: "online",
                 healthy: statuses[seat.seatId] == .online,
-                accepting: accepting && statuses[seat.seatId] == .online)
+                accepting: acceptingNow && statuses[seat.seatId] == .online)
             try? await Task.sleep(nanoseconds: 15_000_000_000)
         }
     }
@@ -639,8 +700,8 @@ public final class WebSeatEngine: ObservableObject {
             return true
         }
         let rawRoot = root ?? message.replyTo ?? message.id
-        let effectiveRoot = isDM && message.replyTo == nil
-            ? "dm:\(channelId)" : "\(channelId)|\(rawRoot)"
+        let effectiveRoot = message.threadKey ?? (isDM && message.replyTo == nil
+            ? "dm:\(channelId)" : "\(channelId)|\(rawRoot)")
         let stripped = WebSeatGate.stripMentions(message.text, handles: site.mentionHandles)
         let question = stripped.isEmpty ? message.text : stripped
         let seatSession = session(for: seat)
@@ -649,7 +710,8 @@ public final class WebSeatEngine: ObservableObject {
         // 实测门：通用驱动席位未过三项实测前只观察、不自动应答。
         // 与健康门同纪律——只登记跳过、把消息留给其他席位，
         // 状态如实标「待实测」，绝不抢答。
-        if seat.isGenericDriver && !seat.verificationReady {
+        let fresh = freshSeat(seat)
+        if fresh.isGenericDriver && !fresh.verificationReady {
             _ = try? await transport.claimMessage(
                 channelID: channelId, messageID: message.id,
                 instance: instance, probeOnly: true)
@@ -737,10 +799,11 @@ public final class WebSeatEngine: ObservableObject {
                     channelID: channelId, text: chunk, replyTo: message.id,
                     effectKey: "webseat-\(seat.seatId)-\(message.id)-\(index)",
                     claimMessageID: index == 0 ? message.id : nil,
-                    claimVersion: index == 0 ? claimVersion : nil)
+                    claimVersion: index == 0 ? claimVersion : nil,
+                    threadKey: message.threadKey)
                 if !postedId.isEmpty { runtime.msgRoot[postedId] = rawRoot }
             }
-            if !href.isEmpty { runtime.threads[effectiveRoot] = href }
+            rememberThread(seat, runtime: runtime, root: effectiveRoot, href: href)
             runtime.msgRoot[message.id] = rawRoot
             runtime.softRounds.removeValue(forKey: message.id)
             statuses[seat.seatId] = .online
@@ -788,10 +851,10 @@ public final class WebSeatEngine: ObservableObject {
         transport: ChannelTransport, channelId: String,
         message: ChannelMessage
     ) async -> Bool {
-        if seat.isGenericDriver && !seat.verificationReady {
-            statuses[seat.seatId] = .needsVerify
-            return true
-        }
+        // Owner single-chat is a real send/receive round even for
+        // an unverified generic-driver seat: ask the embedded page
+        // and record the gates reached. Never silently consume.
+        // (Channel @ stays observe-only until verified.)
         let seatSession = session(for: seat)
         let health = await seatSession.healthGate()
         if health != .ok {
@@ -803,7 +866,8 @@ public final class WebSeatEngine: ObservableObject {
                         ? "发送失败：网页席位未登录，请在席位页登录后重试。"
                         : "发送失败：网页席位暂时不可用，请稍后重试。",
                     replyTo: message.id,
-                    effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-fail")
+                    effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-fail",
+                    threadKey: message.threadKey)
             } catch {
                 // Notice itself could not land (tunnel jitter):
                 // do not consume the message, retry next cycle.
@@ -811,7 +875,11 @@ public final class WebSeatEngine: ObservableObject {
             }
             return true
         }
-        let root = "dm:\(channelId)"
+        // Each App conversation carries its own thread_key, so it
+        // maps to its own provider thread; legacy DM messages
+        // without one share the DM root as before.
+        let root = message.threadKey ?? "dm:\(channelId)"
+        let marks = seat.isGenericDriver ? GenericAskMarks() : nil
         let reply: String
         if let pending = runtime.pendingDirectReplies[message.id] {
             reply = pending
@@ -819,12 +887,15 @@ public final class WebSeatEngine: ObservableObject {
             do {
                 let (answer, href) = try await seatSession.ask(
                     question: message.text,
-                    target: runtime.threads[root] ?? "new",
-                    onSubmitted: {})
+                    target: runtime.threads[root]
+                        ?? freshSeat(seat).providerThreads[root] ?? "new",
+                    onSubmitted: {}, marks: marks)
                 reply = answer
-                if !href.isEmpty { runtime.threads[root] = href }
+                rememberThread(seat, runtime: runtime, root: root, href: href)
+                await recordVerificationGates(seat, marks: marks, session: seatSession)
                 runtime.pendingDirectReplies[message.id] = answer
             } catch {
+                await recordVerificationGates(seat, marks: marks, session: seatSession)
                 // Transient ask failure: retry a few cycles
                 // before posting an honest failure notice.
                 let key = "dm:\(message.id)"
@@ -836,7 +907,8 @@ public final class WebSeatEngine: ObservableObject {
                         channelID: channelId,
                         text: "发送失败：\(error.localizedDescription)",
                         replyTo: message.id,
-                        effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-fail")
+                        effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-fail",
+                        threadKey: message.threadKey)
                 } catch {
                     return false
                 }
@@ -847,7 +919,8 @@ public final class WebSeatEngine: ObservableObject {
             for (index, chunk) in Self.chunkText(reply).enumerated() {
                 _ = try await transport.postMessageEx(
                     channelID: channelId, text: chunk, replyTo: message.id,
-                    effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-\(index)")
+                    effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-\(index)",
+                    threadKey: message.threadKey)
             }
         } catch {
             // Reply generated but posting hit tunnel jitter:
@@ -855,7 +928,9 @@ public final class WebSeatEngine: ObservableObject {
             return false
         }
         runtime.pendingDirectReplies[message.id] = nil
-        statuses[seat.seatId] = .online
+        let fresh = freshSeat(seat)
+        statuses[seat.seatId] = fresh.isGenericDriver && !fresh.verificationReady
+            ? .needsVerify : .online
         return true
     }
 

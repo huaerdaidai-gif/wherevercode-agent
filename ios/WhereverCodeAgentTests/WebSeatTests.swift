@@ -473,6 +473,33 @@ final class WebSeatScriptPackageTests: XCTestCase {
         XCTAssertEqual(store.activeDriverPackage()?.version, 2)
     }
 
+    func testChannelMessageThreadKeyParses() {
+        let msg = ChannelMessage.from(dict: [
+            "id": "m1", "agent_id": "app", "text": "在吗",
+            "thread_key": "app-conversation:conv-1",
+        ])
+        XCTAssertEqual(msg?.threadKey, "app-conversation:conv-1")
+        let plain = ChannelMessage.from(dict: ["id": "m2", "text": "hi"])
+        XCTAssertNil(plain?.threadKey)
+    }
+
+    func testProviderThreadsPersistAndLegacyDecodes() throws {
+        var record = WebSeatRecord(
+            seatId: "claude-web-1", site: .claude, dataStoreId: "ds-1")
+        record.providerThreads["app-conversation:conv-1"] =
+            "https://claude.ai/chat/abc"
+        let data = try JSONEncoder().encode(record)
+        let back = try JSONDecoder().decode(WebSeatRecord.self, from: data)
+        XCTAssertEqual(back.providerThreads["app-conversation:conv-1"],
+                       "https://claude.ai/chat/abc")
+        let legacy = "{\"seatId\":\"claude-web-1\",\"driverId\":\"claude-web\","
+            + "\"displayName\":\"Claude\",\"platformAgentId\":\"claude-web\","
+            + "\"dataStoreId\":\"ds-1\"}"
+        let old = try JSONDecoder().decode(
+            WebSeatRecord.self, from: Data(legacy.utf8))
+        XCTAssertTrue(old.providerThreads.isEmpty)
+    }
+
     func testUnknownDriverOverrideIsIgnored() throws {
         let data = try LocalData.inMemory()
         let store = WebSeatStore(kv: data.kv)

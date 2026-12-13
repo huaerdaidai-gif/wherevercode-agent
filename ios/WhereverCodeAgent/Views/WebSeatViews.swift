@@ -350,7 +350,7 @@ private struct WebSeatManagerContent: View {
                                 Task {
                                     let (record, error) = await engine.addSeatForCustomSite(
                                         custom,
-                                        channelIds: appState.availableChannels.map { $0.id })
+                                        channelIds: appState.availableChannels.filter { !$0.isDM }.map { $0.id })
                                     if let error {
                                         errorText = error
                                     } else {
@@ -384,7 +384,7 @@ private struct WebSeatManagerContent: View {
                 Task {
                     let (record, error) = await engine.addCustomSite(
                         name: name, homeText: home, loginText: login,
-                        channelIds: appState.availableChannels.map { $0.id },
+                        channelIds: appState.availableChannels.filter { !$0.isDM }.map { $0.id },
                         accountLabel: label, dutyRole: duty,
                         dutySelf: dutySelf)
                     if let error {
@@ -468,7 +468,7 @@ private struct WebSeatManagerContent: View {
         let (record, error) = await engine.addCustomSite(
             name: site.name.isEmpty ? site.displayName : site.name,
             homeText: site.entryUrl, loginText: site.loginUrl,
-            channelIds: appState.availableChannels.map { $0.id },
+            channelIds: appState.availableChannels.filter { !$0.isDM }.map { $0.id },
             accountLabel: site.accountLabel, dutyRole: site.dutyRole,
             dutySelf: false)
         await loadPlatformSites()
@@ -485,14 +485,20 @@ private struct WebSeatChannelPicker: View {
     @ObservedObject var engine: WebSeatEngine
     let seat: WebSeatRecord
 
+    /// Real channels only — DMs are not channels a seat "serves";
+    /// single-chat reaches the seat through its DM automatically.
+    private var serviceChannels: [ChannelInfo] {
+        appState.availableChannels.filter { !$0.isDM }
+    }
+
     var body: some View {
         List {
-            if appState.availableChannels.isEmpty {
+            if serviceChannels.isEmpty {
                 Text("还没有频道列表。先打开一次频道页让列表加载出来。")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
-            ForEach(appState.availableChannels) { channel in
+            ForEach(serviceChannels) { channel in
                 Toggle(channel.name.isEmpty ? channel.id : channel.name, isOn: Binding(
                     get: { currentSeat?.channelIds.contains(channel.id) ?? false },
                     set: { on in
@@ -508,6 +514,15 @@ private struct WebSeatChannelPicker: View {
             }
         }
         .navigationTitle("服务的频道")
+        .onAppear {
+            // Clean DM ids wrongly stored as served channels.
+            guard let current = currentSeat else { return }
+            let dmIds = Set(appState.availableChannels.filter { $0.isDM }.map { $0.id })
+            let cleaned = current.channelIds.filter { !dmIds.contains($0) }
+            if cleaned != current.channelIds {
+                engine.setChannels(current, channelIds: cleaned)
+            }
+        }
     }
 
     private var currentSeat: WebSeatRecord? {

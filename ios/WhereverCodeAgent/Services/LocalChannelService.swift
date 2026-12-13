@@ -101,17 +101,20 @@ public final class LocalChannelService {
         let attachmentRef: String?
         let forwardOf: String?
         let mentions: [String]?
+        let threadKey: String?
         var pinned: Bool
         var recalled: Bool
         init(id: String, channelId: String, agentId: String, agentName: String, text: String,
              replyTo: String?, createdAt: Double, seq: Int64, mentionsAll: Bool,
              attachmentRef: String?, forwardOf: String?, mentions: [String]? = nil,
+             threadKey: String? = nil,
              pinned: Bool = false, recalled: Bool = false) {
             self.id = id; self.channelId = channelId; self.agentId = agentId
             self.agentName = agentName; self.text = text; self.replyTo = replyTo
             self.createdAt = createdAt; self.seq = seq; self.mentionsAll = mentionsAll
             self.attachmentRef = attachmentRef; self.forwardOf = forwardOf
             self.mentions = mentions
+            self.threadKey = threadKey
             self.pinned = pinned; self.recalled = recalled
         }
     }
@@ -740,6 +743,7 @@ public final class LocalChannelService {
         if let mentions = message.mentions { obj["mentions"] = mentions }
         if let ref = message.attachmentRef, !ref.isEmpty { obj["attachment_ref"] = ref }
         if let fwd = message.forwardOf, !fwd.isEmpty { obj["forward_of"] = fwd }
+        if let tk = message.threadKey, !tk.isEmpty { obj["thread_key"] = tk }
         if message.recalled { obj["recalled"] = true }
         if message.pinned { obj["pinned"] = true }
         if let byEmoji = reactions[message.id], !byEmoji.isEmpty {
@@ -769,6 +773,9 @@ public final class LocalChannelService {
         }
         let forwardRaw = optString(args, "forward_of").trimmingCharacters(in: .whitespacesAndNewlines)
         let forwardOf: String? = forwardRaw.isEmpty ? nil : forwardRaw
+        let threadRaw = optString(args, "thread_key").trimmingCharacters(in: .whitespacesAndNewlines)
+        if threadRaw.count > 200 { throw LocalServiceError("thread_key 格式无效") }
+        let threadKey: String? = threadRaw.isEmpty ? nil : threadRaw
         let parsedMentions: [String]?
         if let rawMentions = args["mentions"], !(rawMentions is NSNull) {
             guard let array = rawMentions as? [Any], array.count <= 32 else {
@@ -827,7 +834,8 @@ public final class LocalChannelService {
                 && (isMachineOwner(callerId) || isPrivileged(role)),
             attachmentRef: attachmentRef,
             forwardOf: forwardOf,
-            mentions: parsedMentions
+            mentions: parsedMentions,
+            threadKey: threadKey
         )
         messages[channel.id, default: []].append(message)
         if !effectKey.isEmpty {
@@ -1272,6 +1280,7 @@ public final class LocalChannelService {
                 if let mentions = message.mentions { row["mentions"] = mentions }
                 if let ref = message.attachmentRef { row["attachment_ref"] = ref }
                 if let fwd = message.forwardOf { row["forward_of"] = fwd }
+                if let tk = message.threadKey { row["thread_key"] = tk }
                 messageRows.append(row)
             }
         }
@@ -1371,6 +1380,7 @@ public final class LocalChannelService {
             let replyTo = optString(row, "reply_to")
             let attachmentRef = optString(row, "attachment_ref")
             let forwardOf = optString(row, "forward_of")
+            let threadKey = optString(row, "thread_key")
             let msgAgentId = optString(row, "agent_id")
             let restoredMentions: [String]?
             if let rawMentions = row["mentions"], !(rawMentions is NSNull),
@@ -1396,6 +1406,7 @@ public final class LocalChannelService {
                 attachmentRef: attachmentRef.isEmpty ? nil : attachmentRef,
                 forwardOf: forwardOf.isEmpty ? nil : forwardOf,
                 mentions: restoredMentions,
+                threadKey: threadKey.isEmpty ? nil : threadKey,
                 pinned: optBool(row, "pinned", false),
                 recalled: optBool(row, "recalled", false)
             ))

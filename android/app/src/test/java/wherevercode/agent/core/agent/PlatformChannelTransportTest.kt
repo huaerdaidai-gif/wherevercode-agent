@@ -103,6 +103,21 @@ class PlatformChannelTransportTest {
         assertEquals("mentions_all_expected_boolean", invalidBroadcast.mentionsInvalidReason)
     }
 
+    @Test
+    fun `platform message parsing preserves thread key`() {
+        val msg = parsePlatformChannelMessage(
+            JSONObject(
+                "{\"id\":\"m1\",\"agent_id\":\"app\",\"text\":\"hi\"," +
+                    "\"thread_key\":\"app-conversation:conv-1\"}",
+            ),
+        )
+        assertEquals("app-conversation:conv-1", msg.threadKey)
+        val plain = parsePlatformChannelMessage(
+            JSONObject("{\"id\":\"m2\",\"text\":\"hi\"}"),
+        )
+        assertEquals(null, plain.threadKey)
+    }
+
     private fun envelope(toolJson: String): String = JSONObject().apply {
         put("jsonrpc", "2.0")
         put("id", "1")

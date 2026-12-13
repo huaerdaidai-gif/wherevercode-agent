@@ -452,6 +452,10 @@ public struct WebSeatRecord: Codable, Equatable, Identifiable, Sendable {
     public var dutyRole: String = "review"
     public var providerId: String = "custom"
     public var pendingDutySelf: Bool = false
+    /// App conversation thread root -> provider conversation URL.
+    /// Persisted so reopening an App conversation continues the
+    /// same provider thread; a new App conversation starts fresh.
+    public var providerThreads: [String: String] = [:]
 
     public init(seatId: String, site: WebSeatSite, dataStoreId: String) {
         self.seatId = seatId
@@ -512,6 +516,7 @@ extension WebSeatRecord {
         dutyRole = try c.decodeIfPresent(String.self, forKey: .dutyRole) ?? "review"
         providerId = try c.decodeIfPresent(String.self, forKey: .providerId) ?? "custom"
         pendingDutySelf = try c.decodeIfPresent(Bool.self, forKey: .pendingDutySelf) ?? false
+        providerThreads = try c.decodeIfPresent([String: String].self, forKey: .providerThreads) ?? [:]
     }
 }
 
@@ -1479,10 +1484,11 @@ public final class WebSeatSession {
     /// the conversation URL it belongs to.
     public func ask(
         question: String, target: String,
-        onSubmitted: (() async -> Void)? = nil
+        onSubmitted: (() async -> Void)? = nil,
+        marks: GenericAskMarks? = nil
     ) async throws -> (text: String, href: String) {
         if resolved.usesGenericDriver {
-            let outcome = try await askGeneric(question: question, target: target, onSubmitted: onSubmitted)
+            let outcome = try await askGeneric(question: question, target: target, onSubmitted: onSubmitted, marks: marks)
             return (outcome.text, outcome.href)
         }
         let want = (target == "new") ? resolved.homeURL.absoluteString : target

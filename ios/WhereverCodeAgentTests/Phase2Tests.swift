@@ -406,14 +406,18 @@ final class LocalChatHomeTests: XCTestCase {
         XCTAssertEqual(data.chatPrefs.currentSessionId, conversation.id)
     }
 
-    func testNavigationCannotDiscardRunningTurn() throws {
+    func testNavigationWhileReplyingOpensNewConversation() throws {
+        // Replying never locks navigation: a new conversation
+        // opens, the running turn keeps its state, no error.
         let state = AppState()
         let model = LocalChatModel(appState: state, data: try LocalData.inMemory())
         model.draft = "待发送"
         model.isSending = true
         model.newConversation()
-        XCTAssertEqual(model.draft, "待发送")
-        XCTAssertNotNil(model.error)
+        XCTAssertEqual(model.draft, "")
+        XCTAssertNil(model.conversationID)
+        XCTAssertTrue(model.isSending)
+        XCTAssertNil(model.error)
     }
 
     func testTwoTurnsUseSelectedAdapterAndPersistOneConversationWithoutPlatform() async throws {

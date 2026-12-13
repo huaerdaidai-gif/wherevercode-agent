@@ -138,6 +138,11 @@ class ChatViewModel : ViewModel() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val active = AtomicBoolean(false)
+
+    /** Bumped when navigation stops a turn; a stale turn's finally
+     *  must not clear the next turn's shared state. */
+    @Volatile
+    private var turnGeneration: Long = 0
     private val lastPublishMs = AtomicLong(0L)
 
     @Volatile
@@ -596,12 +601,9 @@ class ChatViewModel : ViewModel() {
 
     fun newConversation(): Boolean {
         if (active.get()) {
-            if (!releaseZombieTurnIfAny()) {
-                timeline.beginSystemTurn("上一轮还在执行，先停止或等它结束，再开新对话。")
-                publish(true)
-                return false
-            }
-            // 僵尸轮次已清，继续往下开新对话。
+            // Replying never locks a new conversation: stop the
+            // current turn (its timeline stays saved) and proceed.
+            stopTurnForNavigation()
         }
         // 旧会话的时间线留在 timelines 里（切换回来还能看到）；当前
         // 切到一条新的空时间线，conversationId 由下一次 send() 生成。
@@ -646,6 +648,25 @@ class ChatViewModel : ViewModel() {
     }
 
     /**
+     * Navigation (new/open/delete-current) while a turn replies:
+     * cancel the turn, note it on its own timeline, clear shared
+     * state. Never locks the user in the replying conversation.
+     */
+    fun stopTurnForNavigation() {
+        if (!active.get()) return
+        remoteRunTaskId?.let { remotePort?.abortRun(it) }
+        remoteTurnJob?.cancel()
+        manusTurnJob?.cancel()
+        taskTurnJob?.cancel()
+        platformTurnJob?.cancel()
+        components?.turnController?.stop()
+        approvalGate?.rejectPending("用户切换会话")
+        clearTurnState()
+        timeline.appendNote(null, "已停止上一轮回复（切换会话）。已发出的消息仍在对方处，回复不会再显示在本轮。")
+        publish(true)
+    }
+
+    /**
      * V5 修复（2026-11-11，CodeBuddy 卡死轮次）：僵尸轮次自愈。
      *
      * active 还占着、但三类有 job 的轮次（远端/Manus/任务）的 job
@@ -669,6 +690,12 @@ class ChatViewModel : ViewModel() {
 
     /** 清掉全部轮次互斥与残留状态（僵尸自愈与强制开新对话共用）。 */
     private fun clearTurnState() {
+        turnGeneration += 1
+        platformTurnJob = null
+        platformTurnTaskId = null
+        platformTurnAgent = null
+        platformTurnPaused = false
+        platformTurnGoalChanged = false
         remoteTurnJob = null
         remoteTurnTaskId = null
         remoteRunTaskId = null
@@ -720,13 +747,8 @@ class ChatViewModel : ViewModel() {
         fresh: Boolean = false,
         projectId: String? = null,
     ): Boolean {
-        if (active.get()) {
-            if (!releaseZombieTurnIfAny()) {
-                timeline.beginSystemTurn("上一轮还在执行，先停止或等它结束，再切换会话。")
-                publish(true)
-                return false
-            }
-            // 僵尸轮次已清，继续往下切换会话。
+        if (active.get() && sessionId != conversationId) {
+            stopTurnForNavigation()
         }
         if (sessionId == conversationId) {
             if (agent != null) selectedAgent = agent
@@ -2348,6 +2370,10 @@ class ChatViewModel : ViewModel() {
         platformTurnTaskId = taskId
         platformTurnAgent = agent
         val assistantText = StringBuilder()
+        // Capture this turn's timeline: navigation may switch the
+        // visible timeline while this job unwinds.
+        val turnTimeline = timeline
+        val generation = turnGeneration
         platformTurnJob = scope.launch {
             var cancelled = false
             var terminalStatus: TurnStatus? = null
@@ -2356,12 +2382,12 @@ class ChatViewModel : ViewModel() {
                 port.runChat(convId, agent, prompt).collect { event ->
                     when (event) {
                         is PlatformChatEvent.Progress -> {
-                            timeline.appendNote(turnId, event.message)
+                            turnTimeline.appendNote(turnId, event.message)
                             publish()
                         }
                         is PlatformChatEvent.Result -> {
                             assistantText.append(event.text)
-                            timeline.appendAssistantText(turnId, event.text)
+                            turnTimeline.appendAssistantText(turnId, event.text)
                             publish()
                         }
                         is PlatformChatEvent.Failed -> {
@@ -2398,7 +2424,7 @@ class ChatViewModel : ViewModel() {
                     resolvedStatus == TurnStatus.PAUSED ||
                     resolvedStatus == TurnStatus.GOAL_CHANGED
                 ) {
-                    timeline.appendNote(turnId, resolutionMessage.orEmpty())
+                    turnTimeline.appendNote(turnId, resolutionMessage.orEmpty())
                 }
                 // 2026-11-12 回复归属修复：有真实回复时，正文前加
                 // 任务归属头（任务编号 + 轮次标题），聊天、存库消息、
@@ -2407,9 +2433,9 @@ class ChatViewModel : ViewModel() {
                     val attributed = replyAttributionHeader(taskId, prompt) + "\n" + assistantText.toString()
                     assistantText.clear()
                     assistantText.append(attributed)
-                    timeline.setAssistantText(turnId, attributed)
+                    turnTimeline.setAssistantText(turnId, attributed)
                 }
-                timeline.finishTurn(
+                turnTimeline.finishTurn(
                     turnId = turnId,
                     status = resolvedStatus,
                     error = if (resolvedStatus == TurnStatus.ERROR) resolutionMessage else null,
@@ -2422,16 +2448,18 @@ class ChatViewModel : ViewModel() {
                     hadToolCalls = false,
                 )
                 persistRemoteTurn(convId, prompt, assistantText.toString(), taskId, source = source)
-                pausedTurn = resolvedStatus == TurnStatus.PAUSED
-                platformTurnJob = null
-                platformTurnTaskId = null
-                platformTurnAgent = null
-                // 已暂停时保留 platformTurnPaused（resume() 靠它认出可恢复
-                // 的平台轮次）；其他终态才复位。
-                if (resolvedStatus != TurnStatus.PAUSED) platformTurnPaused = false
-                active.set(false)
+                if (generation == turnGeneration) {
+                    pausedTurn = resolvedStatus == TurnStatus.PAUSED
+                    platformTurnJob = null
+                    platformTurnTaskId = null
+                    platformTurnAgent = null
+                    // 已暂停时保留 platformTurnPaused（resume() 靠它认出可恢复
+                    // 的平台轮次）；其他终态才复位。
+                    if (resolvedStatus != TurnStatus.PAUSED) platformTurnPaused = false
+                    active.set(false)
+                    onTurnFinished?.invoke()
+                }
                 publish(true)
-                onTurnFinished?.invoke()
                 // 终态 DONE 且真回了内容 = 一次真实往返成功，比频道
                 // 可读探测更强的可用证据；通知回调方把该 Agent 标成已验证。
                 if (resolvedStatus == TurnStatus.DONE && assistantText.isNotBlank()) {
