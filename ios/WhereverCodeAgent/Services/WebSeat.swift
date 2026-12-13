@@ -1275,8 +1275,10 @@ public final class WebSeatWebView: WKWebView {
     public var keyboardAllowed = false {
         didSet { if !keyboardAllowed { resignFirstResponder() } }
     }
+    #if os(iOS)
     public override var canBecomeFirstResponder: Bool { keyboardAllowed }
     public override var inputAccessoryView: UIView? { nil }
+    #endif
 }
 
 @MainActor
