@@ -771,6 +771,9 @@ class WebSeatEngine(
         val attempts = mutableMapOf<String, Int>()
         val softRounds = mutableMapOf<String, Int>()
         var dmChannels: Set<String> = emptySet()
+        // Direct-DM replies generated but not yet posted (tunnel
+        // jitter): retry posts these instead of re-asking.
+        val pendingDirectReplies = mutableMapOf<String, String>()
         var channelMemberIds: Map<String, Set<String>> = emptyMap()
     }
 
@@ -1390,7 +1393,7 @@ class WebSeatEngine(
                 WebSeatStatus.RESTING
             }
             notifyChanged()
-            try {
+            return try {
                 transport.postMessageEx(
                     channelId = channelId,
                     text = if (health == WebSeatSession.Health.HARD_LOGIN) {
@@ -1401,17 +1404,45 @@ class WebSeatEngine(
                     replyTo = message.id,
                     effectKey = "webseat-direct-${seat.seatId}-${message.id}-fail",
                 )
-            } catch (ignored: Exception) {
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false // notice could not land; retry next cycle
             }
-            return true
         }
         val root = "dm:$channelId"
-        try {
-            val (reply, href) = session.ask(
+        val reply = runtime.pendingDirectReplies[message.id] ?: try {
+            val (answer, href) = session.ask(
                 question = message.text,
                 target = runtime.threads[root] ?: "new",
                 onSubmitted = {},
             )
+            if (href.isNotEmpty()) runtime.threads[root] = href
+            runtime.pendingDirectReplies[message.id] = answer
+            answer
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val key = "dm:${message.id}"
+            val attempt = (runtime.attempts[key] ?: 0) + 1
+            runtime.attempts[key] = attempt
+            if (attempt < 3) return false
+            return try {
+                transport.postMessageEx(
+                    channelId = channelId,
+                    text = "发送失败：${e.message ?: "网页席位无回复"}",
+                    replyTo = message.id,
+                    effectKey = "webseat-direct-${seat.seatId}-${message.id}-fail",
+                )
+                true
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                false
+            }
+        }
+        return try {
             chunkWebSeatText(reply).forEachIndexed { index, chunk ->
                 transport.postMessageEx(
                     channelId = channelId,
@@ -1420,23 +1451,15 @@ class WebSeatEngine(
                     effectKey = "webseat-direct-${seat.seatId}-${message.id}-$index",
                 )
             }
-            if (href.isNotEmpty()) runtime.threads[root] = href
+            runtime.pendingDirectReplies.remove(message.id)
             statuses[seat.seatId] = WebSeatStatus.ONLINE
             notifyChanged()
+            true
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            try {
-                transport.postMessageEx(
-                    channelId = channelId,
-                    text = "发送失败：${e.message ?: "网页席位无回复"}",
-                    replyTo = message.id,
-                    effectKey = "webseat-direct-${seat.seatId}-${message.id}-fail",
-                )
-            } catch (ignored: Exception) {
-            }
+        } catch (_: Exception) {
+            false // reply pending; cursor must not advance
         }
-        return true
     }
 
     private suspend fun handle(
