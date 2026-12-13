@@ -949,6 +949,20 @@ public struct AgentTaskInlineCard: View {
 
     public var body: some View {
         let task = (try? localData.tasks.listTasks())?.first(where: { $0.taskId == taskId })
+        let elapsed: Int = {
+            guard let task else { return 0 }
+            let start = task.startedAt ?? task.createdAt
+            let end = task.finishedAt ?? task.updatedAt
+            guard start > 0, end > start else { return 0 }
+            return Int(end - start)
+        }()
+        let plan = DmMiddlePresentation.plan(
+            elapsedSeconds: elapsed,
+            stepCount: task == nil ? 0 : 1,
+            rawState: task?.isPaused == true ? "paused" : task?.state,
+            artifactFileNames: DmMiddlePresentation.artifactFileNames(in: task?.result),
+            supportedActions: []
+        )
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "cpu")
@@ -958,55 +972,26 @@ public struct AgentTaskInlineCard: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Color(red: 0.16, green: 0.15, blue: 0.14))
                 Spacer()
-                Text(task?.state ?? "working")
-                    .font(.caption2.bold())
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Color.orange.opacity(0.15), in: Capsule())
-                    .foregroundStyle(.orange)
+                if let tag = plan.statusTag {
+                    Text(tag)
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.orange.opacity(0.15), in: Capsule())
+                        .foregroundStyle(.orange)
+                }
             }
 
-            if let t = task {
-                Text("状态：\(t.state) · 优先级：P\(t.priority) · 独立暂停位：\(t.isPaused ? "已暂停" : "运行中")")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+            if let foldLabel = plan.foldLabel {
+                DmFoldRow(label: foldLabel) {
+                    Text(task?.title ?? "Agent 执行任务")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
             }
 
-            HStack(spacing: 8) {
-                Button {
-                    if let t = task {
-                        _ = try? localData.tasks.setPaused(taskId: t.taskId, isPaused: !t.isPaused)
-                    }
-                } label: {
-                    Text(task?.isPaused == true ? "继续执行" : "暂停任务")
-                        .font(.caption2.weight(.medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color(red: 0.92, green: 0.91, blue: 0.88), in: Capsule())
-                        .foregroundStyle(Color(red: 0.20, green: 0.19, blue: 0.18))
-                }
-
-                Button {
-                    onNavigateRoute("tasks")
-                } label: {
-                    Text("任务中心")
-                        .font(.caption2.weight(.medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color(red: 0.92, green: 0.91, blue: 0.88), in: Capsule())
-                        .foregroundStyle(Color(red: 0.20, green: 0.19, blue: 0.18))
-                }
-
-                Button {
-                    onNavigateRoute("artifacts")
-                } label: {
-                    Text("交付成果")
-                        .font(.caption2.weight(.medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color(red: 0.92, green: 0.91, blue: 0.88), in: Capsule())
-                        .foregroundStyle(Color(red: 0.20, green: 0.19, blue: 0.18))
-                }
+            DmArtifactChipRow(chips: plan.artifactChips) { _ in
+                onNavigateRoute("artifacts")
             }
         }
         .padding(12)
