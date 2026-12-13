@@ -16,6 +16,7 @@ import android.text.style.StyleSpan
 import android.text.style.TypefaceSpan
 import android.view.Gravity
 import android.view.View
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -80,11 +81,23 @@ class ChatTurnView(
      * （直连/意图不明）的持久标注。
      */
     private val routeLabelLine: TextView
+    /**
+     * 单聊中间区（2026-12-13 与 iOS 对齐）：过程折叠行——任务轮次
+     * 把过程收成一行状态标签（「已完成 ›」），点开看真实状态步骤；
+     * 结论正文直露在助手气泡，不再常驻暂停任务/任务中心/交付成果
+     * 三按钮，内部字段（working/优先级）不外露。
+     */
+    private val processContainer: LinearLayout
+    private val processHeader: TextView
+    private val processStepsView: TextView
     private val reasoningCard: LinearLayout
     private val reasoningTitle: TextView
     private val reasoningChevron: ImageView
     private val reasoningBody: TextView
     private val assistantBubble: TextView
+    /** 成果芯片行：回复正文提及的交付文件（附件卡已呈现的不重复）。 */
+    private val fileChipScroll: HorizontalScrollView
+    private val fileChipRow: LinearLayout
     private val usageLine: TextView
     private val actionRow: LinearLayout
     private val copyIcon: ImageView
@@ -109,6 +122,7 @@ class ChatTurnView(
     private val toolCards = LinkedHashMap<String, ToolCallCardView>()
     private val attachmentCards = LinkedHashMap<String, ArtifactCardView>()
     private var reasoningExpanded = false
+    private var processExpanded = false
     /** 工具组折叠状态（本实例只绑一轮，见 bind 的轮次切换复位）。 */
     private var toolGroupExpanded = false
     private var boundTurn: ChatTurnUi? = null
@@ -183,6 +197,29 @@ class ChatTurnView(
             visibility = GONE
         }
         addView(routeLabelLine)
+
+        processContainer = UiKit.vertical(context).apply {
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(4)
+            }
+            visibility = GONE
+        }
+        processHeader = UiKit.text(context, "", 12f, R.color.home_text_secondary).apply {
+            isClickable = true
+            isFocusable = true
+            contentDescription = "处理过程"
+            setOnClickListener {
+                processExpanded = !processExpanded
+                processStepsView.visibility = if (processExpanded) VISIBLE else GONE
+            }
+        }
+        processContainer.addView(processHeader)
+        processStepsView = UiKit.text(context, "", 12f, R.color.home_text_secondary).apply {
+            setLineSpacing(dp(2).toFloat(), 1f)
+            visibility = GONE
+        }
+        processContainer.addView(processStepsView)
+        addView(processContainer)
 
         reasoningCard = UiKit.vertical(context).apply {
             background = UiKit.rounded(context, R.color.home_card, 14, R.color.home_card_border, 1)
@@ -264,6 +301,19 @@ class ChatTurnView(
             visibility = GONE
         }
         addView(assistantBubble)
+
+        // 单聊中间区：交付成果做回复末尾文件芯片（正文提及、去重；
+        // 已有附件卡的文件不再重复出芯片），横向滚动不挤正文。
+        fileChipRow = UiKit.horizontal(context)
+        fileChipScroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(6)
+            }
+            visibility = GONE
+            addView(fileChipRow)
+        }
+        addView(fileChipScroll)
 
         // 用量行（maintainer 2026-11-11：按对话方智能出现）：11sp 副文色小字，
         // 只在轮次结束、有助手层、说话者是大脑/模型、且真有数字时出现；
@@ -380,7 +430,10 @@ class ChatTurnView(
     fun bind(turn: ChatTurnUi) {
         // 本实例只绑一轮（MainActivity 按轮次 id 复用视图）；轮次换了，
         // 工具组折叠回到默认收起，上一轮的展开状态不带到新轮次。
-        if (boundTurn?.id != turn.id) toolGroupExpanded = false
+        if (boundTurn?.id != turn.id) {
+            toolGroupExpanded = false
+            processExpanded = false
+        }
         boundTurn = turn
         val systemOnly = turn.userText.isBlank() &&
             turn.assistantText.isBlank() &&
@@ -412,7 +465,8 @@ class ChatTurnView(
             } else {
                 speaker
             }
-            statusChip.text = statusLabel(turn.status)
+            // 状态只做行内中文标签，内部字段永不外露（与 iOS 同口径）。
+            statusChip.text = DmMiddlePresentation.turnStatusLabel(turn.status)
             statusChip.setTextColor(UiKit.color(context, statusColor(turn.status)))
             statusChip.setBackgroundResource(statusChipBackground(turn.status))
         } else {
@@ -456,6 +510,20 @@ class ChatTurnView(
             routeLabelLine.visibility = GONE
         }
 
+        // 过程折叠：任务轮次一行状态标签，点开看真实状态步骤；
+        // 非任务轮次不凭空造过程行，隐藏时不留旧文案。
+        if (attribution != null && headerVisible) {
+            processHeader.text = "${DmMiddlePresentation.turnStatusLabel(turn.status)} ›"
+            processStepsView.text = DmMiddlePresentation.processStepsForTurn(turn.status)
+                .joinToString("\n") { "· $it" }
+            processStepsView.visibility = if (processExpanded) VISIBLE else GONE
+            processContainer.visibility = VISIBLE
+        } else {
+            processHeader.text = ""
+            processStepsView.text = ""
+            processContainer.visibility = GONE
+        }
+
         if (turn.reasoning.isNotBlank()) {
             reasoningCard.visibility = VISIBLE
             reasoningTitle.text = "思考过程 · ${turn.reasoning.length} 字"
@@ -479,6 +547,7 @@ class ChatTurnView(
         }
 
         syncAttachmentCards(turn)
+        syncFileChips(turn)
 
         // 用量行按对话方智能出现（maintainer 2026-11-11）：只在轮次结束、有助手
         // 层、说话者是大脑/模型、且真有数字时显示；Agent 轮次没有用量概念，
@@ -493,7 +562,7 @@ class ChatTurnView(
 
         // V5 聊天清理 20261111：操作图标行只在轮次结束且有助手正文时出现。
         // 运行中整行隐藏（避免中途复制半截回复）。
-        val finishedWithText = turn.status != TurnStatus.RUNNING && turn.assistantText.isNotBlank()
+        val finishedWithText = DmMiddlePresentation.showsActionRow(turn.status, turn.assistantText)
         actionRow.visibility = if (finishedWithText) VISIBLE else GONE
         if (finishedWithText) {
             applyFeedback(turn.id)
@@ -571,6 +640,29 @@ class ChatTurnView(
             card.bind(call)
             card.visibility = if (cardsVisible) VISIBLE else GONE
         }
+    }
+
+    /** 成果芯片：结论正文提及的交付文件，附件卡已呈现的去重排除。 */
+    private fun syncFileChips(turn: ChatTurnUi) {
+        val chips = DmMiddlePresentation.fileChips(
+            turn.assistantText,
+            excluding = turn.attachments.map { it.name }.toSet(),
+        )
+        fileChipRow.removeAllViews()
+        chips.forEach { name ->
+            fileChipRow.addView(
+                UiKit.text(context, name, 11f, R.color.home_text).apply {
+                    setBackgroundResource(R.drawable.bg_chip)
+                    setPadding(dp(10), dp(5), dp(10), dp(5))
+                    contentDescription = "交付文件 $name"
+                    layoutParams = LayoutParams(
+                        LayoutParams.WRAP_CONTENT,
+                        LayoutParams.WRAP_CONTENT,
+                    ).apply { marginEnd = dp(8) }
+                },
+            )
+        }
+        fileChipScroll.visibility = if (chips.isEmpty()) GONE else VISIBLE
     }
 
     private fun syncAttachmentCards(turn: ChatTurnUi) {
@@ -709,17 +801,6 @@ class ChatTurnView(
             topMargin = dp(5)
             bottomMargin = dp(2)
         }
-    }
-
-    private fun statusLabel(status: TurnStatus): String = when (status) {
-        TurnStatus.RUNNING -> "生成中"
-        TurnStatus.DONE -> "完成"
-        TurnStatus.EMPTY -> "空响应"
-        TurnStatus.ERROR -> "错误"
-        TurnStatus.CANCELLED -> "已取消"
-        TurnStatus.PAUSED -> "已暂停"
-        TurnStatus.STOPPED -> "已停止"
-        TurnStatus.GOAL_CHANGED -> "已改目标"
     }
 
     private fun friendlyError(raw: String): String {
