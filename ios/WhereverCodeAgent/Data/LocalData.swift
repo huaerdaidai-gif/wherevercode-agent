@@ -2210,7 +2210,8 @@ public func createProjectFromGitForm(name: String, repoUrl: String?, branch: Str
         ?? ProjectWithHomes(project: proj, homes: [loc], activeHome: loc)
 }
 
-/// 对话方选择器（严格遵循定版规范：仅列出可选 Agent，整节移除已配置模型，单选规则仅提 Agent）
+/// 对话方选择器（I07：首行「本机大脑（不使用 Agent）」对齐 Android，
+/// 其后智能建议与可选 Agent；整节不列已配置模型）
 public struct ModelAndAgentSheet: View {
     @ObservedObject var model: LocalChatModel
     var onManageAgents: () -> Void
@@ -2240,6 +2241,27 @@ public struct ModelAndAgentSheet: View {
         let agents = availableAgents
         NavigationStack {
             List {
+                Section {
+                    Button {
+                        model.selectLocalBrainInCurrentSession()
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("本机大脑（不使用 Agent）")
+                                    .foregroundStyle(.primary)
+                                Text("清除 Agent 默认对话方；新对话回到本机大脑")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if model.selectedAgent == nil {
+                                Image(systemName: "checkmark").foregroundStyle(.blue)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("chat.partner.localBrain")
+                }
+
                 Section {
                     if let suggestion = suggestedAgent(from: agents) {
                         Button {
@@ -2301,7 +2323,7 @@ public struct ModelAndAgentSheet: View {
                 Section {
                     Button("管理 Agent") { dismiss(); onManageAgents() }
                 } footer: {
-                    Text("单选规则：对话框仅保留一个勾选的 Agent，由用户自选对话方。")
+                    Text("单选规则：对话框仅保留一个勾选的对话方（本机大脑或一个 Agent），由用户自选。")
                 }
             }
             .navigationTitle("选择对话方")
@@ -2332,7 +2354,7 @@ public struct ChatComposerBar: View {
             return label + (ag.dispatchable ? "" : "（仅对话）")
         }
         let cfg = model.appState.compositeBrainConfigStore.getConfig(brainId: model.selectedBrain)
-        guard let cfg else { return "选择对话方" }
+        guard let cfg else { return "本机大脑（不使用 Agent）" }
         return cfg.model.isEmpty ? cfg.label : cfg.model
     }
 
