@@ -208,16 +208,32 @@ public final class WebSeatEngine: ObservableObject {
     }
 
     public func setDuty(_ seat: WebSeatRecord, instanceId: String?) async -> String? {
-        guard let appClient else { return "未连接平台，无法设置当值设备。" }
+        guard let appClient else {
+            persistDutyError(seat, "未连接平台，无法设置当值设备。")
+            return "未连接平台，无法设置当值设备。"
+        }
         let transport = ChannelTransport(client: appClient)
         do {
             try await transport.seatSetActiveInstance(
                 agentId: seat.platformAgentId, instanceId: instanceId)
+            persistDutyError(seat, nil)
             await refreshInstances(seat)
             return nil
         } catch {
+            persistDutyError(seat, "\(error)")
             return "\(error)"
         }
+    }
+
+    /// Persist duty-set outcome on the seat record: failure stays
+    /// visible after restart instead of vanishing with the toast.
+    private func persistDutyError(_ seat: WebSeatRecord, _ error: String?) {
+        mutateSeat(seat) {
+            $0.dutyError = error ?? ""
+            $0.dutyErrorAtEpochSeconds = error == nil
+                ? 0 : Int64(Date().timeIntervalSince1970)
+        }
+        reloadSeats()
     }
 
     // MARK: - Seat management
@@ -620,17 +636,28 @@ public final class WebSeatEngine: ObservableObject {
         if seat.pendingDutySelf {
             // One-shot, fresh-only: a stale pending flag (legacy
             // record, failed apply) must never steal duty on a
-            // later engine start. Clear + persist BEFORE applying.
+            // later engine start. Clear + persist BEFORE applying;
+            // persist the outcome too.
             var updated = seat
             updated.pendingDutySelf = false
             try? store.saveSeat(updated)
             reloadSeats()
             let age = Date().timeIntervalSince1970
                 - Double(seat.createdAtEpochSeconds)
-            if seat.createdAtEpochSeconds > 0, age < 600, let appClient {
+            if seat.createdAtEpochSeconds <= 0 || age >= 600 {
+                persistDutyError(
+                    seat, "当值设置已过期，未自动抢当值，请手动选择当值设备。")
+            } else if let appClient {
                 let ownerTransport = ChannelTransport(client: appClient)
-                _ = try? await ownerTransport.seatSetActiveInstance(
-                    agentId: seat.platformAgentId, instanceId: seat.seatId)
+                do {
+                    try await ownerTransport.seatSetActiveInstance(
+                        agentId: seat.platformAgentId, instanceId: seat.seatId)
+                    persistDutyError(seat, nil)
+                } catch {
+                    persistDutyError(seat, "\(error)")
+                }
+            } else {
+                persistDutyError(seat, "未连接平台，无法设置当值设备。")
             }
         }
         while !Task.isCancelled && running {

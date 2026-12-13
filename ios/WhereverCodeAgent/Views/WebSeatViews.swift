@@ -208,6 +208,11 @@ private struct WebSeatManagerContent: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
+                        if !seat.dutyError.isEmpty {
+                            Text("当值设置失败：\(seat.dutyError)")
+                                .font(.caption2)
+                                .foregroundStyle(.red)
+                        }
                         Text("身份 \(seat.platformAgentId)\(seat.accountLabel.isEmpty ? "" : " · \(seat.accountLabel)") · 职责 \(seat.dutyRole == "dev" ? "开发" : seat.dutyRole == "chat" ? "聊天" : "审查")")
                             .font(.caption2)
                             .foregroundStyle(.secondary)

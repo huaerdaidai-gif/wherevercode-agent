@@ -761,6 +761,11 @@ class WebSeatEngine(
             } catch (e: Exception) {
                 e.message ?: "设置当值失败"
             }
+            val fresh = freshSeat(seat)
+            fresh.dutyError = error ?: ""
+            fresh.dutyErrorAtEpochSeconds =
+                if (error == null) 0 else System.currentTimeMillis() / 1000
+            store.saveSeat(fresh)
             refreshInstances(seat)
             notifyChanged()
             onDone?.invoke(error)
@@ -1372,15 +1377,31 @@ class WebSeatEngine(
             if (seat.pendingDutySelf) {
                 // One-shot, fresh-only: stale pending flags (legacy
                 // records, failed apply) never steal duty on a later
-                // start. Clear + persist BEFORE applying.
+                // start. Clear + persist BEFORE applying; the result
+                // (success or explicit error) is persisted too.
                 seat.pendingDutySelf = false
                 store.saveSeat(seat)
                 val age = System.currentTimeMillis() / 1000 - seat.createdAtEpochSeconds
-                if (seat.createdAtEpochSeconds > 0 && age < 600) {
-                    appTransportProvider()?.seatSetActiveInstance(
-                        seat.platformAgentId, seat.seatId,
-                    )
+                val error = if (seat.createdAtEpochSeconds <= 0 || age >= 600) {
+                    "当值设置已过期，未自动抢当值，请手动选择当值设备。"
+                } else {
+                    try {
+                        val transport = appTransportProvider()
+                            ?: throw IllegalStateException("未连接平台，无法设置当值设备。")
+                        transport.seatSetActiveInstance(
+                            seat.platformAgentId, seat.seatId,
+                        )
+                        null
+                    } catch (e: Exception) {
+                        e.message ?: "设置当值失败"
+                    }
                 }
+                val fresh = freshSeat(seat)
+                fresh.dutyError = error ?: ""
+                fresh.dutyErrorAtEpochSeconds =
+                    if (error == null) 0 else System.currentTimeMillis() / 1000
+                store.saveSeat(fresh)
+                notifyChanged()
             }
         }
         while (running && loops[seat.seatId]?.isActive == true) {

@@ -470,6 +470,9 @@ public struct WebSeatRecord: Codable, Equatable, Identifiable, Sendable {
     public var dutyRole: String = "review"
     public var providerId: String = "custom"
     public var pendingDutySelf: Bool = false
+    /// Last duty-set failure, persisted across restart, shown in UI.
+    public var dutyError: String = ""
+    public var dutyErrorAtEpochSeconds: Int64 = 0
     /// App conversation thread root -> provider conversation URL.
     /// Persisted so reopening an App conversation continues the
     /// same provider thread; a new App conversation starts fresh.
@@ -538,6 +541,9 @@ extension WebSeatRecord {
         dutyRole = try c.decodeIfPresent(String.self, forKey: .dutyRole) ?? "review"
         providerId = try c.decodeIfPresent(String.self, forKey: .providerId) ?? "custom"
         pendingDutySelf = try c.decodeIfPresent(Bool.self, forKey: .pendingDutySelf) ?? false
+        dutyError = try c.decodeIfPresent(String.self, forKey: .dutyError) ?? ""
+        dutyErrorAtEpochSeconds = try c.decodeIfPresent(
+            Int64.self, forKey: .dutyErrorAtEpochSeconds) ?? 0
         providerThreads = try c.decodeIfPresent([String: String].self, forKey: .providerThreads) ?? [:]
     }
 }

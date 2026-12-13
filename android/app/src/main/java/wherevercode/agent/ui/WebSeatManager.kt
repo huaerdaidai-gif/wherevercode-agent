@@ -330,6 +330,12 @@ class WebSeatManager(
                 )
             }
         }
+        if (seat.dutyError.isNotBlank()) {
+            card.addView(UiKit.text(
+                activity, "当值设置失败：${seat.dutyError}",
+                12f, R.color.text_secondary,
+            ))
+        }
         // 在岗设备（平台席位实例登记）：这个身份现在在哪些设备上岗。
         val instanceList = engine.instances[seat.seatId].orEmpty()
         if (instanceList.isNotEmpty()) {

@@ -74,6 +74,25 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(SoftRetryPolicy.decide(roundsSoFar: 4), .terminalNotice)
     }
 
+    func testDutyErrorPersistsInRecordCodable() throws {
+        let site = WebSeatCustomSite(
+            id: "site-gemini", name: "Gemini",
+            homeURL: URL(string: "https://gemini.google.com/app")!,
+            loginURL: URL(string: "https://gemini.google.com/app")!)
+        var record = WebSeatRecord(
+            seatId: "gemini-web-abcd", customSite: site,
+            platformAgentId: "gemini-web", dataStoreId: UUID().uuidString)
+        record.pendingDutySelf = false
+        record.dutyError = "instance_offline"
+        record.dutyErrorAtEpochSeconds = 123
+        let data = try JSONEncoder().encode(record)
+        let restored = try JSONDecoder().decode(WebSeatRecord.self, from: data)
+        XCTAssertEqual(restored.dutyError, "instance_offline")
+        XCTAssertEqual(restored.dutyErrorAtEpochSeconds, 123)
+        XCTAssertFalse(restored.pendingDutySelf)
+        XCTAssertEqual(restored.effectiveDriverId, "gemini-web")
+    }
+
     func testOwnerMentionTriggers() {
         XCTAssertTrue(gate(sender: "app", text: "@Claude（网页版）在吗"))
         XCTAssertTrue(gate(sender: "app", text: "@所有人 都看看"))

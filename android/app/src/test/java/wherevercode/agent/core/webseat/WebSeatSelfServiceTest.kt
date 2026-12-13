@@ -233,6 +233,20 @@ class WebSeatSelfServiceTest {
     }
 
     @Test
+    fun dutyErrorPersistsInRecordJson() {
+        val record = WebSeatRecord(
+            seatId = "gemini-web-abcd", driverId = "gemini-web",
+            displayName = "Gemini", platformAgentId = "gemini-web",
+            providerId = "gemini", pendingDutySelf = false,
+            dutyError = "instance_offline", dutyErrorAtEpochSeconds = 123,
+        )
+        val restored = WebSeatRecord.fromJson(record.toJson())
+        assertEquals("instance_offline", restored.dutyError)
+        assertEquals(123L, restored.dutyErrorAtEpochSeconds)
+        assertFalse(restored.pendingDutySelf)
+    }
+
+    @Test
     fun genericInsertEscapesQuestion() {
         val script = GenericSeatScripts.insert("你好 \"世界\"")
         assertFalse(script.contains(WebSeatScriptSet.QUESTION_PLACEHOLDER))

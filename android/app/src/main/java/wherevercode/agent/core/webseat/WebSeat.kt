@@ -88,6 +88,10 @@ data class WebSeatRecord(
     var dutyRole: String = "review",
     var providerId: String = "custom",
     var pendingDutySelf: Boolean = false,
+    /** Last duty-set failure, persisted so it survives restart and
+     * is shown in the seat page instead of vanishing. */
+    var dutyError: String = "",
+    var dutyErrorAtEpochSeconds: Long = 0,
     /** App conversation thread root -> provider conversation URL (persisted). */
     var providerThreads: MutableMap<String, String> = mutableMapOf(),
 ) {
@@ -125,6 +129,8 @@ data class WebSeatRecord(
         put("dutyRole", dutyRole)
         put("providerId", providerId)
         put("pendingDutySelf", pendingDutySelf)
+        put("dutyError", dutyError)
+        put("dutyErrorAtEpochSeconds", dutyErrorAtEpochSeconds)
         put("providerThreads", JSONObject(providerThreads as Map<*, *>))
     }
 
@@ -160,6 +166,8 @@ data class WebSeatRecord(
                 dutyRole = obj.optString("dutyRole", "review").ifBlank { "review" },
                 providerId = obj.optString("providerId", "custom").ifBlank { "custom" },
                 pendingDutySelf = obj.optBoolean("pendingDutySelf", false),
+                dutyError = obj.optString("dutyError", ""),
+                dutyErrorAtEpochSeconds = obj.optLong("dutyErrorAtEpochSeconds", 0),
                 providerThreads = threads,
             )
         }
