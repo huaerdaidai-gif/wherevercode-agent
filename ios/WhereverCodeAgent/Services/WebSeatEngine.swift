@@ -617,6 +617,13 @@ public final class WebSeatEngine: ObservableObject {
             runtime.msgRoot[message.id] = root
         }
         guard hit else { return true }
+        // 单聊直连：owner 私聊不走 claim/派单/当值，直接喂本机内嵌页，
+        // 回复贴回私聊留历史。频道消息仍走下面的 claim 纪律。
+        if isDM {
+            return await handleDirectDM(
+                seat, runtime: runtime, transport: transport,
+                channelId: channelId, message: message)
+        }
         // Duty gate first: standby instances must not touch composer.
         guard let active = try? await transport.seatActiveInstance() else {
             return false
@@ -765,6 +772,56 @@ public final class WebSeatEngine: ObservableObject {
             NSLog("WebSeatEngine: seat answer failed outcome=%@", outcome)
             return outcome != "not_submitted"
         }
+    }
+
+    /// Direct single-chat: feed the embedded page on this device,
+    /// no platform claim, no task dispatch, no duty gate. The reply
+    /// is posted back into the DM for history. Failure posts one
+    /// honest notice and consumes the message (no retry loop that
+    /// would re-ask the page).
+    private func handleDirectDM(
+        _ seat: WebSeatRecord, runtime: SeatRuntime,
+        transport: ChannelTransport, channelId: String,
+        message: ChannelMessage
+    ) async -> Bool {
+        if seat.isGenericDriver && !seat.verificationReady {
+            statuses[seat.seatId] = .needsVerify
+            return true
+        }
+        let seatSession = session(for: seat)
+        let health = await seatSession.healthGate()
+        if health != .ok {
+            statuses[seat.seatId] = health == .hardLogin ? .needsLogin : .resting
+            _ = try? await transport.postMessageEx(
+                channelID: channelId,
+                text: health == .hardLogin
+                    ? "发送失败：网页席位未登录，请在席位页登录后重试。"
+                    : "发送失败：网页席位暂时不可用，请稍后重试。",
+                replyTo: message.id,
+                effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-fail")
+            return true
+        }
+        let root = "dm:\(channelId)"
+        do {
+            let (reply, href) = try await seatSession.ask(
+                question: message.text,
+                target: runtime.threads[root] ?? "new",
+                onSubmitted: {})
+            for (index, chunk) in Self.chunkText(reply).enumerated() {
+                _ = try await transport.postMessageEx(
+                    channelID: channelId, text: chunk, replyTo: message.id,
+                    effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-\(index)")
+            }
+            if !href.isEmpty { runtime.threads[root] = href }
+            statuses[seat.seatId] = .online
+        } catch {
+            _ = try? await transport.postMessageEx(
+                channelID: channelId,
+                text: "发送失败：\(error.localizedDescription)",
+                replyTo: message.id,
+                effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-fail")
+        }
+        return true
     }
 
     /// Split an over-long reply into channel-sized chunks
