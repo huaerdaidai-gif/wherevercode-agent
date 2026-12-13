@@ -691,12 +691,14 @@ public enum WebSeatGate {
             diagnostic?("invalid_mentions:\(mentionsInvalidReason)")
             return false
         }
-        // The server sends mentions=[] for every message without a
-        // structured @ (owner DMs included), so an empty array means
-        // "no structured recipients", not "addressed to nobody": fall
-        // through to the legacy owner/DM rules below. Only a non-empty
-        // array is authoritative over body text.
-        if let mentions, !mentions.isEmpty {
+        // Empty mentions wakes nobody in a channel (structured contract),
+        // but the server also sends [] on owner DMs where the peer is the
+        // implicit recipient: owner DM is the one exception, it goes
+        // direct. Non-empty array is authoritative over body text.
+        if let mentions, mentions.isEmpty {
+            return mentionsAll || (isDM && senderId == ownerAgentId)
+        }
+        if let mentions {
             if mentions.contains(where: {
                 $0.isEmpty || $0 != $0.trimmingCharacters(in: .whitespacesAndNewlines)
             }) {

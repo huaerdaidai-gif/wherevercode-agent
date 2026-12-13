@@ -93,7 +93,7 @@ class WebSeatGateTest {
     @Test
     fun structuredMentionsOverrideTextAndOwnerFallback() {
         assertTrue(gate("gpt-chat", "请查一下", mentions = listOf("claude-web")))
-        assertTrue(gate("app", "@Claude（网页版）", mentions = emptyList()))
+        assertFalse(gate("app", "@Claude（网页版）", mentions = emptyList()))
         assertFalse(gate("app", "@Claude（网页版）", mentions = listOf("gpt-chat")))
         assertTrue(gate("app", "@Claude（网页版）", mentions = null))
         assertTrue(gate("app", "私聊正文", dm = true, mentions = emptyList()))
