@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import SwiftUI
 import PhotosUI
@@ -81,12 +82,13 @@ public final class LocalChatModel: ObservableObject {
     /// Internal protocol messages (tool calls, tool results) are filtered out so that
     /// the user never sees multiple duplicate "Assistant" bubbles for a single turn.
     public var visibleMessages: [ConversationMessage] {
-        messages.filter { msg in
+        // 单聊中间区：一问一答，同 taskId 同内容的重复回复只留一条。
+        DmMiddlePresentation.deduplicated(messages.filter { msg in
             if msg.role == "tool" { return false }
             if msg.source.hasPrefix("tool-call:") || msg.source.hasPrefix("tool:") { return false }
             if msg.role != "user" && msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
             return true
-        }
+        })
     }
 
     // MARK: Session config + draft persistence + default resources (P0)
@@ -931,84 +933,169 @@ public final class LocalChatModel: ObservableObject {
     }
 }
 
-public struct AgentTaskInlineCard: View {
-    public let taskId: String
-    @ObservedObject private var localData: LocalData = .shared
+/// 单聊中间区回复尾部（2026-12-13 GPT 网页版呈现对齐）：替代旧的
+/// working 任务卡与常驻三按钮（暂停任务/任务中心/交付成果）。
+/// 过程收成一行「已处理 Ns ›」折叠，点开看真实状态步骤；交付成果
+/// 做回复末尾文件芯片；底部小图标行（复制/反馈/朗读/分享/更多，
+/// 反馈只记本地、无服务端投票接口）。内部字段（working/优先级）
+/// 永不外露，状态只经 DmMiddlePresentation 映射成中文标签。
+private final class DmReplySpeech {
+    static let shared = DmReplySpeech()
+    private let synthesizer = AVSpeechSynthesizer()
+
+    func toggle(_ text: String) {
+        if synthesizer.isSpeaking {
+            synthesizer.stopSpeaking(at: .immediate)
+            return
+        }
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
+        synthesizer.speak(utterance)
+    }
+}
+
+public struct DmReplyFooter: View {
+    public let message: ConversationMessage
+    public let elapsedSeconds: Int64?
     public var onNavigateRoute: (String) -> Void
 
-    public init(taskId: String, onNavigateRoute: @escaping (String) -> Void) {
-        self.taskId = taskId
+    @State private var processExpanded = false
+    @State private var feedback: Bool? = nil
+    @ObservedObject private var localData: LocalData = .shared
+
+    public init(
+        message: ConversationMessage,
+        elapsedSeconds: Int64?,
+        onNavigateRoute: @escaping (String) -> Void
+    ) {
+        self.message = message
+        self.elapsedSeconds = elapsedSeconds
         self.onNavigateRoute = onNavigateRoute
     }
 
+    private var task: LocalTask? {
+        guard let taskId = message.taskId else { return nil }
+        return (try? localData.tasks.listTasks())?.first(where: { $0.taskId == taskId })
+    }
+
     public var body: some View {
-        let task = (try? localData.tasks.listTasks())?.first(where: { $0.taskId == taskId })
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "cpu")
-                    .font(.caption)
-                    .foregroundStyle(Color(red: 0.82, green: 0.49, blue: 0.35))
-                Text(task?.title ?? "Agent 执行任务")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Color(red: 0.16, green: 0.15, blue: 0.14))
-                Spacer()
-                Text(task?.state ?? "working")
-                    .font(.caption2.bold())
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Color.orange.opacity(0.15), in: Capsule())
-                    .foregroundStyle(.orange)
+            if message.taskId != nil {
+                processRow
             }
+            fileChips
+            actionRow
+        }
+    }
 
-            if let t = task {
-                Text("状态：\(t.state) · 优先级：P\(t.priority) · 独立暂停位：\(t.isPaused ? "已暂停" : "运行中")")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-
-            HStack(spacing: 8) {
+    @ViewBuilder
+    private var processRow: some View {
+        let label = DmMiddlePresentation.processLabel(elapsedSeconds: elapsedSeconds)
+            ?? DmMiddlePresentation.statusLabel(state: task?.state, isPaused: task?.isPaused ?? false)
+                .map { "\($0) ›" }
+        if let label {
+            VStack(alignment: .leading, spacing: 4) {
                 Button {
-                    if let t = task {
-                        _ = try? localData.tasks.setPaused(taskId: t.taskId, isPaused: !t.isPaused)
+                    processExpanded.toggle()
+                } label: {
+                    Text(label)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("处理过程")
+                if processExpanded {
+                    ForEach(
+                        DmMiddlePresentation.processSteps(
+                            state: task?.state, isPaused: task?.isPaused ?? false),
+                        id: \.self
+                    ) { step in
+                        Text("· \(step)")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
                     }
-                } label: {
-                    Text(task?.isPaused == true ? "继续执行" : "暂停任务")
-                        .font(.caption2.weight(.medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color(red: 0.92, green: 0.91, blue: 0.88), in: Capsule())
-                        .foregroundStyle(Color(red: 0.20, green: 0.19, blue: 0.18))
-                }
-
-                Button {
-                    onNavigateRoute("tasks")
-                } label: {
-                    Text("任务中心")
-                        .font(.caption2.weight(.medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color(red: 0.92, green: 0.91, blue: 0.88), in: Capsule())
-                        .foregroundStyle(Color(red: 0.20, green: 0.19, blue: 0.18))
-                }
-
-                Button {
-                    onNavigateRoute("artifacts")
-                } label: {
-                    Text("交付成果")
-                        .font(.caption2.weight(.medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color(red: 0.92, green: 0.91, blue: 0.88), in: Capsule())
-                        .foregroundStyle(Color(red: 0.20, green: 0.19, blue: 0.18))
                 }
             }
         }
-        .padding(12)
-        .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .stroke(Color(red: 0.89, green: 0.88, blue: 0.85), lineWidth: 1)
-        )
+    }
+
+    @ViewBuilder
+    private var fileChips: some View {
+        let chips = DmMiddlePresentation.fileChips(in: message.content)
+        if !chips.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(chips, id: \.self) { name in
+                        Button {
+                            onNavigateRoute("artifacts")
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "doc")
+                                    .font(.caption2)
+                                Text(name)
+                                    .font(.caption2.weight(.medium))
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color(red: 0.92, green: 0.91, blue: 0.88), in: Capsule())
+                            .foregroundStyle(Color(red: 0.20, green: 0.19, blue: 0.18))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("交付文件 \(name)")
+                    }
+                }
+            }
+        }
+    }
+
+    private var actionRow: some View {
+        HStack(spacing: 14) {
+            Button {
+                UIPasteboard.general.string = message.content
+            } label: {
+                Image(systemName: "doc.on.doc")
+            }
+            .accessibilityLabel("复制")
+
+            Button {
+                feedback = feedback == true ? nil : true
+            } label: {
+                Image(systemName: feedback == true ? "hand.thumbsup.fill" : "hand.thumbsup")
+            }
+            .accessibilityLabel("赞")
+
+            Button {
+                feedback = feedback == false ? nil : false
+            } label: {
+                Image(systemName: feedback == false ? "hand.thumbsdown.fill" : "hand.thumbsdown")
+            }
+            .accessibilityLabel("踩")
+
+            Button {
+                DmReplySpeech.shared.toggle(message.content)
+            } label: {
+                Image(systemName: "speaker.wave.2")
+            }
+            .accessibilityLabel("朗读")
+
+            ShareLink(item: message.content) {
+                Image(systemName: "square.and.arrow.up")
+            }
+            .accessibilityLabel("分享")
+
+            Menu {
+                Button("复制全文") {
+                    UIPasteboard.general.string = message.content
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+            }
+            .accessibilityLabel("更多")
+        }
+        .font(.system(size: 13))
+        .foregroundStyle(.secondary)
+        .buttonStyle(.plain)
     }
 }
 
@@ -1158,13 +1245,29 @@ public struct LocalChatHomeView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 32)
                         } else {
-                            ForEach(model.visibleMessages) { message in
+                            // 单聊中间区（2026-12-13）：一问一答，回复不重复出卡；
+                            // 结论正文直露（助手回复去卡片底/边框），状态做行内
+                            // 标签，过程/文件芯片/图标行收进 DmReplyFooter。
+                            ForEach(Array(model.visibleMessages.enumerated()), id: \.element.id) { index, message in
                                 VStack(alignment: message.role == "user" ? .trailing : .leading, spacing: 6) {
-                                    HStack {
+                                    HStack(spacing: 8) {
                                         if message.role == "user" { Spacer() }
                                         Text(messageSenderName(message))
                                             .font(.system(size: 12, weight: .medium))
                                             .foregroundStyle(.secondary)
+                                        if message.role != "user",
+                                           let taskId = message.taskId,
+                                           let task = (try? LocalData.shared.tasks.listTasks())?
+                                               .first(where: { $0.taskId == taskId }),
+                                           let label = DmMiddlePresentation.statusLabel(
+                                               state: task.state, isPaused: task.isPaused) {
+                                            Text(label)
+                                                .font(.caption2.bold())
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 3)
+                                                .background(Color.orange.opacity(0.15), in: Capsule())
+                                                .foregroundStyle(.orange)
+                                        }
                                         if message.role != "user" { Spacer() }
                                     }
                                     Text(message.content)
@@ -1172,21 +1275,32 @@ public struct LocalChatHomeView: View {
                                         .lineSpacing(4)
                                         .foregroundStyle(Color(red: 0.16, green: 0.15, blue: 0.14))
                                         .textSelection(.enabled)
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 11)
+                                        .padding(.horizontal, message.role == "user" ? 14 : 2)
+                                        .padding(.vertical, message.role == "user" ? 11 : 2)
                                         .background(
                                             message.role == "user"
                                                 ? Color(red: 0.93, green: 0.92, blue: 0.89)
-                                                : Color.white
+                                                : Color.clear
                                         )
                                         .clipShape(RoundedRectangle(cornerRadius: 16))
                                         .overlay(
                                             RoundedRectangle(cornerRadius: 16)
-                                                .stroke(Color(red: 0.89, green: 0.88, blue: 0.85), lineWidth: 1)
+                                                .stroke(
+                                                    message.role == "user"
+                                                        ? Color(red: 0.89, green: 0.88, blue: 0.85)
+                                                        : Color.clear,
+                                                    lineWidth: 1)
                                         )
 
-                                    if let tid = message.taskId {
-                                        AgentTaskInlineCard(taskId: tid, onNavigateRoute: onSelectRoute)
+                                    if message.role != "user" {
+                                        DmReplyFooter(
+                                            message: message,
+                                            elapsedSeconds: DmMiddlePresentation.elapsedSeconds(
+                                                userAt: model.visibleMessages[..<index]
+                                                    .last(where: { $0.role == "user" })?
+                                                    .createdAtEpochSeconds,
+                                                replyAt: message.createdAtEpochSeconds),
+                                            onNavigateRoute: onSelectRoute)
                                     }
                                 }
                                 .frame(maxWidth: .infinity, alignment: message.role == "user" ? .trailing : .leading)
