@@ -222,6 +222,15 @@ class ConsoleScreenController(
         return true
     }
 
+    /** 设置页「Webhook 唤醒与自动触发」直达：打开 Webhook 一页叠层（A14）。 */
+    fun openWebhookPage() {
+        showingLogs = false
+        showingTaskCenter = false
+        showingWebhook = true
+        renderModules()
+        root.post { root.scrollTo(0, 0) }
+    }
+
     /** 离开控制台时清理叠层状态，避免下次进入仍停留在叠层页。 */
     fun clearLogsOverlayState() {
         showingLogs = false

@@ -342,6 +342,8 @@ import wherevercode.agent.ui.ProfileScreenController
 import wherevercode.agent.ui.UsageScreenController
 import wherevercode.agent.ui.ChatComposerView
 import wherevercode.agent.ui.MessageListView
+import wherevercode.agent.ui.AgentPickerLabels
+import wherevercode.agent.ui.NewProjectForm
 import wherevercode.agent.ui.SettingsHomeController
 import wherevercode.agent.ui.SettingsSections
 import wherevercode.agent.ui.TeamChannelController
@@ -1887,6 +1889,15 @@ class MainActivity : AppCompatActivity() {
                     "settings_privacy" -> showPrivacyScreen()
                     "settings_usage" -> showUsageScreen()
                     "seat_pool" -> seatPoolManager.show()
+                    // A14：设置行直达真实落点——Webhook 控制台一页、语音听写。
+                    "settings_webhook" -> {
+                        showEntry(DrawerController.ID_CONSOLE)
+                        consoleController.openWebhookPage()
+                    }
+                    "settings_voice" -> {
+                        showEntry(DrawerController.ID_NEW_CONVERSATION)
+                        launchVoiceDictation()
+                    }
                     else -> showEntry(entryId)
                 }
             },
@@ -3133,8 +3144,8 @@ class MainActivity : AppCompatActivity() {
                 suggestion.decision.shortReason,
             ) {
                 dialog.dismiss()
-                rememberDefaultConversationPartner(suggestion.agent.agentId)
-                toast("已将 ${suggestion.agent.displayName} 设为新对话默认对话方")
+                // A09：点行只选当前对话方，不顺手改默认；设为默认走
+                // 下方每行的「设为默认」按钮（与 iOS 同口径）。
                 // 点建议行 = 确认建议：记下决策，下一条任务建行时绑定。
                 chatViewModel.acceptSuggestedAgent(suggestion.decision.decisionId, suggestion.agent.agentId)
                 openAgentSession(suggestion.agent)
@@ -3147,28 +3158,70 @@ class MainActivity : AppCompatActivity() {
         if (agents.isEmpty()) {
             content.addView(note("暂无已启用的 Agent：可在「Agent 与团队」中添加，或在设备配对后连接。"))
         } else {
-            val defaultPartnerId = getSharedPreferences("chat_partner_prefs", MODE_PRIVATE)
+            var defaultPartnerId = getSharedPreferences("chat_partner_prefs", MODE_PRIVATE)
                 .getString("default_agent_id", null)
-            agents.forEach { agent ->
-                val kindDesc = when {
-                    agent.kind == AgentKind.DEVICE -> "设备 Agent"
-                    agent.platformAgentId != null -> "平台 Agent"
-                    else -> "云端 Agent"
+            // A09：每行独立「设为默认」按钮 + 本地/云端/远程设备标签
+            // （AgentPickerLabels）；点行只选当前对话方，不改默认。
+            val defaultButtons = mutableMapOf<String, Button>()
+            val subtitleViews = mutableMapOf<String, TextView>()
+            fun refreshDefaultMarks() {
+                agents.forEach { other ->
+                    val isDefault = other.agentId == defaultPartnerId
+                    defaultButtons[other.agentId]?.apply {
+                        text = AgentPickerLabels.setDefaultLabel(isDefault)
+                        isEnabled = !isDefault
+                    }
+                    subtitleViews[other.agentId]?.text =
+                        AgentPickerLabels.subtitle(other, isDefault)
                 }
-                val place = agent.deviceId ?: agent.platformHost ?: "本地/云端"
-                content.addView(row(
-                    agent.displayName +
-                        (if (agent.agentId == defaultPartnerId) "（默认）" else "") +
-                        (if (agent.dispatchable) "" else "（仅对话）"),
-                    "$kindDesc · $place",
-                ) {
+            }
+            agents.forEach { agent ->
+                val line = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                }
+                val texts = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(2), dp(8), dp(2), dp(8))
+                    layoutParams = LinearLayout.LayoutParams(
+                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
+                    )
+                }
+                texts.addView(TextView(this).apply {
+                    text = AgentPickerLabels.title(agent)
+                    textSize = 16f
+                })
+                val subtitle = TextView(this).apply {
+                    text = AgentPickerLabels.subtitle(agent, agent.agentId == defaultPartnerId)
+                    textSize = 12f
+                    setTextColor(gray)
+                    setPadding(0, dp(2), 0, 0)
+                }
+                subtitleViews[agent.agentId] = subtitle
+                texts.addView(subtitle)
+                tappable(texts)
+                texts.setOnClickListener {
                     dialog.dismiss()
-                    // 点普通行 = 改派/手动选：建议作废，不再绑定。
-                    rememberDefaultConversationPartner(agent.agentId)
-                    toast("已将 ${agent.displayName} 设为新对话默认对话方")
+                    // 点普通行 = 改派/手动选：建议作废，不再绑定；
+                    // 不顺手改默认（设为默认走右侧按钮）。
                     chatViewModel.clearPendingRouting()
                     openAgentSession(agent)
-                })
+                }
+                line.addView(texts)
+                val setDefault = Button(this).apply {
+                    text = AgentPickerLabels.setDefaultLabel(agent.agentId == defaultPartnerId)
+                    isEnabled = agent.agentId != defaultPartnerId
+                    textSize = 12f
+                    setOnClickListener {
+                        rememberDefaultConversationPartner(agent.agentId)
+                        defaultPartnerId = agent.agentId
+                        refreshDefaultMarks()
+                        toast("已将 ${agent.displayName} 设为默认对话方")
+                    }
+                }
+                defaultButtons[agent.agentId] = setDefault
+                line.addView(setDefault)
+                content.addView(line)
             }
         }
 
@@ -4685,7 +4738,16 @@ class MainActivity : AppCompatActivity() {
     private fun showAddProjectFlow(forProjectId: String? = null) {
         val usable = usableProjectHostDevices()
         if (usable.isEmpty()) {
-            toast("还没有能托管项目的已配对设备：请先在设备页添加并配对一台 Hand 设备。")
+            // A10：远程项目可跳设备页——没设备时不只 toast，给直达入口
+            // （与 iOS 远程来源跳设备页同去向）。
+            AlertDialog.Builder(this)
+                .setTitle("远程设备上的文件夹")
+                .setMessage("还没有能托管项目的已配对设备：先去设备页添加并配对一台 Hand 设备，再回来选它上面的文件夹。")
+                .setPositiveButton("去设备页") { _, _ ->
+                    showEntry(DrawerController.ID_DEVICES)
+                }
+                .setNegativeButton("取消", null)
+                .show()
             return
         }
         if (usable.size == 1) {
@@ -4701,9 +4763,14 @@ class MainActivity : AppCompatActivity() {
             "选一台设备，下一步选一个文件夹作为项目之家。",
             rows.map {
                 "${it.device.displayName} · ${it.device.host}:${it.device.port} · ${it.stateLabel}"
-            },
+            } + "去设备页添加 / 配对设备",
         ) { which ->
-            showAddProjectPickOpenFolder(rows[which].device.deviceId, forProjectId)
+            // A10：选设备时也可跳设备页（添加/配对新设备）。
+            if (which >= rows.size) {
+                showEntry(DrawerController.ID_DEVICES)
+            } else {
+                showAddProjectPickOpenFolder(rows[which].device.deviceId, forProjectId)
+            }
         }
     }
 
@@ -4783,24 +4850,54 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 填项目名（默认取文件夹名）+ 可选仓库地址，确认后注册项目 + 指定家。 */
-    private fun showAddProjectNameDialog(deviceId: String, folder: String) {
-        val nameInput = EditText(this).apply {
-            hint = "项目名，如：wherevercode-agent"
-            setText(folderBasename(folder))
-            setSingleLine(true)
-        }
-        val repoInput = EditText(this).apply {
-            hint = "仓库地址（可选），如 https://github.com/owner/repo 或 https://huggingface.co/spaces/owner/name"
-            setSingleLine(true)
-            inputType = InputType.TYPE_CLASS_TEXT
+    /**
+     * A10 统一新建项目表单：本机 / 远程 / git 三种来源、首页与
+     * 项目页双入口共用同一形态——与 iOS 同四字段同序同提示
+     * （名称、Git 仓库地址（可选）、默认分支、工作区路径，
+     * 见 [NewProjectForm.fieldHints]）。只负责呈现与收集，
+     * 规整校验走 [NewProjectForm]，存项目走各来源既有路径。
+     */
+    private fun showNewProjectForm(
+        title: String,
+        message: String,
+        initial: NewProjectForm.Input,
+        positiveLabel: String,
+        onSubmit: (NewProjectForm.Input) -> Unit,
+    ) {
+        val values = listOf(initial.name, initial.repoUrl, initial.branch, initial.workspacePath)
+        val inputs = NewProjectForm.fieldHints.mapIndexed { index, hintText ->
+            EditText(this).apply {
+                hint = hintText
+                setText(values[index])
+                setSingleLine(true)
+                inputType = InputType.TYPE_CLASS_TEXT
+            }
         }
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), dp(8))
-            addView(nameInput)
-            addView(repoInput)
+            inputs.forEach { addView(it) }
         }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setView(container)
+            .setPositiveButton(positiveLabel) { _, _ ->
+                onSubmit(
+                    NewProjectForm.Input(
+                        name = inputs[0].text.toString(),
+                        repoUrl = inputs[1].text.toString(),
+                        branch = inputs[2].text.toString(),
+                        workspacePath = inputs[3].text.toString(),
+                    ),
+                )
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    /** 远程新建：统一四字段表单，确认后注册项目 + 指定设备家。 */
+    private fun showAddProjectNameDialog(deviceId: String, folder: String) {
         // .git 落在网盘同步目录里会被同步损坏：只警告，不拦截（见
         // SyncFolderWarning）。文件夹照样可以当作家。
         val syncWarning = syncFolderWarning(folder)
@@ -4808,17 +4905,27 @@ class MainActivity : AppCompatActivity() {
             append("家：${deviceDisplayName(deviceId)} · $folder\n项目只住在这台设备上，不会复制到别处。")
             if (syncWarning != null) append("\n$syncWarning")
         }
-        AlertDialog.Builder(this)
-            .setTitle("添加项目")
-            .setMessage(message)
-            .setView(container)
-            .setPositiveButton("添加项目") { _, _ ->
-                val name = nameInput.text.toString().trim()
-                val repo = repoInput.text.toString().trim().ifEmpty { null }
-                saveProject(name, deviceId, folder, repo)
+        showNewProjectForm(
+            title = "新建项目",
+            message = message,
+            initial = NewProjectForm.Input(
+                name = folderBasename(folder),
+                repoUrl = "",
+                branch = NewProjectForm.DEFAULT_BRANCH,
+                workspacePath = folder,
+            ),
+            positiveLabel = "添加项目",
+        ) { input ->
+            val normalized = NewProjectForm.normalizeFolderProject(input, local = false)
+            if (normalized.error != null) {
+                toast(normalized.error ?: "表单不合法，请检查后重试。")
+                return@showNewProjectForm
             }
-            .setNegativeButton("取消", null)
-            .show()
+            saveProject(
+                normalized.name, deviceId, normalized.workspacePath,
+                normalized.repoUrl, normalized.branch,
+            )
+        }
     }
 
     /**
@@ -4827,7 +4934,13 @@ class MainActivity : AppCompatActivity() {
      * 完整动作；想只注册项目请走“注册项目”）。文件夹占用冲突由 store
      * 拒绝并如实报错。
      */
-    private fun saveProject(name: String, deviceId: String, folder: String, repoUrl: String?) {
+    private fun saveProject(
+        name: String,
+        deviceId: String,
+        folder: String,
+        repoUrl: String?,
+        branch: String = NewProjectForm.DEFAULT_BRANCH,
+    ) {
         if (name.isBlank()) {
             toast("请填写项目名。")
             return
@@ -4837,7 +4950,12 @@ class MainActivity : AppCompatActivity() {
         // wherevercode-agent 时行名完全一样，只能靠副标题区分，极易点错）。
         val displayName = uniqueProjectDisplayName(name, existingProjectNames())
         try {
-            projectStore.saveProject(Project(projectId = slug, name = displayName, repoUrl = repoUrl))
+            projectStore.saveProject(
+                Project(
+                    projectId = slug, name = displayName,
+                    repoUrl = repoUrl, defaultBranch = branch,
+                ),
+            )
         } catch (e: Exception) {
             toast("添加项目失败：${e.message}")
             return
@@ -5055,8 +5173,64 @@ class MainActivity : AppCompatActivity() {
             }
             return
         }
-        promptGitRepoUrl { url ->
-            createOrAttachGitHostProject(url)
+        showNewGitProjectForm()
+    }
+
+    /**
+     * git 来源新建：与本机/远程同一四字段表单（A10，与 iOS git
+     * 登记表单同字段）。Git 地址在此来源必填（家就是仓库）；
+     * 名称空取仓库名；工作区路径可选，填了登记为本机工作区
+     * 位置（与 iOS 表单路径落本机位置同口径），空只登记 git 家。
+     */
+    private fun showNewGitProjectForm() {
+        showNewProjectForm(
+            title = "新建项目",
+            message = "填 GitHub / GitLab / Gitee 仓库地址登记为项目位置（Agent 经该站 API 读，不拉代码）。私有仓库用设置里该站的授权进。某台设备上已有这个仓库的检出，会问你要不要链过去；没有就只登记地址。",
+            initial = NewProjectForm.Input(
+                name = "",
+                repoUrl = "",
+                branch = NewProjectForm.DEFAULT_BRANCH,
+                workspacePath = "",
+            ),
+            positiveLabel = "添加项目",
+        ) { input ->
+            val url = input.repoUrl.trim()
+            val parsed = parseGitHostRepoUrl(url)
+            if (parsed == null) {
+                toast(invalidGitRepoUrlMessage(url))
+                return@showNewProjectForm
+            }
+            val normalized = NewProjectForm.normalizeGitProject(
+                input, fallbackName = parsed.repoName, repoValid = true,
+            )
+            if (normalized.error != null) {
+                toast(normalized.error ?: "表单不合法，请检查后重试。")
+                return@showNewProjectForm
+            }
+            createOrAttachGitHostProject(
+                url, normalized.name, normalized.branch, normalized.workspacePath,
+            )
+        }
+    }
+
+    /**
+     * 给项目登记本机工作区位置（A10 表单工作区路径的落点）：
+     * 路径已由表单校验为工作区内相对路径；建夹后存位置。
+     * 失败如实 toast 并返回 false，不伪装已登记。
+     */
+    private fun addLocalWorkspaceHome(projectId: String, relativePath: String): Boolean {
+        if (relativePath.isBlank()) return true
+        val dir = java.io.File(java.io.File(filesDir, "workspace"), relativePath)
+        if (!dir.exists() && !dir.mkdirs()) {
+            toast("工作区路径建夹失败：$relativePath")
+            return false
+        }
+        return try {
+            projectStore.saveLocation(ProjectLocation.createLocal(projectId, relativePath))
+            true
+        } catch (e: Exception) {
+            toast("工作区路径登记失败：${e.message}")
+            false
         }
     }
 
@@ -5107,7 +5281,12 @@ class MainActivity : AppCompatActivity() {
      * 不再新建，直接给它补上仓库地址并指定 git 家；新建时家指定失败，
      * 本次新建的逻辑项目一起撤掉（加项目带家是一次完整动作）。
      */
-    private fun createOrAttachGitHostProject(url: String) {
+    private fun createOrAttachGitHostProject(
+        url: String,
+        name: String,
+        branch: String = NewProjectForm.DEFAULT_BRANCH,
+        workspacePath: String = "",
+    ) {
         val parsed = parseGitHostRepoUrl(url) ?: run {
             toast(invalidGitRepoUrlMessage(url))
             return
@@ -5119,37 +5298,67 @@ class MainActivity : AppCompatActivity() {
         }
         if (existing != null) {
             try {
-                projectStore.saveProject(existing.copy(repoUrl = url))
+                projectStore.saveProject(
+                    existing.copy(repoUrl = url, defaultBranch = branch),
+                )
             } catch (e: Exception) {
                 toast("保存仓库地址失败：${e.message}")
                 return
             }
-            assignGitHostHome(existing.copy(repoUrl = url))
+            assignGitHostHome(existing.copy(repoUrl = url, defaultBranch = branch))
+            if (addLocalWorkspaceHome(existing.projectId, workspacePath)) {
+                // 本机工作区只是附加位置，当前家仍是 git 家。
+                try {
+                    projectStore.locationsForProject(existing.projectId)
+                        .firstOrNull { it.gitHost() != null }
+                        ?.let { projectStore.setActiveHome(existing.projectId, it.locationId) }
+                } catch (_: Exception) {
+                    // 当前家恢复失败不回滚已登记位置，用户可在详情切换家。
+                }
+            }
             if (bindChatToNextCreatedProject) {
                 bindChatToNextCreatedProject = false
                 setChatProject(existing.projectId)
             }
             return
         }
-        val slug = uniqueProjectSlug(parsed.repoName)
-        val displayName = uniqueProjectDisplayName(parsed.repoName, existingProjectNames())
+        val slug = uniqueProjectSlug(name)
+        val displayName = uniqueProjectDisplayName(name, existingProjectNames())
         try {
-            projectStore.saveProject(Project(projectId = slug, name = displayName, repoUrl = url))
+            projectStore.saveProject(
+                Project(
+                    projectId = slug, name = displayName,
+                    repoUrl = url, defaultBranch = branch,
+                ),
+            )
         } catch (e: Exception) {
             toast("添加项目失败：${e.message}")
             return
         }
+        val gitHome = ProjectLocation.createGitHost(slug, parsed.host, parsed.namespacePath)
         try {
-            projectStore.saveLocation(
-                ProjectLocation.createGitHost(slug, parsed.host, parsed.namespacePath),
-            )
+            projectStore.saveLocation(gitHome)
         } catch (e: Exception) {
             projectStore.deleteProject(slug)
             toast("添加项目失败：${e.message}")
             return
         }
+        if (addLocalWorkspaceHome(slug, workspacePath) && workspacePath.isNotBlank()) {
+            // 本机工作区只是附加位置，当前家仍是 git 家。
+            try {
+                projectStore.setActiveHome(slug, gitHome.locationId)
+            } catch (_: Exception) {
+                // 当前家恢复失败不回滚已登记位置，用户可在详情切换家。
+            }
+        }
         toast("项目已添加：$displayName（${parsed.host.displayName} · ${parsed.namespacePath}）")
-        linkExistingCheckout(Project(projectId = slug, name = displayName, repoUrl = url), parsed.repoName)
+        linkExistingCheckout(
+            Project(
+                projectId = slug, name = displayName,
+                repoUrl = url, defaultBranch = branch,
+            ),
+            parsed.repoName,
+        )
         projectController.refresh()
         if (bindChatToNextCreatedProject) {
             bindChatToNextCreatedProject = false
@@ -5332,35 +5541,29 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 填项目名（默认取文件夹名）+ 可选仓库地址，确认后注册项目 + 指定本机家。 */
+    /** 本机新建：统一四字段表单（A10），确认后注册项目 + 指定本机家。 */
     private fun showAddProjectLocalNameDialog(relativePath: String) {
-        val nameInput = EditText(this).apply {
-            hint = "项目名，如：wherevercode-agent"
-            setText(folderBasename(relativePath))
-            setSingleLine(true)
-        }
-        val repoInput = EditText(this).apply {
-            hint = "仓库地址（可选），如 https://github.com/owner/repo 或 https://huggingface.co/spaces/owner/name"
-            setSingleLine(true)
-            inputType = InputType.TYPE_CLASS_TEXT
-        }
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), dp(8))
-            addView(nameInput)
-            addView(repoInput)
-        }
-        AlertDialog.Builder(this)
-            .setTitle("添加项目")
-            .setMessage("家：本机 · $relativePath\n项目只住在本机工作区里，不会复制到别处。")
-            .setView(container)
-            .setPositiveButton("添加项目") { _, _ ->
-                val name = nameInput.text.toString().trim()
-                val repo = repoInput.text.toString().trim().ifEmpty { null }
-                saveLocalProject(name, relativePath, repo)
+        showNewProjectForm(
+            title = "新建项目",
+            message = "家：本机 · $relativePath\n项目只住在本机工作区里，不会复制到别处。",
+            initial = NewProjectForm.Input(
+                name = folderBasename(relativePath),
+                repoUrl = "",
+                branch = NewProjectForm.DEFAULT_BRANCH,
+                workspacePath = relativePath,
+            ),
+            positiveLabel = "添加项目",
+        ) { input ->
+            val normalized = NewProjectForm.normalizeFolderProject(input, local = true)
+            if (normalized.error != null) {
+                toast(normalized.error ?: "表单不合法，请检查后重试。")
+                return@showNewProjectForm
             }
-            .setNegativeButton("取消", null)
-            .show()
+            saveLocalProject(
+                normalized.name, normalized.workspacePath,
+                normalized.repoUrl, normalized.branch,
+            )
+        }
     }
 
     /**
@@ -5369,19 +5572,36 @@ class MainActivity : AppCompatActivity() {
      * 完整动作；想只注册项目请走“注册项目”）。one-home 冲突由 store
      * 拒绝并如实报错。
      */
-    private fun saveLocalProject(name: String, relativePath: String, repoUrl: String?) {
+    private fun saveLocalProject(
+        name: String,
+        relativePath: String,
+        repoUrl: String?,
+        branch: String = NewProjectForm.DEFAULT_BRANCH,
+    ) {
         if (name.isBlank()) {
-            toast("请填写项目名。")
+            toast("请填写项目名称。")
             return
         }
         if (!isValidLocalWorkspacePath(relativePath)) {
-            toast("本机文件夹不合法。")
+            toast("工作区路径不合法：填本机工作区内的相对路径，不要含 .. 或以 / 开头。")
+            return
+        }
+        // 表单里改过工作区路径时，目标文件夹可能还不存在：先建夹，
+        // 家不指向不存在的位置。
+        val dir = java.io.File(java.io.File(filesDir, "workspace"), relativePath)
+        if (!dir.exists() && !dir.mkdirs()) {
+            toast("工作区路径建夹失败：$relativePath")
             return
         }
         val slug = uniqueProjectSlug(name)
         val displayName = uniqueProjectDisplayName(name, existingProjectNames())
         try {
-            projectStore.saveProject(Project(projectId = slug, name = displayName, repoUrl = repoUrl))
+            projectStore.saveProject(
+                Project(
+                    projectId = slug, name = displayName,
+                    repoUrl = repoUrl, defaultBranch = branch,
+                ),
+            )
         } catch (e: Exception) {
             toast("添加项目失败：${e.message}")
             return
