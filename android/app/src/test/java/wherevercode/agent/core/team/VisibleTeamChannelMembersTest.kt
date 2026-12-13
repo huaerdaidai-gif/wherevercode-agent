@@ -17,4 +17,27 @@ class VisibleTeamChannelMembersTest {
             visibleTeamChannelMembers(members).map { it.agentId },
         )
     }
+
+    @Test
+    fun dedupesWebSeatMirrorAliasByStableSeatId() {
+        val members = listOf(
+            TeamChannelMember(
+                agentId = "webseat-claude-web",
+                displayName = "Claude（网页版）",
+                isPlatformAgent = true,
+                stableSeatId = "claude-web",
+            ),
+            TeamChannelMember(
+                agentId = "claude-web",
+                displayName = "Claude（网页版）",
+                isPlatformAgent = true,
+            ),
+            TeamChannelMember(agentId = "codex", displayName = "Codex", isPlatformAgent = true),
+        )
+
+        assertEquals(
+            listOf("webseat-claude-web", "codex"),
+            visibleTeamChannelMembers(members).map { it.agentId },
+        )
+    }
 }
