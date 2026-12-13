@@ -89,9 +89,11 @@ class SettingsHomeControllerTest {
         assertEquals(
             listOf(
                 "账户", "个人资料", "连接管理", "席位池（小号池）", "仓库授权", "隐私与安全",
-                "跨端同步", "用量与预算",
+                "跨端同步", "备份与恢复", "待开发", "用量与预算",
                 "应用", "模型配置", "平台连接与令牌签发", "插件与工具",
-                "工作区", "切换深色模式",
+                "Webhook 唤醒与自动触发", "语音与多模态", "消息与通知",
+                "长期记忆", "待开发", "项目上下文规则", "待开发",
+                "工作区", "Agent 偏好与技能", "待开发", "切换深色模式",
                 "首次使用指南", "自主度", "大脑",
                 "开发者选项", "关于",
             ),
@@ -115,5 +117,30 @@ class SettingsHomeControllerTest {
         assertEquals(DrawerController.ID_MCP_PLUGINS, rec.screen)
         clickRow(c.root, "切换深色模式")
         assertEquals(1, rec.themeCount)
+    }
+
+    @Test
+    fun `A14 rows route to real screens or honest todos without chevron`() {
+        val rec = Recorder()
+        val c = controller(rec)
+        // 有真实落点：Webhook 控制台页 / 语音听写 / 消息中心。
+        clickRow(c.root, "Webhook 唤醒与自动触发")
+        assertEquals("settings_webhook", rec.screen)
+        clickRow(c.root, "语音与多模态")
+        assertEquals("settings_voice", rec.screen)
+        clickRow(c.root, "消息与通知")
+        assertEquals("notifications", rec.screen)
+        // 未实现：点开只给待开发提示，不路由到假页面。
+        for (title in listOf("备份与恢复", "长期记忆", "项目上下文规则", "Agent 偏好与技能")) {
+            rec.todo = null
+            rec.screen = null
+            clickRow(c.root, title)
+            assertEquals(title, rec.todo)
+            assertEquals(null, rec.screen)
+        }
+        // 四行待开发徽标，且这四行不带可进入箭头（其余行箭头照旧）。
+        val texts = allTexts(c.root)
+        assertEquals(4, texts.count { it == "待开发" })
+        assertEquals(20, texts.count { it == "›" })
     }
 }
