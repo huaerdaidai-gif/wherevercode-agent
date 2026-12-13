@@ -81,6 +81,41 @@ class ModelListRowsTest {
     }
 
     @Test
+    fun `D03 ten seeds are all grouped and counted, claude api in model api group`() {
+        // D03：十个内置种子旧口径可见 9（muse-seat 不入组）。
+        // 现口径：模型 API 4（含 Claude API / claude-sonnet-4-5）、
+        // 订阅授权 5、平台席位 1（Muse 席位），合计 10。
+        val seeds = listOf(
+            config("siwc-chatgpt", BrainKind.SUBSCRIPTION, label = "ChatGPT (Sign in with ChatGPT)"),
+            config("cloudflare-workers-ai", BrainKind.MODEL_API, label = "Cloudflare Workers AI"),
+            config("deepseek", BrainKind.MODEL_API, label = "DeepSeek API"),
+            config("muse-seat", BrainKind.PLATFORM_AGENT, label = "Muse 席位"),
+            config("grok", BrainKind.MODEL_API, label = "Grok"),
+            config(
+                "claude", BrainKind.MODEL_API, label = "Claude API",
+                model = "claude-sonnet-4-5", authRef = "claude:api-key",
+            ),
+            config("qwen", BrainKind.SUBSCRIPTION, label = "千问"),
+            config("kimi", BrainKind.SUBSCRIPTION, label = "Kimi"),
+            config("grok-membership", BrainKind.SUBSCRIPTION, label = "Grok 会员"),
+            config("gemini", BrainKind.SUBSCRIPTION, label = "Gemini（仅登录）"),
+        )
+        val result = rows(seeds)
+        assertEquals(10, result.size)
+        val byGroup = result.groupBy { it.groupTitle }
+        assertEquals(4, byGroup.getValue("模型 API").size)
+        assertEquals(5, byGroup.getValue("订阅授权").size)
+        assertEquals(listOf("muse-seat"), byGroup.getValue("平台席位").map { it.brainId })
+        val claude = result.single { it.brainId == "claude" }
+        assertEquals("模型 API", claude.groupTitle)
+        assertEquals("Claude API", claude.title)
+        assertEquals("claude-sonnet-4-5", claude.detailText)
+        val muse = result.single { it.brainId == "muse-seat" }
+        assertEquals("Muse 席位", muse.title)
+        assertEquals("席位未配置", muse.statusText)
+    }
+
+    @Test
     fun `cli row hidden until a binary is configured`() {
         val withoutBinary = rows(
             listOf(config("cli-membership", BrainKind.SUBSCRIPTION, label = "CLI 会员额度", cliBinary = null)),
