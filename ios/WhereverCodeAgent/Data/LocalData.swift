@@ -2446,7 +2446,6 @@ public struct ChatComposerBar: View {
                         Button { onSelectRoute("mcp") } label: { Label("插件", systemImage: "puzzlepiece.extension") }
                     }
                 } label: {
-                } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 17, weight: .medium))
                         .frame(width: 32, height: 32)
