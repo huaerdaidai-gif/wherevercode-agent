@@ -200,6 +200,31 @@ final class ModelDecoupleTests: XCTestCase {
         XCTAssertEqual(model.subscriptions.first?.modelId, "sub-1")
     }
 
+    func testD03TenSeedsAreAllGroupedAndCounted() throws {
+        // D03: ten built-in seeds used to show 9 (muse-seat fell
+        // outside every group). Now: 模型 API 4 (incl. Claude API /
+        // claude-sonnet-4-5), 订阅授权 5, 平台席位 1 (Muse 席位).
+        let data = try LocalData.inMemory()
+        let store = KeyValueModelConfigStore(kv: data.kv)
+        let model = ModelSettingsModel(configStore: store, keyStore: BrainKeyStore())
+        for seed in BrainBootstrap.seededConfigs {
+            store.saveConfig(ModelConfig.fromBrainConfig(seed))
+        }
+        model.reload()
+
+        XCTAssertEqual(BrainBootstrap.seededConfigs.count, 10)
+        XCTAssertEqual(model.configs.count, 10)
+        XCTAssertEqual(model.groupedModelCount, 10)
+        XCTAssertEqual(model.modelApis.count, 4)
+        XCTAssertEqual(model.subscriptions.count, 5)
+        XCTAssertEqual(model.cliBrains.count, 0)
+        XCTAssertEqual(model.platformSeats.map(\.modelId), ["muse-seat"])
+        XCTAssertEqual(model.platformSeats.first?.label, "Muse 席位")
+        let claude = try XCTUnwrap(model.modelApis.first { $0.modelId == "claude" })
+        XCTAssertEqual(claude.label, "Claude API")
+        XCTAssertEqual(claude.model, "claude-sonnet-4-5")
+    }
+
     // MARK: - 4. CompositeBrainConfigStore 运行时合并视图测试
 
     func testCompositeBrainConfigStore() throws {
