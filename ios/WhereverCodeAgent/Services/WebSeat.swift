@@ -81,7 +81,7 @@ public enum WebSeatDriverKind {
     public static func forProvider(
         _ providerId: String, fallbackDriverId: String = generic
     ) -> String {
-        switch effectiveProviderId.lowercased() {
+        switch providerId.lowercased() {
         case "gpt": return gpt
         case "gemini": return gemini
         case "claude": return claude
