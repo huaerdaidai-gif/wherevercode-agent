@@ -1,6 +1,6 @@
 # 自托管首启向导与 Termux 适配规格（社区用户口径）
 
-- 目标路径：`server/v5/docs/selfhost-onboarding-wizard-20261208.md`
+- 目标路径：`server/docs/selfhost-onboarding-wizard-20261208.md`
 - 适用范围：WhereverCode V5 平台自托管首次启动、终端向导、网络入口判断、Termux 常驻适配，以及手机 App 的衔接清单。
 - 文档性质：设计规格。本文区分“当前包已存在的事实”和“向导/适配需要新增的设计”；不把尚未实现的检测、隧道或 App 界面写成既有能力。
 - 边界：本规格不合并 main、不部署、不发版、不签发令牌、不配置生产授权；令牌只由管理员通过既有 `admin.py` 在受控终端签发。
@@ -11,14 +11,14 @@
 
 | 领域 | 当前文件 / 符号 | 既有事实 |
 | --- | --- | --- |
-| 安装 | `server/v5/scripts/install.sh` | 接收安装目录参数；复制 `src`、`config/env.example`、`scripts`、`deploy`；创建数据目录与 `awm` 子目录；检查 Python 3；按环境配置数据库路径；限制配置与数据权限；无 TLS 时输出安全警告。 |
-| 升级 | `server/v5/scripts/upgrade.sh` | 保留既有 `config/env` 与数据目录；升级前要求停止服务；升级后由人工复核健康检查。 |
-| 备份 | `server/v5/scripts/backup.sh` | 使用 `V5_DATA_DIR`、`V5_INSTALL_DIR`、`V5_CONFIG_FILE`；备份 `v5.db`、`awm/arbiter.db`、`awm/evidence.db`、`awm/relay.db` 与配置；备份目录权限 700、文件 600。 |
-| 恢复 | `server/v5/scripts/restore.sh` | 从备份目录恢复数据库；先做 SQLite `quick_check`；目标文件先快照，失败时回滚；恢复后要求服务停止直到健康检查通过。 |
-| 环境变量 | `server/v5/config/env.example` | 已列：`V5_BIND_HOST`、`V5_PORT`、`V5_DB_PATH`、`V5_TLS_CERT`、`V5_TLS_KEY`、`V5_PUBLIC_HOST`、`OAUTH_ISSUER`、`MCP_RESOURCE`、`V5_LEASE_SECONDS`。 |
-| 服务启动参数 | `server/v5/src/platform.py` | CLI：`--host`、`--port`、`--db`、`--cert`、`--key`、`--no-tls`、`--lease-seconds`；环境变量优先级高于内置默认值；健康端点为 `/api/open/v1/mcp/health`。 |
-| 管理员令牌 | `server/v5/src/admin.py` | `issue-token --agent <id> --name <display> [--scope agent|owner] [--role dev|review|pack]`；明文令牌只在终端打印一次，服务端只保存哈希。 |
-| 部署样例 | `server/v5/deploy/systemd/wherevercode-server.service.example`、`server/v5/deploy/launchd/com.wherevercode.server.plist.example` | 现有常驻样例只覆盖 Linux systemd 用户服务与 macOS LaunchAgent；没有 Termux 常驻样例。 |
+| 安装 | `server/scripts/install.sh` | 接收安装目录参数；复制顶层 `platform.py`、`admin.py` 等服务端文件、`config/env.example`、`scripts`、`deploy`；创建数据目录与 `awm` 子目录；检查 Python 3；按环境配置数据库路径；限制配置与数据权限；无 TLS 时输出安全警告。 |
+| 升级 | `server/scripts/upgrade.sh` | 保留既有 `config/env` 与数据目录；升级前要求停止服务；升级后由人工复核健康检查。 |
+| 备份 | `server/scripts/backup.sh` | 使用 `V5_DATA_DIR`、`V5_INSTALL_DIR`、`V5_CONFIG_FILE`；备份 `v5.db`、`awm/arbiter.db`、`awm/evidence.db`、`awm/relay.db` 与配置；备份目录权限 700、文件 600。 |
+| 恢复 | `server/scripts/restore.sh` | 从备份目录恢复数据库；先做 SQLite `quick_check`；目标文件先快照，失败时回滚；恢复后要求服务停止直到健康检查通过。 |
+| 环境变量 | `server/config/env.example` | 已列：`V5_BIND_HOST`、`V5_PORT`、`V5_DB_PATH`、`V5_TLS_CERT`、`V5_TLS_KEY`、`V5_PUBLIC_HOST`、`OAUTH_ISSUER`、`MCP_RESOURCE`、`V5_LEASE_SECONDS`。 |
+| 服务启动参数 | `server/platform.py` | CLI：`--host`、`--port`、`--db`、`--cert`、`--key`、`--no-tls`、`--lease-seconds`；环境变量优先级高于内置默认值；健康端点为 `/api/open/v1/mcp/health`。 |
+| 管理员令牌 | `server/admin.py` | `issue-token --agent <id> --name <display> [--scope agent|owner] [--role dev|review|pack]`；明文令牌只在终端打印一次，服务端只保存哈希。 |
+| 部署样例 | `server/deploy/systemd/wherevercode-server.service.example`、`server/deploy/launchd/com.wherevercode.server.plist.example` | 现有常驻样例只覆盖 Linux systemd 用户服务与 macOS LaunchAgent；没有 Termux 常驻样例。 |
 
 ### 0.2 当前包尚未提供的能力
 
