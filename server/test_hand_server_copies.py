@@ -82,6 +82,28 @@ SHARED_NAMES = [
 ]
 
 
+_MISSING = object()
+
+
+def _literal(node):
+    """Evaluate a literal or simple integer arithmetic (e.g. 4 * 1024 * 1024)."""
+    try:
+        return ast.literal_eval(node)
+    except (ValueError, SyntaxError):
+        pass
+    if isinstance(node, ast.BinOp) and isinstance(
+        node.op, (ast.Mult, ast.Add, ast.Sub)
+    ):
+        left, right = _literal(node.left), _literal(node.right)
+        if isinstance(left, int) and isinstance(right, int):
+            if isinstance(node.op, ast.Mult):
+                return left * right
+            if isinstance(node.op, ast.Add):
+                return left + right
+            return left - right
+    return _MISSING
+
+
 def top_level(path):
     with open(path, encoding="utf-8") as fh:
         tree = ast.parse(fh.read(), filename=path)
@@ -94,10 +116,9 @@ def top_level(path):
             for target in node.targets:
                 if isinstance(target, ast.Name):
                     names.add(target.id)
-                    try:
-                        constants[target.id] = ast.literal_eval(node.value)
-                    except (ValueError, SyntaxError):
-                        pass
+                    value = _literal(node.value)
+                    if value is not _MISSING:
+                        constants[target.id] = value
     return names, constants
 
 
