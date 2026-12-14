@@ -81,6 +81,21 @@ class WebSeatGateTest {
     }
 
     @Test
+    fun directDmPolicyBoundsRetriesAndHealthyIsLogin() {
+        assertTrue(DirectDmPolicy.shouldRetryAsk(5.0, submitted = false))
+        assertFalse(DirectDmPolicy.shouldRetryAsk(60.0, submitted = false))
+        assertFalse(DirectDmPolicy.shouldRetryAsk(5.0, submitted = true))
+        assertTrue(DirectDmPolicy.heartbeatHealthy(loggedIn = true))
+        assertFalse(DirectDmPolicy.heartbeatHealthy(loggedIn = false))
+        assertTrue(WebSeatHostPolicy.isSameSite(
+            "https://chat.openai.com/", "https://chatgpt.com/c/abc"))
+        assertFalse(WebSeatHostPolicy.isSameSite(
+            "https://chat.openai.com/", "https://gemini.google.com/app"))
+        assertFalse(WebSeatHostPolicy.isSameSite(
+            "https://chatgpt.com/", "about:blank"))
+    }
+
+    @Test
     fun ownerMentionTriggers() {
         assertTrue(gate("app", "@Claude（网页版）在吗"))
     }
