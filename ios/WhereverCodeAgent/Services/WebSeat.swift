@@ -1707,7 +1707,7 @@ public final class WebSeatSession {
             let ok: Bool
             if resolved.usesGenericDriver {
                 ok = (target == "new")
-                    ? (URL(string: st.href)?.host == resolved.homeURL.host && st.composer)
+                    ? (WebSeatHostPolicy.isSameSite(homeURL: resolved.homeURL, href: st.href) && st.composer)
                     : st.href.hasPrefix(target)
             } else {
                 ok = (target == "new")
