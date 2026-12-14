@@ -1687,8 +1687,8 @@ public final class WebSeatSession {
     private func verifyPage(target: String, navStamp: String) async -> Bool {
         var streak = 0
         var zeroSizePolls = 0
-        for attempt in 0..<15 {
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
+        for attempt in 0..<30 {
+            if attempt > 0 { try? await Task.sleep(nanoseconds: 400_000_000) }
             guard let st = await probe(), st.composer else { streak = 0; continue }
             if st.innerWidth == 0 || st.innerHeight == 0 {
                 zeroSizePolls += 1
