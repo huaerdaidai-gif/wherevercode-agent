@@ -403,6 +403,53 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(fast, true)
     }
 
+    /// R2 rework: health-failure and ask-failure first notices
+    /// share postDirectDmFailureNotice; a hung post is cut at
+    /// the budget, pending is retained, retry re-posts only.
+    func testFirstFailureNoticePostHangKeepsPendingAndNeverReasks() async {
+        final class Box { var keys: [String] = [] }
+        struct Jitter: Error {}
+        for path in ["health", "ask"] {
+            let pending = DirectDmPending()
+            let box = Box()
+            let asks = path == "ask" ? 1 : 0
+            pending.putFailure("m1", "发送失败：\(path)")
+            let started = Date()
+            let hung = await postDirectDmFailureNotice(
+                pending: pending, messageId: "m1",
+                chunks: ["a", "b"], budgetMs: 50
+            ) { index, _ in
+                box.keys.append("fail-\(index)")
+                if index == 1 {
+                    try await Task.sleep(nanoseconds: 5_000_000_000)
+                }
+            }
+            XCTAssertFalse(hung)
+            XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+            XCTAssertEqual(pending.failure("m1"), "发送失败：\(path)")
+            // Exception mid-chunks likewise retains pending.
+            let failed = await postDirectDmFailureNotice(
+                pending: pending, messageId: "m1",
+                chunks: ["a", "b"], budgetMs: 5_000
+            ) { index, _ in
+                box.keys.append("fail-\(index)")
+                if index == 1 { throw Jitter() }
+            }
+            XCTAssertFalse(failed)
+            XCTAssertEqual(pending.failure("m1"), "发送失败：\(path)")
+            // Next cycle: same effectKeys, no re-ask.
+            let posted = await postDirectDmFailureNotice(
+                pending: pending, messageId: "m1",
+                chunks: ["a", "b"], budgetMs: 5_000
+            ) { index, _ in box.keys.append("fail-\(index)") }
+            XCTAssertTrue(posted)
+            XCTAssertNil(pending.failure("m1"))
+            XCTAssertEqual(asks, path == "ask" ? 1 : 0)
+            XCTAssertEqual(box.keys, ["fail-0", "fail-1", "fail-0",
+                "fail-1", "fail-0", "fail-1"])
+        }
+    }
+
     func testHostPolicyTreatsGptRedirectHostsAsSameSite() {
         let home = URL(string: "https://chat.openai.com/")!
         XCTAssertTrue(WebSeatHostPolicy.isSameSite(
