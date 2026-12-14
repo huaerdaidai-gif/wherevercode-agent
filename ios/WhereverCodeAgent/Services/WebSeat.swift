@@ -1583,7 +1583,7 @@ public enum SiteSeatScripts {
         if providerId == "deepseek" {
             return Spec(
                 composer: ["#chat-input", "textarea[placeholder*=\"DeepSeek\" i]", "textarea[placeholder*=\"发送消息\"]", "textarea[placeholder*=\"给 DeepSeek\"]"],
-                send: ["div[role=\"button\"][aria-label*=\"发送\"]", ".ds-icon-button[role=\"button\"]", "button[aria-label*=\"发送\"]", "button[aria-label*=\"Send\" i]"],
+                send: ["div[role=\"button\"][aria-label*=\"发送\"]", "div[role=\"button\"][aria-label*=\"Send\" i]", "button[aria-label*=\"发送\"]", "button[aria-label*=\"Send\" i]"],
                 stop: ["[role=\"button\"][aria-label*=\"停止\"]", "button[aria-label*=\"停止\"]"],
                 replies: ".ds-markdown.ds-markdown--block, .ds-markdown",
                 gemini: false)
