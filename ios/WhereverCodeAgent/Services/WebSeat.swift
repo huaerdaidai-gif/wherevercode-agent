@@ -508,7 +508,7 @@ public struct WebSeatRecord: Codable, Equatable, Identifiable, Sendable {
     public var effectiveDriverId: String {
         WebSeatDriverKind.forProvider(providerId, fallbackDriverId: driverId)
     }
-    public var isGenericDriver: Bool { effectiveDriverId != WebSeatDriverKind.claude }
+    public var isGenericDriver: Bool { effectiveDriverId == WebSeatDriverKind.generic }
 
     /// All three live-verification gates passed — only then may a
     /// generic-driver seat answer channel messages on its own.
