@@ -357,17 +357,97 @@ object SoftRetryPolicy {
         if (roundsSoFar < MAX_ROUNDS) Decision.RETRY else Decision.TERMINAL_NOTICE
 }
 
-/** Direct single-chat budget (mirror of iOS DirectDmPolicy):
- * inline bounded retries so reply/notice lands inside 180 s. */
+/** Direct single-chat budget (mirror of iOS DirectDmPolicy).
+ * Whole-round hard budget inside the bridge's 180 s window:
+ * health <=10 s + ask <=135 s + reply/notice post <=15 s +
+ * 5 s margin = 165 s (bridge post/pickup uses the rest).
+ * Phase caps inside ask (NAV/READY/TYPE/SEND/CONFIRM/EXTRACT)
+ * are enforced by the ask deadline, not by loop counts alone:
+ * e.g. Claude EXTRACT 80x3 s and verifyPage 30 probes must
+ * stop at the deadline instead of running past the window. */
 object DirectDmPolicy {
     const val SOFT_RECHECKS = 2
     const val SOFT_RECHECK_MS = 800L
     const val MAX_ASK_ATTEMPTS = 2
     const val RETRY_BUDGET_SECONDS = 25.0
     const val POLL_INTERVAL_MS = 2_000L
+    const val WINDOW_SECONDS = 180L
+    const val HEALTH_BUDGET_MS = 10_000L
+    const val ASK_BUDGET_MS = 135_000L
+    const val POST_BUDGET_MS = 15_000L
+    const val MARGIN_MS = 5_000L
+    const val ROUND_BUDGET_MS =
+        HEALTH_BUDGET_MS + ASK_BUDGET_MS + POST_BUDGET_MS + MARGIN_MS
+    /** Remaining ms until [deadlineMs] (epoch), floored at 0. */
+    fun remainingMs(deadlineMs: Long, nowMs: Long): Long =
+        (deadlineMs - nowMs).coerceAtLeast(0L)
     fun shouldRetryAsk(elapsedSeconds: Double, submitted: Boolean): Boolean =
         !submitted && elapsedSeconds < RETRY_BUDGET_SECONDS
+    fun isSubmittedPhase(phase: String): Boolean =
+        phase == "CONFIRM" || phase == "EXTRACT"
+    /** Heartbeat health = logged-in page state only. It does NOT
+     * mean accepting (duty/verification gate that separately)
+     * and does NOT prove send capability (only SEND/CONFIRM do). */
     fun heartbeatHealthy(loggedIn: Boolean): Boolean = loggedIn
+}
+
+/** Pure health classification (R4): ok requires same site,
+ * a *visible* composer and a real viewport, and no login /
+ * region bounce. Blank pages, invisible composers and missing
+ * send controls are never ok. A disabled send button while
+ * the composer is empty is normal on GPT/Gemini, so send
+ * capability is judged by presence here and proven only by
+ * the SEND/CONFIRM phases. */
+object WebSeatHealthPolicy {
+    enum class Health { OK, SOFT, HARD_LOGIN, HARD_BLOCKED }
+    fun classify(
+        href: String,
+        sameSite: Boolean,
+        composer: Boolean,
+        visibleComposer: Boolean,
+        sendPresent: Boolean?,
+        innerWidth: Int,
+        innerHeight: Int,
+    ): Health {
+        val h = href.lowercase()
+        if (h.contains("/login") || h.contains("/signin") ||
+            h.contains("/auth")) return Health.HARD_LOGIN
+        if (h.contains("app-unavailable-in-region")) {
+            return Health.HARD_BLOCKED
+        }
+        if (h.isBlank() || h == "about:blank" || !sameSite) {
+            return Health.SOFT
+        }
+        if (!composer || !visibleComposer) return Health.SOFT
+        if (sendPresent == false) return Health.SOFT
+        if (innerWidth <= 0 || innerHeight <= 0) {
+            return Health.HARD_BLOCKED
+        }
+        return Health.OK
+    }
+}
+
+/** Pending direct-DM outcomes keyed by message id. A generated
+ * reply AND a failure notice are both stored before posting,
+ * so a chunk post failing midway retries only the post (same
+ * effectKeys, server dedupes) and never re-asks the page —
+ * critical after CONFIRM/EXTRACT where the question may
+ * already be submitted. */
+class DirectDmPending {
+    private val replies = mutableMapOf<String, String>()
+    private val failures = mutableMapOf<String, String>()
+    fun reply(messageId: String): String? = replies[messageId]
+    fun failure(messageId: String): String? = failures[messageId]
+    fun putReply(messageId: String, text: String) {
+        replies[messageId] = text
+    }
+    fun putFailure(messageId: String, text: String) {
+        failures[messageId] = text
+    }
+    fun clear(messageId: String) {
+        replies.remove(messageId)
+        failures.remove(messageId)
+    }
 }
 
 /** Same-site host check: chat.openai.com redirects to
