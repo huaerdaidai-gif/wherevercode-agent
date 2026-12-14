@@ -966,8 +966,9 @@ public final class WebSeatEngine: ObservableObject {
                 if health == .ok { loggedInSeats.insert(seat.seatId) }
                 if health == .hardLogin { loggedInSeats.remove(seat.seatId) }
                 if health != .ok {
-                    statuses[seat.seatId] = health == .hardLogin
+                    let newStatus: WebSeatStatus = health == .hardLogin
                         ? .needsLogin : .resting
+                    statuses[seat.seatId] = newStatus
                     return health == .hardLogin
                         ? "发送失败：网页席位未登录，请在席位页登录后重试。"
                         : "发送失败：网页席位暂时不可用，请稍后重试。"
