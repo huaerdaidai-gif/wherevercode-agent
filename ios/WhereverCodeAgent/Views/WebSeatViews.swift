@@ -277,6 +277,15 @@ private struct WebSeatManagerContent: View {
                                     }
                                 }
                             }
+                        } else {
+                            HStack {
+                                Text("当值：未拉到在岗设备")
+                                    .font(.caption2).foregroundStyle(.secondary)
+                                Spacer()
+                                Button("设本机当值") {
+                                    Task { errorText = await engine.setDuty(seat, instanceId: seat.seatId) }
+                                }.font(.caption2)
+                            }
                         }
                     }
                     .task { await engine.refreshInstances(seat) }
