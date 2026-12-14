@@ -436,7 +436,7 @@ class WebSeatSelfServiceTest {
         // DeepSeek 发送钮回归：不得用无语义的通用图标按钮兜底，须明确发送标识。
         val deepseekScripts = WebSeatScriptLibrary.builtinSet("deepseek-web")
         assertFalse(deepseekScripts.probe.contains("ds-icon-button"))
-        assertTrue(deepseekScripts.probe.contains("aria-label*=\\"发送\\""))
+        assertTrue(deepseekScripts.probe.contains("aria-label*=\"发送\""))
 
         // Claude 同形态：专用驱动不被误判为通用。
         val oldClaudeEntry = WebSeatCustomSite(

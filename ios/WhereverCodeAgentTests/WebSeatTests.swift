@@ -718,7 +718,7 @@ final class WebSeatTests: XCTestCase {
         // DeepSeek 发送钮回归：不得用无语义的通用图标按钮兜底，须明确发送标识。
         let deepseekScripts = store.scriptSet(driverId: "deepseek-web")
         XCTAssertFalse(deepseekScripts.probe.contains("ds-icon-button"))
-        XCTAssertTrue(deepseekScripts.probe.contains("aria-label*=\\"发送\\""))
+        XCTAssertTrue(deepseekScripts.probe.contains("aria-label*=\"发送\""))
 
         // Claude 同形态：专用驱动不被误判为通用。
         try store.saveCustomSite(WebSeatCustomSite(
