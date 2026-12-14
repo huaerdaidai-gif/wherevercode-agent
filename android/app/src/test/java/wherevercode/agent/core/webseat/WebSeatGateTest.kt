@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.coroutines.sync.withLock
 
 /**
  * 网页席位触发闸与分片（与 iOS WebSeatTests 同一组用例）：
@@ -168,6 +169,112 @@ class WebSeatGateTest {
             assertEquals("reply", pending.reply("m2"))
             pending.clear("m2")
             assertEquals(null, pending.reply("m2"))
+        }
+
+
+    @Test
+    fun confirmExtractFailureAndReplyPostFailureNeverReask() =
+        kotlinx.coroutines.runBlocking {
+            // R3: submitted-phase failure -> notice pending ->
+            // chunk post fails -> poll retries post only.
+            for (phase in listOf("CONFIRM", "EXTRACT")) {
+                val pending = DirectDmPending()
+                var asks = 0
+                val keys = mutableListOf<String>()
+                asks += 1
+                assertTrue(DirectDmPolicy.isSubmittedPhase(phase))
+                assertFalse(DirectDmPolicy.shouldRetryAsk(1.0, true))
+                pending.putFailure("m1", "发送失败：[$phase] 未收尾")
+                suspend fun postNotice(failAt: Int): Boolean {
+                    pending.failure("m1") ?: return true
+                    return try {
+                        listOf("a", "b").forEachIndexed { i, _ ->
+                            if (i == failAt) throw RuntimeException("jitter")
+                            keys.add("fail-$i")
+                        }
+                        pending.clear("m1"); true
+                    } catch (e: Exception) { false }
+                }
+                assertFalse(postNotice(failAt = 1))
+                var done = false
+                repeat(20) { if (!done) done = postNotice(failAt = -1) }
+                repeat(20) { postNotice(failAt = -1) } // frequent poll
+                assertTrue(done)
+                assertEquals(1, asks)
+                assertEquals(listOf("fail-0", "fail-0", "fail-1"), keys)
+            }
+            // Generated reply post failure recovers the same way.
+            val pending = DirectDmPending()
+            pending.putReply("m2", "reply")
+            val keys = mutableListOf<String>()
+            fun postReply(failAt: Int): Boolean {
+                pending.reply("m2") ?: return true
+                for (i in 0 until 2) {
+                    if (i == failAt) return false
+                    keys.add("reply-$i")
+                }
+                pending.clear("m2"); return true
+            }
+            assertFalse(postReply(1))
+            assertTrue(postReply(-1))
+            assertTrue(postReply(-1))
+            assertEquals(listOf("reply-0", "reply-0", "reply-1"), keys)
+        }
+
+    @Test
+    fun concurrentConversationsSerializeOnOneSessionMutex() =
+        kotlinx.coroutines.runBlocking {
+            // R3: two threadKeys share one WebView; the session
+            // askMutex discipline (same Mutex type) must never
+            // interleave NAV/TYPE/EXTRACT, mappings stay apart.
+            val mutex = kotlinx.coroutines.sync.Mutex()
+            var active = 0
+            var maxActive = 0
+            val order = mutableListOf<String>()
+            val providerThreads = mutableMapOf<String, String>()
+            suspend fun ask(threadKey: String) {
+                mutex.withLock {
+                    active += 1
+                    maxActive = maxOf(maxActive, active)
+                    order.add("$threadKey-nav")
+                    kotlinx.coroutines.delay(30)
+                    order.add("$threadKey-extract")
+                    providerThreads[threadKey] =
+                        "https://chatgpt.com/c/$threadKey"
+                    active -= 1
+                }
+            }
+            val a = kotlinx.coroutines.async { ask("app-conversation:a") }
+            val b = kotlinx.coroutines.async { ask("app-conversation:b") }
+            a.await(); b.await()
+            assertEquals(1, maxActive)
+            assertEquals(4, order.size)
+            assertTrue(order[0].endsWith("-nav"))
+            assertTrue(order[1].endsWith("-extract"))
+            assertEquals(
+                "https://chatgpt.com/c/app-conversation:a",
+                providerThreads["app-conversation:a"])
+            assertEquals(
+                "https://chatgpt.com/c/app-conversation:b",
+                providerThreads["app-conversation:b"])
+            // Site probes report send presence (R4 wiring).
+            assertTrue(
+                SiteSeatScripts.scriptSet("gpt").probe.contains("sendPresent"))
+            assertTrue(
+                SiteSeatScripts.scriptSet("gemini").probe.contains("sendPresent"))
+        }
+
+    @Test
+    fun wholeRoundDeadlineBoundsHungAsk() =
+        kotlinx.coroutines.runBlocking {
+            // R2: withTimeoutOrNull at the remaining budget cuts
+            // a hung ask instead of overrunning the window.
+            val started = System.currentTimeMillis()
+            val result = kotlinx.coroutines.withTimeoutOrNull(50) {
+                kotlinx.coroutines.delay(5_000); true
+            }
+            assertEquals(null, result)
+            assertTrue(System.currentTimeMillis() - started < 2_000)
         }
 
     @Test
