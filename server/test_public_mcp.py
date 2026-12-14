@@ -362,10 +362,10 @@ class PublicMCPTests(unittest.TestCase):
             "client_id": client_id, "redirect_uri": REDIRECT,
             "response_type": "code", "code_challenge": challenge,
             "code_challenge_method": "S256", "state": "s",
-            "resource": MCP_RESOURCE, "scope": "v5"})
+            "resource": MCP_RESOURCE, "scope": "wherevercode"})
         status, _, body = self.request("GET", "/oauth/authorize?" + query)
         self.assertEqual(status, 200, body)
-        self.assertIn("V5 agent token", body)
+        self.assertIn("WhereverCode agent token", body)
 
     def test_metadata_advertises_cimd_and_public_scopes(self):
         status, _, body = self.request(

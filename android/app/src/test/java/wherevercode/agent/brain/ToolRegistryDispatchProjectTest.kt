@@ -19,7 +19,7 @@ import wherevercode.agent.core.security.InMemoryAuditLog
 import wherevercode.agent.core.workspace.FileWorkspaceAdapter
 
 /**
- * V5 跨设备开发（2026-11-12，A1/D5 新口径）：dispatch_task 建任务
+ * WhereverCode 跨设备开发（2026-11-12，A1/D5 新口径）：dispatch_task 建任务
  * 行时的 projectId 优先级。
  *
  * - 工具参数 project_id 有值时以参数为准（与当前聊天绑定冲突时

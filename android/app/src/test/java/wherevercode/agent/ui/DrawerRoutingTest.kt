@@ -5,7 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Test
 
 /**
- * V5 Phase B C2（批 2，第 3 步，T5）：抽屉路由表测试（纯 JVM JUnit 4）。
+ * WhereverCode Phase B C2（批 2，第 3 步，T5）：抽屉路由表测试（纯 JVM JUnit 4）。
  * 入口 id → 屏幕的映射逐项断言；未知 id 路由到首页，不崩溃。
  * 只断言路由函数返回的屏幕 key，不启动 Activity、不碰 UI。
  */
@@ -33,7 +33,7 @@ class DrawerRoutingTest {
 
     @Test
     fun `console entry routes to the console workbench`() {
-        // V5 控制台（2026-11-11）：抽屉“扩展与资源”分组的 nav_console
+        // WhereverCode 控制台（2026-11-11）：抽屉“扩展与资源”分组的 nav_console
         // 指向 DrawerController.ID_CONSOLE，不在 10 项默认一级入口里。
         assertEquals(EntryScreen.CONSOLE, DrawerRouter.screenFor(DrawerController.ID_CONSOLE))
         assertEquals(EntryScreen.CONSOLE, DrawerRouter.screenFor("nav_control"))
@@ -43,7 +43,7 @@ class DrawerRoutingTest {
 
     @Test
     fun `models entry routes to the models page under control`() {
-        // V5 三件套（2026-11-19）：模型是控制菜单下与设备、Agent 并列的一页，
+        // WhereverCode 三件套（2026-11-19）：模型是控制菜单下与设备、Agent 并列的一页，
         // 不在 10 项默认一级入口里。
         assertEquals(EntryScreen.MODELS, DrawerRouter.screenFor(DrawerController.ID_MODELS))
         assertEquals(EntryScreen.MODELS, DrawerRouter.screenFor("nav_models"))

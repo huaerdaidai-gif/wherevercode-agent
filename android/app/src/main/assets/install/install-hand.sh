@@ -1,7 +1,7 @@
 #!/bin/sh
-# WhereverCode V5 Hand 一键安装脚本（Mac / Linux）。
+# WhereverCode Hand 一键安装脚本（Mac / Linux）。
 #
-# V5 原生：只装 V5 Hand（hand_server.py，单文件 Python 服务），
+# WhereverCode 原生：只装 WhereverCode Hand（hand_server.py，单文件 Python 服务），
 # 不装旧 Execution Host、不连旧服务器。
 # 支持两种安装模式：
 #   (1) 离线/内嵌包模式：hand_server.py 与本脚本在同一目录或由 --bundle-dir 指定；
@@ -14,7 +14,7 @@
 #   健康检查（端口接通 + 指纹可读）、保留一版回滚、幂等更新。
 #
 # 用法：
- #   sh v5-install-hand.sh [--version <版本>] [--state-dir DIR]
+ #   sh install-hand.sh [--version <版本>] [--state-dir DIR]
 #       [--port 18743] [--device-id ID] [--display-name NAME]
 #       [--bundle-dir DIR] [--base-url URL] [--checksum SHA256]
 #
@@ -63,20 +63,20 @@ PYTHON_BIN=$(command -v python3)
 
 # --- 状态目录初始化 ---
 case "$(uname -s)" in
-  Darwin) DEFAULT_DIR="$HOME/Library/Application Support/WhereverCode/V5Hand";;
-  *) DEFAULT_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/wherevercode/v5-hand";;
+  Darwin) DEFAULT_DIR="$HOME/Library/Application Support/WhereverCode/HandInstall";;
+  *) DEFAULT_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/wherevercode/wherevercode-hand";;
 esac
 HOST_DIR=${STATE_DIR_OVERRIDE:-$DEFAULT_DIR}
 [ ! -L "$HOST_DIR" ] || { echo "设备状态目录不能是符号链接。" >&2; exit 2; }
 mkdir -p "$HOST_DIR"; chmod 700 "$HOST_DIR"
 HOST_DIR=$(CDPATH= cd "$HOST_DIR" && pwd -P)
-MARKER="$HOST_DIR/.wherevercode-v5-hand-state"
+MARKER="$HOST_DIR/.wherevercode-hand-state"
 if [ -f "$MARKER" ]; then
-  [ "$(cat "$MARKER")" = 'WhereverCode V5 Hand state v1' ] || { echo "设备状态目录标记无效。" >&2; exit 2; }
+  [ "$(cat "$MARKER")" = 'WhereverCode Hand state v1' ] || { echo "设备状态目录标记无效。" >&2; exit 2; }
 elif [ -f "$HOST_DIR/server_key.json" ] || [ -f "$HOST_DIR/pair_code" ] || [ -d "$HOST_DIR/releases" ] || [ -z "$(find "$HOST_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
-  printf '%s\n' 'WhereverCode V5 Hand state v1' > "$MARKER"; chmod 600 "$MARKER"
+  printf '%s\n' 'WhereverCode Hand state v1' > "$MARKER"; chmod 600 "$MARKER"
 else
-  echo "指定目录不是空目录或已安装的 V5 Hand 目录；为避免覆盖其他文件，安装已停止。" >&2; exit 2
+  echo "指定目录不是空目录或已安装的 WhereverCode Hand 目录；为避免覆盖其他文件，安装已停止。" >&2; exit 2
 fi
 
 # --- cryptography 依赖管理：优先系统/现有 venv，缺失时自动创建隔离环境并安装 ---
@@ -319,7 +319,7 @@ Darwin)
   PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
   CLI_PATH="$(dirname "$HAND_PYTHON"):/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
   cat > "$PLIST.new" <<EOF2
-<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>$LABEL</string><key>ProgramArguments</key><array><string>$HAND_PYTHON</string><string>$HOST_DIR/current/hand_server.py</string><string>--state-dir</string><string>$HOST_DIR</string><string>--device-id</string><string>$DEVICE_ID</string><string>--display-name</string><string>$DISPLAY_NAME</string><string>--host</string><string>0.0.0.0</string><string>--port</string><string>$PORT</string><string>serve</string></array><key>EnvironmentVariables</key><dict><key>PATH</key><string>$CLI_PATH</string><key>WHEREVERCODE_V5_HAND_STATE_DIR</key><string>$HOST_DIR</string></dict><key>StandardOutPath</key><string>$HOST_DIR/v5-hand.log</string><key>StandardErrorPath</key><string>$HOST_DIR/v5-hand.log</string><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>5</integer></dict></plist>
+<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>$LABEL</string><key>ProgramArguments</key><array><string>$HAND_PYTHON</string><string>$HOST_DIR/current/hand_server.py</string><string>--state-dir</string><string>$HOST_DIR</string><string>--device-id</string><string>$DEVICE_ID</string><string>--display-name</string><string>$DISPLAY_NAME</string><string>--host</string><string>0.0.0.0</string><string>--port</string><string>$PORT</string><string>serve</string></array><key>EnvironmentVariables</key><dict><key>PATH</key><string>$CLI_PATH</string><key>WHEREVERCODE_V5_HAND_STATE_DIR</key><string>$HOST_DIR</string></dict><key>StandardOutPath</key><string>$HOST_DIR/wherevercode-hand.log</string><key>StandardErrorPath</key><string>$HOST_DIR/wherevercode-hand.log</string><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>5</integer></dict></plist>
 EOF2
   chmod 600 "$PLIST.new"
   mv -f "$PLIST.new" "$PLIST"
@@ -340,7 +340,7 @@ Linux)
     WATCHDOG_SCRIPT="$HOST_DIR/wherevercode-hand-watchdog.sh"
     cat > "$WATCHDOG_SCRIPT" <<EOF2
 #!/data/data/com.termux/files/usr/bin/sh
-# WhereverCode V5 Hand Termux 看门狗：进程崩溃自拉起 + 周期 health 假死探活重启 + wake-lock 保持
+# WhereverCode Hand Termux 看门狗：进程崩溃自拉起 + 周期 health 假死探活重启 + wake-lock 保持
 set -u
 HOST_DIR='$HOST_DIR'
 HAND_PYTHON='$HAND_PYTHON'
@@ -351,7 +351,7 @@ HEALTH_TIMEOUT="\${WHEREVERCODE_HAND_HEALTH_TIMEOUT:-5}"
 MAX_LOG_BYTES="\${WHEREVERCODE_HAND_MAX_LOG_BYTES:-5242880}"
 PID_FILE="\$HOST_DIR/hand.pid"
 WD_PID_FILE="\$HOST_DIR/watchdog.pid"
-LOG_FILE="\$HOST_DIR/v5-hand.log"
+LOG_FILE="\$HOST_DIR/wherevercode-hand.log"
 WD_LOG_FILE="\$HOST_DIR/watchdog.log"
 
 log_wd() {
@@ -493,16 +493,16 @@ EOF2
 
     # 注册 Termux:Boot 开机自启脚本（自动建目录，装好即用）
     mkdir -p "$HOME/.termux/boot"
-    BOOT_SCRIPT="$HOME/.termux/boot/25-wherevercode-v5-hand"
+    BOOT_SCRIPT="$HOME/.termux/boot/25-wherevercode-hand"
     cat > "$BOOT_SCRIPT" <<EOF2
 #!/data/data/com.termux/files/usr/bin/sh
-# WhereverCode V5 Hand Termux:Boot 开机自启脚本
+# WhereverCode Hand Termux:Boot 开机自启脚本
 export PATH="\$HOME/.local/bin:/data/data/com.termux/files/usr/bin:\$PATH"
 command -v termux-wake-lock >/dev/null 2>&1 && termux-wake-lock 2>/dev/null || true
 nohup "$WATCHDOG_SCRIPT" >>"$HOST_DIR/watchdog.log" 2>&1 &
 EOF2
     chmod 700 "$BOOT_SCRIPT"
-    echo "已注册 Termux:Boot 自启动脚本（~/.termux/boot/25-wherevercode-v5-hand）与看门狗（$WATCHDOG_SCRIPT）。"
+    echo "已注册 Termux:Boot 自启动脚本（~/.termux/boot/25-wherevercode-hand）与看门狗（$WATCHDOG_SCRIPT）。"
 
     nohup "$WATCHDOG_SCRIPT" >>"$HOST_DIR/watchdog.log" 2>&1 &
     SERVICE="termux-watchdog"
@@ -510,7 +510,7 @@ EOF2
     UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"; mkdir -p "$UNIT_DIR"
     cat > "$UNIT_DIR/wherevercode-v5-hand.service" <<EOF2
 [Unit]
-Description=WhereverCode V5 Hand
+Description=WhereverCode Hand
 After=network-online.target
 [Service]
 ExecStart=$HAND_PYTHON $HOST_DIR/current/hand_server.py --state-dir "$HOST_DIR" --device-id "$DEVICE_ID" --display-name "$DISPLAY_NAME" --host 0.0.0.0 --port $PORT serve
@@ -528,13 +528,13 @@ EOF2
     SERVICE="systemd"
   else
     echo "未检测到可用 systemd 用户服务；改用 nohup 后台启动，重启后请重跑 wherevercode-hand serve。" >&2
-    nohup "$HOST_DIR/wherevercode-hand" serve >>"$HOST_DIR/v5-hand.log" 2>&1 &
+    nohup "$HOST_DIR/wherevercode-hand" serve >>"$HOST_DIR/wherevercode-hand.log" 2>&1 &
     echo $! > "$HOST_DIR/hand.pid"; chmod 600 "$HOST_DIR/hand.pid"
     SERVICE="nohup"
   fi;;
 *)
   echo "未知系统 $(uname -s)；改用 nohup 后台启动，重启后请重跑 wherevercode-hand serve。" >&2
-  nohup "$HOST_DIR/wherevercode-hand" serve >>"$HOST_DIR/v5-hand.log" 2>&1 &
+  nohup "$HOST_DIR/wherevercode-hand" serve >>"$HOST_DIR/wherevercode-hand.log" 2>&1 &
   echo $! > "$HOST_DIR/hand.pid"; chmod 600 "$HOST_DIR/hand.pid"
   SERVICE="nohup";;
 esac
@@ -546,12 +546,12 @@ while [ "$i" -lt 20 ]; do
   if "$HAND_PYTHON" -c "import socket,sys; s=socket.socket(); s.settimeout(2); s.connect(('127.0.0.1', $PORT)); s.close()" 2>/dev/null; then OK=1; break; fi
   sleep 1; i=$((i+1))
 done
-[ "$OK" = 1 ] || { echo "Hand 服务未在 20 秒内监听端口 $PORT；请看 $HOST_DIR/v5-hand.log。" >&2; exit 1; }
+[ "$OK" = 1 ] || { echo "Hand 服务未在 20 秒内监听端口 $PORT；请看 $HOST_DIR/wherevercode-hand.log。" >&2; exit 1; }
 FINGERPRINT=$("$HAND_PYTHON" "$HOST_DIR/current/hand_server.py" --state-dir "$HOST_DIR" fingerprint 2>/dev/null | tr -d ' \n\r' | tail -c 64)
-[ -n "$FINGERPRINT" ] || { echo "读不到 Hand 指纹；请看 $HOST_DIR/v5-hand.log。" >&2; exit 1; }
+[ -n "$FINGERPRINT" ] || { echo "读不到 Hand 指纹；请看 $HOST_DIR/wherevercode-hand.log。" >&2; exit 1; }
 PAIR_CODE=$("$HAND_PYTHON" "$HOST_DIR/current/hand_server.py" --state-dir "$HOST_DIR" pair-code --raw 2>/dev/null | tr -d ' \n\r' || true)
 echo "V5_HAND_INSTALLED device_id=${DEVICE_ID} fingerprint=${FINGERPRINT} pair_code=${PAIR_CODE} port=${PORT} version=${VERSION} state_dir=${HOST_DIR} python=${HAND_PYTHON} service=${SERVICE}"
-echo "V5 Hand 已安装并启动（${SERVICE}）。App 里核对指纹一致、填入配对码 ${PAIR_CODE}（5 分钟有效，一次性）后确认配对。"
+echo "WhereverCode Hand 已安装并启动（${SERVICE}）。App 里核对指纹一致、填入配对码 ${PAIR_CODE}（5 分钟有效，一次性）后确认配对。"
 
 TS_IP=$(tailscale ip -4 2>/dev/null || ifconfig tun0 2>/dev/null | grep 'inet ' | awk '{print $2}' || true)
 LAN_IP=$(ifconfig wlan0 2>/dev/null | grep 'inet ' | awk '{print $2}' || true)

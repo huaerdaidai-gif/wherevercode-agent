@@ -103,7 +103,7 @@ data class HandCallRequest(
 )
 
 /**
- * V5 修复（2026-11-11，CodeBuddy 卡死轮次）：在途 Hand 连接登记表。
+ * WhereverCode 修复（2026-11-11，CodeBuddy 卡死轮次）：在途 Hand 连接登记表。
  *
  * [HandRemoteAgentChatPort] 持有唯一一份，每次建 [HandClient] 都传
  * 同一份；[HandClient.call] 建好连接后登记、结束时注销。停止时
@@ -148,7 +148,7 @@ class HandClient(
     private val trustChecker: PeerTrustChecker,
     private val nowEpochSeconds: () -> Long = { System.currentTimeMillis() / 1000 },
     /**
-     * V5 修复（2026-11-11，CodeBuddy 卡死轮次）：在途连接登记表。
+     * WhereverCode 修复（2026-11-11，CodeBuddy 卡死轮次）：在途连接登记表。
      * null = 不登记（旧调用方/测试替身不受影响）。生产上由
      * [HandRemoteAgentChatPort] 持唯一一份、每次建 client 都传
      * 同一份；停止时按任务 id 关连接，让阻塞读立刻终态。
@@ -166,14 +166,14 @@ class HandClient(
         const val TYPE_WS_TOKEN = "wherevercode_ws_token"
         const val TYPE_WS_TOKEN_REPLY = "wherevercode_ws_token_reply"
 
-        // V5 跨设备开发（2026-11-12，D2）：authorize_project_folder
+        // WhereverCode 跨设备开发（2026-11-12，D2）：authorize_project_folder
         // 是管理动作（把项目文件夹记入 Agent 的 auth.json），不执行
         // 命令；与 list/read/write/run 同走密封通道与任务凭证。
         val ALLOWED_ACTIONS = setOf("list", "read", "write", "run", "authorize_project_folder", "get_artifact")
     }
 
     /**
-     * 领控制台 WS token（V5 控制台实时推送，2026-11-11）。
+     * 领控制台 WS token（WhereverCode 控制台实时推送，2026-11-11）。
      *
      * 经密封通道，已配对客户端才能领：复用 [call] 的信任检查、会话密钥
      * 推导、seal、connect、sendHello、send，再读一帧密封回包开包取
@@ -455,13 +455,13 @@ class HandClient(
             )
             return@flow
         }
-        // V5 修复（2026-11-11，CodeBuddy 卡死轮次）：登记在途连接，
+        // WhereverCode 修复（2026-11-11，CodeBuddy 卡死轮次）：登记在途连接，
         // 停止时 abort 能按任务 id 关掉它（否则 cancel() 中断不了
         // 阻塞读）。注销在外层 finally 里，与关闭连接一起做。
         activeCalls?.register(request.taskId, connection)
         try {
             try {
-                // V5 修复（2026-11-11，Grok/CodeBuddy 对话“空响应”）：
+                // WhereverCode 修复（2026-11-11，Grok/CodeBuddy 对话“空响应”）：
                 // 先发 hello 再发密封信封——服务端每连接先读 hello 帧
                 // 再读信封；不发 hello 直接发信封会被服务端静默丢弃。
                 // 不需要 hello 的传输（LanTransport）用默认空实现。
@@ -599,7 +599,7 @@ class HandClient(
                 }
             } catch (e: Exception) {
                 if (!done) {
-                    // V5 修复（2026-11-11，CodeBuddy“在吗”两次“传输中断：
+                    // WhereverCode 修复（2026-11-11，CodeBuddy“在吗”两次“传输中断：
                     // Read timed out”）：读超时单独给诚实文案——超时不是
                     // 网络断了，而是远端 Agent 在超时内没返回任何内容
                     // （冷启动、执行中都可能），不要只说“请检查网络”。
@@ -608,7 +608,7 @@ class HandClient(
                             "没有返回任何内容：可能正在冷启动或执行中，请稍等再试，" +
                             "或到远端设备上看该 Agent 是否在运行"
                     } else {
-                        // V5 修复（2026-11-11，hello 通、run 就 reset）：
+                        // WhereverCode 修复（2026-11-11，hello 通、run 就 reset）：
                         // 连接被重置不一定是网络问题——hello 已通说明
                         // 网络与 Hand 都在，reset 往往是服务端在 hello
                         // 之后直接关了连接（例如本机在远端还是 PENDING
@@ -634,7 +634,7 @@ class HandClient(
                     done = true
                 }
             }
-            // V5 修复（2026-11-11，Grok/CodeBuddy 对话“空响应”）：回包流
+            // WhereverCode 修复（2026-11-11，Grok/CodeBuddy 对话“空响应”）：回包流
             // 正常结束却一个终态事件都没发（服务端静默关闭、零帧回包），
             // 过去是静默空事件、聊天层只能报“空响应”；现在给一个可诊断
             // 的阻塞原因。done 已为 true 说明 Result/Blocked 已发过，

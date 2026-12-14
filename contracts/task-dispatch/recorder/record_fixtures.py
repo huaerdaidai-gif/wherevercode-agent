@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """W0 fixture recorder for the task-dispatch contract.
 
-Drives the reference implementation (v5_platform.py, the live V5 server's
+Drives the reference implementation (wherevercode_server.py, the live WhereverCode server's
 Store + view layer) through scripted scenarios under a fake clock and
 records each tool call's result / error plus the full task-state trace
 after every step. The recordings are the A-group conformance fixtures in
@@ -9,7 +9,7 @@ after every step. The recordings are the A-group conformance fixtures in
 them exactly (after the same normalization) in their fixture runners.
 
 Usage:
-    python3 record_fixtures.py <dir-containing-v5_platform.py> <out-dir>
+    python3 record_fixtures.py <dir-containing-wherevercode_server.py> <out-dir>
 
 Normalization rules (fixture runners must apply the same):
   - task ids -> TASK_1, TASK_2, ... in creation order (incl. subtasks)
@@ -31,9 +31,9 @@ LIST_NOTE = "排队的先领；领取后租约 2 小时，超过 2 小时没有�
 def load_platform(baseline_dir):
     sys.path.insert(0, baseline_dir)
     spec = importlib.util.spec_from_file_location(
-        "v5_platform", os.path.join(baseline_dir, "v5_platform.py"))
+        "wherevercode_server", os.path.join(baseline_dir, "wherevercode_server.py"))
     module = importlib.util.module_from_spec(spec)
-    sys.modules["v5_platform"] = module
+    sys.modules["wherevercode_server"] = module
     spec.loader.exec_module(module)
     return module
 
@@ -102,20 +102,20 @@ class Recorder:
             })
         return tasks
 
-    # -- tool translation (mirrors v5_platform.MCPService._dispatch) ---------
+    # -- tool translation (mirrors wherevercode_server.MCPService._dispatch) ---------
     def _execute(self, actor, tool, a):
         s = self.store
         p = self.p
         if tool == "start_task":
             target = s.get_agent(a["agent"])
             if target is None:
-                raise p.V5Error(f"agent {a['agent']} 不存在")
+                raise p.PlatformError(f"agent {a['agent']} 不存在")
             reviewer_id = a.get("reviewer")
             reviewer_name = None
             if reviewer_id is not None:
                 reviewer = s.get_agent(reviewer_id)
                 if reviewer is None:
-                    raise p.V5Error(f"reviewer {reviewer_id} 不存在")
+                    raise p.PlatformError(f"reviewer {reviewer_id} 不存在")
                 reviewer_name = reviewer["name"]
             row = s.create_task(a.get("project_id"), a.get("goal"), a["agent"],
                                 target["name"], reviewer_id=reviewer_id,
@@ -125,7 +125,7 @@ class Recorder:
         if tool == "get_task":
             row = s.get_task(a["task_id"])
             if row is None:
-                raise p.V5Error("任务不存在", 404, "task_not_found")
+                raise p.PlatformError("任务不存在", 404, "task_not_found")
             return {"task": p.owner_view(row, s, with_events=bool(a.get("include_events")))}
         if tool == "list_tasks":
             return {"tasks": [p.owner_view(t, s) for t in s.for_owner(
@@ -188,7 +188,7 @@ class Recorder:
         try:
             result = self._execute(actor, tool, args)
             expect = {"result": self.norm(result)}
-        except self.p.V5Error as exc:
+        except self.p.PlatformError as exc:
             expect = {"error": {"status": exc.http_status, "code": exc.code,
                                 "message": self.norm(exc.message)}}
         self._register_ids()

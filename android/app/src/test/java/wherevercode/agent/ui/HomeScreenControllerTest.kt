@@ -10,7 +10,7 @@ import wherevercode.agent.ui.HomeScreenController.PlusMenuItem
 /**
  * 首页模型测试（Phase B C2，骨架）。
  *
- * 依据：V5-UI.md §二——初次问候可关闭，开始聊天后转为消息流；
+ * 依据：UI.md §二——初次问候可关闭，开始聊天后转为消息流；
  * 底部固定输入框；任务状态卡默认折叠。
  * 纯 JVM 测试，不依赖 Android。
  */
@@ -170,7 +170,7 @@ class HomeScreenControllerTest {
 
     @Test
     fun `plus menu lists only real actions, no placeholders`() {
-        // V5 按主流改（maintainer 2026-11-11）：加东西组在上、切换上下文组在下。
+        // WhereverCode 按主流改（maintainer 2026-11-11）：加东西组在上、切换上下文组在下。
         assertEquals(
             listOf(
                 PlusMenuItem.CAMERA,
@@ -258,7 +258,7 @@ class HomeScreenControllerTest {
 
     @Test
     fun `greeting is always the fixed plain hello`() {
-        // V5 C2-3-R4c（隐私修正）：问候固定“你好”，不读已存身份、
+        // WhereverCode C2-3-R4c（隐私修正）：问候固定“你好”，不读已存身份、
         // 不显示真人名字；没有带名分支可测。
         assertEquals("今天想做什么？", HomeScreenController.greeting())
     }

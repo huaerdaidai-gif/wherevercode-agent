@@ -15,7 +15,7 @@ class PlatformDiscoveryTest {
     private fun announcementJson(
         type: String = "wherevercode-platform",
         version: Int = 1,
-        name: String = "V5-Platform",
+        name: String = "WhereverCode-Platform",
         baseUrl: String = "http://192.168.1.7:8765",
         requiresPairing: Boolean? = true,
     ): ByteArray {
@@ -32,7 +32,7 @@ class PlatformDiscoveryTest {
     @Test
     fun `parses valid announcement`() {
         val p = PlatformDiscovery.parseResponse(announcementJson())
-        assertEquals("V5-Platform", p?.name)
+        assertEquals("WhereverCode-Platform", p?.name)
         assertEquals("http://192.168.1.7:8765", p?.baseUrl)
         assertEquals(true, p?.requiresPairing)
         assertEquals("192.168.1.7:8765", p?.host)
@@ -62,7 +62,7 @@ class PlatformDiscoveryTest {
         val answer = JSONObject().apply {
             put("type", "wherevercode-platform")
             put("version", 1)
-            put("name", "V5-Platform")
+            put("name", "WhereverCode-Platform")
             put("base_url", "http://127.0.0.1:8765")
             put("requires_pairing", true)
         }.toString().toByteArray(Charsets.UTF_8)
@@ -90,7 +90,7 @@ class PlatformDiscoveryTest {
                 port = port,
             )
             assertEquals(1, found.size)
-            assertEquals("V5-Platform", found[0].name)
+            assertEquals("WhereverCode-Platform", found[0].name)
             assertEquals("http://127.0.0.1:8765", found[0].baseUrl)
             assertTrue(found[0].requiresPairing)
         } finally {

@@ -49,9 +49,9 @@ public struct DeviceInstallGuide: Sendable {
     public static let trustedBaseUrl = "https://raw.githubusercontent.com/huaerdaidai-gif/wherevercode-agent/main/android/app/src/main/assets/install"
 
     public static let scriptSha256: [String: String] = [
-        "v5-install-hand.sh": "270b0565d171d515f2e7ce07c79cefef9445b481e3af7606daa717eb4fc329ea",
-        "v5-install-hand.ps1": "9c04cca0744a0804e882c7279a1873254fb642018a86e071d6b2563cf3a15909",
-        "v5-uninstall-hand.sh": "8b99bc20e7f09a86863cdc804cfeecf5aec46321b165eec0abfb2a296dcfaaed",
+        "install-hand.sh": "270b0565d171d515f2e7ce07c79cefef9445b481e3af7606daa717eb4fc329ea",
+        "install-hand.ps1": "9c04cca0744a0804e882c7279a1873254fb642018a86e071d6b2563cf3a15909",
+        "uninstall-hand.sh": "8b99bc20e7f09a86863cdc804cfeecf5aec46321b165eec0abfb2a296dcfaaed",
         "hand_server.py": "78076059153e2be7b177297e6a164785a332c2cdd2bb1099ee82dee4477cbf10"
     ]
 
@@ -59,11 +59,11 @@ public struct DeviceInstallGuide: Sendable {
     public static func installCommand(for os: DeviceTargetOs, port: Int = defaultPort) -> String {
         switch os {
         case .mac, .linux, .vps:
-            return "curl -fsSL \(trustedBaseUrl)/v5-install-hand.sh | sh -s -- --version \(defaultVersion) --port \(port)"
+            return "curl -fsSL \(trustedBaseUrl)/install-hand.sh | sh -s -- --version \(defaultVersion) --port \(port)"
         case .windows:
-            return "powershell -ExecutionPolicy Bypass -Command \"$url='\(trustedBaseUrl)/v5-install-hand.ps1'; $file='v5-install-hand.ps1'; Invoke-WebRequest -Uri $url -OutFile $file; .\\$file -Version '\(defaultVersion)' -Port \(port)\""
+            return "powershell -ExecutionPolicy Bypass -Command \"$url='\(trustedBaseUrl)/install-hand.ps1'; $file='install-hand.ps1'; Invoke-WebRequest -Uri $url -OutFile $file; .\\$file -Version '\(defaultVersion)' -Port \(port)\""
         case .android:
-            return "pkg install -y curl python python-cryptography && curl -fsSL \(trustedBaseUrl)/v5-install-hand.sh | sh -s -- --version \(defaultVersion) --port \(port)"
+            return "pkg install -y curl python python-cryptography && curl -fsSL \(trustedBaseUrl)/install-hand.sh | sh -s -- --version \(defaultVersion) --port \(port)"
         case .ios:
             return "iOS 作为控制端和审批中心，在沙盒内运行，无需安装 Hand 服务端。"
         case .cloud:
@@ -75,9 +75,9 @@ public struct DeviceInstallGuide: Sendable {
     public static func localRunCommand(for os: DeviceTargetOs, port: Int = defaultPort) -> String {
         switch os {
         case .mac, .linux, .vps, .android:
-            return "sh v5-install-hand.sh --version \(defaultVersion) --port \(port)"
+            return "sh install-hand.sh --version \(defaultVersion) --port \(port)"
         case .windows:
-            return "powershell -ExecutionPolicy Bypass -File .\\v5-install-hand.ps1 -Version \(defaultVersion) -Port \(port)"
+            return "powershell -ExecutionPolicy Bypass -File .\\install-hand.ps1 -Version \(defaultVersion) -Port \(port)"
         default:
             return installCommand(for: os, port: port)
         }
@@ -87,9 +87,9 @@ public struct DeviceInstallGuide: Sendable {
     public static func uninstallCommand(for os: DeviceTargetOs) -> String {
         switch os {
         case .mac, .linux, .vps, .android:
-            return "curl -fsSL \(trustedBaseUrl)/v5-uninstall-hand.sh | sh"
+            return "curl -fsSL \(trustedBaseUrl)/uninstall-hand.sh | sh"
         case .windows:
-            return "powershell -ExecutionPolicy Bypass -Command \"Write-Host '停止服务并清理 ~/.wherevercode/v5-hand'\""
+            return "powershell -ExecutionPolicy Bypass -Command \"Write-Host '停止服务并清理 ~/.wherevercode/wherevercode-hand'\""
         default:
             return "无须执行卸载操作。"
         }

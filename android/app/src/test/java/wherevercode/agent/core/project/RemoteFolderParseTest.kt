@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * V5 项目添加（2026-11-11）：Hand list 回包解析与文件夹路径工具。
+ * WhereverCode 项目添加（2026-11-11）：Hand list 回包解析与文件夹路径工具。
  *
  * 服务端 `server/hand_server.py` 的 `_do_list` 回包：
  * `cross_device_result`，output 为 JSON 数组 `[{name, is_dir}]`。

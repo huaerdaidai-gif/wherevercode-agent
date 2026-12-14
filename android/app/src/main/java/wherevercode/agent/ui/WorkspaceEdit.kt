@@ -104,7 +104,7 @@ class WorkspaceEditSession(
         val ref = adapter.beginRound(taskId, owner = "user")
         try {
             adapter.activateForWrite()
-            // V5 C1：guardWrite 按目标文件相对工作区根目录算备份路径，
+            // WhereverCode C1：guardWrite 按目标文件相对工作区根目录算备份路径，
             // 绝对/相对路径输入均可（见 FileWorkspaceAdapter.resolveWorkspacePath）。
             adapter.guardWrite(File(path))
             file.parentFile?.mkdirs()

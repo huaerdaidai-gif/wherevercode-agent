@@ -235,7 +235,7 @@ interface TaskDao {
         SessionEntity::class,
         SessionMessageEntity::class,
         SessionDeliveryEntity::class,
-        // V5 Phase B C1 (W2): conversation history, task steps and
+        // WhereverCode Phase B C1 (W2): conversation history, task steps and
         // pairing records — previously in-memory only, lost on restart
         // (PROJECT.md §2.2). New tables only; the migration is
         // CREATE-only, see MIGRATION_2_3 below.
@@ -243,17 +243,17 @@ interface TaskDao {
         ConversationMessageEntity::class,
         TaskStepEntity::class,
         PairingEntity::class,
-        // V5 Phase B C2 (batch 2): drawer customisation — one single-row
+        // WhereverCode Phase B C2 (batch 2): drawer customisation — one single-row
         // table, same shared database, same CREATE-only rule as C1.
         DrawerPrefsEntity::class,
-        // V5 Phase B C3 (second stage, member framework): team members,
+        // WhereverCode Phase B C3 (second stage, member framework): team members,
         // member ↔ project grants, member returns and member task
         // controls — four new tables, same CREATE-only rule.
         TeamMemberEntity::class,
         MemberProjectGrantEntity::class,
         MemberReturnEntity::class,
         MemberTaskControlEntity::class,
-        // V5 技能记忆（2026-11-11）：项目长期技能，一行一条，
+        // WhereverCode 技能记忆（2026-11-11）：项目长期技能，一行一条，
         // 见 core/task/SkillDatabase.kt；迁移只建新表，见 MIGRATION_6_7。
         SkillEntity::class,
         // P0 耐久任务引擎（2026-11-11）：任务事件日志（审计轨迹），
@@ -428,7 +428,7 @@ abstract class TaskDatabase : RoomDatabase() {
         }
 
         /**
-         * Migration 2 -> 3 (V5 Phase B C1, W2): keep every existing row
+         * Migration 2 -> 3 (WhereverCode Phase B C1, W2): keep every existing row
          * (tasks, sessions, control, grants, revocation — nothing is
          * touched here); only CREATE the four new tables for
          * conversation history, task steps and pairing records, which
@@ -504,7 +504,7 @@ abstract class TaskDatabase : RoomDatabase() {
         }
 
         /**
-         * Migration 3 -> 4 (V5 Phase B C2, batch 2): keep every existing
+         * Migration 3 -> 4 (WhereverCode Phase B C2, batch 2): keep every existing
          * row (tasks, sessions, control, grants, revocation,
          * conversations, task steps, pairings — nothing is touched
          * here); only CREATE the one new drawer_prefs table for the
@@ -531,7 +531,7 @@ abstract class TaskDatabase : RoomDatabase() {
         }
 
         /**
-         * Migration 4 -> 5 (V5 Phase B C3, second stage, member
+         * Migration 4 -> 5 (WhereverCode Phase B C3, second stage, member
          * framework): keep every existing row (tasks, sessions,
          * control, grants, revocation, conversations, task steps,
          * pairings, drawer prefs — nothing is touched here); only
@@ -613,7 +613,7 @@ abstract class TaskDatabase : RoomDatabase() {
         }
 
         /**
-         * Migration 5 -> 6 (V5 Phase B C3, second stage, member
+         * Migration 5 -> 6 (WhereverCode Phase B C3, second stage, member
          * framework, part 2): tasks 表加三列成员认领字段（memberId /
          * attempt / attemptId）。旧行：memberId/attemptId 为空，
          * attempt 为 0（从未被成员认领过）。ALTER TABLE 加 NOT NULL
@@ -636,7 +636,7 @@ abstract class TaskDatabase : RoomDatabase() {
         }
 
         /**
-         * Migration 6 -> 7 (V5 技能记忆，2026-11-11)：只建一张新表
+         * Migration 6 -> 7 (WhereverCode 技能记忆，2026-11-11)：只建一张新表
          * `skills`（一行一条技能，见 SkillDatabase.kt），不动任何旧
          * 表。列与 SkillEntity 一一对应；索引 projectId（取用时按
          * 项目列）与 updatedAtEpochSeconds（按更新时间列）。
@@ -874,7 +874,7 @@ interface TaskControlCounterStore {
 class RoomTaskStore(private val db: TaskDatabase) : TaskStore, TaskControlCounterStore {
     companion object {
         /**
-         * 认领租约：600 秒（10 分钟，P0）。老项目是 90 秒；V5 真实任务
+         * 认领租约：600 秒（10 分钟，P0）。老项目是 90 秒；WhereverCode 真实任务
          * （一次大脑轮次、一次远端 CLI 调用）常以分钟计，90 秒不够一轮。
          * 心跳约 1/3 租约（180 秒，见两台执行器）。
          */
@@ -1060,7 +1060,7 @@ class RoomTaskStore(private val db: TaskDatabase) : TaskStore, TaskControlCounte
     }
 
     /**
-     * 记一条非状态转移的审计事件（V5 跨设备开发，2026-11-12，A5）：
+     * 记一条非状态转移的审计事件（WhereverCode 跨设备开发，2026-11-12，A5）：
      * 派活文件夹回落不改任务态，单独落一条事件行。锁顺序同
      * createTask/updateTask：先 synchronized(lock) 再开事务。
      * 任务不存在时什么都不做，不抛错（泵的回落记录绝不能杀泵循环）。

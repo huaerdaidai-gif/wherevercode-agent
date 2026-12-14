@@ -73,7 +73,7 @@ object SecretRedactor {
         // - 平台 / 云端 Agent 令牌：v5_… / wco_…
         // - GitHub：ghp_/gho_/ghu_/ghs_/ghr_… 与 github_pat_…
         PatternRule(
-            Regex("\\b(?:v5|wco)_[A-Za-z0-9_-]{16,}"),
+            Regex("\\b(?:wherevercode|wco)_[A-Za-z0-9_-]{16,}"),
             0,
         ),
         PatternRule(

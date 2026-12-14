@@ -8,10 +8,10 @@ import java.net.URL
 import java.net.URLEncoder
 
 /**
- * 网页搜索（V5 按主流改，maintainer 2026-11-11）：“+”菜单里的网页搜索开关。
+ * 网页搜索（WhereverCode 按主流改，maintainer 2026-11-11）：“+”菜单里的网页搜索开关。
  *
  * 主流做法对照：ChatGPT 的搜索开关开了之后，回答前先联网查，再带着
- * 搜索结果回答。V5 没有搜索 API Key 可用，也没有自建搜索服务——
+ * 搜索结果回答。WhereverCode 没有搜索 API Key 可用，也没有自建搜索服务——
  * 所以走 Bing 网页搜索（`bing.com/search`，无 Key 可直接读），
  * 结果是真实的网页搜索结果，不是假数据。
  *

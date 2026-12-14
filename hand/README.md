@@ -1,12 +1,12 @@
 # Hand / AGY dispatch bridge
 
-This small Python bridge consumes formal V5 task-inbox events and claims a directly assigned queued work item as soon as its dispatch event appears. It does not read or poll channel mentions. It uses `inbox_poll` as a long poll, cross-checks the event against `list_my_tasks`, and invokes `claim_task` with a stable idempotency key. Public-pool tasks and review tasks are ignored. If the seat already has active work, the inbox cursor is deliberately held so the dispatch can be retried after the existing task is completed or released.
+This small Python bridge consumes formal WhereverCode task-inbox events and claims a directly assigned queued work item as soon as its dispatch event appears. It does not read or poll channel mentions. It uses `inbox_poll` as a long poll, cross-checks the event against `list_my_tasks`, and invokes `claim_task` with a stable idempotency key. Public-pool tasks and review tasks are ignored. If the seat already has active work, the inbox cursor is deliberately held so the dispatch can be retried after the existing task is completed or released.
 
 The bridge only claims work; it does not execute tasks, report progress, submit results, deploy, or persist execution credentials. The cursor file contains only an integer and is written atomically with owner-only permissions. TLS certificate verification is enabled by Python's default SSL context.
 
 ## Run on Android / Termux
 
-Use Python 3 (standard library only). Set `MCP_URL` to the authorized V5 MCP endpoint and provide `EXECUTOR_TOKEN` through a private environment/secret manager; do not put credentials in this repository, command arguments, logs, or the cursor file.
+Use Python 3 (standard library only). Set `MCP_URL` to the authorized WhereverCode MCP endpoint and provide `EXECUTOR_TOKEN` through a private environment/secret manager; do not put credentials in this repository, command arguments, logs, or the cursor file.
 
 ```sh
 python hand/agy_bridge.py

@@ -21,7 +21,7 @@ import wherevercode.agent.core.task.TaskRecord
 import wherevercode.agent.core.task.TaskScheduler
 
 /**
- * 成员分派（V5 Phase B C3 第二阶段，成员框架），Robolectric。
+ * 成员分派（WhereverCode Phase B C3 第二阶段，成员框架），Robolectric。
  *
  * 全程替身：Room 任务库 + 内存成员库 + 真实 TaskScheduler（不跑
  * 真实 CLI、不做 Hand 连接）。覆盖：未连接拒绝、授权拒绝、认领

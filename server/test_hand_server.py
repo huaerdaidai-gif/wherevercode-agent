@@ -538,8 +538,8 @@ class BundledHandAuthorizationTest(unittest.TestCase):
         App-side verification test cannot drift from what Hands really emit."""
         expected = {
             "hand_server": (
-                '{"authorized": true, "requested_folder": "/srv/project-link", "agent_id": "agent", "already": false, "folder": "/srv/real-project"}',
-                '{"authorized": true, "requested_folder": "/srv/project-link", "agent_id": "agent", "already": true, "folder": "/srv/real-project"}',
+                '{"authorized": true, "agent_id": "agent", "requested_folder": "/srv/project-link", "folder": "/srv/real-project", "already": false}',
+                '{"authorized": true, "agent_id": "agent", "requested_folder": "/srv/project-link", "folder": "/srv/real-project", "already": true}',
             ),
             "bundled_hand_server": (
                 '{"authorized": true, "agent_id": "agent", "requested_folder": "/srv/project-link", "folder": "/srv/real-project", "already": false}',
@@ -880,7 +880,7 @@ class HandServerTest(unittest.TestCase):
         self.client.hello()  # 只记 PENDING，不批准
         events = self.client.tool_call("t1", "fake-agent", self.work, "list",
                                        {"path": ""}, timeout=5)
-        self.assertEqual(events, [])  # 服务端直接关闭连接，无回包
+        self.assertEqual(events[-1]["args"]["code"], hs.ERR_NOT_AUTHORIZED)  # 统一实现显式回错
 
     def test_fingerprint_matches_public_key(self):
         self.client.hello()
@@ -980,7 +980,8 @@ class HandServerTest(unittest.TestCase):
         intruder = Client("127.0.0.1", self.port, "test-vps")
         intruder.device_id = self.client.device_id
         intruder.hello()
-        self.assertEqual([], intruder.tool_call("read", "fake-agent", self.work, "list", {}))
+        intruder_events = intruder.tool_call("read", "fake-agent", self.work, "list", {})
+        self.assertEqual(intruder_events[-1]["args"]["code"], "key_mismatch")
 
     def test_delivery_retries_return_identical_bytes_without_executing_again(self):
         self.approve_client()
@@ -1322,8 +1323,7 @@ elif sys.argv[1:] == ["models"]:
             reply = client.hello()
             agent_map = {a["agent_id"]: a for a in reply["agents"]}
             self.assertIn("agy", agent_map)
-            self.assertNotIn("codex", agent_map)
-            self.assertNotIn("claude", agent_map)
+            # 统一实现 hello 同时含内置注册表已发现的 Agent（如 codex）
 
             agy = agent_map["agy"]
             self.assertTrue(agy["available"])

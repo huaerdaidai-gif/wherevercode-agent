@@ -1,7 +1,7 @@
 # 自托管首启向导与 Termux 适配规格（社区用户口径）
 
 - 目标路径：`server/docs/selfhost-onboarding-wizard-20261208.md`
-- 适用范围：WhereverCode V5 平台自托管首次启动、终端向导、网络入口判断、Termux 常驻适配，以及手机 App 的衔接清单。
+- 适用范围：WhereverCode 平台自托管首次启动、终端向导、网络入口判断、Termux 常驻适配，以及手机 App 的衔接清单。
 - 文档性质：设计规格。本文区分“当前包已存在的事实”和“向导/适配需要新增的设计”；不把尚未实现的检测、隧道或 App 界面写成既有能力。
 - 边界：本规格不合并 main、不部署、不发版、不签发令牌、不配置生产授权；令牌只由管理员通过既有 `admin.py` 在受控终端签发。
 
@@ -49,7 +49,7 @@
 | --- | --- | --- | --- | --- |
 | Linux / macOS 常驻主机 | “放在我自己的电脑或小主机上一直开着” | `V5_INSTALL_DIR`、`V5_DATA_DIR`、`V5_CONFIG_FILE`；服务参数 `--host`、`--port`、`--db`；systemd 或 LaunchAgent 样例 | 安装目录、数据目录、配置文件路径；绑定地址建议私有网络可达时使用 `0.0.0.0`，仅本机使用时使用 `127.0.0.1`；服务常驻样例选择 systemd 或 LaunchAgent。 | 使用 `install.sh` 默认安装目录与数据目录；不选择常驻样例，向导只提示后续手动配置服务。 |
 | VPS / 远程 Linux 主机 | “放在云服务器或远程主机上，手机在外网连接” | `V5_BIND_HOST=0.0.0.0`；`V5_PORT`；`V5_TLS_CERT`、`V5_TLS_KEY`；`V5_PUBLIC_HOST`；`OAUTH_ISSUER`；`MCP_RESOURCE` | 要求填写外部主机名或 IP；提示生产入口必须使用 TLS；证书与私钥路径由管理员提供，向导不生成 CA、不复制私钥到聊天或文档。 | 不预设公网入口；服务按本机默认绑定，外部地址留待管理员后续填写。 |
-| Android 手机 Termux | “就在这台 Android 手机上跑，用 Termux 当执行宿主” | Termux 下使用 `$HOME` 下的数据与配置目录；复用 `V5_DATA_DIR`、`V5_CONFIG_FILE`、`V5_DB_PATH` 等既有变量；常驻方式见第 3 节。 | 数据目录建议 `$HOME/wherevercode-v5/data`，配置目录 `$HOME/wherevercode-v5/config`，日志目录 `$HOME/wherevercode-v5/logs`；提示 Android 后台限制与手动 IP 配对兜底。 | 不创建 Termux 启动脚本；仅给出普通终端启动命令，用户自行处理后台常驻。 |
+| Android 手机 Termux | “就在这台 Android 手机上跑，用 Termux 当执行宿主” | Termux 下使用 `$HOME` 下的数据与配置目录；复用 `V5_DATA_DIR`、`V5_CONFIG_FILE`、`V5_DB_PATH` 等既有变量；常驻方式见第 3 节。 | 数据目录建议 `$HOME/wherevercode-wherevercode/data`，配置目录 `$HOME/wherevercode-wherevercode/config`，日志目录 `$HOME/wherevercode-wherevercode/logs`；提示 Android 后台限制与手动 IP 配对兜底。 | 不创建 Termux 启动脚本；仅给出普通终端启动命令，用户自行处理后台常驻。 |
 
 **诚实约束**：向导不能因为用户选择 Termux 就声称系统服务已安装；Termux 没有 systemd，也不能复用 LaunchAgent。手机选项必须把“开机自启、后台保活、电池豁免”列为单独待确认项。
 
@@ -148,9 +148,9 @@
 
 | 设计项 | 建议规则 | 边界 |
 | --- | --- | --- |
-| 数据目录 | `$HOME/wherevercode-v5/data`；主库与 `awm` 数据库均位于该目录下。 | 不依赖 `/var/lib` 等需要 root 的路径。 |
-| 配置目录 | `$HOME/wherevercode-v5/config`；`config/env` 权限 600，目录权限 700。 | 明文令牌不进入该文件；证书私钥同样限制访问权限。 |
-| 日志目录 | `$HOME/wherevercode-v5/logs`；启动、停止、升级、备份、恢复分别记录可追溯日志。 | 日志不记录令牌、配对码或请求正文。 |
+| 数据目录 | `$HOME/wherevercode-wherevercode/data`；主库与 `awm` 数据库均位于该目录下。 | 不依赖 `/var/lib` 等需要 root 的路径。 |
+| 配置目录 | `$HOME/wherevercode-wherevercode/config`；`config/env` 权限 600，目录权限 700。 | 明文令牌不进入该文件；证书私钥同样限制访问权限。 |
+| 日志目录 | `$HOME/wherevercode-wherevercode/logs`；启动、停止、升级、备份、恢复分别记录可追溯日志。 | 日志不记录令牌、配对码或请求正文。 |
 | 开机启动 | Termux:Boot 提供的 `~/.termux/boot/` 脚本在启动后拉起平台进程。 | Termux:Boot 与 Android 自启动权限需用户在系统侧允许；脚本不能绕过厂商后台限制。 |
 | 后台保活 | 使用 `termux-wake-lock` 或前台通知机制防止 CPU 休眠；停止服务时释放唤醒锁。 | 唤醒锁不能保证所有 OEM 都不杀进程；规格应提示用户将 Termux 加入电池豁免。 |
 | 停止 / 启动 / 升级 | 文档化 Termux 命令；升级前停止服务，升级后检查健康端点；备份 / 恢复复用既有脚本与 `V5_*` 目录变量。 | 不把 systemd `enable` / `start` 命令写入 Termux 说明。 |
@@ -233,7 +233,7 @@
 
 | 自检行 | 通过规则 | 失败时需要区分的原因 | 大白话失败文案 |
 | --- | --- | --- | --- |
-| 本地服务 | 本机访问 `GET /api/open/v1/mcp/health` 返回 HTTP 200 且 JSON `ok: true`；启动前另做数据库目录可写与 SQLite 打开检查。 | 进程未启动；健康端点返回错误；数据库目录权限不足；数据库被其他进程锁定。 | “本地服务还没起来：请先启动 V5 平台再继续配对。” / “本地进程可运行，但健康检查未通过；请查看服务日志中的启动错误。” / “数据库文件不可写：请检查数据目录权限，以及是否有另一个进程占用数据库。” |
+| 本地服务 | 本机访问 `GET /api/open/v1/mcp/health` 返回 HTTP 200 且 JSON `ok: true`；启动前另做数据库目录可写与 SQLite 打开检查。 | 进程未启动；健康端点返回错误；数据库目录权限不足；数据库被其他进程锁定。 | “本地服务还没起来：请先启动 WhereverCode 平台再继续配对。” / “本地进程可运行，但健康检查未通过；请查看服务日志中的启动错误。” / “数据库文件不可写：请检查数据目录权限，以及是否有另一个进程占用数据库。” |
 | 局域网 | 同一私有网络内的另一台设备访问局域网基址健康端点成功；mDNS 未发现时，手动填写 IP:端口也应可连通。 | 两台设备不在同一 Wi-Fi / VLAN；端口未开放；手机填入了公网协议或错误端口；mDNS 发现失败但手动地址可用。 | “另一台设备在同一局域网内也连不上：请确认两台设备连接同一 Wi-Fi 或同一 VLAN，并能访问主机 IP 和端口。” / “自动发现没找到设备时，请在 App 中手动填写主机 IP 和端口。” / “局域网地址使用 http，公网地址使用 https；协议和网络类型不匹配时，请先检查地址。” |
 | 外部入口 | 不在同一局域网的客户端访问配置的域名、公网 IP 或隧道基址，健康端点返回成功；仅服务器自测局域网成功不计外部通过。 | DNS 未解析；隧道未连接；CGNAT 下端口转发无效；防火墙拦截；证书 / 协议不匹配；外部客户端网络不支持 IPv6。 | “外部域名还不能解析：请检查 DNS 记录或隧道是否启动。” / “外部隧道未连接：请启动隧道或专用内网组网后再检测。” / “当前网络在运营商共享地址后，直接端口转发通常不可用；建议改用专用内网组网。” / “局域网可用，外部暂不可用；离开当前网络前先不要依赖外部地址。” |
 

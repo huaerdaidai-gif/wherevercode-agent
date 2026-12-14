@@ -4,7 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** V5 C1：真实版本信息格式化（只断言格式与回退行为，不断言具体 SHA）。 */
+/** WhereverCode C1：真实版本信息格式化（只断言格式与回退行为，不断言具体 SHA）。 */
 class VersionInfoTest {
 
     private val fullSha = "abcdef0123456789abcdef0123456789abcdef01"

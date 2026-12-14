@@ -104,7 +104,7 @@ class PipelineRemoteCallerTest {
         // 2026-11-12（重试任务 4f3b597c-ae0d）：远端回“没找到仓库，请提供
         // 路径”不是可用的 plan/verdict，必须按失败回，不能当 Text 交给
         // 解析器（审查词扫描会把提到 approve 的求助正文误读成 APPROVE）。
-        val output = "在当前工作区 `/Users/example-user/v5-codex-work` 中没有找到 `wherevercode-agent` 仓库或 Git 元数据，" +
+        val output = "在当前工作区 `/Users/example-user/codex-work` 中没有找到 `wherevercode-agent` 仓库或 Git 元数据，" +
             "因此尚未创建分支、文件或提交。请提供该仓库在此环境中的路径。"
         val result = caller(ScriptedPort(flowOf(HandEvent.Result(1, output))))
             .callAgent("t1", "codex-mac", "mac", "审查", "pipeline-review-t1-r0")

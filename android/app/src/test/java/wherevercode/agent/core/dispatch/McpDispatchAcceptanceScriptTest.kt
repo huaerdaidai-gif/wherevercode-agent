@@ -14,7 +14,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 /**
- * Runs the server-agnostic `scripts/dispatch_acceptance.py` (the same script used to accept the V5
+ * Runs the server-agnostic `scripts/dispatch_acceptance.py` (the same script used to accept the WhereverCode
  * deploy) against the App-native dispatch server: scoped discovery, the denial matrix and the
  * create → assign → claim → progress → submit → get_task_status chain. Skipped without python3.
  */
@@ -87,7 +87,7 @@ class McpDispatchAcceptanceScriptTest {
 
     @Test
     fun `acceptance fails when the dispatcher credential only has executor scope`() {
-        // This is the production V5 situation: the credential handed to ChatGPT only discovers executor tools.
+        // This is the production WhereverCode situation: the credential handed to ChatGPT only discovers executor tools.
         val (code, out) = run(
             mapOf(
                 "DISPATCHER_TOKEN" to a.codexIssued.token,

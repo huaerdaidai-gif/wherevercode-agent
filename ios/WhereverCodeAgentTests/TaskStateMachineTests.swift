@@ -33,21 +33,21 @@ final class TaskStateMachineTests: XCTestCase {
     }
 
     func testPausedRawStateMapsToWorkingWithIsPausedTrue() throws {
-        let mapped = try TaskStates.mapToCanonical(system: "v5", rawState: "paused")
+        let mapped = try TaskStates.mapToCanonical(system: "wherevercode", rawState: "paused")
         XCTAssertEqual(mapped.state, "working")
         XCTAssertTrue(mapped.isPaused)
         XCTAssertTrue(mapped.needsAttention)
     }
 
     func testTaskWorktreeFieldsAreOptionalAndIsolationIsParsedTolerantly() {
-        let missing = AgentTask.from(dict: ["task_id": "v5-1", "title": "Build", "goal": "Goal"])
-        XCTAssertEqual(missing?.id, "v5-1")
+        let missing = AgentTask.from(dict: ["task_id": "wherevercode-1", "title": "Build", "goal": "Goal"])
+        XCTAssertEqual(missing?.id, "wherevercode-1")
         XCTAssertEqual(missing?.worktreePath, nil)
         XCTAssertEqual(missing?.isolationStatus, nil)
         XCTAssertEqual(missing?.detail, "Goal")
 
         let present = AgentTask.from(dict: [
-            "task_id": "v5-2", "worktree_path": "/tmp/isolated", "isolated": true
+            "task_id": "wherevercode-2", "worktree_path": "/tmp/isolated", "isolated": true
         ])
         XCTAssertEqual(present?.worktreePath, "/tmp/isolated")
         XCTAssertEqual(present?.isolationStatus, "已隔离")
@@ -55,7 +55,7 @@ final class TaskStateMachineTests: XCTestCase {
 
     func testTaskDiffParsingPreservesCountsSourceAndTruncation() {
         let payload: [String: Any] = [
-            "task_id": "v5-2",
+            "task_id": "wherevercode-2",
             "source": "github_compare",
             "source_label": "GitHub compare",
             "total_files": 13,

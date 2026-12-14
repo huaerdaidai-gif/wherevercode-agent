@@ -3,7 +3,7 @@ package wherevercode.agent.core.agent
 import wherevercode.agent.brain.BrainKind
 
 /**
- * “设备上的 Agent”表单的纯逻辑（V5，2026-11-11）。
+ * “设备上的 Agent”表单的纯逻辑（WhereverCode，2026-11-11）。
  *
  * 背景：添加 Agent 表单此前只有三类——云端模型 API / 订阅授权 Agent /
  * 本机 CLI Agent；“本机 CLI”指手机沙箱里的二进制，远程设备（Mac /

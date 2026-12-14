@@ -6,7 +6,7 @@ import org.junit.Test
 import wherevercode.agent.brain.BrainKind
 
 /**
- * “设备上的 Agent”表单（V5，2026-11-11）。
+ * “设备上的 Agent”表单（WhereverCode，2026-11-11）。
  *
  * 回归覆盖：添加 Agent 表单此前只有云端 API / 订阅 / 本机 CLI 三类，
  * “本机 CLI”指手机沙箱，远程设备（Mac / VPS / 小米 12）上的 Agent

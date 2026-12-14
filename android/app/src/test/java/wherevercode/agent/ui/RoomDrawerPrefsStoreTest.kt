@@ -15,7 +15,7 @@ import wherevercode.agent.core.task.TaskDatabase
 import wherevercode.agent.ui.DrawerController.DrawerPrefs
 
 /**
- * Room drawer-prefs test (V5 Phase B C2, batch 2, T2).
+ * Room drawer-prefs test (WhereverCode Phase B C2, batch 2, T2).
  *
  * Robolectric — the DAOs need an Android Context (same reason as
  * C1's ConversationRoomStoreTest: this cannot run on a plain JVM).

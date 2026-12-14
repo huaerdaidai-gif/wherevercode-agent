@@ -3,7 +3,7 @@ set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 PACKAGE_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd -P)
-INSTALL_DIR=${1:-${V5_INSTALL_DIR:-/opt/wherevercode-v5/server/v5}}
+INSTALL_DIR=${1:-${V5_INSTALL_DIR:-/opt/wherevercode-wherevercode/server/wherevercode}}
 CONFIG_FILE=$INSTALL_DIR/config/env
 
 if ! command -v python3 >/dev/null 2>&1; then

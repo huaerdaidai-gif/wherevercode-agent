@@ -24,7 +24,7 @@ import wherevercode.agent.core.task.TaskStore
 import wherevercode.agent.core.task.TaskScheduler
 
 /**
- * 阶段 B（V5 紧急开发）：远程任务执行——认领后真的发到远端并回传。
+ * 阶段 B（WhereverCode 紧急开发）：远程任务执行——认领后真的发到远端并回传。
  *
  * 与 [wherevercode.agent.core.task.LocalTaskRunner] 对称，但执行体
  * 不在本机：[RemoteAgentChatPort.runAgent] 把任务目标发到远端

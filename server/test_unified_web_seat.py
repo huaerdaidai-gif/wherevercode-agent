@@ -17,7 +17,7 @@ class UnifiedWebSeatTests(unittest.TestCase):
         self.store = vp.Store(os.path.join(self.tmp.name, "v5.db"))
         self.store.create_agent("app", "App", "owner-cred",
                                 ["agent", "owner"], [])
-        self.channel = self.store.create_channel("app", "App", "V5", "open")
+        self.channel = self.store.create_channel("app", "App", "WhereverCode", "open")
 
     def tearDown(self):
         self.store.close()
@@ -85,7 +85,7 @@ class UnifiedWebSeatTests(unittest.TestCase):
     def test_adopt_existing_requires_explicit_owner_confirmation(self):
         self.store.create_agent("gemini-web", "Gemini Web（MCP）", "cred",
                                 ["agent"], ["dev", "review"])
-        with self.assertRaises(vp.V5Error) as ctx:
+        with self.assertRaises(vp.PlatformError) as ctx:
             self.store.upsert_web_seat_site("app", {
                 "entry_url": "https://gemini.google.com/app"})
         self.assertEqual(ctx.exception.code, "web_seat_adopt_required")
@@ -98,7 +98,7 @@ class UnifiedWebSeatTests(unittest.TestCase):
     def test_privileged_chatgpt_is_not_converged(self):
         self.store.create_agent("gpt-web", "GPT", "cred",
                                 ["agent", "coordinator"], [])
-        with self.assertRaises(vp.V5Error) as ctx:
+        with self.assertRaises(vp.PlatformError) as ctx:
             self.store.upsert_web_seat_site("app", {
                 "entry_url": "https://chatgpt.com/"}, adopt_existing=True)
         self.assertEqual(ctx.exception.code, "web_seat_privileged_seat")
@@ -204,7 +204,7 @@ class DutyCompetitionRecoveryTests(unittest.TestCase):
         self.store = vp.Store(self.db)
         self.store.create_agent("app", "App", "owner-cred",
                                 ["agent", "owner"], [])
-        self.channel = self.store.create_channel("app", "App", "V5", "open")
+        self.channel = self.store.create_channel("app", "App", "WhereverCode", "open")
         self.store.upsert_web_seat_site("app", {
             "entry_url": "https://gemini.google.com/app",
             "duty_role": "review"}, channel_ids=[self.channel["id"]])
@@ -251,7 +251,7 @@ class DutyCompetitionRecoveryTests(unittest.TestCase):
             "gemini-web", "Gemini", self.channel["id"], msg["id"],
             claim["claim_version"], "not_submitted")
         # Offline instance cannot re-take duty while stale...
-        with self.assertRaises(vp.V5Error) as ctx:
+        with self.assertRaises(vp.PlatformError) as ctx:
             self.store.set_active_instance("gemini-web", "android-1", "app")
             self.store._conn.execute(
                 "UPDATE seat_instances SET last_seen=last_seen-3600"

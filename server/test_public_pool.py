@@ -13,7 +13,7 @@ import unittest
 import uuid
 
 import platform
-from platform import Store, V5Error
+from platform import Store, PlatformError
 from test_platform import ServerMixin
 
 SHA_A = "a" * 40
@@ -333,7 +333,7 @@ class TestConcurrentPoolClaim(unittest.TestCase):
                     out = store.claim_task(task["task_id"], aid, name,
                                            attempt_id="race-" + aid)
                     results[aid] = ("ok", out)
-                except V5Error as exc:
+                except PlatformError as exc:
                     results[aid] = ("err", exc)
 
             threads = [threading.Thread(target=race, args=(s1, "seat-1", "one")),

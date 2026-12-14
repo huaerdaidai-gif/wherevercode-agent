@@ -18,7 +18,7 @@ import wherevercode.agent.core.transport.RemoteDevice
 import wherevercode.agent.core.transport.buildRemoteDeviceRows
 
 /**
- * V5 C2（批 2，第 5 步）：设备“未接入”标记。
+ * WhereverCode C2（批 2，第 5 步）：设备“未接入”标记。
  * Agent 页设备区段里，已发现未配对的设备与未确认/已拒绝的配对记录
  * 一律缀“（不可用）”；已配对的不缀。绝不伪造在线态。
  */
@@ -97,7 +97,7 @@ class DeviceUnavailableLabelTest {
 
     @Test
     fun `remote devices are listed with pairing state and add entry`() {
-        // V5 加设备修复（2026-11-11）：设备页此前根本不传远程设备，
+        // WhereverCode 加设备修复（2026-11-11）：设备页此前根本不传远程设备，
         // 加完也看不见。现单列“远程设备”区段 + 添加入口。
         val (controller, list) = controller()
         val rows = buildRemoteDeviceRows(
@@ -113,7 +113,7 @@ class DeviceUnavailableLabelTest {
         assertTrue(text.contains("远程设备"))
         assertTrue(text.contains("远程设备"))
         assertTrue(text.contains("测试设备"))
-        // V5 公网直连（2026-11-11）：列表只标走线（内网）与端口，
+        // WhereverCode 公网直连（2026-11-11）：列表只标走线（内网）与端口，
         // 不贴完整 IP。
         assertTrue(text.contains("内网"))
         assertTrue(text.contains("端口 18743"))
@@ -161,7 +161,7 @@ class DeviceUnavailableLabelTest {
 
     @Test
     fun `public address device shows public route marker and edit address button`() {
-        // V5 公网直连（2026-11-11）：填了公网直连地址的设备卡片标
+        // WhereverCode 公网直连（2026-11-11）：填了公网直连地址的设备卡片标
         // “公网优先”且不贴完整 IP；点“编辑地址”调 onEditRemote。
         val (controller, list) = controller()
         val rows = buildRemoteDeviceRows(

@@ -8,7 +8,7 @@ import android.widget.TextView
 import wherevercode.agent.R
 
 /**
- * 成果聚合屏（V5 C2 批 3，第 2 步）。
+ * 成果聚合屏（WhereverCode C2 批 3，第 2 步）。
  *
  * 结构与 [SessionListController] 同款：控制器 + `root` + `render()`，
  * `MainActivity` 只保留 `showEntry` 路由与数据组装（`refreshResults`）。

@@ -9,7 +9,7 @@ import androidx.room.Query
 import wherevercode.agent.core.task.TaskDatabase
 
 /**
- * Pairing persistence (V5 Phase B C1, W2): Room table for the pairing
+ * Pairing persistence (WhereverCode Phase B C1, W2): Room table for the pairing
  * trust records that [PairingTrustStore] describes.
  *
  * One table in the shared [TaskDatabase] (`wherevercode-tasks.db`):

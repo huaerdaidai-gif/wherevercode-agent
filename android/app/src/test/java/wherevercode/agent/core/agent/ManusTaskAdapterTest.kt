@@ -8,7 +8,7 @@ import org.junit.Test
 import wherevercode.agent.brain.BrainKind
 
 /**
- * Manus 云端任务型适配器测试（V5 Phase B C3，Manus 404 修复，GPT 8d8ed67e）。
+ * Manus 云端任务型适配器测试（WhereverCode Phase B C3，Manus 404 修复，GPT 8d8ed67e）。
  *
  * 先写失败回归测试，再修复。全部用假传输，不发真实请求、零计费调用。
  * 官方依据（2026-11-10 直读官方文档复核）：
@@ -471,7 +471,7 @@ class ManusTaskAdapterTest {
     }
 
     /**
-     * V5 修复（2026-11-11）：官方 v2 没有 file.list 端点，任务产物以
+     * WhereverCode 修复（2026-11-11）：官方 v2 没有 file.list 端点，任务产物以
      * attachments[] 挂在 listMessages 的 assistant_message 上。旧解析
      * 只取 id/type/text，产物全丢，App 里永远看不见 Manus 产的文件。
      */
@@ -497,7 +497,7 @@ class ManusTaskAdapterTest {
         assertTrue(messages[1].attachments.isEmpty())
     }
 
-    /** V5 修复（2026-11-11）：tool_used 的工具名/状态/详情、status_update 的 agent_status 一并解析，供流式工具卡用。 */
+    /** WhereverCode 修复（2026-11-11）：tool_used 的工具名/状态/详情、status_update 的 agent_status 一并解析，供流式工具卡用。 */
     @Test
     fun `listMessages parses tool_used name status and detail`() {
         val pageBody = """{"ok":true,"task_id":"t_123","messages":[

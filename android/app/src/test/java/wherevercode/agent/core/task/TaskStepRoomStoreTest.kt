@@ -17,7 +17,7 @@ import org.robolectric.RuntimeEnvironment
  * Run in CI (`./gradlew testDebugUnitTest`); they cannot run on a plain
  * JVM without Robolectric, so locally they only need to compile.
  *
- * Covers the V5 Phase B C1 (W2) task_steps table: DAO round-trip +
+ * Covers the WhereverCode Phase B C1 (W2) task_steps table: DAO round-trip +
  * [RoomTaskStepStore] behaviour parity with [InMemoryTaskStepStore]
  * (same-second insertion order, finish/close semantics, status
  * validation).

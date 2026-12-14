@@ -5,7 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 历史搜索框过滤（V5 Phase B C2，批 3，第 1 步；纯 JVM JUnit 4）。
+ * 历史搜索框过滤（WhereverCode Phase B C2，批 3，第 1 步；纯 JVM JUnit 4）。
  *
  * 只匹配条目字段：会话名、类型、副标题（含任务 id）、会话 id；
  * 不搜消息正文（见 SessionListFilter 的 KDoc 与批 3 勘查 §2.2）。

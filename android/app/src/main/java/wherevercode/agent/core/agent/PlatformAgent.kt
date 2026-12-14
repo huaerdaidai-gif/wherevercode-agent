@@ -4,7 +4,7 @@ import wherevercode.agent.BuildConfig
 import java.net.URI
 
 /**
- * 平台 Agent（Webhook 唤醒，V5，2026-11-11）。
+ * 平台 Agent（Webhook 唤醒，WhereverCode，2026-11-11）。
  *
  * 外部平台 Agent 通过 HTTPS MCP 端点收发任务消息。端点主机、默认频道
  * 和可选的私有证书 pin 由用户填写或维护者通过本地 Gradle 配置提供。
@@ -155,7 +155,7 @@ object PlatformAgent {
     /**
      * 可选的构建时频道 ID；公开构建为空。
      */
-    val V5_CHANNEL_ID: String = BuildConfig.PLATFORM_V5_CHANNEL.trim()
+    val PLATFORM_CHANNEL_ID: String = BuildConfig.PLATFORM_V5_CHANNEL.trim()
 
     const val ENDPOINT_NOTE: String =
         "公开版不会预置平台地址。请填受信任 HTTPS 证书对应的域名（可带端口），不要填协议或路径；自签名证书会被拒绝。端点为 https://<平台地址>/api/open/v1/mcp。内网例外：填局域网/尾网地址（如 192.168.1.7:18744）时自动走 http 连同网设备上的内网服务。"

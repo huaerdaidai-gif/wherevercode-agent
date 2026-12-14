@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- V5 C2-3-R4：顶栏通知铃铛（v4.3-01 左半屏）。自绘简单几何铃铛：
+<!-- WhereverCode C2-3-R4：顶栏通知铃铛（v4.3-01 左半屏）。自绘简单几何铃铛：
      圆顶 + 底摆 + 吊锤；无红点——App 内无真实通知，红点是伪造状态。 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"

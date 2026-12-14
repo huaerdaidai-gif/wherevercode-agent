@@ -1,7 +1,7 @@
 """Durable auto-wake outbox for wake-engine-registered webhook seats.
 
 The platform dispatch outbox in :mod:`seats` only builds dispatch rows
-for seats that run a native V5 App instance. Seats the wake engine knows
+for seats that run a native WhereverCode App instance. Seats the wake engine knows
 under a webhook transport (for example a bridged Manus seat) used to get
 no automatic wake: a human had to call the engine ingest by hand on every
 dispatch. This module closes that gap without touching the App-seat outbox:

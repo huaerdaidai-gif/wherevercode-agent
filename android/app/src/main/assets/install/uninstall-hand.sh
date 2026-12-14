@@ -1,13 +1,13 @@
 #!/bin/sh
-# WhereverCode V5 Hand 卸载脚本（Mac / Linux）。
+# WhereverCode Hand 卸载脚本（Mac / Linux）。
 #
-# V5 原生：只卸 V5 Hand，不碰旧 Execution Host。老项目只是思路参考
+# WhereverCode 原生：只卸 WhereverCode Hand，不碰旧 Execution Host。老项目只是思路参考
 # （停服务门控、标记校验、默认保留数据、授权映射备份），不是模板。
 # 不通知任何服务器——配对撤销由 App 在本地做（Pairing REVOKED）。
 # 默认保留授权映射备份；任务数据（Hand 本身不存任务，只存审计日志）
 # 与授权映射备份到带时间戳的文件后，状态目录才删。
 #
-# 用法：sh v5-uninstall-hand.sh [--state-dir DIR]
+# 用法：sh uninstall-hand.sh [--state-dir DIR]
 set -eu
 umask 077
 
@@ -18,23 +18,23 @@ while [ $# -gt 0 ]; do
     *) echo "未知参数：$1" >&2; exit 2;;
   esac
 done
-case "$(uname -s)" in Darwin) DEFAULT_DIR="$HOME/Library/Application Support/WhereverCode/V5Hand";; *) DEFAULT_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/wherevercode/v5-hand";; esac
+case "$(uname -s)" in Darwin) DEFAULT_DIR="$HOME/Library/Application Support/WhereverCode/HandInstall";; *) DEFAULT_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/wherevercode/wherevercode-hand";; esac
 HOST_DIR=${STATE_DIR_OVERRIDE:-$DEFAULT_DIR}
 PLIST="$HOME/Library/LaunchAgents/com.wherevercode.v5-hand.plist"
 if [ -z "$STATE_DIR_OVERRIDE" ] && [ -f "$PLIST" ] && command -v plutil >/dev/null 2>&1; then
   ACTUAL=$(plutil -extract ProgramArguments.1 raw -o - "$PLIST" 2>/dev/null || true)
   case "$ACTUAL" in */hand_server.py) RELEASE_DIR=$(dirname "$ACTUAL"); case "$RELEASE_DIR" in */releases/*) HOST_DIR=$(dirname "$(dirname "$RELEASE_DIR")");; */current) HOST_DIR=$(dirname "$RELEASE_DIR");; *) HOST_DIR="$RELEASE_DIR";; esac;; esac
 fi
-[ -d "$HOST_DIR" ] || { echo "找不到 V5 Hand 配置。"; exit 0; }
+[ -d "$HOST_DIR" ] || { echo "找不到 WhereverCode Hand 配置。"; exit 0; }
 [ ! -L "$HOST_DIR" ] || { echo "设备状态目录是符号链接；为避免删除其他目录，已停止卸载。" >&2; exit 2; }
 HOST_DIR=$(CDPATH= cd -- "$HOST_DIR" && pwd -P)
 case "$HOST_DIR" in /|"$HOME") echo "设备状态目录路径不安全；已停止卸载。" >&2; exit 2;; esac
 case "$HOME" in "$HOST_DIR"/*) echo "设备状态目录是主目录的父级；已停止卸载。" >&2; exit 2;; esac
-MARKER="$HOST_DIR/.wherevercode-v5-hand-state"
+MARKER="$HOST_DIR/.wherevercode-hand-state"
 if [ -f "$MARKER" ]; then
-  [ "$(cat "$MARKER")" = 'WhereverCode V5 Hand state v1' ] || { echo "设备状态目录标记无效；已停止卸载。" >&2; exit 2; }
+  [ "$(cat "$MARKER")" = 'WhereverCode Hand state v1' ] || { echo "设备状态目录标记无效；已停止卸载。" >&2; exit 2; }
 else
-  case "$HOST_DIR" in "$HOME/Library/Application Support/WhereverCode/V5Hand"|"${XDG_DATA_HOME:-$HOME/.local/share}/wherevercode/v5-hand") :;; *) echo "无法确认这是专用 V5 Hand 目录；为避免删除其他文件，已停止卸载。" >&2; exit 2;; esac
+  case "$HOST_DIR" in "$HOME/Library/Application Support/WhereverCode/HandInstall"|"${XDG_DATA_HOME:-$HOME/.local/share}/wherevercode/wherevercode-hand") :;; *) echo "无法确认这是专用 WhereverCode Hand 目录；为避免删除其他文件，已停止卸载。" >&2; exit 2;; esac
 fi
 
 # 先停服务；停不下来就退出 1（不强删），保护运行中的任务。
@@ -91,13 +91,13 @@ echo "已备份 Agent 与授权映射：${BACKUP}（重装后可对照恢复；�
 for link in "$HOME/.local/bin/wherevercode-hand"; do
   if [ -L "$link" ] && [ "$(readlink "$link")" = "$HOST_DIR/wherevercode-hand" ]; then rm -f "$link"; fi
 done
-[ -f "$HOME/.termux/boot/25-wherevercode-v5-hand" ] && rm -f "$HOME/.termux/boot/25-wherevercode-v5-hand"
+[ -f "$HOME/.termux/boot/25-wherevercode-hand" ] && rm -f "$HOME/.termux/boot/25-wherevercode-hand"
 command -v termux-wake-unlock >/dev/null 2>&1 && termux-wake-unlock 2>/dev/null || true
 # server_key.json（设备身份）与 audit.jsonl（日志）也删掉：卸载即干净断开，
 # 重装是新身份、须重新配对（与上方备份说明一致）。
 for path in "$HOST_DIR/wherevercode-hand" "$HOST_DIR/wherevercode-hand-watchdog.sh" \
-  "$HOST_DIR/.wherevercode-v5-hand-state" \
-  "$HOST_DIR/v5-hand.log" "$HOST_DIR/v5-hand.log.1" \
+  "$HOST_DIR/.wherevercode-hand-state" \
+  "$HOST_DIR/wherevercode-hand.log" "$HOST_DIR/wherevercode-hand.log.1" \
   "$HOST_DIR/watchdog.log" "$HOST_DIR/watchdog.log.1" \
   "$HOST_DIR/current" "$HOST_DIR/current.new" \
   "$HOST_DIR/host.json" "$HOST_DIR/hand.pid" "$HOST_DIR/watchdog.pid" \
@@ -118,5 +118,5 @@ fi
 if ! rmdir "$HOST_DIR" 2>/dev/null; then
   echo "保留状态目录中的未知文件：$HOST_DIR"
 fi
-echo "V5 Hand 已卸载。本机已卸；请在 App 里撤销该设备的配对以立即作废凭证。"
+echo "WhereverCode Hand 已卸载。本机已卸；请在 App 里撤销该设备的配对以立即作废凭证。"
 echo "项目与 Agent CLI 配置未删除。"

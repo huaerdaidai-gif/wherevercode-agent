@@ -207,7 +207,7 @@ class ChatViewModelProjectBindingTest {
         adapterId = "codex",
         binary = "codex",
         deviceId = "mac",
-        deviceFolder = "/Users/example-user/v5-codex-work",
+        deviceFolder = "/Users/example-user/codex-work",
     )
 
     private fun answer(text: String): (ChatRequest) -> Flow<BrainEvent> = {

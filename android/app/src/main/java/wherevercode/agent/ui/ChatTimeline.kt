@@ -96,7 +96,7 @@ data class ChatTurnUi(
      * 本轮回复属于哪个任务（Agent 回复的归属挂钩）。Agent 的每条回复
      * 必须带任务归属，不许裸贴进无关对话。null = 本轮不属于任何任务
      * （普通对话轮次）。完整归属强制（拦裸贴、追踪表外活）由
-     * fix/v5-agent-reply-attribution-20261112 那路做，本路只做显示
+     * fix/wherevercode-agent-reply-attribution-20261112 那路做，本路只做显示
      * 挂钩：模型带上字段、界面有得渲染。
      */
     val taskAttribution: TurnTaskAttribution? = null,
@@ -111,7 +111,7 @@ data class ChatTurnUi(
      */
     val routeLabel: String? = null,
     /**
-     * V5 聊天清理 20261111：进行中的状态（进度事件、“任务已创建…”等）只记
+     * WhereverCode 聊天清理 20261111：进行中的状态（进度事件、“任务已创建…”等）只记
      * 最新一条；界面把它收成一行 subtle 状态行，回复到了就消失，绝不逐条
      * 贴成气泡。null = 本轮没有进行中状态。
      */
@@ -119,7 +119,7 @@ data class ChatTurnUi(
     /** 本轮的任务产物（Manus 附件等）；空 = 无产物，不造卡片。 */
     val attachments: List<ChatAttachmentUi> = emptyList(),
     /**
-     * V5 C2-3-R1b（老项目 v6-app.js:510）：流式占位——先贴
+     * WhereverCode C2-3-R1b（老项目 v6-app.js:510）：流式占位——先贴
      * “正在连接 <大脑>…”，首段正文到后清除，终态以持久化快照为准；
      * 占位永不持久化（恢复出的轮次 placeholder 为 null）。
      */
@@ -230,7 +230,7 @@ class ChatTimeline {
         nextTurnId += 1
         val id = "turn-$nextTurnId"
         val turn = MutableTurn(id, userText, System.currentTimeMillis())
-        // V5 C2-3-R1b（v6-app.js:510）：先贴占位，等首段正文（见
+        // WhereverCode C2-3-R1b（v6-app.js:510）：先贴占位，等首段正文（见
         // appendAssistantText）或终态（见 finishTurn）再处理。
         turn.placeholder = "正在连接 $speakerLabel…"
         turn.speaker = speakerLabel
@@ -272,7 +272,7 @@ class ChatTimeline {
     }
 
     /**
-     * V5 聊天清理 20261111：进行中的状态只记最新一条（覆盖，不累加）。
+     * WhereverCode 聊天清理 20261111：进行中的状态只记最新一条（覆盖，不累加）。
      * 与 [appendNote] 的区别：进度状态不是内容，界面只把它显示为一行
      * subtle 状态行，回复到了就消失；终态说明、报错、控制反馈等内容仍走
      * appendNote，照常以备注卡片显示。
@@ -331,7 +331,7 @@ class ChatTimeline {
         turn.assistantText = SecretRedactor.redactStreamChunk(sanitized.text, 20000)
         turn.protocolRedacted = turn.protocolRedacted || sanitized.protocolRedacted
         if (sanitized.reasoning.isNotBlank()) turn.extractedThink = sanitized.reasoning
-        // V5 C2-3-R1b（v6-app.js:510）：首段非空正文到，占位清除（final
+        // WhereverCode C2-3-R1b（v6-app.js:510）：首段非空正文到，占位清除（final
         // 整体替换占位的前半步；最终以持久化快照为准）。
         if (turn.placeholder != null && turn.assistantText.isNotBlank()) {
             turn.placeholder = null
@@ -499,7 +499,7 @@ class ChatTimeline {
         turn.status = status
         if (turn.finishedAtMillis == null) turn.finishedAtMillis = System.currentTimeMillis()
         if (!error.isNullOrBlank()) turn.error = SecretRedactor.redact(error, 4000)
-        // V5 C2-3-R1b（v6-app.js:510）：占位终态处理。出错且正文为空时，
+        // WhereverCode C2-3-R1b（v6-app.js:510）：占位终态处理。出错且正文为空时，
         // 占位改写为错误原文（已脱敏），error 字段清掉，避免错误卡重复；
         // 其他终态（空响应/取消/停止等）占位直接清除，永不持久化。
         if (turn.placeholder != null) {

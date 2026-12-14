@@ -39,7 +39,7 @@ final class LanAddressTests: XCTestCase {
         XCTAssertEqual(ws?.scheme, "ws")
         XCTAssertEqual(ws?.host, "192.168.1.7")
 
-        settings.platformBaseURLString = "http://v5.example"
+        settings.platformBaseURLString = "http://platform.example"
         XCTAssertNil(settings.validatedBaseURL)
         settings.platformBaseURLString = "http://8.8.8.8:18744"
         XCTAssertNil(settings.validatedBaseURL)

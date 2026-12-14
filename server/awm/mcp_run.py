@@ -1,4 +1,4 @@
-"""Explicit single-cycle V5 supervision entry point; no background daemon."""
+"""Explicit single-cycle WhereverCode supervision entry point; no background daemon."""
 import argparse
 import json
 import os

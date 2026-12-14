@@ -1469,7 +1469,7 @@ public enum SupervisionEventStreamURL {
     }
 }
 
-// MARK: - 监督页执行动作（重排 / 转派 / 取消；与安卓及 server/v5 协调工具同口径）
+// MARK: - 监督页执行动作（重排 / 转派 / 取消；与安卓及 server/wherevercode 协调工具同口径）
 
 public struct SupervisorChannelMember: Identifiable, Equatable, Hashable, Sendable {
     public let id: String
@@ -1526,7 +1526,7 @@ public struct SupervisorTaskActionResult: Equatable, Sendable {
     }
 }
 
-/// 动作可用性矩阵（按任务状态与租约/裁定原因显隐，与安卓及 server/v5 coordinator_* 同口径）。
+/// 动作可用性矩阵（按任务状态与租约/裁定原因显隐，与安卓及 server/wherevercode coordinator_* 同口径）。
 public enum SupervisorTaskActionMatrix {
     public static let dispatchedRequeueMinAgeSeconds: TimeInterval = 3600
 

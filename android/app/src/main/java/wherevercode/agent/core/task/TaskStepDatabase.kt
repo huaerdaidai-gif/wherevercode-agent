@@ -9,7 +9,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 
 /**
- * Task-step persistence (V5 Phase B C1, W2): Room table for the
+ * Task-step persistence (WhereverCode Phase B C1, W2): Room table for the
  * append-only execution steps that [TaskStepStore] describes.
  *
  * One table in the shared [TaskDatabase] (`wherevercode-tasks.db`):

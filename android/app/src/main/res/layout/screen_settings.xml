@@ -122,7 +122,7 @@
                 android:visibility="gone" />
         </LinearLayout>
 
-        <!-- V5 C3-C：SIWC 换号 / 取消登录。切换账号只在已登录时显示；
+        <!-- WhereverCode C3-C：SIWC 换号 / 取消登录。切换账号只在已登录时显示；
              取消登录只在登录等待中显示（见 MainActivity.updateSiwcSignInButtons）。 -->
         <LinearLayout
             android:layout_width="match_parent"
@@ -156,7 +156,7 @@
                 android:visibility="gone" />
         </LinearLayout>
 
-        <!-- V5 C3-C：统一大脑列表（点按一行切换）。行由 MainActivity
+        <!-- WhereverCode C3-C：统一大脑列表（点按一行切换）。行由 MainActivity
              按 BrainLoginRows.buildRows() 程序化渲染，状态取真实值。 -->
         <TextView
             android:layout_width="match_parent"
@@ -174,7 +174,7 @@
             android:layout_marginTop="6dp"
             android:orientation="vertical" />
 
-        <!-- V5 C3-C：SIWC 模型选择器。目录来自账号 GET /v1/models
+        <!-- WhereverCode C3-C：SIWC 模型选择器。目录来自账号 GET /v1/models
             （SiwcM2BrainAdapter.listModels），选后写回 BrainConfig.model。 -->
         <LinearLayout
             android:layout_width="match_parent"
@@ -223,7 +223,7 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- V5 C2-3-R4c：大脑显示名（默认 WhereverCode），点按弹出编辑框；留空恢复默认。 -->
+        <!-- WhereverCode C2-3-R4c：大脑显示名（默认 WhereverCode），点按弹出编辑框；留空恢复默认。 -->
         <LinearLayout
             android:id="@+id/brainNameRow"
             android:layout_width="match_parent"
@@ -916,7 +916,7 @@
             android:textColor="@color/text_primary"
             android:textSize="11sp" />
 
-        <!-- V5 C3-C：通用 MODEL_API 添加表单（OpenAI 兼容）。Cloudflare /
+        <!-- WhereverCode C3-C：通用 MODEL_API 添加表单（OpenAI 兼容）。Cloudflare /
              DeepSeek 两节保持不动；通用表单是第四路及以后的唯一入口。
              Key 只存本机 Keystore，配置只存 authRef 引用名；推理已接线
              （GenericOpenAiBrainAdapter 已注册）：保存后去 Agent 页添加
@@ -1034,7 +1034,7 @@
                 android:textSize="11sp" />
         </LinearLayout>
 
-        <!-- V5 C3-C：CLI 会员额度大脑行。无 Key 框、无 Base URL 框：
+        <!-- WhereverCode C3-C：CLI 会员额度大脑行。无 Key 框、无 Base URL 框：
              身份是 CLI 二进制名（cliBinary），不是模型名；“验证一次”
              只在用户点按时跑一次最小真实调用。
              设置清理 2（2026-11-11）：未配 CLI 二进制时本节隐藏
@@ -1727,7 +1727,7 @@
             android:textSize="11sp" />
 
         <!-- 平台令牌（2026-11-12，maintainer：App 没有 token 生成按钮）：
-             给 ChatGPT 这类外部客户端签发 V5 平台令牌。签发用 App 自己
+             给 ChatGPT 这类外部客户端签发 WhereverCode 平台令牌。签发用 App 自己
              的平台凭证（须 owner 权限），不用去终端；令牌只显示一次，
              马上复制收好，关闭后不再显示、不存任何地方。 -->
         <TextView
@@ -1743,7 +1743,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="给其他 Agent（如 ChatGPT、AGY）签发 V5 平台令牌；填一个新的 Agent ID 会自动新建席位并签发。签发用 App 自己的平台凭证（须 owner 权限），不会覆盖本 App 自身身份；令牌只显示一次，马上复制收好，关闭后不再显示。"
+            android:text="给其他 Agent（如 ChatGPT、AGY）签发 WhereverCode 平台令牌；填一个新的 Agent ID 会自动新建席位并签发。签发用 App 自己的平台凭证（须 owner 权限），不会覆盖本 App 自身身份；令牌只显示一次，马上复制收好，关闭后不再显示。"
             android:textColor="@color/text_tertiary"
             android:textSize="10sp" />
 
@@ -1956,7 +1956,7 @@
             android:textColor="@color/text_secondary"
             android:textSize="11sp" />
 
-        <!-- V5 应用更新（2026-11-11）：检查更新 / 下载并安装 / 连接 Google Drive。 -->
+        <!-- WhereverCode 应用更新（2026-11-11）：检查更新 / 下载并安装 / 连接 Google Drive。 -->
         <TextView
             android:id="@+id/appUpdateStatus"
             android:layout_width="match_parent"

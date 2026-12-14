@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Coordinated backup of the V5 platform database set (see RUNBOOK.md).
+"""Coordinated backup of the WhereverCode platform database set (see RUNBOOK.md).
 
 Usage: backup_set.py <db_dir> <out_dir> <source_commit>
 Reads each database read-only, writes a WAL-consistent copy via

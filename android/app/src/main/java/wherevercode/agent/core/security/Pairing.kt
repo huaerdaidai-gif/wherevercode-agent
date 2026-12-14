@@ -70,7 +70,7 @@ class InMemoryPairingTrustStore : PairingTrustStore {
 }
 
 /**
- * 迁移式配对存储（V5 加设备修复，2026-11-11）。
+ * 迁移式配对存储（WhereverCode 加设备修复，2026-11-11）。
  *
  * 根因：MainActivity 的 pairingStore 原先是 `by lazy` 的二选一缓存——
  * 首次访问时大脑若未建好，就把 [InMemoryPairingTrustStore] 缓存下来，

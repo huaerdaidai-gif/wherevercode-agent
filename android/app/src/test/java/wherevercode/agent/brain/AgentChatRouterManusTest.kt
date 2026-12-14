@@ -8,7 +8,7 @@ import wherevercode.agent.core.agent.AgentKind
 import wherevercode.agent.core.agent.AgentRecord
 
 /**
- * 阶段 C（V5 紧急开发）：Manus 路由——已配置 Key 的 Manus 真走
+ * 阶段 C（WhereverCode 紧急开发）：Manus 路由——已配置 Key 的 Manus 真走
  * Manus 聊天端口，不再是阶段 A 的 NotRoutable；未配置时仍诚实拒绝，
  * 不建任务、不计费、绝不回落 ChatGPT。
  */

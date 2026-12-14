@@ -56,7 +56,7 @@ class ProjectScreenController(
     private val onAskAgent: (String) -> Unit,
     private val onCopyText: (String) -> Unit,
     private val onToast: (String) -> Unit,
-    // 项目列表（V5 项目添加，2026-11-11）：项目住在设备上，列表在先，
+    // 项目列表（WhereverCode 项目添加，2026-11-11）：项目住在设备上，列表在先，
     // 本机工作区文件树退为列表里的一行入口（现有树/查看器不动）。
     private val projectListPane: LinearLayout,
     private val projectList: LinearLayout,
@@ -197,7 +197,7 @@ class ProjectScreenController(
     }
 
     /**
-     * 项目页默认视图 = 项目列表（V5 项目添加，2026-11-11；老项目模型收口）。
+     * 项目页默认视图 = 项目列表（WhereverCode 项目添加，2026-11-11；老项目模型收口）。
      * 列表每行是真实存过的逻辑项目 + 它的家位置（名 · 家设备 · 文件夹）。
      * 没有位置的项目也展示（“未指定家”，老项目浏览器的做法）。
      *

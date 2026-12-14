@@ -1,4 +1,4 @@
-# Hand 服务端协议（阶段 B，V5 远程设备 Agent 通信）
+# Hand 服务端协议（阶段 B，WhereverCode 远程设备 Agent 通信）
 
 本文档是 App 侧 `core/mcp/HandClient` 与 VPS 侧 `server/hand_server.py`
 之间的线协议。实现见 `hand_server.py`；测试见 `test_hand_server.py`。

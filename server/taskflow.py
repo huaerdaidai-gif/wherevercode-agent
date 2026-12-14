@@ -26,7 +26,7 @@ Two gaps in the platform task layer are closed here:
    idempotent: replaying the same event_id, or re-running recovery,
    changes nothing the second time.
 
-The module is coupled to the V5 Store's SQLite connection exactly
+The module is coupled to the WhereverCode Store's SQLite connection exactly
 like seats.SeatRegistry: ledger writes, dependency edges and task
 state writes commit together, or not at all.
 """

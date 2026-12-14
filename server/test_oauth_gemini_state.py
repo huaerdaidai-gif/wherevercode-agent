@@ -9,12 +9,12 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from oauth import MAX_AUTHORIZE_STATE_LENGTH, MCP_RESOURCE, V5OAuth
+from oauth import MAX_AUTHORIZE_STATE_LENGTH, MCP_RESOURCE, PlatformOAuth
 
 
 REDIRECT_URI = (
     "https://oauth-redirect.googleusercontent.com/r/"
-    "user_bound_custom-mcp-test123_v5_cococolo_xyz"
+    "user_bound_custom-mcp-test123_cococolo_xyz"
 )
 CODE_CHALLENGE = "A" * 43
 
@@ -27,7 +27,7 @@ def _state(length):
 class _Store:
     def __init__(self):
         self.client = {
-            "client_id": "v5client-test",
+            "client_id": "client-test",
             "client_name": "Gemini",
             "redirect_uris": [REDIRECT_URI],
             "grant_types": ["authorization_code", "refresh_token"],
@@ -35,7 +35,7 @@ class _Store:
         self.touched = []
 
     def get_oauth_client(self, client_id):
-        return self.client if client_id == "v5client-test" else None
+        return self.client if client_id == "client-test" else None
 
     def touch_oauth_client(self, client_id):
         self.touched.append(client_id)
@@ -70,21 +70,21 @@ class _Handler:
 
 def _params(state):
     return {
-        "client_id": ["v5client-test"],
+        "client_id": ["client-test"],
         "redirect_uri": [REDIRECT_URI],
         "response_type": ["code"],
         "code_challenge_method": ["S256"],
         "code_challenge": [CODE_CHALLENGE],
         "state": [state],
         "resource": [MCP_RESOURCE],
-        "scope": ["v5"],
+        "scope": ["wherevercode"],
     }
 
 
 class GeminiAuthorizeStateTests(unittest.TestCase):
     def test_gemini_sized_state_is_accepted(self):
         state = _state(1300)
-        client, request, error = V5OAuth(_Store())._authorize_values(
+        client, request, error = PlatformOAuth(_Store())._authorize_values(
             _params(state))
 
         self.assertIsNotNone(client)
@@ -92,7 +92,7 @@ class GeminiAuthorizeStateTests(unittest.TestCase):
         self.assertEqual(request["state"], state)
 
     def test_state_length_boundary(self):
-        oauth = V5OAuth(_Store())
+        oauth = PlatformOAuth(_Store())
 
         _client, request, error = oauth._authorize_values(
             _params(_state(MAX_AUTHORIZE_STATE_LENGTH)))
@@ -106,7 +106,7 @@ class GeminiAuthorizeStateTests(unittest.TestCase):
 
     def test_state_is_returned_exactly_after_authorization(self):
         state = _state(1300)
-        oauth = V5OAuth(_Store())
+        oauth = PlatformOAuth(_Store())
         page = _Handler()
         oauth._authorize_page(page, _params(state))
         self.assertEqual(page.status, 200)
@@ -116,7 +116,7 @@ class GeminiAuthorizeStateTests(unittest.TestCase):
         self.assertIsNotNone(match)
         form = urlencode({
             "transaction": match.group(1).decode("ascii"),
-            "v5_token": "test-agent-credential",
+            "agent_token": "test-agent-credential",
         }).encode("utf-8")
         submit = _Handler(form)
         oauth._authorize_submit(submit)
@@ -129,14 +129,14 @@ class GeminiAuthorizeStateTests(unittest.TestCase):
         location = html.unescape(refresh.group(1))
         returned = parse_qs(urlsplit(location).query)
         self.assertEqual(returned["state"], [state])
-        self.assertTrue(returned["code"][0].startswith("v5code_"))
+        self.assertTrue(returned["code"][0].startswith("code_"))
 
     def test_overlong_state_diagnostic_is_safe(self):
         state = _state(MAX_AUTHORIZE_STATE_LENGTH + 1)
         handler = _Handler()
 
-        with self.assertLogs("v5-oauth-diagnostic", level="INFO") as logs:
-            V5OAuth(_Store())._authorize_page(handler, _params(state))
+        with self.assertLogs("wherevercode-oauth-diagnostic", level="INFO") as logs:
+            PlatformOAuth(_Store())._authorize_page(handler, _params(state))
 
         self.assertEqual(handler.status, 302)
         output = "\n".join(logs.output)

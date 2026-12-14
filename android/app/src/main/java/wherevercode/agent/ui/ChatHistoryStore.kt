@@ -87,7 +87,7 @@ class ChatHistoryStore(context: Context) {
         const val KEY_MOTHER: String = "mother_session_v1"
 
         /**
-         * V5 C3 chat-bugfix：当前默认会话的 conversationId。快照只存轮次
+         * WhereverCode C3 chat-bugfix：当前默认会话的 conversationId。快照只存轮次
          * 文本，重启后不知道哪一行才是默认对话——靠这个 id 从 Room
          * 恢复完整历史（含助手正文）；快照是回退（修前建的对话没有 id）。
          */

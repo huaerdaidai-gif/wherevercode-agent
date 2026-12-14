@@ -4,7 +4,7 @@ import wherevercode.agent.brain.BrainKind
 import wherevercode.agent.core.transport.RemoteAgentInfo
 
 /**
- * 添加设备时的 Agent 自动发现（V5，2026-11-11；maintainer 设计纠正）。
+ * 添加设备时的 Agent 自动发现（WhereverCode，2026-11-11；maintainer 设计纠正）。
  *
  * 设计：添加设备是智能模式——设备一加上，Agent 自动发现，不用一个
  * 一个手工填表单加。数据只来自 Hand hello 回包（真实存在、服务端核查

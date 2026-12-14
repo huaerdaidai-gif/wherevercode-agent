@@ -132,11 +132,11 @@ class TestiOSV15WiringAndPersistence(unittest.TestCase):
             r"(?i)\bBearer\s+[A-Za-z0-9._-]{8,}",
             r"(?i)\bv5_[A-Za-z0-9_-]{8,}\b"
         ]
-        sample = "Token is v5_prod_9876543210abcdef and key is sk-proj-1234567890abcdef and Authorization: Bearer eyJhbGciOiJIUzI1NiJ9"
+        sample = "Token is prod_9876543210abcdef and key is sk-proj-1234567890abcdef and Authorization: Bearer eyJhbGciOiJIUzI1NiJ9"
         redacted = sample
         for pat in patterns:
             redacted = re.sub(pat, "[REDACTED_SECRET]", redacted)
-        self.assertNotIn("v5_prod_9876543210abcdef", redacted)
+        self.assertNotIn("prod_9876543210abcdef", redacted)
         self.assertNotIn("sk-proj-1234567890abcdef", redacted)
         self.assertNotIn("eyJhbGciOiJIUzI1NiJ9", redacted)
 
@@ -196,7 +196,7 @@ class TestiOSV15WiringAndPersistence(unittest.TestCase):
         with open(os.path.join(APP_DIR, "FlagshipUI", "AppFlagshipCapabilities.swift"), encoding="utf-8") as f:
             caps = f.read()
         self.assertIn('public static let platformRestrictedRoutes: Set<String> = [\n        "terminal", "harness"\n    ]', caps)
-        hand_test = "/tmp/claude_ui_src/WhereverCode-Agent-V5-source-9b1091c9/server/test_hand_server.py"
+        hand_test = "/tmp/claude_ui_src/WhereverCode-Agent-WhereverCode-source-9b1091c9/server/test_hand_server.py"
         if os.path.exists(hand_test):
             runner_code = """
 import sys, unittest
@@ -210,7 +210,7 @@ if not hasattr(x25519.X25519PublicKey, "public_bytes_raw"):
     x25519.X25519PublicKey.public_bytes_raw = lambda self: self.public_bytes(
         serialization.Encoding.Raw, serialization.PublicFormat.Raw
     )
-sys.path.insert(0, "/tmp/claude_ui_src/WhereverCode-Agent-V5-source-9b1091c9/server")
+sys.path.insert(0, "/tmp/claude_ui_src/WhereverCode-Agent-WhereverCode-source-9b1091c9/server")
 import test_hand_server
 suite = unittest.defaultTestLoader.loadTestsFromModule(test_hand_server)
 res = unittest.TextTestRunner(verbosity=1).run(suite)

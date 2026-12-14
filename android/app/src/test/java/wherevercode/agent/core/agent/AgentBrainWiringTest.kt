@@ -11,7 +11,7 @@ import wherevercode.agent.brain.BrainKind
 import wherevercode.agent.ui.BrainLoginRows
 
 /**
- * 添加 Agent → 大脑接线（V5 紧急开发，2026-11-11）。
+ * 添加 Agent → 大脑接线（WhereverCode 紧急开发，2026-11-11）。
  *
  * 复现 maintainer 2026-11-11 00:56 的报障：K70 上“添加 Agent 不能用”——
  * 表单只存 AgentRecord，从不建 BrainConfig，聊天路由找不到配置，

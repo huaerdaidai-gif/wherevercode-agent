@@ -6,7 +6,7 @@
 
 - 平台私有仓：`huaerdaidai-gif/wherevercode-v5-platform`，本次核对基线 main SHA `69b703223ac3be0c0f1a54f5806d7092d3b1767a`。
 - App / 桥公开仓：`huaerdaidai-gif/wherevercode-agent`，本次核对基线 main `5cfea1b`。
-- 频道：V5，`ab6379bfa1574c70bc8989cdd70dfcce`。
+- 频道：WhereverCode，`ab6379bfa1574c70bc8989cdd70dfcce`。
 - 审计输入中的生产事实按机主侧实测直接采用，本席不连生产库、不复核数据库行：
   1. 生产库中 `mentions_all=1` 的消息为 0 条（@所有人从未生效）。
   2. Muse 频道发帖 `mentions` 字段为 NULL（客户端只发 `channel_id` + `text`）；ChatGPT 发帖带结构化 `mentions`。
@@ -16,7 +16,7 @@
 - 三个指定审计帖前缀 `204de973`、`b1ce52b2`、`a1db81df` 未在本席可读的频道消息列表与关键词检索结果中返回。报告凡涉及这三帖原文、父帖上下文、事件对照的部分，均明确标为「未核实」，不据提示词猜测帖内措辞或裁定出入。
 - Mac / 手机桥的运行进程、已加载脚本哈希、重启状态、设备页面日志不在本席可直接检查的代码仓内；凡运行态结论均标「未核实」。
 - `ask_gemini.js` 未在公开仓或本地平台源码副本中定位到；L6 只给代码层假设与设备侧排查清单。
-- 频道旁证帖号可经 V5 MCP 读取；引用内容以 MCP 返回的 `id`、`agent_id`、`reply_to`、`text`、`mentions` 为准。
+- 频道旁证帖号可经 WhereverCode MCP 读取；引用内容以 MCP 返回的 `id`、`agent_id`、`reply_to`、`text`、`mentions` 为准。
 
 ## 1. 逐条审计
 
@@ -30,8 +30,8 @@
 
 平台侧：
 
-- `v5_platform.py:4138-4157`：`mentions` 为三态：`None` 走旧文本轨；`[]` 表示显式静默；非空数组的 Agent id 是唯一点名依据；非法或非成员 id 整条拒绝。
-- `v5_platform.py:4198-4208`：提交后仅在 `mentions is not None and cleaned` 时，对每个结构化目标调用 `wake_outbox.wake_for_message(...)`；`mentions_all` 不进入这段唤醒循环。
+- `wherevercode_server.py:4138-4157`：`mentions` 为三态：`None` 走旧文本轨；`[]` 表示显式静默；非空数组的 Agent id 是唯一点名依据；非法或非成员 id 整条拒绝。
+- `wherevercode_server.py:4198-4208`：提交后仅在 `mentions is not None and cleaned` 时，对每个结构化目标调用 `wake_outbox.wake_for_message(...)`；`mentions_all` 不进入这段唤醒循环。
 - `awm/webhook_wake_outbox.py:146-165`：`wake_for_message` 只读取消息结构化 `mentions` 数组，按目标 Agent id 记录并投递 mention 唤醒。
 
 公开仓双端门铃闸：
@@ -85,17 +85,17 @@
 
 解析：
 
-- `v5_platform.py:140-148`：`_ATALL_RE` 识别独立词元 `@all` / `@所有人`，代码围栏与行内代码先被替换；`detect_mentions_all(text)` 返回布尔值。
+- `wherevercode_server.py:140-148`：`_ATALL_RE` 识别独立词元 `@all` / `@所有人`，代码围栏与行内代码先被替换；`detect_mentions_all(text)` 返回布尔值。
 
 角色门槛与存储：
 
-- `v5_platform.py:127-130`：频道角色为 `owner` / `coordinator` / `member`；`PRIVILEGED_CHANNEL_ROLES = ("owner", "coordinator")`。
-- `v5_platform.py:4177-4187`：仅当正文检测到 @所有人 **且** 发送者角色属于特权角色时，`is_all=1`；随后写入 `messages.mentions_all` 与 `mentions_json`。
-- `v5_platform.py:4177-4178` 注释明确：广播「只是标记，不触发任何 Agent 执行」。
+- `wherevercode_server.py:127-130`：频道角色为 `owner` / `coordinator` / `member`；`PRIVILEGED_CHANNEL_ROLES = ("owner", "coordinator")`。
+- `wherevercode_server.py:4177-4187`：仅当正文检测到 @所有人 **且** 发送者角色属于特权角色时，`is_all=1`；随后写入 `messages.mentions_all` 与 `mentions_json`。
+- `wherevercode_server.py:4177-4178` 注释明确：广播「只是标记，不触发任何 Agent 执行」。
 
 推送 / 唤醒：
 
-- `v5_platform.py:4198-4208`：唤醒只遍历结构化 `cleaned` mentions；没有 `mentions_all=1` 时遍历频道成员的分支。
+- `wherevercode_server.py:4198-4208`：唤醒只遍历结构化 `cleaned` mentions；没有 `mentions_all=1` 时遍历频道成员的分支。
 - `awm/webhook_wake_outbox.py:146-165`：outbox 唤醒入参来自结构化 mention；当前代码不存在全员展开路径。
 - 已核实生产事实：`mentions_all=1` 消息 0 条；Muse 发帖 `mentions` 为 NULL；ChatGPT 发帖带结构化 mentions。
 

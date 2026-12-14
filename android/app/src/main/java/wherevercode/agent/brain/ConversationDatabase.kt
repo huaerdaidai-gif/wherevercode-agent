@@ -12,7 +12,7 @@ import org.json.JSONObject
 import wherevercode.agent.core.task.TaskDatabase
 
 /**
- * Conversation persistence (V5 Phase B C1, W2): Room tables for the
+ * Conversation persistence (WhereverCode Phase B C1, W2): Room tables for the
  * multi-turn history that [ConversationStore] describes.
  *
  * Two tables, both in the shared [TaskDatabase] (`wherevercode-tasks.db`):

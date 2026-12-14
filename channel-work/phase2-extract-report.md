@@ -57,8 +57,8 @@
 
 ### ⑥ iOS 视图 — 修后采纳 ✅（管理部分变基后改走 P1-D sheet，见「变基」一节）
 `FlagshipRouteDestinations.swift`（`ChannelDetailWorkspaceView`＋`ChannelsHomeView`），动作全部挪到旗舰页的 `DialogMessageListView`＋`DialogComposerView` 上；旧 `ChannelChatView`（不在旗舰壳导航里）**未动、未加动作**。
-- **关键发现**：旗舰页此前从不显示平台回帖——`startFeed()` 从未接 `feed.onMessages`，`messages` 只由本地审批流追加。本轮接上：`onMessages` 转 `V5ChannelMessage` 进列表（去重、固定 `yyyy-MM-dd HH:mm:ss` 格式排序、已读游标记到最新一条）。
-- `V5ChannelMessage` 加二期字段（`recalled`/`pinned`/`reactions`/`attachmentRef`/`forwardOf`，全缺省）。
+- **关键发现**：旗舰页此前从不显示平台回帖——`startFeed()` 从未接 `feed.onMessages`，`messages` 只由本地审批流追加。本轮接上：`onMessages` 转 `ChannelMessage` 进列表（去重、固定 `yyyy-MM-dd HH:mm:ss` 格式排序、已读游标记到最新一条）。
+- `ChannelMessage` 加二期字段（`recalled`/`pinned`/`reactions`/`attachmentRef`/`forwardOf`，全缺省）。
 - 消息行渲染：回复引用、转发标注、附件引用、反应行、撤回占位、@all 生效 chip／未生效注记；上下文菜单动作全部走平台工具（回复／置顶／👍／❤️／转发／已读情况／撤回仅自己／删除由平台裁决），**删掉本地「编辑消息」（无编辑功能）与本地假「撤回消息」**。
 - 输入上限 **500→4000**（与安卓、传输层 `maxPostLength = 4000` 一致）；发送走 `postMessageEx`（replyTo＋attachmentRef＋单 effect_key 失败同一键重试一次）；＋菜单加「定时发送」（10 分钟／1 小时／3 小时）与「加附件引用」。
 - 消息中心条：未读按本机已读游标＋置顶数；@我数不报（需推送线的 `learnedSelfNames`，不在本分支）；定时条（UserDefaults 持久化，与安卓同形）。

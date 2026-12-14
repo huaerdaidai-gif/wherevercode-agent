@@ -51,7 +51,7 @@ object HandProtocol {
     const val MCP_PROTOCOL_VERSION: String = "2024-11-05"
     const val MCP_SERVER_NAME: String = "cross_device_hand"
     const val HAND_PROTOCOL_VERSION: Int = 1
-    // V5 跨设备开发（2026-11-12，D2）：authorize_project_folder 是
+    // WhereverCode 跨设备开发（2026-11-12，D2）：authorize_project_folder 是
     // 管理动作（把项目文件夹记入 Agent 的 auth.json），不执行命令；
     // 与 list/read/write/run 同走密封通道——parseJson 按本表校验
     // action，缺了它连请求信封都解析不出来（Hand 侧同理）。

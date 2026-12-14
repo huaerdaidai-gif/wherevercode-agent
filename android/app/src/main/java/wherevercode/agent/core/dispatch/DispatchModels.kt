@@ -5,7 +5,7 @@ import org.json.JSONObject
 /**
  * MCP 派工模块（feat/mcp-dispatch-20261113）的基础模型。
  *
- * 本模块是新项目自己的、独立于老 V5 平台服务的 MCP 服务端：派工方
+ * 本模块是新项目自己的、独立于老 WhereverCode 平台服务的 MCP 服务端：派工方
  * （owner 或被授予 dispatch 能力的 Agent，如 ChatGPT）经它创建 /
  * 指派 / 暂停 / 恢复 / 停止 / 改目标；执行方（agent / device）经它
  * 领单、报进度、交结果。所有任务都落在 App 现有的 [TaskStore]

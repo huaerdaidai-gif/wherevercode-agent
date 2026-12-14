@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * CLI configuration table tests (V5 Phase B C3, second stage: generic
+ * CLI configuration table tests (WhereverCode Phase B C3, second stage: generic
  * CLI runner). All static: the table is pure data, so no test ever
  * spawns a process. Pins the verified/unverified split, the
  * byte-identical argv of the two verified invocations (they must match

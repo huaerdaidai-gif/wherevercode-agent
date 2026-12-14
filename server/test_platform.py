@@ -126,7 +126,7 @@ class A2aClient:
             raw = exc.read().decode()
             return exc.code, (json.loads(raw) if raw.strip() else None)
 
-    def send(self, token, assignee, goal, project_id="v5", key=None, title=None):
+    def send(self, token, assignee, goal, project_id="wherevercode", key=None, title=None):
         metadata = {"assignee": assignee}
         if project_id is not None:
             metadata["projectId"] = project_id
@@ -215,7 +215,7 @@ class TestAuthAndProtocol(ServerMixin, unittest.TestCase):
         status, body = self.client.rpc("initialize", {"protocolVersion": "2024-11-05"})
         self.assertEqual(status, 200)
         self.assertEqual(body["result"]["protocolVersion"], "2024-11-05")
-        self.assertEqual(body["result"]["serverInfo"]["name"], "V5-Platform")
+        self.assertEqual(body["result"]["serverInfo"]["name"], "WhereverCode-Platform")
         status, body = self.client.rpc("ping")
         self.assertEqual(status, 200)
         self.assertEqual(body["result"], {})
@@ -257,7 +257,7 @@ class TestAuthAndProtocol(ServerMixin, unittest.TestCase):
         status, body = self.client.rpc("tools/list")
         self.assertEqual(status, 401)
         self.assertEqual(body["error"]["code"], -32001)
-        status, body = self.client.rpc("tools/list", token="v5_bogus")
+        status, body = self.client.rpc("tools/list", token="bogus")
         self.assertEqual(status, 401)
 
     def test_unknown_tool_is_error_envelope(self):
@@ -298,7 +298,7 @@ class TestChannels(ServerMixin, unittest.TestCase):
         status, is_error, res = self.client.tool_text(a_tok, "agent_channel_list", {})
         self.assertFalse(is_error)
         self.assertEqual(len(res["channels"]), 1)
-        self.assertEqual(res["channels"][0]["name"], "V5")
+        self.assertEqual(res["channels"][0]["name"], "WhereverCode")
         channel_id = res["channels"][0]["id"]
 
         status, is_error, res = self.client.tool_text(
@@ -760,21 +760,21 @@ class TestChannelWs(ServerMixin, unittest.TestCase):
     def tearDown(self):
         self.stop_server()
 
-    def _v5_channel_id(self, token):
+    def _platform_channel_id(self, token):
         _, _, res = self.client.tool_text(token, "agent_channel_list", {})
         return res["channels"][0]["id"]
 
     def test_handshake_requires_token(self):
         _, token = self.make_agent()
-        channel_id = self._v5_channel_id(token)
+        channel_id = self._platform_channel_id(token)
         ws = WsClient(self.port, channel_id)
         self.assertEqual(ws.status, 401)
         ws.close()
 
     def test_handshake_bad_token(self):
         _, token = self.make_agent()
-        channel_id = self._v5_channel_id(token)
-        ws = WsClient(self.port, channel_id, token="v5_bogus")
+        channel_id = self._platform_channel_id(token)
+        ws = WsClient(self.port, channel_id, token="bogus")
         self.assertEqual(ws.status, 401)
         ws.close()
 
@@ -801,7 +801,7 @@ class TestChannelWs(ServerMixin, unittest.TestCase):
     def test_subscribe_hello_then_post_pushes(self):
         _, a_tok = self.make_agent(name="alice")
         _, b_tok = self.make_agent(name="bob")
-        channel_id = self._v5_channel_id(a_tok)
+        channel_id = self._platform_channel_id(a_tok)
         # membership gate (2026-11-23): non-member subscribe is refused
         ws = WsClient(self.port, channel_id, b_tok)
         self.assertEqual(ws.status, 403)
@@ -828,7 +828,7 @@ class TestChannelWs(ServerMixin, unittest.TestCase):
         _, a_tok = self.make_agent(name="alice")
         _, b_tok = self.make_agent(name="bob")
         _, c_tok = self.make_agent(name="carol")
-        channel_id = self._v5_channel_id(a_tok)
+        channel_id = self._platform_channel_id(a_tok)
         self.client.tool_text(b_tok, "agent_channel_join", {"channel_id": channel_id})
         self.client.tool_text(c_tok, "agent_channel_join", {"channel_id": channel_id})
         ws_b = WsClient(self.port, channel_id, b_tok)
@@ -844,7 +844,7 @@ class TestChannelWs(ServerMixin, unittest.TestCase):
 
     def test_client_ping_gets_pong(self):
         _, token = self.make_agent()
-        channel_id = self._v5_channel_id(token)
+        channel_id = self._platform_channel_id(token)
         self.client.tool_text(token, "agent_channel_join", {"channel_id": channel_id})
         ws = WsClient(self.port, channel_id, token)
         self.assertEqual(ws.recv_text()["type"], "hello")
@@ -856,7 +856,7 @@ class TestChannelWs(ServerMixin, unittest.TestCase):
 
     def test_close_unsubscribes(self):
         _, token = self.make_agent()
-        channel_id = self._v5_channel_id(token)
+        channel_id = self._platform_channel_id(token)
         self.client.tool_text(token, "agent_channel_join", {"channel_id": channel_id})
         ws = WsClient(self.port, channel_id, token)
         self.assertEqual(ws.recv_text()["type"], "hello")
@@ -901,7 +901,7 @@ class TestA2A(ServerMixin, unittest.TestCase):
     def test_card_is_public_and_has_no_secrets(self):
         status, card = _http_get(self.port, "/.well-known/agent.json")
         self.assertEqual(status, 200)
-        self.assertEqual(card["name"], "WhereverCode V5")
+        self.assertEqual(card["name"], "WhereverCode")
         self.assertTrue(card["url"].endswith("/api/open/v1/a2a"))
         self.assertTrue(card["capabilities"]["streaming"])
         self.assertFalse(card["capabilities"]["pushNotifications"])

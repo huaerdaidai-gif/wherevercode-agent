@@ -4,7 +4,7 @@ import wherevercode.agent.core.task.TaskRecord
 import wherevercode.agent.core.task.TaskStep
 
 /**
- * 成果聚合的纯逻辑（V5 C2 批 3，第 2 步；无 Android 依赖，可单测）。
+ * 成果聚合的纯逻辑（WhereverCode C2 批 3，第 2 步；无 Android 依赖，可单测）。
  *
  * 数据来源与任务列表页 [refreshTasks] 的双循环完全一致：
  * `listTasks(null, null)` 取全量任务，逐任务 `listSteps(taskId)`，
@@ -55,7 +55,7 @@ object ResultsAggregation {
      * 里列出全部写过它的任务；“最新一次写入”是哪个任务无持久化
      * 记录可查，这里不宣称，只按任务 updatedAt 倒序列出。
      *
-     * V5 C3 chat-bugfix：只保留真正产出文件的任务（页头口径）。
+     * WhereverCode C3 chat-bugfix：只保留真正产出文件的任务（页头口径）。
      * 之前全部任务都列出，无产物任务以“本任务没有写文件步骤”充数——
      * 聊天轮次变的任务（每轮一个 Task 行）因此全跑进了成果页。
      */

@@ -343,9 +343,9 @@ private struct ComposeTaskScreen: View {
                 Picker("目标执行环境", selection: $executionEnv) {
                     Text("iPhone 本机大脑与沙盒").tag("iphone_local_sandbox")
                     Text("远端配对设备 (Hand)").tag("remote_device_hand")
-                    Text("V5 平台云端 Agent (MCP)").tag("cloud_agent_mcp")
+                    Text("WhereverCode 平台云端 Agent (MCP)").tag("cloud_agent_mcp")
                 }
-                Text("注：V5 平台 MCP 当前不提供客户端直接建单接口，新建任务将持久化至本机 SQLite 任务表（初始状态 queued），支持完整 10 状态流转与事件审计。")
+                Text("注：WhereverCode 平台 MCP 当前不提供客户端直接建单接口，新建任务将持久化至本机 SQLite 任务表（初始状态 queued），支持完整 10 状态流转与事件审计。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             } header: { Text("执行环境与权限声明").textCase(nil) }
@@ -1245,7 +1245,7 @@ private struct SandboxCodeEditorScreen: View {
     var onOpenDiff: () -> Void
     var onNavigateRoute: (String) -> Void = { _ in }
     @State private var fileName = "workspace_scratch.swift"
-    @State private var content = "// WhereverCode V5 iOS Sandbox Scratchpad\nimport Foundation\n\nfunc greet() -> String {\n    return \"Hello WhereverCode V5\"\n}\n"
+    @State private var content = "// WhereverCode iOS Sandbox Scratchpad\nimport Foundation\n\nfunc greet() -> String {\n    return \"Hello WhereverCode\"\n}\n"
     @State private var savedSnapshot = ""
     @State private var statusMsg: String?
 
@@ -1409,7 +1409,7 @@ private struct TerminalAndExecutionTargetScreen: View {
                     }
                 case .cloudAgentMcp:
                     VStack(alignment: .leading, spacing: 6) {
-                        Label("云端 Agent 执行（V5 平台 MCP：\(appState.connectionStatus.displayText)）", systemImage: "cloud")
+                        Label("云端 Agent 执行（WhereverCode 平台 MCP：\(appState.connectionStatus.displayText)）", systemImage: "cloud")
                             .font(.subheadline.bold())
                             .foregroundStyle(.green)
                         Text("通过 HTTPS JSON-RPC 2.0 端点 (\(appState.settings.platformBaseURLString)) 调用云端频道与任务认领/续租/提交工具。")
@@ -2587,7 +2587,7 @@ private struct AddAgentSheet: View {
         webhookTestStatus = "正在发测试通知…"
         let payload: [String: Any] = [
             "event": "test_notification",
-            "source": "v5-app",
+            "source": "wherevercode-app",
             "agent_id": targetId,
             "text": "WhereverCode 测试通知：只验证 webhook 端点可达，请忽略，不要当作真实任务。"
         ]
@@ -2622,7 +2622,7 @@ private struct AddAgentSheet: View {
     }
 }
 
-public struct V5PluginRecord: Identifiable, Codable, Equatable, Sendable {
+public struct PluginRecord: Identifiable, Codable, Equatable, Sendable {
     public var id: String
     public var name: String
     public var version: String
@@ -2644,21 +2644,21 @@ public struct V5PluginRecord: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
-public enum V5PluginManager {
-    private static let storageKey = "v5.plugins.records.v1"
+public enum PluginManager {
+    private static let storageKey = "wherevercode.plugins.records.v1"
 
-    public static func listPlugins() -> [V5PluginRecord] {
-        if let stored = try? LocalData.shared.kv.getJSON(storageKey, as: [V5PluginRecord].self) {
+    public static func listPlugins() -> [PluginRecord] {
+        if let stored = try? LocalData.shared.kv.getJSON(storageKey, as: [PluginRecord].self) {
             return stored
         }
         return []
     }
 
-    public static func savePlugins(_ plugins: [V5PluginRecord]) {
+    public static func savePlugins(_ plugins: [PluginRecord]) {
         try? LocalData.shared.kv.setJSON(storageKey, plugins)
     }
 
-    public static func togglePlugin(id: String) -> [V5PluginRecord] {
+    public static func togglePlugin(id: String) -> [PluginRecord] {
         var list = listPlugins()
         if let idx = list.firstIndex(where: { $0.id == id }) {
             if list[idx].status == "已启用" {
@@ -2709,9 +2709,9 @@ private struct McpToolsInspectorScreen: View {
     @State private var importText = ""
     @State private var importMessage: String?
     @State private var pendingDeleteServer: GenericMcpServerConfig?
-    @State private var plugins: [V5PluginRecord] = []
+    @State private var plugins: [PluginRecord] = []
 
-    private let standardV5Tools: [(name: String, summary: String)] = [
+    private let standardPlatformTools: [(name: String, summary: String)] = [
         ("issue_agent_token", "签发平台 Agent 访问令牌"),
         ("agent_channel_list", "拉取可见团队频道列表"),
         ("agent_channel_join", "加入指定团队频道"),
@@ -2866,7 +2866,7 @@ private struct McpToolsInspectorScreen: View {
                     Text(err).font(.caption).foregroundStyle(.red)
                 }
                 if toolNames.isEmpty {
-                    Text(appState.hasToken ? "点击上方「刷新远端 MCP 工具列表」从服务端实时拉取。" : "当前未配置平台 Token，远端实时工具列表未拉取；下方列出本客户端已对接的标准 V5 平台工具。")
+                    Text(appState.hasToken ? "点击上方「刷新远端 MCP 工具列表」从服务端实时拉取。" : "当前未配置平台 Token，远端实时工具列表未拉取；下方列出本客户端已对接的标准 WhereverCode 平台工具。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
@@ -2887,7 +2887,7 @@ private struct McpToolsInspectorScreen: View {
             } header: { Text("远端 MCP 工具实时探测（\(toolNames.count) 项）").textCase(nil) }
 
             Section {
-                ForEach(standardV5Tools, id: \.name) { item in
+                ForEach(standardPlatformTools, id: \.name) { item in
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.name).font(.system(.caption, design: .monospaced).bold())
@@ -2899,7 +2899,7 @@ private struct McpToolsInspectorScreen: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-            } header: { Text("客户端已内置对接的 V5 MCP 工具（\(standardV5Tools.count) 项）").textCase(nil) }
+            } header: { Text("客户端已内置对接的 WhereverCode MCP 工具（\(standardPlatformTools.count) 项）").textCase(nil) }
 
             Section {
                 HStack {
@@ -2952,7 +2952,7 @@ private struct McpToolsInspectorScreen: View {
                                 Text("提供工具: \(plugin.providedTools.joined(separator: ", "))").font(.caption2).foregroundStyle(.secondary)
                                 Spacer()
                                 Button(plugin.status == "已启用" ? "禁用" : (plugin.status == "未安装" ? "安装并启用" : "启用")) {
-                                    plugins = V5PluginManager.togglePlugin(id: plugin.id)
+                                    plugins = PluginManager.togglePlugin(id: plugin.id)
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(.mini)
@@ -2980,7 +2980,7 @@ private struct McpToolsInspectorScreen: View {
         }
         .task {
             genericServers = GenericMcpServerStore.list()
-            plugins = V5PluginManager.listPlugins()
+            plugins = PluginManager.listPlugins()
             if appState.hasToken && toolNames.isEmpty {
                 await fetchTools()
             }
@@ -3391,7 +3391,7 @@ public enum ChannelLayer: String, Equatable, Hashable {
     }
 }
 
-public struct V5ChannelItem: Identifiable, Equatable, Hashable {
+public struct ChannelItem: Identifiable, Equatable, Hashable {
     public let id: String
     public var name: String
     public var topic: String
@@ -3447,7 +3447,7 @@ public struct V5ChannelItem: Identifiable, Equatable, Hashable {
     }
 }
 
-public struct V5DirectMessageItem: Identifiable, Equatable, Hashable {
+public struct DirectMessageItem: Identifiable, Equatable, Hashable {
     public let id: String
     public var targetId: String
     public var targetName: String
@@ -3487,7 +3487,7 @@ public struct V5DirectMessageItem: Identifiable, Equatable, Hashable {
     }
 }
 
-public struct V5ChannelMember: Identifiable, Codable, Equatable, Hashable, Sendable {
+public struct ChannelMember: Identifiable, Codable, Equatable, Hashable, Sendable {
     public var id: String
     public var name: String
     public var isAgent: Bool
@@ -3529,7 +3529,7 @@ public func channelRoleLabel(_ role: String) -> String {
     }
 }
 
-public struct V5ChannelMessage: Identifiable, Equatable, Hashable {
+public struct ChannelMessage: Identifiable, Equatable, Hashable {
     public let id: String
     public var senderId: String
     public var senderName: String
@@ -3606,7 +3606,7 @@ public struct V5ChannelMessage: Identifiable, Equatable, Hashable {
     }
 }
 
-public struct V5ChannelFile: Identifiable, Equatable, Hashable {
+public struct ChannelFile: Identifiable, Equatable, Hashable {
     public let id: String
     public var fileName: String
     public var fileSize: String
@@ -3703,10 +3703,10 @@ public struct ChannelsHomeView: View {
     @State private var openCreateAfterSwitchDismiss = false
     @State private var showManagementSheet = false
     // 271 增删改可见入口：行内菜单直达管理/删除确认，不再只靠长按。
-    @State private var settingsChannel: V5ChannelItem? = nil
-    @State private var settingsDM: V5DirectMessageItem? = nil
-    @State private var channelPendingDelete: V5ChannelItem? = nil
-    @State private var dmPendingClose: V5DirectMessageItem? = nil
+    @State private var settingsChannel: ChannelItem? = nil
+    @State private var settingsDM: DirectMessageItem? = nil
+    @State private var channelPendingDelete: ChannelItem? = nil
+    @State private var dmPendingClose: DirectMessageItem? = nil
     @State private var crudNotice: String? = nil
     @State private var showPolicyAlert = false
     @State private var policyAlertMessage = ""
@@ -3717,12 +3717,12 @@ public struct ChannelsHomeView: View {
     @State private var createLandingNotice: String? = nil
 
     // 频道数据与选中
-    @State private var channels: [V5ChannelItem] = []
-    @State private var activeWorkspaceChannel: V5ChannelItem? = nil
+    @State private var channels: [ChannelItem] = []
+    @State private var activeWorkspaceChannel: ChannelItem? = nil
 
     // 私聊数据与选中
-    @State private var directMessages: [V5DirectMessageItem] = []
-    @State private var activeWorkspaceDM: V5DirectMessageItem? = nil
+    @State private var directMessages: [DirectMessageItem] = []
+    @State private var activeWorkspaceDM: DirectMessageItem? = nil
 
 
     public enum ChannelPartition: String, CaseIterable, Identifiable {
@@ -3748,7 +3748,7 @@ public struct ChannelsHomeView: View {
         appState.hasToken || appState.channelUsesLocalPlatform
     }
 
-    private var filteredChannels: [V5ChannelItem] {
+    private var filteredChannels: [ChannelItem] {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if q.isEmpty { return channels }
         return channels.filter {
@@ -3758,7 +3758,7 @@ public struct ChannelsHomeView: View {
         }
     }
 
-    private var filteredDMs: [V5DirectMessageItem] {
+    private var filteredDMs: [DirectMessageItem] {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if q.isEmpty { return directMessages }
         return directMessages.filter {
@@ -4194,11 +4194,11 @@ public struct ChannelsHomeView: View {
         }
     }
 
-    private var localFilteredChannels: [V5ChannelItem] {
+    private var localFilteredChannels: [ChannelItem] {
         filteredChannels.filter { $0.layer == .local }
     }
 
-    private var cloudFilteredChannels: [V5ChannelItem] {
+    private var cloudFilteredChannels: [ChannelItem] {
         filteredChannels.filter { $0.layer == .cloud }
     }
 
@@ -4262,7 +4262,7 @@ public struct ChannelsHomeView: View {
     }
 
     @ViewBuilder
-    private func channelLayerGroup(_ layer: ChannelLayer, rows: [V5ChannelItem]) -> some View {
+    private func channelLayerGroup(_ layer: ChannelLayer, rows: [ChannelItem]) -> some View {
         let cacheLocked = layer == .cloud && !cloudConnected
         channelGroupHeader(layer.label, showConnect: cacheLocked)
         ForEach(rows) { ch in
@@ -4320,7 +4320,7 @@ public struct ChannelsHomeView: View {
         }
     }
 
-    private func channelRow(_ ch: V5ChannelItem, cacheLocked: Bool = false) -> some View {
+    private func channelRow(_ ch: ChannelItem, cacheLocked: Bool = false) -> some View {
         HStack(alignment: .top, spacing: 12) {
             ZStack {
                 RoundedRectangle(cornerRadius: 12)
@@ -4475,7 +4475,7 @@ public struct ChannelsHomeView: View {
         }
     }
 
-    private func directMessageRow(_ dm: V5DirectMessageItem) -> some View {
+    private func directMessageRow(_ dm: DirectMessageItem) -> some View {
         HStack(alignment: .top, spacing: 12) {
             ZStack {
                 Circle()
@@ -4537,19 +4537,19 @@ public struct ChannelsHomeView: View {
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color(red: 0.90, green: 0.89, blue: 0.87), lineWidth: 1))
     }
 
-    private func toggleMute(_ ch: V5ChannelItem) {
+    private func toggleMute(_ ch: ChannelItem) {
         if let idx = channels.firstIndex(where: { $0.id == ch.id }) {
             channels[idx].isMuted.toggle()
         }
     }
 
-    private func toggleIgnore(_ ch: V5ChannelItem) {
+    private func toggleIgnore(_ ch: ChannelItem) {
         if let idx = channels.firstIndex(where: { $0.id == ch.id }) {
             channels[idx].isIgnored.toggle()
         }
     }
 
-    private func toggleArchive(_ ch: V5ChannelItem) {
+    private func toggleArchive(_ ch: ChannelItem) {
         if let idx = channels.firstIndex(where: { $0.id == ch.id }) {
             channels[idx].isArchived.toggle()
         }
@@ -4557,7 +4557,7 @@ public struct ChannelsHomeView: View {
 
     /// 270 频道/私聊归档直调平台 API（DM 本身是频道，复用同一接口），
     /// 成功后刷新频道列表并同步本地行状态；失败不假装成功。
-    @MainActor private func setChannelArchived(_ ch: V5ChannelItem, archived: Bool) async {
+    @MainActor private func setChannelArchived(_ ch: ChannelItem, archived: Bool) async {
         guard let transport = appState.makeChannelTransport() else { return }
         do {
             _ = try await transport.setChannelArchived(channelID: ch.id, archived: archived)
@@ -4567,7 +4567,7 @@ public struct ChannelsHomeView: View {
         } catch { }
     }
 
-    @MainActor private func setDMArchived(_ dm: V5DirectMessageItem, archived: Bool) async {
+    @MainActor private func setDMArchived(_ dm: DirectMessageItem, archived: Bool) async {
         guard let transport = appState.makeChannelTransport() else { return }
         do {
             _ = try await transport.setChannelArchived(channelID: dm.id, archived: archived)
@@ -4581,7 +4581,7 @@ public struct ChannelsHomeView: View {
         appState.availableChannels.first(where: { $0.id == channelID })?
             .participantDetails.first { $0.isSelf }?.role
     }
-    private func requestDeleteChannel(_ ch: V5ChannelItem) {
+    private func requestDeleteChannel(_ ch: ChannelItem) {
         // App 使用者即机主，机主就是 owner：云端频道删除不被角色门挡。
         switch CRUDEntryRules.channelDeleteDecision(
             myRole: myChannelRole(ch.id), isLocal: ch.layer == .local,
@@ -4592,7 +4592,7 @@ public struct ChannelsHomeView: View {
             crudNotice = hint
         }
     }
-    @MainActor private func deleteChannelFromRow(_ ch: V5ChannelItem) async {
+    @MainActor private func deleteChannelFromRow(_ ch: ChannelItem) async {
         // 本地频道直接删本机账本记录，不走云端 transport/owner 门
         // （残留本地频道在云端报「频道不存在」，云端删不掉）。
         if ch.layer == .local {
@@ -4627,7 +4627,7 @@ public struct ChannelsHomeView: View {
 
     /// 删除私聊走服务端删除（DM 本身是频道），成功后才
     /// 移除本地行并刷新服务端列表；失败保留本地行并报错，不假装成功。
-    @MainActor private func closeDirectMessage(_ dm: V5DirectMessageItem) async {
+    @MainActor private func closeDirectMessage(_ dm: DirectMessageItem) async {
         guard let transport = appState.makeChannelTransport() else {
             crudNotice = "无法连接频道服务，私聊未删除。"; return
         }
@@ -4644,13 +4644,13 @@ public struct ChannelsHomeView: View {
         }
     }
 
-    private func toggleMuteDM(_ dm: V5DirectMessageItem) {
+    private func toggleMuteDM(_ dm: DirectMessageItem) {
         if let idx = directMessages.firstIndex(where: { $0.id == dm.id }) {
             directMessages[idx].isMuted.toggle()
         }
     }
 
-    private func toggleIgnoreDM(_ dm: V5DirectMessageItem) {
+    private func toggleIgnoreDM(_ dm: DirectMessageItem) {
         if let idx = directMessages.firstIndex(where: { $0.id == dm.id }) {
             directMessages[idx].isIgnored.toggle()
         }
@@ -4710,13 +4710,13 @@ public struct ChannelsHomeView: View {
         }
     }
 
-    private func mapChannelItem(_ c: ChannelInfo, layer: ChannelLayer) -> V5ChannelItem {
+    private func mapChannelItem(_ c: ChannelInfo, layer: ChannelLayer) -> ChannelItem {
         // 全量对齐批（8.3）：Agent 数与行尾时间改读真实数据——此前未传，
-        // 一直吃 V5ChannelItem 的占位默认值（1 Agent／12:00），与安卓
+        // 一直吃 ChannelItem 的占位默认值（1 Agent／12:00），与安卓
         // 真值口径不一致。Agent 数按参与者明细实算，无明细就是 0，
         // 不编造。行尾时间按双端统一的相对时间规范呈现。
         let agentCount = c.participantDetails.filter { $0.isAgent == true }.count
-        return V5ChannelItem(
+        return ChannelItem(
             id: c.id,
             name: c.displayName,
             topic: c.isDM ? "私聊" : "团队频道",
@@ -4744,7 +4744,7 @@ public struct ChannelsHomeView: View {
         let localInfos = readLocalChannelInfos().filter { !$0.isDM }
         let cloudInfos = readCloudChannelInfos().filter { !$0.isDM }
         var seen = Set<String>()
-        var merged: [V5ChannelItem] = []
+        var merged: [ChannelItem] = []
         for info in localInfos where seen.insert(info.id).inserted {
             merged.append(mapChannelItem(info, layer: .local))
         }
@@ -4754,7 +4754,7 @@ public struct ChannelsHomeView: View {
         channels = merged
         directMessages = source.filter(\.isDM).map { c in
             let peer = c.participantDetails.first(where: { !$0.isSelf })
-            return V5DirectMessageItem(
+            return DirectMessageItem(
                 id: c.id,
                 targetId: peer?.id ?? c.participants.first ?? c.id,
                 targetName: peer?.name ?? c.name,
@@ -4783,8 +4783,8 @@ public struct ChannelsHomeView: View {
 /// 频道与私聊内部多功能工作台
 public struct ChannelDetailWorkspaceView: View {
     @ObservedObject public var appState: AppState
-    public var channelItem: V5ChannelItem?
-    public var dmItem: V5DirectMessageItem?
+    public var channelItem: ChannelItem?
+    public var dmItem: DirectMessageItem?
     public var onNavigateRoute: (String) -> Void
     /// 嵌入模式（批D 对话框直达）：频道页本体直接承载本视图时为 true，
     /// 不显示返回钮，频道名可点开切换面板。
@@ -4804,8 +4804,8 @@ public struct ChannelDetailWorkspaceView: View {
     @State private var pendingTaskText = ""
     @State private var taskTitle = ""
     @State private var isSending = false
-    @State private var messages: [V5ChannelMessage] = []
-    @State private var files: [V5ChannelFile] = []
+    @State private var messages: [ChannelMessage] = []
+    @State private var files: [ChannelFile] = []
     /// 全量对齐批二：文件动作结果提示（预览引用原文/下载结果）。
     @State private var fileActionNotice: String? = nil
     @State private var activeTasks: [LocalTask] = []
@@ -4822,13 +4822,13 @@ public struct ChannelDetailWorkspaceView: View {
     }
 
     // 交互状态
-    @State private var replyingTo: V5ChannelMessage? = nil
-    @State private var selectedAttachment: V5ChannelFile? = nil
+    @State private var replyingTo: ChannelMessage? = nil
+    @State private var selectedAttachment: ChannelFile? = nil
     @State private var showAttachmentActionSheet = false
     @State private var showProjectFilePicker = false
     @State private var showCloudDrivePicker = false
     @State private var showLinkTaskPicker = false
-    @State private var selectedAgentProfile: V5ChannelMessage? = nil
+    @State private var selectedAgentProfile: ChannelMessage? = nil
     @State private var showChannelSettingsSheet = false
     @State private var showSendErrorAlert = false
     @State private var sendErrorMessage = ""
@@ -4863,7 +4863,7 @@ public struct ChannelDetailWorkspaceView: View {
     @State private var attachmentDraft = ""
     @State private var actionError: String? = nil
     @State private var readersText: String? = nil
-    @State private var forwardSource: V5ChannelMessage? = nil
+    @State private var forwardSource: ChannelMessage? = nil
     private var otherChannels: [ChannelInfo] { appState.availableChannels }
     @State private var activeTopicThreadRootId: String? = nil
     @State private var showTopicThreadsSheet = false
@@ -4890,8 +4890,8 @@ public struct ChannelDetailWorkspaceView: View {
 
     public init(
         appState: AppState,
-        channelItem: V5ChannelItem? = nil,
-        dmItem: V5DirectMessageItem? = nil,
+        channelItem: ChannelItem? = nil,
+        dmItem: DirectMessageItem? = nil,
         onNavigateRoute: @escaping (String) -> Void = { _ in },
         embedded: Bool = false,
         onOpenSwitchPanel: @escaping () -> Void = {}
@@ -5292,7 +5292,7 @@ public struct ChannelDetailWorkspaceView: View {
     }
 
     // MARK: - 消息分区
-    private var displayedMessages: [V5ChannelMessage] {
+    private var displayedMessages: [ChannelMessage] {
         guard let rootId = activeTopicThreadRootId else { return messages }
         let rawMsgs = messages.map { ChannelMessage(id: $0.id, agentId: $0.senderId, agentName: $0.senderName, text: $0.text, replyTo: $0.replyToId) }
         let topics = groupTopicThreads(messages: rawMsgs)
@@ -5413,7 +5413,7 @@ public struct ChannelDetailWorkspaceView: View {
     private var messageCenterCounts: (unread: Int, mentions: Int, pinned: Int) {
         let lastSeen = (try? LocalData.shared.cursors.lastSeenMessageId(channelId: currentChannelId)) ?? nil
         let unread: Int
-        let unreadSlice: [V5ChannelMessage]
+        let unreadSlice: [ChannelMessage]
         if lastSeen == nil {
             unread = 0
             unreadSlice = []
@@ -5625,7 +5625,7 @@ public struct ChannelDetailWorkspaceView: View {
                 sender: searchSender,
                 fromTs: window.from, toTs: window.to,
                 kind: searchKind)
-            messages = results.map { toV5Message($0) }
+            messages = results.map { toPlatformMessage($0) }
                 .sorted { $0.fullDateTime < $1.fullDateTime }
             isShowingSearchResults = true
         } catch {
@@ -5654,7 +5654,7 @@ public struct ChannelDetailWorkspaceView: View {
                 actionError = "该日期之后暂无消息。"
             } else {
                 stopFeed()
-                messages = page.map { toV5Message($0) }
+                messages = page.map { toPlatformMessage($0) }
                     .sorted { $0.fullDateTime < $1.fullDateTime }
                 browseHasOlder = true
                 isShowingSearchResults = false
@@ -5671,7 +5671,7 @@ public struct ChannelDetailWorkspaceView: View {
         do {
             let older = try await transport.pollMessages(
                 channelID: currentChannelId, beforeID: first.id, limit: 50)
-            let converted = older.map { toV5Message($0) }
+            let converted = older.map { toPlatformMessage($0) }
             var seen = Set(messages.map { $0.id })
             messages = converted.filter { seen.insert($0.id).inserted } + messages
             browseHasOlder = older.count >= 50
@@ -5705,7 +5705,7 @@ public struct ChannelDetailWorkspaceView: View {
     /// 是一坨（2026-11-28 Funk 真机反馈补齐）。
     /// 视图消息只有 fullDateTime 字符串（yyyy-MM-dd HH:mm:ss），
     /// 按它还原日期做按天分隔。
-    private func messageDay(_ msg: V5ChannelMessage) -> Date? {
+    private func messageDay(_ msg: ChannelMessage) -> Date? {
         let fmt = DateFormatter()
         fmt.locale = Locale(identifier: "en_US_POSIX")
         fmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
@@ -5719,7 +5719,7 @@ public struct ChannelDetailWorkspaceView: View {
         return !Calendar.current.isDate(previous, inSameDayAs: current)
     }
 
-    private func channelDayLabel(_ msg: V5ChannelMessage) -> String {
+    private func channelDayLabel(_ msg: ChannelMessage) -> String {
         guard let date = messageDay(msg) else { return "" }
         let calendar = Calendar.current
         let dayDiff = calendar.dateComponents(
@@ -5756,7 +5756,7 @@ public struct ChannelDetailWorkspaceView: View {
         .padding(.vertical, 2)
     }
 
-    private func messageRow(_ msg: V5ChannelMessage) -> some View {
+    private func messageRow(_ msg: ChannelMessage) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .top, spacing: 10) {
                 // 头像：点击查看 Agent 资料，长按快速 @ 插入输入框
@@ -6096,7 +6096,7 @@ public struct ChannelDetailWorkspaceView: View {
             Menu {
                 Button {
                     // 上传本地附件模拟
-                    selectedAttachment = V5ChannelFile(
+                    selectedAttachment = ChannelFile(
                         id: UUID().uuidString,
                         fileName: "evidence_ios_v5.png",
                         fileSize: "2.4 MB",
@@ -6173,8 +6173,8 @@ public struct ChannelDetailWorkspaceView: View {
         otherChannels.first(where: { $0.id == currentChannelId })?.participantDetails ?? []
     }
 
-    private var members: [V5ChannelMember] {
-        channelParticipants.map(V5ChannelMember.init)
+    private var members: [ChannelMember] {
+        channelParticipants.map(ChannelMember.init)
     }
 
     /// @ 候选名单（与安卓 updateMentionBar 同口径）：成员显示名去重
@@ -6260,7 +6260,7 @@ public struct ChannelDetailWorkspaceView: View {
             let text = parent.recalled ? ChannelExtras.recalledPlaceholder : parent.text
             return String(text.replacingOccurrences(of: "\n", with: " ").prefix(40))
         }()
-        messages.append(V5ChannelMessage(
+        messages.append(ChannelMessage(
             id: id,
             senderId: selfParticipant.id,
             senderName: selfParticipant.name,
@@ -6313,7 +6313,7 @@ public struct ChannelDetailWorkspaceView: View {
     }
 
     /// 已读情况：调 channelReaders，按“已读 X 人”如实展示。
-    private func showReaders(_ msg: V5ChannelMessage) async {
+    private func showReaders(_ msg: ChannelMessage) async {
         guard let transport = appState.makeChannelTransport() else {
             actionError = "频道尚未连接。"
             return
@@ -6333,7 +6333,7 @@ public struct ChannelDetailWorkspaceView: View {
 
     /// 转发：把原文以 forwardOf 标注发到目标频道（postMessageEx，
     /// attachmentRef 随原文引用；转发不带正文改动）。
-    private func forward(_ source: V5ChannelMessage, to target: ChannelInfo) async {
+    private func forward(_ source: ChannelMessage, to target: ChannelInfo) async {
         guard let transport = appState.makeChannelTransport() else {
             actionError = "频道尚未连接。"
             return
@@ -6367,7 +6367,7 @@ public struct ChannelDetailWorkspaceView: View {
             for message in fresh {
                 appState.learnChannelSender(messageID: message.id, senderID: message.agentId)
             }
-            let converted = fresh.map { toV5Message($0) }
+            let converted = fresh.map { toPlatformMessage($0) }
             var seen = Set(messages.map { $0.id })
             for msg in converted where !seen.contains(msg.id) {
                 seen.insert(msg.id)
@@ -6560,7 +6560,7 @@ public struct ChannelDetailWorkspaceView: View {
         guard let transport = appState.makeChannelTransport() else { return }
         do {
             let all = try await transport.pollMessages(channelID: currentChannelId, limit: 500)
-            let converted = all.map { toV5Message($0) }
+            let converted = all.map { toPlatformMessage($0) }
             let removedFileIds = Self.removedChannelFileIds(channelId: currentChannelId)
             files = converted.reversed().compactMap { Self.channelFileEntry(from: $0) }
                 .filter { !removedFileIds.contains($0.id) }
@@ -6570,7 +6570,7 @@ public struct ChannelDetailWorkspaceView: View {
     }
 
     /// 一条带附件引用的消息 → 文件汇总条目（引用 JSON 字段与双端种子同形）。
-    private static func channelFileEntry(from msg: V5ChannelMessage) -> V5ChannelFile? {
+    private static func channelFileEntry(from msg: ChannelMessage) -> ChannelFile? {
         guard let ref = msg.attachmentRef, !ref.isEmpty else { return nil }
         var name = ""
         var kind = "file"
@@ -6608,7 +6608,7 @@ public struct ChannelDetailWorkspaceView: View {
         let timeText = msg.fullDateTime.count >= 16
             ? String(msg.fullDateTime.dropFirst(5).prefix(11))
             : msg.timestamp
-        return V5ChannelFile(
+        return ChannelFile(
             id: "file-\(msg.id)",
             fileName: name,
             fileSize: sizeText,
@@ -6656,7 +6656,7 @@ public struct ChannelDetailWorkspaceView: View {
 
     /// 预览：URL 引用走系统打开；非 URL 引用展示引用原文（引用制下没有
     /// 本体可预览，如实呈现引用本身，与安卓「附件引用」对话框同口径）。
-    private func previewChannelFile(_ file: V5ChannelFile) {
+    private func previewChannelFile(_ file: ChannelFile) {
         if let link = file.linkURL, let url = URL(string: link) {
             UIApplication.shared.open(url)
         } else {
@@ -6666,7 +6666,7 @@ public struct ChannelDetailWorkspaceView: View {
 
     /// 下载至本地：仅 URL 引用可真下载（落盘到 App 文档目录）；非 URL
     /// 引用在菜单里不提供此动作（按类型显隐，不做空按钮）。
-    private func downloadChannelFile(_ file: V5ChannelFile) {
+    private func downloadChannelFile(_ file: ChannelFile) {
         guard let link = file.linkURL, let url = URL(string: link) else { return }
         Task {
             do {
@@ -6684,7 +6684,7 @@ public struct ChannelDetailWorkspaceView: View {
         }
     }
 
-    private func removeChannelFile(_ file: V5ChannelFile) {
+    private func removeChannelFile(_ file: ChannelFile) {
         Self.markChannelFileRemoved(channelId: currentChannelId, fileId: file.id)
         files.removeAll { $0.id == file.id }
     }
@@ -7017,7 +7017,7 @@ public struct ChannelDetailWorkspaceView: View {
                 for message in fresh {
                     self.appState.learnChannelSender(messageID: message.id, senderID: message.agentId)
                 }
-                let converted = fresh.map { self.toV5Message($0) }
+                let converted = fresh.map { self.toPlatformMessage($0) }
                 var seen = Set(self.messages.map { $0.id })
                 for msg in converted where !seen.contains(msg.id) {
                     seen.insert(msg.id)
@@ -7067,7 +7067,7 @@ public struct ChannelDetailWorkspaceView: View {
 
     /// 平台消息 → 旗舰页视图消息：回复引用行按当前列表算；时间用
     /// 固定格式 "yyyy-MM-dd HH:mm:ss"，供列表排序。
-    private func toV5Message(_ msg: ChannelMessage) -> V5ChannelMessage {
+    private func toPlatformMessage(_ msg: ChannelMessage) -> ChannelMessage {
         let date = Date(timeIntervalSince1970: msg.createdAtSeconds)
         let fullFmt = DateFormatter()
         fullFmt.locale = Locale(identifier: "en_US_POSIX")
@@ -7081,7 +7081,7 @@ public struct ChannelDetailWorkspaceView: View {
             let text = parent.recalled ? ChannelExtras.recalledPlaceholder : parent.text
             return String(text.replacingOccurrences(of: "\n", with: " ").prefix(40))
         }()
-        return V5ChannelMessage(
+        return ChannelMessage(
             id: msg.id,
             senderId: msg.agentId,
             senderName: msg.displaySender,
@@ -7130,7 +7130,7 @@ public struct ChannelDetailWorkspaceView: View {
 public struct CreateDirectMessageSheet: View {
     @ObservedObject public var appState: AppState
     public var currentChannelID: String?
-    public var onCreated: (V5DirectMessageItem) -> Void
+    public var onCreated: (DirectMessageItem) -> Void
     @Environment(\.dismiss) private var dismiss
 
     @State private var selectedMemberID = ""
@@ -7223,7 +7223,7 @@ public struct CreateDirectMessageSheet: View {
                     errorText = "平台未返回私聊频道 ID。"
                     return
                 }
-                onCreated(V5DirectMessageItem(
+                onCreated(DirectMessageItem(
                     id: channelID,
                     targetId: member.id,
                     targetName: member.name,
@@ -7241,7 +7241,7 @@ public struct CreateDirectMessageSheet: View {
 }
 
 public struct AgentProfileSheet: View {
-    public let message: V5ChannelMessage
+    public let message: ChannelMessage
     @Environment(\.dismiss) private var dismiss
 
     public var body: some View {
@@ -7376,10 +7376,10 @@ public struct CreateChannelSheet: View {
 
 public struct ChannelManagementListSheet: View {
     @ObservedObject public var appState: AppState
-    public let channels: [V5ChannelItem]
+    public let channels: [ChannelItem]
     public var onChanged: () -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var selected: V5ChannelItem?
+    @State private var selected: ChannelItem?
     public var body: some View {
         NavigationStack {
             List(channels) { ch in
@@ -7463,17 +7463,17 @@ public struct ChannelWebhookRow: Identifiable {
 
 public struct ChannelSettingsSheet: View {
     @ObservedObject public var appState: AppState
-    public let channel: V5ChannelItem?
-    public let dm: V5DirectMessageItem?
-    public var onMembersChanged: (([V5ChannelMember]) -> Void)? = nil
+    public let channel: ChannelItem?
+    public let dm: DirectMessageItem?
+    public var onMembersChanged: (([ChannelMember]) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
-    @State private var members: [V5ChannelMember] = []
+    @State private var members: [ChannelMember] = []
     @State private var agents: [AgentRecord] = []
     @State private var editedName = ""
     @State private var errorText: String?
     @State private var isWorking = false
     @State private var showDeleteConfirmation = false
-    @State private var memberPendingRemoval: V5ChannelMember?
+    @State private var memberPendingRemoval: ChannelMember?
     @State private var showMemberRemovalConfirmation = false
     @State private var showCreatorRemovalAlert = false
     /// 批三（7.8）：归档行文案绑本页状态（channel 是启动快照，归档后不刷新）。
@@ -7482,7 +7482,7 @@ public struct ChannelSettingsSheet: View {
     @State private var ignoresUnread = false
     @State private var notifyMode = "全部消息"
     private var channelId: String { channel?.id ?? dm?.id ?? "ch-general" }
-    public init(appState: AppState, channel: V5ChannelItem?, dm: V5DirectMessageItem?, onMembersChanged: (([V5ChannelMember]) -> Void)? = nil) {
+    public init(appState: AppState, channel: ChannelItem?, dm: DirectMessageItem?, onMembersChanged: (([ChannelMember]) -> Void)? = nil) {
         self.appState = appState; self.channel = channel; self.dm = dm; self.onMembersChanged = onMembersChanged
     }
     public var body: some View {
@@ -7505,7 +7505,7 @@ public struct ChannelSettingsSheet: View {
                 isMuted = (notifyMode == "静音")
                 agents = (try? LocalData.shared.agents.listAgents()) ?? []
                 members = appState.availableChannels.first(where: { $0.id == channelId })?
-                    .participantDetails.map(V5ChannelMember.init) ?? []
+                    .participantDetails.map(ChannelMember.init) ?? []
                 Task { await loadWebhooks() }
             }
         }
@@ -7712,7 +7712,7 @@ public struct ChannelSettingsSheet: View {
             .participantDetails.first { $0.isSelf }?.role
     }
 
-    @ViewBuilder private func memberRow(_ member: V5ChannelMember) -> some View {
+    @ViewBuilder private func memberRow(_ member: ChannelMember) -> some View {
         HStack {
             VStack(alignment: .leading) { Text(member.name); Text(channelRoleLabel(member.role)).font(.caption).foregroundStyle(.secondary) }
             Spacer()
@@ -7783,7 +7783,7 @@ public struct ChannelSettingsSheet: View {
         guard let transport = appState.makeChannelTransport() else { errorText = "无法连接频道服务。"; return }
         await perform { try await transport.removeChannelMember(channelID: channelId, agentID: agentID) }
     }
-    private func isProtectedMember(_ member: V5ChannelMember) -> Bool {
+    private func isProtectedMember(_ member: ChannelMember) -> Bool {
         let participant = appState.availableChannels.first(where: { $0.id == channelId })?
             .participantDetails.first(where: { $0.id == member.id })
         let isSelf = member.id == appState.channelSenderID || participant?.isSelf == true
@@ -7826,7 +7826,7 @@ public struct ChannelSettingsSheet: View {
             _ = try await operation()
             await appState.loadChannels()
             members = appState.availableChannels.first(where: { $0.id == channelId })?
-                .participantDetails.map(V5ChannelMember.init) ?? []
+                .participantDetails.map(ChannelMember.init) ?? []
             onMembersChanged?(members)
             errorText = nil
         } catch { errorText = "频道操作失败：\(error.localizedDescription)" }
@@ -7834,10 +7834,10 @@ public struct ChannelSettingsSheet: View {
 }
 
 public struct ProjectFilePickerSheet: View {
-    public var onSelect: (V5ChannelFile) -> Void
+    public var onSelect: (ChannelFile) -> Void
     @Environment(\.dismiss) private var dismiss
 
-    private let sampleProjectFiles: [V5ChannelFile] = []
+    private let sampleProjectFiles: [ChannelFile] = []
 
     public var body: some View {
         NavigationStack {
@@ -7868,10 +7868,10 @@ public struct ProjectFilePickerSheet: View {
 }
 
 public struct CloudDrivePickerSheet: View {
-    public var onSelect: (V5ChannelFile) -> Void
+    public var onSelect: (ChannelFile) -> Void
     @Environment(\.dismiss) private var dismiss
 
-    private let sampleCloudFiles: [V5ChannelFile] = []
+    private let sampleCloudFiles: [ChannelFile] = []
 
     public var body: some View {
         NavigationStack {
@@ -9115,7 +9115,7 @@ private struct SettingsIntelligenceAndExtensionsScreen: View {
     @State private var searchQuery = ""
     @State private var searchHits: [WebSearchHit] = []
     @State private var searchError: String?
-    @State private var plugins: [V5PluginRecord] = []
+    @State private var plugins: [PluginRecord] = []
 
     var body: some View {
         if route.id == "skillsmarket" || route.id == "skillbuilder" {
@@ -9147,7 +9147,7 @@ private struct SettingsIntelligenceAndExtensionsScreen: View {
                                         .foregroundStyle(.secondary)
                                     Spacer()
                                     Button(plugin.status == "已启用" ? "禁用" : (plugin.status == "未安装" ? "安装并启用" : "启用")) {
-                                        plugins = V5PluginManager.togglePlugin(id: plugin.id)
+                                        plugins = PluginManager.togglePlugin(id: plugin.id)
                                     }
                                     .buttonStyle(.bordered)
                                     .controlSize(.mini)
@@ -9161,7 +9161,7 @@ private struct SettingsIntelligenceAndExtensionsScreen: View {
                         }
                     } header: { Text("扩展插件中心与生命周期管理 (\(plugins.count))").textCase(nil) }
                     .onAppear {
-                        plugins = V5PluginManager.listPlugins()
+                        plugins = PluginManager.listPlugins()
                     }
                 case "memory":
                     Section {
@@ -9265,7 +9265,7 @@ public enum PrototypeCatalog {
             lines: [],
             steps: [],
             selectors: [],
-            rows: [("V5 UI 优化与验收", "继续", "conversation"), ("Android 任务流修复", "查看", "taskdetail"), ("MCP 派工协议讨论", "查看", "mcp"), ("UI 视觉参考与评审", "查看", "preview")],
+            rows: [("WhereverCode UI 优化与验收", "继续", "conversation"), ("Android 任务流修复", "查看", "taskdetail"), ("MCP 派工协议讨论", "查看", "mcp"), ("UI 视觉参考与评审", "查看", "preview")],
             navBtns: [],
             actBtns: [("置顶", "toast(\"已模拟置顶\")"), ("分叉会话", "toast(\"已创建演示分叉\")"), ("归档", "toast(\"已模拟归档\")")]
         ),
@@ -9294,7 +9294,7 @@ public enum PrototypeCatalog {
             actBtns: []
         ),
         "taskdetail": PrototypeSpecItem(
-            lines: [("目标", "统一对话与代码执行流"), ("执行者", "按能力动态分配"), ("工作树", "feat/v5-chat-flow"), ("审查要求", "人工确认")],
+            lines: [("目标", "统一对话与代码执行流"), ("执行者", "按能力动态分配"), ("工作树", "feat/chat-flow"), ("审查要求", "人工确认")],
             steps: ["任务创建 · 09:02", "已分派 · 09:03", "Agent 已领取 · 09:04", "代码生成与测试 · 09:07", "等待交付与复审"],
             selectors: [],
             rows: [],
@@ -9326,7 +9326,7 @@ public enum PrototypeCatalog {
             actBtns: [("批准本次", "toast(\"演示：已批准本次操作\")"), ("拒绝", "toast(\"演示：已拒绝\")")]
         ),
         "review": PrototypeSpecItem(
-            lines: [("PR", "feat/v5-chat-flow → main"), ("改动文件", "2"), ("测试证据", "24 passed")],
+            lines: [("PR", "feat/chat-flow → main"), ("改动文件", "2"), ("测试证据", "24 passed")],
             steps: [],
             selectors: [],
             rows: [],
@@ -9350,7 +9350,7 @@ public enum PrototypeCatalog {
             actBtns: [("选择本地文件夹", "toast(\"演示：系统文件选择器\")"), ("导入 Git 仓库", "toast(\"演示：Git 授权\")"), ("连接设备项目", "go(\"devices\")")]
         ),
         "projectdetail": PrototypeSpecItem(
-            lines: [("类型", "Android / Kotlin"), ("分支", "feat/v5-chat-flow"), ("工作目录", "本地演示"), ("变更", "2 文件")],
+            lines: [("类型", "Android / Kotlin"), ("分支", "feat/chat-flow"), ("工作目录", "本地演示"), ("变更", "2 文件")],
             steps: [],
             selectors: [],
             rows: [],
@@ -9390,10 +9390,10 @@ public enum PrototypeCatalog {
             actBtns: [("复制日志", "toast(\"演示日志\")")]
         ),
         "git": PrototypeSpecItem(
-            lines: [("当前分支", "feat/v5-chat-flow"), ("隔离工作树", "worktree-104"), ("未提交变更", "2 个文件"), ("远端", "未连接 · 演示")],
+            lines: [("当前分支", "feat/chat-flow"), ("隔离工作树", "worktree-104"), ("未提交变更", "2 个文件"), ("远端", "未连接 · 演示")],
             steps: [],
             selectors: [],
-            rows: [("8b46a8a · UI 基线", "查看", "diff"), ("feat/v5-chat-flow · 当前草稿", "审查", "review")],
+            rows: [("8b46a8a · UI 基线", "查看", "diff"), ("feat/chat-flow · 当前草稿", "审查", "review")],
             navBtns: [],
             actBtns: [("创建工作树", "toast(\"演示：工作树创建\")"), ("创建 PR", "toast(\"演示：未连接 GitHub\")")]
         ),
@@ -9406,7 +9406,7 @@ public enum PrototypeCatalog {
             actBtns: []
         ),
         "team": PrototypeSpecItem(
-            lines: [("当前空间", "WhereverCode V5"), ("成员", "4 · 示例"), ("待处理任务", "3")],
+            lines: [("当前空间", "WhereverCode"), ("成员", "4 · 示例"), ("待处理任务", "3")],
             steps: [],
             selectors: [],
             rows: [("# 产品开发", "进入频道", "channel"), ("Agent 协作", "编排", "delegate"), ("团队任务", "查看", "tasks"), ("审批中心", "查看", "approvals")],
@@ -9481,7 +9481,7 @@ public enum PrototypeCatalog {
             lines: [],
             steps: [],
             selectors: [],
-            rows: [("WhereverCode V5 · 任务与频道", "工具", "taskdetail"), ("GitHub · 代码与 PR", "查看", "git"), ("Google Drive · 文件", "连接", "connections"), ("自定义 MCP 服务", "配置", "connections")],
+            rows: [("WhereverCode · 任务与频道", "工具", "taskdetail"), ("GitHub · 代码与 PR", "查看", "git"), ("Google Drive · 文件", "连接", "connections"), ("自定义 MCP 服务", "配置", "connections")],
             navBtns: [],
             actBtns: []
         ),
@@ -9585,7 +9585,7 @@ public enum PrototypeCatalog {
             lines: [("当前会话", "短期上下文"), ("项目知识", "文件索引与摘要"), ("长期记忆", "显式权限与可删除"), ("压缩策略", "检查点前摘要")],
             steps: [],
             selectors: [],
-            rows: [("项目原则 · 本地优先、角色动态", "查看", "context"), ("UI 偏好 · Claude 式留白", "查看", "chat"), ("历史决策 · V5 原型定稿", "查看", "history"), ("项目说明与决策", "查看", "projectdetail"), ("执行检查点", "查看", "plan"), ("历史会话", "查看", "history")],
+            rows: [("项目原则 · 本地优先、角色动态", "查看", "context"), ("UI 偏好 · Claude 式留白", "查看", "chat"), ("历史决策 · WhereverCode 原型定稿", "查看", "history"), ("项目说明与决策", "查看", "projectdetail"), ("执行检查点", "查看", "plan"), ("历史会话", "查看", "history")],
             navBtns: [],
             actBtns: [("添加记忆草稿", "toast(\"演示：等待确认\")"), ("纠正记忆", "toast(\"演示：等待确认\")"), ("关闭自动提取", "toast(\"演示：已切换偏好\")")]
         ),
@@ -9993,7 +9993,7 @@ public struct PrototypeRouteSections: View {
                 feedbackBanner = "已停止当前生成轮次。"
             }
         } else if label.contains("创建演示任务") {
-            let t = LocalTask(title: "V5 演示任务 · 代码工作流", description: "由新建任务页一键创建", state: "queued", priority: 1, brainId: appState.compositeBrainConfigStore.currentBrainId())
+            let t = LocalTask(title: "WhereverCode 演示任务 · 代码工作流", description: "由新建任务页一键创建", state: "queued", priority: 1, brainId: appState.compositeBrainConfigStore.currentBrainId())
             _ = try? LocalData.shared.tasks.createTask(t)
             feedbackBanner = "已写入本机 SQLite 任务队列。"
             onNavigateRoute("taskdetail")

@@ -37,9 +37,9 @@ final class SQLiteStoresTests: XCTestCase {
     }
 
     func testSecretRedactorMasksSensitiveTokens() {
-        let raw = "Authorization: Bearer v5_secret_token_123456789 and sk-abcdefghijklmnop1234"
+        let raw = "Authorization: Bearer secret_token_123456789 and sk-abcdefghijklmnop1234"
         let redacted = SecretRedactor.redact(raw)
-        XCTAssertFalse(redacted.contains("v5_secret_token_123456789"))
+        XCTAssertFalse(redacted.contains("secret_token_123456789"))
         XCTAssertFalse(redacted.contains("sk-abcdefghijklmnop1234"))
         XCTAssertTrue(redacted.contains(SecretRedactor.redacted))
     }

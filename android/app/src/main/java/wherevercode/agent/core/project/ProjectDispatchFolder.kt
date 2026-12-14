@@ -4,7 +4,7 @@ import wherevercode.agent.core.agent.AgentRecord
 import wherevercode.agent.core.task.TaskRecord
 
 /**
- * 派活文件夹来源（V5 跨设备开发，2026-11-12）：
+ * 派活文件夹来源（WhereverCode 跨设备开发，2026-11-12）：
  * - PROJECT：任务的项目在目标设备上有 DEVICE 家检出链接，派活
  *   文件夹就是该检出文件夹（工作目录由任务/项目定，不由 Agent 定）。
  * - AGENT_FALLBACK：无可用检出链接，回落到 Agent 自己的文件夹
@@ -22,7 +22,7 @@ data class DispatchFolder(
 )
 
 /**
- * 派活文件夹解析结果（V5 跨设备开发，2026-11-12，D7 新口径）：
+ * 派活文件夹解析结果（WhereverCode 跨设备开发，2026-11-12，D7 新口径）：
  * - [Resolved]：能派，文件夹 + 来源；
  * - [NotDispatchable]：不能派——项目家是 git 家且目标设备上无
  *   DEVICE 检出，代码不在设备上；调用方须把任务留 queued +

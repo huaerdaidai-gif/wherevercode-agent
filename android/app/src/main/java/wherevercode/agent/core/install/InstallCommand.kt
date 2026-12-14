@@ -5,7 +5,7 @@ package wherevercode.agent.core.install
  *
  * 用户在目标机上自己跑的命令。安装包（hand_server.py + 安装脚本）
  * 须先传到目标机——App 里点“分享安装包”可导出 4 个文件。
- * 命令本身不从任何服务器下载文件（V5 不用旧服务器的分发）。
+ * 命令本身不从任何服务器下载文件（WhereverCode 不用旧服务器的分发）。
  */
 object InstallCommand {
     /** Hand 默认端口（与 Hand 服务端 DEFAULT_PORT 一致）。 */
@@ -28,7 +28,7 @@ object InstallCommand {
     ): String {
         val sb = StringBuilder()
         sb.append("cd ").append(shellQuote(bundleDir)).append(" && ")
-        sb.append("sh v5-install-hand.sh --version ").append(shellQuote(version))
+        sb.append("sh install-hand.sh --version ").append(shellQuote(version))
         sb.append(" --port ").append(port)
         if (!deviceId.isNullOrBlank()) sb.append(" --device-id ").append(shellQuote(deviceId))
         if (!displayName.isNullOrBlank()) sb.append(" --display-name ").append(shellQuote(displayName))
@@ -45,7 +45,7 @@ object InstallCommand {
     ): String {
         val sb = StringBuilder()
         sb.append("cd ").append(psQuote(bundleDir)).append("; ")
-        sb.append("powershell -ExecutionPolicy Bypass -File .\\v5-install-hand.ps1 -Version ").append(psQuote(version))
+        sb.append("powershell -ExecutionPolicy Bypass -File .\\install-hand.ps1 -Version ").append(psQuote(version))
         sb.append(" -Port ").append(port)
         if (!deviceId.isNullOrBlank()) sb.append(" -DeviceId ").append(psQuote(deviceId))
         if (!displayName.isNullOrBlank()) sb.append(" -DisplayName ").append(psQuote(displayName))
@@ -66,7 +66,7 @@ object InstallCommand {
 
     /** 卸载命令（SSH 或本机；卸载脚本与安装包同目录时直接跑）。 */
     fun uninstallCommand(bundleDir: String): String =
-        "cd " + shellQuote(bundleDir) + " && sh v5-uninstall-hand.sh"
+        "cd " + shellQuote(bundleDir) + " && sh uninstall-hand.sh"
 
     /** shell 单引号转义（' → '\''）。 */
     fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"

@@ -1,9 +1,9 @@
-"""Small generic OAuth 2.1 authorization-code bridge for the V5 MCP endpoint.
+"""Small generic OAuth 2.1 authorization-code bridge for the WhereverCode MCP endpoint.
 
-An existing V5 Agent credential authorizes a public MCP client once; the
+An existing WhereverCode Agent credential authorizes a public MCP client once; the
 server then issues short-lived, resource-bound OAuth credentials that resolve
 back to that same Agent and its current permissions. It uses only the existing
-V5 SQLite database.
+WhereverCode SQLite database.
 """
 
 import base64
@@ -50,7 +50,7 @@ GOOGLE_REDIRECT_HOSTS = frozenset({
 })
 _GOOGLE_REDIRECT_PATH_RE = re.compile(
     r"^/(?:r|a)/[A-Za-z0-9][A-Za-z0-9._~-]*$")
-_oauth_log = logging.getLogger("v5-oauth-diagnostic")
+_oauth_log = logging.getLogger("wherevercode-oauth-diagnostic")
 # Client ID Metadata Documents (CIMD): the client_id is an HTTPS URL whose
 # JSON document is the client registration. Fetching it is an outbound
 # request triggered by an unauthenticated authorize/token call, so every
@@ -418,8 +418,8 @@ def _client_from_cimd_document(client_id, document, valid_redirect):
     }
 
 
-class V5OAuth:
-    """OAuth endpoints bound to the existing V5 agent/token store."""
+class PlatformOAuth:
+    """OAuth endpoints bound to the existing WhereverCode agent/token store."""
 
     def __init__(self, store, cimd_fetcher=None):
         self.store = store
@@ -439,7 +439,7 @@ class V5OAuth:
 
     @staticmethod
     def challenge(error=None):
-        fields = [f'Bearer resource_metadata="{RESOURCE_METADATA}"', 'scope="v5"']
+        fields = [f'Bearer resource_metadata="{RESOURCE_METADATA}"', 'scope="wherevercode"']
         if error:
             fields.append(f'error="{error}"')
         return ", ".join(fields)
@@ -454,7 +454,7 @@ class V5OAuth:
             _json(handler, 200, {
                 "resource": MCP_RESOURCE,
                 "authorization_servers": [OAUTH_ISSUER],
-                "scopes_supported": ["v5"],
+                "scopes_supported": ["wherevercode"],
             })
             return True
         if path == "/.well-known/oauth-authorization-server":
@@ -469,7 +469,7 @@ class V5OAuth:
                 "token_endpoint_auth_methods_supported": ["none"],
                 "code_challenge_methods_supported": ["S256"],
                 "client_id_metadata_document_supported": True,
-                "scopes_supported": ["v5", *PUBLIC_SCOPES],
+                "scopes_supported": ["wherevercode", *PUBLIC_SCOPES],
             })
             return True
         if path == "/oauth/authorize":
@@ -703,8 +703,8 @@ class V5OAuth:
             return client, None, "invalid_request", "resource_mismatch"
         if not client.get("cimd"):
             self.store.touch_oauth_client(client_id)
-        requested_scopes = _first(params, "scope", "v5").split()
-        if requested_scopes != ["v5"]:
+        requested_scopes = _first(params, "scope", "wherevercode").split()
+        if requested_scopes != ["wherevercode"]:
             return client, None, "invalid_scope", "scope_invalid"
         return client, {
             "client_id": client_id,
@@ -713,7 +713,7 @@ class V5OAuth:
             "state": state,
             "code_challenge": _first(params, "code_challenge"),
             "resource": MCP_RESOURCE,
-            "scope": "v5",
+            "scope": "wherevercode",
         }, None, "ok"
 
     def _authorize_page(self, handler, params):
@@ -742,7 +742,7 @@ class V5OAuth:
 <p class="note">Enter an existing WhereverCode agent token. This grants only the permissions already assigned to that agent. The token is sent to WhereverCode over HTTPS and is not placed in the URL.</p>
 <form method="post" action="/oauth/authorize" autocomplete="off">
 <input type="hidden" name="transaction" value="{nonce_html}">
-<label>WhereverCode agent token<input type="password" name="v5_token" required autocomplete="current-password" spellcheck="false"></label>
+<label>WhereverCode agent token<input type="password" name="agent_token" required autocomplete="current-password" spellcheck="false"></label>
 <button type="submit">Authorize WhereverCode</button></form></html>""".encode("utf-8")
         callback_source = _form_action_source(request["redirect_uri"])
         form_action = "'self'" + (f" {callback_source}" if callback_source else "")
@@ -762,7 +762,7 @@ class V5OAuth:
             _json(handler, 400, {"error": "invalid_request"})
             return
         nonce = _first(form, "transaction")
-        token = _first(form, "v5_token")
+        token = _first(form, "agent_token")
         if not nonce:
             self._diag("authorize_post_fields", "transaction_missing", started)
             _json(handler, 400, {"error": "authorization_request_expired"})
@@ -823,9 +823,9 @@ class V5OAuth:
             ))
             return
         self._diag("authorize_post_token", "valid_token", started)
-        # The original V5 token is not retained in the OAuth flow. Only the
+        # The original WhereverCode token is not retained in the OAuth flow. Only the
         # agent identity is recorded; newly issued OAuth tokens are separate.
-        code = "v5code_" + secrets.token_urlsafe(32)
+        code = "code_" + secrets.token_urlsafe(32)
         code_record = {
             **request,
             "agent_id": agent["id"],
@@ -919,7 +919,7 @@ class V5OAuth:
             "access_token": access,
             "token_type": "Bearer",
             "expires_in": max(0, int(access_exp - time.time())),
-            "scope": "v5",
+            "scope": "wherevercode",
         }
         if refresh:
             response["refresh_token"] = refresh
@@ -936,7 +936,7 @@ class V5OAuth:
         def length(name):
             return len(_first(params, name))
 
-        scope_ok = _first(params, "scope", "v5").split() == ["v5"]
+        scope_ok = _first(params, "scope", "wherevercode").split() == ["wherevercode"]
         _oauth_log.info(
             "oauth_diag stage=authorize_get result=%s reason=%s "
             "client_found=%s client_id_present=%s client_id_len=%d "

@@ -20,7 +20,7 @@ variables). Do not commit those values:
 | --- | --- | --- |
 | `platformHost` | `WHEREVERCODE_PLATFORM_HOST` | Optional default platform hostname |
 | `platformDefaultChannel` | `WHEREVERCODE_PLATFORM_DEFAULT_CHANNEL` | Optional default channel ID |
-| `platformV5Channel` | `WHEREVERCODE_PLATFORM_V5_CHANNEL` | Optional team channel ID |
+| `platformChannel` | `WHEREVERCODE_PLATFORM_V5_CHANNEL` | Optional team channel ID |
 | `pinnedPlatformHost` | `WHEREVERCODE_PINNED_PLATFORM_HOST` | Optional hostname for certificate pinning |
 | `pinnedPlatformSha256` | `WHEREVERCODE_PINNED_PLATFORM_SHA256` | Optional leaf-certificate SHA-256 pin, hexadecimal |
 | `updateDriveFileId` | `WHEREVERCODE_UPDATE_DRIVE_FILE_ID` | Optional maintainer update APK file ID; empty disables update checks |

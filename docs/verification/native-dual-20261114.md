@@ -6,7 +6,7 @@ This is an evidence ledger, not a completed product sign-off.
 
 - Target repository: huaerdaidai-gif/wherevercode-agent.
 - main at inspection: a9206e1.
-- Assembly baseline: 73ee623 (feat/v5-dual-70-assembly-20261114).
+- Assembly baseline: 73ee623 (feat/wherevercode-dual-70-assembly-20261114).
 - PR #9 head: e14426a (open draft). Its head contains both refs above.
 - Independent branch: feat/native-dual-ui-delivery-20261114, PR #10.
 - No merge, force push, deployment, or changes to the older repository.

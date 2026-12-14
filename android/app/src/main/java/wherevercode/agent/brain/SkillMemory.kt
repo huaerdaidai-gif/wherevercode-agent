@@ -3,7 +3,7 @@ package wherevercode.agent.brain
 import wherevercode.agent.core.security.SecretRedactor
 
 /**
- * 项目长期技能记忆（V5，2026-11-11，maintainer 点名要的“越用越聪明”）。
+ * 项目长期技能记忆（WhereverCode，2026-11-11，maintainer 点名要的“越用越聪明”）。
  *
  * 一个技能 = 一条在某个项目里走通的做法，长期记住，下次同类任务
  * 直接复用，不用从零开始。大脑从自己的经验里学习：做对了强化、

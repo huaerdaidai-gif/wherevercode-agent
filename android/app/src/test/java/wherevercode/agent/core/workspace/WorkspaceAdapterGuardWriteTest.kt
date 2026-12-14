@@ -12,7 +12,7 @@ import org.junit.rules.TemporaryFolder
 import wherevercode.agent.core.mcp.LocalHand
 
 /**
- * V5 C1 W1 guardWrite 根因回归：
+ * WhereverCode C1 W1 guardWrite 根因回归：
  * [FileWorkspaceAdapter.resolveWorkspacePath] 对绝对路径输入曾按完整
  * 输入分段拼 rel（如 "data/.../workspace/sub/a.txt"），备份落在
  * rounds/<id>/data/... 嵌套目录；而 [FileWorkspaceAdapter.undo] 按

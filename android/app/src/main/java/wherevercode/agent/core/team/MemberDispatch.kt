@@ -11,7 +11,7 @@ import wherevercode.agent.core.task.TaskStates
 import wherevercode.agent.core.task.TaskStore
 
 /**
- * 成员分派（V5 Phase B C3 第二阶段，成员框架）。
+ * 成员分派（WhereverCode Phase B C3 第二阶段，成员框架）。
  *
  * 只做框架：分派的每一步都是诚实拒绝或本地状态写，不 spawn 真实
  * 进程、不调 Hand、不调 CLI。真实派发（Hand 把任务送到设备上的
@@ -70,7 +70,7 @@ class MemberDispatcher(
     private val scheduler: TaskScheduler,
     private val nowSeconds: () -> Long = { System.currentTimeMillis() / 1000 },
     /**
-     * 阶段 B（V5 紧急开发）：由成员找到它的远端目标；不传时远程成员
+     * 阶段 B（WhereverCode 紧急开发）：由成员找到它的远端目标；不传时远程成员
      * 仍可认领，但 assignment.remoteTarget 为 null，执行体（泵）
      * 收到后按“目标不可达”留队并标 needs_attention，不静默跳过。
      */

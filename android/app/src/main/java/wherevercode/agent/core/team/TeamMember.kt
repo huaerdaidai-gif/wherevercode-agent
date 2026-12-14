@@ -3,7 +3,7 @@ package wherevercode.agent.core.team
 import wherevercode.agent.brain.BrainConfigValidator
 
 /**
- * 团队成员模型（V5 Phase B C3 第二阶段，成员框架 W-codex-framework）。
+ * 团队成员模型（WhereverCode Phase B C3 第二阶段，成员框架 W-codex-framework）。
  *
  * 这是跨设备连接的数据模型与控制面，不是执行器：成员本身不跑
  * 任务，跑任务的是成员背后的 Agent（设备上的 Codex/CodeBuddy CLI、
@@ -92,8 +92,8 @@ import wherevercode.agent.brain.BrainConfigValidator
  * 器/账号/数据库的运行时依赖；移植内容是思路/协议（认领租约
  * 600 秒、attempt 绑定、交付记录 8 键、执行层 5 态、暂停独立布尔
  * 字段、四方法协议与双条件结算），代码全部新写；传输层（旧服务
- * 器中继）不可留，密码原语已换（V5 AES-256-GCM），prompt 不进
- * argv，事件失败不得静默丢。路线已定（maintainer 07:44）：V5 自主架构
+ * 器中继）不可留，密码原语已换（WhereverCode AES-256-GCM），prompt 不进
+ * argv，事件失败不得静默丢。路线已定（maintainer 07:44）：WhereverCode 自主架构
  * 是主干，老项目是成熟技术参考，不把旧平台架构当作新 App 的基
  * 础；继续不直接复用第三方源码。本框架保持模块化（模型/存储/
  * 分派/回传/控制分离），以便先打通最小真实链路、再逐步扩展。

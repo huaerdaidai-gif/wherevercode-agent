@@ -63,7 +63,7 @@ sealed class InstallOutcome {
 
 object SshInstaller {
     /** 远端临时安装包目录前缀（/tmp 下，装完尽量删）。 */
-    const val REMOTE_BUNDLE_PREFIX: String = "/tmp/wherevercode-v5-hand-install-"
+    const val REMOTE_BUNDLE_PREFIX: String = "/tmp/wherevercode-hand-install-"
 
     /** 安装脚本成功时打印的行前缀。 */
     const val INSTALLED_PREFIX: String = "V5_HAND_INSTALLED"
@@ -109,8 +109,8 @@ object SshInstaller {
             session = factory.connect(target, password, privateKey, privateKeyPassphrase, onHostKey)
             onProgress("已连接，正在上传安装包…")
             session.exec("mkdir -p $remoteDir")
-            session.upload(bundle.installSh, "$remoteDir/v5-install-hand.sh", 0x1c0)
-            session.upload(bundle.uninstallSh, "$remoteDir/v5-uninstall-hand.sh", 0x1c0)
+            session.upload(bundle.installSh, "$remoteDir/install-hand.sh", 0x1c0)
+            session.upload(bundle.uninstallSh, "$remoteDir/uninstall-hand.sh", 0x1c0)
             session.upload(bundle.handServerPy, "$remoteDir/hand_server.py", 0x180)
             onProgress("安装包已上传，正在安装 Hand…")
             val command = InstallCommand.sshInstallCommand(
@@ -195,7 +195,7 @@ class CallbackHostKeyRepository(
         known.remove(host)
     }
 
-    override fun getKnownHostsRepositoryID(): String = "wherevercode-v5-install-memory"
+    override fun getKnownHostsRepositoryID(): String = "wherevercode-wherevercode-install-memory"
 
     override fun getHostKey(): Array<HostKey> = known.mapNotNull { (host, key) ->
         try {
@@ -278,7 +278,7 @@ class JschSshSessionFactory : SshSessionFactory {
         jsch.setHostKeyRepository(CallbackHostKeyRepository(onHostKey))
         if (privateKey != null) {
             val passphrase = privateKeyPassphrase?.let { String(it).toByteArray(Charsets.UTF_8) }
-            jsch.addIdentity("v5-install-key", privateKey, null, passphrase)
+            jsch.addIdentity("wherevercode-install-key", privateKey, null, passphrase)
         }
         val session: Session = jsch.getSession(target.username, target.host, target.port)
         if (password != null) {

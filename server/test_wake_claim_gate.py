@@ -15,7 +15,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from platform import Store, V5Error  # noqa: E402
+from platform import Store, PlatformError  # noqa: E402
 
 
 class ClaimGateTests(unittest.TestCase):
@@ -48,7 +48,7 @@ class ClaimGateTests(unittest.TestCase):
         second = self._start()
         self.store.claim_task(
             first["task_id"], "manus", "manus", attempt_id="gate-c1")
-        with self.assertRaises(V5Error) as caught:
+        with self.assertRaises(PlatformError) as caught:
             self.store.claim_task(
                 second["task_id"], "manus", "manus", attempt_id="gate-c2")
         self.assertEqual(caught.exception.code, "agent_busy")

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-WhereverCode V5 iOS Stage 2 (P1): Channel Multi-Agent Collaboration Acceptance Test
+WhereverCode iOS Stage 2 (P1): Channel Multi-Agent Collaboration Acceptance Test
 Verifies:
 1. Channel Member & Registered Agent Invitation Management (Persistence & Dynamic Add/Remove).
 2. Natural Language Dispatch, Claim, Working, Review, Rework, and Completion (10 Canonical States).
@@ -262,5 +262,5 @@ class TestChannelMultiAgentCollaboration(unittest.TestCase):
             self.assertNotIn(action, workspace)
 
 if __name__ == "__main__":
-    print("=== WHEREVERCODE V5: CHANNEL MULTI-AGENT COLLABORATION ACCEPTANCE ===")
+    print("=== WHEREVERCODE WhereverCode: CHANNEL MULTI-AGENT COLLABORATION ACCEPTANCE ===")
     unittest.main()

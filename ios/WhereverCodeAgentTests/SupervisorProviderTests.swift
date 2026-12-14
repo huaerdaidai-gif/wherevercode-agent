@@ -64,12 +64,12 @@ final class SupervisorProviderTests: XCTestCase {
     }
 
     private func makeMockClient(
-        token: String = "v5_owner_token",
+        token: String = "owner_token",
         recorder: CallRecorder? = nil,
         handler: @escaping (RecordedMcpCall) throws -> Data
     ) -> McpClient {
         McpClient(
-            endpoint: URL(string: "https://v5.example.test/api/open/v1/mcp")!,
+            endpoint: URL(string: "https://platform.example.test/api/open/v1/mcp")!,
             tokenProvider: { token },
             localHandler: { bodyData, bearerToken in
                 let obj = (try JSONSerialization.jsonObject(with: bodyData)) as? [String: Any] ?? [:]
@@ -258,7 +258,7 @@ final class SupervisorProviderTests: XCTestCase {
             "device_groups": [],
         ]
 
-        for scopeToken in ["v5_owner_tok", "v5_coordinator_tok"] {
+        for scopeToken in ["owner_tok", "coordinator_tok"] {
             let client = makeMockClient(token: scopeToken) { _ in
                 try self.toolSuccessEnvelope(visiblePayload)
             }
@@ -270,7 +270,7 @@ final class SupervisorProviderTests: XCTestCase {
             XCTAssertEqual(vm.seats[0].id, "agy")
         }
 
-        let agentToken = "v5_agent_secret_tok"
+        let agentToken = "agent_secret_tok"
         let agentClient = makeMockClient(token: agentToken) { _ in
             try self.toolErrorEnvelope("请求失败：未知工具")
         }

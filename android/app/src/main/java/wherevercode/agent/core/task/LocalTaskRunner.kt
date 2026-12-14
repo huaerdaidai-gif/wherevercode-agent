@@ -116,7 +116,7 @@ class LocalTaskRunner(
     private val pollIntervalMs: Long = 10_000,
     private val leaseRenewIntervalMs: Long = 180_000,
     /**
-     * V5 技能记忆（2026-11-11）：任务落终态时捕获技能（成功才记，
+     * WhereverCode 技能记忆（2026-11-11）：任务落终态时捕获技能（成功才记，
      * 失败记坑）。默认 null（老调用方与测试不动）；生产由
      * BrainBootstrap 注入 SkillRefiner(RoomSkillStore)。
      * 捕获失败绝不影响任务终态（内部 try/catch）。
@@ -312,7 +312,7 @@ class LocalTaskRunner(
     }
 
     /**
-     * 阶段 B（V5 紧急开发）：本轮次被本地执行器跳过的远程任务
+     * 阶段 B（WhereverCode 紧急开发）：本轮次被本地执行器跳过的远程任务
      * （queued、未带 sessionId、已指派给远程成员）。供 UI / 诊断
      * 展示“等远端泵处理”，不由本地执行器认领或静默丢弃。
      * 远程任务的目标解析不到时，远端泵会把任务标 needs_attention
@@ -397,7 +397,7 @@ class LocalTaskRunner(
     }
 
     /**
-     * V5 技能记忆：任务落终态后从任务 + 步骤里抽技能存下。
+     * WhereverCode 技能记忆：任务落终态后从任务 + 步骤里抽技能存下。
      * 成功：走通的做法（工具序列 + 关键步骤）；失败：在最相关的
      * 已有技能上记坑。任何异常都吞掉——技能捕获绝不能把任务
      * 终态搞坏。
@@ -527,7 +527,7 @@ class LocalTaskRunner(
             ) != null
         }
         if (!landed) return
-        // V5 技能记忆：终态已落，抽技能（成功记做法，失败记坑）。
+        // WhereverCode 技能记忆：终态已落，抽技能（成功记做法，失败记坑）。
         captureSkill(taskId, effective.success, effective.error)
         // P1 eval 日志：终态已落，记一条（失败不影响终态）。
         recordEval(taskId, if (effective.success) EvalOutcome.COMPLETED else EvalOutcome.FAILED, startedAtMs)
@@ -542,7 +542,7 @@ class LocalTaskRunner(
             attemptId,
         ) != null
         if (!landed) return
-        // V5 技能记忆：异常失败也记坑（若有相关技能）。
+        // WhereverCode 技能记忆：异常失败也记坑（若有相关技能）。
         captureSkill(taskId, false, error)
         // P1 eval 日志。
         recordEval(taskId, EvalOutcome.FAILED, startedAtMs)

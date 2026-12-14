@@ -4,7 +4,7 @@
 
 ## 0. 基线与优先级
 
-- 语义基线 = 线上 V5 服务端 `v5_platform.py` 的现行行为（已在线运行）。A 组与 C 组（recorded）夹具由 `recorder/record_fixtures.py` 直接驱动基线代码录制，是基线行为的地面真值。
+- 语义基线 = 线上 WhereverCode 服务端 `wherevercode_server.py` 的现行行为（已在线运行）。A 组与 C 组（recorded）夹具由 `recorder/record_fixtures.py` 直接驱动基线代码录制，是基线行为的地面真值。
 - 本规格与基线冲突时：**既有 13 个工具的行为以 A/C 夹具为准**；**新增能力（update/withdraw/reopen、频道绑定、幂等作用域收紧、软删除、角色化暴露）以本规格为准**（B 组夹具）。
 - 平台差异（iOS 仅前台、主机切换等）只影响可用性，不许改变语义。
 
@@ -49,7 +49,7 @@
 5. **heartbeat**(task_id, expected_version?, attempt_id?) → {ok, lease_seconds}。仅持有人、仅 claimed。只续租、不写事件。租约已过期时 409 stale_attempt。
 6. **report_status**(quota_text≤500?, quota_reset_at≤120?) → {ok, quota_text, quota_reset_at, reported_at}。报 **Agent 自己的额度**，与任务无关；两者至少填一个，全空报错；upsert。
 7. **submit_result**(task_id, summary≤8000, branch?/commit?/pr_url?, verdict?, ...) → {ok, state, note}。按任务 kind 与 verdict 有无分流：
-   - work 且无 verdict：证据门——summary 必填且 branch/commit/pr_url 至少一个，否则 422 evidence_required；commit 须 7–64 位十六进制、branch 须合法 ref、pr_url 须 http(s) URL，格式错 409 v5_error。有 pack 角色 Agent 且带 branch → 开 pack 子任务、本任务 reviewing；否则有 reviewer → 开 review 子任务、reviewing；无 reviewer → needs_decision(no_reviewer)。提交即清本任务旧 delivery_pages 并快照证据进子任务。
+   - work 且无 verdict：证据门——summary 必填且 branch/commit/pr_url 至少一个，否则 422 evidence_required；commit 须 7–64 位十六进制、branch 须合法 ref、pr_url 须 http(s) URL，格式错 409 platform_error。有 pack 角色 Agent 且带 branch → 开 pack 子任务、本任务 reviewing；否则有 reviewer → 开 review 子任务、reviewing；无 reviewer → needs_decision(no_reviewer)。提交即清本任务旧 delivery_pages 并快照证据进子任务。
    - review 且有 verdict(approve|changes_requested)：审查任务 → done；父 work 按 §3 流转。changes_requested 时 summary 必填（驳回理由）。
    - 交叉误用：work 交 verdict → 409 use_submit_for_work_tasks；review 交 summary 式 → 409 use_verdict_for_review_tasks；pack 用 submit → 409 use_attach_for_pack_tasks。
    - 状态守卫：任务须 claimed 且我是持有人，否则 404/409 task_state_<state>（见 _owned_open 语义与夹具 a12）。
@@ -62,9 +62,9 @@
 11. **get_task**(task_id, include_events?) → {task: owner_view(+events)}。owner_view 字段照基线（含 state_label、decision_reason、version）。软删除的任务仍可读，视图带 deleted_at/deleted_by。
 12. **list_tasks**(project_id?, channel_id?, limit≤200, offset?) → {tasks: [owner_view]}。仅 kind=work；按 updated_at 倒序；**排除已软删除**；channel_id 给定时按频道过滤。调用前先跑租约清扫。
 13. **decide_task**(task_id, action=done|cancel, reason 必填) → {ok, task: owner_view, state}。仅 needs_decision，其余状态 409 task_state_<state>。
-14. **update_task**(task_id, expected_version **必填**, title?, goal?, reviewer?, agent?) → {task: owner_view}。（新增）仅 work、仅 queued/claimed；reviewing/needs_decision/终态 → 409 task_state_<state>。缺 expected_version → 409 v5_error「expected_version 必填」；版本不符 409 stale_version。改 agent（改派）：state → queued，清 claimed_by 与 lease_until，reserved_for_id = 新 assignee、reserved_until = now + lease_seconds，事件 reassigned；未改派只改内容时事件 updated。channel_id 不可改（传了不同值 → 409 v5_error）。reviewer 可改（须已注册 Agent；传 null 清除）。
+14. **update_task**(task_id, expected_version **必填**, title?, goal?, reviewer?, agent?) → {task: owner_view}。（新增）仅 work、仅 queued/claimed；reviewing/needs_decision/终态 → 409 task_state_<state>。缺 expected_version → 409 platform_error「expected_version 必填」；版本不符 409 stale_version。改 agent（改派）：state → queued，清 claimed_by 与 lease_until，reserved_for_id = 新 assignee、reserved_until = now + lease_seconds，事件 reassigned；未改派只改内容时事件 updated。channel_id 不可改（传了不同值 → 409 platform_error）。reviewer 可改（须已注册 Agent；传 null 清除）。
 15. **withdraw_task**(task_id, reason?) → {ok, state: "cancelled", task: owner_view}。（新增）仅 work；queued/claimed/reviewing 可撤：state → cancelled，清 lease/claimed/reserved，事件 withdrawn（text 带 reason）；其打开着的 review/pack 子任务（非终态者）同步 → cancelled 并记 withdrawn 事件。approved/done → 409 task_state_<state>；**已 cancelled 时幂等返回成功**（state=cancelled，不 +version、不写事件）。
-16. **reopen_task**(task_id) → {task: owner_view}。（新增）仅 work、仅终态（approved/done/cancelled）；其余 409 task_state_<state>；非 work 任务 409 v5_error「只有工作任务可以重开」。效果：state → queued；round = 1；**epoch +1**；清 verdict/feedback/summary/branch/commit_sha/pr_url/decision_reason/claimed/reserved/lease 与全部 delivery 字段及该任务的 delivery_pages 行；保留原 assignee/reviewer/channel_id；事件 reopened，text 含上一轮快照（state/round/verdict/summary 摘要）。
+16. **reopen_task**(task_id) → {task: owner_view}。（新增）仅 work、仅终态（approved/done/cancelled）；其余 409 task_state_<state>；非 work 任务 409 platform_error「只有工作任务可以重开」。效果：state → queued；round = 1；**epoch +1**；清 verdict/feedback/summary/branch/commit_sha/pr_url/decision_reason/claimed/reserved/lease 与全部 delivery 字段及该任务的 delivery_pages 行；保留原 assignee/reviewer/channel_id；事件 reopened，text 含上一轮快照（state/round/verdict/summary 摘要）。
 
 ### UI 专属（不进 Agent 工具表）
 
@@ -88,7 +88,7 @@ lease_seconds = 7200（2 小时），**墙钟时间戳**落库（不用单调时
 ### 4.2 fencing（顺序不可换）
 
 写操作校验顺序（基线 `_check_fencing`，夹具 a03 为准）：
-1. expected_version 给定时：类型须为整数（bool 不算）→ 不符 409 v5_error；与当前 version 不等 → **409 stale_version**。
+1. expected_version 给定时：类型须为整数（bool 不算）→ 不符 409 platform_error；与当前 version 不等 → **409 stale_version**。
 2. attempt_id 给定时：查 (task_id, epoch, action, attempt_id) 幂等表，命中 → **回放首次结果**（不再执行）。
 即：版本检查在幂等回放之前。reopen 后 epoch 变化，旧 attempt_id 不再命中（b03 为准）。
 
@@ -103,7 +103,7 @@ LEASE_SECONDS=7200；MAX_GOAL_CHARS=20000；MAX_SUMMARY_CHARS=8000；MAX_PROGRES
 
 ### 4.5 错误模型
 
-错误 = {status, code, message}。status 缺省 409；404 用于不存在/不可见；422 用于 evidence_required；403 用于 task_forbidden（软删除越权）。code 取值：stale_version / stale_attempt / task_not_found / task_state_<state> / task_reserved / task_forbidden / task_not_terminal / evidence_required / idempotency_conflict / delivery_page_missing / no_delivery_diff / pack_role_required / use_attach_for_pack_tasks / use_verdict_for_review_tasks / use_submit_for_work_tasks / v5_error（其余校验类，message 说明原因）。message 用中文、给人看，格式照基线（如「任务当前状态是等待接手，做不了这一步」）。
+错误 = {status, code, message}。status 缺省 409；404 用于不存在/不可见；422 用于 evidence_required；403 用于 task_forbidden（软删除越权）。code 取值：stale_version / stale_attempt / task_not_found / task_state_<state> / task_reserved / task_forbidden / task_not_terminal / evidence_required / idempotency_conflict / delivery_page_missing / no_delivery_diff / pack_role_required / use_attach_for_pack_tasks / use_verdict_for_review_tasks / use_submit_for_work_tasks / platform_error（其余校验类，message 说明原因）。message 用中文、给人看，格式照基线（如「任务当前状态是等待接手，做不了这一步」）。
 
 ## 5. 频道绑定与事件写回
 
@@ -113,7 +113,7 @@ LEASE_SECONDS=7200；MAX_GOAL_CHARS=20000；MAX_SUMMARY_CHARS=8000；MAX_PROGRES
 
 ## 6. 角色化暴露
 
-- 干活 Agent 的 tools/list 只含 9 个干活工具（顺序：list_my_tasks, claim_task, release_task, report_progress, report_status, submit_result, attach_delivery_diff, get_delivery_diff, heartbeat）；调用派单工具按「未知工具」处理（409 v5_error「未知工具」，与基线对未授权工具的口径一致）。
+- 干活 Agent 的 tools/list 只含 9 个干活工具（顺序：list_my_tasks, claim_task, release_task, report_progress, report_status, submit_result, attach_delivery_diff, get_delivery_diff, heartbeat）；调用派单工具按「未知工具」处理（409 platform_error「未知工具」，与基线对未授权工具的口径一致）。
 - owner 作用域含全部 16 个。get_task 不向干活侧开放（干活侧读任务走 list_my_tasks 的 agent_view，已含 goal 全文与 version）。
 - 角色（dev/review/pack）只影响 attach_delivery_diff（须 pack）与子任务指派，不改变工具可见性。
 

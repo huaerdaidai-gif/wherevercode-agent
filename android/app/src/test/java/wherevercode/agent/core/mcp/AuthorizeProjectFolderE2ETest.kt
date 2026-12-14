@@ -30,7 +30,7 @@ import wherevercode.agent.core.transport.DiscoveredPeer
  *     证明 verify_credential 不再报 wrong_folder。
  *
  * 两边单测各自绿不算数——本测试是唯一覆盖 App 信封形状与 Hand 落盘
- * 拼起来的测试。Hand 服务路径由系统属性 v5.hand.server.py 指定，
+ * 拼起来的测试。Hand 服务路径由系统属性 wherevercode.hand.server.py 指定，
  * 默认仓库 server/hand_server.py；
  * 文件不存在时直接失败（绝不静默跳过，否则验证是假的）。
  */
@@ -45,7 +45,7 @@ class AuthorizeProjectFolderE2ETest {
     private var port: Int = 0
 
     private fun serverScript(): File {
-        val fromProp = System.getProperty("v5.hand.server.py")
+        val fromProp = System.getProperty("wherevercode.hand.server.py")
         val repoRoot = File(System.getProperty("user.dir")).let { cwd ->
             generateSequence(cwd) { it.parentFile }
                 .firstOrNull { File(it, "server/hand_server.py").isFile }
@@ -67,7 +67,7 @@ class AuthorizeProjectFolderE2ETest {
 
     @Before
     fun setUp() {
-        root = Files.createTempDirectory("v5-e2e-hand-").toFile()
+        root = Files.createTempDirectory("wherevercode-e2e-hand-").toFile()
         agentDir = File(root, "fenshen").apply { mkdirs() }
         projectDir = File(root, "wherevercode-agent").apply { mkdirs() }
         stateDir = File(root, "state").apply { mkdirs() }

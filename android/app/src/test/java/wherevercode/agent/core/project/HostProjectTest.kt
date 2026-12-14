@@ -17,7 +17,7 @@ import wherevercode.agent.core.transport.handServerCapabilities
 import wherevercode.agent.core.transport.handServerProtocolCapabilities
 
 /**
- * V5 项目添加（2026-11-11，老项目模型收口）：Host 能力位与设备上的
+ * WhereverCode 项目添加（2026-11-11，老项目模型收口）：Host 能力位与设备上的
  * 项目列表（host project listing，Project Browser 消费的就是它）。
  */
 class HostProjectTest {
@@ -98,9 +98,9 @@ class HostProjectTest {
         val listing = remoteFolderPickerListing(
             "mac",
             listOf(
-                agent("claude", "Claude", "mac", "/Users/example-user/v5-claude-work"),
-                agent("codex", "Codex", "mac", "/Users/example-user/v5-codex-work"),
-                agent("opencode", "OpenCode", "mac", "/Users/example-user/v5-opencode-work"),
+                agent("claude", "Claude", "mac", "/Users/example-user/claude-work"),
+                agent("codex", "Codex", "mac", "/Users/example-user/codex-work"),
+                agent("opencode", "OpenCode", "mac", "/Users/example-user/wherevercode-opencode-work"),
             ),
             currentHomeFolder = "/Users/example-user/Projects/wherevercode-agent",
         )
@@ -118,7 +118,7 @@ class HostProjectTest {
     fun `remote folder picker lists other own homes after current home`() {
         val listing = remoteFolderPickerListing(
             "mac",
-            listOf(agent("codex", "Codex", "mac", "/Users/example-user/v5-codex-work")),
+            listOf(agent("codex", "Codex", "mac", "/Users/example-user/codex-work")),
             currentHomeFolder = "/Users/example-user/Projects/wherevercode-agent",
             otherHomeFolders = listOf("/Users/example-user/Projects/other-checkout", "/Users/example-user/Projects/aaa-checkout"),
         )
@@ -127,7 +127,7 @@ class HostProjectTest {
                 "/Users/example-user/Projects/wherevercode-agent",
                 "/Users/example-user/Projects/aaa-checkout",
                 "/Users/example-user/Projects/other-checkout",
-                "/Users/example-user/v5-codex-work",
+                "/Users/example-user/codex-work",
             ),
             listing.entries.map { it.folder },
         )
@@ -142,8 +142,8 @@ class HostProjectTest {
     fun `remote folder picker without a home is just the agent folders`() {
         // 新建项目：没有 DEVICE 家，候选集与老 hostProjectListing 一致。
         val agents = listOf(
-            agent("codex", "Codex", "mac", "/Users/example-user/v5-codex-work"),
-            agent("claude", "Claude", "mac", "/Users/example-user/v5-claude-work"),
+            agent("codex", "Codex", "mac", "/Users/example-user/codex-work"),
+            agent("claude", "Claude", "mac", "/Users/example-user/claude-work"),
         )
         val listing = remoteFolderPickerListing("mac", agents, currentHomeFolder = null)
         assertEquals(
@@ -160,7 +160,7 @@ class HostProjectTest {
             "mac",
             listOf(
                 agent("codex", "Codex", "mac", "/Users/example-user/Projects/wherevercode-agent/"),
-                agent("claude", "Claude", "mac", "/Users/example-user/v5-claude-work"),
+                agent("claude", "Claude", "mac", "/Users/example-user/claude-work"),
             ),
             currentHomeFolder = "/Users/example-user/Projects/wherevercode-agent",
         )
@@ -207,7 +207,7 @@ class HostProjectTest {
 
     @Test
     fun `device project sources are built from routable agent records`() {
-        // 项目页“设备上的项目来源”一节（V5，2026-11-11）：已配对设备上
+        // 项目页“设备上的项目来源”一节（WhereverCode，2026-11-11）：已配对设备上
         // 各 Agent 的工作文件夹，点开即浏览，不用先注册项目。
         val devices = listOf(
             RemoteDevice(deviceId = "remote-device", displayName = "远程设备", host = "192.0.2.10", port = 18743),

@@ -4,7 +4,7 @@ import wherevercode.agent.AgentDiscovery
 import wherevercode.agent.brain.cli.CliConfigs
 
 /**
- * 发现接线（V5 Phase B C3 第二阶段，成员框架）。
+ * 发现接线（WhereverCode Phase B C3 第二阶段，成员框架）。
  *
  * 只消费 [AgentDiscovery.availableAgents] 已有的 `--version` 探针
  * 结果，不新增任何探针命令，不 spawn 任何进程，不读任何登录文件。

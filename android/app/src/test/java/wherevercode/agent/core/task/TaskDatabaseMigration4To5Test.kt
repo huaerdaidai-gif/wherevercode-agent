@@ -21,7 +21,7 @@ import wherevercode.agent.core.team.RoomTeamMemberStore
 import wherevercode.agent.core.team.TeamMember
 
 /**
- * Migration test 4 -> 5 (V5 Phase B C3, second stage, member framework), Robolectric.
+ * Migration test 4 -> 5 (WhereverCode Phase B C3, second stage, member framework), Robolectric.
  *
  * Same approach as TaskDatabaseMigration3To4Test (no
  * `androidx.room:room-testing` dependency): the v4 database is built

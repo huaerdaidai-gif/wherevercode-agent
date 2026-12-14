@@ -197,7 +197,7 @@ class TestSupervisionStream(ServerMixin, unittest.TestCase):
         status, body = _http_status(self.port, None)
         self.assertEqual(status, 401)
         self.assertEqual(json.loads(body)["error"], "need_token")
-        status, body = _http_status(self.port, "v5_not-a-real-token")
+        status, body = _http_status(self.port, "not-a-real-token")
         self.assertEqual(status, 401)
         self.assertEqual(json.loads(body)["error"], "invalid_token")
         _, plain = self.make_agent(name="plain")

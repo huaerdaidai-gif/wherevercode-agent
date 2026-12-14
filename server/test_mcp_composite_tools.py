@@ -1,4 +1,4 @@
-# Tests for V5 MCP read-only composite tools:
+# Tests for WhereverCode MCP read-only composite tools:
 #   - github_check_pr (with 403 -> workflow-runs graceful degradation)
 #   - task_summary
 #   - project_status
@@ -257,7 +257,7 @@ class TestCompositeToolRegistrationAndFences(CompositeToolsBase):
         self.assertEqual(self.fake.calls, [])
 
     def test_audit_logging_for_github_composite_tools(self):
-        with self.assertLogs("v5-platform", level="INFO") as logs:
+        with self.assertLogs("wherevercode-platform", level="INFO") as logs:
             is_err, _ = self.call("github_check_pr",
                                   {"repo": PLATFORM_REPO, "pr_number": 15})
             self.assertFalse(is_err)
@@ -295,7 +295,7 @@ class TestGithubCheckPr(CompositeToolsBase):
         self.assertEqual(res["rate_limit"], RATE_INFO)
 
     def test_403_on_check_runs_degrades_gracefully_to_workflow_runs(self):
-        err_403 = vp.V5Error("GitHub API 返回 403：Resource not accessible",
+        err_403 = vp.PlatformError("GitHub API 返回 403：Resource not accessible",
                              502, "github_api_error")
         err_403.upstream_status = 403
         self.fake.check_runs_error = err_403
@@ -315,7 +315,7 @@ class TestGithubCheckPr(CompositeToolsBase):
         self.assertEqual(res["comments"]["total"], 2)
 
     def test_double_403_degrades_to_unavailable_without_error(self):
-        err_403 = vp.V5Error("GitHub API 返回 403：Forbidden",
+        err_403 = vp.PlatformError("GitHub API 返回 403：Forbidden",
                              502, "github_api_error")
         err_403.upstream_status = 403
         self.fake.check_runs_error = err_403
@@ -331,7 +331,7 @@ class TestGithubCheckPr(CompositeToolsBase):
         self.assertIn("ci_unknown", res["merge_readiness"]["blockers"])
 
     def test_non_403_error_still_surfaces(self):
-        err_500 = vp.V5Error("GitHub API 返回 500：Internal",
+        err_500 = vp.PlatformError("GitHub API 返回 500：Internal",
                              502, "github_api_error")
         err_500.upstream_status = 500
         self.fake.check_runs_error = err_500
@@ -478,7 +478,7 @@ class TestCompositeMcpE2E(CompositeToolsBase):
         )
 
         # 3. Single MCP tools/call to github_check_pr under 403 Checks degradation
-        err_403 = vp.V5Error("GitHub API 返回 403：Resource not accessible",
+        err_403 = vp.PlatformError("GitHub API 返回 403：Resource not accessible",
                              502, "github_api_error")
         err_403.upstream_status = 403
         self.fake.check_runs_error = err_403

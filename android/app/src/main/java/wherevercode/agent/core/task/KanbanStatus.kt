@@ -7,7 +7,7 @@ package wherevercode.agent.core.task
  * 来源：GitHub Projects v2（Status 单选：Todo / In Progress / Done）、
  * Linear / Jira / OpenProject（报告 D1）；通用规范 §4.2。
  *
- * V5 的规范状态（[TaskStates.CANONICAL_STATES]，源自老项目 task_states.py）
+ * WhereverCode 的规范状态（[TaskStates.CANONICAL_STATES]，源自老项目 task_states.py）
  * 是另一套名字；这里只做映射，不改状态机本身：
  * - queued / pending（未领单 / 待处理）→ TODO
  * - assigned / claimed（已指派 / 已接收）、working / running（进行中）→ IN_PROGRESS

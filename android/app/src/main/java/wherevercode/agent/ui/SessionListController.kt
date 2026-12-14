@@ -23,7 +23,7 @@ import android.widget.TextView
  * 只做展示与切换：数据由 MainActivity 从 SessionLedger 读，
  * 切换走 ChatViewModel.switchSession（各会话时间线分开保存）。
  *
- * V5 C2（批 3，第 1 步）：历史搜索框。
+ * WhereverCode C2（批 3，第 1 步）：历史搜索框。
  * 搜索 EditText 放在固定头里（init 时建一次，永不重建），`render()` 只重建其下的
  * 列表段（`listContainer`），否则每次按键全量重建都会丢焦点与输入（勘查 R2-2）。
  * 搜索是纯 UI 侧过滤（[SessionListFilter]）：只搜会话名、类型或任务，
@@ -36,7 +36,7 @@ class SessionListController(
     private val onOpenSession: (sessionId: String, label: String) -> Unit,
     private val onNewConversation: () -> Unit,
     /**
-     * V5 C3 chat-bugfix：删除入口。之前列表只有打开，没有任何删除
+     * WhereverCode C3 chat-bugfix：删除入口。之前列表只有打开，没有任何删除
      * 控件——删除不是“点了没反应”，是根本没有入口。
      */
     private val onDeleteSession: (sessionId: String, label: String) -> Unit = { _, _ -> },

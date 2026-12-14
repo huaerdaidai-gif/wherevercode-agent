@@ -18,7 +18,7 @@ import wherevercode.agent.core.transport.TransportAdapter
 import wherevercode.agent.core.transport.TransportConnection
 
 /**
- * 阶段 B（V5 紧急开发）：HandClient 终于有了生产调用方。
+ * 阶段 B（WhereverCode 紧急开发）：HandClient 终于有了生产调用方。
  *
  * 红测试：RemoteTarget / RemoteAgentChatPort / HandRemoteAgentChatPort /
  * RemoteControlCommand 尚不存在。

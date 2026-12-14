@@ -3,7 +3,7 @@ package wherevercode.agent.ui
 import wherevercode.agent.brain.Message
 
 /**
- * 会话恢复映射（V5 C3 chat-bugfix）：把 Room conversation_messages 的
+ * 会话恢复映射（WhereverCode C3 chat-bugfix）：把 Room conversation_messages 的
  * user/assistant 行按顺序配对成轮次，供 ChatViewModel 恢复时间线。
  * 纯函数，无 Android 依赖，可 JVM 单测。
  *

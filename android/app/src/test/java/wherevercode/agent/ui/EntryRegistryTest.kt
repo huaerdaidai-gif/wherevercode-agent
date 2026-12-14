@@ -8,7 +8,7 @@ import wherevercode.agent.ui.EntryRegistry.Group
 import wherevercode.agent.ui.EntryRegistry.Status
 
 /**
- * 入口注册表回归测试（V5 C2-3-R1d，maintainer 2026-11-10 补充六：去重汇集）。
+ * 入口注册表回归测试（WhereverCode C2-3-R1d，maintainer 2026-11-10 补充六：去重汇集）。
  *
  * 纯 JVM 测试：断言去重后清单一一对应、无重复 id、待开发入口点按只
  * 提示（todoMessage 非空且含“待开发”）、已实现入口有目标、功能入口
@@ -129,7 +129,7 @@ class EntryRegistryTest {
     }
 
     @Test
-    fun `all ten V5-UI section-three entries are present`() {
+    fun `all ten UI section-three entries are present`() {
         val targets = EntryRegistry.ENTRIES
             .filter { it.targetKind == EntryRegistry.TargetKind.DRAWER }
             .map { it.target }

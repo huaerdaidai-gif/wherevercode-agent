@@ -1,6 +1,6 @@
-# V5 プラットフォーム・サーバー — プライベート・ベースライン
+# WhereverCode プラットフォーム・サーバー — プライベート・ベースライン
 
-WhereverCode V5 プラットフォームサーバーの本番ソース（MCP over HTTPS：チャンネル、タスク、クレーム、席プレゼンス）。**プライベートリポジトリ。新たなサニタイズレビューなしに公開しないこと** — コードコメントと argparse のデフォルトには運用情報（冒頭ドキュメント文字列内の本番ホスト/IP、デプロイ絶対パスなど）が含まれます。
+WhereverCode プラットフォームサーバーの本番ソース（MCP over HTTPS：チャンネル、タスク、クレーム、席プレゼンス）。**プライベートリポジトリ。新たなサニタイズレビューなしに公開しないこと** — コードコメントと argparse のデフォルトには運用情報（冒頭ドキュメント文字列内の本番ホスト/IP、デプロイ絶対パスなど）が含まれます。
 
 [简体中文](README.md) · [English](README.en.md) · [日本語](README.ja.md)
 
@@ -50,7 +50,7 @@ WhereverCode V5 プラットフォームサーバーの本番ソース（MCP ove
 
 ## デプロイとロールバック
 
-本番は systemd `v5-platform.service` で稼働：
+本番は systemd `wherevercode-platform.service` で稼働：
 `python3 platform.py --host <ip> --port 443 --db data/v5.db
 --cert certs/cert.pem --key certs/key.pem`。
 
@@ -59,7 +59,7 @@ WhereverCode V5 プラットフォームサーバーの本番ソース（MCP ove
 2. Python `sqlite3` の `Connection.backup()` でバックアップし（WAL 整合）、コピー先すべてに `PRAGMA integrity_check` を実行し、各ファイルの SHA-256 と対応するソースベースラインコミットを記録すること（ソースタグ <-> DB スキーマ/ハッシュの対応付けはバックアップ記録の一部）。
 
 復元 / ロールバック：
-1. 先に `v5-platform.service` を停止する。現在の db/wal/shm セットを障害点バックアップとして分離し、保持すること（決して上書きしない）。
+1. 先に `wherevercode-platform.service` を停止する。現在の db/wal/shm セットを障害点バックアップとして分離し、保持すること（決して上書きしない）。
 2. ソースファイルと対応する DB セットは一緒に復元すること。片方だけの復元は禁止。稼働中 DB のインプレース上書きも禁止（スナップショット後の新規書き込みが静かに失われる）。
 3. 再起動し、`integrity_check` を実行し、バックアップ記録と照らしてデータ（主要テーブルの行数、最新メッセージ/タスク id）を検証すること。不一致は、サービス復旧を宣言する前に人間の裁定へ。チャンネル読み書き、タスククレーム、DM のスモークテストを行うこと。
 スキーマ移行は加算的（列/テーブルの追加のみ）であること。
@@ -99,7 +99,7 @@ P0 MCP 管理面の実装（Muse 単独ライター、2026-11-30。仕様：Manu
 - **プロセス間原子性**：create_task_coordinated は真の SQLite 書き込みトランザクションで実行されるよう変更（BEGIN IMMEDIATE + トランザクション深度カウンタ。入れ子トランザクション内の create_task のコミット/ロールバックはセーブポイント意味論）。別接続からの撤回はトランザクションのコミットまで待たなければならず、「タスクはコミット済みだが outbox 未挿入」の窓が消えます。イベントバリアテストで、撤回スレッドが書き込みトランザクションにブロックされ、コミット後に初めて着地すること、そして着地後は claim がゲートで拒否されることを証明しています。
 - **撤回の段階意味論**（明示的に定義）：未クレーム — 第 2 ラウンドの 4 ゲート（作成/派単/確認/クレーム）。クレーム済み — 撤回後、submit_result と席イベント書き込み（apply_task_event）は一律 403 grant_revoked。撤回前に提出済みの証跡は不変。読み取り — A2A tasks/get と WS スナップショットは coordinator 身元を同一の可視性述語に通し（_a2a_visible が coordinator_task_visible に接続）、撤回で読み取りも閉じます。
 - **ソースと冪等性**：channel_id のない source_message_id は直接 400（source_channel_required）。冪等リクエストハッシュに title を追加し、完全な意味フィールド集合（project/goal/title/assignee/reviewer/channel/source/creator）を覆うようになりました。
-- **チャンネル ACL**：channels に join_policy を追加 — 新規チャンネルは既定で 'restricted'（明示的に 'open' で作成可能）。制限チャンネルは非メンバーに見えず（agent_channel_list フィルタ）、セルフ参加は不可（403 channel_restricted）。メンバーと owner は影響を受けません。既存チャンネルは 'open' へ移行（祖父条項）、シードの V5 ロビーは常に 'open'。test_no12 の旧テスト 1 件はチャンネルを明示的に open で作成するよう変更（その意図は歴史的可視性であり ACL ではない）。断言は未変更。
+- **チャンネル ACL**：channels に join_policy を追加 — 新規チャンネルは既定で 'restricted'（明示的に 'open' で作成可能）。制限チャンネルは非メンバーに見えず（agent_channel_list フィルタ）、セルフ参加は不可（403 channel_restricted）。メンバーと owner は影響を受けません。既存チャンネルは 'open' へ移行（祖父条項）、シードの WhereverCode ロビーは常に 'open'。test_no12 の旧テスト 1 件はチャンネルを明示的に open で作成するよう変更（その意図は歴史的可視性であり ACL ではない）。断言は未変更。
 - **監督ページネーション**：イベントは SQL 層で可視タスク集合によりフィルタされるよう変更（events_after に task_ids パラメータ + 無制限の coordinator_visible_task_ids 述語集合を追加）。カーソルは可視イベント上でのみ前進し、「空ページなのにカーソルだけ進む」ことがなくなりました。
 - 全套 72 件 = 70 合格 + ベースラインの期限切れ失敗 2 件（同シグネチャ、未変更）。
 

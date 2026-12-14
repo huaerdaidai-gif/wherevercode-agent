@@ -5,7 +5,7 @@
 
 ## 1. 目标与边界
 
-- 新项目自己的 MCP 服务端，**不依赖老 V5 平台服务**（老项目的中心平台）。
+- 新项目自己的 MCP 服务端，**不依赖老 WhereverCode 平台服务**（老项目的中心平台）。
 - 派工方（owner，或被授予 `dispatch` 能力的 Agent，如 ChatGPT）创建 / 指派 / 查询 / 暂停 / 恢复 / 停止 / 改目标；
   执行方（agent / device）领单 / 报进度 / 交结果。
 - **复用 App 现有任务系统，不另建任务库**：
@@ -22,7 +22,7 @@
 ### 基线选择
 
 基于 `origin/main` `f6d24d6`。远端集成分支（`integration/solo-muse-grok-20261113` dc7253e、`fix/agent-mcp-wiring-20261113`、
-`fix/v5-channel-mcp-*`）只读看过：它们做的是 App 作为 **MCP 客户端**（PlatformMcpClient、通用 stdio Hand MCP 桥、Hand 任务围栏、
+`fix/wherevercode-channel-mcp-*`）只读看过：它们做的是 App 作为 **MCP 客户端**（PlatformMcpClient、通用 stdio Hand MCP 桥、Hand 任务围栏、
 频道能力）以及给 `tasks` 表加 `handDeviceId/handAuthorizationId/handFolder`（DB v11）。本模块是 **MCP 服务端**，不需要那些改动；
 为避免和 v11 迁移冲突，本模块**不改 `tasks` 表**。合并时只有新增文件，无文本冲突。
 
@@ -111,7 +111,7 @@
    - 入口须是 HTTPS；令牌仍在 `Authorization` 头里逐请求校验，隧道本身不等于授权。
 3. **Mac/服务器托管（未实现）**：在常开的 Mac/服务器上用同一套代码（纯 JVM）托管，但那样任务库就不在手机上了，需要另外设计与手机
    TaskStore 的同步，本分支不做。
-4. **复用平台转发**：老 V5 平台可以做中继，但这违背“独立于老平台”的目标，本分支不做。
+4. **复用平台转发**：老 WhereverCode 平台可以做中继，但这违背“独立于老平台”的目标，本分支不做。
 
 `CloudAgentMcpEndpoint.publicUrl()` 仍返回 `null`：在真实的隧道地址出现之前，不能拿回环地址或平台地址冒充。
 

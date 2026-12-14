@@ -18,7 +18,7 @@
 // or Vertex AI.
 //
 // The adapter is driven by this config (fixed client id
-// support): until a V5 developer registers a V5-owned Desktop
+// support): until a WhereverCode developer registers a platform-owned Desktop
 // OAuth client and fills `fixedClientId`, even login is
 // unavailable and the UI says so.
 
@@ -37,7 +37,7 @@ public struct VendorOAuthConfig: Equatable, Sendable {
     public let scopes: [String]
     public let resource: String?
     public let dynamicClientId: String?
-    /// V5-owned Desktop OAuth client id; nil until one is
+    /// platform-owned Desktop OAuth client id; nil until one is
     /// registered and filled in — login is unavailable before that.
     public let fixedClientId: String?
     public let callbackPath: String
@@ -101,7 +101,7 @@ public enum VendorOAuthConfigs {
         ],
         resource: nil,
         dynamicClientId: nil,
-        // V5-owned Desktop OAuth client: register first, then fill in.
+        // platform-owned Desktop OAuth client: register first, then fill in.
         fixedClientId: nil,
         callbackPath: "/oauth2callback",
         sharingScope: nil,

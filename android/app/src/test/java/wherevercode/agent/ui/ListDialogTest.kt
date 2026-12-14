@@ -66,12 +66,12 @@ class ListDialogTest {
             context,
             "已开放文件夹",
             "选一个文件夹作为项目之家。",
-            listOf("当前家 · /Users/example-user/Projects/wherevercode-agent", "Codex · /Users/example-user/v5-codex-work"),
+            listOf("当前家 · /Users/example-user/Projects/wherevercode-agent", "Codex · /Users/example-user/codex-work"),
             selectedIndex = 0,
         ) { picked += it }
         val text = collectText(dialog.window?.decorView ?: throw AssertionError("弹框没有 decorView"))
         assertTrue(text.contains("✓ 当前家 · /Users/example-user/Projects/wherevercode-agent"))
-        assertTrue(text.contains("Codex · /Users/example-user/v5-codex-work"))
+        assertTrue(text.contains("Codex · /Users/example-user/codex-work"))
         assertFalse(text.contains("✓ Codex"))
         val row = findTextView(dialog, "✓ 当前家 · /Users/example-user/Projects/wherevercode-agent")
             ?: throw AssertionError("当前家行没显示出来")
@@ -87,7 +87,7 @@ class ListDialogTest {
             context,
             "已开放文件夹",
             "选一个文件夹作为项目之家。",
-            listOf("Codex · /Users/example-user/v5-codex-work", "Claude · /Users/example-user/v5-claude-work"),
+            listOf("Codex · /Users/example-user/codex-work", "Claude · /Users/example-user/claude-work"),
         ) {}
         val text = collectText(dialog.window?.decorView ?: throw AssertionError("弹框没有 decorView"))
         assertFalse(text.contains("✓"))

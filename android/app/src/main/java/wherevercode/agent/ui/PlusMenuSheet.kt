@@ -14,7 +14,7 @@ import wherevercode.agent.R
 import wherevercode.agent.ui.HomeScreenController.PlusMenuAction
 
 /**
- * 输入框 + 号菜单：底部抽屉（Claude 参照，maintainer 2026-11-11；V5 按主流改，
+ * 输入框 + 号菜单：底部抽屉（Claude 参照，maintainer 2026-11-11；WhereverCode 按主流改，
  * maintainer 2026-11-11：第一批补相机 / 照片 / 文件 + 网页搜索）。
  *
  * 分两组，界限清楚，不混在一起：
@@ -22,7 +22,7 @@ import wherevercode.agent.ui.HomeScreenController.PlusMenuAction
  *   文件三个大格子 + 网页搜索开关行。相机拍照、相册选图、选文件都是
  *   真实接线；网页搜索开关开了之后大脑回答前先联网搜（Bing 网页搜索，
  *   无 Key，真实结果），关了不搜。
- * - “切换上下文”（V5 独有，保留不动）：项目 / 选 Agent / 选设备三个
+ * - “切换上下文”（WhereverCode 独有，保留不动）：项目 / 选 Agent / 选设备三个
  *   大格子 + 工具与连接行。
  *
  * 不放终端 / 参数与权限（旧菜单里的死选项，点按只给 toast）——死选项

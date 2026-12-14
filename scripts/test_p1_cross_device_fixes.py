@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-E2E verification script for WhereverCode V5 cross-device execution fixes:
+E2E verification script for WhereverCode cross-device execution fixes:
 - Fault A: Authorized project list_files(path="") and list_files(path=".") succeed; unauthorized escape (e.g. /etc) rejected with wrong_folder.
 - Fault B: Real runAgent with agy ("修复 bug") succeeds with exit code 0; non-existent agent returns agent_not_found; invalid command returns execution_failed.
 - Fault C: Binary upload (writeFile base64) successfully writes file without corruption; honest attachment representation.
@@ -17,7 +17,7 @@ from test_hand_server import Client
 
 HAND_HOST = "127.0.0.1"
 HAND_PORT = 18743
-STATE_DIR = "/data/data/com.termux/files/home/.local/share/wherevercode/v5-hand"
+STATE_DIR = "/data/data/com.termux/files/home/.local/share/wherevercode/wherevercode-hand"
 AUTHORIZED_PROJECT = "/data/data/com.termux/files/home/Projects/ceshi1016"
 UNAUTHORIZED_DIR = "/etc"
 

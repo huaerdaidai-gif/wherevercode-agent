@@ -82,7 +82,7 @@ class TurnTaskRecorder(
         sessionId: String,
         brainId: String?,
         /**
-         * V5 跨设备开发（2026-11-12，A1）：本轮所属项目（当前聊天的
+         * WhereverCode 跨设备开发（2026-11-12，A1）：本轮所属项目（当前聊天的
          * 项目绑定，调用方取 currentProjectId()）；轮次镜像也带上它，
          * 远端轮次的目标解析与技能记忆按它取项目。无绑定时为 null。
          */

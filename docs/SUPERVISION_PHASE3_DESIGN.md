@@ -41,11 +41,11 @@
 | `paused` | 现有暂停控制已被执行方确认；执行方处于等待恢复 | 叠加在 `running`/`waiting_blocked` 上展示；不新增任务转移边 |
 | `stale` | 设备/Agent 超过心跳或在场新鲜度阈值未回报 | 展示离线/滞后提示；不改变轮次业务状态 |
 
-### 1.3 与现有 V5 派工状态的对应关系
+### 1.3 与现有 WhereverCode 派工状态的对应关系
 
-V5 派工规范现有状态：`queued`、`claimed`、`submitted`、`reviewing`、`approved`、`needs_decision`、`done`、`cancelled`；失败由结果或本地任务终态表达。
+WhereverCode 派工规范现有状态：`queued`、`claimed`、`submitted`、`reviewing`、`approved`、`needs_decision`、`done`、`cancelled`；失败由结果或本地任务终态表达。
 
-| V5 任务状态 | 对应轮次状态 | 对应关系说明 |
+| WhereverCode 任务状态 | 对应轮次状态 | 对应关系说明 |
 | --- | --- | --- |
 | `queued` | `idle` / `dispatched` | 尚无认领记录时偏 `idle`；已指派到执行方但未认领时为 `dispatched` |
 | `claimed` | `accepted` / `running` | 认领完成后先 `accepted`；开始步骤后为 `running` |
@@ -355,7 +355,7 @@ Hand 配对 / hello 发现 Agent
 
 ## 8. 本期不做的事项
 
-- 不修改 V5 或本地任务状态机的转移边、状态标签与权限围栏；
+- 不修改 WhereverCode 或本地任务状态机的转移边、状态标签与权限围栏；
 - 不实现设备报告、平台规范化或 App 页面代码；
 - 不读取或修改生产数据，不部署服务端或 App；
 - 不在代码或文档中写入真实平台地址、设备地址、令牌或凭证；

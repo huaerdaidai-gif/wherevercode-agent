@@ -6,7 +6,7 @@ import wherevercode.agent.core.task.TaskRecord
 import wherevercode.agent.core.task.TaskStore
 
 /**
- * 成员回传（V5 Phase B C3 第二阶段，成员框架）。
+ * 成员回传（WhereverCode Phase B C3 第二阶段，成员框架）。
  *
  * 回传路径按老项目 `delivery_record.py` 的交付记录 8 键形
  * （build_delivery_record）：

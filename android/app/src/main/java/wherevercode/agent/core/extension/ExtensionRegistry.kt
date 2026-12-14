@@ -4,7 +4,7 @@ import android.content.Context
 import org.json.JSONObject
 
 /**
- * App 侧统一扩展注册表（V5 MCP + 插件，第一版，2026-11-11）。
+ * App 侧统一扩展注册表（WhereverCode MCP + 插件，第一版，2026-11-11）。
  *
  * 与 Hand 侧同一套身份：七类扩展（adapter / connector / plugin /
  * mcp / wakeup / protocol / brain），同一 id 在两边指同一扩展

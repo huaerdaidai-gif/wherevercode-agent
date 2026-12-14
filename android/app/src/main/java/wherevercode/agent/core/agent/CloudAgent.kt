@@ -1,7 +1,7 @@
 package wherevercode.agent.core.agent
 
 /**
- * 云端 Agent（MCP 连接器，V5，2026-11-11）。
+ * 云端 Agent（MCP 连接器，WhereverCode，2026-11-11）。
  *
  * 老项目“添加云端 Agent”对话框的机制（照抄机制，不抄凭证值）：
  * 云端 Agent 不是平台去调它，而是它把平台加为自定义 MCP 连接器、

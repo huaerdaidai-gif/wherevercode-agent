@@ -96,7 +96,7 @@ import wherevercode.agent.core.workspace.FileWorkspaceAdapter
 import wherevercode.agent.brain.ToolRegistry
 
 /**
- * 阶段 B（V5 紧急开发）：选远程设备 Agent 后，消息真的发给它。
+ * 阶段 B（WhereverCode 紧急开发）：选远程设备 Agent 后，消息真的发给它。
  *
  * 红测试：ChatViewModel.attachRemoteChat / 远端轮次尚不存在。
  *
@@ -559,7 +559,7 @@ class ChatViewModelRemoteAgentTest {
 
     @Test
     fun `same reply in progress and result renders only once with no tail note`() {
-        // V5 修复（2026-11-11，608 图）：服务端每行 stdout 既发进度帧
+        // WhereverCode 修复（2026-11-11，608 图）：服务端每行 stdout 既发进度帧
         // 又在终态发完整 output；旧代码把同一文本渲染两次（notes 卡片
         // + 助手气泡）。进度流进助手正文、Result 快照替换后，同一轮
         // 只出现一次，且不留尾巴 notes。
@@ -592,7 +592,7 @@ class ChatViewModelRemoteAgentTest {
 
     @Test
     fun `fallback turn marks the project name device and agent folder in the timeline`() {
-        // V5 跨设备开发（2026-11-12，D4 新口径 (b)）：本轮回落到 Agent
+        // WhereverCode 跨设备开发（2026-11-12，D4 新口径 (b)）：本轮回落到 Agent
         // 文件夹时，对话时间线要标明一行（不静默）；项目检出命中时不标。
         // 来源写清项目名/设备/Agent 文件夹，与 folder_fallback 事件
         // 的 reason 同一模板。
@@ -649,7 +649,7 @@ class ChatViewModelRemoteAgentTest {
 
     @Test
     fun `successful remote round notifies onRemoteRoundSucceeded`() {
-        // V5 修复（2026-11-11，能用的 Agent 显示“未验证”）：一次真实
+        // WhereverCode 修复（2026-11-11，能用的 Agent 显示“未验证”）：一次真实
         // 往返成功后，ViewModel 须通知回调方把该 Agent 标成已验证。
         val seen = mutableListOf<AgentRecord>()
         viewModel.onRemoteRoundSucceeded = { seen += it }
@@ -683,7 +683,7 @@ class ChatViewModelRemoteAgentTest {
 
     @Test
     fun `new conversation then opening the same agent session starts fresh`() {
-        // V5 修复（2026-11-11，新对话也带尾巴）：点“新对话”后选同一
+        // WhereverCode 修复（2026-11-11，新对话也带尾巴）：点“新对话”后选同一
         // 远端 Agent，fresh=true 时不把旧轮次带回来；不传 fresh 时旧
         // 轮次照常恢复（见上一个测试）。
         viewModel.switchSession("session-grok", "Example Agent", grokAgent())
@@ -699,7 +699,7 @@ class ChatViewModelRemoteAgentTest {
         assertEquals("session-grok", viewModel.currentSessionId())
     }
 
-    // -- V5 修复（2026-11-11，CodeBuddy 卡死轮次）回归测试 --------
+    // -- WhereverCode 修复（2026-11-11，CodeBuddy 卡死轮次）回归测试 --------
 
     private fun attachStuckTurn(
         stuck: StuckRemotePort,

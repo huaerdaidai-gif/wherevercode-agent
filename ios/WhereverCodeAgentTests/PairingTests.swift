@@ -11,25 +11,25 @@ final class PairingTests: XCTestCase {
 
     func testParseURLForm() {
         let u = base64URL("https://example.com")
-        let payload = PairingPayload.parse("wherevercode://pair?u=\(u)&c=v5pair_abc123")
+        let payload = PairingPayload.parse("wherevercode://pair?u=\(u)&c=pair_abc123")
         XCTAssertEqual(payload?.baseURLString, "https://example.com")
-        XCTAssertEqual(payload?.code, "v5pair_abc123")
+        XCTAssertEqual(payload?.code, "pair_abc123")
     }
 
     func testParseJSONForm() {
-        let payload = PairingPayload.parse("{\"base_url\":\"https://example.com\",\"code\":\"v5pair_xyz\"}")
+        let payload = PairingPayload.parse("{\"base_url\":\"https://example.com\",\"code\":\"pair_xyz\"}")
         XCTAssertEqual(payload?.baseURLString, "https://example.com")
-        XCTAssertEqual(payload?.code, "v5pair_xyz")
+        XCTAssertEqual(payload?.code, "pair_xyz")
     }
 
     func testParseRejectsInvalid() {
         XCTAssertNil(PairingPayload.parse(""))
         XCTAssertNil(PairingPayload.parse("not a link"))
         XCTAssertNil(PairingPayload.parse("{\"base_url\":\"https://example.com\",\"code\":\"badcode\"}"))
-        XCTAssertNil(PairingPayload.parse("{\"base_url\":\"ftp://example.com\",\"code\":\"v5pair_x\"}"))
+        XCTAssertNil(PairingPayload.parse("{\"base_url\":\"ftp://example.com\",\"code\":\"pair_x\"}"))
         let u = base64URL("https://example.com")
         XCTAssertNil(PairingPayload.parse("wherevercode://pair?u=\(u)&c=wrong_abc"))
-        XCTAssertNil(PairingPayload.parse("wherevercode://channel?u=\(u)&c=v5pair_abc"))
+        XCTAssertNil(PairingPayload.parse("wherevercode://channel?u=\(u)&c=pair_abc"))
     }
 
     func testSummaryEmptyAddress() {

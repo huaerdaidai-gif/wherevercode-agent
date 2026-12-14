@@ -83,7 +83,7 @@ object TaskEventKind {
     const val MERGE_CONFLICT: String = "merge_conflict"
 
     /**
-     * V5 跨设备开发（2026-11-12，A5）：派活文件夹回落事件。项目在
+     * WhereverCode 跨设备开发（2026-11-12，A5）：派活文件夹回落事件。项目在
      * 目标设备上无检出链接、执行回落到 Agent 文件夹时记一条（只到
      * 事件档，不加任务详情“工作目录”行）；reason 写清项目名、目标
      * 设备与回落到的文件夹，绝不静默回落。
@@ -91,14 +91,14 @@ object TaskEventKind {
     const val FOLDER_FALLBACK: String = "folder_fallback"
 
     /**
-     * V5 跨设备开发（2026-11-12，D4 新口径）：项目文件夹命中事件。
+     * WhereverCode 跨设备开发（2026-11-12，D4 新口径）：项目文件夹命中事件。
      * 与 [FOLDER_FALLBACK] 同款审计点——任务详情“工作目录”行从事件
      * 反查，两类事件都要有，缺一类详情行就看不到一半任务的目录。
      */
     const val FOLDER_RESOLVED: String = "folder_resolved"
 
     /**
-     * V5 跨设备开发（2026-11-12，D7 新口径）：任务不可派事件。项目
+     * WhereverCode 跨设备开发（2026-11-12，D7 新口径）：任务不可派事件。项目
      * 家是 git 家且目标设备上无 DEVICE 检出时，泵不认领、不派活，
      * 任务留 queued + needs_attention；原因写进任务行 error 与本事件。
      */
@@ -190,7 +190,7 @@ fun TaskEvent.toEntity(): TaskEventEntity =
     )
 
 /**
- * 任务本次执行的工作目录（V5 跨设备开发，2026-11-12，D4 新口径 (b)：
+ * 任务本次执行的工作目录（WhereverCode 跨设备开发，2026-11-12，D4 新口径 (b)：
  * 任务详情加“工作目录”行，从事件反查，不新增 Room 字段/迁移）。
  *
  * 只认两类事件的 reason 原文（写侧模板固定，见

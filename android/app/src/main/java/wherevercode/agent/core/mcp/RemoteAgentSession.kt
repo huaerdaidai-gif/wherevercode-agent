@@ -14,7 +14,7 @@ import wherevercode.agent.core.transport.DiscoveredPeer
 import wherevercode.agent.core.transport.TransportAdapter
 
 /**
- * 阶段 B（V5 紧急开发）：HandClient 的生产调用方。
+ * 阶段 B（WhereverCode 紧急开发）：HandClient 的生产调用方。
  *
  * 审计结论曾是“HandClient 完整且有单测，但 main 源码零调用方”——
  * 本文件就是那个调用方：聊天与任务分派不再各自造协议，
@@ -47,7 +47,7 @@ data class RemoteTarget(
     /** 远端工作文件夹（hello 清单里的 folder，凭证绑定的 folder）。 */
     val folder: String,
     /**
-     * 文件夹的来源（V5 跨设备开发，2026-11-12，D1：加字段）：
+     * 文件夹的来源（WhereverCode 跨设备开发，2026-11-12，D1：加字段）：
      * PROJECT = 任务的项目在该设备上的检出文件夹；AGENT_FALLBACK =
      * 无检出链接，回落到 Agent 文件夹（今日行为）。缺省回落态，旧
      * 构造点不动。
@@ -114,7 +114,7 @@ interface RemoteAgentChatPort {
     )
 
     /**
-     * V5 跨设备开发（2026-11-12，D2 新口径）：把一个项目文件夹授权给
+     * WhereverCode 跨设备开发（2026-11-12，D2 新口径）：把一个项目文件夹授权给
      * 远端设备上的某 Agent。
      *
      * 调用约定（App 侧定义，Hand 侧对应实现已集成验证，见 DELIVERY）：
@@ -144,7 +144,7 @@ interface RemoteAgentChatPort {
     ): Flow<HandEvent>
 
     /**
-     * V5 修复（2026-11-11，CodeBuddy 卡死轮次）：立即掐断指定任务
+     * WhereverCode 修复（2026-11-11，CodeBuddy 卡死轮次）：立即掐断指定任务
      * 的在途远端连接。协程 cancel() 中断不了阻塞 socket 读——停止
      * 只 cancel job 时，轮次要等读超时（180 秒）才终态，期间用户
      * 开不了新对话；关掉连接，阻塞读立刻抛，轮次马上终态。
@@ -163,7 +163,7 @@ class HandRemoteAgentChatPort(
 ) : RemoteAgentChatPort {
 
     /**
-     * V5 修复（2026-11-11，CodeBuddy 卡死轮次）：在途 Hand 连接
+     * WhereverCode 修复（2026-11-11，CodeBuddy 卡死轮次）：在途 Hand 连接
      * 登记表（本端口持有唯一一份；每次建 HandClient 都传同一份，
      * 否则每次新建的 client 各记各的，abort 找不到连接）。
      */

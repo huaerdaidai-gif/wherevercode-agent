@@ -332,7 +332,7 @@ class HandClientTest {
 
     @Test
     fun helloSentBeforeSealedEnvelope() = runBlocking {
-        // V5 修复（2026-11-11，Grok/CodeBuddy 对话“空响应”）：
+        // WhereverCode 修复（2026-11-11，Grok/CodeBuddy 对话“空响应”）：
         // Hand 服务端每连接先读 hello 帧再读密封信封；不发 hello
         // 直接发信封会被服务端静默丢弃。call() 必须先 hello 后发信封，
         // hello 里是本机设备 id 与本机公钥。
@@ -352,7 +352,7 @@ class HandClientTest {
 
     @Test
     fun zeroFrames_blockedNotSilentEmpty() = runBlocking {
-        // V5 修复（2026-11-11，Grok/CodeBuddy 对话“空响应”）：
+        // WhereverCode 修复（2026-11-11，Grok/CodeBuddy 对话“空响应”）：
         // 服务端静默关闭、零帧回包时，过去是静默空事件、聊天层只能
         // 报“空响应”；现在必须给一个可诊断的 Blocked。
         val connection = FakeTransportConnection(emptyList())
@@ -378,7 +378,7 @@ class HandClientTest {
 
     @Test
     fun serverNotAuthorizedError_showsServerPendingMessage() = runBlocking {
-        // V5 修复（2026-11-11，hello 通、run 就 reset）：服务端对
+        // WhereverCode 修复（2026-11-11，hello 通、run 就 reset）：服务端对
         // PENDING 客户端回密封的 cross_device_not_authorized，带明确
         // 的“尚未批准”文案；客户端必须原样显示服务端文案，不得
         // 回落到 HandProtocol 的文件夹授权兜底文案（那是另一回事）。
@@ -409,7 +409,7 @@ class HandClientTest {
 
     @Test
     fun connectionReset_mentionsPairingApproval() = runBlocking {
-        // V5 修复（2026-11-11，hello 通、run 就 reset）：旧版 Hand
+        // WhereverCode 修复（2026-11-11，hello 通、run 就 reset）：旧版 Hand
         // 对 PENDING 直接掐连接，客户端只看到 Connection reset。
         // 文案不能只说“检查网络”——hello 已通，reset 极可能是
         // 远端尚未批准此手机，必须把配对这个可能原因说出来。

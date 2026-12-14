@@ -69,7 +69,7 @@ final class ConnectedAppsTests: XCTestCase {
         "requested_scopes":["wherevercode.read",
         "wherevercode.messages.read"],
         "created_at":1000.0,"expires_at":1600.0,
-        "available_channels":[{"id":"c1","name":"V5"}]}]}
+        "available_channels":[{"id":"c1","name":"WhereverCode"}]}]}
         """
         let requests = try PublicMcpOwnerClient.parsePendingRequests(
             data: Data(json.utf8), statusCode: 200)

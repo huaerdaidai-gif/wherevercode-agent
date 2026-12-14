@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""admin — admin tool for the V5 platform endpoint (runs on the VPS).
+"""admin — admin tool for the WhereverCode platform endpoint (runs on the VPS).
 
 Usage (in the server directory):
     python3 admin.py issue-token --agent <agent-id> --name "<display name>"
@@ -14,7 +14,7 @@ Usage (in the server directory):
     python3 admin.py enable-agent --agent <agent-id>
     python3 admin.py set-tool-profile --agent <agent-id> \
         --profile worker_core|worker_review|worker_code|worker_chat|worker_full|none
-    python3 admin.py channel-id            # print the V5 channel id
+    python3 admin.py channel-id            # print the WhereverCode channel id
     python3 admin.py list-tasks [--project <id>] [--limit N]
     python3 admin.py show-task --task <task-id>
 
@@ -138,7 +138,7 @@ def cmd_enable(args, store, enabled):
 
 
 def cmd_channel(args, store):
-    print(store.v5_channel_id())
+    print(store.platform_channel_id())
     return 0
 
 
@@ -162,7 +162,7 @@ def cmd_show_task(args, store):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="V5 platform endpoint admin tool")
+    parser = argparse.ArgumentParser(description="WhereverCode platform endpoint admin tool")
     parser.add_argument("--db", default=os.environ.get("V5_DB", DEFAULT_DB))
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -204,7 +204,7 @@ def main():
     p.add_argument("--task", required=True)
 
     args = parser.parse_args()
-    # The V5 management surface is intentionally a local CLI owned by the
+    # The WhereverCode management surface is intentionally a local CLI owned by the
     # account that owns the database; there is no unauthenticated HTTP
     # endpoint for token administration. Self-host installs usually run it
     # as that account rather than root, so non-root only warns.

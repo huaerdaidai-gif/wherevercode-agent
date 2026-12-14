@@ -1,9 +1,9 @@
 package wherevercode.agent.ui
 
 /**
- * 首次使用引导三屏模型（V5 Phase B C2，批 3，R3）。
+ * 首次使用引导三屏模型（WhereverCode Phase B C2，批 3，R3）。
  *
- * 依据：V5 原型图（v5-prototype-20261110.png）上排前 4 屏——欢迎页 →
+ * 依据：WhereverCode 原型图（wherevercode-prototype-20261110.png）上排前 4 屏——欢迎页 →
  * 1/3 选择使用方向 → 2/3 无线调试 ADB 引导 → 3/3 准备完成 →
  * 聊天首页。首批默认浅色极简（v4.3-01）；颜色/圆角/间距一律走
  * 主题 token，见 [OnboardingView]，本模型不管 View。
@@ -65,7 +65,7 @@ class OnboardingController(private val store: Store) {
     companion object {
         /** 原型图原文案（视图与测试共用同一份常量，不各写一份）。 */
         const val WELCOME_TITLE = "WhereverCode-agent"
-        const val WELCOME_VERSION = "V5"
+        const val WELCOME_VERSION = "WhereverCode"
         const val WELCOME_HEADLINE = "你的超级 Agent"
         const val WELCOME_FEATURES = "对话 · 执行 · 协作 · 交付"
         const val WELCOME_SUBTITLE = "在手机上掌控你的 AI 团队"

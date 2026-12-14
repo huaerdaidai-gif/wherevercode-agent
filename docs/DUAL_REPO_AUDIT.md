@@ -14,7 +14,7 @@
 | `huaerdaidai-gif/wherevercode-agent` | 公开仓：App、桥、打包本地平台副本、公开文档 | `31f24589c3d15e8eaf527de2231cdbd30f4b0686` |
 | `huaerdaidai-gif/wherevercode-v5-platform` | 私有仓：平台服务端主实现与服务端测试 | `21be9b7530594864a8d34209e8b724c3b8124a28` |
 
-下文证据中的「平台 SHA」指私有仓上表 main SHA；「App SHA」指公开仓上表 main SHA。私有仓 `v5_platform.py` 远程 blob SHA：`a602a080a20b4ddd43cdf77e3d33aacf33eae52b`；`test_supervision_card.py` blob SHA：`64871a25e4b62ff16b0549972c8c432dd8c1e405`。
+下文证据中的「平台 SHA」指私有仓上表 main SHA；「App SHA」指公开仓上表 main SHA。私有仓 `wherevercode_server.py` 远程 blob SHA：`a602a080a20b4ddd43cdf77e3d33aacf33eae52b`；`test_supervision_card.py` blob SHA：`64871a25e4b62ff16b0549972c8c432dd8c1e405`。
 
 ### 1.2 严重度口径
 
@@ -55,12 +55,12 @@
 
 **平台证据（私有仓 SHA `21be9b7530594864a8d34209e8b724c3b8124a28`）**
 
-- Owner 工具定义：`v5_platform.py:5574-5577`。
-- Coordinator 工具定义：`v5_platform.py:5717-5720`。
-- 只读实现：`v5_platform.py:4070-4192`；函数文档明确不写任务、不续租约、不重算在线状态（`4071-4079`）。
-- Dispatch 分支：`v5_platform.py:6929-6934`；工具不接受参数，避免指向写入操作。
-- 卡片根结构：`v5_platform.py:4187-4192`，包含 `seat_count`、阈值常量、`cards`、`device_groups`。
-- 卡片字段：`v5_platform.py:4169-4180`，包含 `agent_id`、`name`、`presence`、`current_task`、`queued_count`、`stalled`、`seconds_since_progress`、`lease_expiring`。
+- Owner 工具定义：`wherevercode_server.py:5574-5577`。
+- Coordinator 工具定义：`wherevercode_server.py:5717-5720`。
+- 只读实现：`wherevercode_server.py:4070-4192`；函数文档明确不写任务、不续租约、不重算在线状态（`4071-4079`）。
+- Dispatch 分支：`wherevercode_server.py:6929-6934`；工具不接受参数，避免指向写入操作。
+- 卡片根结构：`wherevercode_server.py:4187-4192`，包含 `seat_count`、阈值常量、`cards`、`device_groups`。
+- 卡片字段：`wherevercode_server.py:4169-4180`，包含 `agent_id`、`name`、`presence`、`current_task`、`queued_count`、`stalled`、`seconds_since_progress`、`lease_expiring`。
 
 **App 证据（公开仓 SHA `31f24589c3d15e8eaf527de2231cdbd30f4b0686`）**
 
@@ -76,7 +76,7 @@
 **平台证据**
 
 - `test_supervision_card.py:75-89`：`test_agent_call_is_rejected` 断言 Agent 工具集不含 `supervision_card`，owner/coordinator 定义包含该工具，Agent 调用返回未知工具错误。
-- 平台工具集划分：`v5_platform.py:5052`（Agent）、`5438`（Owner）、`5628`（Coordinator）。
+- 平台工具集划分：`wherevercode_server.py:5052`（Agent）、`5438`（Owner）、`5628`（Coordinator）。
 
 **未证部分**
 
@@ -94,8 +94,8 @@ App 当前用于连接平台的 Bearer 凭证究竟是 Agent、owner 还是 coor
 
 **平台证据**
 
-- 空卡根：`v5_platform.py:4084-4087`，根数组键为 `cards`。
-- 正常返回：`v5_platform.py:4187-4192`，根数组键为 `cards`，同时返回 `device_groups`。
+- 空卡根：`wherevercode_server.py:4084-4087`，根数组键为 `cards`。
+- 正常返回：`wherevercode_server.py:4187-4192`，根数组键为 `cards`，同时返回 `device_groups`。
 
 **App 证据**
 
@@ -110,8 +110,8 @@ App 当前用于连接平台的 Bearer 凭证究竟是 Agent、owner 还是 coor
 
 **平台证据**
 
-- 实例数组构造：`v5_platform.py:4123-4131`，字段为 `instance_id`、`state`、`healthy`、`accepting`、`last_seen`。
-- 卡片挂载：`v5_platform.py:4172-4175`，`presence.last_action_at` 与 `presence.instances` 一并返回。
+- 实例数组构造：`wherevercode_server.py:4123-4131`，字段为 `instance_id`、`state`、`healthy`、`accepting`、`last_seen`。
+- 卡片挂载：`wherevercode_server.py:4172-4175`，`presence.last_action_at` 与 `presence.instances` 一并返回。
 
 **App 证据**
 
@@ -132,10 +132,10 @@ App 当前用于连接平台的 Bearer 凭证究竟是 Agent、owner 还是 coor
 
 **平台证据**
 
-- Schema：`v5_platform.py:5228-5246`，`mentions` 为 Agent id 数组；不传走旧文本轨，空数组显式不唤醒，非空数组仅以这些 id 为收件依据。
-- 存储列：`v5_platform.py:741-749`，`mentions_all` 与 `mentions` 列迁移定义。
-- 发帖校验与清洗：`v5_platform.py:4438-4472`，数组长度、成员身份与频道成员校验。
-- 结构化唤醒：`v5_platform.py:4514`，仅在 `mentions` 非空时进入结构化目标唤醒。
+- Schema：`wherevercode_server.py:5228-5246`，`mentions` 为 Agent id 数组；不传走旧文本轨，空数组显式不唤醒，非空数组仅以这些 id 为收件依据。
+- 存储列：`wherevercode_server.py:741-749`，`mentions_all` 与 `mentions` 列迁移定义。
+- 发帖校验与清洗：`wherevercode_server.py:4438-4472`，数组长度、成员身份与频道成员校验。
+- 结构化唤醒：`wherevercode_server.py:4514`，仅在 `mentions` 非空时进入结构化目标唤醒。
 
 **App 证据**
 
@@ -155,7 +155,7 @@ App 当前用于连接平台的 Bearer 凭证究竟是 Agent、owner 还是 coor
 
 **平台证据**
 
-- 根标记：`v5_platform.py:4178-4180`，`stalled`、`seconds_since_progress`、`lease_expiring`。
+- 根标记：`wherevercode_server.py:4178-4180`，`stalled`、`seconds_since_progress`、`lease_expiring`。
 
 **App 证据**
 
@@ -217,7 +217,7 @@ App 当前用于连接平台的 Bearer 凭证究竟是 Agent、owner 还是 coor
 
 **证据**
 
-- `README.md:44`：云端协作能力列出 V5 频道、任务队列、席位在线状态、协调者裁定工具。
+- `README.md:44`：云端协作能力列出 WhereverCode 频道、任务队列、席位在线状态、协调者裁定工具。
 - `README.md:53`：只读监督控制台标注「双端已实现，评审中，未合入主线」。
 - 当前 App main 已存在：
   - iOS provider：`SupervisorDashboardView.swift:439-465`
@@ -233,9 +233,9 @@ README 可能表达「发行二进制未含」，而源码已在 main；两者�
 
 **证据**
 
-- 公开仓打包副本：`server/v5/src/v5_platform.py:4068`，`supervision_cards` 所在函数。
+- 公开仓打包副本：`server/wherevercode/src/wherevercode_server.py:4068`，`supervision_cards` 所在函数。
 - 静态检索该公开副本未命中 `device_turn_report`、`device_groups`、`submit_device_turn_report` 等私有仓 main 已存在的设备轮次 overlay 相关符号。
-- 远程私有仓 `v5_platform.py` blob SHA `a602a080a20b4ddd43cdf77e3d33aacf33eae52b`；公开仓本地文件与远程私有仓文件二进制不一致（公开副本 435089 字节；远程私有主文件 444839 字节）。
+- 远程私有仓 `wherevercode_server.py` blob SHA `a602a080a20b4ddd43cdf77e3d33aacf33eae52b`；公开仓本地文件与远程私有仓文件二进制不一致（公开副本 435089 字节；远程私有主文件 444839 字节）。
 
 **结论**
 
@@ -267,11 +267,11 @@ README 可能表达「发行二进制未含」，而源码已在 main；两者�
 - 固定平台主机常量：
   - iOS：`ios/WhereverCodeAgent/Services/SeatUplinkFrames.swift:13`
   - Android：`android/app/src/main/java/wherevercode/agent/core/platform/uplink/UplinkClient.kt:21`
-- 私有仓已拉取的 `v5_platform.py` 未检索到硬编码生产 API key、密码、Bearer 令牌或私钥块。
+- 私有仓已拉取的 `wherevercode_server.py` 未检索到硬编码生产 API key、密码、Bearer 令牌或私钥块。
 
 **未证部分**
 
-- 私有仓除 `v5_platform.py`、`device_turn_report.py`、`v5_seats.py`、`v5_oauth.py` 与已列出测试文件外的全文件密钥扫描：未证。连接器按文件读取，未遍历全仓做秘密扫描。
+- 私有仓除 `wherevercode_server.py`、`device_turn_report.py`、`server_seats.py`、`server_oauth.py` 与已列出测试文件外的全文件密钥扫描：未证。连接器按文件读取，未遍历全仓做秘密扫描。
 - 运行态令牌、Keystore、数据库内容、CI 日志与构建产物内是否夹带秘密：未证。
 - 主机域名不属于秘密；是否改为配置注入，由维护者按发行策略决定。
 
@@ -281,9 +281,9 @@ README 可能表达「发行二进制未含」，而源码已在 main；两者�
 
 **平台证据**
 
-- `agent_channel_seat_register`：`v5_platform.py:5277-5288`。
-- `agent_channel_seat_heartbeat`：`v5_platform.py:5289-5291` 起，建议 15 秒一次，45 秒无心跳判离线。
-- 服务端注册与心跳实现：`v5_platform.py:3812-3843`；实例查询：`3899-3912`。
+- `agent_channel_seat_register`：`wherevercode_server.py:5277-5288`。
+- `agent_channel_seat_heartbeat`：`wherevercode_server.py:5289-5291` 起，建议 15 秒一次，45 秒无心跳判离线。
+- 服务端注册与心跳实现：`wherevercode_server.py:3812-3843`；实例查询：`3899-3912`。
 
 **App 证据**
 

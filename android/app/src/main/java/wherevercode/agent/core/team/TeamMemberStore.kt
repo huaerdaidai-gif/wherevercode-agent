@@ -11,7 +11,7 @@ import org.json.JSONArray
 import wherevercode.agent.core.task.TaskDatabase
 
 /**
- * 成员持久化（V5 Phase B C3 第二阶段，成员框架）。
+ * 成员持久化（WhereverCode Phase B C3 第二阶段，成员框架）。
  *
  * 四张表，都在 TaskDatabase（`wherevercode-tasks.db`）里，版本 5
  * 起（MIGRATION_4_5，CREATE-only；旧行一律不动）：

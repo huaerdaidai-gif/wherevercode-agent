@@ -16,7 +16,7 @@ import wherevercode.agent.core.mcp.encodeWsFrame
 import wherevercode.agent.core.mcp.verifyWsHandshakeResponse
 
 /**
- * V5 频道 WebSocket 客户端（P3，2026-11-11）。
+ * WhereverCode 频道 WebSocket 客户端（P3，2026-11-11）。
  *
  * 订阅端点 `GET /api/open/v1/channel/ws?channel_id=...`（Bearer 鉴权，
  * 若本地构建配置含匹配主机 pin 则叠加 pin 校验，否则使用系统默认

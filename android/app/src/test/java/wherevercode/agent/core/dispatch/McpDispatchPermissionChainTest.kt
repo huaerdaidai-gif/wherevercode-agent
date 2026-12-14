@@ -14,7 +14,7 @@ import wherevercode.agent.core.task.TaskRecord
 
 /**
  * App side of create_task / assign_task / get_task_status permission checks
- * and the claim → progress → deliver chain (V5 MCP dispatch).
+ * and the claim → progress → deliver chain (WhereverCode MCP dispatch).
  */
 @RunWith(RobolectricTestRunner::class)
 class McpDispatchPermissionChainTest {

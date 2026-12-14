@@ -12,7 +12,7 @@ import wherevercode.agent.core.agent.PlatformChannelMcpTransport
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Small, independent viewer for V5 platform tasks; local TaskStore IDs never enter this flow. */
+/** Small, independent viewer for WhereverCode platform tasks; local TaskStore IDs never enter this flow. */
 class PlatformTasksDialog(
     private val activity: Activity,
     private val transport: PlatformChannelMcpTransport,
@@ -31,7 +31,7 @@ class PlatformTasksDialog(
         arguments = PlatformTaskQueryArguments.pendingApprovals(),
     )
 
-    /** Open a V5 task by its platform ID; never translate it through local TaskStore. */
+    /** Open a WhereverCode task by its platform ID; never translate it through local TaskStore. */
     fun showTask(taskId: String) {
         val normalizedId = taskId.trim()
         if (normalizedId.isEmpty()) {
@@ -172,7 +172,7 @@ class PlatformTasksDialog(
         (0 until length()).mapNotNull { index -> optJSONObject(index)?.let(PlatformTaskSummary::from) }
 }
 
-/** Query payloads are deliberately V5-only; task IDs never enter local TaskStore. */
+/** Query payloads are deliberately WhereverCode-only; task IDs never enter local TaskStore. */
 internal object PlatformTaskQueryArguments {
     fun pendingApprovals(): JSONObject = JSONObject().put("state", "needs_decision").put("limit", 50)
 
@@ -182,7 +182,7 @@ internal object PlatformTaskQueryArguments {
         PlatformTaskSummary.from(payload.optJSONObject("task") ?: payload)
 }
 
-/** Tolerant view of documented V5 task fields and optional future worktree fields. */
+/** Tolerant view of documented WhereverCode task fields and optional future worktree fields. */
 data class PlatformTaskSummary(
     val id: String,
     val title: String,
@@ -218,7 +218,7 @@ data class PlatformTaskSummary(
     }
 }
 
-/** V5 `get_task_diff` result with source, summary counts and both truncation levels preserved. */
+/** WhereverCode `get_task_diff` result with source, summary counts and both truncation levels preserved. */
 data class PlatformTaskDiff(
     val source: String,
     val sourceLabel: String,

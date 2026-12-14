@@ -10,7 +10,7 @@ import wherevercode.agent.core.security.PairingTrustStore
 import wherevercode.agent.core.transport.RemoteDevice
 
 /**
- * 远端 Agent 目标的纯判定（V5 修复，2026-11-11）。
+ * 远端 Agent 目标的纯判定（WhereverCode 修复，2026-11-11）。
  *
  * 旧 `MainActivity.resolveRemoteTarget` 在 UI 线程直读 Room 信任库，
  * Room 抛主线程异常后被 catch 吞成“未配对”，而测试在后台线程读库
@@ -29,7 +29,7 @@ fun resolveRemoteTargetFromRecords(
     device: RemoteDevice?,
     pairing: PairingRecord?,
     /**
-     * V5 跨设备开发（2026-11-12，A3）：项目文件夹覆盖（由
+     * WhereverCode 跨设备开发（2026-11-12，A3）：项目文件夹覆盖（由
      * [wherevercode.agent.core.project.resolveDispatchFolder] 算出）。
      * 非空时本次执行的 folder 就是它（source 随它走）；空时沿用
      * Agent 文件夹（今日行为，source 为 AGENT_FALLBACK）。空值仍

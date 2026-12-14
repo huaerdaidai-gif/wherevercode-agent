@@ -20,7 +20,7 @@ import wherevercode.agent.core.task.TaskStore
 import wherevercode.agent.core.transport.DiscoveredPeer
 
 /**
- * 阶段 B（V5 紧急开发）：暂停/停止/改目标必须到达远端正在执行的任务。
+ * 阶段 B（WhereverCode 紧急开发）：暂停/停止/改目标必须到达远端正在执行的任务。
  *
  * 红测试：ControlPlane 的 remoteTargetResolver / remoteControlSender
  * 接线、confirmRemotePaused / confirmRemoteStopped 尚不存在。

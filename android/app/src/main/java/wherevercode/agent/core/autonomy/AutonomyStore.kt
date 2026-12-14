@@ -4,7 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 
 /**
- * 自主度三档的持久化（V5-UI.md §4）。
+ * 自主度三档的持久化（UI.md §4）。
  *
  * 存法与 WorkMode.kt 同款：独立 SharedPreferences 文件
  * `wherevercode_autonomy`，只存三个 int；非法存量一律回默认，

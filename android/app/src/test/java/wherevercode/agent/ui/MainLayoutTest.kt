@@ -28,11 +28,11 @@ class MainLayoutTest {
     )
 
     @Test
-    fun `shell has v5 home chrome and inflates in light theme`() {
+    fun `shell has wherevercode home chrome and inflates in light theme`() {
         val inflater = LayoutInflater.from(themed())
         val root = inflater.inflate(R.layout.activity_main, null)
-        // V5 C2-3-R4 (v4.3-01)：顶栏是品牌行——汉堡 / 紫色 ∞ 标志 /
-        // WhereverCode / V5 / 搜索 / 铃铛；抽屉宿主与遮罩在根 FrameLayout
+        // WhereverCode C2-3-R4 (v4.3-01)：顶栏是品牌行——汉堡 / 紫色 ∞ 标志 /
+        // WhereverCode / WhereverCode / 搜索 / 铃铛；抽屉宿主与遮罩在根 FrameLayout
         // 里叠加。会话标题、大脑 pill 与新建已删（见 activity_main.xml）。
         assertNotNull(root.findViewById<View>(R.id.buttonMenu))
         assertNotNull(root.findViewById<View>(R.id.topBrandLogo))
@@ -98,7 +98,7 @@ class MainLayoutTest {
     }
 
     /**
-     * V5 C2-3-R1：输入行收紧（照 V5 原型图）——输入框最小高度与字号有界，
+     * WhereverCode C2-3-R1：输入行收紧（照 WhereverCode 原型图）——输入框最小高度与字号有界，
      * 控制行补齐改目标/控制台，输入行有 Agent 选择器。
      */
     @Test
@@ -113,7 +113,7 @@ class MainLayoutTest {
             input.minHeight <= (36 * density + 0.5f).toInt(),
         )
         assertEquals(14f, input.textSize / density, 0.01f)
-        // V5 聊天清理 20261111：输入框 hint 改干净；设备/Agent 胶囊常驻
+        // WhereverCode 聊天清理 20261111：输入框 hint 改干净；设备/Agent 胶囊常驻
         // 输入框（默认“选择对话方 ⌄”，文案随路由刷新），点按开选 Agent 对话框。
         assertEquals("向 Agent 提问或分派任务", input.hint.toString())
         assertEquals(
@@ -123,7 +123,7 @@ class MainLayoutTest {
         assertNotNull(chat.findViewById<View>(R.id.buttonAgentSelect))
         assertNotNull(chat.findViewById<View>(R.id.buttonChatChangeGoal))
         assertNotNull(chat.findViewById<View>(R.id.buttonChatConsole))
-        // V5 C2-3-R4：双层输入区——上层只有输入框，下层一行含 + /
+        // WhereverCode C2-3-R4：双层输入区——上层只有输入框，下层一行含 + /
         // 团队下拉 / 发送；输入框与按钮不在同一行。附件 / 文件夹 /
         // 参数·权限三个按钮已随“+”菜单重做删掉（无接线的死按钮），
         // id 应不存在（见 assertIdAbsent；已删 id 无法再被 R.id 引用）。
@@ -150,7 +150,7 @@ class MainLayoutTest {
      * 阶段 3（U4/U6，批 3b）：审批等待条、聊天页内控制行、
      * 回到底部按钮、键盘发送键、任务页审批历史、设置分节字段齐全。
      * 只断言结构存在与初始隐藏，不启动 Activity（不碰 Room/服务）。
-     * V5 Phase B C2（批 2，第 4 步）：底部导航徽标已随四 Tab 删除；
+     * WhereverCode Phase B C2（批 2，第 4 步）：底部导航徽标已随四 Tab 删除；
      * 运行中指示由聊天页内控制行、审批等待由两处等待条承接。
      */
     @Test
@@ -192,7 +192,7 @@ class MainLayoutTest {
     }
 
     /**
-     * V5 C2-3-R4：下层在 320dp 窄屏下不溢出——整屏按 320dp 精确宽度
+     * WhereverCode C2-3-R4：下层在 320dp 窄屏下不溢出——整屏按 320dp 精确宽度
      * 实测，下层实测宽 ≤ 320dp，固定 36dp 的控件实测宽均为 36dp。
      */
     @Test

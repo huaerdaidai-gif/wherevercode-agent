@@ -90,8 +90,8 @@ open class SkillStore: ObservableObject {
         ),
         SkillDescriptor(
             id: "mcp-channel-ops",
-            name: "V5 团队频道与任务协同",
-            summary: "遵循 V5 MCP JSON-RPC 2.0 协议拉取频道消息、认领任务与回报进度。",
+            name: "WhereverCode 团队频道与任务协同",
+            summary: "遵循 WhereverCode MCP JSON-RPC 2.0 协议拉取频道消息、认领任务与回报进度。",
             isEnabled: true,
             triggerHint: "mcp / channel / task"
         ),

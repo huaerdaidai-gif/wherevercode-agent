@@ -53,7 +53,7 @@ class DiscoveryContractTests(unittest.TestCase):
         ann = build_discovery_announcement("http://192.168.1.7:8765")
         self.assertEqual(ann["type"], "wherevercode-platform")
         self.assertEqual(ann["version"], 1)
-        self.assertEqual(ann["name"], "V5-Platform")
+        self.assertEqual(ann["name"], "WhereverCode-Platform")
         self.assertEqual(ann["base_url"], "http://192.168.1.7:8765")
         self.assertTrue(ann["requires_pairing"])
 
@@ -73,7 +73,7 @@ class DiscoveryResponderTests(unittest.TestCase):
         ann = json.loads(raw.decode("utf-8"))
         self.assertEqual(ann["type"], "wherevercode-platform")
         self.assertEqual(ann["version"], 1)
-        self.assertEqual(ann["name"], "V5-Platform")
+        self.assertEqual(ann["name"], "WhereverCode-Platform")
         self.assertEqual(ann["base_url"], "http://127.0.0.1:8765")
         self.assertTrue(ann["requires_pairing"])
 

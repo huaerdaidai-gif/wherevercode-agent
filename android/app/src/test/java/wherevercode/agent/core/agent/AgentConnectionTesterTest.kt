@@ -333,7 +333,7 @@ class AgentConnectionTesterTest {
         assertEquals("https://api.deepseek.com/models", modelsUrl("https://api.deepseek.com/"))
     }
 
-    // ---- Manus 404 修复（V5 Phase B C3，GPT 8d8ed67e）----
+    // ---- Manus 404 修复（WhereverCode Phase B C3，GPT 8d8ed67e）----
     // Manus 是任务型 API，没有 /models 端点；旧探针 GET {baseUrl}/models
     // 在 api.manus.ai 上恒为 404。Manus 记录改走 GET /v2/user.me +
     // x-manus-api-key 只读验证；旧的 /models 探针在 Manus 记录上不再被调用。
@@ -481,7 +481,7 @@ class AgentConnectionTesterTest {
         assertTrue((updated.lastTestedAtEpochSeconds ?: 0) > 0)
     }
 
-    // ---- 远端 DEVICE Agent 测试修复（V5，2026-11-11）----
+    // ---- 远端 DEVICE Agent 测试修复（WhereverCode，2026-11-11）----
     // 根因：test() 只按 brainKind 分派，AGENT_RUNTIME 一律走本机
     // `<binary> --version` 沙箱探针。远端 DEVICE Agent（deviceId
     // 非空，如 VPS 上的 Example Agent）在手机沙箱里根本没有二进制，
@@ -567,7 +567,7 @@ class AgentConnectionTesterTest {
 
     @Test
     fun `device agent pending approval is not reported available`() {
-        // V5 修复（2026-11-11，hello 通、run 就 reset）：hello 通但
+        // WhereverCode 修复（2026-11-11，hello 通、run 就 reset）：hello 通但
         // 远端尚未批准此手机（PENDING）时，探测绝不能报“远端可用”，
         // 必须单独报“尚未批准”，否则用户一发消息就 reset。
         val tester = deviceTester(
@@ -620,7 +620,7 @@ class AgentConnectionTesterTest {
 
     @Test
     fun `device agent already verified stays verified on retest`() {
-        // V5 修复（2026-11-11，能用的 Agent 显示“未验证”）：记录已是
+        // WhereverCode 修复（2026-11-11，能用的 Agent 显示“未验证”）：记录已是
         // LOGGED_IN（一次真实往返成功后标上的）时，hello 亦确认执行入口
         // 可用，本次测试只确认、绝不把已验证降回 UNKNOWN——否则点一次
         // “测试”就把刚回过话的 Agent 打回“未验证”。

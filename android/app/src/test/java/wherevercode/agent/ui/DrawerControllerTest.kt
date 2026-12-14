@@ -10,7 +10,7 @@ import wherevercode.agent.ui.DrawerController.DrawerEntry
 /**
  * 抽屉模型测试（Phase B C2，骨架）。
  *
- * 依据：V5-UI.md §三——默认一级入口 10 项；可隐藏/排序/收藏/嵌套；
+ * 依据：UI.md §三——默认一级入口 10 项；可隐藏/排序/收藏/嵌套；
  * 非基础能力折叠到“更多”。
  * 纯 JVM 测试，不依赖 Android。
  */
@@ -20,7 +20,7 @@ class DrawerControllerTest {
         controller.visibleTopLevel().map { it.id }
 
     @Test
-    fun `default entries are exactly the ten V5 entries in order`() {
+    fun `default entries are exactly the ten WhereverCode entries in order`() {
         val entries = DrawerController.defaultEntries()
 
         assertEquals(10, entries.size)

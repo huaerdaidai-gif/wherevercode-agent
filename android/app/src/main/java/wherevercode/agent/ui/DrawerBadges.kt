@@ -3,7 +3,7 @@ package wherevercode.agent.ui
 import wherevercode.agent.core.task.TaskRecord
 
 /**
- * 抽屉角标（V5 Phase B C2，批 3，R2；R4 改：0 也显示）。
+ * 抽屉角标（WhereverCode Phase B C2，批 3，R2；R4 改：0 也显示）。
  *
  * 角标数字绝不写死：运行中任务数 = 任务库里真实处于 assigned /
  * working 的任务数（与 TaskScheduler.activeWorkCount() 同一口径；

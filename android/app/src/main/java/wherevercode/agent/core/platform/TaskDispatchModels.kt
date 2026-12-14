@@ -3,16 +3,16 @@ package wherevercode.agent.core.platform
 /**
  * 任务派工（contracts/task-dispatch/spec.md v1）的数据模型与常量。
  *
- * 语义基线 = 线上 v5_platform.py：字段、状态名、常量逐项对齐，
+ * 语义基线 = 线上 wherevercode_server.py：字段、状态名、常量逐项对齐，
  * 对拍夹具在 contracts/task-dispatch/fixtures/。本文件只放模型，
  * 行为在 [TaskDispatchService] / [TaskDispatchStore]。
  */
 
-/** 任务派工错误：status/code/message 三元组与基线 V5Error 对齐。 */
+/** 任务派工错误：status/code/message 三元组与基线 PlatformError 对齐。 */
 class TaskDispatchException(
     message: String,
     val status: Int = 409,
-    val code: String = "v5_error",
+    val code: String = "platform_error",
 ) : Exception(message)
 
 object TaskDispatchSpec {

@@ -15,11 +15,11 @@ import org.robolectric.RuntimeEnvironment
 import wherevercode.agent.brain.Skill
 
 /**
- * Migration test 6 -> 7 (V5 技能记忆，2026-11-11)，Robolectric。
+ * Migration test 6 -> 7 (WhereverCode 技能记忆，2026-11-11)，Robolectric。
  *
  * Same approach as TaskDatabaseMigration5To6Test (no
  * `androidx.room:room-testing` dependency): the v6 database is built
- * by hand with the framework helper, using the v6 schema — the v5
+ * by hand with the framework helper, using the v6 schema — the wherevercode
  * tables verbatim from TaskDatabaseMigration5To6Test plus the two
  * 5 -> 6 deltas (tasks gains memberId / attempt / attemptId,
  * team_members gains quotaState / driverAgentId). A task row, a

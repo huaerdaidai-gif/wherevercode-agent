@@ -155,7 +155,7 @@ class BrainEngine(
     private val contextManager: ContextManager,
     private val memory: MemoryStore,
     /**
-     * V5 技能记忆（2026-11-11）：项目长期技能库。默认 null（老调用
+     * WhereverCode 技能记忆（2026-11-11）：项目长期技能库。默认 null（老调用
      * 方与测试不动）；生产由 BrainBootstrap 注入 RoomSkillStore。
      * 每轮按任务内容捞相关技能进上下文（最多 3 条、约 300 token，
      * 无相关技能不注入），不是把全部历史塞进 prompt。
@@ -205,7 +205,7 @@ class BrainEngine(
      */
     private val gitHostProjectContext: () -> Pair<Project, ProjectLocation>? = { null },
     /**
-     * 网页搜索客户端（V5 按主流改，maintainer 2026-11-11）：“+”菜单的网页搜索
+     * 网页搜索客户端（WhereverCode 按主流改，maintainer 2026-11-11）：“+”菜单的网页搜索
      * 开关开了才用。默认走 Bing 网页搜索（无 Key），测试可注入假实现。
      */
     private val webSearch: WebSearchClient = WebSearchClient(),
@@ -225,11 +225,11 @@ class BrainEngine(
      * 用户选了 DeepSeek，失败后悄悄切到 ChatGPT 就是 bug 本身。
      * 默认 true，保持默认会话与分派任务的既有 failover 行为。
      *
-     * V5 技能记忆：[projectId] 是本轮所属项目（分派任务传
+     * WhereverCode 技能记忆：[projectId] 是本轮所属项目（分派任务传
      * task.projectId；自由聊天传 null → 只捞全局技能）。
      * skillStore 为空或无相关技能时不注入。
      *
-     * V5 按主流改（maintainer 2026-11-11）：
+     * WhereverCode 按主流改（maintainer 2026-11-11）：
      * - [currentMessageOverride]：发给模型的当轮正文（附件展开后的版本，
      *   含文本文件内容）；不传时用 [userText]。对话历史里存的永远是
      *   [userText]（附件只留描述行），文件内容不进历史、不每轮重发。
@@ -263,7 +263,7 @@ class BrainEngine(
             terminalErrorEmitted = true
             emit(err)
         }
-        // V5 C3 chat-bugfix: reuse the caller-supplied conversation id.
+        // WhereverCode C3 chat-bugfix: reuse the caller-supplied conversation id.
         // createConversation() mints a fresh id, so before this fix every
         // turn fragmented into its own conversation + session row (and the
         // model only ever saw the current turn).
@@ -353,7 +353,7 @@ class BrainEngine(
         } else {
             emptyList()
         }
-        // V5 技能记忆：按本轮任务内容捞相关技能（项目技能优先、
+        // WhereverCode 技能记忆：按本轮任务内容捞相关技能（项目技能优先、
         // 全局技能补位；无相关技能返回 ""，不烧 token）。
         val skillSummary =
             skillStore?.summarizeForPrompt(
@@ -364,7 +364,7 @@ class BrainEngine(
             systemPrompt = SYSTEM_PROMPT,
             memorySummary = memory.summarize(),
             history = history,
-            // V5 按主流改：发给模型的当轮正文是附件展开版（文本文件内容
+            // WhereverCode 按主流改：发给模型的当轮正文是附件展开版（文本文件内容
             // inline），历史里存的仍是 userText（附件只留描述行）。
             currentMessage = currentMessageOverride ?: userText,
             tools = firstRoundTools,
@@ -372,16 +372,16 @@ class BrainEngine(
             currentImages = imageDataUrls.map { ChatImage(it) },
         )
         val messages = assembled.messages.toMutableList()
-        // V5 按主流改：当轮 user 消息的实例引用——图片只贴在它身上，
+        // WhereverCode 按主流改：当轮 user 消息的实例引用——图片只贴在它身上，
         // 每轮发请求前按当轮大脑的 vision 能力决定留不留（见 messagesForRound）。
         val currentUserMessage = messages.last()
-        // V5 按主流改：网页搜索开关开了才搜。结果以 system 消息插在当轮
+        // WhereverCode 按主流改：网页搜索开关开了才搜。结果以 system 消息插在当轮
         // user 消息前面（只进本轮上下文，不持久化进对话历史）；搜不到 /
         // 搜失败也插一条诚实说明，不让模型以为自己查过网。
         if (webSearchEnabled) {
             messages.add(messages.size - 1, ChatMessage(role = "system", content = runWebSearch(conversation.id, userText)))
         }
-        // V5 按主流改：每轮发请求前的图片过滤。当轮大脑支持 vision
+        // WhereverCode 按主流改：每轮发请求前的图片过滤。当轮大脑支持 vision
         // 才把图片发过去；不支持时去掉图片，并在正文里明说看不到——
         // 绝不让模型对着一张它收不到的图片瞎编内容。failover 换大脑后
         // 也按新大脑的能力重算（所以每轮都算，不是一次定死）。
@@ -1218,7 +1218,7 @@ class BrainEngine(
     }
 
     /**
-     * 网页搜索（V5 按主流改，maintainer 2026-11-11）：只在开关开着时调。
+     * 网页搜索（WhereverCode 按主流改，maintainer 2026-11-11）：只在开关开着时调。
      * 返回插进本轮上下文的 system 消息正文——搜到、没搜到、搜失败
      * 三种情况各有一句诚实说明，绝不让模型以为自己查过网。
      * 搜索本身可能抛异常（网络/解析），这里全包住：失败也是一条说明，

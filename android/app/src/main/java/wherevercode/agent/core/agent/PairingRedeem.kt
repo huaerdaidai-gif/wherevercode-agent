@@ -13,7 +13,7 @@ import java.util.Base64
  * 载荷两形态：
  * - `wherevercode://pair?u=<base64url(平台地址)>&c=<code>`
  * - JSON `{"base_url": "...", "code": "..."}`
- * code 必须以 `v5pair_` 开头；地址必须过 [PlatformConnectionStore.hostFromAddress]。
+ * code 必须以 `pair_` 开头；地址必须过 [PlatformConnectionStore.hostFromAddress]。
  */
 object PairingPayload {
     data class Parsed(val baseUrl: String, val code: String) {
@@ -50,7 +50,7 @@ object PairingPayload {
             }
             else -> return null
         }
-        if (!code.startsWith("v5pair_")) return null
+        if (!code.startsWith("pair_")) return null
         val host = PlatformConnectionStore.hostFromAddress(base) ?: return null
         val baseUrl = if (PlatformAgent.isLanAddress(host)) "http://$host" else "https://$host"
         return Parsed(baseUrl = baseUrl, code = code)

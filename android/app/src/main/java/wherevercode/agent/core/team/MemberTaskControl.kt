@@ -5,7 +5,7 @@ import wherevercode.agent.core.task.TaskRecord
 import wherevercode.agent.core.task.TaskStore
 
 /**
- * 成员任务控制（V5 Phase B C3 第二阶段，成员框架）。
+ * 成员任务控制（WhereverCode Phase B C3 第二阶段，成员框架）。
  *
  * 接 [TurnController] 现有的三动作（暂停 / 停止 / 改目标），不另造
  * 控制原语；TurnController 只控本轮本机执行，成员任务的控制行

@@ -100,7 +100,7 @@ struct PairingCodeView: View {
                     Text("还没发现平台：请确认手机与平台在同一 Wi-Fi，或用「更多方式」里的粘贴配对链接、高级设置连接。")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
-                TextField("配对码（v5pair_…）", text: $code)
+                TextField("配对码（pair_…）", text: $code)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                 if isWorking { HStack { ProgressView(); Text("正在连接平台…").font(.subheadline).foregroundStyle(.secondary) } }
                 if let successText { Text(successText).font(.subheadline).foregroundStyle(.green) }

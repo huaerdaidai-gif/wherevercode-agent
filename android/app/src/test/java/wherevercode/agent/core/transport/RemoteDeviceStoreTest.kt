@@ -9,7 +9,7 @@ import wherevercode.agent.core.security.PairingRecord
 import wherevercode.agent.core.security.PairingState
 
 /**
- * 阶段 B（V5 紧急开发）：手动添加的远程设备（远程设备 等）。
+ * 阶段 B（WhereverCode 紧急开发）：手动添加的远程设备（远程设备 等）。
  *
  * 红测试：RemoteDevice / RemoteDeviceStore / InMemoryRemoteDeviceStore /
  * RemoteDeviceValidation 尚不存在。
@@ -57,7 +57,7 @@ class RemoteDeviceStoreTest {
 
     @Test
     fun `server-reported id with uppercase is accepted`() {
-        // V5 加设备修复（2026-11-11）：小米 12 的 Hand 服务默认
+        // WhereverCode 加设备修复（2026-11-11）：小米 12 的 Hand 服务默认
         // device-id 取自 hostname，如 Android-x；服务端报什么 id，
         // App 就原样采用（凭证须与服务端 id 严格一致），不能因为
         // 含大写字母就拒绝添加。

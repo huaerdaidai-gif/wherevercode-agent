@@ -119,7 +119,7 @@ class GrokBrainAdapter(
     override fun capabilities(): BrainCapabilities = BrainCapabilities(
         streaming = true,
         toolCalling = true,
-        // V5 按主流改（maintainer 2026-11-11）：Grok 4 系列支持图片输入，
+        // WhereverCode 按主流改（maintainer 2026-11-11）：Grok 4 系列支持图片输入，
         // xAI 官方文档（docs.x.ai）与第三方实测均确认 /v1/chat/completions
         // 接受 OpenAI 同款 image_url parts（JPEG/PNG，单张 20 MiB 以内）。
         // 所以 vision=true 是厂商文档能力的自报，不是猜测；K70 真机验

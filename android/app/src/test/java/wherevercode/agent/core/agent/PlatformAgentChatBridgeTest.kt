@@ -9,7 +9,7 @@ import org.junit.Test
 import wherevercode.agent.brain.BrainKind
 
 /**
- * 平台 Agent 聊天桥接（V5，2026-11-11）：发带收件方前缀的消息、
+ * 平台 Agent 聊天桥接（WhereverCode，2026-11-11）：发带收件方前缀的消息、
  * 轮询等目标 Agent 回复。假传输，不发真实调用。
  */
 class PlatformAgentChatBridgeTest {
@@ -61,7 +61,7 @@ class PlatformAgentChatBridgeTest {
             polls += 1
             pollAfterIds += afterId
             if (afterId != null && afterId in failAfterIds) {
-                // 模拟服务端对已不存在的消息 id 的报错原文（V5 端点
+                // 模拟服务端对已不存在的消息 id 的报错原文（WhereverCode 端点
                 // `_message_cursor`，message_not_found）。
                 throw IOException("消息不存在")
             }

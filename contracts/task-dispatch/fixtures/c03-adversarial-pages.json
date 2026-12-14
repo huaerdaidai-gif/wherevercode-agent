@@ -136,8 +136,8 @@
             "state": "claimed",
             "round": 1,
             "max_rounds": 3,
-            "source": "v5_platform",
-            "task_ref": "v5:TASK_1",
+            "source": "wherevercode_server",
+            "task_ref": "wherevercode:TASK_1",
             "version": 2,
             "attempt": 0,
             "attempt_id": null,
@@ -260,8 +260,8 @@
             "state": "claimed",
             "round": 1,
             "max_rounds": 3,
-            "source": "v5_platform",
-            "task_ref": "v5:TASK_2",
+            "source": "wherevercode_server",
+            "task_ref": "wherevercode:TASK_2",
             "version": 2,
             "attempt": 0,
             "attempt_id": null,
@@ -416,7 +416,7 @@
       "expect": {
         "error": {
           "status": 409,
-          "code": "v5_error",
+          "code": "platform_error",
           "message": "total_pages 与前面几页不一致"
         }
       },

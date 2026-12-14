@@ -5,7 +5,7 @@
 // (create/rename/archive/delete/members, phase-1 completion) live
 // in the marked section below. No task dispatch, no project access.
 //
-// Argument shapes aligned with server/v5/src/v5_platform.py (C1 contract):
+// Argument shapes aligned with server/wherevercode/src/wherevercode_server.py (C1 contract):
 // - `agent_channel_post`: `channel_id` + `text` (max 4000 chars) +
 //   optional `reply_to` + optional `mentions` (structured recipient Agent ID
 //   array). Three-state semantics matching `WebSeatGate.shouldRespond`:

@@ -25,7 +25,7 @@ import wherevercode.agent.MainActivity
 import wherevercode.agent.R
 
 /**
- * V5 设备点按刷新修复（2026-11-11，真机 bug）：
+ * WhereverCode 设备点按刷新修复（2026-11-11，真机 bug）：
  * 点设备后列表先空白 5 秒（等 mDNS 发现）才出结果，看着像卡住；
  * 清空又把滚动位置压回顶部，刚操作的设备在“远程设备”区段、首屏
  * 之外，要用户自己下滑才看得到。修后：本地数据（配对 + 远程设备）

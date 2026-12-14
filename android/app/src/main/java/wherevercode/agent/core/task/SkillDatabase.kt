@@ -12,7 +12,7 @@ import wherevercode.agent.brain.Skill
 import wherevercode.agent.brain.SkillStore
 
 /**
- * 技能持久化（V5，2026-11-11）：Room 表 `skills`，挂在共享
+ * 技能持久化（WhereverCode，2026-11-11）：Room 表 `skills`，挂在共享
  * [TaskDatabase]（`wherevercode-tasks.db`）上，version 7。
  *
  * 一行一条技能。列表字段（触发词 / 步骤 / 工具 / 坑 / 证据任务）

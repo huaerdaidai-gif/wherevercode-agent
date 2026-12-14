@@ -1,7 +1,7 @@
 package wherevercode.agent.brain.cli
 
 /**
- * One row of the CLI configuration table (V5 Phase B C3, second stage:
+ * One row of the CLI configuration table (WhereverCode Phase B C3, second stage:
  * generic CLI runner).
  *
  * A CLI is either VERIFIED or UNVERIFIED — there is no middle state:
@@ -148,7 +148,7 @@ object CliConfigs {
      * template. Membership login is the vendor's own flow (`qwen`
      * → `/auth` → Qwen Account with Subscription, browser login;
      * Plus/Pro subscription required since the free OAuth tier ended
-     * 2026-04-15). V5 never reads, stores, or relays the CLI's OAuth
+     * 2026-04-15). WhereverCode never reads, stores, or relays the CLI's OAuth
      * token — the CLI runs its own login and does its own work.
      */
     val QWEN: CliConfig = CliConfig(
@@ -164,7 +164,7 @@ object CliConfigs {
      * → `/login` → Kimi Code OAuth device-code). The subscription
      * here is the Kimi Code subscription, not kimi.com web-chat
      * membership in general. Same red line as Qwen: no CLI token is
-     * ever read, stored, or relayed by V5.
+     * ever read, stored, or relayed by WhereverCode.
      */
     val KIMI: CliConfig = CliConfig(
         binary = "kimi",

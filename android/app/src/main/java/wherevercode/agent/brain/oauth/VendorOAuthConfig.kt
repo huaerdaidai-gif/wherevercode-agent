@@ -13,7 +13,7 @@ package wherevercode.agent.brain.oauth
  * - the requested scopes and the `resource` parameter (null = omit it),
  * - how the vendor's client id is obtained: `dynamicClientId` is the
  *   well-known id sent on first registration (the server then issues a
- *   real client id); `fixedClientId` is a client id the V5 developer
+ *   real client id); `fixedClientId` is a client id the WhereverCode developer
  *   registered themselves for this app (e.g. a Google Cloud Console
  *   Desktop OAuth client) — null means no such client is registered
  *   yet and login is not possible until one is. A vendor with both
@@ -61,7 +61,7 @@ data class VendorOAuthConfig(
     /** Well-known client id for first (dynamic) registration, or null if the vendor needs a fixed client id. */
     val dynamicClientId: String?,
     /**
-     * Fixed client id registered by the V5 developer for this app
+     * Fixed client id registered by the WhereverCode developer for this app
      * (2026-11-12, for vendors with no DCR and no public well-known
      * client id — Google is the case). Null = not registered yet:
      * login is disabled until a developer registers a client (e.g. a
@@ -185,7 +185,7 @@ object VendorOAuthConfigs {
      * verification). Login itself is documented standard OAuth 2.0 +
      * PKCE + loopback for Desktop apps, but Google has no DCR and no
      * usable well-known client id, so `fixedClientId` is null until a
-     * V5 developer registers a V5-owned Desktop OAuth client in
+     * WhereverCode developer registers a platform-owned Desktop OAuth client in
      * Google Cloud Console and fills it in here. Registering is a
      * developer-side step; this code never registers on the user's
      * behalf and never reuses the Gemini CLI client id.
@@ -215,7 +215,7 @@ object VendorOAuthConfigs {
         ),
         resource = null,
         dynamicClientId = null,
-        fixedClientId = null, // V5-owned Desktop OAuth client: register first, then fill in.
+        fixedClientId = null, // platform-owned Desktop OAuth client: register first, then fill in.
         callbackPath = "/oauth2callback",
         sharingScope = null,
         inferenceSupported = false,

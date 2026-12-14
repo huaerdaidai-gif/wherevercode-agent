@@ -4,10 +4,10 @@ import XCTest
 final class DiscoveryTests: XCTestCase {
     func testParseValidAnnouncement() {
         let json = """
-        {"type":"wherevercode-platform","version":1,"name":"V5-Platform","base_url":"http://192.168.1.7:8765","requires_pairing":true}
+        {"type":"wherevercode-platform","version":1,"name":"WhereverCode-Platform","base_url":"http://192.168.1.7:8765","requires_pairing":true}
         """
         let p = PlatformDiscovery.parseResponse(Data(json.utf8))
-        XCTAssertEqual(p?.name, "V5-Platform")
+        XCTAssertEqual(p?.name, "WhereverCode-Platform")
         XCTAssertEqual(p?.baseURLString, "http://192.168.1.7:8765")
         XCTAssertEqual(p?.requiresPairing, true)
     }
@@ -22,15 +22,15 @@ final class DiscoveryTests: XCTestCase {
     }
 
     func testParseDefaultsRequiresPairing() {
-        let json = "{\"type\":\"wherevercode-platform\",\"version\":1,\"name\":\"V5-Platform\",\"base_url\":\"http://192.168.1.7:8765\"}"
+        let json = "{\"type\":\"wherevercode-platform\",\"version\":1,\"name\":\"WhereverCode-Platform\",\"base_url\":\"http://192.168.1.7:8765\"}"
         XCTAssertEqual(PlatformDiscovery.parseResponse(Data(json.utf8))?.requiresPairing, true)
     }
 
     func testCodeValidation() {
-        XCTAssertNil(PairingCodeInput.validate("v5pair_abc123"))
-        XCTAssertNil(PairingCodeInput.validate("  v5pair_abc123  "))
+        XCTAssertNil(PairingCodeInput.validate("pair_abc123"))
+        XCTAssertNil(PairingCodeInput.validate("  pair_abc123  "))
         XCTAssertEqual(PairingCodeInput.validate(""), "请先输入配对码。")
-        XCTAssertEqual(PairingCodeInput.validate("wrong_abc"), "配对码格式不对：应以 v5pair_ 开头，请向管理员确认。")
+        XCTAssertEqual(PairingCodeInput.validate("wrong_abc"), "配对码格式不对：应以 pair_ 开头，请向管理员确认。")
     }
 
     func testDiscoverLoopback() async {
@@ -42,7 +42,7 @@ final class DiscoveryTests: XCTestCase {
         defer { responder.stop() }
         let found = await PlatformDiscovery().discover(timeout: 1.5, hosts: ["127.0.0.1"], port: port)
         XCTAssertEqual(found.count, 1)
-        XCTAssertEqual(found.first?.name, "V5-Platform")
+        XCTAssertEqual(found.first?.name, "WhereverCode-Platform")
         XCTAssertEqual(found.first?.baseURLString, "http://127.0.0.1:8765")
     }
 }
@@ -82,7 +82,7 @@ private final class LoopbackResponder {
             var buffer = [UInt8](repeating: 0, count: 4096)
             var from = sockaddr_in()
             var fromLen = socklen_t(MemoryLayout<sockaddr_in>.size)
-            let answer = Data("{\"type\":\"wherevercode-platform\",\"version\":1,\"name\":\"V5-Platform\",\"base_url\":\"http://127.0.0.1:8765\",\"requires_pairing\":true}".utf8)
+            let answer = Data("{\"type\":\"wherevercode-platform\",\"version\":1,\"name\":\"WhereverCode-Platform\",\"base_url\":\"http://127.0.0.1:8765\",\"requires_pairing\":true}".utf8)
             while self.running {
                 let n = withUnsafeMutablePointer(to: &from) { ptr in
                     ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {

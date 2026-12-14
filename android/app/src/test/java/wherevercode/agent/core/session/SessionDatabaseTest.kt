@@ -177,7 +177,7 @@ class SessionDatabaseTest {
         sessions.insert(sessionEntity(taskId = "t1"))
         messages.insert(messageEntity())
         // Cancelling a task is a task-ledger concern; it never deletes
-        // session rows. Deletion is an explicit user action (V5 C3
+        // session rows. Deletion is an explicit user action (WhereverCode C3
         // chat-bugfix: SessionLedger.deleteSession), never a side effect.
         assertEquals(1, messages.listByTask("t1").size)
         assertEquals(

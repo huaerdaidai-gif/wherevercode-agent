@@ -38,7 +38,7 @@ EXPECTED_EC85A40F_HASHES = {
     "test_seat_state_governance.py": "d6dd0b17b75e21487f3671f8b8cbdd2c83f952684d47794a1db2b7865e08478d",
 }
 
-# Captured read-only MCP snapshot (2026-12-01T10:22:45Z) from live V5 platform
+# Captured read-only MCP snapshot (2026-12-01T10:22:45Z) from live WhereverCode platform
 LIVE_MCP_SNAPSHOT = {
     "captured_at_utc": "2026-12-01T10:22:45Z",
     "captured_at_epoch": 1796120565.2418635,
@@ -371,7 +371,7 @@ class TestPlatformStoreSeatGovernanceWiring(unittest.TestCase):
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
-        self.db_path = os.path.join(self._tmp.name, "v5_seat_gov.db")
+        self.db_path = os.path.join(self._tmp.name, "seat_gov.db")
         self.store = platform.Store(self.db_path)
 
     def tearDown(self):
@@ -380,7 +380,7 @@ class TestPlatformStoreSeatGovernanceWiring(unittest.TestCase):
 
     def _new_agent(self, name: str) -> str:
         agent_id = f"agent-{name}"
-        token = f"v5_test_{name}_token_0123456789abcdef"
+        token = f"test_{name}_token_0123456789abcdef"
         self.store.create_agent(agent_id, name, token, ["agent"], ["dev"])
         return agent_id
 

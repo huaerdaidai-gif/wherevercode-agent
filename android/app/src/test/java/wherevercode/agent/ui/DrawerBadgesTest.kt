@@ -6,7 +6,7 @@ import org.junit.Test
 import wherevercode.agent.core.task.TaskRecord
 
 /**
- * 抽屉角标纯逻辑测试（V5 C2-3-R2；R4 改：0 显示“0”，只有未知不显示）：
+ * 抽屉角标纯逻辑测试（WhereverCode C2-3-R2；R4 改：0 显示“0”，只有未知不显示）：
  * 运行中只算 assigned / working；待审批只有 0 或 1；0 与未知不再同等对待。
  */
 class DrawerBadgesTest {

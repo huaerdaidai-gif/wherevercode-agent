@@ -3,14 +3,14 @@ package wherevercode.agent.core.agent
 import org.json.JSONObject
 
 /**
- * 平台令牌签发（V5，2026-11-12，maintainer：App 没有 token 生成按钮）。
+ * 平台令牌签发（WhereverCode，2026-11-12，maintainer：App 没有 token 生成按钮）。
  *
- * 背景：maintainer 要用 ChatGPT 登陆 V5 MCP 服务端（OAuth 授权页要填一个
- * V5 agent token），但 App 里没有任何地方能生成 token，只能去 VPS
- * 终端跑 `v5adm.py issue-token`。本类就是设置页“平台令牌”分节的
+ * 背景：maintainer 要用 ChatGPT 登陆 WhereverCode MCP 服务端（OAuth 授权页要填一个
+ * WhereverCode agent token），但 App 里没有任何地方能生成 token，只能去 VPS
+ * 终端跑 `admin.py issue-token`。本类就是设置页“平台令牌”分节的
  * 纯逻辑：调平台 MCP 的 owner 工具 `issue_agent_token` 签发。
  *
- * 服务端口径（与 `v5adm.py issue-token` 同款语义）：
+ * 服务端口径（与 `admin.py issue-token` 同款语义）：
  * - 工具是 owner 专用（服务端对非 owner 调用只回“未知工具”，不
  *   明说权限问题——见 [mapError] 的翻译）；不带显示名时签发目标
  *   须是已存在且启用的 Agent（如 `chatgpt`），不存在就报
@@ -95,7 +95,7 @@ class PlatformTokenIssuer(
     }
 
     companion object {
-        /** 服务端 owner 工具名（V5 平台端点，2026-11-12 新增）。 */
+        /** 服务端 owner 工具名（WhereverCode 平台端点，2026-11-12 新增）。 */
         const val TOOL_NAME: String = "issue_agent_token"
 
         /** 默认签发对象：maintainer 要登陆的 ChatGPT（平台上已有的 Agent）。 */

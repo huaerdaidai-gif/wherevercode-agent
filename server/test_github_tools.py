@@ -1,4 +1,4 @@
-# Tests for the V5 MCP GitHub tools (task 1493b073, 2026-12-07).
+# Tests for the WhereverCode MCP GitHub tools (task 1493b073, 2026-12-07).
 # The GitHub HTTP layer is faked at platform._github_http, so no
 # real network and no real token are involved anywhere in this file.
 import base64
@@ -568,7 +568,7 @@ class TestWriteTools(GitHubToolsBase):
 
     def test_commit_files_oversize_refused(self):
         big = "z" * (vp.GITHUB_COMMIT_MAX_TOTAL_BYTES + 1)
-        with self.assertRaises(vp.V5Error) as ctx:
+        with self.assertRaises(vp.PlatformError) as ctx:
             vp._github_commit_files(
                 AGENT_REPO, "feat/x", "m",
                 [{"path": "big.txt", "content": big}],
@@ -759,7 +759,7 @@ class TestWriteTools(GitHubToolsBase):
 
 class TestAuditAndSecrecy(GitHubToolsBase):
     def test_each_call_writes_audit_line(self):
-        with self.assertLogs("v5-platform", level="INFO") as logs:
+        with self.assertLogs("wherevercode-platform", level="INFO") as logs:
             is_err, _ = self.call(
                 "github_branch_head",
                 {"repo": AGENT_REPO, "branch": "main"})
@@ -1304,7 +1304,7 @@ class TestBranchHead404(GitHubToolsBase):
 
         with mock.patch.object(vp, "_github_http", _REAL_GITHUB_HTTP):
             with mock.patch("urllib.request.urlopen", side_effect=raise_404):
-                with self.assertRaises(vp.V5Error) as ctx:
+                with self.assertRaises(vp.PlatformError) as ctx:
                     vp._github_dispatch(
                         self.agent_id, "github_branch_head",
                         {"repo": PLATFORM_REPO, "branch": "feat/no-such"})
@@ -1317,7 +1317,7 @@ class TestBranchHead404(GitHubToolsBase):
                      "object": {"sha": HEAD_SHA}}], RATE_INFO
 
         with mock.patch.object(vp, "_github_http", return_list):
-            with self.assertRaises(vp.V5Error) as ctx:
+            with self.assertRaises(vp.PlatformError) as ctx:
                 vp._github_dispatch(
                     self.agent_id, "github_branch_head",
                     {"repo": PLATFORM_REPO, "branch": "feat/foo"})
@@ -1529,7 +1529,7 @@ class TestCIFeedbackChain(GitHubToolsBase):
         self.assertEqual(res["total_checks"], 1)
 
     def test_e2e_agent_dev_workflow_read_patch_verify_pr(self):
-        # End-to-end verification: an agent using ONLY V5 GitHub tools
+        # End-to-end verification: an agent using ONLY WhereverCode GitHub tools
         # searches code, reads with offset, branches, patches, inspects
         # failing CI job tail log, patches fix, sees green checks, opens PR.
         vp._GITHUB_ARCHIVE_CACHE.clear()

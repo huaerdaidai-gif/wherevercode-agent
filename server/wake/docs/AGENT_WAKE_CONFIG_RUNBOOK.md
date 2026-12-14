@@ -15,7 +15,7 @@
 
 ## 和入站频道 webhook 分开
 
-V5 的 `channel_webhooks` 是别人往频道里发帖。验的是入站 HMAC，写的是消息。出站唤醒用另一份受控配置：另一条 URL、另一份密钥。两套不能抄来抄去，也不能写在同一条审计里。出站不读入站 webhook 的代码路径。
+WhereverCode 的 `channel_webhooks` 是别人往频道里发帖。验的是入站 HMAC，写的是消息。出站唤醒用另一份受控配置：另一条 URL、另一份密钥。两套不能抄来抄去，也不能写在同一条审计里。出站不读入站 webhook 的代码路径。
 
 ## 出站鉴权：hmac 或 bearer
 
@@ -41,9 +41,9 @@ Manus 条目固定 bearer。token 用 `set_manus_authorization_bearer(token)` �
 
 这样注册之后，`pump` 的 POST 次数是 0。
 
-## V5 任务分配事件桥接（代码已接线，默认不启用）
+## WhereverCode 任务分配事件桥接（代码已接线，默认不启用）
 
-`platform.Store.create_task` 对发给 `manus` 且路由为 `claim` 的新工作任务，在 V5 数据库事务中写入 `manus_task_wake_outbox`；App/Seat 任务不进入该 outbox。`wake_adapters/v5_manus_bridge.py` 将已提交的 outbox row 幂等转入现有 Manus adapter / WakeEngine。只有引擎已接受或识别重复 event 后才 ack；失败继续留在 pending，供恢复重放。
+`platform.Store.create_task` 对发给 `manus` 且路由为 `claim` 的新工作任务，在 WhereverCode 数据库事务中写入 `manus_task_wake_outbox`；App/Seat 任务不进入该 outbox。`wake_adapters/manus_bridge.py` 将已提交的 outbox row 幂等转入现有 Manus adapter / WakeEngine。只有引擎已接受或识别重复 event 后才 ack；失败继续留在 pending，供恢复重放。
 
 服务默认不连接 wake DB，也不调用外部 pump。显式提供 `--manus-wake-db <existing-wake-db>` 只装配桥接并 drain 到 WakeEngine 队列；还需另外显式传 `--enable-manus-wake-pump` 才会调用既有 engine pump。该参数不会创建 Trigger，也不会自行配置 Trigger URL 或授权；仅在已核验的 receiver、鉴权、额度门控与授权全部准备好时才可启用。本任务未启用 runtime 参数、未运行服务、未发真实请求。
 

@@ -3,7 +3,7 @@ package wherevercode.agent.ui
 import android.content.SharedPreferences
 
 /**
- * 大脑显示名称（V5 C2-3-R4c 隐私修正，maintainer 05:16/05:22 拍板）。
+ * 大脑显示名称（WhereverCode C2-3-R4c 隐私修正，maintainer 05:16/05:22 拍板）。
  *
  * 用户可在设置页“大脑”分节自定义；默认 WhereverCode。用户可见文案
  * 里出现的大脑名都走这里（设置页大脑状态行、帮助页、默认会话标签），

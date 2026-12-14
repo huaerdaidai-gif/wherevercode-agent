@@ -9,7 +9,7 @@ import wherevercode.agent.core.task.TaskStep
 import wherevercode.agent.core.task.TaskStepStatus
 
 /**
- * 成果聚合纯逻辑（V5 C2 批 3，第 2 步；纯 JVM JUnit 4，无 Robolectric）：
+ * 成果聚合纯逻辑（WhereverCode C2 批 3，第 2 步；纯 JVM JUnit 4，无 Robolectric）：
  * 按任务分组、路径去重、空态文案。
  *
  * Fixture 风格复用 [TaskDetailArtifactsTest]：[TaskRecord] + [TaskStep]
@@ -109,7 +109,7 @@ class ResultsAggregationTest {
             ),
         )
         val summary = ResultsAggregation.aggregate(tasks, steps)
-        // V5 C3 chat-bugfix（页头口径）：无产物任务不进成果列表。
+        // WhereverCode C3 chat-bugfix（页头口径）：无产物任务不进成果列表。
         assertEquals(0, summary.taskCount)
         assertEquals(1, summary.totalTaskCount)
         assertEquals(0, summary.tasksWithArtifacts)
@@ -163,7 +163,7 @@ class ResultsAggregationTest {
 
     @Test
     fun `task without steps is excluded from the by-task list`() {
-        // V5 C3 chat-bugfix（页头口径）：无产物任务不进成果列表。
+        // WhereverCode C3 chat-bugfix（页头口径）：无产物任务不进成果列表。
         val tasks = listOf(
             task("t1", "有产物", 200),
             task("t2", "无步骤", 100),

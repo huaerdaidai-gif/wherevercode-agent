@@ -211,9 +211,9 @@ class WorkerProfileStoreTests(unittest.TestCase):
 
     def test_set_profile_validation(self):
         self.store.create_agent("seat-a", "Seat A", "tok-a", ["agent"], [])
-        with self.assertRaises(vp.V5Error):
+        with self.assertRaises(vp.PlatformError):
             self.store.set_agent_tool_profile("seat-a", "worker_bogus")
-        with self.assertRaises(vp.V5Error):
+        with self.assertRaises(vp.PlatformError):
             self.store.set_agent_tool_profile("no-such-seat", "worker_core")
         # A rejected assignment leaves the stored profile untouched.
         self.assertEqual(self.store.get_agent("seat-a")["tool_profile"], "")

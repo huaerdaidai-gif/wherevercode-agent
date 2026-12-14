@@ -2,8 +2,8 @@
 set -eu
 
 SOURCE=${1:-}
-DATA_DIR=${V5_DATA_DIR:-/var/lib/wherevercode-v5}
-INSTALL_DIR=${V5_INSTALL_DIR:-/opt/wherevercode-v5/server/v5}
+DATA_DIR=${V5_DATA_DIR:-/var/lib/wherevercode-wherevercode}
+INSTALL_DIR=${V5_INSTALL_DIR:-/opt/wherevercode-wherevercode/server/wherevercode}
 CONFIG_FILE=${V5_CONFIG_FILE:-$INSTALL_DIR/config/env}
 if [ -z "$SOURCE" ] || [ ! -d "$SOURCE" ]; then
     echo "restore: pass an existing backup directory as the first argument" >&2

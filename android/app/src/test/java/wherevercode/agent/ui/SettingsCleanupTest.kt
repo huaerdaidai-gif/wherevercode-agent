@@ -20,7 +20,7 @@ import wherevercode.agent.brain.BrainConfig
 import wherevercode.agent.brain.BrainKind
 
 /**
- * V5 设置清理（2026-11-11）：设置页不再含垃圾项。
+ * WhereverCode 设置清理（2026-11-11）：设置页不再含垃圾项。
  *
  * 回归：用户报“设置里是一堆垃圾”——删“显示与权限”三行“未实现”、
  * “外观”指路牌、“多项目切换不在本轮”、过期通用表单文案与 8B fp8

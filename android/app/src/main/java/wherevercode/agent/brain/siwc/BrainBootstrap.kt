@@ -465,7 +465,7 @@ object BrainBootstrap {
         val taskScheduler: TaskScheduler,
         /** Same control authority used by MCP dispatch, remote pumps, and UI commands. */
         val controlPlane: ControlPlane? = null,
-        /** 阶段 1：每任务执行步骤（V5 C1 起 Room 持久化，重启仍在）。 */
+        /** 阶段 1：每任务执行步骤（WhereverCode C1 起 Room 持久化，重启仍在）。 */
         val taskStepStore: TaskStepStore,
         /** a-3 交付卡：任务交付卡存储（进程内，见 InMemoryDeliveryCardStore）。 */
         val deliveryStore: DeliveryCardStore = InMemoryDeliveryCardStore(),
@@ -502,16 +502,16 @@ object BrainBootstrap {
          */
         val fanoutStore: FanoutStore = InMemoryFanoutStore(),
         /**
-         * V5 技能记忆（2026-11-11）：项目长期技能库（Room，同一
+         * WhereverCode 技能记忆（2026-11-11）：项目长期技能库（Room，同一
          * TaskDatabase version 7；探针失败回退内存）。ChatViewModel
          * 的 Manus 任务终态与返工入口经它打磨技能。
          */
         val skillStore: SkillStore,
         /**
-         * V5 Phase B C1：配对信任记录（Room 持久化，重启仍在）。
+         * WhereverCode Phase B C1：配对信任记录（Room 持久化，重启仍在）。
          * MainActivity 经 MigratingPairingTrustStore 接本字段：大脑建
          * 好前配对先写内存，大脑建好后自动迁进 Room，不再丢记录
-         * （V5 加设备修复，2026-11-11）。
+         * （WhereverCode 加设备修复，2026-11-11）。
          */
         val pairingTrustStore: PairingTrustStore,
         /**
@@ -529,7 +529,7 @@ object BrainBootstrap {
          */
         val sessionLedger: SessionLedger,
         /**
-         * V5 C3 chat-bugfix：聊天历史库（Room，与任务库同一 TaskDatabase；
+         * WhereverCode C3 chat-bugfix：聊天历史库（Room，与任务库同一 TaskDatabase；
          * 探针失败时与步骤/配对一起回退到内存实现，见 roomStoresOrMemory）。
          * UI 经它恢复时间线与删除会话；自 id 复用修复起，会话 id 就是
          * conversation id，两边用同一个 id 读写。
@@ -649,7 +649,7 @@ object BrainBootstrap {
     }
 
     /**
-     * V5 Phase B C1（W2）：会话、步骤、配对三家 Room 实现，或全套内存回退。
+     * WhereverCode Phase B C1（W2）：会话、步骤、配对三家 Room 实现，或全套内存回退。
      *
      * 回退逻辑（写进代码以便后人查）：Room 的 open / 迁移是懒触发的，
      * `TaskDatabase.create()` 本身不打开文件，所以这里先跑一条廉价
@@ -682,7 +682,7 @@ object BrainBootstrap {
     }
 
     /**
-     * V5 技能记忆（2026-11-11）：技能库探针。Room 打开失败时回退
+     * WhereverCode 技能记忆（2026-11-11）：技能库探针。Room 打开失败时回退
      * 内存实现（与 roomStoresOrMemory 同款规矩：build() 绝不因此
      * 抛错，代价是技能重启丢失）。
      */
@@ -741,7 +741,7 @@ object BrainBootstrap {
         context: Context,
         approvalGate: ApprovalGate = DenyApprovalGate,
         /**
-         * 阶段 B（V5 紧急开发）：远端控制接线（可选；不传时 ControlPlane
+         * 阶段 B（WhereverCode 紧急开发）：远端控制接线（可选；不传时 ControlPlane
          * 行为与原来完全一致）。由调用方（MainActivity）在 build 之前
          * 备好 resolver/sender——ControlPlane 在 build() 内创建，
          * 事后无法再接线。
@@ -755,7 +755,7 @@ object BrainBootstrap {
          */
         gitHostProjectContext: (() -> Pair<Project, ProjectLocation>?)? = null,
         /**
-         * V5 跨设备开发（2026-11-12，A1/D5）：当前聊天绑定的项目 id
+         * WhereverCode 跨设备开发（2026-11-12，A1/D5）：当前聊天绑定的项目 id
          * （由调用方 MainActivity 按打开的项目提供；不传时
          * dispatch_task 的任务不带项目）。只在首次构建时生效。
          */
@@ -806,13 +806,13 @@ object BrainBootstrap {
         // 注（三方合并）：taskDb 保留 PR #10 的 TaskDatabaseProvider.get
         // （单例），不回退 sec 的 TaskDatabase.create；只叠加 sec 的守卫包装。
         val taskStore = wherevercode.agent.core.task.TerminalWriteGuardTaskStore(RoomTaskStore(taskDb))
-        // V5 Phase B C1（W2）：会话历史、任务步骤、配对记录改走 Room
+        // WhereverCode Phase B C1（W2）：会话历史、任务步骤、配对记录改走 Room
         // （与任务库同一 TaskDatabase，version 3）。见 roomStoresOrMemory：
         // 探针打开失败时三者一起回退到内存实现，build() 绝不因此抛错、
         // App 绝不在启动时崩溃（代价是这三类数据重启丢失，恢复旧行为）。
         val (conversationStore, taskStepStore, pairingTrustStore) =
             roomStoresOrMemory(taskDb)
-        // V5 技能记忆（2026-11-11）：项目长期技能库（Room，同一
+        // WhereverCode 技能记忆（2026-11-11）：项目长期技能库（Room，同一
         // TaskDatabase version 7；探针失败回退内存，见
         // roomSkillStoreOrMemory）。
         val skillStore: SkillStore = roomSkillStoreOrMemory(taskDb)
@@ -958,7 +958,7 @@ object BrainBootstrap {
             // 自主度门（2026-11-11）：写操作审批按 L0–L4 梯子与主动性
             // 派发门走，自动放行记审计；默认监督模式，行为与原来一致。
             autonomyGate = autonomyGate,
-            // V5 跨设备开发（2026-11-12，A1/D5）：dispatch_task 建行
+            // WhereverCode 跨设备开发（2026-11-12，A1/D5）：dispatch_task 建行
             // 时取当前聊天绑定作 projectId。
             currentProjectId = currentProjectId,
         )
@@ -1163,7 +1163,7 @@ object BrainBootstrap {
             },
             channelIdProvider = museSeatChannelIdProvider ?: {
                 channelPreferences.getString("active_channel_id", null)
-                    ?.takeIf { it.isNotBlank() } ?: PlatformAgent.V5_CHANNEL_ID
+                    ?.takeIf { it.isNotBlank() } ?: PlatformAgent.PLATFORM_CHANNEL_ID
             },
             transportProvider = museSeatTransportProvider ?: {
                 val host = platformConnectionStore.platformHost(
@@ -1263,7 +1263,7 @@ object BrainBootstrap {
         // Kimi's OAuth calls carry X-Msh-* device headers; Qwen and
         // Grok send none. No CLI OAuth token is ever read, stored,
         // or relayed here: the device-code token is the user's own
-        // OAuth grant to V5 itself, obtained in the App's own login
+        // OAuth grant to WhereverCode itself, obtained in the App's own login
         // flow — a different thing from a CLI's stored credential,
         // which this code never touches.
         val deviceCodeTransport = UrlConnectionOAuthHttpTransport()
@@ -1310,8 +1310,8 @@ object BrainBootstrap {
         // the adapter refuses every chat call honestly (see
         // LoginOnlyBrainAdapter), isBrainConfigured always returns
         // false for it, and the row can never be switched to. The
-        // entry exists so the login can be added (once a V5 developer
-        // registers a V5-owned Desktop OAuth client and fills
+        // entry exists so the login can be added (once a WhereverCode developer
+        // registers a platform-owned Desktop OAuth client and fills
         // VendorOAuthConfigs.GEMINI.fixedClientId) and, per maintainer's
         // rule, so it can be fully deleted like every other brain.
         val geminiLoginOnlyAdapter = LoginOnlyBrainAdapter(VendorOAuthConfigs.GEMINI)
@@ -1472,7 +1472,7 @@ object BrainBootstrap {
                 return try {
                     val finalText = StringBuilder()
                     var failure: String? = null
-                    // V5 技能记忆：分派任务带 projectId，大脑按任务内容
+                    // WhereverCode 技能记忆：分派任务带 projectId，大脑按任务内容
                     // 捞本项目相关技能进上下文（无项目时捞全局技能）。
                     // P0：发给大脑的是任务包（目标原文在前、契约段落
                     // 在后），不是裸目标；本地执行与远端执行收同一份包。
@@ -1542,7 +1542,7 @@ object BrainBootstrap {
         val routingDecisionLog: RoutingDecisionLog = SharedPreferencesRoutingDecisionLog(appContext)
         val routerSettings: RouterSettings = SharedPreferencesRouterSettings(appContext)
         val capabilityCardStore: CapabilityCardStore = SharedPreferencesCapabilityCardStore(appContext)
-        // V5 技能记忆：任务落终态时捕获技能（成功记做法，失败记坑）。
+        // WhereverCode 技能记忆：任务落终态时捕获技能（成功记做法，失败记坑）。
         val taskRunner = LocalTaskRunner(
             taskStore,
             taskScheduler,

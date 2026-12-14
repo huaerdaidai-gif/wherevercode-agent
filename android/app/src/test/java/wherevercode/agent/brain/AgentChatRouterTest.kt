@@ -9,7 +9,7 @@ import wherevercode.agent.core.agent.AgentLoginState
 import wherevercode.agent.core.agent.AgentRecord
 
 /**
- * 阶段 A（V5 紧急开发）：聊天按 Agent 路由。
+ * 阶段 A（WhereverCode 紧急开发）：聊天按 Agent 路由。
  *
  * 复现 maintainer 2026-11-10 19:30 的 bug：选了云端 Agent 再发“在吗”，
  * 消息根本没发给那个 Agent——它发给了全局大脑 ChatGPT（SIWC），

@@ -88,7 +88,7 @@ class ControlPlane(
     private val nowEpochSeconds: () -> Long = { System.currentTimeMillis() / 1000 },
     private val actor: String = "user",
     /**
-     * 阶段 B（V5 紧急开发）：远端控制接线（可选；不传时行为与原来
+     * 阶段 B（WhereverCode 紧急开发）：远端控制接线（可选；不传时行为与原来
      * 完全一致）。[remoteTargetResolver] 由任务的 assignedAgentId
      * 找到它正在执行的远端目标；[remoteControlSender] 把控制指令
      * 发往该目标。本地控制语义不变：远端回执到之前，本地态保持

@@ -5,7 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * “发一条测试通知”（V5，2026-11-11）：回包状态如实报，通就是通、
+ * “发一条测试通知”（WhereverCode，2026-11-11）：回包状态如实报，通就是通、
  * 不通就报具体原因，不伪装成功。假 HTTP 客户端，不发真实调用。
  */
 class PlatformWebhookTesterTest {

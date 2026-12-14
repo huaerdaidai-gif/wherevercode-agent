@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""V5 platform endpoint (MCP + channel service) — independent of the old platform.
+"""WhereverCode platform endpoint (MCP + channel service) — independent of the old platform.
 
-Runs on a host the operator chooses as the V5 App's own platform endpoint.
+Runs on a host the operator chooses as the WhereverCode App's own platform endpoint.
 The App (platform address field) and agent connectors point here instead of
 the old platform. Zero dependency on the old platform:
 no old database, no old tokens, no shared "first batch" group.
@@ -19,9 +19,9 @@ scratch — see evidence/ for the reference files that were read, not copied):
   Owner scope (the App / the owner, never listed for agent tokens):
     start_task, get_task, list_tasks, decide_task.
   agent_channel_create is deliberately NOT implemented (the owner's stance:
-  channel creation stays blocked; the V5 channel is seeded server-side).
+  channel creation stays blocked; the WhereverCode channel is seeded server-side).
   No submit_note, no list_projects/list_agents, no project_* tools
-  (V5 has no project/device registry; tasks are pure queue tasks).
+  (WhereverCode has no project/device registry; tasks are pure queue tasks).
 - Queue: atomic claim (one write transaction), 2-hour lease, lease sweep
   on every list/claim (expired claim returns to the queue), heartbeat and
   progress are separate calls (both renew the lease; heartbeat carries no
@@ -52,7 +52,7 @@ scratch — see evidence/ for the reference files that were read, not copied):
   ahead of both checks.
   Submissions after a rotation are marked recovered. There is no
   per-seat single-claim cap.
-- Channels: one seeded V5 channel ("V5"). Posting auto-joins the poster;
+- Channels: one seeded WhereverCode channel ("WhereverCode"). Posting auto-joins the poster;
   reading (agent_channel_messages and the channel WS) requires channel
   membership since 2026-11-23: non-members get 403 not_a_channel_member.
   DM channels cannot be self-joined (agent_channel_join refuses
@@ -88,7 +88,7 @@ Usage (production):
         --key certs/key.pem
 Local test:
     python3 platform.py --host 127.0.0.1 --port 18081 --no-tls \
-        --db /tmp/v5-test.db
+        --db /tmp/wherevercode-test.db
 Admin (tokens, channels, tasks): see admin.py.
 """
 
@@ -146,7 +146,7 @@ import seat_pool
 import seat_governance_wiring
 import supervision_stream
 import web_seat_sites
-from oauth import MCP_RESOURCE, OAUTH_ISSUER, V5OAuth
+from oauth import MCP_RESOURCE, OAUTH_ISSUER, PlatformOAuth
 import public_mcp
 from public_mcp import PublicMCP
 from seats import SeatError, SeatRegistry
@@ -241,9 +241,9 @@ MAX_DELIVERY_BYTES = 2 * 1024 * 1024   # whole delivery, all pages
 MAX_DELIVERY_PAGES = 200
 MAX_ROUNDS = 3                  # rework rounds before owner decision
 TOKEN_PREFIX = "v5_"
-PAIRING_PREFIX = "v5pair_"
+PAIRING_PREFIX = "pair_"
 _TOKEN_RE = re.compile(r"^v5_[A-Za-z0-9_-]{43}$")
-V5_CHANNEL_NAME = "V5"
+V5_CHANNEL_NAME = "WhereverCode"
 # 频道服务端补全包：成员角色 + 频道级 Webhook
 CHANNEL_ROLES = ("owner", "coordinator", "member")
 CHANNEL_ROLE_ALIASES = {"协调者": "coordinator", "成员": "member"}
@@ -297,7 +297,7 @@ _SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 _URL_RE = re.compile(r"^https?://\S{1,2000}$")
 SEAT_ID_ALIAS_TTL_SECONDS = 30 * 24 * 60 * 60
 
-_log = logging.getLogger("v5-platform")
+_log = logging.getLogger("wherevercode-platform")
 
 
 def _now():
@@ -333,14 +333,14 @@ def _token_shape(token):
     return f"not-a-token prefix={head + ':' if head else '?'} len={len(token)}"
 
 
-class V5Error(Exception):
+class PlatformError(Exception):
     """A tool-level or protocol error with a Chinese message for the caller."""
 
     def __init__(self, message, http_status=409, code=None):
         super().__init__(message)
         self.message = message
         self.http_status = http_status
-        self.code = code or "v5_error"
+        self.code = code or "platform_error"
 
 
 # --- separate webhook listener (fix/webhook-port-local-20261212) ----------
@@ -367,24 +367,24 @@ def merge_webhook_url_port(webhook_url, port):
         return webhook_url
     if isinstance(port, bool) or not isinstance(port, int) \
             or not 1 <= port <= 65535:
-        raise V5Error("port 必须是 1-65535 的整数", 400,
+        raise PlatformError("port 必须是 1-65535 的整数", 400,
                       "invalid_webhook_port")
     if not isinstance(webhook_url, str) or not webhook_url.strip():
-        raise V5Error("webhook_url 无效", 400, "invalid_webhook_url")
+        raise PlatformError("webhook_url 无效", 400, "invalid_webhook_url")
     url = webhook_url.strip()
     try:
         parts = urlsplit(url)
         existing = parts.port
         host = parts.hostname
     except ValueError:
-        raise V5Error("webhook_url 无效", 400,
+        raise PlatformError("webhook_url 无效", 400,
                       "invalid_webhook_url") from None
     if parts.scheme not in ("http", "https") or not host:
-        raise V5Error("webhook_url 必须是带主机的 http/https URL", 400,
+        raise PlatformError("webhook_url 必须是带主机的 http/https URL", 400,
                       "invalid_webhook_url")
     if existing is not None:
         if existing != port:
-            raise V5Error(
+            raise PlatformError(
                 f"webhook_url 已带端口 {existing}，与 port {port} 冲突",
                 409, "webhook_port_conflict")
         return url
@@ -588,12 +588,12 @@ def _error_payload(code, message):
 def _text(value, field, max_len, required=True):
     if value is None:
         if required:
-            raise V5Error(f"{field} 不能为空")
+            raise PlatformError(f"{field} 不能为空")
         return None
     if not isinstance(value, str) or (required and not value.strip()):
-        raise V5Error(f"{field} 不能为空")
+        raise PlatformError(f"{field} 不能为空")
     if len(value) > max_len:
-        raise V5Error(f"{field} 不能超过 {max_len} 个字符")
+        raise PlatformError(f"{field} 不能超过 {max_len} 个字符")
     return value.strip() if required else value
 
 
@@ -602,7 +602,7 @@ def _validate_idempotency_key(idempotency_key):
     rejected; the caller passes None when it does not want idempotency."""
     if not isinstance(idempotency_key, str) or not idempotency_key.strip() \
             or len(idempotency_key) > 120:
-        raise V5Error("idempotency_key 格式无效", 400,
+        raise PlatformError("idempotency_key 格式无效", 400,
                       "invalid_idempotency_key")
     return idempotency_key.strip()
 
@@ -611,7 +611,7 @@ def _opt_ref(value, field, pattern):
     if value is None:
         return None
     if not isinstance(value, str) or not pattern.match(value):
-        raise V5Error(f"{field} 格式无效")
+        raise PlatformError(f"{field} 格式无效")
     return value
 
 
@@ -619,7 +619,7 @@ def _opt_url(value):
     if value is None:
         return None
     if not isinstance(value, str) or not _URL_RE.match(value):
-        raise V5Error("pr_url 格式无效")
+        raise PlatformError("pr_url 格式无效")
     return value
 
 # --- store (SQLite, one file, WAL) ----------------------------------------
@@ -1035,30 +1035,30 @@ def _check_close_fence(row, expected_version, expected_commit_sha):
     (round-3 review 2026-12-01): a branch or PR reference alone
     does not bind the close to a reviewed submission."""
     if row["rework_pending"]:
-        raise V5Error(
+        raise PlatformError(
             "任务有待消费的返工标记：须先由被指派席开启返工轮或经裁定"
             "处理，不能直接关闭收口",
             409, "rework_pending_unresolved")
     if expected_version is None:
-        raise V5Error("close 必须带 expected_version（版本围栏不可省略）")
+        raise PlatformError("close 必须带 expected_version（版本围栏不可省略）")
     if not isinstance(expected_version, int) \
             or isinstance(expected_version, bool):
-        raise V5Error("expected_version 必须是整数")
+        raise PlatformError("expected_version 必须是整数")
     if expected_version != row["version"]:
-        raise V5Error(
+        raise PlatformError(
             f"版本已变（当前 v{row['version']}，你给的是 "
             f"v{expected_version}）：请重新读取任务后再试",
             409, "stale_version")
     if not row["commit_sha"]:
-        raise V5Error(
+        raise PlatformError(
             "任务没有在案 commit_sha：仅凭分支或 PR 不能把关闭绑定到"
             "已审查的提交，拒绝 close（须先补交带 commit SHA 的交付）",
             409, "close_unbound_submission")
     if not expected_commit_sha:
-        raise V5Error(
+        raise PlatformError(
             "close 必须带 expected_commit_sha（绑定已审查的提交）")
     if expected_commit_sha != row["commit_sha"]:
-        raise V5Error(
+        raise PlatformError(
             "待关闭的提交与已审查提交不一致（当前 "
             f"{row['commit_sha']}，你给的是 {expected_commit_sha}）",
             409, "stale_commit")
@@ -1541,7 +1541,7 @@ class Store:
                     "SELECT token_id FROM agent_tokens WHERE token_hash=?",
                     (legacy["token_hash"],)).fetchone()
                 if not exists:
-                    token_id = "v5tok_legacy_" + secrets.token_urlsafe(12)
+                    token_id = "tok_legacy_" + secrets.token_urlsafe(12)
                     self._conn.execute(
                         "INSERT OR IGNORE INTO agent_tokens"
                         " (token_id, agent_id, name, token_hash, token_hint, created_at, last_used_at)"
@@ -1567,7 +1567,7 @@ class Store:
             (V5_CHANNEL_NAME,)).fetchone()
         if row is not None:
             if row["join_policy"] != "open":
-                # The seeded V5 lobby is the platform's public room:
+                # The seeded WhereverCode lobby is the platform's public room:
                 # it is always open, whatever an older row carries.
                 self._conn.execute(
                     "UPDATE channels SET join_policy='open' WHERE id=?",
@@ -1582,7 +1582,7 @@ class Store:
         self._conn.commit()
         return channel_id
 
-    def v5_channel_id(self):
+    def platform_channel_id(self):
         row = self._conn.execute(
             "SELECT id FROM channels WHERE name=?", (V5_CHANNEL_NAME,)).fetchone()
         return row["id"] if row else self._seed_channel()
@@ -1595,10 +1595,10 @@ class Store:
     def create_agent(self, agent_id, name, token, scopes, roles):
         """Store only the token hash. Returns the agent row (no token)."""
         if not _ID_RE.match(agent_id or ""):
-            raise V5Error("agent id 格式无效")
+            raise PlatformError("agent id 格式无效")
         scopes = sorted({s for s in scopes if s in ("agent", "owner", "coordinator")})
         if not scopes:
-            raise V5Error("scope 至少要有一个（agent、owner 或 coordinator）")
+            raise PlatformError("scope 至少要有一个（agent、owner 或 coordinator）")
         roles = sorted({r for r in roles if r in ROLES})
         with self._lock:
             created_at = _now()
@@ -1606,7 +1606,7 @@ class Store:
                 "SELECT 1 FROM seat_id_aliases WHERE old_id=? AND expires_at>?",
                 (agent_id, created_at)).fetchone()
             if alias is not None:
-                raise V5Error(
+                raise PlatformError(
                     f"agent id {agent_id} 在旧 ID 别名保留期内不可重新占用",
                     409, "seat_id_reserved")
             try:
@@ -1615,7 +1615,7 @@ class Store:
                     " VALUES (?,?,?,?,?,?)",
                     (agent_id, name, _hash_token(token), ",".join(scopes),
                      ",".join(roles), created_at))
-                token_id = "v5tok_legacy_" + secrets.token_urlsafe(12)
+                token_id = "tok_legacy_" + secrets.token_urlsafe(12)
                 self._conn.execute(
                     "INSERT INTO agent_tokens"
                     " (token_id, agent_id, name, token_hash, token_hint, created_at, expires_at)"
@@ -1626,7 +1626,7 @@ class Store:
                 self._conn.commit()
             except sqlite3.IntegrityError:
                 self._conn.rollback()
-                raise V5Error(f"agent {agent_id} 已存在（或令牌已被用过）")
+                raise PlatformError(f"agent {agent_id} 已存在（或令牌已被用过）")
         return self.get_agent(agent_id)
 
     def get_agent(self, agent_id):
@@ -1754,11 +1754,11 @@ class Store:
     def rename_seat_id(self, old_id, new_id, now=None):
         """Atomically rename a seat across the platform and attached wake DB."""
         if not isinstance(old_id, str) or not _ID_RE.fullmatch(old_id):
-            raise V5Error("old_id 格式无效", 400, "invalid_argument")
+            raise PlatformError("old_id 格式无效", 400, "invalid_argument")
         if not isinstance(new_id, str) or not _ID_RE.fullmatch(new_id):
-            raise V5Error("new_id 格式无效", 400, "invalid_argument")
+            raise PlatformError("new_id 格式无效", 400, "invalid_argument")
         if old_id == new_id:
-            raise V5Error("新旧席位 ID 必须不同", 400, "invalid_argument")
+            raise PlatformError("新旧席位 ID 必须不同", 400, "invalid_argument")
 
         wake_engine = getattr(self.wake_outbox, "_engine", None)
         wake_lock = getattr(wake_engine, "_lock", None)
@@ -1771,12 +1771,12 @@ class Store:
         expires_at = stamp + SEAT_ID_ALIAS_TTL_SECONDS
         try:
             if self._txn_depth:
-                raise V5Error("不能在已有事务中改席位 ID", 409, "write_failed")
+                raise PlatformError("不能在已有事务中改席位 ID", 409, "write_failed")
             if wake_engine is not None:
                 wake_path = os.path.realpath(wake_engine._path)
                 main_path = os.path.realpath(self.db_path)
                 if wake_path == main_path:
-                    raise V5Error("唤醒库路径与主库相同，改名已拒绝", 409,
+                    raise PlatformError("唤醒库路径与主库相同，改名已拒绝", 409,
                                   "write_failed")
                 self._conn.execute(
                     "ATTACH DATABASE ? AS seat_rename_wake", (wake_path,))
@@ -1788,17 +1788,17 @@ class Store:
                 "SELECT id FROM agents WHERE id=? AND deleted_at IS NULL",
                 (old_id,)).fetchone()
             if old is None:
-                raise V5Error(f"席位 {old_id} 不存在", 404, "agent_not_found")
+                raise PlatformError(f"席位 {old_id} 不存在", 404, "agent_not_found")
             existing = self._conn.execute(
                 "SELECT 1 FROM agents WHERE id=?", (new_id,)).fetchone()
             reserved = self._conn.execute(
                 "SELECT 1 FROM seat_id_aliases WHERE old_id=? AND expires_at>?",
                 (new_id, stamp)).fetchone()
             if existing is not None:
-                raise V5Error(f"新 ID {new_id} 已被占用", 409,
+                raise PlatformError(f"新 ID {new_id} 已被占用", 409,
                               "seat_rename_conflict")
             if reserved is not None:
-                raise V5Error(
+                raise PlatformError(
                     f"新 ID {new_id} 仍在旧 ID 别名保留期內，至别名到期后才能使用",
                     409, "seat_id_reserved")
             if attached:
@@ -1809,10 +1809,10 @@ class Store:
                     'SELECT 1 FROM "seat_rename_wake".agent_id_aliases'
                     ' WHERE old_agent_id=? AND expires_at>?', (new_id, stamp)).fetchone()
                 if wake_existing is not None:
-                    raise V5Error(f"唤醒库中的新 ID {new_id} 已存在", 409,
+                    raise PlatformError(f"唤醒库中的新 ID {new_id} 已存在", 409,
                                   "seat_rename_conflict")
                 if wake_reserved is not None:
-                    raise V5Error(f"唤醒库仍保留旧 ID {new_id}", 409,
+                    raise PlatformError(f"唤醒库仍保留旧 ID {new_id}", 409,
                                   "seat_id_reserved")
 
             task_columns = [row[1] for row in self._conn.execute(
@@ -1829,7 +1829,7 @@ class Store:
                     "ORDER BY created_at LIMIT 1", tuple(old_id for _ in task_refs)
                 ).fetchone()
             if active is not None:
-                raise V5Error(
+                raise PlatformError(
                     f"席位 {old_id} 仍关联进行中的任务 {active['task_id']} "
                     f"（{active['state']}）；请完成或重新分派后再改 ID",
                     409, "seat_has_active_tasks")
@@ -1916,45 +1916,45 @@ class Store:
     def update_agent(self, agent_id, **changes):
         allowed = {"name", "scopes", "roles", "enabled", "tool_profile"}
         if not changes or set(changes) - allowed:
-            raise V5Error("至少提供一个有效的席位更新字段", 400, "invalid_argument")
+            raise PlatformError("至少提供一个有效的席位更新字段", 400, "invalid_argument")
         with self._lock:
             row = self._conn.execute(
                 "SELECT id, name, scopes, roles, enabled, tool_profile"
                 " FROM agents WHERE id=? AND deleted_at IS NULL", (agent_id,)
             ).fetchone()
             if row is None:
-                raise V5Error(f"agent {agent_id} 不存在", 404, "agent_not_found")
+                raise PlatformError(f"agent {agent_id} 不存在", 404, "agent_not_found")
             values = {}
             if "name" in changes:
                 name = changes["name"]
                 if not isinstance(name, str) or not name.strip() or len(name.strip()) > 100:
-                    raise V5Error("席位名称无效", 400, "invalid_argument")
+                    raise PlatformError("席位名称无效", 400, "invalid_argument")
                 values["name"] = name.strip()
             if "scopes" in changes:
                 scopes = changes["scopes"]
                 if (not isinstance(scopes, (list, tuple)) or not scopes
                         or any(not isinstance(x, str) or x not in
                                ("agent", "owner", "coordinator") for x in scopes)):
-                    raise V5Error("scopes 必须包含 agent、owner 或 coordinator", 400,
+                    raise PlatformError("scopes 必须包含 agent、owner 或 coordinator", 400,
                                   "invalid_scopes")
                 values["scopes"] = ",".join(sorted(set(scopes)))
             if "roles" in changes:
                 roles = changes["roles"]
                 if (not isinstance(roles, (list, tuple))
                         or any(not isinstance(x, str) or x not in ROLES for x in roles)):
-                    raise V5Error("roles 无效", 400, "invalid_roles")
+                    raise PlatformError("roles 无效", 400, "invalid_roles")
                 values["roles"] = ",".join(sorted(set(roles)))
             if "enabled" in changes:
                 if type(changes["enabled"]) is not bool:
-                    raise V5Error("enabled 必须是布尔值", 400, "invalid_argument")
+                    raise PlatformError("enabled 必须是布尔值", 400, "invalid_argument")
                 values["enabled"] = int(changes["enabled"])
             if "tool_profile" in changes:
                 profile = changes["tool_profile"]
                 if not isinstance(profile, str):
-                    raise V5Error("tool_profile 无效", 400, "invalid_tool_profile")
+                    raise PlatformError("tool_profile 无效", 400, "invalid_tool_profile")
                 profile = profile.strip()
                 if profile and profile not in _WORKER_PROFILES:
-                    raise V5Error(
+                    raise PlatformError(
                         "tool_profile 只能是 " + " / ".join(sorted(_WORKER_PROFILES))
                         + " 或空（全量）", 400, "invalid_tool_profile")
                 values["tool_profile"] = profile
@@ -1968,11 +1968,11 @@ class Store:
                     " AND id<>? AND ','||scopes||',' LIKE '%,owner,%'", (agent_id,)
                 ).fetchone()[0]
                 if not remaining:
-                    raise V5Error("不能移除或禁用最后一个 owner", 409, "last_owner")
+                    raise PlatformError("不能移除或禁用最后一个 owner", 409, "last_owner")
             if int(row["enabled"]) and not next_enabled:
                 active = self._active_task_for_seat_locked(agent_id)
                 if active is not None:
-                    raise V5Error(
+                    raise PlatformError(
                         f"席位仍关联未结任务 {active['task_id']}（{active['state']}）",
                         409, "seat_has_active_tasks")
             assignments = ", ".join(f"{key}=?" for key in values)
@@ -1998,7 +1998,7 @@ class Store:
                 "SELECT scopes, enabled FROM agents WHERE id=? AND deleted_at IS NULL",
                 (agent_id,)).fetchone()
             if row is None:
-                raise V5Error(f"agent {agent_id} 不存在", 404, "agent_not_found")
+                raise PlatformError(f"agent {agent_id} 不存在", 404, "agent_not_found")
             scopes = set((row["scopes"] or "").split(","))
             if "owner" in scopes and row["enabled"]:
                 remaining = self._conn.execute(
@@ -2006,10 +2006,10 @@ class Store:
                     " AND id<>? AND ','||scopes||',' LIKE '%,owner,%'", (agent_id,)
                 ).fetchone()[0]
                 if not remaining:
-                    raise V5Error("不能删除最后一个 owner", 409, "last_owner")
+                    raise PlatformError("不能删除最后一个 owner", 409, "last_owner")
             active = self._active_task_for_seat_locked(agent_id)
             if active is not None:
-                raise V5Error(
+                raise PlatformError(
                     f"席位仍关联未结任务 {active['task_id']}（{active['state']}）",
                     409, "seat_has_active_tasks")
         return True
@@ -2020,7 +2020,7 @@ class Store:
                 "SELECT scopes, enabled FROM agents WHERE id=? AND deleted_at IS NULL",
                 (agent_id,)).fetchone()
             if row is None:
-                raise V5Error(f"agent {agent_id} 不存在", 404, "agent_not_found")
+                raise PlatformError(f"agent {agent_id} 不存在", 404, "agent_not_found")
             scopes = set((row["scopes"] or "").split(","))
             if "owner" in scopes and row["enabled"]:
                 remaining = self._conn.execute(
@@ -2028,10 +2028,10 @@ class Store:
                     " AND id<>? AND ','||scopes||',' LIKE '%,owner,%'", (agent_id,)
                 ).fetchone()[0]
                 if not remaining:
-                    raise V5Error("不能删除最后一个 owner", 409, "last_owner")
+                    raise PlatformError("不能删除最后一个 owner", 409, "last_owner")
             active = self._active_task_for_seat_locked(agent_id)
             if active is not None:
-                raise V5Error(
+                raise PlatformError(
                     f"席位仍关联未结任务 {active['task_id']}（{active['state']}）",
                     409, "seat_has_active_tasks")
             try:
@@ -2068,7 +2068,7 @@ class Store:
             cur = self._conn.execute("DELETE FROM agents WHERE id=?", (agent_id,))
             self._conn.commit()
             if cur.rowcount == 0:
-                raise V5Error(f"agent {agent_id} 不存在", 404)
+                raise PlatformError(f"agent {agent_id} 不存在", 404)
 
     @staticmethod
     def _token_hint(token):
@@ -2087,24 +2087,24 @@ class Store:
         same step (agent scope, no task roles, full worker profile
         like the built-in web seats)."""
         if not isinstance(name, str) or not name.strip() or len(name.strip()) > 100:
-            raise V5Error("令牌名称无效")
+            raise PlatformError("令牌名称无效")
         if not isinstance(token, str) or not _TOKEN_RE.fullmatch(token):
-            raise V5Error("V5 令牌格式无效")
-        token_id = "v5tok_" + secrets.token_urlsafe(18)
+            raise PlatformError("WhereverCode 令牌格式无效")
+        token_id = "tok_" + secrets.token_urlsafe(18)
         agent_created = False
         with self._lock:
             agent = self._conn.execute(
                 "SELECT enabled FROM agents WHERE id=?", (agent_id,)).fetchone()
             if not agent:
                 if not create_if_missing:
-                    raise V5Error("Agent 不存在或已停用", 404)
+                    raise PlatformError("Agent 不存在或已停用", 404)
                 if not _ID_RE.match(agent_id or ""):
-                    raise V5Error("agent id 格式无效")
+                    raise PlatformError("agent id 格式无效")
                 alias = self._conn.execute(
                     "SELECT 1 FROM seat_id_aliases WHERE old_id=? AND expires_at>?",
                     (agent_id, _now())).fetchone()
                 if alias is not None:
-                    raise V5Error(
+                    raise PlatformError(
                         f"agent id {agent_id} 在旧 ID 别名保留期内不可重新占用",
                         409, "seat_id_reserved")
                 display = display_name.strip() \
@@ -2116,13 +2116,13 @@ class Store:
                      _hash_token(secrets.token_urlsafe(32)), _now()))
                 agent_created = True
             elif not agent["enabled"]:
-                raise V5Error("Agent 已停用", 404)
+                raise PlatformError("Agent 已停用", 404)
             if rotated_from:
                 prior = self._conn.execute(
                     "SELECT token_id, agent_id, token_hash, revoked_at FROM agent_tokens"
                     " WHERE token_id=?", (rotated_from,)).fetchone()
                 if not prior or prior["agent_id"] != agent_id or prior["revoked_at"] is not None:
-                    raise V5Error("要轮换的令牌不存在或已撤销", 404)
+                    raise PlatformError("要轮换的令牌不存在或已撤销", 404)
             now = _now()
             inherited_fp = None
             if rotated_from:
@@ -2191,7 +2191,7 @@ class Store:
                     " ORDER BY created_at DESC, token_id DESC LIMIT 1",
                     (item["agent_id"],)).fetchone()
                 replacement_hash = fallback["token_hash"] if fallback else _hash_token(
-                    "revoked-v5-token:" + secrets.token_urlsafe(32))
+                    "revoked-wherevercode-token:" + secrets.token_urlsafe(32))
                 self._conn.execute(
                     "UPDATE agents SET token_hash=? WHERE id=?",
                     (replacement_hash, item["agent_id"]))
@@ -2207,18 +2207,18 @@ class Store:
         create_agent_token, so the pairing code itself is never a
         credential for anything else."""
         if not isinstance(name, str) or not name.strip() or len(name.strip()) > 100:
-            raise V5Error("令牌名称无效")
+            raise PlatformError("令牌名称无效")
         try:
             ttl = int(ttl_seconds)
         except (TypeError, ValueError):
-            raise V5Error("ttl_seconds 无效")
+            raise PlatformError("ttl_seconds 无效")
         code = PAIRING_PREFIX + secrets.token_urlsafe(32)
         now = _now()
         with self._lock:
             agent = self._conn.execute(
                 "SELECT enabled FROM agents WHERE id=?", (agent_id,)).fetchone()
             if not agent or not agent["enabled"]:
-                raise V5Error("Agent 不存在或已停用", 404)
+                raise PlatformError("Agent 不存在或已停用", 404)
             self._conn.execute(
                 "INSERT INTO pairing_codes"
                 " (code_hash, agent_id, name, created_by, created_at,"
@@ -2240,7 +2240,7 @@ class Store:
         before the token is minted, so two concurrent redeems of the
         same code can never both succeed."""
         if not isinstance(code, str) or not code.strip():
-            raise V5Error("配对码无效或已被使用", 404, "pairing_code_invalid")
+            raise PlatformError("配对码无效或已被使用", 404, "pairing_code_invalid")
         code_hash = _hash_token(code.strip())
         with self._lock:
             row = self._conn.execute(
@@ -2248,11 +2248,11 @@ class Store:
                 " FROM pairing_codes WHERE code_hash=?",
                 (code_hash,)).fetchone()
             if row is None or row["redeemed_at"] is not None:
-                raise V5Error("配对码无效或已被使用", 404,
+                raise PlatformError("配对码无效或已被使用", 404,
                               "pairing_code_invalid")
             now = _now()
             if row["expires_at"] <= now:
-                raise V5Error("配对码已过期，请重新生成", 410,
+                raise PlatformError("配对码已过期，请重新生成", 410,
                               "pairing_code_expired")
             cur = self._conn.execute(
                 "UPDATE pairing_codes SET redeemed_at=?"
@@ -2260,7 +2260,7 @@ class Store:
                 (now, code_hash))
             if cur.rowcount != 1:
                 self._conn.commit()
-                raise V5Error("配对码无效或已被使用", 404,
+                raise PlatformError("配对码无效或已被使用", 404,
                               "pairing_code_invalid")
             self._conn.commit()
             agent_id = row["agent_id"]
@@ -2332,23 +2332,23 @@ class Store:
 
     def issue_oauth_tokens(self, agent_id, client_id, resource, allow_refresh=True,
                            source_token_id=None):
-        """Issue a one-hour access token and 30-day refresh token for one V5 agent."""
+        """Issue a one-hour access token and 30-day refresh token for one WhereverCode agent."""
         with self._lock:
             row = self._conn.execute(
                 "SELECT enabled FROM agents WHERE id=?", (agent_id,)).fetchone()
             if not row or not row["enabled"]:
-                raise V5Error("agent 已失效", 401, "invalid_token")
+                raise PlatformError("agent 已失效", 401, "invalid_token")
             if source_token_id:
                 source = self._conn.execute(
                     "SELECT agent_id, revoked_at FROM agent_tokens WHERE token_id=?",
                     (source_token_id,)).fetchone()
                 if (not source or source["agent_id"] != agent_id
                         or source["revoked_at"] is not None):
-                    raise V5Error("源 Agent 令牌已失效", 401, "invalid_token")
+                    raise PlatformError("源 Agent 令牌已失效", 401, "invalid_token")
             now = _now()
             self._conn.execute("DELETE FROM oauth_tokens WHERE expires_at<=?", (now,))
-            access = "v5oauth_" + secrets.token_urlsafe(32)
-            refresh = "v5refresh_" + secrets.token_urlsafe(32) if allow_refresh else None
+            access = "oauth_" + secrets.token_urlsafe(32)
+            refresh = "refresh_" + secrets.token_urlsafe(32) if allow_refresh else None
             access_exp = now + 3600
             entries = [(_hash_token(access), "access", agent_id, client_id,
                         resource, now, access_exp, source_token_id)]
@@ -2366,7 +2366,7 @@ class Store:
     def rotate_oauth_refresh(self, refresh_token, client_id, resource):
         """Consume a bound refresh token once and rotate both OAuth credentials."""
         if not isinstance(refresh_token, str) or not refresh_token:
-            raise V5Error("refresh token 无效", 401, "invalid_token")
+            raise PlatformError("refresh token 无效", 401, "invalid_token")
         with self._lock:
             row = self._conn.execute(
                 "SELECT token_type, agent_id, client_id, resource, expires_at, source_token_id"
@@ -2374,22 +2374,22 @@ class Store:
             now = _now()
             if (not row or row["token_type"] != "refresh" or row["expires_at"] <= now
                     or row["client_id"] != client_id or row["resource"] != resource):
-                raise V5Error("refresh token 无效", 401, "invalid_token")
+                raise PlatformError("refresh token 无效", 401, "invalid_token")
             agent = self._conn.execute(
                 "SELECT enabled FROM agents WHERE id=?", (row["agent_id"],)).fetchone()
             if not agent or not agent["enabled"]:
-                raise V5Error("agent 已失效", 401, "invalid_token")
+                raise PlatformError("agent 已失效", 401, "invalid_token")
             if row["source_token_id"]:
                 parent = self._conn.execute(
                     "SELECT revoked_at FROM agent_tokens WHERE token_id=? AND agent_id=?",
                     (row["source_token_id"], row["agent_id"])).fetchone()
                 if not parent or parent["revoked_at"] is not None:
-                    raise V5Error("源 Agent 令牌已失效", 401, "invalid_token")
+                    raise PlatformError("源 Agent 令牌已失效", 401, "invalid_token")
             self._conn.execute("DELETE FROM oauth_tokens WHERE expires_at<=?", (now,))
             self._conn.execute("DELETE FROM oauth_tokens WHERE token_hash=?",
                                (_hash_token(refresh_token),))
-            access = "v5oauth_" + secrets.token_urlsafe(32)
-            refresh = "v5refresh_" + secrets.token_urlsafe(32)
+            access = "oauth_" + secrets.token_urlsafe(32)
+            refresh = "refresh_" + secrets.token_urlsafe(32)
             access_exp = now + 3600
             refresh_exp = now + 30 * 24 * 3600
             self._conn.executemany(
@@ -2414,7 +2414,7 @@ class Store:
         client, allowed (binding only tightens once presented)."""
         expires_at = row["expires_at"]
         if expires_at is not None and expires_at <= _now():
-            raise V5Error("令牌已过期，请轮换或重新签发", 401, "token_expired")
+            raise PlatformError("令牌已过期，请轮换或重新签发", 401, "token_expired")
         fp = device_fingerprint.strip() if isinstance(
             device_fingerprint, str) else ""
         if not fp:
@@ -2422,7 +2422,7 @@ class Store:
         bound = row["device_fingerprint"]
         if bound:
             if not hmac.compare_digest(bound, fp):
-                raise V5Error("令牌已绑定其他设备", 401,
+                raise PlatformError("令牌已绑定其他设备", 401,
                               "token_device_mismatch")
         elif bind_token_id:
             self._conn.execute(
@@ -2437,7 +2437,7 @@ class Store:
         The new plaintext is returned exactly once; expiry resets to
         the full TTL and the device binding carries over."""
         if not token_id:
-            raise V5Error("当前凭证不支持自助轮换，请联系机主重新签发",
+            raise PlatformError("当前凭证不支持自助轮换，请联系机主重新签发",
                           409, "rotation_unsupported")
         new_token = "v5_" + secrets.token_urlsafe(32)
         record = self.create_agent_token(
@@ -2456,7 +2456,7 @@ class Store:
                 "SELECT id, name, scopes, roles, enabled, tool_profile"
                 " FROM agents WHERE id=?", (canonical,)).fetchone()
             if not target or not target["enabled"]:
-                raise V5Error("令牌无效或已失效", 401, "invalid_token")
+                raise PlatformError("令牌无效或已失效", 401, "invalid_token")
             authenticated_as = agent["id"]
             agent = dict(target)
             agent["authenticated_agent_id"] = authenticated_as
@@ -2466,7 +2466,7 @@ class Store:
         return agent
 
     def authenticate(self, token, audience=None, device_fingerprint=None):
-        """Verify a legacy V5 token or an OAuth access token for its audience."""
+        """Verify a legacy WhereverCode token or an OAuth access token for its audience."""
         return self.authenticate_credential(
             token, audience, device_fingerprint=device_fingerprint)[0]
 
@@ -2474,7 +2474,7 @@ class Store:
                                 device_fingerprint=None):
         """Return (Agent, managed source token id or None) for OAuth bootstrap."""
         if not isinstance(token, str) or not token:
-            raise V5Error("令牌无效或已失效", 401, "invalid_token")
+            raise PlatformError("令牌无效或已失效", 401, "invalid_token")
         digest = _hash_token(token)
         with self._lock:
             oauth = self._conn.execute(
@@ -2483,20 +2483,20 @@ class Store:
             if oauth:
                 if (oauth["token_type"] != "access" or oauth["expires_at"] <= _now()
                         or not audience or oauth["resource"] != audience):
-                    raise V5Error("令牌无效或已失效", 401, "invalid_token")
+                    raise PlatformError("令牌无效或已失效", 401, "invalid_token")
                 row = self._conn.execute(
                     "SELECT id, name, scopes, roles, enabled, tool_profile"
                     " FROM agents WHERE id=?",
                     (oauth["agent_id"],)).fetchone()
                 if not row or not row["enabled"]:
-                    raise V5Error("令牌无效或已失效", 401, "invalid_token")
+                    raise PlatformError("令牌无效或已失效", 401, "invalid_token")
                 if oauth["source_token_id"]:
                     source = self._conn.execute(
                         "SELECT revoked_at, expires_at, device_fingerprint"
                         " FROM agent_tokens WHERE token_id=? AND agent_id=?",
                         (oauth["source_token_id"], oauth["agent_id"])).fetchone()
                     if not source or source["revoked_at"] is not None:
-                        raise V5Error("令牌无效或已失效", 401, "invalid_token")
+                        raise PlatformError("令牌无效或已失效", 401, "invalid_token")
                     self._check_token_security(source, device_fingerprint)
                 agent = self._canonical_agent_dict(row)
                 self._conn.execute("UPDATE agents SET last_seen=? WHERE id=?",
@@ -2509,7 +2509,7 @@ class Store:
                 (digest,)).fetchone()
             if managed:
                 if managed["revoked_at"] is not None:
-                    raise V5Error("令牌无效或已失效", 401, "invalid_token")
+                    raise PlatformError("令牌无效或已失效", 401, "invalid_token")
                 self._check_token_security(
                     managed, device_fingerprint,
                     bind_token_id=managed["token_id"])
@@ -2519,7 +2519,7 @@ class Store:
                     (managed["agent_id"],)).fetchone()
                 if not row or (not row["enabled"] and
                                self.resolve_seat_id(row["id"]) == row["id"]):
-                    raise V5Error("令牌无效或已失效", 401, "invalid_token")
+                    raise PlatformError("令牌无效或已失效", 401, "invalid_token")
                 agent = self._canonical_agent_dict(row)
                 now = _now()
                 self._conn.execute("UPDATE agent_tokens SET last_used_at=? WHERE token_id=?",
@@ -2539,14 +2539,14 @@ class Store:
         for r in row:
             if hmac.compare_digest(r["token_hash"], digest):
                 if not r["enabled"] and self.resolve_seat_id(r["id"]) == r["id"]:
-                    raise V5Error("令牌无效或已失效", 401, "invalid_token")
+                    raise PlatformError("令牌无效或已失效", 401, "invalid_token")
                 agent = self._canonical_agent_dict(r)
                 with self._lock:
                     self._conn.execute(
                         "UPDATE agents SET last_seen=? WHERE id=?", (_now(), agent["id"]))
                     self._conn.commit()
                 return agent, None
-        raise V5Error("令牌无效或已失效", 401, "invalid_token")
+        raise PlatformError("令牌无效或已失效", 401, "invalid_token")
 
     def check_rate_limit(self, agent_id):
         """60 tool calls/min per agent. Returns seconds to wait, else 0."""
@@ -2575,7 +2575,7 @@ class Store:
         if actor_id is not None:
             if not isinstance(actor_id, str) or not actor_id.strip() \
                     or len(actor_id) > 120:
-                raise V5Error("actor_id 格式无效", 400, "invalid_actor_id")
+                raise PlatformError("actor_id 格式无效", 400, "invalid_actor_id")
             actor_id = actor_id.strip()
         self._conn.execute(
             "INSERT INTO task_events (task_id, at, who, kind, text,"
@@ -2598,14 +2598,14 @@ class Store:
                 (*fields.values(), task_id))
         else:
             if isinstance(expected_version, bool) or not isinstance(expected_version, int):
-                raise V5Error("expected_version 必须是整数")
+                raise PlatformError("expected_version 必须是整数")
             fields["version"] = expected_version + 1
             assignments = ", ".join(f"{k}=?" for k in fields)
             cur = self._conn.execute(
                 f"UPDATE tasks SET {assignments} WHERE task_id=? AND version=?",
                 (*fields.values(), task_id, expected_version))
             if cur.rowcount != 1:
-                raise V5Error(
+                raise PlatformError(
                     "版本已变：这次写入没有落上，任务保持原样。请重新读取后再试。",
                     409, "stale_version")
         # DAG wiring (taskflow.py): every task state transition in the
@@ -2643,7 +2643,7 @@ class Store:
         """
         if attempt_id:
             if not isinstance(attempt_id, str) or len(attempt_id) > 120:
-                raise V5Error("attempt_id 格式无效")
+                raise PlatformError("attempt_id 格式无效")
             row = self._conn.execute(
                 "SELECT result FROM idempotency WHERE task_id=? AND action=? AND attempt_id=?",
                 (task["task_id"], action, attempt_id)).fetchone()
@@ -2651,9 +2651,9 @@ class Store:
                 return json.loads(row["result"])
         if expected_version is not None:
             if not isinstance(expected_version, int) or isinstance(expected_version, bool):
-                raise V5Error("expected_version 必须是整数")
+                raise PlatformError("expected_version 必须是整数")
             if expected_version != task["version"]:
-                raise V5Error(
+                raise PlatformError(
                     f"版本已变（当前 v{task['version']}，你给的是 v{expected_version}）："
                     "请重新读取任务后再试", 409, "stale_version")
         return None
@@ -2679,23 +2679,23 @@ class Store:
         """
         current = int(task["attempt"] or 0)
         if execution_generation is None:
-            raise V5Error(
+            raise PlatformError(
                 "必须带上 execution_generation。代次只认本人本次领取或返工"
                 "响应里的值，调用方必须自行持久化。旧客户端省略此字段不会"
                 "降级为不校验。丢失或冲突时停手对账，禁止刷新代次后重放旧产物。",
                 409, "execution_generation_required")
         if isinstance(execution_generation, bool) \
                 or not isinstance(execution_generation, int):
-            raise V5Error("execution_generation 必须是整数",
+            raise PlatformError("execution_generation 必须是整数",
                           400, "invalid_execution_generation")
         if execution_generation != current:
-            raise V5Error(
+            raise PlatformError(
                 "执行代次已变：给出的代次不属于本次执行，已拒绝，没有改任务。"
                 "停手对账，禁止刷新代次后重放旧产物。",
                 409, "stale_execution_generation")
         stored = task.get("generation_nonce")
         if not isinstance(execution_nonce, str) or not execution_nonce:
-            raise V5Error(
+            raise PlatformError(
                 "必须带上 execution_nonce。凭证只随本次领取或返工响应返回"
                 "一次，调用方必须自行持久化。丢失或冲突时停手对账，禁止刷新"
                 "代次后重放旧产物。",
@@ -2703,11 +2703,11 @@ class Store:
         if not isinstance(stored, str) or len(stored) != len(execution_nonce) \
                 or not hmac.compare_digest(stored, execution_nonce):
             if int(task.get("nonce_epoch") or 0) >= 1:
-                raise V5Error(
+                raise PlatformError(
                     "凭证已轮换（nonce_rotated）：这次用的是轮换前的旧凭证，"
                     "已拒绝，没有改任务，也不会返回新凭证。停手对账。",
                     409, "nonce_rotated")
-            raise V5Error(
+            raise PlatformError(
                 "执行代次凭证冲突：与本次领取或返工响应不一致，已拒绝，"
                 "没有改任务。停手对账，禁止刷新代次后重放旧产物。",
                 409, "execution_nonce_conflict")
@@ -2716,7 +2716,7 @@ class Store:
         if not attempt_id:
             return None
         if not isinstance(attempt_id, str) or len(attempt_id) > 120:
-            raise V5Error("attempt_id 格式无效")
+            raise PlatformError("attempt_id 格式无效")
         row = self._conn.execute(
             "SELECT result FROM idempotency WHERE task_id=? AND action=? AND attempt_id=?",
             (task_id, action, attempt_id)).fetchone()
@@ -2767,7 +2767,7 @@ class Store:
                 "text": f"{agent_name}{what}被拒：手头已有在办单"
                         f"《{held['title']}》，一席同时只能持一单，"
                         "先提交结清或用 release_task 释放后再领新单"}
-            raise V5Error(
+            raise PlatformError(
                 f"你手头已有在办单《{held['title']}》：一席同时只能持一单，"
                 "先提交结清或用 release_task 释放后再领新单",
                 409, "agent_busy")
@@ -2803,7 +2803,7 @@ class Store:
         try:
             self._require_execution_generation(
                 task, execution_generation, execution_nonce)
-        except V5Error as exc:
+        except PlatformError as exc:
             if exc.code != "nonce_rotated":
                 raise
             payload = {
@@ -2864,18 +2864,18 @@ class Store:
         now = _now()
         block = self._rotation_block(row, now)
         if block == "rotation_silent_period":
-            raise V5Error(
+            raise PlatformError(
                 "静默期未满（rotation_silent_period）：最近一次带凭证的"
                 "汇报、提交或释放距今不足 15 分钟。同席重领不轮换凭证，"
                 "也不续租。持有原凭证请用 report_progress 或 heartbeat 续租。",
                 409, "rotation_silent_period")
         if block == "rotation_rate_limited":
-            raise V5Error(
+            raise PlatformError(
                 "轮换限频（rotation_rate_limited）：本任务 30 分钟内已经"
                 "轮换过一次。此次不轮换、不续租。",
                 409, "rotation_rate_limited")
         if block:
-            raise V5Error("同席轮换被拒绝", 409, block)
+            raise PlatformError("同席轮换被拒绝", 409, block)
         nonce = secrets.token_hex(16)
         epoch = int(row.get("nonce_epoch") or 0) + 1
         self._update(
@@ -2897,12 +2897,12 @@ class Store:
 
     def _require_grant(self, task, what):
         if not self.creator_grant_active(task):
-            raise V5Error(f"创建方 coordinator 授权已撤销，{what}",
+            raise PlatformError(f"创建方 coordinator 授权已撤销，{what}",
                           403, "grant_revoked")
         if task.get("parent_id"):
             parent = self._row(task["parent_id"])
             if parent is not None and not self.creator_grant_active(parent):
-                raise V5Error(f"创建方 coordinator 授权已撤销，{what}",
+                raise PlatformError(f"创建方 coordinator 授权已撤销，{what}",
                               403, "grant_revoked")
 
     def _require_review_binding(self, review):
@@ -2916,7 +2916,7 @@ class Store:
         """
         bound = review.get("bound_generation")
         if bound is None:
-            raise V5Error(
+            raise PlatformError(
                 "本审查单没有执行代次绑定。禁止把空绑定回填成当前代次，"
                 "也禁止实现方按当前代次重新交付。旧执行保持冻结，须由协调者"
                 "对父任务走既有正式返工（request_rework）或其后的取消重开，"
@@ -2924,7 +2924,7 @@ class Store:
                 409, "execution_generation_unbound")
         parent = self._row(review["parent_id"]) if review.get("parent_id") else None
         if parent is not None and int(parent["attempt"] or 0) != int(bound):
-            raise V5Error(
+            raise PlatformError(
                 f"审查交付绑定的执行代次是 {bound}，与任务本次执行不符："
                 "已拒绝，没有改任务。停手对账，禁止改用新代次重放。",
                 409, "stale_execution_generation")
@@ -3028,28 +3028,28 @@ class Store:
         if binding is None:
             return None
         if not isinstance(binding, dict):
-            raise V5Error("号池绑定必须是对象", 400, "invalid_pool_binding")
+            raise PlatformError("号池绑定必须是对象", 400, "invalid_pool_binding")
         pool_id = binding.get("pool_id")
         member_id = binding.get("member_id")
         task_type = binding.get("task_type") or "work"
         if not isinstance(pool_id, str) or not pool_id.strip():
-            raise V5Error("号池组编号不能为空", 400, "invalid_pool_binding")
+            raise PlatformError("号池组编号不能为空", 400, "invalid_pool_binding")
         if not isinstance(member_id, str) or not member_id.strip():
-            raise V5Error("号池席位编号不能为空", 400, "invalid_pool_binding")
+            raise PlatformError("号池席位编号不能为空", 400, "invalid_pool_binding")
         return {"pool_id": pool_id.strip(), "member_id": member_id.strip(),
                 "task_type": task_type}
 
     def select_pool_seat(self, pool_label, task_type="work", min_quota=0):
         """Select an eligible seat from a user-labeled seat pool."""
         if not isinstance(pool_label, str) or not pool_label.strip():
-            raise V5Error("号池组标签不能为空", 400, "invalid_pool_label")
+            raise PlatformError("号池组标签不能为空", 400, "invalid_pool_label")
         try:
             result = seat_pool.dispatch_for_label(
                 self, pool_label.strip(), task_type, min_quota=min_quota)
         except ValueError as exc:
-            raise V5Error(str(exc), 400, "invalid_pool_dispatch") from exc
+            raise PlatformError(str(exc), 400, "invalid_pool_dispatch") from exc
         if not result.get("selected"):
-            raise V5Error(result.get("reason", "号池暂无可用席位"),
+            raise PlatformError(result.get("reason", "号池暂无可用席位"),
                           409, "seat_pool_unavailable")
         return result
 
@@ -3062,7 +3062,7 @@ class Store:
                 capabilities=capabilities, ordinal=ordinal,
                 quota_limit=quota_limit)
         except ValueError as exc:
-            raise V5Error(str(exc), 400, "invalid_seat_pool_member") from exc
+            raise PlatformError(str(exc), 400, "invalid_seat_pool_member") from exc
 
     def list_seat_pools(self):
         """List all seat-pool groups; labels are user-supplied only."""
@@ -3073,13 +3073,13 @@ class Store:
             try:
                 return seat_pool.find_group_by_label(self, pool_label.strip())
             except ValueError as exc:
-                raise V5Error(str(exc), 400, "invalid_pool_label") from exc
+                raise PlatformError(str(exc), 400, "invalid_pool_label") from exc
         if isinstance(pool_id, str) and pool_id.strip():
             try:
                 return seat_pool.get_group(self, pool_id.strip())
             except ValueError as exc:
-                raise V5Error(str(exc), 400, "invalid_pool_id") from exc
-        raise V5Error("号池组编号或标签不能为空", 400, "invalid_pool_reference")
+                raise PlatformError(str(exc), 400, "invalid_pool_id") from exc
+        raise PlatformError("号池组编号或标签不能为空", 400, "invalid_pool_reference")
 
     def list_pool_members(self, pool_id=None, pool_label=None, task_type=None,
                           eligible_only=False):
@@ -3090,19 +3090,19 @@ class Store:
 
     def set_pool_member_enabled(self, member_id, enabled):
         if not isinstance(member_id, str) or not member_id.strip():
-            raise V5Error("席位成员编号不能为空", 400, "invalid_member_id")
+            raise PlatformError("席位成员编号不能为空", 400, "invalid_member_id")
         try:
             return seat_pool.set_member_enabled(self, member_id.strip(), enabled)
         except ValueError as exc:
-            raise V5Error(str(exc), 400, "invalid_pool_member_state") from exc
+            raise PlatformError(str(exc), 400, "invalid_pool_member_state") from exc
 
     def delete_pool_member(self, member_id):
         if not isinstance(member_id, str) or not member_id.strip():
-            raise V5Error("席位成员编号不能为空", 400, "invalid_member_id")
+            raise PlatformError("席位成员编号不能为空", 400, "invalid_member_id")
         try:
             return seat_pool.delete_member(self, member_id.strip())
         except ValueError as exc:
-            raise V5Error(str(exc), 400, "invalid_pool_member_state") from exc
+            raise PlatformError(str(exc), 400, "invalid_pool_member_state") from exc
 
     def record_pool_outcome(self, task, success, used_units=1, error=None,
                             cooldown_seconds=300):
@@ -3163,22 +3163,22 @@ class Store:
             try:
                 depends_on = self._flow.validate_dependencies(depends_on)
             except TaskFlowError as exc:
-                raise V5Error(exc.message, exc.http_status, exc.code)
+                raise PlatformError(exc.message, exc.http_status, exc.code)
         title = (title.strip()[:100] if isinstance(title, str) and title.strip()
                  else goal.splitlines()[0][:100])
         # F6: a named source message must exist and belong to the named
         # channel; a cross-channel backlink is rejected, never stored.
         if source_message_id and not channel_id:
-            raise V5Error("指定来源消息必须同时给出频道", 400,
+            raise PlatformError("指定来源消息必须同时给出频道", 400,
                           "source_channel_required")
         if channel_id and source_message_id:
             mrow = self._conn.execute(
                 "SELECT channel_id FROM messages WHERE id=?",
                 (source_message_id,)).fetchone()
             if mrow is None:
-                raise V5Error("来源消息不存在", 400, "source_message_not_found")
+                raise PlatformError("来源消息不存在", 400, "source_message_not_found")
             if mrow["channel_id"] != channel_id:
-                raise V5Error("来源消息不属于指定频道", 400,
+                raise PlatformError("来源消息不属于指定频道", 400,
                               "source_message_channel_mismatch")
         # F3: the idempotency key is claimed inside the creation
         # transaction against a UNIQUE key table, bound to a hash of the
@@ -3210,7 +3210,7 @@ class Store:
                             (created_by, idempotency_key)).fetchone()
                         if row is not None:
                             if row["request_hash"] != request_hash:
-                                raise V5Error(
+                                raise PlatformError(
                                     "idempotency_key 已用于不同内容的请求",
                                     409, "idempotency_conflict")
                             return self._row(row["task_id"])
@@ -3412,7 +3412,7 @@ class Store:
                 return True
         return False
 
-    # Platforms the native V5 App declares when it registers a seat
+    # Platforms the native WhereverCode App declares when it registers a seat
     # instance. Bridges and token-only seats declare their own platform
     # strings (e.g. "android-termux", "macos", "linux", "server").
     APP_ROUTE_PLATFORMS = ("ios", "android")
@@ -3454,16 +3454,16 @@ class Store:
         self._begin_atomic()
         try:
             if not self.has_grant(caller_id, project_id, channel_id):
-                raise V5Error("没有该项目/频道的 coordinator 授权",
+                raise PlatformError("没有该项目/频道的 coordinator 授权",
                               403, "grant_required")
             if channel_id is not None:
                 if assignee_id is not None and pool_binding is None and \
                         self.get_member_role(channel_id, assignee_id) is None:
-                    raise V5Error("负责的 Agent 不是该频道成员，不能派单",
+                    raise PlatformError("负责的 Agent 不是该频道成员，不能派单",
                                   409, "assignee_not_member")
                 if reviewer_id is not None and \
                         self.get_member_role(channel_id, reviewer_id) is None:
-                    raise V5Error("审查的 Agent 不是该频道成员，不能派单",
+                    raise PlatformError("审查的 Agent 不是该频道成员，不能派单",
                                   409, "reviewer_not_member")
             grant = self.authorizing_grant(caller_id, project_id,
                                            channel_id)
@@ -3811,7 +3811,7 @@ class Store:
                     or (state is not None and crow["state"] != state) \
                     or (assignee_id is not None
                         and crow["assignee_id"] != assignee_id):
-                raise V5Error("续页游标不在当前列表范围内", 400,
+                raise PlatformError("续页游标不在当前列表范围内", 400,
                               "invalid_cursor")
             query += (" AND (updated_at < ?"
                       " OR (updated_at = ? AND task_id < ?))")
@@ -3827,16 +3827,16 @@ class Store:
                           cloud_channel_id=None):
         target = self.get_agent(agent_id) if isinstance(agent_id, str) else None
         if target is None:
-            raise V5Error(f"agent {agent_id} 不存在", 404, "agent_not_found")
+            raise PlatformError(f"agent {agent_id} 不存在", 404, "agent_not_found")
         if "coordinator" not in (target.get("scopes") or []):
-            raise V5Error("目标 Agent 没有 coordinator scope，不能授权",
+            raise PlatformError("目标 Agent 没有 coordinator scope，不能授权",
                           409, "not_coordinator")
         project_id = _text(project_id, "project_id", 120)
         if cloud_channel_id is not None:
             if not isinstance(cloud_channel_id, str) or not cloud_channel_id.strip():
-                raise V5Error("cloud_channel_id 必须是非空字符串")
+                raise PlatformError("cloud_channel_id 必须是非空字符串")
             if not self.channel_exists(cloud_channel_id):
-                raise V5Error("频道不存在", 404, "channel_not_found")
+                raise PlatformError("频道不存在", 404, "channel_not_found")
         grant_id = _new_id()
         now = _now()
         with self._lock:
@@ -4111,7 +4111,7 @@ class Store:
                 cvalues = list(values) + [after_task_id]
                 crow = self._conn.execute(cquery, cvalues).fetchone()
                 if crow is None:
-                    raise V5Error("续页游标不在当前列表范围内", 400,
+                    raise PlatformError("续页游标不在当前列表范围内", 400,
                                   "invalid_cursor")
                 query += (" AND (t.updated_at < ?"
                           " OR (t.updated_at = ? AND t.task_id < ?))")
@@ -4218,13 +4218,13 @@ class Store:
         row = self._row(task_id)
         if row is None or (row["assignee_id"] != agent_id
                            and row["claimed_by_id"] != agent_id):
-            raise V5Error("任务不存在", 404, "task_not_found")
+            raise PlatformError("任务不存在", 404, "task_not_found")
         if row["state"] not in states:
-            raise V5Error(f"任务当前状态是{STATE_LABELS.get(row['state'], row['state'])}，做不了这一步",
+            raise PlatformError(f"任务当前状态是{STATE_LABELS.get(row['state'], row['state'])}，做不了这一步",
                           409, "task_state_" + row["state"])
         if row["state"] == CLAIMED and row["lease_until"] is not None \
                 and row["lease_until"] <= _now():
-            raise V5Error("租约已过期，请重新领取", 409, "stale_attempt")
+            raise PlatformError("租约已过期，请重新领取", 409, "stale_attempt")
         return row
 
     def _claim_gates(self, row, agent_id, agent_name, public):
@@ -4258,7 +4258,7 @@ class Store:
                     "kind": "claim_refused_orphan_review",
                     "text": f"{agent_name} 领取审查单被拒：找不到父任务，"
                             "无法证明不是自审（fail closed）"}
-                raise V5Error(
+                raise PlatformError(
                     "审查单找不到父任务，无法证明不是自审，已拒绝领取",
                     409, "orphan_review")
             if agent_id in (parent["assignee_id"],
@@ -4269,7 +4269,7 @@ class Store:
                     "kind": "claim_refused_self_review",
                     "text": f"{agent_name} 领取审查单被拒："
                             "不能审查自己交付的任务（防自审）"}
-                raise V5Error(
+                raise PlatformError(
                     "不能领取自己交付的审查单（防自审）",
                     409, "self_review_forbidden")
         if public:
@@ -4284,7 +4284,7 @@ class Store:
                         "kind": "claim_refused_not_coordinator",
                         "text": f"{agent_name} 领取公开审查单被拒："
                                 "审查池只许 coordinator 席位领取"}
-                    raise V5Error(
+                    raise PlatformError(
                         "公开审查单只许 coordinator 席位领取",
                         403, "review_pool_coordinator_only")
                 channel_id = self._effective_channel_id(row)
@@ -4297,7 +4297,7 @@ class Store:
                         "kind": "claim_refused_no_project_grant",
                         "text": f"{agent_name} 领取公开审查单被拒："
                                 "没有该项目/频道的 coordinator 授权"}
-                    raise V5Error(
+                    raise PlatformError(
                         "没有该项目/频道的 coordinator 授权，"
                         "不能领取本项目审查单",
                         403, "project_grant_required")
@@ -4309,7 +4309,7 @@ class Store:
                         "kind": "claim_refused_scope",
                         "text": f"{agent_name} 领取公开任务被拒："
                                 "不在该任务的项目/频道授权范围内"}
-                    raise V5Error(
+                    raise PlatformError(
                         "不在该任务的项目/频道授权范围内，不能领取",
                         403, "pool_scope_required")
         self._check_one_active(agent_id, agent_name, task_id)
@@ -4342,7 +4342,7 @@ class Store:
                 "agent_name": agent_name, "kind": "claim_refused_scope",
                 "text": f"{agent_name} 开启返工被拒：已不在该任务的"
                         "项目/频道授权范围内"}
-            raise V5Error(
+            raise PlatformError(
                 "不在该任务的项目/频道授权范围内，不能开启返工",
                 403, "pool_scope_required")
 
@@ -4352,13 +4352,13 @@ class Store:
         try:
             row = self._row(task_id)
             if row is None:
-                raise V5Error("任务不存在", 404, "task_not_found")
+                raise PlatformError("任务不存在", 404, "task_not_found")
             # Authorization precedes the idempotent replay (same rule
             # as start_rework, review 2026-12-01; r2 replay path): a
             # result cached before the creator grant was revoked must
             # never be replayed after it.
             if not self.creator_grant_active(row):
-                raise V5Error("创建方 coordinator 授权已撤销，任务不可领取",
+                raise PlatformError("创建方 coordinator 授权已撤销，任务不可领取",
                               403, "grant_revoked")
             stored = self._check_fencing(row, expected_version, attempt_id, "claim_task")
             if stored is not None:
@@ -4373,14 +4373,14 @@ class Store:
                     if row["state"] != CLAIMED or (
                             row["claimed_by_id"] != agent_id
                             and row["assignee_id"] != agent_id):
-                        raise V5Error("任务已被别人领走", 409, "task_state_claimed")
+                        raise PlatformError("任务已被别人领走", 409, "task_state_claimed")
                     result = self._rotate_or_refuse(row, agent_id, agent_name)
                     self._record_attempt(task_id, "claim_task", attempt_id, result)
                     self._end_atomic(ok=True)
                     return result
-                raise V5Error("任务已被别人领走", 409, "task_state_claimed")
+                raise PlatformError("任务已被别人领走", 409, "task_state_claimed")
             if row["state"] not in (QUEUED, DISPATCHED):
-                raise V5Error(f"任务当前状态是{STATE_LABELS.get(row['state'], row['state'])}，领不了",
+                raise PlatformError(f"任务当前状态是{STATE_LABELS.get(row['state'], row['state'])}，领不了",
                               409, "task_state_" + row["state"])
             public = row["assignee_id"] is None
             if public:
@@ -4391,20 +4391,20 @@ class Store:
                 # one-active-task) live in _claim_gates, shared by
                 # every path into CLAIMED - never re-implemented here.
                 if row["kind"] not in ("work", "review"):
-                    raise V5Error("任务不存在", 404, "task_not_found")
+                    raise PlatformError("任务不存在", 404, "task_not_found")
             elif row["assignee_id"] != agent_id:
-                raise V5Error("任务不存在", 404, "task_not_found")
+                raise PlatformError("任务不存在", 404, "task_not_found")
             self._claim_gates(row, agent_id, agent_name, public)
             if row.get("reserved_for_id") and row.get("reserved_until"):
                 if row["reserved_until"] > _now() and row["reserved_for_id"] != agent_id:
-                    raise V5Error("这轮返工只留给上次的实现方，租约到期后才回到队伍",
+                    raise PlatformError("这轮返工只留给上次的实现方，租约到期后才回到队伍",
                                   409, "task_reserved")
             # DAG gate (defense in depth): the blocked state already
             # refuses the claim above; this catches any queued task
             # whose dependencies are unsatisfied despite that (edges
             # recorded without a state move, legacy rows).
             if self._flow is not None and self._flow.unsatisfied(task_id):
-                raise V5Error("前置任务未完成，暂时领不了", 409, "task_blocked")
+                raise PlatformError("前置任务未完成，暂时领不了", 409, "task_blocked")
             # Gate A (wake fix 75153627): one seat, one in-flight task.
             # Runs inside this atomic transaction, after the state and
             # assignee checks, before the state flips to CLAIMED - so
@@ -4485,22 +4485,22 @@ class Store:
         max_rounds, mirroring request_rework.
         """
         if expected_version is None or not attempt_id:
-            raise V5Error("start_rework 必须带 expected_version 和 attempt_id")
+            raise PlatformError("start_rework 必须带 expected_version 和 attempt_id")
         if not isinstance(attempt_id, str) or len(attempt_id) > 120:
-            raise V5Error("attempt_id 格式无效")
+            raise PlatformError("attempt_id 格式无效")
         if not isinstance(expected_version, int) \
                 or isinstance(expected_version, bool):
-            raise V5Error("expected_version 必须是整数")
+            raise PlatformError("expected_version 必须是整数")
         self._begin_atomic()
         try:
             row = self._row(task_id)
             if row is None or row["assignee_id"] != agent_id:
-                raise V5Error("任务不存在", 404, "task_not_found")
+                raise PlatformError("任务不存在", 404, "task_not_found")
             # Authorization precedes the idempotent replay (review
             # 2026-12-01): a result cached before the creator grant was
             # revoked must never be replayed after revocation.
             if not self.creator_grant_active(row):
-                raise V5Error("创建方 coordinator 授权已撤销，任务不可返工",
+                raise PlatformError("创建方 coordinator 授权已撤销，任务不可返工",
                               403, "grant_revoked")
             stored = self._conn.execute(
                 "SELECT result FROM idempotency WHERE task_id=? AND action=?"
@@ -4511,19 +4511,19 @@ class Store:
                 self._end_atomic(ok=True)
                 return result
             if expected_version != row["version"]:
-                raise V5Error(
+                raise PlatformError(
                     f"版本已变（当前 v{row['version']}，你给的是 "
                     f"v{expected_version}）：请重新读取任务后再试",
                     409, "stale_version")
             if not row["rework_pending"]:
-                raise V5Error("任务没有待消费的返工标记",
+                raise PlatformError("任务没有待消费的返工标记",
                               409, "rework_not_pending")
             if row["state"] not in (NEEDS_DECISION, APPROVED):
-                raise V5Error(
+                raise PlatformError(
                     f"任务当前状态是{STATE_LABELS.get(row['state'], row['state'])}，不能开启返工轮",
                     409, "task_state_" + row["state"])
             if row["round"] >= row["max_rounds"]:
-                raise V5Error(
+                raise PlatformError(
                     f"返工轮次已达上限（{row['max_rounds']} 轮），"
                     "须由项目负责人裁定，不能再开启新轮",
                     409, "round_limit")
@@ -4608,15 +4608,15 @@ class Store:
         all commit in ONE SQLite transaction.
         """
         if expected_version is None or not attempt_id:
-            raise V5Error("rebind_submission 必须带 expected_version 和 attempt_id")
+            raise PlatformError("rebind_submission 必须带 expected_version 和 attempt_id")
         if not isinstance(attempt_id, str) or len(attempt_id) > 120:
-            raise V5Error("attempt_id 格式无效")
+            raise PlatformError("attempt_id 格式无效")
         if not isinstance(expected_version, int) \
                 or isinstance(expected_version, bool):
-            raise V5Error("expected_version 必须是整数")
+            raise PlatformError("expected_version 必须是整数")
         commit = _text(commit, "commit", 64)
         if not _SHA40_RE.match(commit):
-            raise V5Error("补正的 commit 必须是完整 40 位 SHA",
+            raise PlatformError("补正的 commit 必须是完整 40 位 SHA",
                           422, "invalid_commit_sha")
         reason = _text(reason, "reason", 2000)
         evidence_anchor = _text(evidence_anchor, "evidence_anchor", 200)
@@ -4624,12 +4624,12 @@ class Store:
         try:
             row = self._row(task_id)
             if row is None or row["assignee_id"] != agent_id:
-                raise V5Error("任务不存在", 404, "task_not_found")
+                raise PlatformError("任务不存在", 404, "task_not_found")
             # Authorization precedes the idempotent replay (coordinator
             # ruling 2026-12-01): a result cached before the creator
             # grant was revoked must never be replayed after revocation.
             if not self.creator_grant_active(row):
-                raise V5Error("创建方 coordinator 授权已撤销，不可补正",
+                raise PlatformError("创建方 coordinator 授权已撤销，不可补正",
                               403, "grant_revoked")
             stored = self._conn.execute(
                 "SELECT result FROM idempotency WHERE task_id=? AND action=?"
@@ -4640,7 +4640,7 @@ class Store:
                 self._end_atomic(ok=True)
                 return result
             if expected_version != row["version"]:
-                raise V5Error(
+                raise PlatformError(
                     f"版本已变（当前 v{row['version']}，你给的是 "
                     f"v{expected_version}）：请重新读取任务后再试",
                     409, "stale_version")
@@ -4648,14 +4648,14 @@ class Store:
                 row, execution_generation, execution_nonce,
                 agent_id, agent_name, "rebind_submission")
             if row["kind"] != "work":
-                raise V5Error("只有开发任务可以补正交付证据",
+                raise PlatformError("只有开发任务可以补正交付证据",
                               409, "rebind_not_work_task")
             if row["state"] not in (REVIEWING, NEEDS_DECISION):
-                raise V5Error(
+                raise PlatformError(
                     f"任务当前状态是{STATE_LABELS.get(row['state'], row['state'])}，不能补正交付证据",
                     409, "task_state_" + row["state"])
             if not self._anchor_matches(task_id, row, evidence_anchor):
-                raise V5Error(
+                raise PlatformError(
                     "证据锚点与原始交付对不上：补正只能订正证据、不能换"
                     "交付内容；没有可核实的锚点请走新任务独立审查",
                     409, "evidence_anchor_mismatch")
@@ -4673,7 +4673,7 @@ class Store:
                                          attempt_id, result)
                     self._end_atomic(ok=True)
                     return result
-                raise V5Error(
+                raise PlatformError(
                     "该任务已成功补正过一次（每任务最多一次）；"
                     "再有订正请走新任务独立审查",
                     409, "rebind_already_used")
@@ -4774,9 +4774,9 @@ class Store:
         if expected_version is not None:
             if isinstance(expected_version, bool) \
                     or not isinstance(expected_version, int):
-                raise V5Error("expected_version 必须是整数")
+                raise PlatformError("expected_version 必须是整数")
             if expected_version != row["version"]:
-                raise V5Error(
+                raise PlatformError(
                     f"版本已变（当前 v{row['version']}，你给的是 "
                     f"v{expected_version}）：请重新读取任务后再试",
                     409, "stale_version")
@@ -4786,25 +4786,25 @@ class Store:
         """Pack row an attach_delivery_diff call is allowed to write."""
         row = self._row(task_id)
         if row is None:
-            raise V5Error("任务不存在", 404, "task_not_found")
+            raise PlatformError("任务不存在", 404, "task_not_found")
         if row["kind"] == "work":
             pack = self._conn.execute(
                 "SELECT * FROM tasks WHERE parent_id=? AND kind='pack'"
                 " ORDER BY created_at DESC LIMIT 1", (task_id,)).fetchone()
             if pack is None:
-                raise V5Error("任务不存在", 404, "task_not_found")
+                raise PlatformError("任务不存在", 404, "task_not_found")
             row = dict(pack)
         if row["kind"] != "pack":
-            raise V5Error("只有递代码任务能递 diff", 409,
+            raise PlatformError("只有递代码任务能递 diff", 409,
                           "use_attach_for_pack_tasks")
         agent = self.get_agent(agent_id)
         if agent is None or "pack" not in agent["roles"]:
-            raise V5Error("只有带递代码角色的 Agent 能递 diff", 409,
+            raise PlatformError("只有带递代码角色的 Agent 能递 diff", 409,
                           "pack_role_required")
         if row["state"] != CLAIMED or (
                 row["assignee_id"] != agent_id
                 and row["claimed_by_id"] != agent_id):
-            raise V5Error("任务不存在", 404, "task_not_found")
+            raise PlatformError("任务不存在", 404, "task_not_found")
         return row
 
     def report_progress(self, task_id, agent_id, agent_name, text,
@@ -4893,11 +4893,11 @@ class Store:
         text = quota_text.strip() if isinstance(quota_text, str) else None
         reset = quota_reset_at.strip() if isinstance(quota_reset_at, str) else None
         if text is not None and len(text) > 500:
-            raise V5Error("quota_text 不能超过 500 个字符")
+            raise PlatformError("quota_text 不能超过 500 个字符")
         if reset is not None and len(reset) > 120:
-            raise V5Error("quota_reset_at 不能超过 120 个字符")
+            raise PlatformError("quota_reset_at 不能超过 120 个字符")
         if not text and not reset:
-            raise V5Error("quota_text 和 quota_reset_at 至少填一个")
+            raise PlatformError("quota_text 和 quota_reset_at 至少填一个")
         with self._lock:
             self._conn.execute(
                 "INSERT INTO agent_status_reports (agent_id, quota_text, quota_reset_at, reported_at)"
@@ -4986,15 +4986,15 @@ class Store:
         commit = _opt_ref(commit, "commit", _SHA_RE)
         pr_url = _opt_url(pr_url)
         if not branch and not commit and not pr_url:
-            raise V5Error("交付需要证据：请带上 branch、commit 或 pr_url 其中至少一个",
+            raise PlatformError("交付需要证据：请带上 branch、commit 或 pr_url 其中至少一个",
                           422, "evidence_required")
         with self._lock:
             row = self._row(task_id)
             if row is None or (row["assignee_id"] != agent_id
                                and row["claimed_by_id"] != agent_id):
-                raise V5Error("任务不存在", 404, "task_not_found")
+                raise PlatformError("任务不存在", 404, "task_not_found")
             if not self.creator_grant_active(row):
-                raise V5Error("创建方 coordinator 授权已撤销，结果不可提交",
+                raise PlatformError("创建方 coordinator 授权已撤销，结果不可提交",
                               403, "grant_revoked")
             # A request that already landed is replayed even if the nonce
             # has since been rotated and even if the task has left
@@ -5006,18 +5006,18 @@ class Store:
             self._begin_atomic()
             try:
                 if not self.creator_grant_active(row):
-                    raise V5Error("创建方 coordinator 授权已撤销，结果不可提交",
+                    raise PlatformError("创建方 coordinator 授权已撤销，结果不可提交",
                                   403, "grant_revoked")
                 row = self._row(task_id)
                 if row is None or (row["assignee_id"] != agent_id
                                    and row["claimed_by_id"] != agent_id):
-                    raise V5Error("任务不存在", 404, "task_not_found")
+                    raise PlatformError("任务不存在", 404, "task_not_found")
                 if row["state"] != CLAIMED:
-                    raise V5Error(
+                    raise PlatformError(
                         f"任务当前状态是{STATE_LABELS.get(row['state'], row['state'])}，做不了这一步",
                         409, "task_state_" + row["state"])
                 if row["lease_until"] is not None and row["lease_until"] <= _now():
-                    raise V5Error("租约已过期，请重新领取", 409, "stale_attempt")
+                    raise PlatformError("租约已过期，请重新领取", 409, "stale_attempt")
                 # Nonce before version. A rotation bumps version, so the
                 # pre-rotation expected_version must not hide nonce_rotated.
                 stored = self._authorize_fenced_write(
@@ -5030,10 +5030,10 @@ class Store:
                 opened_version = row["version"]
                 recovered = int(row.get("nonce_epoch") or 0) >= 1
                 if row["kind"] == "pack":
-                    raise V5Error("递代码任务请用 attach_delivery_diff 递 diff，不用 submit_result",
+                    raise PlatformError("递代码任务请用 attach_delivery_diff 递 diff，不用 submit_result",
                                   409, "use_attach_for_pack_tasks")
                 if row["kind"] != "work":
-                    raise V5Error("审查任务请用 verdict 交结论", 409, "use_verdict_for_review_tasks")
+                    raise PlatformError("审查任务请用 verdict 交结论", 409, "use_verdict_for_review_tasks")
                 self.record_pool_outcome(row, True, used_units=1)
                 pack_agent = self._find_pack_agent()
                 pack_lane = pack_agent is not None and bool(branch)
@@ -5054,12 +5054,12 @@ class Store:
                 # (whose diff is delivered separately) stays outside.
                 if row["reviewer_id"] or not pack_lane:
                     if commit is not None and not _SHA40_RE.match(commit):
-                        raise V5Error(
+                        raise PlatformError(
                             "进入审查的交付必须绑定完整 40 位 commit SHA"
                             f"（你给的 commit 是 {len(commit)} 位）："
                             "请用完整 SHA 重新提交", 409, "submit_unbound")
                     if commit is None and pr_url:
-                        raise V5Error(
+                        raise PlatformError(
                             "pr_url 不能替代固定 commit SHA：进入审查的交付"
                             "请带上完整 40 位 commit 重新提交",
                             409, "submit_unbound")
@@ -5137,16 +5137,16 @@ class Store:
                        expected_version=None, attempt_id=None,
                        execution_generation=None, execution_nonce=None):
         if verdict not in ("approve", "changes_requested"):
-            raise V5Error("verdict 只能是 approve 或 changes_requested")
+            raise PlatformError("verdict 只能是 approve 或 changes_requested")
         summary = _text(summary, "summary", MAX_SUMMARY_CHARS)
         with self._lock:
             row = self._row(task_id)
             if row is None or (row["assignee_id"] != agent_id
                                and row["claimed_by_id"] != agent_id):
-                raise V5Error("任务不存在", 404, "task_not_found")
+                raise PlatformError("任务不存在", 404, "task_not_found")
             parent = self._row(row["parent_id"]) if row.get("parent_id") else None
             if parent is not None and not self.creator_grant_active(parent):
-                raise V5Error("创建方 coordinator 授权已撤销，审查结论不可提交",
+                raise PlatformError("创建方 coordinator 授权已撤销，审查结论不可提交",
                               403, "grant_revoked")
             replay = self._stored_attempt(task_id, "submit_result", attempt_id)
             if replay is not None:
@@ -5154,7 +5154,7 @@ class Store:
             row = self._owned_open(task_id, agent_id, {CLAIMED})
             parent = self._row(row["parent_id"]) if row.get("parent_id") else None
             if row["kind"] != "review":
-                raise V5Error("开发任务请用 submit_result 交 summary + branch/commit，不要用 verdict",
+                raise PlatformError("开发任务请用 submit_result 交 summary + branch/commit，不要用 verdict",
                               409, "use_submit_for_work_tasks")
             self._require_review_binding(row)
             # Stale-review guard (task 3a688455): a review is bound to
@@ -5165,7 +5165,7 @@ class Store:
             if _work is not None and _work["state"] == REVIEWING \
                     and _work["commit_sha"] \
                     and row["commit_sha"] != _work["commit_sha"]:
-                raise V5Error(
+                raise PlatformError(
                     "本审查单绑定的提交已变更（审查单绑定 "
                     f"{(row['commit_sha'] or '')[:12]}，任务当前 "
                     f"{_work['commit_sha'][:12]}）：旧审查结论已失效，"
@@ -5174,7 +5174,7 @@ class Store:
             try:
                 row = self._row(task_id)
                 if row is None or row["state"] != CLAIMED:
-                    raise V5Error("任务不存在", 404, "task_not_found")
+                    raise PlatformError("任务不存在", 404, "task_not_found")
                 stored = self._authorize_fenced_write(
                     row, expected_version, attempt_id, "submit_result",
                     execution_generation, execution_nonce,
@@ -5318,9 +5318,9 @@ class Store:
         if not isinstance(page, int) or isinstance(page, bool) \
                 or not isinstance(total_pages, int) or isinstance(total_pages, bool) \
                 or not 1 <= page <= total_pages <= MAX_DELIVERY_PAGES:
-            raise V5Error("page/total_pages 无效（1 <= page <= total_pages <= 200）")
+            raise PlatformError("page/total_pages 无效（1 <= page <= total_pages <= 200）")
         if not isinstance(text, str) or len(text) > MAX_PAGE_CHARS:
-            raise V5Error("一页 diff 不能超过 65536 个字符")
+            raise PlatformError("一页 diff 不能超过 65536 个字符")
         with self._lock:
             row = self._load_delivery_target(task_id, agent_id)
             work_id = row["parent_id"]
@@ -5349,12 +5349,12 @@ class Store:
                         " WHERE task_id=?", (work_id,)).fetchall()
                     for old in existing:
                         if old["total_pages"] != total_pages:
-                            raise V5Error("total_pages 与前面几页不一致")
+                            raise PlatformError("total_pages 与前面几页不一致")
                     stored_bytes = sum(
                         len(o["text"]) for o in existing if o["page"] != page
                     ) + len(text)
                     if stored_bytes > MAX_DELIVERY_BYTES:
-                        raise V5Error("整份 diff 不能超过 2 MB")
+                        raise PlatformError("整份 diff 不能超过 2 MB")
                     self._conn.execute(
                         "INSERT OR REPLACE INTO delivery_pages"
                         " (task_id, page, total_pages, text) VALUES (?,?,?,?)",
@@ -5440,28 +5440,28 @@ class Store:
 
     def get_delivery_page(self, task_id, page, agent_id):
         if not isinstance(page, int) or isinstance(page, bool) or page < 1:
-            raise V5Error("page 无效")
+            raise PlatformError("page 无效")
         row = self._row(task_id)
         if row is None:
-            raise V5Error("任务不存在", 404, "task_not_found")
+            raise PlatformError("任务不存在", 404, "task_not_found")
         if row["kind"] == "review" and not row["parent_id"]:
-            raise V5Error("独立审查任务没有递代码", 409, "no_delivery_diff")
+            raise PlatformError("独立审查任务没有递代码", 409, "no_delivery_diff")
         work_id = row["parent_id"] if row["kind"] == "review" else task_id
         work = self._row(work_id)
         if work is None or work["kind"] != "work":
-            raise V5Error("任务不存在", 404, "task_not_found")
+            raise PlatformError("任务不存在", 404, "task_not_found")
         review = self.review_of(work_id)
         allowed = review is not None and (review["assignee_id"] == agent_id
                                           or review.get("claimed_by_id") == agent_id)
         if not allowed:
-            raise V5Error("任务不存在", 404, "task_not_found")
+            raise PlatformError("任务不存在", 404, "task_not_found")
         found = self._conn.execute(
             "SELECT text, total_pages FROM delivery_pages WHERE task_id=? AND page=?",
             (work_id, page)).fetchone()
         count = self._conn.execute(
             "SELECT COUNT(*) FROM delivery_pages WHERE task_id=?", (work_id,)).fetchone()[0]
         if found is None:
-            raise V5Error("这一页 diff 还没到", 404, "delivery_page_missing")
+            raise PlatformError("这一页 diff 还没到", 404, "delivery_page_missing")
         return {"ok": True, "work_id": work_id, "page": page,
                 "total_pages": found["total_pages"], "pages_received": count,
                 "truncated": bool(work.get("delivery_truncated")),
@@ -5471,20 +5471,20 @@ class Store:
     def get_task_diff(self, task_id, agent, base=None, repo=None, filename=None):
         """Return a bounded, permission-checked whole-task diff snapshot."""
         if not isinstance(task_id, str) or not task_id.strip():
-            raise V5Error("task_id 不能为空")
+            raise PlatformError("task_id 不能为空")
         row = self._row(task_id)
         if row is None:
-            raise V5Error("任务不存在", 404, "task_not_found")
+            raise PlatformError("任务不存在", 404, "task_not_found")
         work = self._row(row["parent_id"]) if row["kind"] == "review" and row.get("parent_id") else row
         if work is None:
-            raise V5Error("任务不存在", 404, "task_not_found")
+            raise PlatformError("任务不存在", 404, "task_not_found")
         agent_id = agent["id"]
         scopes = agent.get("scopes") or ()
         review = row if row["kind"] == "review" else self.review_of(work["task_id"])
         reviewer = bool(review and (review.get("assignee_id") == agent_id or review.get("claimed_by_id") == agent_id))
         visible = "owner" in scopes or self.coordinator_task_visible(agent_id, work) or reviewer or work.get("reviewer_id") == agent_id
         if not visible:
-            raise V5Error("任务不存在", 404, "task_not_found")
+            raise PlatformError("任务不存在", 404, "task_not_found")
         base_ref = base.strip() if isinstance(base, str) and base.strip() else "main"
         head_ref = (work.get("commit_sha") or work.get("branch") or "").strip()
         repo_name = _infer_task_github_repo(work, explicit_repo=repo)
@@ -5536,16 +5536,16 @@ class Store:
     def decide_task(self, task_id, action, reason, expected_version=None,
                     expected_commit_sha=None):
         if action not in ("done", "cancel", "close"):
-            raise V5Error("action 只能是 done（确认完成）、cancel（取消）"
+            raise PlatformError("action 只能是 done（确认完成）、cancel（取消）"
                           "或 close（approved 后关闭收口）")
         reason = _text(reason, "reason", MAX_PROGRESS_CHARS)
         with self._lock:
             row = self._row(task_id)
             if row is None:
-                raise V5Error("任务不存在", 404, "task_not_found")
+                raise PlatformError("任务不存在", 404, "task_not_found")
             if action == "close":
                 if row["state"] != APPROVED:
-                    raise V5Error(
+                    raise PlatformError(
                         f"任务当前状态是{STATE_LABELS.get(row['state'], row['state'])}，"
                         "只有已通过审查（approved）的任务能关闭收口",
                         409, "task_state_" + row["state"])
@@ -5561,7 +5561,7 @@ class Store:
                         "task": owner_view(self._row(task_id), self),
                         "state": DONE}
             if row["state"] != NEEDS_DECISION:
-                raise V5Error(f"任务当前状态是{STATE_LABELS.get(row['state'], row['state'])}，不需要决定",
+                raise PlatformError(f"任务当前状态是{STATE_LABELS.get(row['state'], row['state'])}，不需要决定",
                               409, "task_state_" + row["state"])
             self._update(task_id, state=DONE if action == "done" else CANCELLED,
                          decision_reason=None, lease_until=None,
@@ -5587,13 +5587,13 @@ class Store:
         if row is None or (not unrestricted
                            and not self.coordinator_task_visible(
                                agent_id, row)):
-            raise V5Error("任务不存在", 404, "task_not_found")
+            raise PlatformError("任务不存在", 404, "task_not_found")
         if expected_version is not None:
             if not isinstance(expected_version, int) \
                     or isinstance(expected_version, bool):
-                raise V5Error("expected_version 必须是整数")
+                raise PlatformError("expected_version 必须是整数")
             if expected_version != row["version"]:
-                raise V5Error(
+                raise PlatformError(
                     f"版本已变（当前 v{row['version']}，你给的是 "
                     f"v{expected_version}）：请重新读取任务后再试",
                     409, "stale_version")
@@ -5603,7 +5603,7 @@ class Store:
                                 expected_version=None, unrestricted=False,
                                 expected_commit_sha=None):
         if action not in ("done", "cancel", "close"):
-            raise V5Error("action 只能是 done（确认完成）、cancel（取消）"
+            raise PlatformError("action 只能是 done（确认完成）、cancel（取消）"
                           "或 close（approved 后关闭收口）")
         reason = _text(reason, "reason", MAX_PROGRESS_CHARS)
         with self._lock:
@@ -5611,7 +5611,7 @@ class Store:
                                           expected_version, unrestricted)
             if action == "close":
                 if row["state"] != APPROVED:
-                    raise V5Error(
+                    raise PlatformError(
                         f"任务当前状态是{STATE_LABELS.get(row['state'], row['state'])}，"
                         "只有已通过审查（approved）的任务能关闭收口",
                         409, "task_state_" + row["state"])
@@ -5630,7 +5630,7 @@ class Store:
                         "task": owner_view(self._row(task_id), self),
                         "state": DONE}
             if row["state"] != NEEDS_DECISION:
-                raise V5Error(
+                raise PlatformError(
                     f"任务当前状态是{STATE_LABELS.get(row['state'], row['state'])}，不需要决定",
                     409, "task_state_" + row["state"])
             self._update(task_id,
@@ -5655,7 +5655,7 @@ class Store:
                                           expected_version, unrestricted)
             if row["state"] not in (QUEUED, DISPATCHED, CLAIMED,
                                     NEEDS_DECISION):
-                raise V5Error(
+                raise PlatformError(
                     f"任务当前状态是{STATE_LABELS.get(row['state'], row['state'])}，不能取消",
                     409, "task_state_" + row["state"])
             self._update(task_id, state=CANCELLED, decision_reason=None,
@@ -5681,17 +5681,17 @@ class Store:
             row = self._coordinator_guard(agent_id, task_id,
                                           expected_version, unrestricted)
             if row["state"] not in (QUEUED, DISPATCHED, NEEDS_DECISION):
-                raise V5Error(
+                raise PlatformError(
                     f"任务当前状态是{STATE_LABELS.get(row['state'], row['state'])}，不能转交",
                     409, "task_state_" + row["state"])
             target = self.get_agent(new_agent_id) \
                 if isinstance(new_agent_id, str) else None
             if target is None:
-                raise V5Error(f"agent {new_agent_id} 不存在")
+                raise PlatformError(f"agent {new_agent_id} 不存在")
             channel_id = row.get("channel_id")
             if channel_id and \
                     self.get_member_role(channel_id, new_agent_id) is None:
-                raise V5Error("新执行者不是该频道的成员",
+                raise PlatformError("新执行者不是该频道的成员",
                               409, "assignee_not_member")
             old_name = row["assignee_name"]
             self._update(task_id, assignee_id=new_agent_id,
@@ -5717,24 +5717,24 @@ class Store:
             now = _now()
             if row["state"] == CLAIMED:
                 if row.get("lease_until") and row["lease_until"] > now:
-                    raise V5Error(
+                    raise PlatformError(
                         "任务租约未过期，不能重排（执行者可能仍在工作）",
                         409, "lease_active")
             elif row["state"] == DISPATCHED:
                 if now - (row.get("updated_at") or now) < 3600:
-                    raise V5Error("任务下发未满 1 小时，不能重排",
+                    raise PlatformError("任务下发未满 1 小时，不能重排",
                                   409, "dispatch_too_fresh")
             elif row["state"] == NEEDS_DECISION:
                 if row.get("decision_reason") != "released":
-                    raise V5Error(
+                    raise PlatformError(
                         "任务当前处于待裁定状态，仅 decision_reason=released 可重排",
                         409, "decision_reason_not_requeueable")
                 if expected_version is None:
-                    raise V5Error(
+                    raise PlatformError(
                         "重排已放弃待裁定任务必须带 expected_version（版本围栏不可省略）",
                         409, "expected_version_required")
             else:
-                raise V5Error(
+                raise PlatformError(
                     f"任务当前状态是{STATE_LABELS.get(row['state'], row['state'])}，不能重排",
                     409, "task_state_" + row["state"])
             self._update(task_id, state=QUEUED, decision_reason=None,
@@ -5786,9 +5786,9 @@ class Store:
         try:
             row = self._row(task_id)
             if row is None:
-                raise V5Error("任务不存在", 404, "task_not_found")
+                raise PlatformError("任务不存在", 404, "task_not_found")
             if row["state"] in (DONE, CANCELLED):
-                raise V5Error("任务已终态，不能请求返工", 409, "task_terminal")
+                raise PlatformError("任务已终态，不能请求返工", 409, "task_terminal")
             if row["state"] in (QUEUED, DISPATCHED):
                 # DISPATCHED is parked in the App dispatch lane but no
                 # work has started and nothing was delivered - the same
@@ -5797,11 +5797,11 @@ class Store:
                 # rework request and had its version bumped.) The check
                 # sits before the version check and before any event or
                 # update, so a rejection has zero side effects.
-                raise V5Error("任务尚未开始执行，没有可返工的交付",
+                raise PlatformError("任务尚未开始执行，没有可返工的交付",
                               409, "task_not_started")
             if expected_version is not None and \
                     expected_version != row["version"]:
-                raise V5Error("任务版本已变化，请重新读取后再请求返工",
+                raise PlatformError("任务版本已变化，请重新读取后再请求返工",
                               409, "stale_version")
             self._event(task_id, requester_id, "rework_requested",
                         f"请求返工：{reason}")
@@ -6104,7 +6104,7 @@ class Store:
         if join_policy is None:
             join_policy = "restricted"
         if join_policy not in ("open", "restricted"):
-            raise V5Error("join_policy 只能是 open 或 restricted", 400,
+            raise PlatformError("join_policy 只能是 open 或 restricted", 400,
                           "invalid_join_policy")
         channel_id = _new_id()
         with self._lock:
@@ -6165,10 +6165,10 @@ class Store:
         双端 App 的 agent_channel_open_dm 调用对应的就是这个工具。"""
         target_id = _text(target_id, "agent_id", 120)
         if target_id == agent_id:
-            raise V5Error("不能与自己私聊")
+            raise PlatformError("不能与自己私聊")
         target = self.get_agent(target_id)
         if target is None:
-            raise V5Error(f"agent {target_id} 不存在")
+            raise PlatformError(f"agent {target_id} 不存在")
         dm_key = self.dm_key_for(agent_id, target_id)
         with self._lock:
             row = self._conn.execute(
@@ -6217,7 +6217,7 @@ class Store:
         """频道改名。频道补全一期。"""
         name = _text(name, "name", 100)
         if self._channel_dict(channel_id) is None:
-            raise V5Error("频道不存在", 404, "channel_not_found")
+            raise PlatformError("频道不存在", 404, "channel_not_found")
         with self._lock:
             self._conn.execute(
                 "UPDATE channels SET name=? WHERE id=?", (name, channel_id))
@@ -6228,9 +6228,9 @@ class Store:
         """新成员历史可见开关（No.12-4）。仅 owner / coordinator 可改。"""
         with self._lock:
             if self._channel_dict(channel_id) is None:
-                raise V5Error("频道不存在", 404, "channel_not_found")
+                raise PlatformError("频道不存在", 404, "channel_not_found")
             if not self.is_privileged_caller(channel_id, caller_id):
-                raise V5Error("只有频道 owner 或协调员才能修改历史可见设置", 403, "forbidden")
+                raise PlatformError("只有频道 owner 或协调员才能修改历史可见设置", 403, "forbidden")
             self._conn.execute(
                 "UPDATE channels SET history_visible=? WHERE id=?",
                 (1 if visible else 0, channel_id))
@@ -6240,7 +6240,7 @@ class Store:
     def set_channel_archived(self, channel_id, archived):
         """归档 / 取消归档。只改标记，不删消息。频道补全一期。"""
         if self._channel_dict(channel_id) is None:
-            raise V5Error("频道不存在", 404, "channel_not_found")
+            raise PlatformError("频道不存在", 404, "channel_not_found")
         with self._lock:
             self._conn.execute(
                 "UPDATE channels SET archived=? WHERE id=?",
@@ -6251,7 +6251,7 @@ class Store:
     def delete_channel(self, channel_id):
         """删除频道，连同频道内的消息、成员与已读标记一起删除。频道补全一期。"""
         if self._channel_dict(channel_id) is None:
-            raise V5Error("频道不存在", 404, "channel_not_found")
+            raise PlatformError("频道不存在", 404, "channel_not_found")
         with self._lock:
             self._conn.execute(
                 "DELETE FROM message_reactions WHERE message_id IN"
@@ -6270,10 +6270,10 @@ class Store:
     def add_channel_member(self, channel_id, agent_id):
         """邀请一位已存在的 Agent 加入频道。频道补全一期。"""
         if self._channel_dict(channel_id) is None:
-            raise V5Error("频道不存在", 404, "channel_not_found")
+            raise PlatformError("频道不存在", 404, "channel_not_found")
         target = self.get_agent(agent_id)
         if target is None:
-            raise V5Error(f"agent {agent_id} 不存在")
+            raise PlatformError(f"agent {agent_id} 不存在")
         with self._lock:
             self._conn.execute(
                 "INSERT INTO channel_members (channel_id, agent_id, agent_name, joined_at)"
@@ -6285,7 +6285,7 @@ class Store:
     def remove_channel_member(self, channel_id, agent_id):
         """把一位 Agent 移出频道；不在成员里时同样成功（幂等）。频道补全一期。"""
         if self._channel_dict(channel_id) is None:
-            raise V5Error("频道不存在", 404, "channel_not_found")
+            raise PlatformError("频道不存在", 404, "channel_not_found")
         with self._lock:
             self._conn.execute(
                 "DELETE FROM channel_members WHERE channel_id=? AND agent_id=?",
@@ -6299,7 +6299,7 @@ class Store:
         if isinstance(role, str):
             role = CHANNEL_ROLE_ALIASES.get(role.strip(), role.strip())
         if role not in CHANNEL_ROLES:
-            raise V5Error("role 只能是 owner / coordinator(协调者) / member(成员)")
+            raise PlatformError("role 只能是 owner / coordinator(协调者) / member(成员)")
         return role
 
     def get_member_role(self, channel_id, agent_id):
@@ -6329,29 +6329,29 @@ class Store:
         role = self.normalize_channel_role(role)
         with self._lock:
             if self._channel_dict(channel_id) is None:
-                raise V5Error("频道不存在", 404, "channel_not_found")
+                raise PlatformError("频道不存在", 404, "channel_not_found")
             if (not self.is_machine_owner(caller_id)
                     and self.get_member_role(channel_id, caller_id) != "owner"):
-                raise V5Error("只有频道 owner 才能设置成员角色", 403, "forbidden")
+                raise PlatformError("只有频道 owner 才能设置成员角色", 403, "forbidden")
             current = self.get_member_role(channel_id, member_id)
             if current is None:
-                raise V5Error("目标不是该频道成员", 404, "member_not_found")
+                raise PlatformError("目标不是该频道成员", 404, "member_not_found")
             if (current == "owner" and member_id != caller_id
                     and not self.is_machine_owner(caller_id)):
-                raise V5Error("owner 的角色不能被他人更改", 403, "forbidden")
+                raise PlatformError("owner 的角色不能被他人更改", 403, "forbidden")
             if current == "owner" and role != "owner":
                 owners = self._conn.execute(
                     "SELECT COUNT(*) AS n FROM channel_members"
                     " WHERE channel_id=? AND role='owner'", (channel_id,)).fetchone()["n"]
                 if owners <= 1:
-                    raise V5Error("频道至少要保留一个 owner，最后一个 owner 不能降级",
+                    raise PlatformError("频道至少要保留一个 owner，最后一个 owner 不能降级",
                                   409, "last_owner")
             try:
                 cur = self._conn.execute(
                     "UPDATE channel_members SET role=? WHERE channel_id=? AND agent_id=?",
                     (role, channel_id, member_id))
                 if cur.rowcount != 1:
-                    raise V5Error("角色写入失败", 500, "write_failed")
+                    raise PlatformError("角色写入失败", 500, "write_failed")
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
@@ -6362,9 +6362,9 @@ class Store:
     # -- 频道补全包：频道级 Webhook ---------------------------------------------
     def _require_privileged(self, channel_id, agent_id):
         if self._channel_dict(channel_id) is None:
-            raise V5Error("频道不存在", 404, "channel_not_found")
+            raise PlatformError("频道不存在", 404, "channel_not_found")
         if not self.is_privileged_caller(channel_id, agent_id):
-            raise V5Error("只有频道 owner / 协调者才能管理 Webhook", 403, "forbidden")
+            raise PlatformError("只有频道 owner / 协调者才能管理 Webhook", 403, "forbidden")
 
     def create_webhook(self, caller_id, channel_id, name):
         name = _text(name, "name", 100)
@@ -6396,14 +6396,14 @@ class Store:
 
     def delete_webhook(self, caller_id, channel_id, webhook_id):
         if not isinstance(webhook_id, str) or not webhook_id:
-            raise V5Error("webhook_id 不能为空")
+            raise PlatformError("webhook_id 不能为空")
         with self._lock:
             self._require_privileged(channel_id, caller_id)
             row = self._conn.execute(
                 "SELECT webhook_id FROM channel_webhooks WHERE webhook_id=? AND channel_id=?",
                 (webhook_id, channel_id)).fetchone()
             if row is None:
-                raise V5Error("Webhook 不存在", 404, "webhook_not_found")
+                raise PlatformError("Webhook 不存在", 404, "webhook_not_found")
             self._conn.execute("DELETE FROM webhook_effects WHERE webhook_id=?", (webhook_id,))
             self._conn.execute("DELETE FROM channel_webhooks WHERE webhook_id=?", (webhook_id,))
             self._conn.commit()
@@ -6423,7 +6423,7 @@ class Store:
         返回 (message_dict, duplicate)。"""
         text = _text(text, "text", 4000)
         if not isinstance(effect_key, str) or not _EFFECT_KEY_RE.match(effect_key):
-            raise V5Error("effect_key 必填，且为 1-120 位字母数字/._:-", 400, "bad_effect_key")
+            raise PlatformError("effect_key 必填，且为 1-120 位字母数字/._:-", 400, "bad_effect_key")
         display = sender_name if isinstance(sender_name, str) and sender_name.strip() else webhook["name"]
         display = "[Webhook] " + display.strip()[:100]
         wid = webhook["webhook_id"]
@@ -6431,9 +6431,9 @@ class Store:
             ch = self._conn.execute(
                 "SELECT archived FROM channels WHERE id=?", (webhook["channel_id"],)).fetchone()
             if ch is None:
-                raise V5Error("频道不存在", 404, "channel_not_found")
+                raise PlatformError("频道不存在", 404, "channel_not_found")
             if ch["archived"]:
-                raise V5Error("频道已归档，拒绝入帖", 409, "channel_archived")
+                raise PlatformError("频道已归档，拒绝入帖", 409, "channel_archived")
             dup = self._conn.execute(
                 "SELECT message_id FROM webhook_effects WHERE webhook_id=? AND effect_key=?",
                 (wid, effect_key)).fetchone()
@@ -6460,7 +6460,7 @@ class Store:
             "SELECT id, name, kind, join_policy FROM channels WHERE id=?",
             (channel_id,)).fetchone()
         if ch is None:
-            raise V5Error("频道不存在", 404, "channel_not_found")
+            raise PlatformError("频道不存在", 404, "channel_not_found")
         if ch["kind"] != "dm" and ch["join_policy"] != "open":
             already = self.get_member_role(channel_id, agent_id)
             caller = self.get_agent(agent_id)
@@ -6468,12 +6468,12 @@ class Store:
                 ((caller["scopes"] or "").split(",")
                  if caller["scopes"] else [])
             if already is None and not owner_scope:
-                raise V5Error("该频道为受限频道，只能由成员邀请加入",
+                raise PlatformError("该频道为受限频道，只能由成员邀请加入",
                               403, "channel_restricted")
         if ch["kind"] == "dm":
             # 私聊是恰好两名成员的封闭频道（open_dm 靠成员数=2 匹配），
             # 不许第三人自行加入；私聊成员由 open_dm 直接写入。
-            raise V5Error("私聊频道不能自行加入", 403, "dm_not_joinable")
+            raise PlatformError("私聊频道不能自行加入", 403, "dm_not_joinable")
         with self._lock:
             self._conn.execute(
                 "INSERT INTO channel_members (channel_id, agent_id, agent_name, joined_at)"
@@ -6731,20 +6731,20 @@ class Store:
         instance_id = _text(instance_id, "instance_id", 120)
         agent = self.get_agent(seat_id)
         if agent is None or not agent.get("enabled"):
-            raise V5Error("席位不存在", 404, "agent_not_found")
+            raise PlatformError("席位不存在", 404, "agent_not_found")
         now = _now()
         with self._lock:
             registered = self._conn.execute(
                 "SELECT * FROM seat_instances WHERE agent_id=? AND instance_id=?",
                 (seat_id, instance_id)).fetchone()
             if registered is None:
-                raise V5Error("实例未登记", 404, "instance_not_registered")
+                raise PlatformError("实例未登记", 404, "instance_not_registered")
             # An offline/stale instance must never take duty: it
             # would block the online instance while answering
             # nothing (Android-offline-steals-duty root cause).
             if (registered["state"] == "offline"
                     or now - registered["last_seen"] > PRESENCE_ONLINE_SECONDS):
-                raise V5Error("实例离线，不能设为当值", 409,
+                raise PlatformError("实例离线，不能设为当值", 409,
                               "instance_offline")
             self._conn.execute(
                 "INSERT INTO seat_active_instance"
@@ -6824,13 +6824,13 @@ class Store:
         try:
             site = web_seat_sites.normalize_site(payload)
         except web_seat_sites.WebSeatSiteError as exc:
-            raise V5Error(str(exc), 400, "invalid_web_seat_site") from exc
+            raise PlatformError(str(exc), 400, "invalid_web_seat_site") from exc
         if channel_ids is None:
             channel_ids = []
         if (not isinstance(channel_ids, list) or len(channel_ids) > 20
                 or any(not isinstance(c, str) or not c.strip()
                        for c in channel_ids)):
-            raise V5Error("channel_ids 无效", 400, "invalid_argument")
+            raise PlatformError("channel_ids 无效", 400, "invalid_argument")
         now = _now()
         created_agent = False
         created_site = False
@@ -6839,29 +6839,29 @@ class Store:
                 "SELECT * FROM web_seat_sites WHERE site_key=?",
                 (site["site_key"],)).fetchone()
             if by_key is not None and by_key["seat_id"] != site["seat_id"]:
-                raise V5Error("该站点账号已绑定另一个席位", 409,
+                raise PlatformError("该站点账号已绑定另一个席位", 409,
                               "web_seat_site_conflict")
             existing_site = self._conn.execute(
                 "SELECT * FROM web_seat_sites WHERE seat_id=?",
                 (site["seat_id"],)).fetchone()
             if existing_site is not None and \
                     existing_site["site_key"] != site["site_key"]:
-                raise V5Error("稳定席位 ID 已绑定其他站点账号", 409,
+                raise PlatformError("稳定席位 ID 已绑定其他站点账号", 409,
                               "web_seat_site_conflict")
             agent = self._conn.execute(
                 "SELECT * FROM agents WHERE id=?", (site["seat_id"],)).fetchone()
             if agent is not None and existing_site is None and not adopt_existing:
-                raise V5Error(
+                raise PlatformError(
                     "席位已存在；确认这是同一账号后用 adopt_existing 收养",
                     409, "web_seat_adopt_required")
             if agent is not None:
                 scopes = set((agent["scopes"] or "").split(",")) - {""}
                 if scopes - {"agent"}:
-                    raise V5Error(
+                    raise PlatformError(
                         "不能把带 owner/coordinator 权限的席位收敛为网页席位",
                         409, "web_seat_privileged_seat")
                 if agent["deleted_at"] is not None:
-                    raise V5Error("席位已删除", 409, "web_seat_deleted")
+                    raise PlatformError("席位已删除", 409, "web_seat_deleted")
             try:
                 if agent is None:
                     self._conn.execute(
@@ -6915,7 +6915,7 @@ class Store:
             try:
                 self.add_channel_member(channel_id.strip(), site["seat_id"])
                 joined.append(channel_id.strip())
-            except V5Error as exc:
+            except PlatformError as exc:
                 errors.append({"channel_id": channel_id.strip(),
                                "error": exc.message})
         result = self.web_seat_site(site["seat_id"])
@@ -6939,9 +6939,9 @@ class Store:
         target_id = _text(target_id, "target_id", 120)
         reason = _text(reason, "reason", 500, required=False) or ""
         if old_id == target_id:
-            raise V5Error("新旧席位 ID 必须不同", 400, "invalid_argument")
+            raise PlatformError("新旧席位 ID 必须不同", 400, "invalid_argument")
         if self.resolve_seat_id(old_id) != old_id:
-            raise V5Error("旧身份已经是别名", 409, "web_seat_alias_exists")
+            raise PlatformError("旧身份已经是别名", 409, "web_seat_alias_exists")
         target_id = self.resolve_seat_id(target_id)
         now = _now()
         with self._lock:
@@ -6951,15 +6951,15 @@ class Store:
                 "SELECT * FROM agents WHERE id=? AND deleted_at IS NULL",
                 (target_id,)).fetchone()
             if old is None or target is None:
-                raise V5Error("席位不存在", 404, "agent_not_found")
+                raise PlatformError("席位不存在", 404, "agent_not_found")
             for row in (old, target):
                 scopes = set((row["scopes"] or "").split(",")) - {""}
                 if scopes - {"agent"}:
-                    raise V5Error(
+                    raise PlatformError(
                         "带 owner/coordinator 权限的身份不能合并为网页席位",
                         409, "web_seat_privileged_seat")
             if self.web_seat_site(target_id) is None:
-                raise V5Error("目标席位尚无统一站点定义", 409,
+                raise PlatformError("目标席位尚无统一站点定义", 409,
                               "web_seat_site_required")
             active = self._conn.execute(
                 "SELECT task_id,state FROM tasks WHERE state NOT IN"
@@ -6968,7 +6968,7 @@ class Store:
                 " ORDER BY created_at LIMIT 1",
                 (old_id, old_id, old_id)).fetchone()
             if active is not None:
-                raise V5Error(
+                raise PlatformError(
                     f"旧身份仍有进行中任务 {active['task_id']}，先收尾再合并",
                     409, "seat_has_active_tasks")
             try:
@@ -7544,7 +7544,7 @@ class Store:
                     self._conn.rollback()
                 except Exception:
                     pass
-                raise V5Error(exc.message, exc.http_status, exc.code)
+                raise PlatformError(exc.message, exc.http_status, exc.code)
             except Exception:
                 try:
                     self._conn.rollback()
@@ -7572,7 +7572,7 @@ class Store:
                 return result
             except session_live.SessionLiveError as exc:
                 self._conn.rollback()
-                raise V5Error(exc.message, exc.http_status, exc.code)
+                raise PlatformError(exc.message, exc.http_status, exc.code)
             except Exception:
                 self._conn.rollback()
                 raise
@@ -7604,7 +7604,7 @@ class Store:
                     "SELECT enabled FROM agents WHERE id=?",
                     (target.strip(),)).fetchone()
                 if row is None or not row["enabled"]:
-                    raise V5Error("席位不存在或已停用", 404, "agent_not_found")
+                    raise PlatformError("席位不存在或已停用", 404, "agent_not_found")
             return session_live.create_input(
                 conn, caller_id, args, now, _new_id())
 
@@ -7623,7 +7623,7 @@ class Store:
                 "SELECT enabled FROM agents WHERE id=?",
                 (target_id,)).fetchone()
             if row is None or not row["enabled"]:
-                raise V5Error("席位不存在或已停用", 404, "agent_not_found")
+                raise PlatformError("席位不存在或已停用", 404, "agent_not_found")
             rows = self._conn.execute(
                 "SELECT e.task_id, e.kind, e.text, e.at, t.title,"
                 " t.project_id, t.channel_id, t.parent_id"
@@ -7648,7 +7648,7 @@ class Store:
                 return session_live.snapshot(
                     self._conn, target_id, after_seq, limit, now, activity)
             except session_live.SessionLiveError as exc:
-                raise V5Error(exc.message, exc.http_status, exc.code)
+                raise PlatformError(exc.message, exc.http_status, exc.code)
 
     def quota_entry(self, agent_id, last_report, presence):
         found = presence.get(agent_id) or {}
@@ -7721,12 +7721,12 @@ class Store:
         ch = self._conn.execute(
             "SELECT id FROM channels WHERE id=?", (channel_id,)).fetchone()
         if ch is None:
-            raise V5Error("频道不存在", 404, "channel_not_found")
+            raise PlatformError("频道不存在", 404, "channel_not_found")
         msg = self._conn.execute(
             "SELECT created_at FROM messages WHERE id=? AND channel_id=?",
             (message_id, channel_id)).fetchone()
         if msg is None:
-            raise V5Error("消息不存在", 404, "message_not_found")
+            raise PlatformError("消息不存在", 404, "message_not_found")
         now = _now()
         with self._lock:
             row = self._claim_row(channel_id, message_id, agent_id)
@@ -7849,12 +7849,12 @@ class Store:
         with self._lock:
             row = self._claim_row(channel_id, message_id, agent_id)
             if row is None or row["state"] not in ("claimed", "submitted"):
-                raise V5Error("认领不存在或已结束", 409, "claim_gone")
+                raise PlatformError("认领不存在或已结束", 409, "claim_gone")
             if row["claim_version"] != claim_version:
-                raise V5Error("认领版本已失效", 409, "claim_stale")
+                raise PlatformError("认领版本已失效", 409, "claim_stale")
             if (row["state"] == "claimed" and row["expires_at"]
                     and row["expires_at"] < now):
-                raise V5Error("认领已过期，请重新认领", 409, "claim_stale")
+                raise PlatformError("认领已过期，请重新认领", 409, "claim_stale")
             if submitted and row["state"] == "claimed":
                 self._conn.execute(
                     "UPDATE message_claims SET state='submitted'"
@@ -7874,7 +7874,7 @@ class Store:
     def release_claim(self, agent_id, agent_name, channel_id, message_id,
                       claim_version, outcome):
         if outcome not in ("not_submitted", "submitted_unknown", "failed_final"):
-            raise V5Error("outcome 无效")
+            raise PlatformError("outcome 无效")
         now = _now()
         with self._lock:
             row = self._claim_row(channel_id, message_id, agent_id)
@@ -7883,7 +7883,7 @@ class Store:
             if row["state"] == "completed":
                 return {"state": "completed"}
             if row["claim_version"] != claim_version:
-                raise V5Error("认领版本已失效", 409, "claim_stale")
+                raise PlatformError("认领版本已失效", 409, "claim_stale")
             if outcome == "not_submitted":
                 self._conn.execute(
                     "UPDATE message_claims SET state='open', expires_at=NULL,"
@@ -7921,25 +7921,25 @@ class Store:
         text = _text(text, "text", 4000)
         if attachment_ref is not None:
             if not isinstance(attachment_ref, str):
-                raise V5Error("attachment_ref 格式无效")
+                raise PlatformError("attachment_ref 格式无效")
             attachment_ref = attachment_ref.strip()[:500] or None
         if reply_to is not None and (not isinstance(reply_to, str) or len(reply_to) > 120):
-            raise V5Error("reply_to 格式无效")
+            raise PlatformError("reply_to 格式无效")
         if forward_of is not None:
             if not isinstance(forward_of, str):
-                raise V5Error("forward_of 格式无效")
+                raise PlatformError("forward_of 格式无效")
             forward_of = forward_of.strip() or None
         # thread_key: opaque conversation-thread routing key (App
         # single-chat conversation -> provider thread). Stored and
         # echoed verbatim; never displayed, never a wake basis.
         if thread_key is not None:
             if not isinstance(thread_key, str) or len(thread_key) > 200:
-                raise V5Error("thread_key 格式无效")
+                raise PlatformError("thread_key 格式无效")
             thread_key = thread_key.strip() or None
         ch = self._conn.execute(
             "SELECT id FROM channels WHERE id=?", (channel_id,)).fetchone()
         if ch is None:
-            raise V5Error("频道不存在", 404, "channel_not_found")
+            raise PlatformError("频道不存在", 404, "channel_not_found")
         mentions_json = None
         if mentions is not None:
             # C1 three-state semantics: None = legacy text track; [] =
@@ -7947,16 +7947,16 @@ class Store:
             # Every id must be a current channel member; any invalid id
             # rejects the whole post (no silent dropping).
             if not isinstance(mentions, list) or len(mentions) > 32:
-                raise V5Error("mentions 必须是 Agent id 数组（最多 32 个）")
+                raise PlatformError("mentions 必须是 Agent id 数组（最多 32 个）")
             cleaned = []
             for mid in mentions:
                 if not isinstance(mid, str) or not mid or len(mid) > 120:
-                    raise V5Error("mentions 含无效的 Agent id")
+                    raise PlatformError("mentions 含无效的 Agent id")
                 if mid not in cleaned:
                     cleaned.append(mid)
             for mid in cleaned:
                 if self.get_member_role(channel_id, mid) is None:
-                    raise V5Error(f"mentions 含非本频道成员：{mid}",
+                    raise PlatformError(f"mentions 含非本频道成员：{mid}",
                                   400, "mention_not_member")
             mentions_json = json.dumps(cleaned)
         # P0-2 (G2): idempotency key, claimed inside the post
@@ -7992,7 +7992,7 @@ class Store:
                         (agent_id, channel_id, idempotency_key)).fetchone()
                     if row is not None:
                         if row["content_hash"] != content_hash:
-                            raise V5Error(
+                            raise PlatformError(
                                 "idempotency_key 已用于不同内容的请求",
                                 409, "idempotency_conflict")
                         # P0-2 (G1) r4: replay returns early; release
@@ -8009,17 +8009,17 @@ class Store:
                                                 agent_id)
                     if claim_row is not None:
                         if claim_row["state"] == "completed":
-                            raise V5Error("这条消息已被本席位回复", 409,
+                            raise PlatformError("这条消息已被本席位回复", 409,
                                           "claim_completed")
                         if (claim_version != claim_row["claim_version"]
                                 or claim_row["state"] not in ("claimed",
                                                               "submitted",
                                                               "unknown")):
-                            raise V5Error("认领已失效", 409, "claim_stale")
+                            raise PlatformError("认领已失效", 409, "claim_stale")
                         if (claim_row["state"] == "claimed"
                                 and claim_row["expires_at"]
                                 and claim_row["expires_at"] < _now()):
-                            raise V5Error("认领已过期，结果未被接受，请重新认领后提交",
+                            raise PlatformError("认领已过期，结果未被接受，请重新认领后提交",
                                           409, "claim_stale")
                 # @所有人：仅 owner/coordinator 成员的消息成为广播；其余按普通文本。
                 # 标记与成员快照在同一事务里记下。提交成功后才按这份快照展开唤醒。
@@ -8225,12 +8225,12 @@ class Store:
         ch = self._conn.execute(
             "SELECT id, history_visible FROM channels WHERE id=?", (channel_id,)).fetchone()
         if ch is None:
-            raise V5Error("频道不存在", 404, "channel_not_found")
+            raise PlatformError("频道不存在", 404, "channel_not_found")
         if (self.get_member_role(channel_id, agent_id) is None
                 and not self.is_machine_owner(agent_id)):
             # 成员门禁（2026-11-23）：非成员不得读取频道消息。错误文案带
             # 「成员」二字，双端深链按 member/成员 关键词归类为无权限。
-            raise V5Error("你不是该频道成员，无法读取频道消息", 403, "not_a_channel_member")
+            raise PlatformError("你不是该频道成员，无法读取频道消息", 403, "not_a_channel_member")
         limit = max(1, min(int(limit) if limit else 20, 100))
         after_cursor = None
         if only_unread:
@@ -8267,7 +8267,7 @@ class Store:
         for value, op in ((from_ts, ">="), (to_ts, "<")):
             if value is not None:
                 if not isinstance(value, (int, float)) or isinstance(value, bool):
-                    raise V5Error("时间参数格式无效")
+                    raise PlatformError("时间参数格式无效")
                 query += f" AND created_at {op} ?"
                 params.append(float(value))
         if kind is not None:
@@ -8285,12 +8285,12 @@ class Store:
                 query += " AND attachment_ref IS NOT NULL AND NOT " + image_cond
                 params.extend(image_params)
             else:
-                raise V5Error("kind 只能是 image / file / link")
+                raise PlatformError("kind 只能是 image / file / link")
         if q is not None:
             needle = str(q).strip()
             if needle:
                 if len(needle) > 200:
-                    raise V5Error("q 不能超过 200 个字符")
+                    raise PlatformError("q 不能超过 200 个字符")
                 escaped = needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
                 query += " AND text LIKE ? ESCAPE '\\'"
                 params.append("%" + escaped + "%")
@@ -8322,12 +8322,12 @@ class Store:
     def _message_cursor(self, channel_id, message_id):
         if not isinstance(message_id, str) or len(message_id) != 32 \
                 or any(c not in "0123456789abcdef" for c in message_id):
-            raise V5Error("消息 id 格式无效")
+            raise PlatformError("消息 id 格式无效")
         row = self._conn.execute(
             "SELECT created_at, id FROM messages WHERE channel_id=? AND id=?",
             (channel_id, message_id)).fetchone()
         if row is None:
-            raise V5Error("消息不存在", 404, "message_not_found")
+            raise PlatformError("消息不存在", 404, "message_not_found")
         return (row["created_at"], row["id"])
 
     def _channel_message_row(self, channel_id, message_id):
@@ -8335,7 +8335,7 @@ class Store:
             "SELECT id, agent_id, created_at FROM messages WHERE channel_id=? AND id=?",
             (channel_id, message_id)).fetchone()
         if row is None:
-            raise V5Error("消息不存在", 404, "message_not_found")
+            raise PlatformError("消息不存在", 404, "message_not_found")
         return row
 
     def recall_message(self, caller_id, channel_id, message_id):
@@ -8344,11 +8344,11 @@ class Store:
         message_id = _text(message_id, "message_id", 120)
         with self._lock:
             if not self.channel_exists(channel_id):
-                raise V5Error("频道不存在", 404, "channel_not_found")
+                raise PlatformError("频道不存在", 404, "channel_not_found")
             row = self._channel_message_row(channel_id, message_id)
             if (row["agent_id"] != caller_id
                     and not self.is_machine_owner(caller_id)):
-                raise V5Error("只能撤回自己发的消息", 403, "forbidden")
+                raise PlatformError("只能撤回自己发的消息", 403, "forbidden")
             self._conn.execute(
                 "UPDATE messages SET text='', recalled=1 WHERE channel_id=? AND id=?",
                 (channel_id, message_id))
@@ -8361,11 +8361,11 @@ class Store:
         message_id = _text(message_id, "message_id", 120)
         with self._lock:
             if not self.channel_exists(channel_id):
-                raise V5Error("频道不存在", 404, "channel_not_found")
+                raise PlatformError("频道不存在", 404, "channel_not_found")
             row = self._channel_message_row(channel_id, message_id)
             if (row["agent_id"] != caller_id
                     and not self.is_privileged_caller(channel_id, caller_id)):
-                raise V5Error("只能删除自己发的消息，或由频道管理员删除", 403, "forbidden")
+                raise PlatformError("只能删除自己发的消息，或由频道管理员删除", 403, "forbidden")
             self._conn.execute(
                 "DELETE FROM message_reactions WHERE message_id=?", (message_id,))
             self._conn.execute(
@@ -8381,13 +8381,13 @@ class Store:
         channel_id = _text(channel_id, "channel_id", 120)
         message_id = _text(message_id, "message_id", 120)
         if not isinstance(pinned, bool):
-            raise V5Error("pinned 格式无效")
+            raise PlatformError("pinned 格式无效")
         with self._lock:
             if not self.channel_exists(channel_id):
-                raise V5Error("频道不存在", 404, "channel_not_found")
+                raise PlatformError("频道不存在", 404, "channel_not_found")
             if (self.get_member_role(channel_id, caller_id) is None
                     and not self.is_machine_owner(caller_id)):
-                raise V5Error("你不是该频道成员", 403, "not_a_channel_member")
+                raise PlatformError("你不是该频道成员", 403, "not_a_channel_member")
             self._channel_message_row(channel_id, message_id)
             self._conn.execute(
                 "UPDATE messages SET pinned=? WHERE channel_id=? AND id=?",
@@ -8400,22 +8400,22 @@ class Store:
         channel_id = _text(channel_id, "channel_id", 120)
         message_id = _text(message_id, "message_id", 120)
         if not isinstance(emoji, str) or not emoji.strip():
-            raise V5Error("emoji 格式无效")
+            raise PlatformError("emoji 格式无效")
         emoji = emoji.strip()
         try:
             emoji_length = len(emoji.encode("utf-16-le")) // 2
         except UnicodeEncodeError:
             emoji_length = 17
         if emoji_length > 16:
-            raise V5Error("emoji 格式无效")
+            raise PlatformError("emoji 格式无效")
         if not isinstance(on, bool):
-            raise V5Error("on 格式无效")
+            raise PlatformError("on 格式无效")
         with self._lock:
             if not self.channel_exists(channel_id):
-                raise V5Error("频道不存在", 404, "channel_not_found")
+                raise PlatformError("频道不存在", 404, "channel_not_found")
             if (self.get_member_role(channel_id, caller_id) is None
                     and not self.is_machine_owner(caller_id)):
-                raise V5Error("你不是该频道成员", 403, "not_a_channel_member")
+                raise PlatformError("你不是该频道成员", 403, "not_a_channel_member")
             self._channel_message_row(channel_id, message_id)
             if on:
                 self._conn.execute(
@@ -8434,10 +8434,10 @@ class Store:
         message_id = _text(message_id, "message_id", 120)
         with self._lock:
             if not self.channel_exists(channel_id):
-                raise V5Error("频道不存在", 404, "channel_not_found")
+                raise PlatformError("频道不存在", 404, "channel_not_found")
             if (self.get_member_role(channel_id, caller_id) is None
                     and not self.is_machine_owner(caller_id)):
-                raise V5Error("你不是该频道成员", 403, "not_a_channel_member")
+                raise PlatformError("你不是该频道成员", 403, "not_a_channel_member")
             self._channel_message_row(channel_id, message_id)
             rows = self._conn.execute(
                 "SELECT m.agent_id, m.agent_name, "
@@ -8484,7 +8484,7 @@ class Store:
 
     def _can_write_task_memory(self, agent_id, scopes, task):
         if "owner" not in scopes and not self.creator_grant_active(task):
-            raise V5Error("创建方 coordinator 授权已撤销，禁止写入任务记忆",
+            raise PlatformError("创建方 coordinator 授权已撤销，禁止写入任务记忆",
                           403, "grant_revoked")
         if "owner" in scopes:
             return True
@@ -8534,7 +8534,7 @@ class Store:
                                    channel_id=None):
         if channel_id is not None:
             if self._channel_dict(channel_id) is None:
-                raise V5Error("频道不存在", 404, "channel_not_found")
+                raise PlatformError("频道不存在", 404, "channel_not_found")
         if "owner" in scopes:
             return True
         if self._coordinator_covers_project_channel(
@@ -8581,7 +8581,7 @@ class Store:
                     return self._can_access_project_memory(
                         agent_id, scopes, entry["project_id"],
                         channel_id=entry.get("channel_id"))
-                except V5Error:
+                except PlatformError:
                     return False
             return self._coordinator_covers_project_channel(
                 agent_id, entry["project_id"],
@@ -8652,24 +8652,24 @@ class Store:
         if supersedes_id is None:
             return None
         if not isinstance(supersedes_id, str) or not supersedes_id.strip():
-            raise V5Error("supersedes_id 无效", 400, "invalid_supersedes_id")
+            raise PlatformError("supersedes_id 无效", 400, "invalid_supersedes_id")
         target = self._conn.execute(
             "SELECT * FROM memory_entries WHERE memory_id=?",
             (supersedes_id.strip(),)).fetchone()
         if target is None:
-            raise V5Error("要纠正的目标记忆不存在", 404, "memory_not_found")
+            raise PlatformError("要纠正的目标记忆不存在", 404, "memory_not_found")
         target = dict(target)
         if not self._can_invalidate_memory_entry(agent_id, scopes, target):
-            raise V5Error("要纠正的目标记忆不存在", 404, "memory_not_found")
+            raise PlatformError("要纠正的目标记忆不存在", 404, "memory_not_found")
         if target["scope_type"] != expected_scope \
                 or target["project_id"] != expected_project \
                 or target["task_id"] != expected_task \
                 or (expected_scope == "seat_note"
                     and target["channel_id"] != expected_channel):
-            raise V5Error("不能跨范围纠正其他任务或项目的记忆",
+            raise PlatformError("不能跨范围纠正其他任务或项目的记忆",
                           400, "scope_mismatch")
         if target["status"] != "active":
-            raise V5Error("目标记忆已作废或已被取代，不能重复取代",
+            raise PlatformError("目标记忆已作废或已被取代，不能重复取代",
                           409, "already_invalidated")
         return target
 
@@ -8690,7 +8690,7 @@ class Store:
         if row is None:
             return None
         if row["content_hash"] != content_hash:
-            raise V5Error("idempotency_key 已用于不同内容的请求",
+            raise PlatformError("idempotency_key 已用于不同内容的请求",
                           409, "idempotency_conflict")
         return row["memory_id"]
 
@@ -8709,7 +8709,7 @@ class Store:
                              branch=None, commit_sha=None, tags=None,
                              supersedes_id=None, idempotency_key=None):
         if not isinstance(task_id, str) or not task_id.strip():
-            raise V5Error("task_id 不能为空", 400, "invalid_task_id")
+            raise PlatformError("task_id 不能为空", 400, "invalid_task_id")
         task_id = task_id.strip()
         done_text = _text(done, "done", 4000)
         remaining_text = _text(remaining, "remaining", 4000)
@@ -8729,7 +8729,7 @@ class Store:
         })
         if commit_text is not None and not re.fullmatch(
                 r"[0-9a-fA-F]{7,64}", commit_text):
-            raise V5Error("commit_sha 必须是 7 到 64 位十六进制提交 SHA",
+            raise PlatformError("commit_sha 必须是 7 到 64 位十六进制提交 SHA",
                           400, "invalid_commit_sha")
         # P0-2 (G4): idempotency key, claimed inside the write
         # transaction. Same key + same content returns the original
@@ -8748,9 +8748,9 @@ class Store:
         with self._lock:
             task = self._row(task_id)
             if task is None:
-                raise V5Error("任务不存在或无权访问", 404, "task_not_found")
+                raise PlatformError("任务不存在或无权访问", 404, "task_not_found")
             if not self._can_write_task_memory(agent_id, scopes, task):
-                raise V5Error("任务不存在或无权访问", 404, "task_not_found")
+                raise PlatformError("任务不存在或无权访问", 404, "task_not_found")
             project_id = task["project_id"]
             channel_id = self._effective_channel_id(task)
             existing_id = None
@@ -8817,7 +8817,7 @@ class Store:
                           tags=None, supersedes_id=None,
                           idempotency_key=None):
         if not isinstance(project_id, str) or not project_id.strip():
-            raise V5Error("project_id 不能为空", 400, "invalid_project_id")
+            raise PlatformError("project_id 不能为空", 400, "invalid_project_id")
         project_id = project_id.strip()
         title_text = _text(title, "title", 200)
         content_text = _text(content, "content", 8000)
@@ -8846,16 +8846,16 @@ class Store:
                 task = self._row(t_id)
                 if task is None or not self._can_write_task_memory(
                         agent_id, scopes, task):
-                    raise V5Error("任务不存在或无权访问", 404, "task_not_found")
+                    raise PlatformError("任务不存在或无权访问", 404, "task_not_found")
                 if task["project_id"] != project_id:
-                    raise V5Error("task_id 与 project_id 不匹配",
+                    raise PlatformError("task_id 与 project_id 不匹配",
                                   400, "scope_mismatch")
                 task_round = int(task["round"] or 1)
                 if ch_id is None:
                     ch_id = self._effective_channel_id(task)
             if not self._can_access_project_memory(
                     agent_id, scopes, project_id, channel_id=ch_id):
-                raise V5Error("无权在该项目或频道写入席位笔记",
+                raise PlatformError("无权在该项目或频道写入席位笔记",
                               403, "project_forbidden")
             existing_id = None
             if idempotency_key:
@@ -8912,12 +8912,12 @@ class Store:
         if scope is None:
             scope = "all"
         if scope not in ("all", "task_handoff", "seat_note"):
-            raise V5Error("scope 只能是 all、task_handoff 或 seat_note",
+            raise PlatformError("scope 只能是 all、task_handoff 或 seat_note",
                           400, "invalid_scope")
         if type(limit) is not int or not 1 <= limit <= 100:
-            raise V5Error("limit 必须是 1..100 的整数", 400, "invalid_pagination")
+            raise PlatformError("limit 必须是 1..100 的整数", 400, "invalid_pagination")
         if type(offset) is not int or offset < 0:
-            raise V5Error("offset 必须是非负整数", 400, "invalid_pagination")
+            raise PlatformError("offset 必须是非负整数", 400, "invalid_pagination")
         t_id = _optional_text(task_id, "task_id", 120)
         p_id = _optional_text(project_id, "project_id", 120)
         c_id = _optional_text(channel_id, "channel_id", 120)
@@ -8927,14 +8927,14 @@ class Store:
                 task = self._row(t_id)
                 if task is None or not self._can_read_task_memory(
                         agent_id, scopes, task):
-                    raise V5Error("任务不存在或无权访问", 404, "task_not_found")
+                    raise PlatformError("任务不存在或无权访问", 404, "task_not_found")
                 if p_id is not None and p_id != task["project_id"]:
-                    raise V5Error("task_id 与 project_id 不匹配",
+                    raise PlatformError("task_id 与 project_id 不匹配",
                                   400, "scope_mismatch")
                 p_id = task["project_id"]
             if c_id is not None:
                 if self._channel_dict(c_id) is None:
-                    raise V5Error("频道不存在", 404, "channel_not_found")
+                    raise PlatformError("频道不存在", 404, "channel_not_found")
                 if "owner" not in scopes:
                     is_member = self.get_member_role(c_id, agent_id) is not None
                     has_chan_grant = any(
@@ -8942,12 +8942,12 @@ class Store:
                         and (p_id is None or g["project_id"] == p_id)
                         for g in self.active_grants(agent_id))
                     if not is_member and not has_chan_grant:
-                        raise V5Error("无权访问该频道记忆",
+                        raise PlatformError("无权访问该频道记忆",
                                       403, "channel_forbidden")
             if p_id is not None and t_id is None:
                 if not self._can_list_project_memory(
                         agent_id, scopes, p_id, channel_id=c_id):
-                    raise V5Error("无权访问该项目记忆",
+                    raise PlatformError("无权访问该项目记忆",
                                   403, "project_forbidden")
 
             where = []
@@ -8993,16 +8993,16 @@ class Store:
 
     def memory_get(self, agent_id, scopes, memory_id):
         if not isinstance(memory_id, str) or not memory_id.strip():
-            raise V5Error("memory_id 不能为空", 400, "invalid_memory_id")
+            raise PlatformError("memory_id 不能为空", 400, "invalid_memory_id")
         with self._lock:
             row = self._conn.execute(
                 "SELECT * FROM memory_entries WHERE memory_id=?",
                 (memory_id.strip(),)).fetchone()
             if row is None:
-                raise V5Error("记忆条目不存在", 404, "memory_not_found")
+                raise PlatformError("记忆条目不存在", 404, "memory_not_found")
             entry = dict(row)
             if not self._can_read_memory_entry(agent_id, scopes, entry):
-                raise V5Error("记忆条目不存在", 404, "memory_not_found")
+                raise PlatformError("记忆条目不存在", 404, "memory_not_found")
         return {
             "entry": self._format_memory_entry(entry),
             "note": "任务记录仍是事实源；记忆/交接仅作跨轮断续参考。",
@@ -9011,7 +9011,7 @@ class Store:
     def memory_invalidate(self, agent_id, scopes, memory_id, reason,
                           replacement_memory_id=None):
         if not isinstance(memory_id, str) or not memory_id.strip():
-            raise V5Error("memory_id 不能为空", 400, "invalid_memory_id")
+            raise PlatformError("memory_id 不能为空", 400, "invalid_memory_id")
         reason_text = _text(reason, "reason", 500)
         repl_id = _optional_text(replacement_memory_id,
                                  "replacement_memory_id", 120)
@@ -9022,32 +9022,32 @@ class Store:
                 "SELECT * FROM memory_entries WHERE memory_id=?",
                 (memory_id.strip(),)).fetchone()
             if row is None:
-                raise V5Error("记忆条目不存在", 404, "memory_not_found")
+                raise PlatformError("记忆条目不存在", 404, "memory_not_found")
             entry = dict(row)
             if not self._can_invalidate_memory_entry(agent_id, scopes, entry):
-                raise V5Error("记忆条目不存在", 404, "memory_not_found")
+                raise PlatformError("记忆条目不存在", 404, "memory_not_found")
             if entry["status"] != "active":
-                raise V5Error("该记忆条目已作废或已被取代",
+                raise PlatformError("该记忆条目已作废或已被取代",
                               409, "already_invalidated")
             if repl_id is not None:
                 if repl_id == entry["memory_id"]:
-                    raise V5Error("replacement_memory_id 不能指向自身",
+                    raise PlatformError("replacement_memory_id 不能指向自身",
                                   400, "invalid_replacement")
                 repl = self._conn.execute(
                     "SELECT * FROM memory_entries WHERE memory_id=?",
                     (repl_id,)).fetchone()
                 if repl is None:
-                    raise V5Error("替代记忆条目不存在", 404, "memory_not_found")
+                    raise PlatformError("替代记忆条目不存在", 404, "memory_not_found")
                 repl = dict(repl)
                 if not self._can_read_memory_entry(agent_id, scopes, repl):
-                    raise V5Error("替代记忆条目不存在", 404, "memory_not_found")
+                    raise PlatformError("替代记忆条目不存在", 404, "memory_not_found")
                 if repl["scope_type"] != entry["scope_type"] \
                         or repl["project_id"] != entry["project_id"] \
                         or repl["task_id"] != entry["task_id"]:
-                    raise V5Error("替代记忆条目必须与原条目同范围",
+                    raise PlatformError("替代记忆条目必须与原条目同范围",
                                   400, "scope_mismatch")
                 if repl["status"] != "active":
-                    raise V5Error("替代记忆条目必须是 active 状态",
+                    raise PlatformError("替代记忆条目必须是 active 状态",
                                   409, "invalid_replacement")
             try:
                 self._conn.execute(
@@ -9147,14 +9147,14 @@ def _a2a_artifacts(task):
 
 
 def _a2a_task(task, store, history_length=0):
-    """One queue task as an A2A Task object. contextId is the V5 task id:
+    """One queue task as an A2A Task object. contextId is the WhereverCode task id:
     callers address tasks by id, not by a separate context."""
     out = {
         "id": task["task_id"], "contextId": task["task_id"], "kind": "task",
         "status": {"state": _A2A_STATE_MAP.get(task["state"], "working"),
                    "timestamp": task.get("updated_at")},
         "artifacts": _a2a_artifacts(task),
-        "metadata": {"taskRef": "v5:" + task["task_id"],
+        "metadata": {"taskRef": "wherevercode:" + task["task_id"],
                      "assignee": task.get("assignee_id"),
                      "projectId": task.get("project_id"),
                      "round": task.get("round"),
@@ -9224,7 +9224,7 @@ def agent_view(task, store):
             "project_id": task["project_id"], "title": task["title"],
             "goal": task["goal"], "state": task["state"],
             "round": task["round"], "max_rounds": task["max_rounds"],
-            "source": "v5_platform", "task_ref": "v5:" + task["task_id"],
+            "source": "wherevercode_server", "task_ref": "wherevercode:" + task["task_id"],
             "version": task.get("version", 1), "attempt": task.get("attempt", 0),
             "attempt_id": task.get("attempt_id"),
             "rework_pending": bool(task.get("rework_pending")),
@@ -9366,7 +9366,7 @@ def _number(desc):
 
 
 # -- GitHub tools (2026-12-07, task 1493b073) ---------------------------------
-# Repo access hosted inside the V5 MCP service, so cloud seats inherit
+# Repo access hosted inside the WhereverCode MCP service, so cloud seats inherit
 # it in every session: authorization is bound to the server (the
 # mainstream shape), not to a per-conversation toggle like the Manus
 # official GitHub connector (measured unusable in wake sessions,
@@ -9579,7 +9579,7 @@ def _github_installation_token(repo, write):
     # and to the least permissions for the mode.
     config = _github_app_config()
     if config is None:
-        raise V5Error(
+        raise PlatformError(
             "GitHub App 未配置：服务端环境变量 V5_GITHUB_APP_ID / "
             "V5_GITHUB_APP_INSTALLATION_ID / "
             "V5_GITHUB_APP_PRIVATE_KEY_PATH 缺失，已拒绝调用"
@@ -9601,7 +9601,7 @@ def _github_installation_token(repo, write):
         jwt, payload)
     value = data.get("token") if isinstance(data, dict) else None
     if not value:
-        raise V5Error("GitHub App 令牌换取失败：响应无 token",
+        raise PlatformError("GitHub App 令牌换取失败：响应无 token",
                       502, "github_api_error")
     expires = now + 3600
     raw_exp = data.get("expires_at") or ""
@@ -9623,17 +9623,17 @@ def _github_token(repo=None, write=False):
     # the shared PAT is a migration fallback only.
     if _github_app_config() is not None:
         if not repo:
-            raise V5Error("GitHub App 令牌必须按仓库领取，repo 缺失",
+            raise PlatformError("GitHub App 令牌必须按仓库领取，repo 缺失",
                           503, "github_token_missing")
         return _github_installation_token(repo, write)
     if os.environ.get("V5_GITHUB_REQUIRE_APP") == "1":
-        raise V5Error(
+        raise PlatformError(
             "GitHub App 未配置且 V5_GITHUB_REQUIRE_APP=1："
             "已拒绝使用共用 PAT（fail closed）",
             503, "github_token_missing")
     value = os.environ.get("V5_GITHUB_TOKEN")
     if not value:
-        raise V5Error(
+        raise PlatformError(
             "GitHub 工具未配置：服务端环境变量 V5_GITHUB_TOKEN 缺失，"
             "已拒绝调用（fail closed）", 503, "github_token_missing")
     return value
@@ -9643,7 +9643,7 @@ def _github_writes_enabled():
     # Global write circuit breaker: reads are unaffected; every write
     # tool fails closed unless the server explicitly opts in.
     if os.environ.get("V5_GITHUB_WRITES_ENABLED") != "1":
-        raise V5Error(
+        raise PlatformError(
             "写工具未启用：服务端环境变量 V5_GITHUB_WRITES_ENABLED "
             "未设为 1，已拒绝调用（fail closed）",
             503, "github_writes_disabled")
@@ -9651,7 +9651,7 @@ def _github_writes_enabled():
 
 def _github_rerun_enabled():
     if os.environ.get("V5_GITHUB_ENABLE_RERUN") != "1":
-        raise V5Error(
+        raise PlatformError(
             "重跑工作流未启用：服务端环境变量 V5_GITHUB_ENABLE_RERUN "
             "未设为 1，已拒绝调用",
             503, "github_rerun_disabled")
@@ -9698,29 +9698,29 @@ def _github_http(method, path, credential, payload=None):
                 detail = str(parsed.get("message") or "")[:200]
         except Exception:
             detail = ""
-        err = V5Error("GitHub API 返回 " + str(exc.code)
+        err = PlatformError("GitHub API 返回 " + str(exc.code)
                       + ("：" + detail if detail else ""),
                       502, "github_api_error")
         err.upstream_status = exc.code
         raise err
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise V5Error(f"GitHub API 不可达：{exc}", 502,
+        raise PlatformError(f"GitHub API 不可达：{exc}", 502,
                       "github_api_unreachable")
     if not raw:
         return {}, dict(_LAST_RATE_INFO)
     try:
         return json.loads(raw.decode("utf-8")), dict(_LAST_RATE_INFO)
     except (ValueError, UnicodeDecodeError):
-        raise V5Error("GitHub API 返回了无法解析的内容", 502,
+        raise PlatformError("GitHub API 返回了无法解析的内容", 502,
                       "github_api_bad_response")
 
 
 def _github_check_repo(repo):
     if not isinstance(repo, str) or not repo.strip():
-        raise V5Error("repo 不能为空")
+        raise PlatformError("repo 不能为空")
     repo = repo.strip()
     if repo not in GITHUB_REPO_WHITELIST:
-        raise V5Error(
+        raise PlatformError(
             "仓库不在白名单内，已拒绝：" + repo + "（只允许 "
             + "、".join(GITHUB_REPO_WHITELIST) + "）",
             403, "github_repo_not_whitelisted")
@@ -9729,20 +9729,20 @@ def _github_check_repo(repo):
 
 def _github_required_str(value, field):
     if not isinstance(value, str) or not value.strip():
-        raise V5Error(field + " 不能为空")
+        raise PlatformError(field + " 不能为空")
     return value.strip()
 
 
 def _github_required_int(value, field):
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise V5Error(field + " 必须是正整数")
+        raise PlatformError(field + " 必须是正整数")
     return value
 
 
 def _github_check_write_branch(branch):
     branch = _github_required_str(branch, "branch")
     if branch in GITHUB_PROTECTED_BRANCHES:
-        raise V5Error(
+        raise PlatformError(
             "受保护分支 " + branch + " 禁止写入"
             "（与平台部署客户端同一围栏），已拒绝",
             403, "github_protected_branch")
@@ -9752,7 +9752,7 @@ def _github_check_write_branch(branch):
 def _github_check_new_branch(branch):
     branch = _github_check_write_branch(branch)
     if not branch.startswith(GITHUB_BRANCH_PREFIXES):
-        raise V5Error(
+        raise PlatformError(
             "分支名前缀不在白名单内，已拒绝：" + branch
             + "（只许 " + "、".join(GITHUB_BRANCH_PREFIXES) + " 开头）",
             403, "github_branch_prefix")
@@ -9762,7 +9762,7 @@ def _github_check_new_branch(branch):
 def _github_check_path_writable(path):
     if path == GITHUB_WORKFLOWS_PREFIX or path.startswith(
             GITHUB_WORKFLOWS_PREFIX + "/"):
-        raise V5Error(
+        raise PlatformError(
             "路径 " + GITHUB_WORKFLOWS_PREFIX + "/ 禁止写入"
             "（防改 CI 绕过审查），已拒绝",
             403, "github_workflows_path")
@@ -9801,14 +9801,14 @@ def _github_parse_text_window(offset, limit, tail=False, max_limit=None):
     if limit is None:
         limit = cap
     if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
-        raise V5Error("offset 必须是非负整数", 400, "invalid_pagination")
+        raise PlatformError("offset 必须是非负整数", 400, "invalid_pagination")
     if (isinstance(limit, bool) or not isinstance(limit, int)
             or not 1 <= limit <= cap):
-        raise V5Error(
+        raise PlatformError(
             "limit 必须在 1.." + str(cap) + " 之间",
             400, "invalid_pagination")
     if not isinstance(tail, bool):
-        raise V5Error("tail 必须是布尔值", 400, "invalid_pagination")
+        raise PlatformError("tail 必须是布尔值", 400, "invalid_pagination")
     return offset, limit, tail
 
 
@@ -9867,16 +9867,16 @@ def _github_fetch_file_raw(repo, path, ref, credential):
             "GET", "/repos/" + repo + "/contents/"
             + urllib.parse.quote(path, safe="/")
             + "?ref=" + urllib.parse.quote(ref, safe=""), credential)
-    except V5Error as exc:
+    except PlatformError as exc:
         if _github_is_404(exc):
-            raise V5Error("文件不存在：" + path, 404,
+            raise PlatformError("文件不存在：" + path, 404,
                           "github_file_not_found")
         raise
     if isinstance(data, list):
-        raise V5Error("该路径是目录，请改用 github_list_tree", 400,
+        raise PlatformError("该路径是目录，请改用 github_list_tree", 400,
                       "github_path_is_dir")
     if not isinstance(data, dict) or data.get("type") != "file":
-        raise V5Error("该路径不是普通文件", 400, "github_path_not_file")
+        raise PlatformError("该路径不是普通文件", 400, "github_path_not_file")
     encoded = data.get("content") or ""
     size = data.get("size") or 0
     blob_sha = data.get("sha")
@@ -9887,15 +9887,15 @@ def _github_fetch_file_raw(repo, path, ref, credential):
                     "GET", "/repos/" + repo + "/git/blobs/" + blob_sha,
                     credential)
                 encoded = blob.get("content") or ""
-            except V5Error:
+            except PlatformError:
                 encoded = ""
         if not encoded:
-            raise V5Error("文件过大或编码不受支持，GitHub 未返回内容", 502,
+            raise PlatformError("文件过大或编码不受支持，GitHub 未返回内容", 502,
                           "github_file_content_unavailable")
     try:
         raw = base64.b64decode(encoded) if encoded else b""
     except (ValueError, TypeError):
-        raise V5Error("GitHub 返回的文件内容无法解码", 502,
+        raise PlatformError("GitHub 返回的文件内容无法解码", 502,
                       "github_file_decode_failed")
     return raw, data
 
@@ -9914,7 +9914,7 @@ def _github_resolve_commit_sha(repo, ref, credential):
             + urllib.parse.quote(ref, safe=""), credential)
         if isinstance(commit, dict) and commit.get("sha"):
             return commit.get("sha")
-    except V5Error:
+    except PlatformError:
         pass
     return None
 
@@ -10052,15 +10052,15 @@ def _github_branch_head(repo, branch, credential):
         data, _rate = _github_http(
             "GET", "/repos/" + repo + "/git/ref/heads/"
             + urllib.parse.quote(branch, safe="/"), credential)
-    except V5Error as exc:
+    except PlatformError as exc:
         if _github_is_404(exc):
-            raise V5Error("分支不存在：" + branch, 404, "branch_not_found")
+            raise PlatformError("分支不存在：" + branch, 404, "branch_not_found")
         raise
     if not isinstance(data, dict):
-        raise V5Error("分支不存在：" + branch, 404, "branch_not_found")
+        raise PlatformError("分支不存在：" + branch, 404, "branch_not_found")
     obj = data.get("object") or {}
     if not obj.get("sha"):
-        raise V5Error("分支不存在：" + branch, 404, "branch_not_found")
+        raise PlatformError("分支不存在：" + branch, 404, "branch_not_found")
     return {"repo": repo, "branch": branch, "sha": obj.get("sha"),
             "object_type": obj.get("type")}
 
@@ -10073,27 +10073,27 @@ def _github_read_file(repo, path, ref, credential, offset=None, limit=None,
     if force is None:
         force = False
     if not isinstance(force, bool):
-        raise V5Error("force 必须是布尔值", 400, "invalid_pagination")
+        raise PlatformError("force 必须是布尔值", 400, "invalid_pagination")
     has_line_args = (start_line is not None or end_line is not None)
     has_offset_args = (offset is not None or limit is not None)
     if outline is None:
         outline = False
     if not isinstance(outline, bool):
-        raise V5Error("outline 必须是布尔值", 400, "invalid_read_mode")
+        raise PlatformError("outline 必须是布尔值", 400, "invalid_read_mode")
     if context_lines is None:
         context_lines = 3
     if (isinstance(context_lines, bool) or not isinstance(context_lines, int)
             or not 0 <= context_lines <= 100):
-        raise V5Error("context_lines 必须是 0..100 的整数", 400, "invalid_read_mode")
+        raise PlatformError("context_lines 必须是 0..100 的整数", 400, "invalid_read_mode")
     if pattern is not None and (not isinstance(pattern, str) or not pattern):
-        raise V5Error("pattern 必须是非空字符串", 400, "invalid_read_mode")
+        raise PlatformError("pattern 必须是非空字符串", 400, "invalid_read_mode")
     if outline and (pattern is not None or has_line_args or has_offset_args):
-        raise V5Error("outline=true 不可与 pattern 或分页参数同时使用", 400,
+        raise PlatformError("outline=true 不可与 pattern 或分页参数同时使用", 400,
                       "invalid_read_mode")
     if pattern is not None and (has_line_args or has_offset_args):
-        raise V5Error("pattern 不可与分页参数同时使用", 400, "invalid_read_mode")
+        raise PlatformError("pattern 不可与分页参数同时使用", 400, "invalid_read_mode")
     if has_line_args and has_offset_args:
-        raise V5Error(
+        raise PlatformError(
             "start_line/end_line 与 offset/limit 不能同时传入，请二选一",
             400, "invalid_pagination")
 
@@ -10113,14 +10113,14 @@ def _github_read_file(repo, path, ref, credential, offset=None, limit=None,
         if start_line is not None:
             if (isinstance(start_line, bool) or not isinstance(start_line, int)
                     or start_line < 1):
-                raise V5Error("start_line 必须是正整数", 400, "invalid_pagination")
+                raise PlatformError("start_line 必须是正整数", 400, "invalid_pagination")
         if end_line is not None:
             if (isinstance(end_line, bool) or not isinstance(end_line, int)
                     or end_line < 1):
-                raise V5Error("end_line 必须是正整数", 400, "invalid_pagination")
+                raise PlatformError("end_line 必须是正整数", 400, "invalid_pagination")
             effective_start = 1 if start_line is None else start_line
             if end_line < effective_start:
-                raise V5Error(
+                raise PlatformError(
                     "end_line 不能小于 start_line", 400, "invalid_pagination")
         char_budget, seat_tier = _github_read_char_budget(
             agent=agent, agent_id=agent_id, explicit_range=has_line_args)
@@ -10373,14 +10373,14 @@ def _github_list_tree(repo, ref, path, credential):
     if path is None:
         path = ""
     if not isinstance(path, str):
-        raise V5Error("path 必须是字符串")
+        raise PlatformError("path 必须是字符串")
     prefix = path.strip().strip("/")
     commit, _rate = _github_http(
         "GET", "/repos/" + repo + "/commits/"
         + urllib.parse.quote(ref, safe=""), credential)
     tree_sha = ((commit.get("commit") or {}).get("tree") or {}).get("sha")
     if not tree_sha:
-        raise V5Error("无法解析 ref 对应的提交", 502,
+        raise PlatformError("无法解析 ref 对应的提交", 502,
                       "github_ref_unresolved")
     data, _rate = _github_http(
         "GET", "/repos/" + repo + "/git/trees/" + tree_sha
@@ -10434,7 +10434,7 @@ def _github_get_pr_checks(repo, pr_number, credential):
         "GET", "/repos/" + repo + "/pulls/" + str(pr_number), credential)
     head_sha = (pr.get("head") or {}).get("sha")
     if not head_sha:
-        raise V5Error("无法解析该 PR 的头提交", 502,
+        raise PlatformError("无法解析该 PR 的头提交", 502,
                       "github_pr_unresolved")
     runs, _rate = _github_http(
         "GET", "/repos/" + repo + "/commits/" + head_sha
@@ -10506,7 +10506,7 @@ def _github_resolve_ref(repo, ref, credential):
         + urllib.parse.quote(ref, safe="/"), credential)
     sha = (data.get("object") or {}).get("sha")
     if not sha:
-        raise V5Error("无法解析 from_ref：" + ref, 502,
+        raise PlatformError("无法解析 from_ref：" + ref, 502,
                       "github_ref_unresolved")
     return sha
 
@@ -10530,11 +10530,11 @@ def _github_commit_files(repo, branch, message, files, expected_head_sha,
     expected_head_sha = _github_required_str(
         expected_head_sha, "expected_head_sha")
     if not re.fullmatch(r"[0-9a-f]{40}", expected_head_sha):
-        raise V5Error("expected_head_sha 必须是完整 40 位 SHA")
+        raise PlatformError("expected_head_sha 必须是完整 40 位 SHA")
     if not isinstance(files, list) or not files:
-        raise V5Error("files 必须是非空数组")
+        raise PlatformError("files 必须是非空数组")
     if len(files) > GITHUB_COMMIT_MAX_FILES:
-        raise V5Error(
+        raise PlatformError(
             "单次提交文件数上限 " + str(GITHUB_COMMIT_MAX_FILES)
             + " 个，本次 " + str(len(files)) + " 个，已拒绝",
             400, "github_commit_too_many_files")
@@ -10545,10 +10545,10 @@ def _github_commit_files(repo, branch, message, files, expected_head_sha,
     total_bytes = 0
     for item in files:
         if not isinstance(item, dict):
-            raise V5Error("files 每一项必须是对象")
+            raise PlatformError("files 每一项必须是对象")
         op = item.get("op") or "write"
         if op not in ("write", "delete", "rename"):
-            raise V5Error("files[].op 只许 write/delete/rename")
+            raise PlatformError("files[].op 只许 write/delete/rename")
         path = _github_required_str(item.get("path"), "files[].path")
         _github_check_path_writable(path)
         if op == "delete":
@@ -10560,17 +10560,17 @@ def _github_commit_files(repo, branch, message, files, expected_head_sha,
                                             "files[].from")
             _github_check_path_writable(old_path)
             if content is not None and not isinstance(content, str):
-                raise V5Error("files[].content 必须是字符串（UTF-8 文本）")
+                raise PlatformError("files[].content 必须是字符串（UTF-8 文本）")
             if content is not None:
                 total_bytes += len(content.encode("utf-8"))
             validated.append((op, path, content, old_path))
             continue
         if not isinstance(content, str):
-            raise V5Error("files[].content 必须是字符串（UTF-8 文本）")
+            raise PlatformError("files[].content 必须是字符串（UTF-8 文本）")
         total_bytes += len(content.encode("utf-8"))
         validated.append((op, path, content, None))
     if total_bytes > GITHUB_COMMIT_MAX_TOTAL_BYTES:
-        raise V5Error(
+        raise PlatformError(
             "单次提交总字节上限 " + str(GITHUB_COMMIT_MAX_TOTAL_BYTES)
             + "，本次 " + str(total_bytes) + "，已拒绝",
             400, "github_commit_too_large")
@@ -10579,10 +10579,10 @@ def _github_commit_files(repo, branch, message, files, expected_head_sha,
         + urllib.parse.quote(branch, safe="/"), credential)
     base_commit_sha = (ref_data.get("object") or {}).get("sha")
     if not base_commit_sha:
-        raise V5Error("目标分支不存在或无法解析：" + branch, 404,
+        raise PlatformError("目标分支不存在或无法解析：" + branch, 404,
                       "github_branch_not_found")
     if base_commit_sha != expected_head_sha:
-        raise V5Error(
+        raise PlatformError(
             "乐观锁冲突：远端当前头 " + base_commit_sha
             + " 与 expected_head_sha " + expected_head_sha
             + " 不一致，已拒绝（请先重新读取最新状态）",
@@ -10603,25 +10603,25 @@ def _github_commit_files(repo, branch, message, files, expected_head_sha,
                 + "?ref=" + urllib.parse.quote(branch, safe=""),
                 credential)
             if not isinstance(old, dict) or old.get("type") != "file":
-                raise V5Error("重命名来源不是普通文件：" + old_path)
+                raise PlatformError("重命名来源不是普通文件：" + old_path)
             encoded = old.get("content") or ""
             if old.get("size") and not encoded:
-                raise V5Error("重命名来源过大，GitHub 未返回内容")
+                raise PlatformError("重命名来源过大，GitHub 未返回内容")
             try:
                 raw = base64.b64decode(encoded) if encoded else b""
             except (ValueError, TypeError):
-                raise V5Error("重命名来源内容无法解码", 502,
+                raise PlatformError("重命名来源内容无法解码", 502,
                               "github_file_decode_failed")
             content = raw.decode("utf-8", "replace")
             if len(content) > GITHUB_MAX_TEXT_CHARS:
-                raise V5Error(
+                raise PlatformError(
                     "重命名来源文件超单次读取上限（"
                     + str(GITHUB_MAX_TEXT_CHARS)
                     + " 字符），请显式提供 content", 400,
                     "github_rename_content_too_large")
             total_bytes += len(content.encode("utf-8"))
             if total_bytes > GITHUB_COMMIT_MAX_TOTAL_BYTES:
-                raise V5Error(
+                raise PlatformError(
                     "单次提交总字节上限 "
                     + str(GITHUB_COMMIT_MAX_TOTAL_BYTES)
                     + "，本次 " + str(total_bytes) + "，已拒绝",
@@ -10672,7 +10672,7 @@ def _github_open_pr(repo, head, base, title, body, credential):
     if body is None:
         body = ""
     if not isinstance(body, str):
-        raise V5Error("body 必须是字符串")
+        raise PlatformError("body 必须是字符串")
     data, _rate = _github_http(
         "POST", "/repos/" + repo + "/pulls", credential,
         {"title": title, "head": head, "base": base, "body": body})
@@ -10762,11 +10762,11 @@ def _github_open_pr_read_final(store, agent_id, key, repo, head, base,
     with store._lock:
         row = _github_pr_row(store, agent_id, key)
     if row is None or row["state"] != "done":
-        raise V5Error("idempotency_key 正在被另一请求处理，请稍后重试",
+        raise PlatformError("idempotency_key 正在被另一请求处理，请稍后重试",
                       409, "idempotency_in_progress")
     if not _github_pr_fields_match(
             row, repo, head, base, title, body_hash):
-        raise V5Error("idempotency_key 已用于不同内容的请求",
+        raise PlatformError("idempotency_key 已用于不同内容的请求",
                       409, "idempotency_conflict")
     return _github_pr_result_from_row(
         row, repo, head, base, title, duplicate=duplicate)
@@ -10790,7 +10790,7 @@ def _github_open_pr_resolve_existing(store, agent_id, key, repo, head,
             if row["state"] == "done":
                 if not _github_pr_fields_match(
                         row, repo, head, base, title, body_hash):
-                    raise V5Error(
+                    raise PlatformError(
                         "idempotency_key 已用于不同内容的请求",
                         409, "idempotency_conflict")
                 return ("resolved", _github_pr_result_from_row(
@@ -10800,7 +10800,7 @@ def _github_open_pr_resolve_existing(store, agent_id, key, repo, head,
                     row, repo, head, base, title, body_hash):
                 # The key is already bound to different content;
                 # the winner's outcome cannot change that.
-                raise V5Error(
+                raise PlatformError(
                     "idempotency_key 已用于不同内容的请求",
                     409, "idempotency_conflict")
             if row["created_at"] < _now() - _PR_PENDING_STALE_SECONDS:
@@ -10815,7 +10815,7 @@ def _github_open_pr_resolve_existing(store, agent_id, key, repo, head,
                     store._conn.commit()
                 return ("retry", None)
             if time.monotonic() >= deadline:
-                raise V5Error(
+                raise PlatformError(
                     "idempotency_key 正在被另一请求处理，请稍后重试",
                     409, "idempotency_in_progress")
         time.sleep(_PR_RESERVE_POLL_SECONDS)
@@ -10882,13 +10882,13 @@ def _github_open_pr_idempotent(store, agent_id, repo, head, base, title,
             return result
         # ("retry", None): re-attempt the reservation.
     else:
-        raise V5Error(
+        raise PlatformError(
             "idempotency_key 正在被另一请求处理，请稍后重试",
             409, "idempotency_in_progress")
     # We own the reservation: POST outside the lock.
     try:
         result = _github_open_pr(repo, head, base, title, body, credential)
-    except V5Error as exc:
+    except PlatformError as exc:
         if getattr(exc, "upstream_status", None) != 422:
             _github_open_pr_release(store, agent_id, key)
             raise
@@ -10906,7 +10906,7 @@ def _github_open_pr_idempotent(store, agent_id, repo, head, base, title,
                         (existing_body or "").encode("utf-8")
                         ).hexdigest() != body_hash:
                     _github_open_pr_release(store, agent_id, key)
-                    raise V5Error(
+                    raise PlatformError(
                         "idempotency_key 已用于不同内容的请求",
                         409, "idempotency_conflict")
                 result = {"repo": repo, "number": pr["number"],
@@ -10931,10 +10931,10 @@ def _github_update_pr(repo, pr_number, title, body, credential):
         payload["title"] = _github_required_str(title, "title")
     if body is not None:
         if not isinstance(body, str):
-            raise V5Error("body 必须是字符串")
+            raise PlatformError("body 必须是字符串")
         payload["body"] = body
     if not payload:
-        raise V5Error("title 与 body 至少改一项")
+        raise PlatformError("title 与 body 至少改一项")
     data, _rate = _github_http(
         "PATCH", "/repos/" + repo + "/pulls/" + str(pr_number),
         credential, payload)
@@ -10946,20 +10946,20 @@ def _github_update_pr(repo, pr_number, title, body, credential):
 def _github_create_pr_review(repo, pr_number, event, body, credential):
     pr_number = _github_required_int(pr_number, "pr_number")
     if not isinstance(event, str) or not event.strip():
-        raise V5Error("event 不能为空")
+        raise PlatformError("event 不能为空")
     event = event.strip().upper()
     if event == "APPROVE":
-        raise V5Error(
+        raise PlatformError(
             "APPROVE 已禁用：批准归机主／审查席正式裁定，不走此工具",
             403, "github_review_approve_forbidden")
     if event not in GITHUB_PR_REVIEW_EVENTS:
-        raise V5Error(
+        raise PlatformError(
             "event 只许 COMMENT 或 REQUEST_CHANGES",
             400, "github_review_event_invalid")
     if body is None:
         body = ""
     if not isinstance(body, str):
-        raise V5Error("body 必须是字符串")
+        raise PlatformError("body 必须是字符串")
     data, _rate = _github_http(
         "POST", "/repos/" + repo + "/pulls/" + str(pr_number)
         + "/reviews", credential,
@@ -11022,14 +11022,14 @@ def _github_optional_str(value, field):
     if value is None:
         return None
     if not isinstance(value, str):
-        raise V5Error(field + " 必须是字符串")
+        raise PlatformError(field + " 必须是字符串")
     return value.strip() or None
 
 
 def _github_check_state(value):
     value = _github_required_str(value, "state")
     if value not in ("open", "closed", "all"):
-        raise V5Error("state 只许 open/closed/all", 400,
+        raise PlatformError("state 只许 open/closed/all", 400,
                       "github_state_invalid")
     return value
 
@@ -11071,7 +11071,7 @@ def _github_load_repo_archive(repo, commit_sha, credential):
     try:
         archive = zipfile.ZipFile(io.BytesIO(raw))
     except zipfile.BadZipFile:
-        raise V5Error("GitHub 返回的仓库归档不是合法 ZIP", 502,
+        raise PlatformError("GitHub 返回的仓库归档不是合法 ZIP", 502,
                       "github_archive_bad_zip")
     files = []
     total_text = 0
@@ -11082,7 +11082,7 @@ def _github_load_repo_archive(repo, commit_sha, credential):
             continue
         total_text += info.file_size
         if total_text > GITHUB_LOG_TEXT_MAX_BYTES:
-            raise V5Error(
+            raise PlatformError(
                 "仓库归档解压后超过上限 "
                 + str(GITHUB_LOG_TEXT_MAX_BYTES) + " 字节，已拒绝",
                 502, "github_archive_too_large")
@@ -11125,15 +11125,15 @@ def _github_search_repo_archive(repo, query, ref, path_prefix,
             commit_data, _rate = _github_http(
                 "GET", "/repos/" + repo + "/commits/"
                 + urllib.parse.quote(target_ref, safe=""), credential)
-        except V5Error as exc:
+        except PlatformError as exc:
             if _github_is_404(exc):
-                raise V5Error("ref 不存在：" + target_ref, 404,
+                raise PlatformError("ref 不存在：" + target_ref, 404,
                               "github_ref_not_found")
             raise
         commit_sha = (commit_data.get("sha")
                       if isinstance(commit_data, dict) else None)
         if not commit_sha:
-            raise V5Error("无法解析 ref 对应的提交：" + target_ref, 502,
+            raise PlatformError("无法解析 ref 对应的提交：" + target_ref, 502,
                           "github_ref_unresolved")
     files = _github_load_repo_archive(repo, commit_sha, credential)
     prefix = path_prefix.strip().strip("/") if path_prefix else ""
@@ -11177,7 +11177,7 @@ def _github_search_code(repo, query, credential, ref=None, path=None,
     if case_sensitive is None:
         case_sensitive = False
     if not isinstance(case_sensitive, bool):
-        raise V5Error("case_sensitive 必须是布尔值")
+        raise PlatformError("case_sensitive 必须是布尔值")
     if ref is None and path is None and not case_sensitive:
         data, _rate = _github_http(
             "GET", "/search/code?q="
@@ -11208,7 +11208,7 @@ def _github_list_workflow_runs(repo, branch, status, credential):
     status = _github_optional_str(status, "status")
     if status:
         if status not in ("queued", "in_progress", "completed"):
-            raise V5Error("status 只许 queued/in_progress/completed",
+            raise PlatformError("status 只许 queued/in_progress/completed",
                           400, "github_run_status_invalid")
         params["status"] = status
     data, _rate = _github_http(
@@ -11261,13 +11261,13 @@ def _github_http_raw(path, credential):
             raw = resp.read(GITHUB_LOG_ZIP_MAX_BYTES + 1)
             _github_note_rate(resp.headers or {})
     except urllib.error.HTTPError as exc:
-        raise V5Error("GitHub API 返回 " + str(exc.code), 502,
+        raise PlatformError("GitHub API 返回 " + str(exc.code), 502,
                       "github_api_error")
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise V5Error(f"GitHub API 不可达：{exc}", 502,
+        raise PlatformError(f"GitHub API 不可达：{exc}", 502,
                       "github_api_unreachable")
     if len(raw) > GITHUB_LOG_ZIP_MAX_BYTES:
-        raise V5Error(
+        raise PlatformError(
             "工作流日志包超过上限 " + str(GITHUB_LOG_ZIP_MAX_BYTES)
             + " 字节，已拒绝", 502, "github_logs_too_large")
     return raw
@@ -11293,7 +11293,7 @@ def _github_get_workflow_logs(repo, run_id, credential, offset=None,
         try:
             archive = zipfile.ZipFile(io.BytesIO(raw))
         except zipfile.BadZipFile:
-            raise V5Error("GitHub 返回的日志包不是合法 ZIP", 502,
+            raise PlatformError("GitHub 返回的日志包不是合法 ZIP", 502,
                           "github_logs_bad_archive")
         parts = []
         file_names = []
@@ -11303,7 +11303,7 @@ def _github_get_workflow_logs(repo, run_id, credential, offset=None,
                 continue
             total_text += info.file_size
             if total_text > GITHUB_LOG_TEXT_MAX_BYTES:
-                raise V5Error(
+                raise PlatformError(
                     "工作流日志解压后超过上限 "
                     + str(GITHUB_LOG_TEXT_MAX_BYTES) + " 字节，已拒绝",
                     502, "github_logs_too_large")
@@ -11435,11 +11435,11 @@ def _github_apply_patch(repo, branch, path, message, expected_head_sha,
     expected_head_sha = _github_required_str(
         expected_head_sha, "expected_head_sha")
     if not re.fullmatch(r"[0-9a-f]{40}", expected_head_sha):
-        raise V5Error("expected_head_sha 必须是完整 40 位 SHA")
+        raise PlatformError("expected_head_sha 必须是完整 40 位 SHA")
     if not isinstance(edits, list) or not edits:
-        raise V5Error("edits 必须是非空数组")
+        raise PlatformError("edits 必须是非空数组")
     if len(edits) > GITHUB_PATCH_MAX_EDITS:
-        raise V5Error(
+        raise PlatformError(
             "单次补丁编辑数上限 " + str(GITHUB_PATCH_MAX_EDITS)
             + " 条，本次 " + str(len(edits)) + " 条，已拒绝",
             400, "github_patch_too_many_edits")
@@ -11447,24 +11447,24 @@ def _github_apply_patch(repo, branch, path, message, expected_head_sha,
     patch_bytes = 0
     for idx, item in enumerate(edits):
         if not isinstance(item, dict):
-            raise V5Error("edits 每一项必须是对象")
+            raise PlatformError("edits 每一项必须是对象")
         has_text = "old_text" in item and item.get("old_text") is not None
         has_lines = ("start_line" in item and item.get("start_line") is not None) or (
             "end_line" in item and item.get("end_line") is not None)
         if has_text and has_lines:
-            raise V5Error("edits[" + str(idx) + "] 不能同时指定 old_text 与行号")
+            raise PlatformError("edits[" + str(idx) + "] 不能同时指定 old_text 与行号")
         if not has_text and not has_lines:
-            raise V5Error("edits[" + str(idx) + "] 必须指定 old_text 或 start_line/end_line")
+            raise PlatformError("edits[" + str(idx) + "] 必须指定 old_text 或 start_line/end_line")
         new_text = item.get("new_text")
         if not isinstance(new_text, str):
-            raise V5Error("edits[" + str(idx) + "].new_text 必须是字符串")
+            raise PlatformError("edits[" + str(idx) + "].new_text 必须是字符串")
         if has_text:
             old_text = item.get("old_text")
             if not isinstance(old_text, str) or not old_text:
-                raise V5Error("edits[" + str(idx) + "].old_text 必须是非空字符串")
+                raise PlatformError("edits[" + str(idx) + "].old_text 必须是非空字符串")
             replace_all = item.get("replace_all", False)
             if not isinstance(replace_all, bool):
-                raise V5Error("edits[" + str(idx) + "].replace_all 必须是布尔值")
+                raise PlatformError("edits[" + str(idx) + "].replace_all 必须是布尔值")
             patch_bytes += len(old_text.encode("utf-8")) + len(new_text.encode("utf-8"))
             validated.append(("text", old_text, new_text, replace_all))
         else:
@@ -11472,14 +11472,14 @@ def _github_apply_patch(repo, branch, path, message, expected_head_sha,
             end_line = item.get("end_line")
             if (isinstance(start_line, bool) or not isinstance(start_line, int)
                     or start_line < 1):
-                raise V5Error("edits[" + str(idx) + "].start_line 必须是正整数")
+                raise PlatformError("edits[" + str(idx) + "].start_line 必须是正整数")
             if (isinstance(end_line, bool) or not isinstance(end_line, int)
                     or end_line < start_line - 1):
-                raise V5Error("edits[" + str(idx) + "].end_line 必须 >= start_line - 1")
+                raise PlatformError("edits[" + str(idx) + "].end_line 必须 >= start_line - 1")
             patch_bytes += len(new_text.encode("utf-8"))
             validated.append(("lines", start_line, end_line, new_text))
     if patch_bytes > GITHUB_COMMIT_MAX_TOTAL_BYTES:
-        raise V5Error(
+        raise PlatformError(
             "单次补丁总字节上限 " + str(GITHUB_COMMIT_MAX_TOTAL_BYTES)
             + "，本次 " + str(patch_bytes) + "，已拒绝",
             400, "github_commit_too_large")
@@ -11487,18 +11487,18 @@ def _github_apply_patch(repo, branch, path, message, expected_head_sha,
         ref_data, _rate = _github_http(
             "GET", "/repos/" + repo + "/git/ref/heads/"
             + urllib.parse.quote(branch, safe="/"), credential)
-    except V5Error as exc:
+    except PlatformError as exc:
         if _github_is_404(exc):
-            raise V5Error("目标分支不存在或无法解析：" + branch, 404,
+            raise PlatformError("目标分支不存在或无法解析：" + branch, 404,
                           "github_branch_not_found")
         raise
     base_commit_sha = ((ref_data.get("object") or {}).get("sha")
                        if isinstance(ref_data, dict) else None)
     if not base_commit_sha:
-        raise V5Error("目标分支不存在或无法解析：" + branch, 404,
+        raise PlatformError("目标分支不存在或无法解析：" + branch, 404,
                       "github_branch_not_found")
     if base_commit_sha != expected_head_sha:
-        raise V5Error(
+        raise PlatformError(
             "乐观锁冲突：远端当前头 " + base_commit_sha
             + " 与 expected_head_sha " + expected_head_sha
             + " 不一致，已拒绝（请先重新读取最新状态）",
@@ -11512,11 +11512,11 @@ def _github_apply_patch(repo, branch, path, message, expected_head_sha,
             _, old_text, new_text, replace_all = spec
             count = text.count(old_text)
             if count == 0:
-                raise V5Error(
+                raise PlatformError(
                     "第 " + str(idx + 1) + " 条编辑未找到匹配文本",
                     400, "github_patch_no_match")
             if not replace_all and count > 1:
-                raise V5Error(
+                raise PlatformError(
                     "第 " + str(idx + 1) + " 条编辑匹配到 " + str(count)
                     + " 处，请提供更多上下文或设 replace_all=true",
                     409, "github_patch_ambiguous")
@@ -11530,13 +11530,13 @@ def _github_apply_patch(repo, branch, path, message, expected_head_sha,
             total_lines = len(lines)
             if end_line == start_line - 1:
                 if start_line > total_lines + 1:
-                    raise V5Error(
+                    raise PlatformError(
                         "第 " + str(idx + 1) + " 条编辑插入行号越界（总行数 "
                         + str(total_lines) + "）",
                         400, "github_patch_line_out_of_range")
             else:
                 if start_line > total_lines or end_line > total_lines:
-                    raise V5Error(
+                    raise PlatformError(
                         "第 " + str(idx + 1) + " 条编辑行号越界（"
                         + str(start_line) + ".." + str(end_line)
                         + "，总行数 " + str(total_lines) + "）",
@@ -11557,12 +11557,12 @@ def _github_apply_patch(repo, branch, path, message, expected_head_sha,
             lines[start_line - 1:end_line] = rep_lines
             text = "".join(lines)
     if text == original_text:
-        raise V5Error("应用补丁后文件内容无变化，已拒绝空提交",
+        raise PlatformError("应用补丁后文件内容无变化，已拒绝空提交",
                       400, "github_patch_noop")
     old_raw = original_text.encode("utf-8")
     new_raw = text.encode("utf-8")
     if len(new_raw) > GITHUB_STAGE_MAX_FILE_BYTES:
-        raise V5Error(
+        raise PlatformError(
             "应用补丁后文件超过上限 " + str(GITHUB_STAGE_MAX_FILE_BYTES)
             + " 字节，已拒绝", 400, "github_patch_result_too_large")
     base_commit, _rate = _github_http(
@@ -11788,7 +11788,7 @@ def _github_check_pr(repo, pr_number, credential):
         checks_truncated = bool(pr_checks.get("truncated"))
         if not head_sha:
             head_sha = pr_checks.get("head_sha")
-    except V5Error as exc:
+    except PlatformError as exc:
         if not _github_is_403(exc):
             raise
         checks_degraded = True
@@ -11812,7 +11812,7 @@ def _github_check_pr(repo, pr_number, credential):
             } for r in matched]
             total_checks = len(check_items)
             checks_truncated = bool(wf.get("truncated"))
-        except V5Error as wf_exc:
+        except PlatformError as wf_exc:
             if not _github_is_403(wf_exc):
                 raise
             checks_source = "unavailable"
@@ -12000,13 +12000,13 @@ def _github_create_issue(repo, title, body, labels, credential):
     if body is None:
         body = ""
     if not isinstance(body, str):
-        raise V5Error("body 必须是字符串")
+        raise PlatformError("body 必须是字符串")
     payload = {"title": title, "body": body}
     if labels is not None:
         if (not isinstance(labels, list) or len(labels) > 20
                 or any(not isinstance(x, str) or not x.strip()
                        for x in labels)):
-            raise V5Error("labels 必须是字符串数组（最多 20 个）")
+            raise PlatformError("labels 必须是字符串数组（最多 20 个）")
         payload["labels"] = [x.strip() for x in labels]
     data, _rate = _github_http(
         "POST", "/repos/" + repo + "/issues", credential, payload)
@@ -12031,32 +12031,32 @@ def _github_stage_chunk(agent_id, repo, upload_id, path, index,
                         total_chunks, file_sha256, chunk_base64):
     upload_id = _github_required_str(upload_id, "upload_id")
     if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", upload_id):
-        raise V5Error("upload_id 只许 8-64 位字母、数字、下划线、连字符",
+        raise PlatformError("upload_id 只许 8-64 位字母、数字、下划线、连字符",
                       400, "github_stage_upload_id_invalid")
     path = _github_required_str(path, "path")
     _github_check_path_writable(path)
     if isinstance(index, bool) or not isinstance(index, int) or index < 0:
-        raise V5Error("index 必须是非负整数")
+        raise PlatformError("index 必须是非负整数")
     if (isinstance(total_chunks, bool)
             or not isinstance(total_chunks, int)
             or not 1 <= total_chunks <= GITHUB_STAGE_MAX_CHUNKS):
-        raise V5Error("total_chunks 必须在 1.."
+        raise PlatformError("total_chunks 必须在 1.."
                       + str(GITHUB_STAGE_MAX_CHUNKS) + " 之间")
     if index >= total_chunks:
-        raise V5Error("index 必须小于 total_chunks")
+        raise PlatformError("index 必须小于 total_chunks")
     file_sha256 = _github_required_str(file_sha256, "file_sha256")
     if not re.fullmatch(r"[0-9a-f]{64}", file_sha256):
-        raise V5Error("file_sha256 必须是 64 位小写十六进制 SHA-256")
+        raise PlatformError("file_sha256 必须是 64 位小写十六进制 SHA-256")
     if not isinstance(chunk_base64, str) or not chunk_base64.strip():
-        raise V5Error("chunk_base64 不能为空")
+        raise PlatformError("chunk_base64 不能为空")
     try:
         raw = base64.b64decode("".join(chunk_base64.split()),
                                validate=True)
     except (ValueError, TypeError):
-        raise V5Error("chunk_base64 不是合法 base64", 400,
+        raise PlatformError("chunk_base64 不是合法 base64", 400,
                       "github_stage_chunk_bad_base64")
     if len(raw) > GITHUB_STAGE_CHUNK_MAX_BYTES:
-        raise V5Error(
+        raise PlatformError(
             "单片上限 " + str(GITHUB_STAGE_CHUNK_MAX_BYTES)
             + " 字节，本片 " + str(len(raw)) + " 字节，已拒绝",
             400, "github_stage_chunk_too_large")
@@ -12068,7 +12068,7 @@ def _github_stage_chunk(agent_id, repo, upload_id, path, index,
         if rec is None:
             if (_github_stage_total_bytes() + len(raw)
                     > GITHUB_STAGE_MAX_TOTAL_BYTES):
-                raise V5Error("分片暂存总容量已满，已拒绝", 503,
+                raise PlatformError("分片暂存总容量已满，已拒绝", 503,
                               "github_stage_store_full")
             rec = {"repo": repo, "path": path,
                    "file_sha256": file_sha256,
@@ -12079,19 +12079,19 @@ def _github_stage_chunk(agent_id, repo, upload_id, path, index,
             if (rec["repo"] != repo or rec["path"] != path
                     or rec["file_sha256"] != file_sha256
                     or rec["total_chunks"] != total_chunks):
-                raise V5Error(
+                raise PlatformError(
                     "同一 upload_id 的 repo/path/file_sha256/"
                     "total_chunks 必须与首片一致", 409,
                     "github_stage_conflict")
             old = rec["chunks"].get(index)
             if old is not None and old != raw:
-                raise V5Error(
+                raise PlatformError(
                     "分片 " + str(index) + " 已暂存且内容不同",
                     409, "github_stage_chunk_conflict")
             if old is None and (
                     _github_stage_total_bytes() + len(raw)
                     > GITHUB_STAGE_MAX_TOTAL_BYTES):
-                raise V5Error("分片暂存总容量已满，已拒绝", 503,
+                raise PlatformError("分片暂存总容量已满，已拒绝", 503,
                               "github_stage_store_full")
         rec["chunks"][index] = raw
         rec["updated"] = now
@@ -12109,22 +12109,22 @@ def _github_commit_staged(agent_id, repo, upload_id, branch, message,
     expected_head_sha = _github_required_str(
         expected_head_sha, "expected_head_sha")
     if not re.fullmatch(r"[0-9a-f]{40}", expected_head_sha):
-        raise V5Error("expected_head_sha 必须是完整 40 位 SHA")
+        raise PlatformError("expected_head_sha 必须是完整 40 位 SHA")
     upload_id = _github_required_str(upload_id, "upload_id")
     key = (agent_id, upload_id)
     with _GITHUB_STAGE_LOCK:
         _github_stage_sweep(time.time())
         rec = _GITHUB_STAGED.get(key)
         if rec is None:
-            raise V5Error("分片暂存不存在或已过期：" + upload_id, 404,
+            raise PlatformError("分片暂存不存在或已过期：" + upload_id, 404,
                           "github_stage_not_found")
         if rec["repo"] != repo:
-            raise V5Error("暂存的仓库与本次调用不一致", 409,
+            raise PlatformError("暂存的仓库与本次调用不一致", 409,
                           "github_stage_conflict")
         missing = [i for i in range(rec["total_chunks"])
                    if i not in rec["chunks"]]
         if missing:
-            raise V5Error(
+            raise PlatformError(
                 "分片未收齐，缺片序号："
                 + ",".join(str(i) for i in missing[:20]), 400,
                 "github_stage_incomplete")
@@ -12134,14 +12134,14 @@ def _github_commit_staged(agent_id, repo, upload_id, branch, message,
         declared = rec["file_sha256"]
         total_chunks = rec["total_chunks"]
     if len(raw) > GITHUB_STAGE_MAX_FILE_BYTES:
-        raise V5Error(
+        raise PlatformError(
             "组装文件超过上限 " + str(GITHUB_STAGE_MAX_FILE_BYTES)
             + " 字节，已拒绝", 400, "github_stage_file_too_large")
     digest = hashlib.sha256(raw).hexdigest()
     if digest != declared:
         with _GITHUB_STAGE_LOCK:
             _GITHUB_STAGED.pop(key, None)
-        raise V5Error(
+        raise PlatformError(
             "组装后 SHA-256 与声明不一致（声明 " + declared
             + "，实际 " + digest + "），暂存已丢弃", 400,
             "github_stage_sha_mismatch")
@@ -12151,10 +12151,10 @@ def _github_commit_staged(agent_id, repo, upload_id, branch, message,
         + urllib.parse.quote(branch, safe="/"), credential)
     base_commit_sha = (ref_data.get("object") or {}).get("sha")
     if not base_commit_sha:
-        raise V5Error("目标分支不存在或无法解析：" + branch, 404,
+        raise PlatformError("目标分支不存在或无法解析：" + branch, 404,
                       "github_branch_not_found")
     if base_commit_sha != expected_head_sha:
-        raise V5Error(
+        raise PlatformError(
             "乐观锁冲突：远端当前头 " + base_commit_sha
             + " 与 expected_head_sha " + expected_head_sha
             + " 不一致，已拒绝（请先重新读取最新状态）",
@@ -12202,7 +12202,7 @@ def _github_get_ci_status(repo, commit, credential):
     """
     commit = _github_required_str(commit, "commit")
     if not re.fullmatch(r"[0-9a-fA-F]{40}", commit):
-        raise V5Error("commit 必须是完整 40 位 SHA", 400, "github_commit_invalid")
+        raise PlatformError("commit 必须是完整 40 位 SHA", 400, "github_commit_invalid")
     result = {"repo": repo, "commit": commit, "conclusion": "unknown",
               "runs": [], "jobs": [], "statuses": [], "missing": [],
               "errors": [], "partial": False, "truncated": False}
@@ -12227,7 +12227,7 @@ def _github_get_ci_status(repo, commit, credential):
             try:
                 data, _rate = _github_http(
                     "GET", path + sep + "page=" + str(page), credential)
-            except V5Error as exc:
+            except PlatformError as exc:
                 record_missing(source, exc)
                 result["truncated"] = True
                 return items
@@ -12292,7 +12292,7 @@ def _github_get_ci_status(repo, commit, credential):
         try:
             status_data, _rate = _github_http(
                 "GET", statuses_path + "&page=" + str(page), credential)
-        except V5Error as exc:
+        except PlatformError as exc:
             record_missing("commit_statuses", exc)
             result["truncated"] = True
             break
@@ -12471,8 +12471,8 @@ def _github_dispatch(agent_id, name, a, store=None, agent=None):
                 agent_id, repo, a.get("upload_id"), a.get("branch"),
                 a.get("message"), a.get("expected_head_sha"), credential)
         else:
-            raise V5Error("未知工具")
-    except V5Error:
+            raise PlatformError("未知工具")
+    except PlatformError:
         _github_audit(agent_id, name,
                       repo_raw if isinstance(repo_raw, str) else "", False)
         raise
@@ -12484,22 +12484,22 @@ def _work_context(store, agent, a):
     """Read-only composite seat context helper; never changes task state."""
     target = a.get("agent_id") or agent["id"]
     if not isinstance(target, str) or not target.strip():
-        raise V5Error("agent_id 不能为空")
+        raise PlatformError("agent_id 不能为空")
     target = target.strip()
     if target != agent["id"] and "owner" not in agent["scopes"]:
-        raise V5Error("只能查看自己的工作上下文", 403, "forbidden")
+        raise PlatformError("只能查看自己的工作上下文", 403, "forbidden")
     target_agent = None
     if target != agent["id"]:
         target_agent = store.get_agent(target)
         if target_agent is None or not target_agent.get("enabled"):
-            raise V5Error("席位不存在", 404, "agent_not_found")
+            raise PlatformError("席位不存在", 404, "agent_not_found")
     project_id = _github_optional_str(a.get("project_id"), "project_id")
     event_limit = a.get("event_limit")
     if event_limit is None:
         event_limit = _WORK_CONTEXT_DEFAULT_EVENT_LIMIT
     elif (isinstance(event_limit, bool) or not isinstance(event_limit, int)
           or event_limit < 1 or event_limit > _WORK_CONTEXT_MAX_EVENT_LIMIT):
-        raise V5Error(
+        raise PlatformError(
             f"event_limit 必须是 1..{_WORK_CONTEXT_MAX_EVENT_LIMIT} 的整数",
             400, "invalid_limit")
     return store.work_context(
@@ -12521,7 +12521,7 @@ def _project_status(store, agent, a):
         merged_limit = _COMPOSITE_DEFAULT_MERGED_LIMIT
     elif (isinstance(merged_limit, bool) or not isinstance(merged_limit, int)
           or merged_limit < 1 or merged_limit > _COMPOSITE_MAX_MERGED_LIMIT):
-        raise V5Error(
+        raise PlatformError(
             f"recent_merged_limit 必须是 1..{_COMPOSITE_MAX_MERGED_LIMIT} 的整数",
             400, "invalid_limit")
     agent_id = agent["id"]
@@ -12551,7 +12551,7 @@ def _project_status(store, agent, a):
         merged_items.sort(
             key=lambda p: p.get("merged_at") or "", reverse=True)
         merged_items = merged_items[:merged_limit]
-    except V5Error:
+    except PlatformError:
         _github_audit(agent_id, "project_status",
                       repo_raw if isinstance(repo_raw, str) else "", False)
         raise
@@ -12618,10 +12618,10 @@ _MEMORY_ALLOWED_KEYS = {
 }
 
 _MEMORY_SECRET_PATTERNS = (
-    # V5 平台令牌、OAuth 令牌与 Webhook 密钥
+    # WhereverCode 平台令牌、OAuth 令牌与 Webhook 密钥
     re.compile(r"\bv5_[A-Za-z0-9_-]{16,}\b"),
-    re.compile(r"\bv5oauth_[A-Za-z0-9_-]{16,}\b"),
-    re.compile(r"\bv5refresh_[A-Za-z0-9_-]{16,}\b"),
+    re.compile(r"\boauth_[A-Za-z0-9_-]{16,}\b"),
+    re.compile(r"\brefresh_[A-Za-z0-9_-]{16,}\b"),
     re.compile(r"\bwhsec_[A-Za-z0-9_-]{16,}\b"),
     # GitHub 各类 PAT / App Token
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"),
@@ -12639,7 +12639,7 @@ _MEMORY_SECRET_PATTERNS = (
 
 _MEMORY_SECRET_ASSIGN_RE = re.compile(
     r"(?i)\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|"
-    r"github[_-]?token|v5[_-]?token|secret[_-]?key|client[_-]?secret|"
+    r"github[_-]?token|wherevercode[_-]?token|secret[_-]?key|client[_-]?secret|"
     r"webhook[_-]?secret|password|passwd|private[_-]?key|execution[_-]?nonce|"
     r"authorization)\b\s*[:=]\s*['\"]?([A-Za-z0-9._~+/=-]{16,})['\"]?"
 )
@@ -12654,12 +12654,12 @@ def _optional_text(value, field, max_len):
     if value is None:
         return None
     if not isinstance(value, str):
-        raise V5Error(f"{field} 必须是字符串", 400, "invalid_field")
+        raise PlatformError(f"{field} 必须是字符串", 400, "invalid_field")
     stripped = value.strip()
     if not stripped:
         return None
     if len(stripped) > max_len:
-        raise V5Error(f"{field} 不能超过 {max_len} 个字符", 400, "field_too_long")
+        raise PlatformError(f"{field} 不能超过 {max_len} 个字符", 400, "field_too_long")
     return stripped
 
 
@@ -12667,16 +12667,16 @@ def _validate_memory_tags(tags):
     if tags is None:
         return []
     if not isinstance(tags, list):
-        raise V5Error("tags 必须是字符串数组", 400, "invalid_tags")
+        raise PlatformError("tags 必须是字符串数组", 400, "invalid_tags")
     if len(tags) > 16:
-        raise V5Error("tags 最多 16 个", 400, "invalid_tags")
+        raise PlatformError("tags 最多 16 个", 400, "invalid_tags")
     cleaned = []
     for item in tags:
         if not isinstance(item, str) or not item.strip():
-            raise V5Error("tags 中的每一项必须是非空字符串", 400, "invalid_tags")
+            raise PlatformError("tags 中的每一项必须是非空字符串", 400, "invalid_tags")
         t = item.strip()
         if len(t) > 40:
-            raise V5Error("单个 tag 不能超过 40 个字符", 400, "invalid_tags")
+            raise PlatformError("单个 tag 不能超过 40 个字符", 400, "invalid_tags")
         if t not in cleaned:
             cleaned.append(t)
     return cleaned
@@ -12689,7 +12689,7 @@ def _reject_secrets_in_memory(fields):
             return
         for pat in _MEMORY_SECRET_PATTERNS:
             if pat.search(text):
-                raise V5Error(
+                raise PlatformError(
                     "记忆内容不得包含令牌、密钥或凭据类秘密，请脱敏后重试",
                     400, "secret_rejected")
         for m in _MEMORY_SECRET_ASSIGN_RE.finditer(text):
@@ -12697,7 +12697,7 @@ def _reject_secrets_in_memory(fields):
             low = val.lower().strip("_-")
             if low in _MEMORY_PLACEHOLDER_WORDS or set(val) <= {"*", "x", "X", "."}:
                 continue
-            raise V5Error(
+            raise PlatformError(
                 "记忆内容不得包含令牌、密钥或凭据类秘密，请脱敏后重试",
                 400, "secret_rejected")
 
@@ -12713,7 +12713,7 @@ def _memory_dispatch(store, agent, name, a):
     allowed = _MEMORY_ALLOWED_KEYS[name]
     unknown = sorted(str(k) for k in a if k not in allowed)
     if unknown:
-        raise V5Error(f"{name} 不接受未知参数：{'、'.join(unknown)}",
+        raise PlatformError(f"{name} 不接受未知参数：{'、'.join(unknown)}",
                       400, "unknown_argument")
     agent_id = agent["id"]
     agent_name = agent["name"]
@@ -12747,7 +12747,7 @@ def _memory_dispatch(store, agent, name, a):
     if name == "memory_list":
         inc = a.get("include_invalidated", False)
         if not isinstance(inc, bool):
-            raise V5Error("include_invalidated 必须是布尔值",
+            raise PlatformError("include_invalidated 必须是布尔值",
                           400, "invalid_field")
         return store.memory_list(
             agent_id, scopes,
@@ -12769,7 +12769,7 @@ def _memory_dispatch(store, agent, name, a):
             reason=a.get("reason"),
             replacement_memory_id=a.get("replacement_memory_id"),
         )
-    raise V5Error("未知工具")
+    raise PlatformError("未知工具")
 
 
 
@@ -13903,7 +13903,7 @@ OWNER_TOOL_DEFS = [
          "expected_commit_sha": _string("已审查的提交 SHA（close 必填，绑定审查对象）", 64)},
         ["task_id", "action", "reason"])},
     {"name": "issue_agent_token",
-     "description": "（项目负责人专用）给一个 Agent 签发一个新的 V5 令牌。"
+     "description": "（项目负责人专用）给一个 Agent 签发一个新的 WhereverCode 令牌。"
                     "令牌只在本次调用的返回里出现一次，服务端只存哈希，丢了只能"
                     "重新签发。签发给 ChatGPT 这类外部客户端登陆用；令牌继承该"
                     "Agent 的权限。不带 display_name 时目标须已存在且启用"
@@ -14701,7 +14701,7 @@ class MCPService:
         """Describe the OAuth requirement without changing legacy tool schemas."""
         result = annotate_tool_defs([tool])[0]
         meta = dict(result.get("_meta") or {})
-        meta["securitySchemes"] = [{"type": "oauth2", "scopes": ["v5"]}]
+        meta["securitySchemes"] = [{"type": "oauth2", "scopes": ["wherevercode"]}]
         result["_meta"] = meta
         result.setdefault("outputSchema", {"type": "object"})
         return result
@@ -14748,7 +14748,7 @@ class MCPService:
                 req_id, f"调用太频繁，请 {wait} 秒后再试", is_error=True, http_status=429)
         try:
             result = self._dispatch(agent, name, args)
-        except V5Error as exc:
+        except PlatformError as exc:
             # Business rejection: HTTP 200 + isError with structured payload.
             # The code that used to ride only in exc.http_status is now
             # surfaced in the payload; the HTTP status stays 200.
@@ -14846,7 +14846,7 @@ class MCPService:
         s = self.store
         msg = params.get("message")
         if not isinstance(msg, dict):
-            raise V5Error("message 必须是对象")
+            raise PlatformError("message 必须是对象")
         parts = msg.get("parts")
         texts = []
         if isinstance(parts, list):
@@ -14857,27 +14857,27 @@ class MCPService:
                         texts.append(t)
         goal = _text("\n".join(texts).strip(), "message", MAX_GOAL_CHARS)
         if not goal:
-            raise V5Error("message.parts 里至少要有一段 text")
+            raise PlatformError("message.parts 里至少要有一段 text")
         meta = params.get("metadata")
         if meta is not None and not isinstance(meta, dict):
-            raise V5Error("metadata 必须是对象")
+            raise PlatformError("metadata 必须是对象")
         meta = meta or {}
         assignee_id = meta.get("assignee")
         if not isinstance(assignee_id, str) or not assignee_id:
-            raise V5Error("assignee 必填：请在 metadata.assignee 里写一个已注册的 Agent id")
+            raise PlatformError("assignee 必填：请在 metadata.assignee 里写一个已注册的 Agent id")
         target = s.get_agent(assignee_id)
         if target is None:
-            raise V5Error(f"assignee 不存在：{assignee_id}")
+            raise PlatformError(f"assignee 不存在：{assignee_id}")
         project_id = meta.get("projectId")
         if project_id is not None and not isinstance(project_id, str):
-            raise V5Error("projectId 必须是字符串")
+            raise PlatformError("projectId 必须是字符串")
         title = meta.get("title")
         if title is not None and not isinstance(title, str):
-            raise V5Error("title 必须是字符串")
+            raise PlatformError("title 必须是字符串")
         key = meta.get("idempotencyKey")
         if key is not None and not isinstance(key, str):
-            raise V5Error("idempotencyKey 必须是字符串")
-        row = s.create_task(project_id or "v5", goal, assignee_id,
+            raise PlatformError("idempotencyKey 必须是字符串")
+        row = s.create_task(project_id or "wherevercode", goal, assignee_id,
                             target["name"], title=title,
                             created_by=agent["id"], idempotency_key=key)
         self._publish_task(row["task_id"], "created")
@@ -14912,7 +14912,7 @@ class MCPService:
             # Startup recovery failed: the DAG/lease state on disk
             # was never reconciled, so no tool may move tasks until
             # the process restarts with a healthy recovery.
-            raise V5Error(
+            raise PlatformError(
                 "服务未就绪：启动恢复失败（%s），dispatch 已阻断，"
                 "请重启进程并检查数据库/恢复账本"
                 % (self.recovery_error or "未知原因"),
@@ -14923,7 +14923,7 @@ class MCPService:
                 legal = "、".join(sorted(_STRICT_ARG_KEYS[name]))
                 hint = ("；提醒：提交 SHA 的参数名是 commit，不是 commit_sha"
                         if "commit_sha" in unknown else "")
-                raise V5Error(
+                raise PlatformError(
                     f"{name} 收到未知参数 {'、'.join(unknown)}，已拒绝"
                     f"（未知参数不会再被静默忽略）：该工具只接受这些参数："
                     f"{legal}{hint}", 400, "unknown_parameter")
@@ -14941,14 +14941,14 @@ class MCPService:
             from mcp_top3 import cancel_review
             return cancel_review(s, agent, task_id, a.get("reason"))
         if task_id is not None and not isinstance(task_id, str):
-            raise V5Error("task_id 格式无效")
+            raise PlatformError("task_id 格式无效")
         if name == "list_my_tasks":
             s.record_poll(agent_id)
             tasks = s.for_assignee(agent_id)
             sort_mode = a.get("sort")
             if sort_mode is not None:
                 if not isinstance(sort_mode, str) or sort_mode.lower() not in ("asc", "desc", "newest", "oldest"):
-                    raise V5Error("sort 仅支持 asc / desc", 400, "invalid_argument")
+                    raise PlatformError("sort 仅支持 asc / desc", 400, "invalid_argument")
                 if sort_mode.lower() in ("desc", "newest"):
                     tasks = sorted(
                         tasks,
@@ -14958,20 +14958,20 @@ class MCPService:
             state_filter = a.get("state")
             if state_filter is not None:
                 if not isinstance(state_filter, str) or not state_filter.strip():
-                    raise V5Error("state 必须是非空字符串", 400, "invalid_argument")
+                    raise PlatformError("state 必须是非空字符串", 400, "invalid_argument")
                 sf = state_filter.strip()
                 tasks = [t for t in tasks if t.get("state") == sf]
             tid_filter = a.get("task_id")
             if tid_filter is not None:
                 if not isinstance(tid_filter, str) or not tid_filter.strip():
-                    raise V5Error("task_id 必须是非空字符串", 400, "invalid_argument")
+                    raise PlatformError("task_id 必须是非空字符串", 400, "invalid_argument")
                 tf = tid_filter.strip()
                 tasks = [t for t in tasks
                          if t.get("task_id") == tf or str(t.get("task_id") or "").startswith(tf)]
             query = a.get("q")
             if query is not None:
                 if not isinstance(query, str):
-                    raise V5Error("q 必须是字符串", 400, "invalid_argument")
+                    raise PlatformError("q 必须是字符串", 400, "invalid_argument")
                 needle = query.strip().lower()
                 if needle:
                     tasks = [
@@ -14983,18 +14983,18 @@ class MCPService:
             cursor = a.get("cursor") if a.get("cursor") is not None else a.get("resume_cursor")
             if cursor is not None:
                 if not isinstance(cursor, str) or not cursor.strip():
-                    raise V5Error("cursor 必须是非空字符串", 400, "invalid_argument")
+                    raise PlatformError("cursor 必须是非空字符串", 400, "invalid_argument")
                 cval = cursor.strip()
                 idx = next((i for i, t in enumerate(tasks) if t.get("task_id") == cval), None)
                 tasks = tasks[idx + 1:] if idx is not None else []
             limit = a.get("limit")
             if limit is not None:
                 if type(limit) is not int or not 1 <= limit <= 100:
-                    raise V5Error("limit 必须是 1-100 的整数", 400, "invalid_argument")
+                    raise PlatformError("limit 必须是 1-100 的整数", 400, "invalid_argument")
                 tasks = tasks[:limit]
             compact = a.get("compact", False)
             if not isinstance(compact, bool):
-                raise V5Error("compact 必须是布尔值", 400, "invalid_argument")
+                raise PlatformError("compact 必须是布尔值", 400, "invalid_argument")
             views = [agent_compact_view(t) if compact else agent_view(t, s) for t in tasks]
             return {"tasks": views,
                     "note": "排队的先领；领取后租约 2 小时，超过 2 小时没有动静会回到队伍。"}
@@ -15071,7 +15071,7 @@ class MCPService:
         if name == "session_live_poll_inputs":
             unknown = sorted(set(a) - {"limit"})
             if unknown:
-                raise V5Error(
+                raise PlatformError(
                     "session_live_poll_inputs 不接受参数："
                     + "、".join(str(k) for k in unknown))
             return s.session_live_poll_inputs(agent_id, a.get("limit"))
@@ -15081,7 +15081,7 @@ class MCPService:
             verdict = a.get("verdict")
             if verdict is not None:
                 if verdict not in ("approve", "changes_requested"):
-                    raise V5Error("verdict 只能是 approve 或 changes_requested")
+                    raise PlatformError("verdict 只能是 approve 或 changes_requested")
                 result = s.submit_verdict(task_id, agent_id, agent_name, verdict,
                                           a.get("summary"),
                                           expected_version=a.get("expected_version"),
@@ -15127,17 +15127,17 @@ class MCPService:
         if name == "agent_channel_join":
             channel_id = a.get("channel_id")
             if not isinstance(channel_id, str) or not channel_id:
-                raise V5Error("channel_id 不能为空")
+                raise PlatformError("channel_id 不能为空")
             return s.join_channel(agent_id, agent_name, channel_id)
         if name == "agent_channel_open_dm":
             target_id = a.get("agent_id")
             if not isinstance(target_id, str) or not target_id:
-                raise V5Error("agent_id 不能为空")
+                raise PlatformError("agent_id 不能为空")
             return s.open_dm(agent_id, agent_name, target_id)
         if name == "agent_channel_post":
             channel_id = a.get("channel_id")
             if not isinstance(channel_id, str) or not channel_id:
-                raise V5Error("channel_id 不能为空")
+                raise PlatformError("channel_id 不能为空")
             msg = s.post_message(agent_id, agent_name, channel_id, a.get("text"),
                                  reply_to=a.get("reply_to"),
                                  attachment_ref=a.get("attachment_ref"),
@@ -15154,10 +15154,10 @@ class MCPService:
                     "agent_channel_claim_release"):
             channel_id = a.get("channel_id")
             if not isinstance(channel_id, str) or not channel_id:
-                raise V5Error("channel_id 不能为空")
+                raise PlatformError("channel_id 不能为空")
             message_id = a.get("message_id")
             if not isinstance(message_id, str) or not message_id:
-                raise V5Error("message_id 不能为空")
+                raise PlatformError("message_id 不能为空")
             if name == "agent_channel_claim":
                 return s.claim_message(
                     agent_id, channel_id, message_id,
@@ -15175,7 +15175,7 @@ class MCPService:
                     "agent_channel_seat_unregister"):
             instance = a.get("instance")
             if not isinstance(instance, str) or not instance:
-                raise V5Error("instance 不能为空")
+                raise PlatformError("instance 不能为空")
             if name == "agent_channel_seat_register":
                 return s.seat_register(
                     agent_id, instance, alias=a.get("alias"),
@@ -15190,49 +15190,49 @@ class MCPService:
             target = a.get("agent_id") or agent_id
             if target != agent_id and "owner" not in agent["scopes"] \
                     and not s.shares_channel_with(agent_id, target):
-                raise V5Error("只能查看自己或同频道成员的实例明细",
+                raise PlatformError("只能查看自己或同频道成员的实例明细",
                               403, "instances_forbidden")
             return s.seat_instances(target)
         if name == "web_seat_site_get":
             return {"site": s.web_seat_site(agent_id)}
         if name == "web_seat_site_upsert":
             if "owner" not in agent["scopes"]:
-                raise V5Error("未知工具")
+                raise PlatformError("未知工具")
             return s.upsert_web_seat_site(
                 agent_id, a, adopt_existing=bool(a.get("adopt_existing")),
                 channel_ids=a.get("channel_ids") or [])
         if name == "web_seat_site_list":
             if "owner" not in agent["scopes"]:
-                raise V5Error("未知工具")
+                raise PlatformError("未知工具")
             return {"sites": s.list_web_seat_sites()}
         if name == "web_seat_alias_merge":
             if "owner" not in agent["scopes"]:
-                raise V5Error("未知工具")
+                raise PlatformError("未知工具")
             return s.merge_web_seat_alias(
                 agent_id, a.get("old_id"), a.get("target_id"),
                 a.get("reason") or "")
         if name == "seat_get_active_instance":
             target = a.get("agent_id") or agent_id
             if not isinstance(target, str) or not target.strip():
-                raise V5Error("agent_id 不能为空")
+                raise PlatformError("agent_id 不能为空")
             target = target.strip()
             if target != agent_id and "owner" not in agent["scopes"]:
-                raise V5Error("只能查看自己的当值实例", 403,
+                raise PlatformError("只能查看自己的当值实例", 403,
                               "active_instance_forbidden")
             if target != agent_id:
                 target_agent = s.get_agent(target)
                 if target_agent is None or not target_agent.get("enabled"):
-                    raise V5Error("席位不存在", 404, "agent_not_found")
+                    raise PlatformError("席位不存在", 404, "agent_not_found")
             return s.get_active_instance(target)
         if name == "seat_set_active_instance":
             if "owner" not in agent["scopes"]:
-                raise V5Error("未知工具")
+                raise PlatformError("未知工具")
             return s.set_active_instance(
                 a.get("agent_id"), a.get("instance_id"), agent_id)
         if name == "agent_channel_messages":
             channel_id = a.get("channel_id")
             if not isinstance(channel_id, str) or not channel_id:
-                raise V5Error("channel_id 不能为空")
+                raise PlatformError("channel_id 不能为空")
             s._sweep_claim_notices()
             s.record_poll(agent_id)
             return {"messages": s.list_messages(
@@ -15248,10 +15248,10 @@ class MCPService:
                     "agent_channel_readers"):
             channel_id = a.get("channel_id")
             if not isinstance(channel_id, str) or not channel_id:
-                raise V5Error("channel_id 不能为空")
+                raise PlatformError("channel_id 不能为空")
             message_id = a.get("message_id")
             if not isinstance(message_id, str) or not message_id:
-                raise V5Error("message_id 不能为空")
+                raise PlatformError("message_id 不能为空")
             if name == "agent_channel_recall":
                 return s.recall_message(agent_id, channel_id, message_id)
             if name == "agent_channel_delete_message":
@@ -15269,52 +15269,52 @@ class MCPService:
         if name == "agent_channel_rename":
             channel_id = a.get("channel_id")
             if not isinstance(channel_id, str) or not channel_id:
-                raise V5Error("channel_id 不能为空")
+                raise PlatformError("channel_id 不能为空")
             return s.rename_channel(channel_id, a.get("name"))
         if name == "agent_channel_set_archived":
             channel_id = a.get("channel_id")
             if not isinstance(channel_id, str) or not channel_id:
-                raise V5Error("channel_id 不能为空")
+                raise PlatformError("channel_id 不能为空")
             return s.set_channel_archived(channel_id, bool(a.get("archived", False)))
         if name == "agent_channel_set_history_visible":
             channel_id = a.get("channel_id")
             if not isinstance(channel_id, str) or not channel_id:
-                raise V5Error("channel_id 不能为空")
+                raise PlatformError("channel_id 不能为空")
             return s.set_history_visible(agent_id, channel_id, bool(a.get("visible", True)))
         if name == "agent_channel_delete":
             channel_id = a.get("channel_id")
             if not isinstance(channel_id, str) or not channel_id:
-                raise V5Error("channel_id 不能为空")
+                raise PlatformError("channel_id 不能为空")
             if a.get("confirm_channel_id") != channel_id:
-                raise V5Error(
+                raise PlatformError(
                     "删除频道需要二次确认：confirm_channel_id 须与"
                     " channel_id 完全一致", 409, "confirmation_required")
             return s.delete_channel(channel_id)
         if name == "agent_channel_add_member":
             channel_id = a.get("channel_id")
             if not isinstance(channel_id, str) or not channel_id:
-                raise V5Error("channel_id 不能为空")
+                raise PlatformError("channel_id 不能为空")
             member_id = a.get("agent_id")
             if not isinstance(member_id, str) or not member_id:
-                raise V5Error("agent_id 不能为空")
+                raise PlatformError("agent_id 不能为空")
             return s.add_channel_member(channel_id, member_id)
         if name == "agent_channel_remove_member":
             channel_id = a.get("channel_id")
             if not isinstance(channel_id, str) or not channel_id:
-                raise V5Error("channel_id 不能为空")
+                raise PlatformError("channel_id 不能为空")
             member_id = a.get("agent_id")
             if not isinstance(member_id, str) or not member_id:
-                raise V5Error("agent_id 不能为空")
+                raise PlatformError("agent_id 不能为空")
             return s.remove_channel_member(channel_id, member_id)
         if name in ("agent_channel_set_member_role", "agent_channel_create_webhook",
                     "agent_channel_list_webhooks", "agent_channel_delete_webhook"):
             channel_id = a.get("channel_id")
             if not isinstance(channel_id, str) or not channel_id:
-                raise V5Error("channel_id 不能为空")
+                raise PlatformError("channel_id 不能为空")
             if name == "agent_channel_set_member_role":
                 member_id = a.get("member_id")
                 if not isinstance(member_id, str) or not member_id:
-                    raise V5Error("member_id 不能为空")
+                    raise PlatformError("member_id 不能为空")
                 return s.set_member_role(agent_id, channel_id, member_id, a.get("role"))
             if name == "agent_channel_create_webhook":
                 return s.create_webhook(agent_id, channel_id, a.get("name"))
@@ -15328,10 +15328,10 @@ class MCPService:
                 # the coordinator scope. A grant for this project (and
                 # channel, when the grant is channel-scoped) is required.
                 if not a.get("project_id") or not a.get("cloud_channel_id"):
-                    raise V5Error("coordinator 派单必须带 project_id 与 cloud_channel_id")
+                    raise PlatformError("coordinator 派单必须带 project_id 与 cloud_channel_id")
                 if not s.has_grant(agent_id, a.get("project_id"),
                                    a.get("cloud_channel_id")):
-                    raise V5Error("没有该项目/频道的 coordinator 授权",
+                    raise PlatformError("没有该项目/频道的 coordinator 授权",
                                   403, "grant_required")
             # Designated assignee aliases: callers naturally pass
             # assignee/assignee_id/agent_id; ignoring them silently
@@ -15341,18 +15341,18 @@ class MCPService:
             _agent_values = {a[k] for k in ("agent", "assignee", "assignee_id", "agent_id")
                              if a.get(k) is not None}
             if len(_agent_values) > 1:
-                raise V5Error("agent/assignee 指定冲突，请只写一个指定人")
+                raise PlatformError("agent/assignee 指定冲突，请只写一个指定人")
             agent_arg = _agent_values.pop() if _agent_values else None
             pool_label = a.get("pool_label")
             pool_task_type = a.get("pool_task_type") or "work"
             if agent_arg is not None and (not isinstance(agent_arg, str)
                                           or not agent_arg):
-                raise V5Error("agent 必须是非空字符串（不填则进公开队列）")
+                raise PlatformError("agent 必须是非空字符串（不填则进公开队列）")
             cloud_channel_id = a.get("cloud_channel_id")
             if (cloud_channel_id is not None
                     and (not isinstance(cloud_channel_id, str)
                          or not cloud_channel_id.strip())):
-                raise V5Error("cloud_channel_id 必须是非空字符串")
+                raise PlatformError("cloud_channel_id 必须是非空字符串")
             # Public pool (Funk ruling 2026-12-06, task c616dda3):
             # agent omitted -> the task is created unbound and waits
             # in the public queue for any seat to claim. reviewer
@@ -15373,23 +15373,23 @@ class MCPService:
             elif agent_arg:
                 target = s.get_agent(agent_arg)
                 if target is None:
-                    raise V5Error(f"agent {agent_arg} 不存在")
+                    raise PlatformError(f"agent {agent_arg} 不存在")
             _reviewer_values = {a[k] for k in ("reviewer", "reviewer_id")
                                 if a.get(k) is not None}
             if len(_reviewer_values) > 1:
-                raise V5Error("reviewer 指定冲突，请只写一个审查人")
+                raise PlatformError("reviewer 指定冲突，请只写一个审查人")
             reviewer_id = _reviewer_values.pop() if _reviewer_values else None
             reviewer_name = None
             if reviewer_id is not None:
                 reviewer = s.get_agent(reviewer_id)
                 if reviewer is None:
-                    raise V5Error(f"reviewer {reviewer_id} 不存在")
+                    raise PlatformError(f"reviewer {reviewer_id} 不存在")
                 reviewer_name = reviewer["name"]
             depends_on = a.get("depends_on")
             if depends_on is not None and (
                     not isinstance(depends_on, list)
                     or any(not isinstance(d, str) or not d for d in depends_on)):
-                raise V5Error("depends_on 必须是任务编号列表", 400,
+                raise PlatformError("depends_on 必须是任务编号列表", 400,
                               "depends_on_invalid")
             if not is_owner:
                 # F2: grant + membership + creation + idempotency + the
@@ -15418,10 +15418,10 @@ class MCPService:
         if name == "get_task":
             row = s.get_task(task_id) if isinstance(task_id, str) else None
             if row is None:
-                raise V5Error("任务不存在", 404, "task_not_found")
+                raise PlatformError("任务不存在", 404, "task_not_found")
             if "owner" not in agent["scopes"] and \
                     not s.coordinator_task_visible(agent_id, row):
-                raise V5Error("任务不存在", 404, "task_not_found")
+                raise PlatformError("任务不存在", 404, "task_not_found")
             return {"task": owner_view(row, s, with_events=bool(a.get("include_events")))}
         if name == "get_task_field":
             # Recovery interface for oversized records (e0bb92ba r2):
@@ -15430,18 +15430,18 @@ class MCPService:
             # chunks, under exactly the get_task visibility gate.
             row = s.get_task(task_id) if isinstance(task_id, str) else None
             if row is None:
-                raise V5Error("任务不存在", 404, "task_not_found")
+                raise PlatformError("任务不存在", 404, "task_not_found")
             if "owner" not in agent["scopes"] and \
                     not s.coordinator_task_visible(agent_id, row):
-                raise V5Error("任务不存在", 404, "task_not_found")
+                raise PlatformError("任务不存在", 404, "task_not_found")
             field = a.get("field")
             if field not in ("goal", "title", "summary", "feedback"):
-                raise V5Error("不支持的字段", 400, "invalid_field")
+                raise PlatformError("不支持的字段", 400, "invalid_field")
             offset = a.get("offset", 0)
             limit = a.get("limit", 2000)
             if type(offset) is not int or offset < 0 or \
                     type(limit) is not int or not 1 <= limit <= 4000:
-                raise V5Error("invalid pagination", 400,
+                raise PlatformError("invalid pagination", 400,
                               "invalid_pagination")
             value = row.get(field)
             text = value if isinstance(value, str) else ""
@@ -15460,15 +15460,15 @@ class MCPService:
             # gate the supervision events listing applies.
             seq = a.get("seq")
             if type(seq) is not int or seq < 1 or seq > 2 ** 63 - 1:
-                raise V5Error("事件序号无效", 400, "invalid_seq")
+                raise PlatformError("事件序号无效", 400, "invalid_seq")
             ev = s.event_by_seq(seq)
             if ev is None:
-                raise V5Error("事件不存在", 404, "event_not_found")
+                raise PlatformError("事件不存在", 404, "event_not_found")
             if "owner" not in agent["scopes"]:
                 row = s.get_task(ev["task_id"])
                 if row is None or \
                         not s.coordinator_task_visible(agent_id, row):
-                    raise V5Error("事件不存在", 404, "event_not_found")
+                    raise PlatformError("事件不存在", 404, "event_not_found")
             field = a.get("field", "text")
             if field in ("actor_id", "generation"):
                 # Structured binding columns (release task 02548fcc):
@@ -15477,12 +15477,12 @@ class MCPService:
                 return {"seq": ev["seq"], "task_id": ev["task_id"],
                         "field": field, "value": ev.get(field)}
             if field != "text":
-                raise V5Error("不支持的字段", 400, "invalid_field")
+                raise PlatformError("不支持的字段", 400, "invalid_field")
             offset = a.get("offset", 0)
             limit = a.get("limit", 2000)
             if type(offset) is not int or offset < 0 or \
                     type(limit) is not int or not 1 <= limit <= 4000:
-                raise V5Error("invalid pagination", 400,
+                raise PlatformError("invalid pagination", 400,
                               "invalid_pagination")
             text = ev.get("text") or ""
             chunk = text[offset:offset + limit]
@@ -15504,12 +15504,12 @@ class MCPService:
             if isinstance(aid, str) and isinstance(iid, str):
                 row = s.seat_instance(aid, iid)
             if row is None:
-                raise V5Error("实例不存在", 404, "instance_not_found")
+                raise PlatformError("实例不存在", 404, "instance_not_found")
             if "owner" not in agent["scopes"]:
                 _, members = _coordinator_scope_union(
                     s, agent_id, a.get("project_id"))
                 if aid not in members:
-                    raise V5Error("实例不存在", 404, "instance_not_found")
+                    raise PlatformError("实例不存在", 404, "instance_not_found")
             return _field_chunk({"agent_id": aid, "instance_id": iid},
                                 row, a.get("field"), a)
         if name == "get_claim_field":
@@ -15525,12 +15525,12 @@ class MCPService:
                         row = r
                         break
             if row is None:
-                raise V5Error("认领聚合不存在", 404, "claim_not_found")
+                raise PlatformError("认领聚合不存在", 404, "claim_not_found")
             if "owner" not in agent["scopes"]:
                 chans, _ = _coordinator_scope_union(
                     s, agent_id, a.get("project_id"))
                 if chan not in chans:
-                    raise V5Error("认领聚合不存在", 404, "claim_not_found")
+                    raise PlatformError("认领聚合不存在", 404, "claim_not_found")
             return _field_chunk({"channel_id": chan, "state": state},
                                 row, a.get("field"), a)
         if name == "get_quota_field":
@@ -15541,12 +15541,12 @@ class MCPService:
             known = {r["id"] for r in s.list_agents()} \
                 if isinstance(aid, str) else set()
             if aid not in known:
-                raise V5Error("额度记录不存在", 404, "quota_not_found")
+                raise PlatformError("额度记录不存在", 404, "quota_not_found")
             if "owner" not in agent["scopes"]:
                 _, members = _coordinator_scope_union(
                     s, agent_id, a.get("project_id"))
                 if aid not in members:
-                    raise V5Error("额度记录不存在", 404, "quota_not_found")
+                    raise PlatformError("额度记录不存在", 404, "quota_not_found")
             record = s.quota_entry(
                 aid, s.status_report_map().get(aid),
                 s.session_presence_map([aid]))
@@ -15557,18 +15557,18 @@ class MCPService:
             if kind == "all":
                 kind = None
             elif kind not in ("work", "review", "pack"):
-                raise V5Error("kind 只能是 work、review、pack 或 all",
+                raise PlatformError("kind 只能是 work、review、pack 或 all",
                               400, "invalid_kind")
             state = a.get("state")
             if state is not None and state not in STATE_LABELS:
-                raise V5Error(f"未知任务状态：{state}", 400, "invalid_state")
+                raise PlatformError(f"未知任务状态：{state}", 400, "invalid_state")
             after = a.get("after_task_id")
             if after is not None and not (isinstance(after, str) and after):
-                raise V5Error("续页游标必须是任务编号", 400, "invalid_cursor")
+                raise PlatformError("续页游标必须是任务编号", 400, "invalid_cursor")
             limit = a.get("limit", 50)
             offset = a.get("offset", 0)
             if type(limit) is not int or not 1 <= limit <= 200 or type(offset) is not int or not 0 <= offset <= 9223372036854775807:
-                raise V5Error("invalid pagination", 400, "invalid_pagination")
+                raise PlatformError("invalid pagination", 400, "invalid_pagination")
             filters = dict(kind=kind,
                            parent_id=a.get("parent_task_id"),
                            state=state,
@@ -15619,21 +15619,21 @@ class MCPService:
             roles = a.get("roles", [])
             channel_ids = a.get("channel_ids", [])
             if not isinstance(target_id, str) or not target_id.strip():
-                raise V5Error("agent_id 不能为空", 400, "invalid_argument")
+                raise PlatformError("agent_id 不能为空", 400, "invalid_argument")
             if not isinstance(display_name, str) or not display_name.strip():
-                raise V5Error("name 不能为空", 400, "invalid_argument")
+                raise PlatformError("name 不能为空", 400, "invalid_argument")
             if len(display_name.strip()) > 100:
-                raise V5Error("name 超过 100 字符", 400, "invalid_argument")
+                raise PlatformError("name 超过 100 字符", 400, "invalid_argument")
             if (not isinstance(scopes, list) or not scopes
                     or any(not isinstance(x, str) or x not in
                            ("agent", "owner", "coordinator") for x in scopes)):
-                raise V5Error("scopes 必须是非空字符串列表", 400, "invalid_scopes")
+                raise PlatformError("scopes 必须是非空字符串列表", 400, "invalid_scopes")
             if (not isinstance(roles, list)
                     or any(not isinstance(x, str) or x not in ROLES for x in roles)):
-                raise V5Error("roles 必须是字符串列表", 400, "invalid_roles")
+                raise PlatformError("roles 必须是字符串列表", 400, "invalid_roles")
             if (not isinstance(channel_ids, list) or len(channel_ids) > 20
                     or any(not isinstance(c, str) or not c.strip() for c in channel_ids)):
-                raise V5Error("channel_ids 无效", 400, "invalid_argument")
+                raise PlatformError("channel_ids 无效", 400, "invalid_argument")
             token = TOKEN_PREFIX + secrets.token_urlsafe(32)
             record = s.create_agent(target_id.strip(), display_name.strip(), token,
                                     scopes, roles)
@@ -15642,7 +15642,7 @@ class MCPService:
                 try:
                     s.add_channel_member(channel_id.strip(), target_id.strip())
                     joined.append(channel_id.strip())
-                except V5Error as exc:
+                except PlatformError as exc:
                     channel_errors.append({"channel_id": channel_id.strip(),
                                            "error": exc.message})
             return {"agent_id": target_id.strip(), "name": display_name.strip(),
@@ -15690,9 +15690,9 @@ class MCPService:
             target_id = a.get("agent_id")
             if name == "delete_seat":
                 if not isinstance(target_id, str) or not target_id:
-                    raise V5Error("agent_id 不能为空")
+                    raise PlatformError("agent_id 不能为空")
                 if a.get("confirm_agent_id") != target_id:
-                    raise V5Error(
+                    raise PlatformError(
                         "删除席位需要二次确认：confirm_agent_id 须与"
                         " agent_id 完全一致", 409, "confirmation_required")
             wake_engine = getattr(self.wake_outbox, "_engine", None)
@@ -15703,7 +15703,7 @@ class MCPService:
             try:
                 target_id = s.resolve_seat_id(target_id)
                 if target_id in MACHINE_OWNER_SEAT_IDS:
-                    raise V5Error("机主席位已合并隐藏，不能删除",
+                    raise PlatformError("机主席位已合并隐藏，不能删除",
                                   409, "machine_owner_seat")
                 s.assert_agent_deletable(target_id)
                 if wake_engine is not None:
@@ -15722,11 +15722,11 @@ class MCPService:
                 raise PermissionError("仅项目负责人可登记席位 webhook")
             engine = getattr(self.wake_outbox, "_engine", None)
             if engine is None:
-                raise V5Error("WakeEngine 未配置", 503, "wake_engine_unavailable")
+                raise PlatformError("WakeEngine 未配置", 503, "wake_engine_unavailable")
             target_id = a.get("agent_id")
             event_scopes = a.get("event_scopes", ["dispatch", "review", "rework", "mention"])
             if not isinstance(event_scopes, list):
-                raise V5Error("event_scopes 必须是字符串列表", 400, "invalid_argument")
+                raise PlatformError("event_scopes 必须是字符串列表", 400, "invalid_argument")
             profile_fields = (
                 "payload_mode", "auth_mode", "header_name", "header_value",
                 "rate_limit", "window_seconds", "daily_budget",
@@ -15743,7 +15743,7 @@ class MCPService:
                     try:
                         seat = s.get_agent(target_id)
                         if seat is None or not seat.get("enabled"):
-                            raise V5Error(
+                            raise PlatformError(
                                 "席位不存在或未启用", 404, "agent_not_found")
                         register_kwargs = dict(
                             webhook_url=webhook_url,
@@ -15777,7 +15777,7 @@ class MCPService:
                             _setter = getattr(
                                 engine, "set_outbound_profile", None)
                             if _setter is None:
-                                raise V5Error(
+                                raise PlatformError(
                                     "WakeEngine 版本不支持 outbound_profile",
                                     503, "wake_engine_outdated")
                             _setter(target_id, profile)
@@ -15789,24 +15789,24 @@ class MCPService:
                             wake_lock.release()
                 finally:
                     s._lock.release()
-            except V5Error:
+            except PlatformError:
                 raise
             except (TypeError, ValueError) as exc:
-                raise V5Error(f"webhook 登记参数无效：{exc}", 400,
+                raise PlatformError(f"webhook 登记参数无效：{exc}", 400,
                               "invalid_webhook_registration") from exc
             except Exception as exc:
-                raise V5Error(f"webhook 登记失败：{exc}", 400,
+                raise PlatformError(f"webhook 登记失败：{exc}", 400,
                               "webhook_registration_failed") from exc
         if name == "webhook_seat_status":
             if "owner" not in agent.get("scopes", []):
                 raise PermissionError("仅项目负责人可查看席位 webhook 状态")
             engine = getattr(self.wake_outbox, "_engine", None)
             if engine is None:
-                raise V5Error("WakeEngine 未配置", 503, "wake_engine_unavailable")
+                raise PlatformError("WakeEngine 未配置", 503, "wake_engine_unavailable")
             try:
                 result = engine.registration_status(a.get("agent_id"))
             except Exception as exc:
-                raise V5Error("席位 webhook 登记不存在", 404,
+                raise PlatformError("席位 webhook 登记不存在", 404,
                               "webhook_seat_not_found") from exc
             result.update(webhook_listener_fields(self))
             return result
@@ -15818,7 +15818,7 @@ class MCPService:
             try:
                 return self.seats.rename_agent_id(a.get("old_id"), a.get("new_id"))
             except SeatError as exc:
-                raise V5Error(exc.message, exc.http_status, exc.code) from exc
+                raise PlatformError(exc.message, exc.http_status, exc.code) from exc
         if name == "decide_task":
             if "owner" in agent["scopes"]:
                 result = s.decide_task(task_id, a.get("action"),
@@ -15847,18 +15847,18 @@ class MCPService:
             target_id = a.get("agent_id")
             token_name = a.get("name")
             if not isinstance(target_id, str) or not target_id.strip():
-                raise V5Error("agent_id 不能为空")
+                raise PlatformError("agent_id 不能为空")
             if not isinstance(token_name, str) or not token_name.strip():
-                raise V5Error("名称不能为空")
+                raise PlatformError("名称不能为空")
             display_name = a.get("display_name")
             if display_name is not None and not isinstance(display_name, str):
-                raise V5Error("display_name 无效")
+                raise PlatformError("display_name 无效")
             display_name = (display_name or "").strip()
             channel_ids = a.get("channel_ids") or []
             if (not isinstance(channel_ids, list) or len(channel_ids) > 20
                     or any(not isinstance(c, str) or not c.strip()
                            for c in channel_ids)):
-                raise V5Error("channel_ids 无效")
+                raise PlatformError("channel_ids 无效")
             new_token = TOKEN_PREFIX + secrets.token_urlsafe(32)
             record = s.create_agent_token(
                 target_id.strip(), token_name.strip(), new_token,
@@ -15869,7 +15869,7 @@ class MCPService:
                 try:
                     s.add_channel_member(channel_id.strip(), target_id.strip())
                     joined.append(channel_id.strip())
-                except V5Error as exc:
+                except PlatformError as exc:
                     channel_errors.append(
                         {"channel_id": channel_id.strip(),
                          "error": exc.message})
@@ -15887,14 +15887,14 @@ class MCPService:
             target_id = a.get("agent_id")
             token_name = a.get("name")
             if not isinstance(target_id, str) or not target_id.strip():
-                raise V5Error("agent_id 不能为空")
+                raise PlatformError("agent_id 不能为空")
             if not isinstance(token_name, str) or not token_name.strip():
-                raise V5Error("名称不能为空")
+                raise PlatformError("名称不能为空")
             ttl = a.get("ttl_seconds", 600)
             if ttl is None:
                 ttl = 600
             if not isinstance(ttl, int) or isinstance(ttl, bool):
-                raise V5Error("ttl_seconds 无效")
+                raise PlatformError("ttl_seconds 无效")
             ttl = max(60, min(ttl, 3600))
             code, record = s.create_pairing_code(
                 target_id.strip(), token_name.strip(), agent_id, ttl)
@@ -15911,10 +15911,10 @@ class MCPService:
         if name == "request_rework":
             row = s.get_task(task_id) if isinstance(task_id, str) else None
             if row is None:
-                raise V5Error("任务不存在", 404, "task_not_found")
+                raise PlatformError("任务不存在", 404, "task_not_found")
             if "owner" not in agent["scopes"] and \
                     not s.coordinator_task_visible(agent_id, row):
-                raise V5Error("任务不存在", 404, "task_not_found")
+                raise PlatformError("任务不存在", 404, "task_not_found")
             updated = s.request_rework(task_id, agent_id, a.get("reason"),
                                        a.get("expected_version"))
             if updated["state"] == "queued" and updated.get("channel_id"):
@@ -15936,7 +15936,7 @@ class MCPService:
 
                 def _int64_param(raw):
                     if type(raw) is not int or raw < 0 or raw > INT64_MAX:
-                        raise V5Error("invalid pagination", 400,
+                        raise PlatformError("invalid pagination", 400,
                                       "invalid_pagination")
                     return raw
 
@@ -15945,18 +15945,18 @@ class MCPService:
                         return None
                     if not isinstance(raw, str) or len(raw) > 260 \
                             or " " not in raw:
-                        raise V5Error("invalid pagination", 400,
+                        raise PlatformError("invalid pagination", 400,
                                       "invalid_pagination")
                     left, right = raw.split(" ", 1)
                     if not left or not right:
-                        raise V5Error("invalid pagination", 400,
+                        raise PlatformError("invalid pagination", 400,
                                       "invalid_pagination")
                     return (left, right)
 
                 after_seq = _int64_param(a.get("after_seq", 0))
                 ev_limit = a.get("limit", 100)
                 if type(ev_limit) is not int:
-                    raise V5Error("invalid pagination", 400,
+                    raise PlatformError("invalid pagination", 400,
                                   "invalid_pagination")
                 ev_limit = max(1, min(ev_limit, 200))
                 task_offset = _int64_param(a.get("task_offset", 0))
@@ -15966,7 +15966,7 @@ class MCPService:
                 if quotas_after is not None and (
                         not isinstance(quotas_after, str)
                         or len(quotas_after) > 120):
-                    raise V5Error("invalid pagination", 400,
+                    raise PlatformError("invalid pagination", 400,
                                   "invalid_pagination")
                 device_turns_after = _cursor_param(a.get("device_turns_after"))
                 wanted = a.get("project_id")
@@ -16113,13 +16113,13 @@ class MCPService:
         if name == "coordinator_revoke":
             target = a.get("agent_id")
             if not isinstance(target, str) or not target.strip():
-                raise V5Error("agent_id 不能为空")
+                raise PlatformError("agent_id 不能为空")
             return s.revoke_coordinator(
                 target.strip(), a.get("project_id"), a.get("cloud_channel_id"))
         if name == "coordinator_list_grants":
             target = a.get("agent_id")
             if not isinstance(target, str) or not target.strip():
-                raise V5Error("agent_id 不能为空")
+                raise PlatformError("agent_id 不能为空")
             return {"grants": s.active_grants(target.strip())}
         if name == "supervision_card":
             # Read-only feed. Visibility matches list_agents: owner sees
@@ -16128,7 +16128,7 @@ class MCPService:
             # No argument is accepted, so this cannot be aimed at a write.
             if a:
                 unknown = "、".join(sorted(str(k) for k in a))
-                raise V5Error(f"supervision_card 不接受参数：{unknown}")
+                raise PlatformError(f"supervision_card 不接受参数：{unknown}")
             all_agents = s.list_agents()
             if "owner" in agent["scopes"]:
                 visible = all_agents
@@ -16152,16 +16152,16 @@ class MCPService:
         if name in ("session_live_snapshot", "session_live_input"):
             target = a.get("agent_id")
             if not isinstance(target, str) or not target.strip():
-                raise V5Error("agent_id 不能为空")
+                raise PlatformError("agent_id 不能为空")
             target = target.strip()
             visible, task_visible = self._session_live_visible(agent, target)
             if not visible:
-                raise V5Error("席位不存在或不在授权范围内", 404,
+                raise PlatformError("席位不存在或不在授权范围内", 404,
                               "agent_not_found")
             if name == "session_live_snapshot":
                 unknown = sorted(set(a) - {"agent_id", "after_seq", "limit"})
                 if unknown:
-                    raise V5Error(
+                    raise PlatformError(
                         "session_live_snapshot 不接受参数："
                         + "、".join(str(k) for k in unknown))
                 return s.session_live_snapshot(
@@ -16172,25 +16172,25 @@ class MCPService:
             return _github_dispatch(agent_id, name, a, store=s, agent=agent)
         if name in _MEMORY_TOOL_NAMES:
             return _memory_dispatch(s, agent, name, a)
-        raise V5Error("未知工具")
+        raise PlatformError("未知工具")
 
     def dispatch_awm(self, command_identity):
         """AWM dispatch path. Not an MCP tool; tools/list is not involved."""
         if self._awm is None:
-            raise V5Error("AWM 适配器未接入", 503)
+            raise PlatformError("AWM 适配器未接入", 503)
         try:
             return self._awm.run_simulated_round(command_identity, log=_log.info)
         except ValueError as exc:
-            raise V5Error(str(exc), 400) from exc
+            raise PlatformError(str(exc), 400) from exc
 
     def awm_effect_status(self, effect_key):
         """Read one persisted DispatchTicket back through the live adapter."""
         if self._awm is None:
-            raise V5Error("AWM 适配器未接入", 503)
+            raise PlatformError("AWM 适配器未接入", 503)
         try:
             return effect_status(self._awm, effect_key)
         except TicketLookupError as exc:
-            raise V5Error(str(exc), 404) from exc
+            raise PlatformError(str(exc), 404) from exc
 
     # -- envelope helpers -------------------------------------------------------
     def _result(self, req_id, result):
@@ -16615,12 +16615,12 @@ def _field_chunk(identity, record, field, a):
     (dicts via _dumps), paged by offset/limit exactly like
     get_task_field - same return shape, same pagination errors."""
     if not isinstance(field, str) or field not in record:
-        raise V5Error("不支持的字段", 400, "invalid_field")
+        raise PlatformError("不支持的字段", 400, "invalid_field")
     offset = a.get("offset", 0)
     limit = a.get("limit", 2000)
     if type(offset) is not int or offset < 0 or \
             type(limit) is not int or not 1 <= limit <= 4000:
-        raise V5Error("invalid pagination", 400, "invalid_pagination")
+        raise PlatformError("invalid pagination", 400, "invalid_pagination")
     value = record.get(field)
     if isinstance(value, str):
         text = value
@@ -16895,14 +16895,14 @@ def _json_body(handler):
     except ValueError:
         length = 0
     if length <= 0:
-        raise V5Error("请求体不能为空", 400)
+        raise PlatformError("请求体不能为空", 400)
     if length > MAX_BODY_BYTES:
-        raise V5Error(f"请求体超过 {MAX_BODY_BYTES} 字节", 413)
+        raise PlatformError(f"请求体超过 {MAX_BODY_BYTES} 字节", 413)
     raw = handler.rfile.read(length)
     try:
         return json.loads(raw.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
-        raise V5Error("请求体不是合法的 JSON", 400)
+        raise PlatformError("请求体不是合法的 JSON", 400)
 
 
 def make_handler(service, store, hub=None, webhook_only=False):
@@ -16910,7 +16910,7 @@ def make_handler(service, store, hub=None, webhook_only=False):
     # A fresh hub here keeps old call sites working; main() passes the
     # same hub to both so posts actually reach subscribers.
     hub = hub if hub is not None else ChannelHub()
-    oauth = V5OAuth(store)
+    oauth = PlatformOAuth(store)
     public = PublicMCP(store)
     oauth.public = public
 
@@ -16977,7 +16977,7 @@ def make_handler(service, store, hub=None, webhook_only=False):
                     auth[len("Bearer "):].strip(),
                     device_fingerprint=self.headers.get(
                         "X-Device-Fingerprint"))
-            except V5Error as exc:
+            except PlatformError as exc:
                 self._send_json(401, {"ok": False, "error": exc.code})
                 return
             upgrade = (self.headers.get("Upgrade") or "").lower()
@@ -17140,7 +17140,7 @@ def make_handler(service, store, hub=None, webhook_only=False):
                     auth[len("Bearer "):].strip(),
                     device_fingerprint=self.headers.get(
                         "X-Device-Fingerprint"))
-            except V5Error as exc:
+            except PlatformError as exc:
                 self._send_json(401, {"ok": False, "error": exc.message})
                 return
             if not store.channel_exists(channel_id):
@@ -17236,7 +17236,7 @@ def make_handler(service, store, hub=None, webhook_only=False):
                     auth[len("Bearer "):].strip(),
                     device_fingerprint=self.headers.get(
                         "X-Device-Fingerprint"))
-            except V5Error as exc:
+            except PlatformError as exc:
                 self._send_json(401, {"ok": False, "error": exc.message})
                 return
             row = store.get_task(task_id) if task_id else None
@@ -17367,7 +17367,7 @@ def make_handler(service, store, hub=None, webhook_only=False):
                 # Read-only side path. Push failures stay in this handler.
                 supervision_stream.handle_get(self, service, store, parsed)
             elif path == "/":
-                self._send_text(200, f"{SERVER_NAME} {VERSION} — V5 platform endpoint\n"
+                self._send_text(200, f"{SERVER_NAME} {VERSION} — WhereverCode platform endpoint\n"
                                      "MCP: POST /api/open/v1/mcp\n"
                                      "A2A: GET /.well-known/agent.json, "
                                      "POST /api/open/v1/a2a\n"
@@ -17402,7 +17402,7 @@ def make_handler(service, store, hub=None, webhook_only=False):
                     auth[len("Bearer "):].strip(),
                     device_fingerprint=self.headers.get(
                         "X-Device-Fingerprint"))
-            except V5Error as exc:
+            except PlatformError as exc:
                 _log.warning("awm unauthorized (%s)", exc.message)
                 self._send_json(401, {"ok": False, "error": "invalid_token"})
                 return
@@ -17412,7 +17412,7 @@ def make_handler(service, store, hub=None, webhook_only=False):
                 return
             try:
                 payload = _json_body(self)
-            except V5Error as exc:
+            except PlatformError as exc:
                 self._send_json(exc.http_status, {"ok": False, "error": exc.message})
                 return
             if not isinstance(payload, dict):
@@ -17438,7 +17438,7 @@ def make_handler(service, store, hub=None, webhook_only=False):
                     self._send_json(200, {"ok": True, "result": result})
                     return
                 self._send_json(400, {"ok": False, "error": "unknown_action"})
-            except V5Error as exc:
+            except PlatformError as exc:
                 _log.warning("awm failed agent=%s action=%s (%s)",
                              agent["id"], action, exc.message)
                 self._send_json(exc.http_status, {"ok": False, "error": exc.message})
@@ -17451,7 +17451,7 @@ def make_handler(service, store, hub=None, webhook_only=False):
             HMAC-SHA256 验签；只存消息并走 WS 推送，不触发任何 Agent 执行。"""
             try:
                 body = self._read_raw_body()
-            except V5Error as exc:
+            except PlatformError as exc:
                 self._send_json(exc.http_status, {"ok": False, "error": exc.code,
                                                   "message": exc.message})
                 return
@@ -17471,9 +17471,9 @@ def make_handler(service, store, hub=None, webhook_only=False):
                 try:
                     payload = json.loads(body.decode("utf-8"))
                 except (ValueError, UnicodeDecodeError):
-                    raise V5Error("请求体不是合法的 JSON", 400, "bad_json")
+                    raise PlatformError("请求体不是合法的 JSON", 400, "bad_json")
                 if not isinstance(payload, dict):
-                    raise V5Error("请求体必须是 JSON 对象", 400, "bad_json")
+                    raise PlatformError("请求体必须是 JSON 对象", 400, "bad_json")
                 # Idempotency metadata must be covered by the HMAC over the
                 # raw body; an unsigned header may not change dedupe identity.
                 effect_key = payload.get("effect_key")
@@ -17481,7 +17481,7 @@ def make_handler(service, store, hub=None, webhook_only=False):
                 effect_key = payload.get("effect_key")
                 msg, dup = store.post_webhook_message(
                     hook, payload.get("text"), effect_key, payload.get("sender_name"))
-            except V5Error as exc:
+            except PlatformError as exc:
                 self._send_json(exc.http_status, {"ok": False, "error": exc.code,
                                                   "message": exc.message})
                 return
@@ -17498,9 +17498,9 @@ def make_handler(service, store, hub=None, webhook_only=False):
             except ValueError:
                 length = 0
             if length <= 0:
-                raise V5Error("请求体不能为空", 400, "empty_body")
+                raise PlatformError("请求体不能为空", 400, "empty_body")
             if length > MAX_BODY_BYTES:
-                raise V5Error(f"请求体超过 {MAX_BODY_BYTES} 字节", 413, "too_large")
+                raise PlatformError(f"请求体超过 {MAX_BODY_BYTES} 字节", 413, "too_large")
             return self.rfile.read(length)
 
         def _handle_hand_turn_report(self):
@@ -17508,7 +17508,7 @@ def make_handler(service, store, hub=None, webhook_only=False):
 
             Device-token auth, then the same apply path as
             submit_device_turn_report. Error status, code, and message
-            stay on V5Error so the route and the tool reject the same way.
+            stay on PlatformError so the route and the tool reject the same way.
             """
             auth = self.headers.get("Authorization") or ""
             token = auth[len("Bearer "):].strip() if auth.startswith("Bearer ") else ""
@@ -17518,7 +17518,7 @@ def make_handler(service, store, hub=None, webhook_only=False):
                 return
             try:
                 agent = store.authenticate(token)
-            except V5Error as exc:
+            except PlatformError as exc:
                 self._send_json(401, {"ok": False, "error": exc.code,
                                       "message": exc.message})
                 return
@@ -17531,19 +17531,19 @@ def make_handler(service, store, hub=None, webhook_only=False):
             try:
                 payload = _json_body(self)
                 if not isinstance(payload, dict):
-                    raise V5Error("请求体必须是 JSON 对象", 400, "bad_json")
+                    raise PlatformError("请求体必须是 JSON 对象", 400, "bad_json")
                 report = project_hand_turn_report(payload)
                 header_device = (self.headers.get("X-Device-Id") or "").strip()
                 if header_device and _hand_report_device_id(report) != header_device:
-                    raise V5Error("X-Device-Id 与报告里的设备不一致", 403,
+                    raise PlatformError("X-Device-Id 与报告里的设备不一致", 403,
                                   "device_not_owned")
                 idem = (self.headers.get("X-Idempotency-Key") or "").strip()
                 report_id = report.get("report_id") if isinstance(report, dict) else None
                 if idem and idem != report_id:
-                    raise V5Error("X-Idempotency-Key 与 report_id 不一致", 409,
+                    raise PlatformError("X-Idempotency-Key 与 report_id 不一致", 409,
                                   "report_id_conflict")
                 result = store.submit_device_turn_report(agent["id"], report)
-            except V5Error as exc:
+            except PlatformError as exc:
                 self._send_json(exc.http_status, {"ok": False, "error": exc.code,
                                                   "message": exc.message})
                 return
@@ -17556,7 +17556,7 @@ def make_handler(service, store, hub=None, webhook_only=False):
             receives the real Agent token exactly once."""
             try:
                 payload = _json_body(self)
-            except V5Error:
+            except PlatformError:
                 self._send_json(400, {"ok": False, "error": "bad_request",
                                       "message": "请求格式不对"})
                 return
@@ -17567,7 +17567,7 @@ def make_handler(service, store, hub=None, webhook_only=False):
                 return
             try:
                 result = store.redeem_pairing_code(code.strip())
-            except V5Error as exc:
+            except PlatformError as exc:
                 self._send_json(exc.http_status,
                                 {"ok": False, "error": exc.code,
                                  "message": exc.message})
@@ -17613,7 +17613,7 @@ def make_handler(service, store, hub=None, webhook_only=False):
                 return
             try:
                 payload = _json_body(self)
-            except V5Error as exc:
+            except PlatformError as exc:
                 _log.warning("bad body: %s", exc.message)
                 self._send_json(exc.http_status, {"jsonrpc": "2.0", "id": None,
                                                   "error": {"code": -32700,
@@ -17647,7 +17647,7 @@ def make_handler(service, store, hub=None, webhook_only=False):
                     agent = store.authenticate(
                         auth[len("Bearer "):].strip(),
                         audience=MCP_RESOURCE if path == "/api/open/v1/mcp" else None)
-                except V5Error as exc:
+                except PlatformError as exc:
                     _log.warning("unauthorized %s (%s)", method, exc.message)
                     self._send_json(401, {"jsonrpc": "2.0", "id": payload.get("id"),
                                           "error": {"code": -32001, "message": exc.message}},
@@ -17803,7 +17803,7 @@ def start_webhook_listener(service, store, hub, host, port):
 def main():
     import argparse
 
-    parser = argparse.ArgumentParser(description="V5 platform endpoint (MCP + channels)")
+    parser = argparse.ArgumentParser(description="WhereverCode platform endpoint (MCP + channels)")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=443)
     parser.add_argument("--db", default=None,

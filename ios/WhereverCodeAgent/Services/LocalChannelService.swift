@@ -1491,7 +1491,7 @@ public final class LocalChannelService {
         return match.range.location == 0 && match.range.length == range.length
     }
 
-    // ---- 本地模式监督快照与席位卡片（与安卓及 server/v5 同结构同口径） ----
+    // ---- 本地模式监督快照与席位卡片（与安卓及 server/wherevercode 同结构同口径） ----
 
     public static let supervisionStallSeconds: Double = 900.0
     public static let supervisionLeaseExpiringSeconds: Double = 600.0

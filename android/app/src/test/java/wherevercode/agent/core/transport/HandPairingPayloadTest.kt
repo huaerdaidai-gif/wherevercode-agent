@@ -58,7 +58,7 @@ class HandPairingPayloadTest {
     @Test
     fun parse_rejectsInvalidInputsAndPlatformLinks() {
         // Platform pairing link must not be treated as Hand link
-        assertNull(HandPairingPayload.parse("wherevercode://pair?u=aHR0cHM6Ly9leGFtcGxlLmNvbQ&c=v5pair_abc"))
+        assertNull(HandPairingPayload.parse("wherevercode://pair?u=aHR0cHM6Ly9leGFtcGxlLmNvbQ&c=pair_abc"))
         // Bad fingerprint
         assertNull(HandPairingPayload.parse("wherevercode://pair-hand?h=192.168.1.2&fp=1234&c=123456"))
         // Bad code (not 6 digits)

@@ -5,7 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * WebSearchClient: Bing HTML 解析 + 搜索调用（V5 按主流改，maintainer 2026-11-11）。
+ * WebSearchClient: Bing HTML 解析 + 搜索调用（WhereverCode 按主流改，maintainer 2026-11-11）。
  *
  * 只用 canned HTML 断言解析逻辑——测试不碰网络（Bing 真实页面结构
  * 2026-11-11 已用 curl 实测：`<li class="b_algo">` + `<a href><h2>` +

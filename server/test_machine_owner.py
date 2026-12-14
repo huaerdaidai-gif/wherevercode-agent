@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from platform import Store, V5Error  # noqa: E402
+from platform import Store, PlatformError  # noqa: E402
 
 
 class MachineOwnerTests(unittest.TestCase):
@@ -66,7 +66,7 @@ class MachineOwnerTests(unittest.TestCase):
 
     def test_owner_seats_merged_and_hidden(self):
         s = self.store
-        for agent_id, name in (("app", "V5 App"), ("local-app", "手机 App")):
+        for agent_id, name in (("app", "WhereverCode App"), ("local-app", "手机 App")):
             s._conn.execute(
                 "INSERT INTO agents (id, name, scopes, enabled, token_hash,"
                 " created_at) VALUES (?,?,?,1,?,0)",
@@ -92,11 +92,11 @@ class MachineOwnerTests(unittest.TestCase):
 
     def test_plain_member_still_denied(self):
         s = self.store
-        with self.assertRaises(V5Error):
+        with self.assertRaises(PlatformError):
             s.set_history_visible("member", self.CHANNEL, False)
-        with self.assertRaises(V5Error):
+        with self.assertRaises(PlatformError):
             s.set_member_role("member", self.CHANNEL, "chanowner", "member")
-        with self.assertRaises(V5Error):
+        with self.assertRaises(PlatformError):
             s.create_webhook("member", self.CHANNEL, "x")
 
 

@@ -40,8 +40,8 @@ class A2aClientTest {
 
     private val cardJson = """
         {
-          "name": "WhereverCode V5",
-          "description": "V5 平台端点",
+          "name": "WhereverCode",
+          "description": "WhereverCode 平台端点",
           "url": "https://192.0.2.10/api/open/v1/a2a",
           "version": "1.2.0",
           "capabilities": {"streaming": true, "pushNotifications": false,
@@ -63,8 +63,8 @@ class A2aClientTest {
             {"artifactId": "delivery", "name": "交付证据",
              "parts": [{"kind": "text", "text": "branch: task/task-123 / commit: abc123"}]}
           ],
-          "metadata": {"taskRef": "v5:task-123", "assignee": "codex",
-                       "projectId": "v5", "round": 1, "maxRounds": 3,
+          "metadata": {"taskRef": "wherevercode:task-123", "assignee": "codex",
+                       "projectId": "wherevercode", "round": 1, "maxRounds": 3,
                        "title": "修一个 bug"}
         }
     """.trimIndent()
@@ -76,7 +76,7 @@ class A2aClientTest {
         """{"jsonrpc": "2.0", "id": "1",
             "error": {"code": -32602, "message": "$message"}}"""
 
-    private fun client(fake: FakeHttp, token: String? = "v5_test-token") =
+    private fun client(fake: FakeHttp, token: String? = "test-token") =
         A2aClient(
             tokenProvider = { token },
             httpClient = fake,
@@ -89,7 +89,7 @@ class A2aClientTest {
     @Test
     fun `card parses name url skills and streaming`() {
         val card = AgentCardParser.parse(cardJson)
-        assertEquals("WhereverCode V5", card.name)
+        assertEquals("WhereverCode", card.name)
         assertEquals("https://192.0.2.10/api/open/v1/a2a", card.url)
         assertEquals("1.2.0", card.version)
         assertTrue(card.streaming)
@@ -122,7 +122,7 @@ class A2aClientTest {
         val card = client(fake).fetchCard()
         assertEquals("https://192.0.2.10/.well-known/agent.json", fake.lastUrl)
         assertEquals(null, fake.lastToken)
-        assertEquals("WhereverCode V5", card.name)
+        assertEquals("WhereverCode", card.name)
     }
 
     @Test
@@ -139,11 +139,11 @@ class A2aClientTest {
         val task = client(fake).sendMessage(
             assigneeId = "codex",
             goal = "修一个 bug",
-            projectId = "v5",
+            projectId = "wherevercode",
             idempotencyKey = "a2a-test-1",
         )
         assertEquals("https://192.0.2.10/api/open/v1/a2a", fake.lastUrl)
-        assertEquals("v5_test-token", fake.lastToken)
+        assertEquals("test-token", fake.lastToken)
         val body = JSONObject(fake.lastBody!!)
         assertEquals("message/send", body.getString("method"))
         val params = body.getJSONObject("params")
@@ -164,7 +164,7 @@ class A2aClientTest {
             client(fake).sendMessage("ghost", "修一个 bug")
         }
         assertTrue(err.message!!.contains("assignee 不存在"))
-        assertFalse(err.message!!.contains("v5_test-token"))
+        assertFalse(err.message!!.contains("test-token"))
     }
 
     @Test

@@ -10,7 +10,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 
 /**
- * 工作模式接线口子测试（V5 C2-3-R1，maintainer 02:42 叠加纠正）。
+ * 工作模式接线口子测试（WhereverCode C2-3-R1，maintainer 02:42 叠加纠正）。
  *
  * 只断言模式 id 的唯一事实来源与持久化位：6 种模式 id 唯一、默认对话协作、
  * 只有对话协作已实现、非法存量回默认。切换 UI、终端/编辑器/监控/

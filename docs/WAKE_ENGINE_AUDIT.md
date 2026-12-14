@@ -19,12 +19,12 @@
 
 ### 1.2 扫描范围
 
-公开仓 `server/v5/src/wake/` 全目录：
+公开仓 `server/wherevercode/src/wake/` 全目录：
 
 | 路径 | 职责 |
 | --- | --- |
 | `agent_wake.py` | 持久化 SQLite 唤醒引擎正本：agent 注册、事件入队、pump 租约、传输记录、回执、放弃、崩溃恢复、审计。 |
-| `v5_task_wake_runtime.py` | 可选运行时装配；把 `AgentWakeEngine` 与任务唤醒桥接器组合给调用方。 |
+| `task_wake_runtime.py` | 可选运行时装配；把 `AgentWakeEngine` 与任务唤醒桥接器组合给调用方。 |
 | `wake_producer.py` | 独立事务性 outbox：业务写与 outbox 行同事务，`drain` 只发布已提交行，不直接 POST。 |
 | `wake_wire.py` | 未武装（unarmed）接缝：stage、已提交快照记录、drain、补偿与单次 unarmed pump；阻止授权触发器进入真实 pump。 |
 | `wake_call_contract.py` | 平台提交后唤醒调用契约：task/review/rework/message 映射、幂等跳过、post-commit 丢失窗口；不导入平台、不 POST。 |
@@ -34,7 +34,7 @@
 
 ### 1.3 验证方式
 
-- 经 GitHub 连接器枚举公开仓 main 的 `server/v5/src/wake/` 与 `wake_adapters/`、`docs/agents/` 远端目录；本地审计副本文件大小与远端目录元数据逐项一致。
+- 经 GitHub 连接器枚举公开仓 main 的 `server/wherevercode/src/wake/` 与 `wake_adapters/`、`docs/agents/` 远端目录；本地审计副本文件大小与远端目录元数据逐项一致。
 - 在本地副本执行 `python3 -m unittest discover -p 'test_*.py' -v`：70 项测试全部通过。环境未安装 `pytest`，未使用 pytest 运行。
 - 生产 `wake.db`、进程环境、VPS 文件、CI 日志与运行态数据库行内凭证不在本单范围内，未推断其状态。
 
@@ -144,7 +144,7 @@
 
 ### F-3（中）可选运行时装配存在未解析桥接器导入
 
-- **现象**：`v5_task_wake_runtime.py:9` 导入 `wake_adapters.v5_manus_bridge`，但远端 `wake_adapters/` 目录只有 `__init__.py`、`manus_sample.py`、`mock_http.py`、`mock_poll.py`、`outbound_auth.py`，未枚举到该桥接模块。
+- **现象**：`task_wake_runtime.py:9` 导入 `wake_adapters.manus_bridge`，但远端 `wake_adapters/` 目录只有 `__init__.py`、`manus_sample.py`、`mock_http.py`、`mock_poll.py`、`outbound_auth.py`，未枚举到该桥接模块。
 - **影响范围**：该文件是可选 runtime 装配；核心 pump、入队、outbox 与契约路径不依赖此导入。一旦调用方执行 `build_runtime`，模块导入阶段就会失败。
 - **建议处理**：补齐桥接模块，或移除/替换该未解析导入；在后续实现单中明确该 runtime 是否仍在使用。
 
@@ -158,4 +158,4 @@
 1. 生产 `wake.db`、VPS 文件、进程环境与运行态数据库行内状态未检查；本报告结论只针对公开仓 main 静态源码与测试副本。
 2. 本单未执行代码修改；建议中的终态状态、分类字段与重试策略均为后续实现单输入，不视为已落地。
 3. 远端目录元数据核对到文件大小一致；未对每个远端文件做字节级哈希复核。本地副本用于源码阅读与 unittest 运行。
-4. `wake_adapters/v5_manus_bridge.py` 的缺失结论基于远端 main 目录树枚举；若该模块由其他包路径动态提供，需在后续 runtime 接线单中补充导入链核实。
+4. `wake_adapters/manus_bridge.py` 的缺失结论基于远端 main 目录树枚举；若该模块由其他包路径动态提供，需在后续 runtime 接线单中补充导入链核实。

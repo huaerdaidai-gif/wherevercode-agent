@@ -7,7 +7,7 @@ import wherevercode.agent.brain.BrainKind
 import wherevercode.agent.core.transport.RemoteAgentInfo
 
 /**
- * 添加设备时的 Agent 自动发现（V5，2026-11-11；maintainer 设计纠正）。
+ * 添加设备时的 Agent 自动发现（WhereverCode，2026-11-11；maintainer 设计纠正）。
  *
  * 回归覆盖：设备一加上，hello 列表里的 Agent 应自动建成记录；手工
  * 已加的按 deviceId + agentId 去重、保留不动；不可用/无文件夹的跳过；

@@ -13,7 +13,7 @@ import socket
 import threading
 import time
 
-_log = logging.getLogger("v5.supervision_stream")
+_log = logging.getLogger("wherevercode.supervision_stream")
 
 PATH = "/api/open/v1/supervision/events"
 VERSION = 1

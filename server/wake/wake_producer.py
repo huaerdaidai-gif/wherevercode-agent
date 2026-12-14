@@ -194,7 +194,7 @@ class ProducerStore:
         head = text.split(None, 1)[0].lower() if text else ""
         if head != "create" or not text.lower().startswith("create table"):
             raise ProducerError("bootstrap only creates a table")
-        if "attach" in text.lower() or "v5" in text.lower():
+        if "attach" in text.lower() or "wherevercode" in text.lower():
             raise ProducerError("bootstrap refused")
         with self._lock:
             if self._conn.in_transaction:

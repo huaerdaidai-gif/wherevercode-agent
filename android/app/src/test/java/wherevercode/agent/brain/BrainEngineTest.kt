@@ -86,7 +86,7 @@ class FakeTaskStore : TaskStore {
                 "state" -> next.copy(state = value as String)
                 "needs_attention" -> next.copy(needsAttention = value as Boolean)
                 "assigned_agent_id" -> next.copy(assignedAgentId = value as? String)
-                // V5 修复（2026-11-11）：Manus 任务轮次落行时写 result/error；
+                // WhereverCode 修复（2026-11-11）：Manus 任务轮次落行时写 result/error；
                 // 假库之前直接丢弃这两键，测不到落行内容。
                 "result" -> next.copy(result = value as? String)
                 "error" -> next.copy(error = value as? String)
@@ -1707,7 +1707,7 @@ class BrainEngineTest {
         assertFalse(denied.summary.contains("OUTSIDE-MARKER"))
     }
 
-    // ---------- resolveInWorkspace 绝对路径门禁（V5 Phase B C2，批 2；
+    // ---------- resolveInWorkspace 绝对路径门禁（WhereverCode Phase B C2，批 2；
     // GPT 8393f336 (b) 安全门禁：真实模型触发写文件前，绝对路径必须按
     // 绝对路径校验，越界拒绝；只用 validateOnly 断言，不执行、不落盘） ----------
 

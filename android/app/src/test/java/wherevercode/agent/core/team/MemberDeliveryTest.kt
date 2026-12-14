@@ -8,7 +8,7 @@ import wherevercode.agent.core.task.DispatchFakeTaskStore
 import wherevercode.agent.core.task.TaskRecord
 
 /**
- * 成员回传（V5 Phase B C3 第二阶段，成员框架），纯 JVM。
+ * 成员回传（WhereverCode Phase B C3 第二阶段，成员框架），纯 JVM。
  *
  * 全程替身：内存任务库 + 内存成员库，不跑真实 CLI、不做 Hand
  * 连接。覆盖：交付记录 8 键往返、日志/diff/测试结果分开记、

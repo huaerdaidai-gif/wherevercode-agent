@@ -8,7 +8,7 @@ import wherevercode.agent.core.agent.PlatformHttpClient
 import wherevercode.agent.core.agent.UrlConnectionPlatformHttpClient
 
 /**
- * A2A 客户端（最小形态）：对 V5 平台端点的三个 JSON-RPC 2.0 方法。
+ * A2A 客户端（最小形态）：对 WhereverCode 平台端点的三个 JSON-RPC 2.0 方法。
  *
  * - `fetchCard`：取对方的 Agent 卡（公开文档，不用令牌）。
  * - `sendMessage`：给一个已注册 Agent 发任务消息（`message/send`）。

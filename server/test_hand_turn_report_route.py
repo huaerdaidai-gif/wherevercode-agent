@@ -175,7 +175,7 @@ class TestHandTurnReportRoute(ServerMixin, unittest.TestCase):
         self.assertEqual(status, 401, missing)
         self.assertEqual(missing["error"], "invalid_token")
         self.assertIn("令牌", missing["message"])
-        status, wrong = self._post(body, token="v5_not-a-device-token")
+        status, wrong = self._post(body, token="not-a-device-token")
         self.assertEqual(status, 401, wrong)
         self.assertEqual(wrong["error"], "invalid_token")
         self.assertEqual(self.store._conn.execute(

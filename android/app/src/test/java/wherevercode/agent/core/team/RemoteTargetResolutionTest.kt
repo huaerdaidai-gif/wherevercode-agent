@@ -13,7 +13,7 @@ import wherevercode.agent.core.security.PairingState
 import wherevercode.agent.core.transport.RemoteDevice
 
 /**
- * 纯判定单测（V5 修复，2026-11-11）：测试通过的设备，对话必须能
+ * 纯判定单测（WhereverCode 修复，2026-11-11）：测试通过的设备，对话必须能
  * 认出来。maintainer 的真机用例：deviceId remote-device、host
  * 192.0.2.10:18743、配对 CONFIRMED、文件夹 /workspace/example-project。
  */

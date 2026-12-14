@@ -11,7 +11,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 /**
- * 大脑显示名（V5 C2-3-R4c，maintainer 05:16/05:22 拍板）：默认 WhereverCode，
+ * 大脑显示名（WhereverCode C2-3-R4c，maintainer 05:16/05:22 拍板）：默认 WhereverCode，
  * 可自定义，空白恢复默认；默认会话标签按“<名>会话”走设置。
  * Robolectric（CI 跑）：SharedPreferences 落盘重读 + 默认标签同步。
  */

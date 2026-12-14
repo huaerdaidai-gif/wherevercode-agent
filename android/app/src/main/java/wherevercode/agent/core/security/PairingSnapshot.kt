@@ -1,7 +1,7 @@
 package wherevercode.agent.core.security
 
 /**
- * 配对记录的内存快照（V5 修复，2026-11-11）。
+ * 配对记录的内存快照（WhereverCode 修复，2026-11-11）。
  *
  * 根因：Room 默认禁止主线程查询（`TaskDatabase.create()` 不开
  * `allowMainThreadQueries`），而对话路由判定（横幅、发送、打开会话）

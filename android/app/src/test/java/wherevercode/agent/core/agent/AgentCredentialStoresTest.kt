@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Agent 凭证存储（V5，2026-11-11）：Keystore 包装的存取口。
+ * Agent 凭证存储（WhereverCode，2026-11-11）：Keystore 包装的存取口。
  * 内存假实现，不碰 Android Keystore、不含任何真实凭证值。
  */
 class AgentCredentialStoresTest {

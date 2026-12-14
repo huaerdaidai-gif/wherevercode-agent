@@ -9,7 +9,7 @@
 // 不泄露存在性）。tools/list 的名单由 toolNames 按作用域给，
 // 门面（进程内/内网）共用这一份。
 //
-// 语义基线 = v5_platform.py 现行行为（A 组夹具对拍）：校验顺序、
+// 语义基线 = wherevercode_server.py 现行行为（A 组夹具对拍）：校验顺序、
 // version +1 时机、事件文案逐项照基线。失败回滚口径也照基线
 // 事务边界：租约清扫先行落盘（基线单独 commit），其余变更在
 // 工具成功后才落盘，抛错时回到清扫后的快照。
@@ -632,8 +632,8 @@ public final class TaskDispatchService {
         view["state"] = task.state
         view["round"] = task.round
         view["max_rounds"] = task.maxRounds
-        view["source"] = "v5_platform"
-        view["task_ref"] = "v5:" + task.taskId
+        view["source"] = "wherevercode_server"
+        view["task_ref"] = "wherevercode:" + task.taskId
         view["version"] = task.version
         view["attempt"] = task.attempt
         view["attempt_id"] = opt(task.attemptId)

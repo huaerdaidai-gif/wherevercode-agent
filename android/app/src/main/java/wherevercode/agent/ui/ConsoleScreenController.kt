@@ -21,10 +21,10 @@ import wherevercode.agent.ui.common.CommonSecondaryHeader
 import wherevercode.agent.ui.common.CommonTokens
 
 /**
- * V5 控制台（2026-11-11，控制台第一版）。
+ * WhereverCode 控制台（2026-11-11，控制台第一版）。
  *
- * 按需展开的专业工作台（V5-UI.md §三）：从抽屉“控制台”入口或聊天页
- * 控制行的控制台按钮进入，不是首页常驻仪表盘（V5-UI §七红线）。
+ * 按需展开的专业工作台（UI.md §三）：从抽屉“控制台”入口或聊天页
+ * 控制行的控制台按钮进入，不是首页常驻仪表盘（UI §七红线）。
  * 结构与 [ResultsScreenController] 同款：控制器 + `root` +
  * `render()`，`MainActivity` 只保留 `showEntry` 路由与数据组装
  * （`refreshConsole`）。固定头（标题 / 刷新）建一次；自由度选择已挪到设置页第一组；
@@ -293,7 +293,7 @@ class ConsoleScreenController(
             return
         }
 
-        // V5 控制页对齐 iOS 控制页结构：控制模块入口列表（常驻）；
+        // WhereverCode 控制页对齐 iOS 控制页结构：控制模块入口列表（常驻）；
         // 服务连接已降为列表内标准卡，运行概览数字并入监督看板汇总。
         modulesContainer.addView(buildControlModulesList(current))
 

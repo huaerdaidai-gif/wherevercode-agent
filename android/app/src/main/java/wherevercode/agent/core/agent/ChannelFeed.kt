@@ -79,7 +79,7 @@ fun channelFeedRebindNeeded(boundChannelId: String?, activeChannelId: String): B
     boundChannelId != activeChannelId
 
 /**
- * V5 频道消息流（P3，2026-11-11）：WS 推送为主，轮询只作断线兜底。
+ * WhereverCode 频道消息流（P3，2026-11-11）：WS 推送为主，轮询只作断线兜底。
  *
  * 规则（maintainer 19:43、21:01 两次定过：不搞过时的技术，轮询不留作主路径）：
  * - 正常时：先拉一页最新消息，再起 WS；新消息由服务端推过来，

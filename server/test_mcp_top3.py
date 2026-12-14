@@ -26,7 +26,7 @@ class Store:
 class TopThreeTests(unittest.TestCase):
     def setUp(self):
         self.store = Store()
-        self.agent = {"id": "dev", "name": "Dev", "scopes": ["v5"], "roles": ["dev"]}
+        self.agent = {"id": "dev", "name": "Dev", "scopes": ["wherevercode"], "roles": ["dev"]}
         self.store._conn.execute("INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             ("work", "work", None, "dev", "reviewer", None, "Build", "queued", 1, 0, 0, None, "Rev", None, 0))
         self.store._conn.execute("INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -54,7 +54,7 @@ class TopThreeTests(unittest.TestCase):
         self.assertTrue(result["timed_out"])
 
     def test_cancel_review_requeues_parent_and_cleans_review(self):
-        reviewer = {"id": "reviewer", "name": "Rev", "scopes": ["v5"], "roles": ["review"]}
+        reviewer = {"id": "reviewer", "name": "Rev", "scopes": ["wherevercode"], "roles": ["review"]}
         result = cancel_review(self.store, reviewer, "review", "reviewer unavailable")
         self.assertEqual(result["state"], "queued")
         parent = self.store._conn.execute("SELECT state,reviewer_id,lease_until FROM tasks WHERE task_id='work'").fetchone()

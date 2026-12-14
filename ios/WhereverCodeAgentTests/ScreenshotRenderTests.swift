@@ -171,12 +171,12 @@ final class ScreenshotRenderTests: XCTestCase {
         )
         attach(channelsHomeImage, name: "flagship-delivery-04-channels-home")
 
-        let sampleChannel = V5ChannelItem(
+        let sampleChannel = ChannelItem(
             id: "ch-general",
             name: "全员协作",
             topic: "WhereverCode 全平台项目总线与 Agent 协同讨论",
             isPrivate: false,
-            associatedProjectName: "WhereverCode V5"
+            associatedProjectName: "WhereverCode"
         )
         let channelChatImage = await snapshot(
             NavigationStack {

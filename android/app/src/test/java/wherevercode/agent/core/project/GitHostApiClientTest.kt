@@ -423,7 +423,7 @@ class GitHostApiClientTest {
         assertEquals("o/r", repo.fullName)
         assertEquals("master", repo.defaultBranch)
         assertTrue(repo.isPrivate)
-        assertEquals("https://gitee.com/api/v5/repos/o/r", transport.lastUrl)
+        assertEquals("https://gitee.com/api/wherevercode/repos/o/r", transport.lastUrl)
         assertEquals("token tok", transport.lastHeaders?.get("Authorization"))
     }
 

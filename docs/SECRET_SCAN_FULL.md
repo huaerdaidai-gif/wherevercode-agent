@@ -44,7 +44,7 @@
 
 首轮审计工作区私有仓同名源码副本共扫描 92 个 UTF-8 文本文件：Python 83 个、Markdown 8 个、`.gitignore` 1 个；未发现二进制或不可解码非文本文件。
 
-> 口径说明：首轮工作区副本来自公开仓 `server/v5/src/` 打包同步目录。远程目录元数据与本地副本大小不一致、或本地工作区缺失的文件，已在返工中按私有仓远程 main `ec08899f2…1853c` 原文重新处理；见 §3.2 与 §6。
+> 口径说明：首轮工作区副本来自公开仓 `server/wherevercode/src/` 打包同步目录。远程目录元数据与本地副本大小不一致、或本地工作区缺失的文件，已在返工中按私有仓远程 main `ec08899f2…1853c` 原文重新处理；见 §3.2 与 §6。
 
 ### 3.2 返工复核的 19 个远程文件
 
@@ -71,9 +71,9 @@
 - `test_seat_active_instance.py`
 - `test_webhook_wake_autofeed.py`
 - `test_wo03.py`
-- `v5_oauth.py`
-- `v5_platform.py`
-- `v5adm.py`
+- `server_oauth.py`
+- `wherevercode_server.py`
+- `admin.py`
 
 这 19 个远程文件未命中 AWS 访问密钥、GitHub 令牌、PEM 私钥块、口令赋值或固定生产凭证；`test_hand_turn_report_route.py` 中错误令牌拒绝用例使用无效占位 bearer token，属于测试请求桩件，不是库存凭证。
 
@@ -88,7 +88,7 @@
 
 ## 4. token / secret 赋值命中明细
 
-下表不记录任何命中明文。首轮命中行号对应首轮工作区副本；这些路径不在返工缺失或大小不一致清单内。`v5_platform.py` 锚点已按远程 main 行号校正。
+下表不记录任何命中明文。首轮命中行号对应首轮工作区副本；这些路径不在返工缺失或大小不一致清单内。`wherevercode_server.py` 锚点已按远程 main 行号校正。
 
 | 文件 | 行号 | 规则类别 | 处置分类 | 依据 |
 | --- | --- | --- | --- | --- |
@@ -97,12 +97,12 @@
 | `test_mcp_wake_real.py` | 20 | secret 赋值 | 测试夹具 | 唤醒授权测试桩中的占位 secret。 |
 | `test_mcp_wake_real.py` | 48 | secret 赋值 | 测试夹具 | 唤醒授权测试桩中的占位 secret。 |
 | `test_owner_wake_chain.py` | 42 | secret 赋值 | 测试夹具 | 所有者唤醒链路测试桩中的占位 secret。 |
-| `test_v5_platform.py` | 199 | token 赋值 | 测试夹具 | 平台流程测试中的占位令牌。 |
-| `test_v5_platform.py` | 262 | token 赋值 | 测试夹具 | 平台流程测试中的占位令牌。 |
-| `test_v5_platform.py` | 615 | token 赋值 | 测试夹具 | 平台流程测试中的占位令牌。 |
-| `test_v5_platform.py` | 747 | token 赋值 | 测试夹具 | 平台流程测试中的占位令牌。 |
+| `test_wherevercode_server.py` | 199 | token 赋值 | 测试夹具 | 平台流程测试中的占位令牌。 |
+| `test_wherevercode_server.py` | 262 | token 赋值 | 测试夹具 | 平台流程测试中的占位令牌。 |
+| `test_wherevercode_server.py` | 615 | token 赋值 | 测试夹具 | 平台流程测试中的占位令牌。 |
+| `test_wherevercode_server.py` | 747 | token 赋值 | 测试夹具 | 平台流程测试中的占位令牌。 |
 | `test_hand_turn_report_route.py` | 177（远程 main） | token 赋值 | 测试夹具 | Hand 路由错误令牌拒绝用例中的无效占位 bearer token；测试请求桩件，服务端不存储。 |
-| `v5_platform.py` | 3692 生成、3696 哈希入库（远程 main） | secret 赋值 | 运行时生成后哈希存储 | Webhook secret 在运行时生成；入库字段为哈希值，代码路径后续只返回一次性明文给调用方，不存储明文。首轮旧副本锚点 L3690/L3691–L3694 已作废，以远程 main 行号为准。 |
+| `wherevercode_server.py` | 3692 生成、3696 哈希入库（远程 main） | secret 赋值 | 运行时生成后哈希存储 | Webhook secret 在运行时生成；入库字段为哈希值，代码路径后续只返回一次性明文给调用方，不存储明文。首轮旧副本锚点 L3690/L3691–L3694 已作废，以远程 main 行号为准。 |
 
 ### 4.1 计数汇总
 
@@ -121,8 +121,8 @@
 
 ## 5. 服务端凭证存储复核（非正则赋值命中）
 
-- Agent 令牌：`v5_platform.py` 的 Agent 令牌创建与更新路径先计算 SHA-256 哈希再写入；源码注释与表结构均标明库存哈希，不库存令牌明文。
-- Webhook secret：远程 main `v5_platform.py` L3692 为运行时生成位置，L3696 为哈希入库位置；数据库列保存 `secret_hash`，明文仅在创建响应中一次性返回。
+- Agent 令牌：`wherevercode_server.py` 的 Agent 令牌创建与更新路径先计算 SHA-256 哈希再写入；源码注释与表结构均标明库存哈希，不库存令牌明文。
+- Webhook secret：远程 main `wherevercode_server.py` L3692 为运行时生成位置，L3696 为哈希入库位置；数据库列保存 `secret_hash`，明文仅在创建响应中一次性返回。
 - Hand 轮次路由测试的错误令牌拒绝用例（远程 L177）使用无效占位 bearer token；该值只出现在测试请求桩件中，服务端不存储。
 - 本次未在已复核的非测试代码中发现固定生产口令、固定生产令牌或私钥块。
 

@@ -84,7 +84,7 @@ import wherevercode.agent.core.workspace.FileWorkspaceAdapter
 import wherevercode.agent.brain.ToolRegistry
 
 /**
- * 阶段 C（V5 紧急开发）：选 Manus 后，消息真的走 Manus 聊天端口。
+ * 阶段 C（WhereverCode 紧急开发）：选 Manus 后，消息真的走 Manus 聊天端口。
  *
  * 红测试：ChatViewModel.attachManusChat / Manus 轮次尚不存在。
  *

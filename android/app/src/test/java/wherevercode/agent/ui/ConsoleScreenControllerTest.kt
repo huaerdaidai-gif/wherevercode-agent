@@ -28,7 +28,7 @@ import wherevercode.agent.ui.ConsoleSnapshot.Snapshot
 import wherevercode.agent.ui.EntryRegistry
 
 /**
- * 控制台控制器渲染测试（V5 控制台，2026-11-11；Robolectric）。
+ * 控制台控制器渲染测试（WhereverCode 控制台，2026-11-11；Robolectric）。
  *
  * 只断言渲染出来的文字：全局总览是否一眼看全、App 自身行是否在场、
  * 自由度分档是否按档出模块、隐藏/恢复是否生效、空数据是否明说暂无
@@ -368,7 +368,7 @@ class ConsoleScreenControllerTest {
 
     @Test
     fun `control list has a models card with the added models count`() {
-        // V5 三件套（2026-11-19）：控制菜单下设备 / Agent / 模型三卡并列，
+        // WhereverCode 三件套（2026-11-19）：控制菜单下设备 / Agent / 模型三卡并列，
         // 模型卡角标与总览行都写真实已添加数，不编数字。
         val c = ConsoleScreenController(
             RuntimeEnvironment.getApplication(),

@@ -11,7 +11,7 @@ import wherevercode.agent.core.agent.AgentLoginState
  * 门禁先硬过滤（不过的连分都不打），过了的按整数分加总，
  * 最高分胜出，同分按 agentId 字典序（可复现、可回看）。
  *
- * 门禁（老项目匹配四层的 V5 版，顺序即检查顺序；fail-closed，
+ * 门禁（老项目匹配四层的 WhereverCode 版，顺序即检查顺序；fail-closed，
  * 每条不过都带原因，路由决策进日志供 eval 回看）：
  * 1. 不可派单（dispatchable=false）——只对话不接任务。
  * 2. 明确未登录（loginState=NOT_LOGGED_IN）。UNKNOWN 不拦：
@@ -128,7 +128,7 @@ data class ConsecutiveFailures(
 )
 
 object CapabilityRouter {
-    /** 失败冷却：连续失败 ≥3 次进冷却（老项目 120 秒是服务端快循环口径；V5 编码任务更长，改 30 分钟）。 */
+    /** 失败冷却：连续失败 ≥3 次进冷却（老项目 120 秒是服务端快循环口径；WhereverCode 编码任务更长，改 30 分钟）。 */
     const val COOLING_FAILURES: Int = 3
     const val COOLING_SECONDS: Long = 30 * 60
 

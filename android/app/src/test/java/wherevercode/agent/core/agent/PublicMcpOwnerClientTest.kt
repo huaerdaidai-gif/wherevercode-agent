@@ -109,7 +109,7 @@ class PublicMcpOwnerClientTest {
                   "client_verified":false,"callback_host":"chatgpt.com",
                   "requested_scopes":["wherevercode.read","wherevercode.messages.read"],
                   "created_at":100,"expires_at":700,
-                  "available_channels":[{"id":"ch1","name":"V5"}]
+                  "available_channels":[{"id":"ch1","name":"WhereverCode"}]
                 }]}
             """.trimIndent()
         }

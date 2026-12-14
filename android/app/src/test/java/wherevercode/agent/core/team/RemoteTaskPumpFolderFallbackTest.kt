@@ -41,7 +41,7 @@ import wherevercode.agent.core.transport.RemoteDevice
 import java.util.Collections
 
 /**
- * V5 跨设备开发（2026-11-12，A5/D4/D7 新口径）：泵认领时按任务的
+ * WhereverCode 跨设备开发（2026-11-12，A5/D4/D7 新口径）：泵认领时按任务的
  * 项目解析派活文件夹。
  * - 项目文件夹命中时用检出文件夹执行，记一条 folder_resolved 事件
  *   （详情“工作目录”行从事件反查）；
@@ -93,7 +93,7 @@ class RemoteTaskPumpFolderFallbackTest {
         adapterId = "codex",
         binary = "codex",
         deviceId = "mac",
-        deviceFolder = "/Users/example-user/v5-codex-work",
+        deviceFolder = "/Users/example-user/codex-work",
     )
 
     private class ScriptedPort(private val events: List<HandEvent>) : RemoteAgentChatPort {
@@ -267,7 +267,7 @@ class RemoteTaskPumpFolderFallbackTest {
 
         val task = awaitTerminal(env, "task-unbound")
         assertEquals("completed", task.state)
-        assertEquals("/Users/example-user/v5-codex-work", env.port.calls[0].target.folder)
+        assertEquals("/Users/example-user/codex-work", env.port.calls[0].target.folder)
         val fallback = env.events.listEvents("task-unbound")
             .firstOrNull { it.kind == TaskEventKind.FOLDER_FALLBACK }
         assertTrue("应记一条 folder_fallback 事件", fallback != null)

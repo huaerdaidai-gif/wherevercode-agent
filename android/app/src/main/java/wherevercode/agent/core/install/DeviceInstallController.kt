@@ -485,7 +485,7 @@ class DeviceInstallController(
                 putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            activity.startActivity(Intent.createChooser(intent, "分享 V5 Hand 安装包"))
+            activity.startActivity(Intent.createChooser(intent, "分享 WhereverCode Hand 安装包"))
         } catch (e: Exception) {
             toast("分享安装包失败：${e.message}")
         }

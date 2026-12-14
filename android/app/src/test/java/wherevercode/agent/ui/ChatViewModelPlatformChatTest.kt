@@ -84,7 +84,7 @@ import wherevercode.agent.core.workspace.FileWorkspaceAdapter
 import wherevercode.agent.brain.ToolRegistry
 
 /**
- * 平台 Agent（V5，2026-11-11）：选平台 Agent 后，消息真的走平台
+ * 平台 Agent（WhereverCode，2026-11-11）：选平台 Agent 后，消息真的走平台
  * 频道端口，不走全局大脑。
  *
  * 骨架与 ChatViewModelManusChatTest 同款（同一套 BrainComponents

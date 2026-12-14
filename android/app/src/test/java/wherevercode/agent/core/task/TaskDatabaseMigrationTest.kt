@@ -16,7 +16,7 @@ import wherevercode.agent.brain.ConversationMessageEntity
 import wherevercode.agent.core.security.PairingEntity
 
 /**
- * Migration test 2 -> 3 (V5 Phase B C1, W2), Robolectric.
+ * Migration test 2 -> 3 (WhereverCode Phase B C1, W2), Robolectric.
  *
  * No `androidx.room:room-testing` dependency is declared (build.gradle.kts
  * is out of scope for this task), so there is no MigrationTestHelper

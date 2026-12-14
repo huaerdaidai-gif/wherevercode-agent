@@ -5,7 +5,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * 配对快照单测（V5 修复，2026-11-11）：UI 线程的路由判定只读快照，
+ * 配对快照单测（WhereverCode 修复，2026-11-11）：UI 线程的路由判定只读快照，
  * 不碰 Room——快照本身必须如实反映信任库的当前状态。
  */
 class PairingSnapshotTest {

@@ -10,11 +10,11 @@
 sh server/install-hand.sh --port 18743 --device-id mi12-hand --display-name "Mi12 Hand"
 ```
 
-（也可直接从安装包目录执行 `sh android/app/src/main/assets/install/v5-install-hand.sh --version 1.5.7 --bundle-dir server --port 18743`。）
+（也可直接从安装包目录执行 `sh android/app/src/main/assets/install/install-hand.sh --version 1.5.7 --bundle-dir server --port 18743`。）
 
 **预期输出**：
 1. 打印 `已申请 Termux 唤醒锁 (termux-wake-lock)，防止手机锁屏休眠断网。`
-2. 打印 `已注册 Termux:Boot 自启动脚本（~/.termux/boot/25-wherevercode-v5-hand）与看门狗（.../wherevercode-hand-watchdog.sh）。`
+2. 打印 `已注册 Termux:Boot 自启动脚本（~/.termux/boot/25-wherevercode-hand）与看门狗（.../wherevercode-hand-watchdog.sh）。`
 3. 最后打印一行机读回执，且 `service=termux-watchdog`：
    ```text
    V5_HAND_INSTALLED device_id=mi12-hand fingerprint=<64位hex> pair_code=... port=18743 version=... state_dir=... python=... service=termux-watchdog
@@ -23,16 +23,16 @@ sh server/install-hand.sh --port 18743 --device-id mi12-hand --display-name "Mi1
 ## 2. 验证安装资产与文件权限
 
 ```sh
-ls -la ~/.termux/boot/25-wherevercode-v5-hand \
-  ~/.local/share/wherevercode/v5-hand/wherevercode-hand \
-  ~/.local/share/wherevercode/v5-hand/wherevercode-hand-watchdog.sh \
-  ~/.local/share/wherevercode/v5-hand/hand.pid \
-  ~/.local/share/wherevercode/v5-hand/watchdog.pid
+ls -la ~/.termux/boot/25-wherevercode-hand \
+  ~/.local/share/wherevercode/wherevercode-hand/wherevercode-hand \
+  ~/.local/share/wherevercode/wherevercode-hand/wherevercode-hand-watchdog.sh \
+  ~/.local/share/wherevercode/wherevercode-hand/hand.pid \
+  ~/.local/share/wherevercode/wherevercode-hand/watchdog.pid
 ```
 
 **预期输出**：
 - 上述 5 个文件全部存在；脚本权限为 `0700`，PID 文件权限为 `0600`。
-- `cat ~/.local/share/wherevercode/v5-hand/watchdog.log` 中出现 `看门狗启动` 与 `已拉起 Hand 进程 pid=...`。
+- `cat ~/.local/share/wherevercode/wherevercode-hand/watchdog.log` 中出现 `看门狗启动` 与 `已拉起 Hand 进程 pid=...`。
 
 ## 3. 验证应用层探活（health）与不污染配对表
 
@@ -68,13 +68,13 @@ wherevercode-hand agents
 ## 5. 验证看门狗：进程强杀自拉起
 
 ```sh
-OLD_PID=$(cat ~/.local/share/wherevercode/v5-hand/hand.pid)
+OLD_PID=$(cat ~/.local/share/wherevercode/wherevercode-hand/hand.pid)
 kill -9 "$OLD_PID"
 sleep 35
-NEW_PID=$(cat ~/.local/share/wherevercode/v5-hand/hand.pid)
+NEW_PID=$(cat ~/.local/share/wherevercode/wherevercode-hand/hand.pid)
 echo "old=$OLD_PID new=$NEW_PID"
 wherevercode-hand health
-tail -n 10 ~/.local/share/wherevercode/v5-hand/watchdog.log
+tail -n 10 ~/.local/share/wherevercode/wherevercode-hand/watchdog.log
 ```
 
 **预期输出**：
@@ -87,14 +87,14 @@ tail -n 10 ~/.local/share/wherevercode/v5-hand/watchdog.log
 （为加速验证，可先临时将环境变量 `WHEREVERCODE_HAND_HEALTH_INTERVAL=5` 重启看门狗，或等待默认 30s×3≈100s。）
 
 ```sh
-STUCK_PID=$(cat ~/.local/share/wherevercode/v5-hand/hand.pid)
+STUCK_PID=$(cat ~/.local/share/wherevercode/wherevercode-hand/hand.pid)
 kill -STOP "$STUCK_PID"
 # 等待超过 3 个探活周期（默认约 105 秒）
 sleep 105
-RECOVERED_PID=$(cat ~/.local/share/wherevercode/v5-hand/hand.pid)
+RECOVERED_PID=$(cat ~/.local/share/wherevercode/wherevercode-hand/hand.pid)
 echo "stuck=$STUCK_PID recovered=$RECOVERED_PID"
 wherevercode-hand health
-tail -n 15 ~/.local/share/wherevercode/v5-hand/watchdog.log
+tail -n 15 ~/.local/share/wherevercode/wherevercode-hand/watchdog.log
 ```
 
 **预期输出**：
@@ -105,17 +105,17 @@ tail -n 15 ~/.local/share/wherevercode/v5-hand/watchdog.log
 ## 7. 验证 Termux:Boot 开机自启与锁屏保活
 
 1. 手机系统设置中关闭 Termux 与 Termux:Boot 的电池优化（小米 MIUI/HyperOS 设为「无限制」并允许自启动）。
-2. 手动模拟开机触发：`sh ~/.termux/boot/25-wherevercode-v5-hand`（若已有看门狗在运行，单实例保护应确保不会出现重复看门狗进程：`ps -ef | grep wherevercode-hand-watchdog` 仅 1 条）。
+2. 手动模拟开机触发：`sh ~/.termux/boot/25-wherevercode-hand`（若已有看门狗在运行，单实例保护应确保不会出现重复看门狗进程：`ps -ef | grep wherevercode-hand-watchdog` 仅 1 条）。
 3. 重启手机，解锁后等待 30 秒，在 Termux 中执行 `wherevercode-hand health`，预期直接返回 `wherevercode_health_ok`。
 4. 锁屏 10 分钟后从另一台设备或 App 发起 hello/health，预期直连成功、未断网。
 
 ## 8. 卸载清理验证（可选）
 
 ```sh
-sh android/app/src/main/assets/install/v5-uninstall-hand.sh
+sh android/app/src/main/assets/install/uninstall-hand.sh
 ```
 
 **预期输出**：
 - 看门狗与 Hand 进程均已停止（无残留进程复活 Hand）；
-- `~/.termux/boot/25-wherevercode-v5-hand` 已删除；
-- 已生成授权映射备份文件，提示 `V5 Hand 已卸载`。
+- `~/.termux/boot/25-wherevercode-hand` 已删除；
+- 已生成授权映射备份文件，提示 `WhereverCode Hand 已卸载`。

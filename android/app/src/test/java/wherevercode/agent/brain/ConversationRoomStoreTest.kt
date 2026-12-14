@@ -18,7 +18,7 @@ import wherevercode.agent.core.task.TaskDatabase
  * Run in CI (`./gradlew testDebugUnitTest`); they cannot run on a plain
  * JVM without Robolectric, so locally they only need to compile.
  *
- * Covers the V5 Phase B C1 (W2) conversation tables: DAO round-trip
+ * Covers the WhereverCode Phase B C1 (W2) conversation tables: DAO round-trip
  * (including ordering) + [RoomConversationStore] behaviour parity with
  * [InMemoryConversationStore] (same error contract, same limit
  * semantics, same tool-call JSON round-trip).

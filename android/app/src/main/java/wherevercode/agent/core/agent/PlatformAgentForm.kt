@@ -3,18 +3,18 @@ package wherevercode.agent.core.agent
 import wherevercode.agent.brain.BrainKind
 
 /**
- * “平台 Agent”表单的纯逻辑（V5，2026-11-11）。
+ * “平台 Agent”表单的纯逻辑（WhereverCode，2026-11-11）。
  *
  * 与 [DeviceAgentForm] 同款做法：只做记录拼装与校验，不碰
  * Android、不读存储、不发网络——MainActivity 的表单只负责取界面
  * 值、调它、按结果 toast 或落盘；密钥值（平台凭证、webhook 签名
  * 密钥）由 MainActivity 另行写进 Keystore，绝不经过这里。
  *
- * 字段（maintainer 点名要的纠正性功能，老项目能加 example agent，V5 也要能加）：
+ * 字段（maintainer 点名要的纠正性功能，老项目能加 example agent，WhereverCode 也要能加）：
  * - 名字、平台 Agent ID、平台地址（公开构建不预置地址，
  *   端点由它拼出 `https://<host>/api/open/v1/mcp`，见 [PlatformAgent]）；
  * - 专用频道 ID（可选；空着即仍走共享“第一批”群——平台上目前没有
- *   V5 专用频道，见 [PlatformAgent.CHANNEL_NOTE]）；
+ *   WhereverCode 专用频道，见 [PlatformAgent.CHANNEL_NOTE]）；
  * - 可选的 webhook 地址 + 签名密钥引用名（只存引用名，值在 Keystore；
  *   供表单里的“发一条测试通知”用）；
  * - 直接读 GitHub 开关（该 Agent 能直接读 GitHub 审查完整代码）。

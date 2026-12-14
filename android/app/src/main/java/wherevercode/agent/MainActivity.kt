@@ -393,8 +393,8 @@ import wherevercode.agent.ui.WorkMode
 
 /**
  * UI V2: a native Android development workbench for the standalone super
- * Agent. V5 Phase B C2: a single minimal chat home plus a nestable left
- * drawer (see V5-UI.md); the four page controllers (projects / tasks /
+ * Agent. WhereverCode Phase B C2: a single minimal chat home plus a nestable left
+ * drawer (see UI.md); the four page controllers (projects / tasks /
  * agents / session list) and the settings sheet are mounted on drawer
  * entries via showEntry() / DrawerRouter, not on bottom tabs.
  *
@@ -437,7 +437,7 @@ class MainActivity : AppCompatActivity() {
     /** 当前打开的设置分节；null = 在设置首页（或不在设置页）。 */
     private var settingsSection: SettingsSections.Section? = null
 
-    /** V5 应用更新（2026-11-11）：设置页“关于”分节的更新控制器。 */
+    /** WhereverCode 应用更新（2026-11-11）：设置页“关于”分节的更新控制器。 */
     private lateinit var appUpdateSettings: AppUpdateSettings
 
     /** 自主度（2026-11-11，maintainer 22:43 两种模式）：设置页“自主度”分节四行。 */
@@ -447,14 +447,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var autonomyExecutionRow: TextView
     private lateinit var autonomyUiFreedomRow: TextView
 
-    /** V5 C2-3-R4c：大脑显示名只存 SharedPreferences（见 [BrainDisplayName]）。 */
+    /** WhereverCode C2-3-R4c：大脑显示名只存 SharedPreferences（见 [BrainDisplayName]）。 */
 
-    /** V5 Phase B C2（批 2，第 3 步）：成果占位屏与静态帮助页（程序化拼装）。 */
+    /** WhereverCode Phase B C2（批 2，第 3 步）：成果占位屏与静态帮助页（程序化拼装）。 */
     private lateinit var screenResults: View
     private lateinit var resultsController: ResultsScreenController
     private lateinit var screenHelp: View
 
-    /** V5 控制台（2026-11-11）：按需展开的专业工作台（抽屉“控制台”进入）。 */
+    /** WhereverCode 控制台（2026-11-11）：按需展开的专业工作台（抽屉“控制台”进入）。 */
     private lateinit var screenConsole: View
     private lateinit var consoleController: ConsoleScreenController
     /** 抽屉深链带入的控制台目标模块（待审批/运行日志）；渲染后清掉。 */
@@ -475,7 +475,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var consoleRefreshRunning = false
 
-    /** V5 MCP / 插件（2026-11-11）：扩展管理屏（抽屉“扩展与资源”分组进入）。 */
+    /** WhereverCode MCP / 插件（2026-11-11）：扩展管理屏（抽屉“扩展与资源”分组进入）。 */
     private lateinit var screenMcpPlugins: View
     private lateinit var mcpPluginController: McpPluginScreenController
     /** 公开 MCP「已连接应用」确认屏（MCP / 插件页入口进入）。 */
@@ -495,7 +495,7 @@ class MainActivity : AppCompatActivity() {
     private var mcpPlatformCallSuccess: Boolean? = null
     private var mcpPlatformCallResult: String? = null
 
-    /** V5 团队频道（P3，2026-11-11）：有界团队聊天。 */
+    /** WhereverCode 团队频道（P3，2026-11-11）：有界团队聊天。 */
     private lateinit var screenTeamChannel: View
     private lateinit var teamChannelController: TeamChannelController
 
@@ -636,7 +636,7 @@ class MainActivity : AppCompatActivity() {
     private var teamChannelRefreshRunning = false
     private var teamChannelRefreshPending = false
 
-    /** V5 C2-3-R4 (v4.3-01)：顶栏是品牌行，不再有会话标题/大脑 pill；
+    /** WhereverCode C2-3-R4 (v4.3-01)：顶栏是品牌行，不再有会话标题/大脑 pill；
      * 会话状态在聊天屏内，大脑状态在设置页大脑分节。 */
 
     /** 对话组件收敛：消息列表宿主（与频道页共用 MessageListView）。 */
@@ -646,7 +646,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var chatScroll: ScrollView
     private lateinit var messageList: LinearLayout
     private lateinit var inputPrompt: EditText
-    /** V5 Phase B C2（批 2）：发送按钮与 + 号按钮（输入状态驱动发送）。 */
+    /** WhereverCode Phase B C2（批 2）：发送按钮与 + 号按钮（输入状态驱动发送）。 */
     private lateinit var buttonSend: View
     private val dictateDraft = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == RESULT_OK) {
@@ -670,7 +670,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private lateinit var buttonPlus: View
-    /** V5 按主流改（maintainer 2026-11-11）：“+”菜单附件——待发送的附件与输入框上方条带。 */
+    /** WhereverCode 按主流改（maintainer 2026-11-11）：“+”菜单附件——待发送的附件与输入框上方条带。 */
     private val pendingAttachments = mutableListOf<ChatAttachment>()
     private var pendingStrip: LinearLayout? = null
     private var pendingPhotoFile: File? = null
@@ -679,10 +679,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var pickImageLauncher: ActivityResultLauncher<String>
     private lateinit var pickFileLauncher: ActivityResultLauncher<String>
     private lateinit var requestCameraPermissionLauncher: ActivityResultLauncher<String>
-    /** V5 按主流改：网页搜索开关（SharedPreferences 持久化，默认关）。 */
+    /** WhereverCode 按主流改：网页搜索开关（SharedPreferences 持久化，默认关）。 */
     private val chatPrefs: SharedPreferences by lazy { getSharedPreferences(PREFS_CHAT, MODE_PRIVATE) }
     private var webSearchEnabled: Boolean = false
-    /** V5 C2-3-R1：输入行 Agent 选择器（原型图输入行，点开已有选 Agent 对话框）。 */
+    /** WhereverCode C2-3-R1：输入行 Agent 选择器（原型图输入行，点开已有选 Agent 对话框）。 */
     private lateinit var buttonAgentSelect: TextView
     private lateinit var contextPill: TextView
     private lateinit var buttonTaskMark: TextView
@@ -694,7 +694,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var buttonChatPause: TextView
     private lateinit var buttonChatStop: TextView
     private lateinit var buttonChatResume: TextView
-    /** V5 C2-3-R1：控制行补齐改目标/控制台（照 v2-02，一行等宽 pill）。 */
+    /** WhereverCode C2-3-R1：控制行补齐改目标/控制台（照 v2-02，一行等宽 pill）。 */
     private lateinit var buttonChatChangeGoal: TextView
     private lateinit var buttonChatConsole: TextView
     private lateinit var buttonScrollBottom: TextView
@@ -760,7 +760,7 @@ class MainActivity : AppCompatActivity() {
     private var discoveredPlatforms: List<DiscoveredPlatform> = emptyList()
     private var discoveryRunning: Boolean = false
 
-    // V5 C3-C：设置页大脑多模式登陆（统一列表 / SIWC 模型选择 /
+    // WhereverCode C3-C：设置页大脑多模式登陆（统一列表 / SIWC 模型选择 /
     // 通用 MODEL_API 表单 / CLI 行 / 换号·取消）。
     private lateinit var brainListContainer: LinearLayout
     private lateinit var siwcModelStatus: TextView
@@ -828,7 +828,7 @@ class MainActivity : AppCompatActivity() {
     private val consoleTick = Runnable { tickConsole() }
 
     /**
-     * 控制台 WS 订阅（V5 控制台实时推送，2026-11-11）：
+     * 控制台 WS 订阅（WhereverCode 控制台实时推送，2026-11-11）：
      * WS 只是加速器——事件到了立即刷新，不等 5 秒轮询；
      * 5 秒轮询 ticker 是安全网，永远保持运行（不关），WS 断了轮询照样
      * 每 5 秒更新，控制台绝不因此变空白。WS 状态只做内部状态，
@@ -871,7 +871,7 @@ class MainActivity : AppCompatActivity() {
     private var welcomeView: View? = null
     private var lastTurnCount = 0
     /**
-     * V5 Phase B C2（批 2，第 3 步）：当前抽屉入口 id——路由状态的唯一
+     * WhereverCode Phase B C2（批 2，第 3 步）：当前抽屉入口 id——路由状态的唯一
      * 来源，默认首页（新对话）。从设置页返回的上一个非设置入口记在
      * [lastEntry]。旧的 Tab int 状态（currentTab/lastTab/settingsVisible）
      * 已删除，不留两种状态源（方案 §1.2）。
@@ -898,7 +898,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var sessionListController: SessionListController
     private var inConversation = false
     /**
-     * V5 Phase B C2（批 2）：抽屉模型与视图。定制经 Room 持久化
+     * WhereverCode Phase B C2（批 2）：抽屉模型与视图。定制经 Room 持久化
      * （[RoomDrawerPrefsStore]）；[drawerPrefsStore] 为 null 表示
      * Room 打不开，抽屉用默认 10 项继续跑，不崩溃、不删库。
      */
@@ -910,10 +910,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var drawerContainer: android.widget.FrameLayout
     private lateinit var drawerScrim: View
 
-    /** V5 Phase B C2（批 2）：首页状态模型（问候开关、输入与发送状态机、+ 号菜单）。 */
+    /** WhereverCode Phase B C2（批 2）：首页状态模型（问候开关、输入与发送状态机、+ 号菜单）。 */
     private val homeScreenController = HomeScreenController()
     /**
-     * V5 Phase B C2（批 3，R3）：首次使用引导三屏。模型 + 视图在
+     * WhereverCode Phase B C2（批 3，R3）：首次使用引导三屏。模型 + 视图在
      * ui/OnboardingController.kt 与 ui/OnboardingView.kt；这里只做
      * 接线（首次启动才出现、持久化、3/3 真实状态、ADB 引导动作）。
      * 引导不是抽屉入口，不进 EntryRegistry；设置页不加“重新查看
@@ -926,9 +926,9 @@ class MainActivity : AppCompatActivity() {
     }
     private var onboardingView: OnboardingView? = null
     /**
-     * 阶段 3（U5/批 3c）：LAN 发现 + 配对。V5 C1：配对记录已 Room 持久化
+     * 阶段 3（U5/批 3c）：LAN 发现 + 配对。WhereverCode C1：配对记录已 Room 持久化
      * （BrainBootstrap.roomStoresOrMemory，经 BrainComponents.pairingTrustStore），
-     * 重启后仍在。V5 加设备修复（2026-11-11）：不再按首次访问时大脑是
+     * 重启后仍在。WhereverCode 加设备修复（2026-11-11）：不再按首次访问时大脑是
      * 否建好二选一缓存内存/ Room——大脑建好前配对先写内存，大脑建好
      * 后自动迁进 Room（见 MigratingPairingTrustStore）；旧写法首次
      * 访问即缓存内存，重启后配对全丢，是“添加设备不能用”的根因之一。
@@ -940,7 +940,7 @@ class MainActivity : AppCompatActivity() {
     private val pairingManager by lazy { PairingManager(pairingStore) }
 
     /**
-     * 配对记录的内存快照（V5 修复，2026-11-11）：Room 默认禁止主线程
+     * 配对记录的内存快照（WhereverCode 修复，2026-11-11）：Room 默认禁止主线程
      * 查询（TaskDatabase.create 不开 allowMainThreadQueries），而对话
      * 路由判定跑在 UI 线程——旧代码在 UI 线程直接读 pairingStore，
      * Room 抛 IllegalStateException，被 resolveRemoteTarget 的
@@ -952,7 +952,7 @@ class MainActivity : AppCompatActivity() {
     private val brainLoading = AtomicBoolean(false)
 
     /**
-     * 阶段 B（V5 紧急开发）：远端设备直连接线。
+     * 阶段 B（WhereverCode 紧急开发）：远端设备直连接线。
      *
      * - [remoteDeviceStore]：手动添加的远程设备（显示名/主机/端口）；
      * - [deviceIdentityStore]：本机设备身份（X25519 密钥对，私钥只进
@@ -968,7 +968,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 项目添加（V5 项目添加，2026-11-11）：项目 = 名 + 家（设备 + 文件夹），
+     * 项目添加（WhereverCode 项目添加，2026-11-11）：项目 = 名 + 家（设备 + 文件夹），
      * 一个项目可以有多个家（主流模型：家的列表），源码留在家设备上，绝不克隆/复制
      * （复用老项目 device+project 模型，见 ProjectStore）。
      */
@@ -1054,7 +1054,7 @@ class MainActivity : AppCompatActivity() {
     private val lastMechanicalByTask = HashMap<String, MechanicalCheckResult>()
 
     /**
-     * 阶段 C（V5 紧急开发）：Manus 聊天桥接。Key 在调用时现取
+     * 阶段 C（WhereverCode 紧急开发）：Manus 聊天桥接。Key 在调用时现取
      * （authRef → BrainKeyStore），绝不缓存、不记日志、不进记录；
      * 任务 id 持久化在 SharedPreferences（跟进同一任务用）。
      */
@@ -1074,7 +1074,7 @@ class MainActivity : AppCompatActivity() {
             agent.authRef?.let { brainKeyStore.getSecret(it) } != null
 
     /**
-     * 平台 Agent 凭证存储（V5，2026-11-11）：App 的平台凭证（App 在
+     * 平台 Agent 凭证存储（WhereverCode，2026-11-11）：App 的平台凭证（App 在
      * 平台上注册的 Agent 的 Bearer 令牌）+ 每平台 Agent 的 webhook
      * 签名密钥，全走本机 Keystore，绝不进记录、不进日志。
      */
@@ -1129,13 +1129,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 云端 Agent 凭证存储（V5，2026-11-11）：每云端 Agent 一把随机 Bearer 钥匙，只存本机 Keystore。 */
+    /** 云端 Agent 凭证存储（WhereverCode，2026-11-11）：每云端 Agent 一把随机 Bearer 钥匙，只存本机 Keystore。 */
     private val cloudCredentialStore: CloudAgentCredentialStore by lazy {
         CloudAgentCredentialStore.create(applicationContext)
     }
 
     /**
-     * 平台 Agent 聊天桥接（V5，2026-11-11）。平台凭证在调用时现取
+     * 平台 Agent 聊天桥接（WhereverCode，2026-11-11）。平台凭证在调用时现取
      * （Keystore 固定引用名），绝不缓存、不记日志、不进记录；只发
      * 任务消息，不传代码、不推代码。
      */
@@ -1152,7 +1152,7 @@ class MainActivity : AppCompatActivity() {
             platformCredentialStore.loadPlatformToken() != null
 
     /**
-     * 网页席位聊天桥接（V5，2026-11-29）：对话消息借机主自己的平台
+     * 网页席位聊天桥接（WhereverCode，2026-11-29）：对话消息借机主自己的平台
      * 连接发进席位私聊、轮询私聊收回复。传输现取现用，平台没连好
      * 时给 null，桥里如实失败。
      */
@@ -1170,7 +1170,7 @@ class MainActivity : AppCompatActivity() {
             platformCredentialStore.loadPlatformToken() != null
 
     /**
-     * 平台 Agent 连接探针（V5，2026-11-11）：只读探查平台频道一页
+     * 平台 Agent 连接探针（WhereverCode，2026-11-11）：只读探查平台频道一页
      * 消息，不发消息、不唤醒对方。调用方在后台线程调用（见
      * testAgentConnection）；401/403 单独报凭证被拒，其他失败报原因。
      */
@@ -1195,7 +1195,7 @@ class MainActivity : AppCompatActivity() {
     /**
      * 阶段 B：由 Agent 记录找到它的远端目标（设备已配对才返回，否则 null）。
      *
-     * V5 修复（2026-11-11）：配对记录改读内存快照 [pairingSnapshot]，
+     * WhereverCode 修复（2026-11-11）：配对记录改读内存快照 [pairingSnapshot]，
      * 不再在 UI 线程直读 [pairingStore]。根因——Room 默认禁止主线程
      * 查询（TaskDatabase.create 不开 allowMainThreadQueries），而本
      * 方法经横幅/发送跑在 UI 线程：旧代码的 pairingStore.load 在 UI
@@ -1207,7 +1207,7 @@ class MainActivity : AppCompatActivity() {
      * HandClient 真正需要的条件，与 blockedReason 口径统一），判定
      * 本身见纯函数 resolveRemoteTargetFromRecords。
      *
-     * V5 跨设备开发（2026-11-12，A3）：[projectId] 非空时派活文件夹
+     * WhereverCode 跨设备开发（2026-11-12，A3）：[projectId] 非空时派活文件夹
      * 取该项目在目标设备上的检出文件夹（[resolveDispatchFolderForProject]）；
      * 无检出时回落 Agent 文件夹并在 target.folderSource 上标明。
      * projectId 为空时即今日行为（Agent 文件夹）。调用方传任务时传
@@ -1260,7 +1260,7 @@ class MainActivity : AppCompatActivity() {
     private fun isRemoteAgent(agent: AgentRecord): Boolean = resolveRemoteTarget(agent) != null
 
     /**
-     * 后台刷一遍配对快照（V5 修复，2026-11-11）。Room I/O 只能在后台
+     * 后台刷一遍配对快照（WhereverCode 修复，2026-11-11）。Room I/O 只能在后台
      * 线程做；刷完回到 UI 线程刷新一次路由横幅，让“未接入”在配对
      * 实际已就绪时自己翻过来。任何线程都可调。
      */
@@ -1317,7 +1317,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 远端 Agent 路由报“未接入”后的后台重验（V5 修复，2026-11-11）。
+     * 远端 Agent 路由报“未接入”后的后台重验（WhereverCode 修复，2026-11-11）。
      * 对话判定只信本地快照；快照若因启动窗口/陈旧而缺记录，即使用户
      * 的配对实际在库里，发送也会被拒。本方法用测试同款探针
      * （probeRemoteDeviceAgent：读库 + live hello）重验一次，并刷
@@ -1351,7 +1351,7 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * 阶段 B：由分派任务的 assignedAgentId 找到它的远端目标（ControlPlane/泵共用）。
-     * [task] 非空时按任务的 projectId 解析派活文件夹（V5 跨设备开发，
+     * [task] 非空时按任务的 projectId 解析派活文件夹（WhereverCode 跨设备开发，
      * 2026-11-12，A3）；为空时沿用 Agent 文件夹。ControlPlane 与流水线
      * 调用方无任务上下文，传空即今日行为（控制指令按 task_id 找在途执行，
      * folder 只须是已授权文件夹）。
@@ -1431,7 +1431,7 @@ class MainActivity : AppCompatActivity() {
         window.decorView.post { handleSupervisionPendingApprovalsIntent(intent) }
         window.decorView.post { handleChannelDeepLink(intent) }
         window.decorView.post { handlePairingDeepLink(intent) }
-        // V5 按主流改（maintainer 2026-11-11）：“+”菜单附件选择器与相机权限。
+        // WhereverCode 按主流改（maintainer 2026-11-11）：“+”菜单附件选择器与相机权限。
         // 必须在 onCreate 里注册（Activity 结果回调的注册点）。
         registerAttachmentLaunchers()
         webSearchEnabled = chatPrefs.getBoolean(KEY_WEB_SEARCH_ENABLED, false)
@@ -1459,11 +1459,11 @@ class MainActivity : AppCompatActivity() {
         // 保留上次的项目绑定（ChatProjectBinding.onNewConversation 故意
         // 不清空，之前清掉是 bug，见 ChatProjectBinding）。
         chatViewModel.gitHostProjectRefProvider = ::resolveChatGitHostRef
-        // V5 跨设备开发（2026-11-12，派活丢绑定根因）：当前聊天绑定的
+        // WhereverCode 跨设备开发（2026-11-12，派活丢绑定根因）：当前聊天绑定的
         // 项目 id（全局聊天绑定）。会话级绑定缺失时 currentProjectId()
         // 回落到它，派活才带得上项目；两个都没有时返回 null（走回落）。
         chatViewModel.chatProjectIdProvider = { chatProjectBinding.projectId }
-        // V5 跨设备开发（2026-11-12，D4）：远端轮次回落时时间线备注的
+        // WhereverCode 跨设备开发（2026-11-12，D4）：远端轮次回落时时间线备注的
         // 项目名来源；查不到时 ViewModel 用项目 id，未绑定时写“未绑定项目”。
         chatViewModel.projectNameProvider = { projectId ->
             try {
@@ -1473,14 +1473,14 @@ class MainActivity : AppCompatActivity() {
             }
         }
         chatViewModel.onNewConversation = { chatProjectBinding.onNewConversation() }
-        // V5 C2-3-R4c：大脑显示名（默认 WhereverCode）同步到默认会话标签
+        // WhereverCode C2-3-R4c：大脑显示名（默认 WhereverCode）同步到默认会话标签
         // 与会话列表行名；设置页行值在 bindSettings 里已绑，这里只同步标签。
         applyBrainDisplayName()
         // 阶段 3（U1）：默认会话快照——轮次结束时保存，启动时恢复。
         chatViewModel.onTurnFinished = {
             if (chatViewModel.isDefaultSession()) {
                 chatHistoryStore.save(chatViewModel.defaultTurns())
-                // V5 C3 chat-bugfix：记下默认会话 id，重启后从 Room 恢复
+                // WhereverCode C3 chat-bugfix：记下默认会话 id，重启后从 Room 恢复
                 // 完整历史；快照是回退（修前建的对话没有 id）。
                 chatViewModel.currentSessionId()?.let { chatHistoryStore.saveCurrentSessionId(it) }
             }
@@ -1499,7 +1499,7 @@ class MainActivity : AppCompatActivity() {
         chatViewModel.restoreDirectAgentSessions(chatHistoryStore.loadDirectAgentSessions())
         chatViewModel.state.observe(this) { state ->
             renderChat(state)
-            // V5 C2（批 2）：轮次到终态时才 finishSend（方案 §1.5 的决定：
+            // WhereverCode C2（批 2）：轮次到终态时才 finishSend（方案 §1.5 的决定：
             // 不在 beginSend 后立即 finishSend，避免“发送中”一闪而过；
             // 输入框早已在发送接受时清空，这里只同步模型状态，并把
             // 发送中用户又敲的字（仍在输入框里）写回模型，不丢字）。
@@ -1511,7 +1511,7 @@ class MainActivity : AppCompatActivity() {
             updateTaskStatus(state)
             maybeRefreshTasks(state)
         }
-        // V5 C2（批 2，第 3 步）：旋转恢复当前抽屉入口（String）+ 是否在
+        // WhereverCode C2（批 2，第 3 步）：旋转恢复当前抽屉入口（String）+ 是否在
         // 对话内；进程被杀后重开时 savedInstanceState 为空，自然落首页。
         val startEntry = savedInstanceState?.getString(KEY_ENTRY)
             ?: DrawerController.ID_NEW_CONVERSATION
@@ -1540,7 +1540,7 @@ class MainActivity : AppCompatActivity() {
         drawerScrim = findViewById(R.id.drawerScrim)
         drawerScrim.setOnClickListener { closeDrawer() }
         findViewById<View>(R.id.buttonMenu).setOnClickListener { openDrawer() }
-        // V5 C2-3-R1c：顶栏搜索（v4.3-01）→ 会话（真实入口）。
+        // WhereverCode C2-3-R1c：顶栏搜索（v4.3-01）→ 会话（真实入口）。
         findViewById<View>(R.id.buttonSearch).setOnClickListener {
             showEntry(DrawerController.ID_HISTORY_SEARCH)
         }
@@ -1551,7 +1551,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ------------------------------------------------------------------
-    // Drawer (V5 Phase B C2, batch 2)
+    // Drawer (WhereverCode Phase B C2, batch 2)
     // ------------------------------------------------------------------
 
     private fun bindDrawer() {
@@ -1651,7 +1651,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * V5 Phase B C2（批 3，R2）：抽屉入口点按——入口 id 是注册表 id
+     * WhereverCode Phase B C2（批 3，R2）：抽屉入口点按——入口 id 是注册表 id
      * （见 [EntryRegistry]），不再是旧扁平抽屉的 10 项 id。
      * 待开发：只 toast 提示，不关抽屉、不伪装已实现。已实现：对话
      * （→新对话动作，建新对话再回首页）；“界面与主题”走
@@ -1713,7 +1713,7 @@ class MainActivity : AppCompatActivity() {
 
     /** 各新对话入口共用默认对话方绑定；无保存的默认 Agent 时回到本机大脑会话。 */
     private fun openNewConversationSession() {
-        // V5 C3 chat-bugfix：新对话不再是旧默认会话，旧 id 作废。
+        // WhereverCode C3 chat-bugfix：新对话不再是旧默认会话，旧 id 作废。
         chatHistoryStore.clearCurrentSessionId()
         homeScreenController.reset()
         inConversation = true
@@ -1726,7 +1726,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * V5 修复（2026-11-11，CodeBuddy 卡死轮次）：新对话被“上一轮
+     * WhereverCode 修复（2026-11-11，CodeBuddy 卡死轮次）：新对话被“上一轮
      * 还在执行”拦住时，给用户“强制开新对话”逃生口——旧轮次卡死
      * 也不让用户永远开不了新对话（ViewModel 的 forceNewConversation
      * 会取消在跑 job、掐断远端连接、清掉轮次状态）。
@@ -1747,7 +1747,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ------------------------------------------------------------------
-    // Onboarding (V5 Phase B C2, batch 3, R3)
+    // Onboarding (WhereverCode Phase B C2, batch 3, R3)
     // ------------------------------------------------------------------
 
     /**
@@ -1961,7 +1961,7 @@ class MainActivity : AppCompatActivity() {
             onOpenDefault = { openDefaultConversation() },
             onOpenSession = { sessionId, label -> openSession(sessionId, label) },
             onNewConversation = { newConversationFromList() },
-            // V5 C3 chat-bugfix：删除入口（二次确认见 confirmDeleteSession）。
+            // WhereverCode C3 chat-bugfix：删除入口（二次确认见 confirmDeleteSession）。
             onDeleteSession = { sessionId, label -> confirmDeleteSession(sessionId, label) },
             onDeleteDefault = { confirmDeleteDefaultConversation() },
         )
@@ -2196,7 +2196,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * V5 C2（批 2，第 3 步）：静态帮助页。只写已实现功能的用法；
+     * WhereverCode C2（批 2，第 3 步）：静态帮助页。只写已实现功能的用法；
      * “教我使用”交互式导师留批 3，这里只是一段静态文本。
      */
     private fun buildHelpPage(): View {
@@ -2321,7 +2321,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * V5 Phase B C2（批 2，第 3 步）：抽屉路由表（唯一事实来源见
+     * WhereverCode Phase B C2（批 2，第 3 步）：抽屉路由表（唯一事实来源见
      * [DrawerRouter]）。各屏控制器本体一字不动，只换挂载点；
      * 路由时执行对应屏的刷新动作（原 showTab() 的 when 分支原样平移）。
      * 未知 id 路由到首页，不崩溃。路由前先关任务详情浮层（原语义）。
@@ -2424,7 +2424,7 @@ class MainActivity : AppCompatActivity() {
             }
             EntryScreen.SETTINGS -> {
                 refreshBrainStatus()
-                // V5 应用更新：设置页打开时，已登录且上次检查超过 5 分钟就自动检查一次。
+                // WhereverCode 应用更新：设置页打开时，已登录且上次检查超过 5 分钟就自动检查一次。
                 if (::appUpdateSettings.isInitialized) appUpdateSettings.onSettingsShown()
                 showSettingsHome()
             }
@@ -2584,7 +2584,7 @@ class MainActivity : AppCompatActivity() {
     private fun openSession(sessionId: String, label: String) {
         // Replying never locks switching; switchSession stops the
         // current turn first.
-        // V5 C3 chat-bugfix：时间线从 Room 恢复，不只读内存。
+        // WhereverCode C3 chat-bugfix：时间线从 Room 恢复，不只读内存。
         // switchSession 只读内存时间线，重启后点开会话曾是空时间线。
         val components = brainComponents
         if (components == null) {
@@ -2646,7 +2646,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * V5 C3 chat-bugfix：删除一个会话（二次确认）。删 ledger 会话行 +
+     * WhereverCode C3 chat-bugfix：删除一个会话（二次确认）。删 ledger 会话行 +
      * conversation 历史；当前会话被删时切回新空对话并刷新列表。
      * 运行中拒绝删除（与切换/新建同一口径）。
      */
@@ -2733,7 +2733,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * V5 C3 chat-bugfix：删除当前默认对话（二次确认）。删 Room 记录 +
+     * WhereverCode C3 chat-bugfix：删除当前默认对话（二次确认）。删 Room 记录 +
      * 快照 + 已存会话 id，切回新空对话。
      */
     private fun confirmDeleteDefaultConversation() {
@@ -2834,7 +2834,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 return@Thread
             }
-            // V5 C3 chat-bugfix：`chat:<id>` 碎片行用首条用户消息作显示名，
+            // WhereverCode C3 chat-bugfix：`chat:<id>` 碎片行用首条用户消息作显示名，
             // 裸 uuid 片段没法认。单条失败不影响整表。
             val titles = mutableMapOf<String, String>()
             val summaries = mutableMapOf<String, String>()
@@ -2942,7 +2942,7 @@ class MainActivity : AppCompatActivity() {
         screenChat.findViewById<View>(R.id.buttonVoiceWaveform).setOnClickListener {
             toast("语音模式暂未开放")
         }
-        // V5 C2（批 2）：输入框状态驱动发送按钮（HomeScreenController）。
+        // WhereverCode C2（批 2）：输入框状态驱动发送按钮（HomeScreenController）。
         inputPrompt.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(
                 s: CharSequence?,
@@ -2963,8 +2963,8 @@ class MainActivity : AppCompatActivity() {
                 updateSendButton()
             }
         })
-        // V5 C2（批 2，第 4 步）：聊天屏内标题行已删（标题与新建功能
-        // 原在 activity 顶栏；V5 C2-3-R4 起顶栏改为品牌行，新建走抽屉
+        // WhereverCode C2（批 2，第 4 步）：聊天屏内标题行已删（标题与新建功能
+        // 原在 activity 顶栏；WhereverCode C2-3-R4 起顶栏改为品牌行，新建走抽屉
         // “对话”入口，见 bindShell）。
         // 阶段 3（U6）：键盘发送键（IME actionSend）直接发送。
         inputPrompt.setOnEditorActionListener { _, actionId, _ ->
@@ -2981,7 +2981,7 @@ class MainActivity : AppCompatActivity() {
             updateTaskStatus(chatViewModel.stateNow())
         }
         buttonChatStop.setOnClickListener {
-            // V5 C1：停止二次确认——确认后才走原有停止逻辑。
+            // WhereverCode C1：停止二次确认——确认后才走原有停止逻辑。
             confirmStopDialog("停止执行？", "确定要停止当前正在执行的轮次吗？停止后本轮不会自动续跑。") {
                 toast(chatViewModel.stop())
                 updateTaskStatus(chatViewModel.stateNow())
@@ -2991,7 +2991,7 @@ class MainActivity : AppCompatActivity() {
             toast(chatViewModel.resume())
             updateTaskStatus(chatViewModel.stateNow())
         }
-        // V5 C2-3-R1：控制行补齐改目标/控制台（照 v2-02，一行等宽 pill）。
+        // WhereverCode C2-3-R1：控制行补齐改目标/控制台（照 v2-02，一行等宽 pill）。
         // 改目标与任务页按钮同一语义（见 bindTasks）：先改目标，再回聊天输新目标。
         buttonChatChangeGoal.setOnClickListener {
             toast(chatViewModel.changeGoal())
@@ -3003,12 +3003,12 @@ class MainActivity : AppCompatActivity() {
             // 控制父级落地：已实现并接现有 ConsoleScreenController。
             showEntry(DrawerController.ID_CONSOLE)
         }
-        // V5 C2-3-R1：原型图输入行里的 Agent 选择器（已有选 Agent 对话框）。
+        // WhereverCode C2-3-R1：原型图输入行里的 Agent 选择器（已有选 Agent 对话框）。
         buttonAgentSelect.setOnClickListener { showSelectAgentDialog() }
         // 设置清理 2（2026-11-11，Claude 标准）：当前大脑胶囊，点按打开
         // 设置页大脑列表切换（列表本身就是干净的切换器）。
         brainCapsule.setOnClickListener { showEntry(DrawerController.ID_SETTINGS) }
-        // V5 C2-3-R1 / maintainer 02:42：工作模式 id 持久化位（接线口子）。
+        // WhereverCode C2-3-R1 / maintainer 02:42：工作模式 id 持久化位（接线口子）。
         // 当前只有对话协作已实现；切换 UI 是第二步的活，这里只读存量、
         // 不展示切换、不改模式。
         homeScreenController.setWorkModeId(
@@ -3027,10 +3027,10 @@ class MainActivity : AppCompatActivity() {
         updateSendButton()
     }
 
-    /** V5 C2（批 2）：发送按钮跟随 HomeScreenController.canSend()。 */
+    /** WhereverCode C2（批 2）：发送按钮跟随 HomeScreenController.canSend()。 */
     private fun updateSendButton() {
         if (!::buttonSend.isInitialized) return
-        // V5 按主流改：有待发附件时即使输入框为空也可以发送（只发一张图也行）。
+        // WhereverCode 按主流改：有待发附件时即使输入框为空也可以发送（只发一张图也行）。
         val canSend = homeScreenController.canSend(allowEmptyText = pendingAttachments.isNotEmpty())
         // 对话组件收敛：发送状态呈现走共用输入区组件（enabled + alpha）。
         chatComposer.setSendEnabled(canSend)
@@ -3040,7 +3040,7 @@ class MainActivity : AppCompatActivity() {
         buttonSend.visibility = if (showWaveform) View.GONE else View.VISIBLE
     }
 
-    /** V5-UI：+ 号菜单是底部抽屉“添加到对话”（Claude 参照），只放真实可用的操作。 */
+    /** UI：+ 号菜单是底部抽屉“添加到对话”（Claude 参照），只放真实可用的操作。 */
     private fun showPlusMenu() {
         homeScreenController.togglePlusMenu()
         val dialog = PlusMenuSheet.show(
@@ -3061,7 +3061,7 @@ class MainActivity : AppCompatActivity() {
             HomeScreenController.PlusMenuAction.OPEN_TOOLS -> showEntry(DrawerController.ID_TOOLS_CONNECTIONS)
             HomeScreenController.PlusMenuAction.SELECT_AGENT -> showSelectAgentDialog()
             HomeScreenController.PlusMenuAction.SELECT_DEVICE -> showSelectDeviceDialog()
-            // V5 按主流改（maintainer 2026-11-11）：第一批——相机 / 照片 / 文件 / 网页搜索。
+            // WhereverCode 按主流改（maintainer 2026-11-11）：第一批——相机 / 照片 / 文件 / 网页搜索。
             HomeScreenController.PlusMenuAction.TAKE_PHOTO -> launchCamera()
             HomeScreenController.PlusMenuAction.PICK_IMAGE -> pickImageLauncher.launch("image/*")
             HomeScreenController.PlusMenuAction.PICK_FILE -> pickFileLauncher.launch("*/*")
@@ -3460,7 +3460,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 阶段 B（V5 紧急开发）：添加远程设备（手动填主机/端口，如远程设备）。
+     * 阶段 B（WhereverCode 紧急开发）：添加远程设备（手动填主机/端口，如远程设备）。
      *
      * 流程：填显示名 + 主机 + 端口 → 后台 hello 探测（拿对方真实
      * device_id、公钥与 Agent 清单；探测本身不建立任何信任）→
@@ -3469,14 +3469,14 @@ class MainActivity : AppCompatActivity() {
      * 的输出一致，否则不要确认。
      */
     /**
-     * 添加设备入口（V5 配对集成，2026-11-11；maintainer 10:30 定：主流通用
+     * 添加设备入口（WhereverCode 配对集成，2026-11-11；maintainer 10:30 定：主流通用
      * 技术优先，三条路按顺序排）。
      *
      * 路 1（先走）：局域网发现（5 秒 mDNS，`_wherevercode._tcp`；
      * Hand 启动后广播，没广播的设备这里看不到）→ 点一台进配对
      * （指纹核对 + 6 位配对码，双向确认）；没发现就手输 IP（同屏入口）。
      * 路 2 / 路 3（后走）：“在新设备上安装 Hand”→ 通用一键运行脚本
-     * 在前、V5 一键安装（App 直连 SSH）在后（DeviceInstallController
+     * 在前、WhereverCode 一键安装（App 直连 SSH）在后（DeviceInstallController
      * 的路线选择）。两个入口（聊天设备选择器 + 设备页 onAddRemote）
      * 都汇到这里。
      */
@@ -3700,7 +3700,7 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
-    /** 路 2 / 路 3：去新设备上装 Hand（通用脚本在前、V5 一键安装在后）。 */
+    /** 路 2 / 路 3：去新设备上装 Hand（通用脚本在前、WhereverCode 一键安装在后）。 */
     private fun startDeviceInstall() {
         val assetReader = AssetReader { path ->
             try {
@@ -3736,7 +3736,7 @@ class MainActivity : AppCompatActivity() {
             setSingleLine(true)
             inputType = InputType.TYPE_CLASS_TEXT
         }
-        // V5 公网直连（2026-11-11）：可选；填了连接优先走它，
+        // WhereverCode 公网直连（2026-11-11）：可选；填了连接优先走它，
         // 连不上自动回落内网地址。留空 = 只走内网地址。
         val publicHostInput = EditText(this).apply {
             hint = "公网直连地址（可选），如：公网 IP；留空只走内网"
@@ -3812,7 +3812,7 @@ class MainActivity : AppCompatActivity() {
         Thread {
             try {
                 val identity = deviceIdentityStore.getOrCreate()
-                // V5 公网直连：探测也走首选→回落——填了公网地址先探
+                // WhereverCode 公网直连：探测也走首选→回落——填了公网地址先探
                 // 公网，探不上再探内网；两路都探不上才报失败。
                 val probePeer = DiscoveredPeer(
                     deviceId = "probe",
@@ -3845,7 +3845,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 配对对话框（V5 配对集成，2026-11-11）：双向确认，一次完成两边。
+     * 配对对话框（WhereverCode 配对集成，2026-11-11）：双向确认，一次完成两边。
      *
      * 第一道（手机验对方）：显示服务端指纹全文（前 16 位大字 + 全文），
      * 用户核对与目标设备上显示的指纹一致（安装时已显示，或跑
@@ -4107,7 +4107,7 @@ class MainActivity : AppCompatActivity() {
                 val peer = device.toDiscoveredPeer(fingerprint)
                 pairingManager.requestPairing(peer)
                 pairingManager.confirm(hello.deviceId, hello.publicKey)
-                // V5 修复（2026-11-11）：配对刚确认，顺手刷一遍快照，
+                // WhereverCode 修复（2026-11-11）：配对刚确认，顺手刷一遍快照，
                 // 让对话路由立刻认这台设备，不用等下次刷新。
                 refreshPairingSnapshot()
                 // P1 能力卡：hello 成功，存仓库快照。
@@ -4121,7 +4121,7 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     toast("已配对 $displayName。")
                     refreshAgents()
-                    // V5 项目添加：配对成功后问一句要不要顺手加项目
+                    // WhereverCode 项目添加：配对成功后问一句要不要顺手加项目
                     //（列出刚发现的 Agent 文件夹作候选；不强制，可暂不添加）。
                     offerAddProjectAfterPairing(device, available)
                 }
@@ -4591,7 +4591,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 远程设备地址详情/编辑（V5 公网直连，2026-11-11）：设备页卡片上
+     * 远程设备地址详情/编辑（WhereverCode 公网直连，2026-11-11）：设备页卡片上
      * 的“编辑地址”。两个地址都能看能改：内网地址（Tailnet/LAN）与
      * 公网直连地址（可选，留空 = 清空，只走内网）。连接优先走公网，
      * 公网连不上自动回落内网，不用手动切换。改地址不改配对：设备 id、
@@ -4660,7 +4660,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ------------------------------------------------------------------
-    // Projects (V5 项目添加，2026-11-11)
+    // Projects (WhereverCode 项目添加，2026-11-11)
     // ------------------------------------------------------------------
 
     /** 设备 id → 显示名（项目列表/详情用；找不到时回落 id 本身，不伪造）。 */
@@ -4684,7 +4684,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 项目页“设备上的项目来源”（V5，2026-11-11；maintainer 设计纠正）：
+     * 项目页“设备上的项目来源”（WhereverCode，2026-11-11；maintainer 设计纠正）：
      * 已配对设备的 Agent 文件夹（只取可路由的，不凭空造）。来源驱动
      * 项目页的一节，点开即浏览——不用先注册项目。
      *
@@ -4693,7 +4693,7 @@ class MainActivity : AppCompatActivity() {
      * 同一规矩）。判定只用配对快照（[deviceSourceAvailability]）——
      * 配对状态只说信任，不说在线；CONFIRMED 但失联的设备（如 Mac）
      * 这里仍算可用。在线态接线点：配对分支的最后在线
-     * （RemoteDevice.lastSeenEpochSeconds，fix/v5-device-pairing-
+     * （RemoteDevice.lastSeenEpochSeconds，fix/wherevercode-device-pairing-
      * mainstream-20261111）落地后，在这里的解析器里拼上——
      * 如 lastSeen 长时间未更新就标不可用、原因写“最后在线：X前”；
      * 不要另起一套在线判定，也不要在这里发 hello 探测。
@@ -5085,7 +5085,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * V5 跨设备开发（2026-11-12，D2 新口径）：指定家/链检出成功后，
+     * WhereverCode 跨设备开发（2026-11-12，D2 新口径）：指定家/链检出成功后，
      * 把项目文件夹同步授权给该设备上的设备 Agent。
      *
      * 机制：对该设备上每个有文件夹的 Agent，走现有 Hand 密封通道发
@@ -5516,7 +5516,7 @@ class MainActivity : AppCompatActivity() {
      * “打开文件夹”唯一入口（2026-11-12，maintainer：项目来源收成一个）：
      * 一个入口、一个对话框、一张单子，按位置种类列三项，每项有名 + 一行说明。
      * 老项目 example.invalid 的“打开 / 导入项目”对话框有 8 个选项，它清晰的
-     * 原因是一个入口、一个对话框、一张单子；V5 乱的原因是三个入口散在项目页
+     * 原因是一个入口、一个对话框、一张单子；WhereverCode 乱的原因是三个入口散在项目页
      * 底部、不是一个对话框。8 个老选项按种类收进这三类（本机/局域网/远程
      * 设备/网盘都是文件夹；GitHub/HF/GitLab-Gitee/Git URL 都是 git 地址登记
      * 位置），不照搬 8 个并列。新建项目不用单列：本机流程里有“新建文件夹…”。
@@ -6149,10 +6149,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun sendPrompt() {
         val prompt = inputPrompt.text.toString().trim()
-        // V5 按主流改：空文本 + 有附件也可以发（只发一张图/一个文件也行）。
+        // WhereverCode 按主流改：空文本 + 有附件也可以发（只发一张图/一个文件也行）。
         val attachments = pendingAttachments.toList()
         if (prompt.isEmpty() && attachments.isEmpty()) return
-        // V5 C2（批 2）：HomeScreenController 门控——空输入或发送中
+        // WhereverCode C2（批 2）：HomeScreenController 门控——空输入或发送中
         // 在这里就拒绝，不进 ChatViewModel；停止二次确认（C1）不受
         // 影响，它包在停止按钮的监听器里，不走这条路。
         homeScreenController.setInput(prompt)
@@ -6202,7 +6202,7 @@ class MainActivity : AppCompatActivity() {
             if (result.message != null) {
                 showEntry(DrawerController.ID_NEW_CONVERSATION)
             }
-            // V5 修复（2026-11-11）：远端 Agent 发送被路由拒了（“未接入”），
+            // WhereverCode 修复（2026-11-11）：远端 Agent 发送被路由拒了（“未接入”），
             // 用测试同款探针后台重验一次——测试能通过的设备，对话也必须能发出去。
             val agent = chatViewModel.selectedAgent
             if (agent?.deviceId != null) reverifyRemoteAgent(agent)
@@ -6210,7 +6210,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * V5 按主流改（maintainer 2026-11-11）：“+”菜单附件选择器。
+     * WhereverCode 按主流改（maintainer 2026-11-11）：“+”菜单附件选择器。
      * - 相机：TakePicture + FileProvider（照片先落 cacheDir/camera/）；
      * - 相册/文件：GetContent（SAF 选图 / 选文件）。
      * 选到的内容在 IO 线程拷进 App 私有附件目录再进待发条带；
@@ -6416,14 +6416,14 @@ class MainActivity : AppCompatActivity() {
                     this,
                     onCopy = { text -> copyToClipboard(text) },
                     onRegenerate = { prompt ->
-                        // V5 C2（批 2）：重新生成同样走首页发送门控。
+                        // WhereverCode C2（批 2）：重新生成同样走首页发送门控。
                         homeScreenController.setInput(prompt)
                         if (homeScreenController.beginSend()) {
                             val result = chatViewModel.send(prompt)
                             if (!result.accepted) {
                                 homeScreenController.cancelSend()
                                 toast(result.message ?: "无法重新生成")
-                                // V5 修复（2026-11-11）：与 sendPrompt 同款重验，
+                                // WhereverCode 修复（2026-11-11）：与 sendPrompt 同款重验，
                                 // 远端 Agent 被拒时用测试探针后台再核对一次。
                                 val agent = chatViewModel.selectedAgent
                                 if (agent?.deviceId != null) reverifyRemoteAgent(agent)
@@ -6446,7 +6446,7 @@ class MainActivity : AppCompatActivity() {
             android.view.Gravity.TOP
         }
         if (state.turns.isEmpty()) {
-            // V5 C2（批 2）：问候只在“未手动关闭、且尚未开始聊天”时出现。
+            // WhereverCode C2（批 2）：问候只在“未手动关闭、且尚未开始聊天”时出现。
             if (homeScreenController.greetingVisible()) {
                 if (welcomeView == null) {
                     welcomeView = buildWelcomeView().also { messageList.addView(it) }
@@ -6476,9 +6476,9 @@ class MainActivity : AppCompatActivity() {
     private fun isNearTop(): Boolean = chatListHost.isNearTop()
 
     /**
-     * V5 C2-3-R1c：问候区照 v4.3-01 简洁首页——居中品牌 + 问候 + 引导文案 +
+     * WhereverCode C2-3-R1c：问候区照 v4.3-01 简洁首页——居中品牌 + 问候 + 引导文案 +
      * 4 个建议 pill（点按填输入框）。问候与建议均可关闭（行为保留）；
-     * V5 原型图的 4 个导航入口由抽屉承接（R2）；4 个建议 pill 只填输入框，
+     * WhereverCode 原型图的 4 个导航入口由抽屉承接（R2）；4 个建议 pill 只填输入框，
      * 不代发、不伪装已发送。
      * 配色走 home_* token（浅色默认 Claude 极简，深色档原型霓虹）。
      */
@@ -6491,7 +6491,7 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(8); bottomMargin = dp(12) }
         }
-        // V5 C2-3-R4 (v4.3-01)：中央品牌——紫色 ∞ 标志（与抽屉品牌头
+        // WhereverCode C2-3-R4 (v4.3-01)：中央品牌——紫色 ∞ 标志（与抽屉品牌头
         // 同一做法：UiKit.text 的 "∞" + home_gradient_start，见
         // DrawerView.addBrandHeader）+ WhereverCode + 副标题（已是
         // 问候保持轻量；产品名已在顶栏显示。
@@ -6511,7 +6511,7 @@ class MainActivity : AppCompatActivity() {
         card.addView(greetingView)
         // 照片走查批 B：「项目 · 选择或切换 ›」行删掉（iOS 首页没有）——
         // 切换功能不丢：状态行的「· 项目：…」段与作曲区项目 chip 同开 showChatProjectPicker()。
-        // V5 C2-3-R1d（v4.3-01）：4 个建议 pill 取自入口注册表
+        // WhereverCode C2-3-R1d（v4.3-01）：4 个建议 pill 取自入口注册表
         // （唯一事实来源）；点按把意图填进输入框，等用户补齐细节再
         // 发送（建议只填，不代发）。原型图的 4 个导航入口（建议项目/
         // 连接设备/Agent 团队/任务中心）由抽屉承接（R2）。
@@ -6545,7 +6545,7 @@ class MainActivity : AppCompatActivity() {
         return card
     }
 
-    /** V5 C2-3-R1c：问候区建议 pill（v4.3-01）：白底细边框圆 pill + 线性图标 + 建议名。 */
+    /** WhereverCode C2-3-R1c：问候区建议 pill（v4.3-01）：白底细边框圆 pill + 线性图标 + 建议名。 */
     private fun homeSuggestionPill(iconName: String?, label: String, onClick: () -> Unit): View {
         val row = UiKit.horizontal(this).apply {
             background = UiKit.rounded(this@MainActivity, R.color.home_card, 999, R.color.home_card_border, 1)
@@ -6578,7 +6578,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * V5 C2-3-R1c：建议 pill 点按 → 把意图填进输入框并聚焦，等用户补齐
+     * WhereverCode C2-3-R1c：建议 pill 点按 → 把意图填进输入框并聚焦，等用户补齐
      * 细节再发送（建议只填，不代发、不伪造已发送）。
      */
     private fun applySuggestion(text: String) {
@@ -6589,7 +6589,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * V5 C2-3-R1d：按入口注册表打开入口（首页与抽屉的唯一事实来源）。
+     * WhereverCode C2-3-R1d：按入口注册表打开入口（首页与抽屉的唯一事实来源）。
      * 已实现 → 按目标打开；待开发 → 只给提示，绝不伪装已实现。
      * SCREEN 类入口由父入口带参数打开（任务详情带任务 id），不走这里。
      * ACTION 类入口是应用内动作（如 nav_theme → cycleTheme()）。
@@ -6718,7 +6718,7 @@ class MainActivity : AppCompatActivity() {
             },
             onCopyText = { text -> copyToClipboard(text) },
             onToast = { message -> toast(message) },
-            // 项目列表（V5 项目添加）：列表在先，本机工作区是列表里的一行。
+            // 项目列表（WhereverCode 项目添加）：列表在先，本机工作区是列表里的一行。
             projectListPane = screenProjects.findViewById(R.id.projectListPane),
             projectList = screenProjects.findViewById(R.id.projectList),
             projectListEmpty = screenProjects.findViewById(R.id.projectListEmpty),
@@ -6791,7 +6791,7 @@ class MainActivity : AppCompatActivity() {
 
         buttonPause.setOnClickListener { toast(chatViewModel.pause()); updateTaskStatus(chatViewModel.stateNow()) }
         buttonStop.setOnClickListener {
-            // V5 C1：停止二次确认——确认后才走原有停止逻辑。
+            // WhereverCode C1：停止二次确认——确认后才走原有停止逻辑。
             confirmStopDialog("停止执行？", "确定要停止当前正在执行的轮次吗？停止后本轮不会自动续跑。") {
                 toast(chatViewModel.stop())
                 updateTaskStatus(chatViewModel.stateNow())
@@ -6912,7 +6912,7 @@ class MainActivity : AppCompatActivity() {
         buttonChatPause.visibility = if (running) View.VISIBLE else View.GONE
         buttonChatStop.visibility = if (running) View.VISIBLE else View.GONE
         buttonChatResume.visibility = if (paused) View.VISIBLE else View.GONE
-        // V5 C2-3-R1：改目标/控制台在行可见时常显（运行中与已暂停都可点）。
+        // WhereverCode C2-3-R1：改目标/控制台在行可见时常显（运行中与已暂停都可点）。
         if (::buttonChatChangeGoal.isInitialized) {
             buttonChatChangeGoal.visibility = if (running || paused) View.VISIBLE else View.GONE
         }
@@ -6989,7 +6989,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 平台任务与本地任务共用当前页；详情仍从 V5 读取，不复制到本地 TaskStore。 */
+    /** 平台任务与本地任务共用当前页；详情仍从 WhereverCode 读取，不复制到本地 TaskStore。 */
     private fun platformTaskCard(task: PlatformTaskSummary): View {
         val card = UiKit.vertical(this).apply {
             setBackgroundResource(R.drawable.bg_card)
@@ -7124,7 +7124,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * V5 C2（批 3，第 2 步）：成果聚合。仿 [refreshTasks] 的双循环：
+     * WhereverCode C2（批 3，第 2 步）：成果聚合。仿 [refreshTasks] 的双循环：
      * 后台线程 `listTasks(null, null)` → 逐任务 `listSteps(taskId)` →
      * [ResultsAggregation.aggregate] 算汇总与分组 → 回主线程渲染。
      * 双循环在后台线程做，不得放主线程（勘查 R3-1）；回主线程后
@@ -7164,7 +7164,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * V5 控制台刷新（2026-11-11）：仿 [refreshResults] 的后台组装模式。
+     * WhereverCode 控制台刷新（2026-11-11）：仿 [refreshResults] 的后台组装模式。
      * 后台线程一次读全：任务库、逐任务步骤、全局事件流（最新 40 条）、
      * 待审批 + 审批历史、远程设备 + 配对记录、Agent 库 → [ConsoleSnapshot.build]
      * 拼快照 → 回主线程渲染。回主线程后若用户已切走（`currentEntry`
@@ -7275,7 +7275,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * V5 MCP / 插件刷新（2026-11-11）：仿 [refreshConsole] 的后台组装模式。
+     * WhereverCode MCP / 插件刷新（2026-11-11）：仿 [refreshConsole] 的后台组装模式。
      * 后台线程读注册表快照（MCP 服务器 + 插件 + 七类计数）→ 回主线程渲染。
      * 大脑未建好时只显示加载态，不伪造空列表。
      */
@@ -7432,7 +7432,7 @@ class MainActivity : AppCompatActivity() {
         endpoint = PlatformAgent.mcpEndpoint(resolvedPlatformHost()),
     )
 
-    /** Match the supervisor's remote-or-local platform transport for V5 task deep links. */
+    /** Match the supervisor's remote-or-local platform transport for WhereverCode task deep links. */
     private fun supervisionPlatformTasksTransport(): PlatformChannelMcpTransport {
         val savedToken = platformCredentialStore.loadPlatformToken()?.takeIf { it.isNotBlank() }
         val configuredHost = resolvedPlatformHost()
@@ -7942,7 +7942,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ------------------------------------------------------------------
-    // V5 团队频道（P3，2026-11-11）：有界团队聊天。
+    // WhereverCode 团队频道（P3，2026-11-11）：有界团队聊天。
     // ------------------------------------------------------------------
 
     /** 频道端点（host，channelId）：使用 App 级地址、Keystore 凭证和当前频道。 */
@@ -7961,7 +7961,7 @@ class MainActivity : AppCompatActivity() {
                 val record = firstPlatformAgentRecord()
                 val channelId = savedActiveChannelId()
                     ?: record?.platformChannelId?.trim()?.takeIf { it.isNotBlank() }
-                    ?: PlatformAgent.V5_CHANNEL_ID
+                    ?: PlatformAgent.PLATFORM_CHANNEL_ID
                 if (channelId.isNotBlank()) return host to channelId
             }
         }
@@ -8069,7 +8069,7 @@ class MainActivity : AppCompatActivity() {
             return TeamChannelSnapshot(
                 configured = false,
                 setupHint = "频道还没法连：请到设置里的“平台连接与令牌签发”填写平台地址、保存凭证并选择频道。",
-                channelId = PlatformAgent.V5_CHANNEL_ID,
+                channelId = PlatformAgent.PLATFORM_CHANNEL_ID,
                 connectionState = ChannelConnectionState.STOPPED,
                 connectionError = null,
                 members = teamChannelMembers(),
@@ -10840,7 +10840,7 @@ class MainActivity : AppCompatActivity() {
 
     /** 当前查看的频道 id（切换频道优先，其次本机保存选择，再回落到 Agent/构建默认）。 */
     private fun activeTeamChannelId(): String =
-        teamChannelActiveId ?: savedActiveChannelId() ?: teamChannelEndpoint()?.second ?: PlatformAgent.V5_CHANNEL_ID
+        teamChannelActiveId ?: savedActiveChannelId() ?: teamChannelEndpoint()?.second ?: PlatformAgent.PLATFORM_CHANNEL_ID
 
     private fun savedActiveChannelId(): String? =
         getSharedPreferences("team_channel_prefs", MODE_PRIVATE)
@@ -11463,7 +11463,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 启动控制台 WS 订阅（V5 控制台实时推送，2026-11-11）。
+     * 启动控制台 WS 订阅（WhereverCode 控制台实时推送，2026-11-11）。
      *
      * 只连已配对设备：RemoteDeviceStore 的设备 + 配对快照 CONFIRMED 且
      * 有对方公钥（requestWsToken 建会话必需）；未配对/待确认/无公钥的
@@ -12067,7 +12067,7 @@ class MainActivity : AppCompatActivity() {
                 row.addView(taskButton("暂停") { toast(chatViewModel.pause()); refreshTasks() })
             }
             row.addView(taskButton("停止") {
-                // V5 C1：停止二次确认——确认后才走原有 stopTask 逻辑。
+                // WhereverCode C1：停止二次确认——确认后才走原有 stopTask 逻辑。
                 confirmStopDialog("停止任务？", "确定要停止该任务吗？已停止的任务不会自动续跑。") { stopTask(task) }
             })
         }
@@ -12104,7 +12104,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * V5 C1：停止二次确认。复用现有 AlertDialog 弹窗模式（见 editTaskGoal）：
+     * WhereverCode C1：停止二次确认。复用现有 AlertDialog 弹窗模式（见 editTaskGoal）：
      * 点"停止"走原有停止逻辑，点"取消"、按返回键或点框外什么都不发生。
      */
     private fun confirmStopDialog(title: String, message: String, onConfirmed: () -> Unit) {
@@ -12627,7 +12627,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshAgents() {
         val devicesOnly = currentEntry == DrawerController.ID_DEVICES
-        // V5 设备点按刷新修复（2026-11-11）：此前设备页先调
+        // WhereverCode 设备点按刷新修复（2026-11-11）：此前设备页先调
         // showDevicesLoading() 清空整个列表，再等 5 秒 mDNS 发现才重
         // 画——点完设备列表先空白 5 秒，看着像卡住；清空又把
         // ScrollView 的滚动位置压回顶部，刚加/刚确认的设备在“远程设
@@ -12653,7 +12653,7 @@ class MainActivity : AppCompatActivity() {
                 } catch (e: Exception) {
                     emptyList()
                 }
-                // V5 加设备修复（2026-11-11）：设备页此前只传 LAN 发现 + 配对
+                // WhereverCode 加设备修复（2026-11-11）：设备页此前只传 LAN 发现 + 配对
                 // 记录，手动添加的远程设备永远不出现——加完也看不见，用户眼
                 // 里就是“添加设备不能用”。现把远程设备连同配对状态一起传
                 // 过去，设备页单列“远程设备”区段并给添加入口。
@@ -12765,7 +12765,7 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------------------------------------
 
     /**
-     * 发起配对（V5 配对集成，2026-11-11）：局域网发现的设备，点一台
+     * 发起配对（WhereverCode 配对集成，2026-11-11）：局域网发现的设备，点一台
      * 就 hello 探测 → 配对对话框（指纹核对 + 6 位配对码）。不再是
      * “先记一条待确认、再回本页点确认”的两截流程。
      */
@@ -12791,7 +12791,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 待确认的配对记录断点续配（V5 配对集成，2026-11-11）：先在局域网
+     * 待确认的配对记录断点续配（WhereverCode 配对集成，2026-11-11）：先在局域网
      * 内重新找到该设备，再进配对对话框（指纹 + 配对码）。找不到就
      * 如实说，不编造；不在局域网的设备请走“添加设备 → 手输 IP”。
      */
@@ -12877,17 +12877,17 @@ class MainActivity : AppCompatActivity() {
         val typeApi = RadioButton(this).apply { text = "云端模型 API（填服务地址 + 模型 + 密钥）" }
         val typeSub = RadioButton(this).apply { text = "订阅授权 Agent（已登录的 CLI 会员额度，无密钥框）" }
         val typeCli = RadioButton(this).apply { text = "本机 CLI Agent（填二进制名，如 codebuddy）" }
-        // 设备上的 Agent（V5，2026-11-11）：远程设备（Mac / VPS / 小米 12）
+        // 设备上的 Agent（WhereverCode，2026-11-11）：远程设备（Mac / VPS / 小米 12）
         // 上的 CLI，不是手机沙箱里的；选了之后出现设备选择器 + 工作文件夹。
         val typeDevice = RadioButton(this).apply { text = "设备上的 Agent（远程设备上的 CLI，如 Mac / VPS 上的 codex）" }
-        // 平台 Agent（V5，2026-11-11，maintainer 点名要的纠正性功能）：
+        // 平台 Agent（WhereverCode，2026-11-11，maintainer 点名要的纠正性功能）：
         // 平台（example.invalid）上的 Agent，如 Example Agent——有自己的 App +
         // 云电脑，没有公开聊天 API，但平台能触到它：平台给它配了实时
         // 唤醒（有单派给它时平台往它的 webhook 地址发通知，它醒来后
         // 自己用连接器领单）。App 经平台频道给它发消息、轮询收回复；
         // 只发任务消息，不传代码、不推代码。
         val typePlatform = RadioButton(this).apply { text = "平台 Agent（平台上的 Agent，如 Example Agent：走平台通道 + webhook 唤醒）" }
-        // 云端 Agent（V5，2026-11-11，老项目“添加云端 Agent”）：
+        // 云端 Agent（WhereverCode，2026-11-11，老项目“添加云端 Agent”）：
         // 对方把 App 加为自定义 MCP 连接器、自己来领单——方向与平台
         // Agent 相反，是 Agent 来连 App，不是 App 去调 Agent。
         val typeCloud = RadioButton(this).apply { text = "云端 Agent（MCP 连接器：对方 App 自己来领单）" }
@@ -12967,7 +12967,7 @@ class MainActivity : AppCompatActivity() {
         deviceSection.addView(label("设备上的工作文件夹"))
         deviceSection.addView(deviceFolderField)
         form.addView(deviceSection)
-        // 平台 Agent 专区（V5，2026-11-11）：只在选了“平台 Agent”时显示。
+        // 平台 Agent 专区（WhereverCode，2026-11-11）：只在选了“平台 Agent”时显示。
         // 平台凭证是 App 级的（App 在平台上注册的 Agent 的 Bearer 令牌），
         // 所有平台 Agent 共用这一份；webhook 签名密钥是每 Agent 一个。
         // 两类值都只进本机 Keystore，表单里只留引用名、不留值。
@@ -12980,7 +12980,7 @@ class MainActivity : AppCompatActivity() {
             11f,
             R.color.text_tertiary,
         )
-        // 专用频道（V5，2026-11-11）：只预填已配的专用频道；旧记录里
+        // 专用频道（WhereverCode，2026-11-11）：只预填已配的专用频道；旧记录里
         // 存的“第一批”群 id 不预填——空着就是仍走共享群，别让它看着
         // 像已经配了专用频道。
         val platformChannelIdField = field(
@@ -13067,7 +13067,7 @@ class MainActivity : AppCompatActivity() {
         platformSection.addView(testWebhookButton)
         platformSection.addView(webhookTestStatus)
         form.addView(platformSection)
-        // 云端 Agent 专区（V5，2026-11-11）：只在选了“云端 Agent”时显示。
+        // 云端 Agent 专区（WhereverCode，2026-11-11）：只在选了“云端 Agent”时显示。
         // 在哪干活只做分组、不改变权限；角色开发+审查默认勾；钥匙保存时
         // 现生成、只存本机 Keystore，设置说明里展示出来让用户去对方
         // App 里填（保存后自动弹出一次设置说明）。
@@ -13260,7 +13260,7 @@ class MainActivity : AppCompatActivity() {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val kind = currentKind()
                 val name = nameField.text.toString().trim()
-                // 设备上的 Agent（V5，2026-11-11）：记录由 DeviceAgentForm
+                // 设备上的 Agent（WhereverCode，2026-11-11）：记录由 DeviceAgentForm
                 // 纯逻辑拼（deviceId/deviceFolder 由表单值定），不建本机
                 // CLI 大脑 stub——远端二进制不是手机沙箱里的 CLI；
                 // 不走通用大脑，聊天走 Hand 直连（见 AgentChatRouter）。
@@ -13316,7 +13316,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
-                // 平台 Agent（V5，2026-11-11）：记录由 PlatformAgentForm
+                // 平台 Agent（WhereverCode，2026-11-11）：记录由 PlatformAgentForm
                 // 纯逻辑拼，不建大脑 stub、不走通用大脑，聊天走平台频道
                 // （见 AgentChatRouter.UsePlatformAgent）。平台凭证与
                 // webhook 签名密钥只进本机 Keystore，记录里只存引用名。
@@ -13388,7 +13388,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
-                // 云端 Agent（V5，2026-11-11）：记录由 CloudAgentForm
+                // 云端 Agent（WhereverCode，2026-11-11）：记录由 CloudAgentForm
                 // 纯逻辑拼，不建大脑 stub、不走通用大脑——对方把 App 加
                 // 为自定义 MCP 连接器、自己来领单。钥匙保存时现生成、
                 // 只存本机 Keystore；保存后弹出设置说明（连接地址 +
@@ -13541,7 +13541,7 @@ class MainActivity : AppCompatActivity() {
                     toast("保存失败：${errors.joinToString("；")}")
                     return@setOnClickListener
                 }
-                // 添加 Agent → 大脑接线（V5 紧急开发，2026-11-11）：表单以前
+                // 添加 Agent → 大脑接线（WhereverCode 紧急开发，2026-11-11）：表单以前
                 // 只存 AgentRecord，不建 BrainConfig，聊天路由找不到配置，
                 // Agent 永远“未接入”。当时在此顺带落盘一条通用大脑配置；
                 // 差异 18 方案 A（B2）起不再落盘：这里只算出通用配置的
@@ -13766,7 +13766,7 @@ class MainActivity : AppCompatActivity() {
                 )
                 val isNew = existing == null
                 runOnUiThread {
-                    // V5 修复（2026-11-11，新对话也带尾巴）：刚点过新对话
+                    // WhereverCode 修复（2026-11-11，新对话也带尾巴）：刚点过新对话
                     // 的干净状态（无会话 id、无轮次）下打开 Agent 会话时
                     // 传 fresh=true——不把该 Agent 缓存的旧轮次（连同
                     // 它的尾巴）带回来，新对话才真正干净。其他情况
@@ -13885,7 +13885,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * V5 修复（2026-11-11，能用的 Agent 显示“未验证”）：一次真实
+     * WhereverCode 修复（2026-11-11，能用的 Agent 显示“未验证”）：一次真实
      * 往返成功后把该 Agent 标成已验证。Agent 真回了消息是比 hello
      * 探测更强的可用证据，状态标签必须反映对方的真实情况；已是
      * LOGGED_IN 时不动（不重写摘要、不刷时间）。后台读最新记录再
@@ -13913,7 +13913,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 远端设备 Agent 探针（V5 修复，2026-11-11）：问设备上的 Hand，
+     * 远端设备 Agent 探针（WhereverCode 修复，2026-11-11）：问设备上的 Hand，
      * 不问本机沙箱。hello 握手只交换公钥与 Agent 清单，不含秘密、
      * 不执行命令；复用加设备时的同一条握手（probeAndAddRemoteDevice
      * 用 fetchHelloUnverified 首探，本处设备已在册，用 fetchHello
@@ -13930,7 +13930,7 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {
             null
         } ?: return DeviceProbeResult.Unreachable("设备 $deviceId 未添加：请先在设备页添加该设备。")
-        // V5 修复（2026-11-11）：配对读取与对话通道同一顺序（持久库
+        // WhereverCode 修复（2026-11-11）：配对读取与对话通道同一顺序（持久库
         // 优先，再读迁移库），见 loadPairingRecord。
         val pairing = loadPairingRecord(
             deviceId,
@@ -13953,7 +13953,7 @@ class MainActivity : AppCompatActivity() {
         }
         // P1 能力卡：hello 成功，存仓库快照。
         noteHelloForCapabilityCards(hello)
-        // V5 修复（2026-11-11，hello 通、run 就 reset）：本机在远端
+        // WhereverCode 修复（2026-11-11，hello 通、run 就 reset）：本机在远端
         // 的配对状态是 PENDING 时，hello 通、但 run 调用会被服务端
         // 拒绝。不能因为 hello 通就报 Available，必须单独报待批准，
         // 否则用户看到“远端可用”，一发消息就 reset。"" 是旧版服务端
@@ -14135,7 +14135,7 @@ class MainActivity : AppCompatActivity() {
         claudeModel = screenSettings.findViewById(R.id.claudeModel)
         claudeApiKey = screenSettings.findViewById(R.id.claudeApiKey)
         claudeModels = screenSettings.findViewById(R.id.claudeModels)
-        // V5 C3-C：大脑多模式登陆的新行（文案集中在 BrainLoginRows）。
+        // WhereverCode C3-C：大脑多模式登陆的新行（文案集中在 BrainLoginRows）。
         brainListContainer = screenSettings.findViewById(R.id.brainListContainer)
         siwcModelStatus = screenSettings.findViewById(R.id.siwcModelStatus)
         buttonRefreshSiwcModels = screenSettings.findViewById(R.id.buttonRefreshSiwcModels)
@@ -14192,7 +14192,7 @@ class MainActivity : AppCompatActivity() {
         screenSettings.findViewById<View>(R.id.buttonRefreshClaudeModels).setOnClickListener {
             refreshClaudeModels()
         }
-        // V5 C3-C：大脑多模式登陆的新入口（只在用户点按时动作）。
+        // WhereverCode C3-C：大脑多模式登陆的新入口（只在用户点按时动作）。
         buttonSwitchChatGptAccount.setOnClickListener { switchChatGptAccount() }
         buttonCancelSignIn.setOnClickListener { cancelChatGptSignIn() }
         buttonRefreshSiwcModels.setOnClickListener { refreshSiwcModels() }
@@ -14231,7 +14231,7 @@ class MainActivity : AppCompatActivity() {
             brainAdvancedContainer.visibility = if (expanded) View.VISIBLE else View.GONE
             buttonBrainAdvanced.text = if (expanded) "收起高级配置" else "高级配置"
         }
-        // V5 应用更新（2026-11-11）：设置页“关于”分节的更新区（检查更新 /
+        // WhereverCode 应用更新（2026-11-11）：设置页“关于”分节的更新区（检查更新 /
         // 下载并安装 / 连接 Google Drive / 设置客户端 ID）。
         appUpdateSettings = AppUpdateSettings.create(
             activity = this,
@@ -14693,7 +14693,7 @@ class MainActivity : AppCompatActivity() {
         if (!::platformManualChannelId.isInitialized) return
         val channelId = savedActiveChannelId()
             ?: firstPlatformAgentRecord()?.platformChannelId?.trim()?.takeIf { it.isNotEmpty() }
-            ?: PlatformAgent.V5_CHANNEL_ID
+            ?: PlatformAgent.PLATFORM_CHANNEL_ID
         platformManualChannelId.setText(channelId)
         refreshPlatformConnectionFormStatus()
     }
@@ -14906,7 +14906,7 @@ class MainActivity : AppCompatActivity() {
         val platforms = if (preselected != null) listOf(preselected) else discoveredPlatforms
         var selectedIndex = 0
         val codeInput = EditText(this).apply {
-            hint = "配对码（v5pair_…）"
+            hint = "配对码（pair_…）"
         }
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -14935,8 +14935,8 @@ class MainActivity : AppCompatActivity() {
     /** 输码兑换：与扫码/粘贴同一 redeem 端点，成功收尾共用。 */
     private fun redeemPairingCode(platform: DiscoveredPlatform, code: String) {
         val trimmed = code.trim()
-        if (!trimmed.startsWith("v5pair_")) {
-            toast("配对码格式不对：应以 v5pair_ 开头，请向管理员确认。")
+        if (!trimmed.startsWith("pair_")) {
+            toast("配对码格式不对：应以 pair_ 开头，请向管理员确认。")
             return
         }
         toast("正在连接平台…")
@@ -15107,7 +15107,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 自主度设置行（V5-UI.md §4 三种独立控制）。
+     * 自主度设置行（UI.md §4 三种独立控制）。
      *
      * 四行全是可见入口（不藏长按）：模式、主动性、执行权限、界面自由度，
      * 点按走 ListDialog 选一项。切换只写 SharedPreferences 档位——
@@ -15242,7 +15242,7 @@ class MainActivity : AppCompatActivity() {
                     remoteControlSender = remoteControlSender,
                     // git 家（2026-11-11）：当前聊天项目的 git 家。
                     gitHostProjectContext = ::resolveChatGitHostProject,
-                    // V5 跨设备开发（2026-11-12，A1/D5）：dispatch_task
+                    // WhereverCode 跨设备开发（2026-11-12，A1/D5）：dispatch_task
                     // 建行时取当前聊天绑定作 projectId（绑定为准）。
                     currentProjectId = ::currentChatProjectId,
                     // P2 自动执行（2026-11-11）：审查者候选里的远端成员走
@@ -15277,7 +15277,7 @@ class MainActivity : AppCompatActivity() {
                     brainComponents = components
                     chatViewModel.attach(components, toolApprovalGate)
                     // 阶段 B：接上远端聊天（Hand 直连）+ 启动远程任务泵。
-                    // V5 跨设备开发（2026-11-12，A3）：远端聊天轮次按当前
+                    // WhereverCode 跨设备开发（2026-11-12，A3）：远端聊天轮次按当前
                     // 聊天绑定的项目解析派活文件夹（轮次任务行经 A1 同样
                     // 带该绑定，两边口径一致）；无绑定时回落 Agent 文件夹。
                     chatViewModel.attachRemoteChat(
@@ -15286,14 +15286,14 @@ class MainActivity : AppCompatActivity() {
                         targetResolver = { agent -> resolveRemoteTarget(agent, currentChatProjectId()) },
                         isRemoteAgent = ::isRemoteAgent,
                     )
-                    // V5 修复（2026-11-11，能用的 Agent 显示“未验证”）：
+                    // WhereverCode 修复（2026-11-11，能用的 Agent 显示“未验证”）：
                     // 一次真实往返成功后把该 Agent 标成已验证——Agent
                     // 真回了消息是比 hello 探测更强的可用证据，状态
                     // 标签必须反映对方的真实情况。
                     chatViewModel.onRemoteRoundSucceeded = { agent ->
                         markAgentVerifiedByRealRound(agent)
                     }
-                    // V5 修复（2026-11-11）：大脑建好后刷一遍配对快照，
+                    // WhereverCode 修复（2026-11-11）：大脑建好后刷一遍配对快照，
                     // UI 线程的路由判定（横幅/发送）才读得到最新配对状态。
                     refreshPairingSnapshot()
                     // 阶段 C：接上 Manus 聊天（任务型 API 转聊天消息）。
@@ -15313,7 +15313,7 @@ class MainActivity : AppCompatActivity() {
                         port = webSeatChatPort,
                         isWebSeatConfigured = ::isWebSeatConfigured,
                     )
-                    // V5 C3 chat-bugfix：默认会话历史恢复优先走 Room（完整
+                    // WhereverCode C3 chat-bugfix：默认会话历史恢复优先走 Room（完整
                     // 历史，含助手正文）；快照是回退（修前建的对话没有 id）。
                     if (chatViewModel.stateNow().turns.isEmpty()) {
                         val savedId = chatHistoryStore.loadCurrentSessionId()
@@ -15364,7 +15364,7 @@ class MainActivity : AppCompatActivity() {
                             // P2：远端编码发 plan 批准后的包、完成停 review。
                             pipelineHook = components.pipelineOrchestrator?.let { PipelineRunnerHookImpl(it) },
                         ),
-                        // V5 跨设备开发（2026-11-12，A3/A5）：泵按 (任务,
+                        // WhereverCode 跨设备开发（2026-11-12，A3/A5）：泵按 (任务,
                         // 成员) 解析目标，派活文件夹取任务项目的检出文件夹；
                         // 回落事件写项目名，注入项目库。
                         targetResolver = { task, agentId -> resolveRemoteTargetForMember(agentId, task) },
@@ -15386,7 +15386,7 @@ class MainActivity : AppCompatActivity() {
                         // P2：plan 未批准的流水线任务不认领编码。
                         pipelineGate = { id -> components.pipelineOrchestrator?.canStartCoding(id) ?: true },
                         projectStore = projectStore,
-                        // V5 跨设备开发（2026-11-12，D7 新口径）：git 家且
+                        // WhereverCode 跨设备开发（2026-11-12，D7 新口径）：git 家且
                         // 目标设备上无 DEVICE 检出时不认领、不派活。
                         notDispatchableReason = { task, agentId ->
                             try {
@@ -15467,7 +15467,7 @@ class MainActivity : AppCompatActivity() {
             append("审批：写文件/命令执行由系统审批弹窗控制，拒绝或界面销毁后授权立即作废。\n")
             append("本地执行：Python 为 APK 内嵌 CPython，shell 在 App 沙箱内运行。")
         }
-        // V5 C1：保留现有版本行不动，在其后追加短 SHA 与构建时间（VersionInfo）。
+        // WhereverCode C1：保留现有版本行不动，在其后追加短 SHA 与构建时间（VersionInfo）。
         aboutVersion.text = try {
             val info = packageManager.getPackageInfo(packageName, 0)
             VersionInfo.aboutText("WhereverCode 超级 Agent · ${info.versionName}（${info.versionCode}）") +
@@ -15484,7 +15484,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 大脑显示名（V5 C2-3-R4c）：设置页可自定义，默认 WhereverCode；
+     * 大脑显示名（WhereverCode C2-3-R4c）：设置页可自定义，默认 WhereverCode；
      * 设置页大脑状态行、帮助页与默认会话标签都用它。问候固定“你好”，
      * 与大脑名无关。空白输入恢复默认（删键，见 [BrainDisplayName]）。
      */
@@ -15654,7 +15654,7 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * 大脑状态的次级入口：设置页大脑分节（screen_settings.xml 的
-     * brainStatus，页首“大脑”分节）。V5 C2-3-R4 起顶栏不再有大脑
+     * brainStatus，页首“大脑”分节）。WhereverCode C2-3-R4 起顶栏不再有大脑
      * pill：当前大脑（厂商/模型/已连接或未配置）只在这里显示，文案
      * 取自真实配置，绝不编造；行首用大脑显示名（默认 WhereverCode）。
      */
@@ -15675,7 +15675,7 @@ class MainActivity : AppCompatActivity() {
         }
         val signedIn = components.authManager.isSignedIn()
         val currentBrainId = components.configStore.currentBrainId()
-        // V5 C3-C：状态行刷新时同步刷新大脑列表、SIWC 模型行与 CLI 行。
+        // WhereverCode C3-C：状态行刷新时同步刷新大脑列表、SIWC 模型行与 CLI 行。
         refreshBrainList()
         // 模型页的已添加列表读独立模型存储、大脑列表读大脑存储
         //（差异 9 B3 起两边分家）：任一处增删改后两处一起刷新，
@@ -16450,7 +16450,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * V5 C3-C：ChatGPT 登录（SIWC）。[newProfile] 为 true 时注册新账号
+     * WhereverCode C3-C：ChatGPT 登录（SIWC）。[newProfile] 为 true 时注册新账号
      * （`beginSignIn(newProfile = true)`，不用已存的 client id 与登录
      * 提示）；登录等待中显示“取消登录”，点按调 `cancelSignIn()` 停
      * 回调服务器——关掉 Custom Tab 不用再等满 10 分钟超时。
@@ -16499,7 +16499,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * V5 C3-C：SIWC“切换账号”。换号顺序（审计建议“新注册成功后再忘
+     * WhereverCode C3-C：SIWC“切换账号”。换号顺序（审计建议“新注册成功后再忘
      * 旧注册”，但 `forgetSavedRegistration()` 会清掉本地 token——成
      * 功后调它会把新登录一起清掉，所以不能按字面顺序跑）：本流程先
      * 弹确认，用户确认后先忘旧注册、再以 newProfile=true 打开新账号
@@ -16529,7 +16529,7 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    /** V5 C3-C：登录等待中的“取消登录”——停回调服务器，不用等超时。 */
+    /** WhereverCode C3-C：登录等待中的“取消登录”——停回调服务器，不用等超时。 */
     private fun cancelChatGptSignIn() {
         val components = brainComponents ?: return
         siwcSignInCancelled = true
@@ -16538,7 +16538,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * V5 C3-C：换号/取消两个按钮的显隐。切换账号只在已登录且不在
+     * WhereverCode C3-C：换号/取消两个按钮的显隐。切换账号只在已登录且不在
      * 登录等待中时显示；取消登录只在登录等待中显示。
      */
     private fun updateSiwcSignInButtons() {
@@ -16699,7 +16699,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ------------------------------------------------------------------
-    // V5 C3-C：设置页大脑多模式登陆（统一列表 / SIWC 模型选择 /
+    // WhereverCode C3-C：设置页大脑多模式登陆（统一列表 / SIWC 模型选择 /
     // 通用 MODEL_API 表单 / CLI 行）。切换只在设置页做；聊天页保持
     // 只读大脑标签（ChatViewModel.brainLabel），不加模型切换器。
     // ------------------------------------------------------------------
@@ -17601,7 +17601,7 @@ class MainActivity : AppCompatActivity() {
         if (DeviceCodeConfigs.isDeviceCodeBrainId(brainId)) {
             note("已重新添加 $label：请在“···”里点“登录…”完成设备码登录，再填好模型。")
         } else if (brainId == BrainBootstrap.GEMINI_BRAIN_ID) {
-            note("已重新添加 $label：登录入口待开发者注册 V5 自有的 Desktop OAuth client 后开放。")
+            note("已重新添加 $label：登录入口待开发者注册 WhereverCode 自有的 Desktop OAuth client 后开放。")
         } else {
             note("已重新添加 $label：请在下方对应配置节里填写你的 Key，再点保存。")
         }
@@ -18430,9 +18430,9 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------------------------------------
 
     /**
-     * V5 C2-3-R1：主题 id 持久化在 themePrefs（KEY_THEME）里；未存过时
+     * WhereverCode C2-3-R1：主题 id 持久化在 themePrefs（KEY_THEME）里；未存过时
      * 默认浅色极简（maintainer 2026-11-10 02:40 定：第一步默认浅色极简，
-     * V4.3 图第一屏 Claude 风格）。深色档 = V5 原型图深色霓虹 token 集。
+     * V4.3 图第一屏 Claude 风格）。深色档 = WhereverCode 原型图深色霓虹 token 集。
      * 注意：顶栏主题按钮已删（见 bindShell），cycleTheme() 的入口已接
      * 在抽屉“界面与主题”（R2）；第二步的主题选择器 UI 不在此处。
      */
@@ -18637,7 +18637,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_ENTRY = "ui_entry"
         private const val KEY_IN_CONVERSATION = "ui_in_conversation"
         private const val KEY_TASK_DETAIL = "ui_task_detail"
-        /** V5 C2-3-R3：引导持久化（SharedPreferences 文件名 + 键）。 */
+        /** WhereverCode C2-3-R3：引导持久化（SharedPreferences 文件名 + 键）。 */
         private const val PREFS_ONBOARDING = "onboarding_v5"
         private const val KEY_ONBOARDING_DONE = "onboarding_completed"
         private const val PREFS_PROFILE = "profile_prefs"
@@ -18645,7 +18645,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_PROFILE_EMAIL = "profile_email"
         private const val KEY_ONBOARDING_DIRECTION = "onboarding_direction"
         private const val KEY_ONBOARDING_STEP = "ui_onboarding_step"
-        /** V5 按主流改（maintainer 2026-11-11）：“+”菜单网页搜索开关的持久化。 */
+        /** WhereverCode 按主流改（maintainer 2026-11-11）：“+”菜单网页搜索开关的持久化。 */
         private const val PREFS_CHAT = "wherevercode_chat_prefs"
         private const val KEY_WEB_SEARCH_ENABLED = "web_search_enabled"
         private const val THEME_SYSTEM = "system"

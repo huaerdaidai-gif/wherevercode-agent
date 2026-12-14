@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for V5 MCP memory & handoff tools (task 163881ca).
+"""Tests for WhereverCode MCP memory & handoff tools (task 163881ca).
 
 Covers:
 1. Tool discovery and strict argument validation.
@@ -9,7 +9,7 @@ Covers:
 5. Scope & authorization isolation: task-to-task, project-to-project,
    seat-to-seat, channel-scoped coordinator grants, and grant revocation.
 6. Two-round continuity E2E (develop -> changes_requested -> rework)
-   driven purely through V5 MCP tools, with fencing intact.
+   driven purely through WhereverCode MCP tools, with fencing intact.
 """
 import unittest
 
@@ -208,7 +208,7 @@ class TestMCPMemory(ServerMixin, unittest.TestCase):
         tid = self._start_task("proj-sec", self.dev_a_id, goal="Secret guard")
         secrets_samples = [
             "token is v5_abcdefghijklmnopqrstuvwxyz1234567890ABCDEFG",
-            "oauth v5oauth_abcdefghijklmnopqrstuvwxyz1234567890",
+            "oauth oauth_abcdefghijklmnopqrstuvwxyz1234567890",
             "webhook whsec_abcdefghijklmnopqrstuvwxyz1234567890",
             "github ghp_1234567890abcdefghij1234567890abcdef",
             "pat github_pat_1234567890abcdefghij1234567890",
@@ -229,7 +229,7 @@ class TestMCPMemory(ServerMixin, unittest.TestCase):
         # Tokens/credentials stuffed into commit_sha must also be rejected
         commit_sha_secret_samples = [
             "v5_abcdefghijklmnopqrstuvwxyz1234567890ABCDEFG",
-            "v5oauth_abcdefghijklmnopqrstuvwxyz1234567890",
+            "oauth_abcdefghijklmnopqrstuvwxyz1234567890",
             "whsec_abcdefghijklmnopqrstuvwxyz1234567890",
             "ghp_1234567890abcdefghij1234567890abcdef",
             "github_pat_1234567890abcdefghij1234567890",
@@ -470,7 +470,7 @@ class TestMCPMemory(ServerMixin, unittest.TestCase):
         self.assertIn("空输入校验", rework["task"]["review_feedback"])
         self.assertIn("memory_list", rework["task"]["instructions"])
 
-        # Step 1 of Round 2: read R1 handoff via V5 MCP only
+        # Step 1 of Round 2: read R1 handoff via WhereverCode MCP only
         r2_read = self._call_ok(self.dev_a_tok, "memory_list", {
             "scope": "task_handoff", "task_id": tid})
         self.assertEqual(len(r2_read["entries"]), 1)

@@ -27,7 +27,7 @@ class SshInstallerTest {
 
         override fun exec(command: String): SshExecResult {
             commands += command
-            return if (command.contains("v5-install-hand.sh")) installOutput else SshExecResult(0, "", "")
+            return if (command.contains("install-hand.sh")) installOutput else SshExecResult(0, "", "")
         }
 
         override fun close() {}
@@ -80,8 +80,8 @@ class SshInstallerTest {
         assertEquals("198.51.100.10", installed.host)
         assertEquals(SshTarget("198.51.100.10", 22, "test-user"), factory.connectedTarget)
         assertTrue(session.uploads.keys.any { it.endsWith("hand_server.py") })
-        assertTrue(session.uploads.keys.any { it.endsWith("v5-install-hand.sh") })
-        assertTrue(session.commands.any { it.contains("v5-install-hand.sh") })
+        assertTrue(session.uploads.keys.any { it.endsWith("install-hand.sh") })
+        assertTrue(session.commands.any { it.contains("install-hand.sh") })
         assertTrue(session.commands.any { it.startsWith("rm -rf") })
     }
 

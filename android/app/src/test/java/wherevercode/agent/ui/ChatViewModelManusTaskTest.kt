@@ -86,9 +86,9 @@ import wherevercode.agent.core.workspace.FileWorkspaceAdapter
 import wherevercode.agent.brain.ToolRegistry
 
 /**
- * V5 修复（2026-11-11）：发给 Manus 的任务型指令。
+ * WhereverCode 修复（2026-11-11）：发给 Manus 的任务型指令。
  *
- * 回归：K70 真机（合并包 fix/v5-five-fixes-20261111）上 Manus 聊天通了，
+ * 回归：K70 真机（合并包 fix/wherevercode-five-fixes-20261111）上 Manus 聊天通了，
  * 但任务型指令只剩文字回复——UseManus 分支永远走 startManusTurn，
  * ChatTaskDispatcher 只在 UseRemoteAgent 分支被查；Manus 是云端 Agent
  * 没有设备，远端泵永远不认领；产物 attachments 也被解析丢掉。
@@ -403,7 +403,7 @@ class ChatViewModelManusTaskTest {
         assertEquals("shell", toolCalls[0].name)
         assertEquals(ToolCallStatus.SUCCESS, toolCalls[0].status)
         assertEquals("读取文件", toolCalls[0].resultSummary)
-        // V5 聊天清理 20261111：产物不再是正文里的一行“产物（共 N 个文件）”
+        // WhereverCode 聊天清理 20261111：产物不再是正文里的一行“产物（共 N 个文件）”
         // 文字，改成正式产物卡片（attachments）；卡片内容与原来同一份附件。
         val attachments = viewModel.stateNow().turns.flatMap { it.attachments }
         assertEquals(1, attachments.size)

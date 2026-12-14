@@ -34,7 +34,7 @@ class InstallFlowTest {
         val step = InstallFlow.stepAfterMethod(DeviceOs.LINUX, InstallMethod.LOCAL_COMMAND, bundle())
         assertTrue(step is InstallStep.ShowCommand)
         val cmd = (step as InstallStep.ShowCommand).command
-        assertTrue(cmd.contains("v5-install-hand.sh"))
+        assertTrue(cmd.contains("install-hand.sh"))
         assertTrue(cmd.contains(bundle().version))
     }
 
@@ -42,7 +42,7 @@ class InstallFlowTest {
     fun `powershell method shows the powershell command`() {
         val step = InstallFlow.stepAfterMethod(DeviceOs.WINDOWS, InstallMethod.POWERSHELL, bundle())
         assertTrue(step is InstallStep.ShowCommand)
-        assertTrue((step as InstallStep.ShowCommand).command.contains("v5-install-hand.ps1"))
+        assertTrue((step as InstallStep.ShowCommand).command.contains("install-hand.ps1"))
     }
 
     @Test

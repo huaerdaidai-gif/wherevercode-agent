@@ -13,7 +13,7 @@ import java.security.SecureRandom
 import java.util.Base64
 
 /**
- * 控制台 WebSocket 客户端（V5 控制台实时推送的 App 一半，2026-11-11）。
+ * 控制台 WebSocket 客户端（WhereverCode 控制台实时推送的 App 一半，2026-11-11）。
  *
  * 协议（与 Hand 侧 WS 端点定死的同一份）：
  * - 同端口 18743：`GET /events?token=<64 hex>`，头含 Upgrade: websocket、

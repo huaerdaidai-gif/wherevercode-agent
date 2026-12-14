@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Event-driven claim bridge for a Hand/AGY executor using the formal V5 MCP API.
+"""Event-driven claim bridge for a Hand/AGY executor using the formal WhereverCode MCP API.
 
 The bridge listens to the task inbox (not the channel), confirms each dispatch is
 still an assigned, queued work item, and claims it with a stable idempotency key.
@@ -186,7 +186,7 @@ def process_batch(client: Any, cursor: int, wait_seconds: int = 25) -> tuple[int
     if candidates:
         listed = _tasks(client.call_tool("list_my_tasks", {}))
         by_id = {str(task.get("task_id")): task for task in listed if task.get("task_id")}
-        # The V5 seat invariant allows one outstanding claim at a time. Leave
+        # The WhereverCode seat invariant allows one outstanding claim at a time. Leave
         # this inbox page unread while existing work is active so the dispatch
         # is retried after that work is submitted/released, rather than losing it.
         if any(str(task.get("state", "")).lower() in ACTIVE_STATES for task in listed):
@@ -218,7 +218,7 @@ def process_batch(client: Any, cursor: int, wait_seconds: int = 25) -> tuple[int
                     raise
                 continue
             claimed.append(task_id)
-            # One V5 seat can own only one active claim. Keep the page pending
+            # One WhereverCode seat can own only one active claim. Keep the page pending
             # when it contains another candidate; after this claim is closed,
             # the remaining dispatches are rechecked against list_my_tasks.
             if index < len(candidate_items) - 1:

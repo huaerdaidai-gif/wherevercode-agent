@@ -84,7 +84,7 @@ public struct AppFlagshipCapabilities: FlagshipCapabilityProvider {
            let appState, !Self.resolveIsConfigured(appState) {
             return CapabilityStatus(
                 state: .disconnected,
-                evidence: "ADAPTER_PENDING / DISCONNECTED：尚未配置 V5 平台 HTTPS 地址或 Keychain Token；请在「设置 -> 平台连接」中配置。"
+                evidence: "ADAPTER_PENDING / DISCONNECTED：尚未配置 WhereverCode 平台 HTTPS 地址或 Keychain Token；请在「设置 -> 平台连接」中配置。"
             )
         }
         if Self.implementedRoutes.contains(routeId) {

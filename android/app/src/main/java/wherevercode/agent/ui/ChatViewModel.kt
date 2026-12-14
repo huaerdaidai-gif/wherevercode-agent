@@ -155,7 +155,7 @@ class ChatViewModel : ViewModel() {
     private var runner: AgentRunner? = null
 
     /**
-     * 阶段 B（V5 紧急开发）：远端聊天接线（attachRemoteChat 注入，
+     * 阶段 B（WhereverCode 紧急开发）：远端聊天接线（attachRemoteChat 注入，
      * MainActivity 在组件加载后接上）。未注入时远端 Agent 一律
      * NotRoutable，绝不悄悄走大脑。
      */
@@ -172,7 +172,7 @@ class ChatViewModel : ViewModel() {
     private var remoteAgentCheck: ((AgentRecord) -> Boolean)? = null
 
     /**
-     * V5 修复（2026-11-11，能用的 Agent 显示“未验证”）：远端真实
+     * WhereverCode 修复（2026-11-11，能用的 Agent 显示“未验证”）：远端真实
      * 往返成功回调（MainActivity 接上）。一次真实往返（Agent 真回了
      * 内容）是比 hello 探测更强的可用证据：回调方把该 Agent 的记录标
      * 成已验证（LOGGED_IN），状态标签才反映对方的真实情况。只在
@@ -190,7 +190,7 @@ class ChatViewModel : ViewModel() {
     private var remoteTurnTaskId: String? = null
 
     /**
-     * V5 修复（2026-11-11，CodeBuddy 卡死轮次）：实际发给 Hand 的
+     * WhereverCode 修复（2026-11-11，CodeBuddy 卡死轮次）：实际发给 Hand 的
      * 远端任务 id（runAgent 的 taskId 参数）。2026-11-12 回复归属
      * 修复后，远端轮次必有任务行（建不出行就中止、不发 Hand），
      * [remoteRunTaskId] 与 [remoteTurnTaskId] 恒相等（随机 UUID
@@ -211,7 +211,7 @@ class ChatViewModel : ViewModel() {
     private var remoteTurnGoalChanged: Boolean = false
 
     /**
-     * 任务轮次（V5 修复，2026-11-11）：任务型指令走任务通道时的状态。
+     * 任务轮次（WhereverCode 修复，2026-11-11）：任务型指令走任务通道时的状态。
      * 与远端轮次对称——同一套 active 互斥、同一套暂停/停止/改目标；
      * 不同的是执行体不是一次 runAgent 调用，而是任务行本身
      * （RemoteTaskPump 认领执行），聊天只观察任务行、回填进度/结果。
@@ -255,7 +255,7 @@ class ChatViewModel : ViewModel() {
     }
 
     /**
-     * 阶段 C（V5 紧急开发）：Manus 聊天接线（attachManusChat 注入，
+     * 阶段 C（WhereverCode 紧急开发）：Manus 聊天接线（attachManusChat 注入，
      * MainActivity 在组件加载后接上）。未注入或 Key 未配置时 Manus
      * Agent 一律 NotRoutable，绝不悄悄走大脑。
      *
@@ -539,7 +539,7 @@ class ChatViewModel : ViewModel() {
     }
 
     /**
-     * 阶段 A（V5 紧急开发）：当前会话选中的 Agent（openAgentSession
+     * 阶段 A（WhereverCode 紧急开发）：当前会话选中的 Agent（openAgentSession
      * 传入；openSession 从会话账本 members 恢复）。null = 默认会话，
      * 走全局大脑。切换会话/新对话时一并更新，绝不残留到别的会话。
      */
@@ -555,7 +555,7 @@ class ChatViewModel : ViewModel() {
     var gitHostProjectRefProvider: (() -> GitRepoRef?)? = null
 
     /**
-     * V5 跨设备开发（2026-11-12，D4）：项目 id → 显示名（宿主注入，
+     * WhereverCode 跨设备开发（2026-11-12，D4）：项目 id → 显示名（宿主注入，
      * 如 MainActivity 经 ProjectStore 查）。远端轮次回落时时间线备注
      * 要写清项目名；未注入或查不到时备注用项目 id，未绑定时写“未绑定项目”。
      */
@@ -627,7 +627,7 @@ class ChatViewModel : ViewModel() {
     }
 
     /**
-     * V5 修复（2026-11-11，CodeBuddy 卡死轮次）：强制开新对话逃生口。
+     * WhereverCode 修复（2026-11-11，CodeBuddy 卡死轮次）：强制开新对话逃生口。
      *
      * 用户点“新对话”被“上一轮还在执行”拦住、且停止也不管用时用：
      * 取消所有在跑轮次 job、掐断远端连接、清全部轮次状态、记一条
@@ -667,7 +667,7 @@ class ChatViewModel : ViewModel() {
     }
 
     /**
-     * V5 修复（2026-11-11，CodeBuddy 卡死轮次）：僵尸轮次自愈。
+     * WhereverCode 修复（2026-11-11，CodeBuddy 卡死轮次）：僵尸轮次自愈。
      *
      * active 还占着、但三类有 job 的轮次（远端/Manus/任务）的 job
      * 全都不在跑（job 引用还在、isActive 已 false：finally 没跑到
@@ -728,7 +728,7 @@ class ChatViewModel : ViewModel() {
      * 同一会话重开时也以传入的 agent 为准（传入 null 时保留已有绑定，
      * 调用方不知道时不销毁）；切到另一会话时以传入值为准。
      *
-     * V5 修复（2026-11-11，新对话也带尾巴）：[fresh] 为 true 时不
+     * WhereverCode 修复（2026-11-11，新对话也带尾巴）：[fresh] 为 true 时不
      * 用该会话缓存的旧时间线，改用一条全新空时间线（旧时间线仍在
      * conversationStore 的旧 conversationId 下，历史入口可找回，
      * 不丢失）。调用方在“刚点过新对话的干净状态”下打开 Agent 会话
@@ -818,7 +818,7 @@ class ChatViewModel : ViewModel() {
     }
 
     /**
-     * V5 C3 chat-bugfix：从持久化轮次恢复任意会话的时间线（Room 恢复
+     * WhereverCode C3 chat-bugfix：从持久化轮次恢复任意会话的时间线（Room 恢复
      * 用）。只在当前时间线为空时恢复，绝不覆盖已有对话；恢复出的轮次
      * 为终态，不重跑。调用方须先切到目标会话（[switchSession]）。
      */
@@ -877,7 +877,7 @@ class ChatViewModel : ViewModel() {
     }
 
     /**
-     * V5 C3 chat-bugfix：重启恢复——把一个已持久化的会话认作当前会话
+     * WhereverCode C3 chat-bugfix：重启恢复——把一个已持久化的会话认作当前会话
      * （只在时间线为空时；label 保持默认会话标签不变）。
      */
     fun adoptRestoredSession(sessionId: String, turns: List<SavedTurn>) {
@@ -887,7 +887,7 @@ class ChatViewModel : ViewModel() {
     }
 
     /**
-     * V5 按主流改（maintainer 2026-11-11）：“+”菜单附件与网页搜索。
+     * WhereverCode 按主流改（maintainer 2026-11-11）：“+”菜单附件与网页搜索。
      * [attachments]：本轮随附的附件（相机/照片/文件，已落到 App 私有目录）；
      * [webSearchEnabled]：网页搜索开关（只对大脑轮次有效）。
      * 空文本 + 有附件可以发（只发一张图也行）。
@@ -961,7 +961,7 @@ class ChatViewModel : ViewModel() {
                 onSessionProjectsChanged?.invoke(sessionProjects.toMap())
             }
         }
-        // V5 按主流改：两份正文——气泡里显示的（附件只留描述行）和发给
+        // WhereverCode 按主流改：两份正文——气泡里显示的（附件只留描述行）和发给
         // 对方（大脑/Agent）的（文本文件内容 inline、图片走 vision 通道）。
         // 任务型指令的判断用用户原文，不用展开后的正文。
         val displayText = ChatAttachments.buildDisplayText(text, attachments)
@@ -1091,7 +1091,7 @@ class ChatViewModel : ViewModel() {
                     }
                 }
                 // 阶段 B：远程设备 Agent 走 Hand 直连，不走任何大脑。
-                // V5 修复（2026-11-11）：任务型指令走任务通道——建分派
+                // WhereverCode 修复（2026-11-11）：任务型指令走任务通道——建分派
                 // 任务行交给远端泵执行、进度/结果回填聊天；纯聊天
                 // （“在吗”）仍走一次远端轮次。
                 //
@@ -1150,7 +1150,7 @@ class ChatViewModel : ViewModel() {
                 }
                 // 阶段 C：Manus 走聊天桥接（任务型 API 转聊天消息），
                 // 同一套通用会话/历史，不另做 Manus 专属流程。
-                // V5 修复（2026-11-11）：任务型指令走任务通道——建分派
+                // WhereverCode 修复（2026-11-11）：任务型指令走任务通道——建分派
                 // 任务行、由本轮直接驱动 Manus 执行（Manus 是云端 Agent，
                 // 没有设备，远端泵不认领；见 startManusTaskTurn）；纯聊天
                 // （“在吗”）仍走一次 Manus 轮次。
@@ -1285,7 +1285,7 @@ class ChatViewModel : ViewModel() {
         val turnId = timeline.beginUserTurn(prompt, displayLabel, true)
         if (introNote != null) timeline.appendStatusNote(turnId, introNote)
         attachToTurn(turnId, attachments, null)
-        // V5 按主流改：图片发给了不支持 vision 的大脑——轮次里明说，
+        // WhereverCode 按主流改：图片发给了不支持 vision 的大脑——轮次里明说，
         // 不让用户以为大脑看到了图；引擎也会在模型正文里再说一次。
         if (imageDataUrls.isNotEmpty() && !brainSupportsVision(comps, effectiveBrainId)) {
             timeline.appendNote(
@@ -1562,7 +1562,7 @@ class ChatViewModel : ViewModel() {
     }
 
     /**
-     * 阶段 B（V5 紧急开发）：远端轮次——消息经 Hand 直连发往远程设备
+     * 阶段 B（WhereverCode 紧急开发）：远端轮次——消息经 Hand 直连发往远程设备
      * 上的 Agent（如 VPS 上的 Example Agent），不经过任何大脑。
      *
      * 与 [startBrainTurn] 对称：同一套 active 互斥、同一套轮次→任务
@@ -1618,7 +1618,7 @@ class ChatViewModel : ViewModel() {
         val turnId = timeline.beginUserTurn(prompt, agent.displayName, false)
         attachToTurn(turnId, attachments, imageNote)
         if (routeLabel != null) timeline.setRouteLabel(turnId, routeLabel)
-        // V5 跨设备开发（2026-11-12，D4 新口径 (b)）：本轮回落到 Agent
+        // WhereverCode 跨设备开发（2026-11-12，D4 新口径 (b)）：本轮回落到 Agent
         // 文件夹时在对话时间线标明一行（不静默）；项目检出命中时不标。
         // 来源写清项目名/设备/Agent 文件夹（与 folder_fallback 事件
         // 的 reason 同一模板，两处说法一致）；项目名查不到时用项目 id，
@@ -1684,7 +1684,7 @@ class ChatViewModel : ViewModel() {
             var terminalStatus: TurnStatus? = null
             var terminalError: String? = null
             val assistantText = StringBuilder()
-            // V5 修复（2026-11-11，CodeBuddy 卡死轮次）：冷启动无输出
+            // WhereverCode 修复（2026-11-11，CodeBuddy 卡死轮次）：冷启动无输出
             // 期间每秒刷新一条状态行（appendStatusNote 只留最新一条，
             // 不刷屏；ChatTurnView 只在轮次运行中显示它，终态自动消失）。
             // 用户看得到“正在启动 CodeBuddy…已等待 N 秒”，不会以为
@@ -1713,7 +1713,7 @@ class ChatViewModel : ViewModel() {
                     when (event) {
                         is HandEvent.Progress -> {
                             progressTicker?.cancel()
-                            // V5 修复（2026-11-11，回复带“尾巴”）：进度帧
+                            // WhereverCode 修复（2026-11-11，回复带“尾巴”）：进度帧
                             // 不再进 notes——服务端每行 stdout 既发进度帧
                             // 又在终态发完整 output，旧代码把同一文本
                             // 渲染两次（notes 卡片 + 助手气泡，608 图）。
@@ -1749,7 +1749,7 @@ class ChatViewModel : ViewModel() {
                 terminalError = "调用${agent.displayName}失败：${e.message ?: "未知错误"}"
             } finally {
                 progressTicker?.cancel()
-                // V5 修复（2026-11-11，CodeBuddy 卡死轮次）：状态清理
+                // WhereverCode 修复（2026-11-11，CodeBuddy 卡死轮次）：状态清理
                 // 放内层 finally——终态落法里任何一步抛了（持久化、
                 // 任务镜像、回调），active 也必须清掉，否则用户永远
                 // 被“上一轮还在执行”锁死。
@@ -1799,7 +1799,7 @@ class ChatViewModel : ViewModel() {
                     )
                     persistRemoteTurn(convId, prompt, assistantText.toString(), taskId)
                     if (remoteRunTaskId == taskId) pausedTurn = resolvedStatus == TurnStatus.PAUSED
-                    // V5 修复（2026-11-11，能用的 Agent 显示“未验证”）：
+                    // WhereverCode 修复（2026-11-11，能用的 Agent 显示“未验证”）：
                     // 终态 DONE 且真回了内容 = 一次真实往返成功，比 hello
                     // 探测更强的可用证据；通知回调方把该 Agent 标成已验证。
                     // 空响应/失败/取消不调用。
@@ -1824,7 +1824,7 @@ class ChatViewModel : ViewModel() {
     }
 
     /**
-     * V5 修复（2026-11-11）：任务轮次——任务型指令走任务通道。
+     * WhereverCode 修复（2026-11-11）：任务轮次——任务型指令走任务通道。
      *
      * 与 [startRemoteTurn] 的区别：执行体不是一次 runAgent 调用，
      * 而是任务行本身。先由 [ChatTaskDispatcher] 建分派任务行
@@ -2030,7 +2030,7 @@ class ChatViewModel : ViewModel() {
                     publish(true)
                     onTurnFinished?.invoke()
                 }
-                // V5 修复（2026-11-11，能用的 Agent 显示“未验证”）：
+                // WhereverCode 修复（2026-11-11，能用的 Agent 显示“未验证”）：
                 // 任务完成且真回了结果 = 一次真实往返成功，同 startRemoteTurn。
                 if (resolvedStatus == TurnStatus.DONE && assistantText.isNotBlank()) {
                     onRemoteRoundSucceeded?.invoke(agent)
@@ -2040,7 +2040,7 @@ class ChatViewModel : ViewModel() {
         return SendResult(true)
     }
 
-    // -- 任务轮次控制（V5 修复，2026-11-11）：暂停/继续/停止/改目标
+    // -- 任务轮次控制（WhereverCode 修复，2026-11-11）：暂停/继续/停止/改目标
     // 发往远端 Hand（与远端轮次同一套控制通道、同一个 taskId）；
     // 观察流本身只在停止/改目标时取消；暂停不断观察（任务行仍为
     // working，服务端 SIGSTOP）。--
@@ -2133,7 +2133,7 @@ class ChatViewModel : ViewModel() {
     }
 
     /**
-     * 阶段 C（V5 紧急开发）：Manus 轮次——消息经 Manus 聊天桥接发往
+     * 阶段 C（WhereverCode 紧急开发）：Manus 轮次——消息经 Manus 聊天桥接发往
      * Manus 云端任务型 API，不经过任何大脑。
      *
      * 与 [startRemoteTurn] 对称：同一套 active 互斥、同一套轮次→任务
@@ -2287,7 +2287,7 @@ class ChatViewModel : ViewModel() {
     }
 
     /**
-     * 平台 Agent 轮次（V5，2026-11-11）：消息经平台频道发往该 Agent，
+     * 平台 Agent 轮次（WhereverCode，2026-11-11）：消息经平台频道发往该 Agent，
      * 不经过任何大脑。
      *
      * 与 [startManusTurn] 对称：同一套 active 互斥、同一套轮次→任务
@@ -2471,7 +2471,7 @@ class ChatViewModel : ViewModel() {
     }
 
     /**
-     * Manus 任务轮次（V5 修复，2026-11-11）：发给 Manus 的任务型指令。
+     * Manus 任务轮次（WhereverCode 修复，2026-11-11）：发给 Manus 的任务型指令。
      *
      * 为什么不能复用 startTaskTurn：Manus 是云端 Agent，没有设备，
      * RemoteTaskPump.isRemoteMember 要求 deviceId != null，Manus 行
@@ -2739,7 +2739,7 @@ class ChatViewModel : ViewModel() {
     }
 
     /**
-     * V5 聊天清理 20261111：Manus 附件转产物卡片数据（文件名 + 临时链接）。
+     * WhereverCode 聊天清理 20261111：Manus 附件转产物卡片数据（文件名 + 临时链接）。
      * 只转已有结构，不编内容；Manus API 不提供文件 +/- 行数，卡片也不显示；
      * 链接临时有效，失效时不编新链接（卡片只注明“临时链接”）。
      */
@@ -2811,7 +2811,7 @@ class ChatViewModel : ViewModel() {
      * 绝不伪造完成）。
      */
     /**
-     * V5 技能记忆：Manus 任务行落终态后抽技能（成功记做法，失败记
+     * WhereverCode 技能记忆：Manus 任务行落终态后抽技能（成功记做法，失败记
      * 坑；取消/暂停不是终态结论，不记）。与 LocalTaskRunner
      * .captureSkill 同款逻辑（Manus 轮次不走本地泵，须单独接）。
      * 捕获失败绝不影响落行。
@@ -2873,7 +2873,7 @@ class ChatViewModel : ViewModel() {
                     taskId,
                     mapOf("state" to "completed", "result" to assistantText.take(4000)),
                 )
-                // V5 技能记忆：成功任务抽技能。
+                // WhereverCode 技能记忆：成功任务抽技能。
                 captureManusSkill(comps, taskId, true, null)
                 // P1 eval 日志：终态已落，记一条。
                 recordManusEval(comps, taskId, true)
@@ -2884,7 +2884,7 @@ class ChatViewModel : ViewModel() {
                     taskId,
                     mapOf("state" to "failed", "error" to (error ?: "执行失败").take(4000)),
                 )
-                // V5 技能记忆：失败任务记坑（若有相关技能）。
+                // WhereverCode 技能记忆：失败任务记坑（若有相关技能）。
                 captureManusSkill(comps, taskId, false, error)
                 // P1 eval 日志：终态已落，记一条。
                 recordManusEval(comps, taskId, false)
@@ -2995,7 +2995,7 @@ class ChatViewModel : ViewModel() {
 
     private fun sendRemoteControl(action: ControlAction, onConfirmed: () -> Unit): String? {
         val target = remoteTurnTarget ?: return "远端轮次目标丢失，无法发送控制指令。"
-        // V5 修复（2026-11-11，CodeBuddy 卡死轮次）：控制指令用实际
+        // WhereverCode 修复（2026-11-11，CodeBuddy 卡死轮次）：控制指令用实际
         // 发给 Hand 的任务 id（[remoteRunTaskId]）。2026-11-12 回复
         // 归属修复后它与任务行 id（[remoteTurnTaskId]）恒相等。
         val taskId = remoteRunTaskId ?: return "远端轮次任务丢失，无法发送控制指令。"
@@ -3130,7 +3130,7 @@ class ChatViewModel : ViewModel() {
         return message
     }
 
-    // -- 平台 Agent 轮次控制（V5，2026-11-11）：没有远端控制指令可发
+    // -- 平台 Agent 轮次控制（WhereverCode，2026-11-11）：没有远端控制指令可发
     // （消息一旦发出就留在平台频道里，撤不回）；暂停/停止/改目标都只
     // 取消本地等待，并如实说明已发消息的去向。暂停不断上下文：恢复时
     // 发一条跟进消息问对方继续（见 resume() 的平台分支）。--
@@ -3254,7 +3254,7 @@ class ChatViewModel : ViewModel() {
         if (manusTurnJob != null && active.get()) return stopManusTurn()
         if (platformTurnJob != null && active.get()) return stopPlatformTurn()
         if (taskTurnJob != null && active.get()) return stopTaskTurn()
-        // V5 修复（2026-11-11，CodeBuddy 卡死轮次）：三类 job 全空
+        // WhereverCode 修复（2026-11-11，CodeBuddy 卡死轮次）：三类 job 全空
         // 但 active 还占着 = 僵尸残留，清掉、如实报告，不让停止
         // 走大脑路径白白返回“已请求停止”却什么都没清。
         if (active.get() && releaseZombieTurnIfAny()) {
@@ -3307,7 +3307,7 @@ class ChatViewModel : ViewModel() {
         // 阶段 B：远端已暂停的轮次不是“开一个继续轮次”，而是向远端
         // 发 RESUME（服务端 SIGCONT），流继续走。
         if (remoteTurnPaused && remoteTurnJob != null) return resumeRemoteTurn()
-        // V5 修复（2026-11-11）：任务轮次已暂停时向远端发 RESUME。
+        // WhereverCode 修复（2026-11-11）：任务轮次已暂停时向远端发 RESUME。
         if (taskTurnPaused && taskTurnJob != null) return resumeTaskTurn()
         // 阶段 C：Manus 已暂停的轮次是向同一 Manus 任务发跟进消息
         // （桥接层走 sendMessage 恢复已停止的任务），不是新开任务。

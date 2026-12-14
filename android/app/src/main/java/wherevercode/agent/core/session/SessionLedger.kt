@@ -101,7 +101,7 @@ interface SessionLedger {
     fun readMessage(viewerId: String, messageId: String): SessionMessage?
 
     /**
-     * V5 C3 chat-bugfix: delete one session and everything under it
+     * WhereverCode C3 chat-bugfix: delete one session and everything under it
      * (messages + delivery rows). Returns true when a session row was
      * removed, false when the id did not exist (nothing deleted).
      */

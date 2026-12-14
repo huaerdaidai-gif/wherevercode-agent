@@ -65,7 +65,7 @@ interface ConversationStore {
      * Get the conversation with [id], creating it under that same id
      * when missing — the caller-supplied id is reused, never replaced.
      *
-     * V5 C3 chat-bugfix: the chat UI owns the session id, so the engine
+     * WhereverCode C3 chat-bugfix: the chat UI owns the session id, so the engine
      * must not mint a fresh row per turn. Before this fix, [BrainEngine]
      * called [getConversation] (always a miss for a UI-owned id) then
      * [createConversation] (fresh UUID), so every turn fragmented into

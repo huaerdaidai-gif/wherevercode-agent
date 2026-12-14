@@ -7,7 +7,7 @@ import org.junit.Test
 import wherevercode.agent.ui.DrawerController.DrawerPrefs
 
 /**
- * Drawer prefs codec test (V5 Phase B C2, batch 2, T1).
+ * Drawer prefs codec test (WhereverCode Phase B C2, batch 2, T1).
  *
  * Pure JVM JUnit 4, no Robolectric: the codec is plain Kotlin +
  * org.json (already used by pure-JVM tests in this tree, e.g.

@@ -7,7 +7,7 @@ package wherevercode.agent.core.task
  * Room entity at schema version 2 with a shipped migration chain; adding
  * a steps column would force a 2 -> 3 migration for data that is
  * append-only and display-only. Steps live in their own Room table
- * (task_steps, see TaskStepDatabase; V5 C1) instead, and a task row
+ * (task_steps, see TaskStepDatabase; WhereverCode C1) instead, and a task row
  * survives a process restart together with its steps.
  *
  * A step is one tool call inside one task's execution: the tool name,

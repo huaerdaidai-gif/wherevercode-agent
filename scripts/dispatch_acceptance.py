@@ -2,11 +2,11 @@
 """Server-agnostic acceptance check for formal MCP dispatch (create -> assign -> claim -> progress -> submit -> status).
 
 Runs against ANY MCP endpoint that claims to implement the dispatch contract: the App-native
-dispatch server (CI runs it there) and, after an approved deploy, the V5 platform endpoint.
+dispatch server (CI runs it there) and, after an approved deploy, the WhereverCode platform endpoint.
 It never creates channel messages; it only uses the formal task tools.
 
 Environment (tokens are read from the environment only and are never printed):
-  MCP_URL               e.g. https://<v5-host>/api/open/v1/mcp
+  MCP_URL               e.g. https://<wherevercode-host>/api/open/v1/mcp
   DISPATCHER_TOKEN      dispatcher-scoped credential (e.g. issued to agent "chatgpt")
   EXECUTOR_TOKEN        executor credential of EXECUTOR_ID
   EXECUTOR_ID           assignee agent id (e.g. grok-bot)
@@ -129,7 +129,7 @@ class Client:
         return True, payload
 
     def fit(self, tool, args):
-        """Adapts argument names to the server's published schema (App: message/result, V5: text/summary)."""
+        """Adapts argument names to the server's published schema (App: message/result, WhereverCode: text/summary)."""
         schema = (self.tools.get(tool) or {}).get("inputSchema") or {}
         props = schema.get("properties")
         if not props:

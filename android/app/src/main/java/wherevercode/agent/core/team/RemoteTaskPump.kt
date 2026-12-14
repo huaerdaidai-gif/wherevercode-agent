@@ -26,7 +26,7 @@ import wherevercode.agent.ui.TurnTaskRecorder
 
 
 /**
- * 阶段 B（V5 紧急开发）：远程任务泵——排队里指派给远程 Agent 的
+ * 阶段 B（WhereverCode 紧急开发）：远程任务泵——排队里指派给远程 Agent 的
  * 任务，由泵认领并交给 [RemoteTaskDispatcher] 发到远端执行。
  *
  * 与 [wherevercode.agent.core.task.LocalTaskRunner] 对称，但门禁不同：
@@ -57,7 +57,7 @@ class RemoteTaskPump(
     private val dispatcher: RemoteTaskDispatcher,
     /** 由成员 agentId 找到它的远端目标；找不到返回 null（任务留待处理）。
      *
-     * V5 跨设备开发（2026-11-12，A3）：解析器按 (任务, 成员) 取目标——
+     * WhereverCode 跨设备开发（2026-11-12，A3）：解析器按 (任务, 成员) 取目标——
      * 任务的 projectId 决定派活文件夹（项目在该设备上的检出文件夹，
      * 无检出时回落 Agent 文件夹）；只按成员解析拿不到任务的项目，
      * 旧 `(agentId) -> RemoteTarget?` 签名已不够用。生产由
@@ -80,13 +80,13 @@ class RemoteTaskPump(
      */
     private val pipelineGate: ((String) -> Boolean)? = null,
     /**
-     * V5 跨设备开发（2026-11-12，A5）：回落事件写项目名时用的项目
+     * WhereverCode 跨设备开发（2026-11-12，A5）：回落事件写项目名时用的项目
      * 库；默认 null（老调用方与测试不动，无名时 reason 写“未绑定
      * 项目”或任务的 projectId）。生产由 MainActivity 注入。
      */
     private val projectStore: ProjectStore? = null,
     /**
-     * V5 跨设备开发（2026-11-12，D7 新口径）：不可派判定——返回
+     * WhereverCode 跨设备开发（2026-11-12，D7 新口径）：不可派判定——返回
      * 原因时任务不认领、不派活，留 queued + needs_attention + 原因
      * （[markNotDispatchable]）；返回 null 时正常走目标解析。默认
      * null（老调用方与测试不动，即不拦）。生产由 MainActivity 注入
@@ -207,7 +207,7 @@ class RemoteTaskPump(
             // 一成员一次一任务：该成员手里已有在途任务就跳过他，
             // 接着看下一个成员的排队任务，不挡别的成员。
             if (isAgentBusy(agentId)) continue
-            // V5 跨设备开发（2026-11-12，D7 新口径）：git 家且目标设备
+            // WhereverCode 跨设备开发（2026-11-12，D7 新口径）：git 家且目标设备
             // 上无 DEVICE 检出时不认领、不派活——代码不在设备上，派到
             // 空目录是假执行。任务留 queued + needs_attention + 原因，
             // 详情里看得到为什么没派；下一轮不再重复写。
@@ -243,7 +243,7 @@ class RemoteTaskPump(
             } catch (_: Exception) {
                 null
             } ?: continue
-            // V5 跨设备开发（2026-11-12，A5/D4）：派活文件夹如实记事件，
+            // WhereverCode 跨设备开发（2026-11-12，A5/D4）：派活文件夹如实记事件，
             // 任务详情“工作目录”行从事件反查。项目文件夹命中记
             // folder_resolved，回落记 folder_fallback；记录失败不影响
             // 认领与执行（事件丢了也不把已认领的任务打回去）。
@@ -307,7 +307,7 @@ class RemoteTaskPump(
     }
 
     /**
-     * V5 跨设备开发（2026-11-12，A5/D7）：无检出链接回落 Agent 文件夹
+     * WhereverCode 跨设备开发（2026-11-12，A5/D7）：无检出链接回落 Agent 文件夹
      * 时记一条 folder_fallback 事件。项目名取项目库里的显示名，取不
      * 到时用任务的 projectId，任务未绑定时 reason 如实写“未绑定项目”。
      * git 家任务无设备文件夹时同样走回落、不拦下不派（D7），事件同款。
@@ -327,7 +327,7 @@ class RemoteTaskPump(
     }
 
     /**
-     * V5 跨设备开发（2026-11-12，D4）：项目文件夹命中时记一条
+     * WhereverCode 跨设备开发（2026-11-12，D4）：项目文件夹命中时记一条
      * folder_resolved 事件（详情“工作目录”行从事件反查的另一半）。
      */
     private fun recordFolderResolved(task: TaskRecord, target: RemoteTarget) {
@@ -345,7 +345,7 @@ class RemoteTaskPump(
     }
 
     /**
-     * V5 跨设备开发（2026-11-12，D7 新口径）：任务不可派——留 queued +
+     * WhereverCode 跨设备开发（2026-11-12，D7 新口径）：任务不可派——留 queued +
      * needs_attention + 原因（详情错误区与状态轨迹都看得到为什么没派），
      * 不认领、不派活、不伪造失败。原因已写过的不再重复写（避免泵每轮
      * 刷事件）；写失败不杀泵，下一轮再试。

@@ -35,7 +35,7 @@ import java.util.Collections
 import java.util.UUID
 
 /**
- * 阶段 B（V5 紧急开发）：远程任务认领 → 执行 → 回传。
+ * 阶段 B（WhereverCode 紧急开发）：远程任务认领 → 执行 → 回传。
  *
  * 红测试：RemoteTaskDispatcher / RemoteTaskPump 尚不存在。
  *

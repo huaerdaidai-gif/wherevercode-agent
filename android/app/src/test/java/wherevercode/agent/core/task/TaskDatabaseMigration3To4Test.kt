@@ -17,7 +17,7 @@ import wherevercode.agent.ui.DrawerPrefsCodec
 import wherevercode.agent.ui.RoomDrawerPrefsStore
 
 /**
- * Migration test 3 -> 4 (V5 Phase B C2, batch 2), Robolectric.
+ * Migration test 3 -> 4 (WhereverCode Phase B C2, batch 2), Robolectric.
  *
  * Same approach as C1's TaskDatabaseMigrationTest (no
  * `androidx.room:room-testing` dependency): the v3 database is built

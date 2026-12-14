@@ -3,7 +3,7 @@
 This module is deliberately additive. It owns three new tables and provides
 store-backed functions for group/member maintenance, quota reporting, and
 eligible-seat selection. It does not call the existing task claim, review,
-submit, or dispatch internals; the current V5 task flow remains unchanged.
+submit, or dispatch internals; the current WhereverCode task flow remains unchanged.
 
 The group label and member identifiers are user-supplied or platform-issued
 values. This module contains no hardcoded service names, account lists, or

@@ -9,7 +9,7 @@ import org.robolectric.RuntimeEnvironment
 import wherevercode.agent.core.task.TaskDatabase
 
 /**
- * 根因回归单测（V5 修复，2026-11-11）。
+ * 根因回归单测（WhereverCode 修复，2026-11-11）。
  *
  * 生产用的 `TaskDatabase.create()` 默认不开 `allowMainThreadQueries`，
  * Room 会在 UI 线程的任何 DAO 调用上抛 `IllegalStateException`。

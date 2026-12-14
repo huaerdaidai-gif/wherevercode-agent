@@ -1,7 +1,7 @@
 package wherevercode.agent.ui
 
 /**
- * 工具中文动作标签（V5 C2-3-R1b 流式复用：老项目 agent_runners.py:61
+ * 工具中文动作标签（WhereverCode C2-3-R1b 流式复用：老项目 agent_runners.py:61
  * _tool_event——工具名译成中文动作）。
  *
  * 老映射（逐段移植，只取翻译规则，不取传输层）：Read→读取、

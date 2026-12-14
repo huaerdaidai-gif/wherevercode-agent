@@ -15,7 +15,7 @@ import wherevercode.agent.core.agent.PlatformChatEvent
 import wherevercode.agent.core.agent.PlatformChatPort
 
 /**
- * 网页席位聊天桥接——对话消息 → 席位私聊往返（V5，2026-11-29）。
+ * 网页席位聊天桥接——对话消息 → 席位私聊往返（WhereverCode，2026-11-29）。
  *
  * 与 [wherevercode.agent.core.agent.PlatformAgentChatBridge] 对称、
  * 共用 [PlatformChatPort] 事件流，不同的只有通道：平台 Agent 走群

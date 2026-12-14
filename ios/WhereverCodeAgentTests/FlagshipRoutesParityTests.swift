@@ -84,7 +84,7 @@ final class FlagshipRoutesParityTests: XCTestCase {
     }
 
     func testChannelItemModelAndActionFlags() {
-        var ch = V5ChannelItem(id: "c1", name: "架构设计", topic: "内核与边界讨论", isPrivate: true)
+        var ch = ChannelItem(id: "c1", name: "架构设计", topic: "内核与边界讨论", isPrivate: true)
         XCTAssertEqual(ch.name, "架构设计")
         XCTAssertTrue(ch.isPrivate)
         XCTAssertFalse(ch.isMuted)
@@ -206,7 +206,7 @@ final class FlagshipRoutesParityTests: XCTestCase {
         XCTAssertTrue(TaskCenterFilter.history.matchesLocal(state: "cancelled"))
         XCTAssertTrue(TaskCenterFilter.queue.matchesPlatform(status: "claimed"))
         XCTAssertTrue(TaskCenterFilter.history.matchesPlatform(status: "approved"))
-        // 270 返工：平台待审批只认 V5 真实待决状态，不得恒真显示全部。
+        // 270 返工：平台待审批只认 WhereverCode 真实待决状态，不得恒真显示全部。
         XCTAssertTrue(TaskCenterFilter.pendingApproval.matchesPlatform(status: "needs_decision"))
         XCTAssertTrue(TaskCenterFilter.pendingApproval.matchesPlatform(status: "reviewing"))
         XCTAssertTrue(TaskCenterFilter.pendingApproval.matchesPlatform(status: "blocked"))
@@ -244,7 +244,7 @@ final class FlagshipRoutesParityTests: XCTestCase {
         XCTAssertEqual(ChannelManagementRules.archiveLabel(isArchived: false, isDM: true), "归档私聊")
         XCTAssertEqual(ChannelManagementRules.archiveLabel(isArchived: false, isDM: false), "归档频道")
         XCTAssertEqual(ChannelManagementRules.archiveLabel(isArchived: true, isDM: true), "移出归档")
-        var dm = V5DirectMessageItem(id: "dm1", targetId: "u1", targetName: "甲", isAgent: false)
+        var dm = DirectMessageItem(id: "dm1", targetId: "u1", targetName: "甲", isAgent: false)
         XCTAssertFalse(dm.isArchived)
         dm.isArchived = true
         XCTAssertTrue(dm.isArchived)

@@ -82,7 +82,7 @@ import wherevercode.agent.AgentDiscovery
 import wherevercode.agent.brain.ToolRegistry
 
 /**
- * 阶段 A（V5 紧急开发）：ChatViewModel 按 Agent 路由。
+ * 阶段 A（WhereverCode 紧急开发）：ChatViewModel 按 Agent 路由。
  *
  * 复现 maintainer 2026-11-10 19:30 的 bug：选了云端 Agent 再发“在吗”，
  * 消息走了全局大脑 ChatGPT（SIWC），额度耗尽后原样返回英文报错。

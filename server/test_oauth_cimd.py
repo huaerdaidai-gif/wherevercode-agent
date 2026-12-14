@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from oauth import (MCP_RESOURCE, V5OAuth, _CimdError, _cimd_url_parts,
+from oauth import (MCP_RESOURCE, PlatformOAuth, _CimdError, _cimd_url_parts,
                    _fetch_cimd_document, _resolve_public_addresses)
 
 CLIENT_ID = "https://claude.ai/oauth/mcp-oauth-client-metadata"
@@ -95,7 +95,7 @@ def _oauth(document=None, store=None):
         calls.append(client_id)
         return (document if document is not None else _document()), 300
 
-    oauth = V5OAuth(store or _Store(), cimd_fetcher=fetcher)
+    oauth = PlatformOAuth(store or _Store(), cimd_fetcher=fetcher)
     return oauth, calls
 
 
@@ -108,7 +108,7 @@ def _params(**overrides):
         "code_challenge": [CHALLENGE],
         "state": ["test-state"],
         "resource": [MCP_RESOURCE],
-        "scope": ["v5"],
+        "scope": ["wherevercode"],
     }
     params.update(overrides)
     return params
@@ -195,7 +195,7 @@ class CimdTokenTests(unittest.TestCase):
         transaction = re.search(
             r'name="transaction" value="([^"]+)"', page.body).group(1)
         body = urlencode({"transaction": transaction,
-                          "v5_token": "test-agent-credential"}).encode()
+                          "agent_token": "test-agent-credential"}).encode()
         handler = _Handler(body)
         oauth._authorize_submit(handler)
         self.assertEqual(handler.status, 302)

@@ -19,4 +19,4 @@
 
 ## 本分支范围
 
-V5 官方 GitHub 写入接口明确拒绝 `.github/workflows/` 路径，因此本分支只提交上述诊断记录；没有改动测试代码，也没有把无法证实的具体 XCTest 用例标成根因。要真正调整 watchdog 和日志保留，需要有权限的维护者修改 `ios.yml`。本 sandbox 为 Linux，未运行 Xcode/iOS 模拟器；验证依据为上述 PR/main 的真实 GitHub Actions 测试日志。
+WhereverCode 官方 GitHub 写入接口明确拒绝 `.github/workflows/` 路径，因此本分支只提交上述诊断记录；没有改动测试代码，也没有把无法证实的具体 XCTest 用例标成根因。要真正调整 watchdog 和日志保留，需要有权限的维护者修改 `ios.yml`。本 sandbox 为 Linux，未运行 Xcode/iOS 模拟器；验证依据为上述 PR/main 的真实 GitHub Actions 测试日志。

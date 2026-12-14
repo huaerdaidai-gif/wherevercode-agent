@@ -1,6 +1,6 @@
 """App seat WebSocket registry, dispatch store-and-forward, and task mirror.
 
-This module is deliberately coupled to the V5 Store's SQLite connection so
+This module is deliberately coupled to the WhereverCode Store's SQLite connection so
 dispatch records, event idempotency, ledger updates, and channel writeback can
 be committed together.  Connections themselves remain process-local.
 """
@@ -374,8 +374,8 @@ class SeatRegistry:
             )
         }
         payload["commit"] = payload.pop("commit_sha")
-        payload["source"] = "v5_platform"
-        payload["task_ref"] = "v5:" + task_id
+        payload["source"] = "wherevercode_server"
+        payload["task_ref"] = "wherevercode:" + task_id
         payload["channel_mapping"] = {
             "cloud_channel_id": channel_id,
             "app_instance_id": seat["app_instance_id"],

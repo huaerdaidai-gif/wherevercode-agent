@@ -5,7 +5,7 @@ import wherevercode.agent.core.security.AuditEntry
 import wherevercode.agent.core.security.AuditLog
 
 /**
- * 成员管理（V5 Phase B C3 第二阶段，成员框架）。
+ * 成员管理（WhereverCode Phase B C3 第二阶段，成员框架）。
  *
  * 管三件事：成员增删改查、成员 ↔ 项目绑定/解绑、连接与连通性
  * 状态写回。授权检查的权威是 [TeamMemberStore] 的绑定表

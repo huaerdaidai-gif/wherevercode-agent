@@ -53,7 +53,7 @@ class TestChannelWebhookSignature(ServerMixin, unittest.TestCase):
     def setUp(self):
         self.start_server()
         self.owner_id, _ = self.make_owner()
-        self.channel_id = self.store.v5_channel_id()
+        self.channel_id = self.store.platform_channel_id()
         with self.store._lock:
             self.store._conn.execute(
                 "INSERT OR REPLACE INTO channel_members"
@@ -220,7 +220,7 @@ class TestOwnerWebhookSeatManagement(unittest.TestCase):
         self.assertTrue(rework_dup["duplicate"])
         self.assertNotEqual(rework["event_id"], first["event_id"])
 
-        channel_id = self.store.v5_channel_id()
+        channel_id = self.store.platform_channel_id()
         msg_id = "history-" + uuid.uuid4().hex
         self.store._conn.execute(
             "INSERT INTO messages (id, channel_id, agent_id, agent_name, text,"
@@ -242,7 +242,7 @@ class TestOwnerWebhookSeatManagement(unittest.TestCase):
             "SELECT id FROM messages WHERE id=?", (msg_id,)).fetchone())
         self.assertIsNotNone(self.store.get_task(task_id))
         self.assertTrue(self.engine.quota(target_id)["revoked"])
-        with self.assertRaises(vp.V5Error) as caught:
+        with self.assertRaises(vp.PlatformError) as caught:
             self.service._dispatch(self.owner, "delete_agent", {"agent_id": self.owner_id})
         self.assertEqual(caught.exception.code, "last_owner")
 
@@ -262,7 +262,7 @@ class TestOwnerWebhookSeatManagement(unittest.TestCase):
         target_id = "invalid-profile-" + uuid.uuid4().hex[:8]
         self.store.create_agent(target_id, "Invalid Profile", "v5_" + uuid.uuid4().hex,
                                 ["agent"], [])
-        with self.assertRaises(vp.V5Error) as caught:
+        with self.assertRaises(vp.PlatformError) as caught:
             self.service._dispatch(self.owner, "register_webhook_seat", {
                 "agent_id": target_id,
                 "webhook_url": "https://seat.example.test/wake",
@@ -402,14 +402,14 @@ class TestOwnerWebhookSeatManagement(unittest.TestCase):
         target_id = self._make_seat()
         base = {"agent_id": target_id,
                 "secret": "wake-secret-port-conflict-1"}
-        with self.assertRaises(vp.V5Error) as caught:
+        with self.assertRaises(vp.PlatformError) as caught:
             self.service._dispatch(self.owner, "register_webhook_seat", {
                 **base, "webhook_url": "https://seat.example.test:9999/wake",
                 "port": 18766})
         self.assertEqual(caught.exception.http_status, 409)
         self.assertEqual(caught.exception.code, "webhook_port_conflict")
         for bad_port in (0, 65536, -1, "18766", True, 1.5):
-            with self.assertRaises(vp.V5Error) as caught:
+            with self.assertRaises(vp.PlatformError) as caught:
                 self.service._dispatch(self.owner, "register_webhook_seat", {
                     **base, "webhook_url": "https://seat.example.test/wake",
                     "port": bad_port})
@@ -417,7 +417,7 @@ class TestOwnerWebhookSeatManagement(unittest.TestCase):
             self.assertEqual(caught.exception.code, "invalid_webhook_port")
         for bad_url in ("", "seat.example.test/wake", "ftp://h.test/wake",
                         "https://seat.example.test:notaport/wake"):
-            with self.assertRaises(vp.V5Error) as caught:
+            with self.assertRaises(vp.PlatformError) as caught:
                 self.service._dispatch(self.owner, "register_webhook_seat", {
                     **base, "webhook_url": bad_url, "port": 18766})
             self.assertEqual(caught.exception.http_status, 400, bad_url)
@@ -466,11 +466,11 @@ class TestOwnerWebhookSeatManagement(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.service._dispatch(worker, "delete_seat", {
                 "agent_id": target_id, "confirm_agent_id": target_id})
-        with self.assertRaises(vp.V5Error) as caught:
+        with self.assertRaises(vp.PlatformError) as caught:
             self.service._dispatch(self.owner, "delete_seat", {
                 "agent_id": target_id})
         self.assertEqual(caught.exception.code, "confirmation_required")
-        with self.assertRaises(vp.V5Error) as caught:
+        with self.assertRaises(vp.PlatformError) as caught:
             self.service._dispatch(self.owner, "delete_seat", {
                 "agent_id": target_id, "confirm_agent_id": "other"})
         self.assertEqual(caught.exception.code, "confirmation_required")
@@ -493,7 +493,7 @@ class TestOwnerWebhookSeatManagement(unittest.TestCase):
             assignee_id=target_id, assignee_name="Worker",
             created_by=self.owner_id)
         task_id = task["task_id"]
-        with self.assertRaises(vp.V5Error) as caught:
+        with self.assertRaises(vp.PlatformError) as caught:
             self.service._dispatch(self.owner, "delete_agent", {"agent_id": target_id})
         self.assertEqual(caught.exception.code, "seat_has_active_tasks")
         self.assertIsNotNone(self.store.get_agent(target_id))
@@ -558,7 +558,7 @@ class TestWebhookOnlyListener(unittest.TestCase):
         owner_id = "owner-" + uuid.uuid4().hex[:12]
         self.store.create_agent(owner_id, "Owner",
                                 "v5_" + uuid.uuid4().hex, ["owner"], [])
-        channel_id = self.store.v5_channel_id()
+        channel_id = self.store.platform_channel_id()
         with self.store._lock:
             self.store._conn.execute(
                 "INSERT OR REPLACE INTO channel_members"

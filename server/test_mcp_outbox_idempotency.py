@@ -51,7 +51,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import platform  # noqa: E402
 from platform import (  # noqa: E402
-    Store, V5Error, _github_dispatch, _now,
+    Store, PlatformError, _github_dispatch, _now,
 )
 from awm.webhook_wake_outbox import WebhookWakeOutbox  # noqa: E402
 from wake.pump_driver import WakePumpDriver  # noqa: E402
@@ -185,7 +185,7 @@ class OutboxIdempotencyTests(unittest.TestCase):
 
     def test_start_task_same_key_different_goal_conflicts(self):
         self._start_task(goal="first goal", key="dup-task-2")
-        with self.assertRaises(V5Error) as ctx:
+        with self.assertRaises(PlatformError) as ctx:
             self._start_task(goal="different goal", key="dup-task-2")
         self.assertEqual(ctx.exception.code, "idempotency_conflict")
         self.assertEqual(self._task_count(), 1)
@@ -211,7 +211,7 @@ class OutboxIdempotencyTests(unittest.TestCase):
 
     def test_channel_post_same_key_different_text_conflicts(self):
         self._post(text="first text", key="dup-msg-2")
-        with self.assertRaises(V5Error) as ctx:
+        with self.assertRaises(PlatformError) as ctx:
             self._post(text="different text", key="dup-msg-2")
         self.assertEqual(ctx.exception.code, "idempotency_conflict")
         self.assertEqual(self._message_count(), 1)
@@ -251,7 +251,7 @@ class OutboxIdempotencyTests(unittest.TestCase):
     def test_memory_handoff_same_key_different_content_conflicts(self):
         task = self._start_task()
         self._write_handoff(task["task_id"], done="first", key="dup-mem-2")
-        with self.assertRaises(V5Error) as ctx:
+        with self.assertRaises(PlatformError) as ctx:
             self._write_handoff(task["task_id"], done="different",
                                 key="dup-mem-2")
         self.assertEqual(ctx.exception.code, "idempotency_conflict")
@@ -275,7 +275,7 @@ class OutboxIdempotencyTests(unittest.TestCase):
         self.store.memory_write_note(
             "manus", "manus", ["agent"], project_id=PROJECT,
             title="note", content="first", idempotency_key="dup-note-2")
-        with self.assertRaises(V5Error) as ctx:
+        with self.assertRaises(PlatformError) as ctx:
             self.store.memory_write_note(
                 "manus", "manus", ["agent"], project_id=PROJECT,
                 title="note", content="different",
@@ -392,7 +392,7 @@ class OutboxIdempotencyTests(unittest.TestCase):
         self.store._begin_atomic()
         try:
             first = self._post(text="first", key="r4-conflict-1")
-            with self.assertRaises(V5Error) as ctx:
+            with self.assertRaises(PlatformError) as ctx:
                 self._post(text="different", key="r4-conflict-1")
             self.assertEqual(ctx.exception.code, "idempotency_conflict")
             self._assert_no_leaked_savepoint()
@@ -414,7 +414,7 @@ class OutboxIdempotencyTests(unittest.TestCase):
         self.store._begin_atomic()
         try:
             before = self._post(text="before claim failure")
-            with self.assertRaises(V5Error) as ctx:
+            with self.assertRaises(PlatformError) as ctx:
                 self.store.post_message(
                     "manus", "manus", CHANNEL, "stale reply",
                     claim_message_id=target["id"],
@@ -448,10 +448,10 @@ class OutboxIdempotencyTests(unittest.TestCase):
             replay = self._post(text="path replay", key="r4-mixed-1")
             self.assertEqual(replay["id"], first["id"])
             self._assert_no_leaked_savepoint()
-            with self.assertRaises(V5Error):
+            with self.assertRaises(PlatformError):
                 self._post(text="path conflict", key="r4-mixed-1")
             self._assert_no_leaked_savepoint()
-            with self.assertRaises(V5Error):
+            with self.assertRaises(PlatformError):
                 self.store.post_message(
                     "manus", "manus", CHANNEL, "stale reply",
                     claim_message_id=target["id"],
@@ -581,7 +581,7 @@ class OutboxIdempotencyTests(unittest.TestCase):
                 platform, "_github_http",
                 self._fake_github_http(calls)):
             self._open_pr(key="dup-pr-2", title="first title")
-            with self.assertRaises(V5Error) as ctx:
+            with self.assertRaises(PlatformError) as ctx:
                 self._open_pr(key="dup-pr-2", title="different title")
         self.assertEqual(ctx.exception.code, "idempotency_conflict")
         posts = [c for c in calls if c[0] == "POST"]
@@ -601,7 +601,7 @@ class OutboxIdempotencyTests(unittest.TestCase):
                  "body": "first body", "idempotency_key": "dup-pr-body"},
                 store=self.store)
             self.assertEqual(first["number"], 42)
-            with self.assertRaises(V5Error) as ctx:
+            with self.assertRaises(PlatformError) as ctx:
                 _github_dispatch(
                     "manus", "github_open_pr",
                     {"repo": "huaerdaidai-gif/wherevercode-v5-platform",
@@ -632,7 +632,7 @@ class OutboxIdempotencyTests(unittest.TestCase):
         def fake_422_then_list(method, path, credential, payload=None):
             calls.append((method, path))
             if method == "POST":
-                err = V5Error(
+                err = PlatformError(
                     "GitHub API 返回 422：A pull request already exists"
                     " for huaerdaidai-gif:feat/x.",
                     502, "github_api_error")
@@ -675,7 +675,7 @@ class OutboxIdempotencyTests(unittest.TestCase):
         def fake_422_then_list(method, path, credential, payload=None):
             calls.append((method, path))
             if method == "POST":
-                err = V5Error(
+                err = PlatformError(
                     "GitHub API 返回 422：A pull request already exists"
                     " for huaerdaidai-gif:feat/x.",
                     502, "github_api_error")
@@ -690,7 +690,7 @@ class OutboxIdempotencyTests(unittest.TestCase):
 
         with mock.patch.object(platform, "_github_http",
                                fake_422_then_list):
-            with self.assertRaises(V5Error) as ctx:
+            with self.assertRaises(PlatformError) as ctx:
                 self._open_pr(key="dup-pr-4")
         self.assertEqual(ctx.exception.code, "idempotency_conflict")
         rows = self.store._conn.execute(
@@ -710,7 +710,7 @@ class OutboxIdempotencyTests(unittest.TestCase):
             try:
                 results[name] = ("ok", self._open_pr(
                     key="conc-pr-diff", body=body))
-            except V5Error as exc:
+            except PlatformError as exc:
                 results[name] = ("error", exc.code)
 
         with mock.patch.object(
@@ -755,7 +755,7 @@ class OutboxIdempotencyTests(unittest.TestCase):
             try:
                 results[name] = ("ok", self._open_pr(
                     key="conc-pr-same", body="same body"))
-            except V5Error as exc:
+            except PlatformError as exc:
                 results[name] = ("error", exc.code)
 
         with mock.patch.object(
@@ -821,7 +821,7 @@ class OutboxIdempotencyTests(unittest.TestCase):
         with mock.patch.object(
                 platform, "_github_http",
                 self._fake_github_http(calls)):
-            with self.assertRaises(V5Error) as ctx:
+            with self.assertRaises(PlatformError) as ctx:
                 self._open_pr(key="stale-pr-2")
         self.assertEqual(ctx.exception.code, "idempotency_conflict")
         self.assertEqual(len([c for c in calls if c[0] == "POST"]), 0)

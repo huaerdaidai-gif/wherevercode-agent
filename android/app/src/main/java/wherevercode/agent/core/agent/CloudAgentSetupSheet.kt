@@ -1,7 +1,7 @@
 package wherevercode.agent.core.agent
 
 /**
-* 云端 Agent 的设置说明（V5，2026-11-11）。
+* 云端 Agent 的设置说明（WhereverCode，2026-11-11）。
 *
 * 老项目“添加云端 Agent”对话框的各 App 设置说明（照抄写法，
 * 不抄凭证值）：身份验证一律选“无”；连接地址填进对方 App 的
