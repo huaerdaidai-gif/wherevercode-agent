@@ -745,8 +745,8 @@ public enum DirectDmPolicy {
     public static let pollIntervalMs: UInt64 = 2_000
     /// Whole-round hard budget inside the bridge's 180 s window
     /// (budget table, mirror of Android DirectDmPolicy):
-    ///   health gate (incl. soft rechecks)  <= 10 s nominal,
-    ///     rechecks eat into ask, never past the ask deadline
+    ///   health gate (incl. soft rechecks)  <= 10 s cumulative:
+    ///     first probe + recheck delays/probes share one deadline
     ///   ask NAV/READY/TYPE/SEND/CONFIRM/EXTRACT <= 135 s
     ///     (phase loop caps inside, deadline cancels the rest)
     ///   reply / failure-notice chunk post  <= 15 s
@@ -843,6 +843,33 @@ public final class DirectDmPending {
         replies[messageId] = nil
         failures[messageId] = nil
     }
+}
+
+/// Post a stored failure notice inside the hard post budget.
+/// Every first-notice path (health failure, ask failure) and the
+/// pending retry go through here, so a hung postMessageEx can
+/// never wait past `budgetMs`: on timeout/exception the pending
+/// notice is retained and the next cycle re-posts the same
+/// chunks/effectKeys only — the page is never re-asked. Pending
+/// is cleared only after every chunk lands. Mirror of Android
+/// postDirectDmFailureNotice.
+public func postDirectDmFailureNotice(
+    pending: DirectDmPending, messageId: String, chunks: [String],
+    budgetMs: UInt64 = DirectDmPolicy.postBudgetMs,
+    post: @escaping @Sendable (Int, String) async throws -> Void
+) async -> Bool {
+    guard pending.failure(messageId) != nil else { return false }
+    let posted = try? await withDirectDmTimeout(
+        ms: budgetMs
+    ) { () async throws -> Bool in
+        for (index, chunk) in chunks.enumerated() {
+            try await post(index, chunk)
+        }
+        return true
+    }
+    guard let posted, posted == true else { return false }
+    pending.clear(messageId)
+    return true
 }
 
 /// Serializes asks on one seat session: concurrent App
