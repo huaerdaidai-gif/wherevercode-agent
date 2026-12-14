@@ -403,51 +403,117 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(fast, true)
     }
 
-    /// R2 rework: health-failure and ask-failure first notices
-    /// share postDirectDmFailureNotice; a hung post is cut at
-    /// the budget, pending is retained, retry re-posts only.
-    func testFirstFailureNoticePostHangKeepsPendingAndNeverReasks() async {
-        final class Box { var keys: [String] = [] }
-        struct Jitter: Error {}
-        for path in ["health", "ask"] {
-            let pending = DirectDmPending()
-            let box = Box()
-            let asks = path == "ask" ? 1 : 0
-            pending.putFailure("m1", "发送失败：\(path)")
-            let started = Date()
-            let hung = await postDirectDmFailureNotice(
-                pending: pending, messageId: "m1",
-                chunks: ["a", "b"], budgetMs: 50
-            ) { index, _ in
-                box.keys.append("fail-\(index)")
-                if index == 1 {
-                    try await Task.sleep(nanoseconds: 5_000_000_000)
-                }
-            }
-            XCTAssertFalse(hung)
-            XCTAssertLessThan(Date().timeIntervalSince(started), 2)
-            XCTAssertEqual(pending.failure("m1"), "发送失败：\(path)")
-            // Exception mid-chunks likewise retains pending.
-            let failed = await postDirectDmFailureNotice(
-                pending: pending, messageId: "m1",
-                chunks: ["a", "b"], budgetMs: 5_000
-            ) { index, _ in
-                box.keys.append("fail-\(index)")
-                if index == 1 { throw Jitter() }
-            }
-            XCTAssertFalse(failed)
-            XCTAssertEqual(pending.failure("m1"), "发送失败：\(path)")
-            // Next cycle: same effectKeys, no re-ask.
-            let posted = await postDirectDmFailureNotice(
-                pending: pending, messageId: "m1",
-                chunks: ["a", "b"], budgetMs: 5_000
-            ) { index, _ in box.keys.append("fail-\(index)") }
-            XCTAssertTrue(posted)
-            XCTAssertNil(pending.failure("m1"))
-            XCTAssertEqual(asks, path == "ask" ? 1 : 0)
-            XCTAssertEqual(box.keys, ["fail-0", "fail-1", "fail-0",
-                "fail-1", "fail-0", "fail-1"])
+    /// R2 rework round 3: drive the SAME coordinator
+    /// handleDirectDM injects into, with observable health/ask
+    /// spies. For health failure and ask failure, and for a
+    /// first notice post that hangs (cut at budget) or throws
+    /// mid-chunks, re-entering the same message must consult
+    /// neither health nor ask again: it only re-posts the
+    /// stored notice chunks under the same effectKeys, and
+    /// pending clears only after every chunk lands.
+    @MainActor
+    func testDirectDmCoordinatorHealthAndAskFailureNeverReasksOnReentry() async {
+        final class Spy {
+            var healthCalls = 0
+            var asks = 0
+            var failFirstPost = true
+            var keys: [String] = []
         }
+        struct Jitter: Error {}
+        // Real chunker: a 4000-char detail makes 2 chunks.
+        let longDetail = String(repeating: "x", count: 4000)
+        for path in ["health", "ask"] {
+            for mode in ["hang", "throw"] {
+                let pending = DirectDmPending()
+                let spy = Spy()
+                func round(
+                    budgetMs: UInt64
+                ) async -> DirectDmRoundOutcome {
+                    await runDirectDmRound(
+                        pending: pending, messageId: "m1",
+                        chunk: { WebSeatEngine.chunkText($0) },
+                        postBudgetMs: budgetMs,
+                        healthNotice: {
+                            spy.healthCalls += 1
+                            return path == "health"
+                                ? "发送失败：\(longDetail)" : nil
+                        },
+                        ask: {
+                            spy.asks += 1
+                            return .failure("[EXTRACT] \(longDetail)")
+                        },
+                        postFailure: { index, _ in
+                            spy.keys.append("fail-\(index)")
+                            if spy.failFirstPost && index == 1 {
+                                if mode == "hang" {
+                                    try await Task.sleep(
+                                        nanoseconds: 5_000_000_000)
+                                } else {
+                                    throw Jitter()
+                                }
+                            }
+                        },
+                        postReply: { index, _ in
+                            spy.keys.append("reply-\(index)")
+                        })
+                }
+                let started = Date()
+                let first = await round(
+                    budgetMs: mode == "hang" ? 50 : 5_000)
+                XCTAssertEqual(first, .retryLater)
+                XCTAssertLessThan(
+                    Date().timeIntervalSince(started), 2)
+                // Exactly the expected first-round calls.
+                XCTAssertEqual(spy.healthCalls, 1)
+                XCTAssertEqual(spy.asks, path == "ask" ? 1 : 0)
+                XCTAssertEqual(spy.keys, ["fail-0", "fail-1"])
+                XCTAssertTrue(
+                    pending.failure("m1")?.hasPrefix("发送失败：")
+                        ?? false)
+                // Re-enter the same message (next poll cycle):
+                // pending-first, so neither spy moves; only the
+                // same chunks/effectKeys are re-posted.
+                spy.failFirstPost = false
+                let second = await round(budgetMs: 5_000)
+                XCTAssertEqual(second, .failureNoticePosted)
+                XCTAssertEqual(spy.healthCalls, 1)
+                XCTAssertEqual(spy.asks, path == "ask" ? 1 : 0)
+                XCTAssertEqual(
+                    spy.keys,
+                    ["fail-0", "fail-1", "fail-0", "fail-1"])
+                XCTAssertNil(pending.failure("m1"))
+            }
+        }
+        // Answer path through the same coordinator: ask once,
+        // reply stored then posted, pending cleared; a stored
+        // reply skips ask entirely.
+        let pending = DirectDmPending()
+        let spy = Spy()
+        func answerRound() async -> DirectDmRoundOutcome {
+            await runDirectDmRound(
+                pending: pending, messageId: "m2",
+                chunk: { WebSeatEngine.chunkText($0) },
+                healthNotice: { nil },
+                ask: {
+                    spy.asks += 1
+                    return .answer("hi")
+                },
+                postFailure: { index, _ in
+                    spy.keys.append("fail-\(index)")
+                },
+                postReply: { index, _ in
+                    spy.keys.append("reply-\(index)")
+                })
+        }
+        let answered = await answerRound()
+        XCTAssertEqual(answered, .replyPosted)
+        XCTAssertEqual(spy.asks, 1)
+        XCTAssertEqual(spy.keys, ["reply-0"])
+        XCTAssertNil(pending.reply("m2"))
+        pending.putReply("m2", "hi again")
+        let stored = await answerRound()
+        XCTAssertEqual(stored, .replyPosted)
+        XCTAssertEqual(spy.asks, 1) // stored reply: no re-ask
     }
 
     func testHostPolicyTreatsGptRedirectHostsAsSameSite() {
