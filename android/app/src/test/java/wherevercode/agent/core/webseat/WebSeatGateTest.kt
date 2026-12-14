@@ -279,6 +279,50 @@ class WebSeatGateTest {
         }
 
     @Test
+    fun firstFailureNoticePostHangKeepsPendingAndNeverReasks() =
+        kotlinx.coroutines.runBlocking {
+            // R2 rework: health-failure and ask-failure first
+            // notices share postDirectDmFailureNotice; a hung
+            // post is cut at the budget, pending is retained,
+            // and the retry re-posts only (ask count frozen).
+            for (path in listOf("health", "ask")) {
+                val pending = DirectDmPending()
+                val asks = if (path == "ask") 1 else 0
+                val keys = mutableListOf<String>()
+                pending.putFailure("m1", "发送失败：$path")
+                val started = System.currentTimeMillis()
+                val hung = postDirectDmFailureNotice(
+                    pending, "m1", listOf("a", "b"), budgetMs = 50,
+                ) { index, _ ->
+                    keys.add("fail-$index")
+                    if (index == 1) kotlinx.coroutines.delay(5_000)
+                }
+                assertFalse(hung)
+                assertTrue(System.currentTimeMillis() - started < 2_000)
+                assertEquals("发送失败：$path", pending.failure("m1"))
+                // Exception mid-chunks likewise retains pending.
+                val failed = postDirectDmFailureNotice(
+                    pending, "m1", listOf("a", "b"), budgetMs = 5_000,
+                ) { index, _ ->
+                    keys.add("fail-$index")
+                    if (index == 1) throw RuntimeException("jitter")
+                }
+                assertFalse(failed)
+                assertEquals("发送失败：$path", pending.failure("m1"))
+                // Next cycle: same effectKeys, no re-ask.
+                val posted = postDirectDmFailureNotice(
+                    pending, "m1", listOf("a", "b"), budgetMs = 5_000,
+                ) { index, _ -> keys.add("fail-$index") }
+                assertTrue(posted)
+                assertEquals(null, pending.failure("m1"))
+                assertEquals(if (path == "ask") 1 else 0, asks)
+                assertEquals(
+                    listOf("fail-0", "fail-1", "fail-0", "fail-1",
+                        "fail-0", "fail-1"), keys)
+            }
+        }
+
+    @Test
     fun ownerMentionTriggers() {
         assertTrue(gate("app", "@Claude（网页版）在吗"))
     }
