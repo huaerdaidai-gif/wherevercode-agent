@@ -37,6 +37,10 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import (
 
 import hand_server as hs
 
+# Protocol-drift guard for the two hand_server.py copies; imported here so
+# it runs in the explicitly-listed Hand Server CI suite.
+from test_hand_server_copies import HandServerCopiesTest  # noqa: F401
+
 
 def load_bundled_hand_server():
     """Load the exact Hand implementation packaged and installed by Android."""
