@@ -279,47 +279,118 @@ class WebSeatGateTest {
         }
 
     @Test
-    fun firstFailureNoticePostHangKeepsPendingAndNeverReasks() =
+    fun directDmCoordinatorHealthAndAskFailureNeverReaskOnReentry() =
         kotlinx.coroutines.runBlocking {
-            // R2 rework: health-failure and ask-failure first
-            // notices share postDirectDmFailureNotice; a hung
-            // post is cut at the budget, pending is retained,
-            // and the retry re-posts only (ask count frozen).
+            // R2 rework round 3: drive the SAME coordinator
+            // handleDirectDM injects into, with observable
+            // health/ask spies. For health failure and ask
+            // failure, and for a first notice post that hangs
+            // (cut at budget) or throws mid-chunks, re-entering
+            // the same message must consult neither health nor
+            // ask again: it only re-posts the stored notice
+            // chunks under the same effectKeys, and pending
+            // clears only after every chunk lands.
+            val longDetail = "x".repeat(4000) // real chunker: 2 chunks
             for (path in listOf("health", "ask")) {
-                val pending = DirectDmPending()
-                val asks = if (path == "ask") 1 else 0
-                val keys = mutableListOf<String>()
-                pending.putFailure("m1", "发送失败：$path")
-                val started = System.currentTimeMillis()
-                val hung = postDirectDmFailureNotice(
-                    pending, "m1", listOf("a", "b"), budgetMs = 50,
-                ) { index, _ ->
-                    keys.add("fail-$index")
-                    if (index == 1) kotlinx.coroutines.delay(5_000)
+                for (mode in listOf("hang", "throw")) {
+                    val pending = DirectDmPending()
+                    var healthCalls = 0
+                    var asks = 0
+                    var failFirstPost = true
+                    val keys = mutableListOf<String>()
+                    suspend fun round(
+                        budgetMs: Long,
+                    ): DirectDmRoundOutcome = runDirectDmRound(
+                        pending = pending, messageId = "m1",
+                        chunk = { chunkWebSeatText(it) },
+                        postBudgetMs = budgetMs,
+                        healthNotice = {
+                            healthCalls += 1
+                            if (path == "health") {
+                                "发送失败：$longDetail"
+                            } else {
+                                null
+                            }
+                        },
+                        ask = {
+                            asks += 1
+                            DirectDmAskOutcome.Failure(
+                                "[EXTRACT] $longDetail")
+                        },
+                        postFailure = { index, _ ->
+                            keys.add("fail-$index")
+                            if (failFirstPost && index == 1) {
+                                if (mode == "hang") {
+                                    kotlinx.coroutines.delay(5_000)
+                                } else {
+                                    throw RuntimeException("jitter")
+                                }
+                            }
+                        },
+                        postReply = { index, _ ->
+                            keys.add("reply-$index")
+                        },
+                    )
+                    val started = System.currentTimeMillis()
+                    val first = round(
+                        if (mode == "hang") 50 else 5_000)
+                    assertEquals(
+                        DirectDmRoundOutcome.RETRY_LATER, first)
+                    assertTrue(
+                        System.currentTimeMillis() - started < 2_000)
+                    // Exactly the expected first-round calls.
+                    assertEquals(1, healthCalls)
+                    assertEquals(if (path == "ask") 1 else 0, asks)
+                    assertEquals(listOf("fail-0", "fail-1"), keys)
+                    assertTrue(
+                        pending.failure("m1")!!.startsWith("发送失败："))
+                    // Re-enter the same message (next poll cycle):
+                    // pending-first, so neither spy moves; only
+                    // the same chunks/effectKeys are re-posted.
+                    failFirstPost = false
+                    val second = round(5_000)
+                    assertEquals(
+                        DirectDmRoundOutcome.FAILURE_NOTICE_POSTED,
+                        second)
+                    assertEquals(1, healthCalls)
+                    assertEquals(if (path == "ask") 1 else 0, asks)
+                    assertEquals(
+                        listOf("fail-0", "fail-1", "fail-0", "fail-1"),
+                        keys)
+                    assertEquals(null, pending.failure("m1"))
                 }
-                assertFalse(hung)
-                assertTrue(System.currentTimeMillis() - started < 2_000)
-                assertEquals("发送失败：$path", pending.failure("m1"))
-                // Exception mid-chunks likewise retains pending.
-                val failed = postDirectDmFailureNotice(
-                    pending, "m1", listOf("a", "b"), budgetMs = 5_000,
-                ) { index, _ ->
-                    keys.add("fail-$index")
-                    if (index == 1) throw RuntimeException("jitter")
-                }
-                assertFalse(failed)
-                assertEquals("发送失败：$path", pending.failure("m1"))
-                // Next cycle: same effectKeys, no re-ask.
-                val posted = postDirectDmFailureNotice(
-                    pending, "m1", listOf("a", "b"), budgetMs = 5_000,
-                ) { index, _ -> keys.add("fail-$index") }
-                assertTrue(posted)
-                assertEquals(null, pending.failure("m1"))
-                assertEquals(if (path == "ask") 1 else 0, asks)
-                assertEquals(
-                    listOf("fail-0", "fail-1", "fail-0", "fail-1",
-                        "fail-0", "fail-1"), keys)
             }
+            // Answer path through the same coordinator: ask once,
+            // reply stored then posted, pending cleared; a stored
+            // reply skips ask entirely.
+            val pending = DirectDmPending()
+            var asks = 0
+            val replyKeys = mutableListOf<String>()
+            suspend fun answerRound(): DirectDmRoundOutcome =
+                runDirectDmRound(
+                    pending = pending, messageId = "m2",
+                    chunk = { chunkWebSeatText(it) },
+                    healthNotice = { null },
+                    ask = {
+                        asks += 1
+                        DirectDmAskOutcome.Answer("hi")
+                    },
+                    postFailure = { index, _ ->
+                        replyKeys.add("fail-$index")
+                    },
+                    postReply = { index, _ ->
+                        replyKeys.add("reply-$index")
+                    },
+                )
+            assertEquals(
+                DirectDmRoundOutcome.REPLY_POSTED, answerRound())
+            assertEquals(1, asks)
+            assertEquals(listOf("reply-0"), replyKeys)
+            assertEquals(null, pending.reply("m2"))
+            pending.putReply("m2", "hi again")
+            assertEquals(
+                DirectDmRoundOutcome.REPLY_POSTED, answerRound())
+            assertEquals(1, asks) // stored reply: no re-ask
         }
 
     @Test
