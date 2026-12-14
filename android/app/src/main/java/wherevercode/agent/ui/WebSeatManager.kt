@@ -403,6 +403,13 @@ class WebSeatManager(
                     }
                 })
             }
+        } else {
+            card.addView(UiKit.text(activity, "当值：未拉到在岗设备", 12f, R.color.text_secondary))
+            card.addView(actionButton("设本机当值") {
+                engine.setDuty(seat, seat.seatId) { error ->
+                    activity.runOnUiThread { render(); toast(error ?: "已设为当值") }
+                }
+            })
         }
         return card
     }
