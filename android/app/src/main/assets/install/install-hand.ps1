@@ -14,7 +14,7 @@
 #   -Version：必填，release 名，只许字母/数字/./_/-，1~80 字符。
 #   -BundleDir：hand_server.py 所在目录，默认本脚本所在目录。
 #   成功时最后一行打印（供 App 解析）：
-#     V5_HAND_INSTALLED device_id=... fingerprint=... port=... version=... state_dir=... python=...
+#     WHEREVERCODE_HAND_INSTALLED device_id=... fingerprint=... port=... version=... state_dir=... python=...
 #   失败时退出非 0，并在 stderr 说明原因，已装版本不受影响。
 #   注意：Windows 上没有 launchd/systemd；自启走“计划任务（登录时）”，
 #   建任务失败时只启动本次、不静默失败（会明说）。
@@ -179,5 +179,5 @@ if (-not $Fingerprint -or $Fingerprint.Length -ne 64) {
     Write-Error "读不到 Hand 指纹；请看 $HostDir\wherevercode-hand.log。"; exit 1
 }
 $PairCode = (& $Python $CurrentPy --state-dir $HostDir pair-code --raw 2>$null) -join "" -replace '\s',''
-Write-Host "V5_HAND_INSTALLED device_id=$DeviceId fingerprint=$Fingerprint pair_code=$PairCode port=$Port version=$Version state_dir=$HostDir python=$Python service=$Service"
+Write-Host "WHEREVERCODE_HAND_INSTALLED device_id=$DeviceId fingerprint=$Fingerprint pair_code=$PairCode port=$Port version=$Version state_dir=$HostDir python=$Python service=$Service"
 Write-Host "WhereverCode Hand 已安装并启动（$Service）。App 里核对指纹一致、填入配对码 $PairCode（5 分钟有效，一次性）后确认配对。"

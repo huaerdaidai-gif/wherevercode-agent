@@ -20,7 +20,11 @@ while [ $# -gt 0 ]; do
 done
 case "$(uname -s)" in Darwin) DEFAULT_DIR="$HOME/Library/Application Support/WhereverCode/HandInstall";; *) DEFAULT_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/wherevercode/wherevercode-hand";; esac
 HOST_DIR=${STATE_DIR_OVERRIDE:-$DEFAULT_DIR}
-PLIST="$HOME/Library/LaunchAgents/com.wherevercode.v5-hand.plist"
+PLIST="$HOME/Library/LaunchAgents/com.wherevercode.hand.plist"
+# Migration: legacy installs used com.wherevercode.v5-hand / wherevercode-v5-hand.service;
+# both are still discovered, stopped and removed below.
+LEGACY_PLIST="$HOME/Library/LaunchAgents/com.wherevercode.v5-hand.plist"
+[ -f "$PLIST" ] || PLIST="$LEGACY_PLIST"
 if [ -z "$STATE_DIR_OVERRIDE" ] && [ -f "$PLIST" ] && command -v plutil >/dev/null 2>&1; then
   ACTUAL=$(plutil -extract ProgramArguments.1 raw -o - "$PLIST" 2>/dev/null || true)
   case "$ACTUAL" in */hand_server.py) RELEASE_DIR=$(dirname "$ACTUAL"); case "$RELEASE_DIR" in */releases/*) HOST_DIR=$(dirname "$(dirname "$RELEASE_DIR")");; */current) HOST_DIR=$(dirname "$RELEASE_DIR");; *) HOST_DIR="$RELEASE_DIR";; esac;; esac
@@ -51,14 +55,16 @@ Darwin)
     fi
   done;;
 Linux)
-  UNIT_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/wherevercode-v5-hand.service"
-  if [ -f "$UNIT_FILE" ] && command -v systemctl >/dev/null 2>&1; then
-    systemctl --user disable --now wherevercode-v5-hand.service >/dev/null 2>&1 || true
-    if systemctl --user is-active --quiet wherevercode-v5-hand.service; then
-      echo "Hand 服务仍在运行；为保护数据，已停止卸载。" >&2; exit 1
+  for unit in wherevercode-hand.service wherevercode-v5-hand.service; do
+    UNIT_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$unit"
+    if [ -f "$UNIT_FILE" ] && command -v systemctl >/dev/null 2>&1; then
+      systemctl --user disable --now "$unit" >/dev/null 2>&1 || true
+      if systemctl --user is-active --quiet "$unit"; then
+        echo "Hand 服务仍在运行；为保护数据，已停止卸载。" >&2; exit 1
+      fi
+      rm -f "$UNIT_FILE"
     fi
-    rm -f "$UNIT_FILE"
-  fi;;
+  done;;
 esac
 if [ -f "$HOST_DIR/watchdog.pid" ]; then
   WD_PID=$(cat "$HOST_DIR/watchdog.pid" 2>/dev/null || true)
@@ -71,7 +77,7 @@ fi
 
 # 备份授权映射（agents.json / auth.json / paired_clients.json），0600。
 # 注意：server_key.json（设备身份）故意不备份——重装即新身份，须重新配对。
-BACKUP="$HOME/WhereverCode-v5hand-backup-$(date +%Y%m%d%H%M%S)-$$.json"
+BACKUP="$HOME/WhereverCode-hand-backup-$(date +%Y%m%d%H%M%S)-$$.json"
 python3 - "$HOST_DIR" "$BACKUP" <<'PY'
 import json, os, sys
 state_dir, target = sys.argv[1:]

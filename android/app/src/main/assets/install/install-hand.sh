@@ -19,7 +19,7 @@
 #       [--bundle-dir DIR] [--base-url URL] [--checksum SHA256]
 #
 # 成功时最后一行打印（供 App 解析）：
-#   V5_HAND_INSTALLED device_id=... fingerprint=... pair_code=... port=... version=... state_dir=... python=... service=...
+#   WHEREVERCODE_HAND_INSTALLED device_id=... fingerprint=... pair_code=... port=... version=... state_dir=... python=... service=...
 # 失败时退出非 0，并在 stderr 说明原因，已装版本不受影响。
 set -eu
 umask 077
@@ -285,6 +285,7 @@ fi
 
 case "$(uname -s)" in
 Darwin)
+  # Migration: stop legacy com.wherevercode.v5-hand / wherevercode-v5-hand.service installs too.
   for old_label in com.wherevercode.hand com.wherevercode.v5-hand; do
     launchctl bootout "gui/$(id -u)/$old_label" >/dev/null 2>&1 || true
   done
@@ -315,11 +316,11 @@ fi
 case "$(uname -s)" in
 Darwin)
   mkdir -p "$HOME/Library/LaunchAgents"
-  LABEL=com.wherevercode.v5-hand
+  LABEL=com.wherevercode.hand
   PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
   CLI_PATH="$(dirname "$HAND_PYTHON"):/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
   cat > "$PLIST.new" <<EOF2
-<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>$LABEL</string><key>ProgramArguments</key><array><string>$HAND_PYTHON</string><string>$HOST_DIR/current/hand_server.py</string><string>--state-dir</string><string>$HOST_DIR</string><string>--device-id</string><string>$DEVICE_ID</string><string>--display-name</string><string>$DISPLAY_NAME</string><string>--host</string><string>0.0.0.0</string><string>--port</string><string>$PORT</string><string>serve</string></array><key>EnvironmentVariables</key><dict><key>PATH</key><string>$CLI_PATH</string><key>WHEREVERCODE_V5_HAND_STATE_DIR</key><string>$HOST_DIR</string></dict><key>StandardOutPath</key><string>$HOST_DIR/wherevercode-hand.log</string><key>StandardErrorPath</key><string>$HOST_DIR/wherevercode-hand.log</string><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>5</integer></dict></plist>
+<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>$LABEL</string><key>ProgramArguments</key><array><string>$HAND_PYTHON</string><string>$HOST_DIR/current/hand_server.py</string><string>--state-dir</string><string>$HOST_DIR</string><string>--device-id</string><string>$DEVICE_ID</string><string>--display-name</string><string>$DISPLAY_NAME</string><string>--host</string><string>0.0.0.0</string><string>--port</string><string>$PORT</string><string>serve</string></array><key>EnvironmentVariables</key><dict><key>PATH</key><string>$CLI_PATH</string><key>WHEREVERCODE_HAND_STATE_DIR</key><string>$HOST_DIR</string></dict><key>StandardOutPath</key><string>$HOST_DIR/wherevercode-hand.log</string><key>StandardErrorPath</key><string>$HOST_DIR/wherevercode-hand.log</string><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>5</integer></dict></plist>
 EOF2
   chmod 600 "$PLIST.new"
   mv -f "$PLIST.new" "$PLIST"
@@ -508,13 +509,13 @@ EOF2
     SERVICE="termux-watchdog"
   elif command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
     UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"; mkdir -p "$UNIT_DIR"
-    cat > "$UNIT_DIR/wherevercode-v5-hand.service" <<EOF2
+    cat > "$UNIT_DIR/wherevercode-hand.service" <<EOF2
 [Unit]
 Description=WhereverCode Hand
 After=network-online.target
 [Service]
 ExecStart=$HAND_PYTHON $HOST_DIR/current/hand_server.py --state-dir "$HOST_DIR" --device-id "$DEVICE_ID" --display-name "$DISPLAY_NAME" --host 0.0.0.0 --port $PORT serve
-Environment=WHEREVERCODE_V5_HAND_STATE_DIR=$HOST_DIR
+Environment=WHEREVERCODE_HAND_STATE_DIR=$HOST_DIR
 Environment=PATH=$HOME/.local/bin:/usr/local/bin:$PATH
 Restart=always
 RestartSec=5
@@ -523,7 +524,7 @@ UMask=0077
 [Install]
 WantedBy=default.target
 EOF2
-    systemctl --user daemon-reload; systemctl --user enable --now wherevercode-v5-hand.service
+    systemctl --user daemon-reload; systemctl --user enable --now wherevercode-hand.service
     if command -v loginctl >/dev/null 2>&1; then loginctl enable-linger "$(id -un)" || echo "无法启用 linger；退出 SSH 后服务可能停止。" >&2; else echo "缺少 loginctl；退出 SSH 后服务可能停止。" >&2; fi
     SERVICE="systemd"
   else
@@ -550,7 +551,7 @@ done
 FINGERPRINT=$("$HAND_PYTHON" "$HOST_DIR/current/hand_server.py" --state-dir "$HOST_DIR" fingerprint 2>/dev/null | tr -d ' \n\r' | tail -c 64)
 [ -n "$FINGERPRINT" ] || { echo "读不到 Hand 指纹；请看 $HOST_DIR/wherevercode-hand.log。" >&2; exit 1; }
 PAIR_CODE=$("$HAND_PYTHON" "$HOST_DIR/current/hand_server.py" --state-dir "$HOST_DIR" pair-code --raw 2>/dev/null | tr -d ' \n\r' || true)
-echo "V5_HAND_INSTALLED device_id=${DEVICE_ID} fingerprint=${FINGERPRINT} pair_code=${PAIR_CODE} port=${PORT} version=${VERSION} state_dir=${HOST_DIR} python=${HAND_PYTHON} service=${SERVICE}"
+echo "WHEREVERCODE_HAND_INSTALLED device_id=${DEVICE_ID} fingerprint=${FINGERPRINT} pair_code=${PAIR_CODE} port=${PORT} version=${VERSION} state_dir=${HOST_DIR} python=${HAND_PYTHON} service=${SERVICE}"
 echo "WhereverCode Hand 已安装并启动（${SERVICE}）。App 里核对指纹一致、填入配对码 ${PAIR_CODE}（5 分钟有效，一次性）后确认配对。"
 
 TS_IP=$(tailscale ip -4 2>/dev/null || ifconfig tun0 2>/dev/null | grep 'inet ' | awk '{print $2}' || true)
