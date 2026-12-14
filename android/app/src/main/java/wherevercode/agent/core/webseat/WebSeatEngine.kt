@@ -969,6 +969,7 @@ class WebSeatEngine(
         }
         scope.launch {
             val ok = sessionFor(seat).probeLogin()
+            if (ok) loggedInSeats.add(seat.seatId) else loggedInSeats.remove(seat.seatId)
             if (ok && !seat.verifiedLogin) {
                 seat.verifiedLogin = true
                 store.saveSeat(seat)
