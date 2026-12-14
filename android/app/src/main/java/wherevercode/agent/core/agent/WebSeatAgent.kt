@@ -57,7 +57,7 @@ object WebSeatAgent {
         capabilities = listOf("chat"),
         dispatchable = false,
         enabled = seat.enabled,
-        platformAgentId = seat.platformAgentId,
+        platformAgentId = seat.effectivePlatformAgentId,
         platformHost = platformHost,
         canDispatch = false,
     )

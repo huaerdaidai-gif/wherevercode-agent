@@ -111,6 +111,10 @@ data class WebSeatRecord(
     /** Candidate-flow drivers (generic + GPT/Gemini dedicated) still
      * need live verification; only Claude is verified by construction. */
     val isGenericDriver: Boolean get() = effectiveDriverId == "generic-web"
+    val effectivePlatformAgentId: String get() = when (providerId.lowercase()) {
+        "gpt" -> "gpt-web"; "gemini" -> "gemini-web"; "claude" -> "claude-web"
+        else -> platformAgentId
+    }
 
     /** 内置驱动按构造已验证；通用驱动须三项实测全过才算就绪。 */
     val verificationReady: Boolean

@@ -219,7 +219,7 @@ private struct WebSeatManagerContent: View {
                                 .font(.caption2)
                                 .foregroundStyle(.red)
                         }
-                        Text("身份 \(seat.platformAgentId)\(seat.accountLabel.isEmpty ? "" : " · \(seat.accountLabel)") · 职责 \(seat.dutyRole == "dev" ? "开发" : seat.dutyRole == "chat" ? "聊天" : "审查")")
+                        Text("身份 \(seat.effectivePlatformAgentId)\(seat.accountLabel.isEmpty ? "" : " · \(seat.accountLabel)") · 职责 \(seat.dutyRole == "dev" ? "开发" : seat.dutyRole == "chat" ? "聊天" : "审查")")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                         if let list = engine.instances[seat.seatId], !list.isEmpty {

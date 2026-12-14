@@ -194,7 +194,7 @@ public final class WebSeatEngine: ObservableObject {
         for seat in seats {
             var record = AgentRecord.webSeat(
                 seatId: seat.seatId, displayName: seat.displayName,
-                platformAgentId: seat.platformAgentId, enabled: seat.enabled)
+                platformAgentId: seat.effectivePlatformAgentId, enabled: seat.enabled)
             if let old = try? agentRegistry.getAgent(agentId: record.agentId) {
                 record.createdAtEpochSeconds = old.createdAtEpochSeconds
             }
@@ -223,7 +223,7 @@ public final class WebSeatEngine: ObservableObject {
         let transport = ChannelTransport(client: appClient)
         do {
             try await transport.seatSetActiveInstance(
-                agentId: seat.platformAgentId, instanceId: instanceId)
+                agentId: seat.effectivePlatformAgentId, instanceId: instanceId)
             persistDutyError(seat, nil)
             await refreshInstances(seat)
             return nil
@@ -411,7 +411,7 @@ public final class WebSeatEngine: ObservableObject {
             try await appClient.callTool(name: name, arguments: args)
         })
         switch await issuer.issueToken(
-            agentId: seat.platformAgentId, name: "App 网页席位",
+            agentId: seat.effectivePlatformAgentId, name: "App 网页席位",
             displayName: seat.displayName, channelIds: seat.channelIds) {
         case .issued(let issued):
             do {
@@ -584,7 +584,7 @@ public final class WebSeatEngine: ObservableObject {
         guard let channels = try? await transport.listChannels() else { return }
         runtime.dmChannels = Set(channels.filter {
             $0.kind == "dm"
-                && $0.participantIds.contains(seat.platformAgentId)
+                && $0.participantIds.contains(seat.effectivePlatformAgentId)
                 && $0.participantIds.contains {
                     OwnerIdentity.isOwner(senderId: $0, ownerAgentId: ownerAgentId)
                 }
@@ -669,7 +669,7 @@ public final class WebSeatEngine: ObservableObject {
                 let ownerTransport = ChannelTransport(client: appClient)
                 do {
                     try await ownerTransport.seatSetActiveInstance(
-                        agentId: seat.platformAgentId, instanceId: seat.seatId)
+                        agentId: seat.effectivePlatformAgentId, instanceId: seat.seatId)
                     persistDutyError(seat, nil)
                 } catch {
                     persistDutyError(seat, "\(error)")
@@ -737,7 +737,7 @@ public final class WebSeatEngine: ObservableObject {
         let hit = WebSeatGate.shouldRespond(
             senderId: message.agentId,
             ownerAgentId: ownerAgentId,
-            seatAgentId: seat.platformAgentId,
+            seatAgentId: seat.effectivePlatformAgentId,
             text: message.text,
             threadRoot: root,
             isDM: isDM,

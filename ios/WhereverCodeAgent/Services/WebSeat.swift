@@ -509,6 +509,15 @@ public struct WebSeatRecord: Codable, Equatable, Identifiable, Sendable {
         WebSeatDriverKind.forProvider(providerId, fallbackDriverId: driverId)
     }
     public var isGenericDriver: Bool { effectiveDriverId == WebSeatDriverKind.generic }
+    /// Unified identity: dedicated providers always use preset seat id.
+    public var effectivePlatformAgentId: String {
+        switch providerId.lowercased() {
+        case "gpt": return "gpt-web"
+        case "gemini": return "gemini-web"
+        case "claude": return "claude-web"
+        default: return platformAgentId
+        }
+    }
 
     /// All three live-verification gates passed — only then may a
     /// generic-driver seat answer channel messages on its own.
@@ -1784,7 +1793,7 @@ public final class WebSeatSession {
                     name: seat.displayName,
                     homeURL: URL(string: "about:blank")!,
                     loginURL: URL(string: "about:blank")!),
-                platformAgentId: seat.platformAgentId)
+                platformAgentId: seat.effectivePlatformAgentId)
         self.scripts = scripts ?? WebSeatScriptLibrary.builtinSet(driverId: seat.effectiveDriverId)
         let config = WKWebViewConfiguration()
         config.websiteDataStore = WKWebsiteDataStore(
