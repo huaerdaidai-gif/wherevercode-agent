@@ -115,7 +115,7 @@ class WebSeatSession(
         // 首次加载生命周期入口（GPT 三轮 P1）：席位创建即加载
         // 主页一次，与登录探测分离；幂等靠 webViewRef 单例，
         // 重复初始化不重复导航。
-        created.loadUrl(resolved.homeUrl)
+        if (needsInitialLoad(created.url)) created.loadUrl(resolved.homeUrl)
         return created
     }
 
