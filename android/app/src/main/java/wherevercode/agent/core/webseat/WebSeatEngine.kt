@@ -832,9 +832,10 @@ class WebSeatEngine(
         val attempts = mutableMapOf<String, Int>()
         val softRounds = mutableMapOf<String, Int>()
         var dmChannels: Set<String> = emptySet()
-        // Direct-DM replies generated but not yet posted (tunnel
-        // jitter): retry posts these instead of re-asking.
-        val pendingDirectReplies = mutableMapOf<String, String>()
+        // Direct-DM outcomes generated but not yet fully posted
+        // (reply or failure notice): retry only the post with
+        // the same effectKeys, never re-ask the page.
+        val pendingDirect = DirectDmPending()
         var channelMemberIds: Map<String, Set<String>> = emptyMap()
     }
 
@@ -1533,12 +1534,37 @@ class WebSeatEngine(
         // and record the gates reached. Never silently consume.
         val session = sessionFor(seat)
         val startedMs = System.currentTimeMillis()
-        var health = session.healthGate()
+        // Pending outcome first: a previous round already asked
+        // (maybe submitted) or already decided the failure
+        // notice; posting may have failed midway. Re-post the
+        // stored chunks (effectKey dedupe) and never re-ask.
+        runtime.pendingDirect.failure(message.id)?.let { notice ->
+            return try {
+                withTimeoutOrNull(DirectDmPolicy.POST_BUDGET_MS) {
+                    chunkWebSeatText(notice).forEachIndexed { index, chunk ->
+                        transport.postMessageEx(
+                            channelId = channelId, text = chunk,
+                            replyTo = message.id,
+                            effectKey = "webseat-direct-${seat.seatId}-${message.id}-fail-$index",
+                            threadKey = message.threadKey,
+                        )
+                    }
+                } ?: return false
+                runtime.pendingDirect.clear(message.id)
+                true
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { false }
+        }
+        var health = withTimeoutOrNull(DirectDmPolicy.HEALTH_BUDGET_MS) {
+            session.healthGate()
+        } ?: WebSeatSession.Health.SOFT
         var rechecks = 0
         while (health == WebSeatSession.Health.SOFT &&
             rechecks < DirectDmPolicy.SOFT_RECHECKS) {
             delay(DirectDmPolicy.SOFT_RECHECK_MS)
-            health = session.healthGate()
+            health = withTimeoutOrNull(DirectDmPolicy.HEALTH_BUDGET_MS) {
+                session.healthGate()
+            } ?: WebSeatSession.Health.SOFT
             rechecks += 1
         }
         if (health == WebSeatSession.Health.OK) loggedInSeats.add(seat.seatId)
@@ -1550,14 +1576,16 @@ class WebSeatEngine(
                 WebSeatStatus.RESTING
             }
             notifyChanged()
+            val notice = if (health == WebSeatSession.Health.HARD_LOGIN) {
+                "发送失败：网页席位未登录，请在席位页登录后重试。"
+            } else {
+                "发送失败：网页席位暂时不可用，请稍后重试。"
+            }
+            runtime.pendingDirect.putFailure(message.id, notice)
             return try {
                 transport.postMessageEx(
                     channelId = channelId,
-                    text = if (health == WebSeatSession.Health.HARD_LOGIN) {
-                        "发送失败：网页席位未登录，请在席位页登录后重试。"
-                    } else {
-                        "发送失败：网页席位暂时不可用，请稍后重试。"
-                    },
+                    text = notice,
                     replyTo = message.id,
                     effectKey = "webseat-direct-${seat.seatId}-${message.id}-fail",
                     threadKey = message.threadKey,
