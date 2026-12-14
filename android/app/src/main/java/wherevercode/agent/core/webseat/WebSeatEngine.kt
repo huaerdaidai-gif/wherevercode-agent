@@ -204,12 +204,17 @@ class WebSeatSession(
 
     /** 当前浏览器登录态是否已登录本站（判据与 iOS 同口径）。 */
     suspend fun probeLogin(): Boolean {
-        withContext(Dispatchers.Main) { webViewOnMain().loadUrl(resolved.loginUrl) }
-        repeat(10) {
-            delay(2000)
+        // Generic seats probe the HOME page: GPT's login URL lands
+        // on an auth path with no composer, judging a logged-in
+        // seat logged-out (mirror of iOS).
+        val probeUrl = if (resolved.usesGenericDriver) resolved.homeUrl else resolved.loginUrl
+        withContext(Dispatchers.Main) { webViewOnMain().loadUrl(probeUrl) }
+        repeat(20) {
+            delay(500)
             val st = probe() ?: return@repeat
             val ok = if (resolved.usesGenericDriver) {
-                GenericSeatScripts.probeLooksLoggedIn(st.href, st.composer)
+                WebSeatHostPolicy.isSameSite(resolved.homeUrl, st.href) &&
+                    GenericSeatScripts.probeLooksLoggedIn(st.href, st.composer)
             } else {
                 if (st.href.contains("/login")) return false
                 ClaudeSeatScripts.probeLooksLoggedIn(st.href, st.composer)
