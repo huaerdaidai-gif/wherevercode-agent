@@ -1612,6 +1612,7 @@ elif "--model" in sys.argv:
             reply = hs.probe_hand_health("127.0.0.1", port, timeout=5.0)
             self.assertEqual(reply["type"], "wherevercode_health_ok")
             self.assertEqual(reply["device_id"], "test-hand-dyn")
+            self.assertEqual(reply["fingerprint"], server.fingerprint())
             self.assertEqual(reply["pid"], os.getpid())
             self.assertGreaterEqual(reply["uptime_seconds"], 0.0)
             clients = server.state.load_json("paired_clients.json", {})
@@ -1619,6 +1620,24 @@ elif "--model" in sys.argv:
         finally:
             tcp.shutdown()
             tcp.server_close()
+
+    def test_running_hand_mismatch_detects_other_instance(self):
+        # K70 实案：Termux 本体与容器各一份 Hand 抢同一端口，容器里
+        # rotate 的配对码属于容器实例，App 连的却是本体实例，填码被拒。
+        # running_hand_mismatch 必须能识别端口上跑的是别的实例。
+        mgr = self._make_manager(empty_path=True)
+        server, tcp, port = self._start_server(mgr)
+        try:
+            self.assertIsNone(
+                hs.running_hand_mismatch(port, server.fingerprint()))
+            mismatch = hs.running_hand_mismatch(port, "0" * 64)
+            self.assertIsNotNone(mismatch)
+            self.assertEqual(mismatch["fingerprint"], server.fingerprint())
+        finally:
+            tcp.shutdown()
+            tcp.server_close()
+        # 端口没人跑时不警告。
+        self.assertIsNone(hs.running_hand_mismatch(port, "0" * 64, timeout=0.5))
 
 
 class HandAcpProtocolTest(unittest.TestCase):

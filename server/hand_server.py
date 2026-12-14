@@ -1936,6 +1936,43 @@ def probe_hand_health(host: str = "127.0.0.1", port: int = DEFAULT_PORT, timeout
         return reply
 
 
+def running_hand_mismatch(port: int, own_fingerprint: str, timeout: float = 2.0) -> dict | None:
+    """端口上正在跑的 Hand 若不是本 state_dir 的实例，返回其 health 信息。
+
+    同一台机器装两份 Hand（例如 Termux 本体一份、proot 容器一份）时，
+    两份 state_dir 不同、密钥不同，却抢同一个端口：先绑上的那份对外
+    应答，后装的那份绑不上。此时在后装环境里 pair-code --rotate 生成
+    的码属于后装实例，App 连的却是先跑实例，填码必然被拒（指纹也对
+    不上）。调用方据此明确警告，而不是让用户对着「握手失败」猜。
+    端口没人跑、或跑的正是本实例时返回 None。旧版 Hand 的 health
+    回包没有 fingerprint 字段：只要端口有人应答且无法证明是本实例，
+    同样按不一致返回（device_id 可能相同，fingerprint 为空）。"""
+    try:
+        reply = probe_hand_health("127.0.0.1", port, timeout=timeout)
+    except Exception:
+        return None
+    if str(reply.get("fingerprint", "")).lower() == own_fingerprint.lower():
+        return None
+    return reply
+
+
+def warn_if_running_hand_mismatch(hand: "HandServer") -> None:
+    mismatch = running_hand_mismatch(hand.port, hand.fingerprint())
+    if mismatch is None:
+        return
+    print(
+        "警告：端口 %d 上正在运行的是另一个 Hand 实例"
+        "（device_id=%s fingerprint=%s），与本机状态目录的指纹 %s 不一致。"
+        "上面这个配对码属于本状态目录，App 连到正在运行的那个实例时填此码"
+        "会被拒绝。请先停掉另一个实例再重装，或到那个实例所在环境里"
+        "运行 pair-code --rotate 生成配对码。"
+        % (hand.port, mismatch.get("device_id", "?"),
+           str(mismatch.get("fingerprint", ""))[:16] or "未知(旧版)",
+           hand.fingerprint()[:16]),
+        file=sys.stderr,
+    )
+
+
 def is_hand_discovery_probe(data) -> bool:
     if not isinstance(data, (bytes, bytearray)):
         return False
@@ -2820,6 +2857,7 @@ class HandServer:
             write_frame(conn, json.dumps({
                 "type": "wherevercode_health_ok", "version": VERSION,
                 "device_id": self.device_id, "pid": os.getpid(),
+                "fingerprint": self.fingerprint(),
                 "uptime_seconds": round(max(0.0, time.time() - getattr(self, "started_at", time.time())), 3),
                 "agents_count": self._hello_agents_count(),
             }, ensure_ascii=False).encode("utf-8"))
@@ -5360,6 +5398,8 @@ def main(argv: list[str] | None = None) -> int:
         print(render_qr_terminal(link))
         return 0
     if args.command == "pair-code":
+        if not args.revoke:
+            warn_if_running_hand_mismatch(hand)
         if args.revoke:
             hand.revoke_pair_code()
             print("当前配对码已撤销作废。")
