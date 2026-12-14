@@ -1040,7 +1040,7 @@ public final class WebSeatEngine: ObservableObject {
                     let detail = (lastError as? WebSeatError)?.message
                         ?? lastError?.localizedDescription
                         ?? "网页席位无回复"
-                    return .failure(detail)
+                    return .failure(detail + "\n[DM trace] seat=\(seat.effectivePlatformAgentId) provider=\(seat.providerId) driver=\(seat.effectiveDriverId) generic=\(seat.isGenericDriver) elapsed=\(Int(Date().timeIntervalSince(started)))s")
                 }
                 return .answer(answer)
             },
