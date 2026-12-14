@@ -1558,40 +1558,61 @@ class WebSeatEngine(
         }
         val root = message.threadKey ?: "dm:$channelId"
         val marks = if (seat.isGenericDriver) GenericAskMarks() else null
-        val reply = runtime.pendingDirectReplies[message.id] ?: try {
-            val (answer, href) = session.ask(
-                question = message.text,
-                target = runtime.threads[root]
-                    ?: freshSeat(seat).providerThreads[root] ?: "new",
-                onSubmitted = {},
-                marks = marks,
-            )
-            rememberThread(seat, runtime, root, href)
-            recordVerificationGates(seat, marks, session)
-            runtime.pendingDirectReplies[message.id] = answer
-            answer
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            recordVerificationGates(seat, marks, session)
-            val key = "dm:${message.id}"
-            val attempt = (runtime.attempts[key] ?: 0) + 1
-            runtime.attempts[key] = attempt
-            if (attempt < 3) return false
-            return try {
-                transport.postMessageEx(
-                    channelId = channelId,
-                    text = "发送失败：${e.message ?: "网页席位无回复"}",
-                    replyTo = message.id,
-                    effectKey = "webseat-direct-${seat.seatId}-${message.id}-fail",
-                    threadKey = message.threadKey,
-                )
-                true
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Exception) {
-                false
+        val pending = runtime.pendingDirectReplies[message.id]
+        val reply: String
+        if (pending != null) {
+            reply = pending
+        } else {
+            var answer: String? = null
+            var lastError: Exception? = null
+            var attempt = 0
+            while (attempt < DirectDmPolicy.MAX_ASK_ATTEMPTS && answer == null) {
+                try {
+                    val (text, href) = session.ask(
+                        question = message.text,
+                        target = runtime.threads[root]
+                            ?: freshSeat(seat).providerThreads[root] ?: "new",
+                        onSubmitted = {},
+                        marks = marks,
+                    )
+                    answer = text
+                    rememberThread(seat, runtime, root, href)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e
+                    val msg = e.message ?: ""
+                    val submitted = (marks?.sendConfirmed == true) ||
+                        msg.startsWith("[CONFIRM]") || msg.startsWith("[EXTRACT]")
+                    val elapsed = (System.currentTimeMillis() - startedMs) / 1000.0
+                    if (!DirectDmPolicy.shouldRetryAsk(elapsed, submitted)) break
+                }
+                attempt += 1
             }
+            recordVerificationGates(seat, marks, session)
+            if (answer == null) {
+                // Chunked explicit notice: never truncated by the
+                // 4000-char post limit, posted inside the window.
+                val detail = lastError?.message ?: "网页席位无回复"
+                return try {
+                    chunkWebSeatText("发送失败：$detail").forEachIndexed { index, chunk ->
+                        transport.postMessageEx(
+                            channelId = channelId,
+                            text = chunk,
+                            replyTo = message.id,
+                            effectKey = "webseat-direct-${seat.seatId}-${message.id}-fail-$index",
+                            threadKey = message.threadKey,
+                        )
+                    }
+                    true
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            runtime.pendingDirectReplies[message.id] = answer
+            reply = answer
         }
         return try {
             chunkWebSeatText(reply).forEachIndexed { index, chunk ->
