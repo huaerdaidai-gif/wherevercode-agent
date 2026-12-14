@@ -925,16 +925,16 @@ public final class WebSeatEngine: ObservableObject {
         // and record the gates reached. Never silently consume.
         // (Channel @ stays observe-only until verified.)
         let seatSession = session(for: seat)
-        let health = await seatSession.healthGate()
-        if health == .soft {
-            // Page still loading is transient: retry a few cycles
-            // instead of posting a failure / consuming silently.
-            let key = "dm-health:\(message.id)"
-            let rounds = (runtime.softRounds[key] ?? 0) + 1
-            runtime.softRounds[key] = rounds
-            if SoftRetryPolicy.decide(roundsSoFar: rounds) == .retry { return false }
-            runtime.softRounds.removeValue(forKey: key)
+        let started = Date()
+        var health = await seatSession.healthGate()
+        // Inline short rechecks only: returning false here used to
+        // wait whole 15 s poll cycles (x4), blowing the window.
+        for _ in 0..<DirectDmPolicy.softRechecks where health == .soft {
+            try? await Task.sleep(nanoseconds: DirectDmPolicy.softRecheckMs * 1_000_000)
+            health = await seatSession.healthGate()
         }
+        if health == .ok { loggedInSeats.insert(seat.seatId) }
+        if health == .hardLogin { loggedInSeats.remove(seat.seatId) }
         if health != .ok {
             statuses[seat.seatId] = health == .hardLogin ? .needsLogin : .resting
             do {
