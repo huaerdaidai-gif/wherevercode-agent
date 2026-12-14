@@ -1791,6 +1791,12 @@ public final class WebSeatSession {
             forIdentifier: UUID(uuidString: seat.dataStoreId) ?? UUID())
         self.webView = WebSeatWebView(
             frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
+        // First-load lifecycle entry (GPT round-3 P1): load home
+        // once at seat creation, separate from login probing;
+        // init runs once per session, so no repeat navigation.
+        if Self.needsInitialLoad(url: webView.url?.absoluteString) {
+            webView.load(URLRequest(url: self.resolved.homeURL))
+        }
     }
 
     public func loadHome() {
@@ -1801,9 +1807,11 @@ public final class WebSeatSession {
     /// app restart may leave the WebView on about:blank; load
     /// home once then. Already on-site (incl. a conversation)
     /// never navigates. Probing stays separate from first load.
-    public func ensureInitialLoad() {
-        let url = webView.url?.absoluteString ?? ""
-        if url.isEmpty || url == "about:blank" { loadHome() }
+    /// Pure decision: only a blank page needs first load;
+    /// on-site pages (incl. conversations) never navigate.
+    public static func needsInitialLoad(url: String?) -> Bool {
+        let u = url ?? ""
+        return u.isEmpty || u == "about:blank"
     }
 
     private func load(_ urlString: String) {
@@ -1892,7 +1900,6 @@ public final class WebSeatSession {
     /// True when the seat's browser profile is logged in at
     /// claude.ai (composer reachable on /new, no login bounce).
     public func probeLogin() async -> Bool {
-        ensureInitialLoad()
         if resolved.usesGenericDriver {
             // Probe the CURRENT page only: never navigate away
             // from the user's conversation to check login state

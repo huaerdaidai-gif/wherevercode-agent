@@ -1060,3 +1060,13 @@ final class FirstLoadLifecycleTests: XCTestCase {
         XCTAssertTrue(ClaudeSeatScripts.probeLooksLoggedIn(href: "https://claude.ai/new", composer: true))
     }
 }
+
+final class NeedsInitialLoadTests: XCTestCase {
+    func testLifecycleDecision() {
+        XCTAssertTrue(WebSeatSession.needsInitialLoad(url: nil))
+        XCTAssertTrue(WebSeatSession.needsInitialLoad(url: "about:blank"))
+        XCTAssertFalse(WebSeatSession.needsInitialLoad(url: "https://chatgpt.com/c/abc"))
+        XCTAssertFalse(WebSeatSession.needsInitialLoad(url: "https://gemini.google.com/app/abc"))
+        XCTAssertFalse(WebSeatSession.needsInitialLoad(url: "https://claude.ai/new"))
+    }
+}

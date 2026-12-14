@@ -560,6 +560,14 @@ class WebSeatGateTest {
         assertFalse(ClaudeSeatScripts.probeLooksLoggedIn("about:blank", false))
         assertTrue(ClaudeSeatScripts.probeLooksLoggedIn("https://claude.ai/new", true))
     }
+    @Test
+    fun needsInitialLoadLifecycleDecision() {
+        assertTrue(WebSeatSession.needsInitialLoad(null))
+        assertTrue(WebSeatSession.needsInitialLoad("about:blank"))
+        assertFalse(WebSeatSession.needsInitialLoad("https://chatgpt.com/c/abc"))
+        assertFalse(WebSeatSession.needsInitialLoad("https://gemini.google.com/app/abc"))
+        assertFalse(WebSeatSession.needsInitialLoad("https://claude.ai/new"))
+    }
 }
 
 // CI 触发用空行（上一提交误带 [skip ci]，本提交补跑安卓 CI）。

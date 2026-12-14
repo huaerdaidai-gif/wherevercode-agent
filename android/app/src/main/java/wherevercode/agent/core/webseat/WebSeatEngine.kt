@@ -112,6 +112,10 @@ class WebSeatSession(
         created.webViewClient = WebViewClient()
         webViewRef = created
         host.attachBackground(created)
+        // 首次加载生命周期入口（GPT 三轮 P1）：席位创建即加载
+        // 主页一次，与登录探测分离；幂等靠 webViewRef 单例，
+        // 重复初始化不重复导航。
+        created.loadUrl(resolved.homeUrl)
         return created
     }
 
@@ -125,9 +129,11 @@ class WebSeatSession(
     /** 首次加载生命周期（GPT 二轮 P1）：新建席位/应用重启后
      *  WebView 可能是 about:blank，此时加载主页一次；已在
      *  本站页面（含 conversation）绝不导航。探测与首次加载分离。 */
-    fun ensureInitialLoad() {
-        val url = webViewOnMain().url
-        if (url.isNullOrBlank() || url == "about:blank") loadHome()
+    companion object {
+        /** 纯判定：当前 URL 是否需要首次加载（空白页才加载，
+         *  conversation 等本站页面绝不导航）。 */
+        fun needsInitialLoad(url: String?): Boolean =
+            url.isNullOrBlank() || url == "about:blank"
     }
 
     private suspend fun evalString(script: String): String? {
@@ -231,7 +237,6 @@ class WebSeatSession(
         // the user's conversation to check login state (GPT
         // review P1). Login state is judged from the current
         // href + composer, same criteria as before.
-        withContext(Dispatchers.Main) { ensureInitialLoad() }
         repeat(20) {
             delay(500)
             val st = probe() ?: return@repeat
