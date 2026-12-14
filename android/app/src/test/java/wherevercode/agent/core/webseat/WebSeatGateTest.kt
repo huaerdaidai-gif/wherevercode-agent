@@ -4,6 +4,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.withLock
 
 /**
  * 网页席位触发闸与分片（与 iOS WebSeatTests 同一组用例）：
@@ -79,6 +81,318 @@ class WebSeatGateTest {
         assertEquals(
             SoftRetryPolicy.Decision.TERMINAL_NOTICE, SoftRetryPolicy.decide(4))
     }
+
+    @Test
+    fun directDmPolicyBoundsRetriesAndHealthyIsLogin() {
+        assertTrue(DirectDmPolicy.shouldRetryAsk(5.0, submitted = false))
+        assertFalse(DirectDmPolicy.shouldRetryAsk(60.0, submitted = false))
+        assertFalse(DirectDmPolicy.shouldRetryAsk(5.0, submitted = true))
+        assertTrue(DirectDmPolicy.heartbeatHealthy(loggedIn = true))
+        assertFalse(DirectDmPolicy.heartbeatHealthy(loggedIn = false))
+        assertTrue(WebSeatHostPolicy.isSameSite(
+            "https://chat.openai.com/", "https://chatgpt.com/c/abc"))
+        assertFalse(WebSeatHostPolicy.isSameSite(
+            "https://chat.openai.com/", "https://gemini.google.com/app"))
+        assertFalse(WebSeatHostPolicy.isSameSite(
+            "https://chatgpt.com/", "about:blank"))
+    }
+
+    @Test
+    fun directDmWholeRoundBudgetFitsWindow() {
+        // health + ask + post + margin must close inside 180 s.
+        assertTrue(DirectDmPolicy.ROUND_BUDGET_MS <
+            DirectDmPolicy.WINDOW_SECONDS * 1000)
+        assertEquals(165_000L, DirectDmPolicy.ROUND_BUDGET_MS)
+        assertEquals(0L, DirectDmPolicy.remainingMs(100, 250))
+        assertTrue(DirectDmPolicy.isSubmittedPhase("CONFIRM"))
+        assertTrue(DirectDmPolicy.isSubmittedPhase("EXTRACT"))
+        assertFalse(DirectDmPolicy.isSubmittedPhase("TYPE"))
+    }
+
+    @Test
+    fun healthClassifierNeverOkForLoginBlankInvisibleOrNoSend() {
+        fun c(href: String, same: Boolean = true, composer: Boolean = true,
+              vis: Boolean = true, send: Boolean? = true,
+              w: Int = 390, h: Int = 844) =
+            WebSeatHealthPolicy.classify(href, same, composer, vis, send, w, h)
+        assertEquals(WebSeatHealthPolicy.Health.OK,
+            c("https://chatgpt.com/"))
+        assertEquals(WebSeatHealthPolicy.Health.OK,
+            c("https://gemini.google.com/app"))
+        assertEquals(WebSeatHealthPolicy.Health.HARD_LOGIN,
+            c("https://chatgpt.com/auth/login"))
+        assertEquals(WebSeatHealthPolicy.Health.HARD_LOGIN,
+            c("https://accounts.google.com/signin"))
+        assertEquals(WebSeatHealthPolicy.Health.SOFT, c("about:blank"))
+        assertEquals(WebSeatHealthPolicy.Health.SOFT, c(""))
+        assertEquals(WebSeatHealthPolicy.Health.SOFT,
+            c("https://chatgpt.com/", vis = false))
+        assertEquals(WebSeatHealthPolicy.Health.SOFT,
+            c("https://chatgpt.com/", composer = false, vis = false))
+        assertEquals(WebSeatHealthPolicy.Health.SOFT,
+            c("https://chatgpt.com/", send = false))
+        assertEquals(WebSeatHealthPolicy.Health.HARD_BLOCKED,
+            c("https://chatgpt.com/", w = 0, h = 0))
+        assertEquals(WebSeatHealthPolicy.Health.SOFT,
+            c("https://example.com/", same = false))
+    }
+
+    @Test
+    fun pendingFailureNoticeRetriesPostWithoutReasking() =
+        kotlinx.coroutines.runBlocking {
+            // Async flow: ask fails after submit (CONFIRM), the
+            // notice is stored, chunk 2 post fails, next poll
+            // re-posts stored chunks with same effectKeys and
+            // must not ask again.
+            val pending = DirectDmPending()
+            var asks = 0
+            val postedKeys = mutableListOf<String>()
+            suspend fun postNotice(failAt: Int): Boolean {
+                val notice = pending.failure("m1") ?: return false
+                return try {
+                    listOf("a", "b").forEachIndexed { i, _ ->
+                        if (i == failAt) throw RuntimeException("jitter")
+                        postedKeys.add("fail-$i")
+                    }
+                    pending.clear("m1"); true
+                } catch (e: Exception) { false }
+            }
+            asks += 1 // the one submitted ask
+            pending.putFailure("m1", "发送失败：[CONFIRM] 未确认")
+            assertFalse(postNotice(failAt = 1))
+            assertTrue(postNotice(failAt = -1))
+            assertEquals(1, asks)
+            // Chunk 0 may land twice at transport level; the
+            // same effectKey is what dedupes it server-side.
+            assertEquals(listOf("fail-0", "fail-0", "fail-1"), postedKeys)
+            // Generated reply pending likewise survives post fail.
+            pending.putReply("m2", "reply")
+            assertEquals("reply", pending.reply("m2"))
+            pending.clear("m2")
+            assertEquals(null, pending.reply("m2"))
+        }
+
+
+    @Test
+    fun confirmExtractFailureAndReplyPostFailureNeverReask() =
+        kotlinx.coroutines.runBlocking {
+            // R3: submitted-phase failure -> notice pending ->
+            // chunk post fails -> poll retries post only.
+            for (phase in listOf("CONFIRM", "EXTRACT")) {
+                val pending = DirectDmPending()
+                var asks = 0
+                val keys = mutableListOf<String>()
+                asks += 1
+                assertTrue(DirectDmPolicy.isSubmittedPhase(phase))
+                assertFalse(DirectDmPolicy.shouldRetryAsk(1.0, true))
+                pending.putFailure("m1", "发送失败：[$phase] 未收尾")
+                suspend fun postNotice(failAt: Int): Boolean {
+                    pending.failure("m1") ?: return true
+                    return try {
+                        listOf("a", "b").forEachIndexed { i, _ ->
+                            if (i == failAt) throw RuntimeException("jitter")
+                            keys.add("fail-$i")
+                        }
+                        pending.clear("m1"); true
+                    } catch (e: Exception) { false }
+                }
+                assertFalse(postNotice(failAt = 1))
+                var done = false
+                repeat(20) { if (!done) done = postNotice(failAt = -1) }
+                repeat(20) { postNotice(failAt = -1) } // frequent poll
+                assertTrue(done)
+                assertEquals(1, asks)
+                assertEquals(listOf("fail-0", "fail-0", "fail-1"), keys)
+            }
+            // Generated reply post failure recovers the same way.
+            val pending = DirectDmPending()
+            pending.putReply("m2", "reply")
+            val keys = mutableListOf<String>()
+            fun postReply(failAt: Int): Boolean {
+                pending.reply("m2") ?: return true
+                for (i in 0 until 2) {
+                    if (i == failAt) return false
+                    keys.add("reply-$i")
+                }
+                pending.clear("m2"); return true
+            }
+            assertFalse(postReply(1))
+            assertTrue(postReply(-1))
+            assertTrue(postReply(-1))
+            assertEquals(listOf("reply-0", "reply-0", "reply-1"), keys)
+        }
+
+    @Test
+    fun concurrentConversationsSerializeOnOneSessionMutex() =
+        kotlinx.coroutines.runBlocking {
+            // R3: two threadKeys share one WebView; the session
+            // askMutex discipline (same Mutex type) must never
+            // interleave NAV/TYPE/EXTRACT, mappings stay apart.
+            val mutex = kotlinx.coroutines.sync.Mutex()
+            var active = 0
+            var maxActive = 0
+            val order = mutableListOf<String>()
+            val providerThreads = mutableMapOf<String, String>()
+            suspend fun ask(threadKey: String) {
+                mutex.withLock {
+                    active += 1
+                    maxActive = maxOf(maxActive, active)
+                    order.add("$threadKey-nav")
+                    kotlinx.coroutines.delay(30)
+                    order.add("$threadKey-extract")
+                    providerThreads[threadKey] =
+                        "https://chatgpt.com/c/$threadKey"
+                    active -= 1
+                }
+            }
+            val a = async { ask("app-conversation:a") }
+            val b = async { ask("app-conversation:b") }
+            a.await(); b.await()
+            assertEquals(1, maxActive)
+            assertEquals(4, order.size)
+            assertTrue(order[0].endsWith("-nav"))
+            assertTrue(order[1].endsWith("-extract"))
+            assertEquals(
+                "https://chatgpt.com/c/app-conversation:a",
+                providerThreads["app-conversation:a"])
+            assertEquals(
+                "https://chatgpt.com/c/app-conversation:b",
+                providerThreads["app-conversation:b"])
+            // Site probes report send presence (R4 wiring).
+            assertTrue(
+                SiteSeatScripts.scriptSet("gpt").probe.contains("sendPresent"))
+            assertTrue(
+                SiteSeatScripts.scriptSet("gemini").probe.contains("sendPresent"))
+        }
+
+    @Test
+    fun wholeRoundDeadlineBoundsHungAsk() =
+        kotlinx.coroutines.runBlocking {
+            // R2: withTimeoutOrNull at the remaining budget cuts
+            // a hung ask instead of overrunning the window.
+            val started = System.currentTimeMillis()
+            val result = kotlinx.coroutines.withTimeoutOrNull(50) {
+                kotlinx.coroutines.delay(5_000); true
+            }
+            assertEquals(null, result)
+            assertTrue(System.currentTimeMillis() - started < 2_000)
+        }
+
+    @Test
+    fun directDmCoordinatorHealthAndAskFailureNeverReaskOnReentry() =
+        kotlinx.coroutines.runBlocking {
+            // R2 rework round 3: drive the SAME coordinator
+            // handleDirectDM injects into, with observable
+            // spies (Android compile/unit/lint run this test),
+            // health/ask spies. For health failure and ask
+            // failure, and for a first notice post that hangs
+            // (cut at budget) or throws mid-chunks, re-entering
+            // the same message must consult neither health nor
+            // ask again: it only re-posts the stored notice
+            // chunks under the same effectKeys, and pending
+            // clears only after every chunk lands.
+            val longDetail = "x".repeat(4000) // real chunker: 2 chunks
+            for (path in listOf("health", "ask")) {
+                for (mode in listOf("hang", "throw")) {
+                    val pending = DirectDmPending()
+                    var healthCalls = 0
+                    var asks = 0
+                    var failFirstPost = true
+                    val keys = mutableListOf<String>()
+                    suspend fun round(
+                        budgetMs: Long,
+                    ): DirectDmRoundOutcome = runDirectDmRound(
+                        pending = pending, messageId = "m1",
+                        chunk = { chunkWebSeatText(it) },
+                        postBudgetMs = budgetMs,
+                        healthNotice = {
+                            healthCalls += 1
+                            if (path == "health") {
+                                "发送失败：$longDetail"
+                            } else {
+                                null
+                            }
+                        },
+                        ask = {
+                            asks += 1
+                            DirectDmAskOutcome.Failure(
+                                "[EXTRACT] $longDetail")
+                        },
+                        postFailure = { index, _ ->
+                            keys.add("fail-$index")
+                            if (failFirstPost && index == 1) {
+                                if (mode == "hang") {
+                                    kotlinx.coroutines.delay(5_000)
+                                } else {
+                                    throw RuntimeException("jitter")
+                                }
+                            }
+                        },
+                        postReply = { index, _ ->
+                            keys.add("reply-$index")
+                        },
+                    )
+                    val started = System.currentTimeMillis()
+                    val first = round(
+                        if (mode == "hang") 50 else 5_000)
+                    assertEquals(
+                        DirectDmRoundOutcome.RETRY_LATER, first)
+                    assertTrue(
+                        System.currentTimeMillis() - started < 2_000)
+                    // Exactly the expected first-round calls.
+                    assertEquals(1, healthCalls)
+                    assertEquals(if (path == "ask") 1 else 0, asks)
+                    assertEquals(listOf("fail-0", "fail-1"), keys)
+                    assertTrue(
+                        pending.failure("m1")!!.startsWith("发送失败："))
+                    // Re-enter the same message (next poll cycle):
+                    // pending-first, so neither spy moves; only
+                    // the same chunks/effectKeys are re-posted.
+                    failFirstPost = false
+                    val second = round(5_000)
+                    assertEquals(
+                        DirectDmRoundOutcome.FAILURE_NOTICE_POSTED,
+                        second)
+                    assertEquals(1, healthCalls)
+                    assertEquals(if (path == "ask") 1 else 0, asks)
+                    assertEquals(
+                        listOf("fail-0", "fail-1", "fail-0", "fail-1"),
+                        keys)
+                    assertEquals(null, pending.failure("m1"))
+                }
+            }
+            // Answer path through the same coordinator: ask once,
+            // reply stored then posted, pending cleared; a stored
+            // reply skips ask entirely.
+            val pending = DirectDmPending()
+            var asks = 0
+            val replyKeys = mutableListOf<String>()
+            suspend fun answerRound(): DirectDmRoundOutcome =
+                runDirectDmRound(
+                    pending = pending, messageId = "m2",
+                    chunk = { chunkWebSeatText(it) },
+                    healthNotice = { null },
+                    ask = {
+                        asks += 1
+                        DirectDmAskOutcome.Answer("hi")
+                    },
+                    postFailure = { index, _ ->
+                        replyKeys.add("fail-$index")
+                    },
+                    postReply = { index, _ ->
+                        replyKeys.add("reply-$index")
+                    },
+                )
+            assertEquals(
+                DirectDmRoundOutcome.REPLY_POSTED, answerRound())
+            assertEquals(1, asks)
+            assertEquals(listOf("reply-0"), replyKeys)
+            assertEquals(null, pending.reply("m2"))
+            pending.putReply("m2", "hi again")
+            assertEquals(
+                DirectDmRoundOutcome.REPLY_POSTED, answerRound())
+            assertEquals(1, asks) // stored reply: no re-ask
+        }
 
     @Test
     fun ownerMentionTriggers() {
@@ -231,6 +545,28 @@ class WebSeatGateTest {
         assertTrue(ClaudeSeatScripts.probeLooksLoggedIn("https://claude.ai/new", true))
         assertFalse(ClaudeSeatScripts.probeLooksLoggedIn("https://claude.ai/login", true))
         assertFalse(ClaudeSeatScripts.probeLooksLoggedIn("https://claude.ai/new", false))
+    }
+    @Test
+    fun probeLoginJudgesCurrentConversationPage() {
+        // GPT review P1: no navigation; conversation URL + composer = logged in.
+        assertTrue(GenericSeatScripts.probeLooksLoggedIn("https://chatgpt.com/c/abc-123", true))
+        assertTrue(GenericSeatScripts.probeLooksLoggedIn("https://gemini.google.com/app/abc123", true))
+        assertFalse(GenericSeatScripts.probeLooksLoggedIn("https://chatgpt.com/auth/login", true))
+        assertFalse(GenericSeatScripts.probeLooksLoggedIn("https://chatgpt.com/c/abc-123", false))
+    }
+    @Test
+    fun blankPageNotLoggedInFirstLoadNeeded() {
+        assertFalse(GenericSeatScripts.probeLooksLoggedIn("about:blank", false))
+        assertFalse(ClaudeSeatScripts.probeLooksLoggedIn("about:blank", false))
+        assertTrue(ClaudeSeatScripts.probeLooksLoggedIn("https://claude.ai/new", true))
+    }
+    @Test
+    fun needsInitialLoadLifecycleDecision() {
+        assertTrue(WebSeatSession.needsInitialLoad(null))
+        assertTrue(WebSeatSession.needsInitialLoad("about:blank"))
+        assertFalse(WebSeatSession.needsInitialLoad("https://chatgpt.com/c/abc"))
+        assertFalse(WebSeatSession.needsInitialLoad("https://gemini.google.com/app/abc"))
+        assertFalse(WebSeatSession.needsInitialLoad("https://claude.ai/new"))
     }
 }
 

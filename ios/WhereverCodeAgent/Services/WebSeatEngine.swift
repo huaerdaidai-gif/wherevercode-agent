@@ -1,7 +1,7 @@
 // WhereverCode Agent — iOS
 //
-// 网页席位引擎：App 在前台时，按席位轮询它所在的频道（15 秒兜底
-// 节奏，与频道页的轮询兜底一致），命中触发闸的消息交给席位的
+// 网页席位引擎：App 在前台时，按席位轮询它所在的频道（2 秒一轮拾取，
+// 发现频道约 10 秒一轮），命中触发闸的消息交给席位的
 // WebView 会话提问，回复贴回原话题。App 退到后台引擎停转，席位
 // 状态如实变「休息中」——不冒充常驻（方案便签 №21 定版口径）。
 
@@ -49,6 +49,9 @@ public final class WebSeatEngine: ObservableObject {
     private let agentRegistry: AgentRegistryStore?
 
     private var provisioning: Set<String> = []
+    /// Login/page health per seat, tracked apart from duty status:
+    /// needsVerify seats are logged in and must heartbeat healthy.
+    private var loggedInSeats: Set<String> = []
     private var sessions: [String: WebSeatSession] = [:]
     private var loops: [String: Task<Void, Never>] = [:]
     private var runtimes: [String: SeatRuntime] = [:]
@@ -61,10 +64,10 @@ public final class WebSeatEngine: ObservableObject {
         var attempts: [String: Int] = [:]
         var softRounds: [String: Int] = [:]
         var dmChannels: Set<String> = []
-        /// Direct-DM replies already generated but not yet posted
-        /// (post failed on tunnel jitter): retry posts these
-        /// instead of re-asking the page.
-        var pendingDirectReplies: [String: String] = [:]
+        /// Direct-DM outcomes (reply or failure notice) already
+        /// decided but not yet fully posted: retry only the
+        /// post with the same effectKeys, never re-ask.
+        var pendingDirect = DirectDmPending()
         var channelMemberIds: [String: Set<String>] = [:]
         /// Channels whose cursor was initialised (a nil cursor is
         /// a valid "nothing seen yet" state, so track this apart).
@@ -153,6 +156,7 @@ public final class WebSeatEngine: ObservableObject {
             return
         }
         let ok = await session(for: seat).probeLogin()
+        if ok { loggedInSeats.insert(seat.seatId) } else { loggedInSeats.remove(seat.seatId) }
         if ok && !seat.verifiedLogin {
             var updated = seat
             updated.verifiedLogin = true
@@ -163,6 +167,10 @@ public final class WebSeatEngine: ObservableObject {
             ? (seat.isGenericDriver && !seat.verificationReady
                 ? .needsVerify : .online)
             : .needsLogin
+    }
+
+    func setStatus(_ seatId: String, _ status: WebSeatStatus) {
+        statuses[seatId] = status
     }
 
     public func reloadSeats() {
@@ -529,7 +537,11 @@ public final class WebSeatEngine: ObservableObject {
         session: WebSeatSession
     ) async {
         guard seat.isGenericDriver, let marks else { return }
-        let loggedIn = await session.probeLogin()
+        // No probeLogin here: it navigates to the home page and
+        // polls for up to 10 s, which delayed the failure notice
+        // past the single-chat window. Health already proved
+        // login before ask; a reached send proves it too.
+        let loggedIn = loggedInSeats.contains(seat.seatId) || marks.sendConfirmed
         mutateSeat(seat) { record in
             if loggedIn { record.verifiedLogin = true }
             if marks.sendConfirmed { record.verifiedSend = true }
@@ -625,6 +637,7 @@ public final class WebSeatEngine: ObservableObject {
         var watched: [String] = []
         await discoverChannels(seat, runtime: runtime, transport: transport, watched: &watched)
         let loggedIn = await session(for: seat).probeLogin()
+        if loggedIn { loggedInSeats.insert(seat.seatId) } else { loggedInSeats.remove(seat.seatId) }
         // An unverified generic-driver seat registers as
         // not-accepting: it observes only, until the live
         // verification round promotes it.
@@ -665,8 +678,15 @@ public final class WebSeatEngine: ObservableObject {
                 persistDutyError(seat, "未连接平台，无法设置当值设备。")
             }
         }
+        var cycle = 0
         while !Task.isCancelled && running {
-            await discoverChannels(seat, runtime: runtime, transport: transport, watched: &watched)
+            cycle += 1
+            // Discovery (channel list) every ~10 s; message poll
+            // every 2 s so a direct DM is picked up fast instead
+            // of waiting out the old 15 s cycle.
+            if cycle % 5 == 1 {
+                await discoverChannels(seat, runtime: runtime, transport: transport, watched: &watched)
+            }
             for channelId in watched {
                 let fresh = (try? await transport.pollMessages(
                     channelID: channelId, afterID: runtime.cursors[channelId])) ?? []
@@ -686,13 +706,17 @@ public final class WebSeatEngine: ObservableObject {
                     }
                 }
             }
-            let fresh = freshSeat(seat)
-            let acceptingNow = !(fresh.isGenericDriver && !fresh.verificationReady)
-            try? await transport.seatHeartbeat(
-                instance: seat.seatId, state: "online",
-                healthy: statuses[seat.seatId] == .online,
-                accepting: acceptingNow && statuses[seat.seatId] == .online)
-            try? await Task.sleep(nanoseconds: 15_000_000_000)
+            if cycle % 8 == 0 {
+                let fresh = freshSeat(seat)
+                let acceptingNow = !(fresh.isGenericDriver && !fresh.verificationReady)
+                let healthy = DirectDmPolicy.heartbeatHealthy(
+                    loggedIn: loggedInSeats.contains(seat.seatId))
+                try? await transport.seatHeartbeat(
+                    instance: seat.seatId, state: "online",
+                    healthy: healthy,
+                    accepting: acceptingNow && healthy)
+            }
+            try? await Task.sleep(nanoseconds: DirectDmPolicy.pollIntervalMs * 1_000_000)
         }
     }
 
@@ -905,91 +929,148 @@ public final class WebSeatEngine: ObservableObject {
         // and record the gates reached. Never silently consume.
         // (Channel @ stays observe-only until verified.)
         let seatSession = session(for: seat)
-        let health = await seatSession.healthGate()
-        if health == .soft {
-            // Page still loading is transient: retry a few cycles
-            // instead of posting a failure / consuming silently.
-            let key = "dm-health:\(message.id)"
-            let rounds = (runtime.softRounds[key] ?? 0) + 1
-            runtime.softRounds[key] = rounds
-            if SoftRetryPolicy.decide(roundsSoFar: rounds) == .retry { return false }
-            runtime.softRounds.removeValue(forKey: key)
-        }
-        if health != .ok {
-            statuses[seat.seatId] = health == .hardLogin ? .needsLogin : .resting
-            do {
-                _ = try await transport.postMessageEx(
-                    channelID: channelId,
-                    text: health == .hardLogin
-                        ? "发送失败：网页席位未登录，请在席位页登录后重试。"
-                        : "发送失败：网页席位暂时不可用，请稍后重试。",
-                    replyTo: message.id,
-                    effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-fail",
-                    threadKey: message.threadKey)
-            } catch {
-                // Notice itself could not land (tunnel jitter):
-                // do not consume the message, retry next cycle.
-                return false
-            }
-            return true
-        }
-        // Each App conversation carries its own thread_key, so it
-        // maps to its own provider thread; legacy DM messages
-        // without one share the DM root as before.
-        let root = message.threadKey ?? "dm:\(channelId)"
-        let marks = seat.isGenericDriver ? GenericAskMarks() : nil
-        let reply: String
-        if let pending = runtime.pendingDirectReplies[message.id] {
-            reply = pending
-        } else {
-            do {
-                let (answer, href) = try await seatSession.ask(
-                    question: message.text,
-                    target: runtime.threads[root]
-                        ?? freshSeat(seat).providerThreads[root] ?? "new",
-                    onSubmitted: {}, marks: marks)
-                reply = answer
-                rememberThread(seat, runtime: runtime, root: root, href: href)
-                await recordVerificationGates(seat, marks: marks, session: seatSession)
-                runtime.pendingDirectReplies[message.id] = answer
-            } catch {
-                await recordVerificationGates(seat, marks: marks, session: seatSession)
-                // Transient ask failure: retry a few cycles
-                // before posting an honest failure notice.
-                let key = "dm:\(message.id)"
-                let attempt = (runtime.attempts[key] ?? 0) + 1
-                runtime.attempts[key] = attempt
-                if attempt < 3 { return false }
-                do {
-                    _ = try await transport.postMessageEx(
-                        channelID: channelId,
-                        text: "发送失败：\(error.localizedDescription)",
-                        replyTo: message.id,
-                        effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-fail",
-                        threadKey: message.threadKey)
-                } catch {
-                    return false
+        let started = Date()
+        // Pending-first ordering, notice/reply storage and the
+        // post hard budget live in runDirectDmRound so tests can
+        // drive the same coordinator with ask/health spies and
+        // prove re-entry never re-asks. Here we only inject the
+        // real health gate, ask loop and transport posts.
+        let outcome = await runDirectDmRound(
+            pending: runtime.pendingDirect,
+            messageId: message.id,
+            chunk: { Self.chunkText($0) },
+            healthNotice: {
+                // Whole-round deadline: health+ask+post+margin = 165 s
+                // inside the bridge's 180 s window (DirectDmPolicy).
+                // Cumulative health deadline: first probe + soft-recheck
+                // delays/probes share healthBudgetMs in total, so the
+                // budget table's health <= 10 s holds in the worst case.
+                func healthWithinBudget() async -> WebSeatSession.Health {
+                    let remaining = DirectDmPolicy.remainingMs(
+                        started: started, offsetMs: DirectDmPolicy.healthBudgetMs)
+                    if remaining == 0 { return .soft }
+                    let result = try? await withDirectDmTimeout(
+                        ms: remaining
+                    ) { await seatSession.healthGate() }
+                    if let result { return result }
+                    return .soft
                 }
-                return true
-            }
-        }
-        do {
-            for (index, chunk) in Self.chunkText(reply).enumerated() {
+                var health = await healthWithinBudget()
+                // Inline short rechecks only: returning false here used to
+                // wait whole 15 s poll cycles (x4), blowing the window.
+                for _ in 0..<DirectDmPolicy.softRechecks where health == .soft {
+                    let remaining = DirectDmPolicy.remainingMs(
+                        started: started, offsetMs: DirectDmPolicy.healthBudgetMs)
+                    if remaining == 0 { break }
+                    try? await Task.sleep(
+                        nanoseconds: min(DirectDmPolicy.softRecheckMs, remaining)
+                            * 1_000_000)
+                    health = await healthWithinBudget()
+                }
+                if health == .ok { loggedInSeats.insert(seat.seatId) }
+                if health == .hardLogin { loggedInSeats.remove(seat.seatId) }
+                if health != .ok {
+                    setStatus(seat.seatId, health == .hardLogin
+                        ? .needsLogin : .resting)
+                    return health == .hardLogin
+                        ? "发送失败：网页席位未登录，请在席位页登录后重试。"
+                        : "发送失败：网页席位暂时不可用，请稍后重试。"
+                }
+                return nil
+            },
+            ask: {
+                let root = message.threadKey ?? "dm:\(channelId)"
+                let marks = seat.isGenericDriver ? GenericAskMarks() : nil
+                var answer: String? = nil
+                var lastError: Error? = nil
+                for attempt in 0..<DirectDmPolicy.maxAskAttempts {
+                    do {
+                        // Whole-ask hard deadline: NAV..EXTRACT loops
+                        // and eval waits are cancelled at the budget
+                        // instead of overrunning the 180 s window; a
+                        // submitted request is never re-sent (retry
+                        // gate below keys on submitted phase).
+                        let askRemaining = DirectDmPolicy.remainingMs(
+                            started: started,
+                            offsetMs: DirectDmPolicy.healthBudgetMs
+                                + DirectDmPolicy.askBudgetMs)
+                        let target = runtime.threads[root]
+                            ?? freshSeat(seat).providerThreads[root] ?? "new"
+                        let outcome = try await withDirectDmTimeout(
+                            ms: askRemaining
+                        ) { () async throws -> [String] in
+                            let (text, href) = try await seatSession.ask(
+                                question: message.text, target: target,
+                                onSubmitted: {}, marks: marks)
+                            return [text, href]
+                        }
+                        guard let outcome, outcome.count == 2 else {
+                            throw WebSeatError.phaseFailed(
+                                phase: "EXTRACT",
+                                reason: "直连整轮超时（预算内未收尾）。",
+                                health: "deadline")
+                        }
+                        answer = outcome[0]
+                        rememberThread(
+                            seat, runtime: runtime, root: root, href: outcome[1])
+                        break
+                    } catch is CancellationError {
+                        return .cancelled
+                    } catch {
+                        lastError = error
+                        var submitted = marks?.sendConfirmed ?? false
+                        if case .phaseFailed(let phase, _, _) = error as? WebSeatError {
+                            submitted = submitted || DirectDmPolicy.isSubmittedPhase(phase)
+                        }
+                        let elapsed = Date().timeIntervalSince(started)
+                        if attempt + 1 < DirectDmPolicy.maxAskAttempts
+                            && DirectDmPolicy.shouldRetryAsk(
+                                elapsedSeconds: elapsed, submitted: submitted) {
+                            continue
+                        }
+                        break
+                    }
+                }
+                await recordVerificationGates(seat, marks: marks, session: seatSession)
+                guard let answer else {
+                    // Explicit failure, chunked so it is never
+                    // truncated by the 4000-char post limit, and
+                    // with the phase/health message
+                    // (localizedDescription dropped both).
+                    let detail = (lastError as? WebSeatError)?.message
+                        ?? lastError?.localizedDescription
+                        ?? "网页席位无回复"
+                    return .failure(detail)
+                }
+                return .answer(answer)
+            },
+            postFailure: { index, chunk in
                 _ = try await transport.postMessageEx(
-                    channelID: channelId, text: chunk, replyTo: message.id,
+                    channelID: channelId, text: chunk,
+                    replyTo: message.id,
+                    effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-fail-\(index)",
+                    threadKey: message.threadKey)
+            },
+            postReply: { index, chunk in
+                _ = try await transport.postMessageEx(
+                    channelID: channelId, text: chunk,
+                    replyTo: message.id,
                     effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-\(index)",
                     threadKey: message.threadKey)
-            }
-        } catch {
-            // Reply generated but posting hit tunnel jitter:
-            // keep it pending, cursor must not advance.
+            })
+        switch outcome {
+        case .replyPosted:
+            let fresh = freshSeat(seat)
+            statuses[seat.seatId] = fresh.isGenericDriver
+                && !fresh.verificationReady
+                ? .needsVerify : .online
+            return true
+        case .failureNoticePosted:
+            return true
+        case .retryLater:
+            // Pending outcome retained; cursor must not advance.
             return false
         }
-        runtime.pendingDirectReplies[message.id] = nil
-        let fresh = freshSeat(seat)
-        statuses[seat.seatId] = fresh.isGenericDriver && !fresh.verificationReady
-            ? .needsVerify : .online
-        return true
     }
 
     /// Split an over-long reply into channel-sized chunks

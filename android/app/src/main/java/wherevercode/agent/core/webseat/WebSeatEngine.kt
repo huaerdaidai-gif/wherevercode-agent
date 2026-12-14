@@ -1,7 +1,7 @@
 // WhereverCode Agent — Android
 //
 // 网页席位引擎（与 iOS WebSeatEngine 同构）：App 在前台时按席位
-// 轮询它所在的频道（15 秒兜底节奏），命中触发闸的消息交给席位
+// 轮询它所在的频道（2 秒一轮拾取），命中触发闸的消息交给席位
 // 的 WebView 会话提问，回复贴回原话题。App 退到后台引擎停转，
 // 席位状态如实变「休息中」——不冒充常驻（方案便签 №21 定版）。
 //
@@ -23,6 +23,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -91,6 +93,11 @@ class WebSeatSession(
 ) {
     // WebView 只能在主线程创建：懒创建，首次用到时在主线程建并挂保活容器。
     private var webViewRef: WebView? = null
+    // One ask at a time per seat session: concurrent App
+    // conversations (different threadKeys) share this WebView,
+    // so NAV/TYPE/EXTRACT must never interleave or they would
+    // overwrite each other's navigation/composer/reply.
+    private val askMutex = Mutex()
 
     /** 必须在主线程调用：取（或建）本席位的 WebView。 */
     @SuppressLint("SetJavaScriptEnabled")
@@ -105,6 +112,10 @@ class WebSeatSession(
         created.webViewClient = WebViewClient()
         webViewRef = created
         host.attachBackground(created)
+        // 首次加载生命周期入口（GPT 三轮 P1）：席位创建即加载
+        // 主页一次，与登录探测分离；幂等靠 webViewRef 单例，
+        // 重复初始化不重复导航。
+        created.loadUrl(resolved.homeUrl)
         return created
     }
 
@@ -114,6 +125,11 @@ class WebSeatSession(
     fun loadHome() {
         webViewOnMain().loadUrl(resolved.homeUrl)
     }
+
+    /** 首次加载生命周期（GPT 二轮 P1）：新建席位/应用重启后
+     *  WebView 可能是 about:blank，此时加载主页一次；已在
+     *  本站页面（含 conversation）绝不导航。探测与首次加载分离。 */
+    // needsInitialLoad 见下方 companion object。
 
     private suspend fun evalString(script: String): String? {
         // 后台 WebView 渲染进程被冻结时 evaluateJavascript 的回调可能
@@ -179,6 +195,9 @@ class WebSeatSession(
         val path: String = "",
         val navTok: String = "",
         val visibleComposer: Boolean = false,
+        // Send control present (any state); null = probe does
+        // not report it (generic driver), never judged missing.
+        val sendPresent: Boolean? = null,
         val innerWidth: Int = 0,
         val innerHeight: Int = 0,
     )
@@ -197,6 +216,11 @@ class WebSeatSession(
             path = obj.optString("path", ""),
             navTok = obj.optString("tok", ""),
             visibleComposer = obj.optBoolean("visComposer", false),
+            sendPresent = if (obj.has("sendPresent")) {
+                obj.optBoolean("sendPresent", false)
+            } else {
+                null
+            },
             innerWidth = obj.optInt("iw", 0),
             innerHeight = obj.optInt("ih", 0),
         )
@@ -204,12 +228,16 @@ class WebSeatSession(
 
     /** 当前浏览器登录态是否已登录本站（判据与 iOS 同口径）。 */
     suspend fun probeLogin(): Boolean {
-        withContext(Dispatchers.Main) { webViewOnMain().loadUrl(resolved.loginUrl) }
-        repeat(10) {
-            delay(2000)
+        // Probe the CURRENT page only: never navigate away from
+        // the user's conversation to check login state (GPT
+        // review P1). Login state is judged from the current
+        // href + composer, same criteria as before.
+        repeat(20) {
+            delay(500)
             val st = probe() ?: return@repeat
             val ok = if (resolved.usesGenericDriver) {
-                GenericSeatScripts.probeLooksLoggedIn(st.href, st.composer)
+                WebSeatHostPolicy.isSameSite(resolved.homeUrl, st.href) &&
+                    GenericSeatScripts.probeLooksLoggedIn(st.href, st.composer)
             } else {
                 if (st.href.contains("/login")) return false
                 ClaudeSeatScripts.probeLooksLoggedIn(st.href, st.composer)
@@ -265,22 +293,27 @@ class WebSeatSession(
         var st = probe() ?: return Health.SOFT
         fun loginish(href: String): Boolean =
             href.contains("/login") || href.contains("/signin") || href.contains("/auth")
-        if (!loginish(st.href) && hostOf(st.href) == homeHost && st.composer &&
+        if (!loginish(st.href) && WebSeatHostPolicy.isSameSite(resolved.homeUrl, st.href) && st.composer &&
             (st.innerWidth <= 0 || st.innerHeight <= 0)
         ) {
-            delay(1500)
+            delay(600)
             st = probe() ?: return Health.SOFT
         }
-        val href = st.href
-        return when {
-            loginish(href) -> Health.HARD_LOGIN
-            hostOf(href) == homeHost && st.composer ->
-                if (st.innerWidth <= 0 || st.innerHeight <= 0) {
-                    Health.HARD_BLOCKED
-                } else {
-                    Health.OK
-                }
-            else -> Health.SOFT
+        // R4: invisible composer / blank / login bounce are
+        // never OK; healthy still does not prove send ability.
+        return when (WebSeatHealthPolicy.classify(
+            href = st.href,
+            sameSite = WebSeatHostPolicy.isSameSite(resolved.homeUrl, st.href),
+            composer = st.composer,
+            visibleComposer = st.visibleComposer,
+            sendPresent = st.sendPresent,
+            innerWidth = st.innerWidth,
+            innerHeight = st.innerHeight,
+        )) {
+            WebSeatHealthPolicy.Health.OK -> Health.OK
+            WebSeatHealthPolicy.Health.HARD_LOGIN -> Health.HARD_LOGIN
+            WebSeatHealthPolicy.Health.HARD_BLOCKED -> Health.HARD_BLOCKED
+            WebSeatHealthPolicy.Health.SOFT -> Health.SOFT
         }
     }
 
@@ -309,8 +342,8 @@ class WebSeatSession(
     private suspend fun verifyPage(target: String, navStamp: String): Boolean {
         var streak = 0
         var zeroSizePolls = 0
-        repeat(15) { attempt ->
-            delay(1200)
+        repeat(30) { attempt ->
+            if (attempt > 0) delay(400)
             val st = probe()
             if (st == null || !st.composer) {
                 streak = 0
@@ -339,7 +372,7 @@ class WebSeatSession(
             }
             val ok = if (target == "new") {
                 if (resolved.usesGenericDriver) {
-                    sameHost(st.href, resolved.homeUrl) && st.composer
+                    WebSeatHostPolicy.isSameSite(resolved.homeUrl, st.href) && st.composer
                 } else {
                     st.path == "/new" && st.messageCount == 0
                 }
@@ -381,9 +414,9 @@ class WebSeatSession(
         target: String,
         onSubmitted: (suspend () -> Unit)? = null,
         marks: GenericAskMarks? = null,
-    ): Pair<String, String> {
+    ): Pair<String, String> = askMutex.withLock {
         if (resolved.usesGenericDriver) {
-            val outcome = askGeneric(question, target, onSubmitted, marks)
+            val outcome = askGenericLocked(question, target, onSubmitted, marks)
             return Pair(outcome.text, outcome.href)
         }
         val want = if (target == "new") resolved.homeUrl else target
@@ -587,6 +620,15 @@ class WebSeatSession(
         target: String,
         onSubmitted: (suspend () -> Unit)? = null,
         marks: GenericAskMarks? = null,
+    ): GenericAskOutcome = askMutex.withLock {
+        askGenericLocked(question, target, onSubmitted, marks)
+    }
+
+    private suspend fun askGenericLocked(
+        question: String,
+        target: String,
+        onSubmitted: (suspend () -> Unit)? = null,
+        marks: GenericAskMarks? = null,
     ): GenericAskOutcome {
         val want = if (target == "new") resolved.homeUrl else target
         var phase = "NAV"
@@ -630,15 +672,15 @@ class WebSeatSession(
                     break
                 }
                 sendTries += 1
-                delay(600)
+                delay(300)
             }
             if (!clicked) evalString(scripts.sendEnter)
 
             phase = "CONFIRM"
             var confirmed = false
             var confirmPolls = 0
-            while (!confirmed && confirmPolls < 6) {
-                delay(1500)
+            while (!confirmed && confirmPolls < 12) {
+                delay(500)
                 confirmPolls += 1
                 val raw = evalString(scripts.confirm) ?: continue
                 val obj = try {
@@ -663,8 +705,8 @@ class WebSeatSession(
             var lastPick = ""
             var stable = 0
             var href = want
-            repeat(40) {
-                delay(3000)
+            repeat(110) {
+                delay(800)
                 val snap = extractCandidates() ?: return@repeat
                 if (snap.third.isNotEmpty()) href = snap.third
                 val pick = GenericReplyPicker.pickReply(before, snap.second, question)
@@ -710,6 +752,10 @@ class WebSeatSession(
     ): GenericAskOutcome = askGeneric(question, "new", null, marks)
 
     companion object {
+        /** 纯判定：空白页才首次加载，conversation 绝不导航。 */
+        fun needsInitialLoad(url: String?): Boolean =
+            url.isNullOrBlank() || url == "about:blank"
+
         private const val TAG = "WebSeatAsk"
     }
 }
@@ -742,6 +788,8 @@ class WebSeatEngine(
     private val runtimes = mutableMapOf<String, SeatRuntime>()
 
     val statuses = mutableMapOf<String, WebSeatStatus>()
+    /** Login health apart from duty status (needsVerify != unhealthy). */
+    private val loggedInSeats = mutableSetOf<String>()
     var onStatusesChanged: (() -> Unit)? = null
 
     /** 席位详情用：每个席位身份在平台登记的设备实例（按 seatId 分组缓存）。 */
@@ -813,9 +861,10 @@ class WebSeatEngine(
         val attempts = mutableMapOf<String, Int>()
         val softRounds = mutableMapOf<String, Int>()
         var dmChannels: Set<String> = emptySet()
-        // Direct-DM replies generated but not yet posted (tunnel
-        // jitter): retry posts these instead of re-asking.
-        val pendingDirectReplies = mutableMapOf<String, String>()
+        // Direct-DM outcomes generated but not yet fully posted
+        // (reply or failure notice): retry only the post with
+        // the same effectKeys, never re-ask the page.
+        val pendingDirect = DirectDmPending()
         var channelMemberIds: Map<String, Set<String>> = emptyMap()
     }
 
@@ -962,6 +1011,7 @@ class WebSeatEngine(
         }
         scope.launch {
             val ok = sessionFor(seat).probeLogin()
+            if (ok) loggedInSeats.add(seat.seatId) else loggedInSeats.remove(seat.seatId)
             if (ok && !seat.verifiedLogin) {
                 seat.verifiedLogin = true
                 store.saveSeat(seat)
@@ -1289,7 +1339,11 @@ class WebSeatEngine(
     ) {
         if (!seat.isGenericDriver || marks == null) return
         val fresh = freshSeat(seat)
-        if (session.probeLogin()) fresh.verifiedLogin = true
+        // No probeLogin navigation here: it delayed the failure
+        // notice past the single-chat window (mirror of iOS).
+        if (loggedInSeats.contains(seat.seatId) || marks.sendConfirmed) {
+            fresh.verifiedLogin = true
+        }
         if (marks.sendConfirmed) fresh.verifiedSend = true
         if (marks.replyExtracted) fresh.verifiedExtract = true
         if (marks.completionObserved) fresh.verifiedCompletion = true
@@ -1397,6 +1451,7 @@ class WebSeatEngine(
         val watched = mutableListOf<String>()
         discoverChannels(seat, runtime, transport, watched)
         val loggedIn = sessionFor(seat).probeLogin()
+        if (loggedIn) loggedInSeats.add(seat.seatId) else loggedInSeats.remove(seat.seatId)
         // 未过实测的通用驱动席位登记为不接单：只观察，不自动应答。
         val accepting = !(seat.isGenericDriver && !seat.verificationReady)
         statuses[seat.seatId] = when {
@@ -1440,8 +1495,12 @@ class WebSeatEngine(
                 notifyChanged()
             }
         }
+        var cycle = 0
         while (running && loops[seat.seatId]?.isActive == true) {
-            discoverChannels(seat, runtime, transport, watched)
+            cycle += 1
+            if (cycle % 5 == 1) {
+                discoverChannels(seat, runtime, transport, watched)
+            }
             for (channelId in watched.toList()) {
                 val fresh = try {
                     transport.pollMessages(
@@ -1464,16 +1523,20 @@ class WebSeatEngine(
                     }
                 }
             }
-            val fresh = freshSeat(seat)
-            val acceptingNow = !(fresh.isGenericDriver && !fresh.verificationReady)
-            runCatching {
-                transport.seatHeartbeat(
-                    seat.seatId, state = "online",
-                    healthy = statuses[seat.seatId] == WebSeatStatus.ONLINE,
-                    accepting = acceptingNow,
-                )
+            if (cycle % 8 == 0) {
+                val fresh = freshSeat(seat)
+                val acceptingNow = !(fresh.isGenericDriver && !fresh.verificationReady)
+                val healthy = DirectDmPolicy.heartbeatHealthy(
+                    loggedInSeats.contains(seat.seatId))
+                runCatching {
+                    transport.seatHeartbeat(
+                        seat.seatId, state = "online",
+                        healthy = healthy,
+                        accepting = acceptingNow && healthy,
+                    )
+                }
             }
-            delay(15_000)
+            delay(DirectDmPolicy.POLL_INTERVAL_MS)
         }
     }
 
@@ -1499,102 +1562,143 @@ class WebSeatEngine(
         // an unverified generic-driver seat: ask the embedded page
         // and record the gates reached. Never silently consume.
         val session = sessionFor(seat)
-        val health = session.healthGate()
-        if (health == WebSeatSession.Health.SOFT) {
-            val key = "dm-health:${message.id}"
-            val rounds = (runtime.softRounds[key] ?: 0) + 1
-            runtime.softRounds[key] = rounds
-            if (SoftRetryPolicy.decide(rounds) ==
-                SoftRetryPolicy.Decision.RETRY) return false
-            runtime.softRounds.remove(key)
-        }
-        if (health != WebSeatSession.Health.OK) {
-            statuses[seat.seatId] = if (health == WebSeatSession.Health.HARD_LOGIN) {
-                WebSeatStatus.NEEDS_LOGIN
-            } else {
-                WebSeatStatus.RESTING
-            }
-            notifyChanged()
-            return try {
-                transport.postMessageEx(
-                    channelId = channelId,
-                    text = if (health == WebSeatSession.Health.HARD_LOGIN) {
+        val startedMs = System.currentTimeMillis()
+        // Pending-first ordering, notice/reply storage and the
+        // post hard budget live in runDirectDmRound so tests can
+        // drive the same coordinator with ask/health spies and
+        // prove re-entry never re-asks. Here we only inject the
+        // real health gate, ask loop and transport posts.
+        val outcome = runDirectDmRound(
+            pending = runtime.pendingDirect,
+            messageId = message.id,
+            chunk = { chunkWebSeatText(it) },
+            healthNotice = {
+                // Cumulative health deadline: first probe + soft-recheck
+                // delays/probes share HEALTH_BUDGET_MS in total, so the
+                // budget table's health <= 10 s holds in the worst case.
+                val healthDeadlineMs = startedMs + DirectDmPolicy.HEALTH_BUDGET_MS
+                suspend fun healthWithinBudget(): WebSeatSession.Health {
+                    val remaining = DirectDmPolicy.remainingMs(
+                        healthDeadlineMs, System.currentTimeMillis())
+                    if (remaining <= 0) return WebSeatSession.Health.SOFT
+                    return withTimeoutOrNull(remaining) {
+                        session.healthGate()
+                    } ?: WebSeatSession.Health.SOFT
+                }
+                var health = healthWithinBudget()
+                var rechecks = 0
+                while (health == WebSeatSession.Health.SOFT &&
+                    rechecks < DirectDmPolicy.SOFT_RECHECKS) {
+                    val remaining = DirectDmPolicy.remainingMs(
+                        healthDeadlineMs, System.currentTimeMillis())
+                    if (remaining <= 0) break
+                    delay(minOf(DirectDmPolicy.SOFT_RECHECK_MS, remaining))
+                    health = healthWithinBudget()
+                    rechecks += 1
+                }
+                if (health == WebSeatSession.Health.OK) loggedInSeats.add(seat.seatId)
+                if (health == WebSeatSession.Health.HARD_LOGIN) loggedInSeats.remove(seat.seatId)
+                if (health != WebSeatSession.Health.OK) {
+                    statuses[seat.seatId] =
+                        if (health == WebSeatSession.Health.HARD_LOGIN) {
+                            WebSeatStatus.NEEDS_LOGIN
+                        } else {
+                            WebSeatStatus.RESTING
+                        }
+                    notifyChanged()
+                    if (health == WebSeatSession.Health.HARD_LOGIN) {
                         "发送失败：网页席位未登录，请在席位页登录后重试。"
                     } else {
                         "发送失败：网页席位暂时不可用，请稍后重试。"
-                    },
+                    }
+                } else {
+                    null
+                }
+            },
+            ask = {
+                val root = message.threadKey ?: "dm:$channelId"
+                val marks = if (seat.isGenericDriver) GenericAskMarks() else null
+                var answer: String? = null
+                var lastError: Exception? = null
+                var attempt = 0
+                while (attempt < DirectDmPolicy.MAX_ASK_ATTEMPTS && answer == null) {
+                    try {
+                        // Whole-ask hard deadline: NAV..EXTRACT loops
+                        // and eval waits are cancelled at the budget
+                        // instead of overrunning the 180 s window.
+                        val askRemaining = DirectDmPolicy.remainingMs(
+                            startedMs + DirectDmPolicy.HEALTH_BUDGET_MS +
+                                DirectDmPolicy.ASK_BUDGET_MS,
+                            System.currentTimeMillis(),
+                        )
+                        val (text, href) = withTimeoutOrNull(askRemaining) {
+                            session.ask(
+                                question = message.text,
+                                target = runtime.threads[root]
+                                    ?: freshSeat(seat).providerThreads[root] ?: "new",
+                                onSubmitted = {},
+                                marks = marks,
+                            )
+                        } ?: throw WebSeatException(
+                            "[EXTRACT] 直连整轮超时（预算内未收尾）。")
+                        answer = text
+                        rememberThread(seat, runtime, root, href)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        lastError = e
+                        val msg = e.message ?: ""
+                        val submitted = (marks?.sendConfirmed == true) ||
+                            msg.startsWith("[CONFIRM]") || msg.startsWith("[EXTRACT]")
+                        val elapsed = (System.currentTimeMillis() - startedMs) / 1000.0
+                        if (!DirectDmPolicy.shouldRetryAsk(elapsed, submitted)) break
+                    }
+                    attempt += 1
+                }
+                recordVerificationGates(seat, marks, session)
+                val generated = answer
+                if (generated == null) {
+                    // Chunked explicit notice: never truncated by
+                    // the 4000-char post limit, posted in-window.
+                    DirectDmAskOutcome.Failure(
+                        lastError?.message ?: "网页席位无回复")
+                } else {
+                    DirectDmAskOutcome.Answer(generated)
+                }
+            },
+            postFailure = { index, chunk ->
+                transport.postMessageEx(
+                    channelId = channelId, text = chunk,
                     replyTo = message.id,
-                    effectKey = "webseat-direct-${seat.seatId}-${message.id}-fail",
+                    effectKey = "webseat-direct-${seat.seatId}-${message.id}-fail-$index",
                     threadKey = message.threadKey,
                 )
-                true
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                false // notice could not land; retry next cycle
-            }
-        }
-        val root = message.threadKey ?: "dm:$channelId"
-        val marks = if (seat.isGenericDriver) GenericAskMarks() else null
-        val reply = runtime.pendingDirectReplies[message.id] ?: try {
-            val (answer, href) = session.ask(
-                question = message.text,
-                target = runtime.threads[root]
-                    ?: freshSeat(seat).providerThreads[root] ?: "new",
-                onSubmitted = {},
-                marks = marks,
-            )
-            rememberThread(seat, runtime, root, href)
-            recordVerificationGates(seat, marks, session)
-            runtime.pendingDirectReplies[message.id] = answer
-            answer
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            recordVerificationGates(seat, marks, session)
-            val key = "dm:${message.id}"
-            val attempt = (runtime.attempts[key] ?: 0) + 1
-            runtime.attempts[key] = attempt
-            if (attempt < 3) return false
-            return try {
+            },
+            postReply = { index, chunk ->
                 transport.postMessageEx(
-                    channelId = channelId,
-                    text = "发送失败：${e.message ?: "网页席位无回复"}",
-                    replyTo = message.id,
-                    effectKey = "webseat-direct-${seat.seatId}-${message.id}-fail",
-                    threadKey = message.threadKey,
-                )
-                true
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Exception) {
-                false
-            }
-        }
-        return try {
-            chunkWebSeatText(reply).forEachIndexed { index, chunk ->
-                transport.postMessageEx(
-                    channelId = channelId,
-                    text = chunk,
+                    channelId = channelId, text = chunk,
                     replyTo = message.id,
                     effectKey = "webseat-direct-${seat.seatId}-${message.id}-$index",
                     threadKey = message.threadKey,
                 )
+            },
+        )
+        return when (outcome) {
+            DirectDmRoundOutcome.REPLY_POSTED -> {
+                val fresh = freshSeat(seat)
+                statuses[seat.seatId] =
+                    if (fresh.isGenericDriver &&
+                        !fresh.verificationReady) {
+                        WebSeatStatus.NEEDS_VERIFY
+                    } else {
+                        WebSeatStatus.ONLINE
+                    }
+                notifyChanged()
+                true
             }
-            runtime.pendingDirectReplies.remove(message.id)
-            val fresh = freshSeat(seat)
-            statuses[seat.seatId] =
-                if (fresh.isGenericDriver && !fresh.verificationReady) {
-                    WebSeatStatus.NEEDS_VERIFY
-                } else {
-                    WebSeatStatus.ONLINE
-                }
-            notifyChanged()
-            true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            false // reply pending; cursor must not advance
+            DirectDmRoundOutcome.FAILURE_NOTICE_POSTED -> true
+            // Pending outcome retained; cursor must not advance.
+            DirectDmRoundOutcome.RETRY_LATER -> false
         }
     }
 

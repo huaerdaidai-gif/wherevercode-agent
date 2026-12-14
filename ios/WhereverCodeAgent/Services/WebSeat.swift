@@ -732,6 +732,300 @@ public enum SoftRetryPolicy {
     }
 }
 
+/// Direct single-chat budget: every retry is inline and bounded so
+/// the reply or the explicit failure notice lands well inside the
+/// 180 s single-chat window. The old flow retried across 15 s poll
+/// cycles (soft x4, ask x3 at up to ~165 s each), so the notice
+/// arrived after the user had already timed out.
+public enum DirectDmPolicy {
+    public static let softRechecks = 2
+    public static let softRecheckMs: UInt64 = 800
+    public static let maxAskAttempts = 2
+    public static let retryBudgetSeconds: Double = 25
+    public static let pollIntervalMs: UInt64 = 2_000
+    /// Whole-round hard budget inside the bridge's 180 s window
+    /// (budget table, mirror of Android DirectDmPolicy):
+    ///   health gate (incl. soft rechecks)  <= 10 s cumulative:
+    ///     first probe + recheck delays/probes share one deadline
+    ///   ask NAV/READY/TYPE/SEND/CONFIRM/EXTRACT <= 135 s
+    ///     (phase loop caps inside, deadline cancels the rest)
+    ///   reply / failure-notice chunk post  <= 15 s
+    ///   margin                             =   5 s
+    ///   total                              = 165 s < 180 s
+    /// Timeout posts an explicit failure notice (pending +
+    /// effectKey dedupe); a submitted request is never re-sent. Phase caps inside ask (NAV/READY/
+    /// TYPE/SEND/CONFIRM/EXTRACT loop counts) are additionally
+    /// bounded by the ask deadline, so e.g. Claude EXTRACT
+    /// 80x3 s and verifyPage 30 probes stop at the deadline
+    /// instead of overrunning the window. Mirror of Android.
+    public static let windowSeconds: UInt64 = 180
+    public static let healthBudgetMs: UInt64 = 10_000
+    public static let askBudgetMs: UInt64 = 135_000
+    public static let postBudgetMs: UInt64 = 15_000
+    public static let marginMs: UInt64 = 5_000
+    public static var roundBudgetMs: UInt64 {
+        healthBudgetMs + askBudgetMs + postBudgetMs + marginMs
+    }
+    /// Remaining ms until a deadline `offsetMs` after `started`,
+    /// floored at 0.
+    public static func remainingMs(
+        started: Date, offsetMs: UInt64, now: Date = Date()
+    ) -> UInt64 {
+        let deadline = started.addingTimeInterval(Double(offsetMs) / 1000)
+        let left = deadline.timeIntervalSince(now) * 1000
+        return left > 0 ? UInt64(left) : 0
+    }
+    /// Only a pre-submit failure may be retried, and only while
+    /// plenty of the window remains; CONFIRM/EXTRACT may already
+    /// have submitted, retrying would double-ask the page.
+    public static func shouldRetryAsk(elapsedSeconds: Double, submitted: Bool) -> Bool {
+        !submitted && elapsedSeconds < retryBudgetSeconds
+    }
+    public static func isSubmittedPhase(_ phase: String) -> Bool {
+        phase == "CONFIRM" || phase == "EXTRACT"
+    }
+    /// Heartbeat health is the login/page state, NOT the duty
+    /// status: an unverified GPT/Gemini seat sits at needsVerify
+    /// while perfectly logged in, and reporting healthy=false for
+    /// it (the old status==online mapping) made the platform see
+    /// healthy=0 forever. Accepting stays gated separately.
+    public static func heartbeatHealthy(loggedIn: Bool) -> Bool { loggedIn }
+}
+
+/// Pure health classification (R4, mirror of Android): ok
+/// requires same site, a *visible* composer and a real
+/// viewport, and no login/region bounce. Blank pages,
+/// invisible composers and a missing send control are never
+/// ok. A disabled send button while the composer is empty is
+/// normal on GPT/Gemini, so send capability is judged by
+/// presence here and proven only by SEND/CONFIRM; healthy
+/// never means accepting or send-verified.
+public enum WebSeatHealthPolicy {
+    public enum Health: Equatable, Sendable {
+        case ok, soft, hardLogin, hardBlocked
+    }
+    public static func classify(
+        href: String, sameSite: Bool, composer: Bool,
+        visibleComposer: Bool, sendPresent: Bool?,
+        innerWidth: Int, innerHeight: Int
+    ) -> Health {
+        let h = href.lowercased()
+        if h.contains("/login") || h.contains("/signin")
+            || h.contains("/auth") { return .hardLogin }
+        if h.contains("app-unavailable-in-region") { return .hardBlocked }
+        if h.isEmpty || h == "about:blank" || !sameSite { return .soft }
+        if !composer || !visibleComposer { return .soft }
+        if sendPresent == false { return .soft }
+        if innerWidth <= 0 || innerHeight <= 0 { return .hardBlocked }
+        return .ok
+    }
+}
+
+/// Pending direct-DM outcomes keyed by message id. A generated
+/// reply AND a failure notice are both stored before posting,
+/// so a chunk post failing midway retries only the post (same
+/// effectKeys, server dedupes) and never re-asks the page —
+/// critical after CONFIRM/EXTRACT where the question may
+/// already be submitted. Mirror of Android DirectDmPending.
+public final class DirectDmPending {
+    private var replies: [String: String] = [:]
+    private var failures: [String: String] = [:]
+    public init() {}
+    public func reply(_ messageId: String) -> String? { replies[messageId] }
+    public func failure(_ messageId: String) -> String? { failures[messageId] }
+    public func putReply(_ messageId: String, _ text: String) {
+        replies[messageId] = text
+    }
+    public func putFailure(_ messageId: String, _ text: String) {
+        failures[messageId] = text
+    }
+    public func clear(_ messageId: String) {
+        replies[messageId] = nil
+        failures[messageId] = nil
+    }
+}
+
+/// Post a stored failure notice inside the hard post budget.
+/// Every first-notice path (health failure, ask failure) and the
+/// pending retry go through here, so a hung postMessageEx can
+/// never wait past `budgetMs`: on timeout/exception the pending
+/// notice is retained and the next cycle re-posts the same
+/// chunks/effectKeys only — the page is never re-asked. Pending
+/// is cleared only after every chunk lands. Mirror of Android
+/// postDirectDmFailureNotice.
+public func postDirectDmFailureNotice(
+    pending: DirectDmPending, messageId: String, chunks: [String],
+    budgetMs: UInt64 = DirectDmPolicy.postBudgetMs,
+    post: @escaping @Sendable (Int, String) async throws -> Void
+) async -> Bool {
+    guard pending.failure(messageId) != nil else { return false }
+    let posted = try? await withDirectDmTimeout(
+        ms: budgetMs
+    ) { () async throws -> Bool in
+        for (index, chunk) in chunks.enumerated() {
+            try await post(index, chunk)
+        }
+        return true
+    }
+    guard let posted, posted == true else { return false }
+    pending.clear(messageId)
+    return true
+}
+
+/// Outcome of one direct-DM round (see runDirectDmRound).
+public enum DirectDmRoundOutcome: Equatable, Sendable {
+    case replyPosted, failureNoticePosted, retryLater
+}
+
+/// What the injected ask step decided: a generated answer, a
+/// failure detail for the explicit notice, or cancellation.
+/// The ask step owns the retry/submitted-phase discipline; the
+/// coordinator owns the pending-first ordering.
+public enum DirectDmAskOutcome: Equatable, Sendable {
+    case answer(String)
+    case failure(String)
+    case cancelled
+}
+
+/// One direct-DM round as a testable coordinator (mirror of
+/// Android runDirectDmRound). handleDirectDM injects the real
+/// health gate, ask loop and transport posts; tests inject
+/// spies. Ordering is the no-re-ask invariant:
+///  1. a stored failure notice is re-posted first — health and
+///     ask are not even consulted, so re-entering the same
+///     message after a hung/failed first notice post can never
+///     re-ask a possibly-submitted question;
+///  2. a health failure stores its notice before posting it
+///     inside the post hard budget;
+///  3. a stored reply skips ask; an ask failure stores its
+///     notice before posting; a generated answer is stored
+///     before its reply post.
+/// Pending is cleared only after every chunk lands; a timeout
+/// or exception in any post returns .retryLater with the
+/// pending outcome retained for a post-only retry.
+/// `healthNotice` returns nil when healthy, else the notice.
+@MainActor
+public func runDirectDmRound(
+    pending: DirectDmPending, messageId: String,
+    chunk: (String) -> [String],
+    postBudgetMs: UInt64 = DirectDmPolicy.postBudgetMs,
+    healthNotice: @MainActor () async -> String?,
+    ask: @MainActor () async -> DirectDmAskOutcome,
+    postFailure: @escaping @Sendable (Int, String) async throws -> Void,
+    postReply: @escaping @Sendable (Int, String) async throws -> Void
+) async -> DirectDmRoundOutcome {
+    func postNotice(_ notice: String) async -> DirectDmRoundOutcome {
+        let posted = await postDirectDmFailureNotice(
+            pending: pending, messageId: messageId,
+            chunks: chunk(notice), budgetMs: postBudgetMs,
+            post: postFailure)
+        return posted ? .failureNoticePosted : .retryLater
+    }
+    if let notice = pending.failure(messageId) {
+        return await postNotice(notice)
+    }
+    if let notice = await healthNotice() {
+        pending.putFailure(messageId, notice)
+        return await postNotice(notice)
+    }
+    let reply: String
+    if let stored = pending.reply(messageId) {
+        reply = stored
+    } else {
+        switch await ask() {
+        case .answer(let text):
+            pending.putReply(messageId, text)
+            reply = text
+        case .failure(let detail):
+            let notice = "发送失败：\(detail)"
+            pending.putFailure(messageId, notice)
+            return await postNotice(notice)
+        case .cancelled:
+            return .retryLater
+        }
+    }
+    // Reply post inside its budget; timeout/failure keeps the
+    // pending reply for a post-only retry. Chunk outside the
+    // escaping timeout closure (chunk is non-escaping).
+    let replyChunks = chunk(reply)
+    let posted = try? await withDirectDmTimeout(
+        ms: postBudgetMs
+    ) { () async throws -> Bool in
+        for (index, text) in replyChunks.enumerated() {
+            try await postReply(index, text)
+        }
+        return true
+    }
+    guard let posted, posted == true else { return .retryLater }
+    pending.clear(messageId)
+    return .replyPosted
+}
+
+/// Serializes asks on one seat session: concurrent App
+/// conversations (different threadKeys) share one WebView, so
+/// NAV/TYPE/EXTRACT must never interleave or they overwrite
+/// each other's navigation/composer/reply. Waiters run FIFO;
+/// a waiter cancelled while queued throws when its turn comes
+/// (bounded by the holder's ask budget) instead of asking.
+@MainActor
+public final class DirectDmSerialGate {
+    private var busy = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    public init() {}
+    public func run<T>(_ operation: () async throws -> T) async throws -> T {
+        if busy {
+            await withCheckedContinuation { waiters.append($0) }
+            // Ownership transferred: busy stays true.
+        } else {
+            busy = true
+        }
+        defer {
+            if waiters.isEmpty {
+                busy = false
+            } else {
+                waiters.removeFirst().resume()
+            }
+        }
+        if Task.isCancelled { throw CancellationError() }
+        return try await operation()
+    }
+}
+
+/// Race an operation against a hard deadline; nil on timeout.
+/// The operation is cancelled, so its loops must honour
+/// cancellation (ask phase loops check Task.isCancelled).
+public func withDirectDmTimeout<T: Sendable>(
+    ms: UInt64,
+    operation: @escaping @Sendable () async throws -> T
+) async throws -> T? {
+    if ms == 0 { return nil }
+    return try await withThrowingTaskGroup(of: T?.self) { group in
+        group.addTask { try await operation() }
+        group.addTask {
+            try await Task.sleep(nanoseconds: ms * 1_000_000)
+            return nil
+        }
+        let first = try await group.next() ?? nil
+        group.cancelAll()
+        return first
+    }
+}
+
+/// Same-site host check for the health/verify gates. GPT's entry
+/// chat.openai.com redirects to chatgpt.com, so strict host
+/// equality against the stored home URL judged a healthy logged-in
+/// page soft forever. Preset hosts are one site.
+public enum WebSeatHostPolicy {
+    public static func isSameSite(homeURL: URL, href: String) -> Bool {
+        guard let hrefURL = URL(string: href), let hrefHost = hrefURL.host,
+              let homeHost = homeURL.host else { return false }
+        if hrefHost == homeHost { return true }
+        guard let homePreset = WebSeatPresets.identify(homeURL),
+              let hrefPreset = WebSeatPresets.identify(hrefURL) else { return false }
+        return homePreset.providerId == hrefPreset.providerId
+    }
+}
+
 // MARK: - Trigger gate (pure; unit-tested)
 
 public enum WebSeatGate {
@@ -860,7 +1154,8 @@ public enum ClaudeSeatScripts {
         (() => { const eds = Array.from(document.querySelectorAll('div[contenteditable="true"]')); \
         const vis = eds.some(e => e.offsetWidth > 0 && e.offsetHeight > 0); \
         const msgs = document.querySelectorAll('[data-testid="assistant-message"], [data-testid="user-message"]').length; \
-        return JSON.stringify({href: location.href, path: location.pathname, composer: eds.length > 0, visComposer: vis, msgs: msgs, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()
+        const sendPresent = Array.from(document.querySelectorAll('button')).some(x => /发送消息|send message/i.test(x.getAttribute('aria-label') || '')); \
+        return JSON.stringify({href: location.href, path: location.pathname, composer: eds.length > 0, visComposer: vis, sendPresent: sendPresent, msgs: msgs, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()
         """
 
     public static let assistantCount = """
@@ -1129,7 +1424,7 @@ public enum SiteSeatScripts {
     private static func spec(_ providerId: String) -> Spec {
         if providerId == "gpt" {
             return Spec(
-                composer: ["#prompt-textarea", "textarea[data-testid=\"prompt-textarea\"]"],
+                composer: ["#prompt-textarea", "[data-testid=\"prompt-textarea\"]", "div[contenteditable=\"true\"]#prompt-textarea", "form div[contenteditable=\"true\"]"],
                 send: ["button[data-testid=\"send-button\"]", "#composer-submit-button", "button[aria-label*=\"Send prompt\" i]"],
                 stop: ["button[data-testid=\"stop-button\"]"],
                 replies: "[data-message-author-role=\"assistant\"] .markdown, [data-message-author-role=\"assistant\"]",
@@ -1153,9 +1448,10 @@ public enum SiteSeatScripts {
     public static func scriptSet(providerId: String) -> WebSeatScriptSet {
         let spec = spec(providerId)
         let pre = """
-        const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly; \
+        const wcVis = e => { if (!e || e.disabled || e.readOnly) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; return (e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0); }; \
         const wcPick = sels => { for (const sel of sels) { const el = document.querySelector(sel); if (wcVis(el)) return el; } return null; }; \
         const wcComposer = () => wcPick(\(jsList(spec.composer))); \
+        const wcAnyComposer = () => { for (const sel of \(jsList(spec.composer))) { const el = document.querySelector(sel); if (el && !el.disabled && !el.readOnly) return el; } return null; }; \
         const wcSendBtn = () => wcPick(\(jsList(spec.send))); \
         const wcNorm = s => (s || '').replace(/\\r\\n?/g, '\\n').split('\\n').map(x => x.trim()).filter(x => x.length).join('\\n'); \
         const wcText = ce => wcNorm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || '')); \
@@ -1169,7 +1465,7 @@ public enum SiteSeatScripts {
         const editorOk = !ce.classList.contains('ql-blank') && quillOk;
         """ : "const editorOk = true;"
         return WebSeatScriptSet(
-            probe: "(() => { \(pre) const ce = wcComposer(); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), msgs: wcCands().length, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()",
+            probe: "(() => { \(pre) const ce = wcAnyComposer(); const sendPresent = \(jsList(spec.send)).some(sel => !!document.querySelector(sel)); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), sendPresent: sendPresent, msgs: wcCands().length, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()",
             focusProbe: "(() => { \(pre) const ce = wcComposer(); if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); ce.focus(); return JSON.stringify({ok: document.activeElement === ce}); })()",
             insertTemplate: """
             (() => { \(pre) const ce = wcComposer(); \
@@ -1381,6 +1677,10 @@ public struct WebSeatProbe: Equatable {
     public var path: String = ""
     public var navTok: String = ""
     public var visibleComposer: Bool = false
+    /// Send control present (any state; disabled while the
+    /// composer is empty is normal). nil = probe does not
+    /// report it (generic driver), never judged missing.
+    public var sendPresent: Bool? = nil
     public var innerWidth: Int = 0
     public var innerHeight: Int = 0
 }
@@ -1445,8 +1745,27 @@ public final class WebSeatWebView: WKWebView {
 public let webSeatBlurScript =
     "(() => { const ae = document.activeElement; if (ae && ae.blur) ae.blur(); return document.activeElement === document.body ? 'blurred' : 'still-focused'; })()"
 
+/// Exactly-once continuation box for the eval timeout race.
+private final class EvalOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    private let continuation: CheckedContinuation<Any?, Never>
+    init(_ continuation: CheckedContinuation<Any?, Never>) {
+        self.continuation = continuation
+    }
+    func resume(_ value: Any?) {
+        lock.lock()
+        if done { lock.unlock(); return }
+        done = true
+        lock.unlock()
+        continuation.resume(returning: value)
+    }
+}
+
 @MainActor
 public final class WebSeatSession {
+    /// One ask at a time per seat session (see gate docs).
+    private let askGate = DirectDmSerialGate()
     public let seat: WebSeatRecord
     public let webView: WebSeatWebView
     /// The site this session points at (built-in or custom).
@@ -1472,10 +1791,27 @@ public final class WebSeatSession {
             forIdentifier: UUID(uuidString: seat.dataStoreId) ?? UUID())
         self.webView = WebSeatWebView(
             frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
+        // First-load lifecycle entry (GPT round-3 P1): load home
+        // once at seat creation, separate from login probing;
+        // init runs once per session, so no repeat navigation.
+        if Self.needsInitialLoad(url: webView.url?.absoluteString) {
+            webView.load(URLRequest(url: self.resolved.homeURL))
+        }
     }
 
     public func loadHome() {
         webView.load(URLRequest(url: resolved.homeURL))
+    }
+
+    /// First-load lifecycle (GPT round-2 P1): a fresh seat or
+    /// app restart may leave the WebView on about:blank; load
+    /// home once then. Already on-site (incl. a conversation)
+    /// never navigates. Probing stays separate from first load.
+    /// Pure decision: only a blank page needs first load;
+    /// on-site pages (incl. conversations) never navigate.
+    public nonisolated static func needsInitialLoad(url: String?) -> Bool {
+        let u = url ?? ""
+        return u.isEmpty || u == "about:blank"
     }
 
     private func load(_ urlString: String) {
@@ -1483,12 +1819,25 @@ public final class WebSeatSession {
         webView.load(URLRequest(url: url))
     }
 
+    /// JS eval with a hard cap: a frozen/background page must
+    /// not hang the round (or the serial gate) past its
+    /// deadline (Android evalString: 10 s). Completion-handler
+    /// eval raced against a 10 s timer, resumed exactly once.
     private func evalRaw(_ js: String) async throws -> Any? {
-        try await webView.evaluateJavaScript(js)
+        await withCheckedContinuation { continuation in
+            let once = EvalOnce(continuation)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
+                once.resume(nil)
+            }
+            webView.evaluateJavaScript(js) { value, _ in
+                once.resume(value)
+            }
+        }
     }
 
     private func evalString(_ js: String) async -> String? {
-        (try? await webView.evaluateJavaScript(js)) as? String
+        let value = try? await evalRaw(js)
+        return value as? String
     }
 
     /// 发送确认后明确失焦（双端同口径）：页面输入框 blur +
@@ -1510,6 +1859,7 @@ public final class WebSeatSession {
             path: dict["path"] as? String ?? "",
             navTok: dict["tok"] as? String ?? "",
             visibleComposer: dict["visComposer"] as? Bool ?? false,
+            sendPresent: dict["sendPresent"] as? Bool,
             innerWidth: (dict["iw"] as? NSNumber)?.intValue ?? 0,
             innerHeight: (dict["ih"] as? NSNumber)?.intValue ?? 0)
     }
@@ -1551,19 +1901,21 @@ public final class WebSeatSession {
     /// claude.ai (composer reachable on /new, no login bounce).
     public func probeLogin() async -> Bool {
         if resolved.usesGenericDriver {
-            load(resolved.loginURL.absoluteString)
-            for _ in 0..<10 {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            // Probe the CURRENT page only: never navigate away
+            // from the user's conversation to check login state
+            // (GPT review P1).
+            for _ in 0..<20 {
+                try? await Task.sleep(nanoseconds: 500_000_000)
                 guard let st = await probe() else { continue }
-                if GenericSeatScripts.probeLooksLoggedIn(href: st.href, composer: st.composer) {
+                if WebSeatHostPolicy.isSameSite(homeURL: resolved.homeURL, href: st.href)
+                    && GenericSeatScripts.probeLooksLoggedIn(href: st.href, composer: st.composer) {
                     return true
                 }
             }
             return false
         }
-        load("https://claude.ai/new")
-        for _ in 0..<10 {
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
+        for _ in 0..<20 {
+            try? await Task.sleep(nanoseconds: 500_000_000)
             guard let st = await probe() else { continue }
             if st.href.contains("/login") { return false }
             if ClaudeSeatScripts.probeLooksLoggedIn(href: st.href, composer: st.composer) {
@@ -1573,7 +1925,7 @@ public final class WebSeatSession {
         return false
     }
 
-    public enum Health: Equatable {
+    public enum Health: Equatable, Sendable {
         case ok, soft, hardLogin, hardBlocked
     }
 
@@ -1616,16 +1968,26 @@ public final class WebSeatSession {
     private func genericHealthGate() async -> Health {
         guard var st = await probe() else { return .soft }
         if (st.innerWidth <= 0 || st.innerHeight <= 0) && !st.href.contains("/login") {
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            try? await Task.sleep(nanoseconds: 600_000_000)
             guard let again = await probe() else { return .soft }
             st = again
         }
-        let href = st.href
-        if href.contains("/login") || href.contains("/signin") { return .hardLogin }
-        if URL(string: href)?.host == resolved.homeURL.host && st.composer {
-            return (st.innerWidth <= 0 || st.innerHeight <= 0) ? .hardBlocked : .ok
+        // R4: invisible composer / blank / login bounce / no
+        // send control are never ok; healthy still does not
+        // prove send ability (SEND/CONFIRM do).
+        switch WebSeatHealthPolicy.classify(
+            href: st.href,
+            sameSite: WebSeatHostPolicy.isSameSite(
+                homeURL: resolved.homeURL, href: st.href),
+            composer: st.composer,
+            visibleComposer: st.visibleComposer,
+            sendPresent: st.sendPresent,
+            innerWidth: st.innerWidth, innerHeight: st.innerHeight) {
+        case .ok: return .ok
+        case .hardLogin: return .hardLogin
+        case .hardBlocked: return .hardBlocked
+        case .soft: return .soft
         }
-        return .soft
     }
 
     /// Verify the page really is the intended conversation — same
@@ -1638,8 +2000,9 @@ public final class WebSeatSession {
     private func verifyPage(target: String, navStamp: String) async -> Bool {
         var streak = 0
         var zeroSizePolls = 0
-        for attempt in 0..<15 {
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
+        for attempt in 0..<30 {
+            if Task.isCancelled { return false }
+            if attempt > 0 { try? await Task.sleep(nanoseconds: 400_000_000) }
             guard let st = await probe(), st.composer else { streak = 0; continue }
             if st.innerWidth == 0 || st.innerHeight == 0 {
                 zeroSizePolls += 1
@@ -1658,7 +2021,7 @@ public final class WebSeatSession {
             let ok: Bool
             if resolved.usesGenericDriver {
                 ok = (target == "new")
-                    ? (URL(string: st.href)?.host == resolved.homeURL.host && st.composer)
+                    ? (WebSeatHostPolicy.isSameSite(homeURL: resolved.homeURL, href: st.href) && st.composer)
                     : st.href.hasPrefix(target)
             } else {
                 ok = (target == "new")
@@ -1692,8 +2055,20 @@ public final class WebSeatSession {
         onSubmitted: (() async -> Void)? = nil,
         marks: GenericAskMarks? = nil
     ) async throws -> (text: String, href: String) {
+        try await askGate.run {
+            try await self.askLocked(
+                question: question, target: target,
+                onSubmitted: onSubmitted, marks: marks)
+        }
+    }
+
+    private func askLocked(
+        question: String, target: String,
+        onSubmitted: (() async -> Void)? = nil,
+        marks: GenericAskMarks? = nil
+    ) async throws -> (text: String, href: String) {
         if resolved.usesGenericDriver {
-            let outcome = try await askGeneric(question: question, target: target, onSubmitted: onSubmitted, marks: marks)
+            let outcome = try await askGenericLocked(question: question, target: target, onSubmitted: onSubmitted, marks: marks)
             return (outcome.text, outcome.href)
         }
         let want = (target == "new") ? resolved.homeURL.absoluteString : target
@@ -1745,6 +2120,7 @@ public final class WebSeatSession {
         // whether anything actually left).
         var clicked = false
         for _ in 0..<10 {
+            if Task.isCancelled { throw CancellationError() }
             if await evalString(scripts.send) == "clicked" { clicked = true; break }
             try? await Task.sleep(nanoseconds: 600_000_000)
         }
@@ -1757,6 +2133,7 @@ public final class WebSeatSession {
         // or the composer clears.
         var confirmed = false
         for _ in 0..<6 {
+            if Task.isCancelled { throw CancellationError() }
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             guard let raw = await evalString(scripts.confirm),
                   let data = raw.data(using: .utf8),
@@ -1788,6 +2165,7 @@ public final class WebSeatSession {
         var stable = 0
         var href = want
         for _ in 0..<80 {
+            if Task.isCancelled { throw CancellationError() }
             try? await Task.sleep(nanoseconds: 3_000_000_000)
             guard let raw = await evalString(scripts.extract),
                   let data = raw.data(using: .utf8),
@@ -1825,6 +2203,18 @@ public final class WebSeatSession {
         onSubmitted: (() async -> Void)? = nil,
         marks: GenericAskMarks? = nil
     ) async throws -> GenericAskOutcome {
+        try await askGate.run {
+            try await self.askGenericLocked(
+                question: question, target: target,
+                onSubmitted: onSubmitted, marks: marks)
+        }
+    }
+
+    private func askGenericLocked(
+        question: String, target: String,
+        onSubmitted: (() async -> Void)? = nil,
+        marks: GenericAskMarks? = nil
+    ) async throws -> GenericAskOutcome {
         let want = (target == "new") ? resolved.homeURL.absoluteString : target
         let stamp = "n\(Int(Date().timeIntervalSince1970 * 1000))"
         _ = await evalString(ClaudeSeatScripts.navToken(stamp: stamp))
@@ -1855,15 +2245,17 @@ public final class WebSeatSession {
         // SEND
         var clicked = false
         for _ in 0..<10 {
+            if Task.isCancelled { throw CancellationError() }
             if await evalString(scripts.send) == "clicked" { clicked = true; break }
-            try? await Task.sleep(nanoseconds: 600_000_000)
+            try? await Task.sleep(nanoseconds: 300_000_000)
         }
         if !clicked { _ = await evalString(scripts.sendEnter) }
         // CONFIRM — new candidate blocks appeared, or the
         // composer cleared.
         var confirmed = false
-        for _ in 0..<6 {
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
+        for _ in 0..<12 {
+            if Task.isCancelled { throw CancellationError() }
+            try? await Task.sleep(nanoseconds: 500_000_000)
             guard let raw = await evalString(scripts.confirm),
                   let data = raw.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data),
@@ -1886,8 +2278,9 @@ public final class WebSeatSession {
         var lastPick = ""
         var stable = 0
         var href = want
-        for _ in 0..<40 {
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+        for _ in 0..<110 {
+            if Task.isCancelled { throw CancellationError() }
+            try? await Task.sleep(nanoseconds: 800_000_000)
             guard let snap = await extractCandidates() else { continue }
             if !snap.href.isEmpty { href = snap.href }
             guard let pick = GenericReplyPicker.pickReply(

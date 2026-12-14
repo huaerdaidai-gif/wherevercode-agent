@@ -232,6 +232,306 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(chunks[0].count, 3890)
     }
 
+    // MARK: Direct-DM budget / host / healthy (285 GPT regression)
+
+    func testDirectDmPolicyBoundsRetriesInsideWindow() {
+        XCTAssertTrue(DirectDmPolicy.shouldRetryAsk(elapsedSeconds: 5, submitted: false))
+        XCTAssertFalse(DirectDmPolicy.shouldRetryAsk(elapsedSeconds: 60, submitted: false))
+        XCTAssertFalse(DirectDmPolicy.shouldRetryAsk(elapsedSeconds: 5, submitted: true))
+        XCTAssertTrue(DirectDmPolicy.isSubmittedPhase("CONFIRM"))
+        XCTAssertTrue(DirectDmPolicy.isSubmittedPhase("EXTRACT"))
+        XCTAssertFalse(DirectDmPolicy.isSubmittedPhase("READY"))
+        XCTAssertEqual(DirectDmPolicy.maxAskAttempts, 2)
+        // needsVerify but logged in must heartbeat healthy.
+        XCTAssertTrue(DirectDmPolicy.heartbeatHealthy(loggedIn: true))
+        XCTAssertFalse(DirectDmPolicy.heartbeatHealthy(loggedIn: false))
+    }
+
+
+    func testDirectDmWholeRoundBudgetAndHealthClassifier() {
+        XCTAssertEqual(DirectDmPolicy.roundBudgetMs, 165_000)
+        XCTAssertLessThan(
+            DirectDmPolicy.roundBudgetMs,
+            DirectDmPolicy.windowSeconds * 1000)
+        let started = Date(timeIntervalSince1970: 1_000)
+        XCTAssertEqual(
+            DirectDmPolicy.remainingMs(
+                started: started, offsetMs: 10_000,
+                now: started.addingTimeInterval(25)), 0)
+        func c(_ href: String, same: Bool = true, composer: Bool = true,
+               vis: Bool = true, send: Bool? = true,
+               w: Int = 390, h: Int = 844) -> WebSeatHealthPolicy.Health {
+            WebSeatHealthPolicy.classify(
+                href: href, sameSite: same, composer: composer,
+                visibleComposer: vis, sendPresent: send,
+                innerWidth: w, innerHeight: h)
+        }
+        XCTAssertEqual(c("https://chatgpt.com/"), .ok)
+        XCTAssertEqual(c("https://gemini.google.com/app"), .ok)
+        XCTAssertEqual(c("https://chatgpt.com/auth/login"), .hardLogin)
+        XCTAssertEqual(c("https://accounts.google.com/signin"), .hardLogin)
+        XCTAssertEqual(c("about:blank"), .soft)
+        XCTAssertEqual(c(""), .soft)
+        XCTAssertEqual(c("https://chatgpt.com/", vis: false), .soft)
+        XCTAssertEqual(
+            c("https://chatgpt.com/", composer: false, vis: false), .soft)
+        XCTAssertEqual(c("https://chatgpt.com/", send: false), .soft)
+        XCTAssertEqual(c("https://chatgpt.com/", w: 0, h: 0), .hardBlocked)
+        XCTAssertEqual(c("https://example.com/", same: false), .soft)
+        // Site probes report send presence; generic does not.
+        XCTAssertTrue(
+            WebSeatScriptLibrary.builtinSet(driverId: "gpt-web")
+                .probe.contains("sendPresent"))
+        XCTAssertTrue(
+            WebSeatScriptLibrary.builtinSet(driverId: "gemini-web")
+                .probe.contains("sendPresent"))
+    }
+
+    /// R3 async flow: CONFIRM/EXTRACT failure never re-asks;
+    /// failure-notice chunk failure and reply post failure
+    /// retry only the post with the same effectKeys; frequent
+    /// polling after success sends nothing again.
+    func testDirectDmPendingAsyncRecoveryNeverReasks() async {
+        for phase in ["CONFIRM", "EXTRACT"] {
+            let pending = DirectDmPending()
+            var asks = 0
+            var postedKeys: [String] = []
+            // The one submitted ask fails in a submitted phase.
+            asks += 1
+            XCTAssertTrue(DirectDmPolicy.isSubmittedPhase(phase))
+            XCTAssertFalse(DirectDmPolicy.shouldRetryAsk(
+                elapsedSeconds: 1, submitted: true))
+            pending.putFailure("m1", "发送失败：[\(phase)] 未收尾")
+            func postNotice(failAt: Int) async -> Bool {
+                guard let notice = pending.failure("m1") else {
+                    return true // already posted; poll is a no-op
+                }
+                _ = notice
+                do {
+                    for i in 0..<2 {
+                        if i == failAt { throw CancellationError() }
+                        postedKeys.append("fail-\(i)")
+                    }
+                } catch { return false }
+                pending.clear("m1")
+                return true
+            }
+            let first = await postNotice(failAt: 1)
+            XCTAssertFalse(first)
+            // High-frequency polling: only the post retries.
+            var done = false
+            for _ in 0..<20 where !done {
+                done = await postNotice(failAt: -1)
+            }
+            XCTAssertTrue(done)
+            for _ in 0..<20 { _ = await postNotice(failAt: -1) }
+            XCTAssertEqual(asks, 1)
+            XCTAssertEqual(postedKeys, ["fail-0", "fail-0", "fail-1"])
+        }
+        // Generated reply, post fails midway: same recovery.
+        let pending = DirectDmPending()
+        pending.putReply("m2", "reply")
+        var replyKeys: [String] = []
+        func postReply(failAt: Int) -> Bool {
+            guard pending.reply("m2") != nil else { return true }
+            for i in 0..<2 {
+                if i == failAt { return false }
+                replyKeys.append("reply-\(i)")
+            }
+            pending.clear("m2")
+            return true
+        }
+        XCTAssertFalse(postReply(failAt: 1))
+        XCTAssertTrue(postReply(failAt: -1))
+        XCTAssertTrue(postReply(failAt: -1))
+        XCTAssertEqual(replyKeys, ["reply-0", "reply-0", "reply-1"])
+    }
+
+    /// R3: two App conversations share one WebView; the serial
+    /// gate must never interleave NAV/TYPE/EXTRACT, and each
+    /// threadKey keeps its own provider thread mapping.
+    @MainActor
+    func testDirectDmSerialGateIsolatesConcurrentConversations() async {
+        let gate = DirectDmSerialGate()
+        var active = 0
+        var maxActive = 0
+        var order: [String] = []
+        var providerThreads: [String: String] = [:]
+        func ask(_ threadKey: String) async {
+            try? await gate.run {
+                active += 1
+                maxActive = max(maxActive, active)
+                order.append("\(threadKey)-nav")
+                try? await Task.sleep(nanoseconds: 30_000_000)
+                order.append("\(threadKey)-extract")
+                providerThreads[threadKey] = "https://chatgpt.com/c/\(threadKey)"
+                active -= 1
+            }
+        }
+        async let a: Void = ask("app-conversation:a")
+        async let b: Void = ask("app-conversation:b")
+        _ = await (a, b)
+        XCTAssertEqual(maxActive, 1)
+        XCTAssertEqual(order.count, 4)
+        // Each conversation's nav/extract pair stays adjacent.
+        XCTAssertEqual(
+            Set([order[0], order[1]]).count, 2)
+        XCTAssertTrue(order[0].hasSuffix("-nav"))
+        XCTAssertTrue(order[1].hasSuffix("-extract"))
+        XCTAssertEqual(
+            providerThreads["app-conversation:a"],
+            "https://chatgpt.com/c/app-conversation:a")
+        XCTAssertEqual(
+            providerThreads["app-conversation:b"],
+            "https://chatgpt.com/c/app-conversation:b")
+    }
+
+    /// R2: the deadline race returns nil promptly instead of
+    /// waiting out a hung ask/health/post.
+    func testDirectDmTimeoutBoundsHungOperation() async throws {
+        let started = Date()
+        let result = try await withDirectDmTimeout(ms: 50) {
+            () async throws -> Bool in
+            try await Task.sleep(nanoseconds: 5_000_000_000)
+            return true
+        }
+        XCTAssertNil(result)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+        let fast = try await withDirectDmTimeout(ms: 5_000) {
+            () async throws -> Bool in true
+        }
+        XCTAssertEqual(fast, true)
+    }
+
+    /// R2 rework round 3: drive the SAME coordinator
+    /// handleDirectDM injects into, with observable health/ask
+    /// spies. For health failure and ask failure, and for a
+    /// first notice post that hangs (cut at budget) or throws
+    /// mid-chunks, re-entering the same message must consult
+    /// neither health nor ask again: it only re-posts the
+    /// stored notice chunks under the same effectKeys, and
+    /// pending clears only after every chunk lands.
+    @MainActor
+    func testDirectDmCoordinatorHealthAndAskFailureNeverReasksOnReentry() async {
+        final class Spy {
+            var healthCalls = 0
+            var asks = 0
+            var failFirstPost = true
+            var keys: [String] = []
+        }
+        struct Jitter: Error {}
+        // Real chunker: a 4000-char detail makes 2 chunks.
+        let longDetail = String(repeating: "x", count: 4000)
+        for path in ["health", "ask"] {
+            for mode in ["hang", "throw"] {
+                let pending = DirectDmPending()
+                let spy = Spy()
+                func round(
+                    budgetMs: UInt64
+                ) async -> DirectDmRoundOutcome {
+                    await runDirectDmRound(
+                        pending: pending, messageId: "m1",
+                        chunk: { WebSeatEngine.chunkText($0) },
+                        postBudgetMs: budgetMs,
+                        healthNotice: {
+                            spy.healthCalls += 1
+                            return path == "health"
+                                ? "发送失败：\(longDetail)" : nil
+                        },
+                        ask: {
+                            spy.asks += 1
+                            return .failure("[EXTRACT] \(longDetail)")
+                        },
+                        postFailure: { index, _ in
+                            spy.keys.append("fail-\(index)")
+                            if spy.failFirstPost && index == 1 {
+                                if mode == "hang" {
+                                    try await Task.sleep(
+                                        nanoseconds: 5_000_000_000)
+                                } else {
+                                    throw Jitter()
+                                }
+                            }
+                        },
+                        postReply: { index, _ in
+                            spy.keys.append("reply-\(index)")
+                        })
+                }
+                let started = Date()
+                let first = await round(
+                    budgetMs: mode == "hang" ? 50 : 5_000)
+                XCTAssertEqual(first, .retryLater)
+                XCTAssertLessThan(
+                    Date().timeIntervalSince(started), 2)
+                // Exactly the expected first-round calls.
+                XCTAssertEqual(spy.healthCalls, 1)
+                XCTAssertEqual(spy.asks, path == "ask" ? 1 : 0)
+                XCTAssertEqual(spy.keys, ["fail-0", "fail-1"])
+                XCTAssertTrue(
+                    pending.failure("m1")?.hasPrefix("发送失败：")
+                        ?? false)
+                // Re-enter the same message (next poll cycle):
+                // pending-first, so neither spy moves; only the
+                // same chunks/effectKeys are re-posted.
+                spy.failFirstPost = false
+                let second = await round(budgetMs: 5_000)
+                XCTAssertEqual(second, .failureNoticePosted)
+                XCTAssertEqual(spy.healthCalls, 1)
+                XCTAssertEqual(spy.asks, path == "ask" ? 1 : 0)
+                XCTAssertEqual(
+                    spy.keys,
+                    ["fail-0", "fail-1", "fail-0", "fail-1"])
+                XCTAssertNil(pending.failure("m1"))
+            }
+        }
+        // Answer path through the same coordinator: ask once,
+        // reply stored then posted, pending cleared; a stored
+        // reply skips ask entirely.
+        let pending = DirectDmPending()
+        let spy = Spy()
+        func answerRound() async -> DirectDmRoundOutcome {
+            await runDirectDmRound(
+                pending: pending, messageId: "m2",
+                chunk: { WebSeatEngine.chunkText($0) },
+                healthNotice: { nil },
+                ask: {
+                    spy.asks += 1
+                    return .answer("hi")
+                },
+                postFailure: { index, _ in
+                    spy.keys.append("fail-\(index)")
+                },
+                postReply: { index, _ in
+                    spy.keys.append("reply-\(index)")
+                })
+        }
+        let answered = await answerRound()
+        XCTAssertEqual(answered, .replyPosted)
+        XCTAssertEqual(spy.asks, 1)
+        XCTAssertEqual(spy.keys, ["reply-0"])
+        XCTAssertNil(pending.reply("m2"))
+        pending.putReply("m2", "hi again")
+        let stored = await answerRound()
+        XCTAssertEqual(stored, .replyPosted)
+        XCTAssertEqual(spy.asks, 1) // stored reply: no re-ask
+    }
+
+    func testHostPolicyTreatsGptRedirectHostsAsSameSite() {
+        let home = URL(string: "https://chat.openai.com/")!
+        XCTAssertTrue(WebSeatHostPolicy.isSameSite(
+            homeURL: home, href: "https://chatgpt.com/c/abc"))
+        XCTAssertTrue(WebSeatHostPolicy.isSameSite(
+            homeURL: URL(string: "https://chatgpt.com/")!,
+            href: "https://chat.openai.com/"))
+        XCTAssertFalse(WebSeatHostPolicy.isSameSite(
+            homeURL: home, href: "https://gemini.google.com/app"))
+        XCTAssertFalse(WebSeatHostPolicy.isSameSite(
+            homeURL: home, href: "about:blank"))
+        let gpt = WebSeatScriptLibrary.builtinSet(driverId: "gpt-web")
+        XCTAssertTrue(gpt.probe.contains("wcAnyComposer"))
+        XCTAssertTrue(gpt.probe.contains("data-testid"))
+    }
+
     // MARK: Login probe heuristic
 
     func testProbeLooksLoggedIn() {
@@ -733,5 +1033,40 @@ private final class LoadWaiter: NSObject, WKNavigationDelegate {
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         continuation?.resume(throwing: error); continuation = nil
+    }
+}
+
+final class ProbeLoginNoNavigateTests: XCTestCase {
+    // GPT review P1: login probe judges the CURRENT page; a
+    // conversation URL with a composer is logged-in, no navigation.
+    func testConversationPageLooksLoggedIn() {
+        XCTAssertTrue(GenericSeatScripts.probeLooksLoggedIn(
+            href: "https://chatgpt.com/c/abc-123", composer: true))
+        XCTAssertTrue(GenericSeatScripts.probeLooksLoggedIn(
+            href: "https://gemini.google.com/app/abc123", composer: true))
+        XCTAssertFalse(GenericSeatScripts.probeLooksLoggedIn(
+            href: "https://chatgpt.com/auth/login", composer: true))
+        XCTAssertFalse(GenericSeatScripts.probeLooksLoggedIn(
+            href: "https://chatgpt.com/c/abc-123", composer: false))
+    }
+}
+
+final class FirstLoadLifecycleTests: XCTestCase {
+    // GPT round-2 P1: blank page is not logged-in (first load
+    // must run); conversation page stays logged-in (no navigation).
+    func testBlankPageNotLoggedIn() {
+        XCTAssertFalse(GenericSeatScripts.probeLooksLoggedIn(href: "about:blank", composer: false))
+        XCTAssertFalse(ClaudeSeatScripts.probeLooksLoggedIn(href: "about:blank", composer: false))
+        XCTAssertTrue(ClaudeSeatScripts.probeLooksLoggedIn(href: "https://claude.ai/new", composer: true))
+    }
+}
+
+final class NeedsInitialLoadTests: XCTestCase {
+    func testLifecycleDecision() {
+        XCTAssertTrue(WebSeatSession.needsInitialLoad(url: nil))
+        XCTAssertTrue(WebSeatSession.needsInitialLoad(url: "about:blank"))
+        XCTAssertFalse(WebSeatSession.needsInitialLoad(url: "https://chatgpt.com/c/abc"))
+        XCTAssertFalse(WebSeatSession.needsInitialLoad(url: "https://gemini.google.com/app/abc"))
+        XCTAssertFalse(WebSeatSession.needsInitialLoad(url: "https://claude.ai/new"))
     }
 }

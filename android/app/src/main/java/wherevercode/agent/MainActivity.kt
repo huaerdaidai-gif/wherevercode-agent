@@ -13787,7 +13787,7 @@ class MainActivity : AppCompatActivity() {
                             val taskNote = if (route is AgentChatRoute.UseRemoteAgent) {
                                 "指派给它的任务会进入任务页 queued，由远端泵发到设备上执行。"
                             } else if (route is AgentChatRoute.UseWebSeat) {
-                                "在对话里发消息会发到它的私聊，它在私聊里回复；任务页指派暂不支持网页席位。"
+                                "在对话里发消息走单聊直连内嵌页回复，失败显式报错；任务页指派暂不支持网页席位。"
                             } else if (route is AgentChatRoute.UseManus) {
                                 "聊天里的任务型指令会直接创建 Manus 任务执行；任务页指派暂不支持 Manus 认领。"
                             } else if (route is AgentChatRoute.UsePlatformAgent) {

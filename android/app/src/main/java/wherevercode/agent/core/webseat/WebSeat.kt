@@ -20,6 +20,8 @@
 package wherevercode.agent.core.webseat
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import wherevercode.agent.core.agent.AgentSecretStore
@@ -357,6 +359,238 @@ object SoftRetryPolicy {
         if (roundsSoFar < MAX_ROUNDS) Decision.RETRY else Decision.TERMINAL_NOTICE
 }
 
+/** Direct single-chat budget (mirror of iOS DirectDmPolicy).
+ * Whole-round hard budget inside the bridge's 180 s window
+ * (budget table, mirror of iOS DirectDmPolicy):
+ *   health gate (incl. soft rechecks)  <= 10 s cumulative:
+ *     first probe + recheck delays/probes share one deadline
+ *   ask NAV/READY/TYPE/SEND/CONFIRM/EXTRACT <= 135 s
+ *     (phase loop caps inside, deadline cancels the rest)
+ *   reply / failure-notice chunk post  <= 15 s
+ *   margin                             =   5 s
+ *   total                              = 165 s < 180 s
+ * Timeout posts an explicit failure notice (pending +
+ * effectKey dedupe); a submitted request is never re-sent.
+ * Bridge post/pickup uses the remaining window.
+ * Phase caps inside ask (NAV/READY/TYPE/SEND/CONFIRM/EXTRACT)
+ * are enforced by the ask deadline, not by loop counts alone:
+ * e.g. Claude EXTRACT 80x3 s and verifyPage 30 probes must
+ * stop at the deadline instead of running past the window. */
+object DirectDmPolicy {
+    const val SOFT_RECHECKS = 2
+    const val SOFT_RECHECK_MS = 800L
+    const val MAX_ASK_ATTEMPTS = 2
+    const val RETRY_BUDGET_SECONDS = 25.0
+    const val POLL_INTERVAL_MS = 2_000L
+    const val WINDOW_SECONDS = 180L
+    const val HEALTH_BUDGET_MS = 10_000L
+    const val ASK_BUDGET_MS = 135_000L
+    const val POST_BUDGET_MS = 15_000L
+    const val MARGIN_MS = 5_000L
+    const val ROUND_BUDGET_MS =
+        HEALTH_BUDGET_MS + ASK_BUDGET_MS + POST_BUDGET_MS + MARGIN_MS
+    /** Remaining ms until [deadlineMs] (epoch), floored at 0. */
+    fun remainingMs(deadlineMs: Long, nowMs: Long): Long =
+        (deadlineMs - nowMs).coerceAtLeast(0L)
+    fun shouldRetryAsk(elapsedSeconds: Double, submitted: Boolean): Boolean =
+        !submitted && elapsedSeconds < RETRY_BUDGET_SECONDS
+    fun isSubmittedPhase(phase: String): Boolean =
+        phase == "CONFIRM" || phase == "EXTRACT"
+    /** Heartbeat health = logged-in page state only. It does NOT
+     * mean accepting (duty/verification gate that separately)
+     * and does NOT prove send capability (only SEND/CONFIRM do). */
+    fun heartbeatHealthy(loggedIn: Boolean): Boolean = loggedIn
+}
+
+/** Pure health classification (R4): ok requires same site,
+ * a *visible* composer and a real viewport, and no login /
+ * region bounce. Blank pages, invisible composers and missing
+ * send controls are never ok. A disabled send button while
+ * the composer is empty is normal on GPT/Gemini, so send
+ * capability is judged by presence here and proven only by
+ * the SEND/CONFIRM phases. */
+object WebSeatHealthPolicy {
+    enum class Health { OK, SOFT, HARD_LOGIN, HARD_BLOCKED }
+    fun classify(
+        href: String,
+        sameSite: Boolean,
+        composer: Boolean,
+        visibleComposer: Boolean,
+        sendPresent: Boolean?,
+        innerWidth: Int,
+        innerHeight: Int,
+    ): Health {
+        val h = href.lowercase()
+        if (h.contains("/login") || h.contains("/signin") ||
+            h.contains("/auth")) return Health.HARD_LOGIN
+        if (h.contains("app-unavailable-in-region")) {
+            return Health.HARD_BLOCKED
+        }
+        if (h.isBlank() || h == "about:blank" || !sameSite) {
+            return Health.SOFT
+        }
+        if (!composer || !visibleComposer) return Health.SOFT
+        if (sendPresent == false) return Health.SOFT
+        if (innerWidth <= 0 || innerHeight <= 0) {
+            return Health.HARD_BLOCKED
+        }
+        return Health.OK
+    }
+}
+
+/** Pending direct-DM outcomes keyed by message id. A generated
+ * reply AND a failure notice are both stored before posting,
+ * so a chunk post failing midway retries only the post (same
+ * effectKeys, server dedupes) and never re-asks the page —
+ * critical after CONFIRM/EXTRACT where the question may
+ * already be submitted. */
+class DirectDmPending {
+    private val replies = mutableMapOf<String, String>()
+    private val failures = mutableMapOf<String, String>()
+    fun reply(messageId: String): String? = replies[messageId]
+    fun failure(messageId: String): String? = failures[messageId]
+    fun putReply(messageId: String, text: String) {
+        replies[messageId] = text
+    }
+    fun putFailure(messageId: String, text: String) {
+        failures[messageId] = text
+    }
+    fun clear(messageId: String) {
+        replies.remove(messageId)
+        failures.remove(messageId)
+    }
+}
+
+/** Post a stored failure notice inside the hard post budget.
+ * Every first-notice path (health failure, ask failure) and the
+ * pending retry go through here, so a hung postMessageEx can
+ * never wait past [budgetMs]: on timeout/exception the pending
+ * notice is retained and the next cycle re-posts the same
+ * chunks/effectKeys only — the page is never re-asked. Pending
+ * is cleared only after every chunk lands. Mirror of iOS
+ * postDirectDmFailureNotice. (R2 Android CI trigger) */
+suspend fun postDirectDmFailureNotice(
+    pending: DirectDmPending,
+    messageId: String,
+    chunks: List<String>,
+    budgetMs: Long = DirectDmPolicy.POST_BUDGET_MS,
+    post: suspend (Int, String) -> Unit,
+): Boolean {
+    if (pending.failure(messageId) == null) return false
+    return try {
+        withTimeoutOrNull(budgetMs) {
+            chunks.forEachIndexed { index, chunk -> post(index, chunk) }
+            true
+        } ?: return false
+        pending.clear(messageId)
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        false // pending retained; retry post only next cycle
+    }
+}
+
+/** Outcome of one direct-DM round (see [runDirectDmRound]). */
+enum class DirectDmRoundOutcome {
+    REPLY_POSTED, FAILURE_NOTICE_POSTED, RETRY_LATER,
+}
+
+/** What the injected ask step decided: a generated answer, or a
+ * failure detail for the explicit notice. The ask step owns the
+ * retry/submitted-phase discipline; the coordinator owns the
+ * pending-first ordering. */
+sealed interface DirectDmAskOutcome {
+    data class Answer(val text: String) : DirectDmAskOutcome
+    data class Failure(val detail: String) : DirectDmAskOutcome
+}
+
+/**
+ * One direct-DM round as a testable coordinator (mirror of iOS
+ * runDirectDmRound). handleDirectDM injects the real health
+ * gate, ask loop and transport posts; tests inject spies.
+ * Ordering is the no-re-ask invariant:
+ *  1. a stored failure notice is re-posted first — health and
+ *     ask are not even consulted, so re-entering the same
+ *     message after a hung/failed first notice post can never
+ *     re-ask a possibly-submitted question;
+ *  2. a health failure stores its notice before posting it
+ *     inside the post hard budget;
+ *  3. a stored reply skips ask; an ask failure stores its
+ *     notice before posting; a generated answer is stored
+ *     before its reply post.
+ * Pending is cleared only after every chunk lands; a timeout
+ * or exception in any post returns RETRY_LATER with the pending
+ * outcome retained for a post-only retry. [healthNotice]
+ * returns null when healthy, else the failure notice text.
+ */
+suspend fun runDirectDmRound(
+    pending: DirectDmPending,
+    messageId: String,
+    chunk: (String) -> List<String>,
+    postBudgetMs: Long = DirectDmPolicy.POST_BUDGET_MS,
+    healthNotice: suspend () -> String?,
+    ask: suspend () -> DirectDmAskOutcome,
+    postFailure: suspend (Int, String) -> Unit,
+    postReply: suspend (Int, String) -> Unit,
+): DirectDmRoundOutcome {
+    suspend fun postNotice(notice: String): DirectDmRoundOutcome =
+        if (postDirectDmFailureNotice(
+                pending, messageId, chunk(notice), postBudgetMs,
+                postFailure,
+            )) DirectDmRoundOutcome.FAILURE_NOTICE_POSTED
+        else DirectDmRoundOutcome.RETRY_LATER
+    pending.failure(messageId)?.let { return postNotice(it) }
+    healthNotice()?.let { notice ->
+        pending.putFailure(messageId, notice)
+        return postNotice(notice)
+    }
+    val reply = pending.reply(messageId)
+        ?: when (val outcome = ask()) {
+            is DirectDmAskOutcome.Answer -> {
+                pending.putReply(messageId, outcome.text)
+                outcome.text
+            }
+            is DirectDmAskOutcome.Failure -> {
+                val notice = "发送失败：${outcome.detail}"
+                pending.putFailure(messageId, notice)
+                return postNotice(notice)
+            }
+        }
+    return try {
+        withTimeoutOrNull(postBudgetMs) {
+            chunk(reply).forEachIndexed { index, text ->
+                postReply(index, text)
+            }
+            true
+        } ?: return DirectDmRoundOutcome.RETRY_LATER
+        pending.clear(messageId)
+        DirectDmRoundOutcome.REPLY_POSTED
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        // Reply pending retained; cursor must not advance.
+        DirectDmRoundOutcome.RETRY_LATER
+    }
+}
+
+/** Same-site host check: chat.openai.com redirects to
+ * chatgpt.com; strict equality judged a healthy page soft. */
+object WebSeatHostPolicy {
+    fun isSameSite(homeUrl: String, href: String): Boolean {
+        fun hostOf(u: String): String = try {
+            java.net.URI(u).host?.lowercase() ?: ""
+        } catch (e: Exception) { "" }
+        val homeHost = hostOf(homeUrl)
+        val hrefHost = hostOf(href)
+        if (homeHost.isEmpty() || hrefHost.isEmpty()) return false
+        if (homeHost == hrefHost) return true
+        val homePreset = WebSeatPresets.identify(homeUrl) ?: return false
+        val hrefPreset = WebSeatPresets.identify(href) ?: return false
+        return homePreset.providerId == hrefPreset.providerId
+    }
+}
+
 /** 触发闸（纯函数，与 iOS WebSeatGate 同逻辑、同样可单测）。 */
 object WebSeatGate {
     /**
@@ -488,7 +722,8 @@ object ClaudeSeatScripts {
         """(() => { const eds = Array.from(document.querySelectorAll('div[contenteditable="true"]')); """ +
             """const vis = eds.some(e => e.offsetWidth > 0 && e.offsetHeight > 0); """ +
             """const msgs = document.querySelectorAll('[data-testid="assistant-message"], [data-testid="user-message"]').length; """ +
-            """return JSON.stringify({href: location.href, path: location.pathname, composer: eds.length > 0, visComposer: vis, msgs: msgs, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"""
+            """const sendPresent = Array.from(document.querySelectorAll('button')).some(x => /发送消息|send message/i.test(x.getAttribute('aria-label') || '')); """ +
+            """return JSON.stringify({href: location.href, path: location.pathname, composer: eds.length > 0, visComposer: vis, sendPresent: sendPresent, msgs: msgs, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"""
 
     const val ASSISTANT_COUNT: String =
         """document.querySelectorAll('[data-testid="assistant-message"]').length"""
@@ -977,7 +1212,7 @@ object SiteSeatScripts {
 
     private fun spec(providerId: String): Spec = when (providerId) {
         "gpt" -> Spec(
-            composer = listOf("#prompt-textarea", "textarea[data-testid=\"prompt-textarea\"]"),
+            composer = listOf("#prompt-textarea", "[data-testid=\"prompt-textarea\"]", "div[contenteditable=\"true\"]#prompt-textarea", "form div[contenteditable=\"true\"]"),
             send = listOf("button[data-testid=\"send-button\"]", "#composer-submit-button", "button[aria-label*=\"Send prompt\" i]"),
             stop = listOf("button[data-testid=\"stop-button\"]"),
             replies = "[data-message-author-role=\"assistant\"] .markdown, [data-message-author-role=\"assistant\"]",
@@ -996,9 +1231,10 @@ object SiteSeatScripts {
         values.joinToString(",", "[", "]") { "\"" + it.replace("\\", "\\\\").replace("\"", "\\\"") + "\"" }
 
     private fun prelude(spec: Spec): String = """
-        const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;
+        const wcVis = e => { if (!e || e.disabled || e.readOnly) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; return (e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0); };
         const wcPick = sels => { for (const sel of sels) { const el = document.querySelector(sel); if (wcVis(el)) return el; } return null; };
         const wcComposer = () => wcPick(${jsList(spec.composer)});
+        const wcAnyComposer = () => { for (const sel of ${jsList(spec.composer)}) { const el = document.querySelector(sel); if (el && !el.disabled && !el.readOnly) return el; } return null; };
         const wcSendBtn = () => wcPick(${jsList(spec.send)});
         const wcNorm = s => (s || '').replace(/\r\n?/g, '\n').split('\n').map(x => x.trim()).filter(x => x.length).join('\n');
         const wcText = ce => wcNorm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || ''));
@@ -1011,7 +1247,7 @@ object SiteSeatScripts {
     fun scriptSet(providerId: String): WebSeatScriptSet {
         val spec = spec(providerId)
         val pre = prelude(spec)
-        val probe = "(() => { $pre const ce = wcComposer(); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), msgs: wcCands().length, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"
+        val probe = "(() => { $pre const ce = wcAnyComposer(); const sendPresent = ${jsList(spec.send)}.some(sel => !!document.querySelector(sel)); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), sendPresent: sendPresent, msgs: wcCands().length, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"
         val focus = "(() => { $pre const ce = wcComposer(); if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); ce.focus(); return JSON.stringify({ok: document.activeElement === ce}); })()"
         val geminiState = if (spec.gemini) """
             const host = ce.closest('rich-textarea');

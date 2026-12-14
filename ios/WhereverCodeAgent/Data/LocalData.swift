@@ -668,10 +668,10 @@ public final class LocalChatModel: ObservableObject {
                 }
 
                 if agent.isWebSeat {
-                    // 网页席位：对话走它自己的私聊通道——消息以 App
-                    // 用户身份发进席位私聊，席位引擎在私聊里应答，
-                    // 这里轮询私聊把回复落回本会话。对话与私聊是
-                    // 同一条会话，两边记录一致。
+                    // 网页席位单聊直连：消息落 DM 后由本机引擎直接
+                    // 喂内嵌页 ask()（不走频道 claim/派单），回复
+                    // 回贴 DM，这里轮询把回复落回本会话。直连失败
+                    // 显式报错收尾，绝不让用户去别处看。
                     guard let seatAgentId = agent.platformAgentId,
                           let transport = appState.makeChannelTransport() else {
                         let errMsg = "平台未连接：先在设置里连好平台，网页席位才能对话。"
@@ -712,11 +712,11 @@ public final class LocalChatModel: ObservableObject {
                                 channelID: dmChannelId, text: outgoing,
                                 effectKey: effectKey, threadKey: threadKey)
                         }
-                        self.streaming = "\(agent.displayName) 正在回复…"
+                        self.streaming = "\(agent.displayName) 直连回复中…"
                         var replyText: String? = nil
                         let deadline = Date().addingTimeInterval(180)
                         while replyText == nil, Date() < deadline {
-                            try await Task.sleep(nanoseconds: 3_000_000_000)
+                            try await Task.sleep(nanoseconds: 1_000_000_000)
                             // Transient poll failure (tunnel jitter /
                             // network connection lost) must not fail
                             // the whole turn: the message already
@@ -732,13 +732,19 @@ public final class LocalChatModel: ObservableObject {
                             }
                         }
                         let timedOut = replyText == nil
+                        let failureText = "发送失败：直连超时（180 秒内未收到回复），请重试。"
                         let assistantMsg = ConversationMessage(
                             conversationId: id, role: "assistant",
-                            content: replyText ?? "消息已发到它的私聊，它还没回复——回复会出现在私聊里，去私聊就能看到。",
+                            content: replyText ?? failureText,
                             source: agent.displayName, taskId: activeTaskId)
                         try? data.conversations.appendMessage(assistantMsg)
+                        if timedOut { setTurnError(failureText) }
                         if let tid = activeTaskId {
-                            finishTask(tid, note: timedOut ? "消息已送达席位私聊，等待回复" : "网页席位已在私聊回复")
+                            if timedOut {
+                                _ = try? data.tasks.transition(taskId: tid, to: "failed", note: failureText)
+                            } else {
+                                finishTask(tid, note: "网页席位单聊直连已回复")
+                            }
                         }
                     } catch is CancellationError {
                         throw CancellationError()

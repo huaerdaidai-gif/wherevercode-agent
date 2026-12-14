@@ -340,8 +340,8 @@ object AgentChatRouter {
             "与 ${agent.displayName} 的独立会话：消息经平台频道发往平台上的 Agent（${deviceLabel(agent)}），" +
                 "对方按自己的节奏回复；只发任务消息，不传代码。"
         is AgentChatRoute.UseWebSeat ->
-            "与 ${agent.displayName} 的独立会话：消息发到它自己的私聊里，它在私聊里回复，" +
-                "对话与私聊是同一条会话；不走大脑。"
+            "与 ${agent.displayName} 的独立会话：单聊直连内嵌页回复，" +
+                "失败显式报错；不走大脑。"
         is AgentChatRoute.UseBrain ->
             "与 ${agent.displayName} 的独立会话：消息走${route.brainLabel}（${deviceLabel(agent)}）。"
         is AgentChatRoute.NotRoutable ->

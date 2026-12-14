@@ -30,7 +30,7 @@ import wherevercode.agent.core.agent.PlatformChatPort
  * - 打开与席位的私聊（平台 open_dm，已有则返回原私聊）→ 以机主
  *   身份发消息 → 轮询私聊，取席位（agent_id 比对）在发帖之后的
  *   第一条非空消息当回复。
- * - 超时：席位在本机前台时轮询 15 秒一轮、生成数十秒，默认等
+ * - 超时：席位引擎 2 秒一轮拾取私聊、单聊内嵌直连生成，默认等
  *   180 秒；超时如实报——消息已经在私聊里，它回了会出现在私聊，
  *   不伪装成功、不编造回复。轮询 transient 失败等一轮再试。
  * - 令牌只活在调用方给的传输里，本类不碰、不记。
@@ -97,14 +97,14 @@ class WebSeatChatBridge(
                     )
                 }
             }
-            emit(PlatformChatEvent.Progress("已发到 ${agent.displayName} 的私聊，正在等它回复…"))
+            emit(PlatformChatEvent.Progress("${agent.displayName} 直连回复中…"))
             val reply = withTimeoutOrNull(timeoutMs) {
                 pollForReply(transport, channelId, postedId, targetId, threadKey)
             }
             if (reply == null) {
                 emit(
                     PlatformChatEvent.Failed(
-                        "消息已发到它的私聊，它还没回复——回复会出现在私聊里，去私聊就能看到。",
+                        "发送失败：直连超时（180 秒内未收到回复），请重试。",
                     ),
                 )
             } else {
@@ -152,10 +152,13 @@ class WebSeatChatBridge(
     }
 
     companion object {
-        /** 一次往返最多等 180 秒：席位轮询 15 秒一轮 + 生成时间。 */
+        /** 一次往返最多等 180 秒：引擎 2 秒拾取 + 直连整轮预算 165 秒
+         * （health 10 + ask 135 + post 15 + margin 5）+ 余量。
+         * 私聊是传输/历史通道，不是失败兜底；超时显式 Failed，
+         * 不假完成，失败通知由引擎 pending+effectKey 幂等重贴，不重问页面。 */
         const val DEFAULT_TIMEOUT_MS: Long = 180_000L
 
-        /** 等回复时每 3 秒轮询一次私聊。 */
-        const val DEFAULT_POLL_INTERVAL_MS: Long = 3_000L
+        /** 等回复时每 1 秒轮询一次直连回复。 */
+        const val DEFAULT_POLL_INTERVAL_MS: Long = 1_000L
     }
 }
