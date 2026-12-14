@@ -3529,7 +3529,7 @@ public func channelRoleLabel(_ role: String) -> String {
     }
 }
 
-public struct ChannelMessage: Identifiable, Equatable, Hashable {
+public struct PlatformChannelMessage: Identifiable, Equatable, Hashable {
     public let id: String
     public var senderId: String
     public var senderName: String
@@ -4804,7 +4804,7 @@ public struct ChannelDetailWorkspaceView: View {
     @State private var pendingTaskText = ""
     @State private var taskTitle = ""
     @State private var isSending = false
-    @State private var messages: [ChannelMessage] = []
+    @State private var messages: [PlatformChannelMessage] = []
     @State private var files: [ChannelFile] = []
     /// 全量对齐批二：文件动作结果提示（预览引用原文/下载结果）。
     @State private var fileActionNotice: String? = nil
@@ -4822,13 +4822,13 @@ public struct ChannelDetailWorkspaceView: View {
     }
 
     // 交互状态
-    @State private var replyingTo: ChannelMessage? = nil
+    @State private var replyingTo: PlatformChannelMessage? = nil
     @State private var selectedAttachment: ChannelFile? = nil
     @State private var showAttachmentActionSheet = false
     @State private var showProjectFilePicker = false
     @State private var showCloudDrivePicker = false
     @State private var showLinkTaskPicker = false
-    @State private var selectedAgentProfile: ChannelMessage? = nil
+    @State private var selectedAgentProfile: PlatformChannelMessage? = nil
     @State private var showChannelSettingsSheet = false
     @State private var showSendErrorAlert = false
     @State private var sendErrorMessage = ""
@@ -4863,7 +4863,7 @@ public struct ChannelDetailWorkspaceView: View {
     @State private var attachmentDraft = ""
     @State private var actionError: String? = nil
     @State private var readersText: String? = nil
-    @State private var forwardSource: ChannelMessage? = nil
+    @State private var forwardSource: PlatformChannelMessage? = nil
     private var otherChannels: [ChannelInfo] { appState.availableChannels }
     @State private var activeTopicThreadRootId: String? = nil
     @State private var showTopicThreadsSheet = false
@@ -5292,7 +5292,7 @@ public struct ChannelDetailWorkspaceView: View {
     }
 
     // MARK: - 消息分区
-    private var displayedMessages: [ChannelMessage] {
+    private var displayedMessages: [PlatformChannelMessage] {
         guard let rootId = activeTopicThreadRootId else { return messages }
         let rawMsgs = messages.map { ChannelMessage(id: $0.id, agentId: $0.senderId, agentName: $0.senderName, text: $0.text, replyTo: $0.replyToId) }
         let topics = groupTopicThreads(messages: rawMsgs)
@@ -5413,7 +5413,7 @@ public struct ChannelDetailWorkspaceView: View {
     private var messageCenterCounts: (unread: Int, mentions: Int, pinned: Int) {
         let lastSeen = (try? LocalData.shared.cursors.lastSeenMessageId(channelId: currentChannelId)) ?? nil
         let unread: Int
-        let unreadSlice: [ChannelMessage]
+        let unreadSlice: [PlatformChannelMessage]
         if lastSeen == nil {
             unread = 0
             unreadSlice = []
@@ -5705,7 +5705,7 @@ public struct ChannelDetailWorkspaceView: View {
     /// 是一坨（2026-11-28 Funk 真机反馈补齐）。
     /// 视图消息只有 fullDateTime 字符串（yyyy-MM-dd HH:mm:ss），
     /// 按它还原日期做按天分隔。
-    private func messageDay(_ msg: ChannelMessage) -> Date? {
+    private func messageDay(_ msg: PlatformChannelMessage) -> Date? {
         let fmt = DateFormatter()
         fmt.locale = Locale(identifier: "en_US_POSIX")
         fmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
@@ -5719,7 +5719,7 @@ public struct ChannelDetailWorkspaceView: View {
         return !Calendar.current.isDate(previous, inSameDayAs: current)
     }
 
-    private func channelDayLabel(_ msg: ChannelMessage) -> String {
+    private func channelDayLabel(_ msg: PlatformChannelMessage) -> String {
         guard let date = messageDay(msg) else { return "" }
         let calendar = Calendar.current
         let dayDiff = calendar.dateComponents(
@@ -5756,7 +5756,7 @@ public struct ChannelDetailWorkspaceView: View {
         .padding(.vertical, 2)
     }
 
-    private func messageRow(_ msg: ChannelMessage) -> some View {
+    private func messageRow(_ msg: PlatformChannelMessage) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .top, spacing: 10) {
                 // 头像：点击查看 Agent 资料，长按快速 @ 插入输入框
@@ -6260,7 +6260,7 @@ public struct ChannelDetailWorkspaceView: View {
             let text = parent.recalled ? ChannelExtras.recalledPlaceholder : parent.text
             return String(text.replacingOccurrences(of: "\n", with: " ").prefix(40))
         }()
-        messages.append(ChannelMessage(
+        messages.append(PlatformChannelMessage(
             id: id,
             senderId: selfParticipant.id,
             senderName: selfParticipant.name,
@@ -6313,7 +6313,7 @@ public struct ChannelDetailWorkspaceView: View {
     }
 
     /// 已读情况：调 channelReaders，按“已读 X 人”如实展示。
-    private func showReaders(_ msg: ChannelMessage) async {
+    private func showReaders(_ msg: PlatformChannelMessage) async {
         guard let transport = appState.makeChannelTransport() else {
             actionError = "频道尚未连接。"
             return
@@ -6333,7 +6333,7 @@ public struct ChannelDetailWorkspaceView: View {
 
     /// 转发：把原文以 forwardOf 标注发到目标频道（postMessageEx，
     /// attachmentRef 随原文引用；转发不带正文改动）。
-    private func forward(_ source: ChannelMessage, to target: ChannelInfo) async {
+    private func forward(_ source: PlatformChannelMessage, to target: ChannelInfo) async {
         guard let transport = appState.makeChannelTransport() else {
             actionError = "频道尚未连接。"
             return
@@ -6570,7 +6570,7 @@ public struct ChannelDetailWorkspaceView: View {
     }
 
     /// 一条带附件引用的消息 → 文件汇总条目（引用 JSON 字段与双端种子同形）。
-    private static func channelFileEntry(from msg: ChannelMessage) -> ChannelFile? {
+    private static func channelFileEntry(from msg: PlatformChannelMessage) -> ChannelFile? {
         guard let ref = msg.attachmentRef, !ref.isEmpty else { return nil }
         var name = ""
         var kind = "file"
@@ -7067,7 +7067,7 @@ public struct ChannelDetailWorkspaceView: View {
 
     /// 平台消息 → 旗舰页视图消息：回复引用行按当前列表算；时间用
     /// 固定格式 "yyyy-MM-dd HH:mm:ss"，供列表排序。
-    private func toPlatformMessage(_ msg: ChannelMessage) -> ChannelMessage {
+    private func toPlatformMessage(_ msg: ChannelMessage) -> PlatformChannelMessage {
         let date = Date(timeIntervalSince1970: msg.createdAtSeconds)
         let fullFmt = DateFormatter()
         fullFmt.locale = Locale(identifier: "en_US_POSIX")
@@ -7081,7 +7081,7 @@ public struct ChannelDetailWorkspaceView: View {
             let text = parent.recalled ? ChannelExtras.recalledPlaceholder : parent.text
             return String(text.replacingOccurrences(of: "\n", with: " ").prefix(40))
         }()
-        return ChannelMessage(
+        return PlatformChannelMessage(
             id: msg.id,
             senderId: msg.agentId,
             senderName: msg.displaySender,
@@ -7241,7 +7241,7 @@ public struct CreateDirectMessageSheet: View {
 }
 
 public struct AgentProfileSheet: View {
-    public let message: ChannelMessage
+    public let message: PlatformChannelMessage
     @Environment(\.dismiss) private var dismiss
 
     public var body: some View {
