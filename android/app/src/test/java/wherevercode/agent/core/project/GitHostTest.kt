@@ -97,7 +97,7 @@ class GitHostTest {
     fun `each host has its own api base web base and token ref`() {
         assertEquals("https://api.github.com", GitHost.GITHUB.apiBase)
         assertEquals("https://gitlab.com/api/v4", GitHost.GITLAB.apiBase)
-        assertEquals("https://gitee.com/api/v5", GitHost.GITEE.apiBase)
+        assertEquals("https://gitee.com/api/wherevercode", GitHost.GITEE.apiBase)
         assertEquals("github:token", GitHost.GITHUB.tokenRef)
         assertEquals("gitlab:token", GitHost.GITLAB.tokenRef)
         assertEquals("gitee:token", GitHost.GITEE.tokenRef)

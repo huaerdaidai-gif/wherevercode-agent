@@ -3,7 +3,7 @@ package wherevercode.agent.core.agent
 import wherevercode.agent.brain.BrainKind
 
 /**
- * “云端 Agent”表单的纯逻辑（V5，2026-11-11）。
+ * “云端 Agent”表单的纯逻辑（WhereverCode，2026-11-11）。
  *
  * 与 [DeviceAgentForm] / [PlatformAgentForm] 同款做法：只做记录
  * 拼装与校验，不碰 Android、不读存储、不发网络、不生成钥匙——

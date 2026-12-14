@@ -8,7 +8,7 @@ import wherevercode.agent.AgentDiscovery
 import wherevercode.agent.core.security.InMemoryAuditLog
 
 /**
- * 成员模型 + 发现接线 + 成员管理（V5 Phase B C3 第二阶段，成员框架）。
+ * 成员模型 + 发现接线 + 成员管理（WhereverCode Phase B C3 第二阶段，成员框架）。
  *
  * 全程替身/纯逻辑：不跑真实 CLI、不 spawn 进程、不做真实连接。
  * 覆盖：三种成员形态的校验与诚实默认值、发现映射只消费已有探针

@@ -105,7 +105,7 @@ class PlatformSupervisorProviderTest {
         val transport = PlatformChannelMcpTransport(
             tokenProvider = { token },
             httpClient = http,
-            endpoint = "https://v5.example.test/api/open/v1/mcp",
+            endpoint = "https://platform.example.test/api/open/v1/mcp",
         )
         return PlatformSupervisorProvider(transport, preferredChannelId) to http
     }
@@ -409,7 +409,7 @@ class PlatformSupervisorProviderTest {
             """{"cards":[{"agent_id":"agy","name":"AGY","queued_count":0}],"device_groups":[]}""",
         )
 
-        for (scopeToken in listOf("v5_owner_tok", "v5_coordinator_tok")) {
+        for (scopeToken in listOf("owner_tok", "coordinator_tok")) {
             val (provider, _) = makeProvider(token = scopeToken) { call ->
                 when (call.toolName) {
                     "agent_channel_list" -> toolSuccessEnvelope(defaultChannelListPayload())
@@ -423,7 +423,7 @@ class PlatformSupervisorProviderTest {
             assertEquals("agy", snap.seats.single().id)
         }
 
-        val agentToken = "v5_agent_secret_tok"
+        val agentToken = "agent_secret_tok"
         val (agentProvider, http) = makeProvider(token = agentToken) { call ->
             when (call.toolName) {
                 "agent_channel_list" -> toolSuccessEnvelope(defaultChannelListPayload())

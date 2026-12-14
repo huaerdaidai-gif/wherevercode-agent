@@ -260,7 +260,7 @@ class TestLegacyGrantSemantics(Base):
         self.assertEqual(task["state"], "dispatched")
 
     def test_revocation_propagates_across_store_instances(self):
-        from platform import Store, V5Error
+        from platform import Store, PlatformError
         tid = self._legacy_crash_window_task()
         other = Store(self.store.db_path)
         try:
@@ -270,7 +270,7 @@ class TestLegacyGrantSemantics(Base):
             # this instance reads the grant record fresh: no caching
             self.assertFalse(self.store.creator_grant_active(
                 self.store.get_task(tid)))
-            with self.assertRaises(V5Error) as cm:
+            with self.assertRaises(PlatformError) as cm:
                 self.store.claim_task(tid, self.dev_id, "dev")
             self.assertEqual(cm.exception.code, "grant_revoked")
         finally:

@@ -6,7 +6,7 @@ import org.junit.Test
 import wherevercode.agent.brain.BrainKind
 
 /**
- * 云端 Agent 表单（V5，2026-11-11）：老项目“添加云端 Agent”对话框。
+ * 云端 Agent 表单（WhereverCode，2026-11-11）：老项目“添加云端 Agent”对话框。
  * 纯逻辑，不碰 Android、不读存储、不发网络、不生成钥匙。
  */
 class CloudAgentFormTest {

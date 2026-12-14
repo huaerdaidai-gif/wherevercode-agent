@@ -13,7 +13,7 @@ import org.robolectric.RuntimeEnvironment
 import wherevercode.agent.core.task.TaskDatabase
 
 /**
- * 成员存储（V5 Phase B C3 第二阶段，成员框架），Robolectric。
+ * 成员存储（WhereverCode Phase B C3 第二阶段，成员框架），Robolectric。
  *
  * 覆盖：Room 成员增删改查 + 授权绑定持久化往返 + 回传/控制行
  * 读写 + Room 打不开时回退内存、不删库。零真实 CLI、零真实连接。

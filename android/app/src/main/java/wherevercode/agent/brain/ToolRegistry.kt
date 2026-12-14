@@ -141,7 +141,7 @@ class ToolRegistry(
      */
     private val onChangeSet: ((taskId: String, roundId: String, changeSet: ChangeSet) -> Unit)? = null,
     /**
-     * V5 跨设备开发（2026-11-12，A1/D5）：当前聊天绑定的项目 id
+     * WhereverCode 跨设备开发（2026-11-12，A1/D5）：当前聊天绑定的项目 id
      * （调用方 MainActivity 按打开的项目提供，与 gitHostProjectContext
      * 同款 provider；不传时 dispatch_task 的任务不带项目）。
      * dispatch_task 取项目时参数优先：工具参数 project_id 非空就用
@@ -319,7 +319,7 @@ class ToolRegistry(
                             "type" to "string",
                             "description" to "指派的 Agent id（已添加的 Agent 记录）；为空表示不指定。",
                         ),
-                        // V5 跨设备开发（2026-11-12，A1/D5 新口径）：目标项目。
+                        // WhereverCode 跨设备开发（2026-11-12，A1/D5 新口径）：目标项目。
                         // 有参数以参数为准，无参数取当前聊天绑定。
                         "project_id" to mapOf(
                             "type" to "string",
@@ -809,7 +809,7 @@ class ToolRegistry(
         if ('\u0000' in cleaned) return null
         val rootPath = root.canonicalPath
         if (cleaned.startsWith("/")) {
-            // V5 C2 (batch 2, GPT 8393f336 safety gate): an absolute
+            // WhereverCode C2 (batch 2, GPT 8393f336 safety gate): an absolute
             // input is validated AS an absolute path — same rule as
             // WorkspaceAdapter.resolveWorkspacePath (C1 guardWrite
             // fix). It must canonicalise inside the workspace root;
@@ -1687,7 +1687,7 @@ class ToolRegistry(
         // 阶段 3（A1 P1）：agent_id 指派（TaskScheduler.claimTask 本就
         // 写 assigned_agent_id + 90 秒租约；这里只把指派记进任务行）。
         val agentId = (action.args["agent_id"] as? String)?.takeIf { it.isNotBlank() }
-        // V5 跨设备开发（2026-11-12，A1/D5 新口径）：任务建行时带 projectId。
+        // WhereverCode 跨设备开发（2026-11-12，A1/D5 新口径）：任务建行时带 projectId。
         // 参数优先：工具参数 project_id 非空就用参数，两者冲突时参数赢；
         // 无参数时取当前聊天绑定；两者都没有时任务不带项目（允许派活，
         // 走回落 + folder_fallback 事件，不拦下）。provider 抛错时当

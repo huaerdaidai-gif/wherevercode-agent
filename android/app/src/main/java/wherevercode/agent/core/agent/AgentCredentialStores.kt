@@ -27,7 +27,7 @@ class BrainKeyStoreAgentSecretStore(
 }
 
 /**
- * 平台 Agent 的凭证存储（V5，2026-11-11）。
+ * 平台 Agent 的凭证存储（WhereverCode，2026-11-11）。
  *
  * 两类值，全走本机 Keystore（与各大脑同一套 [BrainKeyStore]）：
  * - App 的平台凭证：App 在用户配置的平台服务上注册的 Agent 的
@@ -85,7 +85,7 @@ class PlatformAgentCredentialStore(
 }
 
 /**
- * 云端 Agent 的凭证存储（V5，2026-11-11）。
+ * 云端 Agent 的凭证存储（WhereverCode，2026-11-11）。
  *
  * 每云端 Agent 一个随机 Bearer 钥匙，保存时现生成（见
  * [generateKey]）、只存本机 Keystore，引用名

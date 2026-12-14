@@ -12,7 +12,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 
 /**
- * 引导三屏视图测试（V5 Phase B C2，批 3，R3）。
+ * 引导三屏视图测试（WhereverCode Phase B C2，批 3，R3）。
  *
  * Robolectric——视图需要 Android Context（与 DrawerViewTest 同款
  * 原因）。跑在 CI（`./gradlew testDebugUnitTest`）。

@@ -78,7 +78,7 @@ class TestGitHubAppAuth(unittest.TestCase):
                          "V5_GITHUB_APP_INSTALLATION_ID",
                          "V5_GITHUB_APP_PRIVATE_KEY_PATH"):
                 os.environ.pop(name, None)
-            with self.assertRaises(vp.V5Error):
+            with self.assertRaises(vp.PlatformError):
                 vp._github_token(REPO)
 
     def test_pat_fallback_only_when_app_absent(self):

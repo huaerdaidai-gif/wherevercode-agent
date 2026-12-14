@@ -23,11 +23,11 @@
 
 ### 3.1 已扫描的私有仓主源码
 
-- `v5_platform.py`：本次从私有仓 main 拉取到审计环境后完成正则扫描。
+- `wherevercode_server.py`：本次从私有仓 main 拉取到审计环境后完成正则扫描。
 
 ### 3.2 打包副本交叉核对
 
-公开仓 `server/v5/src/` 中与私有仓同名的共享源码文件，作为打包副本侧交叉样本扫描；它只用于核对共享源码中的同类模式，不等同于私有仓未导出文件的逐字节扫描。
+公开仓 `server/wherevercode/src/` 中与私有仓同名的共享源码文件，作为打包副本侧交叉样本扫描；它只用于核对共享源码中的同类模式，不等同于私有仓未导出文件的逐字节扫描。
 
 ### 3.3 私有仓独有文件
 
@@ -45,12 +45,12 @@ F-4 清单中的私有仓独有文件（含 `device_turn_report.py`、设备轮�
 
 ### 4.2 token / secret 正则命中分类
 
-私有仓已拉取主源码 `v5_platform.py` 的命中：
+私有仓已拉取主源码 `wherevercode_server.py` 的命中：
 
 | 文件 | 行号 | 类别 | 分类结论 |
 | --- | --- | --- | --- |
-| `v5_platform.py` | 1006 | token 赋值 | 运行时生成的替换令牌；代码路径后续按哈希存储，不是硬编码明文令牌。 |
-| `v5_platform.py` | 3691 | secret 赋值 | 运行时生成的 Webhook secret；入库前经哈希处理，不是硬编码明文 secret。 |
+| `wherevercode_server.py` | 1006 | token 赋值 | 运行时生成的替换令牌；代码路径后续按哈希存储，不是硬编码明文令牌。 |
+| `wherevercode_server.py` | 3691 | secret 赋值 | 运行时生成的 Webhook secret；入库前经哈希处理，不是硬编码明文 secret。 |
 
 打包副本共享源码交叉样本中的正则命中均位于测试夹具或运行时生成路径：
 
@@ -63,10 +63,10 @@ F-4 清单中的私有仓独有文件（含 `device_turn_report.py`、设备轮�
 | `test_mcp_wake_real.py` | 20 | secret 赋值 | 测试夹具。 |
 | `test_mcp_wake_real.py` | 48 | secret 赋值 | 测试夹具。 |
 | `test_owner_wake_chain.py` | 42 | secret 赋值 | 测试夹具。 |
-| `test_v5_platform.py` | 199 | token 赋值 | 测试夹具。 |
-| `test_v5_platform.py` | 262 | token 赋值 | 测试夹具。 |
-| `test_v5_platform.py` | 615 | token 赋值 | 测试夹具。 |
-| `test_v5_platform.py` | 747 | token 赋值 | 测试夹具。 |
+| `test_wherevercode_server.py` | 199 | token 赋值 | 测试夹具。 |
+| `test_wherevercode_server.py` | 262 | token 赋值 | 测试夹具。 |
+| `test_wherevercode_server.py` | 615 | token 赋值 | 测试夹具。 |
+| `test_wherevercode_server.py` | 747 | token 赋值 | 测试夹具。 |
 | `wake/test_agent_wake.py` | 689 | secret 赋值 | 测试夹具。 |
 | `wake/test_agent_wake.py` | 796 | secret 赋值 | 测试夹具。 |
 | `wake/test_agent_wake.py` | 806 | secret 赋值 | 测试夹具。 |

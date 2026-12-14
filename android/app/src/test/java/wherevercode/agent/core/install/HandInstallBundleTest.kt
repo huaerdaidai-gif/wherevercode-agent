@@ -15,9 +15,9 @@ class HandInstallBundleTest {
         val bundle = HandInstallBundleLoader.load(
             reader(
                 mapOf(
-                    "v5-install-hand.sh" to "#!/bin/sh\n".toByteArray(),
-                    "v5-install-hand.ps1" to "# ps1\n".toByteArray(),
-                    "v5-uninstall-hand.sh" to "#!/bin/sh\n".toByteArray(),
+                    "install-hand.sh" to "#!/bin/sh\n".toByteArray(),
+                    "install-hand.ps1" to "# ps1\n".toByteArray(),
+                    "uninstall-hand.sh" to "#!/bin/sh\n".toByteArray(),
                     "hand_server.py" to "# hand\n".toByteArray(),
                 ),
             ),
@@ -34,9 +34,9 @@ class HandInstallBundleTest {
             HandInstallBundleLoader.load(
                 reader(
                     mapOf(
-                        "v5-install-hand.sh" to "#!/bin/sh\n".toByteArray(),
-                        "v5-install-hand.ps1" to "# ps1\n".toByteArray(),
-                        "v5-uninstall-hand.sh" to "#!/bin/sh\n".toByteArray(),
+                        "install-hand.sh" to "#!/bin/sh\n".toByteArray(),
+                        "install-hand.ps1" to "# ps1\n".toByteArray(),
+                        "uninstall-hand.sh" to "#!/bin/sh\n".toByteArray(),
                     ),
                 ),
             ),
@@ -49,9 +49,9 @@ class HandInstallBundleTest {
             HandInstallBundleLoader.load(
                 reader(
                     mapOf(
-                        "v5-install-hand.sh" to "#!/bin/sh\n".toByteArray(),
-                        "v5-install-hand.ps1" to "# ps1\n".toByteArray(),
-                        "v5-uninstall-hand.sh" to "#!/bin/sh\n".toByteArray(),
+                        "install-hand.sh" to "#!/bin/sh\n".toByteArray(),
+                        "install-hand.ps1" to "# ps1\n".toByteArray(),
+                        "uninstall-hand.sh" to "#!/bin/sh\n".toByteArray(),
                         "hand_server.py" to ByteArray(0),
                     ),
                 ),

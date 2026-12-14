@@ -14,7 +14,7 @@ import wherevercode.agent.core.mcp.RemoteControlSender
 import wherevercode.agent.core.mcp.RemoteTarget
 
 /**
- * 阶段 B（V5 紧急开发）：经 Hand 直连投递控制指令的
+ * 阶段 B（WhereverCode 紧急开发）：经 Hand 直连投递控制指令的
  * [RemoteControlSender] 实现。
  *
  * 控制走 [RemoteAgentChatPort.sendControl]（与聊天同一条 Hand 通道，

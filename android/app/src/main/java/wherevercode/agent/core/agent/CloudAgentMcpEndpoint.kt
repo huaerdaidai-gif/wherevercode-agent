@@ -1,7 +1,7 @@
 package wherevercode.agent.core.agent
 
 /**
- * 云端 Agent 要连的 App 侧 MCP 端点（V5，2026-11-11）。
+ * 云端 Agent 要连的 App 侧 MCP 端点（WhereverCode，2026-11-11）。
  *
  * 方向：云端 Agent 把 App 加为自定义 MCP 连接器、自己来领单——
  * 是 Agent 来连 App，不是 App 去调 Agent。这是 MCP 服务端的工作，

@@ -6,7 +6,7 @@ import org.junit.Test
 import wherevercode.agent.brain.BrainKind
 
 /**
- * 平台 Agent 表单（V5，2026-11-11）：老项目能加 example agent，V5 也要能加。
+ * 平台 Agent 表单（WhereverCode，2026-11-11）：老项目能加 example agent，WhereverCode 也要能加。
  * 纯逻辑，不碰 Android、不读存储、不发网络。
  */
 class PlatformAgentFormTest {
@@ -91,9 +91,9 @@ class PlatformAgentFormTest {
 
     @Test
     fun `dedicated channel id is stored when filled`() {
-        val record = (build(platformChannelId = "chan-v5-dedicated") as PlatformAgentForm.Result.Ok).record
-        assertEquals("chan-v5-dedicated", record.platformChannelId)
-        assertEquals("chan-v5-dedicated", PlatformAgent.effectiveChannelId(record.platformChannelId))
+        val record = (build(platformChannelId = "chan-dedicated") as PlatformAgentForm.Result.Ok).record
+        assertEquals("chan-dedicated", record.platformChannelId)
+        assertEquals("chan-dedicated", PlatformAgent.effectiveChannelId(record.platformChannelId))
         assertTrue(!PlatformAgent.isSharedChannel(record.platformChannelId))
     }
 
@@ -107,14 +107,14 @@ class PlatformAgentFormTest {
 
     @Test
     fun `editing keeps a dedicated channel when the field still carries it`() {
-        val first = (build(platformChannelId = "chan-v5-dedicated") as PlatformAgentForm.Result.Ok).record
-        val second = (build(platformChannelId = "chan-v5-dedicated", existing = first) as PlatformAgentForm.Result.Ok).record
-        assertEquals("chan-v5-dedicated", second.platformChannelId)
+        val first = (build(platformChannelId = "chan-dedicated") as PlatformAgentForm.Result.Ok).record
+        val second = (build(platformChannelId = "chan-dedicated", existing = first) as PlatformAgentForm.Result.Ok).record
+        assertEquals("chan-dedicated", second.platformChannelId)
     }
 
     @Test
     fun `editing clears back to the shared group when the channel field is emptied`() {
-        val first = (build(platformChannelId = "chan-v5-dedicated") as PlatformAgentForm.Result.Ok).record
+        val first = (build(platformChannelId = "chan-dedicated") as PlatformAgentForm.Result.Ok).record
         val second = (build(platformChannelId = "  ", existing = first) as PlatformAgentForm.Result.Ok).record
         assertEquals(null, second.platformChannelId)
         // Public builds have no configured shared-channel id. Clearing the

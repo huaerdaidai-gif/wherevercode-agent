@@ -1,7 +1,7 @@
 package wherevercode.agent.core.mcp
 
 /**
- * 阶段 B（V5 紧急开发）：控制指令的远端投递口。
+ * 阶段 B（WhereverCode 紧急开发）：控制指令的远端投递口。
  *
  * [wherevercode.agent.core.control.ControlPlane] 本地改完状态后，
  * 经本接口把同一条控制指令发往正在执行该任务的远端 Hand；远端

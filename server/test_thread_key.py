@@ -13,7 +13,7 @@ class ThreadKeyTests(unittest.TestCase):
                                 ["agent", "owner"], [])
         self.store.create_agent("gpt-web", "GPT", "seat-cred",
                                 ["agent"], ["review"])
-        self.channel = self.store.create_channel("app", "App", "V5", "open")
+        self.channel = self.store.create_channel("app", "App", "WhereverCode", "open")
 
     def tearDown(self):
         self.store.close()
@@ -41,10 +41,10 @@ class ThreadKeyTests(unittest.TestCase):
 
     def test_thread_key_validation_and_idempotency_scope(self):
         cid = self.channel["id"]
-        with self.assertRaises(vp.V5Error):
+        with self.assertRaises(vp.PlatformError):
             self.store.post_message("app", "App", cid, "x",
                                     thread_key="k" * 201)
-        with self.assertRaises(vp.V5Error):
+        with self.assertRaises(vp.PlatformError):
             self.store.post_message("app", "App", cid, "x", thread_key=123)
         first = self.store.post_message(
             "app", "App", cid, "同一条", idempotency_key="idem-1",
@@ -53,7 +53,7 @@ class ThreadKeyTests(unittest.TestCase):
             "app", "App", cid, "同一条", idempotency_key="idem-1",
             thread_key="app-conversation:conv-1")
         self.assertEqual(first["id"], again["id"])
-        with self.assertRaises(vp.V5Error):
+        with self.assertRaises(vp.PlatformError):
             self.store.post_message(
                 "app", "App", cid, "同一条", idempotency_key="idem-1",
                 thread_key="app-conversation:conv-2")

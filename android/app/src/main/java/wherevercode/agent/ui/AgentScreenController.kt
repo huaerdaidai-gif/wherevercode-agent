@@ -132,7 +132,7 @@ class AgentScreenController(
     }
 
     /**
-     * 设备区（阶段 3，U5/批 3c；A1 P2 的 UI 入口部分；V5 加设备修复）。
+     * 设备区（阶段 3，U5/批 3c；A1 P2 的 UI 入口部分；WhereverCode 加设备修复）。
      *
      * 只显示真实发现/配对/添加的设备：发现来自 LanTransport.discover()
      * （`_wherevercode._tcp`），配对来自 PairingManager（Room 持久化，
@@ -155,7 +155,7 @@ class AgentScreenController(
          */
         agentCounts: Map<String, Int> = emptyMap(),
         /**
-         * 未配对远程设备卡片上的“输入配对码完成配对”（V5，2026-11-11）：
+         * 未配对远程设备卡片上的“输入配对码完成配对”（WhereverCode，2026-11-11）：
          * 断点续配——不用重新发现，直接对该设备 hello → 指纹 + 配对码。
          * 注意：onAddRemote 必须是最后一个函数参数，否则尾随 lambda
          * 调用方会把“添加远程设备”的 lambda 绑到本参数上，添加入口消失。
@@ -168,7 +168,7 @@ class AgentScreenController(
          */
         onInstallHand: (() -> Unit)? = null,
         /**
-         * 远程设备卡片上的“编辑地址”（V5 公网直连，2026-11-11）：
+         * 远程设备卡片上的“编辑地址”（WhereverCode 公网直连，2026-11-11）：
          * 点后进详情/编辑对话框，可看可改内网地址与公网直连地址。
          * 放在 onAddRemote 之前——onAddRemote 必须是最后一个函数
          * 参数，否则尾随 lambda 调用方会把“添加远程设备”的 lambda
@@ -176,7 +176,7 @@ class AgentScreenController(
          */
         onEditRemote: ((RemoteDevice) -> Unit)? = null,
         /**
-         * 远程设备卡片上的“更新 Hand”（V5 Hand 自更新，2026-11-12）：
+         * 远程设备卡片上的“更新 Hand”（WhereverCode Hand 自更新，2026-11-12）：
          * 远端 Hand 版本落后或未知（旧版）时出按钮，点后走确认 →
          * stage → apply → 验版本 → 失败回滚。放在 onAddRemote 之前——
          * onAddRemote 必须是最后一个函数参数。
@@ -238,7 +238,7 @@ class AgentScreenController(
     }
 
     /**
-     * 远程设备卡片（V5，2026-11-11 配对集成后）：
+     * 远程设备卡片（WhereverCode，2026-11-11 配对集成后）：
      * 状态芯片（配对状态）+ id + 地址 + 最后在线 + 能力数 + 对方批准状态。
      * 最后在线只写真实 hello 成功的时间，从未在线就写“从未在线”；
      * 没有心跳探测，不写假“在线”。离线行只灰显保留，永不自动删除
@@ -291,7 +291,7 @@ class AgentScreenController(
             },
         )
         diagnostics.addView(
-            // V5 公网直连（2026-11-11）：列表只标走线（公网优先/内网）
+            // WhereverCode 公网直连（2026-11-11）：列表只标走线（公网优先/内网）
             // 与端口，不贴完整 IP；两个地址在“编辑地址”对话框里看改。
             UiKit.text(context, "远程 · ${row.routeLabel} · 端口 ${row.device.port}", 11f, R.color.text_secondary).apply {
                 setPadding(0, dp(4), 0, 0)
@@ -432,7 +432,7 @@ class AgentScreenController(
                 setPadding(0, dp(4), 0, 0)
             },
         )
-        // V5 C2（批 2，第 5 步）：已发现未配对的设备一律标“未配对（不可用）”，
+        // WhereverCode C2（批 2，第 5 步）：已发现未配对的设备一律标“未配对（不可用）”，
         // 绝不显示假在线态；跨设备对话尚未实现，见 MainActivity 的选设备对话框。
         card.addView(
             UiKit.text(context, "未配对（不可用）", 11f, R.color.text_secondary).apply {
@@ -532,7 +532,7 @@ class AgentScreenController(
         val row = UiKit.horizontal(context).apply { setPadding(0, dp(10), 0, 0) }
         when (record.state) {
             PairingState.PENDING -> {
-                // V5 配对集成（2026-11-11）：待确认不再是本机一点就完——
+                // WhereverCode 配对集成（2026-11-11）：待确认不再是本机一点就完——
                 // 须先在局域网内找到该设备，核对指纹后填入 6 位配对码，
                 // 对方批准后才算配对完成。
                 card.addView(
@@ -558,7 +558,7 @@ class AgentScreenController(
         return card
     }
 
-    // V5 C2（批 2，第 5 步）：非“已配对”态一律缀“（不可用）”，与选设备
+    // WhereverCode C2（批 2，第 5 步）：非“已配对”态一律缀“（不可用）”，与选设备
     // 对话框的标记一致；绝不显示假在线态。
     private fun pairingStateLabel(state: PairingState): String = when (state) {
         PairingState.PENDING -> "待确认（不可用）"

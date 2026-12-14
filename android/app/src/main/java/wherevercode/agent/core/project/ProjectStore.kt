@@ -47,7 +47,7 @@ import org.json.JSONObject
  * 密钥值一律不进这里，只存项目元数据。
  */
 
-/** 项目来源类型（老项目 SOURCE_TYPES）。V5 里远端设备一律 remote_device，本机 local。 */
+/** 项目来源类型（老项目 SOURCE_TYPES）。WhereverCode 里远端设备一律 remote_device，本机 local。 */
 enum class ProjectSourceType(val wire: String) {
     LOCAL("local"),
     CLOUD("cloud"),

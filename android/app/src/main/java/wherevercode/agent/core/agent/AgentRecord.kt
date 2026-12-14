@@ -91,7 +91,7 @@ data class AgentRecord(
     /** 最近一次连接测试的结果摘要（已脱敏，不含密钥与正文）。 */
     val lastTestSummary: String? = null,
     /**
-     * 成员镜像字段（V5 Phase B C3 第二阶段，成员框架）：只供目录/UI
+     * 成员镜像字段（WhereverCode Phase B C3 第二阶段，成员框架）：只供目录/UI
      * 显示。权威在 TeamMemberStore（成员表 + 绑定表）；派发与授权
      * 永远不读这里。见 [wherevercode.agent.core.team.TeamMember.syncToAgentRecord]。
      */
@@ -102,7 +102,7 @@ data class AgentRecord(
     /** 成员最后一次状态更新时间。 */
     val lastMemberStateUpdatedAtEpochSeconds: Long? = null,
     /**
-     * 阶段 B（V5 紧急开发）：远程设备 Agent 的归属设备 id（配对设备
+     * 阶段 B（WhereverCode 紧急开发）：远程设备 Agent 的归属设备 id（配对设备
      * 的 deviceId）与该设备上的工作文件夹；仅 kind == DEVICE 的
      * 远程 Agent 有值（本机 CLI 的 DEVICE 记录为 null）。deviceId
      * 非空 ⇒ 该 Agent 归属一台远端设备，聊天/分派走 Hand 直连，
@@ -111,14 +111,14 @@ data class AgentRecord(
     val deviceId: String? = null,
     val deviceFolder: String? = null,
     /**
-     * 平台 Agent 字段（V5，2026-11-11；只在 brainKind == PLATFORM_AGENT
+     * 平台 Agent 字段（WhereverCode，2026-11-11；只在 brainKind == PLATFORM_AGENT
      * 时有值，其他类型一律为 null/默认值）。
      * - [platformAgentId]：平台上的 Agent 标识，如 example-agent（用户填，
      *   收件方前缀与回复匹配都以它为准，见 [PlatformAgent]）。
      * - [platformHost]：平台地址主机名，如 example.invalid（默认）；
      *   端点由它拼出 `https://<host>/api/open/v1/mcp`。
      * - [platformChannelId]：收发消息的专用频道 id；为空即仍走共享
-     *   “第一批”群（平台上目前没有 V5 专用频道，见 [PlatformAgent]）。
+     *   “第一批”群（平台上目前没有 WhereverCode 专用频道，见 [PlatformAgent]）。
      * - [webhookUrl]：可选的 webhook 地址（只存地址，唤醒配置本身在
      *   平台上）；[webhookSecretRef] 是签名密钥的引用名，值在 Keystore。
      * - [directGithubRead]：该 Agent 能直接读 GitHub 审查完整代码。
@@ -130,7 +130,7 @@ data class AgentRecord(
     val webhookSecretRef: String? = null,
     val directGithubRead: Boolean = false,
     /**
-     * 云端 Agent 字段（V5，2026-11-11；只在 brainKind == CLOUD_AGENT
+     * 云端 Agent 字段（WhereverCode，2026-11-11；只在 brainKind == CLOUD_AGENT
      * 时有值，其他类型一律为空/默认值）。
      * - [cloudRoles]：角色，dev/review/deliver 的子集（见 [CloudAgent]）。
      * - [canDispatch]：“允许它派活”开关：开着能给其他 Agent 派活，

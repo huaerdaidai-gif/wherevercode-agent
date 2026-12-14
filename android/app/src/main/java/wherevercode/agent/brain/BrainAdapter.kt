@@ -36,12 +36,12 @@ enum class BrainKind {
     AGENT_RUNTIME,
     SUBSCRIPTION,
     /**
-     * 平台 Agent（V5，2026-11-11）：平台上的 Agent（如 Example Agent），
+     * 平台 Agent（WhereverCode，2026-11-11）：平台上的 Agent（如 Example Agent），
      * 走平台通道收发消息、经 webhook 唤醒；不是模型 API 也不是 CLI。
      */
     PLATFORM_AGENT,
     /**
-     * 云端 Agent（V5，2026-11-11）：对方把 App 加为自定义 MCP
+     * 云端 Agent（WhereverCode，2026-11-11）：对方把 App 加为自定义 MCP
      * 连接器、自己来领单；不是模型 API 也不是 CLI。
      */
     CLOUD_AGENT,
@@ -91,7 +91,7 @@ data class ChatToolCall(
 )
 
 /**
- * 一张随消息发给大脑的图片（V5 按主流改，maintainer 2026-11-11）。
+ * 一张随消息发给大脑的图片（WhereverCode 按主流改，maintainer 2026-11-11）。
  * 只在当轮有效：图片字节不进对话历史（不持久化进 Message 内容，
  * 不随历史每轮重发）；[dataUrl] 是下采样后的 JPEG data URL
  * （`data:image/jpeg;base64,…`），由发送方（ChatAttachment）做好。

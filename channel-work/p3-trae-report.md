@@ -38,7 +38,7 @@
 - 传输文件：`PlatformChannelTransport.kt`、`ChannelTransport.swift` 未改
 - `TeamChannelController.kt`、对话框组件（`ListDialog` / `MessageListView` / `DialogComponents.swift`）未改
 - 注册表 `EntryRegistry.kt` / `EntryRegistry.swift` 未改，`feature_message_center` 保持 TODO（翻转留到组装步）
-- `v5_platform.py`、大脑目录未碰；无任何代码执行入口；频道不能执行代码
+- `wherevercode_server.py`、大脑目录未碰；无任何代码执行入口；频道不能执行代码
 
 ## 三、入口（可达可测，不翻注册表）
 

@@ -9,7 +9,7 @@ import org.junit.Test
 import wherevercode.agent.brain.BrainKind
 
 /**
- * 阶段 C（V5 紧急开发）：Manus 聊天桥接——聊天消息 → 建 Manus 任务 →
+ * 阶段 C（WhereverCode 紧急开发）：Manus 聊天桥接——聊天消息 → 建 Manus 任务 →
  * 轮询 → 结果回填；多轮跟进同一任务。
  *
  * 先写失败测试再修。全部用假传输，不发真实请求、零计费调用、不要真实 Key。
@@ -325,7 +325,7 @@ class ManusChatBridgeTest {
     }
 
     /**
-     * V5 修复（2026-11-11）：轮询不再只等终态才取一次结果——每轮的新
+     * WhereverCode 修复（2026-11-11）：轮询不再只等终态才取一次结果——每轮的新
      * 消息当场流出（进度去重、快照按消息 id 去重、附件去重），终态
      * Result 带全轮累计的附件。
      */
@@ -385,7 +385,7 @@ class ManusChatBridgeTest {
     }
 
     /**
-     * V5 修复（2026-11-11）：快照已流出、终态页却空了（防御分支），
+     * WhereverCode 修复（2026-11-11）：快照已流出、终态页却空了（防御分支），
      * 不报“没有返回可显示的内容”——内容已经在对话里了。
      */
     @Test

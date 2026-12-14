@@ -22,7 +22,7 @@ enum class GitHostId(val wire: String) {
  * - GitHub：`Authorization: Bearer <token>`（PAT）
  * - GitLab：`PRIVATE-TOKEN: <token>`——**不是** Bearer，写错就 401
  * - Gitee：`Authorization: token <token>`（PAT；Bearer 是 Gitee
- *   MCP 网关的头，不是 v5 REST 的）
+ *   MCP 网关的头，不是 wherevercode REST 的）
  *
  * token 由用户在 App 里自己填，存在本机 Keystore（见
  * [GitHostCredentialStore]），每个 host 各自一条，绝不发给 Hand、
@@ -79,7 +79,7 @@ data class GitHost(
         val GITEE: GitHost = GitHost(
             id = GitHostId.GITEE,
             displayName = "Gitee",
-            apiBase = "https://gitee.com/api/v5",
+            apiBase = "https://gitee.com/api/wherevercode",
             webBase = "https://gitee.com",
             tokenRef = "gitee:token",
             tokenHelp = "Gitee 网页：头像 → 个人设置 → 安全设置 → 私人令牌，新建一个能读写仓库的 token（projects 权限），粘贴进来。",

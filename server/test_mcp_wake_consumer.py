@@ -16,7 +16,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from platform import Store, V5Error
+from platform import Store, PlatformError
 from awm.mcp_wake_authorization import WakeAuthorizations
 from awm import mcp_wake_consumer as consumer
 from awm.mcp_wake_consumer import (_ensure_intent_table, claim_intent,
@@ -118,7 +118,7 @@ class ConsumerTests(unittest.TestCase):
         self.assertTrue(ok)
         row = self.intent_row(rid)
         self.assertEqual(row["state"], "pending_reconciliation")
-        with self.assertRaises(V5Error):
+        with self.assertRaises(PlatformError):
             commit_wake_intent_authenticated(
                 self.store, "bogus-token", None, "req-x", "proj-x",
                 "chan-1", "dev", mid)

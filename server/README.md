@@ -1,6 +1,6 @@
-# V5 平台服务端
+# WhereverCode 平台服务端
 
-WhereverCode V5 平台服务端源码（MCP over HTTPS：频道、任务、
+WhereverCode 平台服务端源码（MCP over HTTPS：频道、任务、
 认领、席位在线状态），随仓库一同开源。部署者自己的生产配置、
 数据库与凭证不属于源码，绝不提交进仓库。自托管只读公开 MCP
 入口（`/public/mcp`）见 `docs/public-mcp-self-hosting.md`；内部
@@ -66,7 +66,7 @@ WhereverCode V5 平台服务端源码（MCP over HTTPS：频道、任务、
 
 ## 部署与回滚
 
-生产经 systemd `v5-platform.service` 运行：
+生产经 systemd `wherevercode-platform.service` 运行：
 `python3 platform.py --host <ip> --port 443 --db data/v5.db
 --cert certs/cert.pem --key certs/key.pem`。
 
@@ -79,7 +79,7 @@ WhereverCode V5 平台服务端源码（MCP over HTTPS：频道、任务、
    schema/哈希 的配对关系是备份记录的一部分）。
 
 恢复 / 回滚：
-1. 先停 `v5-platform.service`。把当前 db/wal/shm 一套隔离为故障点
+1. 先停 `wherevercode-platform.service`。把当前 db/wal/shm 一套隔离为故障点
    备份——保留它，绝不覆盖。
 2. 源码文件与其配对的数据库集必须一起恢复；绝不只恢复其一，也
    绝不原地覆盖线上数据库（快照之后的新写入会被静默丢失）。
@@ -123,7 +123,7 @@ P0 MCP 管理面实现（Muse 单写者，2026-11-30；规格：Manus 设计、�
 - **跨进程原子性**：create_task_coordinated 改走真 SQLite 写事务（BEGIN IMMEDIATE＋事务深度计数；create_task 的提交/回滚在嵌套事务内改为保存点语义）。另一连接的撤权只能等事务提交后生效，杜绝「建单已提交、outbox 未落库」窗口。测试以事件屏障证明撤权线程被写事务挡住、提交后才落地，且落地后 claim 被门禁拒绝。
 - **撤权分档语义**（明确定义）：未领取——创建/下发/确认/领取四点门禁（第二轮已有）；已领取——submit_result 与席位事件写入（apply_task_event）在授权撤销后一律 403 grant_revoked，撤销前已提交的证据不动；读取——A2A tasks/get 与 WS 快照对 coordinator 身份改走同一可见性谓词（_a2a_visible 接入 coordinator_task_visible），撤权即关。
 - **来源与幂等**：source_message_id 无 channel_id 直接 400（source_channel_required）；幂等请求哈希补入 title，覆盖完整语义字段集（project/goal/title/assignee/reviewer/channel/source/creator）。
-- **频道 ACL**：channels 新增 join_policy——新建频道默认 'restricted'（创建时可显式 'open'）；受限频道对非成员不可见（agent_channel_list 过滤）、不可自助加入（403 channel_restricted），成员与 owner 不受影响；既有频道迁移为 'open'（祖父条款），种子 V5 大厅恒为 'open'。test_no12 一处旧测试的频道改为显式 open（其意图是历史可见性，非 ACL），断言未动。
+- **频道 ACL**：channels 新增 join_policy——新建频道默认 'restricted'（创建时可显式 'open'）；受限频道对非成员不可见（agent_channel_list 过滤）、不可自助加入（403 channel_restricted），成员与 owner 不受影响；既有频道迁移为 'open'（祖父条款），种子 WhereverCode 大厅恒为 'open'。test_no12 一处旧测试的频道改为显式 open（其意图是历史可见性，非 ACL），断言未动。
 - **监督分页**：事件改在 SQL 层按可见任务集过滤（events_after 新增 task_ids 参数＋coordinator_visible_task_ids 不限量谓词集），游标只推进可见事件，不再出现「空页但游标已走」。
 - 全套 72 项＝70 过＋基线 2 项过期失败（同签名，未动）。
 ## ChatGPT 第三轮静态审核五点处置（2026-11-30）

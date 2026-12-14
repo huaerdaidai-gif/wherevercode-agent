@@ -31,11 +31,11 @@ class PlatformConnectionStoreTest {
 
     @Test
     fun `address parser accepts HTTPS origins and rejects paths and credentials`() {
-        assertEquals("v5.example", PlatformConnectionStore.hostFromAddress("https://v5.example/"))
-        assertEquals("v5.example:8443", PlatformConnectionStore.hostFromAddress("v5.example:8443"))
-        assertNull(PlatformConnectionStore.hostFromAddress("https://user@v5.example"))
-        assertNull(PlatformConnectionStore.hostFromAddress("https://v5.example/api"))
-        assertNull(PlatformConnectionStore.hostFromAddress("http://v5.example"))
+        assertEquals("platform.example", PlatformConnectionStore.hostFromAddress("https://platform.example/"))
+        assertEquals("platform.example:8443", PlatformConnectionStore.hostFromAddress("platform.example:8443"))
+        assertNull(PlatformConnectionStore.hostFromAddress("https://user@platform.example"))
+        assertNull(PlatformConnectionStore.hostFromAddress("https://platform.example/api"))
+        assertNull(PlatformConnectionStore.hostFromAddress("http://platform.example"))
     }
 
     @Test

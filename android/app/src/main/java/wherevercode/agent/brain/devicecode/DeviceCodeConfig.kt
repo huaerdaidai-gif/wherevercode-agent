@@ -22,7 +22,7 @@ import java.util.UUID
  * Compliance greys (write them into code AND UI copy, never hide):
  * - Qwen's client id comes from the official CLI open-source repo
  *   (QwenLM/qwen-code); Alibaba has not documented this OAuth client
- *   as open to third parties. If the vendor tightens it after V5
+ *   as open to third parties. If the vendor tightens it after WhereverCode
  *   goes open-source, this path breaks — keep the API Key route as
  *   the fallback.
  * - Grok's client id and scopes appear only in third-party source

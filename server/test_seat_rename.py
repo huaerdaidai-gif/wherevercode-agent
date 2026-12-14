@@ -13,15 +13,15 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import platform  # noqa: E402
-from platform import MCPService, Store, V5Error  # noqa: E402
+from platform import MCPService, Store, PlatformError  # noqa: E402
 from awm.webhook_wake_outbox import WebhookWakeOutbox  # noqa: E402
 from wake.agent_wake import AgentWakeEngine, WakeConfigError  # noqa: E402
 from wake_assembly import _engine_registered_probe  # noqa: E402
 
 OLD_ID = "muse-2"
 NEW_ID = "muse2"
-OWNER_TOKEN = "v5_owner_rename_test_000000000000000000"
-OLD_TOKEN = "v5_muse_rename_test_00000000000000000000"
+OWNER_TOKEN = "owner_rename_test_000000000000000000"
+OLD_TOKEN = "muse_rename_test_00000000000000000000"
 NOW = time.time()
 
 
@@ -237,8 +237,8 @@ class SeatRenameTest(unittest.TestCase):
             message_id="message-old-mention", channel_id="channel-rename",
             sender_id="system", text=f"请 @{OLD_ID} 处理", now=NOW + 1)
         self.assertEqual(mention_events[0]["target_agent_id"], NEW_ID)
-        with self.assertRaises(V5Error) as reuse:
-            self.store.create_agent(OLD_ID, "Impostor", "v5_other_rename_test_000000000000000000",
+        with self.assertRaises(PlatformError) as reuse:
+            self.store.create_agent(OLD_ID, "Impostor", "other_rename_test_000000000000000000",
                                     ["agent"], [])
         self.assertEqual(reuse.exception.code, "seat_id_reserved")
         with self.assertRaises(WakeConfigError):
@@ -253,7 +253,7 @@ class SeatRenameTest(unittest.TestCase):
         self.engine._conn.execute("UPDATE agent_id_aliases SET expires_at=? WHERE old_agent_id=?",
                                   (expired, OLD_ID))
         self.store.create_agent(OLD_ID, "Reused after expiry",
-                                "v5_reused_rename_test_000000000000000000", ["agent"], [])
+                                "reused_rename_test_000000000000000000", ["agent"], [])
         self.engine.register_agent(
             OLD_ID, webhook_url="https://other.example.test/wake",
             secret="other-wake-secret-000000000000", now=NOW + 2)
@@ -297,7 +297,7 @@ class SeatRenameTest(unittest.TestCase):
         before = self.store._conn.execute(
             "SELECT assignee_id,reviewer_id,state FROM tasks WHERE task_id=?",
             (task["task_id"],)).fetchone()[:]
-        with self.assertRaises(V5Error) as rejected:
+        with self.assertRaises(PlatformError) as rejected:
             self.store.rename_seat_id(OLD_ID, NEW_ID)
         self.assertEqual(rejected.exception.code, "seat_has_active_tasks")
         self.assertIn(task["task_id"], str(rejected.exception))

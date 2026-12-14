@@ -16,9 +16,9 @@ class PlatformConnectionSummaryTest {
     @Test
     fun `connected with credential`() {
         assertEquals(
-            listOf("平台地址　https://v5.example.com", "连接状态　团队频道 · ab12 · 已连接", "凭证状态　已保存"),
+            listOf("平台地址　https://platform.example.com", "连接状态　团队频道 · ab12 · 已连接", "凭证状态　已保存"),
             PlatformConnectionSummary.lines(
-                "https://v5.example.com",
+                "https://platform.example.com",
                 hasCredential = true,
                 connectionLabel = "团队频道 · ab12 · 已连接",
             ),
@@ -28,7 +28,7 @@ class PlatformConnectionSummaryTest {
     @Test
     fun `address without credential`() {
         val lines = PlatformConnectionSummary.lines(
-            "https://v5.example.com",
+            "https://platform.example.com",
             hasCredential = false,
             connectionLabel = "未选择频道 · 未连接",
         )

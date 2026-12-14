@@ -10,7 +10,7 @@ import wherevercode.agent.core.agent.AgentLoginState
 import wherevercode.agent.core.agent.AgentRecord
 
 /**
- * 阶段 B（V5 紧急开发）：远程设备 Agent 终于有路可走。
+ * 阶段 B（WhereverCode 紧急开发）：远程设备 Agent 终于有路可走。
  *
  * 红测试：AgentChatRoute.UseRemoteAgent / resolve 的 isRemoteAgent
  * 参数 / deviceLabel 的远程分支尚不存在。

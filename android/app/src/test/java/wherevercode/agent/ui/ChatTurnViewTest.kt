@@ -227,7 +227,7 @@ class ChatTurnViewTest {
         val view = ChatTurnView(themedContext(), onCopy = {}, onRegenerate = {})
         view.bind(doneTurn(id = "turn-meta"))
 
-        // V5 聊天清理 20261111：用量行已拿掉（用量是技术细节，不占聊天
+        // WhereverCode 聊天清理 20261111：用量行已拿掉（用量是技术细节，不占聊天
         // 位置）；回复下方是一排小图标，不再是文字链接。
         val rendered = texts(view).map { it.text.toString() }
         assertFalse(rendered.any { it.contains("用量") })
@@ -418,7 +418,7 @@ class ChatTurnViewTest {
         )
 
         val rendered = texts(view)
-        // V5 C2-3-R1b（v6-app.js:510）：占位先贴在助手气泡里（副文色）。
+        // WhereverCode C2-3-R1b（v6-app.js:510）：占位先贴在助手气泡里（副文色）。
         val placeholder = rendered.single { it.text.toString() == "正在连接 DeepSeek…" }
         assertTrue(placeholder.visibility == View.VISIBLE)
     }

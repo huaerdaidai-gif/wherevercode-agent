@@ -7,10 +7,10 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from oauth import MAX_DCR_REDIRECT_URIS, V5OAuth
+from oauth import MAX_DCR_REDIRECT_URIS, PlatformOAuth
 
 
-CONNECTOR_ID = "user_bound_custom-mcp-test123_v5_cococolo_xyz"
+CONNECTOR_ID = "user_bound_custom-mcp-test123_cococolo_xyz"
 GOOGLE_REDIRECTS = [
     f"https://{host}/{kind}/{CONNECTOR_ID}"
     for host in (
@@ -29,10 +29,10 @@ class _Store:
 
     def register_oauth_client(self, name, redirects, grants):
         self.registered = (name, list(redirects), list(grants))
-        return "v5client-test"
+        return "client-test"
 
     def get_oauth_client(self, client_id):
-        return self.client if client_id == "v5client-test" else None
+        return self.client if client_id == "client-test" else None
 
 
 class _Handler:
@@ -73,7 +73,7 @@ class GeminiRedirectTests(unittest.TestCase):
         store = _Store()
         handler = _Handler(_payload(GOOGLE_REDIRECTS))
 
-        V5OAuth(store)._register(handler)
+        PlatformOAuth(store)._register(handler)
 
         self.assertEqual(handler.status, 201)
         self.assertEqual(handler.json_body()["redirect_uris"],
@@ -92,10 +92,10 @@ class GeminiRedirectTests(unittest.TestCase):
             valid.replace(CONNECTOR_ID, "*"),
             valid + "#fragment",
         ]
-        self.assertTrue(V5OAuth._valid_redirect(valid))
+        self.assertTrue(PlatformOAuth._valid_redirect(valid))
         for uri in invalid:
             with self.subTest(uri=uri):
-                self.assertFalse(V5OAuth._valid_redirect(uri))
+                self.assertFalse(PlatformOAuth._valid_redirect(uri))
 
     def test_redirect_count_cap_and_duplicates(self):
         too_many = [
@@ -105,7 +105,7 @@ class GeminiRedirectTests(unittest.TestCase):
         for redirects in (too_many, GOOGLE_REDIRECTS + GOOGLE_REDIRECTS[:1]):
             store = _Store()
             handler = _Handler(_payload(redirects))
-            V5OAuth(store)._register(handler)
+            PlatformOAuth(store)._register(handler)
             self.assertEqual(handler.status, 400)
             self.assertEqual(handler.json_body(),
                              {"error": "invalid_redirect_uri"})
@@ -114,17 +114,17 @@ class GeminiRedirectTests(unittest.TestCase):
     def test_authorize_lookup_requires_exact_registered_uri(self):
         store = _Store()
         store.client = {
-            "client_id": "v5client-test",
+            "client_id": "client-test",
             "client_name": "Gemini",
             "redirect_uris": GOOGLE_REDIRECTS,
             "grant_types": ["authorization_code", "refresh_token"],
         }
-        oauth = V5OAuth(store)
+        oauth = PlatformOAuth(store)
 
         self.assertIsNotNone(
-            oauth._client_for("v5client-test", GOOGLE_REDIRECTS[0]))
+            oauth._client_for("client-test", GOOGLE_REDIRECTS[0]))
         altered = GOOGLE_REDIRECTS[0].replace("test123", "other123")
-        self.assertIsNone(oauth._client_for("v5client-test", altered))
+        self.assertIsNone(oauth._client_for("client-test", altered))
 
 
 if __name__ == "__main__":

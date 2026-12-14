@@ -8,7 +8,7 @@ import org.junit.Test
 
 /**
  * 主流 Kanban 映射（2026-11-11，主流补齐）：
- * V5 任务状态机（queued/assigned/working/review/blocked/completed/
+ * WhereverCode 任务状态机（queued/assigned/working/review/blocked/completed/
  * failed/cancelled，见 TaskStates.kt）映射到主流看板列
  * Todo → In Progress → In Review → Done（+ Blocked，返工 = 反向流转）。
  * 状态机本身不动（内部状态名不变）；Kanban 列只是呈现层的映射。

@@ -51,7 +51,7 @@ public enum ExecutionTargetKind: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .iphoneLocalSandbox: return "iPhone 本地真实执行 (Sandbox)"
         case .remoteDeviceHand: return "远端设备执行 (Hand 协议)"
-        case .cloudAgentMcp: return "云端 Agent 执行 (V5 MCP)"
+        case .cloudAgentMcp: return "云端 Agent 执行 (WhereverCode MCP)"
         case .unsupportedOnPlatform: return "当前平台不支持 (iOS 沙盒禁止任意进程)"
         }
     }

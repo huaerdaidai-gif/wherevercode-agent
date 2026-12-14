@@ -36,7 +36,7 @@ val branch: String,
 val repo: String? = null,
 val baseCommit: String? = null,
 /**
- * V5 跨设备开发（2026-11-12，A4）：信息性字段，只说明本次执行
+ * WhereverCode 跨设备开发（2026-11-12，A4）：信息性字段，只说明本次执行
  * 的工作目录，不参与租约/幂等/版本语义；版本保持 1。folder =
  * 实际 cwd（项目检出文件夹或回落的 Agent 文件夹）；folderSource
  * = "project" / "agent_fallback"（见 DispatchFolderSource 小写）。

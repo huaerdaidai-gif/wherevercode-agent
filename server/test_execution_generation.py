@@ -10,7 +10,7 @@ import time
 import unittest
 
 from test_platform import ServerMixin
-from platform import V5Error
+from platform import PlatformError
 
 SHA = "abc123abc123abc123abc123abc123abc123abcd"
 
@@ -182,7 +182,7 @@ class TestExecutionGeneration(ServerMixin, unittest.TestCase):
             try:
                 results[key] = self.store.claim_task(
                     tid, self.dev_id, "dev", attempt_id=key)
-            except V5Error as exc:
+            except PlatformError as exc:
                 results[key] = exc
 
         threads = [threading.Thread(target=run, args=("c-a",)),
@@ -195,7 +195,7 @@ class TestExecutionGeneration(ServerMixin, unittest.TestCase):
         self.assertEqual(self.store._row(tid)["state"], "claimed")
         gens = []
         for value in results.values():
-            if isinstance(value, V5Error):
+            if isinstance(value, PlatformError):
                 continue
             gens.append(value["execution_generation"])
         self.assertTrue(gens)

@@ -9,7 +9,7 @@ import wherevercode.agent.brain.ChatMessage
 import wherevercode.agent.brain.ChatRequest
 
 /**
- * OpenAI 兼容请求的图片 parts（V5 按主流改，maintainer 2026-11-11）：
+ * OpenAI 兼容请求的图片 parts（WhereverCode 按主流改，maintainer 2026-11-11）：
  * 带图片的 user 消息在 wire 上是 content parts 数组
  * `[{type:text,…},{type:image_url,…}]`（OpenAI / xAI 同款格式）；
  * 没图片的消息保持原来的纯字符串 content，一字不动。

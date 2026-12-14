@@ -11,7 +11,7 @@ import org.junit.Test
 /**
  * 监督页执行动作（重排 / 转派 / 取消）可用性矩阵与契约载荷测试。
  * 覆盖所有任务状态显隐、边界条件（租约过期/未过期、下发时长、released 待裁定版本围栏）
- * 以及严格参数校验，确保与 server/v5 coordinator_* 与 iOS 同口径。
+ * 以及严格参数校验，确保与 server/wherevercode coordinator_* 与 iOS 同口径。
  */
 class SupervisorExecutionActionTest {
 

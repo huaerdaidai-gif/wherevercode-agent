@@ -279,7 +279,7 @@ class ClaimIntentTests(unittest.TestCase):
         # every intent row and its claim_attempt.
         # Build a store whose intent table has the OLD key.
         import sqlite3 as _sqlite3
-        old_path = os.path.join(self.tmp.name, "v5-old.db")
+        old_path = os.path.join(self.tmp.name, "wherevercode-old.db")
         conn = _sqlite3.connect(old_path)
         conn.execute(
             "CREATE TABLE wake_claim_resolutions ("
@@ -334,7 +334,7 @@ class ClaimIntentTests(unittest.TestCase):
         # WITH claim_attempt. A truly historical table may lack the
         # column entirely; the migration must fill 0 and keep the rest.
         import sqlite3 as _sqlite3
-        old_path = os.path.join(self.tmp.name, "v5-old-noattempt.db")
+        old_path = os.path.join(self.tmp.name, "wherevercode-old-noattempt.db")
         conn = _sqlite3.connect(old_path)
         conn.execute(
             "CREATE TABLE wake_claim_resolutions ("
@@ -409,7 +409,7 @@ class ClaimIntentTests(unittest.TestCase):
              "unexpected primary key"),
         ]
         for name, ddl, needle in cases:
-            path = os.path.join(self.tmp.name, "v5-abnormal-%s.db" % name)
+            path = os.path.join(self.tmp.name, "wherevercode-abnormal-%s.db" % name)
             conn = _sqlite3.connect(path)
             conn.execute(ddl)
             conn.commit()
@@ -429,7 +429,7 @@ class ClaimIntentTests(unittest.TestCase):
         # right after construction, and the probe row must be gone
         # after the caller's rollback.
         import sqlite3 as _sqlite3
-        path = os.path.join(self.tmp.name, "v5-outer-txn.db")
+        path = os.path.join(self.tmp.name, "wherevercode-outer-txn.db")
         conn = _sqlite3.connect(path)
         conn.execute("CREATE TABLE outer_probe (note TEXT NOT NULL)")
         conn.commit()
@@ -454,7 +454,7 @@ class ClaimIntentTests(unittest.TestCase):
         # the old table must survive whole, no _new table may be left,
         # and the connection must roll back cleanly so a retry works.
         import sqlite3 as _sqlite3
-        old_path = os.path.join(self.tmp.name, "v5-old-fail.db")
+        old_path = os.path.join(self.tmp.name, "wherevercode-old-fail.db")
         conn = _sqlite3.connect(old_path)
         conn.execute(
             "CREATE TABLE wake_claim_resolutions ("

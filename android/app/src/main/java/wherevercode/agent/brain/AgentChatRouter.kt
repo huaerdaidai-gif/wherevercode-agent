@@ -7,7 +7,7 @@ import wherevercode.agent.core.agent.AgentRecord
 import wherevercode.agent.core.agent.ManusTaskAdapter
 
 /**
- * 阶段 A（V5 紧急开发，2026-11-10）：聊天按 Agent 路由的纯决策。
+ * 阶段 A（WhereverCode 紧急开发，2026-11-10）：聊天按 Agent 路由的纯决策。
  *
  * 背景：选了云端 Agent 再发“在吗”，消息根本没发给那个 Agent——
  * 它发给了全局大脑 ChatGPT（SIWC），其订阅额度耗尽，OpenAI 原样
@@ -111,7 +111,7 @@ object AgentChatRouter {
         isWebSeatConfigured: (AgentRecord) -> Boolean = { false },
     ): AgentChatRoute {
         if (agent == null) return AgentChatRoute.UseGlobalBrain
-        // 网页席位（V5，2026-11-29）：登记记录是席位的镜像，第一关
+        // 网页席位（WhereverCode，2026-11-29）：登记记录是席位的镜像，第一关
         // 先认标记——对话走它自己的私聊通道，不走平台 Agent 的群
         // 频道 @ 路线，更不走任何大脑。平台没连好时诚实拒绝。
         if (wherevercode.agent.core.agent.WebSeatAgent.isWebSeatRecord(agent)) {
@@ -123,7 +123,7 @@ object AgentChatRouter {
                 )
             }
         }
-        // 平台 Agent（V5，2026-11-11）：走平台频道，不走任何大脑、
+        // 平台 Agent（WhereverCode，2026-11-11）：走平台频道，不走任何大脑、
         // 不走 Hand、不走模型 API。未配平台凭证时诚实拒绝。
         if (wherevercode.agent.core.agent.PlatformAgent.isPlatformAgentRecord(agent)) {
             return if (isPlatformAgentConfigured(agent)) {
@@ -135,7 +135,7 @@ object AgentChatRouter {
                 )
             }
         }
-        // 云端 Agent（V5，2026-11-11）：对方把 App 加为自定义 MCP
+        // 云端 Agent（WhereverCode，2026-11-11）：对方把 App 加为自定义 MCP
         // 连接器、自己来领单，不走 App 内聊天；MCP 服务端尚未开通，
         // 现在既不能聊天也不能领单，诚实拒绝、不回落大脑。
         if (wherevercode.agent.core.agent.CloudAgent.isCloudAgentRecord(agent)) {

@@ -3,7 +3,7 @@ package wherevercode.agent.core.a2a
 import org.json.JSONObject
 
 /**
- * A2A Agent 卡：V5 对外发布自己的发现文档（最小形态）。
+ * A2A Agent 卡：WhereverCode 对外发布自己的发现文档（最小形态）。
  *
  * 只有名字、能力、端点、认证方式——不含任何秘密；卡片本身是公开文档，
  * 任何第三方 Agent 不用令牌就能取（GET /.well-known/agent.json）。

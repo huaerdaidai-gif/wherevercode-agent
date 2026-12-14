@@ -791,7 +791,7 @@ class VendorOAuthConfigsTest {
     fun `Gemini is login-only with no client id registered yet`() {
         val config = VendorOAuthConfigs.GEMINI
         assertFalse("Gemini login must never be presented as an inference brain", config.inferenceSupported)
-        assertNull("no V5-owned Desktop OAuth client is registered yet", config.fixedClientId)
+        assertNull("no platform-owned Desktop OAuth client is registered yet", config.fixedClientId)
         assertNull("Google has no DCR", config.dynamicClientId)
         assertNull("Gemini has no plan-usage sharing scope", config.sharingScope)
     }

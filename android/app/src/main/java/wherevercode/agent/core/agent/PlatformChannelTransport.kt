@@ -466,7 +466,7 @@ class UrlConnectionPlatformHttpClient(
  * 令牌每次调用时向 [tokenProvider] 现取，只进 Authorization 请求头，
  * 永不进请求体、日志与错误消息。
  *
- * 参数口径（与平台 `v5_platform.py` / C1 契约对齐）：
+ * 参数口径（与平台 `wherevercode_server.py` / C1 契约对齐）：
  * - `agent_channel_post`：`channel_id` + `text`（最长 4000 字）+
  *   可选 `reply_to` + 可选 `mentions`（结构化收件人 Agent id 数组）。
  *   三态语义与接收侧 `WebSeatGate.shouldRespond` 严格一致：

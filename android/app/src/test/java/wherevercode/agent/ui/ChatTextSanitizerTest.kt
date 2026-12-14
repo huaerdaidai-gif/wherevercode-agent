@@ -75,7 +75,7 @@ class ChatTextSanitizerTest {
     }
 
     /**
-     * V5 修复（2026-11-11）：老项目 v6-core.js:520 同规则——首个仅为
+     * WhereverCode 修复（2026-11-11）：老项目 v6-core.js:520 同规则——首个仅为
      * 「记住：」的行，从该行起全部截掉（Agent 记忆提示不是回答正文）。
      */
     @Test
@@ -98,7 +98,7 @@ class ChatTextSanitizerTest {
     }
 
     /**
-     * V5 修复（2026-11-11 回复杂音）：agy 的 glog 启动行不进正文，真回复完整保留。
+     * WhereverCode 修复（2026-11-11 回复杂音）：agy 的 glog 启动行不进正文，真回复完整保留。
      * 主修复在 Hand 侧分开抓 stderr，这里是 App 侧纵深。
      */
     @Test
@@ -138,7 +138,7 @@ class ChatTextSanitizerTest {
      */
     @Test
     fun `does not strip codex config or transcript lines in app filter`() {
-        val raw = "workdir: /Users/example-user/v5-codex-work\nmodel: gpt-6-luna\ntokens used\n2,947\n在的。"
+        val raw = "workdir: /Users/example-user/codex-work\nmodel: gpt-6-luna\ntokens used\n2,947\n在的。"
         val result = ChatTextSanitizer.sanitize(raw)
         assertEquals(raw, result.text)
     }

@@ -8,7 +8,7 @@ import wherevercode.agent.core.task.TaskStates
 import wherevercode.agent.core.task.TaskStore
 
 /**
- * 聊天 → 任务通道（V5 修复，2026-11-11）：
+ * 聊天 → 任务通道（WhereverCode 修复，2026-11-11）：
  * “对话不能执行任务”的根因——[ChatViewModel.send] 只开聊天轮次，
  * 从不建分派任务行；任务型指令只靠大脑模型偶然调 dispatch_task
  * 工具才成任务（模型相关、不可靠；Cloudflare 8B 根本没有函数调用），
@@ -37,7 +37,7 @@ object ChatTaskDispatcher {
      * sessionId 恒为 null：只有无 sessionId 的任务行能被泵认领，
      * 轮次镜像（带 sessionId）永远不会被执行。
      *
-     * V5 跨设备开发（2026-11-12，A1）：[projectId] 是当前聊天的
+     * WhereverCode 跨设备开发（2026-11-12，A1）：[projectId] 是当前聊天的
      * 项目绑定（调用方取 chatViewModel.currentProjectId()）；派活
      * 文件夹按它解析，无绑定时为 null（走回落 + folder_fallback 事件）。
      */

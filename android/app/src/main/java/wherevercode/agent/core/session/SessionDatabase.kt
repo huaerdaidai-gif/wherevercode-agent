@@ -116,7 +116,7 @@ interface SessionDao {
     fun listByTask(taskId: String): List<SessionEntity>
 
     /**
-     * V5 C3 chat-bugfix: delete one session row; returns rows removed
+     * WhereverCode C3 chat-bugfix: delete one session row; returns rows removed
      * (0 = unknown id, 1 = deleted). Messages/deliveries are deleted
      * first by [SessionLedger.deleteSession] — this only removes the row.
      */
@@ -277,7 +277,7 @@ interface SessionMessageDao {
     fun listByTask(taskId: String): List<SessionMessageEntity>
 
     /**
-     * V5 C3 chat-bugfix: delete every message of one conversation;
+     * WhereverCode C3 chat-bugfix: delete every message of one conversation;
      * returns rows removed. Runs after the delivery rows are gone
      * (see [SessionDeliveryDao.deleteByMessages]).
      */
@@ -334,7 +334,7 @@ interface SessionDeliveryDao {
     fun updateState(messageId: String, memberId: String, state: String, now: Long): Int
 
     /**
-     * V5 C3 chat-bugfix: delete delivery rows for the given messages;
+     * WhereverCode C3 chat-bugfix: delete delivery rows for the given messages;
      * returns rows removed. Must run BEFORE the messages themselves
      * are deleted. An empty list deletes nothing (callers guard it).
      */

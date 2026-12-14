@@ -1,7 +1,7 @@
 package wherevercode.agent.ui
 
 /**
- * 历史搜索框的纯 UI 侧过滤（V5 Phase B C2，批 3，第 1 步；纯 Kotlin，可单测）。
+ * 历史搜索框的纯 UI 侧过滤（WhereverCode Phase B C2，批 3，第 1 步；纯 Kotlin，可单测）。
  *
  * 只匹配条目字段：会话名、类型、副标题（含任务 id）、会话 id。
  * 不搜消息正文：SessionListItem 不含任何消息摘要，SessionMessageDao 也无 LIKE 查询，

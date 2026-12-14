@@ -221,7 +221,7 @@ final class PlatformTokenIssuerTests: XCTestCase {
         let issuer = PlatformTokenIssuer(callTool: { tool, args in
             seenTool = tool
             seenArgs = args
-            return ["token": "v5_fixture-token", "token_id": "t-1",
+            return ["token": "fixture-token", "token_id": "t-1",
                     "agent_id": "chatgpt", "name": "App 生成"]
         })
         // Surrounding whitespace is trimmed before the call, exactly
@@ -229,7 +229,7 @@ final class PlatformTokenIssuerTests: XCTestCase {
         let result = await issuer.issueToken(agentId: " chatgpt ", name: " App 生成 ")
         XCTAssertEqual(
             result,
-            .issued(token: "v5_fixture-token", tokenId: "t-1", agentId: "chatgpt", name: "App 生成")
+            .issued(token: "fixture-token", tokenId: "t-1", agentId: "chatgpt", name: "App 生成")
         )
         XCTAssertEqual(seenTool, "issue_agent_token")
         XCTAssertEqual(seenArgs?["agent_id"] as? String, "chatgpt")
@@ -240,7 +240,7 @@ final class PlatformTokenIssuerTests: XCTestCase {
         var seenArgs: [String: Any]?
         let issuer = PlatformTokenIssuer(callTool: { _, args in
             seenArgs = args
-            return ["token": "v5_fixture-token", "token_id": "t-1",
+            return ["token": "fixture-token", "token_id": "t-1",
                     "agent_id": "web-custom-ab12cd34", "name": "App 网页席位"]
         })
         _ = await issuer.issueToken(
@@ -302,14 +302,14 @@ final class PlatformTokenIssuerTests: XCTestCase {
             settings: AppSettings(),
             keychain: keychain
         )
-        let ownCredential = "v5_owner_self_identity_token_123456"
+        let ownCredential = "owner_self_identity_token_123456"
         try appState.saveToken(ownCredential)
 
         let issuer = PlatformTokenIssuer(callTool: { tool, args in
             XCTAssertEqual(tool, PlatformTokenIssuer.toolName)
             XCTAssertEqual(args["agent_id"] as? String, "agy")
             return [
-                "token": "v5_issued_for_agy_987654",
+                "token": "issued_for_agy_987654",
                 "token_id": "tok-agy-1",
                 "agent_id": "agy",
                 "name": "AGY 席位",
@@ -319,7 +319,7 @@ final class PlatformTokenIssuerTests: XCTestCase {
         let issued = await appState.issuePlatformToken(agentId: "agy", name: "AGY 席位", issuer: issuer)
         XCTAssertEqual(
             issued,
-            .issued(token: "v5_issued_for_agy_987654", tokenId: "tok-agy-1", agentId: "agy", name: "AGY 席位")
+            .issued(token: "issued_for_agy_987654", tokenId: "tok-agy-1", agentId: "agy", name: "AGY 席位")
         )
         // App 自身 Keychain 凭证必须完好无损，绝不被其他 Agent 的令牌覆盖。
         XCTAssertEqual(try keychain.loadToken(), ownCredential)
@@ -329,7 +329,7 @@ final class PlatformTokenIssuerTests: XCTestCase {
         let compatIssued = await appState.generateAndSaveToken(agentId: "agy", name: "AGY 席位", issuer: issuer)
         XCTAssertEqual(
             compatIssued,
-            .issued(token: "v5_issued_for_agy_987654", tokenId: "tok-agy-1", agentId: "agy", name: "AGY 席位")
+            .issued(token: "issued_for_agy_987654", tokenId: "tok-agy-1", agentId: "agy", name: "AGY 席位")
         )
         XCTAssertEqual(try keychain.loadToken(), ownCredential)
     }

@@ -7,7 +7,7 @@ class VisibleTeamChannelMembersTest {
     @Test
     fun hidesOnlyTheLocalAppTransportIdentity() {
         val members = listOf(
-            TeamChannelMember(agentId = "app", displayName = "V5 App", isLocalApp = true),
+            TeamChannelMember(agentId = "app", displayName = "WhereverCode App", isLocalApp = true),
             TeamChannelMember(agentId = "chatgpt", displayName = "ChatGPT", isPlatformAgent = true),
             TeamChannelMember(agentId = "muse", displayName = "Muse"),
         )

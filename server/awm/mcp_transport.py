@@ -1,4 +1,4 @@
-"""Restricted V5 JSON-RPC read transport. No mutation methods exposed."""
+"""Restricted WhereverCode JSON-RPC read transport. No mutation methods exposed."""
 import json
 import uuid
 from urllib.request import Request, build_opener, HTTPRedirectHandler
@@ -13,7 +13,7 @@ class ReadTransport:
     def __init__(self, url, token, timeout=15):
         p = urlsplit(url)
         if p.scheme != 'https' or not p.hostname or p.username or p.password or p.query or p.fragment or p.path != '/api/open/v1/mcp':
-            raise ValueError('explicit HTTPS V5 MCP endpoint required')
+            raise ValueError('explicit HTTPS WhereverCode MCP endpoint required')
         if not isinstance(token,str) or not token or any(c.isspace() for c in token):
             raise ValueError('invalid token')
         if not 0 < timeout <= 60: raise ValueError('invalid timeout')

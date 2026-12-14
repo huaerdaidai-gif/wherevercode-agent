@@ -14,7 +14,7 @@ import androidx.appcompat.app.AlertDialog
 import wherevercode.agent.R
 
 /**
- * MCP / 插件屏（V5 MCP + 插件，第一版，2026-11-11）。
+ * MCP / 插件屏（WhereverCode MCP + 插件，第一版，2026-11-11）。
  *
  * 只渲染状态，不自己连服务器：列表、启用开关、连接状态与工具数
  * 全部来自 MainActivity 传进来的 [McpPluginScreenState]（注册表 +
@@ -61,7 +61,7 @@ class McpPluginScreenController(
         val oauthScopes: String = "",
     )
     /**
-     * V5 平台 MCP 节（控制对齐批四，与 iOS McpToolsInspectorScreen
+     * WhereverCode 平台 MCP 节（控制对齐批四，与 iOS McpToolsInspectorScreen
      * 同口径）：四态徽章、Token 保存/清除、真实 tools/call 验证与
      * 远端工具实时探测的状态快照。tools 为 null = 尚未探测（不编数）。
      */
@@ -252,13 +252,13 @@ class McpPluginScreenController(
     }
 
     /**
-     * V5 平台 MCP 卡（控制对齐批四）：与 iOS 平台节同构——四态徽章、
+     * WhereverCode 平台 MCP 卡（控制对齐批四）：与 iOS 平台节同构——四态徽章、
      * 服务地址与凭证状态、Token 保存/清除、真实 tools/call 验证、
      * 远端工具实时探测。探测/调用都走 MainActivity 的真平台传输，
      * 失败如实显示原因，不标假状态。
      */
     private fun platformCard(platform: PlatformState): LinearLayout {
-        return sectionCard("V5 平台 MCP（平台连接）") { card ->
+        return sectionCard("WhereverCode 平台 MCP（平台连接）") { card ->
             val badges = UiKit.horizontal(context).apply { setPadding(0, dp(4), 0, dp(8)) }
             badges.addView(stateBadge("已连接", platform.connected, "通道畅通"))
             badges.addView(stateBadge("已授权", platform.hasToken, "持有 Token"))

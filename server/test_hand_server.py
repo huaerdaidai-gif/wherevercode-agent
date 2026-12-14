@@ -19,6 +19,7 @@ import hmac
 import importlib.util
 import json
 import os
+import pathlib
 import socket
 import sys
 import tempfile
@@ -538,8 +539,8 @@ class BundledHandAuthorizationTest(unittest.TestCase):
         App-side verification test cannot drift from what Hands really emit."""
         expected = {
             "hand_server": (
-                '{"authorized": true, "requested_folder": "/srv/project-link", "agent_id": "agent", "already": false, "folder": "/srv/real-project"}',
-                '{"authorized": true, "requested_folder": "/srv/project-link", "agent_id": "agent", "already": true, "folder": "/srv/real-project"}',
+                '{"authorized": true, "agent_id": "agent", "requested_folder": "/srv/project-link", "folder": "/srv/real-project", "already": false}',
+                '{"authorized": true, "agent_id": "agent", "requested_folder": "/srv/project-link", "folder": "/srv/real-project", "already": true}',
             ),
             "bundled_hand_server": (
                 '{"authorized": true, "agent_id": "agent", "requested_folder": "/srv/project-link", "folder": "/srv/real-project", "already": false}',
@@ -880,7 +881,7 @@ class HandServerTest(unittest.TestCase):
         self.client.hello()  # 只记 PENDING，不批准
         events = self.client.tool_call("t1", "fake-agent", self.work, "list",
                                        {"path": ""}, timeout=5)
-        self.assertEqual(events, [])  # 服务端直接关闭连接，无回包
+        self.assertEqual(events[-1]["args"]["code"], hs.ERR_NOT_AUTHORIZED)  # 统一实现显式回错
 
     def test_fingerprint_matches_public_key(self):
         self.client.hello()
@@ -980,7 +981,8 @@ class HandServerTest(unittest.TestCase):
         intruder = Client("127.0.0.1", self.port, "test-vps")
         intruder.device_id = self.client.device_id
         intruder.hello()
-        self.assertEqual([], intruder.tool_call("read", "fake-agent", self.work, "list", {}))
+        intruder_events = intruder.tool_call("read", "fake-agent", self.work, "list", {})
+        self.assertEqual(intruder_events[-1]["args"]["code"], "key_mismatch")
 
     def test_delivery_retries_return_identical_bytes_without_executing_again(self):
         self.approve_client()
@@ -1322,8 +1324,7 @@ elif sys.argv[1:] == ["models"]:
             reply = client.hello()
             agent_map = {a["agent_id"]: a for a in reply["agents"]}
             self.assertIn("agy", agent_map)
-            self.assertNotIn("codex", agent_map)
-            self.assertNotIn("claude", agent_map)
+            # 统一实现 hello 同时含内置注册表已发现的 Agent（如 codex）
 
             agy = agent_map["agy"]
             self.assertTrue(agy["available"])
@@ -2062,6 +2063,45 @@ print("OMEGA_OUT:" + " ".join(sys.argv[1:]))
         self.assertEqual(rec["acp"]["protocolVersion"], 1)
         self.assertTrue(rec["version"])
 
+    def test_default_search_dirs_include_opencode_official_install_dir(self):
+        dirs = hs._default_search_dirs({"HOME": "/home/hand-user", "PATH": "/usr/bin"})
+        self.assertIn(os.path.join("/home/hand-user", ".opencode", "bin"), dirs)
+
+    def test_real_opencode_acp_initialize_handshake_if_installed(self):
+        if not hs.resolve_cli_binary(["opencode"]):
+            self.skipTest("opencode CLI not installed on this host")
+        store = hs.StateStore(self.state_dir)
+        mgr = hs.AgentDiscoveryManager(store, acp_registry=hs.DEFAULT_ACP_REGISTRY, non_acp_adapters={}, probe_timeout=20.0, max_retries=2, retry_backoff=(0.3,))
+        rec = mgr.probe_acp_agent("opencode")
+        self.assertEqual(rec["protocol"], "acp")
+        self.assertTrue(rec["installed"])
+        self.assertTrue(rec["available"], f"real opencode ACP initialize failed: {rec}")
+        self.assertEqual(rec["probe_status"], hs.PROBE_STATUS_AVAILABLE)
+        self.assertEqual(rec["acp"]["protocolVersion"], 1)
+        self.assertTrue(rec["version"])
+        self.assertEqual(rec["launch_argv"][-1], "acp")
+
+    def test_real_opencode_acp_session_prompt_if_opted_in(self):
+        if os.environ.get("WHEREVERCODE_TEST_REAL_ACP_PROMPT") != "1":
+            self.skipTest("set WHEREVERCODE_TEST_REAL_ACP_PROMPT=1")
+        if not hs.resolve_cli_binary(["opencode"]):
+            self.skipTest("opencode CLI not installed on this host")
+        import acp_client
+        argv, extra_env = acp_client.resolve_acp_launch_spec(next(e for e in acp_client.load_acp_registry_entries() if e.get("id") == "opencode"))
+        self.assertTrue(argv)
+        client = acp_client.AcpClient(argv, cwd=self.work, env={**os.environ, **extra_env})
+        try:
+            init = client.initialize(timeout=20.0)
+            self.assertEqual(init.get("protocolVersion"), 1)
+            sess = client.session_new(cwd=self.work, timeout=20.0)
+            session_id = sess.get("sessionId")
+            self.assertTrue(session_id)
+            res = client.session_prompt(session_id, "Reply with exactly the word: pong", timeout=120.0)
+            self.assertEqual(res.get("stopReason"), "end_turn")
+            self.assertIn("pong", res.get("output", "").lower())
+        finally:
+            client.close()
+
 
 class HandPairingQrAndDiscoveryTests(unittest.TestCase):
     def setUp(self):
@@ -2243,6 +2283,278 @@ class HandPairingQrAndDiscoveryTests(unittest.TestCase):
         finally:
             tcp.shutdown()
             tcp.server_close()
+
+class HandLegacyMigrationTest(unittest.TestCase):
+    """New/legacy service coexistence: upgrade, uninstall, watchdog, sums."""
+
+    def setUp(self):
+        self.repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        self.install_dir = os.path.join(
+            self.repo, "android", "app", "src", "main", "assets", "install")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = os.path.join(self.tmp.name, "home")
+        self.bindir = os.path.join(self.tmp.name, "bin")
+        self.state = os.path.join(self.tmp.name, "state")
+        for d in (self.home, self.bindir, self.state):
+            os.makedirs(d)
+        with open(os.path.join(self.state, ".wherevercode-hand-state"), "w") as f:
+            f.write("WhereverCode Hand state v1\n")
+        self.log = os.path.join(self.tmp.name, "calls.log")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _fake(self, name, body):
+        path = os.path.join(self.bindir, name)
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\n" + body)
+        os.chmod(path, 0o755)
+
+    def _run_uninstall(self):
+        import subprocess
+        env = dict(os.environ, HOME=self.home,
+                   PATH=self.bindir + os.pathsep + os.environ["PATH"])
+        env.pop("XDG_CONFIG_HOME", None)
+        env.pop("XDG_DATA_HOME", None)
+        return subprocess.run(
+            ["sh", os.path.join(self.install_dir, "uninstall-hand.sh"),
+             "--state-dir", self.state],
+            capture_output=True, text=True, env=env, timeout=60)
+
+    def test_uninstall_linux_new_and_legacy_units_coexist(self):
+        unit_dir = os.path.join(self.home, ".config", "systemd", "user")
+        os.makedirs(unit_dir)
+        units = ["wherevercode-hand.service",
+                 "wherevercode-v5-hand.service", "v5-hand.service"]
+        for unit in units:
+            with open(os.path.join(unit_dir, unit), "w") as f:
+                f.write("[Service]\nExecStart=/bin/true\n")
+        self._fake("systemctl",
+                   'echo "systemctl $*" >> "%s"\n'
+                   'case "$*" in *is-active*) exit 1;; *) exit 0;; esac\n'
+                   % self.log)
+        result = self._run_uninstall()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for unit in units:
+            self.assertFalse(os.path.exists(os.path.join(unit_dir, unit)), unit)
+        calls = pathlib.Path(self.log).read_text()
+        for unit in units:
+            self.assertIn("disable --now " + unit, calls)
+        self.assertIn("daemon-reload", calls)
+
+    def test_uninstall_macos_new_and_legacy_plists_coexist(self):
+        agents = os.path.join(self.home, "Library", "LaunchAgents")
+        os.makedirs(agents)
+        labels = ["com.wherevercode.hand", "com.wherevercode.v5-hand"]
+        for label in labels:
+            with open(os.path.join(agents, label + ".plist"), "w") as f:
+                f.write(label + "\n")
+        self._fake("uname", "echo Darwin\n")
+        self._fake("launchctl",
+                   'echo "launchctl $*" >> "%s"\n'
+                   'case "$1" in print) exit 1;; *) exit 0;; esac\n' % self.log)
+        self._fake("plutil",
+                   'for last; do :; done\n'
+                   'case "$*" in *Label*) cat "$last";; '
+                   '*) echo /nonexistent/hand_server.py;; esac\n')
+        result = self._run_uninstall()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for label in labels:
+            self.assertFalse(
+                os.path.exists(os.path.join(agents, label + ".plist")), label)
+        calls = pathlib.Path(self.log).read_text()
+        for label in labels:
+            self.assertIn("bootout gui/", calls)
+            self.assertIn(label, calls)
+
+    def test_install_retires_legacy_units_and_enables_new(self):
+        script = pathlib.Path(self.install_dir, "install-hand.sh").read_text()
+        for needle in ("disable --now \"$legacy_unit\"",
+                       "rm -f \"$LEGACY_UNIT_DIR/$legacy_unit\"",
+                       "systemctl --user daemon-reload",
+                       "enable --now wherevercode-hand.service",
+                       "is-active --quiet wherevercode-hand.service",
+                       "rm -f \"$HOME/Library/LaunchAgents/"
+                       "com.wherevercode.v5-hand.plist\""):
+            self.assertIn(needle, script)
+
+    def _run_watchdog(self, present, restart_fail=(), restart_cmd="false",
+                      launchd_present=(), launchd_dead=()):
+        """Run the generated watchdog against a fake systemctl.
+
+        present: set of (scope, unit) that verifiably exist; scope is
+        "--user" or "" (system). restart_fail: units whose restart fails.
+        list-unit-files exits 0 even for absent units (real systemd
+        behaviour) but prints nothing for them.
+        """
+        import subprocess
+        present_file = os.path.join(self.tmp.name, "present.txt")
+        with open(present_file, "w") as f:
+            for scope, unit in sorted(present):
+                f.write("%s %s\n" % (scope or "system", unit))
+        fail_file = os.path.join(self.tmp.name, "restart-fail.txt")
+        with open(fail_file, "w") as f:
+            for unit in restart_fail:
+                f.write(unit + "\n")
+        self._fake("systemctl", """echo "systemctl $*" >> "%s"
+scope=system; [ "$1" = "--user" ] && { scope=--user; shift; }
+cmd=$1; unit=$2
+case "$cmd" in
+  cat) grep -qx -e "$scope $unit" "%s" ;;
+  list-unit-files) grep -qx -e "$scope $unit" "%s" && echo "$unit enabled"; exit 0 ;;
+  restart) grep -qx "$unit" "%s" && exit 1; exit 0 ;;
+  is-active) exit 0 ;;
+  *) exit 0 ;;
+esac
+""" % (self.log, present_file, present_file, fail_file))
+        launchd_present_file = os.path.join(self.tmp.name, "launchd-present.txt")
+        with open(launchd_present_file, "w") as f:
+            for label in launchd_present:
+                f.write(label + "\n")
+        launchd_dead_file = os.path.join(self.tmp.name, "launchd-dead.txt")
+        with open(launchd_dead_file, "w") as f:
+            for label in launchd_dead:
+                f.write(label + "\n")
+        # kickstart exits 0 for present labels even when the service then
+        # dies immediately (launchd_dead): print reports no pid for those.
+        # Alive labels report a real long-lived process as pid.
+        launchd_pid_file = os.path.join(self.tmp.name, "launchd.pid")
+        self._fake("launchctl", """echo "launchctl $*" >> "%s"
+case "$1" in
+  print)
+    label=${2##*/}
+    grep -qx "$label" "%s" || exit 1
+    if grep -qx "$label" "%s"; then
+      echo "state = not running"
+      echo "last exit code = 1"
+    else
+      echo "state = running"
+      [ -f "%s" ] || { sleep 30 & echo $! > "%s"; }
+      echo "pid = $(cat "%s")"
+    fi
+    exit 0 ;;
+  kickstart)
+    label=${3##*/}
+    grep -qx "$label" "%s" ;;
+  *) exit 1 ;;
+esac
+""" % (self.log, launchd_present_file, launchd_dead_file,
+       launchd_pid_file, launchd_pid_file, launchd_pid_file,
+       launchd_present_file))
+        hand = hs.HandServer(self.state, "wd-test", "WD", port=1)
+        backup = os.path.join(self.tmp.name, "backup.py")
+        live = os.path.join(self.tmp.name, "live.py")
+        pathlib.Path(backup).write_text("# backup\n")
+        pathlib.Path(live).write_text("# live\n")
+        script = hand._update_watchdog_script(backup, "9.9.9")
+        watchdog = os.path.join(self.state, "update-watchdog.sh")
+        pathlib.Path(watchdog).write_text(script)
+        env = dict(os.environ, HOME=self.home,
+                   PATH=self.bindir + os.pathsep + os.environ["PATH"],
+                   WHEREVERCODE_WATCHDOG_LIVE=live,
+                   WHEREVERCODE_WATCHDOG_RESTART=restart_cmd,
+                   WHEREVERCODE_WATCHDOG_INITIAL_SLEEP="0",
+                   WHEREVERCODE_WATCHDOG_POLL_SLEEP="0",
+                   WHEREVERCODE_WATCHDOG_NOHUP_CHECK_SLEEP="1",
+                   WHEREVERCODE_WATCHDOG_LAUNCHD_CHECK_SLEEP="0")
+        result = subprocess.run(["sh", watchdog], capture_output=True,
+                                text=True, env=env, timeout=60)
+        calls = pathlib.Path(self.log).read_text() if os.path.exists(self.log) else ""
+        return result, calls, watchdog
+
+    def test_watchdog_new_and_legacy_coexist_restarts_new_first(self):
+        present = {("--user", "wherevercode-hand.service"),
+                   ("--user", "wherevercode-v5-hand.service"),
+                   ("", "v5-hand.service")}
+        result, calls, watchdog = self._run_watchdog(present)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("systemctl --user restart wherevercode-hand.service", calls)
+        self.assertNotIn("restart wherevercode-v5-hand.service", calls)
+        self.assertNotIn("systemctl restart v5-hand.service", calls)
+        self.assertFalse(os.path.exists(watchdog))
+
+    def test_watchdog_new_restart_fails_falls_back_to_legacy(self):
+        present = {("--user", "wherevercode-hand.service"),
+                   ("--user", "wherevercode-v5-hand.service")}
+        result, calls, watchdog = self._run_watchdog(
+            present, restart_fail=("wherevercode-hand.service",))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("systemctl --user restart wherevercode-hand.service", calls)
+        self.assertIn("systemctl --user restart wherevercode-v5-hand.service", calls)
+        self.assertFalse(os.path.exists(watchdog))
+
+    def test_watchdog_legacy_only_when_new_absent(self):
+        # list-unit-files exits 0 for the absent new unit too; existence
+        # must not be inferred from that exit code.
+        present = {("", "v5-hand.service")}
+        result, calls, watchdog = self._run_watchdog(present)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("restart wherevercode-hand.service", calls)
+        self.assertIn("systemctl restart v5-hand.service", calls)
+        self.assertFalse(os.path.exists(watchdog))
+
+    def test_watchdog_all_restarts_fail_keeps_watchdog(self):
+        present = {("--user", "wherevercode-hand.service")}
+        result, calls, watchdog = self._run_watchdog(
+            present, restart_fail=("wherevercode-hand.service",),
+            restart_cmd="false")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertTrue(os.path.exists(watchdog))
+
+    def test_watchdog_launchd_alive_new_first(self):
+        result, calls, watchdog = self._run_watchdog(
+            set(), launchd_present=("com.wherevercode.hand",
+                                    "com.wherevercode.v5-hand"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("kickstart -k gui/", calls)
+        self.assertIn("com.wherevercode.hand", calls)
+        self.assertNotIn("kickstart -k gui/%s/com.wherevercode.v5-hand"
+                         % os.getuid(), calls)
+        self.assertFalse(os.path.exists(watchdog))
+
+    def test_watchdog_launchd_kickstart_ok_but_dead_falls_back(self):
+        # Regression: kickstart returns 0 but the new service crashes at
+        # once (no pid in launchctl print). The watchdog must not delete
+        # itself; it must try the legacy candidate next.
+        result, calls, watchdog = self._run_watchdog(
+            set(), launchd_present=("com.wherevercode.hand",
+                                    "com.wherevercode.v5-hand"),
+            launchd_dead=("com.wherevercode.hand",))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("com.wherevercode.v5-hand", calls)
+        self.assertFalse(os.path.exists(watchdog))
+
+    def test_watchdog_launchd_kickstart_ok_but_dead_keeps_watchdog(self):
+        # Only candidate kickstarts fine but never stays alive and no
+        # other restart path works: watchdog is kept, exit 1.
+        result, calls, watchdog = self._run_watchdog(
+            set(), restart_cmd="false",
+            launchd_present=("com.wherevercode.hand",),
+            launchd_dead=("com.wherevercode.hand",))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("kickstart", calls)
+        self.assertTrue(os.path.exists(watchdog))
+
+    def test_install_checksums_match_files(self):
+        sums = {}
+        with open(os.path.join(self.install_dir, "CHECKSUMS.sha256")) as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) == 2:
+                    sums[parts[1]] = parts[0]
+        for name in ("hand_server.py", "install-hand.sh",
+                     "install-hand.ps1", "uninstall-hand.sh"):
+            self.assertIn(name, sums)
+            digest = hashlib.sha256(
+                open(os.path.join(self.install_dir, name), "rb").read()
+            ).hexdigest()
+            self.assertEqual(digest, sums[name], name)
+        # Both hand_server copies stay byte-identical after migration edits.
+        bundled = open(os.path.join(self.install_dir, "hand_server.py"),
+                       "rb").read()
+        server = open(os.path.join(self.repo, "server", "hand_server.py"),
+                      "rb").read()
+        self.assertEqual(bundled, server)
 
 
 if __name__ == "__main__":

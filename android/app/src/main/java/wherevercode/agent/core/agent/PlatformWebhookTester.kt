@@ -61,7 +61,7 @@ class UrlConnectionWebhookHttpClient(
 }
 
 /**
- * 平台 Agent 的“发一条测试通知”（V5，2026-11-11）。
+ * 平台 Agent 的“发一条测试通知”（WhereverCode，2026-11-11）。
  *
  * 往表单里填的 webhook 地址发一条测试通知，验证唤醒通路是活的：
  * - 请求体是明确标明测试的 JSON（`event: "wherevercode_test"`），
@@ -98,7 +98,7 @@ object PlatformWebhookTester {
         }
         val body = JSONObject().apply {
             put("event", TEST_EVENT)
-            put("source", "v5-app")
+            put("source", "wherevercode-app")
             put("agent_id", platformAgentId)
             put("text", "WhereverCode 测试通知：只验证 webhook 端点可达，请忽略，不要当作真实任务。")
         }.toString()

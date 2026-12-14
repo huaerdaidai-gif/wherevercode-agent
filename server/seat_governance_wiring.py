@@ -83,7 +83,7 @@ def legacy_platform_presence_bug(
     now: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
-    Reproduces the observed V5 platform bug on `agent_channel_seat_instances`:
+    Reproduces the observed WhereverCode platform bug on `agent_channel_seat_instances`:
     - When `instances` is non-empty, the legacy projection computes
       `fresh_count = count(age <= 45s)` and overwrites `presence.state='offline'`
       whenever `fresh_count == 0` — even if `presence.last_seen` is < 5s old

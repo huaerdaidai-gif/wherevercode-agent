@@ -27,9 +27,9 @@ class WebSeatProvisionTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.store = vp.Store(os.path.join(self.tmp.name, "v5.db"))
-        self.store.create_agent("app", "V5 App", "owner-cred",
+        self.store.create_agent("app", "WhereverCode App", "owner-cred",
                                 ["agent", "owner"], [])
-        self.owner = {"id": "app", "name": "V5 App",
+        self.owner = {"id": "app", "name": "WhereverCode App",
                       "scopes": ["agent", "owner"]}
         self.service = vp.MCPService(self.store)
 
@@ -38,7 +38,7 @@ class WebSeatProvisionTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_missing_agent_without_create_flag_still_fails(self):
-        with self.assertRaises(vp.V5Error):
+        with self.assertRaises(vp.PlatformError):
             self.store.create_agent_token("chatgpt-g", "App 生成", _token())
         self.assertIsNone(self.store.get_agent("chatgpt-g"))
 
@@ -63,13 +63,13 @@ class WebSeatProvisionTests(unittest.TestCase):
         self.store.create_agent("seat-off", "Off", "cred-off",
                                 ["agent"], [])
         self.store.set_agent_enabled("seat-off", False)
-        with self.assertRaises(vp.V5Error):
+        with self.assertRaises(vp.PlatformError):
             self.store.create_agent_token(
                 "seat-off", "App 网页席位", _token(),
                 display_name="Off", create_if_missing=True)
 
     def test_issue_tool_creates_and_joins_channel(self):
-        channel = self.store.create_channel("app", "V5 App", "V5", "open")
+        channel = self.store.create_channel("app", "WhereverCode App", "WhereverCode", "open")
         result = self.service._dispatch(self.owner, "issue_agent_token", {
             "agent_id": "web-custom-00ff11ee",
             "name": "App 网页席位",
@@ -85,7 +85,7 @@ class WebSeatProvisionTests(unittest.TestCase):
         self.assertEqual(authed["name"], "Chatgpt（网页版）")
 
     def test_issue_tool_hand_typed_typo_still_fails(self):
-        with self.assertRaises(vp.V5Error):
+        with self.assertRaises(vp.PlatformError):
             self.service._dispatch(self.owner, "issue_agent_token", {
                 "agent_id": "chatgpt-g", "name": "App 生成"})
         self.assertIsNone(self.store.get_agent("chatgpt-g"))

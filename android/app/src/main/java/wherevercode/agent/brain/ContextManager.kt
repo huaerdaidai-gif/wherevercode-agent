@@ -38,7 +38,7 @@ class ContextManager(
         const val TOOL_OUTPUT_KEEP_CHARS: Int = 500
         const val ROUND_SUMMARY_KEEP_CHARS: Int = 200
         /**
-         * 每张随附图片的估算 token（V5 按主流改，maintainer 2026-11-11）。
+         * 每张随附图片的估算 token（WhereverCode 按主流改，maintainer 2026-11-11）。
          * 粗估：1024px 以内的 JPEG 在 OpenAI / xAI 的计价里约几百到
          * 一千 token；这里按 1000 估，宁可高估不少报。真实用量只认
          * BrainEvent.Usage（厂商返回的数字），估算永不对外宣称用量。
@@ -113,12 +113,12 @@ class ContextManager(
         history: List<Message>,
         currentMessage: String,
         tools: List<ToolDef>,
-        // V5 技能记忆（2026-11-11）：本项目积累的相关技能（已按任务
+        // WhereverCode 技能记忆（2026-11-11）：本项目积累的相关技能（已按任务
         // 内容捞过、最多 3 条、约 300 token），无相关技能时传 ""、
         // 不注入。放在记忆摘要之后、工具之前：做法偏好先于工具清单。
         skillSummary: String = "",
         /**
-         * 当轮用户消息随附的图片（V5 按主流改，maintainer 2026-11-11）。
+         * 当轮用户消息随附的图片（WhereverCode 按主流改，maintainer 2026-11-11）。
          * 只贴在当轮的 user 消息上，不进历史；不支持 vision 的大脑由
          * BrainEngine 在发请求前逐轮过滤掉，这里只负责组装。
          */

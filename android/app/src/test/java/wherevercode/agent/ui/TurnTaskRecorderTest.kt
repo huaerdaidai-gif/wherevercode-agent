@@ -161,7 +161,7 @@ class TurnTaskRecorderTest {
 
     @Test
     fun `beginTurn with null brainId creates a working task for remote turns`() {
-        // V5 修复（2026-11-11，CodeBuddy 卡死轮次）：远端轮次
+        // WhereverCode 修复（2026-11-11，CodeBuddy 卡死轮次）：远端轮次
         // beginTurn 传 brainId=null，真机上它从未成功建过任务行；
         // 先证明 recorder 本身认 null brainId（任务行照常建），
         // 控制指令不再依赖它（见 ChatViewModelRemoteAgentTest 里

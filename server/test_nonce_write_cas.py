@@ -10,7 +10,7 @@ import time
 import unittest
 
 import platform
-from platform import Store, V5Error
+from platform import Store, PlatformError
 
 
 class TestStaleNonceWriteWindow(unittest.TestCase):
@@ -123,7 +123,7 @@ class TestStaleNonceWriteWindow(unittest.TestCase):
     def _assert_rejected(self, task_id, box, snap, before, attempt_id,
                          work_id=None):
         err = box.get("error")
-        self.assertIsInstance(err, V5Error, box.get("result"))
+        self.assertIsInstance(err, PlatformError, box.get("result"))
         self.assertEqual(err.code, "nonce_rotated")
         self.assertNotIn(snap["generation_nonce"], str(err))
         row = self.b._row(task_id)
@@ -274,7 +274,7 @@ class TestStaleNonceWriteWindow(unittest.TestCase):
         snap = dict(self.a._row(task_id))
         self.assertNotEqual(snap["version"], old_version)
         before = list(self.a.task_events(task_id, limit=200))
-        with self.assertRaises(V5Error) as caught:
+        with self.assertRaises(PlatformError) as caught:
             call()
         self.assertEqual(caught.exception.code, "nonce_rotated")
         self.assertNotIn(snap["generation_nonce"], str(caught.exception))
@@ -339,7 +339,7 @@ class TestStaleNonceWriteWindow(unittest.TestCase):
             attempt_id="hb-bump")
         self.assertNotEqual(self.a._row(tid)["version"], old_version)
         before = [event["seq"] for event in self.a.task_events(tid, limit=200)]
-        with self.assertRaises(V5Error) as caught:
+        with self.assertRaises(PlatformError) as caught:
             self.a.report_progress(
                 tid, "dev", "dev", "stale version",
                 expected_version=old_version,

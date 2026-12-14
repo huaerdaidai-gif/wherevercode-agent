@@ -353,13 +353,13 @@ def b06():
         step("dev1", "tools/list", {}, ok({"tools": worker}), []),
         step("boss", "tools/list", {}, ok({"tools": owner}), []),
         step("dev1", "get_task", {"task_id": "TASK_1"},
-             err(409, "v5_error", "未知工具"), []),
+             err(409, "platform_error", "未知工具"), []),
         step("dev1", "start_task", {"agent": "dev1", "project_id": "proj", "goal": GOAL},
-             err(409, "v5_error", "未知工具"), []),
+             err(409, "platform_error", "未知工具"), []),
         step("dev1", "update_task", {"task_id": "TASK_1", "expected_version": 1},
-             err(409, "v5_error", "未知工具"), []),
+             err(409, "platform_error", "未知工具"), []),
         step("dev1", "withdraw_task", {"task_id": "TASK_1"},
-             err(409, "v5_error", "未知工具"), []),
+             err(409, "platform_error", "未知工具"), []),
     ]
     return fixture("b06-role-exposure", "B",
                    "Workers see exactly the 9 worker tools; owner tools are unknown "
@@ -378,7 +378,7 @@ def c07():
     steps.append(step("boss", "reopen_task", {"task_id": "TASK_1"},
                       err(409, "task_state_claimed", "任务当前状态是进行中，做不了这一步"), [t1]))
     steps.append(step("boss", "update_task", {"task_id": "TASK_1", "goal": GOAL2},
-                      err(409, "v5_error", "expected_version 必填"), [t1]))
+                      err(409, "platform_error", "expected_version 必填"), [t1]))
     # 基线实测（a08 录制）：submit 转 needs_decision 不清 claimed_by，
     # decide 才清——此处期望须与录制组一致。
     t1 = T("TASK_1", "work", "needs_decision", 3, ["created", "claimed", "submitted"],
@@ -416,7 +416,7 @@ def c07():
                       {"task_id": "TASK_2", "summary": "已实现", "branch": "feat/login"},
                       ok({"ok": True, "state": "reviewing"}), [t1, t2, t3]))
     steps.append(step("boss", "reopen_task", {"task_id": "TASK_3"},
-                      err(409, "v5_error", "只有工作任务可以重开"), [t1, t2, t3]))
+                      err(409, "platform_error", "只有工作任务可以重开"), [t1, t2, t3]))
     return fixture("c07-new-tool-guards", "C",
                    "Guards for the new tools: reopen needs a terminal work task, "
                    "update needs expected_version and Q/C state, withdraw refuses "

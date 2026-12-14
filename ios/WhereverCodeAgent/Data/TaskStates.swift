@@ -124,10 +124,10 @@ public enum TaskStates {
     /// Maps one system's raw state to the canonical state. Unknown
     /// systems and unknown raw states throw; nothing is guessed.
     public static func canonical(system: String, rawState: String) throws -> CanonicalMapping {
-        if (system == "task_assignment" || system == "conversation_task" || system == "v5") && rawState == "paused" {
+        if (system == "task_assignment" || system == "conversation_task" || system == "wherevercode") && rawState == "paused" {
             return CanonicalMapping(state: "working", isPaused: true, needsAttention: true, rawState: rawState, system: system)
         }
-        let lookupSystem = (system == "v5") ? "task_assignment" : system
+        let lookupSystem = (system == "wherevercode") ? "task_assignment" : system
         guard let table = mapping[lookupSystem] else {
             throw TaskStateError.unknownSystem(system)
         }

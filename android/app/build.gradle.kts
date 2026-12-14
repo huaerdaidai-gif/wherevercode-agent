@@ -48,7 +48,12 @@ fun buildConfigString(value: String): String =
 // variables; never commit private deployment values to this repository.
 val platformHost = releaseConfigValue("platformHost", "WHEREVERCODE_PLATFORM_HOST")
 val platformDefaultChannel = releaseConfigValue("platformDefaultChannel", "WHEREVERCODE_PLATFORM_DEFAULT_CHANNEL")
-val platformV5Channel = releaseConfigValue("platformV5Channel", "WHEREVERCODE_PLATFORM_V5_CHANNEL")
+// Legacy env WHEREVERCODE_PLATFORM_V5_CHANNEL is still honoured as a fallback
+// (compat mapping); new setups should use WHEREVERCODE_PLATFORM_CHANNEL.
+val platformChannel = providers.gradleProperty("platformChannel")
+    .orElse(providers.environmentVariable("WHEREVERCODE_PLATFORM_CHANNEL"))
+    .orElse(providers.environmentVariable("WHEREVERCODE_PLATFORM_V5_CHANNEL"))
+    .getOrElse("")
 val pinnedPlatformHost = releaseConfigValue("pinnedPlatformHost", "WHEREVERCODE_PINNED_PLATFORM_HOST")
 val pinnedPlatformSha256 = releaseConfigValue("pinnedPlatformSha256", "WHEREVERCODE_PINNED_PLATFORM_SHA256")
 val updateDriveFileId = releaseConfigValue("updateDriveFileId", "WHEREVERCODE_UPDATE_DRIVE_FILE_ID")
@@ -117,7 +122,7 @@ android {
         buildConfigField("String", "BUILD_TIME", "\"$buildTimeUtc\"")
         buildConfigField("String", "PLATFORM_HOST", buildConfigString(platformHost))
         buildConfigField("String", "PLATFORM_DEFAULT_CHANNEL", buildConfigString(platformDefaultChannel))
-        buildConfigField("String", "PLATFORM_V5_CHANNEL", buildConfigString(platformV5Channel))
+        buildConfigField("String", "PLATFORM_CHANNEL", buildConfigString(platformChannel))
         buildConfigField("String", "PINNED_PLATFORM_HOST", buildConfigString(pinnedPlatformHost))
         buildConfigField("String", "PINNED_PLATFORM_SHA256", buildConfigString(pinnedPlatformSha256))
         buildConfigField("String", "UPDATE_DRIVE_FILE_ID", buildConfigString(updateDriveFileId))

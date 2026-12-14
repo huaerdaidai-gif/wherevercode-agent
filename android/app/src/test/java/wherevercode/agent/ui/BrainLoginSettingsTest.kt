@@ -20,7 +20,7 @@ import wherevercode.agent.brain.BrainKind
 import wherevercode.agent.core.agent.AgentLoginState
 
 /**
- * V5 C3-C：设置页大脑多模式登陆 UI（纯逻辑 + 布局接线）。
+ * WhereverCode C3-C：设置页大脑多模式登陆 UI（纯逻辑 + 布局接线）。
  *
  * 全程 fake：只断言 [BrainLoginRows] 的行文案/切换判定/表单校验，
  * 与 screen_settings.xml 的新 id 是否存在；零真实调用（不登录、

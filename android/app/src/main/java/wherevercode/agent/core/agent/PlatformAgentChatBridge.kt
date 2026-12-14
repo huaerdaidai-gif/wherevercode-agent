@@ -51,7 +51,7 @@ interface PlatformChatPort {
  *   `platformChannelId`，空着即仍走共享“第一批”群）。
  * - 端点：传输端点由该 Agent 记录的 `platformHost` 拼出
  *   （[PlatformAgent.mcpEndpoint]），空主机名默认 example.invalid；
- *   平台服务器已有 V5 平台端点（192.0.2.10），平台地址填它即走
+ *   平台服务器已有 WhereverCode 平台端点（192.0.2.10），平台地址填它即走
  *   新端点，空着仍默认老平台端点。
  * - 收：轮询同一频道，取该 Agent（`agent_name` 归一化比对，见
  *   [PlatformAgent.sameAgent]）在发帖之后的第一条非空消息当作回复；
@@ -256,7 +256,7 @@ class PlatformAgentChatBridge(
         const val UNKNOWN_POST_ID_CLOCK_GRACE_SECONDS: Double = 60.0
 
         /**
-         * 服务端对已不存在的消息 id 的报错原文（V5 端点
+         * 服务端对已不存在的消息 id 的报错原文（WhereverCode 端点
          * `_message_cursor`，message_not_found）：只有这句才算游标
          * 过期，别的轮询失败一律按网络抖动重试、游标留着。
          */

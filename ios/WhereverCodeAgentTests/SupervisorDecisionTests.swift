@@ -219,7 +219,7 @@ final class SupervisorDecisionTests: XCTestCase {
             }
         )
 
-        let provider = PlatformSupervisorProvider(client: client, channelID: "ch-v5")
+        let provider = PlatformSupervisorProvider(client: client, channelID: "ch-wherevercode")
         let viewModel = SupervisorDashboardViewModel(provider: provider)
 
         await viewModel.refresh()

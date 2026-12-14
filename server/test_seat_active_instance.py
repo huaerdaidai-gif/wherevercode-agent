@@ -256,7 +256,7 @@ class TestOfflineDutyRejected(ServerMixin, unittest.TestCase):
             " WHERE agent_id=? AND instance_id=?",
             (self.seat_id, "android-1"))
         self.store._conn.commit()
-        with self.assertRaises(vp.V5Error) as ctx:
+        with self.assertRaises(vp.PlatformError) as ctx:
             self.store.set_active_instance(
                 self.seat_id, "android-1", self.owner_id)
         self.assertEqual(ctx.exception.code, "instance_offline")

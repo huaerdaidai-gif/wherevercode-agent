@@ -5,7 +5,7 @@ MAC_HOST = os.environ.get('WC_TEST_MAC_HOST', '')
 MAC_PORT = 18743
 MAC_USER = os.environ.get('WC_TEST_MAC_USER', 'user')
 SSH_KEY = os.environ.get('WC_TEST_SSH_KEY', '~/.ssh/id_ed25519')
-HAND_DIR = os.environ.get('WC_TEST_HAND_DIR', f'/Users/{MAC_USER}/Library/Application Support/WhereverCode/V5Hand')
+HAND_DIR = os.environ.get('WC_TEST_HAND_DIR', f'/Users/{MAC_USER}/Library/Application Support/WhereverCode/HandInstall')
 
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -106,7 +106,7 @@ def execute_call(c_priv, client_id, target_dev, agent_id, folder, task_id, actio
         s.close()
 
 def main():
-    print("=== WHEREVERCODE V5: IPHONE + MAC + SINGLE AGENT CLOSED-LOOP ACCEPTANCE ===")
+    print("=== WHEREVERCODE WhereverCode: IPHONE + MAC + SINGLE AGENT CLOSED-LOOP ACCEPTANCE ===")
     
     # 0. Rotate a fresh pair code on Mac Dev Host
     print("[0/6] Rotating fresh pairing code via SSH on Mac host...")
@@ -149,7 +149,7 @@ def main():
     s.close()
     print("      -> Pairing verified: PASS")
 
-    folder = os.environ.get('WC_TEST_WORK_FOLDER', f'/Users/{MAC_USER}/v5-codex-work')
+    folder = os.environ.get('WC_TEST_WORK_FOLDER', f'/Users/{MAC_USER}/codex-work')
     target_dev = srv_hello.get('device_id', 'MacBook-Air')
     agent_id = 'codex'
     task_id = 'task-closedloop-' + base64.b32encode(os.urandom(4)).decode().lower()
@@ -169,7 +169,7 @@ def main():
     print(f"      listDirectory entries: {list_res.get('args', {}).get('output')}")
 
     # 3b. writeFile
-    proof_content = f"V5 iOS Single Agent Closed-Loop Acceptance Proof at {time.strftime('%Y-%m-%d %H:%M:%S')}"
+    proof_content = f"WhereverCode iOS Single Agent Closed-Loop Acceptance Proof at {time.strftime('%Y-%m-%d %H:%M:%S')}"
     write_res = execute_call(c_priv, client_id, target_dev, agent_id, folder, task_id, 'write', {'path': 'proof_closed_loop.txt', 'content': proof_content})
     assert write_res.get('type') == 'cross_device_result', f"Write failed: {write_res}"
     print(f"      writeFile result: {write_res.get('args', {}).get('output')}")

@@ -14,7 +14,7 @@ import wherevercode.agent.core.transport.RemoteDevice
  * private in this store except in the host project listing consumed by
  * the Project Browser.”——项目浏览器消费的就是设备上的项目列表。
  *
- * V5 里一台 Hand 设备报的是它的 Agent 清单（hello 回包），每个 Agent
+ * WhereverCode 里一台 Hand 设备报的是它的 Agent 清单（hello 回包），每个 Agent
  * 的文件夹就是一个候选项目文件夹（Agent 在该文件夹里工作）。
  * 列表本身不产生任何位置：加项目是用户明确点的授权动作；
  * 没有位置的设备不会出现在项目列表里（老项目 EXECUTION_HOST_V1：
@@ -129,7 +129,7 @@ fun remoteFolderPickerListing(
 }
 
 /**
- * 设备上的一个可打开的项目来源（V5，2026-11-11；maintainer 设计纠正）：
+ * 设备上的一个可打开的项目来源（WhereverCode，2026-11-11；maintainer 设计纠正）：
  * 某台已配对设备上某个 Agent 的工作文件夹。项目页列出它，点开即经
  * Hand list 浏览——不用先注册项目。数据只来自已存 Agent 记录（hello
  * 发现时存下的 deviceFolder），hello 没报的来源不会出现。

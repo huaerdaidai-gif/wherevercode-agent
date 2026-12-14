@@ -6,8 +6,8 @@
     android:orientation="vertical"
     android:background="@color/home_bg">
 
-<!-- V5 Phase B C2 (batch 2, step 4): 内标题行已删——V5 C2-3-R4 起
-         顶栏是品牌行（汉堡 / ∞ / WhereverCode / V5 / 搜索 / 铃铛），
+<!-- WhereverCode Phase B C2 (batch 2, step 4): 内标题行已删——WhereverCode C2-3-R4 起
+         顶栏是品牌行（汉堡 / ∞ / WhereverCode / WhereverCode / 搜索 / 铃铛），
          留着内标题行就是双顶栏。 -->
     <!-- 阶段 3（U4）：审批等待提示条（含剩余秒数倒计时），由 MainActivity 每秒刷新；无等待审批时隐藏。 -->
     <TextView
@@ -40,7 +40,7 @@
 
     <!-- 阶段 3（U4）：聊天页内控制行。运行中显示暂停/停止/改目标/控制台；
          已暂停显示继续/改目标/控制台；空闲时隐藏。
-         V5 C2-3-R1: 照 v2-02 / V5 原型图，一行等宽 pill；停止红字红边。 -->
+         WhereverCode C2-3-R1: 照 v2-02 / WhereverCode 原型图，一行等宽 pill；停止红字红边。 -->
     <LinearLayout
         android:id="@+id/chatControls"
         android:layout_width="match_parent"
@@ -161,10 +161,10 @@
             android:visibility="gone" />
     </FrameLayout>
 
-    <!-- V5 C2-3-R4（v4.3-01 左半屏）：双层输入区——上层只有输入框
+    <!-- WhereverCode C2-3-R4（v4.3-01 左半屏）：双层输入区——上层只有输入框
          （hint 与发送逻辑不动），下层一行：+ / 团队下拉 / 发送。
          附件 / 文件夹 / 参数·权限三个隐藏按钮已随“+”菜单重做删掉
-         （V5 输入框 + 菜单重做，Claude 参照，maintainer 2026-11-11）：
+         （WhereverCode 输入框 + 菜单重做，Claude 参照，maintainer 2026-11-11）：
          附件与参数·权限没有真实接线（只会 toast 死提示），文件夹
          是项目入口的重复副本且从未接线——项目入口在“+”菜单的项目
          格子与抽屉里。每个控件要么接真实动作，要么不存在，绝无死
@@ -298,7 +298,7 @@
 
         </wherevercode.agent.ui.ChatComposerView>
 
-        <!-- V5 聊天清理 20261111：底部常驻小字已删（“同一时刻只跑一轮 ·
+        <!-- WhereverCode 聊天清理 20261111：底部常驻小字已删（“同一时刻只跑一轮 ·
              写文件/命令执行前会弹审批”）——审批提示只在真正要审批时弹，
              不常驻占位置；上一轮还在执行时发送门控会如实提示。 -->
     </LinearLayout>

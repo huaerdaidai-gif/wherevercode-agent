@@ -10,12 +10,12 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from oauth import MCP_RESOURCE, V5OAuth, _form_action_source
+from oauth import MCP_RESOURCE, PlatformOAuth, _form_action_source
 
 
 GOOGLE_REDIRECT = (
     "https://oauth-redirect.googleusercontent.com/r/"
-    "user_bound_custom-mcp-test123_v5_cococolo_xyz"
+    "user_bound_custom-mcp-test123_cococolo_xyz"
 )
 CODE_CHALLENGE = "A" * 43
 
@@ -23,14 +23,14 @@ CODE_CHALLENGE = "A" * 43
 class _Store:
     def __init__(self, redirect_uri=GOOGLE_REDIRECT):
         self.client = {
-            "client_id": "v5client-test",
+            "client_id": "client-test",
             "client_name": "Google",
             "redirect_uris": [redirect_uri],
             "grant_types": ["authorization_code", "refresh_token"],
         }
 
     def get_oauth_client(self, client_id):
-        return self.client if client_id == "v5client-test" else None
+        return self.client if client_id == "client-test" else None
 
     def touch_oauth_client(self, client_id):
         pass
@@ -69,14 +69,14 @@ class _Handler:
 
 def _params(redirect_uri=GOOGLE_REDIRECT):
     return {
-        "client_id": ["v5client-test"],
+        "client_id": ["client-test"],
         "redirect_uri": [redirect_uri],
         "response_type": ["code"],
         "code_challenge_method": ["S256"],
         "code_challenge": [CODE_CHALLENGE],
         "state": ["test-state"],
         "resource": [MCP_RESOURCE],
-        "scope": ["v5"],
+        "scope": ["wherevercode"],
     }
 
 
@@ -91,7 +91,7 @@ def _submit_authorization(oauth, redirect_uri=GOOGLE_REDIRECT):
 def _post_authorization(oauth, transaction):
     body = urlencode({
         "transaction": transaction,
-        "v5_token": "test-agent-credential",
+        "agent_token": "test-agent-credential",
     }).encode("utf-8")
     handler = _Handler()
     handler.headers = {"Content-Length": str(len(body))}
@@ -103,7 +103,7 @@ def _post_authorization(oauth, transaction):
 class AuthorizeCspTests(unittest.TestCase):
     def test_discovery_advertises_cimd_and_dcr(self):
         handler = _Handler()
-        self.assertTrue(V5OAuth(_Store()).get(
+        self.assertTrue(PlatformOAuth(_Store()).get(
             handler, "/.well-known/oauth-authorization-server", ""))
         metadata = json.loads(handler.body)
         self.assertIs(
@@ -113,7 +113,7 @@ class AuthorizeCspTests(unittest.TestCase):
 
     def test_google_callback_origin_is_allowed_exactly(self):
         handler = _Handler()
-        V5OAuth(_Store())._authorize_page(handler, _params())
+        PlatformOAuth(_Store())._authorize_page(handler, _params())
 
         self.assertEqual(handler.status, 200)
         csp = handler.header("Content-Security-Policy")
@@ -125,7 +125,7 @@ class AuthorizeCspTests(unittest.TestCase):
         self.assertNotIn("form-action 'self' https:;", csp)
 
     def test_google_relay_uses_non_form_navigation(self):
-        oauth = V5OAuth(_Store())
+        oauth = PlatformOAuth(_Store())
         page = _Handler()
         oauth._authorize_page(page, _params())
         transaction = re.search(
@@ -144,7 +144,7 @@ class AuthorizeCspTests(unittest.TestCase):
         self.assertEqual(
             f"{parsed.scheme}://{parsed.netloc}{parsed.path}", GOOGLE_REDIRECT)
         values = parse_qs(parsed.query)
-        self.assertTrue(values["code"][0].startswith("v5code_"))
+        self.assertTrue(values["code"][0].startswith("code_"))
         self.assertEqual(values["state"], ["test-state"])
 
         duplicate = _post_authorization(oauth, transaction)
@@ -156,19 +156,19 @@ class AuthorizeCspTests(unittest.TestCase):
     def test_ordinary_callback_keeps_standard_redirect(self):
         redirect_uri = "https://client.example.com/oauth/callback"
         handler = _submit_authorization(
-            V5OAuth(_Store(redirect_uri)), redirect_uri)
+            PlatformOAuth(_Store(redirect_uri)), redirect_uri)
 
         self.assertEqual(handler.status, 302)
         location = handler.header("Location")
         self.assertTrue(location.startswith(redirect_uri + "?"))
         values = parse_qs(urlsplit(location).query)
-        self.assertTrue(values["code"][0].startswith("v5code_"))
+        self.assertTrue(values["code"][0].startswith("code_"))
         self.assertEqual(values["state"], ["test-state"])
 
     def test_loopback_callback_keeps_explicit_port(self):
         redirect_uri = "http://127.0.0.1:49152/callback"
         handler = _Handler()
-        V5OAuth(_Store(redirect_uri))._authorize_page(
+        PlatformOAuth(_Store(redirect_uri))._authorize_page(
             handler, _params(redirect_uri))
 
         self.assertEqual(handler.status, 200)

@@ -10,8 +10,8 @@ import org.junit.Test
 class PlatformTasksDialogTest {
     @Test
     fun `missing worktree metadata is shown explicitly as not provided`() {
-        val task = PlatformTaskSummary.from(JSONObject("""{"task_id":"v5-1","title":"Build","state":"working"}"""))!!
-        assertEquals("v5-1", task.id)
+        val task = PlatformTaskSummary.from(JSONObject("""{"task_id":"wherevercode-1","title":"Build","state":"working"}"""))!!
+        assertEquals("wherevercode-1", task.id)
         assertEquals("未提供", task.worktreePathLabel())
         assertEquals("未提供", task.isolationLabel())
     }
@@ -34,7 +34,7 @@ class PlatformTasksDialogTest {
     }
 
     @Test
-    fun `pending approvals use V5 state filter and bounded list`() {
+    fun `pending approvals use WhereverCode state filter and bounded list`() {
         val args = PlatformTaskQueryArguments.pendingApprovals()
         assertEquals("needs_decision", args.getString("state"))
         assertEquals(50, args.getInt("limit"))
@@ -49,7 +49,7 @@ class PlatformTasksDialogTest {
     }
 
     @Test
-    fun `get task parser accepts nested V5 task payload`() {
+    fun `get task parser accepts nested WhereverCode task payload`() {
         val task = PlatformTaskQueryArguments.parseTaskDetail(
             JSONObject("""{"task":{"task_id":"platform-42","title":"Review","state":"needs_decision"}}"""),
         )!!

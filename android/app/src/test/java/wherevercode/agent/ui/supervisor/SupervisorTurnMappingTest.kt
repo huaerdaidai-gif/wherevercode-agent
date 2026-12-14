@@ -61,7 +61,7 @@ class SupervisorTurnMappingTest {
     }
 
     @Test
-    fun `maps v5 and local task states to read only round states`() {
+    fun `maps wherevercode and local task states to read only round states`() {
         assertEquals("review_ready", seat("submitted").displayTurnState)
         assertEquals("reviewing", seat("review").displayTurnState)
         assertEquals("approved", seat("approved").displayTurnState)

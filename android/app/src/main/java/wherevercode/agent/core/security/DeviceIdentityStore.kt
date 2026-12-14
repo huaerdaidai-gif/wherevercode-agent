@@ -6,7 +6,7 @@ import java.util.UUID
 import wherevercode.agent.core.transport.Discovery
 
 /**
- * 阶段 B（V5 紧急开发）：本机设备身份（X25519 密钥对 + 设备 id）。
+ * 阶段 B（WhereverCode 紧急开发）：本机设备身份（X25519 密钥对 + 设备 id）。
  *
  * 配对与密封信封都需要“本机是谁”：[HandClient] 用本机私钥与对方
  * 公钥协商会话密钥；hello 握手向对方出示本机公钥；服务端凭它认出

@@ -6,7 +6,7 @@ import wherevercode.agent.brain.BrainKind
 import wherevercode.agent.brain.generic.GenericOpenAiBrainAdapter
 
 /**
- * 添加 Agent → 大脑接线（V5 紧急开发，2026-11-11）。
+ * 添加 Agent → 大脑接线（WhereverCode 紧急开发，2026-11-11）。
  *
  * 根因：添加 Agent 表单只存 AgentRecord，从不建 BrainConfig；聊天路由
  * （AgentChatRouter.findBrainConfig）却必须凭 BrainConfig 才能把消息

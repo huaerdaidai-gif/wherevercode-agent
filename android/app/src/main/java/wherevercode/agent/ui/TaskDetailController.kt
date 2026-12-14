@@ -114,7 +114,7 @@ class TaskDetailController(
         content.addView(section("目标与进度"))
         content.addView(info("状态：${taskStateLabel(task.state)}"))
         controlStatus?.let { content.addView(info("执行控制：$it")) }
-        // V5 跨设备开发（2026-11-12，D4 新口径 (b)）：任务详情“工作
+        // WhereverCode 跨设备开发（2026-11-12，D4 新口径 (b)）：任务详情“工作
         // 目录”行，从状态轨迹事件反查（不新增 Room 字段/迁移）。
         // 项目检出命中时显示“项目检出”，无检出回落时显示“Agent 文件
         // 夹回落”；两类事件都没有时不显示，不编一个。

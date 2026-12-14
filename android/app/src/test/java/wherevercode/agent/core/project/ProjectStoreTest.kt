@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * V5 项目添加（2026-11-11，老项目模型收口）：Project（逻辑身份）
+ * WhereverCode 项目添加（2026-11-11，老项目模型收口）：Project（逻辑身份）
  * 与 ProjectLocation（位置）分开存；位置引用已注册的项目；
  * 一个项目可以有多个家（主流模型：家的列表，2026-11-11 主流补齐，
  * 旧 one-home 规则已废止）；同一文件夹只能是一个项目的家（不复制）。

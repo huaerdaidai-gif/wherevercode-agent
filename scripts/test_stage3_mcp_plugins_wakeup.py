@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 scripts/test_stage3_mcp_plugins_wakeup.py
-WhereverCode V5 iOS Stage 3 Verification:
+WhereverCode iOS Stage 3 Verification:
 1. MCP Tools 4-State Inspection & Real Tool Invocation
 2. Plugin Lifecycle & Permission Matrix Management
 3. Webhook / Event Wakeup Simulation & Task Creation
@@ -31,8 +31,8 @@ def test_source_contracts():
     print("      -> MCP 4-state contract verified: Connected, Authorized, Callable, Executed present.")
 
     # 2. Check Plugin Lifecycle Manager
-    assert "struct V5PluginRecord" in dest_content, "Missing V5PluginRecord"
-    assert "enum V5PluginManager" in dest_content, "Missing V5PluginManager"
+    assert "struct PluginRecord" in dest_content, "Missing PluginRecord"
+    assert "enum PluginManager" in dest_content, "Missing PluginManager"
     assert "listPlugins" in dest_content, "Missing listPlugins"
     assert "togglePlugin" in dest_content, "Missing togglePlugin"
     print("      -> Plugin lifecycle (list, toggle, state persistence) verified.")
@@ -49,7 +49,7 @@ def test_source_contracts():
 
 def test_plugin_lifecycle_logic():
     print("[2/5] Testing Plugin Lifecycle & Permission Matrix Logic...")
-    # Simulate V5PluginManager operations in Python equivalent
+    # Simulate PluginManager operations in Python equivalent
     plugins = [
         {"id": "plugin-git", "name": "Git & SCM Toolkit", "permissions": ["repo:read", "repo:write"], "isEnabled": True},
         {"id": "plugin-code-runner", "name": "Isolated Code Sandbox", "permissions": ["sandbox:exec"], "isEnabled": False}
@@ -97,7 +97,7 @@ def test_webhook_wakeup_dispatch():
     import hmac
     import hashlib
 
-    secret = "v5-webhook-secret-key"
+    secret = "wherevercode-webhook-secret-key"
     payload = json.dumps({"event": "github.issue.assigned", "agentId": "agent-codex", "task": "Fix login crash"}, sort_keys=True).encode()
     expected_sig = "sha256=" + hmac.new(secret.encode(), payload, hashlib.sha256).hexdigest()
 
@@ -133,7 +133,7 @@ def test_audit_log_format():
     print("      -> Audit log regex format verified: PASS")
 
 if __name__ == "__main__":
-    print("=== WHEREVERCODE V5: STAGE 3 MCP, PLUGINS, WAKEUP & AUDIT TEST ===")
+    print("=== WHEREVERCODE WhereverCode: STAGE 3 MCP, PLUGINS, WAKEUP & AUDIT TEST ===")
     test_source_contracts()
     test_plugin_lifecycle_logic()
     test_mcp_four_state_pipeline()

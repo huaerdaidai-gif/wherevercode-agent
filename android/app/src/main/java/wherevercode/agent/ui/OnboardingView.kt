@@ -37,9 +37,9 @@ import wherevercode.agent.ui.OnboardingController.Companion.WELCOME_TITLE
 import wherevercode.agent.ui.OnboardingController.Companion.WELCOME_VERSION
 
 /**
- * 首次使用引导三屏视图（V5 Phase B C2，批 3，R3）。
+ * 首次使用引导三屏视图（WhereverCode Phase B C2，批 3，R3）。
  *
- * 视觉基准：V5 原型图上排前 4 屏（v5-prototype-20261110.png），
+ * 视觉基准：WhereverCode 原型图上排前 4 屏（wherevercode-prototype-20261110.png），
  * 首批默认浅色极简（v4.3-01）。按原型图照抄布局/密度/字体层级，
  * 不自行重新设计，不堆大圆角卡片：方向行与状态行是紧凑列表行，
  * 选中态只用 accent_soft 底色 + accent 描边高亮（与抽屉 R2 同款

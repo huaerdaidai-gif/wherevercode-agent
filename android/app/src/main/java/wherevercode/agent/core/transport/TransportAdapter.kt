@@ -72,7 +72,7 @@ interface TransportConnection {
      * 发送一次请求信封（已 seal 的密文帧）。
      * 每连接只能调一次；重复调用抛 [IllegalStateException]。
      *
-     * V5 修复（2026-11-11，Grok/CodeBuddy 对话“空响应”）：发信封前
+     * WhereverCode 修复（2026-11-11，Grok/CodeBuddy 对话“空响应”）：发信封前
      * 必须先调 [sendHello]——Hand 服务端（server/hand_server.py）每连接
      * 先读 hello 帧拿客户端设备 id 与公钥、派生会话密钥并核对配对，
      * 再读密封信封；不发 hello 直接发信封会被服务端静默丢弃，连接

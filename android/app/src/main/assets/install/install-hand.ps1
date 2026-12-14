@@ -1,20 +1,20 @@
-﻿# WhereverCode V5 Hand 一键安装脚本（Windows）。
+﻿# WhereverCode Hand 一键安装脚本（Windows）。
 #
-# V5 原生：只装 V5 Hand（hand_server.py，单文件 Python 服务），
+# WhereverCode 原生：只装 WhereverCode Hand（hand_server.py，单文件 Python 服务），
 # 不装旧 Execution Host、不连旧服务器、不从网上下载文件——
 # 安装包（本脚本 + hand_server.py）由 App 传过来，或由用户自己拷到目标机上。
-# 老项目只是思路参考（见下“安全机制”），不是模板：本脚本按 V5 自己的设计写。
+# 老项目只是思路参考（见下“安全机制”），不是模板：本脚本按 WhereverCode 自己的设计写。
 #
 # 安全机制（学老项目思路，原生实现）：
 #   state dir、标记文件、版本化 releases、current 版本指针、
 #   健康检查（端口接通 + 指纹可读）、保留一版回滚、幂等更新。
 #
 # 用法（在目标机上以普通用户跑 PowerShell）：
-#   powershell -ExecutionPolicy Bypass -File v5-install-hand.ps1 -Version <版本> [-StateDir DIR] [-Port 18743] [-DeviceId ID] [-DisplayName NAME] [-BundleDir DIR]
+#   powershell -ExecutionPolicy Bypass -File install-hand.ps1 -Version <版本> [-StateDir DIR] [-Port 18743] [-DeviceId ID] [-DisplayName NAME] [-BundleDir DIR]
 #   -Version：必填，release 名，只许字母/数字/./_/-，1~80 字符。
 #   -BundleDir：hand_server.py 所在目录，默认本脚本所在目录。
 #   成功时最后一行打印（供 App 解析）：
-#     V5_HAND_INSTALLED device_id=... fingerprint=... port=... version=... state_dir=... python=...
+#     WHEREVERCODE_HAND_INSTALLED device_id=... fingerprint=... port=... version=... state_dir=... python=...
 #   失败时退出非 0，并在 stderr 说明原因，已装版本不受影响。
 #   注意：Windows 上没有 launchd/systemd；自启走“计划任务（登录时）”，
 #   建任务失败时只启动本次、不静默失败（会明说）。
@@ -46,7 +46,7 @@ if (-not (Test-Path $HandPy)) {
     } else {
         # 自动从官方发布源下载
         Write-Host "本地未找到 hand_server.py，正在从官方发布源下载……"
-        $TargetDir = if ($StateDir) { $StateDir } else { Join-Path $env:USERPROFILE ".wherevercode\v5-hand" }
+        $TargetDir = if ($StateDir) { $StateDir } else { Join-Path $env:USERPROFILE ".wherevercode\wherevercode-hand" }
         $DlDir = Join-Path $TargetDir "downloads"
         New-Item -ItemType Directory -Force -Path $DlDir | Out-Null
         $DlHandPy = Join-Path $DlDir "hand_server.py"
@@ -98,20 +98,20 @@ if (-not (Test-Cryptography)) {
     }
 }
 
-# --- 状态目录：默认 $env:LOCALAPPDATA\WhereverCode\V5Hand。---
-if (-not $StateDir) { $StateDir = Join-Path $env:LOCALAPPDATA "WhereverCode\V5Hand" }
+# --- 状态目录：默认 $env:LOCALAPPDATA\WhereverCode\HandInstall。---
+if (-not $StateDir) { $StateDir = Join-Path $env:LOCALAPPDATA "WhereverCode\HandInstall" }
 $HostDir = $StateDir
 if (Test-Path $HostDir -PathType Leaf) { Write-Error "设备状态目录不能是文件。"; exit 2 }
 New-Item -ItemType Directory -Force -Path $HostDir | Out-Null
-$Marker = Join-Path $HostDir ".wherevercode-v5-hand-state"
+$Marker = Join-Path $HostDir ".wherevercode-hand-state"
 if (Test-Path $Marker) {
-    if ((Get-Content $Marker -Raw).Trim() -ne 'WhereverCode V5 Hand state v1') {
+    if ((Get-Content $Marker -Raw).Trim() -ne 'WhereverCode Hand state v1') {
         Write-Error "设备状态目录标记无效。"; exit 2
     }
 } elseif ((Test-Path (Join-Path $HostDir "server_key.json")) -or -not (Get-ChildItem $HostDir -Force | Select-Object -First 1)) {
-    'WhereverCode V5 Hand state v1' | Set-Content -Path $Marker -NoNewline
+    'WhereverCode Hand state v1' | Set-Content -Path $Marker -NoNewline
 } else {
-    Write-Error "指定目录不是空目录或已安装的 V5 Hand 目录；为避免覆盖其他文件，安装已停止。"; exit 2
+    Write-Error "指定目录不是空目录或已安装的 WhereverCode Hand 目录；为避免覆盖其他文件，安装已停止。"; exit 2
 }
 
 # --- 版本化 release：releases\<version>\hand_server.py，current-version.txt 指针，
@@ -142,7 +142,7 @@ $Launcher = Join-Path $HostDir "wherevercode-hand.bat"
 "@ | Set-Content -Path $Launcher -Encoding ascii
 
 # --- 自启：计划任务（登录时），用户级，不需管理员。建失败只启动本次、明说。---
-$TaskName = "WhereverCodeV5Hand"
+$TaskName = "WhereverCodeHandInstall"
 $Service = "none"
 try {
     $Action = New-ScheduledTaskAction -Execute $Launcher
@@ -172,12 +172,12 @@ for ($i = 0; $i -lt 20; $i++) {
     Start-Sleep -Seconds 1
 }
 if (-not $Ok) {
-    Write-Error "Hand 服务未在 20 秒内监听端口 $Port；请看 $HostDir\v5-hand.log。"; exit 1
+    Write-Error "Hand 服务未在 20 秒内监听端口 $Port；请看 $HostDir\wherevercode-hand.log。"; exit 1
 }
 $Fingerprint = (& $Python $CurrentPy --state-dir $HostDir fingerprint 2>$null) -join "" -replace '\s',''
 if (-not $Fingerprint -or $Fingerprint.Length -ne 64) {
-    Write-Error "读不到 Hand 指纹；请看 $HostDir\v5-hand.log。"; exit 1
+    Write-Error "读不到 Hand 指纹；请看 $HostDir\wherevercode-hand.log。"; exit 1
 }
 $PairCode = (& $Python $CurrentPy --state-dir $HostDir pair-code --raw 2>$null) -join "" -replace '\s',''
-Write-Host "V5_HAND_INSTALLED device_id=$DeviceId fingerprint=$Fingerprint pair_code=$PairCode port=$Port version=$Version state_dir=$HostDir python=$Python service=$Service"
-Write-Host "V5 Hand 已安装并启动（$Service）。App 里核对指纹一致、填入配对码 $PairCode（5 分钟有效，一次性）后确认配对。"
+Write-Host "WHEREVERCODE_HAND_INSTALLED device_id=$DeviceId fingerprint=$Fingerprint pair_code=$PairCode port=$Port version=$Version state_dir=$HostDir python=$Python service=$Service"
+Write-Host "WhereverCode Hand 已安装并启动（$Service）。App 里核对指纹一致、填入配对码 $PairCode（5 分钟有效，一次性）后确认配对。"

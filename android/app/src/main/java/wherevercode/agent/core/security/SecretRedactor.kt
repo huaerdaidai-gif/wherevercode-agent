@@ -70,10 +70,10 @@ object SecretRedactor {
         ),
         // 2026-11-13 安全加固（不在老项目 8 条里）：裸令牌没有
         // “token=”“Bearer”之类的前导词时，此前会原样进日志/聊天。
-        // - 平台 / 云端 Agent 令牌：v5_… / wco_…
+        // - 平台 / 云端 Agent 令牌：v5_…（旧前缀，存量令牌仍须脱敏）/ wherevercode_… / wco_…
         // - GitHub：ghp_/gho_/ghu_/ghs_/ghr_… 与 github_pat_…
         PatternRule(
-            Regex("\\b(?:v5|wco)_[A-Za-z0-9_-]{16,}"),
+            Regex("\\b(?:v5|wherevercode|wco)_[A-Za-z0-9_-]{16,}"),
             0,
         ),
         PatternRule(

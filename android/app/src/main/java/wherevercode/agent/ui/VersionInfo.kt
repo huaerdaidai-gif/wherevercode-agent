@@ -3,7 +3,7 @@ package wherevercode.agent.ui
 import wherevercode.agent.BuildConfig
 
 /**
- * V5 C1：真实版本信息。
+ * WhereverCode C1：真实版本信息。
  *
  * 提交 SHA 与构建时间由 Gradle 在构建时写进 [BuildConfig]（COMMIT_SHA /
  * BUILD_TIME；不在 git 仓库里构建时 COMMIT_SHA 为 "unknown"）。本对象只做

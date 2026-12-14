@@ -197,7 +197,7 @@ interface TaskStore {
     fun expireLeases(nowEpochSeconds: Long): List<String>
 
     /**
-     * 记一条非状态转移的审计事件（V5 跨设备开发，2026-11-12，A5）：
+     * 记一条非状态转移的审计事件（WhereverCode 跨设备开发，2026-11-12，A5）：
      * 派活文件夹回落（[TaskEventKind.FOLDER_FALLBACK]）不改任务态，
      * 不能走 [updateTask] 的“状态变了才记事件”分支，故单独立口。
      * 默认不记（测试替身沿用）；生产 [RoomTaskStore] 落盘，toState

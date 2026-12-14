@@ -1,7 +1,7 @@
 package wherevercode.agent.core.autonomy
 
 /**
- * 自主度三档（V5-UI.md §4，三种独立控制）。
+ * 自主度三档（UI.md §4，三种独立控制）。
  *
  * maintainer 2026-11-11 22:43 定：他可以监督审批，也可以全部交给大脑、
  * 由大脑作为总管智能处理任务、派发、拆分、审查、协作、测试等自动化。
@@ -11,7 +11,7 @@ package wherevercode.agent.core.autonomy
  * - 全权模式：主动性 3–4 档、执行权限 L3–L4——大脑总管自动批 plan、
  *   自动派发、自动采纳审查 verdict；写操作按等级自动放行。
  *
- * 三档互相独立（V5-UI.md §4）：执行权限独立于 UI 自由度和主动性，
+ * 三档互相独立（UI.md §4）：执行权限独立于 UI 自由度和主动性，
  * 任何高风险动作都须合适授权；UI 自由度只控制显示复杂度，不参与
  * 任何执行决策。
  *
@@ -43,7 +43,7 @@ enum class UiFreedom(
 enum class Initiative(
     /** 持久化值（写进 SharedPreferences，不改名）。 */
     val level: Int,
-    /** 中文名（设置页用，V5-UI.md §4 原文）。 */
+    /** 中文名（设置页用，UI.md §4 原文）。 */
     val label: String,
 ) {
     PASSIVE(0, "被动响应"),

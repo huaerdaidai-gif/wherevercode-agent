@@ -37,7 +37,7 @@ public struct PairingPayload: Equatable {
     private static func validated(base: String, code: String) -> PairingPayload? {
         let b = base.trimmingCharacters(in: .whitespacesAndNewlines)
         let c = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard c.hasPrefix("v5pair_") else { return nil }
+        guard c.hasPrefix("pair_") else { return nil }
         guard AppSettings(platformBaseURLString: b).validatedBaseURL != nil else { return nil }
         return PairingPayload(baseURLString: b, code: c)
     }
@@ -56,7 +56,7 @@ public enum PairingCodeInput {
     public static func validate(_ code: String) -> String? {
         let c = code.trimmingCharacters(in: .whitespacesAndNewlines)
         if c.isEmpty { return "请先输入配对码。" }
-        if !c.hasPrefix("v5pair_") { return "配对码格式不对：应以 v5pair_ 开头，请向管理员确认。" }
+        if !c.hasPrefix("pair_") { return "配对码格式不对：应以 pair_ 开头，请向管理员确认。" }
         return nil
     }
 }

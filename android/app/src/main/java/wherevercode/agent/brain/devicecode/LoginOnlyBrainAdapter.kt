@@ -27,7 +27,7 @@ import wherevercode.agent.brain.oauth.VendorOAuthConfig
  * false for it) and can never be switched to.
  *
  * The adapter is driven by the [VendorOAuthConfig] (fixed client id
- * support): until a V5 developer registers a V5-owned Desktop OAuth
+ * support): until a WhereverCode developer registers a platform-owned Desktop OAuth
  * client and fills `fixedClientId`, even login is unavailable and
  * the UI says so.
  */

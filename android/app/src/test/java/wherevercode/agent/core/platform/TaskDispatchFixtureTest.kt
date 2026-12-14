@@ -289,8 +289,8 @@ class TaskDispatchFixtureTest {
         }
         is List<*> -> value.map { normalize(it, idMap) }
         is String -> idMap[value]
-            ?: if (value.startsWith("v5:")) {
-                idMap[value.substring(3)]?.let { "v5:$it" } ?: value
+            ?: if (value.startsWith("wherevercode:")) {
+                idMap[value.removePrefix("wherevercode:")]?.let { "wherevercode:$it" } ?: value
             } else {
                 value
             }
@@ -309,7 +309,7 @@ class TaskDispatchFixtureTest {
                 is Map<*, *> -> value.values.forEach { visit(it) }
                 is List<*> -> value.forEach { visit(it) }
                 is String -> {
-                    val candidate = if (value.startsWith("v5:")) value.substring(3) else value
+                    val candidate = value.removePrefix("wherevercode:")
                     if (candidate.length == 32 &&
                         candidate.all { it in '0'..'9' || it in 'a'..'f' } &&
                         candidate !in map

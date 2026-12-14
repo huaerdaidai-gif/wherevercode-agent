@@ -440,12 +440,12 @@ class HttpsTransportSecurityTest(unittest.TestCase):
 
     def test_build_report_url_preserves_custom_path(self):
         self.assertEqual(
-            build_report_url("https://v5.example.com"),
-            "https://v5.example.com/api/open/v1/hand/turn-reports",
+            build_report_url("https://platform.example.com"),
+            "https://platform.example.com/api/open/v1/hand/turn-reports",
         )
         self.assertEqual(
-            build_report_url("https://v5.example.com/custom/receiver"),
-            "https://v5.example.com/custom/receiver",
+            build_report_url("https://platform.example.com/custom/receiver"),
+            "https://platform.example.com/custom/receiver",
         )
 
 

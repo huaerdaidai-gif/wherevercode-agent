@@ -3,10 +3,10 @@ set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 PACKAGE_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd -P)
-INSTALL_DIR=${1:-${V5_INSTALL_DIR:-/opt/wherevercode-v5/server/v5}}
+INSTALL_DIR=${1:-${V5_INSTALL_DIR:-/opt/wherevercode-wherevercode/server/wherevercode}}
 CONFIG_DIR=$INSTALL_DIR/config
 CONFIG_FILE=$CONFIG_DIR/env
-DATA_DIR=${V5_DATA_DIR:-/var/lib/wherevercode-v5}
+DATA_DIR=${V5_DATA_DIR:-/var/lib/wherevercode-wherevercode}
 
 if ! command -v python3 >/dev/null 2>&1; then
     echo "install: python3 is required but was not found in PATH" >&2
@@ -50,22 +50,22 @@ if [ "${V5_SKIP_SERVICE_ENABLE:-0}" != "1" ]; then
             if [ "$(id -u)" = "0" ] && [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1 \
                 && [ -w /etc/systemd/system ] && [ -r "$SYSTEMD_SRC" ]; then
                 PYTHON_PATH=$(command -v python3)
-                python3 - "$SYSTEMD_SRC" /etc/systemd/system/wherevercode-v5.service "$INSTALL_DIR" "$DATA_DIR" "$PYTHON_PATH" <<'PY'
+                python3 - "$SYSTEMD_SRC" /etc/systemd/system/wherevercode-wherevercode.service "$INSTALL_DIR" "$DATA_DIR" "$PYTHON_PATH" <<'PY'
 import sys
 src, dst, install_dir, data_dir, py_bin = sys.argv[1:]
 text = open(src, "r", encoding="utf-8").read()
-text = text.replace("/opt/wherevercode-v5/server/v5", install_dir)
-text = text.replace("/var/lib/wherevercode-v5", data_dir)
+text = text.replace("/opt/wherevercode-wherevercode/server/wherevercode", install_dir)
+text = text.replace("/var/lib/wherevercode-wherevercode", data_dir)
 text = text.replace("/usr/bin/python3", py_bin)
 with open(dst, "w", encoding="utf-8") as f:
     f.write(text)
 PY
-                chmod 644 /etc/systemd/system/wherevercode-v5.service
-                if systemctl daemon-reload >/dev/null 2>&1 && systemctl enable --now wherevercode-v5.service >/dev/null 2>&1; then
+                chmod 644 /etc/systemd/system/wherevercode-wherevercode.service
+                if systemctl daemon-reload >/dev/null 2>&1 && systemctl enable --now wherevercode-wherevercode.service >/dev/null 2>&1; then
                     SERVICE_ENABLED="systemd"
-                    printf 'Enabled and started systemd service: wherevercode-v5.service\n'
+                    printf 'Enabled and started systemd service: wherevercode-wherevercode.service\n'
                 else
-                    printf 'Warning: installed /etc/systemd/system/wherevercode-v5.service, but systemctl enable --now failed; inspect with journalctl.\n' >&2
+                    printf 'Warning: installed /etc/systemd/system/wherevercode-wherevercode.service, but systemctl enable --now failed; inspect with journalctl.\n' >&2
                 fi
             fi
             ;;
@@ -79,20 +79,20 @@ PY
                 LAUNCH_DOMAIN="gui/$(id -u)"
             fi
             if command -v launchctl >/dev/null 2>&1 && [ -r "$PLIST_SRC" ] && mkdir -p "$PLIST_DIR" 2>/dev/null && [ -w "$PLIST_DIR" ]; then
-                PLIST_DST="$PLIST_DIR/com.wherevercode.v5.plist"
+                PLIST_DST="$PLIST_DIR/com.wherevercode.wherevercode.plist"
                 PYTHON_PATH=$(command -v python3)
                 python3 - "$PLIST_SRC" "$PLIST_DST" "$INSTALL_DIR" "$DATA_DIR" "$PYTHON_PATH" <<'PY'
 import sys
 src, dst, install_dir, data_dir, py_bin = sys.argv[1:]
 text = open(src, "r", encoding="utf-8").read()
-text = text.replace("/opt/wherevercode-v5/server/v5", install_dir)
-text = text.replace("/var/lib/wherevercode-v5", data_dir)
+text = text.replace("/opt/wherevercode-wherevercode/server/wherevercode", install_dir)
+text = text.replace("/var/lib/wherevercode-wherevercode", data_dir)
 text = text.replace("/usr/local/bin/python3", py_bin)
 with open(dst, "w", encoding="utf-8") as f:
     f.write(text)
 PY
                 chmod 644 "$PLIST_DST"
-                launchctl bootout "$LAUNCH_DOMAIN/com.wherevercode.v5" >/dev/null 2>&1 || true
+                launchctl bootout "$LAUNCH_DOMAIN/com.wherevercode.wherevercode" >/dev/null 2>&1 || true
                 if launchctl bootstrap "$LAUNCH_DOMAIN" "$PLIST_DST" >/dev/null 2>&1 || launchctl load "$PLIST_DST" >/dev/null 2>&1; then
                     SERVICE_ENABLED="launchd"
                     printf 'Enabled and loaded launchd service: %s\n' "$PLIST_DST"

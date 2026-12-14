@@ -9,7 +9,7 @@ import wherevercode.agent.core.task.DispatchFakeTaskStore
 import wherevercode.agent.core.task.TaskRecord
 
 /**
- * 成员任务控制（V5 Phase B C3 第二阶段，成员框架），纯 JVM。
+ * 成员任务控制（WhereverCode Phase B C3 第二阶段，成员框架），纯 JVM。
  *
  * 全程替身：内存任务库 + 内存成员库 + TurnController（真实逻辑，
  * 不跑真实 CLI）。覆盖：暂停/恢复（暂停是独立布尔字段、不是

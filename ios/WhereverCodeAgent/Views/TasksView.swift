@@ -2,7 +2,7 @@
 //
 // My tasks: the real `list_my_tasks` list plus a detail PAGE with
 // the real lifecycle actions (claim / progress / heartbeat /
-// submit / release), wired to the V5 MCP tools exactly as the
+// submit / release), wired to the WhereverCode MCP tools exactly as the
 // server defines them. After every action the task is re-read from
 // the server, so the status and version on screen are the server's,
 // not a local guess. The reserved controls (approval / pause /

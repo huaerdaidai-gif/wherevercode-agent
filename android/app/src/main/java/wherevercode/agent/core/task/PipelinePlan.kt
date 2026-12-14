@@ -8,7 +8,7 @@ import org.json.JSONObject
  *
  * 结构化 plan artifact（调研报告 P2-1、老项目 team_workflows.py 的
  * 队长 plan 学思路、不学形态：老项目的 plan 是 `lead_plan` 文本解析，
- * V5 的 plan 是结构化字段）。
+ * WhereverCode 的 plan 是结构化字段）。
  *
  * 一个 plan 只认字段，不认文字：
  * - `objective`：要做什么（一段话，与任务目标一致）。

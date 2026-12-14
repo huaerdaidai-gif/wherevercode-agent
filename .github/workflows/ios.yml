@@ -53,7 +53,7 @@ jobs:
             BASE="origin/main"
             git fetch --no-tags --depth=1 origin main >/dev/null 2>&1 || true
           fi
-          if git diff --name-only "$BASE"...HEAD 2>/dev/null | grep -qE '^(ios/|contracts/|scripts/verify_ios_v5_assembly\.py$|scripts/run_e2e_wiring_tests\.py$|scripts/check_coverage\.py$|\.github/workflows/ios\.yml$)'; then
+          if git diff --name-only "$BASE"...HEAD 2>/dev/null | grep -qE '^(ios/|contracts/|scripts/verify_ios_assembly\.py$|scripts/run_e2e_wiring_tests\.py$|scripts/check_coverage\.py$|\.github/workflows/ios\.yml$)'; then
             echo "ios=true" >> "$GITHUB_OUTPUT"
           else
             echo "ios=false" >> "$GITHUB_OUTPUT"
@@ -71,7 +71,7 @@ jobs:
       - name: Verify 70-Screen Contract & E2E Wiring
         run: |
           set -euo pipefail
-          python3 scripts/verify_ios_v5_assembly.py
+          python3 scripts/verify_ios_assembly.py
           python3 scripts/run_e2e_wiring_tests.py
 
   spm-tests:

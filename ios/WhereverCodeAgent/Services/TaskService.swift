@@ -21,7 +21,7 @@
 import Foundation
 
 public struct TaskService {
-    /// Mapping between legacy agent_task_* aliases and live V5 server MCP tool names.
+    /// Mapping between legacy agent_task_* aliases and live WhereverCode server MCP tool names.
     public static let legacyToolAliases: [String: String] = [
         "agent_my_tasks": "list_my_tasks",
         "agent_task_claim": "claim_task",
@@ -52,7 +52,7 @@ public struct TaskService {
         return AgentTask.list(from: result)
     }
 
-    /// Fetch one V5 platform task by its server task ID (never a local TaskStore ID).
+    /// Fetch one WhereverCode platform task by its server task ID (never a local TaskStore ID).
     public func getTask(taskID: String) async throws -> AgentTask? {
         let result = try await client.callTool(name: "get_task", arguments: ["task_id": taskID])
         let payload = result["task"] as? [String: Any] ?? result
@@ -60,7 +60,7 @@ public struct TaskService {
     }
 
     /// Fetch a platform task's current patch and summary. The caller must pass
-    /// the V5 `task_id` from `listMyTasks`, never a local task identifier.
+    /// the WhereverCode `task_id` from `listMyTasks`, never a local task identifier.
     public func getTaskDiff(taskID: String) async throws -> [String: Any] {
         try await client.callTool(name: "get_task_diff", arguments: ["task_id": taskID])
     }

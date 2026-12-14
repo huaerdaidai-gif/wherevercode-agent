@@ -96,7 +96,7 @@ class ChatTurnView(
         layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         setPadding(0, 0, 0, 0)
 
-        // V5 C2-3-R1: 用户气泡照 V5 原型图——紫渐变（浅色默认 Claude 极简
+        // WhereverCode C2-3-R1: 用户气泡照 WhereverCode 原型图——紫渐变（浅色默认 Claude 极简
         // 也是紫渐变发送气泡；深色档原型霓虹同色）。
         userBubble = UiKit.text(context, "", 15f, R.color.user_text).apply {
             background = userBubbleBackground()
@@ -396,7 +396,7 @@ class ChatTurnView(
         usageLine.visibility = if (showUsage) VISIBLE else GONE
         usageLine.text = if (showUsage) usage else ""
 
-        // V5 聊天清理 20261111：操作图标行只在轮次结束且有助手正文时出现。
+        // WhereverCode 聊天清理 20261111：操作图标行只在轮次结束且有助手正文时出现。
         // 运行中整行隐藏（避免中途复制半截回复）。
         val finishedWithText = DmMiddlePresentation.showsActionRow(turn.status, turn.assistantText)
         actionRow.visibility = if (finishedWithText) VISIBLE else GONE
@@ -759,7 +759,7 @@ class ChatTurnView(
         TurnStatus.CANCELLED -> R.drawable.bg_chip
     }
 
-    /** V5 C2-3-R1：用户气泡紫渐变底（原型图；浅色默认也是紫渐变气泡）。 */
+    /** WhereverCode C2-3-R1：用户气泡紫渐变底（原型图；浅色默认也是紫渐变气泡）。 */
     private fun userBubbleBackground(): android.graphics.drawable.GradientDrawable =
         android.graphics.drawable.GradientDrawable(
             android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
@@ -961,7 +961,7 @@ private class ToolCallCardView(context: Context) : LinearLayout(context) {
 
     init {
         orientation = VERTICAL
-        // V5 C2-3-R1：工具卡照首页 token 走（白底/深色卡 + 细边框 + 小圆角，
+        // WhereverCode C2-3-R1：工具卡照首页 token 走（白底/深色卡 + 细边框 + 小圆角，
         // 默认折叠；日志/参数用深色等宽面板，照 v2-02）。
         background = UiKit.rounded(context, R.color.home_card, 14, R.color.home_card_border, 1)
         layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {

@@ -7,7 +7,7 @@ import wherevercode.agent.brain.devicecode.DeviceCodeConfigs
 import wherevercode.agent.core.agent.AgentLoginState
 
 /**
- * 设置页“大脑”分节的行文案与切换判定（V5 C3-C）。
+ * 设置页“大脑”分节的行文案与切换判定（WhereverCode C3-C）。
  *
  * 纯逻辑，无 Android 依赖，可单测；MainActivity 只调它，不在
  * Activity 里散拼文案。状态文案一律取真实值（配置、登录态、上次
@@ -267,7 +267,7 @@ object BrainLoginRows {
      *   “编辑模型…”+“退出登录”+“删除…”（登录走设备码流，模型在
      *   对话框里填厂商模型目录里的名字）；
      * - Gemini（仅登录）：只有“删除…”（还没法登录：需开发者先注册
-     *   V5 自有的 Desktop OAuth client；登录了也不能当大脑）；
+     *   WhereverCode 自有的 Desktop OAuth client；登录了也不能当大脑）；
      * - 订阅（SIWC）：“退出登录”+“删除…”；
      * - 模型 API（通用 / DeepSeek / Grok / Claude /
      *   Cloudflare）：“编辑…”+“删除…”；
@@ -414,7 +414,7 @@ object BrainLoginRows {
                     // 仅登录：永远不可切换为当前大脑。
                     canSwitch = false,
                     switchHint = "Gemini 会员登录不能当大脑用推理；" +
-                        "登录入口待开发者注册 V5 自有的 Desktop OAuth client 后开放",
+                        "登录入口待开发者注册 WhereverCode 自有的 Desktop OAuth client 后开放",
                 )
                 DeviceCodeConfigs.isDeviceCodeBrainId(config.brainId) -> {
                     val configured = isConfigured(config.brainId)

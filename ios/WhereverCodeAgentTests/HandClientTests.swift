@@ -52,7 +52,7 @@ final class HandClientTests: XCTestCase {
     // 2. 验证 AES-256-GCM 密封与解密 (12 字节 Nonce + 密文 + 16 字节 Tag)
     func testAes256GcmSealAndOpen() throws {
         let key = SymmetricKey(size: .bits256)
-        let message = Data("WhereverCode Hand V5 Security Envelope Test".utf8)
+        let message = Data("WhereverCode Hand WhereverCode Security Envelope Test".utf8)
 
         let sealed = try HandCrypto.seal(sessionKey: key, plaintext: message)
         XCTAssertGreaterThanOrEqual(sealed.count, message.count + 28) // 12 nonce + 16 tag
@@ -77,7 +77,7 @@ final class HandClientTests: XCTestCase {
             sourceDeviceId: "iphone-app",
             targetDeviceId: "mac-host",
             agentId: "codex",
-            folder: "/Users/test/v5-codex-work",
+            folder: "/Users/test/codex-work",
             signingKey: signingKey,
             ttlSeconds: 900
         )
@@ -98,27 +98,27 @@ final class HandClientTests: XCTestCase {
         XCTAssertEqual(json["task_id"] as? String, "task-test-123")
         XCTAssertEqual(json["target_device_id"] as? String, "mac-host")
         XCTAssertEqual(json["agent_id"] as? String, "codex")
-        XCTAssertEqual(json["folder"] as? String, "/Users/test/v5-codex-work")
+        XCTAssertEqual(json["folder"] as? String, "/Users/test/codex-work")
         XCTAssertNotNil(json["sig_b64"] as? String)
     }
 
     // 4. 验证一键安装命令与安装包哈希契约
     func testDeviceInstallGuideCommandsAndHashes() {
         let macCmd = DeviceInstallGuide.installCommand(for: .mac)
-        XCTAssertTrue(macCmd.contains("v5-install-hand.sh"))
+        XCTAssertTrue(macCmd.contains("install-hand.sh"))
         XCTAssertTrue(macCmd.contains("--port 18743"))
         XCTAssertTrue(macCmd.contains("--version 1.5.6"))
 
         let winCmd = DeviceInstallGuide.installCommand(for: .windows)
-        XCTAssertTrue(winCmd.contains("v5-install-hand.ps1"))
+        XCTAssertTrue(winCmd.contains("install-hand.ps1"))
         XCTAssertTrue(winCmd.contains("18743"))
 
         let uninstallCmd = DeviceInstallGuide.uninstallCommand(for: .mac)
-        XCTAssertTrue(uninstallCmd.contains("v5-uninstall-hand.sh"))
+        XCTAssertTrue(uninstallCmd.contains("uninstall-hand.sh"))
 
         // 校验内置哈希与实际发布包一致
         XCTAssertEqual(DeviceInstallGuide.scriptSha256["hand_server.py"], "78076059153e2be7b177297e6a164785a332c2cdd2bb1099ee82dee4477cbf10")
-        XCTAssertEqual(DeviceInstallGuide.scriptSha256["v5-install-hand.sh"], "270b0565d171d515f2e7ce07c79cefef9445b481e3af7606daa717eb4fc329ea")
+        XCTAssertEqual(DeviceInstallGuide.scriptSha256["install-hand.sh"], "270b0565d171d515f2e7ce07c79cefef9445b481e3af7606daa717eb4fc329ea")
     }
 
     // 5. 验证 Keychain 凭据隔离与未明文保存
@@ -139,8 +139,8 @@ final class HandClientTests: XCTestCase {
 
     // 6. 验证工作区路径正规化
     func testNormalizePath() {
-        XCTAssertEqual(HandClient.normalizePath("/Users/test/v5-codex-work/"), "/Users/test/v5-codex-work")
-        XCTAssertEqual(HandClient.normalizePath("/Users/test//v5-codex-work///"), "/Users/test/v5-codex-work")
+        XCTAssertEqual(HandClient.normalizePath("/Users/test/codex-work/"), "/Users/test/codex-work")
+        XCTAssertEqual(HandClient.normalizePath("/Users/test//codex-work///"), "/Users/test/codex-work")
         XCTAssertEqual(HandClient.normalizePath("  /a/b/c  "), "/a/b/c")
         XCTAssertEqual(HandClient.normalizePath(""), "")
     }
@@ -152,9 +152,9 @@ final class HandClientTests: XCTestCase {
             port: 18743,
             targetDeviceId: "MacBook-Air",
             agentId: "codex",
-            defaultFolder: "/Users/test/v5-codex-work"
+            defaultFolder: "/Users/test/codex-work"
         )
-        XCTAssertEqual(registry.workspaceRoot, "/Users/test/v5-codex-work")
+        XCTAssertEqual(registry.workspaceRoot, "/Users/test/codex-work")
 
         let tools = registry.toolsForCapabilities(nil, authorizedTools: [])
         XCTAssertEqual(tools.count, 4)
@@ -177,15 +177,15 @@ final class HandClientTests: XCTestCase {
             port: 18743,
             targetDeviceId: "MacBook-Air",
             agentId: "codex",
-            defaultFolder: "/Users/test/v5-codex-work"
+            defaultFolder: "/Users/test/codex-work"
         )
         let context = ToolContext(
             taskId: "task-test",
             agentId: "codex",
             approvalGate: DenyApprovalGate(),
-            workspaceRoot: "/Users/test/v5-codex-work",
+            workspaceRoot: "/Users/test/codex-work",
             deviceId: "MacBook-Air",
-            folder: "/Users/test/v5-codex-work"
+            folder: "/Users/test/codex-work"
         )
 
         let validArgs: [String: String] = ["path": ""]
@@ -742,7 +742,7 @@ final class HandClientTests: XCTestCase {
         XCTAssertTrue(isTask)
 
         let testDev = "Android-x"
-        let folderFallback = testDev.contains("Android") ? "/data/data/com.termux/files/home" : "/Users/test/v5-codex-work"
+        let folderFallback = testDev.contains("Android") ? "/data/data/com.termux/files/home" : "/Users/test/codex-work"
         XCTAssertFalse(folderFallback.isEmpty)
         XCTAssertTrue(folderFallback.hasPrefix("/"))
     }
@@ -775,7 +775,7 @@ final class HandClientTests: XCTestCase {
         XCTAssertEqual(fromJson?.code, "001122")
 
         // 非法或平台链接应拒绝
-        XCTAssertNil(HandPairingPayload.parse("wherevercode://pair?u=aHR0cHM6Ly9leGFtcGxlLmNvbQ&c=v5pair_abc"))
+        XCTAssertNil(HandPairingPayload.parse("wherevercode://pair?u=aHR0cHM6Ly9leGFtcGxlLmNvbQ&c=pair_abc"))
         XCTAssertNil(HandPairingPayload.parse("wherevercode://pair-hand?h=192.168.1.2&fp=short&c=123456"))
         XCTAssertNil(HandPairingPayload.parse("wherevercode://pair-hand?h=192.168.1.2&fp=\(fp)&c=12345"))
         XCTAssertNil(HandPairingPayload.parse("wherevercode://pair-hand?h=192.168.1.2&p=99999&fp=\(fp)&c=123456"))
@@ -799,7 +799,7 @@ final class HandClientTests: XCTestCase {
 
         // 平台发现回告不能误判为 Hand
         let platform = """
-        {"type":"wherevercode-platform","version":1,"name":"V5","base_url":"http://192.168.1.2:8765"}
+        {"type":"wherevercode-platform","version":1,"name":"WhereverCode","base_url":"http://192.168.1.2:8765"}
         """.data(using: .utf8)!
         XCTAssertNil(HandDiscovery.parseResponse(platform))
     }

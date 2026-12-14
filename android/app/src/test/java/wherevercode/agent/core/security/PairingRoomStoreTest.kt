@@ -19,7 +19,7 @@ import wherevercode.agent.core.transport.DiscoveredPeer
  * Run in CI (`./gradlew testDebugUnitTest`); they cannot run on a plain
  * JVM without Robolectric, so locally they only need to compile.
  *
- * Covers the V5 Phase B C1 (W2) pairings table: DAO round-trip
+ * Covers the WhereverCode Phase B C1 (W2) pairings table: DAO round-trip
  * (including the BLOB public key) + [RoomPairingStore] behaviour parity
  * with [InMemoryPairingTrustStore], exercised end-to-end through
  * [PairingManager] so the persisted state machine is what is tested.

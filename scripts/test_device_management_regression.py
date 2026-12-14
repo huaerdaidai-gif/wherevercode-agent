@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-WhereverCode V5 — iOS 设备管理 P0 回归测试套件
+WhereverCode — iOS 设备管理 P0 回归测试套件
 覆盖项：
 1. 重复发现去重 (Duplicate Discovery Deduplication)
 2. IP 变化动态更新 (IP Change Dynamic BaseUrl & Agent Propagation)
@@ -28,7 +28,7 @@ MAC_HOST = os.environ.get("WC_TEST_MAC_HOST", "")
 MAC_PORT = 18743
 MAC_USER = os.environ.get("WC_TEST_MAC_USER", "user")
 SSH_KEY = os.path.expanduser(os.environ.get("WC_TEST_SSH_KEY", "~/.ssh/id_ed25519"))
-HAND_DIR = os.environ.get("WC_TEST_HAND_DIR", f"/Users/{MAC_USER}/Library/Application Support/WhereverCode/V5Hand")
+HAND_DIR = os.environ.get("WC_TEST_HAND_DIR", f"/Users/{MAC_USER}/Library/Application Support/WhereverCode/HandInstall")
 HAND_DIR_REMOTE = HAND_DIR.replace(" ", "\\ ")
 
 def hkdf_sha256(ikm: bytes, salt: bytes, info: bytes, length: int) -> bytes:

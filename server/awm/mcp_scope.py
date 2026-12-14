@@ -1,4 +1,4 @@
-"""Internal scope predicate over canonical V5 records, not request claims."""
+"""Internal scope predicate over canonical WhereverCode records, not request claims."""
 def verify_scope(store,actor,project,channel,seat,message_id):
     if actor==seat or not store.authorizing_grant(actor,project,channel): return False
     members=store.channel_member_ids(channel)

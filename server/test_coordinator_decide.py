@@ -294,7 +294,7 @@ class TestCoordinatorDecide(ServerMixin, unittest.TestCase):
         self.assertEqual(row2["claimed_by_id"], self.dev_id)
 
     def test_requeue_needs_decision_other_reasons_rejected_409(self):
-        from platform import V5Error
+        from platform import PlatformError
         self.grant()
         for reason in (None, "rounds_exceeded", "no_reviewer",
                        "review_released", "no_pack_agent"):
@@ -302,7 +302,7 @@ class TestCoordinatorDecide(ServerMixin, unittest.TestCase):
             self.store._update(tid, state="needs_decision",
                                decision_reason=reason)
             ver = self.store.get_task(tid)["version"]
-            with self.assertRaises(V5Error) as ctx:
+            with self.assertRaises(PlatformError) as ctx:
                 self.store.coordinator_requeue_task(
                     self.coord_id, tid, "try requeue",
                     expected_version=ver)
@@ -315,17 +315,17 @@ class TestCoordinatorDecide(ServerMixin, unittest.TestCase):
             self.assertEqual(requeued, [], reason)
 
     def test_requeue_needs_decision_version_fence_409_status(self):
-        from platform import V5Error
+        from platform import PlatformError
         self.grant()
         tid = self.start()
         self.store._update(tid, state="needs_decision",
                            decision_reason="released")
         ver = self.store.get_task(tid)["version"]
-        with self.assertRaises(V5Error) as ctx_missing:
+        with self.assertRaises(PlatformError) as ctx_missing:
             self.store.coordinator_requeue_task(
                 self.coord_id, tid, "missing fence")
         self.assertEqual(ctx_missing.exception.http_status, 409)
-        with self.assertRaises(V5Error) as ctx_stale:
+        with self.assertRaises(PlatformError) as ctx_stale:
             self.store.coordinator_requeue_task(
                 self.coord_id, tid, "stale fence",
                 expected_version=ver + 7)
@@ -333,7 +333,7 @@ class TestCoordinatorDecide(ServerMixin, unittest.TestCase):
         self.assertEqual(ctx_stale.exception.code, "stale_version")
         # Other non-requeueable states remain 409
         tid_q = self.start()
-        with self.assertRaises(V5Error) as ctx_q:
+        with self.assertRaises(PlatformError) as ctx_q:
             self.store.coordinator_requeue_task(
                 self.coord_id, tid_q, "already queued",
                 expected_version=self.store.get_task(tid_q)["version"])

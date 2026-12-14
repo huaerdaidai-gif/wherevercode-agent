@@ -17,7 +17,7 @@
 | 项 | 存储/来源 | 写入方 | 读取/显示面 |
 |---|---|---|---|
 | 平台地址 | 三源回落：SharedPreferences `platform_connection.platform_host`（PlatformConnectionStore）→ 第一条平台 Agent 记录 platformHost（AgentStore）→ BuildConfig.PLATFORM_HOST（公开构建为空） | 保存时双写（Agent 记录 + prefs） | resolvedPlatformHost() 全局唯一解析，但写有两处 |
-| 频道 ID | SharedPreferences `team_channel_prefs`（active + local/cloud 分层三键）+ 内存 teamChannelActiveId + PlatformAgent.V5_CHANNEL_ID 写死回落 | 频道选择/手填 | 频道 feed、设置摘要 |
+| 频道 ID | SharedPreferences `team_channel_prefs`（active + local/cloud 分层三键）+ 内存 teamChannelActiveId + PlatformAgent.PLATFORM_CHANNEL_ID 写死回落 | 频道选择/手填 | 频道 feed、设置摘要 |
 | 平台凭证 | PlatformAgentCredentialStore（BrainKeyStore 加密存储，ref `platform-agent:platform-token`） | 设置 TOKEN 块粘贴、平台 Agent 表单 | hasSavedPlatformToken() |
 | 仓库授权 | GitHostCredentialStore（Keystore，按 GitHost 枚举） | 设置 REPOS 块 GitHostAuthRow | 同上 |
 | 连接状态 | 无单一事实源：refreshPlatformConnectionSummary（5 行，连接状态取频道 feed 状态）、refreshPlatformConnectionFormStatus、refreshPlatformTokenStatus（按「有凭证+有地址」推断，与 iOS 真实探测口径不一致）、控制台服务连接卡自算 | 多处 refresh* | 设置摘要块、TOKEN 块、控制页卡 |
@@ -44,7 +44,7 @@
 
 三项阻断补齐，双端同改：
 1. **局域网发现点选**：平台起 UDP 48765 响应器（见平台分支说明）；App 广播探测 `WHEREVERCODE-DISCOVER/1`，回告 JSON `{"type":"wherevercode-platform","version":1,"name":...,"base_url":"http://<lan-ip>:<port>","requires_pairing":true}`。连接管理页进连接管理组即自动搜一次，点结果行即进配对码输入。探测与回告不含任何凭证。
-2. **配对码输入入口**：连接平台组主入口之一。平台取点选/唯一发现结果，多平台先选平台；输码后走同一 redeem 端点与客户端（iOS PairingRedeemClient / Android PairingRedeemClient），成功收尾与扫码/粘贴共用。码格式先验 `v5pair_` 前缀。
+2. **配对码输入入口**：连接平台组主入口之一。平台取点选/唯一发现结果，多平台先选平台；输码后走同一 redeem 端点与客户端（iOS PairingRedeemClient / Android PairingRedeemClient），成功收尾与扫码/粘贴共用。码格式先验 `pair_` 前缀。
 3. **扫码降级**：扫码不再是前台主入口。连接管理第一屏主入口改为「发现附近的平台」＋「输入配对码」；扫码与粘贴配对链接并列进新增「更多方式」组（功能保留、流程不动）。
 
 页面结构（改后，双端同构）：
@@ -55,6 +55,6 @@
 
 ## 四、扫码配对契约
 
-- 签发（平台，owner 工具 create_pairing_code）：生成一次性配对码 `v5pair_…`，服务端只存哈希，默认 10 分钟过期、用后作废；可附带平台地址组成配对链接 `wherevercode://pair?u=<base64url(平台地址)>&c=<配对码>`（二维码内容即此链接）。
+- 签发（平台，owner 工具 create_pairing_code）：生成一次性配对码 `pair_…`，服务端只存哈希，默认 10 分钟过期、用后作废；可附带平台地址组成配对链接 `wherevercode://pair?u=<base64url(平台地址)>&c=<配对码>`（二维码内容即此链接）。
 - 兑换（平台，未认证 HTTP POST /api/open/v1/pairing/redeem，配对码本身即凭证）：校验哈希/时效/未用 → 原子作废 → 复用既有 create_agent_token 签发路径发正式令牌 → 令牌明文只在兑换响应里出现一次。
 - App：扫码（iOS AVFoundation / Android Camera2+ZXing）或打开配对链接（深链）或粘贴链接 → 自动写地址 → 兑换 → 存凭证 → 刷新连接状态，全程零打字；失败按 404/410/网络给人话错误。

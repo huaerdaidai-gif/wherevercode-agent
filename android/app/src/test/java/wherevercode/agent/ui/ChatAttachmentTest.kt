@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * ChatAttachment 纯逻辑测试（V5 按主流改，maintainer 2026-11-11）。
+ * ChatAttachment 纯逻辑测试（WhereverCode 按主流改，maintainer 2026-11-11）。
  * 不碰 Android Context / Bitmap：只断言分类、大小文案、正文组装。
  * 图片下采样走 [ChatAttachmentImageTest]（Robolectric）。
  */

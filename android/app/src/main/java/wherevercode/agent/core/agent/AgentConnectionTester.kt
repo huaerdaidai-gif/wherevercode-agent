@@ -42,7 +42,7 @@ sealed class DeviceProbeResult {
 
     /**
      * hello 通，但远端尚未批准此手机（配对状态 PENDING）。
-     * V5 修复（2026-11-11，hello 通、run 就 reset）：hello 只证明
+     * WhereverCode 修复（2026-11-11，hello 通、run 就 reset）：hello 只证明
      * 设备可达、Agent 在清单里，不证明调用能通过；PENDING 的调用
      * 会被服务端拒绝。探测到 PENDING 绝不能报 Available，必须
      * 单独报出来，让用户去远端设备上批准配对。
@@ -68,13 +68,13 @@ sealed class DeviceProbeResult {
  * 默认的 [defaultModelsProbe] 走 JDK HttpURLConnection（调用方须在
  * IO 线程调用，见 MainActivity）。密钥只以参数传入，不记日志。
  *
- * Manus 例外（V5 Phase B C3，Manus 404 修复，GPT 8d8ed67e）：Manus
+ * Manus 例外（WhereverCode Phase B C3，Manus 404 修复，GPT 8d8ed67e）：Manus
  * 是任务型 API，没有 /models 端点，旧探针 GET {baseUrl}/models 在
  * api.manus.ai 上恒为 404。Manus 记录（见 [ManusTaskAdapter.isManusRecord]）
  * 改走 [manusProbe]：GET /v2/user.me + `x-manus-api-key` 只读验证，
  * 不创建任务；测试通过只写“认证通过”，不写“可执行”。
  *
- * 远端设备例外（V5 修复，2026-11-11）：kind == DEVICE 且 deviceId
+ * 远端设备例外（WhereverCode 修复，2026-11-11）：kind == DEVICE 且 deviceId
  * 非空的记录走 [deviceProbe]（问设备上的 Hand hello，不问本机沙箱）。
  * [deviceProbe] 为 null = 调用方未接线：如实报未接线，绝不回落
  * 本机 `--version` 测试（回落就是本 bug 的根源）。
@@ -142,7 +142,7 @@ class AgentConnectionTester(
     }
 
     /**
-     * 远端设备 Agent 测试（V5 修复，2026-11-11）：问设备上的 Hand，
+     * 远端设备 Agent 测试（WhereverCode 修复，2026-11-11）：问设备上的 Hand，
      * 不问本机沙箱。旧逻辑把远端 Agent 当成本机 CLI，用
      * `<binary> --version` 在手机沙箱里找 example-agent，永远找不到，
      * 于是每个远端 DEVICE Agent 都假失败（2026-11-11 真机：
@@ -151,7 +151,7 @@ class AgentConnectionTester(
      * 已核查，不证明该 Agent 自身的登录态，所以登录态仍为 UNKNOWN
      *（需一次真实运行确认，与本机 CLI 的诚实分级同口径）。
      *
-     * V5 修复（2026-11-11，能用的 Agent 显示“未验证”）：记录已是
+     * WhereverCode 修复（2026-11-11，能用的 Agent 显示“未验证”）：记录已是
      * LOGGED_IN（一次真实往返成功后标上的，见 ChatViewModel 的
      * onRemoteRoundSucceeded）时，hello 亦确认执行入口可用，本次
      * 测试只确认、绝不把已验证降回 UNKNOWN——否则点一次“测试”就
@@ -189,7 +189,7 @@ class AgentConnectionTester(
     }
 
     /**
-     * 平台 Agent 测试（V5，2026-11-11）：只读探查平台频道（读一页消息），
+     * 平台 Agent 测试（WhereverCode，2026-11-11）：只读探查平台频道（读一页消息），
      * 不发消息、不唤醒对方。频道可读只证明平台凭证有效、频道已加入，
      * 不证明对方在线、更不证明对方会回复——真实验证仍要发一条消息、
      * 看它回不回。探针未接线时如实报未接线，绝不回落别的探针。

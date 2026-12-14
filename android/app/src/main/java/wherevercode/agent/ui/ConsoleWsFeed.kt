@@ -110,7 +110,7 @@ fun parseConsoleWsEvent(json: String, deviceDisplayName: String): ConsoleWsEvent
 }
 
 /**
- * 控制台 WS 订阅（V5 控制台实时推送的 App 一半，2026-11-11）。
+ * 控制台 WS 订阅（WhereverCode 控制台实时推送的 App 一半，2026-11-11）。
  *
  * 每台已配对 Hand 设备各维护一条 WS：先经密封通道领 token
  *（[tokenProvider]，单次使用、120 秒过期，每次（重）连都重新领），

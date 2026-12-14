@@ -12,7 +12,7 @@ import org.robolectric.RuntimeEnvironment
 import wherevercode.agent.ui.HomeScreenController.PlusMenuAction
 
 /**
- * PlusMenuSheet rendering test (V5 输入框 + 菜单重做，Claude 参照，maintainer 2026-11-11）。
+ * PlusMenuSheet rendering test (WhereverCode 输入框 + 菜单重做，Claude 参照，maintainer 2026-11-11）。
  *
  * Robolectric — 抽屉是纯 View 搭建，需要 Android Context。
  * 只断言渲染与点按路由：两组分区（添加到对话 / 切换上下文）、

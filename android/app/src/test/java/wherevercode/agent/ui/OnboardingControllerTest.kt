@@ -7,9 +7,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 引导三屏模型测试（V5 Phase B C2，批 3，R3）。
+ * 引导三屏模型测试（WhereverCode Phase B C2，批 3，R3）。
  *
- * 依据：V5 原型图上排前 4 屏（欢迎 → 1/3 方向 → 2/3 ADB → 3/3
+ * 依据：WhereverCode 原型图上排前 4 屏（欢迎 → 1/3 方向 → 2/3 ADB → 3/3
  * 完成 → 首页）。纯 JVM 测试，不依赖 Android。
  */
 class OnboardingControllerTest {
@@ -148,7 +148,7 @@ class OnboardingControllerTest {
     @Test
     fun `welcome copy matches the prototype verbatim`() {
         assertEquals("WhereverCode-agent", OnboardingController.WELCOME_TITLE)
-        assertEquals("V5", OnboardingController.WELCOME_VERSION)
+        assertEquals("WhereverCode", OnboardingController.WELCOME_VERSION)
         assertEquals("你的超级 Agent", OnboardingController.WELCOME_HEADLINE)
         assertEquals("对话 · 执行 · 协作 · 交付", OnboardingController.WELCOME_FEATURES)
         assertEquals("在手机上掌控你的 AI 团队", OnboardingController.WELCOME_SUBTITLE)

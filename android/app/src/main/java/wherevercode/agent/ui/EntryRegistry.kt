@@ -3,7 +3,7 @@ package wherevercode.agent.ui
 /**
  * 入口注册表（双端对齐唯一功能入口主清单 EntryRegistry v1.0，含会话直播共 91 条）。
  *
- * 依据 2026-11-15 谷歌网盘《WhereverCode V5 双端唯一功能主清单 v1.0（2026-11-15）.docx》
+ * 依据 2026-11-15 谷歌网盘《WhereverCode 双端唯一功能主清单 v1.0（2026-11-15）.docx》
  * 与 iOS EntryRegistry.swift 对齐：共 91 条条目（去重不删功能，稳定 ID 全局唯一）。
  *
  * 状态规矩：已实现点按真可用；待开发点按只给提示（todoMessage），绝不伪装已实现。
@@ -69,7 +69,7 @@ object EntryRegistry {
             "", "ic_clock", null, null, null),
         Entry("home_search", "会话", Group.HOME_TOP,
             Status.IMPLEMENTED, TargetKind.DRAWER, DrawerController.ID_HISTORY_SEARCH,
-            "", "ic_search", null, null, "会话也可从 V5 一级抽屉入口到达。"),
+            "", "ic_search", null, null, "会话也可从 WhereverCode 一级抽屉入口到达。"),
         Entry("home_new", "新建", Group.HOME_TOP,
             Status.IMPLEMENTED, TargetKind.DRAWER, DrawerController.ID_NEW_CONVERSATION,
             "", "ic_new_conversation", null, null, null),

@@ -25,13 +25,13 @@ import wherevercode.agent.core.mcp.encodeWsFrame
  * 回环 socket，不 mock 握手：测试服务器真算 Accept、发一条频道
  * 消息事件 + 一个 ping、读客户端的 pong 与 close。超时一律放宽
  * 到 30 秒（共享 VM 负载高，线程几秒抢不到 CPU 是常态；本测试
- * 验的是协议不是时延）。令牌只用假串 "v5_test"，不碰任何真令牌。
+ * 验的是协议不是时延）。令牌只用假串 "test"，不碰任何真令牌。
  */
 @RunWith(RobolectricTestRunner::class)
 class ChannelWsClientTest {
 
     private val channelId = "dedicated-channel-test"
-    private val token = "v5_test-token-for-channel-ws"
+    private val token = "test-token-for-channel-ws"
 
     @Test
     fun `buildHandshakeRequest carries the channel path and bearer token`() {

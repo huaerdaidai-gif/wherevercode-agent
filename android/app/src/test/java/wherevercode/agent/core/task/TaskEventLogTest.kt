@@ -160,7 +160,7 @@ class TaskEventLogTest {
         assertTrue(recent.all { it.kind == TaskEventKind.CREATED })
     }
 
-    // V5 跨设备开发（2026-11-12，D4 新口径 (b)）：任务详情“工作目录”
+    // WhereverCode 跨设备开发（2026-11-12，D4 新口径 (b)）：任务详情“工作目录”
     // 行从事件反查——folder_resolved / folder_fallback 两类事件的
     // reason 原文里抽文件夹，取时间最晚的一条；两类都没有时不显示。
     private fun folderEvent(kind: String, reason: String, at: Long = 1_700_000_100L) =
@@ -194,12 +194,12 @@ class TaskEventLogTest {
             listOf(
                 folderEvent(
                     TaskEventKind.FOLDER_FALLBACK,
-                    "项目 WhereverCode Agent 在设备 mac 上无检出链接，使用 Agent 文件夹 /Users/example-user/v5-codex-work 执行",
+                    "项目 WhereverCode Agent 在设备 mac 上无检出链接，使用 Agent 文件夹 /Users/example-user/codex-work 执行",
                     at = 100,
                 ),
             ),
         )
-        assertEquals("/Users/example-user/v5-codex-work", fromFallback?.folder)
+        assertEquals("/Users/example-user/codex-work", fromFallback?.folder)
         assertEquals(false, fromFallback?.isProjectCheckout)
     }
 
@@ -209,7 +209,7 @@ class TaskEventLogTest {
             listOf(
                 folderEvent(
                     TaskEventKind.FOLDER_FALLBACK,
-                    "任务未绑定项目，在设备 mac 上无项目检出链接，使用 Agent 文件夹 /Users/example-user/v5-codex-work 执行",
+                    "任务未绑定项目，在设备 mac 上无项目检出链接，使用 Agent 文件夹 /Users/example-user/codex-work 执行",
                     at = 100,
                 ),
                 folderEvent(

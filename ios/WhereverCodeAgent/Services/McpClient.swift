@@ -1,6 +1,6 @@
 // WhereverCode Agent — iOS MVP
 //
-// Minimal MCP client for the V5 platform endpoint.
+// Minimal MCP client for the WhereverCode platform endpoint.
 //
 // Protocol (verified against the live server, 2026-11-13):
 // - POST `{base}/api/open/v1/mcp`, JSON-RPC 2.0 `tools/call`.

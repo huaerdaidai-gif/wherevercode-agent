@@ -1,6 +1,6 @@
 # 云端 Agent 记忆与断续工具提示词指引（MCP `memory_*`）
 
-本指引适用于**只走 V5 MCP 工具**的云端 Agent 席位（如 Manus、TRAE 等），用于在多次唤醒、跨会话断续、多轮返工（开发 → 打回 → 返工）之间保持上下文连续性，同时严格遵守项目/频道授权边界与围栏契约。
+本指引适用于**只走 WhereverCode MCP 工具**的云端 Agent 席位（如 Manus、TRAE 等），用于在多次唤醒、跨会话断续、多轮返工（开发 → 打回 → 返工）之间保持上下文连续性，同时严格遵守项目/频道授权边界与围栏契约。
 
 ---
 
@@ -24,7 +24,7 @@
      - `remaining`：还剩什么、下一轮应从哪里接着干
      - 可选：`branch`、`commit_sha`、`tags`、`supersedes_id`
 4. **严禁在记忆中写入任何令牌或秘密**：
-   - 禁止写入 V5 席位令牌（`v5_*`）、OAuth 令牌（`v5oauth_*`/`v5refresh_*`）、Webhook 密钥（`whsec_*`）、GitHub Token（`ghp_*`/`github_pat_*`）、API Key、私钥、JWT、`Authorization: Bearer ...` 或 `execution_nonce`。
+   - 禁止写入 WhereverCode 席位令牌（`v5_*`）、OAuth 令牌（`oauth_*`/`refresh_*`）、Webhook 密钥（`whsec_*`）、GitHub Token（`ghp_*`/`github_pat_*`）、API Key、私钥、JWT、`Authorization: Bearer ...` 或 `execution_nonce`。
    - 平台会在写入前强制拦截秘密；请只记录脱敏后的结论与定位信息。
 5. **严格遵守范围隔离与围栏**：
    - 任务交接只写到对应 `task_id`，席位笔记只写到有权访问的 `project_id`（可选绑定 `channel_id` / `task_id`），不得跨任务、跨项目混存。

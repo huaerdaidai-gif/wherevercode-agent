@@ -1,4 +1,4 @@
-# V5 平台服务端自托管前置审计（2026-12-02）
+# WhereverCode 平台服务端自托管前置审计（2026-12-02）
 
 只读审计。对象是本机生产目录里的现行部署，对照私有仓
 `wherevercode-v5-platform` 的 `main` `69b703223ac3be0c0f1a54f5806d7092d3b1767a`
@@ -16,7 +16,7 @@
 ## 结论
 
 1. 生产目录不是 git 检出。其中属于 `main` 的 82 个文件与 `69b70322` 逐字节一致，0 个不一致。另有 15 个 git 文件（README、契约、runbook、`.gitignore`）没有放进生产目录。
-2. 运行中的 `v5-platform.service` 用系统 Python 3.12.3 直接跑 `platform.py`。进程会加载的代码没有第三方 Python 包。
+2. 运行中的 `wherevercode-platform.service` 用系统 Python 3.12.3 直接跑 `platform.py`。进程会加载的代码没有第三方 Python 包。
 3. 唤醒引擎不在 `main`。生产盘 `wake/` 里 6 个源码文件与私有仓分支 `task/e5823b605b7c4d84952f3293c086d693` 的 `8c37b92841cdd973c55df49234deaa8aa61fc975` 逐字节一致。`main` 上 `test_mcp_wake_real.py` 钉死的引擎哈希对不上这块生产文件。
 4. 源码里没有可用的真实令牌字面量。公开前必须清掉的是公网地址、生产域名、生产绝对路径和机主称呼。源码与部署单元里都没有 tailnet 地址（无 `100.64.0.0/10`，无 `*.ts.net`）。
 5. 没有 `LICENSE`，没有 vendored 第三方树。空库没有独立迁移目录：打开 `Store` 或 `AgentWakeEngine` 时当场建表并做列补齐。
@@ -25,7 +25,7 @@
 
 ## 1. 源码清单
 
-记号：进包 = 自托管包 `server/v5/` 应包含；排除 = 不得进入公开包；待定 = 要机主定去留。
+记号：进包 = 自托管包 `server/wherevercode/` 应包含；排除 = 不得进入公开包；待定 = 要机主定去留。
 「进包」只表示归类，不表示可以原样公开。第 4 节的项要先改掉。
 
 核对：对 `main` 的每个路径做 SHA-256，再对生产目录同相对路径比对。
@@ -128,7 +128,7 @@
 
 ### 1.5 唤醒引擎（不在 main）
 
-现行 `platform.py` 不 import `wake/`。`v5-platform.service` 也不启动它。
+现行 `platform.py` 不 import `wake/`。`wherevercode-platform.service` 也不启动它。
 生产盘上的源码（不含库文件和 `__pycache__`）如下。
 
 | 生产相对路径 | 归类 | 说明 |
@@ -152,7 +152,7 @@
 
 `8c37b92` 上还有生产盘没有的文件：`wake_producer.py`、`wake_wire.py`、
 `task_wake_runtime.py`、`wake_adapters/mock_http.py`、
-`wake_adapters/mock_poll.py`、`wake_adapters/v5_manus_bridge.py`，
+`wake_adapters/mock_poll.py`、`wake_adapters/manus_bridge.py`，
 以及 `test_agent_wake.py`、`test_wake_*.py`、`docs/AGENT_WAKE*.md`。
 它们不在本次部署树里，归类随引擎一起待定，不要从旧分支默默抄进公开包。
 
@@ -201,7 +201,7 @@
 | CPython | 3.12.3 | 解释器 |
 | OpenSSL | 3.0.13（`ssl.OPENSSL_VERSION`） | 进程内 TLS。标准库 `ssl`，证书由 `--cert` / `--key` 传入 |
 | SQLite | 3.45.1（`sqlite3.sqlite_version`） | 标准库 `sqlite3`。WAL |
-| systemd | 部署用 | 单元 `v5-platform.service`。源码不包含该单元 |
+| systemd | 部署用 | 单元 `wherevercode-platform.service`。源码不包含该单元 |
 
 不需要编译器，不需要 nginx。健康检查路径是进程自己的
 `GET /api/open/v1/mcp/health`。
@@ -211,7 +211,7 @@
 | 类别 | 现状 |
 |---|---|
 | 入站 TLS | 进程自己终止 TLS。没有反向代理代码 |
-| 入站隧道 | 旁边有独立单元 `cloudflared-wherevercode-v5-mcp.service`。配置不在本源码树，本次未读其凭证 |
+| 入站隧道 | 旁边有独立单元 `cloudflared-wherevercode-wherevercode-mcp.service`。配置不在本源码树，本次未读其凭证 |
 | 身份提供者 | 无。OAuth 客户端动态注册，回调由代码校验，不指向固定 IdP |
 | 出站唤醒 | URL 与口令存在 `wake.db` 的 `agents` 表，不在源码常量里。现行 `main()` 不打开这个库 |
 | 旧平台 | 文件头写明不依赖旧平台库和旧令牌。但 OAuth 常量仍写死生产源，见第 4 节 |
@@ -265,7 +265,7 @@
 | `AUTH_CODE_SECONDS` / `AUTH_FORM_SECONDS` | `oauth.py:27-28` | 300 | 否 |
 | `LEASE_SECONDS` | `platform.py:104` | 7200 | 否 |
 | `CLAIM_*` / `PRESENCE_*` / `SUPERVISION_*` / `RATE_PER_MINUTE` | `platform.py:105-117` | 席位与监督时限、每分钟 60 次 | 否 |
-| `V5_CHANNEL_NAME` | `platform.py:129` | 种子频道名 `V5` | 否 |
+| `V5_CHANNEL_NAME` | `platform.py:129` | 种子频道名 `WhereverCode` | 否 |
 | A2A 回退主机 | `platform.py:4808`、`7862` | 请求没有 Host 时用 `[public-ip]` | 否。值是生产地址 |
 | `SCHEMA` | `wake/agent_wake.py:48` | 唤醒库版本 3。仅当采纳该引擎 | 否 |
 
@@ -351,7 +351,7 @@ WC_WAKE_SOURCE
 
 | 位置 | 类别 | 处理办法 |
 |---|---|---|
-| `v5-platform.service` 的 `ExecStart`（单元文件第 8 行） | 内网地址 `[rfc1918-bind]`（`ens17`，不是 tailscale）加三条 `[prod]` 路径 | 不要把这个单元原样放进公开包。绑定地址、库、证书都改成安装参数 |
+| `wherevercode-platform.service` 的 `ExecStart`（单元文件第 8 行） | 内网地址 `[rfc1918-bind]`（`ens17`，不是 tailscale）加三条 `[prod]` 路径 | 不要把这个单元原样放进公开包。绑定地址、库、证书都改成安装参数 |
 | `[prod]/certs/key.pem` | 私钥文件 | 排除。本次未读取内容 |
 | `[prod]/certs/cert.pem` | 生产自签证书 | 排除。现网 SAN 说明见 `platform.py:60` |
 | `[prod]/wake/secret.txt` | 口令文件，0600，64 字节 | 排除。本次未打开 |
@@ -360,7 +360,7 @@ WC_WAKE_SOURCE
 
 ### 4.5 tailnet
 
-源码、三份 README、runbook、生产 `wake/` 源码、以及 `v5-platform.service` 都没有
+源码、三份 README、runbook、生产 `wake/` 源码、以及 `wherevercode-platform.service` 都没有
 tailnet 地址。绑定地址在普通网卡 `ens17` 上，归类为内网生产地址，见 4.4。
 
 ### 4.6 其他生产痕迹
@@ -377,7 +377,7 @@ tailnet 地址。绑定地址在普通网卡 `ens17` 上，归类为内网生产
 - 唤醒示例适配器只引用席位名和 `example.invalid`，不携带厂商 SDK。
 - Python 标准库、OpenSSL、SQLite 是操作系统组件，不是本仓库 vendoring。只分发源码时由安装者的系统 Python 提供。若以后打二进制，要另附 PSF、OpenSSL（Apache-2.0）、SQLite（公有领域）的许可证文本。
 - `README.md` 已写明：未做脱敏审查不得公开。本报告第 4 节就是这份审查的清单，清单上的项还没改。
-- 因此现在不能把 `main` 放进公开仓 `wherevercode-agent` 的 `server/v5/`。缺的是机主选定的许可证，加上第 4 节的改动。本单没有做这两件事。
+- 因此现在不能把 `main` 放进公开仓 `wherevercode-agent` 的 `server/wherevercode/`。缺的是机主选定的许可证，加上第 4 节的改动。本单没有做这两件事。
 
 ## 6. 数据库初始化
 
@@ -415,7 +415,7 @@ tailnet 地址。绑定地址在普通网卡 `ens17` 上，归类为内网生产
 里创建，而 `platform.py` 的 `main()`（约 8121–8123 行）没有构造这个对象。
 所以「把进程拉起来」不会初始化自动唤醒 outbox。
 
-种子数据：`Store._seed_channel()` 保证有一条名为 `V5` 的频道。空库因此不是完全空白，会有这一行。本次没有把生产频道 id 读出来。
+种子数据：`Store._seed_channel()` 保证有一条名为 `WhereverCode` 的频道。空库因此不是完全空白，会有这一行。本次没有把生产频道 id 读出来。
 
 ### 6.2 旁边三个 AWM 库
 
@@ -449,13 +449,13 @@ tailnet 地址。绑定地址在普通网卡 `ens17` 上，归类为内网生产
 ### 6.4 自托管时空库的实际路径
 
 1. 准备一个空目录，不要拷贝 `[prod]/data` 或 `wake.db`。
-2. 运行 `platform.py --db <空路径> --no-tls`（以及安装者自己的证书旗标）。`Store` 加 `SeatRegistry` 得到与现网同集合的 28 张表，并种子化频道 `V5`。适配器同时建好三个 AWM 库。
+2. 运行 `platform.py --db <空路径> --no-tls`（以及安装者自己的证书旗标）。`Store` 加 `SeatRegistry` 得到与现网同集合的 28 张表，并种子化频道 `WhereverCode`。适配器同时建好三个 AWM 库。
 3. `webhook_wake_dispatches` 仍不会出现，除非以后的组装代码构造 `WebhookWakeOutbox`。
 4. 若采纳唤醒引擎：对一个新路径构造 `AgentWakeEngine`。不要拷贝现网 `wake.db` 或 `secret.txt`。新库 schema 为 3。
 5. 没有单独的「迁移命令」。旧库靠同一次打开里的 `ALTER` 补列。降级或跳级（唤醒库 `schema` 既不是 1–3 的升级路径、也不等于 3）会在引擎里失败；平台库没有版本号可拒绝过新的库。
 
 ## 需要机主定的事
 
-1. `wake/` 进不进 `server/v5/`。它不在 `main`，现行进程也不加载它。若进，以哪一个提交为准：生产盘对应 `8c37b92`，而 `main` 的测试钉的是另一个哈希。
+1. `wake/` 进不进 `server/wherevercode/`。它不在 `main`，现行进程也不加载它。若进，以哪一个提交为准：生产盘对应 `8c37b92`，而 `main` 的测试钉的是另一个哈希。
 2. 公开包用什么许可证。现在没有。
 3. 第 4 节的改动由哪一单做。本单只审计，没有改那些默认值。

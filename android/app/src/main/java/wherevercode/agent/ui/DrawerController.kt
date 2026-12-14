@@ -1,10 +1,10 @@
 package wherevercode.agent.ui
 
 /**
- * V5 抽屉模型（Phase B C2，骨架）。
+ * WhereverCode 抽屉模型（Phase B C2，骨架）。
  *
- * 依据：V5-UI.md §三（唯一全局功能入口：左上可嵌套抽屉）。
- * 默认一级入口 10 项，顺序即 V5-UI.md §三所列顺序；允许隐藏、排序、
+ * 依据：UI.md §三（唯一全局功能入口：左上可嵌套抽屉）。
+ * 默认一级入口 10 项，顺序即 UI.md §三所列顺序；允许隐藏、排序、
  * 收藏、嵌套；非基础能力折叠到“更多”，不默认铺开。
  *
  * 入口 id 用字符串：默认 10 项是固定常量，后续能力（例如 Matrix、
@@ -14,7 +14,7 @@ package wherevercode.agent.ui
  * C2-批 2 的事，且必须等 C1 首批落定后（C1 正在改 MainActivity，
  * 见实施计划 §C2 与 C1 的边界）。
  *
- * 本文件只写模型，不复用任何第三方代码；V5-UI.md §四的自由度
+ * 本文件只写模型，不复用任何第三方代码；UI.md §四的自由度
  * 5 档尚未实现（全树 grep 零命中），本模型不假装有自由度过滤——
  * “按自由度动态呈现”是 C5/Phase D 的事，首个 APK 只保留入口
  * （见 Phase 0 报告 §7.2 第 3 项）。
@@ -43,7 +43,7 @@ class DrawerController {
     )
 
     companion object {
-        // 默认一级入口 id（V5-UI.md §三，顺序即所列顺序，不得擅自调换）。
+        // 默认一级入口 id（UI.md §三，顺序即所列顺序，不得擅自调换）。
         const val ID_NEW_CONVERSATION = "new_conversation"
         const val ID_HISTORY_SEARCH = "history_search"
         const val ID_PROJECTS = "projects"
@@ -56,15 +56,15 @@ class DrawerController {
         const val ID_SETTINGS = "settings"
 
         /**
-         * 控制台入口 id（V5 控制台，2026-11-11）。
-         * 不是默认一级入口：V5-UI.md §三的一级只有上面 10 项；控制台在
+         * 控制台入口 id（WhereverCode 控制台，2026-11-11）。
+         * 不是默认一级入口：UI.md §三的一级只有上面 10 项；控制台在
          * 抽屉“扩展与资源”分组（EntryRegistry nav_console），按需展开的
          * 专业工作台，不进 DEFAULT_ORDER、不占首页。
          */
         const val ID_CONSOLE = "console"
 
         /**
-         * MCP / 插件入口 id（V5 MCP + 插件，2026-11-11）。
+         * MCP / 插件入口 id（WhereverCode MCP + 插件，2026-11-11）。
          * 与控制台同级：抽屉“扩展与资源”分组（EntryRegistry
          * nav_mcp_plugins），按需展开的扩展管理屏，不进 DEFAULT_ORDER。
          */
@@ -79,13 +79,13 @@ class DrawerController {
         const val ID_TEAM_CHANNEL = "team_channel"
 
         /**
-         * 模型入口 id（V5 三件套，2026-11-19）。
+         * 模型入口 id（WhereverCode 三件套，2026-11-19）。
          * 控制菜单下与设备、Agent 并列的一页（添加模型 + 已添加模型）；
          * 与控制台同级：不进 DEFAULT_ORDER、不占首页。
          */
         const val ID_MODELS = "models"
 
-        /** V5-UI.md §三默认一级入口顺序。 */
+        /** UI.md §三默认一级入口顺序。 */
         val DEFAULT_ORDER: List<String> = listOf(
             ID_NEW_CONVERSATION,
             ID_HISTORY_SEARCH,

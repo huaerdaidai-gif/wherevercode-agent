@@ -1,7 +1,7 @@
 package wherevercode.agent.ui
 
 /**
- * V5 Phase B C2（批 2，第 3 步）：抽屉入口 → 屏幕的路由表（唯一事实来源）。
+ * WhereverCode Phase B C2（批 2，第 3 步）：抽屉入口 → 屏幕的路由表（唯一事实来源）。
  *
  * MainActivity.showEntry() 按此表显示根视图；四个页面控制器本体一字
  * 不动，只换挂载点。纯 JVM，不含 Android 依赖，可直接单测。
@@ -20,17 +20,17 @@ enum class EntryScreen {
     TASKS,
     AGENTS,
     DEVICES,
-    /** V5 模型页：控制菜单下与设备、Agent 并列；与设置页共用 screenSettings 根视图。 */
+    /** WhereverCode 模型页：控制菜单下与设备、Agent 并列；与设置页共用 screenSettings 根视图。 */
     MODELS,
     TOOLS,
     RESULTS,
     HELP,
     SETTINGS,
-    /** V5 控制台 / 控制：按需展开的专业工作台。 */
+    /** WhereverCode 控制台 / 控制：按需展开的专业工作台。 */
     CONSOLE,
-    /** V5 MCP / 插件：扩展管理屏。 */
+    /** WhereverCode MCP / 插件：扩展管理屏。 */
     MCP_PLUGINS,
-    /** V5 团队频道：有界团队聊天 + 只读扇出。 */
+    /** WhereverCode 团队频道：有界团队聊天 + 只读扇出。 */
     TEAM_CHANNEL,
     /**
      * P3-MSG 三期：消息中心（@我 / 未读 / 任务回执聚合）。

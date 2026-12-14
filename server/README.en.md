@@ -1,6 +1,6 @@
-# V5 Platform Server — private baseline
+# WhereverCode Platform Server — private baseline
 
-Production source of the WhereverCode V5 platform server (MCP over HTTPS:
+Production source of the WhereverCode platform server (MCP over HTTPS:
 channels, tasks, claims, seat presence). **Private repository. Never make
 public without a fresh sanitization review** — code comments and argparse
 defaults contain operational details (production host/IP in the header
@@ -69,7 +69,7 @@ the four databases (each with its -wal/-shm sidecars) as one set.
 
 ## Deployment / rollback
 
-Production runs via systemd `v5-platform.service`:
+Production runs via systemd `wherevercode-platform.service`:
 `python3 platform.py --host <ip> --port 443 --db data/v5.db
 --cert certs/cert.pem --key certs/key.pem`.
 
@@ -82,7 +82,7 @@ Backup (before any deployment, and for scheduled snapshots):
    (source tag <-> DB schema/hash pairing is part of the backup record).
 
 Restore / rollback:
-1. Stop `v5-platform.service` first. Isolate the current db/wal/shm set
+1. Stop `wherevercode-platform.service` first. Isolate the current db/wal/shm set
    as the failure-point backup — keep it, never overwrite it.
 2. Restore source files and their paired DB set together; never restore
    one without the other, and never overwrite a live DB in place (new
@@ -128,7 +128,7 @@ Baseline 15f8dc25. The five defects Manus reproduced in a dual-Store temporary d
 - **Cross-process atomicity**: create_task_coordinated now runs in a real SQLite write transaction (BEGIN IMMEDIATE + a transaction-depth counter; create_task's commit/rollback inside a nested transaction uses savepoint semantics). A revocation from another connection must wait until the transaction commits, eliminating the "task committed, outbox not yet inserted" window. An event-barrier test proves the revocation thread is blocked by the write transaction and lands only after commit — and once landed, claim is rejected by the gate.
 - **Tiered revocation semantics** (explicitly defined): not yet claimed — the four gates from round two (creation / dispatch / acknowledgement / claim); already claimed — after revocation, submit_result and seat event writes (apply_task_event) are uniformly 403 grant_revoked, while evidence submitted before revocation is untouched; reads — A2A tasks/get and WS snapshots route coordinator identities through the same visibility predicate (_a2a_visible wired to coordinator_task_visible), so revocation closes reads too.
 - **Source and idempotency**: a source_message_id without channel_id is a direct 400 (source_channel_required); the idempotency request hash now includes title, covering the full semantic field set (project/goal/title/assignee/reviewer/channel/source/creator).
-- **Channel ACL**: channels gained join_policy — new channels default to 'restricted' (creatable explicitly as 'open'); restricted channels are invisible to non-members (agent_channel_list filtering) and cannot be self-joined (403 channel_restricted); members and the owner are unaffected; existing channels migrated to 'open' (grandfather clause), and the seed V5 lobby is always 'open'. One legacy test in test_no12 now creates its channel explicitly open (its intent is historical visibility, not ACL); assertions untouched.
+- **Channel ACL**: channels gained join_policy — new channels default to 'restricted' (creatable explicitly as 'open'); restricted channels are invisible to non-members (agent_channel_list filtering) and cannot be self-joined (403 channel_restricted); members and the owner are unaffected; existing channels migrated to 'open' (grandfather clause), and the seed WhereverCode lobby is always 'open'. One legacy test in test_no12 now creates its channel explicitly open (its intent is historical visibility, not ACL); assertions untouched.
 - **Supervision pagination**: events are now filtered in SQL by the visible task set (events_after gained a task_ids parameter + the unbounded coordinator_visible_task_ids predicate set), so the cursor advances only over visible events — no more "empty page but the cursor already moved".
 - Full suite 72 = 70 passed + the 2 baseline stale failures (same signatures, untouched).
 

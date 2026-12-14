@@ -169,7 +169,7 @@ class SupervisorDecisionTest {
                 recordedCalls += toolName to args
 
                 val payload: JSONObject = when (toolName) {
-                    "agent_channel_list" -> JSONObject("""{"channels":[{"id":"ch-v5","name":"V5","kind":"channel"}]}""")
+                    "agent_channel_list" -> JSONObject("""{"channels":[{"id":"ch-wherevercode","name":"WhereverCode","kind":"channel"}]}""")
                     "supervision_card" -> JSONObject(
                         """{"cards":[{"agent_id":"agy","name":"AGY","queued_count":1}]}""",
                     )

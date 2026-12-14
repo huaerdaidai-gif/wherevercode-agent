@@ -3,7 +3,7 @@ package wherevercode.agent.core.install
 /**
  * 一键安装：目标设备系统与安装方式（纯逻辑，可单测）。
  *
- * 设计（maintainer 2026-11-10 09:18 + V5-UI.md）：
+ * 设计（maintainer 2026-11-10 09:18 + UI.md）：
  * 管理 → 添加设备 → 选系统 → 安装/配对 → 授权项目目录与执行能力 → 在线管理。
  * 各系统只显示其真实可用的安装方式，不可用的不显示、不假装可用。
  * 云端 Agent 不装 Hand，走适配器。
@@ -28,7 +28,7 @@ enum class InstallMethod(val displayName: String) {
     POWERSHELL("PowerShell 安装命令"),
     /** 目标机上已经装好 Hand，直接走 hello → 指纹 → 配对。 */
     EXISTING_HAND("已装 Hand，直接配对"),
-    /** Android：扫码配对（已装 V5 App 的设备走直接发现或配对）。 */
+    /** Android：扫码配对（已装 WhereverCode App 的设备走直接发现或配对）。 */
     QR_PAIR("扫码配对"),
     /** iOS：只给安装指引，不承诺静默安装。 */
     GUIDANCE("查看安装指引"),
@@ -61,11 +61,11 @@ enum class InstallRoute(val displayName: String, val note: String) {
     ),
 
     /**
-     * 路 3：V5 独有的一键运行脚本——App 直连目标机 SSH，上传安装包
+     * 路 3：WhereverCode 独有的一键运行脚本——App 直连目标机 SSH，上传安装包
      * 并自动安装，全程不用用户碰终端。
      */
-    V5_SSH(
-        "V5 一键安装（App 直连 SSH）",
+    PLATFORM_SSH(
+        "WhereverCode 一键安装（App 直连 SSH）",
         "App 直连目标机 SSH，上传安装包并自动安装",
     ),
 }
@@ -95,7 +95,7 @@ fun installMethodsFor(os: DeviceOs, route: InstallRoute): List<InstallMethod> = 
         DeviceOs.IOS -> listOf(InstallMethod.GUIDANCE, InstallMethod.EXISTING_HAND)
         DeviceOs.CLOUD -> listOf(InstallMethod.ADAPTER)
     }
-    InstallRoute.V5_SSH -> when (os) {
+    InstallRoute.PLATFORM_SSH -> when (os) {
         DeviceOs.MAC, DeviceOs.LINUX, DeviceOs.VPS ->
             listOf(InstallMethod.SSH, InstallMethod.EXISTING_HAND)
         DeviceOs.WINDOWS -> listOf(InstallMethod.POWERSHELL, InstallMethod.EXISTING_HAND)

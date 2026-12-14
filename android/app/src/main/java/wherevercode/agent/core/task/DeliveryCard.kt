@@ -5,20 +5,20 @@ import wherevercode.agent.core.workspace.ChangeKind
 import wherevercode.agent.core.workspace.ChangeSet
 
 /**
- * a-3 任务交付卡 / 产物展示（V5 Phase B 查缺补漏）。
+ * a-3 任务交付卡 / 产物展示（WhereverCode Phase B 查缺补漏）。
  *
  * 字段清单复用老项目 taskDeliveryCard（v6-collab.js:334）+
  * renderExecutionTaskFiles（v6-core.js:627）：状态 + 清单进度 +
  * 测试 verdict 与来源 + 文件列表 + 轮次改动量 + 保留/撤销；
  * 交付记录形状复用 delivery_record.py（R3-01）与
  * execution_artifacts.py（R3-03）的规则，锚点按查缺补漏报告 §7：
- * V5 单机无 git 远端，不照搬 branch/commit/pr_url，锚点 =
+ * WhereverCode 单机无 git 远端，不照搬 branch/commit/pr_url，锚点 =
  * 轮次 id + ChangeSet + artifact sha256。
  *
  * 数据来源（只用真实数据，不编造）：
  * - 文件列表：ToolRegistry 写轮次的 finishRound() 返回的 ChangeSet，
  *   经 onChangeSet 按轮次任务 id 记入 [DeliveryCardStore]；
- * - 清单进度：V5 没有计划清单，卡上显示的是任务步骤完成数
+ * - 清单进度：WhereverCode 没有计划清单，卡上显示的是任务步骤完成数
  *  （TaskStepStore 的 SUCCESS / 总数），不冒充清单；
  * - 测试 verdict：本地轮次暂无测试结果来源，默认 UNKNOWN；只有
  *   调用方显式传入 verdict + 来源时才显示通过/未通过；

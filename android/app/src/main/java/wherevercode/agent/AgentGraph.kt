@@ -32,7 +32,7 @@ object AgentGraph {
         context: Context,
         approvalGate: ApprovalGate,
         /**
-         * 阶段 B（V5 紧急开发）：远端控制接线（可选；只在首次构建时
+         * 阶段 B（WhereverCode 紧急开发）：远端控制接线（可选；只在首次构建时
          * 生效，构建后再次调用直接返回已建好的 components）。
          */
         remoteTargetResolver: ((String?) -> RemoteTarget?)? = null,
@@ -43,7 +43,7 @@ object AgentGraph {
          */
         gitHostProjectContext: (() -> Pair<Project, ProjectLocation>?)? = null,
         /**
-         * V5 跨设备开发（2026-11-12，A1/D5）：当前聊天绑定的项目 id
+         * WhereverCode 跨设备开发（2026-11-12，A1/D5）：当前聊天绑定的项目 id
          * （可选；只在首次构建时生效）。由调用方按打开的项目提供。
          */
         currentProjectId: (() -> String?)? = null,

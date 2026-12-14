@@ -18,7 +18,7 @@ import wherevercode.agent.core.extension.ExtensionRegistry
 import wherevercode.agent.core.extension.InMemoryExtensionStore
 
 /**
- * MCP 通用化测试（分支 fix/v5-mcp-generic-20261112）。
+ * MCP 通用化测试（分支 fix/wherevercode-mcp-generic-20261112）。
  *
  * 覆盖本次补齐的标准能力：
  * - JSON-RPC 服务端请求（roots/list）解析与应答构造；

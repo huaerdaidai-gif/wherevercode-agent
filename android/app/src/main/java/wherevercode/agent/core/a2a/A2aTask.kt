@@ -3,7 +3,7 @@ package wherevercode.agent.core.a2a
 import org.json.JSONObject
 
 /**
- * A2A 任务状态（服务端 V5 队列状态 → A2A 状态的映射，见
+ * A2A 任务状态（服务端 WhereverCode 队列状态 → A2A 状态的映射，见
  * [A2aTaskParser.stateOf]）。`UNKNOWN` 是兜底：服务端以后加了新状态，
  * 客户端不至于整个解析失败。
  */
@@ -18,7 +18,7 @@ enum class A2aTaskState {
 
 /**
  * 一个 A2A 任务（服务端 `tasks/get` / `message/send` 返回的形状）。
- * `id` 与 `contextId` 都是 V5 任务 id：调用方按 id 寻址，不用另记
+ * `id` 与 `contextId` 都是 WhereverCode 任务 id：调用方按 id 寻址，不用另记
  * context。`artifacts` 是交付证据拼成的文本行（branch / commit /
  * pr，没有证据时为空）。`history` 只在调用方主动要时才带
  * （`tasks/get` 的 `historyLength`）。
@@ -38,7 +38,7 @@ data class A2aTask(
 )
 
 object A2aTaskParser {
-    /** V5 队列状态 → A2A 状态（与服务端 `_A2A_STATE_MAP` 同一张表）。 */
+    /** WhereverCode 队列状态 → A2A 状态（与服务端 `_A2A_STATE_MAP` 同一张表）。 */
     fun stateOf(serverState: String): A2aTaskState = when (serverState) {
         "submitted" -> A2aTaskState.SUBMITTED
         "working" -> A2aTaskState.WORKING

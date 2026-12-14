@@ -201,7 +201,7 @@ class TestF3IdempotencyRace(Base):
         self.store.create_task("proj-x", "goal A", self.dev_id, "dev",
                                created_by=self.owner_id,
                                idempotency_key="reuse-key")
-        with self.assertRaises(platform.V5Error):
+        with self.assertRaises(platform.PlatformError):
             self.store.create_task("proj-x", "goal B", self.dev_id, "dev",
                                    created_by=self.owner_id,
                                    idempotency_key="reuse-key")

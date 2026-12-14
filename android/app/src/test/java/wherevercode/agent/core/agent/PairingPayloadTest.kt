@@ -13,26 +13,26 @@ class PairingPayloadTest {
     @Test
     fun `parses wherevercode pair link`() {
         val parsed = PairingPayload.parse(
-            "wherevercode://pair?u=${b64url("v5.example.com")}&c=v5pair_abc123",
+            "wherevercode://pair?u=${b64url("platform.example.com")}&c=pair_abc123",
         )
-        assertEquals("https://v5.example.com", parsed?.baseUrl)
-        assertEquals("v5pair_abc123", parsed?.code)
-        assertEquals("v5.example.com", parsed?.host)
+        assertEquals("https://platform.example.com", parsed?.baseUrl)
+        assertEquals("pair_abc123", parsed?.code)
+        assertEquals("platform.example.com", parsed?.host)
     }
 
     @Test
     fun `parses json payload`() {
         val parsed = PairingPayload.parse(
-            """{"base_url":"https://v5.example.com","code":"v5pair_xyz"}""",
+            """{"base_url":"https://platform.example.com","code":"pair_xyz"}""",
         )
-        assertEquals("https://v5.example.com", parsed?.baseUrl)
-        assertEquals("v5pair_xyz", parsed?.code)
+        assertEquals("https://platform.example.com", parsed?.baseUrl)
+        assertEquals("pair_xyz", parsed?.code)
     }
 
     @Test
     fun `lan address in payload uses http`() {
         val parsed = PairingPayload.parse(
-            """{"base_url":"192.168.1.7:18744","code":"v5pair_lan"}""",
+            """{"base_url":"192.168.1.7:18744","code":"pair_lan"}""",
         )
         assertEquals("http://192.168.1.7:18744", parsed?.baseUrl)
         assertEquals("192.168.1.7:18744", parsed?.host)
@@ -40,18 +40,18 @@ class PairingPayloadTest {
 
     @Test
     fun `rejects code without v5pair prefix`() {
-        assertNull(PairingPayload.parse("""{"base_url":"v5.example.com","code":"other_abc"}"""))
+        assertNull(PairingPayload.parse("""{"base_url":"platform.example.com","code":"other_abc"}"""))
         assertNull(
-            PairingPayload.parse("wherevercode://pair?u=${b64url("v5.example.com")}&c=abc"),
+            PairingPayload.parse("wherevercode://pair?u=${b64url("platform.example.com")}&c=abc"),
         )
     }
 
     @Test
     fun `rejects invalid host via hostFromAddress`() {
         // 公网 http 被 hostFromAddress 拒绝；带路径/凭证的地址同样拒绝。
-        assertNull(PairingPayload.parse("""{"base_url":"http://v5.example.com","code":"v5pair_a"}"""))
-        assertNull(PairingPayload.parse("""{"base_url":"https://v5.example.com/path","code":"v5pair_a"}"""))
-        assertNull(PairingPayload.parse("""{"base_url":"","code":"v5pair_a"}"""))
+        assertNull(PairingPayload.parse("""{"base_url":"http://platform.example.com","code":"pair_a"}"""))
+        assertNull(PairingPayload.parse("""{"base_url":"https://platform.example.com/path","code":"pair_a"}"""))
+        assertNull(PairingPayload.parse("""{"base_url":"","code":"pair_a"}"""))
     }
 
     @Test
@@ -59,15 +59,15 @@ class PairingPayloadTest {
         assertNull(PairingPayload.parse(""))
         assertNull(PairingPayload.parse("not a pairing link"))
         assertNull(PairingPayload.parse("wherevercode://pair"))
-        assertNull(PairingPayload.parse("wherevercode://pair?u=!!!&c=v5pair_a"))
+        assertNull(PairingPayload.parse("wherevercode://pair?u=!!!&c=pair_a"))
         assertNull(PairingPayload.parse("{not json"))
     }
 
     @Test
     fun `redeem url follows lan and public scheme rules`() {
         assertEquals(
-            "https://v5.example.com/api/open/v1/pairing/redeem",
-            PairingRedeemClient.redeemUrl("https://v5.example.com"),
+            "https://platform.example.com/api/open/v1/pairing/redeem",
+            PairingRedeemClient.redeemUrl("https://platform.example.com"),
         )
         assertEquals(
             "http://192.168.1.7:18744/api/open/v1/pairing/redeem",

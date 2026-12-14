@@ -11,7 +11,7 @@ import wherevercode.agent.core.agent.ChannelParticipant
  * P3 团队频道（2026-11-11）：只读扇出 + 有界团队聊天的规则与模型。
  *
  * 依据：多 Agent 调研 P3 节（`research_notes/multi-agent-team-execution-20261111-1039`）
- * 与老项目对照 P3 节（`v5-old-project-results/DELIVERY.md`）。
+ * 与老项目对照 P3 节（`wherevercode-old-project-results/DELIVERY.md`）。
  * 收敛结论是“一个总调度 + 一次性隔离子 Agent、建议-only”，老项目
  * 群聊后端真跑过，但缺两样东西，本文件补的就是这两样：
  * ① 扇出的结构化形态（只读分支 + 摘要回执，不并行写）；

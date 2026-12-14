@@ -39,7 +39,7 @@ class InMemoryLocalChannelPersistence : LocalChannelPersistence {
  * 频道语义搬进 App 本机——频道/成员/角色/消息/已读标记/反应/置顶/
  * 撤回/Webhook 记录全在本机库里，零配置、零网络可用。
  *
- * 语义与平台服务端（v5_platform.py）逐项对齐，包括：发帖自动入群
+ * 语义与平台服务端（wherevercode_server.py）逐项对齐，包括：发帖自动入群
  * （不刷新 joined_at）、读消息的成员门禁（非成员 403 同文案）、私聊
  * 禁自行加入、历史不可见按 joined_at 截断、@所有人 仅特权角色生效、
  * effect_key 幂等、角色设置的 owner 专属与最后一个 owner 保护。
@@ -1496,7 +1496,7 @@ class LocalChannelService(
         }
     }
 
-    // ---- 本地模式监督快照与席位卡片（与 server/v5 同结构同口径） ------------
+    // ---- 本地模式监督快照与席位卡片（与 server/wherevercode 同结构同口径） ------------
 
     /**
      * 只读席位监督卡（与平台 `supervision_card` 同结构）：

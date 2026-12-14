@@ -19,7 +19,7 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 /**
- * 阶段 B（V5 紧急开发）：DirectTransport——App 直连远程 Hand 的传输。
+ * 阶段 B（WhereverCode 紧急开发）：DirectTransport——App 直连远程 Hand 的传输。
  *
  * 红测试：DirectTransport / RemoteHello / parseHello 尚不存在。
  * 全部用本机回环 ServerSocket 做真 TCP，不触网、不冒充 VPS：
@@ -164,7 +164,7 @@ class DirectTransportTest {
 
     @Test
     fun `hello with client_status PENDING parses to pending`() = runBlocking {
-        // V5 修复（2026-11-11，hello 通、run 就 reset）：hello 回包
+        // WhereverCode 修复（2026-11-11，hello 通、run 就 reset）：hello 回包
         // 带本机的配对状态；PENDING 必须原样读出来，探测才能报
         // “待批准”，而不是只看 hello 通就标“远端可用”。
         val obj = JSONObject(helloJson())
@@ -350,7 +350,7 @@ class DirectTransportTest {
 
     @Test
     fun `call sends hello first then sealed, skips hello reply`() = runBlocking {
-        // V5 修复（2026-11-11，Grok/CodeBuddy 对话“空响应”）：调用连接
+        // WhereverCode 修复（2026-11-11，Grok/CodeBuddy 对话“空响应”）：调用连接
         // 必须先发 hello 帧再发密封信封；服务端先回 hello 回包（明文），
         // 再回密封帧；客户端跳过 hello 回包，只把密封帧交给上层。
         val serverPubKey = ByteArray(32) { 7 }
@@ -458,7 +458,7 @@ class DirectTransportTest {
 
     @Test
     fun `call falls back to fallback host when preferred host is unreachable`() = runBlocking {
-        // V5 公网直连（2026-11-11）：首选地址（公网）连不上时自动
+        // WhereverCode 公网直连（2026-11-11）：首选地址（公网）连不上时自动
         // 回落备用地址（内网），本次调用继续走通，不用用户手动切换。
         // Only the fallback address has a listener on this port.
         // Keep both addresses on loopback to avoid dependence on host routing.
@@ -587,7 +587,7 @@ class DirectTransportTest {
 
     @Test
     fun `call connection survives a slow first frame beyond the hello timeout`() = runBlocking {
-        // V5 修复（2026-11-11，CodeBuddy“在吗”两次“传输中断：
+        // WhereverCode 修复（2026-11-11，CodeBuddy“在吗”两次“传输中断：
         // Read timed out”）：服务端只在 CLI 出 stdout 行时才发进度帧，
         // CodeBuddy 冷启动约 43 秒无任何输出；调用连接的读超时若还是
         // hello 的 30 秒，首帧到达前就断了。这里服务端 40 秒后才回

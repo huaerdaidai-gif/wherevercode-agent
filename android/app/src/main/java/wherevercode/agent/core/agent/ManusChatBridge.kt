@@ -82,7 +82,7 @@ interface ManusChatPort {
 }
 
 /**
- * 阶段 C（V5 紧急开发）：Manus 聊天桥接——聊天消息 → Manus 任务。
+ * 阶段 C（WhereverCode 紧急开发）：Manus 聊天桥接——聊天消息 → Manus 任务。
  *
  * 流程（官方 v2 文档，2026-11-10 直读 live 文档复核）：
  * - 首条消息：POST /v2/task.create，立即持久化 task_id；

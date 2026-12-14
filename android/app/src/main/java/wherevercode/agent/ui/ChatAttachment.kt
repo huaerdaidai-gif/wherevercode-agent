@@ -11,7 +11,7 @@ import java.io.FileOutputStream
 import java.util.UUID
 
 /**
- * “+”菜单附件：相机拍照 / 相册选图 / 选文件（V5 按主流改，maintainer 2026-11-11）。
+ * “+”菜单附件：相机拍照 / 相册选图 / 选文件（WhereverCode 按主流改，maintainer 2026-11-11）。
  *
  * 主流做法对照（ChatGPT / Claude 的 composer 附件）：
  * - 图片进对话后 inline 显示缩略图，大脑能看懂内容（走大脑的多模态能力）；

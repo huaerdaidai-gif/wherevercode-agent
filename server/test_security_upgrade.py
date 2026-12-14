@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from platform import MCPService, Store, V5Error  # noqa: E402
+from platform import MCPService, Store, PlatformError  # noqa: E402
 
 
 class SecurityUpgradeTests(unittest.TestCase):
@@ -26,7 +26,7 @@ class SecurityUpgradeTests(unittest.TestCase):
             self.token, device_fingerprint="fp-a")
         self.assertGreater(agent["token_expires_at"], time.time())
         self.assertFalse(agent["token_rotation_due"])
-        with self.assertRaises(V5Error) as ctx:
+        with self.assertRaises(PlatformError) as ctx:
             self.store.authenticate(self.token, device_fingerprint="fp-b")
         self.assertEqual(ctx.exception.code, "token_device_mismatch")
         self.store.authenticate(self.token, device_fingerprint="fp-a")
@@ -35,14 +35,14 @@ class SecurityUpgradeTests(unittest.TestCase):
         agent = self.store.authenticate(self.token)
         rotated = self.store.rotate_my_token("seat1", agent["token_id"])
         self.assertGreater(rotated["expires_at"], time.time())
-        with self.assertRaises(V5Error):
+        with self.assertRaises(PlatformError):
             self.store.authenticate(self.token)
         self.store.authenticate(rotated["token"])
         self.store._conn.execute(
             "UPDATE agent_tokens SET expires_at=? WHERE token_id=?",
             (time.time() - 1, rotated["token_id"]))
         self.store._conn.commit()
-        with self.assertRaises(V5Error) as ctx:
+        with self.assertRaises(PlatformError) as ctx:
             self.store.authenticate(rotated["token"])
         self.assertEqual(ctx.exception.code, "token_expired")
 
@@ -52,11 +52,11 @@ class SecurityUpgradeTests(unittest.TestCase):
         created = svc._dispatch(agent, "agent_channel_create",
                                 {"name": "待删频道"})
         channel_id = created["id"]
-        with self.assertRaises(V5Error) as ctx:
+        with self.assertRaises(PlatformError) as ctx:
             svc._dispatch(agent, "agent_channel_delete",
                           {"channel_id": channel_id})
         self.assertEqual(ctx.exception.code, "confirmation_required")
-        with self.assertRaises(V5Error):
+        with self.assertRaises(PlatformError):
             svc._dispatch(agent, "agent_channel_delete",
                           {"channel_id": channel_id,
                            "confirm_channel_id": "other"})

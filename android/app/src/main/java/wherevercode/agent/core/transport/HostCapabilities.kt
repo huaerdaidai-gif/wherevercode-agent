@@ -11,10 +11,10 @@ import org.json.JSONObject
  * - execution_host：能执行 Agent；
  * - workspace_read / workspace_write：能读 / 能写工作区；
  * - task_execution：能接任务执行；
- * - control_plane：控制面（V5 的 Hand 设备永远不是控制面）。
+ * - control_plane：控制面（WhereverCode 的 Hand 设备永远不是控制面）。
  * 老项目规矩：注册本身不产生任何位置；新 Host 须由主人明确绑定到
  * 项目后，心跳才能发布该项目的仓库目录（`project_binding_required`）。
- * V5 里“绑定”就是用户在加设备后明确点的“添加项目”。
+ * WhereverCode 里“绑定”就是用户在加设备后明确点的“添加项目”。
  *
  * 能力缺省全关（fail closed）：没有能力记录的旧设备一律当作不能
  * 托管项目，加项目流程不会向它提供入口。
@@ -101,7 +101,7 @@ object HostProtocolCapabilities {
 }
 
 /**
- * V5 Hand 服务端的能力：它提供 list/read/write/run + 控制
+ * WhereverCode Hand 服务端的能力：它提供 list/read/write/run + 控制
  * （暂停/继续/停止/改目标）+ 流式进度回包。不是控制面，不建项目，
  * 不发 collab、不拉取 git 基线——这些一律关着，不冒充。
  */
@@ -113,7 +113,7 @@ fun handServerCapabilities(): HostCapabilities = HostCapabilities(
     taskExecution = true,
 )
 
-/** V5 Hand 协议实际做到的协议能力（以服务端代码为准，不冒充没有的）。 */
+/** WhereverCode Hand 协议实际做到的协议能力（以服务端代码为准，不冒充没有的）。 */
 fun handServerProtocolCapabilities(): Set<String> = setOf(
     "open_project_root",
     "task_pause_resume",

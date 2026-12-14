@@ -132,6 +132,6 @@ class McpTokenProtectionTest {
         assertFalse(redacted.contains("ghp_aaaa"))
         assertFalse(redacted.contains("github_pat_bbbb"))
         assertTrue(SecretRedactor.containsSecret("wco_${"z".repeat(20)}"))
-        assertEquals("v5 channel ok", SecretRedactor.redact("v5 channel ok"))
+        assertEquals("wherevercode channel ok", SecretRedactor.redact("wherevercode channel ok"))
     }
 }

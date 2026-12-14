@@ -4,7 +4,7 @@ import wherevercode.agent.brain.ToolDef
 import wherevercode.agent.brain.ToolOutcome
 
 /**
- * App 内插件（V5 MCP + 插件，第一版，2026-11-11）。
+ * App 内插件（WhereverCode MCP + 插件，第一版，2026-11-11）。
  *
  * 插件 = 一段 App 内代码 + 它提供的工具清单（manifest 在代码里，
  * 不是外来文件——本版不加载外部插件代码，只注册随 App 一起编译

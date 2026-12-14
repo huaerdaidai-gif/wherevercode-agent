@@ -1,10 +1,10 @@
 #!/bin/sh
 set -eu
 
-DATA_DIR=${V5_DATA_DIR:-/var/lib/wherevercode-v5}
-INSTALL_DIR=${V5_INSTALL_DIR:-/opt/wherevercode-v5/server/v5}
+DATA_DIR=${V5_DATA_DIR:-/var/lib/wherevercode-wherevercode}
+INSTALL_DIR=${V5_INSTALL_DIR:-/opt/wherevercode-wherevercode/server/wherevercode}
 CONFIG_FILE=${V5_CONFIG_FILE:-$INSTALL_DIR/config/env}
-DEST=${1:-./wherevercode-v5-backup}
+DEST=${1:-./wherevercode-wherevercode-backup}
 
 if [ -e "$DEST" ]; then
     echo "backup: destination already exists: $DEST" >&2

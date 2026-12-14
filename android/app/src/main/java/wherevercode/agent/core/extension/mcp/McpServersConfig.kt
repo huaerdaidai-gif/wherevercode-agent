@@ -87,7 +87,7 @@ object McpServersConfig {
         if (!root.has(ROOT_KEY)) {
             if (root.has("servers")) {
                 throw McpConfigException(
-                    "配置用的是 VS Code 的 servers 键，V5 只认主流的 mcpServers 键——请把根键改成 mcpServers",
+                    "配置用的是 VS Code 的 servers 键，WhereverCode 只认主流的 mcpServers 键——请把根键改成 mcpServers",
                 )
             }
             throw McpConfigException("配置里没有 mcpServers（根键应为 mcpServers）")

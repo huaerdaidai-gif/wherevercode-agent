@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Clean-room install/backup/restore drill for the V5 self-host package.
+"""Clean-room install/backup/restore drill for the WhereverCode self-host package.
 
 The drill stays on localhost and uses only temporary directories. It runs
 two closed loops: install -> smoke -> backup -> clear -> restore -> smoke,
@@ -7,7 +7,7 @@ plus an upgrade-script check between loops. Generated local agent tokens are
 recorded only as SHA-256 fingerprints; plaintext tokens are never logged.
 
 Usage:
-    python3 server/v5/scripts/cleanroom_drill.py [--output LOG.md]
+    python3 server/wherevercode/scripts/cleanroom_drill.py [--output LOG.md]
 """
 import argparse
 import hashlib
@@ -357,7 +357,7 @@ def main():
     parser.add_argument("--output", default=os.fspath(PACKAGE_DIR / "docs" / "deploy-cleanroom-drill-20261203.md"))
     args = parser.parse_args()
 
-    root = Path(tempfile.mkdtemp(prefix="v5-cleanroom-"))
+    root = Path(tempfile.mkdtemp(prefix="cleanroom-"))
     records = []
     results = []
     try:
@@ -380,7 +380,7 @@ def main():
 
 def write_report(output: str, root: Path, records: list, results: list, failed: bool):
     lines = [
-        "# V5 self-host clean-room drill report",
+        "# WhereverCode self-host clean-room drill report",
         "",
         f"- Temporary root: `{root}`",
         f"- Result: {'FAILED' if failed else 'PASSED'}",

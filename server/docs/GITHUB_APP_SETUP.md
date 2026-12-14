@@ -8,7 +8,7 @@
 
 1. GitHub 网页 → 头像 → Settings → Developer settings → GitHub Apps
    → New GitHub App。
-2. 名称随便（如 `wherevercode-v5`），Homepage URL 填仓库地址；
+2. 名称随便（如 `wherevercode-wherevercode`），Homepage URL 填仓库地址；
    Webhook 取消勾选 Active（不用）。
 3. Repository permissions 只开这些，其余 No access：
    Contents / Pull requests / Issues / Actions = Read and write；
@@ -24,14 +24,14 @@
 
 ## 服务端配置（小米 12）
 
-1. 把 `.pem` 放到 `~/v5-platform/config/github-app.pem`，`chmod 600`。
+1. 把 `.pem` 放到 `~/wherevercode-platform/config/github-app.pem`，`chmod 600`。
    私钥只放服务端，不进仓库、不进聊天。
-2. `~/v5-platform/config/env` 加三行（值换成自己的）：
+2. `~/wherevercode-platform/config/env` 加三行（值换成自己的）：
 
    ```
    V5_GITHUB_APP_ID=<App ID>
    V5_GITHUB_APP_INSTALLATION_ID=<Installation ID>
-   V5_GITHUB_APP_PRIVATE_KEY_PATH=/data/data/com.termux/files/home/v5-platform/config/github-app.pem
+   V5_GITHUB_APP_PRIVATE_KEY_PATH=/data/data/com.termux/files/home/wherevercode-platform/config/github-app.pem
    ```
 
 3. 重启平台，任一席位调一次 `github_branch_head` 验证能读。

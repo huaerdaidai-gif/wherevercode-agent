@@ -16,12 +16,12 @@ import wherevercode.agent.core.team.resolveRemoteTargetFromRecords
 import wherevercode.agent.core.transport.RemoteDevice
 
 /**
- * V5 跨设备开发（2026-11-12）：任务/项目文件夹解析单测。
+ * WhereverCode 跨设备开发（2026-11-12）：任务/项目文件夹解析单测。
  *
  * 真机用例（MAP §2.3）：项目 wherevercode-agent 在 Mac
  * （deviceId "mac"）上有 DEVICE 家检出
  * `/Users/example-user/Projects/wherevercode-agent`，而 Mac 上 Codex
- * Agent 自己的文件夹是 `/Users/example-user/v5-codex-work`——派活的
+ * Agent 自己的文件夹是 `/Users/example-user/codex-work`——派活的
  * cwd 必须是前者，不再是后者。
  *
  * 新口径（2026-11-12，D7）：项目家是 git 家且目标设备上无 DEVICE
@@ -42,7 +42,7 @@ class ProjectDispatchFolderTest {
         return store
     }
 
-    private fun codexMac(folder: String? = "/Users/example-user/v5-codex-work") =
+    private fun codexMac(folder: String? = "/Users/example-user/codex-work") =
         AgentRecord(
             agentId = "codex-mac",
             displayName = "Codex Mac",
@@ -145,7 +145,7 @@ class ProjectDispatchFolderTest {
         val store = storeWith("wherevercode-agent", "WhereverCode Agent")
         assertResolved(
             resolveDispatchFolder(store, task(null), codexMac()),
-            "/Users/example-user/v5-codex-work",
+            "/Users/example-user/codex-work",
             DispatchFolderSource.AGENT_FALLBACK,
         )
         assertNull(dispatchBlockedReason(store, task(null), codexMac()))
@@ -165,7 +165,7 @@ class ProjectDispatchFolderTest {
         val agentOnVps = codexMac().copy(deviceId = "remote-device")
         assertResolved(
             resolveDispatchFolder(store, task("wherevercode-agent"), agentOnVps),
-            "/Users/example-user/v5-codex-work",
+            "/Users/example-user/codex-work",
             DispatchFolderSource.AGENT_FALLBACK,
         )
     }
@@ -204,7 +204,7 @@ class ProjectDispatchFolderTest {
         )
         assertResolved(
             resolveDispatchFolder(store, task("wherevercode-agent"), codexMac()),
-            "/Users/example-user/v5-codex-work",
+            "/Users/example-user/codex-work",
             DispatchFolderSource.AGENT_FALLBACK,
         )
     }
@@ -242,7 +242,7 @@ class ProjectDispatchFolderTest {
         assertEquals(DispatchFolderSource.PROJECT, target?.folderSource)
 
         val fallback = resolveRemoteTargetFromRecords(codexMac(), device, pairing)
-        assertEquals("/Users/example-user/v5-codex-work", fallback?.folder)
+        assertEquals("/Users/example-user/codex-work", fallback?.folder)
         assertEquals(DispatchFolderSource.AGENT_FALLBACK, fallback?.folderSource)
     }
 
@@ -251,19 +251,19 @@ class ProjectDispatchFolderTest {
         val reason = folderFallbackReason(
             "WhereverCode Agent",
             "mac",
-            "/Users/example-user/v5-codex-work",
+            "/Users/example-user/codex-work",
         )
         assertTrue(reason.contains("WhereverCode Agent"))
         assertTrue(reason.contains("mac"))
-        assertTrue(reason.contains("/Users/example-user/v5-codex-work"))
+        assertTrue(reason.contains("/Users/example-user/codex-work"))
     }
 
     @Test
     fun `fallback reason for an unbound task says so instead of inventing a project`() {
-        val reason = folderFallbackReason(null, "mac", "/Users/example-user/v5-codex-work")
+        val reason = folderFallbackReason(null, "mac", "/Users/example-user/codex-work")
         assertTrue(reason.contains("未绑定项目"))
         assertTrue(reason.contains("mac"))
-        assertTrue(reason.contains("/Users/example-user/v5-codex-work"))
+        assertTrue(reason.contains("/Users/example-user/codex-work"))
     }
 
     @Test

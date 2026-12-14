@@ -8,7 +8,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Manus 云端任务型适配器（V5 Phase B C3，Manus 404 修复，GPT 8d8ed67e）。
+ * Manus 云端任务型适配器（WhereverCode Phase B C3，Manus 404 修复，GPT 8d8ed67e）。
  *
  * 根因（2026-11-10 直读官方文档复核，https://open.manus.ai/docs）：
  * - Manus API 是任务型 API，不是聊天补全 API：Base URL

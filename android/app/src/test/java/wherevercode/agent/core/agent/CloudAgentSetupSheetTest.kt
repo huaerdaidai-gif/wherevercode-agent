@@ -6,7 +6,7 @@ import org.junit.Test
 import wherevercode.agent.brain.BrainKind
 
 /**
- * 云端 Agent 设置说明（V5，2026-11-11）：老项目各 App 设置说明
+ * 云端 Agent 设置说明（WhereverCode，2026-11-11）：老项目各 App 设置说明
  * （身份验证一律选“无”；连接地址填进对方 App 的自定义连接器，
  * 钥匙放进 Authorization: Bearer 请求头）。纯函数，不读存储。
  */

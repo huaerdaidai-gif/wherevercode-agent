@@ -413,7 +413,7 @@ class TestStateTransitions(ServerMixin, unittest.TestCase):
 
     def test_start_rework_concurrent_attempts_open_one_round(self):
         import threading
-        from platform import V5Error
+        from platform import PlatformError
         task_id = self.submitted_task()
         version = self.flag(task_id, "needs_decision")
         results = {}
@@ -423,7 +423,7 @@ class TestStateTransitions(ServerMixin, unittest.TestCase):
                 results[key] = self.store.start_rework(
                     task_id, self.dev_id, "dev",
                     expected_version=version, attempt_id=attempt)
-            except V5Error as exc:
+            except PlatformError as exc:
                 results[key] = exc
 
         threads = [threading.Thread(target=run, args=("a", "att-cc-a")),

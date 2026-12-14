@@ -11,7 +11,7 @@ import wherevercode.agent.core.session.SessionRecord
  * - 其余具名会话按 kind 分：PRIVATE 私聊 / GROUP 团队 / TASK 任务。
  * 顺序沿用 listSessions 的结果（创建时间倒序），此处不重排。
  *
- * V5 C3 chat-bugfix：`chat:` 前缀在会话 NAME 上，不在 sessionId 上
+ * WhereverCode C3 chat-bugfix：`chat:` 前缀在会话 NAME 上，不在 sessionId 上
  * （sessionId 是随机 UUID）——旧代码按 sessionId 判断，恒为 false。
  * [titleOverrides] 是调用方给的显示名（例如碎片行的首条用户消息），
  * 只换显示名，不改分组。

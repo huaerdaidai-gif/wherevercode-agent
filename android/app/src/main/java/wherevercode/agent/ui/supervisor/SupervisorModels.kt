@@ -338,7 +338,7 @@ data class SupervisorDeviceAgent(
     }
 }
 
-/** V5 与本地 TaskStates 到监督轮次的只读展示映射。 */
+/** WhereverCode 与本地 TaskStates 到监督轮次的只读展示映射。 */
 private fun mapTaskStatusToTurnState(task: SupervisorCurrentTask, stepsDone: Int?, currentStep: String?): String? = when (task.status.lowercase()) {
     // A queued task is not known to be dispatched to this seat. Reserve
     // "dispatched" for explicit assignment/requeue evidence.
@@ -783,7 +783,7 @@ data class SupervisorTaskActionResult(
 )
 
 /**
- * 动作可用性矩阵（按任务状态与租约/裁定原因显隐，与 server/v5 coordinator_* 规则同口径）。
+ * 动作可用性矩阵（按任务状态与租约/裁定原因显隐，与 server/wherevercode coordinator_* 规则同口径）。
  * 1) requeue_task：claimed 且租约已过期；或 dispatched 满 1 小时；或 needs_decision 且 decision_reason=released（须有 version）。
  * 2) reassign_task：queued / dispatched / needs_decision。
  * 3) cancel_task：queued / dispatched / claimed / needs_decision（危险动作，须二次确认）。

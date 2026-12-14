@@ -13,7 +13,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * 阶段 B（V5 紧急开发）：直连远程 Hand 的传输。
+ * 阶段 B（WhereverCode 紧急开发）：直连远程 Hand 的传输。
  *
  * 事实：K70 与远程设备 在同一 Tailnet 上，App 可直接向 VPS 的
  * Tailscale IP 发起 TCP 连接（Android 侧不需要 Tailscale SDK）。
@@ -40,7 +40,7 @@ import org.json.JSONObject
  * Hello 只用于“列出 VPS 上真实存在的 Agent”与配对时的指纹核对，
  * 绝不执行任何命令；执行一律走密封的 Hand 信封。
  *
- * V5 修复（2026-11-11，Grok/CodeBuddy 对话“空响应”）：hello 不只在
+ * WhereverCode 修复（2026-11-11，Grok/CodeBuddy 对话“空响应”）：hello 不只在
  * [fetchHello] 探测时发——服务端（server/hand_server.py）每条连接
  * 都先读 hello 帧再读密封信封，所以每次调用（[TransportConnection.send]）
  * 之前都必须先发 hello（[TransportConnection.sendHello]），否则服务端
@@ -48,7 +48,7 @@ import org.json.JSONObject
  * 调用连接上的 hello 回包由 [DirectTransportConnection] 跳过并核对
  * （设备 id 与公钥指纹须与配对记录一致），只把密封帧交给上层。
  *
- * V5 公网直连（2026-11-11，maintainer 点名通信走美国公网 IP）：
+ * WhereverCode 公网直连（2026-11-11，maintainer 点名通信走美国公网 IP）：
  * [DiscoveredPeer.host] 是首选地址（填了公网直连地址的设备，
  * host 就是公网地址），[DiscoveredPeer.fallbackHost] 是回落地址
  * （原内网/Tailnet 地址）。建连只在 TCP 连接阶段回落：首选超时/
@@ -90,7 +90,7 @@ data class RemoteHello(
     /**
      * 本机在远端 Hand 上的配对状态（服务端 hello 回包的 client_status）。
      * "APPROVED" = 已批准；"PENDING" = 远端尚未批准此手机（hello 通、
-     * 但 run 调用会被拒）；"" = 旧版服务端没给，不知道。V5 修复
+     * 但 run 调用会被拒）；"" = 旧版服务端没给，不知道。WhereverCode 修复
      * （2026-11-11，hello 通、run 就 reset）：探测不能只看 hello
      * 通不通，必须看这个状态，否则 PENDING 也会被标“远端可用”。
      */
@@ -107,7 +107,7 @@ data class RemoteHello(
 
 class DirectTransport(
     /**
-     * 回落发生时的通知（V5 公网直连，2026-11-11）：默认记 Log.w。
+     * 回落发生时的通知（WhereverCode 公网直连，2026-11-11）：默认记 Log.w。
      * 单测可注入记录器断言回落被如实记录——plain JVM 单测上
      * android.util.Log 是 stub，直接调会抛 RuntimeException，
      * 所以默认实现也包一层 try/catch：回落本身已成功，不因日志
@@ -127,7 +127,7 @@ class DirectTransport(
         const val READ_TIMEOUT_MS = 30_000
 
         /**
-         * V5 修复（2026-11-11，CodeBuddy“在吗”两次“传输中断：
+         * WhereverCode 修复（2026-11-11，CodeBuddy“在吗”两次“传输中断：
          * Read timed out”）：远端 Agent 调用连接的读超时（3 分钟）。
          * 服务端只在 CLI 出 stdout 行时才发进度帧，CodeBuddy 冷启动
          * 约 43 秒无任何输出——30 秒读超时在首帧到达前就断了连接，
@@ -223,7 +223,7 @@ class DirectTransport(
                 displayName = obj.optString("display_name", deviceId).trim().ifBlank { deviceId },
                 publicKey = publicKey,
                 agents = agents,
-                // V5 修复（2026-11-11，hello 通、run 就 reset）：服务端
+                // WhereverCode 修复（2026-11-11，hello 通、run 就 reset）：服务端
                 // 在 hello 回包里给本机的配对状态；旧版服务端没这字段
                 // 时 optString 给 ""（不知道），调用方不得把“不知道”
                 // 当成已批准、也不得当成未批准。
@@ -403,7 +403,7 @@ class DirectTransport(
         private var started = false
 
         /**
-         * V5 修复（2026-11-11，Grok/CodeBuddy 对话“空响应”）：
+         * WhereverCode 修复（2026-11-11，Grok/CodeBuddy 对话“空响应”）：
          * Hand 服务端每连接先读 hello 帧（拿客户端设备 id 与公钥、
          * 派生会话密钥并核对配对），再读密封信封。旧代码只发密封
          * 信封，服务端解析失败静默关闭、零帧回包。hello 帧与

@@ -322,7 +322,7 @@ class GenericOpenAiApiClient(
                 "system", "user" -> {
                     val obj = JSONObject().put("role", message.role)
                     if (message.images.isNotEmpty()) {
-                        // V5 按主流改（maintainer 2026-11-11）：带图片的消息在 wire
+                        // WhereverCode 按主流改（maintainer 2026-11-11）：带图片的消息在 wire
                         // 上是 content parts 数组（OpenAI / xAI 同款格式）：
                         // [{type:text,…},{type:image_url,…}]。引擎只在适配器
                         // 报告 vision=true 时才让图片走到这里，见 BrainEngine。

@@ -34,22 +34,22 @@ class InstallGuideTest {
     fun `unix and windows commands reuse existing local commands`() {
         assertTrue(
             InstallGuide.installCommandFor(DeviceOs.MAC, bundle())
-                .contains("sh v5-install-hand.sh --version 'abc123'"),
+                .contains("sh install-hand.sh --version 'abc123'"),
         )
         assertTrue(
             InstallGuide.installCommandFor(DeviceOs.VPS, bundle())
-                .contains("~/wherevercode-v5-hand-install"),
+                .contains("~/wherevercode-hand-install"),
         )
         assertTrue(
             InstallGuide.installCommandFor(DeviceOs.WINDOWS, bundle())
-                .contains("v5-install-hand.ps1"),
+                .contains("install-hand.ps1"),
         )
     }
 
     @Test
     fun `uninstall only for mac linux vps like ios sheet`() {
         for (os in listOf(DeviceOs.MAC, DeviceOs.LINUX, DeviceOs.VPS)) {
-            assertTrue(InstallGuide.uninstallCommandFor(os)!!.contains("v5-uninstall-hand.sh"))
+            assertTrue(InstallGuide.uninstallCommandFor(os)!!.contains("uninstall-hand.sh"))
         }
         for (os in listOf(DeviceOs.WINDOWS, DeviceOs.ANDROID, DeviceOs.IOS, DeviceOs.CLOUD)) {
             assertNull(InstallGuide.uninstallCommandFor(os))

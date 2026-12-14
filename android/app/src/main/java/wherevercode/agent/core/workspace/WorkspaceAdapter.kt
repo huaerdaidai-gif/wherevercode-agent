@@ -630,7 +630,7 @@ class FileWorkspaceAdapter(
         if (wherevercode.agent.core.security.SafePaths.resolveInside(workspaceRoot, target) == null) {
             throw WorkspaceException("workspace_outside_workspace", "路径超出工作区：$rawPath")
         }
-        // 2026-11-09 V5 C1 W1 guardWrite 根因修复：rel 必须按目标文件相对
+        // 2026-11-09 WhereverCode C1 W1 guardWrite 根因修复：rel 必须按目标文件相对
         // 工作区根目录算，不能按原始输入分段拼。绝对路径输入（如
         // /data/.../workspace/sub/a.txt）按输入分段拼会得到
         // "data/.../workspace/sub/a.txt"，备份落在

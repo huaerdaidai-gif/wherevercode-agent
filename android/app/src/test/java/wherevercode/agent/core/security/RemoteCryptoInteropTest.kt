@@ -8,7 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 阶段 B（V5 紧急开发）：远程通道加密互操作。
+ * 阶段 B（WhereverCode 紧急开发）：远程通道加密互操作。
  *
  * 红测试：DeviceIdentityStore / RemoteCredentialKeys 尚不存在；
  * [DeviceKeys.deriveSessionKey] 的 RFC 7748 向量断言是 Kotlin 与

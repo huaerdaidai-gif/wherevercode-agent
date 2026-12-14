@@ -32,7 +32,7 @@
     <color name="transparent">#00000000</color>
     <color name="white">#FFFFFF</color>
 
-    <!-- V5 首页配色 token（深色档 = V5 原型图深色霓虹；浅色档见 values/）。 -->
+    <!-- WhereverCode 首页配色 token（深色档 = WhereverCode 原型图深色霓虹；浅色档见 values/）。 -->
     <color name="home_bg">#0B0E1D</color>
     <color name="home_card">#171B31</color>
     <color name="home_card_border">#2E3560</color>

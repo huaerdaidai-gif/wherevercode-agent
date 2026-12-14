@@ -4,7 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * 工具中文动作标签测试（V5 C2-3-R1b：老项目 agent_runners.py:61）。
+ * 工具中文动作标签测试（WhereverCode C2-3-R1b：老项目 agent_runners.py:61）。
  *
  * 纯 JVM 测试：老映射六项 + 新注册表四项逐一断言；未列出的工具名
  * 回落为工具名本身，绝不编造。

@@ -65,7 +65,7 @@
 ## 四、本地与 CI 自动化门禁结果
 
 ### 1. 本地轻量化门禁验证
-- `scripts/verify_ios_v5_assembly.py`: **8/8 PASS** (70 路由完整，抽屉四主入口与 70 屏功能领域对齐，0 凭证泄漏)
+- `scripts/verify_ios_assembly.py`: **8/8 PASS** (70 路由完整，抽屉四主入口与 70 屏功能领域对齐，0 凭证泄漏)
 - `scripts/run_e2e_wiring_tests.py`: **9/9 PASS** (SQLite、Keychain、MCP、Channel、Task、Model、File、Hand、Device 迁移)
 - `scripts/test_device_management_regression.py`: **11/11 PASS**
 

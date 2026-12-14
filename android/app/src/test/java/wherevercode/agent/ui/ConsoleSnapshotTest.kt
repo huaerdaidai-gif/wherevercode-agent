@@ -19,7 +19,7 @@ import wherevercode.agent.ui.ConsoleSnapshot.ConsoleModule
 import wherevercode.agent.ui.ConsoleSnapshot.TaskExecutor
 
 /**
- * 控制台快照纯逻辑测试（V5 控制台，2026-11-11；纯 JVM JUnit 4，无 Robolectric）。
+ * 控制台快照纯逻辑测试（WhereverCode 控制台，2026-11-11；纯 JVM JUnit 4，无 Robolectric）。
  *
  * 依据：PROJECT.md §7 工作台（全局总览）/ §3.2 自由度 5 档；
  * maintainer 2026-11-11 04:56（App 自己也是一个 Agent）与 05:04

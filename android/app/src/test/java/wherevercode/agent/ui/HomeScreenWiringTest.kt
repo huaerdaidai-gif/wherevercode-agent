@@ -8,7 +8,7 @@ import wherevercode.agent.ui.HomeScreenController.PlusMenuAction
 import wherevercode.agent.ui.HomeScreenController.PlusMenuItem
 
 /**
- * Home wiring test (V5 Phase B C2, batch 2, T4).
+ * Home wiring test (WhereverCode Phase B C2, batch 2, T4).
  *
  * Pure JVM JUnit 4, no Robolectric: covers the exact call sequence
  * MainActivity performs when wiring the home screen (send gate ->
@@ -25,7 +25,7 @@ class HomeScreenWiringTest {
         assertEquals(PlusMenuAction.OPEN_TOOLS, HomeScreenController.actionFor(PlusMenuItem.TOOL))
         assertEquals(PlusMenuAction.SELECT_AGENT, HomeScreenController.actionFor(PlusMenuItem.SELECT_AGENT))
         assertEquals(PlusMenuAction.SELECT_DEVICE, HomeScreenController.actionFor(PlusMenuItem.SELECT_DEVICE))
-        // V5 按主流改（maintainer 2026-11-11）：加东西组——相机 / 照片 / 文件 / 网页搜索。
+        // WhereverCode 按主流改（maintainer 2026-11-11）：加东西组——相机 / 照片 / 文件 / 网页搜索。
         assertEquals(PlusMenuAction.TAKE_PHOTO, HomeScreenController.actionFor(PlusMenuItem.CAMERA))
         assertEquals(PlusMenuAction.PICK_IMAGE, HomeScreenController.actionFor(PlusMenuItem.PHOTO))
         assertEquals(PlusMenuAction.PICK_FILE, HomeScreenController.actionFor(PlusMenuItem.FILE))

@@ -116,7 +116,7 @@ data class TeamChannelSnapshot(
 )
 
 /**
- * V5 团队频道页（P3，2026-11-11）：有界团队聊天 + 只读扇出。
+ * WhereverCode 团队频道页（P3，2026-11-11）：有界团队聊天 + 只读扇出。
  *
  * 结构与 [ConsoleScreenController] 同款：控制器 + `root` + `render()`，
  * `MainActivity` 只保留路由与数据组装。固定头建一次；`render()` 只

@@ -1,9 +1,9 @@
 package wherevercode.agent.ui
 
 /**
- * V5 首页模型（Phase B C2，骨架）。
+ * WhereverCode 首页模型（Phase B C2，骨架）。
  *
- * 依据：V5-UI.md §二（默认聊天首页，严格）与 §七验收红线。
+ * 依据：UI.md §二（默认聊天首页，严格）与 §七验收红线。
  * - 顶部：汉堡 / 标题 / 新建（本模型不管 View，只管首页状态）；
  * - 中部：初次问候可关闭，开始聊天后转为消息流，去掉欢迎装饰；
  * - 底部：固定输入框，左侧 + 号，右侧发送 / 麦克风；无五栏底部导航；
@@ -19,14 +19,14 @@ package wherevercode.agent.ui
 class HomeScreenController {
 
     /**
-     * 输入框左侧 + 号打开的上下文操作（V5-UI.md §二）。
-     * 底部抽屉“添加到对话”分两组（V5 按主流改，maintainer 2026-11-11）：
+     * 输入框左侧 + 号打开的上下文操作（UI.md §二）。
+     * 底部抽屉“添加到对话”分两组（WhereverCode 按主流改，maintainer 2026-11-11）：
      * - 加东西（大格子：相机 / 照片 / 文件；行：网页搜索开关）——
      *   往对话里加内容，对照 ChatGPT 的菜单；
      * - 切换上下文（大格子：项目 / 选 Agent / 选设备；行：工具与连接）——
-     *   V5 独有的上下文切换，保留不动。
+     *   WhereverCode 独有的上下文切换，保留不动。
      * 附件、终端、参数与权限在本分支没有接线的不进菜单——不摆死选项
-     * （V5 输入框 + 菜单重做，Claude 参照，maintainer 2026-11-11）。
+     * （WhereverCode 输入框 + 菜单重做，Claude 参照，maintainer 2026-11-11）。
      * 网页搜索是真实能力（Bing 网页搜索，无 Key），不是死选项。
      */
     enum class PlusMenuItem(val isTile: Boolean) {
@@ -51,7 +51,7 @@ class HomeScreenController {
         val inputText: String = "",
         val isSending: Boolean = false,
         val plusMenuOpen: Boolean = false,
-        /** 对话内任务状态卡是否折叠；默认折叠（V5-UI.md §二）。 */
+        /** 对话内任务状态卡是否折叠；默认折叠（UI.md §二）。 */
         val taskCardCollapsed: Boolean = true,
         /**
          * 当前工作模式 id（见 [WorkMode]）。默认对话协作；后续批次的
@@ -100,7 +100,7 @@ class HomeScreenController {
             PlusMenuItem.WEB_SEARCH,
         )
 
-        /** “切换上下文”组（V5 独有，保留）：项目 / 选 Agent / 选设备 / 工具与连接。 */
+        /** “切换上下文”组（WhereverCode 独有，保留）：项目 / 选 Agent / 选设备 / 工具与连接。 */
         val PLUS_MENU_CONTEXT_ITEMS: List<PlusMenuItem> = listOf(
             PlusMenuItem.PROJECT,
             PlusMenuItem.SELECT_AGENT,
@@ -108,7 +108,7 @@ class HomeScreenController {
             PlusMenuItem.TOOL,
         )
 
-        /** + 号菜单项到接线动作的映射（V5 C2 批 2，接线层与单测共用）。 */
+        /** + 号菜单项到接线动作的映射（WhereverCode C2 批 2，接线层与单测共用）。 */
         fun actionFor(item: PlusMenuItem): PlusMenuAction = when (item) {
             PlusMenuItem.CAMERA -> PlusMenuAction.TAKE_PHOTO
             PlusMenuItem.PHOTO -> PlusMenuAction.PICK_IMAGE

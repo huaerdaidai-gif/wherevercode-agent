@@ -54,7 +54,7 @@ class TestQueryTokenAuth(ServerMixin, unittest.TestCase):
         self.assertIn(task_id, ids)
 
     def test_query_token_bogus_401(self):
-        status, _ = self.raw_call(query="?token=v5_bogus")
+        status, _ = self.raw_call(query="?token=bogus")
         self.assertEqual(status, 401)
 
     def test_header_auth_unchanged(self):
@@ -63,7 +63,7 @@ class TestQueryTokenAuth(ServerMixin, unittest.TestCase):
 
     def test_bogus_header_not_rescued_by_query_token(self):
         status, _ = self.raw_call(query="?token=" + self.dev,
-                                  header_token="v5_bogus")
+                                  header_token="bogus")
         self.assertEqual(status, 401)
 
 

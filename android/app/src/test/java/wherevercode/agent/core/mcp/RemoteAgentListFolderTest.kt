@@ -17,7 +17,7 @@ import wherevercode.agent.core.transport.TransportAdapter
 import wherevercode.agent.core.transport.TransportConnection
 
 /**
- * V5 项目添加（2026-11-11）：Hand list 终于有了生产调用方。
+ * WhereverCode 项目添加（2026-11-11）：Hand list 终于有了生产调用方。
  *
  * 全部用假传输（不触网）：断言发往远端的 list 信封长什么样
  * （action=list，args["path"] = 相对子路径），以及 Result 的

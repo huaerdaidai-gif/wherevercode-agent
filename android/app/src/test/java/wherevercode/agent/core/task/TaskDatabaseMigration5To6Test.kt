@@ -23,14 +23,14 @@ import wherevercode.agent.core.team.RoomTeamMemberStore
 import wherevercode.agent.core.team.TeamMember
 
 /**
- * Migration test 5 -> 6 (V5 Phase B C3, second stage, member framework), Robolectric.
+ * Migration test 5 -> 6 (WhereverCode Phase B C3, second stage, member framework), Robolectric.
  *
  * Same approach as TaskDatabaseMigration4To5Test (no
- * `androidx.room:room-testing` dependency): the v5 database is built
- * by hand with the framework helper, using the v5 schema — the v4
+ * `androidx.room:room-testing` dependency): the wherevercode database is built
+ * by hand with the framework helper, using the wherevercode schema — the v4
  * tables verbatim from TaskDatabaseMigration4To5Test plus the four
  * member tables verbatim from [TaskDatabase.MIGRATION_4_5]. A task
- * row, a conversation row, a pairing row and a member row (v5 shape:
+ * row, a conversation row, a pairing row and a member row (wherevercode shape:
  * no quotaState / driverAgentId columns) are written, then the file
  * is reopened through Room with MIGRATION_1_2 + … +
  * MIGRATION_7_8: Room runs the 5 -> 10 migrations and validates the
@@ -56,8 +56,8 @@ class TaskDatabaseMigration5To6Test {
         RuntimeEnvironment.getApplication().deleteDatabase(dbName)
     }
 
-    /** Build a version-5 database file exactly as a shipped v5 app left it. */
-    private fun createV5Database() {
+    /** Build a version-5 database file exactly as a shipped wherevercode app left it. */
+    private fun createPlatformDatabase() {
         val context = RuntimeEnvironment.getApplication()
         val config = SupportSQLiteOpenHelper.Configuration.builder(context)
             .name(dbName)
@@ -245,7 +245,7 @@ class TaskDatabaseMigration5To6Test {
                             "nestedJson TEXT NOT NULL, " +
                             "moreExpanded INTEGER NOT NULL)",
                     )
-                    // Member tables, verbatim from MIGRATION_4_5 (v5 shape:
+                    // Member tables, verbatim from MIGRATION_4_5 (wherevercode shape:
                     // no quotaState / driverAgentId columns yet). commit
                     // 是 SQLite 保留字，手写 SQL 必须加引号（见迁移本身）。
                     db.execSQL(
@@ -356,8 +356,8 @@ class TaskDatabaseMigration5To6Test {
     }
 
     @Test
-    fun `v5 rows survive the 5 to 8 migration and new columns default honestly`() {
-        createV5Database()
+    fun `wherevercode rows survive the 5 to 8 migration and new columns default honestly`() {
+        createPlatformDatabase()
         val context = RuntimeEnvironment.getApplication()
         val db = Room.databaseBuilder(context, TaskDatabase::class.java, dbName)
             .addMigrations(

@@ -52,7 +52,7 @@ class TestMcpCiStatus(unittest.TestCase):
         self.assertEqual(result["conclusion"], "failure")
 
     def test_403_is_partial_not_success(self):
-        denied = vp.V5Error("GitHub API 返回 403", 502, "github_api_error")
+        denied = vp.PlatformError("GitHub API 返回 403", 502, "github_api_error")
         denied.upstream_status = 403
         result = self.call_with([
             (lambda p: "/actions/runs?" in p, denied),
@@ -141,7 +141,7 @@ class TestMcpCiStatus(unittest.TestCase):
         # G2: the second page fails mid-list. The first page is all green
         # and the commit status is success, but the data is incomplete, so
         # the conclusion must be unknown, never success.
-        denied = vp.V5Error("GitHub API 返回 502", 502, "github_api_error")
+        denied = vp.PlatformError("GitHub API 返回 502", 502, "github_api_error")
         denied.upstream_status = 502
         result = self.call_with([
             (lambda p: "/actions/runs?" in p and "&page=1" in p,
@@ -193,7 +193,7 @@ class TestMcpCiStatus(unittest.TestCase):
         # The second statuses page fails mid-list. Page 1, the runs, the
         # jobs and the combined state all look green, but the status list
         # is incomplete, so the conclusion must be unknown, never success.
-        denied = vp.V5Error("GitHub API 返回 502", 502, "github_api_error")
+        denied = vp.PlatformError("GitHub API 返回 502", 502, "github_api_error")
         denied.upstream_status = 502
         result = self.call_with([
             (lambda p: "/actions/runs?" in p,

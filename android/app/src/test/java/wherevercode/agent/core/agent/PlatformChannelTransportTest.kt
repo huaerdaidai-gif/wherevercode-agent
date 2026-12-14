@@ -14,7 +14,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 平台频道传输（V5，2026-11-11）：MCP `tools/call` 信封形状与
+ * 平台频道传输（WhereverCode，2026-11-11）：MCP `tools/call` 信封形状与
  * `custom.wherevercode` 连接器一致；参数口径按 2026-11-11 实测
  * `tools/list` 的 inputSchema（`agent_channel_post` 只有
  * channel_id/text/reply_to，没有收件方字段）。
@@ -464,7 +464,7 @@ class PlatformChannelTransportTest {
         val http = ScriptedHttp(
             mapOf(
                 "issue_agent_token" to envelope(
-                    """{"token":"v5_test-token-not-real","token_id":"v5tok_test","agent_id":"chatgpt","name":"App 生成"}""",
+                    """{"token":"test-token-not-real","token_id":"tok_test","agent_id":"chatgpt","name":"App 生成"}""",
                 ),
             ),
         )
@@ -476,8 +476,8 @@ class PlatformChannelTransportTest {
             },
         )
 
-        assertEquals("v5_test-token-not-real", result.optString("token"))
-        assertEquals("v5tok_test", result.optString("token_id"))
+        assertEquals("test-token-not-real", result.optString("token"))
+        assertEquals("tok_test", result.optString("token_id"))
         assertEquals(1, http.calls.size)
         val body = JSONObject(http.calls[0].bodyJson)
         assertEquals("tools/call", body.optString("method"))

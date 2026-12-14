@@ -5,7 +5,7 @@ import wherevercode.agent.brain.BrainKind
 import wherevercode.agent.core.webseat.WebSeatRecord
 
 /**
- * 网页席位在 Agent 登记表里的镜像（V5，2026-11-29）。
+ * 网页席位在 Agent 登记表里的镜像（WhereverCode，2026-11-29）。
  *
  * 背景：网页席位（App 内嵌浏览器登录官网的 Agent，如 Claude（网页版））
  * 此前只活在 WebSeatStore 里，对话方的选择器只读 Agent 登记表——

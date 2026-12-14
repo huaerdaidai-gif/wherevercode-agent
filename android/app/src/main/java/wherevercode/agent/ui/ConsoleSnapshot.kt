@@ -16,7 +16,7 @@ import wherevercode.agent.core.transport.RemoteDevice
 import wherevercode.agent.core.transport.standalonePairings
 
 /**
- * V5 控制台快照（2026-11-11，控制台第一版）。
+ * WhereverCode 控制台快照（2026-11-11，控制台第一版）。
  *
  * 设计依据（只按新项目自己的文档，不按老项目）：
  * - PROJECT.md §7 工作台：对话、项目文件、代码、Diff、终端、任务时间线、
@@ -31,10 +31,10 @@ import wherevercode.agent.core.transport.standalonePairings
  *   设备页（真实状态）。
  * - PROJECT.md §8 安全：绝不虚报成功；区分已计划、已发送、已接收、
  *   执行中、已验证、失败、未知。
- * - V5-UI.md §三：唯一全局功能入口是可嵌套抽屉；控制台是按需展开的
- *   专业工作台，不是首页常驻仪表盘（V5-UI §七红线：首页没有大面积
+ * - UI.md §三：唯一全局功能入口是可嵌套抽屉；控制台是按需展开的
+ *   专业工作台，不是首页常驻仪表盘（UI §七红线：首页没有大面积
  *   卡片控制台）。
- * - V5-UI.md §六模块化契约：控制台只读现有 store（TaskStore /
+ * - UI.md §六模块化契约：控制台只读现有 store（TaskStore /
  *   TaskStepStore / eventLog / ApprovalBroker / RemoteDeviceStore /
  *   AgentStore / PairingTrustStore），不建第二套任务 store，不重写引擎。
  *

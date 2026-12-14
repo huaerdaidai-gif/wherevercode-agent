@@ -96,7 +96,7 @@ class RemoteMemberVerdictTest {
     fun `real 4f3b597c retry report saying repo not found is Failed`() {
         // 2026-11-12：重试任务 4f3b597c-ae0d（父 692638e2）的 result 全文。
         // 旧分类器认不出“没有找到/尚未创建/请提供”，记成 completed（假完成）。
-        val output = "在当前工作区 `/Users/example-user/v5-codex-work` 中没有找到 `wherevercode-agent` 仓库或 Git 元数据，" +
+        val output = "在当前工作区 `/Users/example-user/codex-work` 中没有找到 `wherevercode-agent` 仓库或 Git 元数据，" +
             "因此尚未创建分支、文件或提交。请提供该仓库在此环境中的路径；拿到路径后我就能继续完成，并报告分支名和完整提交号。"
         val verdict = classifyRemoteMemberOutput(output)
         assertTrue(verdict is RemoteMemberVerdict.Failed)

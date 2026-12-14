@@ -8,7 +8,7 @@
 
 import Foundation
 
-/// One message read back from a V5 platform channel.
+/// One message read back from a WhereverCode platform channel.
 ///
 /// Wire shape (verified against the live MCP server, 2026-11-13):
 /// `{"id": ..., "agent_id": ..., "agent_name": ..., "text": ...,
@@ -444,7 +444,7 @@ public struct ChannelInfo: Identifiable, Equatable, Hashable, Codable, Sendable 
 /// A task assigned to this agent token (from `list_my_tasks`).
 ///
 /// The server does not publish a fixed task object schema, so every field
-/// is read tolerantly. Worktree metadata is optional on the current V5
+/// is read tolerantly. Worktree metadata is optional on the current WhereverCode
 /// contract and is displayed as unavailable when omitted.
 public struct AgentTask: Identifiable, Equatable, Hashable, Codable, Sendable {
     public let id: String
@@ -503,7 +503,7 @@ public struct AgentTask: Identifiable, Equatable, Hashable, Codable, Sendable {
     }
 }
 
-/// One returned file from the V5 `get_task_diff` response.
+/// One returned file from the WhereverCode `get_task_diff` response.
 public struct AgentTaskDiffFile: Identifiable, Equatable, Hashable, Sendable {
     public let filename: String
     public let status: String
@@ -530,7 +530,7 @@ public struct AgentTaskDiffFile: Identifiable, Equatable, Hashable, Sendable {
     }
 }
 
-/// Source, totals, truncation information and returned patches from V5.
+/// Source, totals, truncation information and returned patches from WhereverCode.
 public struct AgentTaskDiff: Equatable, Sendable {
     public let source: String
     public let sourceLabel: String
@@ -611,7 +611,7 @@ func numberField(_ dict: [String: Any], keys: [String]) -> Double? {
     return nil
 }
 
-/// A feature the product design reserves but the V5 server does not expose yet.
+/// A feature the product design reserves but the WhereverCode server does not expose yet.
 public enum ReservedFeature: String, CaseIterable, Identifiable, Sendable {
     case approval
     case pauseTask
@@ -640,17 +640,17 @@ public enum ReservedFeature: String, CaseIterable, Identifiable, Sendable {
     public var note: String {
         switch self {
         case .approval:
-            return "服务端无此接口，阻塞中：V5 平台的 13 个 MCP 工具里没有审批工具，无法真实执行；任务提交前请先在频道里人工确认。"
+            return "服务端无此接口，阻塞中：WhereverCode 平台的 13 个 MCP 工具里没有审批工具，无法真实执行；任务提交前请先在频道里人工确认。"
         case .pauseTask:
-            return "服务端无此接口，阻塞中：V5 平台的 13 个 MCP 工具里没有暂停任务工具，无法真实执行。"
+            return "服务端无此接口，阻塞中：WhereverCode 平台的 13 个 MCP 工具里没有暂停任务工具，无法真实执行。"
         case .resumeTask:
-            return "服务端无此接口，阻塞中：V5 平台的 13 个 MCP 工具里没有恢复任务工具，无法真实执行。"
+            return "服务端无此接口，阻塞中：WhereverCode 平台的 13 个 MCP 工具里没有恢复任务工具，无法真实执行。"
         case .stopTask:
-            return "服务端无此接口，阻塞中：V5 平台的 13 个 MCP 工具里没有停止任务工具，无法真实执行；不要的任务请用「放手任务」交回。"
+            return "服务端无此接口，阻塞中：WhereverCode 平台的 13 个 MCP 工具里没有停止任务工具，无法真实执行；不要的任务请用「放手任务」交回。"
         case .retargetTask:
-            return "服务端无此接口，阻塞中：V5 平台的 13 个 MCP 工具里没有改目标工具，无法真实执行；请放手任务后由调度重新派发。"
+            return "服务端无此接口，阻塞中：WhereverCode 平台的 13 个 MCP 工具里没有改目标工具，无法真实执行；请放手任务后由调度重新派发。"
         case .deviceManagement:
-            return "服务端无此接口，阻塞中：V5 平台的 13 个 MCP 工具里没有设备 / Agent 列表与配对工具，本页读不到真实设备；设备需先在 Android 端或平台侧添加。"
+            return "服务端无此接口，阻塞中：WhereverCode 平台的 13 个 MCP 工具里没有设备 / Agent 列表与配对工具，本页读不到真实设备；设备需先在 Android 端或平台侧添加。"
         case .brainChat:
             return "未实现：大脑对话尚未接入，先用团队频道与任务页。"
         case .singleAgentChat:

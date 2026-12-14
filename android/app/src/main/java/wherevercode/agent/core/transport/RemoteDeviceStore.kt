@@ -8,7 +8,7 @@ import wherevercode.agent.core.security.PairingState
 import wherevercode.agent.core.security.PairingTrustStore
 
 /**
- * 阶段 B（V5 紧急开发）：手动添加的远程设备。
+ * 阶段 B（WhereverCode 紧急开发）：手动添加的远程设备。
  *
  * 远程设备不在局域网里，mDNS 发现够不着：用户手动填地址添加
  * （如远程设备 的 Tailscale IP + Hand 端口）。本记录只存地址与
@@ -23,7 +23,7 @@ data class RemoteDevice(
     val host: String,
     val port: Int,
     /**
-     * 公网直连地址（V5，2026-11-11，maintainer 点名通信走美国公网 IP）：
+     * 公网直连地址（WhereverCode，2026-11-11，maintainer 点名通信走美国公网 IP）：
      * IP 或主机名，不含 scheme、不含端口，与 [host] 同端口。
      * 空 = 未填，只走 [host]（内网/Tailnet/LAN）。填了则连接优先
      * 走它，连不上（超时/拒绝）自动回落到 [host]，不用用户手动
@@ -403,7 +403,7 @@ fun buildDevicePickerRows(
             PairingState.PENDING -> "待确认（不可用）"
             else -> "未配对（不可用）"
         }
-        // V5 公网直连（2026-11-11）：列表只标走线（公网/内网），
+        // WhereverCode 公网直连（2026-11-11）：列表只标走线（公网/内网），
         // 不贴完整 IP；两个地址在设备页“编辑地址”里看改。
         val route = if (device.hasPublicAddress()) "公网" else "内网"
         rows += DevicePickerRow(

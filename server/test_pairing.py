@@ -2,7 +2,7 @@
 """Tests for the pairing-code issue/redeem flow (task 74c00bc7).
 
 Owner-only MCP tool create_pairing_code issues a one-time code
-(v5pair_..., stored only as a SHA-256 hash); the unauthenticated HTTP
+(pair_..., stored only as a SHA-256 hash); the unauthenticated HTTP
 route POST /api/open/v1/pairing/redeem exchanges it exactly once for a
 real Agent token minted through Store.create_agent_token.
 
@@ -28,7 +28,7 @@ from http.server import ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import platform  # noqa: E402
-from platform import MCPService, Store, V5Error, make_handler  # noqa: E402
+from platform import MCPService, Store, PlatformError, make_handler  # noqa: E402
 
 
 def _uid(prefix):
@@ -135,7 +135,7 @@ class TestStorePairing(PairingMixin, unittest.TestCase):
         target_id, _ = self.make_agent(name="target")
         code, record = self.store.create_pairing_code(
             target_id, "iPhone 登陆", "owner-1", 600)
-        self.assertTrue(code.startswith("v5pair_"))
+        self.assertTrue(code.startswith("pair_"))
         self.assertEqual(record["agent_id"], target_id)
         self.assertGreater(record["expires_at"], time.time())
         # Only the hash is stored; the plaintext code is nowhere in the DB.
@@ -166,7 +166,7 @@ class TestStorePairing(PairingMixin, unittest.TestCase):
         code, _ = self.store.create_pairing_code(
             target_id, "tok", "owner-1", 600)
         self.store.redeem_pairing_code(code)
-        with self.assertRaises(V5Error) as ctx:
+        with self.assertRaises(PlatformError) as ctx:
             self.store.redeem_pairing_code(code)
         self.assertEqual(ctx.exception.code, "pairing_code_invalid")
         self.assertEqual(ctx.exception.http_status, 404)
@@ -180,30 +180,30 @@ class TestStorePairing(PairingMixin, unittest.TestCase):
                 "UPDATE pairing_codes SET expires_at=?",
                 (time.time() - 1,))
             self.store._conn.commit()
-        with self.assertRaises(V5Error) as ctx:
+        with self.assertRaises(PlatformError) as ctx:
             self.store.redeem_pairing_code(code)
         self.assertEqual(ctx.exception.code, "pairing_code_expired")
         self.assertEqual(ctx.exception.http_status, 410)
 
     def test_unknown_code_fails(self):
-        with self.assertRaises(V5Error) as ctx:
-            self.store.redeem_pairing_code("v5pair_doesnotexist")
+        with self.assertRaises(PlatformError) as ctx:
+            self.store.redeem_pairing_code("pair_doesnotexist")
         self.assertEqual(ctx.exception.code, "pairing_code_invalid")
         self.assertEqual(ctx.exception.http_status, 404)
 
     def test_create_for_missing_or_disabled_agent_fails(self):
-        with self.assertRaises(V5Error):
+        with self.assertRaises(PlatformError):
             self.store.create_pairing_code("no-such-agent", "tok",
                                            "owner-1", 600)
         target_id, _ = self.make_agent()
         self.store.set_agent_enabled(target_id, False)
-        with self.assertRaises(V5Error):
+        with self.assertRaises(PlatformError):
             self.store.create_pairing_code(target_id, "tok", "owner-1",
                                            600)
 
     def test_create_with_bad_name_fails(self):
         target_id, _ = self.make_agent()
-        with self.assertRaises(V5Error):
+        with self.assertRaises(PlatformError):
             self.store.create_pairing_code(target_id, "  ", "owner-1",
                                            600)
 
@@ -224,7 +224,7 @@ class TestPairingTool(PairingMixin, unittest.TestCase):
              "base_url": "https://example.com"})
         self.assertEqual(status, 200)
         self.assertFalse(is_error)
-        self.assertTrue(res["code"].startswith("v5pair_"))
+        self.assertTrue(res["code"].startswith("pair_"))
         self.assertEqual(res["agent_id"], target_id)
         self.assertEqual(res["name"], "iPhone 登陆")
         self.assertGreater(res["expires_at"], time.time())
@@ -326,7 +326,7 @@ class TestPairingHttp(PairingMixin, unittest.TestCase):
 
     def test_http_unknown_and_expired(self):
         status, body = _post_json(self.port, self.PATH,
-                                  {"code": "v5pair_nope"})
+                                  {"code": "pair_nope"})
         self.assertEqual(status, 404)
         self.assertEqual(body["error"], "pairing_code_invalid")
         target_id, _ = self.make_agent()

@@ -33,8 +33,8 @@
     <color name="transparent">#00000000</color>
     <color name="white">#FFFFFF</color>
 
-    <!-- V5 首页配色 token（maintainer 2026-11-10 02:40 定：一步只做引导三屏+
-         聊天首页+抽屉；视觉结构按 V5 原型图照抄，默认主题浅色极简
+    <!-- WhereverCode 首页配色 token（maintainer 2026-11-10 02:40 定：一步只做引导三屏+
+         聊天首页+抽屉；视觉结构按 WhereverCode 原型图照抄，默认主题浅色极简
          （V4.3 图第一屏 Claude 风格），主题/布局/字体按开关与 token 做、
          不写死；一套 UI 加开关，不做 5 套 UI）。
          浅色档 = Claude 极简（暖白底、深字、紫渐变按钮）；深色档见

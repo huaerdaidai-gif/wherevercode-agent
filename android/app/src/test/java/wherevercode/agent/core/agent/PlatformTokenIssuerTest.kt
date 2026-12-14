@@ -7,16 +7,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 平台令牌签发（V5，2026-11-12，maintainer：App 没有 token 生成按钮）。
+ * 平台令牌签发（WhereverCode，2026-11-12，maintainer：App 没有 token 生成按钮）。
  * 纯逻辑测试：假 tools/call，不发真实调用、不碰 Keystore、不碰网络。
  * 令牌值只出现在 Issued 里；失败消息里绝不能出现令牌值。
  */
 class PlatformTokenIssuerTest {
 
-    private fun issuedJson(token: String = "v5_test-token-not-real"): JSONObject =
+    private fun issuedJson(token: String = "test-token-not-real"): JSONObject =
         JSONObject().apply {
             put("token", token)
-            put("token_id", "v5tok_test")
+            put("token_id", "tok_test")
             put("agent_id", "chatgpt")
             put("name", "App 生成")
         }
@@ -34,8 +34,8 @@ class PlatformTokenIssuerTest {
 
         assertTrue(result is IssueTokenResult.Issued)
         val issued = result as IssueTokenResult.Issued
-        assertEquals("v5_test-token-not-real", issued.token)
-        assertEquals("v5tok_test", issued.tokenId)
+        assertEquals("test-token-not-real", issued.token)
+        assertEquals("tok_test", issued.tokenId)
         assertEquals("chatgpt", issued.agentId)
         assertEquals("App 生成", issued.name)
         assertEquals("issue_agent_token", calledName)

@@ -60,7 +60,7 @@
 
 ## 本地门禁与装配验证结果
 
-- `verify_ios_v5_assembly.py`: **8/8 PASS** (70 路由完整，抽屉四主入口严格对齐，0 硬编码凭证)
+- `verify_ios_assembly.py`: **8/8 PASS** (70 路由完整，抽屉四主入口严格对齐，0 硬编码凭证)
 - `run_e2e_wiring_tests.py`: **9/9 PASS** (SQLite、Keychain、MCP、Channel、Task、Model、File、Hand、Device 迁移)
 - `test_device_management_regression.py`: **11/11 PASS** (设备管理、去重、动态更新、无状态泄漏)
 - `test_p1_cross_device_fixes.py` & `test_agent_closed_loop.py`: **5/5 PASS** (跨设备执行闭环验收通过)

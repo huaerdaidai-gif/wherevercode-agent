@@ -73,7 +73,7 @@ def main():
     t0 = time.perf_counter()
     out = subprocess.check_output([
         'ssh', '-i', SSH_KEY, f'{MAC_USER}@{MAC_HOST}',
-        f"'{MAC_HOME}/Library/Application Support/WhereverCode/V5Hand/wherevercode-hand' pair-code --rotate --raw"
+        f"'{MAC_HOME}/Library/Application Support/WhereverCode/HandInstall/wherevercode-hand' pair-code --rotate --raw"
     ]).decode().strip()
     pair_code = out.split()[0]
     measurements['ssh_rotate_pair_code_ms'] = round((time.perf_counter() - t0) * 1000, 2)
@@ -103,7 +103,7 @@ def main():
     measurements['hello_rtt_ms'] = round((t_hello - t_conn) * 1000, 2)
     measurements['pair_confirm_rtt_ms'] = round((t_pair - t_hello) * 1000, 2)
 
-    folder = f'{MAC_HOME}/v5-codex-work'
+    folder = f'{MAC_HOME}/codex-work'
     target_dev = 'MacBook-Air'
     agent_id = 'codex'
     task_id = 'task-bench-' + str(int(time.time()))
@@ -158,7 +158,7 @@ def main():
     })
 
     # Cleanup
-    clean_cmd = f"python3 -c 'import json; path=\"{MAC_HOME}/Library/Application Support/WhereverCode/V5Hand/paired_clients.json\"; d=json.load(open(path)); d.pop(\"{client_id}\", None); json.dump(d, open(path, \"w\"), indent=2)'"
+    clean_cmd = f"python3 -c 'import json; path=\"{MAC_HOME}/Library/Application Support/WhereverCode/HandInstall/paired_clients.json\"; d=json.load(open(path)); d.pop(\"{client_id}\", None); json.dump(d, open(path, \"w\"), indent=2)'"
     subprocess.run([
         'ssh', '-i', SSH_KEY, f'{MAC_USER}@{MAC_HOST}',
         clean_cmd

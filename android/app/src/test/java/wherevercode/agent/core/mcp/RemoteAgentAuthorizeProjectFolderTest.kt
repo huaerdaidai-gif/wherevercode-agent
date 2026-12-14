@@ -15,7 +15,7 @@ import wherevercode.agent.core.transport.TransportAdapter
 import wherevercode.agent.core.transport.TransportConnection
 
 /**
- * V5 跨设备开发（2026-11-12，D2 新口径）：authorize_project_folder
+ * WhereverCode 跨设备开发（2026-11-12，D2 新口径）：authorize_project_folder
  * 密封信封动作。
  *
  * 全部用假传输（不触网）：断言 App 侧发往 Hand 的信封长什么样——

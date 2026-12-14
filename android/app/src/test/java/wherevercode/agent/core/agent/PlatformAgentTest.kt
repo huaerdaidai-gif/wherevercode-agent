@@ -33,7 +33,7 @@ class PlatformAgentTest {
     @Test
     fun `public defaults do not contain a server channel`() {
         assertEquals("", PlatformAgent.DEFAULT_CHANNEL_ID)
-        assertEquals("", PlatformAgent.V5_CHANNEL_ID)
+        assertEquals("", PlatformAgent.PLATFORM_CHANNEL_ID)
         assertEquals("", PlatformAgent.effectiveChannelId(null))
         assertFalse(PlatformAgent.isSharedChannel(null))
     }

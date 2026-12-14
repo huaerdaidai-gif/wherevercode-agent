@@ -3,14 +3,14 @@
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.wherevercode.v5</string>
+  <string>com.wherevercode.wherevercode</string>
   <key>ProgramArguments</key>
   <array>
     <string>/usr/local/bin/python3</string>
-    <string>/opt/wherevercode-v5/server/v5/platform.py</string>
+    <string>/opt/wherevercode-wherevercode/server/wherevercode/platform.py</string>
   </array>
   <key>WorkingDirectory</key>
-  <string>/opt/wherevercode-v5/server/v5</string>
+  <string>/opt/wherevercode-wherevercode/server/wherevercode</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>V5_BIND_HOST</key>
@@ -18,11 +18,11 @@
     <key>V5_PORT</key>
     <string>8765</string>
     <key>V5_DB_PATH</key>
-    <string>/var/lib/wherevercode-v5/v5.db</string>
+    <string>/var/lib/wherevercode-wherevercode/v5.db</string>
     <key>V5_TLS_CERT</key>
-    <string>/var/lib/wherevercode-v5/certs/cert.pem</string>
+    <string>/var/lib/wherevercode-wherevercode/certs/cert.pem</string>
     <key>V5_TLS_KEY</key>
-    <string>/var/lib/wherevercode-v5/certs/key.pem</string>
+    <string>/var/lib/wherevercode-wherevercode/certs/key.pem</string>
     <key>V5_PUBLIC_HOST</key>
     <string>your-domain.example.invalid</string>
     <key>OAUTH_ISSUER</key>
@@ -37,8 +37,8 @@
   <key>Umask</key>
   <integer>63</integer>
   <key>StandardOutPath</key>
-  <string>/var/lib/wherevercode-v5/service.log</string>
+  <string>/var/lib/wherevercode-wherevercode/service.log</string>
   <key>StandardErrorPath</key>
-  <string>/var/lib/wherevercode-v5/service-error.log</string>
+  <string>/var/lib/wherevercode-wherevercode/service-error.log</string>
 </dict>
 </plist>

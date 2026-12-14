@@ -12,7 +12,7 @@ import wherevercode.agent.core.task.TaskDatabase
 import wherevercode.agent.ui.DrawerController.DrawerPrefs
 
 /**
- * Drawer customisation persistence (V5 Phase B C2, batch 2).
+ * Drawer customisation persistence (WhereverCode Phase B C2, batch 2).
  *
  * One single-row table in the shared [TaskDatabase]
  * (`wherevercode-tasks.db`), following the C1 conventions

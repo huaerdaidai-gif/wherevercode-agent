@@ -29,7 +29,7 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from unittest import mock
 
-from platform import (ChannelHub, MCPService, Store, V5Error,
+from platform import (ChannelHub, MCPService, Store, PlatformError,
                          make_handler)
 from taskflow import TaskFlowError
 from test_coordinator_rework import Base
@@ -113,7 +113,7 @@ class TestDagTransitions(StoreBase):
     def test_blocked_task_cannot_be_claimed(self):
         a = self.mk("a")
         b = self.mk("b", deps=[a])
-        with self.assertRaises(V5Error) as ctx:
+        with self.assertRaises(PlatformError) as ctx:
             self.store.claim_task(b, "dev", "Dev")
         self.assertEqual(ctx.exception.code, "task_state_blocked")
         self.force_state(a, "done")
@@ -121,12 +121,12 @@ class TestDagTransitions(StoreBase):
         self.assertEqual(result["task"]["state"], "claimed")
 
     def test_missing_and_cancelled_dependencies_rejected(self):
-        with self.assertRaises(V5Error) as ctx:
+        with self.assertRaises(PlatformError) as ctx:
             self.mk("x", deps=["no-such-task"])
         self.assertEqual(ctx.exception.code, "dependency_not_found")
         a = self.mk("a")
         self.force_state(a, "cancelled")
-        with self.assertRaises(V5Error) as ctx:
+        with self.assertRaises(PlatformError) as ctx:
             self.mk("y", deps=[a])
         self.assertEqual(ctx.exception.code, "dependency_cancelled")
 
@@ -508,14 +508,14 @@ class TestStartupRecoveryGate(unittest.TestCase):
         with mock.patch.object(
                 Store, "recover_task_flow",
                 side_effect=RuntimeError("ledger boom")):
-            with self.assertLogs("v5-platform", level="ERROR") as logs:
+            with self.assertLogs("wherevercode-platform", level="ERROR") as logs:
                 service = MCPService(self.store, seats=seats)
         self.assertFalse(service.ready)
         self.assertIn("ledger boom", service.recovery_error)
         self.assertIn("task-flow recovery failed",
                       "\n".join(logs.output))
         seats.sweep_pending_dispatches.assert_not_called()
-        with self.assertRaises(V5Error) as ctx:
+        with self.assertRaises(PlatformError) as ctx:
             service._dispatch(self.agent, "list_my_tasks", {})
         self.assertEqual(ctx.exception.http_status, 503)
         self.assertEqual(ctx.exception.code, "service_not_ready")
@@ -529,7 +529,7 @@ class TestStartupRecoveryGate(unittest.TestCase):
         with mock.patch.object(
                 Store, "recover_task_flow",
                 side_effect=RuntimeError("ledger boom")):
-            with self.assertLogs("v5-platform", level="ERROR"):
+            with self.assertLogs("wherevercode-platform", level="ERROR"):
                 service = MCPService(self.store, seats=seats)
         self.assertFalse(service.ready)
         self.store.create_agent("worker", "Worker", "tok-worker-1",

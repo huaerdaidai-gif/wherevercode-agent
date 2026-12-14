@@ -107,7 +107,7 @@
       "expect": {
         "error": {
           "status": 409,
-          "code": "v5_error",
+          "code": "platform_error",
           "message": "未知工具"
         }
       },
@@ -126,7 +126,7 @@
       "expect": {
         "error": {
           "status": 409,
-          "code": "v5_error",
+          "code": "platform_error",
           "message": "未知工具"
         }
       },
@@ -144,7 +144,7 @@
       "expect": {
         "error": {
           "status": 409,
-          "code": "v5_error",
+          "code": "platform_error",
           "message": "未知工具"
         }
       },
@@ -161,7 +161,7 @@
       "expect": {
         "error": {
           "status": 409,
-          "code": "v5_error",
+          "code": "platform_error",
           "message": "未知工具"
         }
       },

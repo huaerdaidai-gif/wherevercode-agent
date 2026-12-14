@@ -1,6 +1,6 @@
 // WhereverCode Agent — iOS MVP
 //
-// V5 channel message stream: WebSocket push first, polling fallback.
+// WhereverCode channel message stream: WebSocket push first, polling fallback.
 //
 // Rules (mirroring the Android ChannelFeed, same numbers):
 // - On start: pull one page of latest messages, then open the WS.

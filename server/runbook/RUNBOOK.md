@@ -1,4 +1,4 @@
-# Rollback runbook — V5 platform database set
+# Rollback runbook — WhereverCode platform database set
 
 Scope: the four production databases are ONE coordinated set and are always
 backed up and restored together:
@@ -8,7 +8,7 @@ backed up and restored together:
 ## Backup (the only default path: inside a deploy quiet window)
 
 1. Announce the quiet window; stop all writers of the set:
-   `systemctl stop v5-platform.service` and confirm no process holds the
+   `systemctl stop wherevercode-platform.service` and confirm no process holds the
    files (`lsof data/v5.db data/awm/*.db` must be empty). The platform
    process is the only writer; bridges and seats never write the DBs.
 2. Preserve the failure-point state first: move the CURRENT

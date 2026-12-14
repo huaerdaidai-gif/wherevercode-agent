@@ -16,7 +16,7 @@ import wherevercode.agent.brain.Skill
  * Run in CI (`./gradlew testDebugUnitTest`); they cannot run on a plain
  * JVM without Robolectric, so locally they only need to compile.
  *
- * Covers the V5 技能记忆 `skills` table (TaskDatabase version 7):
+ * Covers the WhereverCode 技能记忆 `skills` table (TaskDatabase version 7):
  * DAO round-trip (JSON list columns survive) + [RoomSkillStore]
  * behaviour (project + global listing, remove, missing -> null).
  */

@@ -114,7 +114,7 @@ class PairingTest {
 
     @Test
     fun migratingStore_movesMemoryRecordsToPersistentWhenItAppears() {
-        // V5 加设备修复（2026-11-11）：大脑建好前配对写内存，大脑建
+        // WhereverCode 加设备修复（2026-11-11）：大脑建好前配对写内存，大脑建
         // 好（Room 出现）后记录迁进持久化，重启后信任仍在。
         val memory = InMemoryPairingTrustStore()
         var persistent: PairingTrustStore? = null

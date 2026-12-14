@@ -9,7 +9,7 @@ class InstallCommandTest {
     fun `unix local command has version port and bundle dir`() {
         val cmd = InstallCommand.unixLocalCommand("abc123", "/tmp/bundle", 18744, "mac", "我的 Mac")
         assertTrue(cmd.contains("cd '/tmp/bundle'"))
-        assertTrue(cmd.contains("sh v5-install-hand.sh"))
+        assertTrue(cmd.contains("sh install-hand.sh"))
         assertTrue(cmd.contains("--version 'abc123'"))
         assertTrue(cmd.contains("--port 18744"))
         assertTrue(cmd.contains("--device-id 'mac'"))
@@ -26,8 +26,8 @@ class InstallCommandTest {
 
     @Test
     fun `windows local command uses powershell`() {
-        val cmd = InstallCommand.windowsLocalCommand("abc123", "C:\\Users\\x\\V5Hand")
-        assertTrue(cmd.contains("powershell -ExecutionPolicy Bypass -File .\\v5-install-hand.ps1"))
+        val cmd = InstallCommand.windowsLocalCommand("abc123", "C:\\Users\\x\\HandInstall")
+        assertTrue(cmd.contains("powershell -ExecutionPolicy Bypass -File .\\install-hand.ps1"))
         assertTrue(cmd.contains("-Version 'abc123'"))
         assertTrue(cmd.contains("-Port 18743"))
     }
@@ -43,7 +43,7 @@ class InstallCommandTest {
     @Test
     fun `uninstall command runs the uninstall script`() {
         assertEquals(
-            "cd '/tmp/b' && sh v5-uninstall-hand.sh",
+            "cd '/tmp/b' && sh uninstall-hand.sh",
             InstallCommand.uninstallCommand("/tmp/b"),
         )
     }
