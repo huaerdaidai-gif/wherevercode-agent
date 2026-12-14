@@ -595,6 +595,9 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(grok.effectiveProviderId, "grok")
         XCTAssertEqual(grok.effectiveDriverId, "grok-web")
         XCTAssertFalse(grok.isGenericDriver)
+        // 专用驱动未实测：验证状态独立于驱动类型，不接单。
+        XCTAssertTrue(grok.requiresLiveVerification)
+        XCTAssertFalse(grok.verificationReady)
         XCTAssertEqual(grok.effectivePlatformAgentId, "grok-web")
         XCTAssertEqual(grok.effectiveHomeURL?.absoluteString, "https://grok.com/")
         var muse = gpt
@@ -603,6 +606,8 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(muse.effectiveProviderId, "muse")
         XCTAssertEqual(muse.effectiveDriverId, "muse-web")
         XCTAssertFalse(muse.isGenericDriver)
+        XCTAssertTrue(muse.requiresLiveVerification)
+        XCTAssertFalse(muse.verificationReady)
         XCTAssertEqual(muse.effectivePlatformAgentId, "muse-web")
         XCTAssertEqual(muse.effectiveHomeURL?.absoluteString, "https://muse.ai/")
         var custom = gpt
@@ -979,6 +984,38 @@ final class WebSeatCustomSiteTests: XCTestCase {
         XCTAssertFalse(record.verificationReady)
         record.verifiedLogin = true
         XCTAssertTrue(record.verificationReady)
+    }
+
+    func testUnverifiedDedicatedSeatVerificationGatesDerive() {
+        // Grok/Muse 专用驱动未实测前不接单；四门全过才晋升。
+        for (provider, driver) in [("grok", "grok-web"), ("muse", "muse-web")] {
+            var record = WebSeatRecord(
+                seatId: "\(driver)-1", site: .claude,
+                dataStoreId: UUID().uuidString)
+            record.driverId = driver
+            record.displayName = provider
+            record.platformAgentId = driver
+            record.providerId = provider
+            XCTAssertFalse(record.isGenericDriver)
+            XCTAssertTrue(record.requiresLiveVerification)
+            XCTAssertFalse(record.verificationReady)
+            record.verifiedLogin = true
+            record.verifiedSend = true
+            record.verifiedExtract = true
+            XCTAssertFalse(record.verificationReady)
+            record.verifiedCompletion = true
+            XCTAssertTrue(record.verificationReady)
+        }
+        // 已验证预设（GPT）免实测。
+        var gpt = WebSeatRecord(
+            seatId: "gpt-web-1", site: .claude,
+            dataStoreId: UUID().uuidString)
+        gpt.driverId = "gpt-web"
+        gpt.displayName = "GPT"
+        gpt.platformAgentId = "gpt-web"
+        gpt.providerId = "gpt"
+        XCTAssertFalse(gpt.requiresLiveVerification)
+        XCTAssertTrue(gpt.verificationReady)
     }
 
     func testUnifiedPresetsStableIdentityAndMetaUnverified() {

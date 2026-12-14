@@ -142,7 +142,7 @@ public final class WebSeatEngine: ObservableObject {
             statuses[seat.seatId] = .off
         } else if !store.hasToken(seatId: seat.seatId) {
             statuses[seat.seatId] = .needsToken
-        } else if seat.isGenericDriver && !seat.verificationReady {
+        } else if !seat.verificationReady {
             statuses[seat.seatId] = .needsVerify
         } else if !running {
             statuses[seat.seatId] = .resting
@@ -164,7 +164,7 @@ public final class WebSeatEngine: ObservableObject {
             reloadSeats()
         }
         statuses[seat.seatId] = ok
-            ? (seat.isGenericDriver && !seat.verificationReady
+            ? (!seat.verificationReady
                 ? .needsVerify : .online)
             : .needsLogin
     }
@@ -336,14 +336,14 @@ public final class WebSeatEngine: ObservableObject {
         reloadSeats()
     }
 
-    /// One guided live-verification round for a generic-driver
+    /// One guided live-verification round for an unverified
     /// seat: a real question is asked on the site's own page and
     /// each phase the round reaches is recorded as a gate on
     /// the record (gates reached before a later failure are
     /// kept — they were really observed). All three gates =
     /// the seat is promoted and may answer on its own.
     public func verifyGenericSeat(_ seat: WebSeatRecord) async -> String? {
-        guard seat.isGenericDriver else { return "只有自定义站点需要实测验证。" }
+        guard seat.requiresLiveVerification else { return "该席位已验证，无需实测验证。" }
         let marks = GenericAskMarks()
         var failure: String? = nil
         do {
@@ -536,7 +536,7 @@ public final class WebSeatEngine: ObservableObject {
         _ seat: WebSeatRecord, marks: GenericAskMarks?,
         session: WebSeatSession
     ) async {
-        guard seat.isGenericDriver, let marks else { return }
+        guard seat.requiresLiveVerification, let marks else { return }
         // No probeLogin here: it navigates to the home page and
         // polls for up to 10 s, which delayed the failure notice
         // past the single-chat window. Health already proved
@@ -638,10 +638,10 @@ public final class WebSeatEngine: ObservableObject {
         await discoverChannels(seat, runtime: runtime, transport: transport, watched: &watched)
         let loggedIn = await session(for: seat).probeLogin()
         if loggedIn { loggedInSeats.insert(seat.seatId) } else { loggedInSeats.remove(seat.seatId) }
-        // An unverified generic-driver seat registers as
+        // An unverified seat (generic or dedicated) registers as
         // not-accepting: it observes only, until the live
         // verification round promotes it.
-        let accepting = !(seat.isGenericDriver && !seat.verificationReady)
+        let accepting = seat.verificationReady
         statuses[seat.seatId] = loggedIn
             ? (accepting ? .online : .needsVerify) : .needsLogin
         // Register this device as an instance of the seat identity
@@ -708,7 +708,7 @@ public final class WebSeatEngine: ObservableObject {
             }
             if cycle % 8 == 0 {
                 let fresh = freshSeat(seat)
-                let acceptingNow = !(fresh.isGenericDriver && !fresh.verificationReady)
+                let acceptingNow = fresh.verificationReady
                 let healthy = DirectDmPolicy.heartbeatHealthy(
                     loggedIn: loggedInSeats.contains(seat.seatId))
                 try? await transport.seatHeartbeat(
@@ -780,11 +780,11 @@ public final class WebSeatEngine: ObservableObject {
         let seatSession = session(for: seat)
         let instance = seat.seatId
 
-        // 实测门：通用驱动席位未过三项实测前只观察、不自动应答。
+        // 实测门：未验证席位四门全过前只观察、不自动应答。
         // 与健康门同纪律——只登记跳过、把消息留给其他席位，
         // 状态如实标「待实测」，绝不抢答。
         let fresh = freshSeat(seat)
-        if fresh.isGenericDriver && !fresh.verificationReady {
+        if !fresh.verificationReady {
             _ = try? await transport.claimMessage(
                 channelID: channelId, messageID: message.id,
                 instance: instance, probeOnly: true)
@@ -980,7 +980,7 @@ public final class WebSeatEngine: ObservableObject {
             },
             ask: {
                 let root = message.threadKey ?? "dm:\(channelId)"
-                let marks = seat.isGenericDriver ? GenericAskMarks() : nil
+                let marks = !seat.verificationReady ? GenericAskMarks() : nil
                 var answer: String? = nil
                 var lastError: Error? = nil
                 for attempt in 0..<DirectDmPolicy.maxAskAttempts {
@@ -1061,8 +1061,7 @@ public final class WebSeatEngine: ObservableObject {
         switch outcome {
         case .replyPosted:
             let fresh = freshSeat(seat)
-            statuses[seat.seatId] = fresh.isGenericDriver
-                && !fresh.verificationReady
+            statuses[seat.seatId] = !fresh.verificationReady
                 ? .needsVerify : .online
             return true
         case .failureNoticePosted:

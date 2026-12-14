@@ -156,13 +156,20 @@ data class WebSeatRecord(
             .firstOrNull { it.providerId == effectiveProviderId.lowercase() }
             ?.entryUrl
 
-    /** Candidate-flow drivers (generic + GPT/Gemini dedicated) still
-     * need live verification; only Claude is verified by construction. */
     val isGenericDriver: Boolean get() = effectiveDriverId == "generic-web"
 
-    /** 内置驱动按构造已验证；通用驱动须三项实测全过才算就绪。 */
+    /** Verification state is independent of driver kind: a dedicated
+     * driver (Grok/Muse) whose preset is not yet verified must pass
+     * the same live gates as a generic seat before it may accept.
+     * Only presets marked verified (Claude/Gemini/GPT) are exempt. */
+    val requiresLiveVerification: Boolean
+        get() = WebSeatPresets.ALL
+            .firstOrNull { it.providerId == effectiveProviderId.lowercase() }
+            ?.verificationLevel != "verified"
+
+    /** 已验证预设免实测；其余（通用或未验证专用）须四门全过。 */
     val verificationReady: Boolean
-        get() = !isGenericDriver ||
+        get() = !requiresLiveVerification ||
             (verifiedLogin && verifiedSend && verifiedExtract && verifiedCompletion)
 
     fun toJson(): JSONObject = JSONObject().apply {

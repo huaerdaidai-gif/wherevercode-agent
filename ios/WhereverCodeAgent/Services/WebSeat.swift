@@ -582,12 +582,22 @@ public struct WebSeatRecord: Codable, Equatable, Identifiable, Sendable {
         }?.entryURL
     }
 
-    /// All three live-verification gates passed — only then may a
-    /// generic-driver seat answer channel messages on its own.
-    /// 内置驱动按构造已验证（恒 true）；通用驱动须三项实测全过。
+    /// Verification state is independent of driver kind: a dedicated
+    /// driver (Grok/Muse) whose preset is not yet verified must pass
+    /// the same live gates as a generic seat before it may accept.
+    /// Only presets marked verified (Claude/Gemini/GPT) are exempt.
+    /// 与 Android WebSeatRecord.requiresLiveVerification 同一口径。
+    public var requiresLiveVerification: Bool {
+        WebSeatPresets.all.first {
+            $0.providerId == effectiveProviderId.lowercased()
+        }?.verificationLevel != "verified"
+    }
+
+    /// 已验证预设免实测；其余（通用或未验证专用）须四门全过，
+    /// 全过前只观察、不自动应答。
     /// 与 Android WebSeatRecord.verificationReady 同一口径。
     public var verificationReady: Bool {
-        !isGenericDriver || (verifiedLogin && verifiedSend
+        !requiresLiveVerification || (verifiedLogin && verifiedSend
             && verifiedExtract && verifiedCompletion)
     }
 }

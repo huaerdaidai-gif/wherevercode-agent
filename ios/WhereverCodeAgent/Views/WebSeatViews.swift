@@ -186,9 +186,9 @@ private struct WebSeatManagerContent: View {
                             get: { seat.enabled },
                             set: { engine.setEnabled(seat, enabled: $0) }))
                             .font(.caption)
-                        if seat.isGenericDriver {
+                        if seat.requiresLiveVerification {
                             HStack(spacing: 10) {
-                                Text("自定义站点 · 通用驱动")
+                                Text(seat.isGenericDriver ? "自定义站点 · 通用驱动" : "专用驱动 · 待实测")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                                 Text("登录 \(seat.verifiedLogin ? "✓" : "…")").font(.caption2)

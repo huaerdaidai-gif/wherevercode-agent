@@ -106,6 +106,36 @@ class WebSeatSelfServiceTest {
     }
 
     @Test
+    fun unverifiedDedicatedSeatVerificationGatesDerive() {
+        // Grok/Muse 专用驱动未实测前不接单；四门全过才晋升。
+        for ((provider, driver) in listOf(
+            "grok" to "grok-web", "muse" to "muse-web")) {
+            val record = WebSeatRecord(
+                seatId = "$driver-1", driverId = driver,
+                displayName = provider, platformAgentId = driver,
+                providerId = provider,
+            )
+            assertFalse(record.isGenericDriver)
+            assertTrue(record.requiresLiveVerification)
+            assertFalse(record.verificationReady)
+            record.verifiedLogin = true
+            record.verifiedSend = true
+            record.verifiedExtract = true
+            assertFalse(record.verificationReady)
+            record.verifiedCompletion = true
+            assertTrue(record.verificationReady)
+        }
+        // 已验证预设（GPT）免实测。
+        val gpt = WebSeatRecord(
+            seatId = "gpt-web-1", driverId = "gpt-web",
+            displayName = "GPT", platformAgentId = "gpt-web",
+            providerId = "gpt",
+        )
+        assertFalse(gpt.requiresLiveVerification)
+        assertTrue(gpt.verificationReady)
+    }
+
+    @Test
     fun resolvedCustomSite() {
         val site = WebSeatCustomSite(
             id = "custom-1", name = "测试站",
@@ -263,6 +293,9 @@ class WebSeatSelfServiceTest {
         assertEquals("grok", grok.effectiveProviderId)
         assertEquals("grok-web", grok.effectiveDriverId)
         assertFalse(grok.isGenericDriver)
+        // 专用驱动未实测：验证状态独立于驱动类型，不接单。
+        assertTrue(grok.requiresLiveVerification)
+        assertFalse(grok.verificationReady)
         assertEquals("grok-web", grok.effectivePlatformAgentId)
         assertEquals("https://grok.com/", grok.effectiveHomeUrl)
         val muse = WebSeatRecord(
@@ -273,6 +306,8 @@ class WebSeatSelfServiceTest {
         assertEquals("muse", muse.effectiveProviderId)
         assertEquals("muse-web", muse.effectiveDriverId)
         assertFalse(muse.isGenericDriver)
+        assertTrue(muse.requiresLiveVerification)
+        assertFalse(muse.verificationReady)
         assertEquals("muse-web", muse.effectivePlatformAgentId)
         assertEquals("https://muse.ai/", muse.effectiveHomeUrl)
         // 真自定义站不误判、不抢统一身份。
