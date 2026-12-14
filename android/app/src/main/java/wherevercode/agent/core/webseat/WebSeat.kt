@@ -357,6 +357,36 @@ object SoftRetryPolicy {
         if (roundsSoFar < MAX_ROUNDS) Decision.RETRY else Decision.TERMINAL_NOTICE
 }
 
+/** Direct single-chat budget (mirror of iOS DirectDmPolicy):
+ * inline bounded retries so reply/notice lands inside 180 s. */
+object DirectDmPolicy {
+    const val SOFT_RECHECKS = 2
+    const val SOFT_RECHECK_MS = 800L
+    const val MAX_ASK_ATTEMPTS = 2
+    const val RETRY_BUDGET_SECONDS = 25.0
+    const val POLL_INTERVAL_MS = 2_000L
+    fun shouldRetryAsk(elapsedSeconds: Double, submitted: Boolean): Boolean =
+        !submitted && elapsedSeconds < RETRY_BUDGET_SECONDS
+    fun heartbeatHealthy(loggedIn: Boolean): Boolean = loggedIn
+}
+
+/** Same-site host check: chat.openai.com redirects to
+ * chatgpt.com; strict equality judged a healthy page soft. */
+object WebSeatHostPolicy {
+    fun isSameSite(homeUrl: String, href: String): Boolean {
+        fun hostOf(u: String): String = try {
+            java.net.URI(u).host?.lowercase() ?: ""
+        } catch (e: Exception) { "" }
+        val homeHost = hostOf(homeUrl)
+        val hrefHost = hostOf(href)
+        if (homeHost.isEmpty() || hrefHost.isEmpty()) return false
+        if (homeHost == hrefHost) return true
+        val homePreset = WebSeatPresets.identify(homeUrl) ?: return false
+        val hrefPreset = WebSeatPresets.identify(href) ?: return false
+        return homePreset.providerId == hrefPreset.providerId
+    }
+}
+
 /** 触发闸（纯函数，与 iOS WebSeatGate 同逻辑、同样可单测）。 */
 object WebSeatGate {
     /**
@@ -977,7 +1007,7 @@ object SiteSeatScripts {
 
     private fun spec(providerId: String): Spec = when (providerId) {
         "gpt" -> Spec(
-            composer = listOf("#prompt-textarea", "textarea[data-testid=\"prompt-textarea\"]"),
+            composer = listOf("#prompt-textarea", "[data-testid=\"prompt-textarea\"]", "div[contenteditable=\"true\"]#prompt-textarea", "form div[contenteditable=\"true\"]"),
             send = listOf("button[data-testid=\"send-button\"]", "#composer-submit-button", "button[aria-label*=\"Send prompt\" i]"),
             stop = listOf("button[data-testid=\"stop-button\"]"),
             replies = "[data-message-author-role=\"assistant\"] .markdown, [data-message-author-role=\"assistant\"]",
@@ -996,9 +1026,10 @@ object SiteSeatScripts {
         values.joinToString(",", "[", "]") { "\"" + it.replace("\\", "\\\\").replace("\"", "\\\"") + "\"" }
 
     private fun prelude(spec: Spec): String = """
-        const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;
+        const wcVis = e => { if (!e || e.disabled || e.readOnly) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; return (e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0); };
         const wcPick = sels => { for (const sel of sels) { const el = document.querySelector(sel); if (wcVis(el)) return el; } return null; };
         const wcComposer = () => wcPick(${jsList(spec.composer)});
+        const wcAnyComposer = () => { for (const sel of ${jsList(spec.composer)}) { const el = document.querySelector(sel); if (el && !el.disabled && !el.readOnly) return el; } return null; };
         const wcSendBtn = () => wcPick(${jsList(spec.send)});
         const wcNorm = s => (s || '').replace(/\r\n?/g, '\n').split('\n').map(x => x.trim()).filter(x => x.length).join('\n');
         const wcText = ce => wcNorm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || ''));
@@ -1011,7 +1042,7 @@ object SiteSeatScripts {
     fun scriptSet(providerId: String): WebSeatScriptSet {
         val spec = spec(providerId)
         val pre = prelude(spec)
-        val probe = "(() => { $pre const ce = wcComposer(); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), msgs: wcCands().length, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"
+        val probe = "(() => { $pre const ce = wcAnyComposer(); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), msgs: wcCands().length, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"
         val focus = "(() => { $pre const ce = wcComposer(); if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); ce.focus(); return JSON.stringify({ok: document.activeElement === ce}); })()"
         val geminiState = if (spec.gemini) """
             const host = ce.closest('rich-textarea');
