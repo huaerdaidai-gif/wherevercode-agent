@@ -270,16 +270,16 @@ class WebSeatSession(
         var st = probe() ?: return Health.SOFT
         fun loginish(href: String): Boolean =
             href.contains("/login") || href.contains("/signin") || href.contains("/auth")
-        if (!loginish(st.href) && hostOf(st.href) == homeHost && st.composer &&
+        if (!loginish(st.href) && WebSeatHostPolicy.isSameSite(resolved.homeUrl, st.href) && st.composer &&
             (st.innerWidth <= 0 || st.innerHeight <= 0)
         ) {
-            delay(1500)
+            delay(600)
             st = probe() ?: return Health.SOFT
         }
         val href = st.href
         return when {
             loginish(href) -> Health.HARD_LOGIN
-            hostOf(href) == homeHost && st.composer ->
+            WebSeatHostPolicy.isSameSite(resolved.homeUrl, href) && st.composer ->
                 if (st.innerWidth <= 0 || st.innerHeight <= 0) {
                     Health.HARD_BLOCKED
                 } else {
@@ -314,8 +314,8 @@ class WebSeatSession(
     private suspend fun verifyPage(target: String, navStamp: String): Boolean {
         var streak = 0
         var zeroSizePolls = 0
-        repeat(15) { attempt ->
-            delay(1200)
+        repeat(30) { attempt ->
+            if (attempt > 0) delay(400)
             val st = probe()
             if (st == null || !st.composer) {
                 streak = 0
@@ -344,7 +344,7 @@ class WebSeatSession(
             }
             val ok = if (target == "new") {
                 if (resolved.usesGenericDriver) {
-                    sameHost(st.href, resolved.homeUrl) && st.composer
+                    WebSeatHostPolicy.isSameSite(resolved.homeUrl, st.href) && st.composer
                 } else {
                     st.path == "/new" && st.messageCount == 0
                 }
@@ -635,15 +635,15 @@ class WebSeatSession(
                     break
                 }
                 sendTries += 1
-                delay(600)
+                delay(300)
             }
             if (!clicked) evalString(scripts.sendEnter)
 
             phase = "CONFIRM"
             var confirmed = false
             var confirmPolls = 0
-            while (!confirmed && confirmPolls < 6) {
-                delay(1500)
+            while (!confirmed && confirmPolls < 12) {
+                delay(500)
                 confirmPolls += 1
                 val raw = evalString(scripts.confirm) ?: continue
                 val obj = try {
@@ -668,8 +668,8 @@ class WebSeatSession(
             var lastPick = ""
             var stable = 0
             var href = want
-            repeat(40) {
-                delay(3000)
+            repeat(110) {
+                delay(800)
                 val snap = extractCandidates() ?: return@repeat
                 if (snap.third.isNotEmpty()) href = snap.third
                 val pick = GenericReplyPicker.pickReply(before, snap.second, question)
