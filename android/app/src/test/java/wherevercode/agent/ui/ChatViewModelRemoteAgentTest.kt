@@ -705,6 +705,7 @@ class ChatViewModelRemoteAgentTest {
     private fun attachStuckTurn(
         stuck: StuckRemotePort,
         controlSender: RemoteControlSender?,
+        prompt: String = "在吗",
     ) {
         viewModel.attachRemoteChat(
             port = stuck,
@@ -713,7 +714,7 @@ class ChatViewModelRemoteAgentTest {
             isRemoteAgent = { agent -> agent.agentId == "example-agent" },
         )
         viewModel.switchSession("session-grok", "Example Agent", grokAgent())
-        assertTrue(viewModel.send("在吗").accepted)
+        assertTrue(viewModel.send(prompt).accepted)
         // 等远端流确实跑起来（port 收到调用），再按停止。
         val deadline = System.currentTimeMillis() + 5_000
         while (stuck.calls.isEmpty() && System.currentTimeMillis() < deadline) {
@@ -823,15 +824,41 @@ class ChatViewModelRemoteAgentTest {
     fun `old finally cannot clear a newer running remote turn`() {
         val finishOld = kotlinx.coroutines.CompletableDeferred<Unit>()
         val oldPort = StuckRemotePort(finishOld)
-        attachStuckTurn(oldPort, null)
+        // 旧轮次用唯一 prompt：落库断言只认这条消息，不被新轮次或
+        // 既有消息冒充（GPT 返修：isNotEmpty 不是旧轮次完成信号）。
+        val oldPrompt = "旧轮次唯一消息-old-finally-barrier"
+        attachStuckTurn(oldPort, null, oldPrompt)
         val oldId = oldPort.calls.single().taskId
+        // 确定性屏障：抓住旧轮次 job 本体（forceNewConversation 只清
+        // 字段引用、不影响 job 对象），其 invokeOnCompletion 在整个
+        // finally（含内层清运行态）跑完后才触发。不用固定 sleep 猜
+        // 协程调度，也不用生产代码加测试钩子。必须在放行前装好。
+        val oldJob = ChatViewModel::class.java
+            .getDeclaredField("remoteTurnJob")
+            .apply { isAccessible = true }
+            .get(viewModel) as kotlinx.coroutines.Job
+        val oldFinalized = java.util.concurrent.CountDownLatch(1)
+        oldJob.invokeOnCompletion { oldFinalized.countDown() }
         assertTrue(viewModel.forceNewConversation())
         val newPort = StuckRemotePort()
         val sender = RecordingControlSender()
         attachStuckTurn(newPort, sender)
         try {
             finishOld.complete(Unit)
-            awaitCondition { wherevercode.agent.core.task.TaskStates.isTerminal(taskStore.getTask(oldId)!!.state) }
+            // 单聊直连不建任务（2026-12-15）：旧轮次 id 是临时运行 id，
+            // 任务表无行，不能再等任务终态。先等旧轮次唯一 user 消息
+            // 落库（persistRemoteTurn），再等内层 finally 完成屏障，
+            // 两者都到才断言新轮次没被旧 finally 清掉。
+            assertNull(taskStore.getTask(oldId))
+            awaitCondition {
+                conversations.listMessages("session-grok").any {
+                    it.role == "user" && it.content == oldPrompt
+                }
+            }
+            assertTrue(
+                "old finally must complete",
+                oldFinalized.await(5, java.util.concurrent.TimeUnit.SECONDS),
+            )
             assertTrue("old finalizer must not mark new run idle", viewModel.isRunning())
             viewModel.stop()
             assertTrue(awaitIdle())
