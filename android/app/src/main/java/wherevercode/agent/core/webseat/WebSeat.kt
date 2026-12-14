@@ -598,7 +598,8 @@ object ClaudeSeatScripts {
         """(() => { const eds = Array.from(document.querySelectorAll('div[contenteditable="true"]')); """ +
             """const vis = eds.some(e => e.offsetWidth > 0 && e.offsetHeight > 0); """ +
             """const msgs = document.querySelectorAll('[data-testid="assistant-message"], [data-testid="user-message"]').length; """ +
-            """return JSON.stringify({href: location.href, path: location.pathname, composer: eds.length > 0, visComposer: vis, msgs: msgs, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"""
+            """const sendPresent = Array.from(document.querySelectorAll('button')).some(x => /发送消息|send message/i.test(x.getAttribute('aria-label') || '')); """ +
+            """return JSON.stringify({href: location.href, path: location.pathname, composer: eds.length > 0, visComposer: vis, sendPresent: sendPresent, msgs: msgs, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"""
 
     const val ASSISTANT_COUNT: String =
         """document.querySelectorAll('[data-testid="assistant-message"]').length"""
@@ -1122,7 +1123,7 @@ object SiteSeatScripts {
     fun scriptSet(providerId: String): WebSeatScriptSet {
         val spec = spec(providerId)
         val pre = prelude(spec)
-        val probe = "(() => { $pre const ce = wcAnyComposer(); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), msgs: wcCands().length, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"
+        val probe = "(() => { $pre const ce = wcAnyComposer(); const sendPresent = ${jsList(spec.send)}.some(sel => !!document.querySelector(sel)); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), sendPresent: sendPresent, msgs: wcCands().length, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"
         val focus = "(() => { $pre const ce = wcComposer(); if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); ce.focus(); return JSON.stringify({ok: document.activeElement === ce}); })()"
         val geminiState = if (spec.gemini) """
             const host = ce.closest('rich-textarea');
