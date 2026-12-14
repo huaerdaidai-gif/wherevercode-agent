@@ -732,6 +732,49 @@ public enum SoftRetryPolicy {
     }
 }
 
+/// Direct single-chat budget: every retry is inline and bounded so
+/// the reply or the explicit failure notice lands well inside the
+/// 180 s single-chat window. The old flow retried across 15 s poll
+/// cycles (soft x4, ask x3 at up to ~165 s each), so the notice
+/// arrived after the user had already timed out.
+public enum DirectDmPolicy {
+    public static let softRechecks = 2
+    public static let softRecheckMs: UInt64 = 800
+    public static let maxAskAttempts = 2
+    public static let retryBudgetSeconds: Double = 25
+    public static let pollIntervalMs: UInt64 = 2_000
+    /// Only a pre-submit failure may be retried, and only while
+    /// plenty of the window remains; CONFIRM/EXTRACT may already
+    /// have submitted, retrying would double-ask the page.
+    public static func shouldRetryAsk(elapsedSeconds: Double, submitted: Bool) -> Bool {
+        !submitted && elapsedSeconds < retryBudgetSeconds
+    }
+    public static func isSubmittedPhase(_ phase: String) -> Bool {
+        phase == "CONFIRM" || phase == "EXTRACT"
+    }
+    /// Heartbeat health is the login/page state, NOT the duty
+    /// status: an unverified GPT/Gemini seat sits at needsVerify
+    /// while perfectly logged in, and reporting healthy=false for
+    /// it (the old status==online mapping) made the platform see
+    /// healthy=0 forever. Accepting stays gated separately.
+    public static func heartbeatHealthy(loggedIn: Bool) -> Bool { loggedIn }
+}
+
+/// Same-site host check for the health/verify gates. GPT's entry
+/// chat.openai.com redirects to chatgpt.com, so strict host
+/// equality against the stored home URL judged a healthy logged-in
+/// page soft forever. Preset hosts are one site.
+public enum WebSeatHostPolicy {
+    public static func isSameSite(homeURL: URL, href: String) -> Bool {
+        guard let hrefURL = URL(string: href), let hrefHost = hrefURL.host,
+              let homeHost = homeURL.host else { return false }
+        if hrefHost == homeHost { return true }
+        guard let homePreset = WebSeatPresets.identify(homeURL),
+              let hrefPreset = WebSeatPresets.identify(hrefURL) else { return false }
+        return homePreset.providerId == hrefPreset.providerId
+    }
+}
+
 // MARK: - Trigger gate (pure; unit-tested)
 
 public enum WebSeatGate {
@@ -1129,7 +1172,7 @@ public enum SiteSeatScripts {
     private static func spec(_ providerId: String) -> Spec {
         if providerId == "gpt" {
             return Spec(
-                composer: ["#prompt-textarea", "textarea[data-testid=\"prompt-textarea\"]"],
+                composer: ["#prompt-textarea", "[data-testid=\"prompt-textarea\"]", "div[contenteditable=\"true\"]#prompt-textarea", "form div[contenteditable=\"true\"]"],
                 send: ["button[data-testid=\"send-button\"]", "#composer-submit-button", "button[aria-label*=\"Send prompt\" i]"],
                 stop: ["button[data-testid=\"stop-button\"]"],
                 replies: "[data-message-author-role=\"assistant\"] .markdown, [data-message-author-role=\"assistant\"]",
@@ -1153,9 +1196,10 @@ public enum SiteSeatScripts {
     public static func scriptSet(providerId: String) -> WebSeatScriptSet {
         let spec = spec(providerId)
         let pre = """
-        const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly; \
+        const wcVis = e => { if (!e || e.disabled || e.readOnly) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; return (e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0); }; \
         const wcPick = sels => { for (const sel of sels) { const el = document.querySelector(sel); if (wcVis(el)) return el; } return null; }; \
         const wcComposer = () => wcPick(\(jsList(spec.composer))); \
+        const wcAnyComposer = () => { for (const sel of \(jsList(spec.composer))) { const el = document.querySelector(sel); if (el && !el.disabled && !el.readOnly) return el; } return null; }; \
         const wcSendBtn = () => wcPick(\(jsList(spec.send))); \
         const wcNorm = s => (s || '').replace(/\\r\\n?/g, '\\n').split('\\n').map(x => x.trim()).filter(x => x.length).join('\\n'); \
         const wcText = ce => wcNorm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || '')); \
@@ -1169,7 +1213,7 @@ public enum SiteSeatScripts {
         const editorOk = !ce.classList.contains('ql-blank') && quillOk;
         """ : "const editorOk = true;"
         return WebSeatScriptSet(
-            probe: "(() => { \(pre) const ce = wcComposer(); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), msgs: wcCands().length, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()",
+            probe: "(() => { \(pre) const ce = wcAnyComposer(); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), msgs: wcCands().length, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()",
             focusProbe: "(() => { \(pre) const ce = wcComposer(); if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); ce.focus(); return JSON.stringify({ok: document.activeElement === ce}); })()",
             insertTemplate: """
             (() => { \(pre) const ce = wcComposer(); \
