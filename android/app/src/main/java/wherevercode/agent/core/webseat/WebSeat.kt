@@ -358,9 +358,18 @@ object SoftRetryPolicy {
 }
 
 /** Direct single-chat budget (mirror of iOS DirectDmPolicy).
- * Whole-round hard budget inside the bridge's 180 s window:
- * health <=10 s + ask <=135 s + reply/notice post <=15 s +
- * 5 s margin = 165 s (bridge post/pickup uses the rest).
+ * Whole-round hard budget inside the bridge's 180 s window
+ * (budget table, mirror of iOS DirectDmPolicy):
+ *   health gate (incl. soft rechecks)  <= 10 s nominal,
+ *     rechecks eat into ask, never past the ask deadline
+ *   ask NAV/READY/TYPE/SEND/CONFIRM/EXTRACT <= 135 s
+ *     (phase loop caps inside, deadline cancels the rest)
+ *   reply / failure-notice chunk post  <= 15 s
+ *   margin                             =   5 s
+ *   total                              = 165 s < 180 s
+ * Timeout posts an explicit failure notice (pending +
+ * effectKey dedupe); a submitted request is never re-sent.
+ * Bridge post/pickup uses the remaining window.
  * Phase caps inside ask (NAV/READY/TYPE/SEND/CONFIRM/EXTRACT)
  * are enforced by the ask deadline, not by loop counts alone:
  * e.g. Claude EXTRACT 80x3 s and verifyPage 30 probes must
