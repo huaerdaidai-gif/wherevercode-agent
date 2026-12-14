@@ -9,9 +9,18 @@ New installs use neutral names only:
 
 Compatibility kept deliberately (do not delete without a migration plan):
 
-- Install/uninstall/self-update still stop, restart and remove legacy
-  `com.wherevercode.v5-hand`, `wherevercode-v5-hand.service` and
-  `v5-hand.service`, so old installs upgrade, stop and uninstall cleanly.
+- Upgrade (install) disables legacy user units
+  `wherevercode-v5-hand.service` / `v5-hand.service`, deletes their unit
+  files and runs `daemon-reload` before enabling the new
+  `wherevercode-hand.service` (verified active), and removes the legacy
+  `com.wherevercode.v5-hand.plist` after bootout, so no legacy service
+  can restart at next login alongside the new one.
+- Uninstall enumerates new and legacy plists/units independently (both
+  are stopped, confirmed stopped and deleted even when they coexist),
+  disables and deletes all three unit names, then `daemon-reload`.
+- Self-update rollback watchdog restarts the new
+  `wherevercode-hand.service` user unit first, falling back to legacy
+  units only on not-yet-migrated installs, instead of nohup.
 - `WHEREVERCODE_PLATFORM_V5_CHANNEL` is read as a fallback when the new
   env name is unset.
 - Production domain, database filename and token prefix are deployment

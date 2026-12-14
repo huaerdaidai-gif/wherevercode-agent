@@ -19,6 +19,7 @@ import hmac
 import importlib.util
 import json
 import os
+import pathlib
 import socket
 import sys
 import tempfile
@@ -2282,6 +2283,128 @@ class HandPairingQrAndDiscoveryTests(unittest.TestCase):
         finally:
             tcp.shutdown()
             tcp.server_close()
+
+class HandLegacyMigrationTest(unittest.TestCase):
+    """New/legacy service coexistence: upgrade, uninstall, watchdog, sums."""
+
+    def setUp(self):
+        self.repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        self.install_dir = os.path.join(
+            self.repo, "android", "app", "src", "main", "assets", "install")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = os.path.join(self.tmp.name, "home")
+        self.bindir = os.path.join(self.tmp.name, "bin")
+        self.state = os.path.join(self.tmp.name, "state")
+        for d in (self.home, self.bindir, self.state):
+            os.makedirs(d)
+        with open(os.path.join(self.state, ".wherevercode-hand-state"), "w") as f:
+            f.write("WhereverCode Hand state v1\n")
+        self.log = os.path.join(self.tmp.name, "calls.log")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _fake(self, name, body):
+        path = os.path.join(self.bindir, name)
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\n" + body)
+        os.chmod(path, 0o755)
+
+    def _run_uninstall(self):
+        import subprocess
+        env = dict(os.environ, HOME=self.home,
+                   PATH=self.bindir + os.pathsep + os.environ["PATH"])
+        env.pop("XDG_CONFIG_HOME", None)
+        env.pop("XDG_DATA_HOME", None)
+        return subprocess.run(
+            ["sh", os.path.join(self.install_dir, "uninstall-hand.sh"),
+             "--state-dir", self.state],
+            capture_output=True, text=True, env=env, timeout=60)
+
+    def test_uninstall_linux_new_and_legacy_units_coexist(self):
+        unit_dir = os.path.join(self.home, ".config", "systemd", "user")
+        os.makedirs(unit_dir)
+        units = ["wherevercode-hand.service",
+                 "wherevercode-v5-hand.service", "v5-hand.service"]
+        for unit in units:
+            with open(os.path.join(unit_dir, unit), "w") as f:
+                f.write("[Service]\nExecStart=/bin/true\n")
+        self._fake("systemctl",
+                   'echo "systemctl $*" >> "%s"\n'
+                   'case "$*" in *is-active*) exit 1;; *) exit 0;; esac\n'
+                   % self.log)
+        result = self._run_uninstall()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for unit in units:
+            self.assertFalse(os.path.exists(os.path.join(unit_dir, unit)), unit)
+        calls = pathlib.Path(self.log).read_text()
+        for unit in units:
+            self.assertIn("disable --now " + unit, calls)
+        self.assertIn("daemon-reload", calls)
+
+    def test_uninstall_macos_new_and_legacy_plists_coexist(self):
+        agents = os.path.join(self.home, "Library", "LaunchAgents")
+        os.makedirs(agents)
+        labels = ["com.wherevercode.hand", "com.wherevercode.v5-hand"]
+        for label in labels:
+            with open(os.path.join(agents, label + ".plist"), "w") as f:
+                f.write(label + "\n")
+        self._fake("uname", "echo Darwin\n")
+        self._fake("launchctl",
+                   'echo "launchctl $*" >> "%s"\n'
+                   'case "$1" in print) exit 1;; *) exit 0;; esac\n' % self.log)
+        self._fake("plutil",
+                   'for last; do :; done\n'
+                   'case "$*" in *Label*) cat "$last";; '
+                   '*) echo /nonexistent/hand_server.py;; esac\n')
+        result = self._run_uninstall()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for label in labels:
+            self.assertFalse(
+                os.path.exists(os.path.join(agents, label + ".plist")), label)
+        calls = pathlib.Path(self.log).read_text()
+        for label in labels:
+            self.assertIn("bootout gui/", calls)
+            self.assertIn(label, calls)
+
+    def test_install_retires_legacy_units_and_enables_new(self):
+        script = pathlib.Path(self.install_dir, "install-hand.sh").read_text()
+        for needle in ("disable --now \"$legacy_unit\"",
+                       "rm -f \"$LEGACY_UNIT_DIR/$legacy_unit\"",
+                       "systemctl --user daemon-reload",
+                       "enable --now wherevercode-hand.service",
+                       "is-active --quiet wherevercode-hand.service",
+                       "rm -f \"$HOME/Library/LaunchAgents/"
+                       "com.wherevercode.v5-hand.plist\""):
+            self.assertIn(needle, script)
+
+    def test_watchdog_restarts_new_user_service_first(self):
+        source = pathlib.Path(self.repo, "server", "hand_server.py").read_text()
+        loop = ("for UNIT in wherevercode-hand.service "
+                "wherevercode-v5-hand.service v5-hand.service")
+        self.assertIn(loop, source)
+        self.assertIn('systemctl --user restart "$UNIT"', source)
+
+    def test_install_checksums_match_files(self):
+        sums = {}
+        with open(os.path.join(self.install_dir, "CHECKSUMS.sha256")) as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) == 2:
+                    sums[parts[1]] = parts[0]
+        for name in ("hand_server.py", "install-hand.sh",
+                     "install-hand.ps1", "uninstall-hand.sh"):
+            self.assertIn(name, sums)
+            digest = hashlib.sha256(
+                open(os.path.join(self.install_dir, name), "rb").read()
+            ).hexdigest()
+            self.assertEqual(digest, sums[name], name)
+        # Both hand_server copies stay byte-identical after migration edits.
+        bundled = open(os.path.join(self.install_dir, "hand_server.py"),
+                       "rb").read()
+        server = open(os.path.join(self.repo, "server", "hand_server.py"),
+                      "rb").read()
+        self.assertEqual(bundled, server)
 
 
 if __name__ == "__main__":

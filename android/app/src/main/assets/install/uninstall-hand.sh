@@ -24,9 +24,14 @@ PLIST="$HOME/Library/LaunchAgents/com.wherevercode.hand.plist"
 # Migration: legacy installs used com.wherevercode.v5-hand / wherevercode-v5-hand.service;
 # both are still discovered, stopped and removed below.
 LEGACY_PLIST="$HOME/Library/LaunchAgents/com.wherevercode.v5-hand.plist"
-[ -f "$PLIST" ] || PLIST="$LEGACY_PLIST"
-if [ -z "$STATE_DIR_OVERRIDE" ] && [ -f "$PLIST" ] && command -v plutil >/dev/null 2>&1; then
-  ACTUAL=$(plutil -extract ProgramArguments.1 raw -o - "$PLIST" 2>/dev/null || true)
+# State-dir discovery may use either plist, but cleanup below enumerates
+# both independently: when new and legacy plists coexist, neither may be
+# skipped (selecting a single PLIST would process the new one twice and
+# leave the legacy LaunchAgent behind).
+DISCOVERY_PLIST="$PLIST"
+[ -f "$DISCOVERY_PLIST" ] || DISCOVERY_PLIST="$LEGACY_PLIST"
+if [ -z "$STATE_DIR_OVERRIDE" ] && [ -f "$DISCOVERY_PLIST" ] && command -v plutil >/dev/null 2>&1; then
+  ACTUAL=$(plutil -extract ProgramArguments.1 raw -o - "$DISCOVERY_PLIST" 2>/dev/null || true)
   case "$ACTUAL" in */hand_server.py) RELEASE_DIR=$(dirname "$ACTUAL"); case "$RELEASE_DIR" in */releases/*) HOST_DIR=$(dirname "$(dirname "$RELEASE_DIR")");; */current) HOST_DIR=$(dirname "$RELEASE_DIR");; *) HOST_DIR="$RELEASE_DIR";; esac;; esac
 fi
 [ -d "$HOST_DIR" ] || { echo "找不到 WhereverCode Hand 配置。"; exit 0; }
@@ -44,7 +49,7 @@ fi
 # 先停服务；停不下来就退出 1（不强删），保护运行中的任务。
 case "$(uname -s)" in
 Darwin)
-  for plist_path in "$PLIST" "$HOME/Library/LaunchAgents/com.wherevercode.hand.plist"; do
+  for plist_path in "$HOME/Library/LaunchAgents/com.wherevercode.hand.plist" "$HOME/Library/LaunchAgents/com.wherevercode.v5-hand.plist"; do
     if [ -f "$plist_path" ]; then
       LABEL=$(plutil -extract Label raw -o - "$plist_path" 2>/dev/null || true)
       [ -z "$LABEL" ] || launchctl bootout "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || true
@@ -55,16 +60,19 @@ Darwin)
     fi
   done;;
 Linux)
-  for unit in wherevercode-hand.service wherevercode-v5-hand.service; do
+  for unit in wherevercode-hand.service wherevercode-v5-hand.service v5-hand.service; do
     UNIT_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$unit"
-    if [ -f "$UNIT_FILE" ] && command -v systemctl >/dev/null 2>&1; then
+    if command -v systemctl >/dev/null 2>&1; then
       systemctl --user disable --now "$unit" >/dev/null 2>&1 || true
       if systemctl --user is-active --quiet "$unit"; then
         echo "Hand 服务仍在运行；为保护数据，已停止卸载。" >&2; exit 1
       fi
-      rm -f "$UNIT_FILE"
     fi
-  done;;
+    rm -f "$UNIT_FILE"
+  done
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+  fi;;
 esac
 if [ -f "$HOST_DIR/watchdog.pid" ]; then
   WD_PID=$(cat "$HOST_DIR/watchdog.pid" 2>/dev/null || true)

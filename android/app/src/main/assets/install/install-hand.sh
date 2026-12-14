@@ -289,11 +289,24 @@ Darwin)
   for old_label in com.wherevercode.hand com.wherevercode.v5-hand; do
     launchctl bootout "gui/$(id -u)/$old_label" >/dev/null 2>&1 || true
   done
+  # Remove the legacy plist so RunAtLoad cannot resurrect the old service
+  # alongside the new com.wherevercode.hand agent at next login.
+  rm -f "$HOME/Library/LaunchAgents/com.wherevercode.v5-hand.plist"
   ;;
 Linux)
+  # Migration: fully retire legacy user units (disable + delete + reload),
+  # not just stop them, or an enabled legacy unit restarts at next login
+  # and runs alongside wherevercode-hand.service.
+  LEGACY_UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+  for legacy_unit in wherevercode-v5-hand.service v5-hand.service; do
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl --user disable --now "$legacy_unit" >/dev/null 2>&1 || true
+    fi
+    rm -f "$LEGACY_UNIT_DIR/$legacy_unit"
+  done
   if command -v systemctl >/dev/null 2>&1; then
-    systemctl --user stop wherevercode-v5-hand.service >/dev/null 2>&1 || true
     systemctl --user stop wherevercode-hand.service >/dev/null 2>&1 || true
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
   fi
   ;;
 esac
@@ -525,6 +538,7 @@ UMask=0077
 WantedBy=default.target
 EOF2
     systemctl --user daemon-reload; systemctl --user enable --now wherevercode-hand.service
+    systemctl --user is-active --quiet wherevercode-hand.service || { echo "新 systemd 用户服务 wherevercode-hand.service 未能启动；请看 systemctl --user status wherevercode-hand.service。" >&2; exit 1; }
     if command -v loginctl >/dev/null 2>&1; then loginctl enable-linger "$(id -un)" || echo "无法启用 linger；退出 SSH 后服务可能停止。" >&2; else echo "缺少 loginctl；退出 SSH 后服务可能停止。" >&2; fi
     SERVICE="systemd"
   else

@@ -3517,11 +3517,16 @@ class HandServer:
         sh.append('  rm -f "$STATE/update-watchdog.sh"')
         sh.append('  exit 0')
         sh.append('fi')
-        sh.append('if systemctl --user list-unit-files wherevercode-v5-hand.service >/dev/null 2>&1; then')
-        sh.append('  systemctl --user restart wherevercode-v5-hand.service >/dev/null 2>&1')
-        sh.append('  rm -f "$STATE/update-watchdog.sh"')
-        sh.append('  exit 0')
-        sh.append('fi')
+        # New installs run wherevercode-hand.service; legacy units are
+        # only a fallback for not-yet-migrated installs. Restarting the
+        # managed unit (instead of nohup) avoids duplicate processes.
+        sh.append('for UNIT in wherevercode-hand.service wherevercode-v5-hand.service v5-hand.service; do')
+        sh.append('  if systemctl --user list-unit-files "$UNIT" >/dev/null 2>&1; then')
+        sh.append('    systemctl --user restart "$UNIT" >/dev/null 2>&1')
+        sh.append('    rm -f "$STATE/update-watchdog.sh"')
+        sh.append('    exit 0')
+        sh.append('  fi')
+        sh.append('done')
         sh.append('nohup sh -c "$RESTART" >> "$STATE/wherevercode-hand.log" 2>&1 &')
         sh.append('rm -f "$STATE/update-watchdog.sh"')
         sh.append('exit 0')
