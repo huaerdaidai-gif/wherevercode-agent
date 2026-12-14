@@ -49,6 +49,9 @@ public final class WebSeatEngine: ObservableObject {
     private let agentRegistry: AgentRegistryStore?
 
     private var provisioning: Set<String> = []
+    /// Login/page health per seat, tracked apart from duty status:
+    /// needsVerify seats are logged in and must heartbeat healthy.
+    private var loggedInSeats: Set<String> = []
     private var sessions: [String: WebSeatSession] = [:]
     private var loops: [String: Task<Void, Never>] = [:]
     private var runtimes: [String: SeatRuntime] = [:]
@@ -153,6 +156,7 @@ public final class WebSeatEngine: ObservableObject {
             return
         }
         let ok = await session(for: seat).probeLogin()
+        if ok { loggedInSeats.insert(seat.seatId) } else { loggedInSeats.remove(seat.seatId) }
         if ok && !seat.verifiedLogin {
             var updated = seat
             updated.verifiedLogin = true
@@ -529,7 +533,11 @@ public final class WebSeatEngine: ObservableObject {
         session: WebSeatSession
     ) async {
         guard seat.isGenericDriver, let marks else { return }
-        let loggedIn = await session.probeLogin()
+        // No probeLogin here: it navigates to the home page and
+        // polls for up to 10 s, which delayed the failure notice
+        // past the single-chat window. Health already proved
+        // login before ask; a reached send proves it too.
+        let loggedIn = loggedInSeats.contains(seat.seatId) || marks.sendConfirmed
         mutateSeat(seat) { record in
             if loggedIn { record.verifiedLogin = true }
             if marks.sendConfirmed { record.verifiedSend = true }
@@ -625,6 +633,7 @@ public final class WebSeatEngine: ObservableObject {
         var watched: [String] = []
         await discoverChannels(seat, runtime: runtime, transport: transport, watched: &watched)
         let loggedIn = await session(for: seat).probeLogin()
+        if loggedIn { loggedInSeats.insert(seat.seatId) } else { loggedInSeats.remove(seat.seatId) }
         // An unverified generic-driver seat registers as
         // not-accepting: it observes only, until the live
         // verification round promotes it.
