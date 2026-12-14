@@ -931,27 +931,28 @@ public final class WebSeatEngine: ObservableObject {
         // may have failed midway. Re-post stored chunks
         // (effectKey dedupe) and never re-ask the page.
         if let notice = runtime.pendingDirect.failure(message.id) {
-            let posted = try? await withDirectDmTimeout(
-                ms: DirectDmPolicy.postBudgetMs
-            ) { () async throws -> Bool in
-                for (index, chunk) in Self.chunkText(notice).enumerated() {
-                    _ = try await transport.postMessageEx(
-                        channelID: channelId, text: chunk,
-                        replyTo: message.id,
-                        effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-fail-\(index)",
-                        threadKey: message.threadKey)
-                }
-                return true
+            return await postDirectDmFailureNotice(
+                pending: runtime.pendingDirect, messageId: message.id,
+                chunks: Self.chunkText(notice)
+            ) { index, chunk in
+                _ = try await transport.postMessageEx(
+                    channelID: channelId, text: chunk,
+                    replyTo: message.id,
+                    effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-fail-\(index)",
+                    threadKey: message.threadKey)
             }
-            guard let posted, posted == true else { return false }
-            runtime.pendingDirect.clear(message.id)
-            return true
         }
         // Whole-round deadline: health+ask+post+margin = 165 s
         // inside the bridge's 180 s window (DirectDmPolicy).
+        // Cumulative health deadline: first probe + soft-recheck
+        // delays/probes share healthBudgetMs in total, so the
+        // budget table's health <= 10 s holds in the worst case.
         func healthWithinBudget() async -> WebSeatSession.Health {
+            let remaining = DirectDmPolicy.remainingMs(
+                started: started, offsetMs: DirectDmPolicy.healthBudgetMs)
+            if remaining == 0 { return .soft }
             let result = try? await withDirectDmTimeout(
-                ms: DirectDmPolicy.healthBudgetMs
+                ms: remaining
             ) { await seatSession.healthGate() }
             if let result { return result }
             return .soft
@@ -960,7 +961,12 @@ public final class WebSeatEngine: ObservableObject {
         // Inline short rechecks only: returning false here used to
         // wait whole 15 s poll cycles (x4), blowing the window.
         for _ in 0..<DirectDmPolicy.softRechecks where health == .soft {
-            try? await Task.sleep(nanoseconds: DirectDmPolicy.softRecheckMs * 1_000_000)
+            let remaining = DirectDmPolicy.remainingMs(
+                started: started, offsetMs: DirectDmPolicy.healthBudgetMs)
+            if remaining == 0 { break }
+            try? await Task.sleep(
+                nanoseconds: min(DirectDmPolicy.softRecheckMs, remaining)
+                    * 1_000_000)
             health = await healthWithinBudget()
         }
         if health == .ok { loggedInSeats.insert(seat.seatId) }
@@ -973,17 +979,19 @@ public final class WebSeatEngine: ObservableObject {
             // Store before posting: partial failure retries the
             // notice only, never the ask.
             runtime.pendingDirect.putFailure(message.id, notice)
-            do {
+            // First notice inside the same post hard budget as
+            // the pending retry: timeout/exception retains the
+            // pending notice, next cycle re-posts only.
+            return await postDirectDmFailureNotice(
+                pending: runtime.pendingDirect, messageId: message.id,
+                chunks: [notice]
+            ) { index, chunk in
                 _ = try await transport.postMessageEx(
-                    channelID: channelId, text: notice,
+                    channelID: channelId, text: chunk,
                     replyTo: message.id,
-                    effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-fail-0",
+                    effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-fail-\(index)",
                     threadKey: message.threadKey)
-            } catch {
-                return false
             }
-            runtime.pendingDirect.clear(message.id)
-            return true
         }
         // Each App conversation carries its own thread_key, so it
         // maps to its own provider thread; legacy DM messages
@@ -1054,19 +1062,19 @@ public final class WebSeatEngine: ObservableObject {
                     ?? lastError?.localizedDescription ?? "网页席位无回复"
                 runtime.pendingDirect.putFailure(
                     message.id, "发送失败：\(detail)")
-                do {
-                    for (index, chunk) in Self.chunkText("发送失败：\(detail)").enumerated() {
-                        _ = try await transport.postMessageEx(
-                            channelID: channelId, text: chunk,
-                            replyTo: message.id,
-                            effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-fail-\(index)",
-                            threadKey: message.threadKey)
-                    }
-                } catch {
-                    return false
+                // First notice inside the post hard budget;
+                // timeout/exception retains pending, retry
+                // re-posts chunks only, never re-asks.
+                return await postDirectDmFailureNotice(
+                    pending: runtime.pendingDirect, messageId: message.id,
+                    chunks: Self.chunkText("发送失败：\(detail)")
+                ) { index, chunk in
+                    _ = try await transport.postMessageEx(
+                        channelID: channelId, text: chunk,
+                        replyTo: message.id,
+                        effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-fail-\(index)",
+                        threadKey: message.threadKey)
                 }
-                runtime.pendingDirect.clear(message.id)
-                return true
             }
             reply = answer
             runtime.pendingDirect.putReply(message.id, answer)
