@@ -667,7 +667,7 @@ final class WebSeatTests: XCTestCase {
 
         // Claude 同形态：专用驱动不被误判为通用。
         try store.saveCustomSite(WebSeatCustomSite(
-            id: "legacy-claude", name = "Claude",
+            id: "legacy-claude", name: "Claude",
             homeURL: URL(string: "https://example.com/old-claude")!,
             loginURL: URL(string: "https://example.com/old-claude/login")!))
         var claude = gpt
