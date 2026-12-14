@@ -1,0 +1,57 @@
+import json, os, sys, tempfile, unittest
+sys.path.insert(0, os.path.dirname(__file__))
+from acp_client import AcpClient, load_acp_registry_entries, resolve_acp_launch_spec
+
+FAKE = r'''
+import json,sys
+for line in sys.stdin:
+    m=json.loads(line); method=m.get("method"); mid=m.get("id")
+    if method=="initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":True},"authMethods":[]}}),flush=True)
+    elif method=="session/new":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"sessionId":"s1"}}),flush=True)
+    elif method=="session/load":
+        print(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}}}}),flush=True)
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{}}),flush=True)
+    elif method in ("session/set_mode","session/set_model","authenticate"):
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{}}),flush=True)
+    elif method=="session/prompt":
+        print(json.dumps({"jsonrpc":"2.0","id":99,"method":"fs/write_text_file","params":{"path":m["params"]["prompt"][0]["text"],"content":"written"}}),flush=True)
+        json.loads(sys.stdin.readline())
+        print(json.dumps({"jsonrpc":"2.0","id":100,"method":"fs/read_text_file","params":{"path":m["params"]["prompt"][0]["text"]}}),flush=True)
+        r=json.loads(sys.stdin.readline())
+        print(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":r["result"]["content"]}}}}),flush=True)
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"stopReason":"end_turn"}}),flush=True)
+    elif method=="session/cancel":
+        pass
+'''
+
+class AcpClientTest(unittest.TestCase):
+    def setUp(self):
+        fd, self.fake = tempfile.mkstemp(suffix=".py"); os.write(fd, FAKE.encode()); os.close(fd)
+        self.c = AcpClient([sys.executable, self.fake])
+    def tearDown(self):
+        self.c.close(); os.unlink(self.fake)
+    def test_full_lifecycle_and_fs(self):
+        init = self.c.initialize()
+        self.assertTrue(init["agentCapabilities"]["loadSession"])
+        self.assertEqual(self.c.session_new(cwd="/tmp")["sessionId"], "s1")
+        seen = []
+        self.c.session_load("s1", cwd="/tmp", on_update=lambda t, p: seen.append(t))
+        self.assertEqual(seen, ["hi"])
+        self.c.session_set_mode("s1", "code")
+        self.c.session_set_model("s1", "m1")
+        self.c.authenticate("oauth")
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "x.txt")
+            out = self.c.session_prompt("s1", path)
+            self.assertEqual(out["output"], "written")
+            self.assertEqual(open(path).read(), "written")
+        self.c.session_cancel("s1")
+    def test_registry_seed_resolves(self):
+        entries = load_acp_registry_entries()
+        self.assertTrue(entries)
+        self.assertTrue(any(resolve_acp_launch_spec(e) for e in entries))
+
+if __name__ == "__main__":
+    unittest.main()

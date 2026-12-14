@@ -651,6 +651,30 @@ class AcpClient:
                 })
                 continue
 
+            if msg_method in ("fs/read_text_file", "fs/write_text_file") and "id" in msg:
+                p = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+                try:
+                    path = str(p.get("path") or "")
+                    if not os.path.isabs(path):
+                        raise AcpError("fs path must be absolute")
+                    if msg_method == "fs/read_text_file":
+                        with open(path, encoding="utf-8") as fh:
+                            lines = fh.read().splitlines(keepends=True)
+                        start = max(1, int(p.get("line") or 1))
+                        limit = p.get("limit")
+                        sel = lines[start - 1:(start - 1 + int(limit)) if limit else None]
+                        result = {"content": "".join(sel)}
+                    else:
+                        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+                        with open(path, "w", encoding="utf-8") as fh:
+                            fh.write(str(p.get("content") or ""))
+                        result = {}
+                    self._send_json({"jsonrpc": "2.0", "id": msg["id"], "result": result})
+                except Exception as exc:
+                    self._send_json({"jsonrpc": "2.0", "id": msg["id"],
+                                     "error": {"code": -32603, "message": str(exc)}})
+                continue
+
             # Any other unknown server->client request gets a standard Method Not Found error
             if msg_method and "id" in msg:
                 self._send_json({
@@ -671,7 +695,7 @@ class AcpClient:
             "initialize",
             {
                 "protocolVersion": protocol_version,
-                "clientCapabilities": client_capabilities if client_capabilities is not None else {},
+                "clientCapabilities": client_capabilities if client_capabilities is not None else {"fs": {"readTextFile": True, "writeTextFile": True}},
                 "clientInfo": self.client_info,
             },
             timeout=timeout,
@@ -732,6 +756,29 @@ class AcpClient:
             "output": output,
             "stopReason": res.get("stopReason") or res.get("status") or "end_turn",
         }
+
+    def authenticate(self, method_id: str, *, timeout: float = 30.0) -> dict:
+        return self.request("authenticate", {"methodId": method_id}, timeout=timeout)
+
+    def session_load(self, session_id: str, *, cwd: str,
+                     mcp_servers: list[dict] | None = None, timeout: float = 30.0,
+                     on_update=None, watch_conn=None) -> dict:
+        return self.request("session/load",
+                            {"sessionId": session_id, "cwd": cwd,
+                             "mcpServers": list(mcp_servers or [])},
+                            timeout=timeout, on_update=on_update, watch_conn=watch_conn)
+
+    def session_cancel(self, session_id: str) -> None:
+        self._send_json({"jsonrpc": "2.0", "method": "session/cancel",
+                         "params": {"sessionId": session_id}})
+
+    def session_set_mode(self, session_id: str, mode_id: str, *, timeout: float = 15.0) -> dict:
+        return self.request("session/set_mode",
+                            {"sessionId": session_id, "modeId": mode_id}, timeout=timeout)
+
+    def session_set_model(self, session_id: str, model_id: str, *, timeout: float = 15.0) -> dict:
+        return self.request("session/set_model",
+                            {"sessionId": session_id, "modelId": model_id}, timeout=timeout)
 
     def close(self) -> int | None:
         proc = self.proc
