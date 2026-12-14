@@ -872,6 +872,93 @@ public func postDirectDmFailureNotice(
     return true
 }
 
+/// Outcome of one direct-DM round (see runDirectDmRound).
+public enum DirectDmRoundOutcome: Equatable, Sendable {
+    case replyPosted, failureNoticePosted, retryLater
+}
+
+/// What the injected ask step decided: a generated answer, a
+/// failure detail for the explicit notice, or cancellation.
+/// The ask step owns the retry/submitted-phase discipline; the
+/// coordinator owns the pending-first ordering.
+public enum DirectDmAskOutcome: Equatable, Sendable {
+    case answer(String)
+    case failure(String)
+    case cancelled
+}
+
+/// One direct-DM round as a testable coordinator (mirror of
+/// Android runDirectDmRound). handleDirectDM injects the real
+/// health gate, ask loop and transport posts; tests inject
+/// spies. Ordering is the no-re-ask invariant:
+///  1. a stored failure notice is re-posted first — health and
+///     ask are not even consulted, so re-entering the same
+///     message after a hung/failed first notice post can never
+///     re-ask a possibly-submitted question;
+///  2. a health failure stores its notice before posting it
+///     inside the post hard budget;
+///  3. a stored reply skips ask; an ask failure stores its
+///     notice before posting; a generated answer is stored
+///     before its reply post.
+/// Pending is cleared only after every chunk lands; a timeout
+/// or exception in any post returns .retryLater with the
+/// pending outcome retained for a post-only retry.
+/// `healthNotice` returns nil when healthy, else the notice.
+@MainActor
+public func runDirectDmRound(
+    pending: DirectDmPending, messageId: String,
+    chunk: (String) -> [String],
+    postBudgetMs: UInt64 = DirectDmPolicy.postBudgetMs,
+    healthNotice: @MainActor () async -> String?,
+    ask: @MainActor () async -> DirectDmAskOutcome,
+    postFailure: @escaping @Sendable (Int, String) async throws -> Void,
+    postReply: @escaping @Sendable (Int, String) async throws -> Void
+) async -> DirectDmRoundOutcome {
+    func postNotice(_ notice: String) async -> DirectDmRoundOutcome {
+        let posted = await postDirectDmFailureNotice(
+            pending: pending, messageId: messageId,
+            chunks: chunk(notice), budgetMs: postBudgetMs,
+            post: postFailure)
+        return posted ? .failureNoticePosted : .retryLater
+    }
+    if let notice = pending.failure(messageId) {
+        return await postNotice(notice)
+    }
+    if let notice = await healthNotice() {
+        pending.putFailure(messageId, notice)
+        return await postNotice(notice)
+    }
+    let reply: String
+    if let stored = pending.reply(messageId) {
+        reply = stored
+    } else {
+        switch await ask() {
+        case .answer(let text):
+            pending.putReply(messageId, text)
+            reply = text
+        case .failure(let detail):
+            let notice = "发送失败：\(detail)"
+            pending.putFailure(messageId, notice)
+            return await postNotice(notice)
+        case .cancelled:
+            return .retryLater
+        }
+    }
+    // Reply post inside its budget; timeout/failure keeps the
+    // pending reply for a post-only retry.
+    let posted = try? await withDirectDmTimeout(
+        ms: postBudgetMs
+    ) { () async throws -> Bool in
+        for (index, text) in chunk(reply).enumerated() {
+            try await postReply(index, text)
+        }
+        return true
+    }
+    guard let posted, posted == true else { return .retryLater }
+    pending.clear(messageId)
+    return .replyPosted
+}
+
 /// Serializes asks on one seat session: concurrent App
 /// conversations (different threadKeys) share one WebView, so
 /// NAV/TYPE/EXTRACT must never interleave or they overwrite
