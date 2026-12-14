@@ -3504,7 +3504,13 @@ class HandServer:
         try:
             if revoked_before_start:
                 raise AcpError("revoked before start")
-            client.initialize(timeout=min(15.0, max(1.0, deadline - time.time())))
+            init = client.initialize(timeout=min(15.0, max(1.0, deadline - time.time())))
+            auth_methods = init.get("authMethods") if isinstance(init, dict) else None
+            if auth_methods:
+                first = auth_methods[0] if isinstance(auth_methods[0], dict) else {}
+                if first.get("id"):
+                    client.authenticate(str(first["id"]),
+                                        timeout=min(30.0, max(1.0, deadline - time.time())))
             sess = client.session_new(
                 cwd=folder,
                 timeout=min(30.0, max(1.0, deadline - time.time())),
@@ -3547,6 +3553,11 @@ class HandServer:
                             envelope, client_id, attempt_id, staging.name, result["output"]
                         )
         except TimeoutError:
+            try:
+                if 'session_id' in locals() and session_id:
+                    client.session_cancel(session_id)
+            except Exception:
+                pass
             if self.turn_reporter is not None:
                 self.turn_reporter.on_state_transition(
                     run_agent_id,
