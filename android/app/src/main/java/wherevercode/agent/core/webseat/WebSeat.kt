@@ -20,6 +20,8 @@
 package wherevercode.agent.core.webseat
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import wherevercode.agent.core.agent.AgentSecretStore
@@ -360,8 +362,8 @@ object SoftRetryPolicy {
 /** Direct single-chat budget (mirror of iOS DirectDmPolicy).
  * Whole-round hard budget inside the bridge's 180 s window
  * (budget table, mirror of iOS DirectDmPolicy):
- *   health gate (incl. soft rechecks)  <= 10 s nominal,
- *     rechecks eat into ask, never past the ask deadline
+ *   health gate (incl. soft rechecks)  <= 10 s cumulative:
+ *     first probe + recheck delays/probes share one deadline
  *   ask NAV/READY/TYPE/SEND/CONFIRM/EXTRACT <= 135 s
  *     (phase loop caps inside, deadline cancels the rest)
  *   reply / failure-notice chunk post  <= 15 s
@@ -456,6 +458,36 @@ class DirectDmPending {
     fun clear(messageId: String) {
         replies.remove(messageId)
         failures.remove(messageId)
+    }
+}
+
+/** Post a stored failure notice inside the hard post budget.
+ * Every first-notice path (health failure, ask failure) and the
+ * pending retry go through here, so a hung postMessageEx can
+ * never wait past [budgetMs]: on timeout/exception the pending
+ * notice is retained and the next cycle re-posts the same
+ * chunks/effectKeys only — the page is never re-asked. Pending
+ * is cleared only after every chunk lands. Mirror of iOS
+ * postDirectDmFailureNotice. */
+suspend fun postDirectDmFailureNotice(
+    pending: DirectDmPending,
+    messageId: String,
+    chunks: List<String>,
+    budgetMs: Long = DirectDmPolicy.POST_BUDGET_MS,
+    post: suspend (Int, String) -> Unit,
+): Boolean {
+    if (pending.failure(messageId) == null) return false
+    return try {
+        withTimeoutOrNull(budgetMs) {
+            chunks.forEachIndexed { index, chunk -> post(index, chunk) }
+            true
+        } ?: return false
+        pending.clear(messageId)
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        false // pending retained; retry post only next cycle
     }
 }
 
