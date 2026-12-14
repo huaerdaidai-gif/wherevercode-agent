@@ -1634,6 +1634,7 @@ class ChatViewModel : ViewModel() {
                     target = target,
                     taskId = remoteTaskId,
                     conversationId = providerThreadId(convId),
+                    conversationContinuity = if (conversationContinuity() == ConversationContinuity.SAME) "same" else "independent",
                     text = modelPrompt,
                     timeoutSeconds = 300,
                     goalVersion = goalVersion,

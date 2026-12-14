@@ -2024,8 +2024,13 @@ class HandServer:
         self.private_key, self.public_key = self._load_or_create_key()
         self.processes: dict[str, subprocess.Popen] = {}  # task_id → 进程
         self.process_lock = threading.RLock()
-        # 统一对话：conversation_id -> (AcpClient, session_id, proc)
+        # 统一对话：key -> (AcpClient, session_id, proc, last_used)
+        # 仅 continuity=same 入缓存；independent 轮末即关。
         self.acp_conversations = {}
+        self._acp_conversations_lock = threading.RLock()
+        self._acp_key_locks = {}  # key -> [lock, refcount]
+        self.acp_conversation_ttl_s = 1800.0
+        self.acp_conversation_capacity = 8
         self.starting_tasks: set[str] = set()
         self.task_meta: dict[str, dict] = {}  # task_id → {goal_version, epoch}
         self.revoked_jtis: set[str] = set()
@@ -2358,7 +2363,73 @@ class HandServer:
                 clients[device_id] = entry
                 self.state.save_json("paired_clients.json", clients)
 
-    def _do_run_acp(
+    def _acp_key_lock_acquire(self, key):
+        with self._acp_conversations_lock:
+            entry = self._acp_key_locks.setdefault(key, [threading.Lock(), 0])
+            entry[1] += 1
+            lock = entry[0]
+        lock.acquire()
+        return lock
+
+    def _acp_key_lock_release(self, key, lock):
+        lock.release()
+        with self._acp_conversations_lock:
+            entry = self._acp_key_locks.get(key)
+            if entry is not None and entry[0] is lock:
+                entry[1] -= 1
+                if entry[1] <= 0:
+                    self._acp_key_locks.pop(key, None)
+
+    def _evict_acp_conversations(self, exclude=None):
+        now = time.time()
+        victims = []
+        with self._acp_conversations_lock:
+            for key, entry in list(self.acp_conversations.items()):
+                if key == exclude or key in self._acp_key_locks:
+                    continue
+                if entry[2].poll() is not None or now - entry[3] > self.acp_conversation_ttl_s:
+                    victims.append(self.acp_conversations.pop(key))
+            while len(self.acp_conversations) > self.acp_conversation_capacity:
+                idle = [(e[3], k) for k, e in self.acp_conversations.items()
+                        if k != exclude and k not in self._acp_key_locks]
+                if not idle:
+                    break
+                victims.append(self.acp_conversations.pop(min(idle)[1]))
+        for entry in victims:
+            try:
+                entry[0].close()
+            except Exception:
+                pass
+
+    def close_acp_conversations(self):
+        with self._acp_conversations_lock:
+            entries = list(self.acp_conversations.values())
+            self.acp_conversations.clear()
+        for entry in entries:
+            try:
+                entry[0].close()
+            except Exception:
+                pass
+
+    def _do_run_acp(self, conn, session_key, envelope, seq, task_id,
+                    run_agent_id, folder, prompt, command, env, timeout_s,
+                    attempt_id, client_id, staging, conversation_id="",
+                    conversation_continuity=""):
+        cache_key = ((run_agent_id, folder, conversation_id)
+                     if conversation_id and conversation_continuity == "same" else None)
+        lock = self._acp_key_lock_acquire(cache_key) if cache_key else None
+        try:
+            self._evict_acp_conversations(exclude=cache_key)
+            self._do_run_acp_inner(
+                conn, session_key, envelope, seq, task_id, run_agent_id,
+                folder, prompt, command, env, timeout_s, attempt_id,
+                client_id, staging, cache_key=cache_key)
+        finally:
+            if lock is not None:
+                self._acp_key_lock_release(cache_key, lock)
+            self._evict_acp_conversations()
+
+    def _do_run_acp_inner(
             self,
             conn,
             session_key,
@@ -2374,17 +2445,18 @@ class HandServer:
             attempt_id: str,
             client_id: str,
             staging,
-            conversation_id: str = "",
+            cache_key=None,
         ) -> None:
-            """ACP turn; conversation_id 非空时复用同一 ACP 会话（同一对话），
-            空/新键为独立对话。"""
-            cache_key = (run_agent_id, folder, conversation_id) if conversation_id else None
-            cached = self.acp_conversations.get(cache_key) if cache_key else None
+            """ACP turn; cache_key 非空（同一对话）复用会话，独立对话轮末释放。"""
+            with self._acp_conversations_lock:
+                cached = self.acp_conversations.get(cache_key) if cache_key else None
             if cached is not None and cached[2].poll() is None:
                 client, cached_session_id, proc = cached
             else:
                 if cached is not None:
-                    self.acp_conversations.pop(cache_key, None)
+                    with self._acp_conversations_lock:
+                        self.acp_conversations.pop(cache_key, None)
+                    cached[0].close()
                 cached_session_id = ""
                 client = AcpClient(command, cwd=folder, env=env, start_new_session=True)
                 proc = None
@@ -2449,7 +2521,8 @@ class HandServer:
                     if not session_id:
                         raise AcpError("ACP session/new returned empty sessionId")
                     if cache_key:
-                        self.acp_conversations[cache_key] = (client, session_id, proc)
+                        with self._acp_conversations_lock:
+                            self.acp_conversations[cache_key] = (client, session_id, proc, time.time())
 
                 def _on_update(text: str, _raw: dict) -> None:
                     nonlocal next_seq
@@ -2557,9 +2630,15 @@ class HandServer:
                 return
             finally:
                 # 同一对话保留 ACP 进程/会话供下一轮；独立对话即关。
-                if not turn_ok or not cache_key or self.acp_conversations.get(cache_key, (None,))[0] is not client or proc.poll() is not None:
-                    if cache_key:
+                with self._acp_conversations_lock:
+                    cached_now = self.acp_conversations.get(cache_key) if cache_key else None
+                    retain = bool(turn_ok and cache_key and cached_now is not None
+                                  and cached_now[0] is client and proc.poll() is None)
+                    if retain:
+                        self.acp_conversations[cache_key] = (client, cached_now[1], proc, time.time())
+                    elif cache_key and cached_now is not None and cached_now[0] is client:
                         self.acp_conversations.pop(cache_key, None)
+                if not retain:
                     client.close()
                 if staging is not None:
                     staging.cleanup()
@@ -4127,7 +4206,8 @@ class HandServer:
             self._do_run_acp(conn, session_key, envelope, seq, task_id, run_agent_id,
                              folder, prompt, command, env, timeout_s, attempt_id,
                              client_id, staging,
-                             conversation_id=str(args.get("conversation_id") or ""))
+                             conversation_id=str(args.get("conversation_id") or ""),
+                             conversation_continuity=str(args.get("conversation_continuity") or ""))
             return
         try:
             entry = dict(reg)
@@ -5279,6 +5359,7 @@ def serve(state_dir: str, device_id: str, display_name: str, host: str, port: in
             except KeyboardInterrupt:
                 pass
     finally:
+        hand.close_acp_conversations()
         if lan_responder is not None:
             lan_responder.stop()
 

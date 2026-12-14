@@ -2643,5 +2643,59 @@ esac
         self.assertEqual(bundled, server)
 
 
+class HandAcpConversationLifecycleTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.hand = hs.HandServer(self.tmp.name, "dev", "Dev")
+
+    def tearDown(self):
+        self.hand.close_acp_conversations()
+        self.tmp.cleanup()
+
+    def _entry(self, age=0):
+        client = unittest.mock.Mock()
+        proc = unittest.mock.Mock()
+        proc.poll.return_value = None
+        return (client, "sess", proc, time.time() - age)
+
+    def test_independent_never_cached_same_cached(self):
+        seen = []
+        self.hand._do_run_acp_inner = lambda *a, cache_key=None: seen.append(cache_key)
+        args = (None, b"", {}, 0, "t", "agent", "/tmp", "hi", [], {}, 5, "", "c", None)
+        self.hand._do_run_acp(*args, conversation_id="x#1", conversation_continuity="independent")
+        self.hand._do_run_acp(*args, conversation_id="x", conversation_continuity="same")
+        self.assertEqual(seen, [None, ("agent", "/tmp", "x")])
+
+    def test_ttl_and_capacity_evict_and_close(self):
+        old, fresh = self._entry(age=9999), self._entry()
+        self.hand.acp_conversations = {("a", "/f", "old"): old, ("a", "/f", "new"): fresh}
+        self.hand._evict_acp_conversations()
+        self.assertEqual(list(self.hand.acp_conversations), [("a", "/f", "new")])
+        old[0].close.assert_called_once()
+        self.hand.acp_conversation_capacity = 1
+        extra = self._entry(age=10)
+        self.hand.acp_conversations[("a", "/f", "extra")] = extra
+        self.hand._evict_acp_conversations()
+        self.assertEqual(len(self.hand.acp_conversations), 1)
+        extra[0].close.assert_called_once()
+
+    def test_same_key_serialized_and_close_all(self):
+        order = []
+        def inner(*a, cache_key=None):
+            order.append("start"); time.sleep(0.05); order.append("end")
+        self.hand._do_run_acp_inner = inner
+        args = (None, b"", {}, 0, "t", "agent", "/tmp", "hi", [], {}, 5, "", "c", None)
+        threads = [threading.Thread(target=self.hand._do_run_acp, args=args,
+                     kwargs=dict(conversation_id="x", conversation_continuity="same"))
+                   for _ in range(2)]
+        [t.start() for t in threads]; [t.join() for t in threads]
+        self.assertEqual(order, ["start", "end", "start", "end"])
+        entry = self._entry()
+        self.hand.acp_conversations[("a", "/f", "x")] = entry
+        self.hand.close_acp_conversations()
+        entry[0].close.assert_called_once()
+        self.assertEqual(self.hand.acp_conversations, {})
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

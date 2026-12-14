@@ -91,6 +91,7 @@ interface RemoteAgentChatPort {
         target: RemoteTarget, taskId: String, text: String,
         timeoutSeconds: Long = 300, goalVersion: Long = 1, epoch: Long = 1,
         conversationId: String? = null,
+        conversationContinuity: String = "independent",
     ): Flow<HandEvent> = runAgent(target, taskId, text, timeoutSeconds, goalVersion, epoch)
 
     fun runTask(
@@ -206,7 +207,8 @@ class HandRemoteAgentChatPort(
     override fun runAgentConversation(
         target: RemoteTarget, taskId: String, text: String, timeoutSeconds: Long,
         goalVersion: Long, epoch: Long, conversationId: String?,
-    ): Flow<HandEvent> = run(target, taskId, text, timeoutSeconds, goalVersion, epoch, null, conversationId)
+        conversationContinuity: String,
+    ): Flow<HandEvent> = run(target, taskId, text, timeoutSeconds, goalVersion, epoch, null, conversationId, conversationContinuity)
 
     override fun runTask(
         target: RemoteTarget, taskId: String, text: String, timeoutSeconds: Long,
@@ -229,6 +231,7 @@ class HandRemoteAgentChatPort(
         target: RemoteTarget, taskId: String, text: String, timeoutSeconds: Long,
         goalVersion: Long, epoch: Long, attemptId: String?,
         conversationId: String? = null,
+        conversationContinuity: String = "independent",
     ): Flow<HandEvent> {
         val blocked = blockedReason(target.peer)
         if (blocked != null) {
@@ -258,6 +261,7 @@ class HandRemoteAgentChatPort(
                     put("control", fenceSnapshot(goalVersion, epoch))
                     if (attemptId != null) put("attempt", attemptId)
                     if (!conversationId.isNullOrBlank()) put("conversation_id", conversationId)
+                    put("conversation_continuity", conversationContinuity)
                 },
             ),
         )

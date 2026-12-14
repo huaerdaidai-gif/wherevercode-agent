@@ -861,7 +861,8 @@ public final class LocalChatModel: ObservableObject {
                     agentId: realAgentId,
                     prompt: finalPrompt,
                     timeoutSeconds: 60.0,
-                    conversationId: providerThreadId(id)
+                    conversationId: providerThreadId(id),
+                    conversationContinuity: conversationContinuity.rawValue
                 ) { progress in
                     Task { @MainActor in
                         self.streaming = progress

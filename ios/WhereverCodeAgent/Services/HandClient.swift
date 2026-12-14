@@ -1304,6 +1304,7 @@ public actor HandClient {
         prompt: String,
         timeoutSeconds: Double = 30.0,
         conversationId: String? = nil,
+        conversationContinuity: String = "independent",
         onProgress: @escaping (String) -> Void
     ) async throws -> String {
         let argv = ["agent", agentId, prompt]
@@ -1323,6 +1324,7 @@ public actor HandClient {
                 if let conversationId, !conversationId.isEmpty {
                     a["conversation_id"] = conversationId
                 }
+                a["conversation_continuity"] = conversationContinuity
                 return a
             }(),
             onProgress: onProgress
