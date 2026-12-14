@@ -743,9 +743,17 @@ public enum DirectDmPolicy {
     public static let maxAskAttempts = 2
     public static let retryBudgetSeconds: Double = 25
     public static let pollIntervalMs: UInt64 = 2_000
-    /// Whole-round hard budget inside the bridge's 180 s window:
-    /// health <=10 s + ask <=135 s + reply/notice post <=15 s +
-    /// 5 s margin = 165 s. Phase caps inside ask (NAV/READY/
+    /// Whole-round hard budget inside the bridge's 180 s window
+    /// (budget table, mirror of Android DirectDmPolicy):
+    ///   health gate (incl. soft rechecks)  <= 10 s nominal,
+    ///     rechecks eat into ask, never past the ask deadline
+    ///   ask NAV/READY/TYPE/SEND/CONFIRM/EXTRACT <= 135 s
+    ///     (phase loop caps inside, deadline cancels the rest)
+    ///   reply / failure-notice chunk post  <= 15 s
+    ///   margin                             =   5 s
+    ///   total                              = 165 s < 180 s
+    /// Timeout posts an explicit failure notice (pending +
+    /// effectKey dedupe); a submitted request is never re-sent. Phase caps inside ask (NAV/READY/
     /// TYPE/SEND/CONFIRM/EXTRACT loop counts) are additionally
     /// bounded by the ask deadline, so e.g. Claude EXTRACT
     /// 80x3 s and verifyPage 30 probes stop at the deadline
@@ -1621,6 +1629,23 @@ public final class WebSeatWebView: WKWebView {
 public let webSeatBlurScript =
     "(() => { const ae = document.activeElement; if (ae && ae.blur) ae.blur(); return document.activeElement === document.body ? 'blurred' : 'still-focused'; })()"
 
+/// Exactly-once continuation box for the eval timeout race.
+private final class EvalOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    private let continuation: CheckedContinuation<Any?, Never>
+    init(_ continuation: CheckedContinuation<Any?, Never>) {
+        self.continuation = continuation
+    }
+    func resume(_ value: Any?) {
+        lock.lock()
+        if done { lock.unlock(); return }
+        done = true
+        lock.unlock()
+        continuation.resume(returning: value)
+    }
+}
+
 @MainActor
 public final class WebSeatSession {
     /// One ask at a time per seat session (see gate docs).
@@ -1662,35 +1687,24 @@ public final class WebSeatSession {
     }
 
     /// JS eval with a hard cap: a frozen/background page must
-    /// not hang the round past its deadline (Android: 10 s).
+    /// not hang the round (or the serial gate) past its
+    /// deadline (Android evalString: 10 s). Completion-handler
+    /// eval raced against a 10 s timer, resumed exactly once.
     private func evalRaw(_ js: String) async throws -> Any? {
-        let view = webView
-        let boxed = try await withDirectDmTimeout(ms: 10_000) {
-            // evaluateJavaScript is main-actor bound; hop back.
-            let value: Any? = try await MainActor.run {
-                try await view.evaluateJavaScript(js)
+        await withCheckedContinuation { continuation in
+            let once = EvalOnce(continuation)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
+                once.resume(nil)
             }
-            return value.map { "\($0)" } ?? ""
+            webView.evaluateJavaScript(js) { value, _ in
+                once.resume(value)
+            }
         }
-        // Callers read counts as NSNumber; preserve that shape.
-        if let boxed, let number = Double(boxed) {
-            return NSNumber(value: number)
-        }
-        return boxed
     }
 
     private func evalString(_ js: String) async -> String? {
-        let view = webView
-        let result = try? await withDirectDmTimeout(ms: 10_000) {
-            let value: Any? = try? await MainActor.run {
-                try await view.evaluateJavaScript(js)
-            }
-            return value as? String ?? ""
-        }
-        guard let result, let value = result, !value.isEmpty else {
-            return nil
-        }
-        return value
+        let value = try? await evalRaw(js)
+        return value as? String
     }
 
     /// 发送确认后明确失焦（双端同口径）：页面输入框 blur +
