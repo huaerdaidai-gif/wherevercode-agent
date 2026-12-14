@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.withLock
 
 /**
@@ -244,8 +245,8 @@ class WebSeatGateTest {
                     active -= 1
                 }
             }
-            val a = kotlinx.coroutines.async { ask("app-conversation:a") }
-            val b = kotlinx.coroutines.async { ask("app-conversation:b") }
+            val a = async { ask("app-conversation:a") }
+            val b = async { ask("app-conversation:b") }
             a.await(); b.await()
             assertEquals(1, maxActive)
             assertEquals(4, order.size)
