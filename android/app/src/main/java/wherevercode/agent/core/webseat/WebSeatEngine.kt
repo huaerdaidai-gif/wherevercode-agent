@@ -1551,174 +1551,142 @@ class WebSeatEngine(
         // and record the gates reached. Never silently consume.
         val session = sessionFor(seat)
         val startedMs = System.currentTimeMillis()
-        // Pending outcome first: a previous round already asked
-        // (maybe submitted) or already decided the failure
-        // notice; posting may have failed midway. Re-post the
-        // stored chunks (effectKey dedupe) and never re-ask.
-        runtime.pendingDirect.failure(message.id)?.let { notice ->
-            return postDirectDmFailureNotice(
-                runtime.pendingDirect, message.id,
-                chunkWebSeatText(notice),
-            ) { index, chunk ->
+        // Pending-first ordering, notice/reply storage and the
+        // post hard budget live in runDirectDmRound so tests can
+        // drive the same coordinator with ask/health spies and
+        // prove re-entry never re-asks. Here we only inject the
+        // real health gate, ask loop and transport posts.
+        val outcome = runDirectDmRound(
+            pending = runtime.pendingDirect,
+            messageId = message.id,
+            chunk = { chunkWebSeatText(it) },
+            healthNotice = {
+                // Cumulative health deadline: first probe + soft-recheck
+                // delays/probes share HEALTH_BUDGET_MS in total, so the
+                // budget table's health <= 10 s holds in the worst case.
+                val healthDeadlineMs = startedMs + DirectDmPolicy.HEALTH_BUDGET_MS
+                suspend fun healthWithinBudget(): WebSeatSession.Health {
+                    val remaining = DirectDmPolicy.remainingMs(
+                        healthDeadlineMs, System.currentTimeMillis())
+                    if (remaining <= 0) return WebSeatSession.Health.SOFT
+                    return withTimeoutOrNull(remaining) {
+                        session.healthGate()
+                    } ?: WebSeatSession.Health.SOFT
+                }
+                var health = healthWithinBudget()
+                var rechecks = 0
+                while (health == WebSeatSession.Health.SOFT &&
+                    rechecks < DirectDmPolicy.SOFT_RECHECKS) {
+                    val remaining = DirectDmPolicy.remainingMs(
+                        healthDeadlineMs, System.currentTimeMillis())
+                    if (remaining <= 0) break
+                    delay(minOf(DirectDmPolicy.SOFT_RECHECK_MS, remaining))
+                    health = healthWithinBudget()
+                    rechecks += 1
+                }
+                if (health == WebSeatSession.Health.OK) loggedInSeats.add(seat.seatId)
+                if (health == WebSeatSession.Health.HARD_LOGIN) loggedInSeats.remove(seat.seatId)
+                if (health != WebSeatSession.Health.OK) {
+                    statuses[seat.seatId] =
+                        if (health == WebSeatSession.Health.HARD_LOGIN) {
+                            WebSeatStatus.NEEDS_LOGIN
+                        } else {
+                            WebSeatStatus.RESTING
+                        }
+                    notifyChanged()
+                    if (health == WebSeatSession.Health.HARD_LOGIN) {
+                        "发送失败：网页席位未登录，请在席位页登录后重试。"
+                    } else {
+                        "发送失败：网页席位暂时不可用，请稍后重试。"
+                    }
+                } else {
+                    null
+                }
+            },
+            ask = {
+                val root = message.threadKey ?: "dm:$channelId"
+                val marks = if (seat.isGenericDriver) GenericAskMarks() else null
+                var answer: String? = null
+                var lastError: Exception? = null
+                var attempt = 0
+                while (attempt < DirectDmPolicy.MAX_ASK_ATTEMPTS && answer == null) {
+                    try {
+                        // Whole-ask hard deadline: NAV..EXTRACT loops
+                        // and eval waits are cancelled at the budget
+                        // instead of overrunning the 180 s window.
+                        val askRemaining = DirectDmPolicy.remainingMs(
+                            startedMs + DirectDmPolicy.HEALTH_BUDGET_MS +
+                                DirectDmPolicy.ASK_BUDGET_MS,
+                            System.currentTimeMillis(),
+                        )
+                        val (text, href) = withTimeoutOrNull(askRemaining) {
+                            session.ask(
+                                question = message.text,
+                                target = runtime.threads[root]
+                                    ?: freshSeat(seat).providerThreads[root] ?: "new",
+                                onSubmitted = {},
+                                marks = marks,
+                            )
+                        } ?: throw WebSeatException(
+                            "[EXTRACT] 直连整轮超时（预算内未收尾）。")
+                        answer = text
+                        rememberThread(seat, runtime, root, href)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        lastError = e
+                        val msg = e.message ?: ""
+                        val submitted = (marks?.sendConfirmed == true) ||
+                            msg.startsWith("[CONFIRM]") || msg.startsWith("[EXTRACT]")
+                        val elapsed = (System.currentTimeMillis() - startedMs) / 1000.0
+                        if (!DirectDmPolicy.shouldRetryAsk(elapsed, submitted)) break
+                    }
+                    attempt += 1
+                }
+                recordVerificationGates(seat, marks, session)
+                val generated = answer
+                if (generated == null) {
+                    // Chunked explicit notice: never truncated by
+                    // the 4000-char post limit, posted in-window.
+                    DirectDmAskOutcome.Failure(
+                        lastError?.message ?: "网页席位无回复")
+                } else {
+                    DirectDmAskOutcome.Answer(generated)
+                }
+            },
+            postFailure = { index, chunk ->
                 transport.postMessageEx(
                     channelId = channelId, text = chunk,
                     replyTo = message.id,
                     effectKey = "webseat-direct-${seat.seatId}-${message.id}-fail-$index",
                     threadKey = message.threadKey,
                 )
-            }
-        }
-        // Cumulative health deadline: first probe + soft-recheck
-        // delays/probes share HEALTH_BUDGET_MS in total, so the
-        // budget table's health <= 10 s holds in the worst case.
-        val healthDeadlineMs = startedMs + DirectDmPolicy.HEALTH_BUDGET_MS
-        suspend fun healthWithinBudget(): WebSeatSession.Health {
-            val remaining = DirectDmPolicy.remainingMs(
-                healthDeadlineMs, System.currentTimeMillis())
-            if (remaining <= 0) return WebSeatSession.Health.SOFT
-            return withTimeoutOrNull(remaining) {
-                session.healthGate()
-            } ?: WebSeatSession.Health.SOFT
-        }
-        var health = healthWithinBudget()
-        var rechecks = 0
-        while (health == WebSeatSession.Health.SOFT &&
-            rechecks < DirectDmPolicy.SOFT_RECHECKS) {
-            val remaining = DirectDmPolicy.remainingMs(
-                healthDeadlineMs, System.currentTimeMillis())
-            if (remaining <= 0) break
-            delay(minOf(DirectDmPolicy.SOFT_RECHECK_MS, remaining))
-            health = healthWithinBudget()
-            rechecks += 1
-        }
-        if (health == WebSeatSession.Health.OK) loggedInSeats.add(seat.seatId)
-        if (health == WebSeatSession.Health.HARD_LOGIN) loggedInSeats.remove(seat.seatId)
-        if (health != WebSeatSession.Health.OK) {
-            statuses[seat.seatId] = if (health == WebSeatSession.Health.HARD_LOGIN) {
-                WebSeatStatus.NEEDS_LOGIN
-            } else {
-                WebSeatStatus.RESTING
-            }
-            notifyChanged()
-            val notice = if (health == WebSeatSession.Health.HARD_LOGIN) {
-                "发送失败：网页席位未登录，请在席位页登录后重试。"
-            } else {
-                "发送失败：网页席位暂时不可用，请稍后重试。"
-            }
-            runtime.pendingDirect.putFailure(message.id, notice)
-            // First notice inside the same post hard budget as
-            // the pending retry: timeout/exception retains the
-            // pending notice, next cycle re-posts only.
-            return postDirectDmFailureNotice(
-                runtime.pendingDirect, message.id, listOf(notice),
-            ) { index, chunk ->
+            },
+            postReply = { index, chunk ->
                 transport.postMessageEx(
-                    channelId = channelId,
-                    text = chunk,
+                    channelId = channelId, text = chunk,
                     replyTo = message.id,
-                    effectKey = "webseat-direct-${seat.seatId}-${message.id}-fail-$index",
+                    effectKey = "webseat-direct-${seat.seatId}-${message.id}-$index",
                     threadKey = message.threadKey,
                 )
+            },
+        )
+        return when (outcome) {
+            DirectDmRoundOutcome.REPLY_POSTED -> {
+                val fresh = freshSeat(seat)
+                statuses[seat.seatId] =
+                    if (fresh.isGenericDriver &&
+                        !fresh.verificationReady) {
+                        WebSeatStatus.NEEDS_VERIFY
+                    } else {
+                        WebSeatStatus.ONLINE
+                    }
+                notifyChanged()
+                true
             }
-        }
-        val root = message.threadKey ?: "dm:$channelId"
-        val marks = if (seat.isGenericDriver) GenericAskMarks() else null
-        val pending = runtime.pendingDirect.reply(message.id)
-        val reply: String
-        if (pending != null) {
-            reply = pending
-        } else {
-            var answer: String? = null
-            var lastError: Exception? = null
-            var attempt = 0
-            while (attempt < DirectDmPolicy.MAX_ASK_ATTEMPTS && answer == null) {
-                try {
-                    // Whole-ask hard deadline: NAV..EXTRACT loops
-                    // and eval waits are cancelled at the budget
-                    // instead of overrunning the 180 s window.
-                    val askRemaining = DirectDmPolicy.remainingMs(
-                        startedMs + DirectDmPolicy.HEALTH_BUDGET_MS +
-                            DirectDmPolicy.ASK_BUDGET_MS,
-                        System.currentTimeMillis(),
-                    )
-                    val (text, href) = withTimeoutOrNull(askRemaining) {
-                        session.ask(
-                            question = message.text,
-                            target = runtime.threads[root]
-                                ?: freshSeat(seat).providerThreads[root] ?: "new",
-                            onSubmitted = {},
-                            marks = marks,
-                        )
-                    } ?: throw WebSeatException(
-                        "[EXTRACT] 直连整轮超时（预算内未收尾）。")
-                    answer = text
-                    rememberThread(seat, runtime, root, href)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    lastError = e
-                    val msg = e.message ?: ""
-                    val submitted = (marks?.sendConfirmed == true) ||
-                        msg.startsWith("[CONFIRM]") || msg.startsWith("[EXTRACT]")
-                    val elapsed = (System.currentTimeMillis() - startedMs) / 1000.0
-                    if (!DirectDmPolicy.shouldRetryAsk(elapsed, submitted)) break
-                }
-                attempt += 1
-            }
-            recordVerificationGates(seat, marks, session)
-            if (answer == null) {
-                // Chunked explicit notice: never truncated by the
-                // 4000-char post limit, posted inside the window.
-                val detail = lastError?.message ?: "网页席位无回复"
-                // Store before posting: partial chunk failure
-                // retries the notice only, never the ask.
-                runtime.pendingDirect.putFailure(
-                    message.id, "发送失败：$detail")
-                // First notice inside the post hard budget;
-                // timeout/exception retains pending, retry
-                // re-posts chunks only, never re-asks.
-                return postDirectDmFailureNotice(
-                    runtime.pendingDirect, message.id,
-                    chunkWebSeatText("发送失败：$detail"),
-                ) { index, chunk ->
-                    transport.postMessageEx(
-                        channelId = channelId,
-                        text = chunk,
-                        replyTo = message.id,
-                        effectKey = "webseat-direct-${seat.seatId}-${message.id}-fail-$index",
-                        threadKey = message.threadKey,
-                    )
-                }
-            }
-            runtime.pendingDirect.putReply(message.id, answer)
-            reply = answer
-        }
-        return try {
-            withTimeoutOrNull(DirectDmPolicy.POST_BUDGET_MS) {
-                chunkWebSeatText(reply).forEachIndexed { index, chunk ->
-                    transport.postMessageEx(
-                        channelId = channelId,
-                        text = chunk,
-                        replyTo = message.id,
-                        effectKey = "webseat-direct-${seat.seatId}-${message.id}-$index",
-                        threadKey = message.threadKey,
-                    )
-                }
-            } ?: return false
-            runtime.pendingDirect.clear(message.id)
-            val fresh = freshSeat(seat)
-            statuses[seat.seatId] =
-                if (fresh.isGenericDriver && !fresh.verificationReady) {
-                    WebSeatStatus.NEEDS_VERIFY
-                } else {
-                    WebSeatStatus.ONLINE
-                }
-            notifyChanged()
-            true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            false // reply pending; cursor must not advance
+            DirectDmRoundOutcome.FAILURE_NOTICE_POSTED -> true
+            // Pending outcome retained; cursor must not advance.
+            DirectDmRoundOutcome.RETRY_LATER -> false
         }
     }
 
