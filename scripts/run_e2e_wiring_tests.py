@@ -130,13 +130,13 @@ class TestiOSV15WiringAndPersistence(unittest.TestCase):
             r"(?is)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
             r"(?i)\bsk-[A-Za-z0-9_-]{12,}\b",
             r"(?i)\bBearer\s+[A-Za-z0-9._-]{8,}",
-            r"(?i)\bv5_[A-Za-z0-9_-]{8,}\b"
+            r"(?i)\b(?:v5|wherevercode|wco)_[A-Za-z0-9_-]{8,}\b"
         ]
-        sample = "Token is prod_9876543210abcdef and key is sk-proj-1234567890abcdef and Authorization: Bearer eyJhbGciOiJIUzI1NiJ9"
+        sample = "Token is v5_prod_9876543210abcdef and key is sk-proj-1234567890abcdef and Authorization: Bearer eyJhbGciOiJIUzI1NiJ9"
         redacted = sample
         for pat in patterns:
             redacted = re.sub(pat, "[REDACTED_SECRET]", redacted)
-        self.assertNotIn("prod_9876543210abcdef", redacted)
+        self.assertNotIn("v5_prod_9876543210abcdef", redacted)
         self.assertNotIn("sk-proj-1234567890abcdef", redacted)
         self.assertNotIn("eyJhbGciOiJIUzI1NiJ9", redacted)
 
