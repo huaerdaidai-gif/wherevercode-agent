@@ -2,13 +2,25 @@
 """Guard against silent protocol drift between the two hand_server.py copies.
 
 There are two Hand implementations in this repository and they are *not*
-identical, by design:
+identical. Divergence audit (2026-12-14, main cb5afe7d): neither copy is a
+superset or a trimmed variant of the other; they share a protocol core
+(57 definitions byte-identical, 34 shared definitions differing) and each
+carries features the other lacks:
 
-- ``server/hand_server.py`` -- the copy shipped with the platform server.
-- ``android/app/src/main/assets/install/hand_server.py`` -- the copy bundled
-  in the Android app and installed onto target devices. It carries extra
-  device-side features (in-app pairing approval, Hand self-update, extension
-  registry, mDNS/WebSocket helpers) that the server copy does not.
+- ``server/hand_server.py`` (4327 lines) -- the copy shipped with the
+  platform server; uniquely carries agent discovery/probing
+  (``AgentDiscoveryManager``, ``probe_*``, ACP adapter probing).
+- ``android/app/src/main/assets/install/hand_server.py`` (4902 lines) -- the
+  copy bundled in the Android app and installed onto target devices;
+  uniquely carries in-app pairing-code approval, mDNS advertising,
+  WebSocket/MCP serving, the extension registry, Hand self-update and
+  webhook delivery.
+
+Install scripts fall back between the two copies, so they are treated as
+interchangeable installs despite the divergence. Whether to reunify them
+(and which unique features move where) is a maintainer decision; this test
+does not force the copies together, it only guards the shared protocol
+surface below against further silent drift.
 
 What must not drift silently is the shared wire protocol: error codes, frame
 limits, discovery constants and the core seal/open + credential surface. This

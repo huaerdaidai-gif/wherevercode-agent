@@ -11,7 +11,7 @@
     <!-- In-app updates: installing a downloaded APK needs this declaration
          (the system "allow unknown apps" switch is separate and user-controlled). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <!-- mDNS device discovery needs a multicast lock (LanTransport, stage 2). -->
+    <!-- mDNS device discovery needs a multicast lock (LanTransport). -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <!-- Notification permission (API 33+); harmless on targetSdk 28. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
