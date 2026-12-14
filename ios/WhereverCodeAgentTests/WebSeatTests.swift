@@ -565,6 +565,39 @@ final class WebSeatTests: XCTestCase {
         XCTAssertFalse(gemini.insertTemplate.contains("slice(0, 20)"))
     }
 
+    func testLegacyCustomSeatInfersProviderIdentityAndHome() {
+        // 289真机形态：providerId=custom、platformAgentId=web-custom-*、
+        // driver=generic，靠显示名推断 GPT/Gemini 专用驱动与统一身份。
+        var gpt = WebSeatRecord(
+            seatId: "web-custom-9aa0bf40",
+            site: .claude, dataStoreId: UUID().uuidString)
+        gpt.driverId = "generic-web"
+        gpt.displayName = "GPT Chat（网页版）"
+        gpt.platformAgentId = "web-custom-9AA0BF40"
+        gpt.providerId = "custom"
+        XCTAssertEqual(gpt.effectiveProviderId, "gpt")
+        XCTAssertEqual(gpt.effectiveDriverId, "gpt-web")
+        XCTAssertFalse(gpt.isGenericDriver)
+        XCTAssertEqual(gpt.effectivePlatformAgentId, "gpt-web")
+        XCTAssertEqual(gpt.effectiveHomeURL?.absoluteString, "https://chatgpt.com/")
+        var gemini = gpt
+        gemini.displayName = "Gemini（网页版）"
+        gemini.platformAgentId = "web-custom-0BB600DA"
+        XCTAssertEqual(gemini.effectiveProviderId, "gemini")
+        XCTAssertEqual(gemini.effectiveDriverId, "gemini-web")
+        XCTAssertEqual(gemini.effectivePlatformAgentId, "gemini-web")
+        XCTAssertEqual(
+            gemini.effectiveHomeURL?.absoluteString,
+            "https://gemini.google.com/app")
+        var custom = gpt
+        custom.displayName = "测试站（网页版）"
+        custom.platformAgentId = "web-custom-1"
+        XCTAssertEqual(custom.effectiveProviderId, "custom")
+        XCTAssertTrue(custom.isGenericDriver)
+        XCTAssertEqual(custom.effectivePlatformAgentId, "web-custom-1")
+        XCTAssertNil(custom.effectiveHomeURL)
+    }
+
     /// Real DOM execution in WKWebView (not string assertions):
     /// GPT-shaped page, long question, editor enables send on input.
     @MainActor

@@ -233,6 +233,41 @@ class WebSeatSelfServiceTest {
     }
 
     @Test
+    fun legacyCustomSeatInfersProviderIdentityAndHome() {
+        // 289真机形态：providerId=custom、platformAgentId=web-custom-*、
+        // driver=generic，靠显示名推断 GPT/Gemini 专用驱动与统一身份。
+        val gpt = WebSeatRecord(
+            seatId = "web-custom-9aa0bf40", driverId = "generic-web",
+            displayName = "GPT Chat（网页版）",
+            platformAgentId = "web-custom-9AA0BF40", providerId = "custom",
+        )
+        assertEquals("gpt", gpt.effectiveProviderId)
+        assertEquals("gpt-web", gpt.effectiveDriverId)
+        assertFalse(gpt.isGenericDriver)
+        assertEquals("gpt-web", gpt.effectivePlatformAgentId)
+        assertEquals("https://chatgpt.com/", gpt.effectiveHomeUrl)
+        val gemini = WebSeatRecord(
+            seatId = "web-custom-0bb600da", driverId = "generic-web",
+            displayName = "Gemini（网页版）",
+            platformAgentId = "web-custom-0BB600DA", providerId = "custom",
+        )
+        assertEquals("gemini", gemini.effectiveProviderId)
+        assertEquals("gemini-web", gemini.effectiveDriverId)
+        assertEquals("gemini-web", gemini.effectivePlatformAgentId)
+        assertEquals("https://gemini.google.com/app", gemini.effectiveHomeUrl)
+        // 真自定义站不误判、不抢统一身份。
+        val custom = WebSeatRecord(
+            seatId = "web-custom-1", driverId = "generic-web",
+            displayName = "测试站（网页版）",
+            platformAgentId = "web-custom-1", providerId = "custom",
+        )
+        assertEquals("custom", custom.effectiveProviderId)
+        assertTrue(custom.isGenericDriver)
+        assertEquals("web-custom-1", custom.effectivePlatformAgentId)
+        assertNull(custom.effectiveHomeUrl)
+    }
+
+    @Test
     fun dutyErrorPersistsInRecordJson() {
         val record = WebSeatRecord(
             seatId = "gemini-web-abcd", driverId = "gemini-web",

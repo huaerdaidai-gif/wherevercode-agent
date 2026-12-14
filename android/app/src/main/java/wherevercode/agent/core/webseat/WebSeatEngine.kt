@@ -842,7 +842,7 @@ class WebSeatEngine(
         }
         scope.launch {
             val error = try {
-                appTransport.seatSetActiveInstance(seat.platformAgentId, instanceId)
+                appTransport.seatSetActiveInstance(seat.effectivePlatformAgentId, instanceId)
                 null
             } catch (e: Exception) {
                 e.message ?: "设置当值失败"
@@ -871,14 +871,14 @@ class WebSeatEngine(
     fun sessionFor(seat: WebSeatRecord): WebSeatSession =
         sessions.getOrPut(seat.seatId) {
             val resolved = store.resolvedSite(seat) ?: ResolvedWebSeatSite(
-                driverId = seat.driverId,
+                driverId = seat.effectiveDriverId,
                 displayName = seat.displayName,
-                homeUrl = seat.site?.homeUrl ?: "about:blank",
-                loginUrl = seat.site?.homeUrl ?: "about:blank",
+                homeUrl = seat.site?.homeUrl ?: seat.effectiveHomeUrl ?: "about:blank",
+                loginUrl = seat.site?.homeUrl ?: seat.effectiveHomeUrl ?: "about:blank",
                 mentionHandles = listOf(
-                    "@${seat.displayName}", "@${seat.platformAgentId}", "@所有人",
+                    "@${seat.displayName}", "@${seat.effectivePlatformAgentId}", "@所有人",
                 ),
-                platformAgentId = seat.platformAgentId,
+                platformAgentId = seat.effectivePlatformAgentId,
                 isCustom = seat.customSiteId != null,
             )
             WebSeatSession(seat, host, resolved, store.scriptSet(resolved.driverId))
@@ -1209,7 +1209,7 @@ class WebSeatEngine(
         }
         val issuer = PlatformTokenIssuer { name, args -> appTransport.callTool(name, args) }
         return when (val result = issuer.issueToken(
-            seat.platformAgentId, "App 网页席位",
+            seat.effectivePlatformAgentId, "App 网页席位",
             displayName = seat.displayName, channelIds = seat.channelIds,
         )) {
             is IssueTokenResult.Issued -> {
@@ -1381,7 +1381,7 @@ class WebSeatEngine(
         runtime.dmChannels = channels
             .filter {
                 it.kind == "dm" &&
-                    it.participantIds.contains(seat.platformAgentId) &&
+                    it.participantIds.contains(seat.effectivePlatformAgentId) &&
                     it.participantIds.any {
                         OwnerIdentity.isOwner(it, ownerAgentId)
                     }
@@ -1484,7 +1484,7 @@ class WebSeatEngine(
                         val transport = appTransportProvider()
                             ?: throw IllegalStateException("未连接平台，无法设置当值设备。")
                         transport.seatSetActiveInstance(
-                            seat.platformAgentId, seat.seatId,
+                            seat.effectivePlatformAgentId, seat.seatId,
                         )
                         null
                     } catch (e: Exception) {
@@ -1661,7 +1661,12 @@ class WebSeatEngine(
                     // Chunked explicit notice: never truncated by
                     // the 4000-char post limit, posted in-window.
                     DirectDmAskOutcome.Failure(
-                        lastError?.message ?: "网页席位无回复")
+                        (lastError?.message ?: "网页席位无回复") +
+                            "\n[DM trace] seat=${seat.effectivePlatformAgentId}" +
+                            " provider=${seat.effectiveProviderId}" +
+                            " driver=${seat.effectiveDriverId}" +
+                            " generic=${seat.isGenericDriver}" +
+                            " elapsed=${(System.currentTimeMillis() - startedMs) / 1000}s")
                 } else {
                     DirectDmAskOutcome.Answer(generated)
                 }
@@ -1715,7 +1720,7 @@ class WebSeatEngine(
         val hit = WebSeatGate.shouldRespond(
             senderId = message.agentId,
             ownerAgentId = ownerAgentId,
-            seatAgentId = seat.platformAgentId,
+            seatAgentId = seat.effectivePlatformAgentId,
             text = message.text,
             threadRoot = root,
             isDM = isDM,

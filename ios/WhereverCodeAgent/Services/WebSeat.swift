@@ -503,12 +503,54 @@ public struct WebSeatRecord: Codable, Equatable, Identifiable, Sendable {
 
     public var site: WebSeatSite? { WebSeatSite.site(driverId: driverId) }
 
+    /// Legacy seats persisted providerId=custom (and a web-custom-*
+    /// platform id) even for GPT/Gemini/Claude: infer the provider
+    /// from the stored driver id or display name so the dedicated
+    /// driver, unified seat identity and preset home URL apply.
+    /// Mirrors Android WebSeatRecord.effectiveProviderId.
+    public var effectiveProviderId: String {
+        let stored = providerId.lowercased()
+        if stored != "custom" && !stored.isEmpty { return stored }
+        switch driverId.lowercased() {
+        case "gpt-web": return "gpt"
+        case "gemini-web": return "gemini"
+        case "claude-web": return "claude"
+        default: break
+        }
+        let name = displayName.lowercased()
+        if name.contains("gpt") || name.contains("chatgpt") { return "gpt" }
+        if name.contains("gemini") { return "gemini" }
+        if name.contains("claude") { return "claude" }
+        return providerId
+    }
+
     /// Provider identity wins over a stale stored driver id (seats
     /// created before GPT/Gemini dedicated drivers carry generic).
     public var effectiveDriverId: String {
-        WebSeatDriverKind.forProvider(providerId, fallbackDriverId: driverId)
+        WebSeatDriverKind.forProvider(effectiveProviderId, fallbackDriverId: driverId)
     }
     public var isGenericDriver: Bool { effectiveDriverId == WebSeatDriverKind.generic }
+
+    /// Unified identity: dedicated providers always use the preset
+    /// seat id (gpt-web/gemini-web/claude-web), never a legacy
+    /// web-custom-* id the platform does not know.
+    public var effectivePlatformAgentId: String {
+        switch effectiveProviderId.lowercased() {
+        case "gpt": return "gpt-web"
+        case "gemini": return "gemini-web"
+        case "claude": return "claude-web"
+        default: return platformAgentId
+        }
+    }
+
+    /// Preset entry URL for the effective provider; legacy seats
+    /// whose custom entry is gone must open the provider home,
+    /// not about:blank. Nil for truly custom sites.
+    public var effectiveHomeURL: URL? {
+        WebSeatPresets.all.first {
+            $0.providerId == effectiveProviderId.lowercased()
+        }?.entryURL
+    }
 
     /// All three live-verification gates passed — only then may a
     /// generic-driver seat answer channel messages on its own.
@@ -632,7 +674,7 @@ public final class WebSeatStore {
         if let customId = record.customSiteId {
             guard let custom = (try? listCustomSites())?.first(where: { $0.id == customId })
             else { return nil }
-            return WebSeatResolvedSite(custom: custom, platformAgentId: record.platformAgentId)
+            return WebSeatResolvedSite(custom: custom, platformAgentId: record.effectivePlatformAgentId)
         }
         guard let site = WebSeatSite.site(driverId: record.driverId) else { return nil }
         return WebSeatResolvedSite(builtin: site)
@@ -1782,9 +1824,9 @@ public final class WebSeatSession {
                 custom: WebSeatCustomSite(
                     id: seat.customSiteId ?? "unresolved",
                     name: seat.displayName,
-                    homeURL: URL(string: "about:blank")!,
-                    loginURL: URL(string: "about:blank")!),
-                platformAgentId: seat.platformAgentId)
+                    homeURL: seat.effectiveHomeURL ?? URL(string: "about:blank")!,
+                    loginURL: seat.effectiveHomeURL ?? URL(string: "about:blank")!),
+                platformAgentId: seat.effectivePlatformAgentId)
         self.scripts = scripts ?? WebSeatScriptLibrary.builtinSet(driverId: seat.effectiveDriverId)
         let config = WKWebViewConfiguration()
         config.websiteDataStore = WKWebsiteDataStore(
