@@ -617,6 +617,7 @@ def _default_search_dirs(env: dict[str, str]) -> list[str]:
                 dirs.append(item)
     for fallback in (
         os.path.join(home, ".local", "bin"),
+        os.path.join(home, ".opencode", "bin"),
         os.path.join(home, ".antigravity", "bin"),
         os.path.join(home, ".npm-global", "bin"),
         "/usr/local/bin",
