@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- WhereverCode Android spike (step 0). Sideload-only: targetSdk 28, no Play. -->
+<!-- WhereverCode Android. Sideload-only: targetSdk 28, no Play (see SECURITY.md). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- Foreground service keeps the agent process alive while in background. -->
@@ -8,24 +8,25 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Agent CLIs talk to their vendors over HTTPS (CodeBuddy / Codex login). -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- V5 应用更新：安装下载的 APK 需要声明（系统“允许安装未知应用”开关另由用户开）。 -->
+    <!-- In-app updates: installing a downloaded APK needs this declaration
+         (the system "allow unknown apps" switch is separate and user-controlled). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- mDNS device discovery needs a multicast lock (LanTransport, stage 2). -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <!-- Notification permission (API 33+); harmless on targetSdk 28. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- V5 按主流改（maintainer 2026-11-11）：“+”菜单相机拍照需要相机权限（运行时再弹窗要）。 -->
+    <!-- Camera permission for the "+" menu photo capture (requested at runtime). -->
     <uses-permission android:name="android.permission.CAMERA" />
 
     <!-- extractNativeLibs=true: the app EXECUTES libnode.so from nativeLibraryDir,
          so the .so files must be extracted as real files at install. Without it,
          AGP's default (false) leaves nativeLibraryDir empty: Chaquopy still works
          (it dlopens straight from the APK) but node is reported missing. -->
-    <!-- usesCleartextTraffic=true（频道三层二期）：内网层要以 http 连
-         局域网/尾网地址（系统默认对 targetSdk 28 拦截明文）。明文只许
-         到内网地址的护栏在代码层：PlatformAgent.isLanAddress 决定端点
-         协议、PlatformConnectionStore 拒绝公网 http 地址，公网一律
-         https——放开系统开关不等于放开公网明文。 -->
+    <!-- usesCleartextTraffic=true: the LAN layer connects over http to
+         local/tailnet addresses (blocked by default at targetSdk 28). The
+         guardrail is in code: PlatformAgent.isLanAddress picks the endpoint
+         scheme and PlatformConnectionStore rejects public http addresses;
+         public endpoints always use https. -->
     <application
         android:allowBackup="false"
         android:extractNativeLibs="true"
@@ -35,7 +36,7 @@
         android:label="WhereverCode Agent"
         android:supportsRtl="true"
         android:theme="@style/Theme.WhereverCode">
-        <!-- U6（阶段 3）：横屏布局未适配，明确锁定竖屏（K70 竖屏单手使用）。 -->
+        <!-- Portrait only: landscape layout is not supported. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -45,14 +46,14 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- 218 频道深链：wherevercode://channel/<channelId> -->
+            <!-- Channel deep link: wherevercode://channel/<channelId> -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="wherevercode" android:host="channel" />
             </intent-filter>
-            <!-- 扫码配对深链：wherevercode://pair?...（平台）与 wherevercode://pair-hand?...（Hand 设备） -->
+            <!-- Pairing deep links: wherevercode://pair?... (platform) and wherevercode://pair-hand?... (Hand device) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -82,9 +83,9 @@
             android:name=".AgentService"
             android:exported="false" />
 
-        <!-- V5 一键安装：分享安装包（hand_server.py + 安装脚本）给目标机。
-             只读 cache/install/，不暴露其他文件。 -->
-        <!-- V5 应用更新：把 cacheDir/app-update/ 里的 APK 以 content URI 分享给系统安装器。 -->
+        <!-- Shares the Hand install bundle (hand_server.py + install script)
+             and update APKs via content URIs; only cache/install/ and
+             cacheDir/app-update/ are exposed. -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
