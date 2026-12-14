@@ -747,6 +747,8 @@ class WebSeatEngine(
     private val runtimes = mutableMapOf<String, SeatRuntime>()
 
     val statuses = mutableMapOf<String, WebSeatStatus>()
+    /** Login health apart from duty status (needsVerify != unhealthy). */
+    private val loggedInSeats = mutableSetOf<String>()
     var onStatusesChanged: (() -> Unit)? = null
 
     /** 席位详情用：每个席位身份在平台登记的设备实例（按 seatId 分组缓存）。 */
@@ -1294,7 +1296,11 @@ class WebSeatEngine(
     ) {
         if (!seat.isGenericDriver || marks == null) return
         val fresh = freshSeat(seat)
-        if (session.probeLogin()) fresh.verifiedLogin = true
+        // No probeLogin navigation here: it delayed the failure
+        // notice past the single-chat window (mirror of iOS).
+        if (loggedInSeats.contains(seat.seatId) || marks.sendConfirmed) {
+            fresh.verifiedLogin = true
+        }
         if (marks.sendConfirmed) fresh.verifiedSend = true
         if (marks.replyExtracted) fresh.verifiedExtract = true
         if (marks.completionObserved) fresh.verifiedCompletion = true
@@ -1402,6 +1408,7 @@ class WebSeatEngine(
         val watched = mutableListOf<String>()
         discoverChannels(seat, runtime, transport, watched)
         val loggedIn = sessionFor(seat).probeLogin()
+        if (loggedIn) loggedInSeats.add(seat.seatId) else loggedInSeats.remove(seat.seatId)
         // 未过实测的通用驱动席位登记为不接单：只观察，不自动应答。
         val accepting = !(seat.isGenericDriver && !seat.verificationReady)
         statuses[seat.seatId] = when {
@@ -1445,8 +1452,12 @@ class WebSeatEngine(
                 notifyChanged()
             }
         }
+        var cycle = 0
         while (running && loops[seat.seatId]?.isActive == true) {
-            discoverChannels(seat, runtime, transport, watched)
+            cycle += 1
+            if (cycle % 5 == 1) {
+                discoverChannels(seat, runtime, transport, watched)
+            }
             for (channelId in watched.toList()) {
                 val fresh = try {
                     transport.pollMessages(
