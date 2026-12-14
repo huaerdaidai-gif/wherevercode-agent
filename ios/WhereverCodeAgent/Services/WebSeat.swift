@@ -1935,8 +1935,8 @@ public final class WebSeatSession {
         var lastPick = ""
         var stable = 0
         var href = want
-        for _ in 0..<40 {
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+        for _ in 0..<110 {
+            try? await Task.sleep(nanoseconds: 800_000_000)
             guard let snap = await extractCandidates() else { continue }
             if !snap.href.isEmpty { href = snap.href }
             guard let pick = GenericReplyPicker.pickReply(
