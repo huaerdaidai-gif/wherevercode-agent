@@ -81,7 +81,7 @@ public enum WebSeatDriverKind {
     public static func forProvider(
         _ providerId: String, fallbackDriverId: String = generic
     ) -> String {
-        switch providerId.lowercased() {
+        switch effectiveProviderId.lowercased() {
         case "gpt": return gpt
         case "gemini": return gemini
         case "claude": return claude
@@ -505,13 +505,21 @@ public struct WebSeatRecord: Codable, Equatable, Identifiable, Sendable {
 
     /// Provider identity wins over a stale stored driver id (seats
     /// created before GPT/Gemini dedicated drivers carry generic).
+    public var effectiveProviderId: String {
+        if providerId != "custom" { return providerId }
+        let n = displayName.lowercased()
+        if n.contains("gpt") || n.contains("chatgpt") { return "gpt" }
+        if n.contains("gemini") { return "gemini" }
+        if n.contains("claude") { return "claude" }
+        return providerId
+    }
     public var effectiveDriverId: String {
-        WebSeatDriverKind.forProvider(providerId, fallbackDriverId: driverId)
+        WebSeatDriverKind.forProvider(effectiveProviderId, fallbackDriverId: driverId)
     }
     public var isGenericDriver: Bool { effectiveDriverId == WebSeatDriverKind.generic }
     /// Unified identity: dedicated providers always use preset seat id.
     public var effectivePlatformAgentId: String {
-        switch providerId.lowercased() {
+        switch effectiveProviderId.lowercased() {
         case "gpt": return "gpt-web"
         case "gemini": return "gemini-web"
         case "claude": return "claude-web"
