@@ -2378,7 +2378,8 @@ class HandLegacyMigrationTest(unittest.TestCase):
                        "com.wherevercode.v5-hand.plist\""):
             self.assertIn(needle, script)
 
-    def _run_watchdog(self, present, restart_fail=(), restart_cmd="false"):
+    def _run_watchdog(self, present, restart_fail=(), restart_cmd="false",
+                      launchd_present=(), launchd_dead=()):
         """Run the generated watchdog against a fake systemctl.
 
         present: set of (scope, unit) that verifiably exist; scope is
@@ -2406,7 +2407,40 @@ case "$cmd" in
   *) exit 0 ;;
 esac
 """ % (self.log, present_file, present_file, fail_file))
-        self._fake("launchctl", "exit 1\n")
+        launchd_present_file = os.path.join(self.tmp.name, "launchd-present.txt")
+        with open(launchd_present_file, "w") as f:
+            for label in launchd_present:
+                f.write(label + "\n")
+        launchd_dead_file = os.path.join(self.tmp.name, "launchd-dead.txt")
+        with open(launchd_dead_file, "w") as f:
+            for label in launchd_dead:
+                f.write(label + "\n")
+        # kickstart exits 0 for present labels even when the service then
+        # dies immediately (launchd_dead): print reports no pid for those.
+        # Alive labels report a real long-lived process as pid.
+        launchd_pid_file = os.path.join(self.tmp.name, "launchd.pid")
+        self._fake("launchctl", """echo "launchctl $*" >> "%s"
+case "$1" in
+  print)
+    label=${2##*/}
+    grep -qx "$label" "%s" || exit 1
+    if grep -qx "$label" "%s"; then
+      echo "state = not running"
+      echo "last exit code = 1"
+    else
+      echo "state = running"
+      [ -f "%s" ] || { sleep 30 & echo $! > "%s"; }
+      echo "pid = $(cat "%s")"
+    fi
+    exit 0 ;;
+  kickstart)
+    label=${3##*/}
+    grep -qx "$label" "%s" ;;
+  *) exit 1 ;;
+esac
+""" % (self.log, launchd_present_file, launchd_dead_file,
+       launchd_pid_file, launchd_pid_file, launchd_pid_file,
+       launchd_present_file))
         hand = hs.HandServer(self.state, "wd-test", "WD", port=1)
         backup = os.path.join(self.tmp.name, "backup.py")
         live = os.path.join(self.tmp.name, "live.py")
@@ -2421,7 +2455,8 @@ esac
                    WHEREVERCODE_WATCHDOG_RESTART=restart_cmd,
                    WHEREVERCODE_WATCHDOG_INITIAL_SLEEP="0",
                    WHEREVERCODE_WATCHDOG_POLL_SLEEP="0",
-                   WHEREVERCODE_WATCHDOG_NOHUP_CHECK_SLEEP="1")
+                   WHEREVERCODE_WATCHDOG_NOHUP_CHECK_SLEEP="1",
+                   WHEREVERCODE_WATCHDOG_LAUNCHD_CHECK_SLEEP="0")
         result = subprocess.run(["sh", watchdog], capture_output=True,
                                 text=True, env=env, timeout=60)
         calls = pathlib.Path(self.log).read_text() if os.path.exists(self.log) else ""
@@ -2464,6 +2499,40 @@ esac
             present, restart_fail=("wherevercode-hand.service",),
             restart_cmd="false")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertTrue(os.path.exists(watchdog))
+
+    def test_watchdog_launchd_alive_new_first(self):
+        result, calls, watchdog = self._run_watchdog(
+            set(), launchd_present=("com.wherevercode.hand",
+                                    "com.wherevercode.v5-hand"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("kickstart -k gui/", calls)
+        self.assertIn("com.wherevercode.hand", calls)
+        self.assertNotIn("kickstart -k gui/%s/com.wherevercode.v5-hand"
+                         % os.getuid(), calls)
+        self.assertFalse(os.path.exists(watchdog))
+
+    def test_watchdog_launchd_kickstart_ok_but_dead_falls_back(self):
+        # Regression: kickstart returns 0 but the new service crashes at
+        # once (no pid in launchctl print). The watchdog must not delete
+        # itself; it must try the legacy candidate next.
+        result, calls, watchdog = self._run_watchdog(
+            set(), launchd_present=("com.wherevercode.hand",
+                                    "com.wherevercode.v5-hand"),
+            launchd_dead=("com.wherevercode.hand",))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("com.wherevercode.v5-hand", calls)
+        self.assertFalse(os.path.exists(watchdog))
+
+    def test_watchdog_launchd_kickstart_ok_but_dead_keeps_watchdog(self):
+        # Only candidate kickstarts fine but never stays alive and no
+        # other restart path works: watchdog is kept, exit 1.
+        result, calls, watchdog = self._run_watchdog(
+            set(), restart_cmd="false",
+            launchd_present=("com.wherevercode.hand",),
+            launchd_dead=("com.wherevercode.hand",))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("kickstart", calls)
         self.assertTrue(os.path.exists(watchdog))
 
     def test_install_checksums_match_files(self):
