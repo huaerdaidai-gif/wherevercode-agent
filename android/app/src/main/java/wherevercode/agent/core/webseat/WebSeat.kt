@@ -102,11 +102,53 @@ data class WebSeatRecord(
 ) {
     val site: WebSeatSite? get() = WebSeatSite.site(driverId)
 
+    /** Legacy seats persisted providerId=custom (and a web-custom-*
+     * platform id) even for GPT/Gemini/Claude: infer the provider
+     * from the stored driver id or display name so the dedicated
+     * driver, unified seat identity and preset home URL apply.
+     * Mirrors iOS WebSeatRecord.effectiveProviderId. */
+    val effectiveProviderId: String
+        get() {
+            val stored = providerId.lowercase()
+            if (stored != "custom" && stored.isNotBlank()) return stored
+            when (driverId.lowercase()) {
+                "gpt-web" -> return "gpt"
+                "gemini-web" -> return "gemini"
+                "claude-web" -> return "claude"
+            }
+            val name = displayName.lowercase()
+            return when {
+                name.contains("gpt") || name.contains("chatgpt") -> "gpt"
+                name.contains("gemini") -> "gemini"
+                name.contains("claude") -> "claude"
+                else -> providerId
+            }
+        }
+
     /** Provider identity wins over a stale stored driver id: seats
      * created before the GPT/Gemini dedicated drivers existed carry
      * generic-web, but must run their provider driver now. */
     val effectiveDriverId: String
-        get() = WebSeatDriverKind.forProvider(providerId, driverId)
+        get() = WebSeatDriverKind.forProvider(effectiveProviderId, driverId)
+
+    /** Unified identity: dedicated providers always use the preset
+     * seat id (gpt-web/gemini-web/claude-web), never a legacy
+     * web-custom-* id the platform does not know. */
+    val effectivePlatformAgentId: String
+        get() = when (effectiveProviderId.lowercase()) {
+            "gpt" -> "gpt-web"
+            "gemini" -> "gemini-web"
+            "claude" -> "claude-web"
+            else -> platformAgentId
+        }
+
+    /** Preset entry URL for the effective provider; legacy seats
+     * whose custom entry is gone must open the provider home,
+     * not about:blank. Null for truly custom sites. */
+    val effectiveHomeUrl: String?
+        get() = WebSeatPresets.ALL
+            .firstOrNull { it.providerId == effectiveProviderId.lowercase() }
+            ?.entryUrl
 
     /** Candidate-flow drivers (generic + GPT/Gemini dedicated) still
      * need live verification; only Claude is verified by construction. */
@@ -279,12 +321,11 @@ class WebSeatStore(
         prefs.edit().putString(KEY_CUSTOM_SITES, arr.toString()).apply()
     }
 
-    /** 记录 → 生效站点：内置按 driverId、自定义按条目编号解析。 */
-    fun resolvedSite(record: WebSeatRecord): ResolvedWebSeatSite? {
-        record.site?.let { return ResolvedWebSeatSite.builtin(it, record.platformAgentId) }
-        val custom = customSite(record.customSiteId) ?: return null
-        return ResolvedWebSeatSite.custom(custom, record.platformAgentId)
-    }
+    /** 记录 → 生效站点。遗留 GPT/Gemini/Claude 席位即使还挂着
+     * 有效的旧 customSiteId，也必须走推断出的专用驱动与预设
+     * 入口，不能被旧自定义条目抢占（见 forRecord）。 */
+    fun resolvedSite(record: WebSeatRecord): ResolvedWebSeatSite? =
+        ResolvedWebSeatSite.forRecord(record, customSite(record.customSiteId))
 
     // MARK: 驱动脚本包（③ 最小可用版：版本 + 校验和，失败回退内置）
 
@@ -945,7 +986,7 @@ class ResolvedWebSeatSite(
     val platformAgentId: String,
     val isCustom: Boolean,
 ) {
-    val usesGenericDriver: Boolean get() = driverId != WebSeatDriverKind.CLAUDE
+    val usesGenericDriver: Boolean get() = driverId == WebSeatDriverKind.GENERIC
 
     fun otherHandles(): List<String> {
         val own = mentionHandles.toSet()
@@ -953,6 +994,46 @@ class ResolvedWebSeatSite(
     }
 
     companion object {
+        /** Final session site for a record. Priority: an inferred
+         * dedicated provider (GPT/Gemini/Claude) wins over a legacy
+         * custom entry — driver, script set (keyed by driverId),
+         * home/login URL and platform identity all come from the
+         * preset. A custom entry that already points at that same
+         * provider keeps its own URLs. Truly custom sites keep the
+         * old behaviour unchanged. Mirrors iOS resolvedSite. */
+        fun forRecord(
+            record: WebSeatRecord,
+            customSite: WebSeatCustomSite?,
+        ): ResolvedWebSeatSite? {
+            val provider = record.effectiveProviderId.lowercase()
+            if (provider in setOf("gpt", "gemini", "claude")) {
+                val preset = WebSeatPresets.ALL
+                    .firstOrNull { it.providerId == provider }
+                val matching = customSite
+                    ?.takeIf { it.preset?.providerId == provider }
+                val home = matching?.homeUrl ?: preset?.entryUrl
+                    ?: record.effectiveHomeUrl ?: "about:blank"
+                return ResolvedWebSeatSite(
+                    driverId = record.effectiveDriverId,
+                    displayName = record.displayName,
+                    homeUrl = home,
+                    loginUrl = matching?.loginUrl ?: home,
+                    mentionHandles = listOf(
+                        "@${record.displayName}",
+                        "@${record.effectivePlatformAgentId}", "@所有人",
+                    ) + (preset?.mentionHandles ?: emptyList()),
+                    platformAgentId = record.effectivePlatformAgentId,
+                    isCustom = record.customSiteId != null,
+                )
+            }
+            record.site?.let {
+                return builtin(it, record.effectivePlatformAgentId)
+            }
+            return customSite?.let {
+                custom(it, record.effectivePlatformAgentId)
+            }
+        }
+
         fun builtin(site: WebSeatSite, platformAgentId: String): ResolvedWebSeatSite =
             ResolvedWebSeatSite(
                 driverId = site.driverId,

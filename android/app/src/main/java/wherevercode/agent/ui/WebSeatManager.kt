@@ -259,7 +259,7 @@ class WebSeatManager(
         val dutyLabel = dutyLabel(seat.dutyRole)
         card.addView(UiKit.text(
             activity,
-            listOf(seat.platformAgentId, seat.accountLabel, dutyLabel)
+            listOf(seat.effectivePlatformAgentId, seat.accountLabel, dutyLabel)
                 .filter { it.isNotBlank() }.joinToString(" · "),
             12f, R.color.text_secondary,
         ))

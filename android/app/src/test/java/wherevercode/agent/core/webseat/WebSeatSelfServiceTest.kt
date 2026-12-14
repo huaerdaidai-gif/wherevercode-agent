@@ -233,6 +233,137 @@ class WebSeatSelfServiceTest {
     }
 
     @Test
+    fun legacyCustomSeatInfersProviderIdentityAndHome() {
+        // 289真机形态：providerId=custom、platformAgentId=web-custom-*、
+        // driver=generic，靠显示名推断 GPT/Gemini 专用驱动与统一身份。
+        val gpt = WebSeatRecord(
+            seatId = "web-custom-9aa0bf40", driverId = "generic-web",
+            displayName = "GPT Chat（网页版）",
+            platformAgentId = "web-custom-9AA0BF40", providerId = "custom",
+        )
+        assertEquals("gpt", gpt.effectiveProviderId)
+        assertEquals("gpt-web", gpt.effectiveDriverId)
+        assertFalse(gpt.isGenericDriver)
+        assertEquals("gpt-web", gpt.effectivePlatformAgentId)
+        assertEquals("https://chatgpt.com/", gpt.effectiveHomeUrl)
+        val gemini = WebSeatRecord(
+            seatId = "web-custom-0bb600da", driverId = "generic-web",
+            displayName = "Gemini（网页版）",
+            platformAgentId = "web-custom-0BB600DA", providerId = "custom",
+        )
+        assertEquals("gemini", gemini.effectiveProviderId)
+        assertEquals("gemini-web", gemini.effectiveDriverId)
+        assertEquals("gemini-web", gemini.effectivePlatformAgentId)
+        assertEquals("https://gemini.google.com/app", gemini.effectiveHomeUrl)
+        // 真自定义站不误判、不抢统一身份。
+        val custom = WebSeatRecord(
+            seatId = "web-custom-1", driverId = "generic-web",
+            displayName = "测试站（网页版）",
+            platformAgentId = "web-custom-1", providerId = "custom",
+        )
+        assertEquals("custom", custom.effectiveProviderId)
+        assertTrue(custom.isGenericDriver)
+        assertEquals("web-custom-1", custom.effectivePlatformAgentId)
+        assertNull(custom.effectiveHomeUrl)
+    }
+
+    @Test
+    fun legacyCustomSiteIdResolvesToDedicatedPreset() {
+        // 真实遗留形态：customSiteId 指向仍然存在的旧条目（网址
+        // 不是预设站），最终 session 仍须用专用驱动/脚本/预设 URL。
+        val oldGptEntry = WebSeatCustomSite(
+            id = "legacy-gpt", name = "GPT Chat",
+            homeUrl = "https://example.com/old-gpt",
+            loginUrl = "https://example.com/old-gpt/login",
+        )
+        val gpt = WebSeatRecord(
+            seatId = "web-custom-9aa0bf40", driverId = "generic-web",
+            displayName = "GPT Chat（网页版）",
+            platformAgentId = "web-custom-9AA0BF40", providerId = "custom",
+            customSiteId = "legacy-gpt",
+        )
+        val gptResolved = ResolvedWebSeatSite.forRecord(gpt, oldGptEntry)!!
+        assertEquals("gpt-web", gptResolved.driverId)
+        assertFalse(gptResolved.usesGenericDriver)
+        assertEquals("https://chatgpt.com/", gptResolved.homeUrl)
+        assertEquals("https://chatgpt.com/", gptResolved.loginUrl)
+        assertEquals("gpt-web", gptResolved.platformAgentId)
+        val gptScripts = WebSeatScriptLibrary.builtinSet(gptResolved.driverId)
+        assertTrue(gptScripts.probe.contains("#prompt-textarea"))
+        assertFalse(gptScripts.probe.contains("ql-editor"))
+
+        val oldGeminiEntry = WebSeatCustomSite(
+            id = "legacy-gemini", name = "Gemini",
+            homeUrl = "https://example.com/old-gemini",
+            loginUrl = "https://example.com/old-gemini/login",
+        )
+        val gemini = WebSeatRecord(
+            seatId = "web-custom-0bb600da", driverId = "generic-web",
+            displayName = "Gemini（网页版）",
+            platformAgentId = "web-custom-0BB600DA", providerId = "custom",
+            customSiteId = "legacy-gemini",
+        )
+        val geminiResolved = ResolvedWebSeatSite.forRecord(gemini, oldGeminiEntry)!!
+        assertEquals("gemini-web", geminiResolved.driverId)
+        assertFalse(geminiResolved.usesGenericDriver)
+        assertEquals("https://gemini.google.com/app", geminiResolved.homeUrl)
+        assertEquals("https://gemini.google.com/app", geminiResolved.loginUrl)
+        assertEquals("gemini-web", geminiResolved.platformAgentId)
+        val geminiScripts = WebSeatScriptLibrary.builtinSet(geminiResolved.driverId)
+        assertTrue(geminiScripts.probe.contains("ql-editor"))
+        assertFalse(geminiScripts.probe.contains("#prompt-textarea"))
+
+        // 条目本身就是对应预设站时保留其网址，驱动仍专用。
+        val matchingEntry = WebSeatCustomSite(
+            id = "legacy-gpt-2", name = "GPT Chat",
+            homeUrl = "https://chatgpt.com/c/abc",
+            loginUrl = "https://chatgpt.com/c/abc",
+        )
+        val matching = ResolvedWebSeatSite.forRecord(
+            gpt.copy(customSiteId = "legacy-gpt-2"), matchingEntry)!!
+        assertEquals("gpt-web", matching.driverId)
+        assertEquals("https://chatgpt.com/c/abc", matching.homeUrl)
+
+        // 真自定义站不被抢占：通用驱动、原网址、原身份。
+        val customEntry = WebSeatCustomSite(
+            id = "custom-1", name = "测试站",
+            homeUrl = "https://example.com/chat",
+            loginUrl = "https://example.com/login",
+        )
+        val custom = WebSeatRecord(
+            seatId = "web-custom-1", driverId = "generic-web",
+            displayName = "测试站（网页版）",
+            platformAgentId = "web-custom-1", providerId = "custom",
+            customSiteId = "custom-1",
+        )
+        val customResolved = ResolvedWebSeatSite.forRecord(custom, customEntry)!!
+        assertEquals(WebSeatDriverKind.GENERIC, customResolved.driverId)
+        assertEquals("https://example.com/chat", customResolved.homeUrl)
+        assertEquals("https://example.com/login", customResolved.loginUrl)
+        assertEquals("web-custom-1", customResolved.platformAgentId)
+        assertTrue(customResolved.usesGenericDriver)
+        assertTrue(customResolved.isCustom)
+
+        // Claude 同形态：专用驱动不被误判为通用。
+        val oldClaudeEntry = WebSeatCustomSite(
+            id = "legacy-claude", name = "Claude",
+            homeUrl = "https://example.com/old-claude",
+            loginUrl = "https://example.com/old-claude/login",
+        )
+        val claude = WebSeatRecord(
+            seatId = "web-custom-claude1", driverId = "generic-web",
+            displayName = "Claude（网页版）",
+            platformAgentId = "web-custom-CLAUDE1", providerId = "custom",
+            customSiteId = "legacy-claude",
+        )
+        val claudeResolved = ResolvedWebSeatSite.forRecord(claude, oldClaudeEntry)!!
+        assertEquals("claude-web", claudeResolved.driverId)
+        assertFalse(claudeResolved.usesGenericDriver)
+        assertEquals("https://claude.ai/new", claudeResolved.homeUrl)
+        assertEquals("claude-web", claudeResolved.platformAgentId)
+    }
+
+    @Test
     fun dutyErrorPersistsInRecordJson() {
         val record = WebSeatRecord(
             seatId = "gemini-web-abcd", driverId = "gemini-web",
