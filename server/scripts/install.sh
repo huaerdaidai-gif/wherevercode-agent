@@ -105,7 +105,7 @@ PY
 fi
 
 if [ "$SERVICE_ENABLED" = "none" ]; then
-    printf 'Review %s, then issue agent tokens with src/admin.py and enable one of the deploy/ service examples.\n' "$CONFIG_FILE"
+    printf 'Review %s, then issue agent tokens with admin.py and enable one of the deploy/ service examples.\n' "$CONFIG_FILE"
 else
-    printf 'Review %s and issue agent tokens with src/admin.py (service auto-enabled via %s).\n' "$CONFIG_FILE" "$SERVICE_ENABLED"
+    printf 'Review %s and issue agent tokens with admin.py (service auto-enabled via %s).\n' "$CONFIG_FILE" "$SERVICE_ENABLED"
 fi
