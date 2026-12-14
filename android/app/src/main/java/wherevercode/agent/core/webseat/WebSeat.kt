@@ -117,6 +117,10 @@ data class WebSeatRecord(
                 "claude-web" -> return "claude"
                 "grok-web" -> return "grok"
                 "muse-web" -> return "muse"
+                "doubao-web" -> return "doubao"
+                "deepseek-web" -> return "deepseek"
+                "qwen-web" -> return "qwen"
+                "kimi-web" -> return "kimi"
             }
             val name = displayName.lowercase()
             return when {
@@ -125,6 +129,10 @@ data class WebSeatRecord(
                 name.contains("claude") -> "claude"
                 name.contains("grok") -> "grok"
                 name.contains("muse") -> "muse"
+                name.contains("豆包") || name.contains("doubao") -> "doubao"
+                name.contains("deepseek") -> "deepseek"
+                name.contains("千问") || name.contains("qwen") -> "qwen"
+                name.contains("kimi") -> "kimi"
                 else -> providerId
             }
         }
@@ -145,6 +153,10 @@ data class WebSeatRecord(
             "claude" -> "claude-web"
             "grok" -> "grok-web"
             "muse" -> "muse-web"
+            "doubao" -> "doubao-web"
+            "deepseek" -> "deepseek-web"
+            "qwen" -> "qwen-web"
+            "kimi" -> "kimi-web"
             else -> platformAgentId
         }
 
@@ -880,6 +892,10 @@ object WebSeatDriverKind {
     const val CLAUDE = "claude-web"
     const val GROK = "grok-web"
     const val MUSE = "muse-web"
+    const val DOUBAO = "doubao-web"
+    const val DEEPSEEK = "deepseek-web"
+    const val QWEN = "qwen-web"
+    const val KIMI = "kimi-web"
 
     fun forProvider(providerId: String, fallbackDriverId: String = GENERIC): String =
         when (providerId.lowercase()) {
@@ -888,7 +904,11 @@ object WebSeatDriverKind {
             "claude" -> CLAUDE
             "grok" -> GROK
             "muse" -> MUSE
-            else -> if (fallbackDriverId in setOf(CLAUDE, GPT, GEMINI, GROK, MUSE)) {
+            "doubao" -> DOUBAO
+            "deepseek" -> DEEPSEEK
+            "qwen" -> QWEN
+            "kimi" -> KIMI
+            else -> if (fallbackDriverId in setOf(CLAUDE, GPT, GEMINI, GROK, MUSE, DOUBAO, DEEPSEEK, QWEN, KIMI)) {
                 fallbackDriverId
             } else {
                 GENERIC
@@ -1027,7 +1047,7 @@ class ResolvedWebSeatSite(
             customSite: WebSeatCustomSite?,
         ): ResolvedWebSeatSite? {
             val provider = record.effectiveProviderId.lowercase()
-            if (provider in setOf("gpt", "gemini", "claude", "grok", "muse")) {
+            if (provider in setOf("gpt", "gemini", "claude", "grok", "muse", "doubao", "deepseek", "qwen", "kimi")) {
                 val preset = WebSeatPresets.ALL
                     .firstOrNull { it.providerId == provider }
                 val matching = customSite
@@ -1337,6 +1357,34 @@ object SiteSeatScripts {
             replies = "[data-message-author-role=\"assistant\"] .markdown, [data-message-author-role=\"assistant\"], [class*=\"assistant\" i] .markdown, [class*=\"markdown\" i]",
             gemini = false,
         )
+        "doubao" -> Spec(
+            composer = listOf(".ProseMirror[contenteditable=\"true\"]", "div.ProseMirror", "textarea[placeholder*=\"发消息\"]", "div[contenteditable=\"true\"][aria-label*=\"发消息\"]"),
+            send = listOf("button.bg-dbx-fill-highlight", "button[aria-label*=\"发送\"]", "button[data-testid*=\"send\" i]"),
+            stop = listOf("button[aria-label*=\"停止\"]"),
+            replies = "[data-testid*=\"message\" i] [class*=\"markdown\" i], [class*=\"assistant\" i] [class*=\"markdown\" i], [class*=\"markdown-body\" i]",
+            gemini = false,
+        )
+        "deepseek" -> Spec(
+            composer = listOf("#chat-input", "textarea[placeholder*=\"DeepSeek\" i]", "textarea[placeholder*=\"发送消息\"]", "textarea[placeholder*=\"给 DeepSeek\"]"),
+            send = listOf("div[role=\"button\"][aria-label*=\"发送\"]", ".ds-icon-button[role=\"button\"]", "button[aria-label*=\"发送\"]", "button[aria-label*=\"Send\" i]"),
+            stop = listOf("[role=\"button\"][aria-label*=\"停止\"]", "button[aria-label*=\"停止\"]"),
+            replies = ".ds-markdown.ds-markdown--block, .ds-markdown",
+            gemini = false,
+        )
+        "qwen" -> Spec(
+            composer = listOf("textarea[placeholder*=\"千问\"]", "textarea[placeholder*=\"提问\"]", "div[contenteditable=\"true\"][aria-label*=\"千问\"]", "form textarea"),
+            send = listOf("button[aria-label*=\"发送\"]", "button[data-testid*=\"send\" i]", "form button[type=\"submit\"]"),
+            stop = listOf("button[aria-label*=\"停止\"]"),
+            replies = "[data-role=\"assistant\"] [class*=\"markdown\" i], [class*=\"answer\" i] [class*=\"markdown\" i], .markdown-body",
+            gemini = false,
+        )
+        "kimi" -> Spec(
+            composer = listOf(".chat-input-editor[contenteditable=\"true\"]", "div[contenteditable=\"true\"][aria-label*=\"Kimi\" i]", "textarea[placeholder*=\"Kimi\" i]", "form div[contenteditable=\"true\"]"),
+            send = listOf("button[aria-label*=\"发送\"]", ".send-button", "button[data-testid*=\"send\" i]"),
+            stop = listOf("button[aria-label*=\"停止\"]"),
+            replies = ".segment-content-box .markdown, [class*=\"segment-assistant\" i] .markdown, [class*=\"assistant\" i] .markdown",
+            gemini = false,
+        )
         else -> Spec(
             composer = listOf("rich-textarea .ql-editor", ".ql-editor[contenteditable=\"true\"]"),
             send = listOf("button[aria-label=\"Send message\"]", "button.send-button", "button[data-test-id=\"send-button\"]"),
@@ -1585,6 +1633,10 @@ object WebSeatScriptLibrary {
         WebSeatDriverKind.GEMINI -> SiteSeatScripts.scriptSet("gemini")
         WebSeatDriverKind.GROK -> SiteSeatScripts.scriptSet("grok")
         WebSeatDriverKind.MUSE -> SiteSeatScripts.scriptSet("muse")
+        WebSeatDriverKind.DOUBAO -> SiteSeatScripts.scriptSet("doubao")
+        WebSeatDriverKind.DEEPSEEK -> SiteSeatScripts.scriptSet("deepseek")
+        WebSeatDriverKind.QWEN -> SiteSeatScripts.scriptSet("qwen")
+        WebSeatDriverKind.KIMI -> SiteSeatScripts.scriptSet("kimi")
         WebSeatDriverKind.GENERIC -> WebSeatScriptSet(
             probe = GenericSeatScripts.PROBE,
             focusProbe = GenericSeatScripts.FOCUS_PROBE,

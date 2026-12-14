@@ -690,6 +690,10 @@ final class WebSeatTests: XCTestCase {
         for (name, provider, home, marker) in [
             ("Grok", "grok", "https://grok.com/", "ProseMirror"),
             ("Muse", "muse", "https://muse.ai/", "message"),
+            ("豆包", "doubao", "https://www.doubao.com/chat/", "dbx"),
+            ("DeepSeek", "deepseek", "https://chat.deepseek.com/", "chat-input"),
+            ("千问", "qwen", "https://www.qianwen.com/", "千问"),
+            ("Kimi", "kimi", "https://www.kimi.com/", "segment"),
         ] {
             try store.saveCustomSite(WebSeatCustomSite(
                 id: "legacy-\(provider)", name: name,
@@ -988,7 +992,9 @@ final class WebSeatCustomSiteTests: XCTestCase {
 
     func testUnverifiedDedicatedSeatVerificationGatesDerive() {
         // Grok/Muse 专用驱动未实测前不接单；四门全过才晋升。
-        for (provider, driver) in [("grok", "grok-web"), ("muse", "muse-web")] {
+        for (provider, driver) in [("grok", "grok-web"), ("muse", "muse-web"),
+            ("doubao", "doubao-web"), ("deepseek", "deepseek-web"),
+            ("qwen", "qwen-web"), ("kimi", "kimi-web")] {
             var record = WebSeatRecord(
                 seatId: "\(driver)-1", site: .claude,
                 dataStoreId: UUID().uuidString)
