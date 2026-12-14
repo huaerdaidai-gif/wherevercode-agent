@@ -253,6 +253,12 @@ def _resolve_executable(
             candidate = os.path.join(candidate_dir, basename)
             if _is_executable_file(candidate):
                 return candidate
+    # Standard system dirs even when the service PATH is minimal
+    # (watchdog/Termux launches): /usr/bin/opencode must be found.
+    for d in ("/usr/local/bin", "/usr/bin", "/bin", "/opt/homebrew/bin"):
+        candidate = os.path.join(d, basename)
+        if _is_executable_file(candidate):
+            return candidate
     found = shutil.which(basename, path=env_map.get("PATH"))
     if found and _is_executable_file(found):
         return found

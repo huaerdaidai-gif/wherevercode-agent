@@ -2146,6 +2146,13 @@ print("OMEGA_OUT:" + " ".join(sys.argv[1:]))
         dirs = hs._default_search_dirs({"HOME": "/home/hand-user", "PATH": "/usr/bin"})
         self.assertIn(os.path.join("/home/hand-user", ".opencode", "bin"), dirs)
 
+    def test_default_search_dirs_include_system_bin_without_path(self):
+        # Watchdog/Termux launches may carry a minimal PATH; a CLI in
+        # /usr/bin (e.g. opencode) must still be discovered.
+        dirs = hs._default_search_dirs({"HOME": "/home/hand-user", "PATH": ""})
+        self.assertIn("/usr/bin", dirs)
+        self.assertIn("/bin", dirs)
+
     def test_real_opencode_acp_initialize_handshake_if_installed(self):
         if not hs.resolve_cli_binary(["opencode"]):
             self.skipTest("opencode CLI not installed on this host")
@@ -2621,7 +2628,7 @@ esac
                 parts = line.split()
                 if len(parts) == 2:
                     sums[parts[1]] = parts[0]
-        for name in ("hand_server.py", "install-hand.sh",
+        for name in ("hand_server.py", "acp_client.py", "install-hand.sh",
                      "install-hand.ps1", "uninstall-hand.sh"):
             self.assertIn(name, sums)
             digest = hashlib.sha256(

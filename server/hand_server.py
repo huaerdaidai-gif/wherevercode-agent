@@ -153,15 +153,25 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import (
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
+# Optional neighbours, imported independently: a standalone install may
+# ship acp_client.py without hand_turn_reporter.py (or vice versa); one
+# missing module must not disable the other (ACP discovery silently off
+# meant ACP-only CLIs like opencode never appeared in hello).
 try:
     from .hand_turn_reporter import DEFAULT_HEARTBEAT_INTERVAL_SECONDS, HandTurnReporter
+except ImportError:
+    try:
+        from hand_turn_reporter import DEFAULT_HEARTBEAT_INTERVAL_SECONDS, HandTurnReporter
+    except ImportError:
+        DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 30.0
+        HandTurnReporter = None  # type: ignore
+try:
     from .acp_client import (
         ACP_PROTOCOL_VERSION, AcpClient, AcpError, DEFAULT_ACP_REGISTRY,
         load_acp_registry_entries, probe_acp_initialize, resolve_acp_launch_spec,
     )
 except ImportError:
     try:
-        from hand_turn_reporter import DEFAULT_HEARTBEAT_INTERVAL_SECONDS, HandTurnReporter
         from acp_client import (
             ACP_PROTOCOL_VERSION, AcpClient, AcpError, DEFAULT_ACP_REGISTRY,
             load_acp_registry_entries, probe_acp_initialize, resolve_acp_launch_spec,
@@ -169,8 +179,6 @@ except ImportError:
     except ImportError:
         # Standalone bundled install: ACP discovery is unavailable until
         # acp_client.py sits beside this file; core Hand still runs.
-        DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 30.0
-        HandTurnReporter = None  # type: ignore
         ACP_PROTOCOL_VERSION = 1
         AcpClient = None  # type: ignore
         class AcpError(RuntimeError):
@@ -949,6 +957,8 @@ def _default_search_dirs(env: dict[str, str]) -> list[str]:
         os.path.join(home, ".antigravity", "bin"),
         os.path.join(home, ".npm-global", "bin"),
         "/usr/local/bin",
+        "/usr/bin",
+        "/bin",
         "/opt/homebrew/bin",
     ):
         dirs.append(fallback)
