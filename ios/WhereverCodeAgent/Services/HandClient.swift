@@ -1303,6 +1303,8 @@ public actor HandClient {
         agentId: String,
         prompt: String,
         timeoutSeconds: Double = 30.0,
+        conversationId: String? = nil,
+        conversationContinuity: String = "independent",
         onProgress: @escaping (String) -> Void
     ) async throws -> String {
         let argv = ["agent", agentId, prompt]
@@ -1317,7 +1319,14 @@ public actor HandClient {
             folder: folder,
             agentId: agentId,
             action: "run",
-            args: ["argv": argvStr, "timeout": String(Int(timeoutSeconds))],
+            args: {
+                var a = ["argv": argvStr, "timeout": String(Int(timeoutSeconds))]
+                if let conversationId, !conversationId.isEmpty {
+                    a["conversation_id"] = conversationId
+                }
+                a["conversation_continuity"] = conversationContinuity
+                return a
+            }(),
             onProgress: onProgress
         )
         let args = res["args"] as? [String: Any]

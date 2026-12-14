@@ -437,7 +437,7 @@ class BrainAgentBoundaryTest {
     @Test
     fun `task instruction in direct chat creates no task even when direct mode is off`() {
         assertTrue(viewModel.switchSession("session-grok", "Example Agent", grokAgent()))
-        assertTrue(viewModel.setDirectAgentMode(false))
+        assertTrue(viewModel.setConversationContinuity(ConversationContinuity.INDEPENDENT))
         assertTrue(viewModel.send("新建一个文件 test.txt").accepted)
         assertTrue(awaitIdle())
         // 单聊直连不建任务：任务只从任务中心派。
@@ -455,7 +455,7 @@ class BrainAgentBoundaryTest {
     fun `direct mode by default sends a task instruction straight to the agent and creates no task`() {
         assertTrue(viewModel.switchSession("session-grok", "Example Agent", grokAgent()))
         // 默认就是直连（大脑关闭），不用开开关。
-        assertTrue(viewModel.isDirectAgentMode())
+        assertEquals(ConversationContinuity.SAME, viewModel.conversationContinuity())
 
         assertTrue(viewModel.send("新建一个文件 test.txt").accepted)
         assertTrue(awaitIdle())
@@ -481,35 +481,37 @@ class BrainAgentBoundaryTest {
     fun `direct mode toggle only works in a remote device agent conversation`() {
         // 大脑对话里没有可直连的 Agent：开关无效。
         assertTrue(viewModel.newConversation())
-        assertFalse(viewModel.setDirectAgentMode(true))
-        assertFalse(viewModel.isDirectAgentMode())
+        // 大脑也可选同一/独立（统一对话）。
+        assertEquals(ConversationContinuity.SAME, viewModel.conversationContinuity())
+        assertTrue(viewModel.setConversationContinuity(ConversationContinuity.INDEPENDENT))
+        assertEquals(ConversationContinuity.INDEPENDENT, viewModel.conversationContinuity())
 
         // 远端设备 Agent 对话里默认直连开；开关可关、可再开。
         assertTrue(viewModel.switchSession("session-grok", "Example Agent", grokAgent()))
-        assertTrue(viewModel.isDirectAgentMode())
-        assertTrue(viewModel.setDirectAgentMode(false))
-        assertFalse(viewModel.isDirectAgentMode())
-        assertTrue(viewModel.setDirectAgentMode(true))
-        assertTrue(viewModel.isDirectAgentMode())
+        assertEquals(ConversationContinuity.SAME, viewModel.conversationContinuity())
+        assertTrue(viewModel.setConversationContinuity(ConversationContinuity.INDEPENDENT))
+        assertEquals(ConversationContinuity.INDEPENDENT, viewModel.conversationContinuity())
+        assertTrue(viewModel.setConversationContinuity(ConversationContinuity.SAME))
+        assertEquals(ConversationContinuity.SAME, viewModel.conversationContinuity())
     }
 
     @Test
     fun `direct mode choice is remembered per conversation`() {
         assertTrue(viewModel.switchSession("session-grok", "Example Agent", grokAgent()))
         // 默认直连开；显式关掉后记下来。
-        assertTrue(viewModel.isDirectAgentMode())
-        assertTrue(viewModel.setDirectAgentMode(false))
-        assertFalse(viewModel.isDirectAgentMode())
+        assertEquals(ConversationContinuity.SAME, viewModel.conversationContinuity())
+        assertTrue(viewModel.setConversationContinuity(ConversationContinuity.INDEPENDENT))
+        assertEquals(ConversationContinuity.INDEPENDENT, viewModel.conversationContinuity())
 
         // 恢复显式关：仍关（不回默认）。
-        viewModel.restoreDirectAgentSessions(mapOf("session-grok" to false))
-        assertFalse(viewModel.isDirectAgentMode())
+        viewModel.restoreConversationContinuity(mapOf(viewModel.selectedAgent!!.agentId to "INDEPENDENT"))
+        assertEquals(ConversationContinuity.INDEPENDENT, viewModel.conversationContinuity())
         // 恢复显式开：开。
-        viewModel.restoreDirectAgentSessions(mapOf("session-grok" to true))
-        assertTrue(viewModel.isDirectAgentMode())
+        viewModel.restoreConversationContinuity(mapOf(viewModel.selectedAgent!!.agentId to "SAME"))
+        assertEquals(ConversationContinuity.SAME, viewModel.conversationContinuity())
         // 恢复空（没选过）：回默认直连开。
-        viewModel.restoreDirectAgentSessions(emptyMap())
-        assertTrue(viewModel.isDirectAgentMode())
+        viewModel.restoreConversationContinuity(emptyMap())
+        assertEquals(ConversationContinuity.SAME, viewModel.conversationContinuity())
     }
 
     // ---- 谈话对象控制：顶栏写着谁，就只跟谁说 ----
@@ -635,7 +637,7 @@ class BrainAgentBoundaryTest {
     @Test
     fun `chat does not create a dispatch task`() {
         assertTrue(viewModel.switchSession("session-grok", "Example Agent", grokAgent()))
-        assertTrue(viewModel.setDirectAgentMode(false))
+        assertTrue(viewModel.setConversationContinuity(ConversationContinuity.INDEPENDENT))
 
         assertTrue(viewModel.send("在吗").accepted)
         assertTrue(awaitIdle())
@@ -653,7 +655,7 @@ class BrainAgentBoundaryTest {
     @Test
     fun `task instruction in direct chat goes straight to agent and creates no task`() {
         assertTrue(viewModel.switchSession("session-grok", "Example Agent", grokAgent()))
-        assertTrue(viewModel.setDirectAgentMode(false))
+        assertTrue(viewModel.setConversationContinuity(ConversationContinuity.INDEPENDENT))
         assertTrue(viewModel.send("新建一个文件 test.txt").accepted)
         assertTrue(awaitIdle())
         assertEquals(0, taskStore.listTasks(null, null).size)
@@ -664,7 +666,7 @@ class BrainAgentBoundaryTest {
     @Test
     fun `unclear intent and explicit task mark still create no task in direct chat`() {
         assertTrue(viewModel.switchSession("session-grok", "Example Agent", grokAgent()))
-        assertTrue(viewModel.setDirectAgentMode(false))
+        assertTrue(viewModel.setConversationContinuity(ConversationContinuity.INDEPENDENT))
         assertTrue(viewModel.send("这个文件是干嘛的？").accepted)
         assertTrue(awaitIdle())
         assertTrue(viewModel.send("这个文件是干嘛的？", forceTask = true).accepted)
@@ -676,7 +678,7 @@ class BrainAgentBoundaryTest {
     @Test
     fun `explicitly marked task still creates no task in direct chat`() {
         assertTrue(viewModel.switchSession("session-grok", "Example Agent", grokAgent()))
-        assertTrue(viewModel.isDirectAgentMode())
+        assertEquals(ConversationContinuity.SAME, viewModel.conversationContinuity())
         assertTrue(viewModel.send("在吗", forceTask = true).accepted)
         assertTrue(awaitIdle())
         assertEquals(0, taskStore.listTasks(null, null).size)

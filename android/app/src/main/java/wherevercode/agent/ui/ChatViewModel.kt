@@ -71,6 +71,8 @@ data class SendResult(
  * [wherevercode.agent.brain.TurnController], the process-wide
  * [AndroidApprovalGate], and the fallback [AgentRunner].
  */
+enum class ConversationContinuity { SAME, INDEPENDENT }
+
 class ChatViewModel : ViewModel() {
 
     companion object {
@@ -415,59 +417,48 @@ class ChatViewModel : ViewModel() {
     }
 
     /**
-     * 大脑/Agent 边界（maintainer 2026-11-12 修订定稿，一个对话、一个说话者）：
-     * 会话 → 直连 Agent 开关（会话 id → true/false，显式选择）。
-     *
-     * 修订后的分法——Agent 对话里大脑默认就是关闭的：消息直接发给那
-     * 个 Agent，大脑不说话、不拦截、不派活，由 Agent 自己接消息、自己
-     * 干活。开关是显式改回派活的控制：关掉直连 = 该对话改走大脑幕后
-     * 派活（任务型指令建派活任务行、走泵、进度回填），适合需要泵/
-     * 租约/审查的复杂任务；开着直连 = 消息直达 Agent，活由轮次镜像
-     * 记进任务系统（见 TurnTaskRecorder）。
-     *
-     * 只对远端设备 Agent 会话有效（设备 Agent 才有“直连”可言）；
-     * 大脑对话、Manus、平台 Agent 不受影响。开关状态按会话持久化
-     * （经 [onDirectAgentModeChanged] 回调由调用方持久化，
-     * ChatHistoryStore），切会话不串。未显式选过的会话按默认（直连开）。
+     * 统一对话（2026-12-15 定案）：各类型 Agent（网页席位/CLI 设备/
+     * 云端/平台/大脑）同一套对话连续性选择，删直连开关。
+     * SAME=同一对话：provider thread/session 键稳定复用，续话；
+     * INDEPENDENT=独立对话：每轮新 provider 键，不带上文。
+     * 按 Agent 记（无 Agent 时记大脑），持久化经回调。
      */
-    private val directAgentSessions = LinkedHashMap<String, Boolean>()
+    private val continuityByAgent = LinkedHashMap<String, ConversationContinuity>()
+    var onConversationContinuityChanged: ((Map<String, String>) -> Unit)? = null
 
-    /** 会话 → 直连开关变化时回调（调用方负责持久化）。 */
-    var onDirectAgentModeChanged: ((Map<String, Boolean>) -> Unit)? = null
+    private fun continuityKey(): String = selectedAgent?.agentId ?: "brain"
 
-    /**
-     * 当前会话是否直连 Agent（大脑关闭）。远端设备 Agent 对话默认直
-     * 连（true），除非用户显式关过；无会话、非远端设备 Agent 对话时
-     * 为 false（直连不适用）。
-     */
-    fun isDirectAgentMode(): Boolean {
-        val convId = conversationId ?: return false
-        if (selectedAgent?.deviceId == null) return false
-        return directAgentSessions[convId] ?: true
-    }
+    fun conversationContinuity(): ConversationContinuity =
+        continuityByAgent[continuityKey()] ?: ConversationContinuity.SAME
 
-    /**
-     * 开/关当前会话的直连 Agent。只在当前会话有远端设备 Agent 时有
-     * 效；其他会话调用无效（不记、不回调）。开关后刷新时间线，让横
-     * 幅与状态行立刻反映新状态。显式选择都记下来（开与关都存），
-     * 持久化后重启仍按用户的选择走，不回默认。
-     */
-    fun setDirectAgentMode(on: Boolean): Boolean {
-        if (selectedAgent?.deviceId == null) return false
-        val convId = conversationId ?: UUID.randomUUID().toString().also {
-            conversationId = it
-        }
-        directAgentSessions[convId] = on
-        onDirectAgentModeChanged?.invoke(directAgentSessions.toMap())
+    fun setConversationContinuity(mode: ConversationContinuity): Boolean {
+        continuityByAgent[continuityKey()] = mode
+        onConversationContinuityChanged?.invoke(
+            continuityByAgent.mapValues { it.value.name })
         publish(true)
         return true
     }
 
-    /** 启动时恢复会话 → 直连开关（调用方从 ChatHistoryStore 读出后传入）。 */
-    fun restoreDirectAgentSessions(flags: Map<String, Boolean>) {
-        directAgentSessions.clear()
-        directAgentSessions.putAll(flags.filterKeys { it.isNotBlank() })
+    fun toggleConversationContinuity(): ConversationContinuity {
+        val next = if (conversationContinuity() == ConversationContinuity.SAME)
+            ConversationContinuity.INDEPENDENT else ConversationContinuity.SAME
+        setConversationContinuity(next)
+        return next
     }
+
+    fun restoreConversationContinuity(modes: Map<String, String>) {
+        continuityByAgent.clear()
+        for ((k, v) in modes) {
+            if (k.isBlank()) continue
+            runCatching { ConversationContinuity.valueOf(v) }
+                .getOrNull()?.let { continuityByAgent[k] = it }
+        }
+    }
+
+    /** 本轮 provider 会话键：同一对话复用会话 id，独立对话每轮新键。 */
+    fun providerThreadId(convId: String): String =
+        if (conversationContinuity() == ConversationContinuity.SAME) convId
+        else convId + "#" + UUID.randomUUID().toString()
 
     /**
      * 大脑/Agent 边界（maintainer 2026-11-12）：显式标任务——用户发消息时
@@ -1286,7 +1277,7 @@ class ChatViewModel : ViewModel() {
                     BrainAdapterRegistry.registerAdapter(adapter)
                 }
                 comps.engine.chat(
-                    convId,
+                    providerThreadId(convId),
                     prompt,
                     brainIdOverride,
                     allowFailover,
@@ -1639,9 +1630,11 @@ class ChatViewModel : ViewModel() {
                 }
             }
             try {
-                port.runAgent(
+                port.runAgentConversation(
                     target = target,
                     taskId = remoteTaskId,
+                    conversationId = providerThreadId(convId),
+                    conversationContinuity = if (conversationContinuity() == ConversationContinuity.SAME) "same" else "independent",
                     text = modelPrompt,
                     timeoutSeconds = 300,
                     goalVersion = goalVersion,
@@ -2123,7 +2116,7 @@ class ChatViewModel : ViewModel() {
             // file_uid/url 去重；与 startManusTaskTurn 同一套 helper。
             val stream = ManusStreamState()
             try {
-                port.runChat(convId, agent, modelPrompt).collect { event ->
+                port.runChat(providerThreadId(convId), agent, modelPrompt).collect { event ->
                     when (event) {
                         is ManusChatEvent.Failed -> {
                             terminalStatus = TurnStatus.ERROR
@@ -2286,7 +2279,7 @@ class ChatViewModel : ViewModel() {
             var terminalStatus: TurnStatus? = null
             var terminalError: String? = null
             try {
-                port.runChat(convId, agent, prompt).collect { event ->
+                port.runChat(providerThreadId(convId), agent, prompt).collect { event ->
                     when (event) {
                         is PlatformChatEvent.Progress -> {
                             turnTimeline.appendNote(turnId, event.message)

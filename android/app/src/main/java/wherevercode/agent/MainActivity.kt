@@ -331,6 +331,7 @@ import wherevercode.agent.ui.ChatTurnView
 import wherevercode.agent.ui.ChatUiState
 import wherevercode.agent.ui.ChannelDeleteRules
 import wherevercode.agent.ui.ChatViewModel
+import wherevercode.agent.ui.ConversationContinuity
 import wherevercode.agent.ui.ChatAttachment
 import wherevercode.agent.ui.ChatAttachmentKind
 import wherevercode.agent.ui.ChatAttachments
@@ -1493,10 +1494,10 @@ class MainActivity : AppCompatActivity() {
         chatViewModel.restoreSessionProjects(chatHistoryStore.loadSessionProjects())
         // 大脑/Agent 边界（maintainer 2026-11-12）：会话 → 直连 Agent 开关持久化。
         // 开关变化时写 ChatHistoryStore；启动时恢复（会话切回来开关还在）。
-        chatViewModel.onDirectAgentModeChanged = { flags ->
-            chatHistoryStore.saveDirectAgentSessions(flags)
+        chatViewModel.onConversationContinuityChanged = { modes ->
+            chatHistoryStore.saveConversationContinuity(modes)
         }
-        chatViewModel.restoreDirectAgentSessions(chatHistoryStore.loadDirectAgentSessions())
+        chatViewModel.restoreConversationContinuity(chatHistoryStore.loadConversationContinuity())
         chatViewModel.state.observe(this) { state ->
             renderChat(state)
             // WhereverCode C2（批 2）：轮次到终态时才 finishSend（方案 §1.5 的决定：
@@ -2912,7 +2913,7 @@ class MainActivity : AppCompatActivity() {
             // 消息）；开了就只跟该 Agent 说话。切换后立刻刷新，
             // 状态马上可见。
             if (::chatViewModel.isInitialized) {
-                chatViewModel.setDirectAgentMode(!chatViewModel.isDirectAgentMode())
+                chatViewModel.toggleConversationContinuity()
                 updateChatRouteBanner()
             }
         }
@@ -15594,12 +15595,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
         if (::buttonDirectMode.isInitialized) {
-            val showDirect = agent != null && agent.deviceId != null
-            buttonDirectMode.visibility = if (showDirect) View.VISIBLE else View.GONE
-            if (showDirect) {
-                buttonDirectMode.text =
-                    if (chatViewModel.isDirectAgentMode()) "直连 Agent：开" else "直连 Agent：关"
-            }
+            // 统一对话：各类型 Agent 都可选同一/独立对话。
+            buttonDirectMode.visibility = View.VISIBLE
+            buttonDirectMode.text =
+                if (chatViewModel.conversationContinuity() == ConversationContinuity.SAME)
+                    "对话：同一" else "对话：独立"
         }
         updateContextPill()
         refreshBrainCapsule()

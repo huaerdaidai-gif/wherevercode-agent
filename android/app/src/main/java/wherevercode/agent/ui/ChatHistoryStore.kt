@@ -112,29 +112,29 @@ class ChatHistoryStore(context: Context) {
          * 显式选过的开与关都存下来，重启后仍按用户的选择走。只记开关，
          * 不存消息内容。
          */
-        const val KEY_DIRECT_AGENT_SESSIONS: String = "direct_agent_sessions_v1"
+        const val KEY_CONVERSATION_CONTINUITY: String = "conversation_continuity_v1"
     }
 
     private val prefs: SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun saveDirectAgentSessions(flags: Map<String, Boolean>) {
+    fun saveConversationContinuity(modes: Map<String, String>) {
         val obj = JSONObject()
-        for ((sessionId, on) in flags) {
-            if (sessionId.isNotBlank()) obj.put(sessionId, on)
+        for ((agentId, mode) in modes) {
+            if (agentId.isNotBlank()) obj.put(agentId, mode)
         }
-        prefs.edit().putString(KEY_DIRECT_AGENT_SESSIONS, obj.toString()).apply()
+        prefs.edit().putString(KEY_CONVERSATION_CONTINUITY, obj.toString()).apply()
     }
 
-    fun loadDirectAgentSessions(): Map<String, Boolean> {
-        val json = prefs.getString(KEY_DIRECT_AGENT_SESSIONS, null) ?: return emptyMap()
+    fun loadConversationContinuity(): Map<String, String> {
+        val json = prefs.getString(KEY_CONVERSATION_CONTINUITY, null) ?: return emptyMap()
         return try {
             val obj = JSONObject(json)
-            val out = LinkedHashMap<String, Boolean>()
+            val out = LinkedHashMap<String, String>()
             val keys = obj.keys()
             while (keys.hasNext()) {
                 val sessionId = keys.next()
-                if (sessionId.isNotBlank()) out[sessionId] = obj.optBoolean(sessionId, true)
+                if (sessionId.isNotBlank()) out[sessionId] = obj.optString(sessionId, "SAME")
             }
             out
         } catch (_: Exception) {

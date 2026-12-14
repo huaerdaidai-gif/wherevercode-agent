@@ -2643,5 +2643,108 @@ esac
         self.assertEqual(bundled, server)
 
 
+class HandAcpConversationLifecycleTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.hand = hs.HandServer(self.tmp.name, "dev", "Dev")
+
+    def tearDown(self):
+        self.hand.close_acp_conversations()
+        self.tmp.cleanup()
+
+    def _entry(self, age=0):
+        client = unittest.mock.Mock()
+        proc = unittest.mock.Mock()
+        proc.poll.return_value = None
+        return (client, "sess", proc, time.time() - age)
+
+    def test_independent_never_cached_same_cached(self):
+        seen = []
+        self.hand._do_run_acp_inner = lambda *a, cache_key=None: seen.append(cache_key)
+        args = (None, b"", {}, 0, "t", "agent", "/tmp", "hi", [], {}, 5, "", "c", None)
+        self.hand._do_run_acp(*args, conversation_id="x#1", conversation_continuity="independent")
+        self.hand._do_run_acp(*args, conversation_id="x", conversation_continuity="same")
+        self.assertEqual(seen, [None, ("agent", "/tmp", "x")])
+
+    def _fake_acp_client(self, fail=False):
+        proc = unittest.mock.Mock()
+        proc.pid = 4242
+        proc.poll.return_value = None
+        client = unittest.mock.Mock()
+        client.start.return_value = proc
+        client.initialize.return_value = {}
+        client.session_new.return_value = {"sessionId": "sess-1"}
+        if fail:
+            client.session_prompt.side_effect = hs.AcpError("boom")
+        else:
+            client.session_prompt.return_value = {"output": "ok"}
+        return client, proc
+
+    def _run_cached_turn(self, task_id):
+        self.hand._send = unittest.mock.Mock()
+        self.hand._error = unittest.mock.Mock()
+        self.hand._do_run_acp_inner(
+            None, b"", {}, 0, task_id, "agent", "/tmp", "hi", ["fake"], {},
+            5, "", "c", None, cache_key=("agent", "/tmp", "x"))
+
+    def test_same_conversation_second_turn_hits_cache(self):
+        # 真实缓存命中：第一轮建会话入缓存，第二轮复用同一 session_id，
+        # 不重新构造 client / session_new（四元组解包回归）。
+        client, proc = self._fake_acp_client()
+        with patch.object(hs, "AcpClient", return_value=client) as ctor:
+            self._run_cached_turn("t1")
+            self.assertIn(("agent", "/tmp", "x"), self.hand.acp_conversations)
+            self._run_cached_turn("t2")
+        ctor.assert_called_once()
+        client.session_new.assert_called_once()
+        self.assertEqual(
+            [c.args[0] for c in client.session_prompt.call_args_list],
+            ["sess-1", "sess-1"])
+        client.close.assert_not_called()
+        entry = self.hand.acp_conversations[("agent", "/tmp", "x")]
+        self.assertIs(entry[0], client)
+        self.assertEqual(entry[1], "sess-1")
+        self.assertIs(entry[2], proc)
+        self.hand._error.assert_not_called()
+
+    def test_acp_failure_releases_cache_and_client(self):
+        client, proc = self._fake_acp_client(fail=True)
+        with patch.object(hs, "AcpClient", return_value=client):
+            self._run_cached_turn("t1")
+        self.assertEqual(self.hand.acp_conversations, {})
+        client.close.assert_called_once()
+        self.hand._error.assert_called_once()
+
+    def test_ttl_and_capacity_evict_and_close(self):
+        old, fresh = self._entry(age=9999), self._entry()
+        self.hand.acp_conversations = {("a", "/f", "old"): old, ("a", "/f", "new"): fresh}
+        self.hand._evict_acp_conversations()
+        self.assertEqual(list(self.hand.acp_conversations), [("a", "/f", "new")])
+        old[0].close.assert_called_once()
+        self.hand.acp_conversation_capacity = 1
+        extra = self._entry(age=10)
+        self.hand.acp_conversations[("a", "/f", "extra")] = extra
+        self.hand._evict_acp_conversations()
+        self.assertEqual(len(self.hand.acp_conversations), 1)
+        extra[0].close.assert_called_once()
+
+    def test_same_key_serialized_and_close_all(self):
+        order = []
+        def inner(*a, cache_key=None):
+            order.append("start"); time.sleep(0.05); order.append("end")
+        self.hand._do_run_acp_inner = inner
+        args = (None, b"", {}, 0, "t", "agent", "/tmp", "hi", [], {}, 5, "", "c", None)
+        threads = [threading.Thread(target=self.hand._do_run_acp, args=args,
+                     kwargs=dict(conversation_id="x", conversation_continuity="same"))
+                   for _ in range(2)]
+        [t.start() for t in threads]; [t.join() for t in threads]
+        self.assertEqual(order, ["start", "end", "start", "end"])
+        entry = self._entry()
+        self.hand.acp_conversations[("a", "/f", "x")] = entry
+        self.hand.close_acp_conversations()
+        entry[0].close.assert_called_once()
+        self.assertEqual(self.hand.acp_conversations, {})
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

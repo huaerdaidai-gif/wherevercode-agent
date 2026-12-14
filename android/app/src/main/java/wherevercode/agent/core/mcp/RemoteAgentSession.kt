@@ -86,6 +86,14 @@ interface RemoteAgentChatPort {
         epoch: Long = 1,
     ): Flow<HandEvent>
 
+    /** 统一对话：带 provider 会话键的单聊轮次。默认忽略键走 runAgent。 */
+    fun runAgentConversation(
+        target: RemoteTarget, taskId: String, text: String,
+        timeoutSeconds: Long = 300, goalVersion: Long = 1, epoch: Long = 1,
+        conversationId: String? = null,
+        conversationContinuity: String = "independent",
+    ): Flow<HandEvent> = runAgent(target, taskId, text, timeoutSeconds, goalVersion, epoch)
+
     fun runTask(
         target: RemoteTarget, taskId: String, text: String, timeoutSeconds: Long,
         goalVersion: Long, epoch: Long, attemptId: String,
@@ -196,6 +204,12 @@ class HandRemoteAgentChatPort(
         goalVersion: Long, epoch: Long,
     ): Flow<HandEvent> = run(target, taskId, text, timeoutSeconds, goalVersion, epoch, null)
 
+    override fun runAgentConversation(
+        target: RemoteTarget, taskId: String, text: String, timeoutSeconds: Long,
+        goalVersion: Long, epoch: Long, conversationId: String?,
+        conversationContinuity: String,
+    ): Flow<HandEvent> = run(target, taskId, text, timeoutSeconds, goalVersion, epoch, null, conversationId, conversationContinuity)
+
     override fun runTask(
         target: RemoteTarget, taskId: String, text: String, timeoutSeconds: Long,
         goalVersion: Long, epoch: Long, attemptId: String,
@@ -216,6 +230,8 @@ class HandRemoteAgentChatPort(
     private fun run(
         target: RemoteTarget, taskId: String, text: String, timeoutSeconds: Long,
         goalVersion: Long, epoch: Long, attemptId: String?,
+        conversationId: String? = null,
+        conversationContinuity: String = "independent",
     ): Flow<HandEvent> {
         val blocked = blockedReason(target.peer)
         if (blocked != null) {
@@ -244,6 +260,8 @@ class HandRemoteAgentChatPort(
                     put("timeout", timeoutSeconds.toString())
                     put("control", fenceSnapshot(goalVersion, epoch))
                     if (attemptId != null) put("attempt", attemptId)
+                    if (!conversationId.isNullOrBlank()) put("conversation_id", conversationId)
+                    put("conversation_continuity", conversationContinuity)
                 },
             ),
         )
