@@ -169,6 +169,10 @@ public final class WebSeatEngine: ObservableObject {
             : .needsLogin
     }
 
+    func setStatus(_ seatId: String, _ status: WebSeatStatus) {
+        statuses[seatId] = status
+    }
+
     public func reloadSeats() {
         seats = (try? store.listSeats()) ?? []
         customSites = (try? store.listCustomSites()) ?? []
@@ -966,9 +970,8 @@ public final class WebSeatEngine: ObservableObject {
                 if health == .ok { loggedInSeats.insert(seat.seatId) }
                 if health == .hardLogin { loggedInSeats.remove(seat.seatId) }
                 if health != .ok {
-                    let newStatus: WebSeatStatus = health == .hardLogin
-                        ? .needsLogin : .resting
-                    statuses[seat.seatId] = newStatus
+                    setStatus(seat.seatId, health == .hardLogin
+                        ? .needsLogin : .resting)
                     return health == .hardLogin
                         ? "发送失败：网页席位未登录，请在席位页登录后重试。"
                         : "发送失败：网页席位暂时不可用，请稍后重试。"
