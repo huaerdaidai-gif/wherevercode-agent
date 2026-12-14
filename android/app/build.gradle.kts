@@ -18,7 +18,7 @@ jacoco {
     toolVersion = "0.8.11"
 }
 
-// V5 C1：真实版本信息——提交 SHA 与 UTC 构建时间，烘进 BuildConfig。
+// 真实版本信息——提交 SHA 与 UTC 构建时间，烘进 BuildConfig。
 // `git rev-parse HEAD` 在 CI 的浅克隆里也能工作（HEAD 提交本身存在）；
 // 不在 git 仓库里（例如纯源码导出）或 git 不可用时回退为 "unknown"，构建不失败。
 // 注意：不能写 java.io.ByteArrayOutputStream / java.time.Instant——
@@ -99,20 +99,20 @@ android {
 
     defaultConfig {
         applicationId = "wherevercode.agent"
-        // K70 runs Android 14; minSdk 26 keeps the spike simple.
+        // minSdk 26 (Android 8.0+).
         minSdk = 26
         // Deliberate: targetSdk 28 (see android/README.md).
         // Android 10 (API 29+) forbids execve() on files in the app's writable
         // home directory (W^X). Termux kept targetSdk 28 for exactly this reason:
         // npm-installed agent CLIs must stay executable in the sandbox.
         // Cost: no Google Play (Play requires targetSdk 35 since 2025-08-31).
-        // This spike ships as a sideloaded APK, per the task.
+        // Distributed as a sideloaded APK (see SECURITY.md).
         targetSdk = 28
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         versionCode = appVersionCode
         versionName = appVersionName
 
-        // V5 C1：真实版本信息（commitSha / buildTimeUtc 见文件顶部）。
+        // 真实版本信息（commitSha / buildTimeUtc 见文件顶部）。
         buildConfigField("String", "COMMIT_SHA", "\"$commitSha\"")
         buildConfigField("String", "BUILD_TIME", "\"$buildTimeUtc\"")
         buildConfigField("String", "PLATFORM_HOST", buildConfigString(platformHost))
@@ -123,7 +123,7 @@ android {
         buildConfigField("String", "UPDATE_DRIVE_FILE_ID", buildConfigString(updateDriveFileId))
 
         ndk {
-            // K70 is arm64; one ABI keeps the APK small and the spike focused.
+            // arm64-v8a only; one ABI keeps the APK small.
             val requestedAbis = providers.gradleProperty("androidAbis")
                 .getOrElse("arm64-v8a").split(",")
             require(requestedAbis.isNotEmpty() && requestedAbis.all { it in setOf("arm64-v8a", "x86_64") }) {
@@ -137,9 +137,9 @@ android {
     packaging.jniLibs.useLegacyPackaging = true
 
     buildFeatures {
-        // V5 C1：新版 AGP 默认不生成 BuildConfig；打开它才能读 COMMIT_SHA / BUILD_TIME。
+        // 新版 AGP 默认不生成 BuildConfig；打开它才能读 COMMIT_SHA / BUILD_TIME。
         buildConfig = true
-        // 监督卡（双端二期）：席位监督仪表盘用 Jetpack Compose 渲染。
+        // 监督卡：席位监督仪表盘用 Jetpack Compose 渲染。
         compose = true
     }
 
@@ -194,7 +194,7 @@ android {
 
     testOptions {
         unitTests {
-            // UI V2 Robolectric tests inflate real views/drawables; this
+            // Robolectric tests inflate real views/drawables; this
             // makes AGP package the app resources for unit tests.
             isIncludeAndroidResources = true
         }
@@ -258,33 +258,32 @@ chaquopy {
 dependencies {
     implementation("androidx.core:core-ktx:1.12.0")
     implementation("androidx.appcompat:appcompat:1.6.1")
-    // 监督卡（双端二期）：Compose BOM 统一版本；仅 ui/ui-graphics/
+    // 监督卡：Compose BOM 统一版本；仅 ui/ui-graphics/
     // foundation/material3 四件，不引 activity-compose（宿主接线另行处理）。
     implementation(platform("androidx.compose:compose-bom:2024.02.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
-    // M3 (SIWC OAuth): Custom Tabs opens the ChatGPT sign-in page in the
+    // SIWC OAuth: Custom Tabs opens the ChatGPT sign-in page in the
     // user's browser for the SIWC authorization flow. No other new deps:
     // token storage reuses security-crypto, HTTP reuses HttpsURLConnection.
     implementation("androidx.browser:browser:1.8.0")
-    // Stage 2 (Brain Engine + core): coroutines for the engine's Flow-based
+    // Brain Engine + core: coroutines for the engine's Flow-based
     // chat loop, Room for the task store (kapt, see below), security-crypto
     // for Keystore-backed EncryptedSharedPreferences (brain keys).
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
-    // UI V2: ChatViewModel survives Activity recreation (theme switch /
+    // ChatViewModel survives Activity recreation (theme switch /
     // rotation) so an in-flight engine turn and its transcript are not lost.
     implementation("androidx.lifecycle:lifecycle-viewmodel:2.5.1")
     implementation("androidx.lifecycle:lifecycle-livedata-core:2.5.1")
-    // V5 按主流改（maintainer 2026-11-11）：“+”菜单附件拷贝用 lifecycleScope
-    // （Activity 销毁时自动取消；lifecycleScope 在 lifecycle-runtime-ktx 里，
-    // 之前没引这个包，CI 编译曾因此报 Unresolved reference）。
+    // “+”菜单附件拷贝用 lifecycleScope（Activity 销毁时自动取消；
+    // lifecycleScope 在 lifecycle-runtime-ktx 里）。
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.5.1")
     implementation("androidx.room:room-runtime:2.6.1")
     ksp("androidx.room:room-compiler:2.6.1")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
-    // V5 一键安装（SSH 一键装 Hand）：mwiede JSch 0.2.21（JSch 0.1.55 的
+    // SSH 一键装 Hand：mwiede JSch 0.2.21（JSch 0.1.55 的
     // 维护分支，支持 curve25519/chacha20/rsa-sha2；POM 无运行时依赖、
     // 自包含，不带 BouncyCastle）。只用于安装流程，密码/私钥只放内存。
     implementation("com.github.mwiede:jsch:0.2.21")
@@ -299,7 +298,7 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.7.3")
     testImplementation("org.robolectric:robolectric:4.11.1")
-    // 270 返工：监督页整页滚动 Compose UI 回归（Robolectric 下跑）。
+    // 监督页整页滚动 Compose UI 回归（Robolectric 下跑）。
     testImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
     // Real org.json for unit tests: the android.jar on the unit-test
