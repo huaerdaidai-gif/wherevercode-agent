@@ -366,6 +366,26 @@ def read_frame(conn: socket.socket, timeout: float) -> bytes:
     return payload
 
 
+def read_frame_with_prefix(conn: socket.socket, prefix: bytes, timeout: float) -> bytes:
+    conn.settimeout(timeout)
+    header = prefix
+    while len(header) < 4:
+        chunk = conn.recv(4 - len(header))
+        if not chunk:
+            raise ConnectionError("connection closed while reading frame header")
+        header += chunk
+    length = int.from_bytes(header[:4], "big")
+    if length <= 0 or length > MAX_FRAME_BYTES:
+        raise ValueError(f"frame length out of range: {length}")
+    payload = header[4:]
+    while len(payload) < length:
+        chunk = conn.recv(min(65536, length - len(payload)))
+        if not chunk:
+            raise ConnectionError("connection closed while reading frame")
+        payload += chunk
+    return payload[:length]
+
+
 def write_frame(conn: socket.socket, payload: bytes) -> None:
     if len(payload) > MAX_FRAME_BYTES:
         raise ValueError("frame too large")
@@ -2658,18 +2678,40 @@ class HandServer:
 
     # -- 连接处理 ------------------------------------------------------------
 
+    def _safe_hello_agents(self):
+        try:
+            return self.agents()
+        except Exception:
+            return []
+
+    def _safe_hello_probes(self):
+        try:
+            return self.provider_probes()
+        except Exception:
+            return []
+
+    def _safe_hello_extensions(self):
+        try:
+            return registry_summary(self.state.dir, self.device_id)
+        except Exception:
+            return {}
+
     def handle_connection(self, conn: socket.socket, addr) -> None:
         enable_keepalive(conn)
         try:
             # 2026-11-11 控制台 WebSocket：同端口复用，先偷看前 4 字节。
             # 是 "GET " 走 WebSocket 路径，否则走原有密封协议（一字不动）。
-            peeked = self._peek_first_bytes(conn)
-            if not peeked:
-                return
-            if peeked.startswith(b"GET"):
-                self._handle_websocket(conn, addr)
+            conn.settimeout(30)
+            prefix = b""
+            while len(prefix) < 4:
+                chunk = conn.recv(4 - len(prefix))
+                if not chunk:
+                    return
+                prefix += chunk
+            if prefix.startswith(b"GET"):
+                self._handle_websocket(conn, addr, prefix)
             else:
-                self._handle_connection(conn, addr)
+                self._handle_connection(conn, addr, prefix)
         except (ConnectionError, ValueError, OSError) as e:
             self.state.audit({"event": "connection_error", "from": str(addr), "error": str(e)[:200]})
         except Exception as e:  # 绝不让一个连接杀死服务进程
@@ -2680,9 +2722,9 @@ class HandServer:
             except OSError:
                 pass
 
-    def _handle_connection(self, conn: socket.socket, addr) -> None:
+    def _handle_connection(self, conn: socket.socket, addr, prefix: bytes = b"") -> None:
         # 1. hello（明文 JSON，一帧来回，不执行）。
-        hello_raw = read_frame(conn, timeout=30)
+        hello_raw = read_frame_with_prefix(conn, prefix, timeout=30)
         try:
             hello = json.loads(hello_raw.decode("utf-8"))
         except Exception:
@@ -2714,8 +2756,8 @@ class HandServer:
             "device_id": self.device_id,
             "display_name": self.display_name,
             "public_key_b64": b64e(self.public_key),
-            "agents": self.agents(),
-            "provider_probes": self.provider_probes(),
+            "agents": self._safe_hello_agents(),
+            "provider_probes": self._safe_hello_probes(),
             # 修复（2026-11-11，hello 通、run 就 reset）：
             # 把调用方在本设备上的配对状态也告诉客户端。旧版 hello
             # 不含这一项，App 只能凭“hello 有回包”就标“远端可用”，
@@ -2731,7 +2773,7 @@ class HandServer:
             "update_supported": True,
             # 可选字段：注册表摘要（App 由此列出七类扩展与自定义项；
             # 不识该字段的旧版 App 直接忽略，hello 兼容不变）。
-            "extensions": registry_summary(self.state.dir, self.device_id),
+            "extensions": self._safe_hello_extensions(),
         }
         write_frame(conn, json.dumps(reply, ensure_ascii=False).encode("utf-8"))
         self.state.audit({"event": "hello", "client": client_id, "status": status})
@@ -2928,12 +2970,12 @@ class HandServer:
             time.sleep(0.05)
         return data
 
-    def _read_http_request(self, conn: socket.socket):
+    def _read_http_request(self, conn: socket.socket, prefix: bytes = b""):
         """读一个 HTTP 请求头（上限 8KB，10 秒超时）。返回
         (method, target, headers)；headers 的键全小写。读不到/超限/
         格式不对返回 None。"""
         conn.settimeout(10.0)
-        buf = b""
+        buf = prefix
         while b"\r\n\r\n" not in buf:
             if len(buf) > 8192:
                 return None
@@ -2974,12 +3016,12 @@ class HandServer:
         payload = json.dumps(event, ensure_ascii=False).encode("utf-8")
         conn.sendall(ws_encode_frame(payload, WS_OP_TEXT))
 
-    def _handle_websocket(self, conn: socket.socket, addr) -> None:
+    def _handle_websocket(self, conn: socket.socket, addr, prefix: bytes = b"") -> None:
         """WebSocket 路径：握手 → 订阅事件流。外层 handle_connection
         负责关连接，这里只管握手与事件循环。"""
         from urllib.parse import parse_qs, urlparse
 
-        request = self._read_http_request(conn)
+        request = self._read_http_request(conn, prefix)
         if request is None:
             return
         method, target, headers = request
