@@ -1480,16 +1480,20 @@ class WebSeatEngine(
                     }
                 }
             }
-            val fresh = freshSeat(seat)
-            val acceptingNow = !(fresh.isGenericDriver && !fresh.verificationReady)
-            runCatching {
-                transport.seatHeartbeat(
-                    seat.seatId, state = "online",
-                    healthy = statuses[seat.seatId] == WebSeatStatus.ONLINE,
-                    accepting = acceptingNow,
-                )
+            if (cycle % 8 == 0) {
+                val fresh = freshSeat(seat)
+                val acceptingNow = !(fresh.isGenericDriver && !fresh.verificationReady)
+                val healthy = DirectDmPolicy.heartbeatHealthy(
+                    loggedInSeats.contains(seat.seatId))
+                runCatching {
+                    transport.seatHeartbeat(
+                        seat.seatId, state = "online",
+                        healthy = healthy,
+                        accepting = acceptingNow && healthy,
+                    )
+                }
             }
-            delay(15_000)
+            delay(DirectDmPolicy.POLL_INTERVAL_MS)
         }
     }
 
@@ -1515,15 +1519,17 @@ class WebSeatEngine(
         // an unverified generic-driver seat: ask the embedded page
         // and record the gates reached. Never silently consume.
         val session = sessionFor(seat)
-        val health = session.healthGate()
-        if (health == WebSeatSession.Health.SOFT) {
-            val key = "dm-health:${message.id}"
-            val rounds = (runtime.softRounds[key] ?: 0) + 1
-            runtime.softRounds[key] = rounds
-            if (SoftRetryPolicy.decide(rounds) ==
-                SoftRetryPolicy.Decision.RETRY) return false
-            runtime.softRounds.remove(key)
+        val startedMs = System.currentTimeMillis()
+        var health = session.healthGate()
+        var rechecks = 0
+        while (health == WebSeatSession.Health.SOFT &&
+            rechecks < DirectDmPolicy.SOFT_RECHECKS) {
+            delay(DirectDmPolicy.SOFT_RECHECK_MS)
+            health = session.healthGate()
+            rechecks += 1
         }
+        if (health == WebSeatSession.Health.OK) loggedInSeats.add(seat.seatId)
+        if (health == WebSeatSession.Health.HARD_LOGIN) loggedInSeats.remove(seat.seatId)
         if (health != WebSeatSession.Health.OK) {
             statuses[seat.seatId] = if (health == WebSeatSession.Health.HARD_LOGIN) {
                 WebSeatStatus.NEEDS_LOGIN
