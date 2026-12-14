@@ -455,6 +455,34 @@ def _extract_update_text(update: object) -> str:
     return ""
 
 
+def _open_workspace_file(root, path, write):
+    """Open path under root via dir_fd walk with O_NOFOLLOW: no symlink
+    component (static or swapped in) can escape the workspace."""
+    root = os.path.realpath(root)
+    real = os.path.realpath(path)
+    if os.path.commonpath([root, real]) != root:
+        raise AcpError("fs path outside authorized workspace")
+    rel = os.path.relpath(real, root)
+    parts = [] if rel == "." else rel.split(os.sep)
+    fd = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        for part in parts[:-1]:
+            try:
+                nfd = os.open(part, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_DIRECTORY", 0), dir_fd=fd)
+            except FileNotFoundError:
+                if not write:
+                    raise
+                os.mkdir(part, dir_fd=fd)
+                nfd = os.open(part, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_DIRECTORY", 0), dir_fd=fd)
+            os.close(fd); fd = nfd
+        name = parts[-1] if parts else "."
+        flags = (os.O_WRONLY | os.O_CREAT | os.O_TRUNC) if write else os.O_RDONLY
+        ffd = os.open(name, flags | os.O_NOFOLLOW, 0o644, dir_fd=fd)
+        return os.fdopen(ffd, "w" if write else "r", encoding="utf-8")
+    finally:
+        os.close(fd)
+
+
 class AcpClient:
     """JSON-RPC 2.0 over stdio client implementing the Agent Client Protocol."""
 
@@ -657,20 +685,16 @@ class AcpClient:
                     path = str(p.get("path") or "")
                     if not os.path.isabs(path):
                         raise AcpError("fs path must be absolute")
-                    root = os.path.realpath(self.cwd or os.getcwd())
-                    real = os.path.realpath(path)
-                    if os.path.commonpath([root, real]) != root:
-                        raise AcpError("fs path outside authorized workspace")
+                    root = self.cwd or os.getcwd()
                     if msg_method == "fs/read_text_file":
-                        with open(path, encoding="utf-8") as fh:
+                        with _open_workspace_file(root, path, False) as fh:
                             lines = fh.read().splitlines(keepends=True)
                         start = max(1, int(p.get("line") or 1))
                         limit = p.get("limit")
                         sel = lines[start - 1:(start - 1 + int(limit)) if limit else None]
                         result = {"content": "".join(sel)}
                     else:
-                        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-                        with open(path, "w", encoding="utf-8") as fh:
+                        with _open_workspace_file(root, path, True) as fh:
                             fh.write(str(p.get("content") or ""))
                         result = {}
                     self._send_json({"jsonrpc": "2.0", "id": msg["id"], "result": result})
