@@ -23,6 +23,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -91,6 +93,11 @@ class WebSeatSession(
 ) {
     // WebView 只能在主线程创建：懒创建，首次用到时在主线程建并挂保活容器。
     private var webViewRef: WebView? = null
+    // One ask at a time per seat session: concurrent App
+    // conversations (different threadKeys) share this WebView,
+    // so NAV/TYPE/EXTRACT must never interleave or they would
+    // overwrite each other's navigation/composer/reply.
+    private val askMutex = Mutex()
 
     /** 必须在主线程调用：取（或建）本席位的 WebView。 */
     @SuppressLint("SetJavaScriptEnabled")
@@ -276,16 +283,21 @@ class WebSeatSession(
             delay(600)
             st = probe() ?: return Health.SOFT
         }
-        val href = st.href
-        return when {
-            loginish(href) -> Health.HARD_LOGIN
-            WebSeatHostPolicy.isSameSite(resolved.homeUrl, href) && st.composer ->
-                if (st.innerWidth <= 0 || st.innerHeight <= 0) {
-                    Health.HARD_BLOCKED
-                } else {
-                    Health.OK
-                }
-            else -> Health.SOFT
+        // R4: invisible composer / blank / login bounce are
+        // never OK; healthy still does not prove send ability.
+        return when (WebSeatHealthPolicy.classify(
+            href = st.href,
+            sameSite = WebSeatHostPolicy.isSameSite(resolved.homeUrl, st.href),
+            composer = st.composer,
+            visibleComposer = st.visibleComposer,
+            sendPresent = null,
+            innerWidth = st.innerWidth,
+            innerHeight = st.innerHeight,
+        )) {
+            WebSeatHealthPolicy.Health.OK -> Health.OK
+            WebSeatHealthPolicy.Health.HARD_LOGIN -> Health.HARD_LOGIN
+            WebSeatHealthPolicy.Health.HARD_BLOCKED -> Health.HARD_BLOCKED
+            WebSeatHealthPolicy.Health.SOFT -> Health.SOFT
         }
     }
 
@@ -386,7 +398,7 @@ class WebSeatSession(
         target: String,
         onSubmitted: (suspend () -> Unit)? = null,
         marks: GenericAskMarks? = null,
-    ): Pair<String, String> {
+    ): Pair<String, String> = askMutex.withLock {
         if (resolved.usesGenericDriver) {
             val outcome = askGeneric(question, target, onSubmitted, marks)
             return Pair(outcome.text, outcome.href)
