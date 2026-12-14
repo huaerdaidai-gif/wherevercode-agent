@@ -64,6 +64,9 @@ public struct ChannelTransport {
         return ""
     }
 
+    /// Direct-DM pending retries re-post with the SAME
+    /// effectKey (reply/notice chunks), so server dedupe makes
+    /// a partial-post retry idempotent and never re-asks.
     /// Post with phase-2/4 extras and C1 structured `mentions`: `effectKey`
     /// idempotency key (the server dedupes retries on it), `attachmentRef`
     /// (reference system — a Drive/delivery reference, never a binary),

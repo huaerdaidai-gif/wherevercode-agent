@@ -152,7 +152,10 @@ class WebSeatChatBridge(
     }
 
     companion object {
-        /** 一次往返最多等 180 秒：引擎 2 秒拾取 + 直连整轮预算 165 秒 + 余量。私聊是传输/历史通道，不是失败兜底；超时显式 Failed，不假完成。 */
+        /** 一次往返最多等 180 秒：引擎 2 秒拾取 + 直连整轮预算 165 秒
+         * （health 10 + ask 135 + post 15 + margin 5）+ 余量。
+         * 私聊是传输/历史通道，不是失败兜底；超时显式 Failed，
+         * 不假完成，失败通知由引擎 pending+effectKey 幂等重贴。 */
         const val DEFAULT_TIMEOUT_MS: Long = 180_000L
 
         /** 等回复时每 1 秒轮询一次直连回复。 */
