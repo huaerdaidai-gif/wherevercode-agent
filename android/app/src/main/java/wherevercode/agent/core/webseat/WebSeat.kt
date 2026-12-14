@@ -59,7 +59,7 @@ data class WebSeatSite(
             "@Gemini Chat", "@gemini-chat", "@Gemini",
             "@Grok Chat", "@grok-chat", "@Grok",
             "@Claude Chat", "@claude-chat", "@Claude",
-            "@Codex", "@Muse", "@Kimi", "@AGY", "@Manus", "@LeChat",
+            "@Codex", "@Muse（网页版）", "@muse-web", "@Muse", "@Kimi", "@AGY", "@Manus", "@LeChat",
             "@千问", "@Qwen", "@豆包", "@Kiro", "@Cursor",
         )
     }
@@ -115,12 +115,16 @@ data class WebSeatRecord(
                 "gpt-web" -> return "gpt"
                 "gemini-web" -> return "gemini"
                 "claude-web" -> return "claude"
+                "grok-web" -> return "grok"
+                "muse-web" -> return "muse"
             }
             val name = displayName.lowercase()
             return when {
                 name.contains("gpt") || name.contains("chatgpt") -> "gpt"
                 name.contains("gemini") -> "gemini"
                 name.contains("claude") -> "claude"
+                name.contains("grok") -> "grok"
+                name.contains("muse") -> "muse"
                 else -> providerId
             }
         }
@@ -139,6 +143,8 @@ data class WebSeatRecord(
             "gpt" -> "gpt-web"
             "gemini" -> "gemini-web"
             "claude" -> "claude-web"
+            "grok" -> "grok-web"
+            "muse" -> "muse-web"
             else -> platformAgentId
         }
 
@@ -865,13 +871,21 @@ object WebSeatDriverKind {
     const val GPT = "gpt-web"
     const val GEMINI = "gemini-web"
     const val CLAUDE = "claude-web"
+    const val GROK = "grok-web"
+    const val MUSE = "muse-web"
 
     fun forProvider(providerId: String, fallbackDriverId: String = GENERIC): String =
         when (providerId.lowercase()) {
             "gpt" -> GPT
             "gemini" -> GEMINI
             "claude" -> CLAUDE
-            else -> if (fallbackDriverId == CLAUDE) CLAUDE else GENERIC
+            "grok" -> GROK
+            "muse" -> MUSE
+            else -> if (fallbackDriverId in setOf(CLAUDE, GPT, GEMINI, GROK, MUSE)) {
+                fallbackDriverId
+            } else {
+                GENERIC
+            }
         }
 
     /** 内置脚本包的版本号：平台下发的包必须比它新才装。 */
@@ -1006,7 +1020,7 @@ class ResolvedWebSeatSite(
             customSite: WebSeatCustomSite?,
         ): ResolvedWebSeatSite? {
             val provider = record.effectiveProviderId.lowercase()
-            if (provider in setOf("gpt", "gemini", "claude")) {
+            if (provider in setOf("gpt", "gemini", "claude", "grok", "muse")) {
                 val preset = WebSeatPresets.ALL
                     .firstOrNull { it.providerId == provider }
                 val matching = customSite
@@ -1099,6 +1113,9 @@ object WebSeatPresets {
         WebSeatPreset("grok", "Grok", listOf("grok.com"),
             "https://grok.com/", "grok-web",
             listOf("@Grok（网页版）", "@grok-web", "@Grok"), region = "北美"),
+        WebSeatPreset("muse", "Muse", listOf("muse.ai", "www.muse.ai"),
+            "https://muse.ai/", "muse-web",
+            listOf("@Muse（网页版）", "@muse-web", "@Muse"), region = "北美"),
         WebSeatPreset("doubao", "豆包", listOf("doubao.com", "www.doubao.com"),
             "https://www.doubao.com/chat/", "doubao-web",
             listOf("@豆包（网页版）", "@doubao-web", "@豆包"), region = "中国", verificationLevel = "first_batch_unverified"),
@@ -1297,6 +1314,20 @@ object SiteSeatScripts {
             send = listOf("button[data-testid=\"send-button\"]", "#composer-submit-button", "button[aria-label*=\"Send prompt\" i]"),
             stop = listOf("button[data-testid=\"stop-button\"]"),
             replies = "[data-message-author-role=\"assistant\"] .markdown, [data-message-author-role=\"assistant\"]",
+            gemini = false,
+        )
+        "grok" -> Spec(
+            composer = listOf(".ProseMirror[contenteditable=\"true\"]", "div.ProseMirror", "textarea[aria-label=\"Ask Grok anything\"]", "textarea[placeholder*=\"Ask\" i]"),
+            send = listOf("button[aria-label=\"Submit\"]", "button[aria-label*=\"Submit\" i]", "button[aria-label=\"Send\"]", "button[type=\"submit\"]"),
+            stop = listOf("button[aria-label*=\"Stop\" i]"),
+            replies = ".message-bubble .markdown, [class*=\"response\" i] .markdown, [data-testid*=\"message\" i] .markdown",
+            gemini = false,
+        )
+        "muse" -> Spec(
+            composer = listOf("textarea[aria-label*=\"message\" i]", "div[contenteditable=\"true\"][aria-label*=\"message\" i]", "form textarea", "form div[contenteditable=\"true\"]"),
+            send = listOf("button[aria-label*=\"Send\" i]", "button[data-testid*=\"send\" i]", "button[type=\"submit\"]"),
+            stop = listOf("button[aria-label*=\"Stop\" i]"),
+            replies = "[data-message-author-role=\"assistant\"] .markdown, [data-message-author-role=\"assistant\"], [class*=\"assistant\" i] .markdown, [class*=\"markdown\" i]",
             gemini = false,
         )
         else -> Spec(
@@ -1545,6 +1576,8 @@ object WebSeatScriptLibrary {
     fun builtinSet(driverId: String): WebSeatScriptSet = when (driverId) {
         WebSeatDriverKind.GPT -> SiteSeatScripts.scriptSet("gpt")
         WebSeatDriverKind.GEMINI -> SiteSeatScripts.scriptSet("gemini")
+        WebSeatDriverKind.GROK -> SiteSeatScripts.scriptSet("grok")
+        WebSeatDriverKind.MUSE -> SiteSeatScripts.scriptSet("muse")
         WebSeatDriverKind.GENERIC -> WebSeatScriptSet(
             probe = GenericSeatScripts.PROBE,
             focusProbe = GenericSeatScripts.FOCUS_PROBE,

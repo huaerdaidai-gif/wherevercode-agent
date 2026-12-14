@@ -139,7 +139,7 @@ class WebSeatSelfServiceTest {
         )
         assertFalse(WebSeatPresets.identify("https://www.meta.ai/")!!.connectorVerified)
         // global preset catalog: candidates are never marked usable
-        assertTrue(WebSeatPresets.ALL.size == 26)
+        assertTrue(WebSeatPresets.ALL.size == 27)
         assertTrue(WebSeatPresets.ALL.filter {
             it.providerId !in setOf("claude", "gemini", "gpt")
         }.all { it.verificationLevel != "verified" })
@@ -255,6 +255,26 @@ class WebSeatSelfServiceTest {
         assertEquals("gemini-web", gemini.effectiveDriverId)
         assertEquals("gemini-web", gemini.effectivePlatformAgentId)
         assertEquals("https://gemini.google.com/app", gemini.effectiveHomeUrl)
+        val grok = WebSeatRecord(
+            seatId = "web-custom-grok1", driverId = "generic-web",
+            displayName = "Grok（网页版）",
+            platformAgentId = "web-custom-GROK1", providerId = "custom",
+        )
+        assertEquals("grok", grok.effectiveProviderId)
+        assertEquals("grok-web", grok.effectiveDriverId)
+        assertFalse(grok.isGenericDriver)
+        assertEquals("grok-web", grok.effectivePlatformAgentId)
+        assertEquals("https://grok.com/", grok.effectiveHomeUrl)
+        val muse = WebSeatRecord(
+            seatId = "web-custom-muse1", driverId = "generic-web",
+            displayName = "Muse（网页版）",
+            platformAgentId = "web-custom-MUSE1", providerId = "custom",
+        )
+        assertEquals("muse", muse.effectiveProviderId)
+        assertEquals("muse-web", muse.effectiveDriverId)
+        assertFalse(muse.isGenericDriver)
+        assertEquals("muse-web", muse.effectivePlatformAgentId)
+        assertEquals("https://muse.ai/", muse.effectiveHomeUrl)
         // 真自定义站不误判、不抢统一身份。
         val custom = WebSeatRecord(
             seatId = "web-custom-1", driverId = "generic-web",
@@ -343,6 +363,34 @@ class WebSeatSelfServiceTest {
         assertEquals("web-custom-1", customResolved.platformAgentId)
         assertTrue(customResolved.usesGenericDriver)
         assertTrue(customResolved.isCustom)
+
+        // Grok/Muse 同形态：专用驱动/脚本/预设 URL/统一身份。
+        for ((name, provider, home, marker) in listOf(
+            listOf("Grok", "grok", "https://grok.com/", "ProseMirror"),
+            listOf("Muse", "muse", "https://muse.ai/", "message"),
+        )) {
+            val entry = WebSeatCustomSite(
+                id = "legacy-$provider", name = name,
+                homeUrl = "https://example.com/old-$provider",
+                loginUrl = "https://example.com/old-$provider/login",
+            )
+            val record = WebSeatRecord(
+                seatId = "web-custom-$provider", driverId = "generic-web",
+                displayName = "$name（网页版）",
+                platformAgentId = "web-custom-$provider", providerId = "custom",
+                customSiteId = "legacy-$provider",
+            )
+            val resolved = ResolvedWebSeatSite.forRecord(record, entry)!!
+            assertEquals("$provider-web", resolved.driverId)
+            assertFalse(resolved.usesGenericDriver)
+            assertEquals(home, resolved.homeUrl)
+            assertEquals(home, resolved.loginUrl)
+            assertEquals("$provider-web", resolved.platformAgentId)
+            val scripts = WebSeatScriptLibrary.builtinSet(resolved.driverId)
+            assertTrue(scripts.probe.contains(marker))
+            assertFalse(scripts.probe.contains("ql-editor"))
+            assertFalse(scripts.probe.contains("#prompt-textarea"))
+        }
 
         // Claude 同形态：专用驱动不被误判为通用。
         val oldClaudeEntry = WebSeatCustomSite(

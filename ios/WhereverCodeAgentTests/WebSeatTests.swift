@@ -589,6 +589,22 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(
             gemini.effectiveHomeURL?.absoluteString,
             "https://gemini.google.com/app")
+        var grok = gpt
+        grok.displayName = "Grok（网页版）"
+        grok.platformAgentId = "web-custom-GROK1"
+        XCTAssertEqual(grok.effectiveProviderId, "grok")
+        XCTAssertEqual(grok.effectiveDriverId, "grok-web")
+        XCTAssertFalse(grok.isGenericDriver)
+        XCTAssertEqual(grok.effectivePlatformAgentId, "grok-web")
+        XCTAssertEqual(grok.effectiveHomeURL?.absoluteString, "https://grok.com/")
+        var muse = gpt
+        muse.displayName = "Muse（网页版）"
+        muse.platformAgentId = "web-custom-MUSE1"
+        XCTAssertEqual(muse.effectiveProviderId, "muse")
+        XCTAssertEqual(muse.effectiveDriverId, "muse-web")
+        XCTAssertFalse(muse.isGenericDriver)
+        XCTAssertEqual(muse.effectivePlatformAgentId, "muse-web")
+        XCTAssertEqual(muse.effectiveHomeURL?.absoluteString, "https://muse.ai/")
         var custom = gpt
         custom.displayName = "测试站（网页版）"
         custom.platformAgentId = "web-custom-1"
@@ -664,6 +680,31 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(customResolved?.platformAgentId, "web-custom-1")
         XCTAssertTrue(customResolved?.usesGenericDriver ?? false)
         XCTAssertTrue(customResolved?.isCustom ?? false)
+
+        // Grok/Muse 同形态：专用驱动/脚本/预设 URL/统一身份。
+        for (name, provider, home, marker) in [
+            ("Grok", "grok", "https://grok.com/", "ProseMirror"),
+            ("Muse", "muse", "https://muse.ai/", "message"),
+        ] {
+            try store.saveCustomSite(WebSeatCustomSite(
+                id: "legacy-\(provider)", name: name,
+                homeURL: URL(string: "https://example.com/old-\(provider)")!,
+                loginURL: URL(string: "https://example.com/old-\(provider)/login")!))
+            var record = gpt
+            record.displayName = "\(name)（网页版）"
+            record.platformAgentId = "web-custom-\(provider)"
+            record.customSiteId = "legacy-\(provider)"
+            let resolved = store.resolvedSite(for: record)
+            XCTAssertEqual(resolved?.driverId, "\(provider)-web")
+            XCTAssertFalse(resolved?.usesGenericDriver ?? true)
+            XCTAssertEqual(resolved?.homeURL.absoluteString, home)
+            XCTAssertEqual(resolved?.loginURL.absoluteString, home)
+            XCTAssertEqual(resolved?.platformAgentId, "\(provider)-web")
+            let scripts = store.scriptSet(driverId: resolved!.driverId)
+            XCTAssertTrue(scripts.probe.contains(marker))
+            XCTAssertFalse(scripts.probe.contains("ql-editor"))
+            XCTAssertFalse(scripts.probe.contains("#prompt-textarea"))
+        }
 
         // Claude 同形态：专用驱动不被误判为通用。
         try store.saveCustomSite(WebSeatCustomSite(
@@ -962,7 +1003,7 @@ final class WebSeatCustomSiteTests: XCTestCase {
             id: "x", name: "x", homeText: "http://example.com",
             loginText: "").site)
         // global preset catalog: candidates are never marked usable
-        XCTAssertEqual(WebSeatPresets.all.count, 26)
+        XCTAssertEqual(WebSeatPresets.all.count, 27)
         XCTAssertTrue(WebSeatPresets.all.filter {
             !["claude", "gemini", "gpt"].contains($0.providerId)
         }.allSatisfy { $0.verificationLevel != "verified" })
