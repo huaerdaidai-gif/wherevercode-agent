@@ -791,7 +791,7 @@ public actor HandClient {
     private init() {}
 
     /// 探测远端 Hand 服务端状态并交换 Hello
-    public func probeHello(host: String, port: Int = 18743, timeoutSeconds: Double = 5.0) async throws -> RemoteHello {
+    public func probeHello(host: String, port: Int = 18743, timeoutSeconds: Double = 15.0) async throws -> RemoteHello {
         return try await Task.detached {
             let (ownId, ownPriv) = try HandIdentityManager.getOrCreateDeviceIdentity()
             let sock = PosixTcpSocket()

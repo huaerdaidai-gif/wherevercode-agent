@@ -366,6 +366,26 @@ def read_frame(conn: socket.socket, timeout: float) -> bytes:
     return payload
 
 
+def read_frame_with_prefix(conn: socket.socket, prefix: bytes, timeout: float) -> bytes:
+    conn.settimeout(timeout)
+    header = prefix
+    while len(header) < 4:
+        chunk = conn.recv(4 - len(header))
+        if not chunk:
+            raise ConnectionError("connection closed while reading frame header")
+        header += chunk
+    length = int.from_bytes(header[:4], "big")
+    if length <= 0 or length > MAX_FRAME_BYTES:
+        raise ValueError(f"frame length out of range: {length}")
+    payload = header[4:]
+    while len(payload) < length:
+        chunk = conn.recv(min(65536, length - len(payload)))
+        if not chunk:
+            raise ConnectionError("connection closed while reading frame")
+        payload += chunk
+    return payload[:length]
+
+
 def write_frame(conn: socket.socket, payload: bytes) -> None:
     if len(payload) > MAX_FRAME_BYTES:
         raise ValueError("frame too large")
@@ -775,32 +795,109 @@ _MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{1,127}$")
 _MODEL_HEADER_WORDS = {"id", "model", "models", "name", "available", "usage", "usage:", "error:", "warning:"}
 
 
-def git_repos_for_folder(folder: str) -> list[dict]:
-    """P1 能力卡（2026-11-11）：读一个文件夹的 git 检出信息。
+_GIT_REPOS_CACHE: dict[str, tuple[float, list[dict]]] = {}
+_GIT_REPOS_CACHE_LOCK = threading.Lock()
+_GIT_REPOS_CACHE_TTL_SECONDS = 60.0
 
-    只读 `git rev-parse`（分支 + 12 位短 commit），不写任何东西。
-    不是 git 仓库、git 不在、超时、任何异常都返回 []——调用方按
-    “未知”处理，绝不编造分支/commit。"""
+
+def git_repos_for_folder(folder: str) -> list[dict]:
+    """Read a folder's git checkout info (branch + 12-char commit).
+
+    Read-only `git rev-parse`; not a repo / no git / timeout / any
+    error returns [] (unknown), never fabricated branch/commit.
+
+    2026-12-15 handshake fix: this runs synchronously while building
+    the hello reply, and the App hello timeout is 5 seconds. The old
+    implementation ran git twice per agent with a 5s timeout each --
+    in proot/Termux-like environments where git startup is slow, one
+    hello could block past the App timeout and surface as a failed
+    handshake; the watchdog health probe could likewise false-positive
+    and restart Hand in a loop. Now branch+commit are read from .git
+    files directly (no subprocess at all) and cached 60s.
+    """
     if not folder or not os.path.isdir(folder):
         return []
+    now = time.time()
+    with _GIT_REPOS_CACHE_LOCK:
+        cached = _GIT_REPOS_CACHE.get(folder)
+        if cached is not None and now - cached[0] < _GIT_REPOS_CACHE_TTL_SECONDS:
+            return [dict(r) for r in cached[1]]
+    repos: list[dict] = []
     try:
-        branch = subprocess.run(
-            ["git", "-C", folder, "rev-parse", "--abbrev-ref", "HEAD"],
-            capture_output=True, text=True, timeout=5,
-        )
-        commit = subprocess.run(
-            ["git", "-C", folder, "rev-parse", "--short=12", "HEAD"],
-            capture_output=True, text=True, timeout=5,
-        )
-        if branch.returncode != 0 or commit.returncode != 0:
-            return []
-        b = branch.stdout.strip()
-        c = commit.stdout.strip()
-        if not b or not c:
-            return []
-        return [{"path": folder, "branch": b, "commit": c}]
+        info = _git_head_info(folder)
+        if info is not None:
+            branch, commit = info
+            repos = [{"path": folder, "branch": branch, "commit": commit[:12]}]
     except Exception:
-        return []
+        repos = []
+    with _GIT_REPOS_CACHE_LOCK:
+        _GIT_REPOS_CACHE[folder] = (now, [dict(r) for r in repos])
+    return repos
+
+def _git_head_info(folder: str) -> tuple[str, str] | None:
+    """(branch, full commit sha) by reading .git files directly.
+
+    No git subprocess: hello must never wait on git startup (slow in
+    proot/Termux). Walks up from folder to find .git (dir, or file
+    with `gitdir: <path>` for worktrees/submodules), reads HEAD,
+    resolves the ref file or packed-refs. Detached HEAD reports
+    branch "HEAD", matching `git rev-parse --abbrev-ref HEAD`.
+    Returns None when not a repo / unreadable -- never fabricated.
+    """
+    current = os.path.abspath(folder)
+    git_dir = None
+    while True:
+        candidate = os.path.join(current, ".git")
+        if os.path.isdir(candidate):
+            git_dir = candidate
+            break
+        if os.path.isfile(candidate):
+            with open(candidate, "r", encoding="utf-8", errors="replace") as f:
+                first = f.readline().strip()
+            if first.startswith("gitdir:"):
+                target = first[len("gitdir:"):].strip()
+                git_dir = target if os.path.isabs(target) else os.path.normpath(
+                    os.path.join(current, target))
+                break
+            return None
+        parent = os.path.dirname(current)
+        if parent == current:
+            return None
+        current = parent
+    # Worktrees keep HEAD in the per-worktree gitdir but refs in the
+    # common dir named by the `commondir` file.
+    common_dir = git_dir
+    commondir_file = os.path.join(git_dir, "commondir")
+    if os.path.isfile(commondir_file):
+        with open(commondir_file, "r", encoding="utf-8", errors="replace") as f:
+            target = f.read().strip()
+        if target:
+            common_dir = target if os.path.isabs(target) else os.path.normpath(
+                os.path.join(git_dir, target))
+    with open(os.path.join(git_dir, "HEAD"), "r", encoding="utf-8",
+              errors="replace") as f:
+        head = f.read().strip()
+    if not head.startswith("ref:"):
+        # Detached HEAD: the file holds the commit sha itself.
+        return ("HEAD", head) if len(head) >= 12 else None
+    ref = head[len("ref:"):].strip()
+    branch = ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
+    ref_path = os.path.join(common_dir, *ref.split("/"))
+    if os.path.isfile(ref_path):
+        with open(ref_path, "r", encoding="utf-8", errors="replace") as f:
+            sha = f.read().strip()
+        return (branch, sha) if len(sha) >= 12 else None
+    packed = os.path.join(common_dir, "packed-refs")
+    if os.path.isfile(packed):
+        with open(packed, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or line.startswith("^"):
+                    continue
+                sha, _, name = line.partition(" ")
+                if name.strip() == ref and len(sha) >= 12:
+                    return (branch, sha)
+    return None
 
 
 def _utc_iso(ts: float) -> str:
@@ -2658,18 +2755,50 @@ class HandServer:
 
     # -- 连接处理 ------------------------------------------------------------
 
+    def _safe_hello_agents(self):
+        try:
+            return self.agents()
+        except Exception:
+            return []
+
+    def _hello_agents_count(self) -> int:
+        # Health probe must stay fast: count installed entries in the
+        # discovery snapshot only, never run agents() (git subprocess)
+        # synchronously, or a slow environment makes the watchdog
+        # false-positive a hang and restart Hand in a loop.
+        try:
+            return sum(1 for r in self.discovery.snapshot().values() if r.get("installed"))
+        except Exception:
+            return 0
+
+    def _safe_hello_probes(self):
+        try:
+            return self.provider_probes()
+        except Exception:
+            return []
+
+    def _safe_hello_extensions(self):
+        try:
+            return registry_summary(self.state.dir, self.device_id)
+        except Exception:
+            return {}
+
     def handle_connection(self, conn: socket.socket, addr) -> None:
         enable_keepalive(conn)
         try:
             # 2026-11-11 控制台 WebSocket：同端口复用，先偷看前 4 字节。
             # 是 "GET " 走 WebSocket 路径，否则走原有密封协议（一字不动）。
-            peeked = self._peek_first_bytes(conn)
-            if not peeked:
-                return
-            if peeked.startswith(b"GET"):
-                self._handle_websocket(conn, addr)
+            conn.settimeout(30)
+            prefix = b""
+            while len(prefix) < 4:
+                chunk = conn.recv(4 - len(prefix))
+                if not chunk:
+                    return
+                prefix += chunk
+            if prefix.startswith(b"GET"):
+                self._handle_websocket(conn, addr, prefix)
             else:
-                self._handle_connection(conn, addr)
+                self._handle_connection(conn, addr, prefix)
         except (ConnectionError, ValueError, OSError) as e:
             self.state.audit({"event": "connection_error", "from": str(addr), "error": str(e)[:200]})
         except Exception as e:  # 绝不让一个连接杀死服务进程
@@ -2680,9 +2809,9 @@ class HandServer:
             except OSError:
                 pass
 
-    def _handle_connection(self, conn: socket.socket, addr) -> None:
+    def _handle_connection(self, conn: socket.socket, addr, prefix: bytes = b"") -> None:
         # 1. hello（明文 JSON，一帧来回，不执行）。
-        hello_raw = read_frame(conn, timeout=30)
+        hello_raw = read_frame_with_prefix(conn, prefix, timeout=30)
         try:
             hello = json.loads(hello_raw.decode("utf-8"))
         except Exception:
@@ -2692,7 +2821,7 @@ class HandServer:
                 "type": "wherevercode_health_ok", "version": VERSION,
                 "device_id": self.device_id, "pid": os.getpid(),
                 "uptime_seconds": round(max(0.0, time.time() - getattr(self, "started_at", time.time())), 3),
-                "agents_count": len(self.agents()),
+                "agents_count": self._hello_agents_count(),
             }, ensure_ascii=False).encode("utf-8"))
             return
         if hello.get("type") != "wherevercode_hello" or hello.get("version") != VERSION:
@@ -2714,8 +2843,8 @@ class HandServer:
             "device_id": self.device_id,
             "display_name": self.display_name,
             "public_key_b64": b64e(self.public_key),
-            "agents": self.agents(),
-            "provider_probes": self.provider_probes(),
+            "agents": self._safe_hello_agents(),
+            "provider_probes": self._safe_hello_probes(),
             # 修复（2026-11-11，hello 通、run 就 reset）：
             # 把调用方在本设备上的配对状态也告诉客户端。旧版 hello
             # 不含这一项，App 只能凭“hello 有回包”就标“远端可用”，
@@ -2731,7 +2860,7 @@ class HandServer:
             "update_supported": True,
             # 可选字段：注册表摘要（App 由此列出七类扩展与自定义项；
             # 不识该字段的旧版 App 直接忽略，hello 兼容不变）。
-            "extensions": registry_summary(self.state.dir, self.device_id),
+            "extensions": self._safe_hello_extensions(),
         }
         write_frame(conn, json.dumps(reply, ensure_ascii=False).encode("utf-8"))
         self.state.audit({"event": "hello", "client": client_id, "status": status})
@@ -2907,33 +3036,12 @@ class HandServer:
         client_id = rec["client_id"]
         return client_id if self.client_status(client_id) == "APPROVED" else None
 
-    def _peek_first_bytes(self, conn: socket.socket, timeout: float = 30.0) -> bytes:
-        """偷看连接前 4 字节（MSG_PEEK，不消费），区分 WebSocket/HTTP
-        与密封帧协议。返回看到的前缀（可能短于 4 字节）；空表示对端
-        已关闭或超时无数据。"""
-        data = b""
-        deadline = time.time() + timeout
-        conn.settimeout(1.0)
-        while time.time() < deadline:
-            try:
-                data = conn.recv(4, socket.MSG_PEEK)
-            except socket.timeout:
-                continue
-            except OSError:
-                return b""
-            if not data:
-                return b""
-            if len(data) >= 4 or data.startswith(b"GET"):
-                return data
-            time.sleep(0.05)
-        return data
-
-    def _read_http_request(self, conn: socket.socket):
+    def _read_http_request(self, conn: socket.socket, prefix: bytes = b""):
         """读一个 HTTP 请求头（上限 8KB，10 秒超时）。返回
         (method, target, headers)；headers 的键全小写。读不到/超限/
         格式不对返回 None。"""
         conn.settimeout(10.0)
-        buf = b""
+        buf = prefix
         while b"\r\n\r\n" not in buf:
             if len(buf) > 8192:
                 return None
@@ -2974,12 +3082,12 @@ class HandServer:
         payload = json.dumps(event, ensure_ascii=False).encode("utf-8")
         conn.sendall(ws_encode_frame(payload, WS_OP_TEXT))
 
-    def _handle_websocket(self, conn: socket.socket, addr) -> None:
+    def _handle_websocket(self, conn: socket.socket, addr, prefix: bytes = b"") -> None:
         """WebSocket 路径：握手 → 订阅事件流。外层 handle_connection
         负责关连接，这里只管握手与事件循环。"""
         from urllib.parse import parse_qs, urlparse
 
-        request = self._read_http_request(conn)
+        request = self._read_http_request(conn, prefix)
         if request is None:
             return
         method, target, headers = request

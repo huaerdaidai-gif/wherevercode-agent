@@ -877,6 +877,66 @@ class HandServerTest(unittest.TestCase):
         self.assertEqual(
             hs.git_repos_for_folder(os.path.join(self.tmp.name, "no-such-dir")), [])
 
+    def test_hello_survives_slow_git_within_app_timeout(self):
+        # 2026-12-15 握手修复回归：git 启动慢（proot/Termux）时 hello
+        # 必须在 App 5 秒超时内回包。旧实现两次 git x 5 秒超时串行，
+        # 一次 hello 就堵过超时，App 报握手失败。
+        fakebin = os.path.join(self.tmp.name, "fakebin")
+        os.makedirs(fakebin)
+        fake_git = os.path.join(fakebin, "git")
+        with open(fake_git, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\nsleep 3\necho main\n")
+        os.chmod(fake_git, 0o755)
+        hs._GIT_REPOS_CACHE.clear()
+        env = {"PATH": fakebin + os.pathsep + os.environ.get("PATH", "")}
+        with patch.dict(os.environ, env):
+            started = time.time()
+            reply = self.client.hello()
+            elapsed = time.time() - started
+            self.assertEqual(reply["type"], "wherevercode_hello")
+            self.assertLess(elapsed, 4.5)
+            # 第二次 hello 命中缓存，不再付慢 git 的钱。
+            started = time.time()
+            self.client.hello()
+            self.assertLess(time.time() - started, 2.0)
+        hs._GIT_REPOS_CACHE.clear()
+
+    def test_hello_survives_agents_exception(self):
+        # agents()/probes/extensions 任一抛异常不得杀 hello 连接。
+        with patch.object(self.server, "agents",
+                          side_effect=RuntimeError("boom")), \
+                patch.object(self.server, "provider_probes",
+                             side_effect=RuntimeError("boom")):
+            reply = self.client.hello()
+        self.assertEqual(reply["type"], "wherevercode_hello")
+        self.assertEqual(reply["agents"], [])
+        self.assertEqual(reply["provider_probes"], [])
+
+    def test_hello_fragmented_frame(self):
+        # 帧头/帧体逐字节到达（慢链路分片）也要正确拼帧回 hello；
+        # 入口分流实读 4 字节，不依赖 MSG_PEEK 语义。
+        payload = json.dumps({
+            "type": "wherevercode_hello", "version": 1,
+            "device_id": "iphone-fragtest",
+            "public_key_b64": b64e(os.urandom(32)),
+        }).encode("utf-8")
+        frame = len(payload).to_bytes(4, "big") + payload
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as conn:
+            conn.settimeout(5)
+            for i in range(len(frame)):
+                conn.sendall(frame[i:i + 1])
+            reply = json.loads(hs.read_frame(conn, timeout=5).decode("utf-8"))
+        self.assertEqual(reply["type"], "wherevercode_hello")
+        self.assertEqual(reply["device_id"], "test-vps")
+
+    def test_health_probe_does_not_run_agents(self):
+        # 看门狗 health 探活不得同步跑 agents()（含 git 子进程），
+        # 否则慢环境误判假死、反复重启 Hand。
+        with patch.object(self.server, "agents",
+                          side_effect=RuntimeError("must not be called")):
+            reply = hs.probe_hand_health("127.0.0.1", self.port, timeout=5)
+        self.assertEqual(reply["type"], "wherevercode_health_ok")
+
     def test_unapproved_client_sealed_call_rejected(self):
         self.client.hello()  # 只记 PENDING，不批准
         events = self.client.tool_call("t1", "fake-agent", self.work, "list",
