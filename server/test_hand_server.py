@@ -2062,6 +2062,45 @@ print("OMEGA_OUT:" + " ".join(sys.argv[1:]))
         self.assertEqual(rec["acp"]["protocolVersion"], 1)
         self.assertTrue(rec["version"])
 
+    def test_default_search_dirs_include_opencode_official_install_dir(self):
+        dirs = hs._default_search_dirs({"HOME": "/home/hand-user", "PATH": "/usr/bin"})
+        self.assertIn(os.path.join("/home/hand-user", ".opencode", "bin"), dirs)
+
+    def test_real_opencode_acp_initialize_handshake_if_installed(self):
+        if not hs.resolve_cli_binary(["opencode"]):
+            self.skipTest("opencode CLI not installed on this host")
+        store = hs.StateStore(self.state_dir)
+        mgr = hs.AgentDiscoveryManager(store, acp_registry=hs.DEFAULT_ACP_REGISTRY, non_acp_adapters={}, probe_timeout=20.0, max_retries=2, retry_backoff=(0.3,))
+        rec = mgr.probe_acp_agent("opencode")
+        self.assertEqual(rec["protocol"], "acp")
+        self.assertTrue(rec["installed"])
+        self.assertTrue(rec["available"], f"real opencode ACP initialize failed: {rec}")
+        self.assertEqual(rec["probe_status"], hs.PROBE_STATUS_AVAILABLE)
+        self.assertEqual(rec["acp"]["protocolVersion"], 1)
+        self.assertTrue(rec["version"])
+        self.assertEqual(rec["launch_argv"][-1], "acp")
+
+    def test_real_opencode_acp_session_prompt_if_opted_in(self):
+        if os.environ.get("WHEREVERCODE_TEST_REAL_ACP_PROMPT") != "1":
+            self.skipTest("set WHEREVERCODE_TEST_REAL_ACP_PROMPT=1")
+        if not hs.resolve_cli_binary(["opencode"]):
+            self.skipTest("opencode CLI not installed on this host")
+        import acp_client
+        argv, extra_env = acp_client.resolve_acp_launch_spec(next(e for e in acp_client.load_acp_registry_entries() if e.get("id") == "opencode"))
+        self.assertTrue(argv)
+        client = acp_client.AcpClient(argv, cwd=self.work, env={**os.environ, **extra_env})
+        try:
+            init = client.initialize(timeout=20.0)
+            self.assertEqual(init.get("protocolVersion"), 1)
+            sess = client.session_new(cwd=self.work, timeout=20.0)
+            session_id = sess.get("sessionId")
+            self.assertTrue(session_id)
+            res = client.session_prompt(session_id, "Reply with exactly the word: pong", timeout=120.0)
+            self.assertEqual(res.get("stopReason"), "end_turn")
+            self.assertIn("pong", res.get("output", "").lower())
+        finally:
+            client.close()
+
 
 class HandPairingQrAndDiscoveryTests(unittest.TestCase):
     def setUp(self):
