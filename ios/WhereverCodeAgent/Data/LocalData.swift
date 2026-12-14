@@ -24,6 +24,12 @@ struct ChatUnavailableTools: ToolRegistry {
     func isReadOnlyExtensionTool(_ name: String) -> Bool { false }
 }
 
+/// 统一对话（2026-12-15）：各类型 Agent 同一套选择，删直连开关。
+public enum ConversationContinuity: String {
+    case same
+    case independent
+}
+
 @MainActor
 public final class LocalChatModel: ObservableObject {
     @Published public var draft: String = ""
@@ -31,6 +37,24 @@ public final class LocalChatModel: ObservableObject {
     @Published public var history: [Conversation] = []
     @Published public var selectedBrain: String = ""
     @Published public var selectedAgent: AgentRecord? = nil
+    /// 按 Agent 记的对话连续性（无 Agent 记 "brain"），持久化 kv。
+    @Published public var continuityByAgent: [String: String] = [:]
+    public var conversationContinuity: ConversationContinuity {
+        ConversationContinuity(rawValue: continuityByAgent[selectedAgent?.agentId ?? "brain"] ?? "same") ?? .same
+    }
+    public func toggleConversationContinuity() {
+        let key = selectedAgent?.agentId ?? "brain"
+        continuityByAgent[key] = conversationContinuity == .same
+            ? ConversationContinuity.independent.rawValue
+            : ConversationContinuity.same.rawValue
+        try? data.chatPrefs.setConversationContinuity(continuityByAgent)
+    }
+    /// 本轮 provider 会话键：同一对话稳定，独立对话每轮新键。
+    public func providerThreadId(_ conversationId: String) -> String {
+        conversationContinuity == .same
+            ? conversationId
+            : conversationId + "#" + UUID().uuidString
+    }
     @Published public var selectedExecutionTarget: String = "local_brain"
     /// I08 网页搜索开关（对齐 Android PlusMenuSheet：默认关、持久化；
     /// 开启后本机大脑回答前先联网搜，见 BrainEngine webSearchEnabled）。
@@ -134,6 +158,7 @@ public final class LocalChatModel: ObservableObject {
         self.selectedBrain = ""
         self.selectedAgent = nil
         self.webSearchEnabled = ((try? data.kv.get("chat.webSearchEnabled")) ?? nil) == "1"
+        self.continuityByAgent = (try? data.chatPrefs.conversationContinuity()) ?? [:]
         self.conversationID = data.chatPrefs.currentSessionId
         self.defaultConversationID = data.chatPrefs.currentSessionId
         if let id = conversationID, let conversation = try? data.conversations.getConversation(id: id) {
@@ -691,7 +716,7 @@ public final class LocalChatModel: ObservableObject {
                         let effectKey = "webseat-chat-\(UUID().uuidString)"
                         // This App conversation maps to its own
                         // provider thread via thread_key.
-                        let threadKey = "app-conversation:\(id)"
+                        let threadKey = "app-conversation:\(providerThreadId(id))"
                         let postedId: String
                         do {
                             postedId = try await transport.postMessageEx(
@@ -835,7 +860,8 @@ public final class LocalChatModel: ObservableObject {
                     folder: folder,
                     agentId: realAgentId,
                     prompt: finalPrompt,
-                    timeoutSeconds: 60.0
+                    timeoutSeconds: 60.0,
+                    conversationId: providerThreadId(id)
                 ) { progress in
                     Task { @MainActor in
                         self.streaming = progress
@@ -981,7 +1007,7 @@ public final class LocalChatModel: ObservableObject {
             )
             let images = collectImageDataUrls()
             for try await event in engine.chat(
-                conversationId: id,
+                conversationId: providerThreadId(id),
                 userText: outgoing,
                 brainIdOverride: selectedBrain,
                 allowFailover: isGreetingOrSmallTalk,
@@ -2498,7 +2524,18 @@ public struct ChatComposerBar: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ProjectSourceChip(model: model)
+            HStack(spacing: 8) {
+                ProjectSourceChip(model: model)
+                Button {
+                    model.toggleConversationContinuity()
+                } label: {
+                    Text(model.conversationContinuity == .same ? "对话：同一" : "对话：独立")
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(Color(red: 0.94, green: 0.93, blue: 0.90), in: Capsule())
+                }
+                .accessibilityIdentifier("chat.conversationContinuity")
+            }
 
             // 对话组件收敛：卡片内部与频道页共用 DialogComposerView
             // （stacked 排布）：附件条走 above、「＋」菜单与对话方选择

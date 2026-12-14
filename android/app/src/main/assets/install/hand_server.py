@@ -2024,6 +2024,8 @@ class HandServer:
         self.private_key, self.public_key = self._load_or_create_key()
         self.processes: dict[str, subprocess.Popen] = {}  # task_id → 进程
         self.process_lock = threading.RLock()
+        # 统一对话：conversation_id -> (AcpClient, session_id, proc)
+        self.acp_conversations = {}
         self.starting_tasks: set[str] = set()
         self.task_meta: dict[str, dict] = {}  # task_id → {goal_version, epoch}
         self.revoked_jtis: set[str] = set()
@@ -2372,11 +2374,23 @@ class HandServer:
             attempt_id: str,
             client_id: str,
             staging,
+            conversation_id: str = "",
         ) -> None:
-            """Dispatch a prompt turn via ACP (initialize -> session/new -> session/prompt)."""
-            client = AcpClient(command, cwd=folder, env=env, start_new_session=True)
+            """ACP turn; conversation_id 非空时复用同一 ACP 会话（同一对话），
+            空/新键为独立对话。"""
+            cache_key = (run_agent_id, folder, conversation_id) if conversation_id else None
+            cached = self.acp_conversations.get(cache_key) if cache_key else None
+            if cached is not None and cached[2].poll() is None:
+                client, cached_session_id, proc = cached
+            else:
+                if cached is not None:
+                    self.acp_conversations.pop(cache_key, None)
+                cached_session_id = ""
+                client = AcpClient(command, cwd=folder, env=env, start_new_session=True)
+                proc = None
             try:
-                proc = client.start()
+                if proc is None:
+                    proc = client.start()
             except OSError as e:
                 with self.process_lock:
                     self.starting_tasks.discard(task_id)
@@ -2410,26 +2424,32 @@ class HandServer:
                 )
 
             next_seq = seq + 1
+            turn_ok = False
             output_chunks: list[str] = []
             deadline = time.time() + timeout_s
             try:
                 if revoked_before_start:
                     raise AcpError("revoked before start")
-                init = client.initialize(timeout=min(15.0, max(1.0, deadline - time.time())))
-                auth_methods = init.get("authMethods") if isinstance(init, dict) else None
-                if auth_methods:
-                    first = auth_methods[0] if isinstance(auth_methods[0], dict) else {}
-                    if first.get("id"):
-                        client.authenticate(str(first["id"]),
-                                            timeout=min(30.0, max(1.0, deadline - time.time())))
-                sess = client.session_new(
-                    cwd=folder,
-                    timeout=min(30.0, max(1.0, deadline - time.time())),
-                    watch_conn=conn,
-                )
-                session_id = str(sess.get("sessionId") or "")
-                if not session_id:
-                    raise AcpError("ACP session/new returned empty sessionId")
+                if cached_session_id:
+                    session_id = cached_session_id
+                else:
+                    init = client.initialize(timeout=min(15.0, max(1.0, deadline - time.time())))
+                    auth_methods = init.get("authMethods") if isinstance(init, dict) else None
+                    if auth_methods:
+                        first = auth_methods[0] if isinstance(auth_methods[0], dict) else {}
+                        if first.get("id"):
+                            client.authenticate(str(first["id"]),
+                                                timeout=min(30.0, max(1.0, deadline - time.time())))
+                    sess = client.session_new(
+                        cwd=folder,
+                        timeout=min(30.0, max(1.0, deadline - time.time())),
+                        watch_conn=conn,
+                    )
+                    session_id = str(sess.get("sessionId") or "")
+                    if not session_id:
+                        raise AcpError("ACP session/new returned empty sessionId")
+                    if cache_key:
+                        self.acp_conversations[cache_key] = (client, session_id, proc)
 
                 def _on_update(text: str, _raw: dict) -> None:
                     nonlocal next_seq
@@ -2455,6 +2475,7 @@ class HandServer:
                     on_update=_on_update,
                     watch_conn=conn,
                 )
+                turn_ok = True
                 final_output = prompt_res.get("output") or "".join(output_chunks)
                 result = {"output": final_output[-MAX_OUTPUT_CHARS:]}
                 if staging is not None:
@@ -2535,7 +2556,11 @@ class HandServer:
                             f"ACP 执行失败：{exc}"[:2000])
                 return
             finally:
-                client.close()
+                # 同一对话保留 ACP 进程/会话供下一轮；独立对话即关。
+                if not turn_ok or not cache_key or self.acp_conversations.get(cache_key, (None,))[0] is not client or proc.poll() is not None:
+                    if cache_key:
+                        self.acp_conversations.pop(cache_key, None)
+                    client.close()
                 if staging is not None:
                     staging.cleanup()
                 with self.process_lock:
@@ -4101,7 +4126,8 @@ class HandServer:
             env = dict(os.environ); env.update(cfg.get("env", {}) or {})
             self._do_run_acp(conn, session_key, envelope, seq, task_id, run_agent_id,
                              folder, prompt, command, env, timeout_s, attempt_id,
-                             client_id, staging)
+                             client_id, staging,
+                             conversation_id=str(args.get("conversation_id") or ""))
             return
         try:
             entry = dict(reg)

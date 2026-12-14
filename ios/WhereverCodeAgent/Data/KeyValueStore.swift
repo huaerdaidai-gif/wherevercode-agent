@@ -84,11 +84,12 @@ public final class ChatHistoryPrefs {
         try kv.setJSON("chat.sessionProjects", bindings)
     }
 
-    public func directAgentSessions() throws -> [String: Bool] {
-        try kv.getJSON("chat.directAgentSessions", as: [String: Bool].self) ?? [:]
+    /// 统一对话：agentId -> "same"/"independent"。
+    public func conversationContinuity() throws -> [String: String] {
+        try kv.getJSON("chat.conversationContinuity", as: [String: String].self) ?? [:]
     }
 
-    public func setDirectAgentSessions(_ flags: [String: Bool]) throws {
-        try kv.setJSON("chat.directAgentSessions", flags)
+    public func setConversationContinuity(_ modes: [String: String]) throws {
+        try kv.setJSON("chat.conversationContinuity", modes)
     }
 }
