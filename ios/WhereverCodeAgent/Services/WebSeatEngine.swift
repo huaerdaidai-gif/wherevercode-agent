@@ -674,8 +674,15 @@ public final class WebSeatEngine: ObservableObject {
                 persistDutyError(seat, "未连接平台，无法设置当值设备。")
             }
         }
+        var cycle = 0
         while !Task.isCancelled && running {
-            await discoverChannels(seat, runtime: runtime, transport: transport, watched: &watched)
+            cycle += 1
+            // Discovery (channel list) every ~10 s; message poll
+            // every 2 s so a direct DM is picked up fast instead
+            // of waiting out the old 15 s cycle.
+            if cycle % 5 == 1 {
+                await discoverChannels(seat, runtime: runtime, transport: transport, watched: &watched)
+            }
             for channelId in watched {
                 let fresh = (try? await transport.pollMessages(
                     channelID: channelId, afterID: runtime.cursors[channelId])) ?? []
@@ -695,13 +702,17 @@ public final class WebSeatEngine: ObservableObject {
                     }
                 }
             }
-            let fresh = freshSeat(seat)
-            let acceptingNow = !(fresh.isGenericDriver && !fresh.verificationReady)
-            try? await transport.seatHeartbeat(
-                instance: seat.seatId, state: "online",
-                healthy: statuses[seat.seatId] == .online,
-                accepting: acceptingNow && statuses[seat.seatId] == .online)
-            try? await Task.sleep(nanoseconds: 15_000_000_000)
+            if cycle % 8 == 0 {
+                let fresh = freshSeat(seat)
+                let acceptingNow = !(fresh.isGenericDriver && !fresh.verificationReady)
+                let healthy = DirectDmPolicy.heartbeatHealthy(
+                    loggedIn: loggedInSeats.contains(seat.seatId))
+                try? await transport.seatHeartbeat(
+                    instance: seat.seatId, state: "online",
+                    healthy: healthy,
+                    accepting: acceptingNow && healthy)
+            }
+            try? await Task.sleep(nanoseconds: DirectDmPolicy.pollIntervalMs * 1_000_000)
         }
     }
 
