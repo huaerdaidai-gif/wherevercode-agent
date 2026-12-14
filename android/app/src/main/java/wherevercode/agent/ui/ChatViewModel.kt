@@ -1051,13 +1051,8 @@ class ChatViewModel : ViewModel() {
                     // 本身就是大脑在说话）才走 startBrainTurn，抬头写
                     // 大脑名（turnLabel 冒充已删）。
                     if (agent.deviceId != null) {
-                        if (ChatTaskDispatcher.isTaskInstruction(text)) startTaskTurn(
-                            comps, agent, displayText,
-                            modelPrompt = modelText,
-                            attachments = attachments,
-                            imageNote = imageNoteForNonBrain,
-                        )
-                        else startRemoteTurn(
+                        // 单聊直连不建任务（2026-12-15）：任务只从任务中心派。
+                        startRemoteTurn(
                             comps, agent, displayText,
                             modelPrompt = modelText,
                             attachments = attachments,
@@ -1110,44 +1105,17 @@ class ChatViewModel : ViewModel() {
                 // - 直连关：分类为任务 → 建派活任务行；闲聊/不明 →
                 //   直发 Agent 轮次；意图不明时状态行标明。
                 // 安全默认：拿不准时按闲聊处理（不乱干活），但标明。
-                is AgentChatRoute.UseRemoteAgent -> {
-                    val intent = if (forceTask) TaskIntent.TASK
-                        else TaskIntentClassifier.classify(text)
-                    val intentNote = if (intent == TaskIntent.UNCERTAIN)
-                        "意图不明，已按闲聊处理；如需派活，请标为任务后重发。"
-                    else null
-                    when {
-                        forceTask -> startTaskTurn(
-                            comps, agent, displayText,
-                            modelPrompt = modelText,
-                            attachments = attachments,
-                            imageNote = imageNoteForNonBrain,
-                        )
-                        isDirectAgentMode() -> startRemoteTurn(
-                            comps, agent, displayText,
-                            modelPrompt = modelText,
-                            attachments = attachments,
-                            imageNote = imageNoteForNonBrain,
-                            routeLabel = listOfNotNull(
-                                "直连 ${agent.displayName}（大脑已关闭）：消息直接发给 Agent，大脑不派活、不插话。",
-                                intentNote,
-                            ).joinToString(" "),
-                        )
-                        intent == TaskIntent.TASK -> startTaskTurn(
-                            comps, agent, displayText,
-                            modelPrompt = modelText,
-                            attachments = attachments,
-                            imageNote = imageNoteForNonBrain,
-                        )
-                        else -> startRemoteTurn(
-                            comps, agent, displayText,
-                            modelPrompt = modelText,
-                            attachments = attachments,
-                            imageNote = imageNoteForNonBrain,
-                            routeLabel = intentNote,
-                        )
-                    }
-                }
+                is AgentChatRoute.UseRemoteAgent ->
+                    // 单聊直连不建任务（2026-12-15 定案）：直连开关、意图
+                    // 分类、显式标任务都不再把单聊变成任务行；派活走
+                    // 任务中心。消息一律经 Hand 直发 Agent。
+                    startRemoteTurn(
+                        comps, agent, displayText,
+                        modelPrompt = modelText,
+                        attachments = attachments,
+                        imageNote = imageNoteForNonBrain,
+                        routeLabel = "直连 ${agent.displayName}：单聊不建任务，消息直接发给 Agent。",
+                    )
                 // 阶段 C：Manus 走聊天桥接（任务型 API 转聊天消息），
                 // 同一套通用会话/历史，不另做 Manus 专属流程。
                 // WhereverCode 修复（2026-11-11）：任务型指令走任务通道——建分派
@@ -1637,43 +1605,12 @@ class ChatViewModel : ViewModel() {
             )
         }
         publish(true)
-        // 轮次开任务（2026-11-12 回复归属修复）：远端轮次用
-        // beginRemoteRound 只建行、不经调度器认领门禁。轮次行是
-        // “记录”不是“可调度任务”，sessionId 非空故泵/执行器永不
-        // 认领；active 互斥保证一轮一任务。旧代码走 beginTurn（调
-        // 度器全局单任务门禁，一脑在手时认领失败回 null），拿 null
-        // 就改用随机 UUID 发 Hand，活跑在任务表外面（2026-11-12
-        // 真机事故：两次 run 调用 e7690865 / 21504781 在 K70 任务
-        // 表里无行）。建行失败时中止轮次、如实报错，绝不发 Hand。
-        // 任务行的 goalVersion/authEpoch 即本次调用的栅栏快照。
-        // 线程修复（2026-11-18 真机 P0）：beginRemoteRound 与 getTask
-        // 快照都是 Room 访问，在本序章的主线程上必抛
-        // IllegalStateException——旧代码在此恒失败（异常被记录器
-        // 静默吞掉），远端轮次在真机上从来发不出去。建行+快照整段
-        // 经 IO 线程执行后回主线程继续，同步契约不变。
-        val opened = runOnIoBlocking {
-            val id = turnRecorder?.beginRemoteRound(prompt, convId, agent.agentId, currentProjectId())
-            id?.let {
-                it to try {
-                    comps.taskStore.getTask(it)
-                } catch (_: Exception) {
-                    null
-                }
-            }
-        }
-        if (opened == null) {
-            active.set(false)
-            val message = "轮次任务建行失败，消息未发出（任务库不可用），请重试。"
-            timeline.beginSystemTurn(message)
-            publish(true)
-            return SendResult(false, message)
-        }
-        val taskId = opened.first
-        // 大脑/Agent 边界修订：镜像按真正干活的远端 Agent 认领，本轮挂任务归属。
-        timeline.setTaskAttribution(turnId, taskId, prompt)
-        val snapshot = opened.second
-        val goalVersion = snapshot?.goalVersion ?: 1L
-        val epoch = snapshot?.authEpoch ?: 1L
+        // 单聊直连不建任务（2026-12-15）：Hand 协议需要一个运行 id
+        // 做进程/控制栅栏，用临时 UUID，不落任务表、不挂任务归属、
+        // 回复不加【任务】头。goalVersion/epoch 固定 1/1（新 id 无旧栅栏）。
+        val taskId = UUID.randomUUID().toString()
+        val goalVersion = 1L
+        val epoch = 1L
         remoteTurnTaskId = taskId
         remoteTurnTarget = target
         val remoteTaskId = taskId
@@ -1775,29 +1712,12 @@ class ChatViewModel : ViewModel() {
                     ) {
                         runTimeline.appendNote(turnId, resolutionMessage.orEmpty())
                     }
-                    // 2026-11-12 回复归属修复：有真实回复时，正文前
-                    // 加任务归属头（任务编号 + 轮次标题），聊天、存库
-                    // 消息、任务结果三处一致；空响应/失败/取消不加
-                    // （没有回复可归属，note 已如实说明）。
-                    if (resolvedStatus == TurnStatus.DONE && assistantText.isNotBlank()) {
-                        val attributed = replyAttributionHeader(taskId, prompt) + "\n" + assistantText.toString()
-                        assistantText.clear()
-                        assistantText.append(attributed)
-                        runTimeline.setAssistantText(turnId, attributed)
-                    }
                     runTimeline.finishTurn(
                         turnId = turnId,
                         status = resolvedStatus,
                         error = if (resolvedStatus == TurnStatus.ERROR) resolutionMessage else null,
                     )
-                    turnRecorder?.finishTurn(
-                        taskId = taskId,
-                        status = resolvedStatus,
-                        assistantText = assistantText.toString(),
-                        error = if (resolvedStatus == TurnStatus.ERROR) resolutionMessage else null,
-                        hadToolCalls = false,
-                    )
-                    persistRemoteTurn(convId, prompt, assistantText.toString(), taskId)
+                    persistRemoteTurn(convId, prompt, assistantText.toString(), null)
                     if (remoteRunTaskId == taskId) pausedTurn = resolvedStatus == TurnStatus.PAUSED
                     // WhereverCode 修复（2026-11-11，能用的 Agent 显示“未验证”）：
                     // 终态 DONE 且真回了内容 = 一次真实往返成功，比 hello
@@ -2351,22 +2271,9 @@ class ChatViewModel : ViewModel() {
         }
         val turnId = timeline.beginUserTurn(prompt, agent.displayName, false)
         publish(true)
-        // 轮次开任务（2026-11-12 回复归属修复）：与远端/Manus 轮次
-        // 同款，用 beginRemoteRound 只建行、不经调度器认领门禁；
-        // 建不出行就中止轮次、如实报错，绝不让回复没有任务行可归属。
-        // 镜像按该平台 Agent 认领、本轮挂归属（大脑/Agent 边界修订）。
-        // 建行是 Room 写：经 IO 线程执行（同 startRemoteTurn 的线程修复）。
-        val taskId = runOnIoBlocking {
-            turnRecorder?.beginRemoteRound(prompt, convId, agent.agentId, currentProjectId())
-        }
-        if (taskId == null) {
-            active.set(false)
-            val message = "轮次任务建行失败，消息未发出（任务库不可用），请重试。"
-            timeline.beginSystemTurn(message)
-            publish(true)
-            return SendResult(false, message)
-        }
-        timeline.setTaskAttribution(turnId, taskId, prompt)
+        // 单聊直连不建任务（2026-12-15）：平台/网页席位单聊同样不落
+        // 任务表、不挂归属；临时 id 只作本轮控制匹配。
+        val taskId = UUID.randomUUID().toString()
         platformTurnTaskId = taskId
         platformTurnAgent = agent
         val assistantText = StringBuilder()
@@ -2426,28 +2333,12 @@ class ChatViewModel : ViewModel() {
                 ) {
                     turnTimeline.appendNote(turnId, resolutionMessage.orEmpty())
                 }
-                // 2026-11-12 回复归属修复：有真实回复时，正文前加
-                // 任务归属头（任务编号 + 轮次标题），聊天、存库消息、
-                // 任务结果三处一致；空响应/失败/取消/暂停不加。
-                if (resolvedStatus == TurnStatus.DONE && assistantText.isNotBlank()) {
-                    val attributed = replyAttributionHeader(taskId, prompt) + "\n" + assistantText.toString()
-                    assistantText.clear()
-                    assistantText.append(attributed)
-                    turnTimeline.setAssistantText(turnId, attributed)
-                }
                 turnTimeline.finishTurn(
                     turnId = turnId,
                     status = resolvedStatus,
                     error = if (resolvedStatus == TurnStatus.ERROR) resolutionMessage else null,
                 )
-                turnRecorder?.finishTurn(
-                    taskId = taskId,
-                    status = resolvedStatus,
-                    assistantText = assistantText.toString(),
-                    error = if (resolvedStatus == TurnStatus.ERROR) resolutionMessage else null,
-                    hadToolCalls = false,
-                )
-                persistRemoteTurn(convId, prompt, assistantText.toString(), taskId, source = source)
+                persistRemoteTurn(convId, prompt, assistantText.toString(), null, source = source)
                 if (generation == turnGeneration) {
                     pausedTurn = resolvedStatus == TurnStatus.PAUSED
                     platformTurnJob = null

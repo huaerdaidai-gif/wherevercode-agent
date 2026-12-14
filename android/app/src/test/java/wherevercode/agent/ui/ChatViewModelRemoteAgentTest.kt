@@ -14,6 +14,7 @@ import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -585,7 +586,7 @@ class ChatViewModelRemoteAgentTest {
         // 2026-11-12 回复归属修复：正文前加归属头（任务编号 + 轮次
         // 标题）；回复本身仍只出现一次，不留尾巴 notes。
         val runTaskId = remotePort.calls.single().taskId
-        assertEquals("【任务 ${runTaskId.take(8)} · 在吗】\n$reply", turns[0].assistantText.trim())
+        assertEquals(reply, turns[0].assistantText.trim())
         assertEquals(1, turns[0].assistantText.split(reply).size - 1)
         assertTrue(turns[0].notes.isEmpty())
     }
@@ -871,10 +872,8 @@ class ChatViewModelRemoteAgentTest {
         attachStuckTurn(stuck, controlSender)
 
         val runTaskId = stuck.calls.single().taskId
-        val row = taskStore.getTask(runTaskId)
-        assertNotNull("发给 Hand 的任务 id 必须是任务库里的真实行", row)
-        assertEquals("example-agent", row?.assignedAgentId)
-        assertEquals("session-grok", row?.sessionId)
+        // 单聊直连不建任务：发给 Hand 的是临时运行 id，任务表无行。
+        assertNull(taskStore.getTask(runTaskId))
 
         viewModel.stop()
         assertTrue("停止后轮次应终态", awaitIdle())
@@ -883,29 +882,21 @@ class ChatViewModelRemoteAgentTest {
     }
 
     @Test
-    fun `remote reply carries the task attribution header`() {
-        // 2026-11-12 回复归属修复：远端回复正文前加归属头（任务编号
-        // + 轮次标题），聊天、存库消息、任务结果三处一致；串任务时
-        // 一眼分清这是哪轮的回复（真机事故：Codex 的“可靠性修复”
-        // 被当成团队任务的结果）。
+    fun `remote reply carries no task attribution header and creates no task`() {
+        // 单聊直连不建任务（2026-12-15）：回复正文不加【任务】头，
+        // 存库消息不挂 taskId，任务表无行。
         viewModel.switchSession("session-grok", "Example Agent", grokAgent())
         assertTrue(viewModel.send("在吗").accepted)
         assertTrue(awaitIdle())
-
-        val runTaskId = remotePort.calls.single().taskId
-        val header = "【任务 ${runTaskId.take(8)} · 在吗】"
         val text = assistantText()
-        assertTrue("回复正文应以归属头开头，实际：$text", text.startsWith(header))
+        assertFalse("回复不应带任务头，实际：$text", text.contains("【任务"))
         assertTrue(text.contains("在的，有什么可以帮你？"))
-        // 存库消息与任务结果带同一归属头。
         val sessionId = viewModel.currentSessionId()!!
         val stored = conversations.listMessages(sessionId)
-            .first { it.role == "assistant" }.content
-        assertTrue("存库消息应带归属头，实际：$stored", stored.startsWith(header))
-        val row = taskStore.getTask(runTaskId)
-        assertNotNull(row)
-        assertEquals("completed", row?.state)
-        assertTrue("任务结果应带归属头，实际：${row?.result}", row?.result?.startsWith(header) == true)
+            .first { it.role == "assistant" }
+        assertFalse(stored.content.contains("【任务"))
+        assertNull(stored.taskId)
+        assertTrue(taskStore.listTasks(null, null).isEmpty())
     }
 
     @Test
