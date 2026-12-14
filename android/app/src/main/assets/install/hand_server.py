@@ -3460,7 +3460,7 @@ class HandServer:
         self._send(conn, session_key, envelope, "wherevercode_device_admin_reply",
                    {"staged": True, "version": version, "size": len(content)}, seq + 1)
 
-    def _write_update_watchdog(self, backup_path: str, new_version: str) -> str:
+    def _update_watchdog_script(self, backup_path: str, new_version: str) -> str:
         """写自更新看门狗（state dir/update-watchdog.sh，detach 运行）。
 
         看门狗在 apply 后 25 秒开始检查：新版起来时会在 state dir 写
@@ -3482,20 +3482,20 @@ class HandServer:
         sh = []
         sh.append('#!/bin/sh')
         sh.append('# Hand 自更新看门狗（apply 时生成，检查完自删）。')
-        sh.append('LIVE=' + shlex.quote(live))
+        sh.append('LIVE=${WHEREVERCODE_WATCHDOG_LIVE:-' + shlex.quote(live) + '}')
         sh.append('BACKUP=' + shlex.quote(backup_path))
         sh.append('STATE=' + shlex.quote(state_dir))
         sh.append('PORT=%d' % self.port)
         sh.append('VERSION=' + shlex.quote(new_version))
-        sh.append('RESTART=' + shlex.quote(restart_cmd))
-        sh.append('sleep 25')
+        sh.append('RESTART=${WHEREVERCODE_WATCHDOG_RESTART:-' + shlex.quote(restart_cmd) + '}')
+        sh.append('sleep ${WHEREVERCODE_WATCHDOG_INITIAL_SLEEP:-25}')
         sh.append('i=0')
         sh.append('while [ "$i" -lt 3 ]; do')
         sh.append('  if [ -f "$STATE/update-health-$VERSION" ] && [ -n "$(find "$STATE/update-health-$VERSION" -mmin -2 2>/dev/null)" ]; then')
         sh.append('    rm -f "$STATE/update-watchdog.sh"')
         sh.append('    exit 0')
         sh.append('  fi')
-        sh.append('  sleep 5; i=$((i + 1))')
+        sh.append('  sleep ${WHEREVERCODE_WATCHDOG_POLL_SLEEP:-5}; i=$((i + 1))')
         sh.append('done')
         sh.append('# 新版没起来：恢复备份并重启。')
         sh.append('cp "$BACKUP" "$LIVE"')
@@ -3505,34 +3505,64 @@ class HandServer:
         sh.append('  rm -f "$STATE/update-watchdog.sh"')
         sh.append('  exit 0')
         sh.append('fi')
+        # Restart order: new user service first; legacy units only when
+        # they verifiably exist AND the new service is unavailable or
+        # failed to restart. Existence is proven by `systemctl cat`
+        # (non-zero when the unit is not found) plus an exact match in
+        # list-unit-files output -- never by that command's exit code
+        # alone. A failed restart keeps this watchdog and falls through
+        # to the next candidate instead of deleting itself.
+        sh.append('unit_exists() {')
+        sh.append('  # $1 = scope flags ("" or "--user"), $2 = unit name')
+        sh.append('  systemctl $1 cat "$2" >/dev/null 2>&1 || return 1')
+        sh.append('  systemctl $1 list-unit-files "$2" 2>/dev/null | grep -q "^$2[[:space:]]"')
+        sh.append('}')
+        sh.append('try_systemd() {')
+        sh.append('  # $1 = scope flags, $2 = unit name; success only if restart')
+        sh.append('  # succeeds AND the unit is active afterwards.')
+        sh.append('  unit_exists "$1" "$2" || return 1')
+        sh.append('  systemctl $1 restart "$2" >/dev/null 2>&1 || return 1')
+        sh.append('  systemctl $1 is-active --quiet "$2" >/dev/null 2>&1')
+        sh.append('}')
         sh.append('for LABEL in com.wherevercode.hand com.wherevercode.v5-hand; do')
         sh.append('  if launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; then')
-        sh.append('    launchctl kickstart -k "gui/$(id -u)/$LABEL" >/dev/null 2>&1')
-        sh.append('    rm -f "$STATE/update-watchdog.sh"')
-        sh.append('    exit 0')
+        sh.append('    if launchctl kickstart -k "gui/$(id -u)/$LABEL" >/dev/null 2>&1; then')
+        sh.append('      rm -f "$STATE/update-watchdog.sh"')
+        sh.append('      exit 0')
+        sh.append('    fi')
         sh.append('  fi')
         sh.append('done')
-        sh.append('if systemctl list-unit-files v5-hand.service >/dev/null 2>&1; then')
-        sh.append('  systemctl restart v5-hand.service >/dev/null 2>&1')
+        sh.append('if try_systemd --user wherevercode-hand.service; then')
         sh.append('  rm -f "$STATE/update-watchdog.sh"')
         sh.append('  exit 0')
         sh.append('fi')
-        # New installs run wherevercode-hand.service; legacy units are
-        # only a fallback for not-yet-migrated installs. Restarting the
-        # managed unit (instead of nohup) avoids duplicate processes.
-        sh.append('for UNIT in wherevercode-hand.service wherevercode-v5-hand.service v5-hand.service; do')
-        sh.append('  if systemctl --user list-unit-files "$UNIT" >/dev/null 2>&1; then')
-        sh.append('    systemctl --user restart "$UNIT" >/dev/null 2>&1')
+        sh.append('for UNIT in wherevercode-v5-hand.service v5-hand.service; do')
+        sh.append('  if try_systemd --user "$UNIT"; then')
         sh.append('    rm -f "$STATE/update-watchdog.sh"')
         sh.append('    exit 0')
         sh.append('  fi')
         sh.append('done')
+        sh.append('if try_systemd "" v5-hand.service; then')
+        sh.append('  rm -f "$STATE/update-watchdog.sh"')
+        sh.append('  exit 0')
+        sh.append('fi')
         sh.append('nohup sh -c "$RESTART" >> "$STATE/wherevercode-hand.log" 2>&1 &')
-        sh.append('rm -f "$STATE/update-watchdog.sh"')
-        sh.append('exit 0')
-        script = chr(10).join(sh) + chr(10)
+        sh.append('NPID=$!')
+        sh.append('sleep ${WHEREVERCODE_WATCHDOG_NOHUP_CHECK_SLEEP:-2}')
+        sh.append('if [ -n "$NPID" ] && kill -0 "$NPID" 2>/dev/null && [ "$(cut -d" " -f3 /proc/$NPID/stat 2>/dev/null)" != "Z" ]; then')
+        sh.append('  rm -f "$STATE/update-watchdog.sh"')
+        sh.append('  exit 0')
+        sh.append('fi')
+        sh.append('# Every restart path failed: keep the watchdog for retry/inspection.')
+        sh.append('exit 1')
+        return chr(10).join(sh) + chr(10)
+
+    def _write_update_watchdog(self, backup_path: str, new_version: str) -> str:
+        state_dir = self.state.dir
+        watchdog = os.path.join(state_dir, "update-watchdog.sh")
+        log = os.path.join(state_dir, "update-watchdog.log")
         with open(watchdog, 'w', encoding='utf-8') as f:
-            f.write(script)
+            f.write(self._update_watchdog_script(backup_path, new_version))
         os.chmod(watchdog, 0o700)
         with open(log, 'ab') as lf:
             subprocess.Popen(['/bin/sh', watchdog], start_new_session=True,

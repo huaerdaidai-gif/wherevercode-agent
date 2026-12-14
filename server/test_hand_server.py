@@ -2378,12 +2378,93 @@ class HandLegacyMigrationTest(unittest.TestCase):
                        "com.wherevercode.v5-hand.plist\""):
             self.assertIn(needle, script)
 
-    def test_watchdog_restarts_new_user_service_first(self):
-        source = pathlib.Path(self.repo, "server", "hand_server.py").read_text()
-        loop = ("for UNIT in wherevercode-hand.service "
-                "wherevercode-v5-hand.service v5-hand.service")
-        self.assertIn(loop, source)
-        self.assertIn('systemctl --user restart "$UNIT"', source)
+    def _run_watchdog(self, present, restart_fail=(), restart_cmd="false"):
+        """Run the generated watchdog against a fake systemctl.
+
+        present: set of (scope, unit) that verifiably exist; scope is
+        "--user" or "" (system). restart_fail: units whose restart fails.
+        list-unit-files exits 0 even for absent units (real systemd
+        behaviour) but prints nothing for them.
+        """
+        import subprocess
+        present_file = os.path.join(self.tmp.name, "present.txt")
+        with open(present_file, "w") as f:
+            for scope, unit in sorted(present):
+                f.write("%s %s\n" % (scope or "system", unit))
+        fail_file = os.path.join(self.tmp.name, "restart-fail.txt")
+        with open(fail_file, "w") as f:
+            for unit in restart_fail:
+                f.write(unit + "\n")
+        self._fake("systemctl", """echo "systemctl $*" >> "%s"
+scope=system; [ "$1" = "--user" ] && { scope=--user; shift; }
+cmd=$1; unit=$2
+case "$cmd" in
+  cat) grep -qx -e "$scope $unit" "%s" ;;
+  list-unit-files) grep -qx -e "$scope $unit" "%s" && echo "$unit enabled"; exit 0 ;;
+  restart) grep -qx "$unit" "%s" && exit 1; exit 0 ;;
+  is-active) exit 0 ;;
+  *) exit 0 ;;
+esac
+""" % (self.log, present_file, present_file, fail_file))
+        self._fake("launchctl", "exit 1\n")
+        hand = hs.HandServer(self.state, "wd-test", "WD", port=1)
+        backup = os.path.join(self.tmp.name, "backup.py")
+        live = os.path.join(self.tmp.name, "live.py")
+        pathlib.Path(backup).write_text("# backup\n")
+        pathlib.Path(live).write_text("# live\n")
+        script = hand._update_watchdog_script(backup, "9.9.9")
+        watchdog = os.path.join(self.state, "update-watchdog.sh")
+        pathlib.Path(watchdog).write_text(script)
+        env = dict(os.environ, HOME=self.home,
+                   PATH=self.bindir + os.pathsep + os.environ["PATH"],
+                   WHEREVERCODE_WATCHDOG_LIVE=live,
+                   WHEREVERCODE_WATCHDOG_RESTART=restart_cmd,
+                   WHEREVERCODE_WATCHDOG_INITIAL_SLEEP="0",
+                   WHEREVERCODE_WATCHDOG_POLL_SLEEP="0",
+                   WHEREVERCODE_WATCHDOG_NOHUP_CHECK_SLEEP="1")
+        result = subprocess.run(["sh", watchdog], capture_output=True,
+                                text=True, env=env, timeout=60)
+        calls = pathlib.Path(self.log).read_text() if os.path.exists(self.log) else ""
+        return result, calls, watchdog
+
+    def test_watchdog_new_and_legacy_coexist_restarts_new_first(self):
+        present = {("--user", "wherevercode-hand.service"),
+                   ("--user", "wherevercode-v5-hand.service"),
+                   ("", "v5-hand.service")}
+        result, calls, watchdog = self._run_watchdog(present)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("systemctl --user restart wherevercode-hand.service", calls)
+        self.assertNotIn("restart wherevercode-v5-hand.service", calls)
+        self.assertNotIn("systemctl restart v5-hand.service", calls)
+        self.assertFalse(os.path.exists(watchdog))
+
+    def test_watchdog_new_restart_fails_falls_back_to_legacy(self):
+        present = {("--user", "wherevercode-hand.service"),
+                   ("--user", "wherevercode-v5-hand.service")}
+        result, calls, watchdog = self._run_watchdog(
+            present, restart_fail=("wherevercode-hand.service",))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("systemctl --user restart wherevercode-hand.service", calls)
+        self.assertIn("systemctl --user restart wherevercode-v5-hand.service", calls)
+        self.assertFalse(os.path.exists(watchdog))
+
+    def test_watchdog_legacy_only_when_new_absent(self):
+        # list-unit-files exits 0 for the absent new unit too; existence
+        # must not be inferred from that exit code.
+        present = {("", "v5-hand.service")}
+        result, calls, watchdog = self._run_watchdog(present)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("restart wherevercode-hand.service", calls)
+        self.assertIn("systemctl restart v5-hand.service", calls)
+        self.assertFalse(os.path.exists(watchdog))
+
+    def test_watchdog_all_restarts_fail_keeps_watchdog(self):
+        present = {("--user", "wherevercode-hand.service")}
+        result, calls, watchdog = self._run_watchdog(
+            present, restart_fail=("wherevercode-hand.service",),
+            restart_cmd="false")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertTrue(os.path.exists(watchdog))
 
     def test_install_checksums_match_files(self):
         sums = {}
