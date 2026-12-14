@@ -468,7 +468,7 @@ class DirectDmPending {
  * notice is retained and the next cycle re-posts the same
  * chunks/effectKeys only — the page is never re-asked. Pending
  * is cleared only after every chunk lands. Mirror of iOS
- * postDirectDmFailureNotice. */
+ * postDirectDmFailureNotice. (R2 Android CI trigger) */
 suspend fun postDirectDmFailureNotice(
     pending: DirectDmPending,
     messageId: String,
