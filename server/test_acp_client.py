@@ -63,3 +63,18 @@ class AcpClientTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class FsBoundaryExtraTests(unittest.TestCase):
+    def test_middle_symlink_and_fd_release(self):
+        import os, tempfile
+        from acp_client import _open_workspace_file, AcpError
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d,"sub"))
+            os.symlink("/etc", os.path.join(d,"sub","link"))
+            with self.assertRaises(Exception):
+                _open_workspace_file(d, os.path.join(d,"sub","link","passwd"), False)
+            before=len(os.listdir("/proc/self/fd"))
+            for _ in range(5):
+                try: _open_workspace_file(d, os.path.join(d,"sub","link","passwd"), False)
+                except Exception: pass
+            self.assertEqual(before, len(os.listdir("/proc/self/fd")))
