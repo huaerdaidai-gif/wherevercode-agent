@@ -945,11 +945,13 @@ public func runDirectDmRound(
         }
     }
     // Reply post inside its budget; timeout/failure keeps the
-    // pending reply for a post-only retry.
+    // pending reply for a post-only retry. Chunk outside the
+    // escaping timeout closure (chunk is non-escaping).
+    let replyChunks = chunk(reply)
     let posted = try? await withDirectDmTimeout(
         ms: postBudgetMs
     ) { () async throws -> Bool in
-        for (index, text) in chunk(reply).enumerated() {
+        for (index, text) in replyChunks.enumerated() {
             try await postReply(index, text)
         }
         return true
