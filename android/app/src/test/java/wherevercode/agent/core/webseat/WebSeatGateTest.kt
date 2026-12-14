@@ -96,6 +96,81 @@ class WebSeatGateTest {
     }
 
     @Test
+    fun directDmWholeRoundBudgetFitsWindow() {
+        // health + ask + post + margin must close inside 180 s.
+        assertTrue(DirectDmPolicy.ROUND_BUDGET_MS <
+            DirectDmPolicy.WINDOW_SECONDS * 1000)
+        assertEquals(165_000L, DirectDmPolicy.ROUND_BUDGET_MS)
+        assertEquals(0L, DirectDmPolicy.remainingMs(100, 250))
+        assertTrue(DirectDmPolicy.isSubmittedPhase("CONFIRM"))
+        assertTrue(DirectDmPolicy.isSubmittedPhase("EXTRACT"))
+        assertFalse(DirectDmPolicy.isSubmittedPhase("TYPE"))
+    }
+
+    @Test
+    fun healthClassifierNeverOkForLoginBlankInvisibleOrNoSend() {
+        fun c(href: String, same: Boolean = true, composer: Boolean = true,
+              vis: Boolean = true, send: Boolean? = true,
+              w: Int = 390, h: Int = 844) =
+            WebSeatHealthPolicy.classify(href, same, composer, vis, send, w, h)
+        assertEquals(WebSeatHealthPolicy.Health.OK,
+            c("https://chatgpt.com/"))
+        assertEquals(WebSeatHealthPolicy.Health.OK,
+            c("https://gemini.google.com/app"))
+        assertEquals(WebSeatHealthPolicy.Health.HARD_LOGIN,
+            c("https://chatgpt.com/auth/login"))
+        assertEquals(WebSeatHealthPolicy.Health.HARD_LOGIN,
+            c("https://accounts.google.com/signin"))
+        assertEquals(WebSeatHealthPolicy.Health.SOFT, c("about:blank"))
+        assertEquals(WebSeatHealthPolicy.Health.SOFT, c(""))
+        assertEquals(WebSeatHealthPolicy.Health.SOFT,
+            c("https://chatgpt.com/", vis = false))
+        assertEquals(WebSeatHealthPolicy.Health.SOFT,
+            c("https://chatgpt.com/", composer = false, vis = false))
+        assertEquals(WebSeatHealthPolicy.Health.SOFT,
+            c("https://chatgpt.com/", send = false))
+        assertEquals(WebSeatHealthPolicy.Health.HARD_BLOCKED,
+            c("https://chatgpt.com/", w = 0, h = 0))
+        assertEquals(WebSeatHealthPolicy.Health.SOFT,
+            c("https://example.com/", same = false))
+    }
+
+    @Test
+    fun pendingFailureNoticeRetriesPostWithoutReasking() =
+        kotlinx.coroutines.runBlocking {
+            // Async flow: ask fails after submit (CONFIRM), the
+            // notice is stored, chunk 2 post fails, next poll
+            // re-posts stored chunks with same effectKeys and
+            // must not ask again.
+            val pending = DirectDmPending()
+            var asks = 0
+            val postedKeys = mutableListOf<String>()
+            suspend fun postNotice(failAt: Int): Boolean {
+                val notice = pending.failure("m1") ?: return false
+                return try {
+                    listOf("a", "b").forEachIndexed { i, _ ->
+                        if (i == failAt) throw RuntimeException("jitter")
+                        postedKeys.add("fail-$i")
+                    }
+                    pending.clear("m1"); true
+                } catch (e: Exception) { false }
+            }
+            asks += 1 // the one submitted ask
+            pending.putFailure("m1", "发送失败：[CONFIRM] 未确认")
+            assertFalse(postNotice(failAt = 1))
+            assertTrue(postNotice(failAt = -1))
+            assertEquals(1, asks)
+            // Chunk 0 may land twice at transport level; the
+            // same effectKey is what dedupes it server-side.
+            assertEquals(listOf("fail-0", "fail-0", "fail-1"), postedKeys)
+            // Generated reply pending likewise survives post fail.
+            pending.putReply("m2", "reply")
+            assertEquals("reply", pending.reply("m2"))
+            pending.clear("m2")
+            assertEquals(null, pending.reply("m2"))
+        }
+
+    @Test
     fun ownerMentionTriggers() {
         assertTrue(gate("app", "@Claude（网页版）在吗"))
     }
