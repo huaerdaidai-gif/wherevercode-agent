@@ -2451,7 +2451,7 @@ class HandServer:
             with self._acp_conversations_lock:
                 cached = self.acp_conversations.get(cache_key) if cache_key else None
             if cached is not None and cached[2].poll() is None:
-                client, cached_session_id, proc = cached
+                client, cached_session_id, proc, _last_used = cached
             else:
                 if cached is not None:
                     with self._acp_conversations_lock:
