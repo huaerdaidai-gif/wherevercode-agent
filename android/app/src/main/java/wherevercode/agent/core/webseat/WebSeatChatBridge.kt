@@ -97,14 +97,14 @@ class WebSeatChatBridge(
                     )
                 }
             }
-            emit(PlatformChatEvent.Progress("已发到 ${agent.displayName} 的私聊，正在等它回复…"))
+            emit(PlatformChatEvent.Progress("${agent.displayName} 直连回复中…"))
             val reply = withTimeoutOrNull(timeoutMs) {
                 pollForReply(transport, channelId, postedId, targetId, threadKey)
             }
             if (reply == null) {
                 emit(
                     PlatformChatEvent.Failed(
-                        "消息已发到它的私聊，它还没回复——回复会出现在私聊里，去私聊就能看到。",
+                        "发送失败：直连超时（180 秒内未收到回复），请重试。",
                     ),
                 )
             } else {
@@ -155,7 +155,7 @@ class WebSeatChatBridge(
         /** 一次往返最多等 180 秒：席位轮询 15 秒一轮 + 生成时间。 */
         const val DEFAULT_TIMEOUT_MS: Long = 180_000L
 
-        /** 等回复时每 3 秒轮询一次私聊。 */
-        const val DEFAULT_POLL_INTERVAL_MS: Long = 3_000L
+        /** 等回复时每 1 秒轮询一次直连回复。 */
+        const val DEFAULT_POLL_INTERVAL_MS: Long = 1_000L
     }
 }
