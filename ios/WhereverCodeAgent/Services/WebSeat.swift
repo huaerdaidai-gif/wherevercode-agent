@@ -1905,14 +1905,14 @@ public final class WebSeatSession {
         var clicked = false
         for _ in 0..<10 {
             if await evalString(scripts.send) == "clicked" { clicked = true; break }
-            try? await Task.sleep(nanoseconds: 600_000_000)
+            try? await Task.sleep(nanoseconds: 300_000_000)
         }
         if !clicked { _ = await evalString(scripts.sendEnter) }
         // CONFIRM — new candidate blocks appeared, or the
         // composer cleared.
         var confirmed = false
-        for _ in 0..<6 {
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
+        for _ in 0..<12 {
+            try? await Task.sleep(nanoseconds: 500_000_000)
             guard let raw = await evalString(scripts.confirm),
                   let data = raw.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data),
