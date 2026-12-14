@@ -657,6 +657,10 @@ class AcpClient:
                     path = str(p.get("path") or "")
                     if not os.path.isabs(path):
                         raise AcpError("fs path must be absolute")
+                    root = os.path.realpath(self.cwd or os.getcwd())
+                    real = os.path.realpath(path)
+                    if os.path.commonpath([root, real]) != root:
+                        raise AcpError("fs path outside authorized workspace")
                     if msg_method == "fs/read_text_file":
                         with open(path, encoding="utf-8") as fh:
                             lines = fh.read().splitlines(keepends=True)

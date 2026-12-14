@@ -19,8 +19,8 @@ for line in sys.stdin:
         print(json.dumps({"jsonrpc":"2.0","id":99,"method":"fs/write_text_file","params":{"path":m["params"]["prompt"][0]["text"],"content":"written"}}),flush=True)
         json.loads(sys.stdin.readline())
         print(json.dumps({"jsonrpc":"2.0","id":100,"method":"fs/read_text_file","params":{"path":m["params"]["prompt"][0]["text"]}}),flush=True)
-        r=json.loads(sys.stdin.readline())
-        print(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":r["result"]["content"]}}}}),flush=True)
+        r=json.loads(sys.stdin.readline()); content=r.get("result",{}).get("content","")
+        print(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":content}}}}),flush=True)
         print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"stopReason":"end_turn"}}),flush=True)
     elif method=="session/cancel":
         pass
@@ -29,7 +29,7 @@ for line in sys.stdin:
 class AcpClientTest(unittest.TestCase):
     def setUp(self):
         fd, self.fake = tempfile.mkstemp(suffix=".py"); os.write(fd, FAKE.encode()); os.close(fd)
-        self.c = AcpClient([sys.executable, self.fake])
+        self.ws = tempfile.mkdtemp(); self.c = AcpClient([sys.executable, self.fake], cwd=self.ws)
     def tearDown(self):
         self.c.close(); os.unlink(self.fake)
     def test_full_lifecycle_and_fs(self):
@@ -42,12 +42,20 @@ class AcpClientTest(unittest.TestCase):
         self.c.session_set_mode("s1", "code")
         self.c.session_set_model("s1", "m1")
         self.c.authenticate("oauth")
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory(dir=self.ws) as d:
             path = os.path.join(d, "x.txt")
             out = self.c.session_prompt("s1", path)
             self.assertEqual(out["output"], "written")
             self.assertEqual(open(path).read(), "written")
         self.c.session_cancel("s1")
+    def test_fs_escape_rejected(self):
+        self.c.initialize(); self.c.session_new(cwd=self.ws)
+        out = self.c.session_prompt("s1", "/etc/passwd")
+        self.assertNotIn("root:", out["output"])
+        link = os.path.join(self.ws, "link.txt")
+        os.symlink("/etc/passwd", link)
+        out = self.c.session_prompt("s1", link)
+        self.assertNotIn("root:", out["output"])
     def test_registry_seed_resolves(self):
         entries = load_acp_registry_entries()
         self.assertTrue(entries)
