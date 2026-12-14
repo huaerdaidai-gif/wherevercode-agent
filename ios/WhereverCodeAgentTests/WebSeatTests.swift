@@ -690,6 +690,10 @@ final class WebSeatTests: XCTestCase {
         for (name, provider, home, marker) in [
             ("Grok", "grok", "https://grok.com/", "ProseMirror"),
             ("Muse", "muse", "https://muse.ai/", "message"),
+            ("豆包", "doubao", "https://www.doubao.com/chat/", "dbx"),
+            ("DeepSeek", "deepseek", "https://chat.deepseek.com/", "chat-input"),
+            ("千问", "qwen", "https://www.qianwen.com/", "千问"),
+            ("Kimi", "kimi", "https://www.kimi.com/", "segment"),
         ] {
             try store.saveCustomSite(WebSeatCustomSite(
                 id: "legacy-\(provider)", name: name,
@@ -710,6 +714,11 @@ final class WebSeatTests: XCTestCase {
             XCTAssertFalse(scripts.probe.contains("ql-editor"))
             XCTAssertFalse(scripts.probe.contains("#prompt-textarea"))
         }
+
+        // DeepSeek 发送钮回归：不得用无语义的通用图标按钮兜底，须明确发送标识。
+        let deepseekScripts = store.scriptSet(driverId: "deepseek-web")
+        XCTAssertFalse(deepseekScripts.probe.contains("ds-icon-button"))
+        XCTAssertTrue(deepseekScripts.probe.contains("aria-label*=\\"发送\\""))
 
         // Claude 同形态：专用驱动不被误判为通用。
         try store.saveCustomSite(WebSeatCustomSite(
@@ -988,7 +997,9 @@ final class WebSeatCustomSiteTests: XCTestCase {
 
     func testUnverifiedDedicatedSeatVerificationGatesDerive() {
         // Grok/Muse 专用驱动未实测前不接单；四门全过才晋升。
-        for (provider, driver) in [("grok", "grok-web"), ("muse", "muse-web")] {
+        for (provider, driver) in [("grok", "grok-web"), ("muse", "muse-web"),
+            ("doubao", "doubao-web"), ("deepseek", "deepseek-web"),
+            ("qwen", "qwen-web"), ("kimi", "kimi-web")] {
             var record = WebSeatRecord(
                 seatId: "\(driver)-1", site: .claude,
                 dataStoreId: UUID().uuidString)

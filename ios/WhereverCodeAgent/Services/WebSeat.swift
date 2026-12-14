@@ -79,6 +79,10 @@ public enum WebSeatDriverKind {
     public static let claude = "claude-web"
     public static let grok = "grok-web"
     public static let muse = "muse-web"
+    public static let doubao = "doubao-web"
+    public static let deepseek = "deepseek-web"
+    public static let qwen = "qwen-web"
+    public static let kimi = "kimi-web"
 
     public static func forProvider(
         _ providerId: String, fallbackDriverId: String = generic
@@ -89,8 +93,12 @@ public enum WebSeatDriverKind {
         case "claude": return claude
         case "grok": return grok
         case "muse": return muse
+        case "doubao": return doubao
+        case "deepseek": return deepseek
+        case "qwen": return qwen
+        case "kimi": return kimi
         default:
-            return [claude, gpt, gemini, grok, muse].contains(fallbackDriverId)
+            return [claude, gpt, gemini, grok, muse, doubao, deepseek, qwen, kimi].contains(fallbackDriverId)
                 ? fallbackDriverId : generic
         }
     }
@@ -541,6 +549,10 @@ public struct WebSeatRecord: Codable, Equatable, Identifiable, Sendable {
         case "claude-web": return "claude"
         case "grok-web": return "grok"
         case "muse-web": return "muse"
+        case "doubao-web": return "doubao"
+        case "deepseek-web": return "deepseek"
+        case "qwen-web": return "qwen"
+        case "kimi-web": return "kimi"
         default: break
         }
         let name = displayName.lowercased()
@@ -549,6 +561,10 @@ public struct WebSeatRecord: Codable, Equatable, Identifiable, Sendable {
         if name.contains("claude") { return "claude" }
         if name.contains("grok") { return "grok" }
         if name.contains("muse") { return "muse" }
+        if name.contains("豆包") || name.contains("doubao") { return "doubao" }
+        if name.contains("deepseek") { return "deepseek" }
+        if name.contains("千问") || name.contains("qwen") { return "qwen" }
+        if name.contains("kimi") { return "kimi" }
         return providerId
     }
 
@@ -569,6 +585,10 @@ public struct WebSeatRecord: Codable, Equatable, Identifiable, Sendable {
         case "claude": return "claude-web"
         case "grok": return "grok-web"
         case "muse": return "muse-web"
+        case "doubao": return "doubao-web"
+        case "deepseek": return "deepseek-web"
+        case "qwen": return "qwen-web"
+        case "kimi": return "kimi-web"
         default: return platformAgentId
         }
     }
@@ -721,7 +741,7 @@ public final class WebSeatStore {
             (try? listCustomSites())?.first(where: { $0.id == customId })
         }
         let provider = record.effectiveProviderId.lowercased()
-        if ["gpt", "gemini", "claude", "grok", "muse"].contains(provider),
+        if ["gpt", "gemini", "claude", "grok", "muse", "doubao", "deepseek", "qwen", "kimi"].contains(provider),
            let preset = WebSeatPresets.all.first(where: { $0.providerId == provider }) {
             let matching = custom?.preset?.providerId == provider ? custom : nil
             let home = matching?.homeURL ?? preset.entryURL
@@ -1552,6 +1572,38 @@ public enum SiteSeatScripts {
                 replies: "[data-message-author-role=\"assistant\"] .markdown, [data-message-author-role=\"assistant\"], [class*=\"assistant\" i] .markdown, [class*=\"markdown\" i]",
                 gemini: false)
         }
+        if providerId == "doubao" {
+            return Spec(
+                composer: [".ProseMirror[contenteditable=\"true\"]", "div.ProseMirror", "textarea[placeholder*=\"发消息\"]", "div[contenteditable=\"true\"][aria-label*=\"发消息\"]"],
+                send: ["button.bg-dbx-fill-highlight", "button[aria-label*=\"发送\"]", "button[data-testid*=\"send\" i]"],
+                stop: ["button[aria-label*=\"停止\"]"],
+                replies: "[data-testid*=\"message\" i] [class*=\"markdown\" i], [class*=\"assistant\" i] [class*=\"markdown\" i], [class*=\"markdown-body\" i]",
+                gemini: false)
+        }
+        if providerId == "deepseek" {
+            return Spec(
+                composer: ["#chat-input", "textarea[placeholder*=\"DeepSeek\" i]", "textarea[placeholder*=\"发送消息\"]", "textarea[placeholder*=\"给 DeepSeek\"]"],
+                send: ["div[role=\"button\"][aria-label*=\"发送\"]", "div[role=\"button\"][aria-label*=\"Send\" i]", "button[aria-label*=\"发送\"]", "button[aria-label*=\"Send\" i]"],
+                stop: ["[role=\"button\"][aria-label*=\"停止\"]", "button[aria-label*=\"停止\"]"],
+                replies: ".ds-markdown.ds-markdown--block, .ds-markdown",
+                gemini: false)
+        }
+        if providerId == "qwen" {
+            return Spec(
+                composer: ["textarea[placeholder*=\"千问\"]", "textarea[placeholder*=\"提问\"]", "div[contenteditable=\"true\"][aria-label*=\"千问\"]", "form textarea"],
+                send: ["button[aria-label*=\"发送\"]", "button[data-testid*=\"send\" i]", "form button[type=\"submit\"]"],
+                stop: ["button[aria-label*=\"停止\"]"],
+                replies: "[data-role=\"assistant\"] [class*=\"markdown\" i], [class*=\"answer\" i] [class*=\"markdown\" i], .markdown-body",
+                gemini: false)
+        }
+        if providerId == "kimi" {
+            return Spec(
+                composer: [".chat-input-editor[contenteditable=\"true\"]", "div[contenteditable=\"true\"][aria-label*=\"Kimi\" i]", "textarea[placeholder*=\"Kimi\" i]", "form div[contenteditable=\"true\"]"],
+                send: ["button[aria-label*=\"发送\"]", ".send-button", "button[data-testid*=\"send\" i]"],
+                stop: ["button[aria-label*=\"停止\"]"],
+                replies: ".segment-content-box .markdown, [class*=\"segment-assistant\" i] .markdown, [class*=\"assistant\" i] .markdown",
+                gemini: false)
+        }
         return Spec(
             composer: ["rich-textarea .ql-editor", ".ql-editor[contenteditable=\"true\"]"],
             send: ["button[aria-label=\"Send message\"]", "button.send-button", "button[data-test-id=\"send-button\"]"],
@@ -1772,6 +1824,14 @@ public enum WebSeatScriptLibrary {
             return SiteSeatScripts.scriptSet(providerId: "grok")
         case WebSeatDriverKind.muse:
             return SiteSeatScripts.scriptSet(providerId: "muse")
+        case WebSeatDriverKind.doubao:
+            return SiteSeatScripts.scriptSet(providerId: "doubao")
+        case WebSeatDriverKind.deepseek:
+            return SiteSeatScripts.scriptSet(providerId: "deepseek")
+        case WebSeatDriverKind.qwen:
+            return SiteSeatScripts.scriptSet(providerId: "qwen")
+        case WebSeatDriverKind.kimi:
+            return SiteSeatScripts.scriptSet(providerId: "kimi")
         case "claude-web":
             return WebSeatScriptSet(
                 probe: ClaudeSeatScripts.probe,
@@ -1903,7 +1963,7 @@ public final class WebSeatSession {
     public init(seat: WebSeatRecord, resolved: WebSeatResolvedSite? = nil, scripts: WebSeatScriptSet? = nil) {
         self.seat = seat
         self.resolved = resolved
-            ?? (["gpt", "gemini", "claude", "grok", "muse"].contains(seat.effectiveProviderId.lowercased())
+            ?? (["gpt", "gemini", "claude", "grok", "muse", "doubao", "deepseek", "qwen", "kimi"].contains(seat.effectiveProviderId.lowercased())
                 ? nil : seat.site.map { WebSeatResolvedSite(builtin: $0) })
             ?? WebSeatResolvedSite(
                 custom: WebSeatCustomSite(

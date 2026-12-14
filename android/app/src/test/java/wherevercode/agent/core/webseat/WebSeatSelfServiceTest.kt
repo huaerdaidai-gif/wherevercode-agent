@@ -109,7 +109,9 @@ class WebSeatSelfServiceTest {
     fun unverifiedDedicatedSeatVerificationGatesDerive() {
         // Grok/Muse 专用驱动未实测前不接单；四门全过才晋升。
         for ((provider, driver) in listOf(
-            "grok" to "grok-web", "muse" to "muse-web")) {
+            "grok" to "grok-web", "muse" to "muse-web",
+            "doubao" to "doubao-web", "deepseek" to "deepseek-web",
+            "qwen" to "qwen-web", "kimi" to "kimi-web")) {
             val record = WebSeatRecord(
                 seatId = "$driver-1", driverId = driver,
                 displayName = provider, platformAgentId = driver,
@@ -403,6 +405,10 @@ class WebSeatSelfServiceTest {
         for ((name, provider, home, marker) in listOf(
             listOf("Grok", "grok", "https://grok.com/", "ProseMirror"),
             listOf("Muse", "muse", "https://muse.ai/", "message"),
+            listOf("豆包", "doubao", "https://www.doubao.com/chat/", "dbx"),
+            listOf("DeepSeek", "deepseek", "https://chat.deepseek.com/", "chat-input"),
+            listOf("千问", "qwen", "https://www.qianwen.com/", "千问"),
+            listOf("Kimi", "kimi", "https://www.kimi.com/", "segment"),
         )) {
             val entry = WebSeatCustomSite(
                 id = "legacy-$provider", name = name,
@@ -426,6 +432,11 @@ class WebSeatSelfServiceTest {
             assertFalse(scripts.probe.contains("ql-editor"))
             assertFalse(scripts.probe.contains("#prompt-textarea"))
         }
+
+        // DeepSeek 发送钮回归：不得用无语义的通用图标按钮兜底，须明确发送标识。
+        val deepseekScripts = WebSeatScriptLibrary.builtinSet("deepseek-web")
+        assertFalse(deepseekScripts.probe.contains("ds-icon-button"))
+        assertTrue(deepseekScripts.probe.contains("aria-label*=\\"发送\\""))
 
         // Claude 同形态：专用驱动不被误判为通用。
         val oldClaudeEntry = WebSeatCustomSite(
