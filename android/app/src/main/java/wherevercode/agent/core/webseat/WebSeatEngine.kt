@@ -1587,7 +1587,7 @@ class WebSeatEngine(
                     channelId = channelId,
                     text = notice,
                     replyTo = message.id,
-                    effectKey = "webseat-direct-${seat.seatId}-${message.id}-fail",
+                    effectKey = "webseat-direct-${seat.seatId}-${message.id}-fail-0",
                     threadKey = message.threadKey,
                 )
                 true
@@ -1599,7 +1599,7 @@ class WebSeatEngine(
         }
         val root = message.threadKey ?: "dm:$channelId"
         val marks = if (seat.isGenericDriver) GenericAskMarks() else null
-        val pending = runtime.pendingDirectReplies[message.id]
+        val pending = runtime.pendingDirect.reply(message.id)
         val reply: String
         if (pending != null) {
             reply = pending
@@ -1609,13 +1609,24 @@ class WebSeatEngine(
             var attempt = 0
             while (attempt < DirectDmPolicy.MAX_ASK_ATTEMPTS && answer == null) {
                 try {
-                    val (text, href) = session.ask(
-                        question = message.text,
-                        target = runtime.threads[root]
-                            ?: freshSeat(seat).providerThreads[root] ?: "new",
-                        onSubmitted = {},
-                        marks = marks,
+                    // Whole-ask hard deadline: NAV..EXTRACT loops
+                    // and eval waits are cancelled at the budget
+                    // instead of overrunning the 180 s window.
+                    val askRemaining = DirectDmPolicy.remainingMs(
+                        startedMs + DirectDmPolicy.HEALTH_BUDGET_MS +
+                            DirectDmPolicy.ASK_BUDGET_MS,
+                        System.currentTimeMillis(),
                     )
+                    val (text, href) = withTimeoutOrNull(askRemaining) {
+                        session.ask(
+                            question = message.text,
+                            target = runtime.threads[root]
+                                ?: freshSeat(seat).providerThreads[root] ?: "new",
+                            onSubmitted = {},
+                            marks = marks,
+                        )
+                    } ?: throw WebSeatException(
+                        "[EXTRACT] 直连整轮超时（预算内未收尾）。")
                     answer = text
                     rememberThread(seat, runtime, root, href)
                 } catch (e: CancellationException) {
@@ -1635,6 +1646,10 @@ class WebSeatEngine(
                 // Chunked explicit notice: never truncated by the
                 // 4000-char post limit, posted inside the window.
                 val detail = lastError?.message ?: "网页席位无回复"
+                // Store before posting: partial chunk failure
+                // retries the notice only, never the ask.
+                runtime.pendingDirect.putFailure(
+                    message.id, "发送失败：$detail")
                 return try {
                     chunkWebSeatText("发送失败：$detail").forEachIndexed { index, chunk ->
                         transport.postMessageEx(
@@ -1652,20 +1667,22 @@ class WebSeatEngine(
                     false
                 }
             }
-            runtime.pendingDirectReplies[message.id] = answer
+            runtime.pendingDirect.putReply(message.id, answer)
             reply = answer
         }
         return try {
-            chunkWebSeatText(reply).forEachIndexed { index, chunk ->
-                transport.postMessageEx(
-                    channelId = channelId,
-                    text = chunk,
-                    replyTo = message.id,
-                    effectKey = "webseat-direct-${seat.seatId}-${message.id}-$index",
-                    threadKey = message.threadKey,
-                )
-            }
-            runtime.pendingDirectReplies.remove(message.id)
+            withTimeoutOrNull(DirectDmPolicy.POST_BUDGET_MS) {
+                chunkWebSeatText(reply).forEachIndexed { index, chunk ->
+                    transport.postMessageEx(
+                        channelId = channelId,
+                        text = chunk,
+                        replyTo = message.id,
+                        effectKey = "webseat-direct-${seat.seatId}-${message.id}-$index",
+                        threadKey = message.threadKey,
+                    )
+                }
+            } ?: return false
+            runtime.pendingDirect.clear(message.id)
             val fresh = freshSeat(seat)
             statuses[seat.seatId] =
                 if (fresh.isGenericDriver && !fresh.verificationReady) {
