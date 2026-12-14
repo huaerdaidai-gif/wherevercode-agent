@@ -305,6 +305,7 @@ class WebSeatSelfServiceTest {
         )
         val geminiResolved = ResolvedWebSeatSite.forRecord(gemini, oldGeminiEntry)!!
         assertEquals("gemini-web", geminiResolved.driverId)
+        assertFalse(geminiResolved.usesGenericDriver)
         assertEquals("https://gemini.google.com/app", geminiResolved.homeUrl)
         assertEquals("https://gemini.google.com/app", geminiResolved.loginUrl)
         assertEquals("gemini-web", geminiResolved.platformAgentId)
@@ -340,7 +341,26 @@ class WebSeatSelfServiceTest {
         assertEquals("https://example.com/chat", customResolved.homeUrl)
         assertEquals("https://example.com/login", customResolved.loginUrl)
         assertEquals("web-custom-1", customResolved.platformAgentId)
+        assertTrue(customResolved.usesGenericDriver)
         assertTrue(customResolved.isCustom)
+
+        // Claude 同形态：专用驱动不被误判为通用。
+        val oldClaudeEntry = WebSeatCustomSite(
+            id = "legacy-claude", name = "Claude",
+            homeUrl = "https://example.com/old-claude",
+            loginUrl = "https://example.com/old-claude/login",
+        )
+        val claude = WebSeatRecord(
+            seatId = "web-custom-claude1", driverId = "generic-web",
+            displayName = "Claude（网页版）",
+            platformAgentId = "web-custom-CLAUDE1", providerId = "custom",
+            customSiteId = "legacy-claude",
+        )
+        val claudeResolved = ResolvedWebSeatSite.forRecord(claude, oldClaudeEntry)!!
+        assertEquals("claude-web", claudeResolved.driverId)
+        assertFalse(claudeResolved.usesGenericDriver)
+        assertEquals("https://claude.ai/new", claudeResolved.homeUrl)
+        assertEquals("claude-web", claudeResolved.platformAgentId)
     }
 
     @Test

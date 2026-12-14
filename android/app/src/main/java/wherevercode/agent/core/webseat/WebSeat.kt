@@ -986,7 +986,7 @@ class ResolvedWebSeatSite(
     val platformAgentId: String,
     val isCustom: Boolean,
 ) {
-    val usesGenericDriver: Boolean get() = driverId != WebSeatDriverKind.CLAUDE
+    val usesGenericDriver: Boolean get() = driverId == WebSeatDriverKind.GENERIC
 
     fun otherHandles(): List<String> {
         val own = mentionHandles.toSet()

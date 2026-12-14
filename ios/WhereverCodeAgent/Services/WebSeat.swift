@@ -406,7 +406,7 @@ public struct WebSeatResolvedSite: Equatable, Sendable {
     public let platformAgentId: String
     public let isCustom: Bool
 
-    public var usesGenericDriver: Bool { driverId != WebSeatDriverKind.claude }
+    public var usesGenericDriver: Bool { driverId == WebSeatDriverKind.generic }
 
     public init(builtin site: WebSeatSite) {
         self.driverId = site.driverId

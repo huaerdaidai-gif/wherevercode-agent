@@ -626,6 +626,7 @@ final class WebSeatTests: XCTestCase {
         gpt.customSiteId = "legacy-gpt"
         let gptResolved = store.resolvedSite(for: gpt)
         XCTAssertEqual(gptResolved?.driverId, "gpt-web")
+        XCTAssertFalse(gptResolved?.usesGenericDriver ?? true)
         XCTAssertEqual(gptResolved?.homeURL.absoluteString, "https://chatgpt.com/")
         XCTAssertEqual(gptResolved?.loginURL.absoluteString, "https://chatgpt.com/")
         XCTAssertEqual(gptResolved?.platformAgentId, "gpt-web")
@@ -639,6 +640,7 @@ final class WebSeatTests: XCTestCase {
         gemini.customSiteId = "legacy-gemini"
         let geminiResolved = store.resolvedSite(for: gemini)
         XCTAssertEqual(geminiResolved?.driverId, "gemini-web")
+        XCTAssertFalse(geminiResolved?.usesGenericDriver ?? true)
         XCTAssertEqual(
             geminiResolved?.homeURL.absoluteString,
             "https://gemini.google.com/app")
@@ -660,7 +662,24 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(customResolved?.homeURL.absoluteString, "https://example.com/chat")
         XCTAssertEqual(customResolved?.loginURL.absoluteString, "https://example.com/login")
         XCTAssertEqual(customResolved?.platformAgentId, "web-custom-1")
+        XCTAssertTrue(customResolved?.usesGenericDriver ?? false)
         XCTAssertTrue(customResolved?.isCustom ?? false)
+
+        // Claude 同形态：专用驱动不被误判为通用。
+        try store.saveCustomSite(WebSeatCustomSite(
+            id: "legacy-claude", name = "Claude",
+            homeURL: URL(string: "https://example.com/old-claude")!,
+            loginURL: URL(string: "https://example.com/old-claude/login")!))
+        var claude = gpt
+        claude.displayName = "Claude（网页版）"
+        claude.platformAgentId = "web-custom-CLAUDE1"
+        claude.customSiteId = "legacy-claude"
+        let claudeResolved = store.resolvedSite(for: claude)
+        XCTAssertEqual(claudeResolved?.driverId, "claude-web")
+        XCTAssertFalse(claudeResolved?.usesGenericDriver ?? true)
+        XCTAssertEqual(
+            claudeResolved?.homeURL.absoluteString, "https://claude.ai/new")
+        XCTAssertEqual(claudeResolved?.platformAgentId, "claude-web")
     }
 
     /// Real DOM execution in WKWebView (not string assertions):
