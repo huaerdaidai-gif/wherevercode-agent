@@ -129,12 +129,7 @@ class WebSeatSession(
     /** 首次加载生命周期（GPT 二轮 P1）：新建席位/应用重启后
      *  WebView 可能是 about:blank，此时加载主页一次；已在
      *  本站页面（含 conversation）绝不导航。探测与首次加载分离。 */
-    companion object {
-        /** 纯判定：当前 URL 是否需要首次加载（空白页才加载，
-         *  conversation 等本站页面绝不导航）。 */
-        fun needsInitialLoad(url: String?): Boolean =
-            url.isNullOrBlank() || url == "about:blank"
-    }
+    // needsInitialLoad 见下方 companion object。
 
     private suspend fun evalString(script: String): String? {
         // 后台 WebView 渲染进程被冻结时 evaluateJavascript 的回调可能
@@ -757,6 +752,10 @@ class WebSeatSession(
     ): GenericAskOutcome = askGeneric(question, "new", null, marks)
 
     companion object {
+        /** 纯判定：空白页才首次加载，conversation 绝不导航。 */
+        fun needsInitialLoad(url: String?): Boolean =
+            url.isNullOrBlank() || url == "about:blank"
+
         private const val TAG = "WebSeatAsk"
     }
 }

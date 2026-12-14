@@ -1809,7 +1809,7 @@ public final class WebSeatSession {
     /// never navigates. Probing stays separate from first load.
     /// Pure decision: only a blank page needs first load;
     /// on-site pages (incl. conversations) never navigate.
-    public static func needsInitialLoad(url: String?) -> Bool {
+    public nonisolated static func needsInitialLoad(url: String?) -> Bool {
         let u = url ?? ""
         return u.isEmpty || u == "about:blank"
     }
