@@ -107,7 +107,7 @@ def _literal(node):
         node.op, (ast.Mult, ast.Add, ast.Sub)
     ):
         left, right = _literal(node.left), _literal(node.right)
-        if isinstance(left, int) and isinstance(right, int):
+        if type(left) is int and type(right) is int:
             if isinstance(node.op, ast.Mult):
                 return left * right
             if isinstance(node.op, ast.Add):
@@ -149,6 +149,11 @@ class HandServerCopiesTest(unittest.TestCase):
         for name in SHARED_CONSTANTS:
             self.assertIn(name, self.server_consts, f"{name} not a literal in server copy")
             self.assertIn(name, self.bundled_consts, f"{name} not a literal in bundled copy")
+            self.assertIs(
+                type(self.server_consts[name]),
+                type(self.bundled_consts[name]),
+                f"{name} type drifted between hand_server.py copies",
+            )
             self.assertEqual(
                 self.server_consts[name],
                 self.bundled_consts[name],
