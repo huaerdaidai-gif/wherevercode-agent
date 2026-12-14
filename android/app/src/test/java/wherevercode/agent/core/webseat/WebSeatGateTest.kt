@@ -546,6 +546,14 @@ class WebSeatGateTest {
         assertFalse(ClaudeSeatScripts.probeLooksLoggedIn("https://claude.ai/login", true))
         assertFalse(ClaudeSeatScripts.probeLooksLoggedIn("https://claude.ai/new", false))
     }
+    @Test
+    fun probeLoginJudgesCurrentConversationPage() {
+        // GPT review P1: no navigation; conversation URL + composer = logged in.
+        assertTrue(GenericSeatScripts.probeLooksLoggedIn("https://chatgpt.com/c/abc-123", true))
+        assertTrue(GenericSeatScripts.probeLooksLoggedIn("https://gemini.google.com/app/abc123", true))
+        assertFalse(GenericSeatScripts.probeLooksLoggedIn("https://chatgpt.com/auth/login", true))
+        assertFalse(GenericSeatScripts.probeLooksLoggedIn("https://chatgpt.com/c/abc-123", false))
+    }
 }
 
 // CI 触发用空行（上一提交误带 [skip ci]，本提交补跑安卓 CI）。

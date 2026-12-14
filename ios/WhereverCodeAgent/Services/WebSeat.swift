@@ -1884,11 +1884,9 @@ public final class WebSeatSession {
     /// claude.ai (composer reachable on /new, no login bounce).
     public func probeLogin() async -> Bool {
         if resolved.usesGenericDriver {
-            // Probe the HOME page, not the login URL: GPT's login
-            // URL lands on an auth path with no composer, so the
-            // old probe judged a logged-in seat logged-out (and
-            // navigated the seat away from its conversation).
-            load(resolved.homeURL.absoluteString)
+            // Probe the CURRENT page only: never navigate away
+            // from the user's conversation to check login state
+            // (GPT review P1).
             for _ in 0..<20 {
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 guard let st = await probe() else { continue }
@@ -1899,9 +1897,8 @@ public final class WebSeatSession {
             }
             return false
         }
-        load("https://claude.ai/new")
-        for _ in 0..<10 {
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
+        for _ in 0..<20 {
+            try? await Task.sleep(nanoseconds: 500_000_000)
             guard let st = await probe() else { continue }
             if st.href.contains("/login") { return false }
             if ClaudeSeatScripts.probeLooksLoggedIn(href: st.href, composer: st.composer) {

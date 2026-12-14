@@ -1035,3 +1035,18 @@ private final class LoadWaiter: NSObject, WKNavigationDelegate {
         continuation?.resume(throwing: error); continuation = nil
     }
 }
+
+final class ProbeLoginNoNavigateTests: XCTestCase {
+    // GPT review P1: login probe judges the CURRENT page; a
+    // conversation URL with a composer is logged-in, no navigation.
+    func testConversationPageLooksLoggedIn() {
+        XCTAssertTrue(GenericSeatScripts.probeLooksLoggedIn(
+            href: "https://chatgpt.com/c/abc-123", composer: true))
+        XCTAssertTrue(GenericSeatScripts.probeLooksLoggedIn(
+            href: "https://gemini.google.com/app/abc123", composer: true))
+        XCTAssertFalse(GenericSeatScripts.probeLooksLoggedIn(
+            href: "https://chatgpt.com/auth/login", composer: true))
+        XCTAssertFalse(GenericSeatScripts.probeLooksLoggedIn(
+            href: "https://chatgpt.com/c/abc-123", composer: false))
+    }
+}
