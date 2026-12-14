@@ -59,7 +59,7 @@ public enum SecretRedactor {
             regex: regex("(?i)\\bBearer\\s+[A-Za-z0-9._-]{8,}"),
             groups: 0),
         PatternRule(
-            regex: regex("\\bv5_[A-Za-z0-9_-]{8,}\\b"),
+            regex: regex("\\b(?:v5|wherevercode|wco)_[A-Za-z0-9_-]{8,}\\b"),
             groups: 0),
     ]
 

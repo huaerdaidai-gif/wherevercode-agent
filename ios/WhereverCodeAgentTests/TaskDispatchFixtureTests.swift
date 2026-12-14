@@ -259,7 +259,7 @@ final class TaskDispatchFixtureTests: XCTestCase {
             } else if let list = value as? [Any] {
                 for v in list { visit(v) }
             } else if let string = value as? String {
-                let candidate = string.hasPrefix("wherevercode:") ? String(string.dropFirst(3)) : string
+                let candidate = string.hasPrefix("wherevercode:") ? String(string.dropFirst("wherevercode:".count)) : string
                 if candidate.count == 32,
                    candidate.allSatisfy({ "0123456789abcdef".contains($0) }),
                    map[candidate] == nil {
@@ -334,7 +334,7 @@ final class TaskDispatchFixtureTests: XCTestCase {
         }
         if let string = value as? String {
             if let mapped = idMap[string] { return mapped }
-            if string.hasPrefix("wherevercode:"), let mapped = idMap[String(string.dropFirst(3))] {
+            if string.hasPrefix("wherevercode:"), let mapped = idMap[String(string.dropFirst("wherevercode:".count))] {
                 return "wherevercode:" + mapped
             }
             return string
