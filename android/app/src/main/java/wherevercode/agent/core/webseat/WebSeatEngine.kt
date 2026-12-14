@@ -122,6 +122,14 @@ class WebSeatSession(
         webViewOnMain().loadUrl(resolved.homeUrl)
     }
 
+    /** 首次加载生命周期（GPT 二轮 P1）：新建席位/应用重启后
+     *  WebView 可能是 about:blank，此时加载主页一次；已在
+     *  本站页面（含 conversation）绝不导航。探测与首次加载分离。 */
+    fun ensureInitialLoad() {
+        val url = webViewOnMain().url
+        if (url.isNullOrBlank() || url == "about:blank") loadHome()
+    }
+
     private suspend fun evalString(script: String): String? {
         // 后台 WebView 渲染进程被冻结时 evaluateJavascript 的回调可能
         // 永不触发：加 10 秒超时，让调用方拿到 null 走重试，而不是
@@ -223,6 +231,7 @@ class WebSeatSession(
         // the user's conversation to check login state (GPT
         // review P1). Login state is judged from the current
         // href + composer, same criteria as before.
+        withContext(Dispatchers.Main) { ensureInitialLoad() }
         repeat(20) {
             delay(500)
             val st = probe() ?: return@repeat

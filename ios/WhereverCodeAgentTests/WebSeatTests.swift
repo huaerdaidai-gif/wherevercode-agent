@@ -1050,3 +1050,13 @@ final class ProbeLoginNoNavigateTests: XCTestCase {
             href: "https://chatgpt.com/c/abc-123", composer: false))
     }
 }
+
+final class FirstLoadLifecycleTests: XCTestCase {
+    // GPT round-2 P1: blank page is not logged-in (first load
+    // must run); conversation page stays logged-in (no navigation).
+    func testBlankPageNotLoggedIn() {
+        XCTAssertFalse(GenericSeatScripts.probeLooksLoggedIn(href: "about:blank", composer: false))
+        XCTAssertFalse(ClaudeSeatScripts.probeLooksLoggedIn(href: "about:blank", composer: false))
+        XCTAssertTrue(ClaudeSeatScripts.probeLooksLoggedIn(href: "https://claude.ai/new", composer: true))
+    }
+}

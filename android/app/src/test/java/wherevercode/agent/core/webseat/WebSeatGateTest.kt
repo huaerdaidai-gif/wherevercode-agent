@@ -554,6 +554,12 @@ class WebSeatGateTest {
         assertFalse(GenericSeatScripts.probeLooksLoggedIn("https://chatgpt.com/auth/login", true))
         assertFalse(GenericSeatScripts.probeLooksLoggedIn("https://chatgpt.com/c/abc-123", false))
     }
+    @Test
+    fun blankPageNotLoggedInFirstLoadNeeded() {
+        assertFalse(GenericSeatScripts.probeLooksLoggedIn("about:blank", false))
+        assertFalse(ClaudeSeatScripts.probeLooksLoggedIn("about:blank", false))
+        assertTrue(ClaudeSeatScripts.probeLooksLoggedIn("https://claude.ai/new", true))
+    }
 }
 
 // CI 触发用空行（上一提交误带 [skip ci]，本提交补跑安卓 CI）。
