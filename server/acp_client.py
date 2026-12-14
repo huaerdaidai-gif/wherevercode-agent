@@ -458,13 +458,21 @@ def _extract_update_text(update: object) -> str:
 def _open_workspace_file(root, path, write):
     """Open path under root via dir_fd walk with O_NOFOLLOW: no symlink
     component (static or swapped in) can escape the workspace."""
+    if not hasattr(os, "O_NOFOLLOW"):
+        raise AcpError("fs workspace boundary unsupported on this platform")
     root = os.path.realpath(root)
     real = os.path.realpath(path)
     if os.path.commonpath([root, real]) != root:
         raise AcpError("fs path outside authorized workspace")
     rel = os.path.relpath(real, root)
     parts = [] if rel == "." else rel.split(os.sep)
-    fd = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    # Anchor root by walking from / with O_NOFOLLOW per component.
+    fd = os.open("/", os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    for comp in root.split(os.sep):
+        if not comp:
+            continue
+        nfd = os.open(comp, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_DIRECTORY", 0), dir_fd=fd)
+        os.close(fd); fd = nfd
     try:
         for part in parts[:-1]:
             try:
