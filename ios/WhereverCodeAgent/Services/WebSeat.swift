@@ -418,6 +418,18 @@ public struct WebSeatResolvedSite: Equatable, Sendable {
         self.isCustom = false
     }
 
+    public init(driverId: String, displayName: String, homeURL: URL,
+                loginURL: URL, mentionHandles: [String],
+                platformAgentId: String, isCustom: Bool) {
+        self.driverId = driverId
+        self.displayName = displayName
+        self.homeURL = homeURL
+        self.loginURL = loginURL
+        self.mentionHandles = mentionHandles
+        self.platformAgentId = platformAgentId
+        self.isCustom = isCustom
+    }
+
     public init(custom site: WebSeatCustomSite, platformAgentId: String) {
         // GPT/Gemini/Claude run provider-specific drivers selected
         // by providerId; unknown sites use generic. GPT/Gemini still
@@ -667,13 +679,37 @@ public final class WebSeatStore {
         try kv.setJSON(customSitesKey, sites)
     }
 
-    /// Resolve a seat record to the site it points at: built-in
-    /// by driver id, custom by its entry id. Nil when the target
-    /// is gone (e.g. the custom entry was deleted).
+    /// Resolve a seat record to the final session site. Priority:
+    /// an inferred dedicated provider (GPT/Gemini/Claude) wins
+    /// over a legacy custom entry — driver, script set (keyed by
+    /// driverId), home/login URL and platform identity all come
+    /// from the preset, even when customSiteId still points at a
+    /// live old entry. A custom entry that already points at that
+    /// same provider keeps its own URLs. Truly custom sites keep
+    /// the old behaviour; nil only when a truly custom target is
+    /// gone. Mirrors Android ResolvedWebSeatSite.forRecord.
     public func resolvedSite(for record: WebSeatRecord) -> WebSeatResolvedSite? {
-        if let customId = record.customSiteId {
-            guard let custom = (try? listCustomSites())?.first(where: { $0.id == customId })
-            else { return nil }
+        let custom = record.customSiteId.flatMap { customId in
+            (try? listCustomSites())?.first(where: { $0.id == customId })
+        }
+        let provider = record.effectiveProviderId.lowercased()
+        if ["gpt", "gemini", "claude"].contains(provider),
+           let preset = WebSeatPresets.all.first(where: { $0.providerId == provider }) {
+            let matching = custom?.preset?.providerId == provider ? custom : nil
+            let home = matching?.homeURL ?? preset.entryURL
+            return WebSeatResolvedSite(
+                driverId: record.effectiveDriverId,
+                displayName: record.displayName,
+                homeURL: home,
+                loginURL: matching?.loginURL ?? home,
+                mentionHandles: ["@\(record.displayName)",
+                                 "@\(record.effectivePlatformAgentId)", "@所有人"]
+                    + preset.mentionHandles,
+                platformAgentId: record.effectivePlatformAgentId,
+                isCustom: record.customSiteId != nil)
+        }
+        if record.customSiteId != nil {
+            guard let custom else { return nil }
             return WebSeatResolvedSite(custom: custom, platformAgentId: record.effectivePlatformAgentId)
         }
         guard let site = WebSeatSite.site(driverId: record.driverId) else { return nil }
@@ -1819,7 +1855,8 @@ public final class WebSeatSession {
     public init(seat: WebSeatRecord, resolved: WebSeatResolvedSite? = nil, scripts: WebSeatScriptSet? = nil) {
         self.seat = seat
         self.resolved = resolved
-            ?? seat.site.map { WebSeatResolvedSite(builtin: $0) }
+            ?? (["gpt", "gemini", "claude"].contains(seat.effectiveProviderId.lowercased())
+                ? nil : seat.site.map { WebSeatResolvedSite(builtin: $0) })
             ?? WebSeatResolvedSite(
                 custom: WebSeatCustomSite(
                     id: seat.customSiteId ?? "unresolved",

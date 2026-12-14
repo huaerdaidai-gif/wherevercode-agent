@@ -598,6 +598,71 @@ final class WebSeatTests: XCTestCase {
         XCTAssertNil(custom.effectiveHomeURL)
     }
 
+    func testLegacyCustomSiteIdResolvesToDedicatedPreset() throws {
+        // 真实遗留形态：customSiteId 指向仍然存在的旧条目（网址
+        // 不是预设站），最终 session 仍须用专用驱动/脚本/预设 URL。
+        let data = try LocalData.inMemory()
+        let store = WebSeatStore(kv: data.kv)
+        try store.saveCustomSite(WebSeatCustomSite(
+            id: "legacy-gpt", name: "GPT Chat",
+            homeURL: URL(string: "https://example.com/old-gpt")!,
+            loginURL: URL(string: "https://example.com/old-gpt/login")!))
+        try store.saveCustomSite(WebSeatCustomSite(
+            id: "legacy-gemini", name: "Gemini",
+            homeURL: URL(string: "https://example.com/old-gemini")!,
+            loginURL: URL(string: "https://example.com/old-gemini/login")!))
+        try store.saveCustomSite(WebSeatCustomSite(
+            id: "custom-1", name: "测试站",
+            homeURL: URL(string: "https://example.com/chat")!,
+            loginURL: URL(string: "https://example.com/login")!))
+
+        var gpt = WebSeatRecord(
+            seatId: "web-custom-9aa0bf40",
+            site: .claude, dataStoreId: UUID().uuidString)
+        gpt.driverId = "generic-web"
+        gpt.displayName = "GPT Chat（网页版）"
+        gpt.platformAgentId = "web-custom-9AA0BF40"
+        gpt.providerId = "custom"
+        gpt.customSiteId = "legacy-gpt"
+        let gptResolved = store.resolvedSite(for: gpt)
+        XCTAssertEqual(gptResolved?.driverId, "gpt-web")
+        XCTAssertEqual(gptResolved?.homeURL.absoluteString, "https://chatgpt.com/")
+        XCTAssertEqual(gptResolved?.loginURL.absoluteString, "https://chatgpt.com/")
+        XCTAssertEqual(gptResolved?.platformAgentId, "gpt-web")
+        let gptScripts = store.scriptSet(driverId: gptResolved!.driverId)
+        XCTAssertTrue(gptScripts.probe.contains("#prompt-textarea"))
+        XCTAssertFalse(gptScripts.probe.contains("ql-editor"))
+
+        var gemini = gpt
+        gemini.displayName = "Gemini（网页版）"
+        gemini.platformAgentId = "web-custom-0BB600DA"
+        gemini.customSiteId = "legacy-gemini"
+        let geminiResolved = store.resolvedSite(for: gemini)
+        XCTAssertEqual(geminiResolved?.driverId, "gemini-web")
+        XCTAssertEqual(
+            geminiResolved?.homeURL.absoluteString,
+            "https://gemini.google.com/app")
+        XCTAssertEqual(
+            geminiResolved?.loginURL.absoluteString,
+            "https://gemini.google.com/app")
+        XCTAssertEqual(geminiResolved?.platformAgentId, "gemini-web")
+        let geminiScripts = store.scriptSet(driverId: geminiResolved!.driverId)
+        XCTAssertTrue(geminiScripts.probe.contains("ql-editor"))
+        XCTAssertFalse(geminiScripts.probe.contains("#prompt-textarea"))
+
+        // 真自定义站不被抢占：通用驱动、原网址、原身份。
+        var custom = gpt
+        custom.displayName = "测试站（网页版）"
+        custom.platformAgentId = "web-custom-1"
+        custom.customSiteId = "custom-1"
+        let customResolved = store.resolvedSite(for: custom)
+        XCTAssertEqual(customResolved?.driverId, WebSeatDriverKind.generic)
+        XCTAssertEqual(customResolved?.homeURL.absoluteString, "https://example.com/chat")
+        XCTAssertEqual(customResolved?.loginURL.absoluteString, "https://example.com/login")
+        XCTAssertEqual(customResolved?.platformAgentId, "web-custom-1")
+        XCTAssertTrue(customResolved?.isCustom ?? false)
+    }
+
     /// Real DOM execution in WKWebView (not string assertions):
     /// GPT-shaped page, long question, editor enables send on input.
     @MainActor
