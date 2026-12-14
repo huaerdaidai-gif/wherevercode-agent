@@ -953,7 +953,7 @@ public final class WebSeatEngine: ObservableObject {
             let result = try? await withDirectDmTimeout(
                 ms: DirectDmPolicy.healthBudgetMs
             ) { await seatSession.healthGate() }
-            if let result, let health = result { return health }
+            if let result { return result }
             return .soft
         }
         var health = await healthWithinBudget()
