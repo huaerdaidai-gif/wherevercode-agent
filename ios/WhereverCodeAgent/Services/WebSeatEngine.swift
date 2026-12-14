@@ -926,178 +926,147 @@ public final class WebSeatEngine: ObservableObject {
         // (Channel @ stays observe-only until verified.)
         let seatSession = session(for: seat)
         let started = Date()
-        // Pending failure notice first: a previous round already
-        // asked (maybe submitted) or decided the notice; posting
-        // may have failed midway. Re-post stored chunks
-        // (effectKey dedupe) and never re-ask the page.
-        if let notice = runtime.pendingDirect.failure(message.id) {
-            return await postDirectDmFailureNotice(
-                pending: runtime.pendingDirect, messageId: message.id,
-                chunks: Self.chunkText(notice)
-            ) { index, chunk in
+        // Pending-first ordering, notice/reply storage and the
+        // post hard budget live in runDirectDmRound so tests can
+        // drive the same coordinator with ask/health spies and
+        // prove re-entry never re-asks. Here we only inject the
+        // real health gate, ask loop and transport posts.
+        let outcome = await runDirectDmRound(
+            pending: runtime.pendingDirect,
+            messageId: message.id,
+            chunk: { Self.chunkText($0) },
+            healthNotice: {
+                // Whole-round deadline: health+ask+post+margin = 165 s
+                // inside the bridge's 180 s window (DirectDmPolicy).
+                // Cumulative health deadline: first probe + soft-recheck
+                // delays/probes share healthBudgetMs in total, so the
+                // budget table's health <= 10 s holds in the worst case.
+                func healthWithinBudget() async -> WebSeatSession.Health {
+                    let remaining = DirectDmPolicy.remainingMs(
+                        started: started, offsetMs: DirectDmPolicy.healthBudgetMs)
+                    if remaining == 0 { return .soft }
+                    let result = try? await withDirectDmTimeout(
+                        ms: remaining
+                    ) { await seatSession.healthGate() }
+                    if let result { return result }
+                    return .soft
+                }
+                var health = await healthWithinBudget()
+                // Inline short rechecks only: returning false here used to
+                // wait whole 15 s poll cycles (x4), blowing the window.
+                for _ in 0..<DirectDmPolicy.softRechecks where health == .soft {
+                    let remaining = DirectDmPolicy.remainingMs(
+                        started: started, offsetMs: DirectDmPolicy.healthBudgetMs)
+                    if remaining == 0 { break }
+                    try? await Task.sleep(
+                        nanoseconds: min(DirectDmPolicy.softRecheckMs, remaining)
+                            * 1_000_000)
+                    health = await healthWithinBudget()
+                }
+                if health == .ok { loggedInSeats.insert(seat.seatId) }
+                if health == .hardLogin { loggedInSeats.remove(seat.seatId) }
+                if health != .ok {
+                    statuses[seat.seatId] = health == .hardLogin
+                        ? .needsLogin : .resting
+                    return health == .hardLogin
+                        ? "发送失败：网页席位未登录，请在席位页登录后重试。"
+                        : "发送失败：网页席位暂时不可用，请稍后重试。"
+                }
+                return nil
+            },
+            ask: {
+                let root = message.threadKey ?? "dm:\(channelId)"
+                let marks = seat.isGenericDriver ? GenericAskMarks() : nil
+                var answer: String? = nil
+                var lastError: Error? = nil
+                for attempt in 0..<DirectDmPolicy.maxAskAttempts {
+                    do {
+                        // Whole-ask hard deadline: NAV..EXTRACT loops
+                        // and eval waits are cancelled at the budget
+                        // instead of overrunning the 180 s window; a
+                        // submitted request is never re-sent (retry
+                        // gate below keys on submitted phase).
+                        let askRemaining = DirectDmPolicy.remainingMs(
+                            started: started,
+                            offsetMs: DirectDmPolicy.healthBudgetMs
+                                + DirectDmPolicy.askBudgetMs)
+                        let target = runtime.threads[root]
+                            ?? freshSeat(seat).providerThreads[root] ?? "new"
+                        let outcome = try await withDirectDmTimeout(
+                            ms: askRemaining
+                        ) { () async throws -> [String] in
+                            let (text, href) = try await seatSession.ask(
+                                question: message.text, target: target,
+                                onSubmitted: {}, marks: marks)
+                            return [text, href]
+                        }
+                        guard let outcome, outcome.count == 2 else {
+                            throw WebSeatError.phaseFailed(
+                                phase: "EXTRACT",
+                                reason: "直连整轮超时（预算内未收尾）。",
+                                health: "deadline")
+                        }
+                        answer = outcome[0]
+                        rememberThread(
+                            seat, runtime: runtime, root: root, href: outcome[1])
+                        break
+                    } catch is CancellationError {
+                        return .cancelled
+                    } catch {
+                        lastError = error
+                        var submitted = marks?.sendConfirmed ?? false
+                        if case .phaseFailed(let phase, _, _) = error as? WebSeatError {
+                            submitted = submitted || DirectDmPolicy.isSubmittedPhase(phase)
+                        }
+                        let elapsed = Date().timeIntervalSince(started)
+                        if attempt + 1 < DirectDmPolicy.maxAskAttempts
+                            && DirectDmPolicy.shouldRetryAsk(
+                                elapsedSeconds: elapsed, submitted: submitted) {
+                            continue
+                        }
+                        break
+                    }
+                }
+                await recordVerificationGates(seat, marks: marks, session: seatSession)
+                guard let answer else {
+                    // Explicit failure, chunked so it is never
+                    // truncated by the 4000-char post limit, and
+                    // with the phase/health message
+                    // (localizedDescription dropped both).
+                    let detail = (lastError as? WebSeatError)?.message
+                        ?? lastError?.localizedDescription
+                        ?? "网页席位无回复"
+                    return .failure(detail)
+                }
+                return .answer(answer)
+            },
+            postFailure: { index, chunk in
                 _ = try await transport.postMessageEx(
                     channelID: channelId, text: chunk,
                     replyTo: message.id,
                     effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-fail-\(index)",
                     threadKey: message.threadKey)
-            }
-        }
-        // Whole-round deadline: health+ask+post+margin = 165 s
-        // inside the bridge's 180 s window (DirectDmPolicy).
-        // Cumulative health deadline: first probe + soft-recheck
-        // delays/probes share healthBudgetMs in total, so the
-        // budget table's health <= 10 s holds in the worst case.
-        func healthWithinBudget() async -> WebSeatSession.Health {
-            let remaining = DirectDmPolicy.remainingMs(
-                started: started, offsetMs: DirectDmPolicy.healthBudgetMs)
-            if remaining == 0 { return .soft }
-            let result = try? await withDirectDmTimeout(
-                ms: remaining
-            ) { await seatSession.healthGate() }
-            if let result { return result }
-            return .soft
-        }
-        var health = await healthWithinBudget()
-        // Inline short rechecks only: returning false here used to
-        // wait whole 15 s poll cycles (x4), blowing the window.
-        for _ in 0..<DirectDmPolicy.softRechecks where health == .soft {
-            let remaining = DirectDmPolicy.remainingMs(
-                started: started, offsetMs: DirectDmPolicy.healthBudgetMs)
-            if remaining == 0 { break }
-            try? await Task.sleep(
-                nanoseconds: min(DirectDmPolicy.softRecheckMs, remaining)
-                    * 1_000_000)
-            health = await healthWithinBudget()
-        }
-        if health == .ok { loggedInSeats.insert(seat.seatId) }
-        if health == .hardLogin { loggedInSeats.remove(seat.seatId) }
-        if health != .ok {
-            statuses[seat.seatId] = health == .hardLogin ? .needsLogin : .resting
-            let notice = health == .hardLogin
-                ? "发送失败：网页席位未登录，请在席位页登录后重试。"
-                : "发送失败：网页席位暂时不可用，请稍后重试。"
-            // Store before posting: partial failure retries the
-            // notice only, never the ask.
-            runtime.pendingDirect.putFailure(message.id, notice)
-            // First notice inside the same post hard budget as
-            // the pending retry: timeout/exception retains the
-            // pending notice, next cycle re-posts only.
-            return await postDirectDmFailureNotice(
-                pending: runtime.pendingDirect, messageId: message.id,
-                chunks: [notice]
-            ) { index, chunk in
+            },
+            postReply: { index, chunk in
                 _ = try await transport.postMessageEx(
                     channelID: channelId, text: chunk,
                     replyTo: message.id,
-                    effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-fail-\(index)",
-                    threadKey: message.threadKey)
-            }
-        }
-        // Each App conversation carries its own thread_key, so it
-        // maps to its own provider thread; legacy DM messages
-        // without one share the DM root as before.
-        let root = message.threadKey ?? "dm:\(channelId)"
-        let marks = seat.isGenericDriver ? GenericAskMarks() : nil
-        let reply: String
-        if let pending = runtime.pendingDirect.reply(message.id) {
-            reply = pending
-        } else {
-            var answer: String? = nil
-            var lastError: Error? = nil
-            for attempt in 0..<DirectDmPolicy.maxAskAttempts {
-                do {
-                    // Whole-ask hard deadline: NAV..EXTRACT loops
-                    // and eval waits are cancelled at the budget
-                    // instead of overrunning the 180 s window; a
-                    // submitted request is never re-sent (retry
-                    // gate below keys on submitted phase).
-                    let askRemaining = DirectDmPolicy.remainingMs(
-                        started: started,
-                        offsetMs: DirectDmPolicy.healthBudgetMs
-                            + DirectDmPolicy.askBudgetMs)
-                    let target = runtime.threads[root]
-                        ?? freshSeat(seat).providerThreads[root] ?? "new"
-                    let outcome = try await withDirectDmTimeout(
-                        ms: askRemaining
-                    ) { () async throws -> [String] in
-                        let (text, href) = try await seatSession.ask(
-                            question: message.text, target: target,
-                            onSubmitted: {}, marks: marks)
-                        return [text, href]
-                    }
-                    guard let outcome, outcome.count == 2 else {
-                        throw WebSeatError.phaseFailed(
-                            phase: "EXTRACT",
-                            reason: "直连整轮超时（预算内未收尾）。",
-                            health: "deadline")
-                    }
-                    answer = outcome[0]
-                    rememberThread(
-                        seat, runtime: runtime, root: root, href: outcome[1])
-                    break
-                } catch is CancellationError {
-                    return false
-                } catch {
-                    lastError = error
-                    var submitted = marks?.sendConfirmed ?? false
-                    if case .phaseFailed(let phase, _, _) = error as? WebSeatError {
-                        submitted = submitted || DirectDmPolicy.isSubmittedPhase(phase)
-                    }
-                    let elapsed = Date().timeIntervalSince(started)
-                    if attempt + 1 < DirectDmPolicy.maxAskAttempts
-                        && DirectDmPolicy.shouldRetryAsk(
-                            elapsedSeconds: elapsed, submitted: submitted) {
-                        continue
-                    }
-                    break
-                }
-            }
-            await recordVerificationGates(seat, marks: marks, session: seatSession)
-            guard let answer else {
-                // Explicit failure, chunked so it is never
-                // truncated by the 4000-char post limit, and with
-                // the phase/health message (localizedDescription
-                // dropped both). Posted now, inside the window.
-                let detail = (lastError as? WebSeatError)?.message
-                    ?? lastError?.localizedDescription ?? "网页席位无回复"
-                runtime.pendingDirect.putFailure(
-                    message.id, "发送失败：\(detail)")
-                // First notice inside the post hard budget;
-                // timeout/exception retains pending, retry
-                // re-posts chunks only, never re-asks.
-                return await postDirectDmFailureNotice(
-                    pending: runtime.pendingDirect, messageId: message.id,
-                    chunks: Self.chunkText("发送失败：\(detail)")
-                ) { index, chunk in
-                    _ = try await transport.postMessageEx(
-                        channelID: channelId, text: chunk,
-                        replyTo: message.id,
-                        effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-fail-\(index)",
-                        threadKey: message.threadKey)
-                }
-            }
-            reply = answer
-            runtime.pendingDirect.putReply(message.id, answer)
-        }
-        // Reply post inside its budget; timeout/failure keeps
-        // the pending reply for a post-only retry.
-        let posted = try? await withDirectDmTimeout(
-            ms: DirectDmPolicy.postBudgetMs
-        ) { () async throws -> Bool in
-            for (index, chunk) in Self.chunkText(reply).enumerated() {
-                _ = try await transport.postMessageEx(
-                    channelID: channelId, text: chunk, replyTo: message.id,
                     effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-\(index)",
                     threadKey: message.threadKey)
-            }
+            })
+        switch outcome {
+        case .replyPosted:
+            let fresh = freshSeat(seat)
+            statuses[seat.seatId] = fresh.isGenericDriver
+                && !fresh.verificationReady
+                ? .needsVerify : .online
             return true
+        case .failureNoticePosted:
+            return true
+        case .retryLater:
+            // Pending outcome retained; cursor must not advance.
+            return false
         }
-        guard let posted, posted == true else { return false }
-        runtime.pendingDirect.clear(message.id)
-        let fresh = freshSeat(seat)
-        statuses[seat.seatId] = fresh.isGenericDriver && !fresh.verificationReady
-            ? .needsVerify : .online
-        return true
     }
 
     /// Split an over-long reply into channel-sized chunks
