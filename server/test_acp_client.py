@@ -61,8 +61,6 @@ class AcpClientTest(unittest.TestCase):
         self.assertTrue(entries)
         self.assertTrue(any(resolve_acp_launch_spec(e) for e in entries))
 
-if __name__ == "__main__":
-    unittest.main()
 
 class FsBoundaryExtraTests(unittest.TestCase):
     def test_middle_symlink_and_fd_release(self):
@@ -71,10 +69,13 @@ class FsBoundaryExtraTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             os.mkdir(os.path.join(d,"sub"))
             os.symlink("/etc", os.path.join(d,"sub","link"))
-            with self.assertRaises(Exception):
+            with self.assertRaises(AcpError):
                 _open_workspace_file(d, os.path.join(d,"sub","link","passwd"), False)
-            before=len(os.listdir("/proc/self/fd"))
+            before=len(os.listdir("/proc/self/fd")) if os.path.isdir("/proc/self/fd") else None
             for _ in range(5):
-                try: _open_workspace_file(d, os.path.join(d,"sub","link","passwd"), False)
-                except Exception: pass
-            self.assertEqual(before, len(os.listdir("/proc/self/fd")))
+                with self.assertRaises(AcpError):
+                    _open_workspace_file(d, os.path.join(d,"sub","link","passwd"), False)
+            self.assertEqual(before, len(os.listdir("/proc/self/fd"))) if before is not None else None
+
+if __name__ == "__main__":
+    unittest.main()
