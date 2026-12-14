@@ -22,7 +22,7 @@ jobs:
     outputs:
       server: ${{ steps.filter.outputs.server }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
       - name: Check changed paths
@@ -51,15 +51,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
       - name: Run Hand server tests with coverage gate
         run: |
           set -euo pipefail
           python -m pip install --only-binary=:all: 'cryptography>=41,<47' 'coverage>=7,<8'
-          python -m coverage run --include='server/hand_server.py,scripts/check_coverage.py' -m unittest server.test_hand_server server.test_coverage_gate -v
+          python -m coverage run --include='server/hand_server.py,scripts/check_coverage.py' -m unittest server.test_hand_server server.test_hand_server_copies server.test_coverage_gate -v
           python -m coverage report -m --include='server/hand_server.py,scripts/check_coverage.py'
           python -m coverage json --include='server/hand_server.py,scripts/check_coverage.py' -o server-coverage.json
           python -m coverage xml --include='server/hand_server.py,scripts/check_coverage.py' -o server-coverage.xml
@@ -71,7 +71,7 @@ jobs:
             --json-out server-coverage-summary.json
       - name: Upload server coverage report
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: server-coverage-report-${{ github.sha }}
           path: |

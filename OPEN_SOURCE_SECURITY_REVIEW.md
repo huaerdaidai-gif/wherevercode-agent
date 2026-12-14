@@ -84,3 +84,36 @@ review passed for this source snapshot. Before publication, export the reviewed
 tree without `.git`, make a parentless initial commit, and rerun the sensitive
 scan on that exact export. The original private repository and its history must
 remain private; do not push its historical refs to the public snapshot.
+
+## Correction and current status (2026-12-14)
+
+The review above describes the 2026-11-12 baseline
+(`cdd0c1c9e5d2228ca022f61174eb11c61512ea78`) and the release gate as planned
+at that time. The actual publication path differed, and this section records
+the current facts so the document no longer claims a gate that was not used:
+
+- This repository is public and carries its full development history; it was
+  not published as a parentless clean snapshot, and the original repository
+  did not remain private. The "zero workflow files" statement above applied
+  only to the reviewed 2026-11-12 tree; the current tree contains seven
+  workflow files under `.github/workflows/`, including the manually
+  dispatched signed Android build.
+- The removed signing key mentioned above was investigated on 2026-11-20:
+  the historical `android/debug.keystore` certificate fingerprint matches the
+  maintainer signing certificate, but that keystore is not present in this
+  repository's public history (path history for `android/debug.keystore` is
+  empty; it exists only in a maintainer-local clone). No public disclosure of
+  the signing key was found, and the maintainer decided not to rotate it.
+  The keystore itself must still never be committed.
+- Rescan of the current tree (main `cb5afe7dbb992d0abcd9497ab8ae1ffcb5fc5576`,
+  1583 files, 2026-12-14): GitHub code search found no private-key markers
+  (RSA/EC/OpenSSH), no GitHub/AWS/Slack/Google API token patterns; a filename
+  sweep found no keystore/JKS/P12 or `.env` files. The only key material in
+  the tree is TLS test fixtures under
+  `android/app/src/test/resources/wherevercode/agent/core/agent/`
+  (localhost/self-signed/expired test certificates and keys). This rescan is
+  pattern-based and is not a substitute for a full gitleaks run on the exact
+  export tree before any future re-publication.
+- Gradle note: the dependency resolution above used Gradle 8.2; CI currently
+  builds with Gradle 8.0. Aligning the two is tracked as repository hygiene
+  work, not a finding against the 2026-11-12 review.

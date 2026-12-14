@@ -1,9 +1,0 @@
-data/
-certs/
-__pycache__/
-*.bak-*
-backups/
-.deploy-*/
-*.db
-*.db-shm
-*.db-wal
