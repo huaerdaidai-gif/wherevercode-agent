@@ -232,7 +232,7 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(chunks[0].count, 3890)
     }
 
-    // MARK: Direct-DM budget / host / healthy (285 GPT)
+    // MARK: Direct-DM budget / host / healthy (285 GPT regression)
 
     func testDirectDmPolicyBoundsRetriesInsideWindow() {
         XCTAssertTrue(DirectDmPolicy.shouldRetryAsk(elapsedSeconds: 5, submitted: false))
