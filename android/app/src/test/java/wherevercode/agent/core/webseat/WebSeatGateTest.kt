@@ -283,6 +283,7 @@ class WebSeatGateTest {
         kotlinx.coroutines.runBlocking {
             // R2 rework round 3: drive the SAME coordinator
             // handleDirectDM injects into, with observable
+            // spies (Android compile/unit/lint run this test),
             // health/ask spies. For health failure and ask
             // failure, and for a first notice post that hangs
             // (cut at budget) or throws mid-chunks, re-entering
