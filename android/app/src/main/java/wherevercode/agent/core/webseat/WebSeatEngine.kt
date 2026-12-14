@@ -1,7 +1,7 @@
 // WhereverCode Agent — Android
 //
 // 网页席位引擎（与 iOS WebSeatEngine 同构）：App 在前台时按席位
-// 轮询它所在的频道（15 秒兜底节奏），命中触发闸的消息交给席位
+// 轮询它所在的频道（2 秒一轮拾取），命中触发闸的消息交给席位
 // 的 WebView 会话提问，回复贴回原话题。App 退到后台引擎停转，
 // 席位状态如实变「休息中」——不冒充常驻（方案便签 №21 定版）。
 //
@@ -186,6 +186,9 @@ class WebSeatSession(
         val path: String = "",
         val navTok: String = "",
         val visibleComposer: Boolean = false,
+        // Send control present (any state); null = probe does
+        // not report it (generic driver), never judged missing.
+        val sendPresent: Boolean? = null,
         val innerWidth: Int = 0,
         val innerHeight: Int = 0,
     )
@@ -204,6 +207,11 @@ class WebSeatSession(
             path = obj.optString("path", ""),
             navTok = obj.optString("tok", ""),
             visibleComposer = obj.optBoolean("visComposer", false),
+            sendPresent = if (obj.has("sendPresent")) {
+                obj.optBoolean("sendPresent", false)
+            } else {
+                null
+            },
             innerWidth = obj.optInt("iw", 0),
             innerHeight = obj.optInt("ih", 0),
         )
@@ -290,7 +298,7 @@ class WebSeatSession(
             sameSite = WebSeatHostPolicy.isSameSite(resolved.homeUrl, st.href),
             composer = st.composer,
             visibleComposer = st.visibleComposer,
-            sendPresent = null,
+            sendPresent = st.sendPresent,
             innerWidth = st.innerWidth,
             innerHeight = st.innerHeight,
         )) {
@@ -400,7 +408,7 @@ class WebSeatSession(
         marks: GenericAskMarks? = null,
     ): Pair<String, String> = askMutex.withLock {
         if (resolved.usesGenericDriver) {
-            val outcome = askGeneric(question, target, onSubmitted, marks)
+            val outcome = askGenericLocked(question, target, onSubmitted, marks)
             return Pair(outcome.text, outcome.href)
         }
         val want = if (target == "new") resolved.homeUrl else target
@@ -600,6 +608,15 @@ class WebSeatSession(
      * 正文连稳两次」。阶段标记经 [marks] 读回给实测门。
      */
     suspend fun askGeneric(
+        question: String,
+        target: String,
+        onSubmitted: (suspend () -> Unit)? = null,
+        marks: GenericAskMarks? = null,
+    ): GenericAskOutcome = askMutex.withLock {
+        askGenericLocked(question, target, onSubmitted, marks)
+    }
+
+    private suspend fun askGenericLocked(
         question: String,
         target: String,
         onSubmitted: (suspend () -> Unit)? = null,
@@ -1590,6 +1607,7 @@ class WebSeatEngine(
                     effectKey = "webseat-direct-${seat.seatId}-${message.id}-fail-0",
                     threadKey = message.threadKey,
                 )
+                runtime.pendingDirect.clear(message.id)
                 true
             } catch (e: CancellationException) {
                 throw e
@@ -1660,6 +1678,7 @@ class WebSeatEngine(
                             threadKey = message.threadKey,
                         )
                     }
+                    runtime.pendingDirect.clear(message.id)
                     true
                 } catch (ce: CancellationException) {
                     throw ce
