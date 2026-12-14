@@ -304,14 +304,14 @@ class WebSeatManager(
         }
         toggleRow.addView(toggle)
         card.addView(toggleRow)
-        if (seat.isGenericDriver) {
+        if (seat.requiresLiveVerification) {
             val gates = "登录 ${if (seat.verifiedLogin) "✓" else "…"} · " +
                 "发送 ${if (seat.verifiedSend) "✓" else "…"} · " +
                 "抽取 ${if (seat.verifiedExtract) "✓" else "…"} · " +
                 "完成 ${if (seat.verifiedCompletion) "✓" else "…"}"
             card.addView(
                 UiKit.text(
-                    activity, "自定义站点 · 通用驱动 · 实测门：$gates",
+                    activity, "${if (seat.isGenericDriver) "自定义站点 · 通用驱动" else "专用驱动 · 待实测"} · 实测门：$gates",
                     12f, R.color.text_secondary,
                 ).apply { setPadding(0, dp(8), 0, 0) },
             )

@@ -992,7 +992,7 @@ class WebSeatEngine(
         statuses[seat.seatId] = when {
             !seat.enabled -> WebSeatStatus.OFF
             !store.hasToken(seat.seatId) -> WebSeatStatus.NEEDS_TOKEN
-            seat.isGenericDriver && !seat.verificationReady -> WebSeatStatus.NEEDS_VERIFY
+            !seat.verificationReady -> WebSeatStatus.NEEDS_VERIFY
             !running -> WebSeatStatus.RESTING
             else -> statuses[seat.seatId] ?: WebSeatStatus.RESTING
         }
@@ -1018,7 +1018,7 @@ class WebSeatEngine(
             }
             statuses[seat.seatId] = when {
                 !ok -> WebSeatStatus.NEEDS_LOGIN
-                seat.isGenericDriver && !seat.verificationReady -> WebSeatStatus.NEEDS_VERIFY
+                !seat.verificationReady -> WebSeatStatus.NEEDS_VERIFY
                 else -> WebSeatStatus.ONLINE
             }
             notifyChanged()
@@ -1137,8 +1137,8 @@ class WebSeatEngine(
      */
     fun verifyGenericSeat(seat: WebSeatRecord, onDone: (String?) -> Unit) {
         scope.launch {
-            if (!seat.isGenericDriver) {
-                onDone("只有自定义站点需要实测验证。")
+            if (!seat.requiresLiveVerification) {
+                onDone("该席位已验证，无需实测验证。")
                 return@launch
             }
             val marks = GenericAskMarks()
@@ -1337,7 +1337,7 @@ class WebSeatEngine(
         marks: GenericAskMarks?,
         session: WebSeatSession,
     ) {
-        if (!seat.isGenericDriver || marks == null) return
+        if (!seat.requiresLiveVerification || marks == null) return
         val fresh = freshSeat(seat)
         // No probeLogin navigation here: it delayed the failure
         // notice past the single-chat window (mirror of iOS).
@@ -1452,8 +1452,8 @@ class WebSeatEngine(
         discoverChannels(seat, runtime, transport, watched)
         val loggedIn = sessionFor(seat).probeLogin()
         if (loggedIn) loggedInSeats.add(seat.seatId) else loggedInSeats.remove(seat.seatId)
-        // 未过实测的通用驱动席位登记为不接单：只观察，不自动应答。
-        val accepting = !(seat.isGenericDriver && !seat.verificationReady)
+        // 未过实测的席位（通用或未验证专用）登记为不接单：只观察。
+        val accepting = seat.verificationReady
         statuses[seat.seatId] = when {
             !loggedIn -> WebSeatStatus.NEEDS_LOGIN
             !accepting -> WebSeatStatus.NEEDS_VERIFY
@@ -1525,7 +1525,7 @@ class WebSeatEngine(
             }
             if (cycle % 8 == 0) {
                 val fresh = freshSeat(seat)
-                val acceptingNow = !(fresh.isGenericDriver && !fresh.verificationReady)
+                val acceptingNow = fresh.verificationReady
                 val healthy = DirectDmPolicy.heartbeatHealthy(
                     loggedInSeats.contains(seat.seatId))
                 runCatching {
@@ -1617,7 +1617,7 @@ class WebSeatEngine(
             },
             ask = {
                 val root = message.threadKey ?: "dm:$channelId"
-                val marks = if (seat.isGenericDriver) GenericAskMarks() else null
+                val marks = if (!seat.verificationReady) GenericAskMarks() else null
                 var answer: String? = null
                 var lastError: Exception? = null
                 var attempt = 0
@@ -1692,8 +1692,7 @@ class WebSeatEngine(
             DirectDmRoundOutcome.REPLY_POSTED -> {
                 val fresh = freshSeat(seat)
                 statuses[seat.seatId] =
-                    if (fresh.isGenericDriver &&
-                        !fresh.verificationReady) {
+                    if (!fresh.verificationReady) {
                         WebSeatStatus.NEEDS_VERIFY
                     } else {
                         WebSeatStatus.ONLINE
@@ -1762,11 +1761,11 @@ class WebSeatEngine(
         val session = sessionFor(seat)
         val instance = seat.seatId
 
-        // 实测门：通用驱动席位未过三项实测前只观察、不自动应答。
+        // 实测门：未验证席位四门全过前只观察、不自动应答。
         // 与健康门同纪律——只登记跳过、把消息留给其他席位，
         // 状态如实标「待实测」，绝不抢答。
         val fresh = freshSeat(seat)
-        if (fresh.isGenericDriver && !fresh.verificationReady) {
+        if (!fresh.verificationReady) {
             try {
                 transport.claimMessage(channelId, message.id, instance, probeOnly = true)
             } catch (ignored: Exception) {

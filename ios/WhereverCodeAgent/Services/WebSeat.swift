@@ -58,7 +58,7 @@ public struct WebSeatSite: Equatable, Sendable {
         "@Gemini Chat", "@gemini-chat", "@Gemini",
         "@Grok Chat", "@grok-chat", "@Grok",
         "@Claude Chat", "@claude-chat", "@Claude",
-        "@Codex", "@Muse", "@Kimi", "@AGY", "@Manus", "@LeChat",
+        "@Codex", "@Muse（网页版）", "@muse-web", "@Muse", "@Kimi", "@AGY", "@Manus", "@LeChat",
         "@千问", "@Qwen", "@豆包", "@Kiro", "@Cursor",
     ]
 
@@ -77,6 +77,8 @@ public enum WebSeatDriverKind {
     public static let gpt = "gpt-web"
     public static let gemini = "gemini-web"
     public static let claude = "claude-web"
+    public static let grok = "grok-web"
+    public static let muse = "muse-web"
 
     public static func forProvider(
         _ providerId: String, fallbackDriverId: String = generic
@@ -85,7 +87,11 @@ public enum WebSeatDriverKind {
         case "gpt": return gpt
         case "gemini": return gemini
         case "claude": return claude
-        default: return fallbackDriverId == claude ? claude : generic
+        case "grok": return grok
+        case "muse": return muse
+        default:
+            return [claude, gpt, gemini, grok, muse].contains(fallbackDriverId)
+                ? fallbackDriverId : generic
         }
     }
 }
@@ -233,6 +239,12 @@ public enum WebSeatPresets {
               entryURL: URL(string: "https://grok.com/")!,
               seatId: "grok-web",
               mentionHandles: ["@Grok（网页版）", "@grok-web", "@Grok"],
+              connectorVerified: false, region: "北美"),
+        .init(providerId: "muse", name: "Muse",
+              hosts: ["muse.ai", "www.muse.ai"],
+              entryURL: URL(string: "https://muse.ai/")!,
+              seatId: "muse-web",
+              mentionHandles: ["@Muse（网页版）", "@muse-web", "@Muse"],
               connectorVerified: false, region: "北美"),
         .init(providerId: "doubao", name: "豆包",
               hosts: ["doubao.com", "www.doubao.com"],
@@ -527,12 +539,16 @@ public struct WebSeatRecord: Codable, Equatable, Identifiable, Sendable {
         case "gpt-web": return "gpt"
         case "gemini-web": return "gemini"
         case "claude-web": return "claude"
+        case "grok-web": return "grok"
+        case "muse-web": return "muse"
         default: break
         }
         let name = displayName.lowercased()
         if name.contains("gpt") || name.contains("chatgpt") { return "gpt" }
         if name.contains("gemini") { return "gemini" }
         if name.contains("claude") { return "claude" }
+        if name.contains("grok") { return "grok" }
+        if name.contains("muse") { return "muse" }
         return providerId
     }
 
@@ -551,6 +567,8 @@ public struct WebSeatRecord: Codable, Equatable, Identifiable, Sendable {
         case "gpt": return "gpt-web"
         case "gemini": return "gemini-web"
         case "claude": return "claude-web"
+        case "grok": return "grok-web"
+        case "muse": return "muse-web"
         default: return platformAgentId
         }
     }
@@ -564,12 +582,22 @@ public struct WebSeatRecord: Codable, Equatable, Identifiable, Sendable {
         }?.entryURL
     }
 
-    /// All three live-verification gates passed — only then may a
-    /// generic-driver seat answer channel messages on its own.
-    /// 内置驱动按构造已验证（恒 true）；通用驱动须三项实测全过。
+    /// Verification state is independent of driver kind: a dedicated
+    /// driver (Grok/Muse) whose preset is not yet verified must pass
+    /// the same live gates as a generic seat before it may accept.
+    /// Only presets marked verified (Claude/Gemini/GPT) are exempt.
+    /// 与 Android WebSeatRecord.requiresLiveVerification 同一口径。
+    public var requiresLiveVerification: Bool {
+        WebSeatPresets.all.first {
+            $0.providerId == effectiveProviderId.lowercased()
+        }?.verificationLevel != "verified"
+    }
+
+    /// 已验证预设免实测；其余（通用或未验证专用）须四门全过，
+    /// 全过前只观察、不自动应答。
     /// 与 Android WebSeatRecord.verificationReady 同一口径。
     public var verificationReady: Bool {
-        !isGenericDriver || (verifiedLogin && verifiedSend
+        !requiresLiveVerification || (verifiedLogin && verifiedSend
             && verifiedExtract && verifiedCompletion)
     }
 }
@@ -693,7 +721,7 @@ public final class WebSeatStore {
             (try? listCustomSites())?.first(where: { $0.id == customId })
         }
         let provider = record.effectiveProviderId.lowercased()
-        if ["gpt", "gemini", "claude"].contains(provider),
+        if ["gpt", "gemini", "claude", "grok", "muse"].contains(provider),
            let preset = WebSeatPresets.all.first(where: { $0.providerId == provider }) {
             let matching = custom?.preset?.providerId == provider ? custom : nil
             let home = matching?.homeURL ?? preset.entryURL
@@ -1508,6 +1536,22 @@ public enum SiteSeatScripts {
                 replies: "[data-message-author-role=\"assistant\"] .markdown, [data-message-author-role=\"assistant\"]",
                 gemini: false)
         }
+        if providerId == "grok" {
+            return Spec(
+                composer: [".ProseMirror[contenteditable=\"true\"]", "div.ProseMirror", "textarea[aria-label=\"Ask Grok anything\"]", "textarea[placeholder*=\"Ask\" i]"],
+                send: ["button[aria-label=\"Submit\"]", "button[aria-label*=\"Submit\" i]", "button[aria-label=\"Send\"]", "button[type=\"submit\"]"],
+                stop: ["button[aria-label*=\"Stop\" i]"],
+                replies: ".message-bubble .markdown, [class*=\"response\" i] .markdown, [data-testid*=\"message\" i] .markdown",
+                gemini: false)
+        }
+        if providerId == "muse" {
+            return Spec(
+                composer: ["textarea[aria-label*=\"message\" i]", "div[contenteditable=\"true\"][aria-label*=\"message\" i]", "form textarea", "form div[contenteditable=\"true\"]"],
+                send: ["button[aria-label*=\"Send\" i]", "button[data-testid*=\"send\" i]", "button[type=\"submit\"]"],
+                stop: ["button[aria-label*=\"Stop\" i]"],
+                replies: "[data-message-author-role=\"assistant\"] .markdown, [data-message-author-role=\"assistant\"], [class*=\"assistant\" i] .markdown, [class*=\"markdown\" i]",
+                gemini: false)
+        }
         return Spec(
             composer: ["rich-textarea .ql-editor", ".ql-editor[contenteditable=\"true\"]"],
             send: ["button[aria-label=\"Send message\"]", "button.send-button", "button[data-test-id=\"send-button\"]"],
@@ -1724,6 +1768,10 @@ public enum WebSeatScriptLibrary {
             return SiteSeatScripts.scriptSet(providerId: "gpt")
         case WebSeatDriverKind.gemini:
             return SiteSeatScripts.scriptSet(providerId: "gemini")
+        case WebSeatDriverKind.grok:
+            return SiteSeatScripts.scriptSet(providerId: "grok")
+        case WebSeatDriverKind.muse:
+            return SiteSeatScripts.scriptSet(providerId: "muse")
         case "claude-web":
             return WebSeatScriptSet(
                 probe: ClaudeSeatScripts.probe,
@@ -1855,7 +1903,7 @@ public final class WebSeatSession {
     public init(seat: WebSeatRecord, resolved: WebSeatResolvedSite? = nil, scripts: WebSeatScriptSet? = nil) {
         self.seat = seat
         self.resolved = resolved
-            ?? (["gpt", "gemini", "claude"].contains(seat.effectiveProviderId.lowercased())
+            ?? (["gpt", "gemini", "claude", "grok", "muse"].contains(seat.effectiveProviderId.lowercased())
                 ? nil : seat.site.map { WebSeatResolvedSite(builtin: $0) })
             ?? WebSeatResolvedSite(
                 custom: WebSeatCustomSite(
