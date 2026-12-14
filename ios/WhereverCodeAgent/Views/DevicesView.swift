@@ -303,7 +303,9 @@ public struct DevicesView: View {
             }
         }
 
-        self.discoveredPeers = unlinkedPeers
+        // 双卡修复：附近列表再过一遍去重（已登记按 deviceId/指纹
+        // 排除，发现内部同 id/同指纹只留一条），与 Android 同口径。
+        self.discoveredPeers = HandClient.unregisteredDiscoveredPeers(unlinkedPeers, registered: devices)
         if didUpdateRegistered {
             reload()
         }

@@ -1324,7 +1324,7 @@ public actor HandClient {
         return args?["output"] as? String ?? "执行完成"
     }
 
-    /// 判断已登记设备记录与发现的对端是否为同一物理设备（严格基于稳定 deviceId 或已验证公钥引用，严禁按设备名称、IP 或端口猜测合并）
+    /// 判断已登记设备记录与发现的对端是否为同一物理设备（严格基于稳定 deviceId、已验证公钥引用或已配对公钥指纹，严禁按设备名称、IP 或端口猜测合并）
     public static func isSameDevice(record: AgentRecord, peer: DiscoveredPeer) -> Bool {
         if let dId = record.deviceId, !dId.isEmpty, dId == peer.deviceId {
             return true
@@ -1335,7 +1335,45 @@ public actor HandClient {
         if let authRef = record.authRef, authRef == "device:\(peer.deviceId):public_key" {
             return true
         }
+        // 指纹兜底（2026-12-15 双卡修复，与 Android 同口径）：记录的
+        // deviceId 与发现 id 不一致时（手动添加/旧记录），已配对公钥
+        // 的 SHA-256 指纹与发现指纹相同仍是同一台，不得再以未配对
+        // 身份重复出现在附近列表。
+        let peerFingerprint = peer.fingerprintSha256.trimmingCharacters(in: .whitespaces).lowercased()
+        if !peerFingerprint.isEmpty {
+            for keyId in [record.deviceId, record.agentId].compactMap({ $0 }).filter({ !$0.isEmpty }) {
+                if let pub = HandIdentityManager.getPeerPublicKey(deviceId: keyId) {
+                    let stored = SHA256.hash(data: pub).map { String(format: "%02x", $0) }.joined()
+                    if stored == peerFingerprint {
+                        return true
+                    }
+                }
+            }
+        }
         return false
+    }
+
+    /// 附近发现去重：已登记设备不重复出现，发现结果内部同
+    /// deviceId/同指纹只留第一条（多地址广播同一台 Hand）。
+    public static func unregisteredDiscoveredPeers(
+        _ peers: [DiscoveredPeer],
+        registered: [AgentRecord]
+    ) -> [DiscoveredPeer] {
+        var seenIds = Set<String>()
+        var seenFingerprints = Set<String>()
+        return peers.filter { peer in
+            if registered.contains(where: { isSameDevice(record: $0, peer: peer) }) {
+                return false
+            }
+            if !seenIds.insert(peer.deviceId).inserted {
+                return false
+            }
+            let fingerprint = peer.fingerprintSha256.trimmingCharacters(in: .whitespaces).lowercased()
+            if !fingerprint.isEmpty && !seenFingerprints.insert(fingerprint).inserted {
+                return false
+            }
+            return true
+        }
     }
 
     /// 向远端 Hand 请求取消本设备的配对授权并使凭据失效

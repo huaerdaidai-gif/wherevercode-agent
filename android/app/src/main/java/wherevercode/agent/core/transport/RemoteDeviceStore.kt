@@ -345,6 +345,37 @@ fun standalonePairings(
 }
 
 /**
+ * 附近发现去重（2026-12-15 真机双卡修复）：已配对/已添加的设备
+ * 不再以“未配对”身份出现在附近列表——同一台 localhost 配对完成
+ * 后，mDNS 仍发现它，设备页便同时出“附近未配对”与“已添加已配对”
+ * 两张卡。判定只认稳定身份：deviceId 与配对/远程记录相等，或
+ * 指纹（非空、不分大小写）与配对记录相等；不按名称/IP 猜测，
+ * 同名同 IP 的另一台设备照常显示。发现结果内部同 deviceId/同
+ * 指纹也只留第一条（多地址广播同一台 Hand）。
+ */
+fun unregisteredDiscoveredPeers(
+    discovered: List<DiscoveredPeer>,
+    pairings: List<PairingRecord>,
+    devices: List<RemoteDevice>,
+): List<DiscoveredPeer> {
+    val registeredIds = pairings.map { it.deviceId }.toSet() + devices.map { it.deviceId }
+    val registeredFingerprints = pairings
+        .map { it.fingerprintSha256.trim().lowercase() }
+        .filter { it.isNotEmpty() }
+        .toSet()
+    val seenIds = mutableSetOf<String>()
+    val seenFingerprints = mutableSetOf<String>()
+    return discovered.filter { peer ->
+        val fingerprint = peer.fingerprintSha256.trim().lowercase()
+        if (peer.deviceId in registeredIds) return@filter false
+        if (fingerprint.isNotEmpty() && fingerprint in registeredFingerprints) return@filter false
+        if (!seenIds.add(peer.deviceId)) return@filter false
+        if (fingerprint.isNotEmpty() && !seenFingerprints.add(fingerprint)) return@filter false
+        true
+    }
+}
+
+/**
  * 聊天「选设备」对话框的一行（组装级纯数据，主 Activity 只负责渲染）。
  * [remoteDeviceId] 与对话框点击回调一一对应：null = 局域网/配对行，
  * [DEVICE_PICKER_ADD_ID] = 添加远程设备入口，其余 = 远程设备 id。
@@ -385,10 +416,7 @@ fun buildDevicePickerRows(
             remoteDeviceId = null,
         )
     }
-    val pairedIds = pairings.map { it.deviceId }.toSet()
-    val remoteIds = devices.map { it.deviceId }.toSet()
-    discovered
-        .filter { it.deviceId !in pairedIds && it.deviceId !in remoteIds }
+    unregisteredDiscoveredPeers(discovered, pairings, devices)
         .forEach { peer ->
             rows += DevicePickerRow(
                 label = "${peer.displayName} · 未配对（不可用）",
