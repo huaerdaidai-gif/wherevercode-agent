@@ -1665,13 +1665,13 @@ public final class WebSeatSession {
     private func genericHealthGate() async -> Health {
         guard var st = await probe() else { return .soft }
         if (st.innerWidth <= 0 || st.innerHeight <= 0) && !st.href.contains("/login") {
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            try? await Task.sleep(nanoseconds: 600_000_000)
             guard let again = await probe() else { return .soft }
             st = again
         }
         let href = st.href
         if href.contains("/login") || href.contains("/signin") { return .hardLogin }
-        if URL(string: href)?.host == resolved.homeURL.host && st.composer {
+        if WebSeatHostPolicy.isSameSite(homeURL: resolved.homeURL, href: href) && st.composer {
             return (st.innerWidth <= 0 || st.innerHeight <= 0) ? .hardBlocked : .ok
         }
         return .soft
