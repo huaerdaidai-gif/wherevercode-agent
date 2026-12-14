@@ -195,3 +195,30 @@ VPS → App（同 type/version，另附设备名、公钥、agent 列表）：
   或 stdout 结构化行 `@@HAND_TURN@@ {"event":"steps_declare","steps":[...]}`
   及 `step_done`）时按 `round(100 * steps_done / steps_total)` 计算，否则
   必须为 `null`，严禁用耗时、租约比例或输出长度推算。
+
+## 设备控制（吸收 power-king 独有能力）
+
+Hand 吸收 power-king（gpt-bridge）与 Hand 不重叠的四块能力：
+屏幕/GUI（`screen_capture/click/type/key/scroll/drag`）、窗口
+（`window_list/app_activate`）、设备自报（`device_status/
+device_capabilities`）、事件队列与心跳（`events_list/events_ack/
+events_test/agent_heartbeat`）。文件/Agent/任务类能力 Hand 本来
+就有，不重复。任意 shell（power-king 的 `device_exec`）不吸收：
+Hand 只跑注册 Agent，不开任意命令面。
+
+入口复用既有已认证通道，不另开公网口：
+
+- MCP stdio 工具（`hand_server.py mcp`，本机可信调用方）；
+- `wherevercode_device_admin` 密封动作（已配对 APPROVED 客户端），
+  动作名同上，结果走 `wherevercode_device_admin_reply`；
+- hello 回包新增可选字段 `device_control`（能力自报，旧 App 忽略）。
+
+安全口径：GUI 写动作必须 `confirmed=true`（MCP 侧参数名
+`confirm`），否则结构化拒绝；每次调用写审计且绝不记输入文本；
+后端缺失/无权限如实报 `unavailable`。后端：macOS
+screencapture + 内嵌 Swift CGEvent helper（首次编译到 state-dir
+缓存）+ osascript 窗口；Linux xdotool + scrot/gnome-screenshot/
+import + wmctrl；Android input/screencap/dumpsys（输入仅 ASCII）；
+其余平台如实不可用。事件与心跳落 state-dir 的
+`device_events.json` / `device_heartbeats.json`，心跳超时
+600 秒生成去重的 `heartbeat_missed` 事件。
