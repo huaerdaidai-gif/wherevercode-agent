@@ -232,6 +232,37 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(chunks[0].count, 3890)
     }
 
+    // MARK: Direct-DM budget / host / healthy (285 GPT)
+
+    func testDirectDmPolicyBoundsRetriesInsideWindow() {
+        XCTAssertTrue(DirectDmPolicy.shouldRetryAsk(elapsedSeconds: 5, submitted: false))
+        XCTAssertFalse(DirectDmPolicy.shouldRetryAsk(elapsedSeconds: 60, submitted: false))
+        XCTAssertFalse(DirectDmPolicy.shouldRetryAsk(elapsedSeconds: 5, submitted: true))
+        XCTAssertTrue(DirectDmPolicy.isSubmittedPhase("CONFIRM"))
+        XCTAssertTrue(DirectDmPolicy.isSubmittedPhase("EXTRACT"))
+        XCTAssertFalse(DirectDmPolicy.isSubmittedPhase("READY"))
+        XCTAssertEqual(DirectDmPolicy.maxAskAttempts, 2)
+        // needsVerify but logged in must heartbeat healthy.
+        XCTAssertTrue(DirectDmPolicy.heartbeatHealthy(loggedIn: true))
+        XCTAssertFalse(DirectDmPolicy.heartbeatHealthy(loggedIn: false))
+    }
+
+    func testHostPolicyTreatsGptRedirectHostsAsSameSite() {
+        let home = URL(string: "https://chat.openai.com/")!
+        XCTAssertTrue(WebSeatHostPolicy.isSameSite(
+            homeURL: home, href: "https://chatgpt.com/c/abc"))
+        XCTAssertTrue(WebSeatHostPolicy.isSameSite(
+            homeURL: URL(string: "https://chatgpt.com/")!,
+            href: "https://chat.openai.com/"))
+        XCTAssertFalse(WebSeatHostPolicy.isSameSite(
+            homeURL: home, href: "https://gemini.google.com/app"))
+        XCTAssertFalse(WebSeatHostPolicy.isSameSite(
+            homeURL: home, href: "about:blank"))
+        let gpt = WebSeatScriptLibrary.builtinSet(driverId: "gpt-web")
+        XCTAssertTrue(gpt.probe.contains("wcAnyComposer"))
+        XCTAssertTrue(gpt.probe.contains("data-testid"))
+    }
+
     // MARK: Login probe heuristic
 
     func testProbeLooksLoggedIn() {
