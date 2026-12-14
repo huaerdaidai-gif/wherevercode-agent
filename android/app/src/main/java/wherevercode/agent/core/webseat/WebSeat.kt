@@ -491,6 +491,89 @@ suspend fun postDirectDmFailureNotice(
     }
 }
 
+/** Outcome of one direct-DM round (see [runDirectDmRound]). */
+enum class DirectDmRoundOutcome {
+    REPLY_POSTED, FAILURE_NOTICE_POSTED, RETRY_LATER,
+}
+
+/** What the injected ask step decided: a generated answer, or a
+ * failure detail for the explicit notice. The ask step owns the
+ * retry/submitted-phase discipline; the coordinator owns the
+ * pending-first ordering. */
+sealed interface DirectDmAskOutcome {
+    data class Answer(val text: String) : DirectDmAskOutcome
+    data class Failure(val detail: String) : DirectDmAskOutcome
+}
+
+/**
+ * One direct-DM round as a testable coordinator (mirror of iOS
+ * runDirectDmRound). handleDirectDM injects the real health
+ * gate, ask loop and transport posts; tests inject spies.
+ * Ordering is the no-re-ask invariant:
+ *  1. a stored failure notice is re-posted first — health and
+ *     ask are not even consulted, so re-entering the same
+ *     message after a hung/failed first notice post can never
+ *     re-ask a possibly-submitted question;
+ *  2. a health failure stores its notice before posting it
+ *     inside the post hard budget;
+ *  3. a stored reply skips ask; an ask failure stores its
+ *     notice before posting; a generated answer is stored
+ *     before its reply post.
+ * Pending is cleared only after every chunk lands; a timeout
+ * or exception in any post returns RETRY_LATER with the pending
+ * outcome retained for a post-only retry. [healthNotice]
+ * returns null when healthy, else the failure notice text.
+ */
+suspend fun runDirectDmRound(
+    pending: DirectDmPending,
+    messageId: String,
+    chunk: (String) -> List<String>,
+    postBudgetMs: Long = DirectDmPolicy.POST_BUDGET_MS,
+    healthNotice: suspend () -> String?,
+    ask: suspend () -> DirectDmAskOutcome,
+    postFailure: suspend (Int, String) -> Unit,
+    postReply: suspend (Int, String) -> Unit,
+): DirectDmRoundOutcome {
+    suspend fun postNotice(notice: String): DirectDmRoundOutcome =
+        if (postDirectDmFailureNotice(
+                pending, messageId, chunk(notice), postBudgetMs,
+                postFailure,
+            )) DirectDmRoundOutcome.FAILURE_NOTICE_POSTED
+        else DirectDmRoundOutcome.RETRY_LATER
+    pending.failure(messageId)?.let { return postNotice(it) }
+    healthNotice()?.let { notice ->
+        pending.putFailure(messageId, notice)
+        return postNotice(notice)
+    }
+    val reply = pending.reply(messageId)
+        ?: when (val outcome = ask()) {
+            is DirectDmAskOutcome.Answer -> {
+                pending.putReply(messageId, outcome.text)
+                outcome.text
+            }
+            is DirectDmAskOutcome.Failure -> {
+                val notice = "发送失败：${outcome.detail}"
+                pending.putFailure(messageId, notice)
+                return postNotice(notice)
+            }
+        }
+    return try {
+        withTimeoutOrNull(postBudgetMs) {
+            chunk(reply).forEachIndexed { index, text ->
+                postReply(index, text)
+            }
+            true
+        } ?: return DirectDmRoundOutcome.RETRY_LATER
+        pending.clear(messageId)
+        DirectDmRoundOutcome.REPLY_POSTED
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        // Reply pending retained; cursor must not advance.
+        DirectDmRoundOutcome.RETRY_LATER
+    }
+}
+
 /** Same-site host check: chat.openai.com redirects to
  * chatgpt.com; strict equality judged a healthy page soft. */
 object WebSeatHostPolicy {
