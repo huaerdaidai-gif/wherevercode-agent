@@ -962,36 +962,58 @@ public final class WebSeatEngine: ObservableObject {
         if let pending = runtime.pendingDirectReplies[message.id] {
             reply = pending
         } else {
-            do {
-                let (answer, href) = try await seatSession.ask(
-                    question: message.text,
-                    target: runtime.threads[root]
-                        ?? freshSeat(seat).providerThreads[root] ?? "new",
-                    onSubmitted: {}, marks: marks)
-                reply = answer
-                rememberThread(seat, runtime: runtime, root: root, href: href)
-                await recordVerificationGates(seat, marks: marks, session: seatSession)
-                runtime.pendingDirectReplies[message.id] = answer
-            } catch {
-                await recordVerificationGates(seat, marks: marks, session: seatSession)
-                // Transient ask failure: retry a few cycles
-                // before posting an honest failure notice.
-                let key = "dm:\(message.id)"
-                let attempt = (runtime.attempts[key] ?? 0) + 1
-                runtime.attempts[key] = attempt
-                if attempt < 3 { return false }
+            var answer: String? = nil
+            var lastError: Error? = nil
+            for attempt in 0..<DirectDmPolicy.maxAskAttempts {
                 do {
-                    _ = try await transport.postMessageEx(
-                        channelID: channelId,
-                        text: "发送失败：\(error.localizedDescription)",
-                        replyTo: message.id,
-                        effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-fail",
-                        threadKey: message.threadKey)
+                    let (text, href) = try await seatSession.ask(
+                        question: message.text,
+                        target: runtime.threads[root]
+                            ?? freshSeat(seat).providerThreads[root] ?? "new",
+                        onSubmitted: {}, marks: marks)
+                    answer = text
+                    rememberThread(seat, runtime: runtime, root: root, href: href)
+                    break
+                } catch is CancellationError {
+                    return false
+                } catch {
+                    lastError = error
+                    var submitted = marks?.sendConfirmed ?? false
+                    if case .phaseFailed(let phase, _, _) = error as? WebSeatError {
+                        submitted = submitted || DirectDmPolicy.isSubmittedPhase(phase)
+                    }
+                    let elapsed = Date().timeIntervalSince(started)
+                    if attempt + 1 < DirectDmPolicy.maxAskAttempts
+                        && DirectDmPolicy.shouldRetryAsk(
+                            elapsedSeconds: elapsed, submitted: submitted) {
+                        continue
+                    }
+                    break
+                }
+            }
+            await recordVerificationGates(seat, marks: marks, session: seatSession)
+            guard let answer else {
+                // Explicit failure, chunked so it is never
+                // truncated by the 4000-char post limit, and with
+                // the phase/health message (localizedDescription
+                // dropped both). Posted now, inside the window.
+                let detail = (lastError as? WebSeatError)?.message
+                    ?? lastError?.localizedDescription ?? "网页席位无回复"
+                do {
+                    for (index, chunk) in Self.chunkText("发送失败：\(detail)").enumerated() {
+                        _ = try await transport.postMessageEx(
+                            channelID: channelId, text: chunk,
+                            replyTo: message.id,
+                            effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-fail-\(index)",
+                            threadKey: message.threadKey)
+                    }
                 } catch {
                     return false
                 }
                 return true
             }
+            reply = answer
+            runtime.pendingDirectReplies[message.id] = answer
         }
         do {
             for (index, chunk) in Self.chunkText(reply).enumerated() {
