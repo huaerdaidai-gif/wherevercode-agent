@@ -468,12 +468,12 @@ def _open_workspace_file(root, path, write):
     parts = [] if rel == "." else rel.split(os.sep)
     # Anchor root by walking from / with O_NOFOLLOW per component.
     fd = os.open("/", os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-    for comp in root.split(os.sep):
-        if not comp:
-            continue
-        nfd = os.open(comp, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_DIRECTORY", 0), dir_fd=fd)
-        os.close(fd); fd = nfd
     try:
+        for comp in root.split(os.sep):
+            if not comp:
+                continue
+            nfd = os.open(comp, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_DIRECTORY", 0), dir_fd=fd)
+            os.close(fd); fd = nfd
         for part in parts[:-1]:
             try:
                 nfd = os.open(part, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_DIRECTORY", 0), dir_fd=fd)
