@@ -318,6 +318,45 @@ if command -v lsof >/dev/null 2>&1; then
     sleep 1
   fi
 fi
+# lsof 在 Termux/proot 里常不存在：再用 /proc 找监听端口的进程并停掉，
+# 否则旧实例（另一份 state_dir）占着端口，新实例绑不上，安装却报成功，
+# App 连到的仍是旧实例、指纹与配对码都对不上（配对必然失败）。
+"$HAND_PYTHON" - "$PORT" <<'PYEOF' 2>/dev/null || true
+import os, signal, sys, time
+port = int(sys.argv[1])
+inodes = set()
+for name in ("/proc/net/tcp", "/proc/net/tcp6"):
+    try:
+        lines = open(name).read().splitlines()[1:]
+    except OSError:
+        continue
+    for line in lines:
+        f = line.split()
+        if len(f) > 9 and f[3] == "0A" and int(f[1].rsplit(":", 1)[1], 16) == port:
+            inodes.add(f[9])
+pids = set()
+for pid in os.listdir("/proc"):
+    if not pid.isdigit() or int(pid) in (os.getpid(), os.getppid()):
+        continue
+    try:
+        fds = os.listdir("/proc/%s/fd" % pid)
+    except OSError:
+        continue
+    for fd in fds:
+        try:
+            link = os.readlink("/proc/%s/fd/%s" % (pid, fd))
+        except OSError:
+            continue
+        if link.startswith("socket:[") and link[8:-1] in inodes:
+            pids.add(int(pid))
+for pid in pids:
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
+if pids:
+    time.sleep(1)
+PYEOF
 
 # --- 后台服务注册与启动 ---
 SERVICE="none"
@@ -564,6 +603,39 @@ done
 [ "$OK" = 1 ] || { echo "Hand 服务未在 20 秒内监听端口 $PORT；请看 $HOST_DIR/wherevercode-hand.log。" >&2; exit 1; }
 FINGERPRINT=$("$HAND_PYTHON" "$HOST_DIR/current/hand_server.py" --state-dir "$HOST_DIR" fingerprint 2>/dev/null | tr -d ' \n\r' | tail -c 64)
 [ -n "$FINGERPRINT" ] || { echo "读不到 Hand 指纹；请看 $HOST_DIR/wherevercode-hand.log。" >&2; exit 1; }
+# 核验端口上应答的正是刚装的这个实例：只看 TCP 接通会把旧实例的
+# 应答误报成安装成功（指纹/配对码属于新状态目录，App 连的却是旧
+# 实例，配对必然失败）。health 回包带 fingerprint，必须一致。
+RUNNING_FP=$("$HAND_PYTHON" - "$PORT" <<'PYEOF' 2>/dev/null || true
+import json, socket, struct, sys
+port = int(sys.argv[1])
+try:
+    with socket.create_connection(("127.0.0.1", port), timeout=3) as conn:
+        conn.settimeout(3)
+        payload = json.dumps({"type": "wherevercode_health", "version": 1}).encode()
+        conn.sendall(struct.pack(">I", len(payload)) + payload)
+        hdr = b""
+        while len(hdr) < 4:
+            chunk = conn.recv(4 - len(hdr))
+            if not chunk:
+                sys.exit(0)
+            hdr += chunk
+        body = b""
+        length = struct.unpack(">I", hdr)[0]
+        while len(body) < length:
+            chunk = conn.recv(length - len(body))
+            if not chunk:
+                sys.exit(0)
+            body += chunk
+        print(json.loads(body.decode()).get("fingerprint", ""))
+except Exception:
+    pass
+PYEOF
+)
+if [ "$RUNNING_FP" != "$FINGERPRINT" ]; then
+  echo "安装未生效：端口 $PORT 上运行的不是刚装的 Hand 实例（运行指纹 ${RUNNING_FP:-无应答}，本机指纹 $FINGERPRINT）。多半是另一份 Hand（例如 Termux 本体与容器各一份）占着端口。请先停掉另一个实例，再重跑安装；不要拿本次输出的配对码去配对，必然被拒。" >&2
+  exit 1
+fi
 PAIR_CODE=$("$HAND_PYTHON" "$HOST_DIR/current/hand_server.py" --state-dir "$HOST_DIR" pair-code --raw 2>/dev/null | tr -d ' \n\r' || true)
 echo "WHEREVERCODE_HAND_INSTALLED device_id=${DEVICE_ID} fingerprint=${FINGERPRINT} pair_code=${PAIR_CODE} port=${PORT} version=${VERSION} state_dir=${HOST_DIR} python=${HAND_PYTHON} service=${SERVICE}"
 echo "WhereverCode Hand 已安装并启动（${SERVICE}）。App 里核对指纹一致、填入配对码 ${PAIR_CODE}（5 分钟有效，一次性）后确认配对。"

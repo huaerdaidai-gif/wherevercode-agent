@@ -653,19 +653,10 @@ public final class LocalChatModel: ObservableObject {
                 let outgoing = text + attachmentContext()
                 attachedFiles = []
 
-                let taskTitle = String(text.prefix(32))
-                if let task = try? data.tasks.createTask(
-                    LocalTask(
-                        title: taskTitle,
-                        description: text,
-                        priority: 0,
-                        brainId: agent.displayName
-                    )
-                ) {
-                    activeTaskId = task.taskId
-                    _ = try? data.tasks.transition(taskId: task.taskId, to: "working", note: "分派给 \(agent.displayName)")
-                    eventLog.append(conversationId: id, kind: "TASK_DISPATCH", detail: "已在本机 SQLite 登记任务 \(task.taskId)")
-                }
+                // 单聊直连不建任务（2026-12-15 定案）：选中 Agent 的单聊
+                // 一律直连（Hand/内嵌页），不落任务表、不挂 taskId；
+                // 派活只从任务中心走。activeTaskId 恒 nil，下方任务
+                // 状态迁移均为 no-op。
 
                 if agent.isWebSeat {
                     // 网页席位单聊直连：消息落 DM 后由本机引擎直接
@@ -781,7 +772,7 @@ public final class LocalChatModel: ObservableObject {
                 }
 
                 guard let hostRaw = agent.baseUrl ?? ((try? data.agents.listAgents())?.first(where: { $0.deviceId == agent.deviceId && $0.baseUrl != nil })?.baseUrl), !hostRaw.isEmpty else {
-                    let errMsg = "设备「\(agent.deviceId ?? "未知")」离线或未配置连接地址，无法执行任务。"
+                    let errMsg = "设备「\(agent.deviceId ?? "未知")」离线或未配置连接地址，无法直连。"
                     if let tid = activeTaskId {
                         _ = try? data.tasks.transition(taskId: tid, to: "failed", note: errMsg)
                     }
@@ -854,7 +845,7 @@ public final class LocalChatModel: ObservableObject {
                 let assistantMsg = ConversationMessage(
                     conversationId: id,
                     role: "assistant",
-                    content: output.isEmpty ? "（任务已执行完毕，无控制台输出）" : output,
+                    content: output.isEmpty ? "（直连已回复，无控制台输出）" : output,
                     source: agent.displayName,
                     taskId: activeTaskId
                 )
@@ -878,7 +869,7 @@ public final class LocalChatModel: ObservableObject {
                 let failMsg = ConversationMessage(
                     conversationId: sendingConversationID ?? conversationID ?? "conv",
                     role: "assistant",
-                    content: "任务执行失败：\(errorText)",
+                    content: "直连失败：\(errorText)",
                     source: agent.displayName,
                     taskId: activeTaskId
                 )

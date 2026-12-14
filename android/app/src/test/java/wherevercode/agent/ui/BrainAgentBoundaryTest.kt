@@ -435,75 +435,24 @@ class BrainAgentBoundaryTest {
     // 幕后派活时的派活路径（建派活任务行、走泵、进度回填）。
 
     @Test
-    fun `task instruction dispatches when brain dispatch is turned on`() {
+    fun `task instruction in direct chat creates no task even when direct mode is off`() {
         assertTrue(viewModel.switchSession("session-grok", "Example Agent", grokAgent()))
-        // 显式关掉直连，改走大脑幕后派活。
         assertTrue(viewModel.setDirectAgentMode(false))
-        assertFalse(viewModel.isDirectAgentMode())
-
         assertTrue(viewModel.send("新建一个文件 test.txt").accepted)
-
-        // 只建了一条派活任务行（sessionId 为 null 的才是派活）。
-        assertEquals(1, dispatchedTasks().size)
-        // 没走远端直连轮次：消息只进了派活通道，没有又发给 Agent 当聊天。
-        assertEquals(0, remotePort.calls.size)
-        // 大脑没被当成说话者调起。
+        assertTrue(awaitIdle())
+        // 单聊直连不建任务：任务只从任务中心派。
+        assertEquals(0, taskStore.listTasks(null, null).size)
+        assertEquals(1, remotePort.calls.size)
         assertEquals(0, siwcAdapter.seenRequests.size)
-        // 派活确认是状态行，不是说话轮次。
         val turn = viewModel.stateNow().turns.single()
-        assertTrue(turn.statusNote?.contains("任务已创建") == true)
+        assertTrue(turn.routeLabel?.contains("不建任务") == true)
+        assertNull(turn.taskAttribution)
         assertEquals("Example Agent", turn.speaker)
         assertFalse(turn.speakerIsBrain)
-
-        completeDispatchedTask("文件已创建")
-        assertTrue(awaitIdle())
     }
 
     @Test
-    fun `dispatch confirmation is a status line not a brain speaker turn`() {
-        assertTrue(viewModel.switchSession("session-grok", "Example Agent", grokAgent()))
-        assertTrue(viewModel.setDirectAgentMode(false))
-
-        assertTrue(viewModel.send("新建一个文件 test.txt").accepted)
-
-        val turns = viewModel.stateNow().turns
-        // 全对话没有一条大脑说话轮次——大脑只在幕后派活。
-        assertTrue(turns.none { it.speakerIsBrain })
-        // 派活确认只在状态行里，不占说话者位置。
-        assertTrue(turns.single().statusNote?.contains("任务已创建") == true)
-
-        completeDispatchedTask("文件已创建")
-        assertTrue(awaitIdle())
-    }
-
-    @Test
-    fun `task turn carries task attribution`() {
-        assertTrue(viewModel.switchSession("session-grok", "Example Agent", grokAgent()))
-        assertTrue(viewModel.setDirectAgentMode(false))
-
-        assertTrue(viewModel.send("新建一个文件 test.txt").accepted)
-
-        val task = dispatchedTasks().single()
-        val turn = viewModel.stateNow().turns.single()
-        assertNotNull(turn.taskAttribution)
-        assertEquals(task.taskId, turn.taskAttribution!!.taskId)
-        assertTrue(turn.taskAttribution!!.taskTitle.contains("新建一个文件"))
-
-        completeDispatchedTask("文件已创建")
-        assertTrue(awaitIdle())
-        // 结果回填后归属还在。
-        assertEquals(task.taskId, viewModel.stateNow().turns.single().taskAttribution!!.taskId)
-    }
-
-    // ---- 直连（大脑关闭）：消息直达 Agent，活进任务系统 ----
-    //
-    // 修订（maintainer 2026-11-12）：Agent 对话默认直连。消息直发 Agent、
-    // 大脑不拦截、不派活、不插话；活由轮次镜像记进任务系统——镜像是
-    // 真的任务行（带 sessionId、按该 Agent 认领、终态写回），任务库
-    // 里自成一张卡，轮次挂任务归属。直达的活不是表外活。
-
-    @Test
-    fun `direct mode by default sends a task instruction straight to the agent and the work enters the task system`() {
+    fun `direct mode by default sends a task instruction straight to the agent and creates no task`() {
         assertTrue(viewModel.switchSession("session-grok", "Example Agent", grokAgent()))
         // 默认就是直连（大脑关闭），不用开开关。
         assertTrue(viewModel.isDirectAgentMode())
@@ -523,16 +472,9 @@ class BrainAgentBoundaryTest {
         assertEquals("Example Agent", turn.speaker)
         assertFalse(turn.speakerIsBrain)
 
-        // 活进任务系统：轮次镜像是真的任务行（带 sessionId），按该
-        // Agent 认领（assignedAgentId = Example Agent），终态已写回完成。
-        val mirrors = taskStore.listTasks(null, null).filter { it.sessionId != null }
-        assertEquals(1, mirrors.size)
-        assertEquals("example-agent", mirrors[0].assignedAgentId)
-        assertEquals("completed", mirrors[0].state)
-        assertTrue(mirrors[0].result?.contains("在的，有什么可以帮你？") == true)
-        // 轮次挂任务归属：Agent 的回复归到这条镜像任务上。
-        assertNotNull(turn.taskAttribution)
-        assertEquals(mirrors[0].taskId, turn.taskAttribution!!.taskId)
+        // 单聊不建任务：任务表无行，轮次不挂归属。
+        assertEquals(0, taskStore.listTasks(null, null).size)
+        assertNull(turn.taskAttribution)
     }
 
     @Test
@@ -703,74 +645,43 @@ class BrainAgentBoundaryTest {
         assertEquals(1, remotePort.calls.size)
         assertEquals("在吗", remotePort.calls[0].text)
         assertEquals(0, siwcAdapter.seenRequests.size)
-        // 没被标为任务：持久路线标注为空（不是悄悄建行）。
         val turn = viewModel.stateNow().turns.single()
-        assertNull(turn.routeLabel)
+        assertTrue(turn.routeLabel?.contains("不建任务") == true)
+        assertEquals(0, taskStore.listTasks(null, null).size)
     }
 
     @Test
-    fun `task instruction creates a dispatch task and is marked as a task`() {
+    fun `task instruction in direct chat goes straight to agent and creates no task`() {
         assertTrue(viewModel.switchSession("session-grok", "Example Agent", grokAgent()))
         assertTrue(viewModel.setDirectAgentMode(false))
-
         assertTrue(viewModel.send("新建一个文件 test.txt").accepted)
-
-        // 任务指令建派活任务行，不重复发给 Agent 当聊天。
-        assertEquals(1, dispatchedTasks().size)
-        assertEquals(0, remotePort.calls.size)
-        assertEquals(0, siwcAdapter.seenRequests.size)
-        // 标明“已识别为任务”，不是悄悄建行。
-        val turn = viewModel.stateNow().turns.single()
-        assertTrue(turn.statusNote?.contains("已识别为任务") == true)
-
-        completeDispatchedTask("文件已创建")
         assertTrue(awaitIdle())
+        assertEquals(0, taskStore.listTasks(null, null).size)
+        assertEquals(1, remotePort.calls.size)
+        assertEquals(0, siwcAdapter.seenRequests.size)
     }
 
     @Test
-    fun `unclear intent is marked and can be corrected by explicitly marking it a task`() {
+    fun `unclear intent and explicit task mark still create no task in direct chat`() {
         assertTrue(viewModel.switchSession("session-grok", "Example Agent", grokAgent()))
         assertTrue(viewModel.setDirectAgentMode(false))
-
-        // “这个文件是干嘛的？”含动作词（文件）但纯问句：意图不明。
         assertTrue(viewModel.send("这个文件是干嘛的？").accepted)
         assertTrue(awaitIdle())
-
-        // 拿不准按闲聊处理：不建派活任务行，走一次远端轮次；但标明。
-        assertEquals(0, dispatchedTasks().size)
-        assertEquals(1, remotePort.calls.size)
-        val firstTurn = viewModel.stateNow().turns.single()
-        assertTrue(firstTurn.routeLabel?.contains("意图不明") == true)
-
-        // 纠正：同一句标为任务重发，一定建派活任务行。
         assertTrue(viewModel.send("这个文件是干嘛的？", forceTask = true).accepted)
-        assertEquals(1, dispatchedTasks().size)
-        // 纠正的这条没再发给 Agent 当聊天。
-        assertEquals(1, remotePort.calls.size)
-        val secondTurn = viewModel.stateNow().turns[1]
-        assertTrue(secondTurn.statusNote?.contains("已识别为任务") == true)
-
-        completeDispatchedTask("已说明文件用途")
         assertTrue(awaitIdle())
+        assertEquals(0, taskStore.listTasks(null, null).size)
+        assertEquals(2, remotePort.calls.size)
     }
 
     @Test
-    fun `explicitly marked task always creates a dispatch task even in direct mode`() {
+    fun `explicitly marked task still creates no task in direct chat`() {
         assertTrue(viewModel.switchSession("session-grok", "Example Agent", grokAgent()))
-        // 默认直连（大脑关闭）下，“在吗”本来只是闲聊直发 Agent。
         assertTrue(viewModel.isDirectAgentMode())
-
-        // 用户显式标为任务：一定建派活任务行，不受分类与直连开关影响。
         assertTrue(viewModel.send("在吗", forceTask = true).accepted)
-
-        assertEquals(1, dispatchedTasks().size)
-        assertEquals(0, remotePort.calls.size)
-        assertEquals(0, siwcAdapter.seenRequests.size)
-        val turn = viewModel.stateNow().turns.single()
-        assertTrue(turn.statusNote?.contains("已识别为任务") == true)
-
-        completeDispatchedTask("已按任务处理")
         assertTrue(awaitIdle())
+        assertEquals(0, taskStore.listTasks(null, null).size)
+        assertEquals(1, remotePort.calls.size)
+        assertEquals(0, siwcAdapter.seenRequests.size)
     }
 
     @Test

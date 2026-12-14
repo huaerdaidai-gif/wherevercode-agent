@@ -297,6 +297,46 @@ final class HandClientTests: XCTestCase {
         try LocalData.shared.agents.deleteAgent(agentId: deviceId)
     }
 
+    // 10b. 双卡修复：deviceId 不同但已配对公钥指纹相同 = 同一台，附近不再重复
+    func testSameDeviceByStoredPublicKeyFingerprint() throws {
+        let pub = Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation
+        let fingerprint = SHA256.hash(data: pub).map { String(format: "%02x", $0) }.joined()
+        try HandIdentityManager.savePeerPublicKey(deviceId: "localhost", publicKey: pub)
+        defer { HandIdentityManager.deleteDeviceCredentials(deviceId: "localhost") }
+        let record = AgentRecord(
+            agentId: "localhost",
+            displayName: "localhost",
+            kind: .device,
+            access: .app,
+            baseUrl: "192.168.1.6:18743",
+            memberConnectionState: "CONNECTED",
+            deviceId: "localhost"
+        )
+        let peer = DiscoveredPeer(
+            deviceId: "renamed-host",
+            displayName: "localhost",
+            host: "192.168.1.6",
+            port: 18743,
+            fingerprintSha256: fingerprint.uppercased(),
+            agents: [],
+            clientStatus: "APPROVED"
+        )
+        XCTAssertTrue(HandClient.isSameDevice(record: record, peer: peer))
+        XCTAssertTrue(HandClient.unregisteredDiscoveredPeers([peer], registered: [record]).isEmpty)
+        // 同一台广播两次只留一条，未登记新设备照常显示
+        let stranger = DiscoveredPeer(
+            deviceId: "new-host",
+            displayName: "新设备",
+            host: "192.168.1.7",
+            port: 18743,
+            fingerprintSha256: "ff" + String(repeating: "0", count: 62),
+            agents: [],
+            clientStatus: "PENDING"
+        )
+        let nearby = HandClient.unregisteredDiscoveredPeers([stranger, stranger], registered: [record])
+        XCTAssertEqual(nearby.map(\.deviceId), ["new-host"])
+    }
+
     // 11. 回归测试 2：IP 变化动态更新与所属 Agent 同步
     func testIpChangeUpdatesBaseUrlAndChildAgents() throws {
         let deviceId = "dynamic-ip-mac"

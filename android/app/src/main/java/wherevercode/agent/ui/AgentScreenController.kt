@@ -16,6 +16,7 @@ import wherevercode.agent.core.transport.DiscoveredPeer
 import wherevercode.agent.core.transport.RemoteDevice
 import wherevercode.agent.core.transport.RemoteDeviceRow
 import wherevercode.agent.core.transport.standalonePairings
+import wherevercode.agent.core.transport.unregisteredDiscoveredPeers
 
 /**
  * Agent 页渲染（阶段 3，A1）。
@@ -210,9 +211,16 @@ class AgentScreenController(
             }
             list.addView(addRow)
         }
-        if (discovered.isNotEmpty()) {
+        // 已配对/已添加的设备不再以“未配对”身份重复出现在附近列表
+        // （2026-12-15 双卡修复，口径见 unregisteredDiscoveredPeers）。
+        val nearby = unregisteredDiscoveredPeers(
+            discovered,
+            pairings,
+            remoteDevices.map { it.device },
+        )
+        if (nearby.isNotEmpty()) {
             list.addView(sectionTitle("附近的设备"))
-            discovered.forEach { peer -> list.addView(deviceCard(peer, onPair)) }
+            nearby.forEach { peer -> list.addView(deviceCard(peer, onPair)) }
         }
         list.addView(sectionTitle("已添加设备"))
         // 同一台设备只出一张卡（2026-11-19 双记录修复）：配对记录与

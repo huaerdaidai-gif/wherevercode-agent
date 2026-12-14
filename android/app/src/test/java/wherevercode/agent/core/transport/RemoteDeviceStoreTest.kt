@@ -342,6 +342,36 @@ class RemoteDeviceStoreTest {
         assertEquals("mac-host", standalone[0].deviceId)
     }
 
+    @Test
+    fun `nearby discovery drops paired device by deviceId and by fingerprint`() {
+        // 真机双卡：localhost 已配对（远程记录 + 配对记录都在），
+        // mDNS 又发现它——附近列表不得再出“未配对”卡。deviceId
+        // 相同、或 deviceId 不同但指纹相同，都算同一台。
+        val devices = listOf(vps().copy(deviceId = "localhost", displayName = "localhost"))
+        val pairings = listOf(pairing("localhost", "localhost"))
+        val sameId = peer("localhost", "localhost")
+        val sameFingerprint = peer("other-id", "localhost")
+            .copy(fingerprintSha256 = "AA".repeat(32))
+        val stranger = peer("new-host", "新设备")
+        val nearby = unregisteredDiscoveredPeers(
+            listOf(sameId, sameFingerprint, stranger),
+            pairings,
+            devices,
+        )
+        assertEquals(listOf("new-host"), nearby.map { it.deviceId })
+    }
+
+    @Test
+    fun `nearby discovery dedupes same peer broadcast twice`() {
+        val nearby = unregisteredDiscoveredPeers(
+            listOf(peer("host-a", "A"), peer("host-a", "A"), peer("host-b", "B")),
+            emptyList(),
+            emptyList(),
+        )
+        // peer() 指纹相同：同指纹只留第一条，host-b 与 host-a 同指纹被并掉。
+        assertEquals(listOf("host-a"), nearby.map { it.deviceId })
+    }
+
     // ── 聊天「选设备」对话框名单组装（与设备页同一合并口径） ──────
 
     private fun peer(deviceId: String, name: String) = DiscoveredPeer(

@@ -432,40 +432,24 @@ class ChatViewModelProjectBindingTest {
     }
 
     @Test
-    fun `bound chat dispatch carries projectId`() {
-        // 端到端：已绑定项目的对话发任务型指令，任务行必须带 projectId。
+    fun `bound chat direct creates no task`() {
         assertTrue(viewModel.switchSession("session-codex", "Codex", codexAgent()))
         viewModel.chatProjectIdProvider = { "wherevercode-agent-2" }
-        val result = viewModel.send("新建分支 test/team-check-20261111 并提交文件 team-check-20261111.txt，内容为团队任务测试 2026-11-11")
+        val result = viewModel.send("新建分支 test/team-check-20261111 并提交文件")
         assertTrue(result.accepted)
-
-        val task = taskStore.listTasks(null, null).single()
-        assertEquals("wherevercode-agent-2", task.projectId)
-        assertEquals("codex", task.assignedAgentId)
-        // 直连默认开（大脑/Agent 边界）：消息走 startRemoteTurn，轮次行由
-        // beginRemoteRound 直接落 working（非派活任务的 queued）。
-        assertTrue(awaitTaskState("working"))
-
-        // 让观察轮次看到终态、正常结束（否则它会等 600 秒超时）。
-        completeOnlyTask("分支 test/team-check-20261111 已建，提交 abc123")
         assertTrue(awaitIdle())
+        // 单聊直连不建任务，项目绑定不产生任务行。
+        assertTrue(taskStore.listTasks(null, null).isEmpty())
+        assertEquals(1, remotePort.calls.size)
     }
 
     @Test
-    fun `unbound chat dispatch carries no projectId`() {
-        // 端到端：无绑定时任务行 projectId 为 null，仍允许派活走回落。
+    fun `unbound chat direct creates no task`() {
         assertTrue(viewModel.switchSession("session-codex", "Codex", codexAgent()))
-        val result = viewModel.send("新建分支 test/team-check-20261111 并提交文件 team-check-20261111.txt，内容为团队任务测试 2026-11-11")
+        val result = viewModel.send("新建分支 test/team-check-20261111 并提交文件")
         assertTrue(result.accepted)
-
-        val task = taskStore.listTasks(null, null).single()
-        assertNull(task.projectId)
-        assertEquals("codex", task.assignedAgentId)
-        // 直连默认开（大脑/Agent 边界）：消息走 startRemoteTurn，轮次行由
-        // beginRemoteRound 直接落 working（非派活任务的 queued）。
-        assertTrue(awaitTaskState("working"))
-
-        completeOnlyTask("分支 test/team-check-20261111 已建，提交 abc123")
         assertTrue(awaitIdle())
+        assertTrue(taskStore.listTasks(null, null).isEmpty())
+        assertEquals(1, remotePort.calls.size)
     }
 }
