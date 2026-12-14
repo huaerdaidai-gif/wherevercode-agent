@@ -831,7 +831,13 @@ class ChatViewModelRemoteAgentTest {
         attachStuckTurn(newPort, sender)
         try {
             finishOld.complete(Unit)
-            awaitCondition { wherevercode.agent.core.task.TaskStates.isTerminal(taskStore.getTask(oldId)!!.state) }
+            // 单聊直连不建任务（2026-12-15）：旧轮次 id 是临时运行 id，
+            // 任务表无行，不能再等任务终态。旧 finally 落库（persistRemoteTurn
+            // 写 user 消息）是它已跑到终态清理的信号；落库后再等一拍，
+            // 让内层 finally（清运行态那段）也跑完，再断言新轮次没被清。
+            assertNull(taskStore.getTask(oldId))
+            awaitCondition { conversations.listMessages("session-grok").isNotEmpty() }
+            Thread.sleep(200)
             assertTrue("old finalizer must not mark new run idle", viewModel.isRunning())
             viewModel.stop()
             assertTrue(awaitIdle())
