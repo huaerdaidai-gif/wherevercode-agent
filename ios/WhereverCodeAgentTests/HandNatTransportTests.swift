@@ -240,7 +240,7 @@ final class HandNatTransportTests: XCTestCase {
             addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
             let bindResult = withUnsafePointer(to: &addr) { ptr in
                 ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
                 }
             }
             XCTAssertEqual(bindResult, 0)
