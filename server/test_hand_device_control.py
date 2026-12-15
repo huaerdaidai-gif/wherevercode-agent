@@ -7,8 +7,10 @@ No real GUI is touched: backend probes are mocked where needed.
 """
 import json
 import os
+import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -85,6 +87,90 @@ class DeviceControlTest(unittest.TestCase):
         self.call("events_list")
         self.call("events_list")  # second pass must not duplicate
         missed = [e for e in self.call("events_list")["events"]
+                  if e["type"] == "heartbeat_missed"]
+        self.assertEqual(len(missed), 1)
+
+    def _android_backend(self):
+        return patch.object(hs, "_dc_backend", return_value={
+            "platform": "android", "screenshot": "screencap",
+            "gui": "input", "windows": "dumpsys", "available": True})
+
+    def test_android_click_tap_count(self):
+        # 回归：clicks=1 恰好一次 tap、clicks=2 恰好两次 tap，
+        # 不多不少（旧写法分支内先跑一次 + 尾部再跑一次）。
+        calls = []
+
+        def fake_run(argv, timeout=20.0):
+            calls.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with self._android_backend(), \
+                patch.object(hs, "_dc_run", side_effect=fake_run):
+            self.call("screen_click", {"x": 10, "y": 20, "clicks": 1},
+                      confirmed=True)
+            self.assertEqual(calls, [["input", "tap", "10", "20"]])
+            calls.clear()
+            self.call("screen_click", {"x": 10, "y": 20, "clicks": 2},
+                      confirmed=True)
+            self.assertEqual(calls, [["input", "tap", "10", "20"]] * 2)
+
+    def test_android_double_click_stops_on_first_failure(self):
+        calls = []
+
+        def fake_run(argv, timeout=20.0):
+            calls.append(list(argv))
+            return subprocess.CompletedProcess(argv, 1, "", "boom")
+
+        with self._android_backend(), \
+                patch.object(hs, "_dc_run", side_effect=fake_run):
+            with self.assertRaises(hs.DeviceControlError) as cm:
+                self.call("screen_click", {"x": 10, "y": 20, "clicks": 2},
+                          confirmed=True)
+            self.assertEqual(cm.exception.code, "execution_failed")
+            self.assertEqual(len(calls), 1)  # 首击失败不补第二击
+
+    def _make_stale(self, agent_id="muse"):
+        self.call("agent_heartbeat", {"agent_id": agent_id})
+        beats = self.hand.state.load_json(hs._DC_HEARTBEATS_FILE, {})
+        beats[agent_id]["last_seen"] -= hs._DC_HEARTBEAT_STALE_SECONDS + 10
+        self.hand.state.save_json(hs._DC_HEARTBEATS_FILE, beats)
+
+    def test_heartbeat_missed_published_outside_state_lock(self):
+        # 回归：过期检测持 state.lock 时不得在锁内发布事件
+        # （发布自己要取锁写队列 + WS 投递，长持锁堵全部 state 操作）。
+        self._make_stale()
+        owned_at_publish = []
+        real_publish = hs._dc_publish_event
+
+        def spy(hand, event_type, data):
+            owned_at_publish.append(hand.state.lock._is_owned())
+            return real_publish(hand, event_type, data)
+
+        with patch.object(hs, "_dc_publish_event", side_effect=spy):
+            hs._dc_check_heartbeats(self.hand)
+        self.assertEqual(owned_at_publish, [False])
+
+    def test_concurrent_heartbeat_checks_publish_once(self):
+        self._make_stale()
+        barrier = threading.Barrier(8)
+        errors = []
+
+        def check():
+            try:
+                barrier.wait(timeout=10)
+                hs._dc_check_heartbeats(self.hand)
+            except Exception as e:  # noqa: BLE001 - surfaced below
+                errors.append(e)
+
+        threads = [threading.Thread(target=check) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=30)
+        self.assertFalse(any(t.is_alive() for t in threads),
+                         "heartbeat check deadlocked")
+        self.assertEqual(errors, [])
+        missed = [e for e in hs._dc_events(self.hand)
                   if e["type"] == "heartbeat_missed"]
         self.assertEqual(len(missed), 1)
 

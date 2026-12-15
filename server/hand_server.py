@@ -6730,6 +6730,7 @@ def _dc_publish_event(hand: "HandServer", event_type: str, data: dict) -> dict:
 
 def _dc_check_heartbeats(hand: "HandServer") -> None:
     now = int(time.time())
+    stale = []
     with hand.state.lock:
         beats = hand.state.load_json(_DC_HEARTBEATS_FILE, {})
         if not isinstance(beats, dict):
@@ -6741,13 +6742,20 @@ def _dc_check_heartbeats(hand: "HandServer") -> None:
             last = int(rec.get("last_seen", 0) or 0)
             if last and now - last > _DC_HEARTBEAT_STALE_SECONDS \
                     and rec.get("stale_reported_for") != last:
+                # 先在锁内落去重标记并持久化，并发检查只会有一方
+                # 收集到这条过期心跳；事件发布移到锁外（见下）。
                 rec["stale_reported_for"] = last
                 changed = True
-                _dc_publish_event(hand, "heartbeat_missed",
-                                  {"agent_id": agent_id, "last_seen": last,
-                                   "stale_seconds": now - last})
+                stale.append((agent_id, last))
         if changed:
             hand.state.save_json(_DC_HEARTBEATS_FILE, beats)
+    # 发布在 state.lock 之外：_dc_publish_event 自己要取 state.lock
+    # 写事件队列、还要往 WS 订阅者投递，持锁发布会把所有 state
+    # 操作堵在投递后面（锁嵌套 + 长持锁）。
+    for agent_id, last in stale:
+        _dc_publish_event(hand, "heartbeat_missed",
+                          {"agent_id": agent_id, "last_seen": last,
+                           "stale_seconds": now - last})
 
 
 def device_status(hand: "HandServer") -> dict:
@@ -6915,6 +6923,7 @@ def _dc_gui(hand: "HandServer", action: str, args: dict) -> dict:
     if not backend["gui"]:
         raise DeviceControlError(
             "unavailable", f"{plat} 无 GUI 后端，{action} 不可用")
+    runs = 1  # argv 实际执行次数（仅 Android 双击为 2，其余恒 1）
     if action == "screen_click":
         x, y = _dc_num(args, "x"), _dc_num(args, "y")
         button = str(args.get("button", "left"))
@@ -6930,9 +6939,12 @@ def _dc_gui(hand: "HandServer", action: str, args: dict) -> dict:
                     "click", "--repeat", str(clicks),
                     "3" if button == "right" else "1"]
         elif plat == "android":
+            # input tap 一次命令恰好一次点击：双击就是把同一 argv
+            # 在函数尾统一执行 clicks 次，不在分支里先偷跑一次
+            # （旧写法分支内跑一次 + 尾部再跑一次，次数虽对但
+            # 首击退出码没人查、结构也易被误读成四次）。
             argv = ["input", "tap", str(int(x)), str(int(y))]
-            if clicks == 2:
-                _dc_run(argv)
+            runs = clicks
         else:
             raise DeviceControlError("unavailable", f"{plat} 不支持 {action}")
     elif action == "screen_drag":
@@ -6998,12 +7010,13 @@ def _dc_gui(hand: "HandServer", action: str, args: dict) -> dict:
             raise DeviceControlError("unavailable", f"{plat} 不支持 {action}")
     else:
         raise DeviceControlError("invalid", f"未知 GUI 动作 {action}")
-    proc = _dc_run(argv)
-    if proc.returncode != 0:
-        raise DeviceControlError(
-            "execution_failed",
-            f"{action} 失败（退出码 {proc.returncode}）："
-            + (proc.stderr or proc.stdout or "")[-300:])
+    for _ in range(runs):
+        proc = _dc_run(argv)
+        if proc.returncode != 0:
+            raise DeviceControlError(
+                "execution_failed",
+                f"{action} 失败（退出码 {proc.returncode}）："
+                + (proc.stderr or proc.stdout or "")[-300:])
     return {"ok": True, "action": action, "backend": backend["gui"]}
 
 
