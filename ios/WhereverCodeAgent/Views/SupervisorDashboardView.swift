@@ -830,6 +830,7 @@ public struct SupervisorDashboardView: View {
                 }
                 .disabled(viewModel.isLoading)
                 .accessibilityIdentifier("supervision.refresh")
+                .accessibilityLabel("刷新监督数据")
             }
         }
         .onAppear {
