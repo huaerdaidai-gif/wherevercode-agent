@@ -91,8 +91,8 @@ public final class LocalChatModel: ObservableObject {
         guard let agent = selectedAgent else { return }
         let key = Self.acpModelKey(agent)
         var next = acpModelByAgent[key] ?? AcpModelChoice()
-        next.selectedModel = modelId?.trimmingCharacters(in: .whitespaces)
-            .flatMap { $0.isEmpty ? nil : $0 }
+        let trimmedModel = modelId?.trimmingCharacters(in: .whitespaces)
+        next.selectedModel = (trimmedModel?.isEmpty == false) ? trimmedModel : nil
         acpModelByAgent[key] = next
         try? data.chatPrefs.setAcpModelChoices(acpModelByAgent)
     }

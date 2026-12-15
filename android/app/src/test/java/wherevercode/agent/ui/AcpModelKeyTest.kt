@@ -4,8 +4,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 
 /** 通用模型切换返修：合法设备复合 ID 归一、其他命名空间隔离、空清单。 */
+@RunWith(RobolectricTestRunner::class)
 class AcpModelKeyTest {
 
     @Test

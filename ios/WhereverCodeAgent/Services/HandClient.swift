@@ -925,9 +925,11 @@ public actor HandClient {
                         available: avail,
                         repos: repos,
                         acpModels: RemoteAgentInfo.parseAcpModels(ag),
-                        selectedModel: (ag["selected_model"] as? String)?
-                            .trimmingCharacters(in: .whitespaces)
-                            .flatMap { $0.isEmpty ? nil : $0 }
+                        selectedModel: {
+                            let t = (ag["selected_model"] as? String)?
+                                .trimmingCharacters(in: .whitespaces)
+                            return (t?.isEmpty == false) ? t : nil
+                        }()
                     ))
                 }
             }
@@ -1425,9 +1427,9 @@ public actor HandClient {
         if let onModelState {
             let models = RemoteAgentInfo.parseAcpModelsJson(
                 args?["acp_models_json"] as? String)
-            let current = (args?["acp_current_model"] as? String)?
+            let trimmedCurrent = (args?["acp_current_model"] as? String)?
                 .trimmingCharacters(in: .whitespaces)
-                .flatMap { $0.isEmpty ? nil : $0 }
+            let current = (trimmedCurrent?.isEmpty == false) ? trimmedCurrent : nil
             if !models.isEmpty || current != nil {
                 onModelState(models, current)
             }
