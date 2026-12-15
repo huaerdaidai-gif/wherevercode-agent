@@ -41,6 +41,8 @@ class ConsoleScreenControllerTest {
         hasPlatformToken: Boolean = false,
         onOpenConnections: () -> Unit = {},
         onOpenUsage: () -> Unit = {},
+        onOpenSeatManagement: () -> Unit = {},
+        onOpenConnectedApps: () -> Unit = {},
     ): ConsoleScreenController =
         ConsoleScreenController(
             RuntimeEnvironment.getApplication(),
@@ -52,6 +54,8 @@ class ConsoleScreenControllerTest {
             onRefresh = {},
             onOpenConnections = onOpenConnections,
             onOpenUsage = onOpenUsage,
+            onOpenSeatManagement = onOpenSeatManagement,
+            onOpenConnectedApps = onOpenConnectedApps,
             hasPlatformToken = { hasPlatformToken },
         )
 
@@ -249,6 +253,36 @@ class ConsoleScreenControllerTest {
         assertNotContains(texts, "‹")
         assertNotContains(texts, "全局运行事件流")
         assertFalse("无叠层时返回键不应被控制页吞掉", c.handleBackToControl())
+    }
+
+    @Test
+    fun `align3 seat management and connected apps cards open their entries`() {
+        // N2 双端入口对齐：控制页补「席位管理」「已连接应用」卡（与 iOS
+        // 同序同副标题），点按各触发既有入口回调恰好一次。
+        var seatOpened = 0
+        var appsOpened = 0
+        val c = controller(
+            onOpenSeatManagement = { seatOpened++ },
+            onOpenConnectedApps = { appsOpened++ },
+        )
+        c.setLevel(3)
+        c.render(snapshot())
+        val texts = allTexts(c.root)
+        assertContains(texts, "席位管理")
+        assertContains(texts, "新建席位、席位改名（rename_seat_id）与删除入口")
+        assertContains(texts, "已连接应用")
+        assertContains(texts, "批准外部 AI 客户端只读连接，查看与撤销授权")
+        assertContains(texts, "只读授权")
+
+        val seatTitle = findTextView(c.root, "席位管理")
+        assertTrue("席位管理入口应显示", seatTitle != null)
+        (seatTitle!!.parent.parent as View).performClick()
+        assertEquals(1, seatOpened)
+
+        val appsTitle = findTextView(c.root, "已连接应用")
+        assertTrue("已连接应用入口应显示", appsTitle != null)
+        (appsTitle!!.parent.parent as View).performClick()
+        assertEquals(1, appsOpened)
     }
 
     @Test
@@ -453,8 +487,9 @@ class ConsoleScreenControllerTest {
         assertContains(texts, "https://platform.example.test")
         assertNotContains(texts, "/api/open/v1/mcp")
         // 270：快照未到角标显示「—」，不凭 Token 旧状态报已连接。
+        // 整串精确匹配角标，避免 N2「已连接应用」卡标题子串误命中。
         assertContains(texts, "—")
-        assertNotContains(texts, "已连接")
+        assertFalse(texts.contains("已连接"))
         assertNotContains(texts, "配置 Token")
 
         val without = controller()

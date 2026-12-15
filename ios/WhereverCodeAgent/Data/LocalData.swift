@@ -2404,7 +2404,12 @@ public struct GitProjectFormView: View {
                 TextField("Git 仓库地址（可选）", text: $repo)
                 TextField("默认分支", text: $branch)
                 TextField("工作区路径（如 Documents/workspace）", text: $path)
-            } header: { Text("项目基本信息").textCase(nil) }
+            } header: { Text("项目基本信息").textCase(nil) } footer: {
+                // A10 双端同校验：与安卓文件夹来源同一套错误文案。
+                if let error = NewProjectFormValidation.error(name: name, branch: branch, path: path) {
+                    Text(error).foregroundStyle(.red)
+                }
+            }
         }
         .navigationTitle("新建项目")
         .navigationBarTitleDisplayMode(.inline)
@@ -2428,22 +2433,83 @@ public struct GitProjectFormView: View {
                     }
                     dismiss()
                 }
-                .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                .disabled(NewProjectFormValidation.error(name: name, branch: branch, path: path) != nil)
             }
         }
     }
 }
 
+/// 新建项目四字段统一校验（A10 双端同字段同校验）：与安卓
+/// NewProjectForm.normalizeFolderProject(local=true) 同一口径——
+/// 名称必填；默认分支空取 main、填了须是合法 git 分支名；
+/// 工作区路径必填且须是本机工作区内相对路径（不含 ..、不以 /
+/// 开头）。Git 仓库地址可选（两端同）。错误文案与安卓一字一致。
+public enum NewProjectFormValidation {
+    public static let defaultBranch = "main"
+
+    public static func normalizedBranch(_ branch: String) -> String {
+        let trimmed = branch.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? defaultBranch : trimmed
+    }
+
+    public static func error(name: String, branch: String, path: String) -> String? {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanBranch = normalizedBranch(branch)
+        let cleanPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanName.isEmpty { return "请填写项目名称。" }
+        if !isValidGitBranch(cleanBranch) {
+            return "默认分支不合法：请填一个 git 分支名，如 main。"
+        }
+        if cleanPath.isEmpty { return "请填写工作区路径。" }
+        if !isValidLocalWorkspacePath(cleanPath) {
+            return "工作区路径不合法：填本机工作区内的相对路径，不要含 .. 或以 / 开头。"
+        }
+        return nil
+    }
+
+    /// 与安卓 isValidGitBranch 同规则（空串在规整后不会出现）。
+    public static func isValidGitBranch(_ branch: String) -> Bool {
+        if branch.count > 256 { return false }
+        if branch.isEmpty { return true }
+        if branch == "@" || branch.hasPrefix("/") || branch.hasSuffix("/") || branch.hasSuffix(".") {
+            return false
+        }
+        let forbidden: Set<Character> = [" ", "~", "^", ":", "?", "*", "[", "\\"]
+        if branch.contains(where: { ch in
+            ch.unicodeScalars.contains { $0.value < 32 || $0.value == 127 } || forbidden.contains(ch)
+        }) { return false }
+        if branch.contains("..") || branch.contains("@{") || branch.contains("//") { return false }
+        for component in branch.split(separator: "/", omittingEmptySubsequences: false) {
+            if component.hasPrefix(".") || component.hasSuffix(".lock") { return false }
+        }
+        return true
+    }
+
+    /// 与安卓 isValidLocalWorkspacePath 同规则。
+    public static func isValidLocalWorkspacePath(_ path: String) -> Bool {
+        if path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
+        if path.hasPrefix("/") { return false }
+        if path.contains("\\") || path.contains("\0") { return false }
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        if parts.contains(where: {
+            $0.trimmingCharacters(in: .whitespaces).isEmpty || $0 == "." || $0 == ".."
+        }) { return false }
+        return true
+    }
+}
+
 /// git 登记表单建项目（项目页与聊天新建项目共用）：建项目本体 +
-/// 本机位置（hostId iphone-local），返回建好的项目；名为空或
-/// 保存失败返回 nil。
+/// 本机位置（hostId iphone-local），返回建好的项目；校验不过
+/// （A10 与安卓同口径，见 NewProjectFormValidation）或保存失败
+/// 返回 nil。
 public func createProjectFromGitForm(name: String, repoUrl: String?, branch: String, path: String, data: LocalData) -> ProjectWithHomes? {
     let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !clean.isEmpty else { return nil }
+    guard NewProjectFormValidation.error(name: name, branch: branch, path: path) == nil else { return nil }
+    let cleanRepo = repoUrl?.trimmingCharacters(in: .whitespacesAndNewlines)
     let proj = Project(
         name: clean,
-        repoUrl: repoUrl,
-        defaultBranch: branch,
+        repoUrl: (cleanRepo?.isEmpty ?? true) ? nil : cleanRepo,
+        defaultBranch: NewProjectFormValidation.normalizedBranch(branch),
         origin: "LOCAL_SANDBOX"
     )
     do {
@@ -2454,7 +2520,7 @@ public func createProjectFromGitForm(name: String, repoUrl: String?, branch: Str
     let loc = ProjectLocation(
         projectId: proj.projectId,
         hostId: "iphone-local",
-        workspacePath: path.isEmpty ? "Documents/\(clean)" : path
+        workspacePath: path.trimmingCharacters(in: .whitespacesAndNewlines)
     )
     _ = try? data.projects.addLocation(loc)
     return (try? data.projects.listProjects())?.first { $0.project.projectId == proj.projectId }

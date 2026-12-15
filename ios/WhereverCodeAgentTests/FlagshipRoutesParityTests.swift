@@ -52,6 +52,39 @@ final class FlagshipRoutesParityTests: XCTestCase {
         XCTAssertEqual(FlagshipRoutes.route(for: "activity")?.title, "事件页 · 任务状态轨迹")
     }
 
+    func testAlign3NewProjectValidationMatchesAndroidFolderRules() {
+        // A10：与安卓 NewProjectForm.normalizeFolderProject(local=true)
+        // 同口径同文案——名称必填、分支空取 main 且须合法、工作区
+        // 路径必填且为本机相对路径。
+        XCTAssertEqual(
+            NewProjectFormValidation.error(name: " ", branch: "main", path: "demo"),
+            "请填写项目名称。")
+        XCTAssertEqual(
+            NewProjectFormValidation.error(name: "demo", branch: "bad branch", path: "demo"),
+            "默认分支不合法：请填一个 git 分支名，如 main。")
+        XCTAssertEqual(
+            NewProjectFormValidation.error(name: "demo", branch: "main", path: " "),
+            "请填写工作区路径。")
+        XCTAssertEqual(
+            NewProjectFormValidation.error(name: "demo", branch: "main", path: "../escape"),
+            "工作区路径不合法：填本机工作区内的相对路径，不要含 .. 或以 / 开头。")
+        XCTAssertEqual(
+            NewProjectFormValidation.error(name: "demo", branch: "main", path: "/abs"),
+            "工作区路径不合法：填本机工作区内的相对路径，不要含 .. 或以 / 开头。")
+        XCTAssertNil(NewProjectFormValidation.error(name: " demo ", branch: " ", path: "Documents/workspace"))
+        XCTAssertEqual(NewProjectFormValidation.normalizedBranch(" "), "main")
+        XCTAssertEqual(NewProjectFormValidation.normalizedBranch(" dev "), "dev")
+    }
+
+    func testAlign3ChannelAvailabilityIsNotTautology() {
+        // N6（align3）：远程未配且本地未装 → 不可用（显未配置引导页）；
+        // 任一可用 → 可用。旧恒真式 hasToken || usesLocal 已撤。
+        XCTAssertFalse(AppState.channelAvailable(remoteConfigured: false, localInstalled: false))
+        XCTAssertTrue(AppState.channelAvailable(remoteConfigured: false, localInstalled: true))
+        XCTAssertTrue(AppState.channelAvailable(remoteConfigured: true, localInstalled: false))
+        XCTAssertTrue(AppState.channelAvailable(remoteConfigured: true, localInstalled: true))
+    }
+
     func testTaskDetailRouteRetainsRequestedTaskID() {
         let route = FlagshipRoutes.taskDetailRoute(taskID: " task-42 ")
         XCTAssertEqual(route?.id, "taskdetail")

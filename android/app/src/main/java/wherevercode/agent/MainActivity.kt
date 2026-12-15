@@ -490,9 +490,11 @@ class MainActivity : AppCompatActivity() {
     /** WhereverCode MCP / 插件（2026-11-11）：扩展管理屏（抽屉“扩展与资源”分组进入）。 */
     private lateinit var screenMcpPlugins: View
     private lateinit var mcpPluginController: McpPluginScreenController
-    /** 公开 MCP「已连接应用」确认屏（MCP / 插件页入口进入）。 */
+    /** 公开 MCP「已连接应用」确认屏（MCP / 插件页与控制页双入口进入）。 */
     private lateinit var connectedAppsController: ConnectedAppsScreenController
     private var connectedAppsState = ConnectedAppsScreenController.State()
+    /** N2：已连接应用从控制页进入时返回控制页，否则回 MCP / 插件页。 */
+    private var connectedAppsReturnToConsole = false
     /** 正在进行的 MCP/插件刷新（后台线程）；进行中时新刷新跳过，等下一轮。 */
     @Volatile
     private var mcpPluginsRefreshRunning = false
@@ -2029,6 +2031,19 @@ class MainActivity : AppCompatActivity() {
             onOpenSupervision = {
                 startActivity(Intent(this, wherevercode.agent.ui.supervisor.SupervisorActivity::class.java))
             },
+            // N2：席位管理卡复用监督页「管理席位」rename/delete，以席位
+            // 管理模式打开同一监督宿主（标题/引导区分落点），不新做能力。
+            onOpenSeatManagement = {
+                startActivity(
+                    Intent(this, wherevercode.agent.ui.supervisor.SupervisorActivity::class.java)
+                        .putExtra(
+                            wherevercode.agent.ui.supervisor.EXTRA_SEAT_MANAGEMENT,
+                            true,
+                        ),
+                )
+            },
+            // N2：已连接应用卡复用 MCP 页既有已连接应用屏，返回控制页。
+            onOpenConnectedApps = { openConnectedApps(fromConsole = true) },
             onToast = { msg -> toast(msg) },
             platformRoot = { normalizedConsolePlatformRoot() },
             hasPlatformToken = { hasSavedPlatformToken() },
@@ -7768,16 +7783,27 @@ class MainActivity : AppCompatActivity() {
         tokenProvider = { platformCredentialStore.loadPlatformToken() },
     )
 
-    private fun openConnectedApps() {
+    private fun openConnectedApps(fromConsole: Boolean = false) {
+        connectedAppsReturnToConsole = fromConsole
         screenMcpPlugins.visibility = View.GONE
+        if (fromConsole && ::screenConsole.isInitialized) {
+            screenConsole.visibility = View.GONE
+        }
         connectedAppsController.root.visibility = View.VISIBLE
         refreshConnectedApps()
     }
 
     private fun closeConnectedApps() {
         connectedAppsController.root.visibility = View.GONE
-        screenMcpPlugins.visibility = View.VISIBLE
-        refreshMcpPlugins()
+        if (connectedAppsReturnToConsole && ::screenConsole.isInitialized) {
+            connectedAppsReturnToConsole = false
+            screenConsole.visibility = View.VISIBLE
+            refreshConsole()
+        } else {
+            connectedAppsReturnToConsole = false
+            screenMcpPlugins.visibility = View.VISIBLE
+            refreshMcpPlugins()
+        }
     }
 
     private fun renderConnectedApps() {
