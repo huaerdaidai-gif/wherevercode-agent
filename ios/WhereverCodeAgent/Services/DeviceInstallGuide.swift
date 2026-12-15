@@ -50,16 +50,17 @@ public struct DeviceInstallGuide: Sendable {
     public static let trustedBaseUrl = "https://raw.githubusercontent.com/huaerdaidai-gif/wherevercode-agent/main/android/app/src/main/assets/install"
 
     public static let scriptSha256: [String: String] = [
-        "install-hand.sh": "1d319677aa04e7edef382f7c5713d263ff56443c1dab4e5daf138296482ac2ce",
-        "install-hand.ps1": "11a446a2fe83656cebae5f67f9fd0276fffb6126dff57695b89346ba6ea502e8",
+        "install-hand.sh": "53f5c9e3069a66f166409f73e7fa374d2b4219aee2b1c82e89269bd487a8b2bf",
+        "install-hand.ps1": "726a6e3983cbbbee228e2594ced2cce27e636ef54f982c634815d4b1b6b83247",
         "uninstall-hand.sh": "b427c1efd0f58fdd8876bf1e1ddba18627a4f1de991357882362141c51c50e69",
         "hand_server.py": "d045e24ac8fd182bd73de9f59b3314211765729bf13be6ca25453088e2767735",
+        "uninstall-hand.ps1": "b237c8b133ed7dd07e58c301f69da7646d905f697d5b3b4afd518884c245a156",
         "acp_client.py": "c01756fdddc5a3ad96223ef7fc669ae2021658c24f858595c706bd5d28b53b28"
     ]
 
     /// 一键安装包文件清单（缺 acp_client.py 会导致 ACP 发现关闭，必须下全）。
     public static let bundleFiles: [String] =
-        ["install-hand.sh", "hand_server.py", "acp_client.py", "uninstall-hand.sh"]
+        ["install-hand.sh", "hand_server.py", "acp_client.py", "uninstall-hand.sh", "uninstall-hand.ps1"]
 
     /// Mac/Linux 一键命令：建目录 → 下载完整安装包 → 安装。
     /// 目录用不带引号的 ~/ 写法保证 shell 展开（单引号包住 ~/ 不展开）。
@@ -67,7 +68,7 @@ public struct DeviceInstallGuide: Sendable {
         let files = bundleFiles.joined(separator: " ")
         return "mkdir -p ~/wherevercode-hand-install && cd ~/wherevercode-hand-install && "
             + "for f in \(files); do curl -fsSL '\(trustedBaseUrl)/'$f -o $f"
-            + " || wget -q -O $f '\(trustedBaseUrl)/'$f || exit 1; done && "
+            + " || wget -q -O $f '\(trustedBaseUrl)/'$f || exit 1; [ -s $f ] || exit 1; done && "
             + "sh install-hand.sh --version '\(defaultVersion)' --port \(port)"
     }
 
@@ -78,7 +79,7 @@ public struct DeviceInstallGuide: Sendable {
             return unixOneClickCommand(port: port)
         case .windows:
             // 安装包目录与 Hand 状态目录分开，避免状态目录标记校验拒绝安装。
-            return "powershell -ExecutionPolicy Bypass -Command \"$d=Join-Path $env:LOCALAPPDATA 'wherevercode-hand-install'; New-Item -ItemType Directory -Force $d | Out-Null; Set-Location $d; foreach($f in 'install-hand.ps1','hand_server.py','acp_client.py','uninstall-hand.sh'){Invoke-WebRequest -Uri ('\(trustedBaseUrl)/'+$f) -OutFile $f}; .\\install-hand.ps1 -Version '\(defaultVersion)' -Port \(port)\""
+            return "powershell -ExecutionPolicy Bypass -Command '$ErrorActionPreference=''Stop''; $d=Join-Path $env:LOCALAPPDATA ''wherevercode-hand-install''; New-Item -ItemType Directory -Force $d | Out-Null; Set-Location $d; foreach($f in ''install-hand.ps1'',''hand_server.py'',''acp_client.py'',''uninstall-hand.sh'',''uninstall-hand.ps1''){Invoke-WebRequest -Uri (''\(trustedBaseUrl)/''+$f) -OutFile $f; if(-not (Test-Path $f) -or (Get-Item $f).Length -eq 0){throw (''download empty: ''+$f)}}; .\\install-hand.ps1 -Version ''\(defaultVersion)'' -Port \(port)'"
         case .android:
             return "pkg install -y curl python python-cryptography && " + unixOneClickCommand(port: port)
         case .ios:
@@ -104,9 +105,9 @@ public struct DeviceInstallGuide: Sendable {
     public static func uninstallCommand(for os: DeviceTargetOs) -> String {
         switch os {
         case .mac, .linux, .vps, .android:
-            return "cd ~/wherevercode-hand-install 2>/dev/null && sh uninstall-hand.sh || curl -fsSL \(trustedBaseUrl)/uninstall-hand.sh | sh"
+            return "if [ -f ~/wherevercode-hand-install/uninstall-hand.sh ]; then cd ~/wherevercode-hand-install && sh uninstall-hand.sh; else curl -fsSL \(trustedBaseUrl)/uninstall-hand.sh | sh; fi"
         case .windows:
-            return "powershell -ExecutionPolicy Bypass -Command \"Write-Host '停止服务并清理 ~/.wherevercode/wherevercode-hand'\""
+            return "powershell -ExecutionPolicy Bypass -Command '$ErrorActionPreference=''Stop''; $d=Join-Path $env:LOCALAPPDATA ''wherevercode-hand-install''; $local=Join-Path $d ''uninstall-hand.ps1''; if(Test-Path $local){& $local}else{$tmp=Join-Path $env:TEMP ''uninstall-hand.ps1''; Invoke-WebRequest -Uri ''\(trustedBaseUrl)/uninstall-hand.ps1'' -OutFile $tmp; if(-not (Test-Path $tmp) -or (Get-Item $tmp).Length -eq 0){throw ''download empty''}; & $tmp}'"
         default:
             return "无须执行卸载操作。"
         }

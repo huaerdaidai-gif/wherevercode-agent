@@ -43,8 +43,8 @@ class InstallCommandTest {
     @Test
     fun `uninstall command runs the uninstall script`() {
         assertEquals(
-            "cd '/tmp/b' 2>/dev/null && sh uninstall-hand.sh" +
-                " || curl -fsSL '" + InstallCommand.TRUSTED_BASE_URL + "/uninstall-hand.sh' | sh",
+            "if [ -f '/tmp/b'/uninstall-hand.sh ]; then cd '/tmp/b' && sh uninstall-hand.sh; else curl -fsSL '" +
+                InstallCommand.TRUSTED_BASE_URL + "/uninstall-hand.sh' | sh; fi",
             InstallCommand.uninstallCommand("/tmp/b"),
         )
     }
@@ -68,8 +68,20 @@ class InstallCommandTest {
         assertTrue(cmd.contains("wherevercode-hand-install"))
         assertTrue(cmd.contains("install-hand.ps1"))
         assertTrue(cmd.contains("acp_client.py"))
-        assertTrue(cmd.contains("-Version 'abc123'"))
+        assertTrue(cmd.contains("-Version ''abc123''"))
         assertTrue(cmd.contains("-Port 18743"))
+        // 单引号包 -Command，外层 PowerShell 不提前展开 $d/$f。
+        assertTrue(cmd.startsWith("powershell -ExecutionPolicy Bypass -Command '"))
+        assertTrue(!cmd.contains("-Command \""))
+        assertTrue(cmd.contains("Length -eq 0"))
+    }
+
+    @Test
+    fun `windows uninstall local first no fallback on failure`() {
+        val cmd = InstallCommand.windowsUninstallCommand()
+        assertTrue(cmd.contains("uninstall-hand.ps1"))
+        assertTrue(cmd.contains("if(Test-Path"))
+        assertTrue(!cmd.contains("Write-Host"))
     }
 
     @Test

@@ -76,7 +76,7 @@ if (-not (Test-Path $HandPy)) {
         )) {
             try {
                 Invoke-WebRequest -Uri $url -OutFile (Join-Path $DlDir "acp_client.py") -TimeoutSec 30
-                break
+                if ((Test-Path (Join-Path $DlDir "acp_client.py")) -and ((Get-Item (Join-Path $DlDir "acp_client.py")).Length -gt 0)) { break }
             } catch { }
         }
     }
@@ -130,7 +130,13 @@ $ReleaseDir = Join-Path (Join-Path $HostDir "releases") $Version
 New-Item -ItemType Directory -Force -Path $ReleaseDir | Out-Null
 Copy-Item $HandPy (Join-Path $ReleaseDir "hand_server.py") -Force
 $AcpPy = Join-Path (Split-Path $HandPy) "acp_client.py"
-if (Test-Path $AcpPy) { Copy-Item $AcpPy (Join-Path $ReleaseDir "acp_client.py") -Force }
+if (-not (Test-Path $AcpPy) -or ((Get-Item $AcpPy).Length -eq 0)) {
+    Write-Error "acp_client.py 缺失或为空，安装终止（ACP 缺失禁止安装成功）。"; exit 1
+}
+& $Python -m py_compile $AcpPy
+if ($LASTEXITCODE -ne 0) { Write-Error "acp_client.py 语法校验失败，安装终止。"; exit 1 }
+Copy-Item $AcpPy (Join-Path $ReleaseDir "acp_client.py") -Force
+if (-not (Test-Path (Join-Path $ReleaseDir "acp_client.py"))) { Write-Error "acp_client.py 未装入 release，安装终止。"; exit 1 }
 $CurrentFile = Join-Path $HostDir "current-version.txt"
 $PrevVersion = $null
 if (Test-Path $CurrentFile) { $PrevVersion = (Get-Content $CurrentFile -Raw).Trim() }

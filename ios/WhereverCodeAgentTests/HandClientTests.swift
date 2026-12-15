@@ -117,13 +117,18 @@ final class HandClientTests: XCTestCase {
         let winCmd = DeviceInstallGuide.installCommand(for: .windows)
         XCTAssertTrue(winCmd.contains("install-hand.ps1"))
         XCTAssertTrue(winCmd.contains("18743"))
+        XCTAssertTrue(winCmd.hasPrefix("powershell -ExecutionPolicy Bypass -Command '"))
+        XCTAssertFalse(winCmd.contains("-Command \""))
+        let winUninstall = DeviceInstallGuide.uninstallCommand(for: .windows)
+        XCTAssertTrue(winUninstall.contains("uninstall-hand.ps1"))
+        XCTAssertFalse(winUninstall.contains("Write-Host"))
 
         let uninstallCmd = DeviceInstallGuide.uninstallCommand(for: .mac)
         XCTAssertTrue(uninstallCmd.contains("uninstall-hand.sh"))
 
         // 校验内置哈希与实际发布包一致
         XCTAssertEqual(DeviceInstallGuide.scriptSha256["hand_server.py"], "d045e24ac8fd182bd73de9f59b3314211765729bf13be6ca25453088e2767735")
-        XCTAssertEqual(DeviceInstallGuide.scriptSha256["install-hand.sh"], "1d319677aa04e7edef382f7c5713d263ff56443c1dab4e5daf138296482ac2ce")
+        XCTAssertEqual(DeviceInstallGuide.scriptSha256["install-hand.sh"], "53f5c9e3069a66f166409f73e7fa374d2b4219aee2b1c82e89269bd487a8b2bf")
     }
 
     // 5. 验证 Keychain 凭据隔离与未明文保存

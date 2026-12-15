@@ -197,7 +197,7 @@ https://raw.githubusercontent.com/huaerdaidai-gif/wherevercode-agent/main/server
       fi
       rm -f "$DL_DIR/acp_client.py.tmp"
     done
-    [ -f "$DL_DIR/acp_client.py" ] || echo "警告：acp_client.py 下载失败，ACP 发现将不可用。" >&2
+    [ -s "$DL_DIR/acp_client.py" ] || { echo "acp_client.py 下载失败或为空，安装终止（ACP 缺失禁止安装成功）。" >&2; exit 1; }
   else
     echo "从官方发布源下载 hand_server.py 失败；请检查网络或使用 --bundle-dir 指定包含 hand_server.py 的本地目录。" >&2
     exit 1
@@ -229,16 +229,17 @@ cp "$HAND_SERVER_SRC" "$RELEASE_DIR/hand_server.py.tmp"
 chmod 600 "$RELEASE_DIR/hand_server.py.tmp"
 mv -f "$RELEASE_DIR/hand_server.py.tmp" "$RELEASE_DIR/hand_server.py"
 HAND_SRC_DIR=$(dirname -- "$HAND_SERVER_SRC")
+[ -s "$HAND_SRC_DIR/acp_client.py" ] || { echo "acp_client.py 缺失或为空，安装终止（ACP 缺失禁止安装成功）。" >&2; exit 1; }
+"$HAND_PYTHON" -m py_compile "$HAND_SRC_DIR/acp_client.py" || { echo "acp_client.py 语法校验失败，安装终止。" >&2; exit 1; }
 if [ -f "$HAND_SRC_DIR/hand_turn_reporter.py" ]; then
   cp "$HAND_SRC_DIR/hand_turn_reporter.py" "$RELEASE_DIR/hand_turn_reporter.py.tmp"
   chmod 600 "$RELEASE_DIR/hand_turn_reporter.py.tmp"
   mv -f "$RELEASE_DIR/hand_turn_reporter.py.tmp" "$RELEASE_DIR/hand_turn_reporter.py"
 fi
-if [ -f "$HAND_SRC_DIR/acp_client.py" ]; then
-  cp "$HAND_SRC_DIR/acp_client.py" "$RELEASE_DIR/acp_client.py.tmp"
-  chmod 600 "$RELEASE_DIR/acp_client.py.tmp"
-  mv -f "$RELEASE_DIR/acp_client.py.tmp" "$RELEASE_DIR/acp_client.py"
-fi
+cp "$HAND_SRC_DIR/acp_client.py" "$RELEASE_DIR/acp_client.py.tmp"
+chmod 600 "$RELEASE_DIR/acp_client.py.tmp"
+mv -f "$RELEASE_DIR/acp_client.py.tmp" "$RELEASE_DIR/acp_client.py"
+[ -s "$RELEASE_DIR/acp_client.py" ] || { echo "acp_client.py 未装入 release，安装终止。" >&2; exit 1; }
 
 OLD_RELEASE=""
 if [ -L "$HOST_DIR/current" ]; then

@@ -19,7 +19,7 @@ object InstallCommand {
 
     /** 一键安装包文件清单（缺 acp_client.py 会导致 ACP 发现关闭，必须下全）。 */
     val BUNDLE_FILES: List<String> =
-        listOf("install-hand.sh", "hand_server.py", "acp_client.py", "uninstall-hand.sh")
+        listOf("install-hand.sh", "hand_server.py", "acp_client.py", "uninstall-hand.sh", "uninstall-hand.ps1")
 
     /**
      * Mac/Linux 一键安装命令：建目录 → 下载完整安装包 → 安装。
@@ -38,7 +38,7 @@ object InstallCommand {
         sb.append("for f in ").append(files).append("; do ")
         sb.append("curl -fsSL ").append(shellQuote("$TRUSTED_BASE_URL/")).append("\$f -o \$f")
         sb.append(" || wget -q -O \$f ").append(shellQuote("$TRUSTED_BASE_URL/")).append("\$f")
-        sb.append(" || exit 1; done && ")
+        sb.append(" || exit 1; [ -s \$f ] || exit 1; done && ")
         sb.append("sh install-hand.sh --version ").append(shellQuote(version))
         sb.append(" --port ").append(port)
         if (!deviceId.isNullOrBlank()) sb.append(" --device-id ").append(shellQuote(deviceId))
@@ -59,18 +59,20 @@ object InstallCommand {
     ): String {
         val files = (listOf("install-hand.ps1") + BUNDLE_FILES.drop(1))
             .joinToString(",") { "'$it'" }
-        val sb = StringBuilder()
-        sb.append("powershell -ExecutionPolicy Bypass -Command \"")
-        sb.append("\$d=Join-Path \$env:LOCALAPPDATA 'wherevercode-hand-install'; ")
-        sb.append("New-Item -ItemType Directory -Force \$d | Out-Null; Set-Location \$d; ")
-        sb.append("foreach(\$f in ").append(files).append("){")
-        sb.append("Invoke-WebRequest -Uri ('").append(TRUSTED_BASE_URL).append("/'+\$f) -OutFile \$f}; ")
-        sb.append(".\\install-hand.ps1 -Version ").append(psQuote(version))
-        sb.append(" -Port ").append(port)
-        if (!deviceId.isNullOrBlank()) sb.append(" -DeviceId ").append(psQuote(deviceId))
-        if (!displayName.isNullOrBlank()) sb.append(" -DisplayName ").append(psQuote(displayName))
-        sb.append("\"")
-        return sb.toString()
+        val inner = StringBuilder()
+        inner.append("\$ErrorActionPreference='Stop'; ")
+        inner.append("\$d=Join-Path \$env:LOCALAPPDATA 'wherevercode-hand-install'; ")
+        inner.append("New-Item -ItemType Directory -Force \$d | Out-Null; Set-Location \$d; ")
+        inner.append("foreach(\$f in ").append(files).append("){")
+        inner.append("Invoke-WebRequest -Uri ('").append(TRUSTED_BASE_URL).append("/'+\$f) -OutFile \$f; ")
+        inner.append("if(-not (Test-Path \$f) -or (Get-Item \$f).Length -eq 0){throw ('download empty: '+\$f)}}; ")
+        inner.append(".\\install-hand.ps1 -Version ").append(psQuote(version))
+        inner.append(" -Port ").append(port)
+        if (!deviceId.isNullOrBlank()) inner.append(" -DeviceId ").append(psQuote(deviceId))
+        if (!displayName.isNullOrBlank()) inner.append(" -DisplayName ").append(psQuote(displayName))
+        // 单引号包 -Command：外层 PowerShell 不展开 $d/$f，避免双层变量提前展开。
+        return "powershell -ExecutionPolicy Bypass -Command '" +
+            inner.toString().replace("'", "''") + "'"
     }
 
     /**
@@ -129,8 +131,21 @@ object InstallCommand {
 
     /** 卸载命令（卸载脚本在一键安装目录里时直接跑；目录不存在时回退在线下载）。 */
     fun uninstallCommand(bundleDir: String): String =
-        "cd " + shellDirQuote(bundleDir) + " 2>/dev/null && sh uninstall-hand.sh" +
-            " || curl -fsSL " + shellQuote("$TRUSTED_BASE_URL/uninstall-hand.sh") + " | sh"
+        "if [ -f " + shellDirQuote(bundleDir) + "/uninstall-hand.sh ]; then cd " +
+            shellDirQuote(bundleDir) + " && sh uninstall-hand.sh; else curl -fsSL " +
+            shellQuote("$TRUSTED_BASE_URL/uninstall-hand.sh") + " | sh; fi"
+
+    /** Windows 卸载：本地脚本优先（执行失败即停，不回退）；不存在才在线下载。 */
+    fun windowsUninstallCommand(): String {
+        val inner = "\$ErrorActionPreference='Stop'; " +
+            "\$d=Join-Path \$env:LOCALAPPDATA 'wherevercode-hand-install'; " +
+            "\$local=Join-Path \$d 'uninstall-hand.ps1'; " +
+            "if(Test-Path \$local){& \$local}else{" +
+            "\$tmp=Join-Path \$env:TEMP 'uninstall-hand.ps1'; " +
+            "Invoke-WebRequest -Uri '" + TRUSTED_BASE_URL + "/uninstall-hand.ps1' -OutFile \$tmp; " +
+            "if(-not (Test-Path \$tmp) -or (Get-Item \$tmp).Length -eq 0){throw 'download empty'}; & \$tmp}"
+        return "powershell -ExecutionPolicy Bypass -Command '" + inner.replace("'", "''") + "'"
+    }
 
     /**
      * shell 目录引用：~/ 前缀必须留在引号外才能展开，
