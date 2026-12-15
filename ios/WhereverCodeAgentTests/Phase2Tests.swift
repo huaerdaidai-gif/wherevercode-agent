@@ -406,6 +406,32 @@ final class LocalChatHomeTests: XCTestCase {
         XCTAssertEqual(data.chatPrefs.currentSessionId, conversation.id)
     }
 
+    func testForkConversationPreservesAssistantContentAndThought() throws {
+        let state = AppState()
+        let data = try LocalData.inMemory()
+        let conversation = try data.conversations.createConversation(brainId: "opencode", title: "原会话")
+        try data.conversations.addMessage(ConversationMessage(id: "message-1", conversationId: conversation.id,
+            role: "user", content: "在吗", source: "user", createdAtEpochSeconds: 1))
+        try data.conversations.addMessage(ConversationMessage(id: "message-2", conversationId: conversation.id,
+            role: "assistant", content: "在。", source: "opencode", createdAtEpochSeconds: 2,
+            thought: "thinking aloud"))
+        let model = LocalChatModel(appState: state, data: data)
+
+        model.forkConversation(conversation)
+
+        let forkedID = try XCTUnwrap(model.conversationID)
+        XCTAssertNotEqual(forkedID, conversation.id)
+        let forked = try data.conversations.listMessages(conversationId: forkedID)
+        XCTAssertEqual(forked.map(\.content), ["在吗", "在。"])
+        XCTAssertEqual(forked.last?.role, "assistant")
+        XCTAssertEqual(forked.last?.thought, "thinking aloud")
+        XCTAssertEqual(model.messages.last?.thought, "thinking aloud")
+        // Original conversation is untouched.
+        let original = try data.conversations.listMessages(conversationId: conversation.id)
+        XCTAssertEqual(original.map(\.content), ["在吗", "在。"])
+        XCTAssertEqual(original.last?.thought, "thinking aloud")
+    }
+
     func testDeleteDefaultConversationTrulyDeletesAndClearResetsTitle() throws {
         let state = AppState()
         let data = try LocalData.inMemory()

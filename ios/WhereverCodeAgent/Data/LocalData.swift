@@ -461,7 +461,8 @@ public final class LocalChatModel: ObservableObject {
                 source: m.source,
                 taskId: m.taskId,
                 toolCalls: m.toolCalls,
-                toolCallId: m.toolCallId
+                toolCallId: m.toolCallId,
+                thought: m.thought
             )
             try? data.conversations.appendMessage(copy)
         }
