@@ -14430,6 +14430,31 @@ class MainActivity : AppCompatActivity() {
                 11f, R.color.text_secondary,
             ),
         )
+        // 自动取失败时的高级后路：手动填中继地址+令牌，保存即重启主机。
+        val relayAddrInput = EditText(this).apply {
+            hint = "中继地址 host:port（高级）"
+            setText(relayAddr)
+        }
+        val relayTokenInput = EditText(this).apply {
+            hint = "中继令牌（高级）"
+        }
+        box.addView(relayAddrInput)
+        box.addView(relayTokenInput)
+        box.addView(Button(this).apply {
+            text = "保存中继配置"
+            setOnClickListener {
+                hostPrefs.edit()
+                    .putString("relay_addr", relayAddrInput.text.toString().trim())
+                    .putString("relay_token", relayTokenInput.text.toString().trim())
+                    .apply()
+                stopService(Intent(this@MainActivity, HandHostService::class.java))
+                if (hostPrefs.getBoolean("enabled", false)) {
+                    startService(Intent(this@MainActivity, HandHostService::class.java))
+                }
+                toast("中继配置已保存")
+                bindLocalDeviceDiagnostics()
+            }
+        })
     }
 
     private fun deviceLines(): List<String> {
