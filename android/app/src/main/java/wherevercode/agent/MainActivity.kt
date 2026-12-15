@@ -3780,6 +3780,16 @@ class MainActivity : AppCompatActivity() {
             setSingleLine(true)
             inputType = InputType.TYPE_CLASS_TEXT
         }
+        val relayAddressInput = EditText(this).apply {
+            hint = "TCP 中继地址（可选）host:port，如 192.168.1.5:18744"
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        val relayTokenInput = EditText(this).apply {
+            hint = "TCP 中继令牌（可选）"
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
         val advanced = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -3788,6 +3798,8 @@ class MainActivity : AppCompatActivity() {
             addView(publicHostInput)
             addView(TextView(this@MainActivity).apply { text = "工作路径" })
             addView(workPathInput)
+            addView(relayAddressInput)
+            addView(relayTokenInput)
         }
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -3818,13 +3830,15 @@ class MainActivity : AppCompatActivity() {
                     toast("请填写显示名与主机。")
                     return@setPositiveButton
                 }
-                probeAndAddRemoteDevice(displayName, host, port, publicHost, workPath)
+                probeAndAddRemoteDevice(displayName, host, port, publicHost, workPath,
+                    relayAddressInput.text.toString().trim(),
+                    relayTokenInput.text.toString().trim())
             }
             .setNegativeButton("取消", null)
             .show()
     }
 
-    private fun probeAndAddRemoteDevice(displayName: String, host: String, port: Int, publicHost: String = "", workPath: String = "") {
+    private fun probeAndAddRemoteDevice(displayName: String, host: String, port: Int, publicHost: String = "", workPath: String = "", tcpRelayAddress: String = "", tcpRelayToken: String = "") {
         // agy 拦截（控制对齐批一，2026-11-27，与 iOS 同口径）：agy 是
         // Agent，不得登记为设备——名字填 agy 或对方 hello 自报 agy
         // 都当场拦下，指引去 Agent 页添加。
@@ -3860,7 +3874,7 @@ class MainActivity : AppCompatActivity() {
                         toast("agy 是 Agent，不得登记为设备。请在 Agent 页面添加。")
                         return@runOnUiThread
                     }
-                    showPairingDialog(displayName, host, port, hello, publicHost, workPath)
+                    showPairingDialog(displayName, host, port, hello, publicHost, workPath, tcpRelayAddress, tcpRelayToken)
                 }
             } catch (e: Exception) {
                 runOnUiThread { toast("连接失败：${e.message}") }
@@ -3887,6 +3901,8 @@ class MainActivity : AppCompatActivity() {
         hello: RemoteHello,
         publicHost: String = "",
         workPath: String = "",
+        tcpRelayAddress: String = "",
+        tcpRelayToken: String = "",
     ) {
         val fingerprint = MessageDigest.getInstance("SHA-256").digest(hello.publicKey)
             .joinToString("") { "%02x".format(it) }
@@ -4016,7 +4032,7 @@ class MainActivity : AppCompatActivity() {
                     toast("配对码必须是 6 位数字。")
                     return@setPositiveButton
                 }
-                confirmPairingWithCode(displayName, host, port, hello, fingerprint, code, publicHost, workPath)
+                confirmPairingWithCode(displayName, host, port, hello, fingerprint, code, publicHost, workPath, tcpRelayAddress, tcpRelayToken)
             }
             .setNegativeButton("取消", null)
             .show()
@@ -4032,6 +4048,8 @@ class MainActivity : AppCompatActivity() {
         code: String,
         publicHost: String = "",
         workPath: String = "",
+        tcpRelayAddress: String = "",
+        tcpRelayToken: String = "",
     ) {
         toast("正在向 ${hello.displayName} 发送配对确认…")
         Thread {
@@ -4058,12 +4076,12 @@ class MainActivity : AppCompatActivity() {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     when (result) {
                         PairConfirmResult.Approved -> {
-                            confirmRemoteDevice(displayName, host, port, hello, fingerprint, publicHost, workPath)
+                            confirmRemoteDevice(displayName, host, port, hello, fingerprint, publicHost, workPath, tcpRelayAddress, tcpRelayToken)
                         }
                         is PairConfirmResult.Rejected -> {
                             // 码错/锁定：服务端原话就是原因，留在配对对话框里重填。
                             toast(result.reason)
-                            showPairingDialog(displayName, host, port, hello, publicHost, workPath)
+                            showPairingDialog(displayName, host, port, hello, publicHost, workPath, tcpRelayAddress, tcpRelayToken)
                         }
                         is PairConfirmResult.Failed -> {
                             toast(result.reason)
@@ -4084,6 +4102,8 @@ class MainActivity : AppCompatActivity() {
         fingerprint: String,
         publicHost: String = "",
         workPath: String = "",
+        tcpRelayAddress: String = "",
+        tcpRelayToken: String = "",
     ) {
         Thread {
             try {
@@ -4118,6 +4138,8 @@ class MainActivity : AppCompatActivity() {
                     // 落盘；本次没填（扫码/发现等入口）则保留旧记录的，
                     // 不拿空值覆盖。
                     defaultFolder = workPath.trim().ifBlank { existing?.defaultFolder ?: "" },
+                    tcpRelayAddress = tcpRelayAddress.trim().ifBlank { existing?.tcpRelayAddress ?: "" },
+                    tcpRelayToken = tcpRelayToken.trim().ifBlank { existing?.tcpRelayToken ?: "" },
                 )
                 val deviceErrors = RemoteDeviceValidation.validate(device)
                 if (deviceErrors.isNotEmpty()) {

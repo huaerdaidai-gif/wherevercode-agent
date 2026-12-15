@@ -16,18 +16,18 @@ public enum HandRelayTransport {
     private static let kindProof: UInt8 = 8
 
     /// 一条经中继的帧通道：send 发一帧负载，receive 收一帧负载。
-    public final class Channel {
+    public final class Channel: HandFrameTransport {
         private let input: InputStream
         private let output: OutputStream
         private let lock = NSLock()
         init(input: InputStream, output: OutputStream) {
             self.input = input; self.output = output
         }
-        public func send(_ payload: Data) throws {
+        public func writeFrame(_ payload: Data) throws {
             lock.lock(); defer { lock.unlock() }
             try HandRelayTransport.writeFrame(output, kind: HandRelayTransport.kindData, body: payload)
         }
-        public func receive() throws -> Data {
+        public func readFrame() throws -> Data {
             while true {
                 let (kind, body) = try HandRelayTransport.readFrame(input)
                 if kind == HandRelayTransport.kindData { return body }
@@ -36,6 +36,7 @@ public enum HandRelayTransport {
                 }
             }
         }
+        public func setReadTimeout(_ seconds: Double) {}
         public func close() { input.close(); output.close() }
     }
 
@@ -110,5 +111,24 @@ public enum HandRelayTransport {
             got += r
         }
         return buf
+    }
+}
+
+
+/// TCP 中继配置：地址存 UserDefaults，令牌存 Keychain（与 NAT 中继同级）。
+public enum HandTcpRelayConfigStore {
+    private static let addressKey = "hand.tcp.relay.address"
+    private static let secretAccount = "hand.tcp.relay.shared_secret"
+    public static func load() -> (address: String, secret: String)? {
+        guard let address = UserDefaults.standard.string(forKey: addressKey),
+              !address.isEmpty else { return nil }
+        let store = KeychainStore(service: "wherevercode.agent", account: secretAccount)
+        guard let secret = try? store.loadToken(), !secret.isEmpty else { return nil }
+        return (address, secret)
+    }
+    public static func save(address: String, secret: String) throws {
+        UserDefaults.standard.set(address, forKey: addressKey)
+        let store = KeychainStore(service: "wherevercode.agent", account: secretAccount)
+        try store.saveToken(secret)
     }
 }
