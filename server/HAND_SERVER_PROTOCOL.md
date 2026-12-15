@@ -244,7 +244,18 @@ current_mode/config_option/session_info/usage 以结构化
 `acp_event` 随 `cross_device_progress` 发给 App，双端格式化为
 一行过程摘要，不混入正文。run 的 `acp_options`（JSON 字符串）
 可带 `session_op/session_id/mode_id/model_id/config_options/
-prompt_blocks/permission_policy`；结果 `acp` 字段带
+prompt_blocks/permission_policy/additional_directories`；结果 `acp` 字段带
 sessionId/modes/models/configOptions/stopReason/usage/events。
+语义：未知 `session_op`、生命周期操作缺 `session_id`、非法
+`permission_policy` 一律显式报错，禁止静默回退 `session/new`；
+同一对话缓存会话每轮重新应用本轮 `permission_policy` 与
+mode/model/config，生命周期操作（list/close/delete/logout/
+load/resume/fork）不被缓存绕过，close/delete 命中缓存会话或
+logout 时清缓存并关客户端；`additional_directories` 逐项过
+授权项目目录检查（越权拒绝），通过后透传
+`additionalDirectories` 并扩展 fs/terminal 授权根；
+`terminal/kill|release` 与客户端 close 保证整个进程组真退出
+（SIGTERM 超时强杀 SIGKILL），release 只在进程组确认退出后
+才删记录。
 实验面（providers/nes/document/mcp/message、v2 Preview）未实现，
 不宣告、不假装。

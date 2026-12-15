@@ -1,4 +1,4 @@
-import json, os, sys, tempfile, unittest
+import json, os, sys, tempfile, time, unittest
 sys.path.insert(0, os.path.dirname(__file__))
 from acp_client import AcpClient, load_acp_registry_entries, resolve_acp_launch_spec
 
@@ -167,9 +167,112 @@ class AcpFullSurfaceTests(unittest.TestCase):
         with self.assertRaises(Exception):
             self.c._handle_terminal("terminal/create",
                                     {"command": "echo", "cwd": "/etc"})
+    def test_terminal_release_kills_sigterm_ignoring_group(self):
+        # Leader ignores SIGTERM and spawns a child: release must escalate
+        # to SIGKILL for the whole group and only then drop the record.
+        script = ("import signal,subprocess,sys,time;"
+                  "signal.signal(signal.SIGTERM, signal.SIG_IGN);"
+                  "c=subprocess.Popen([sys.executable,'-c',"
+                  "'import time;time.sleep(60)']);"
+                  "print(c.pid, flush=True); time.sleep(60)")
+        r = self.c._handle_terminal("terminal/create",
+            {"command": sys.executable, "args": ["-c", script], "cwd": self.ws})
+        tid = r["terminalId"]; term = self.c._terminals[tid]
+        child_pid = None
+        for _ in range(100):
+            text, _trunc = term.output()
+            if text.strip():
+                child_pid = int(text.strip().splitlines()[0]); break
+            time.sleep(0.05)
+        self.assertIsNotNone(child_pid)
+        self.c._handle_terminal("terminal/release", {"terminalId": tid})
+        self.assertNotIn(tid, self.c._terminals)
+        self.assertIsNotNone(term.proc.poll())
+        with self.assertRaises(OSError):
+            os.kill(child_pid, 0)
+    def test_terminal_kill_waits_for_exit(self):
+        r = self.c._handle_terminal("terminal/create",
+            {"command": sys.executable,
+             "args": ["-c", "import time;time.sleep(60)"], "cwd": self.ws})
+        tid = r["terminalId"]
+        self.c._handle_terminal("terminal/kill", {"terminalId": tid})
+        self.assertIsNotNone(self.c._terminals[tid].proc.poll())
+        self.c._handle_terminal("terminal/release", {"terminalId": tid})
+        self.assertNotIn(tid, self.c._terminals)
+    def test_authorized_roots_extend_terminal_and_fs(self):
+        with tempfile.TemporaryDirectory() as extra:
+            self.c.authorized_roots = [extra]
+            self.assertEqual(self.c._authorized_root_for(extra),
+                             os.path.realpath(extra))
+            self.assertIsNone(self.c._authorized_root_for("/etc"))
+            r = self.c._handle_terminal("terminal/create",
+                {"command": sys.executable, "args": ["-c", "pass"],
+                 "cwd": extra})
+            self.c._handle_terminal("terminal/release",
+                                    {"terminalId": r["terminalId"]})
     def test_permission_deny_policy(self):
         self.c.permission_policy = "deny"
         self.assertEqual(self.c.permission_policy, "deny")
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AcpRegistrySeedTests(unittest.TestCase):
+    def test_seed_covers_registry_without_legacy_duplicates(self):
+        entries = load_acp_registry_entries()
+        ids = [e["id"] for e in entries]
+        self.assertEqual(len(ids), len(set(ids)))
+        # 44 official registry entries (46 read 2026-12-15 minus the
+        # opencode-v2 / kimi legacy duplicates) + 5 documented non-registry
+        # ACP CLIs preconfigured by Orca/Paseo.
+        self.assertEqual(len(ids), 49)
+        self.assertNotIn("opencode-v2", ids)
+        self.assertNotIn("kimi", ids)
+        for expected in ("kiro", "cursor", "cline", "codebuddy-code",
+                         "kimi-code", "qoder", "trae-cli", "hermes",
+                         "openclaw", "deepseek-harness", "fx", "muse-code"):
+            self.assertIn(expected, ids)
+
+    def test_unverified_seed_agents_are_candidates(self):
+        from acp_client import acp_verification_level
+        self.assertEqual(acp_verification_level("opencode"), "verified")
+        for agent_id in ("kiro", "cursor", "trae-cli", "hermes", "claude-acp"):
+            self.assertEqual(acp_verification_level(agent_id), "candidate")
+
+    def test_local_cli_fallbacks_resolve_installed_clis(self):
+        entries = {e["id"]: e for e in load_acp_registry_entries()}
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("kiro-cli", "traecli", "cline", "dsh"):
+                path = os.path.join(d, name)
+                with open(path, "w") as fh:
+                    fh.write("#!/bin/sh\n")
+                os.chmod(path, 0o755)
+            env = {"PATH": d}
+            self.assertEqual(
+                resolve_acp_launch_spec(entries["kiro"], search_dirs=(d,), env=env)[0][1:],
+                ["acp"])
+            self.assertEqual(
+                resolve_acp_launch_spec(entries["trae-cli"], search_dirs=(d,), env=env)[0][1:],
+                ["acp", "serve"])
+            self.assertEqual(
+                resolve_acp_launch_spec(entries["cline"], search_dirs=(d,), env=env)[0][1:],
+                ["--acp"])
+            self.assertEqual(
+                resolve_acp_launch_spec(entries["deepseek-harness"], search_dirs=(d,), env=env)[0][1:],
+                ["--profile", "acp"])
+
+    def test_package_only_entry_needs_explicit_npx_opt_in(self):
+        entries = {e["id"]: e for e in load_acp_registry_entries()}
+        with tempfile.TemporaryDirectory() as d:
+            npx = os.path.join(d, "npx")
+            with open(npx, "w") as fh:
+                fh.write("#!/bin/sh\n")
+            os.chmod(npx, 0o755)
+            env = {"PATH": d}
+            argv, _ = resolve_acp_launch_spec(
+                entries["deepagents"], search_dirs=(d,), env=env)
+            self.assertIsNone(argv)
+            argv, _ = resolve_acp_launch_spec(
+                entries["deepagents"], search_dirs=(d,), env=env, allow_npx=True)
+            self.assertEqual(argv[1:], ["-y", "deepagents-acp@0.1.7"])

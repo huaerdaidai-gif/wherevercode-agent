@@ -29,177 +29,232 @@ DEFAULT_ACP_CLIENT_INFO = {
     "version": "1.0.0",
 }
 
-# Built-in seed using the exact official ACP Registry schema (version 1.0.0).
-# No custom fields are added; any official registry.json file can be loaded
-# directly in place of or merged on top of this seed.
+# Built-in seed snapshot of the official ACP Registry
+# (https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json),
+# read 2026-12-15: 46 registry entries. Two legacy/compatibility entries are
+# deliberately omitted because they resolve to the same local binary as their
+# successor and would surface as duplicate Agent cards: "opencode-v2"
+# (registry says select "opencode" for new installations) and "kimi"
+# (Kimi CLI Legacy, archived; registry says use Kimi Code). The remaining 44
+# registry entries are seeded below, plus 5 ACP-native CLIs that Orca/Paseo
+# preconfigure but that have no registry entry yet, each with a publicly
+# documented ACP command: TRAE CLI (traecli acp serve), Hermes (hermes acp),
+# OpenClaw (openclaw acp), DeepSeek Harness (dsh --profile acp) and fx
+# (fx acp). No other Orca/Paseo name is seeded: without a documented ACP
+# command it would be a guess, and non-ACP CLIs belong to the adapter layer.
+#
+# Seed rows keep the official registry schema (id/name/version/distribution
+# with binary|npx|uvx); archive URLs and checksums are omitted because Hand
+# only launches locally installed CLIs, it never downloads registry archives.
+# Binary "cmd" values are the registry command basenames, which is what the
+# resolver matches against PATH and the common install dirs.
+#
+# Verification honesty: a seed row is a candidate, not a claim that the agent
+# works. Only "opencode" has been verified end to end on a real device
+# (discovered, paired and replied through Hand). Every other row stays
+# "candidate" until its ACP initialize handshake actually succeeds on the
+# host, which is exactly the gate probe_acp_agent already enforces before
+# reporting an agent available.
+ACP_REGISTRY_SNAPSHOT_DATE = "2026-12-15"
+ACP_VERIFIED_IDS = frozenset({"opencode"})
+
+
+def acp_verification_level(agent_id: str) -> str:
+    """Return "verified" only for seed agents proven on a real device."""
+    return "verified" if agent_id in ACP_VERIFIED_IDS else "candidate"
+
+
+# (id, name, version, distribution) where distribution is one of:
+#   ("binary", cmd, args[, env])          registry binary distribution
+#   ("binary-map", {platform: cmd}, args) cmd basename differs per platform
+#   ("npx", package, args[, env])         registry npx distribution
+#   ("uvx", package, args[, env])         registry uvx distribution
+# A row may carry a second distribution tuple (binary + npx in the registry).
+_ACP_SEED_ROWS: tuple = (
+    ("amp-acp", "Amp", "0.13.0", ("binary", "amp-acp", ())),
+    ("antigravity-acp", "Google Antigravity", "1.5.29",
+     ("binary", "antigravity", ("acp", "--process-per-session"))),
+    ("auggie", "Auggie CLI", "0.37.0",
+     ("npx", "@augmentcode/auggie@0.37.0", ("--acp",),
+      {"AUGMENT_DISABLE_AUTO_UPDATE": "1"})),
+    ("autohand", "Autohand Code", "0.9.14", ("binary", "autohand", ("--acp",))),
+    ("bob", "Bob", "2.1.0", ("npx", "@ibm/bob@2.1.0", ("acp",))),
+    ("claude-acp", "Claude Agent", "0.117.1",
+     ("binary", "claude-agent-acp", ()),
+     ("npx", "@agentclientprotocol/claude-agent-acp@0.117.1", ())),
+    ("cline", "Cline", "3.0.76", ("npx", "cline@3.0.76", ("--acp",))),
+    ("codebuddy-code", "Codebuddy Code", "2.191.1",
+     ("npx", "@tencent-ai/codebuddy-code@2.191.1", ("--acp",))),
+    ("codex-acp", "Codex", "2.15.0",
+     ("npx", "@agentclientprotocol/codex-acp@2.15.0", ())),
+    ("cortex-code", "Cortex Code", "1.0.73", ("binary", "cortex", ("acp", "serve"))),
+    ("corust-agent", "Corust Agent", "0.6.0", ("binary", "corust-agent-acp", ())),
+    ("crow-cli", "crow-cli", "0.1.52", ("binary", "crow-cli", ("acp",))),
+    ("cursor", "Cursor", "2026.12.10", ("binary", "cursor-agent", ("acp",))),
+    ("deepagents", "DeepAgents", "0.1.7", ("npx", "deepagents-acp@0.1.7", ())),
+    ("devin", "Devin", "3000.17.16", ("binary", "devin", ("acp",))),
+    ("dimcode", "DimCode", "0.5.38", ("npx", "dimcode@0.5.38", ("acp",))),
+    ("dirac", "Dirac", "0.6.7", ("npx", "dirac-cli@0.6.7", ("--acp",))),
+    ("factory-droid", "Factory Droid", "1.33.0",
+     ("npx", "droid@1.33.0", ("exec", "--output-format", "acp-daemon"),
+      {"DROID_DISABLE_AUTO_UPDATE": "true",
+       "FACTORY_DROID_AUTO_UPDATE_ENABLED": "false"})),
+    ("fast-agent", "fast-agent", "0.10.66",
+     ("uvx", "fast-agent-acp==0.10.66", ("-x",),
+      {"FAST_AGENT_MODEL": "codexplan"})),
+    ("gemini", "Gemini CLI", "0.73.0",
+     ("npx", "@google/gemini-cli@0.73.0", ("--acp",))),
+    ("github-copilot-cli", "GitHub Copilot", "1.0.125",
+     ("npx", "@github/copilot@1.0.125", ("--acp",))),
+    ("gitlab-duo", "GitLab Duo", "10.10.0",
+     ("binary-map",
+      {"darwin-aarch64": "duo-darwin-arm64",
+       "darwin-x86_64": "duo-darwin-x64-baseline",
+       "linux-aarch64": "duo-linux-arm64",
+       "linux-x86_64": "duo-linux-x64",
+       "windows-aarch64": "duo-windows-arm64.exe",
+       "windows-x86_64": "duo-windows-x64-baseline.exe"},
+      ("acp",))),
+    ("glm-acp-agent", "GLM Agent", "1.21.0", ("npx", "glm-acp-agent@1.21.0", ())),
+    ("goose", "goose", "1.63.0", ("binary", "goose", ("acp",))),
+    ("grok-build", "Grok Build", "1.0.112",
+     ("npx", "@xai-official/grok@1.0.112", ("agent", "stdio"))),
+    ("harn", "Harn", "0.10.204", ("binary", "harn", ("serve", "acp"))),
+    ("junie", "Junie", "4289.3.0", ("binary", "junie", ("--acp=true",))),
+    ("kilo", "Kilo", "7.8.32",
+     ("binary", "kilo", ("acp",)),
+     ("npx", "@kilocode/cli@7.8.32", ("acp",))),
+    ("kimchi", "Kimchi", "1.59.0", ("binary", "kimchi", ("--mode", "acp"))),
+    ("kimi-code", "Kimi Code", "2.10.0",
+     ("npx", "@moonshot-ai/kimi-code@2.10.0", ("acp",))),
+    ("kiro", "Kiro CLI", "3.10.2", ("binary", "kiro-cli", ("acp",))),
+    ("minimax-code", "MiniMax Code", "0.8.8",
+     ("npx", "@minimax-ai/code-acp@0.8.8", ("acp",))),
+    ("minion-code", "Minion Code", "0.1.44", ("uvx", "minion-code@0.1.44", ("acp",))),
+    ("mistral-vibe", "Mistral Vibe", "3.2.1", ("binary", "vibe-acp", ())),
+    ("muse-code", "Muse Code", "1.4.28",
+     ("binary", "muse", ("acp",), {"MUSE_EXPERIMENTAL_ACP": "on"})),
+    ("nova", "Nova", "1.1.71", ("npx", "@compass-ai/nova@1.1.71", ("acp",))),
+    ("opencode", "OpenCode", "2.5.1", ("binary", "opencode", ("acp",))),
+    ("pi-acp", "pi ACP", "0.0.36", ("npx", "pi-acp@0.0.36", ())),
+    ("poolside", "Poolside", "1.0.16",
+     ("binary-map",
+      {"darwin-aarch64": "pool-darwin-arm64",
+       "darwin-x86_64": "pool-darwin-amd64",
+       "linux-aarch64": "pool-linux-arm64",
+       "linux-x86_64": "pool-linux-amd64",
+       "windows-aarch64": "pool-windows-arm64.exe",
+       "windows-x86_64": "pool-windows-amd64.exe"},
+      ("acp",))),
+    ("qoder", "Qoder CLI", "1.1.111", ("npx", "@qoder-ai/qodercli@1.1.111", ("--acp",))),
+    ("qwen-code", "Qwen Code", "0.30.0",
+     ("npx", "@qwen-code/qwen-code@0.30.0", ("--acp", "--experimental-skills"))),
+    ("sigit", "siGit Code", "1.7.12",
+     ("binary-map",
+      {"darwin-aarch64": "sigit",
+       "darwin-x86_64": "sigit",
+       "linux-aarch64": "sigit-linux-arm64",
+       "linux-x86_64": "sigit-linux-amd64",
+       "windows-aarch64": "sigit-win-arm64.exe",
+       "windows-x86_64": "sigit-win-amd64.exe"},
+      ()),
+     ("npx", "@smbcloud/sigit@1.7.12", ())),
+    ("stakpak", "Stakpak", "0.3.88", ("binary", "stakpak", ("acp",))),
+    ("vtcode", "VT Code", "0.96.14",
+     ("binary", "vtcode", ("acp",),
+      {"VT_ACP_ENABLED": "1", "VT_ACP_ZED_ENABLED": "1"})),
+    # No registry entry yet; documented ACP command, candidate only.
+    ("trae-cli", "TRAE CLI", "", ("binary", "traecli", ("acp", "serve"))),
+    ("hermes", "Hermes Agent", "", ("binary", "hermes", ("acp",))),
+    ("openclaw", "OpenClaw", "", ("binary", "openclaw", ("acp",))),
+    ("deepseek-harness", "DeepSeek Harness", "",
+     ("binary", "dsh", ("--profile", "acp"))),
+    ("fx", "fx", "", ("binary", "fx", ("acp",))),
+)
+
+_ACP_PLATFORMS = (
+    "linux-aarch64", "linux-x86_64",
+    "darwin-aarch64", "darwin-x86_64",
+    "windows-aarch64", "windows-x86_64",
+)
+
+
+def _acp_seed_entry(row: tuple) -> dict:
+    agent_id, name, version, *dist_specs = row
+    distribution: dict = {}
+    for spec in dist_specs:
+        kind, target, args = spec[0], spec[1], list(spec[2])
+        env = dict(spec[3]) if len(spec) > 3 else {}
+        if kind == "binary":
+            binary = {}
+            for platform_key in _ACP_PLATFORMS:
+                cmd = target + ".exe" if platform_key.startswith("windows") else target
+                item: dict = {"cmd": "./" + cmd}
+                if args:
+                    item["args"] = list(args)
+                if env:
+                    item["env"] = dict(env)
+                binary[platform_key] = item
+            distribution["binary"] = binary
+        elif kind == "binary-map":
+            binary = {}
+            for platform_key, cmd in target.items():
+                item = {"cmd": "./" + cmd}
+                if args:
+                    item["args"] = list(args)
+                if env:
+                    item["env"] = dict(env)
+                binary[platform_key] = item
+            distribution["binary"] = binary
+        elif kind in ("npx", "uvx"):
+            item = {"package": target}
+            if args:
+                item["args"] = list(args)
+            if env:
+                item["env"] = dict(env)
+            distribution[kind] = item
+        else:  # pragma: no cover - seed table is static
+            raise ValueError(f"unknown ACP seed distribution kind: {kind}")
+    return {
+        "id": agent_id,
+        "name": name,
+        "version": version,
+        "distribution": distribution,
+    }
+
+
 DEFAULT_ACP_REGISTRY: dict = {
     "version": "1.0.0",
-    "agents": [
-        {
-            "id": "antigravity-acp",
-            "name": "Google Antigravity",
-            "version": "1.5.2",
-            "description": "Google's AI coding agent",
-            "website": "https://antigravity.google/docs/ide/extensions",
-            "authors": ["Google LLC"],
-            "license": "proprietary",
-            "distribution": {
-                "binary": {
-                    "linux-aarch64": {"cmd": "agy", "args": ["acp", "--stdio"]},
-                    "linux-x86_64": {"cmd": "agy", "args": ["acp", "--stdio"]},
-                    "darwin-aarch64": {"cmd": "agy", "args": ["acp", "--stdio"]},
-                    "darwin-x86_64": {"cmd": "agy", "args": ["acp", "--stdio"]},
-                    "windows-x86_64": {"cmd": "agy.exe", "args": ["acp", "--stdio"]},
-                }
-            },
-        },
-        {
-            "id": "claude-acp",
-            "name": "Claude Agent",
-            "version": "0.115.1",
-            "description": "ACP wrapper for Anthropic's Claude",
-            "repository": "https://github.com/agentclientprotocol/claude-agent-acp",
-            "authors": ["Anthropic", "Zed Industries", "JetBrains"],
-            "license": "proprietary",
-            "distribution": {
-                "binary": {
-                    "linux-aarch64": {"cmd": "./claude-agent-acp"},
-                    "linux-x86_64": {"cmd": "./claude-agent-acp"},
-                    "darwin-aarch64": {"cmd": "./claude-agent-acp"},
-                    "darwin-x86_64": {"cmd": "./claude-agent-acp"},
-                    "windows-x86_64": {"cmd": "./claude-agent-acp.exe"},
-                },
-                "npx": {
-                    "package": "@agentclientprotocol/claude-agent-acp@0.115.1",
-                },
-            },
-        },
-        {
-            "id": "codex-acp",
-            "name": "Codex",
-            "version": "2.13.0",
-            "description": "ACP adapter for OpenAI's coding assistant",
-            "repository": "https://github.com/agentclientprotocol/codex-acp",
-            "authors": ["OpenAI", "JetBrains s.r.o", "Zed Industries"],
-            "license": "Apache-2.0",
-            "distribution": {
-                "binary": {
-                    "linux-aarch64": {"cmd": "./codex-acp"},
-                    "linux-x86_64": {"cmd": "./codex-acp"},
-                    "darwin-aarch64": {"cmd": "./codex-acp"},
-                    "darwin-x86_64": {"cmd": "./codex-acp"},
-                },
-                "npx": {
-                    "package": "@agentclientprotocol/codex-acp@2.13.0",
-                },
-            },
-        },
-        {
-            "id": "gemini",
-            "name": "Gemini CLI",
-            "version": "0.72.1",
-            "description": "Google's official CLI for Gemini",
-            "repository": "https://github.com/google-gemini/gemini-cli",
-            "website": "https://geminicli.com",
-            "authors": ["Google"],
-            "license": "Apache-2.0",
-            "distribution": {
-                "binary": {
-                    "linux-aarch64": {"cmd": "gemini", "args": ["--experimental-acp"]},
-                    "linux-x86_64": {"cmd": "gemini", "args": ["--experimental-acp"]},
-                    "darwin-aarch64": {"cmd": "gemini", "args": ["--experimental-acp"]},
-                    "darwin-x86_64": {"cmd": "gemini", "args": ["--experimental-acp"]},
-                },
-                "npx": {
-                    "package": "@google/gemini-cli@0.72.1",
-                    "args": ["--experimental-acp"],
-                },
-            },
-        },
-        {
-            "id": "github-copilot-cli",
-            "name": "GitHub Copilot",
-            "version": "0.0.400",
-            "description": "GitHub Copilot CLI agent",
-            "website": "https://github.com/features/copilot",
-            "authors": ["GitHub"],
-            "license": "proprietary",
-            "distribution": {
-                "binary": {
-                    "linux-aarch64": {"cmd": "copilot", "args": ["--acp"]},
-                    "linux-x86_64": {"cmd": "copilot", "args": ["--acp"]},
-                    "darwin-aarch64": {"cmd": "copilot", "args": ["--acp"]},
-                    "darwin-x86_64": {"cmd": "copilot", "args": ["--acp"]},
-                },
-            },
-        },
-        {
-            "id": "opencode",
-            "name": "OpenCode",
-            "version": "2.4.6",
-            "description": "OpenCode AI coding agent",
-            "repository": "https://github.com/anomalyco/opencode",
-            "website": "https://opencode.ai",
-            "authors": ["Anomaly"],
-            "license": "MIT",
-            "distribution": {
-                "binary": {
-                    "linux-aarch64": {"cmd": "./opencode", "args": ["acp"]},
-                    "linux-x86_64": {"cmd": "./opencode", "args": ["acp"]},
-                    "darwin-aarch64": {"cmd": "./opencode", "args": ["acp"]},
-                    "darwin-x86_64": {"cmd": "./opencode", "args": ["acp"]},
-                    "windows-x86_64": {"cmd": "./opencode.exe", "args": ["acp"]},
-                },
-            },
-        },
-        {
-            "id": "qwen-code",
-            "name": "Qwen Code",
-            "version": "0.29.6",
-            "description": "Alibaba's Qwen coding assistant",
-            "repository": "https://github.com/QwenLM/qwen-code",
-            "website": "https://qwenlm.github.io/qwen-code-docs/en/users/overview",
-            "authors": ["Alibaba Qwen Team"],
-            "license": "Apache-2.0",
-            "distribution": {
-                "binary": {
-                    "linux-aarch64": {"cmd": "qwen", "args": ["--acp"]},
-                    "linux-x86_64": {"cmd": "qwen", "args": ["--acp"]},
-                    "darwin-aarch64": {"cmd": "qwen", "args": ["--acp"]},
-                    "darwin-x86_64": {"cmd": "qwen", "args": ["--acp"]},
-                },
-                "npx": {
-                    "package": "@qwen-code/qwen-code@0.29.6",
-                    "args": ["--acp", "--experimental-skills"],
-                },
-            },
-        },
-        {
-            "id": "grok-build",
-            "name": "Grok Build",
-            "version": "1.0.107",
-            "description": "xAI's coding agent and CLI",
-            "website": "https://x.ai/cli",
-            "authors": ["xAI"],
-            "license": "proprietary",
-            "distribution": {
-                "npx": {
-                    "package": "@xai-official/grok@1.0.107",
-                    "args": ["agent", "stdio"],
-                },
-            },
-        },
-    ],
+    "agents": [_acp_seed_entry(row) for row in _ACP_SEED_ROWS],
 }
 
-# Local CLI aliases for official registry IDs when users install the CLI directly
-# instead of extracting the registry's standalone archive wrapper.
+# Local CLI aliases for registry entries distributed as npx/uvx packages or
+# standalone archives, for when the user installed the CLI directly instead.
+# Only command names with a documented ACP entry point are listed; entries
+# without one (deepagents, fast-agent, minion-code) resolve through their
+# package distribution only, and only when npx/uvx launching is enabled.
 _LOCAL_CLI_FALLBACKS: dict[str, tuple[str, list[str]]] = {
     "antigravity-acp": ("agy", ["acp", "--stdio"]),
+    "auggie": ("auggie", ["--acp"]),
+    "bob": ("bob", ["acp"]),
+    "cline": ("cline", ["--acp"]),
+    "codebuddy-code": ("codebuddy", ["--acp"]),
+    "codex-acp": ("codex-acp", []),
+    "dimcode": ("dimcode", ["acp"]),
+    "dirac": ("dirac", ["--acp"]),
+    "factory-droid": ("droid", ["exec", "--output-format", "acp-daemon"]),
+    "gemini": ("gemini", ["--acp"]),
+    "github-copilot-cli": ("copilot", ["--acp"]),
+    "glm-acp-agent": ("glm-acp-agent", []),
     "grok-build": ("grok", ["agent", "stdio"]),
+    "kimi-code": ("kimi", ["acp"]),
+    "minimax-code": ("mcode", ["acp"]),
+    "nova": ("nova", ["acp"]),
     "opencode": ("opencode", ["acp"]),
-    "gemini": ("gemini", ["--experimental-acp"]),
-    "qwen-code": ("qwen", ["--acp"]),
+    "pi-acp": ("pi-acp", []),
+    "qoder": ("qodercli", ["--acp"]),
+    "qwen-code": ("qwen", ["--acp", "--experimental-skills"]),
+    "sigit": ("sigit", []),
 }
 
 
@@ -542,6 +597,45 @@ class _AcpTerminal:
             return {"exitCode": None, "signal": signal.Signals(-rc).name}
         return {"exitCode": rc, "signal": None}
 
+    def terminate(self, grace_s: float = 2.0) -> dict:
+        """Kill the whole process group and wait until it is really gone.
+
+        SIGTERM first; anything still alive after the grace window (the
+        leader ignoring SIGTERM, or children it spawned) gets SIGKILL.
+        Returns the exit status; raises AcpError if the group survives
+        even SIGKILL, so callers never drop the record of a live process.
+        """
+        proc = self.proc
+        if proc.poll() is None:
+            for sig, wait_s in ((signal.SIGTERM, grace_s),
+                                (signal.SIGKILL, grace_s)):
+                try:
+                    os.killpg(proc.pid, sig)
+                except (OSError, ProcessLookupError):
+                    try:
+                        proc.send_signal(sig)
+                    except (OSError, ProcessLookupError):
+                        pass
+                try:
+                    proc.wait(timeout=wait_s)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        if proc.poll() is None:
+            raise AcpError("terminal process group did not exit after SIGKILL")
+        # Leader is gone; sweep any group members that outlived it.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (OSError, ProcessLookupError):
+            pass
+        self.thread.join(timeout=2.0)
+        try:
+            if proc.stdout is not None and not proc.stdout.closed:
+                proc.stdout.close()
+        except OSError:
+            pass
+        return self.exit_status() or {"exitCode": None, "signal": None}
+
 
 def _open_workspace_file(root, path, write):
     """Open path under root via dir_fd walk with O_NOFOLLOW: no symlink
@@ -603,6 +697,17 @@ class AcpClient:
         self._terminals: dict[str, _AcpTerminal] = {}
         self.on_elicitation: Callable[[dict], dict] | None = None
         self.permission_policy: str = "auto"  # auto | deny
+        # Extra authorized workspace roots (additionalDirectories the host
+        # has already grant-checked). fs/terminal stay inside cwd + these.
+        self.authorized_roots: list[str] = []
+
+    def _authorized_root_for(self, path: str) -> str | None:
+        real = os.path.realpath(path)
+        for root in [self.cwd or os.getcwd(), *self.authorized_roots]:
+            base = os.path.realpath(root)
+            if real == base or real.startswith(base + os.sep):
+                return base
+        return None
 
     def start(self) -> subprocess.Popen:
         if self.proc is not None:
@@ -787,7 +892,9 @@ class AcpClient:
                     path = str(p.get("path") or "")
                     if not os.path.isabs(path):
                         raise AcpError("fs path must be absolute")
-                    root = self.cwd or os.getcwd()
+                    root = self._authorized_root_for(path)
+                    if root is None:
+                        raise AcpError("fs path outside authorized workspace")
                     if msg_method == "fs/read_text_file":
                         with _open_workspace_file(root, path, False) as fh:
                             lines = fh.read().splitlines(keepends=True)
@@ -919,11 +1026,15 @@ class AcpClient:
         return self.request("authenticate", {"methodId": method_id}, timeout=timeout)
 
     def session_load(self, session_id: str, *, cwd: str,
-                     mcp_servers: list[dict] | None = None, timeout: float = 30.0,
+                     mcp_servers: list[dict] | None = None,
+                     additional_directories: list[str] | None = None,
+                     timeout: float = 30.0,
                      on_update=None, watch_conn=None) -> dict:
-        return self.request("session/load",
-                            {"sessionId": session_id, "cwd": cwd,
-                             "mcpServers": list(mcp_servers or [])},
+        params = {"sessionId": session_id, "cwd": cwd,
+                  "mcpServers": list(mcp_servers or [])}
+        if additional_directories:
+            params["additionalDirectories"] = list(additional_directories)
+        return self.request("session/load", params,
                             timeout=timeout, on_update=on_update, watch_conn=watch_conn)
 
     def session_cancel(self, session_id: str) -> None:
@@ -946,8 +1057,7 @@ class AcpClient:
                 raise AcpError("terminal/create requires command")
             args = [str(a) for a in p.get("args") or []]
             cwd = str(p.get("cwd") or self.cwd or os.getcwd())
-            root = os.path.realpath(self.cwd or os.getcwd())
-            if os.path.commonpath([root, os.path.realpath(cwd)]) != root:
+            if self._authorized_root_for(cwd) is None:
                 raise AcpError("terminal cwd outside authorized workspace")
             env = dict(self.env or os.environ)
             for item in p.get("env") or []:
@@ -972,18 +1082,12 @@ class AcpClient:
             term.thread.join(timeout=2.0)
             return term.exit_status() or {"exitCode": None, "signal": None}
         if method == "terminal/kill":
-            if term.proc.poll() is None:
-                try:
-                    os.killpg(term.proc.pid, signal.SIGTERM)
-                except (OSError, ProcessLookupError):
-                    pass
+            term.terminate()
             return {}
         if method == "terminal/release":
-            if term.proc.poll() is None:
-                try:
-                    os.killpg(term.proc.pid, signal.SIGTERM)
-                except (OSError, ProcessLookupError):
-                    pass
+            # Only drop the record once the process group is really gone;
+            # a surviving group keeps its record so it stays visible.
+            term.terminate()
             self._terminals.pop(str(p.get("terminalId") or ""), None)
             return {}
         raise AcpError(f"unsupported terminal method: {method}")

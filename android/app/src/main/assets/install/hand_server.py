@@ -2430,6 +2430,40 @@ class HandServer:
                 self._acp_key_lock_release(cache_key, lock)
             self._evict_acp_conversations()
 
+    def _validate_acp_options(self, acp_options, run_agent_id, client_id, folder):
+        """Validate acp_options before any session work.
+
+        Unknown session_op, lifecycle ops without session_id, bad
+        permission_policy and unauthorized additionalDirectories are
+        explicit errors -- never a silent fall-through to session/new
+        or a silently dropped directory.
+        Returns (op, op_explicit, session_id, policy, additional_dirs).
+        """
+        op_explicit = "session_op" in acp_options
+        op = str(acp_options.get("session_op") or "new")
+        src_id = str(acp_options.get("session_id") or "")
+        if op not in ("new", "load", "resume", "fork", "list",
+                      "close", "delete", "logout"):
+            raise AcpError(f"unsupported ACP session_op: {op!r}")
+        if op in ("load", "resume", "fork", "close", "delete") and not src_id:
+            raise AcpError(f"ACP session_op {op!r} requires session_id")
+        policy = str(acp_options.get("permission_policy") or "auto")
+        if policy not in ("auto", "deny"):
+            raise AcpError(f"unsupported ACP permission_policy: {policy!r}")
+        raw_additional = (acp_options.get("additional_directories")
+                          or acp_options.get("additionalDirectories") or [])
+        if not isinstance(raw_additional, list):
+            raise AcpError("ACP additional_directories must be a list")
+        additional_dirs = []
+        grants = self.authorized_folders(run_agent_id, client_id) + [folder]
+        for entry in raw_additional:
+            entry = str(entry or "")
+            if not entry or not is_folder_authorized(entry, grants):
+                raise AcpError(
+                    f"ACP additional directory not authorized: {entry!r}")
+            additional_dirs.append(os.path.realpath(entry))
+        return op, op_explicit, src_id, policy, additional_dirs
+
     def _do_run_acp_inner(
             self,
             conn,
@@ -2451,6 +2485,16 @@ class HandServer:
         ) -> None:
             """ACP turn; cache_key 非空（同一对话）复用会话，独立对话轮末释放。"""
             acp_options = acp_options or {}
+            try:
+                _validated = self._validate_acp_options(acp_options, run_agent_id, client_id, folder)
+            except AcpError as exc:
+                with self.process_lock:
+                    self.starting_tasks.discard(task_id)
+                if staging is not None:
+                    staging.cleanup()
+                self._error(conn, session_key, envelope, seq + 1, ERR_AGENT_NOT_FOUND, f"ACP 执行失败：{exc}"[:2000])
+                return
+            op, op_explicit, src_id, policy, additional_dirs = _validated
             with self._acp_conversations_lock:
                 cached = self.acp_conversations.get(cache_key) if cache_key else None
             if cached is not None and cached[2].poll() is None:
@@ -2462,9 +2506,14 @@ class HandServer:
                     cached[0].close()
                 cached_session_id = ""
                 client = AcpClient(command, cwd=folder, env=env, start_new_session=True)
-                if str(acp_options.get('permission_policy') or '') == 'deny':
-                    client.permission_policy = 'deny'
                 proc = None
+            # Every turn re-applies this request's permission policy and
+            # authorized roots, cached session or not: a cached client
+            # must never keep a previous turn's policy.
+            client.permission_policy = policy
+            client.authorized_roots = list(additional_dirs)
+            acp_meta: dict = {}
+            session_id = ""
             try:
                 if proc is None:
                     proc = client.start()
@@ -2507,9 +2556,8 @@ class HandServer:
             try:
                 if revoked_before_start:
                     raise AcpError("revoked before start")
-                if cached_session_id:
-                    session_id = cached_session_id
-                else:
+                tmo = min(30.0, max(1.0, deadline - time.time()))
+                if not cached_session_id:
                     init = client.initialize(timeout=min(15.0, max(1.0, deadline - time.time())))
                     auth_methods = init.get("authMethods") if isinstance(init, dict) else None
                     if auth_methods:
@@ -2519,66 +2567,77 @@ class HandServer:
                                                 timeout=min(30.0, max(1.0, deadline - time.time())))
                     acp_meta = {"agentCapabilities": init.get("agentCapabilities") or {},
                                 "authMethods": init.get("authMethods") or []}
-                    op = str(acp_options.get("session_op") or "new")
-                    src_id = str(acp_options.get("session_id") or "")
-                    tmo = min(30.0, max(1.0, deadline - time.time()))
-                    if op == "list":
-                        listed = client.session_list(cwd=folder, timeout=tmo)
-                        result = {"output": json.dumps(listed, ensure_ascii=False),
-                                  "acp": {**acp_meta, "sessions": listed.get("sessions") or []}}
-                        turn_ok = True
-                        self._send(conn, session_key, envelope,
-                                   "cross_device_result", result, next_seq)
-                        return
-                    if op in ("close", "delete") and src_id:
-                        getattr(client, f"session_{op}")(src_id, timeout=tmo)
-                        result = {"output": f"ACP session {op} done: {src_id}",
-                                  "acp": {**acp_meta, "sessionId": src_id}}
-                        turn_ok = True
-                        self._send(conn, session_key, envelope,
-                                   "cross_device_result", result, next_seq)
-                        return
-                    if op == "logout":
-                        client.logout(timeout=tmo)
-                        result = {"output": "ACP logout done", "acp": acp_meta}
-                        turn_ok = True
-                        self._send(conn, session_key, envelope,
-                                   "cross_device_result", result, next_seq)
-                        return
-                    if op in ("load", "resume", "fork") and src_id:
-                        sess = getattr(client, f"session_{op}")(
-                            src_id, cwd=folder, timeout=tmo, watch_conn=conn)
-                    else:
-                        sess = client.session_new(
-                            cwd=folder, timeout=tmo, watch_conn=conn)
-                    session_id = str(sess.get("sessionId") or src_id)
-                    if not session_id:
-                        raise AcpError("ACP session establishment returned empty sessionId")
-                    acp_meta.update({
-                        "sessionId": session_id,
-                        "modes": sess.get("modes"),
-                        "models": sess.get("models"),
-                        "configOptions": sess.get("configOptions"),
-                    })
-                    # mode/model/config selection (config_option is the
-                    # unified surface; set_mode/set_model kept for agents
-                    # that only advertise those).
-                    if acp_options.get("mode_id"):
-                        client.session_set_mode(session_id, str(acp_options["mode_id"]),
-                                                timeout=tmo)
-                    if acp_options.get("model_id"):
-                        try:
-                            client.session_set_config_option(
-                                session_id, "model", str(acp_options["model_id"]), timeout=tmo)
-                        except AcpError:
-                            client.session_set_model(session_id,
-                                                     str(acp_options["model_id"]), timeout=tmo)
-                    for cfg_id, cfg_val in (acp_options.get("config_options") or {}).items():
-                        client.session_set_config_option(session_id, str(cfg_id),
-                                                         cfg_val, timeout=tmo)
+                # Lifecycle ops run even on a cached session; the cache
+                # never bypasses them into a plain prompt.
+                if op == "list":
+                    listed = client.session_list(cwd=folder, timeout=tmo)
+                    result = {"output": json.dumps(listed, ensure_ascii=False),
+                              "acp": {**acp_meta, "sessions": listed.get("sessions") or []}}
+                    turn_ok = True
+                    self._send(conn, session_key, envelope,
+                               "cross_device_result", result, next_seq)
+                    return
+                if op in ("close", "delete"):
+                    getattr(client, f"session_{op}")(src_id, timeout=tmo)
+                    if cache_key and src_id == cached_session_id:
+                        with self._acp_conversations_lock:
+                            self.acp_conversations.pop(cache_key, None)
+                    result = {"output": f"ACP session {op} done: {src_id}",
+                              "acp": {**acp_meta, "sessionId": src_id}}
+                    turn_ok = True
+                    self._send(conn, session_key, envelope,
+                               "cross_device_result", result, next_seq)
+                    return
+                if op == "logout":
+                    client.logout(timeout=tmo)
                     if cache_key:
                         with self._acp_conversations_lock:
-                            self.acp_conversations[cache_key] = (client, session_id, proc, time.time())
+                            self.acp_conversations.pop(cache_key, None)
+                    result = {"output": "ACP logout done", "acp": acp_meta}
+                    turn_ok = True
+                    self._send(conn, session_key, envelope,
+                               "cross_device_result", result, next_seq)
+                    return
+                if op in ("load", "resume", "fork"):
+                    sess = getattr(client, f"session_{op}")(
+                        src_id, cwd=folder, timeout=tmo, watch_conn=conn,
+                        additional_directories=additional_dirs or None)
+                    session_id = str(sess.get("sessionId") or src_id)
+                elif op == "new" and (op_explicit or not cached_session_id):
+                    sess = client.session_new(
+                        cwd=folder, timeout=tmo, watch_conn=conn,
+                        additional_directories=additional_dirs or None)
+                    session_id = str(sess.get("sessionId") or "")
+                else:
+                    # Same-conversation turn without an explicit op:
+                    # reuse the cached session (config below still runs).
+                    sess = {}
+                    session_id = cached_session_id
+                if not session_id:
+                    raise AcpError("ACP session establishment returned empty sessionId")
+                acp_meta.update({
+                    "sessionId": session_id,
+                    "modes": sess.get("modes"),
+                    "models": sess.get("models"),
+                    "configOptions": sess.get("configOptions"),
+                })
+                # Mode/model/config apply on every turn, cached or fresh.
+                if acp_options.get("mode_id"):
+                    client.session_set_mode(session_id, str(acp_options["mode_id"]),
+                                            timeout=tmo)
+                if acp_options.get("model_id"):
+                    try:
+                        client.session_set_config_option(
+                            session_id, "model", str(acp_options["model_id"]), timeout=tmo)
+                    except AcpError:
+                        client.session_set_model(session_id,
+                                                 str(acp_options["model_id"]), timeout=tmo)
+                for cfg_id, cfg_val in (acp_options.get("config_options") or {}).items():
+                    client.session_set_config_option(session_id, str(cfg_id),
+                                                     cfg_val, timeout=tmo)
+                if cache_key:
+                    with self._acp_conversations_lock:
+                        self.acp_conversations[cache_key] = (client, session_id, proc, time.time())
 
                 def _on_update(text: str, _raw: dict) -> None:
                     nonlocal next_seq
