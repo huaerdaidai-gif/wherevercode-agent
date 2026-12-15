@@ -1044,6 +1044,10 @@ public actor HandClient {
             } catch let fatal as HandHelloFatalError {
                 channel?.close()
                 throw fatal.underlying
+            } catch let relayError as HandRelayTransport.RelayError where relayError.isAuth {
+                channel?.close()
+                throw HandClientError.connectionFailed(
+                    failures.joined(separator: "；") + "；" + relayError.description)
             } catch {
                 channel?.close()
                 recordFailure("TCP 中继失败：\(error.localizedDescription)")

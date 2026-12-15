@@ -385,6 +385,8 @@ class DirectTransport(
                     ownDeviceId, peer.deviceId, readTimeoutMs)
                 logFallback("TCP 直连失败（${tcpError.message}），已改走 TCP 中继")
                 return OpenedConnection(relay.input, relay.output, "TCP中继") { relay.close() }
+            } catch (authError: RelayTransport.RelayAuthException) {
+                throw IOException("TCP 直连失败（${tcpError.message}）；${authError.message}", authError)
             } catch (relayError: IOException) {
                 logFallback("TCP 中继亦失败（${relayError.message}），继续试 NAT")
             }

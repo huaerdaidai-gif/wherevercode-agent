@@ -6,6 +6,7 @@ import CryptoKit
 public enum HandRelayTransport {
     public struct RelayError: Error, CustomStringConvertible {
         public let description: String
+        public var isAuth: Bool = false
     }
 
     private static let kindRegister: UInt8 = 1
@@ -20,6 +21,9 @@ public enum HandRelayTransport {
         private let input: InputStream
         private let output: OutputStream
         private let lock = NSLock()
+        private var closedFlag = false
+        private var readTimeoutSeconds: Double = 180
+        private var heartbeat: DispatchSourceTimer?
         init(input: InputStream, output: OutputStream) {
             self.input = input; self.output = output
         }
@@ -31,13 +35,30 @@ public enum HandRelayTransport {
             while true {
                 let (kind, body) = try HandRelayTransport.readFrame(input)
                 if kind == HandRelayTransport.kindData { return body }
+                if kind == 5 { continue } // PONG 心跳回包
                 if kind == HandRelayTransport.kindError {
                     throw RelayError(description: "中继错误：\(String(data: body, encoding: .utf8) ?? "")")
                 }
             }
         }
-        public func setReadTimeout(_ seconds: Double) {}
-        public func close() { input.close(); output.close() }
+        public func setReadTimeout(_ seconds: Double) { readTimeoutSeconds = seconds }
+        public func close() {
+            lock.lock(); let already = closedFlag; closedFlag = true; lock.unlock()
+            heartbeat?.cancel(); heartbeat = nil
+            if !already { input.close(); output.close() }
+        }
+        func startHeartbeat() {
+            let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+            timer.schedule(deadline: .now() + 25, repeating: 25)
+            timer.setEventHandler { [weak self] in
+                guard let self else { return }
+                self.lock.lock(); defer { self.lock.unlock() }
+                if self.closedFlag { return }
+                try? HandRelayTransport.writeFrame(self.output, kind: 4, body: Data())
+            }
+            timer.resume()
+            heartbeat = timer
+        }
     }
 
     public static func connect(relayAddress: String, secret: String,
@@ -69,16 +90,18 @@ public enum HandRelayTransport {
             frame = try readFrame(input)
         }
         if frame.0 == kindError {
-            throw RelayError(description: "中继拒绝注册：\(String(data: frame.1, encoding: .utf8) ?? "")")
+            throw RelayError(description: "中继拒绝注册（鉴权/身份错误，不回落）：\(String(data: frame.1, encoding: .utf8) ?? "")", isAuth: true)
         }
         guard frame.0 == kindRegistered else {
             throw RelayError(description: "中继注册回包异常 kind=\(frame.0)")
         }
         if let obj = try? JSONSerialization.jsonObject(with: frame.1) as? [String: Any],
            (obj["target_present"] as? Bool) != true {
-            throw RelayError(description: "目标设备未在中继注册（Hand 未出站连接）")
+            throw RelayError(description: "目标设备未在中继注册（Hand 未出站连接）", isAuth: true)
         }
-        return Channel(input: input, output: output)
+        let channel = Channel(input: input, output: output)
+        channel.startHeartbeat()
+        return channel
     }
 
     private static func writeFrame(_ output: OutputStream, kind: UInt8, body: Data) throws {
@@ -86,14 +109,20 @@ public enum HandRelayTransport {
         var frame = Data([UInt8((len >> 24) & 0xff), UInt8((len >> 16) & 0xff),
                           UInt8((len >> 8) & 0xff), UInt8(len & 0xff), kind])
         frame.append(body)
-        let written = frame.withUnsafeBytes { output.write($0.baseAddress!, maxLength: frame.count) }
-        guard written == frame.count else { throw RelayError(description: "中继写入失败") }
+        var sent = 0
+        while sent < frame.count {
+            let written = frame.withUnsafeBytes {
+                output.write($0.baseAddress!.advanced(by: sent), maxLength: frame.count - sent)
+            }
+            guard written > 0 else { throw RelayError(description: "中继写入失败") }
+            sent += written
+        }
     }
 
     private static func readFrame(_ input: InputStream) throws -> (UInt8, Data) {
         let header = try readExact(input, 4)
         let len = (Int(header[0]) << 24) | (Int(header[1]) << 16) | (Int(header[2]) << 8) | Int(header[3])
-        guard len >= 1, len <= 8 * 1024 * 1024 else {
+        guard len >= 1, len <= 4 * 1024 * 1024 + 1024 else {
             throw RelayError(description: "中继帧长异常 \(len)")
         }
         let body = try readExact(input, len)

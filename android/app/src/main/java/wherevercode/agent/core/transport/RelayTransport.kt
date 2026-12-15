@@ -25,14 +25,21 @@ object RelayTransport {
     private const val KIND_ERROR = 6
     private const val KIND_CHALLENGE = 7
     private const val KIND_PROOF = 8
-    private const val MAX_FRAME = 8 * 1024 * 1024
+    private const val MAX_FRAME = 4 * 1024 * 1024 + 1024
+    class RelayAuthException(message: String) : IOException(message)
 
     class RelayStream(
         val input: InputStream,
         val output: OutputStream,
         private val socket: Socket,
+        private val pipes: List<java.io.Closeable> = emptyList(),
     ) {
-        fun close() { try { socket.close() } catch (_: Exception) { } }
+        @Volatile var closed = false
+        fun close() {
+            closed = true
+            try { socket.close() } catch (_: Exception) { }
+            pipes.forEach { try { it.close() } catch (_: Exception) { } }
+        }
     }
 
     fun connect(
@@ -62,14 +69,14 @@ object RelayTransport {
                 frame = readRelayFrame(rawIn)
             }
             if (frame.first == KIND_ERROR) {
-                throw IOException("中继拒绝注册：${String(frame.second)}")
+                throw RelayAuthException("中继拒绝注册（鉴权/身份错误，不回落）：${String(frame.second)}")
             }
             if (frame.first != KIND_REGISTERED) {
                 throw IOException("中继注册回包异常 kind=${frame.first}")
             }
             val registered = JSONObject(String(frame.second))
             if (!registered.optBoolean("target_present", false)) {
-                throw IOException("目标设备未在中继注册（Hand 未出站连接）")
+                throw RelayAuthException("目标设备未在中继注册（Hand 未出站连接）")
             }
             // 上层字节流 <-> DATA 帧桥
             val toApp = PipedOutputStream()
@@ -98,7 +105,19 @@ object RelayTransport {
                 } catch (_: Exception) { }
                 try { toApp.close() } catch (_: Exception) { }
             }.apply { isDaemon = true; name = "relay-recv"; start() }
-            return RelayStream(appInput, appOutput, socket)
+            val stream = RelayStream(appInput, appOutput, socket,
+                listOf(toApp, appInput, fromApp, appOutput))
+            Thread {
+                var lastPong = System.currentTimeMillis()
+                while (!stream.closed) {
+                    Thread.sleep(25_000)
+                    if (stream.closed) break
+                    try {
+                        synchronized(sendLock) { writeRelayFrame(rawOut, KIND_PING, ByteArray(0)) }
+                    } catch (_: Exception) { stream.close(); break }
+                }
+            }.apply { isDaemon = true; name = "relay-heartbeat"; start() }
+            return stream
         } catch (e: Exception) {
             try { socket.close() } catch (_: Exception) { }
             if (e is IOException) throw e
