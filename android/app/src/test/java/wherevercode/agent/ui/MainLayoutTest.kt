@@ -239,10 +239,11 @@ class MainLayoutTest {
     /**
      * N1 返工（2026-12-15 审查阻断）：homeChipRow 三芯片同行时，项目 /
      * 模型芯片 0dp + 权重（1.3 / 1.0）按剩余空间收缩、单行省略，
-     * 连续性芯片 wrap_content 保可见。320 / 360 / 411dp 三种宽度下
-     * 用超长文案实测：三芯片总宽（含间距）不超行宽、右缘不溢出，
-     * 且宽屏下 maxWidth 封顶（项目 ≤170dp、模型 ≤130dp）不无限拉长；
-     * 模型芯片隐藏时项目芯片同样封顶。
+     * 连续性芯片 wrap_content 保可见，行 weightSum=2.6 大于权重和
+     * 2.3 留尾部空间（maxWidth 不封顶加权 EXACTLY 测量）。320 /
+     * 360 / 411dp 三种宽度下用超长文案实测：三芯片总宽（含间距）
+     * 不超行宽、右缘不溢出，且宽屏下项目 ≤170dp、模型 ≤130dp
+     * 不无限拉长；模型芯片隐藏时项目芯片同样封顶。
      */
     @Test
     @Config(qualifiers = "w320dp-h800dp-xhdpi")
@@ -268,6 +269,12 @@ class MainLayoutTest {
             assertEquals(0, modelParams.width)
             assertEquals(1f, modelParams.weight, 0.01f)
             assertEquals(0f, directParams.weight, 0.01f)
+            assertEquals(
+                2.6f,
+                (chat.findViewById<View>(R.id.homeChipRow)
+                    as android.widget.LinearLayout).weightSum,
+                0.01f,
+            )
             assertEquals(android.text.TextUtils.TruncateAt.END, contextPill.ellipsize)
             assertEquals(android.text.TextUtils.TruncateAt.END, model.ellipsize)
             assertEquals(1, contextPill.maxLines)
