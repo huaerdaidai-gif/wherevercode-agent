@@ -6602,7 +6602,7 @@ def run_healthcheck(hand: "HandServer") -> dict:
 # 随那台设备睡醒；各平台后端见 _dc_backend()。
 
 DEVICE_CONTROL_ACTIONS = (
-    "device_status", "device_capabilities",
+    "device_status", "device_capabilities", "adb_pair",
     "screen_capture", "screen_click", "screen_type", "screen_key",
     "screen_scroll", "screen_drag",
     "window_list", "app_activate",
@@ -6610,13 +6610,21 @@ DEVICE_CONTROL_ACTIONS = (
 )
 DEVICE_CONTROL_GUI_MUTATING = frozenset({
     "screen_click", "screen_type", "screen_key", "screen_scroll",
-    "screen_drag", "app_activate",
+    "screen_drag", "app_activate", "adb_pair",
 })
 _DC_EVENTS_FILE = "device_events.json"
 _DC_HEARTBEATS_FILE = "device_heartbeats.json"
 _DC_MAX_EVENTS = 500
 _DC_MAX_SCREENSHOT_BYTES = 3 * 1024 * 1024
 _DC_HEARTBEAT_STALE_SECONDS = 600
+_DC_ANDROID_BIN = "/system/bin"
+_DC_ADB_FILE = "device_adb.json"
+# 探针缓存：hello 每次都带 capabilities，adb shell id / 直连
+# screencap 探针不能每帧真跑；TTL 内复用，执行失败主动清缓存。
+_DC_ADB_PROBE_TTL = 60.0
+_DC_DIRECT_PROBE_TTL = 300.0
+_dc_probe_cache: dict = {}
+_dc_probe_lock = threading.Lock()
 
 
 class DeviceControlError(RuntimeError):
@@ -6638,7 +6646,207 @@ def _dc_platform() -> str:
     return sys.platform or "unknown"
 
 
-def _dc_backend() -> dict:
+def _dc_clear_probe_cache() -> None:
+    with _dc_probe_lock:
+        _dc_probe_cache.clear()
+
+
+def _dc_cached_probe(key: str, ttl: float, fn) -> dict:
+    now = time.monotonic()
+    with _dc_probe_lock:
+        hit = _dc_probe_cache.get(key)
+        if hit and now - hit[0] < ttl:
+            return dict(hit[1])
+    result = fn()
+    with _dc_probe_lock:
+        _dc_probe_cache[key] = (now, dict(result))
+    return result
+
+
+def _dc_adb_binary() -> str | None:
+    """adb 客户端定位：显式 env > PATH > Termux 前缀。只认真实可执行文件。"""
+    env = os.environ.get("WHEREVERCODE_HAND_ADB", "").strip()
+    candidates = [env] if env else []
+    found = shutil.which("adb")
+    if found:
+        candidates.append(found)
+    prefix = os.environ.get("PREFIX", "").strip()
+    if prefix:
+        candidates.append(os.path.join(prefix, "bin", "adb"))
+    candidates.append("/data/data/com.termux/files/usr/bin/adb")
+    for cand in candidates:
+        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
+def _dc_adb_target_ok(target: str) -> bool:
+    """无线调试目标只许 host:port（IP/主机名），拒绝 shell 元字符与路径。"""
+    m = re.fullmatch(r"([A-Za-z0-9._-]{1,253}):([0-9]{1,5})", target or "")
+    return bool(m) and 1 <= int(m.group(2)) <= 65535
+
+
+def _dc_local_serial() -> str:
+    getprop = os.path.join(_DC_ANDROID_BIN, "getprop")
+    if not os.path.exists(getprop):
+        return ""
+    try:
+        proc = _dc_run([getprop, "ro.serialno"], timeout=5)
+    except DeviceControlError:
+        return ""
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def _dc_adb_shell(adb: str, target: str, *args: str,
+                  timeout: float = 10.0) -> subprocess.CompletedProcess:
+    return _dc_run([adb, "-s", target, "shell", *args], timeout=timeout)
+
+
+def _dc_adb_probe_uncached(hand: "HandServer | None" = None) -> dict:
+    """无线 adb 自连真探：get-state + shell uid + 序列号自证。
+
+    Hand 在 Termux（App uid）里直连 /system/bin/screencap|input 会被
+    Android 拒（Capturing failed / INJECT_EVENTS）；经无线调试 adb
+    自连后命令以 shell uid 执行，才有截图/注入权限。目标来源：
+    env WHEREVERCODE_HAND_ADB_TARGET > 配对时落盘的 target >
+    adb devices 里已连接的 host:port。非回环目标必须序列号与本机
+    一致才认，防 IP 复用连到别人的手机上乱点。
+    """
+    adb = _dc_adb_binary()
+    if not adb:
+        return {"ok": False, "adb": None, "target": None,
+                "note": "未找到 adb 客户端（Termux 里 pkg install android-tools），"
+                        "无线调试自连不可用"}
+    targets: list[str] = []
+    env_target = os.environ.get("WHEREVERCODE_HAND_ADB_TARGET", "").strip()
+    if env_target:
+        if not _dc_adb_target_ok(env_target):
+            return {"ok": False, "adb": adb, "target": None,
+                    "note": "WHEREVERCODE_HAND_ADB_TARGET 不是合法 host:port"}
+        targets.append(env_target)
+    if hand is not None:
+        saved = hand.state.load_json(_DC_ADB_FILE, {})
+        saved_target = str(saved.get("target", "")).strip() \
+            if isinstance(saved, dict) else ""
+        if saved_target and _dc_adb_target_ok(saved_target) \
+                and saved_target not in targets:
+            targets.append(saved_target)
+    # 已声明目标先 connect（幂等；无线端口没变时重连即恢复）
+    for target in list(targets):
+        try:
+            _dc_run([adb, "connect", target], timeout=5)
+        except DeviceControlError:
+            pass
+    try:
+        proc = _dc_run([adb, "devices"], timeout=10)
+    except DeviceControlError as e:
+        return {"ok": False, "adb": adb, "target": None,
+                "note": f"adb devices 失败：{e.message}"}
+    connected = []
+    for line in proc.stdout.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] == "device" \
+                and _dc_adb_target_ok(parts[0]):
+            connected.append(parts[0])
+    for target in connected:
+        if target not in targets:
+            targets.append(target)
+    if not targets:
+        return {"ok": False, "adb": adb, "target": None,
+                "note": "adb 未连接本机：开无线调试后用 adb_pair 配对，"
+                        "或在 Termux 里 adb pair/connect 后重试"}
+    local_serial = _dc_local_serial()
+    last_note = ""
+    for target in targets:
+        if target not in connected:
+            last_note = f"adb 目标 {target} 未连接（无线调试端口可能已变）"
+            continue
+        try:
+            state = _dc_run([adb, "-s", target, "get-state"], timeout=10)
+            if state.stdout.strip() != "device":
+                last_note = f"adb 目标 {target} 状态 {state.stdout.strip() or '未知'}"
+                continue
+            ident = _dc_adb_shell(adb, target, "/system/bin/id")
+            if not re.search(r"uid=(0|2000)\b", ident.stdout):
+                last_note = (f"adb shell uid 不是 shell/root："
+                             f"{ident.stdout.strip()[:80]}")
+                continue
+            if local_serial:
+                remote = _dc_adb_shell(
+                    adb, target, "/system/bin/getprop", "ro.serialno")
+                if remote.stdout.strip() != local_serial:
+                    last_note = f"adb 目标 {target} 序列号与本机不一致，拒绝控制"
+                    continue
+            elif not target.startswith(("127.0.0.1:", "localhost:")):
+                last_note = (f"本机序列号读不到，非回环 adb 目标 {target} "
+                             "无法自证是本机，拒绝控制")
+                continue
+        except DeviceControlError as e:
+            last_note = e.message
+            continue
+        return {"ok": True, "adb": adb, "target": target, "note": ""}
+    return {"ok": False, "adb": adb, "target": None,
+            "note": last_note or "adb 自连探针未通过"}
+
+
+def _dc_adb_probe(hand: "HandServer | None" = None) -> dict:
+    env_target = os.environ.get("WHEREVERCODE_HAND_ADB_TARGET", "").strip()
+    saved_target = ""
+    if hand is not None:
+        saved = hand.state.load_json(_DC_ADB_FILE, {})
+        if isinstance(saved, dict):
+            saved_target = str(saved.get("target", ""))
+    key = f"adb:{_dc_adb_binary()}:{env_target}:{saved_target}"
+    return _dc_cached_probe(key, _DC_ADB_PROBE_TTL,
+                            lambda: _dc_adb_probe_uncached(hand))
+
+
+def _dc_android_direct_probe_uncached() -> dict:
+    """直连 /system/bin 真探权限，不再只看二进制存在就报 available。
+
+    shell/root uid 直连可用；App uid（Termux）真跑一次 screencap
+    到 /dev/null 与 input keyevent 0（KEYCODE_UNKNOWN，无副作用）
+    验权限，探针结果缓存 5 分钟。
+    """
+    shot_bin = os.path.join(_DC_ANDROID_BIN, "screencap")
+    input_bin = os.path.join(_DC_ANDROID_BIN, "input")
+    if not os.path.exists(shot_bin) and not os.path.exists(input_bin):
+        return {"shot_ok": False, "gui_ok": False,
+                "note": "/system/bin/screencap 与 input 都不存在"}
+    uid = os.getuid() if hasattr(os, "getuid") else -1
+    if uid in (0, 2000):
+        return {"shot_ok": os.path.exists(shot_bin),
+                "gui_ok": os.path.exists(input_bin), "note": ""}
+    shot_ok = gui_ok = False
+    notes = []
+    if os.path.exists(shot_bin):
+        try:
+            proc = _dc_run([shot_bin, "-p", "/dev/null"], timeout=10)
+            shot_ok = proc.returncode == 0 and \
+                "Capturing failed" not in (proc.stderr + proc.stdout)
+            if not shot_ok:
+                notes.append("直连 screencap 被拒（App uid 无截图权限）")
+        except DeviceControlError:
+            notes.append("直连 screencap 探针失败")
+    if os.path.exists(input_bin):
+        try:
+            proc = _dc_run([input_bin, "keyevent", "0"], timeout=10)
+            gui_ok = proc.returncode == 0 and \
+                "SecurityException" not in (proc.stderr + proc.stdout) and \
+                "INJECT_EVENTS" not in (proc.stderr + proc.stdout)
+            if not gui_ok:
+                notes.append("直连 input 被拒（App uid 无 INJECT_EVENTS 权限）")
+        except DeviceControlError:
+            notes.append("直连 input 探针失败")
+    return {"shot_ok": shot_ok, "gui_ok": gui_ok, "note": "；".join(notes)}
+
+
+def _dc_android_direct_probe() -> dict:
+    return _dc_cached_probe("android-direct", _DC_DIRECT_PROBE_TTL,
+                            _dc_android_direct_probe_uncached)
+
+
+def _dc_backend(hand: "HandServer | None" = None) -> dict:
     """本机 GUI 后端实探：有什么报什么，没有就如实 unavailable。"""
     plat = _dc_platform()
     if plat == "macos":
@@ -6658,20 +6866,38 @@ def _dc_backend() -> dict:
                            ("xdotool" if shutil.which("xdotool") else None),
                 "available": bool(shot and shutil.which("xdotool"))}
     if plat == "android":
+        # 优先无线 adb 自连（shell uid，真有权限）；不行才直连
+        # /system/bin 绝对路径（不靠 PATH，Termux PATH 无 /system/bin）
+        # 且必须过真权限探针才报 available。
+        adb_probe = _dc_adb_probe(hand)
+        if adb_probe["ok"]:
+            return {"platform": plat, "screenshot": "adb-screencap",
+                    "gui": "adb-input", "windows": "adb-dumpsys",
+                    "available": True, "adb": adb_probe["adb"],
+                    "adb_target": adb_probe["target"], "note": ""}
+        direct = _dc_android_direct_probe()
+        note = "；".join(n for n in (adb_probe["note"], direct["note"]) if n)
         return {"platform": plat,
-                "screenshot": "screencap" if shutil.which("screencap") or
-                              os.path.exists("/system/bin/screencap") else None,
-                "gui": "input" if shutil.which("input") or
-                       os.path.exists("/system/bin/input") else None,
-                "windows": "dumpsys" if shutil.which("dumpsys") or
+                "screenshot": "screencap" if direct["shot_ok"] else None,
+                "gui": "input" if direct["gui_ok"] else None,
+                "windows": "dumpsys" if direct["gui_ok"] and
                            os.path.exists("/system/bin/dumpsys") else None,
-                "available": bool(os.path.exists("/system/bin/input"))}
+                "available": bool(direct["shot_ok"] and direct["gui_ok"]),
+                "adb": adb_probe["adb"], "adb_target": None, "note": note}
     return {"platform": plat, "screenshot": None, "gui": None,
             "windows": None, "available": False}
 
 
+def _dc_android_prefix(backend: dict) -> list:
+    """Android 命令前缀：adb 自连走 adb shell，直连走绝对路径。"""
+    if backend.get("gui") == "adb-input" or \
+            backend.get("screenshot") == "adb-screencap":
+        return [backend["adb"], "-s", backend["adb_target"], "shell"]
+    return []
+
+
 def device_capabilities(hand: "HandServer") -> dict:
-    backend = _dc_backend()
+    backend = _dc_backend(hand)
     gui_ok = bool(backend["gui"])
     shot_ok = bool(backend["screenshot"])
     win_ok = bool(backend["windows"])
@@ -6681,9 +6907,10 @@ def device_capabilities(hand: "HandServer") -> dict:
                 **({"note": note} if note else {})}
 
     plat = backend["platform"]
+    android_note = backend.get("note", "") if plat == "android" else ""
     shot_note = ("macOS 屏幕录制未授权时截图只有壁纸+菜单栏："
                  "系统设置→隐私与安全性→屏幕录制给 python3 开开关"
-                 if plat == "macos" else "")
+                 if plat == "macos" else android_note)
     return {
         "device_id": hand.device_id, "display_name": hand.display_name,
         "platform": plat, "hand_version": hand_code_version(),
@@ -6691,12 +6918,19 @@ def device_capabilities(hand: "HandServer") -> dict:
             "device_status": cap(True, "hand"),
             "device_capabilities": cap(True, "hand"),
             "screen_capture": cap(shot_ok, backend["screenshot"], shot_note),
-            "screen_click": cap(gui_ok, backend["gui"]),
+            "screen_click": cap(gui_ok, backend["gui"], android_note),
             "screen_type": cap(gui_ok, backend["gui"],
-                               "Android input 仅 ASCII" if plat == "android" else ""),
-            "screen_key": cap(gui_ok, backend["gui"]),
-            "screen_scroll": cap(gui_ok, backend["gui"]),
-            "screen_drag": cap(gui_ok, backend["gui"]),
+                               "Android input 仅 ASCII" if plat == "android" and gui_ok
+                               else android_note),
+            "screen_key": cap(gui_ok, backend["gui"], android_note),
+            "screen_scroll": cap(gui_ok, backend["gui"], android_note),
+            "screen_drag": cap(gui_ok, backend["gui"], android_note),
+            "adb_pair": cap(plat == "android" and bool(_dc_adb_binary()),
+                            "adb" if plat == "android" else None,
+                            "" if plat == "android" and _dc_adb_binary()
+                            else ("非 Android 无 adb 配对" if plat != "android"
+                                  else "未找到 adb 客户端（Termux 里 "
+                                       "pkg install android-tools）")),
             "window_list": cap(win_ok, backend["windows"]),
             "app_activate": cap(win_ok or gui_ok,
                                 backend["windows"] or backend["gui"]),
@@ -6769,7 +7003,7 @@ def device_status(hand: "HandServer") -> dict:
         "uptime_seconds": round(max(0.0, time.time() -
                                     getattr(hand, "started_at", time.time())), 3),
         "agents_count": hand._hello_agents_count(),
-        "gui_available": _dc_backend()["available"],
+        "gui_available": _dc_backend(hand)["available"],
         "events_pending": sum(1 for e in events
                               if isinstance(e, dict) and not e.get("acked")),
         "heartbeats": beats if isinstance(beats, dict) else {},
@@ -6786,10 +7020,18 @@ def _dc_num(args: dict, key: str) -> float:
     return value
 
 
-def _dc_run(argv: list, timeout: float = 20.0) -> subprocess.CompletedProcess:
+def _dc_run(argv: list, timeout: float = 20.0,
+            stdin_text: str | None = None) -> subprocess.CompletedProcess:
     try:
         return subprocess.run(argv, capture_output=True, text=True,
-                              timeout=timeout)
+                              input=stdin_text, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise DeviceControlError("unavailable", f"后端命令失败：{e}")
+
+
+def _dc_run_binary(argv: list, timeout: float = 20.0) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(argv, capture_output=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise DeviceControlError("unavailable", f"后端命令失败：{e}")
 
@@ -6875,15 +7117,37 @@ def _dc_mac_helper(hand: "HandServer") -> str:
 
 
 def _dc_screenshot(hand: "HandServer") -> dict:
-    backend = _dc_backend()
+    backend = _dc_backend(hand)
     if not backend["screenshot"]:
         raise DeviceControlError(
             "unavailable",
-            f"{backend['platform']} 无截图后端（装 scrot/xdotool 或在 Mac/Android 上跑 Hand）")
+            f"{backend['platform']} 无截图后端"
+            + (f"：{backend['note']}" if backend.get("note") else
+               "（装 scrot/xdotool 或在 Mac/Android 上跑 Hand）"))
+    tool = backend["screenshot"]
+    if tool == "adb-screencap":
+        # adb exec-out 直接回 PNG 字节，不落设备文件（shell 写不了
+        # Termux 目录、/sdcard 又要权限）；校验 PNG 魔数防把错误
+        # 文本当图片回。
+        proc = _dc_run_binary(
+            [backend["adb"], "-s", backend["adb_target"], "exec-out",
+             "/system/bin/screencap", "-p"])
+        data = proc.stdout or b""
+        if proc.returncode != 0 or not data.startswith(b"\x89PNG"):
+            _dc_clear_probe_cache()
+            raise DeviceControlError(
+                "unavailable",
+                "adb screencap 失败（无线调试可能已关/端口已变）："
+                + (proc.stderr or b"").decode("utf-8", "replace")[-300:])
+        if len(data) > _DC_MAX_SCREENSHOT_BYTES:
+            raise DeviceControlError(
+                "unavailable",
+                f"截图 {len(data)} 字节超过上限 {_DC_MAX_SCREENSHOT_BYTES}")
+        return {"format": "png", "bytes": len(data), "backend": tool,
+                "image_b64": base64.b64encode(data).decode("ascii")}
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
         path = tmp.name
     try:
-        tool = backend["screenshot"]
         if tool == "screencapture":
             proc = _dc_run(["screencapture", "-x", "-t", "png", path])
         elif tool == "scrot":
@@ -6893,11 +7157,13 @@ def _dc_screenshot(hand: "HandServer") -> dict:
         elif tool == "import":
             proc = _dc_run(["import", "-window", "root", path])
         elif tool == "screencap":
-            proc = _dc_run(["screencap", "-p", path])
+            proc = _dc_run(["/system/bin/screencap", "-p", path])
         else:
             raise DeviceControlError("unavailable", f"未知截图后端 {tool}")
         if proc.returncode != 0 or not os.path.isfile(path) \
                 or os.path.getsize(path) == 0:
+            if tool == "screencap":
+                _dc_clear_probe_cache()
             raise DeviceControlError(
                 "unavailable",
                 "截图失败（macOS 多为屏幕录制未授权）：" +
@@ -6918,11 +7184,13 @@ def _dc_screenshot(hand: "HandServer") -> dict:
 
 
 def _dc_gui(hand: "HandServer", action: str, args: dict) -> dict:
-    backend = _dc_backend()
+    backend = _dc_backend(hand)
     plat = backend["platform"]
     if not backend["gui"]:
         raise DeviceControlError(
-            "unavailable", f"{plat} 无 GUI 后端，{action} 不可用")
+            "unavailable", f"{plat} 无 GUI 后端，{action} 不可用"
+            + (f"：{backend['note']}" if backend.get("note") else ""))
+    android_input = _dc_android_prefix(backend) + ["/system/bin/input"]
     runs = 1  # argv 实际执行次数（仅 Android 双击为 2，其余恒 1）
     if action == "screen_click":
         x, y = _dc_num(args, "x"), _dc_num(args, "y")
@@ -6943,7 +7211,7 @@ def _dc_gui(hand: "HandServer", action: str, args: dict) -> dict:
             # 在函数尾统一执行 clicks 次，不在分支里先偷跑一次
             # （旧写法分支内跑一次 + 尾部再跑一次，次数虽对但
             # 首击退出码没人查、结构也易被误读成四次）。
-            argv = ["input", "tap", str(int(x)), str(int(y))]
+            argv = android_input + ["tap", str(int(x)), str(int(y))]
             runs = clicks
         else:
             raise DeviceControlError("unavailable", f"{plat} 不支持 {action}")
@@ -6957,7 +7225,7 @@ def _dc_gui(hand: "HandServer", action: str, args: dict) -> dict:
                     "mousedown", "1", "mousemove", str(int(x2)), str(int(y2)),
                     "mouseup", "1"]
         elif plat == "android":
-            argv = ["input", "swipe", str(int(x1)), str(int(y1)),
+            argv = android_input + ["swipe", str(int(x1)), str(int(y1)),
                     str(int(x2)), str(int(y2)), "300"]
         else:
             raise DeviceControlError("unavailable", f"{plat} 不支持 {action}")
@@ -6970,7 +7238,7 @@ def _dc_gui(hand: "HandServer", action: str, args: dict) -> dict:
             argv = ["xdotool", "click", "--repeat",
                     str(max(1, abs(dy) // 100 or 1)), btn]
         elif plat == "android":
-            argv = ["input", "swipe", "500", "800", "500",
+            argv = android_input + ["swipe", "500", "800", "500",
                     str(800 + dy), "200"]
         else:
             raise DeviceControlError("unavailable", f"{plat} 不支持 {action}")
@@ -6986,7 +7254,7 @@ def _dc_gui(hand: "HandServer", action: str, args: dict) -> dict:
             if not text.isascii():
                 raise DeviceControlError(
                     "unavailable", "Android input text 仅 ASCII，中文请走剪贴板/App 内输入")
-            argv = ["input", "text", text.replace(" ", "%s")]
+            argv = android_input + ["text", text.replace(" ", "%s")]
         else:
             raise DeviceControlError("unavailable", f"{plat} 不支持 {action}")
     elif action == "screen_key":
@@ -7005,23 +7273,27 @@ def _dc_gui(hand: "HandServer", action: str, args: dict) -> dict:
                      "home": "3", "back": "4"}
             if key not in codes:
                 raise DeviceControlError("invalid", f"Android 不支持按键 {key}")
-            argv = ["input", "keyevent", codes[key]]
+            argv = android_input + ["keyevent", codes[key]]
         else:
             raise DeviceControlError("unavailable", f"{plat} 不支持 {action}")
     else:
         raise DeviceControlError("invalid", f"未知 GUI 动作 {action}")
     for _ in range(runs):
         proc = _dc_run(argv)
-        if proc.returncode != 0:
+        out = (proc.stderr or "") + (proc.stdout or "")
+        if proc.returncode != 0 or "SecurityException" in out \
+                or "INJECT_EVENTS" in out:
+            if plat == "android":
+                _dc_clear_probe_cache()
             raise DeviceControlError(
                 "execution_failed",
                 f"{action} 失败（退出码 {proc.returncode}）："
-                + (proc.stderr or proc.stdout or "")[-300:])
+                + out[-300:])
     return {"ok": True, "action": action, "backend": backend["gui"]}
 
 
 def _dc_window_list(hand: "HandServer") -> dict:
-    backend = _dc_backend()
+    backend = _dc_backend(hand)
     plat = backend["platform"]
     if not backend["windows"]:
         raise DeviceControlError("unavailable", f"{plat} 无窗口列表后端")
@@ -7051,13 +7323,14 @@ def _dc_window_list(hand: "HandServer") -> dict:
                                 "host": parts[2], "title": parts[3]})
         return {"windows": windows, "backend": "wmctrl"}
     if plat == "android":
-        proc = _dc_run(["dumpsys", "window", "windows"])
+        proc = _dc_run(_dc_android_prefix(backend) +
+                       ["/system/bin/dumpsys", "window", "windows"])
         focus = ""
         for line in proc.stdout.splitlines():
             if "mCurrentFocus" in line or "mFocusedApp" in line:
                 focus = line.strip()
                 break
-        return {"focused": focus, "backend": "dumpsys"}
+        return {"focused": focus, "backend": backend["windows"]}
     raise DeviceControlError("unavailable", f"{plat} 不支持 window_list")
 
 
@@ -7065,7 +7338,7 @@ def _dc_app_activate(hand: "HandServer", args: dict) -> dict:
     name = str(args.get("app", "")).strip()
     if not name or len(name) > 200:
         raise DeviceControlError("invalid", "app 名称为空或太长")
-    backend = _dc_backend()
+    backend = _dc_backend(hand)
     plat = backend["platform"]
     if plat == "macos":
         proc = _dc_run(["osascript", "-e",
@@ -7077,7 +7350,8 @@ def _dc_app_activate(hand: "HandServer", args: dict) -> dict:
     elif plat == "android":
         if not re.fullmatch(r"[a-zA-Z0-9_.]+", name):
             raise DeviceControlError("invalid", "Android app 须为包名")
-        proc = _dc_run(["monkey", "-p", name, "-c",
+        proc = _dc_run(_dc_android_prefix(backend) +
+                       ["/system/bin/monkey", "-p", name, "-c",
                         "android.intent.category.LAUNCHER", "1"])
     else:
         raise DeviceControlError("unavailable", f"{plat} 不支持 app_activate")
@@ -7085,13 +7359,82 @@ def _dc_app_activate(hand: "HandServer", args: dict) -> dict:
         raise DeviceControlError(
             "execution_failed",
             f"app_activate 失败：{(proc.stderr or proc.stdout or '')[-300:]}")
-    result = {"ok": True, "app": name, "backend": backend["windows"]}
+    result = {"ok": True, "app": name,
+              "backend": backend["windows"] or backend["gui"]}
     if plat == "macos":
         try:
             result["frontmost"] = _dc_window_list(hand).get("frontmost", "")
         except DeviceControlError:
             pass
     return result
+
+
+def _dc_adb_pair(hand: "HandServer", args: dict) -> dict:
+    """无线调试配对+连接：Funk 开无线调试给配对码，Agent 在本机配。
+
+    配对码走 stdin 不进 argv（ps 看不到）、不落盘、不进审计；
+    只落盘 connect target（host:port）。连接后序列号自证不是
+    本机就断开拒绝。pair_target 是配对端口、connect_target 是
+    无线调试主端口，两者不同（Android 11+ 无线调试形态）。
+    """
+    if _dc_platform() != "android":
+        raise DeviceControlError("unavailable", "adb_pair 只在 Android Hand 上可用")
+    adb = _dc_adb_binary()
+    if not adb:
+        raise DeviceControlError(
+            "unavailable",
+            "未找到 adb 客户端（Termux 里 pkg install android-tools）")
+    pair_target = str(args.get("pair_target", "")).strip()
+    connect_target = str(args.get("connect_target", "")).strip()
+    code = str(args.get("code", "")).strip()
+    if not _dc_adb_target_ok(pair_target):
+        raise DeviceControlError("invalid", "pair_target 须为 host:port")
+    if connect_target and not _dc_adb_target_ok(connect_target):
+        raise DeviceControlError("invalid", "connect_target 须为 host:port")
+    if not re.fullmatch(r"[0-9]{6}", code):
+        raise DeviceControlError("invalid", "code 须为无线调试 6 位配对码")
+    proc = _dc_run([adb, "pair", pair_target], timeout=30,
+                   stdin_text=code + "\n")
+    out = (proc.stdout or "") + (proc.stderr or "")
+    if proc.returncode != 0 or "Successfully paired" not in out:
+        raise DeviceControlError(
+            "execution_failed",
+            "adb pair 失败（配对码过期/端口不对最常见）："
+            + out.replace(code, "***")[-300:])
+    connected = ""
+    if connect_target:
+        proc = _dc_run([adb, "connect", connect_target], timeout=30)
+        out = (proc.stdout or "") + (proc.stderr or "")
+        if "connected" not in out:
+            raise DeviceControlError(
+                "execution_failed",
+                "已配对但 adb connect 失败：" + out[-300:])
+        connected = connect_target
+    if connected:
+        with hand.state.lock:
+            hand.state.save_json(_DC_ADB_FILE, {"target": connected})
+    _dc_clear_probe_cache()
+    probe = _dc_adb_probe(hand)
+    if not probe["ok"]:
+        if connected:
+            # 序列号对不上等自证失败：断开且不留落盘 target，
+            # 不给后续探针留连错设备的机会。
+            try:
+                _dc_run([adb, "disconnect", connected], timeout=10)
+            except DeviceControlError:
+                pass
+            with hand.state.lock:
+                hand.state.save_json(_DC_ADB_FILE, {})
+            _dc_clear_probe_cache()
+        raise DeviceControlError(
+            "execution_failed",
+            "已配对但自连探针未通过：" + probe["note"])
+    if probe["target"] != connected:
+        with hand.state.lock:
+            hand.state.save_json(_DC_ADB_FILE, {"target": probe["target"]})
+    return {"ok": True, "paired": True, "adb_target": probe["target"],
+            "backend": "adb-input"}
+
 
 
 def device_control_call(hand: "HandServer", action: str, args: dict,
@@ -7112,6 +7455,8 @@ def device_control_call(hand: "HandServer", action: str, args: dict,
             result = device_status(hand)
         elif action == "device_capabilities":
             result = device_capabilities(hand)
+        elif action == "adb_pair":
+            result = _dc_adb_pair(hand, args)
         elif action == "screen_capture":
             result = _dc_screenshot(hand)
         elif action in DEVICE_CONTROL_GUI_MUTATING and action != "app_activate":
@@ -7238,6 +7583,11 @@ def _dc_mcp_tool_defs() -> list[dict]:
     return [
         tool("device_status", "本设备状态：平台/版本/运行时长/Agent 数/事件与心跳。"),
         tool("device_capabilities", "本设备能力自报：每个设备控制工具是否可用及后端。"),
+        tool("adb_pair", "Android 无线调试配对+连接本机 adb（配对码不落盘不记审计）。",
+             {"pair_target": {"type": "string"},
+              "connect_target": {"type": "string"},
+              "code": {"type": "string"}, **confirm},
+             ["pair_target", "code"]),
         tool("screen_capture", "截取本设备屏幕（PNG）。"),
         tool("screen_click", "在本设备屏幕坐标点击。",
              {"x": num, "y": num, "button": {"type": "string"},

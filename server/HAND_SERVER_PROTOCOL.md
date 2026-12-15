@@ -218,7 +218,14 @@ Hand 只跑注册 Agent，不开任意命令面。
 后端缺失/无权限如实报 `unavailable`。后端：macOS
 screencapture + 内嵌 Swift CGEvent helper（首次编译到 state-dir
 缓存）+ osascript 窗口；Linux xdotool + scrot/gnome-screenshot/
-import + wmctrl；Android input/screencap/dumpsys（输入仅 ASCII）；
+import + wmctrl；Android 优先无线调试 adb 自连
+（`adb shell /system/bin/input|screencap|dumpsys`，shell uid 才有
+截图/注入权限；Termux App uid 直连会被 Android 拒），adb 目标须
+序列号与本机一致才认；无 adb 时直连 `/system/bin/*` 绝对路径且
+过真权限探针（screencap/input 实跑，缓存 5 分钟）才报 available，
+不再只看二进制存在。`adb_pair` 动作（confirmed=true）用无线调试
+配对码在本机配对+连接：配对码走 stdin、不落盘、不进审计，只
+落盘 connect target；输入仅 ASCII；
 其余平台如实不可用。事件与心跳落 state-dir 的
 `device_events.json` / `device_heartbeats.json`，心跳超时
 600 秒生成去重的 `heartbeat_missed` 事件。
