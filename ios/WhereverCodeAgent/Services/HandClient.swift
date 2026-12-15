@@ -1337,7 +1337,7 @@ public actor HandClient {
         let argv = ["agent", agentId, prompt]
         guard let argvData = try? JSONSerialization.data(withJSONObject: argv),
               let argvStr = String(data: argvData, encoding: .utf8) else {
-            return ""
+            return HandRunResult(output: "", thought: "")
         }
         let res = try await executeCall(
             host: host,
