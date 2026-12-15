@@ -48,6 +48,42 @@ final class SQLiteStoresTests: XCTestCase {
         XCTAssertEqual(msgs.first?.thought, "thinking aloud")
     }
 
+    func testLegacySchemaWithoutThoughtColumnUpgrades() throws {
+        let db = try SQLiteDatabase(path: ":memory:")
+        // 旧版 schema：conversation_messages 无 thought 列，含一条旧消息。
+        try db.execute("""
+        CREATE TABLE conversations (
+            id TEXT PRIMARY KEY, brainId TEXT, title TEXT NOT NULL,
+            createdAtEpochSeconds INTEGER NOT NULL)
+        """)
+        try db.execute("""
+        CREATE TABLE conversation_messages (
+            id TEXT PRIMARY KEY, conversationId TEXT NOT NULL, role TEXT NOT NULL,
+            content TEXT NOT NULL, source TEXT NOT NULL,
+            createdAtEpochSeconds INTEGER NOT NULL, taskId TEXT,
+            toolCallsJson TEXT NOT NULL DEFAULT '[]', toolCallId TEXT)
+        """)
+        try db.execute(
+            "INSERT INTO conversations (id, brainId, title, createdAtEpochSeconds) VALUES (?, ?, ?, ?)",
+            [.text("c1"), .text("opencode"), .text("旧会话"), .int(1)])
+        try db.execute(
+            "INSERT INTO conversation_messages (id, conversationId, role, content, source, createdAtEpochSeconds, taskId, toolCallsJson, toolCallId) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [.text("m1"), .text("c1"), .text("assistant"), .text("旧回复"), .text("chat"),
+             .int(2), .null, .text("[]"), .null])
+        // 打开 store 触发 ALTER 迁移。
+        let convStore = try SQLiteConversationStore(db: db)
+        let msgs = try convStore.listMessages(conversationId: "c1")
+        XCTAssertEqual(msgs.count, 1)
+        XCTAssertEqual(msgs.first?.content, "旧回复")
+        XCTAssertEqual(msgs.first?.thought, "")
+        // 迁移后新消息 thought 可写可读。
+        try convStore.appendMessage(ConversationMessage(
+            conversationId: "c1", role: "assistant", content: "新回复", thought: "new thought"))
+        let after = try convStore.listMessages(conversationId: "c1")
+        XCTAssertEqual(after.count, 2)
+        XCTAssertEqual(after.last?.thought, "new thought")
+    }
+
     func testSecretRedactorMasksSensitiveTokens() {
         let raw = "Authorization: Bearer secret_token_123456789 and sk-abcdefghijklmnop1234"
         let redacted = SecretRedactor.redact(raw)

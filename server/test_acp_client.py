@@ -17,7 +17,9 @@ for line in sys.stdin:
         print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{}}),flush=True)
     elif method=="session/prompt" and m["params"]["prompt"][0]["text"]=="thought-test":
         for upd in ({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"thinking aloud"}},
-                    {"sessionUpdate":"tool_call","title":"secret tool text"},
+                    {"sessionUpdate":"tool_call","title":"secret tool text",
+                     "content":{"type":"text","text":"tool text must not leak"},
+                     "rawOutput":{"text":"raw tool output must not leak"}},
                     {"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"final answer"}}):
             print(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":upd}}),flush=True)
         print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"stopReason":"end_turn"}}),flush=True)
@@ -70,6 +72,9 @@ class AcpClientTest(unittest.TestCase):
         self.assertEqual(out["output"], "final answer")
         self.assertEqual(out["thought"], "thinking aloud")
         self.assertEqual(seen, [("thinking aloud", "thought"), ("final answer", "message")])
+        self.assertNotIn("tool text must not leak", out["output"] + out["thought"])
+        self.assertNotIn("raw tool output must not leak", out["output"] + out["thought"])
+        self.assertNotIn("secret tool text", out["output"] + out["thought"])
     def test_registry_seed_resolves(self):
         entries = load_acp_registry_entries()
         self.assertTrue(entries)

@@ -1670,9 +1670,12 @@ class ChatViewModel : ViewModel() {
                             runTimeline.setAssistantText(turnId, event.output)
                             assistantText.clear()
                             assistantText.append(event.output)
-                            if (event.thought.isNotBlank() && thoughtText.isEmpty()) {
+                            if (event.thought.isNotBlank()) {
+                                // 终态 thought 是权威完整版：校准时间线与持久化，
+                                // 流式 progress 片段可能被服务端截断（text[-1000:]）。
+                                thoughtText.clear()
                                 thoughtText.append(event.thought)
-                                runTimeline.appendReasoning(turnId, event.thought)
+                                runTimeline.setReasoning(turnId, event.thought)
                             }
                             publish()
                         }
