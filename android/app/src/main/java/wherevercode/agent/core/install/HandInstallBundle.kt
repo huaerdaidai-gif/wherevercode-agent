@@ -23,6 +23,8 @@ data class HandInstallBundle(
     val uninstallSh: ByteArray,
     /** hand_server.py（WhereverCode Hand 服务端，与 VPS 上跑的版本同款）。 */
     val handServerPy: ByteArray,
+    /** acp_client.py（ACP 客户端，缺了它 ACP 发现静默关闭，安装包必须带全）。 */
+    val acpClientPy: ByteArray,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -31,7 +33,8 @@ data class HandInstallBundle(
             installSh.contentEquals(other.installSh) &&
             installPs1.contentEquals(other.installPs1) &&
             uninstallSh.contentEquals(other.uninstallSh) &&
-            handServerPy.contentEquals(other.handServerPy)
+            handServerPy.contentEquals(other.handServerPy) &&
+            acpClientPy.contentEquals(other.acpClientPy)
     }
 
     override fun hashCode(): Int {
@@ -40,6 +43,7 @@ data class HandInstallBundle(
         result = 31 * result + installPs1.contentHashCode()
         result = 31 * result + uninstallSh.contentHashCode()
         result = 31 * result + handServerPy.contentHashCode()
+        result = 31 * result + acpClientPy.contentHashCode()
         return result
     }
 }
@@ -56,6 +60,7 @@ object HandInstallBundleLoader {
     const val INSTALL_PS1: String = "install-hand.ps1"
     const val UNINSTALL_SH: String = "uninstall-hand.sh"
     const val HAND_SERVER_PY: String = "hand_server.py"
+    const val ACP_CLIENT_PY: String = "acp_client.py"
 
     /** hand_server.py 内容的 SHA-256 前 12 位。 */
     fun versionOf(handServerPy: ByteArray): String {
@@ -63,19 +68,21 @@ object HandInstallBundleLoader {
         return digest.joinToString("") { "%02x".format(it) }.take(12)
     }
 
-    /** 从 assets 读齐 4 个文件；缺任何一个返回 null（不装半个包）。 */
+    /** 从 assets 读齐 5 个文件；缺任何一个返回 null（不装半个包）。 */
     fun load(reader: AssetReader): HandInstallBundle? {
         val installSh = reader.readAsset("$ASSET_DIR/$INSTALL_SH") ?: return null
         val installPs1 = reader.readAsset("$ASSET_DIR/$INSTALL_PS1") ?: return null
         val uninstallSh = reader.readAsset("$ASSET_DIR/$UNINSTALL_SH") ?: return null
         val handServerPy = reader.readAsset("$ASSET_DIR/$HAND_SERVER_PY") ?: return null
-        if (installSh.isEmpty() || installPs1.isEmpty() || uninstallSh.isEmpty() || handServerPy.isEmpty()) return null
+        val acpClientPy = reader.readAsset("$ASSET_DIR/$ACP_CLIENT_PY") ?: return null
+        if (installSh.isEmpty() || installPs1.isEmpty() || uninstallSh.isEmpty() || handServerPy.isEmpty() || acpClientPy.isEmpty()) return null
         return HandInstallBundle(
             version = versionOf(handServerPy),
             installSh = installSh,
             installPs1 = installPs1,
             uninstallSh = uninstallSh,
             handServerPy = handServerPy,
+            acpClientPy = acpClientPy,
         )
     }
 }

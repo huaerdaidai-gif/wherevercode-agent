@@ -458,7 +458,7 @@ class DeviceInstallController(
             .show()
     }
 
-    /** 把 4 个安装包文件写进 cache，FileProvider 分享出去。 */
+    /** 把 5 个安装包文件写进 cache，FileProvider 分享出去。 */
     private fun shareBundle() {
         val b = bundle ?: return
         try {
@@ -469,6 +469,7 @@ class DeviceInstallController(
                 HandInstallBundleLoader.INSTALL_PS1 to b.installPs1,
                 HandInstallBundleLoader.UNINSTALL_SH to b.uninstallSh,
                 HandInstallBundleLoader.HAND_SERVER_PY to b.handServerPy,
+                HandInstallBundleLoader.ACP_CLIENT_PY to b.acpClientPy,
             )
             val uris = ArrayList<Uri>()
             for ((name, bytes) in files) {

@@ -69,6 +69,16 @@ if (-not (Test-Path $HandPy)) {
         if (-not $Success) {
             Write-Error "未能找到或下载 hand_server.py；请检查网络或使用 -BundleDir 指定本地路径。"; exit 1
         }
+        # acp_client.py 缺了 ACP 发现静默关闭，下载模式一并下全。
+        foreach ($url in @(
+            "https://raw.githubusercontent.com/huaerdaidai-gif/wherevercode-agent/main/android/app/src/main/assets/install/acp_client.py",
+            "https://cdn.jsdelivr.net/gh/huaerdaidai-gif/wherevercode-agent@main/android/app/src/main/assets/install/acp_client.py"
+        )) {
+            try {
+                Invoke-WebRequest -Uri $url -OutFile (Join-Path $DlDir "acp_client.py") -TimeoutSec 30
+                break
+            } catch { }
+        }
     }
 }
 
@@ -119,6 +129,8 @@ if (Test-Path $Marker) {
 $ReleaseDir = Join-Path (Join-Path $HostDir "releases") $Version
 New-Item -ItemType Directory -Force -Path $ReleaseDir | Out-Null
 Copy-Item $HandPy (Join-Path $ReleaseDir "hand_server.py") -Force
+$AcpPy = Join-Path (Split-Path $HandPy) "acp_client.py"
+if (Test-Path $AcpPy) { Copy-Item $AcpPy (Join-Path $ReleaseDir "acp_client.py") -Force }
 $CurrentFile = Join-Path $HostDir "current-version.txt"
 $PrevVersion = $null
 if (Test-Path $CurrentFile) { $PrevVersion = (Get-Content $CurrentFile -Raw).Trim() }

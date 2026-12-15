@@ -57,14 +57,14 @@ object InstallFlow {
             InstallMethod.LOCAL_COMMAND -> InstallStep.ShowCommand(
                 os = os,
                 method = method,
-                command = InstallCommand.unixLocalCommand(bundle.version, "~/wherevercode-hand-install"),
-                note = "先把安装包传到目标机（App 里点“分享安装包”可导出 4 个文件），再在目标机任意终端里跑这条命令（系统终端、iTerm、VS Code 终端、SSH 会话都可以）。装好后 Hand 会自动在局域网广播，回到 App 点“我已装好，继续配对”；配对后可授权这台设备上的新老项目。设备上装了 Paseo 等其他工具也不影响，可并行运行。",
+                command = InstallCommand.unixOneClickCommand(bundle.version),
+                note = "在目标机任意终端里跑这条命令，命令会自动建目录并下载完整安装包再安装，不需要预先传文件（离线时可用「分享安装包」导出）。系统终端、iTerm、VS Code 终端、SSH 会话都可以。装好后 Hand 会自动在局域网广播，回到 App 点“我已装好，继续配对”；配对后可授权这台设备上的新老项目。设备上装了 Paseo 等其他工具也不影响，可并行运行。",
             )
             InstallMethod.POWERSHELL -> InstallStep.ShowCommand(
                 os = os,
                 method = method,
-                command = InstallCommand.windowsLocalCommand(bundle.version, "\$env:LOCALAPPDATA\\WhereverCode\\HandInstall"),
-                note = "先把安装包传到目标机（App 里点“分享安装包”可导出 4 个文件），再在目标机的 PowerShell 里跑这条命令。装好后 Hand 会自动在局域网广播，回到 App 点“我已装好，继续配对”；配对后可授权这台设备上的新老项目。设备上装了 Paseo 等其他工具也不影响，可并行运行。",
+                command = InstallCommand.windowsOneClickCommand(bundle.version),
+                note = "在目标机的 PowerShell 里跑这条命令，命令会自动建目录并下载完整安装包再安装，不需要预先传文件（离线时可用「分享安装包」导出）。装好后 Hand 会自动在局域网广播，回到 App 点“我已装好，继续配对”；配对后可授权这台设备上的新老项目。设备上装了 Paseo 等其他工具也不影响，可并行运行。",
             )
             InstallMethod.EXISTING_HAND -> InstallStep.Guidance(
                 os = os,
@@ -116,15 +116,16 @@ object InstallGuide {
     }
 
     /**
-     * 单页「一键安装命令」区展示的命令。Mac/Linux/VPS/Windows 用既有
-     * 本机安装命令（安装包经「更多 / 高级 → 分享安装包」导出，不从
-     * 服务器下载）；Android/iOS/云端无本机命令，给与 iOS 同口径的说明。
+     * 单页「一键安装命令」区展示的命令。Mac/Linux/VPS/Windows 用一键
+     * 命令：自带建目录 + 从官方可信发布源下载完整安装包 + 安装，目标机
+     * 不需要预先有目录或文件；Android/iOS/云端无本机命令，给与 iOS
+     * 同口径的说明。
      */
     fun installCommandFor(os: DeviceOs, bundle: HandInstallBundle): String = when (os) {
         DeviceOs.MAC, DeviceOs.LINUX, DeviceOs.VPS ->
-            InstallCommand.unixLocalCommand(bundle.version, "~/wherevercode-hand-install")
+            InstallCommand.unixOneClickCommand(bundle.version)
         DeviceOs.WINDOWS ->
-            InstallCommand.windowsLocalCommand(bundle.version, "\$env:LOCALAPPDATA\\WhereverCode\\HandInstall")
+            InstallCommand.windowsOneClickCommand(bundle.version)
         DeviceOs.ANDROID ->
             "在目标 Android 设备的 Termux 里装好 Hand 后，回到本 App 用扫码或手动连接配对；Termux 暂无一键安装命令。"
         DeviceOs.IOS ->
@@ -136,20 +137,17 @@ object InstallGuide {
     /** 单页「操作说明」步骤（与 iOS stepInstructions 同结构，Android 适配安装包分享）。 */
     fun stepInstructionsFor(os: DeviceOs): List<String> = when (os) {
         DeviceOs.MAC -> listOf(
-            "先在下方「更多 / 高级」里分享安装包，把 4 个文件传到 Mac 的 ~/wherevercode-hand-install 目录。",
-            "在 Mac 任意终端（系统终端、iTerm、VS Code 终端或 SSH）运行上方安装命令。",
+            "在 Mac 任意终端（系统终端、iTerm、VS Code 终端或 SSH）运行上方安装命令，命令会自动建 ~/wherevercode-hand-install 目录并下载完整安装包。",
             "脚本自动配置 Python 环境与 LaunchAgent 守护服务；与 Paseo 等工具并行运行互不冲突。",
             "装好后 Hand 会自动在局域网广播，回到 App 即可自动发现或手动连接；配对后可授权新老项目，默认授权目录见下方工作路径。",
         )
         DeviceOs.LINUX, DeviceOs.VPS -> listOf(
-            "先在下方「更多 / 高级」里分享安装包，把 4 个文件传到目标机的 ~/wherevercode-hand-install 目录。",
-            "在 Linux 主机或 VPS 终端（SSH 会话、tmux 或控制台）运行上方安装命令。",
+            "在 Linux 主机或 VPS 终端（SSH 会话、tmux 或控制台）运行上方安装命令，命令会自动建 ~/wherevercode-hand-install 目录并下载完整安装包。",
             "脚本配置 systemd 用户服务监听 18743 端口；与 Paseo 等工具并行运行不冲突。",
             "输出末尾打印 6 位配对码与指纹；在 App 确认局域网发现或填入 IP 配对，可授权新老项目，默认授权目录见下方工作路径。",
         )
         DeviceOs.WINDOWS -> listOf(
-            "先在下方「更多 / 高级」里分享安装包，把 4 个文件传到 Windows 的 %LOCALAPPDATA%\\WhereverCode\\HandInstall 目录。",
-            "在 Windows PowerShell 或终端中粘贴并执行上方安装命令。",
+            "在 Windows PowerShell 或终端中粘贴并执行上方安装命令，命令会自动建安装包目录并下载完整安装包。",
             "脚本自动配置后台服务；与 Paseo 等工具并行运行不冲突。",
             "运行完成后展示配对码与指纹，回到 App 填入配对码完成连接；配对后可授权新老项目，默认授权目录见下方工作路径。",
         )

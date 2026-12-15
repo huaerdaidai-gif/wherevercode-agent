@@ -112,6 +112,7 @@ object SshInstaller {
             session.upload(bundle.installSh, "$remoteDir/install-hand.sh", 0x1c0)
             session.upload(bundle.uninstallSh, "$remoteDir/uninstall-hand.sh", 0x1c0)
             session.upload(bundle.handServerPy, "$remoteDir/hand_server.py", 0x180)
+            session.upload(bundle.acpClientPy, "$remoteDir/acp_client.py", 0x180)
             onProgress("安装包已上传，正在安装 Hand…")
             val command = InstallCommand.sshInstallCommand(
                 version = bundle.version,

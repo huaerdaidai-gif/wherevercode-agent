@@ -44,26 +44,43 @@ public enum DeviceTargetOs: String, CaseIterable, Identifiable, Sendable {
 
 public struct DeviceInstallGuide: Sendable {
     public static let defaultPort: Int = 18743
-    public static let defaultVersion: String = "1.5.6"
+    /// release 名与 Android 一致：hand_server.py 的 SHA-256 前 12 位（内容定版本）。
+    public static let defaultVersion: String = "d045e24ac8fd"
 
     public static let trustedBaseUrl = "https://raw.githubusercontent.com/huaerdaidai-gif/wherevercode-agent/main/android/app/src/main/assets/install"
 
     public static let scriptSha256: [String: String] = [
-        "install-hand.sh": "270b0565d171d515f2e7ce07c79cefef9445b481e3af7606daa717eb4fc329ea",
-        "install-hand.ps1": "9c04cca0744a0804e882c7279a1873254fb642018a86e071d6b2563cf3a15909",
-        "uninstall-hand.sh": "8b99bc20e7f09a86863cdc804cfeecf5aec46321b165eec0abfb2a296dcfaaed",
-        "hand_server.py": "78076059153e2be7b177297e6a164785a332c2cdd2bb1099ee82dee4477cbf10"
+        "install-hand.sh": "1d319677aa04e7edef382f7c5713d263ff56443c1dab4e5daf138296482ac2ce",
+        "install-hand.ps1": "11a446a2fe83656cebae5f67f9fd0276fffb6126dff57695b89346ba6ea502e8",
+        "uninstall-hand.sh": "b427c1efd0f58fdd8876bf1e1ddba18627a4f1de991357882362141c51c50e69",
+        "hand_server.py": "d045e24ac8fd182bd73de9f59b3314211765729bf13be6ca25453088e2767735",
+        "acp_client.py": "c01756fdddc5a3ad96223ef7fc669ae2021658c24f858595c706bd5d28b53b28"
     ]
+
+    /// 一键安装包文件清单（缺 acp_client.py 会导致 ACP 发现关闭，必须下全）。
+    public static let bundleFiles: [String] =
+        ["install-hand.sh", "hand_server.py", "acp_client.py", "uninstall-hand.sh"]
+
+    /// Mac/Linux 一键命令：建目录 → 下载完整安装包 → 安装。
+    /// 目录用不带引号的 ~/ 写法保证 shell 展开（单引号包住 ~/ 不展开）。
+    private static func unixOneClickCommand(port: Int) -> String {
+        let files = bundleFiles.joined(separator: " ")
+        return "mkdir -p ~/wherevercode-hand-install && cd ~/wherevercode-hand-install && "
+            + "for f in \(files); do curl -fsSL '\(trustedBaseUrl)/'$f -o $f"
+            + " || wget -q -O $f '\(trustedBaseUrl)/'$f || exit 1; done && "
+            + "sh install-hand.sh --version '\(defaultVersion)' --port \(port)"
+    }
 
     /// 生成一键安装命令
     public static func installCommand(for os: DeviceTargetOs, port: Int = defaultPort) -> String {
         switch os {
         case .mac, .linux, .vps:
-            return "curl -fsSL \(trustedBaseUrl)/install-hand.sh | sh -s -- --version \(defaultVersion) --port \(port)"
+            return unixOneClickCommand(port: port)
         case .windows:
-            return "powershell -ExecutionPolicy Bypass -Command \"$url='\(trustedBaseUrl)/install-hand.ps1'; $file='install-hand.ps1'; Invoke-WebRequest -Uri $url -OutFile $file; .\\$file -Version '\(defaultVersion)' -Port \(port)\""
+            // 安装包目录与 Hand 状态目录分开，避免状态目录标记校验拒绝安装。
+            return "powershell -ExecutionPolicy Bypass -Command \"$d=Join-Path $env:LOCALAPPDATA 'wherevercode-hand-install'; New-Item -ItemType Directory -Force $d | Out-Null; Set-Location $d; foreach($f in 'install-hand.ps1','hand_server.py','acp_client.py','uninstall-hand.sh'){Invoke-WebRequest -Uri ('\(trustedBaseUrl)/'+$f) -OutFile $f}; .\\install-hand.ps1 -Version '\(defaultVersion)' -Port \(port)\""
         case .android:
-            return "pkg install -y curl python python-cryptography && curl -fsSL \(trustedBaseUrl)/install-hand.sh | sh -s -- --version \(defaultVersion) --port \(port)"
+            return "pkg install -y curl python python-cryptography && " + unixOneClickCommand(port: port)
         case .ios:
             return "iOS 作为控制端和审批中心，在沙盒内运行，无需安装 Hand 服务端。"
         case .cloud:
@@ -75,7 +92,7 @@ public struct DeviceInstallGuide: Sendable {
     public static func localRunCommand(for os: DeviceTargetOs, port: Int = defaultPort) -> String {
         switch os {
         case .mac, .linux, .vps, .android:
-            return "sh install-hand.sh --version \(defaultVersion) --port \(port)"
+            return "cd ~/wherevercode-hand-install && sh install-hand.sh --version '\(defaultVersion)' --port \(port)"
         case .windows:
             return "powershell -ExecutionPolicy Bypass -File .\\install-hand.ps1 -Version \(defaultVersion) -Port \(port)"
         default:
@@ -87,7 +104,7 @@ public struct DeviceInstallGuide: Sendable {
     public static func uninstallCommand(for os: DeviceTargetOs) -> String {
         switch os {
         case .mac, .linux, .vps, .android:
-            return "curl -fsSL \(trustedBaseUrl)/uninstall-hand.sh | sh"
+            return "cd ~/wherevercode-hand-install 2>/dev/null && sh uninstall-hand.sh || curl -fsSL \(trustedBaseUrl)/uninstall-hand.sh | sh"
         case .windows:
             return "powershell -ExecutionPolicy Bypass -Command \"Write-Host '停止服务并清理 ~/.wherevercode/wherevercode-hand'\""
         default:

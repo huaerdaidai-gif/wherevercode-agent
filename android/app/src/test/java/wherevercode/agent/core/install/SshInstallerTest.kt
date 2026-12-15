@@ -14,6 +14,7 @@ class SshInstallerTest {
             installPs1 = "# ps1\n".toByteArray(),
             uninstallSh = "#!/bin/sh\n".toByteArray(),
             handServerPy = py,
+            acpClientPy = py,
         )
     }
 

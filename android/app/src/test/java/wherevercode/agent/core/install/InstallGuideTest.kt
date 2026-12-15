@@ -13,6 +13,7 @@ class InstallGuideTest {
         installPs1 = byteArrayOf(2),
         uninstallSh = byteArrayOf(3),
         handServerPy = byteArrayOf(4),
+        acpClientPy = byteArrayOf(5),
     )
 
     @Test
@@ -31,14 +32,18 @@ class InstallGuideTest {
     }
 
     @Test
-    fun `unix and windows commands reuse existing local commands`() {
+    fun `unix and windows commands are one click with download`() {
         assertTrue(
             InstallGuide.installCommandFor(DeviceOs.MAC, bundle())
                 .contains("sh install-hand.sh --version 'abc123'"),
         )
         assertTrue(
             InstallGuide.installCommandFor(DeviceOs.VPS, bundle())
-                .contains("~/wherevercode-hand-install"),
+                .contains("mkdir -p ~/wherevercode-hand-install"),
+        )
+        assertTrue(
+            InstallGuide.installCommandFor(DeviceOs.MAC, bundle())
+                .contains("acp_client.py"),
         )
         assertTrue(
             InstallGuide.installCommandFor(DeviceOs.WINDOWS, bundle())

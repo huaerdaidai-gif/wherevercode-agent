@@ -186,6 +186,18 @@ https://raw.githubusercontent.com/huaerdaidai-gif/wherevercode-agent/main/server
   if [ "$DOWNLOADED" -eq 1 ] && [ -f "$TARGET_DL" ]; then
     HAND_SERVER_SRC="$TARGET_DL"
     echo "成功下载 hand_server.py。" >&2
+    # acp_client.py 与 hand_server.py 同目录才会被装进 release，
+    # 缺了它 ACP 发现静默关闭；下载模式必须一并下全。
+    for dl_url in "$FETCH_BASE/acp_client.py" \
+      "https://cdn.jsdelivr.net/gh/huaerdaidai-gif/wherevercode-agent@main/android/app/src/main/assets/install/acp_client.py"; do
+      if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --connect-timeout 10 --max-time 60 "$dl_url" -o "$DL_DIR/acp_client.py.tmp" 2>/dev/null && mv -f "$DL_DIR/acp_client.py.tmp" "$DL_DIR/acp_client.py" && break
+      elif command -v wget >/dev/null 2>&1; then
+        wget -q --timeout=10 -O "$DL_DIR/acp_client.py.tmp" "$dl_url" 2>/dev/null && mv -f "$DL_DIR/acp_client.py.tmp" "$DL_DIR/acp_client.py" && break
+      fi
+      rm -f "$DL_DIR/acp_client.py.tmp"
+    done
+    [ -f "$DL_DIR/acp_client.py" ] || echo "警告：acp_client.py 下载失败，ACP 发现将不可用。" >&2
   else
     echo "从官方发布源下载 hand_server.py 失败；请检查网络或使用 --bundle-dir 指定包含 hand_server.py 的本地目录。" >&2
     exit 1

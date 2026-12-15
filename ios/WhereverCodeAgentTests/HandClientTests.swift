@@ -107,7 +107,12 @@ final class HandClientTests: XCTestCase {
         let macCmd = DeviceInstallGuide.installCommand(for: .mac)
         XCTAssertTrue(macCmd.contains("install-hand.sh"))
         XCTAssertTrue(macCmd.contains("--port 18743"))
-        XCTAssertTrue(macCmd.contains("--version 1.5.6"))
+        XCTAssertTrue(macCmd.contains("--version 'd045e24ac8fd'"))
+        // 一键命令自带建目录 + 下载完整安装包，不假设目录已存在，
+        // 且 ~/ 不带引号（单引号包住不展开，cd 必失败）。
+        XCTAssertTrue(macCmd.contains("mkdir -p ~/wherevercode-hand-install"))
+        XCTAssertTrue(macCmd.contains("acp_client.py"))
+        XCTAssertFalse(macCmd.contains("cd '~/"))
 
         let winCmd = DeviceInstallGuide.installCommand(for: .windows)
         XCTAssertTrue(winCmd.contains("install-hand.ps1"))
@@ -117,8 +122,8 @@ final class HandClientTests: XCTestCase {
         XCTAssertTrue(uninstallCmd.contains("uninstall-hand.sh"))
 
         // 校验内置哈希与实际发布包一致
-        XCTAssertEqual(DeviceInstallGuide.scriptSha256["hand_server.py"], "78076059153e2be7b177297e6a164785a332c2cdd2bb1099ee82dee4477cbf10")
-        XCTAssertEqual(DeviceInstallGuide.scriptSha256["install-hand.sh"], "270b0565d171d515f2e7ce07c79cefef9445b481e3af7606daa717eb4fc329ea")
+        XCTAssertEqual(DeviceInstallGuide.scriptSha256["hand_server.py"], "d045e24ac8fd182bd73de9f59b3314211765729bf13be6ca25453088e2767735")
+        XCTAssertEqual(DeviceInstallGuide.scriptSha256["install-hand.sh"], "1d319677aa04e7edef382f7c5713d263ff56443c1dab4e5daf138296482ac2ce")
     }
 
     // 5. 验证 Keychain 凭据隔离与未明文保存

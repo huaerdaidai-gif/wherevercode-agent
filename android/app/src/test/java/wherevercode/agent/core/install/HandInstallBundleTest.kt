@@ -11,7 +11,7 @@ class HandInstallBundleTest {
     }
 
     @Test
-    fun `loads all four files and versions from hand_server py hash`() {
+    fun `loads all five files and versions from hand_server py hash`() {
         val bundle = HandInstallBundleLoader.load(
             reader(
                 mapOf(
@@ -19,6 +19,7 @@ class HandInstallBundleTest {
                     "install-hand.ps1" to "# ps1\n".toByteArray(),
                     "uninstall-hand.sh" to "#!/bin/sh\n".toByteArray(),
                     "hand_server.py" to "# hand\n".toByteArray(),
+                    "acp_client.py" to "# acp\n".toByteArray(),
                 ),
             ),
         )
@@ -53,6 +54,7 @@ class HandInstallBundleTest {
                         "install-hand.ps1" to "# ps1\n".toByteArray(),
                         "uninstall-hand.sh" to "#!/bin/sh\n".toByteArray(),
                         "hand_server.py" to ByteArray(0),
+                        "acp_client.py" to "# acp\n".toByteArray(),
                     ),
                 ),
             ),
