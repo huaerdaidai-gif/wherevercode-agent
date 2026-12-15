@@ -184,7 +184,10 @@
              三行；点按行为不变（项目选择器 / 对话连续性 / 模型选择，
              接线见 MainActivity.bindChat）。窄屏下项目与模型芯片按
              权重（1.3 / 1.0）收缩、单行省略，连续性芯片 wrap_content
-             不压缩、保可见；maxWidth 仍封顶宽屏下不无限拉长。
+             不压缩、保可见。weightSum=2.6 大于权重和 2.3：剩余空间
+             只分配约 88%、尾部留白——maxWidth 不封顶加权后的 EXACTLY
+             测量（CI 实测 411dp 拉过 170dp），靠 weightSum 把宽屏与
+             模型芯片隐藏时两芯片压回 170 / 130dp 封顶内。
              320dp 实测见 MainLayoutTest。 -->
         <LinearLayout
             android:id="@+id/homeChipRow"
@@ -193,7 +196,8 @@
             android:layout_marginStart="2dp"
             android:layout_marginBottom="6dp"
             android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:orientation="horizontal"
+            android:weightSum="2.6">
 
             <!-- 项目来源按钮（2026-11-22 双端统一，与 iOS ProjectSourceChip
                  同形态）：白底描边胶囊 + 来源图标 + 「提供方 · 目标」+
