@@ -465,3 +465,24 @@ private class ResettingTransportConnection : TransportConnection {
     }
     override suspend fun close() {}
 }
+
+/** 通用模型切换：acp_models_json 解析（坏数据回空、不编造）。 */
+class AcpModelStateParserTest {
+    @Test
+    fun parsesRichModelList() {
+        val models = AcpModelStateParser.parseModels(
+            """[{"modelId":"m1","name":"M1"},{"modelId":"m2"}]""")
+        assertEquals(
+            listOf(AcpModelOption("m1", "M1"), AcpModelOption("m2", "m2")),
+            models)
+    }
+
+    @Test
+    fun garbageAndDuplicatesYieldCleanList() {
+        assertTrue(AcpModelStateParser.parseModels(null).isEmpty())
+        assertTrue(AcpModelStateParser.parseModels("not json").isEmpty())
+        val models = AcpModelStateParser.parseModels(
+            """[{"modelId":"m1"},{"modelId":"m1","name":"dup"},{"name":"no-id"}]""")
+        assertEquals(listOf(AcpModelOption("m1", "m1")), models)
+    }
+}

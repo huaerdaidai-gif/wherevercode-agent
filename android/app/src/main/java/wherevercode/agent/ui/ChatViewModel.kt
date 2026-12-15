@@ -50,6 +50,7 @@ import wherevercode.agent.core.task.TaskStepStatus
 import wherevercode.agent.core.task.TriageMode
 import wherevercode.agent.core.task.TriageRunner
 import wherevercode.agent.core.control.ControlAction
+import wherevercode.agent.core.mcp.AcpModelOption
 import wherevercode.agent.core.mcp.HandEvent
 import wherevercode.agent.core.mcp.RemoteAgentChatPort
 import wherevercode.agent.core.mcp.RemoteControlCommand
@@ -95,6 +96,29 @@ class ChatViewModel : ViewModel() {
          * Codex 的“可靠性修复”回复被当成团队任务的结果，maintainer
          * 当场懵了）。标题取自用户原话，空原话时写“远端轮次”。
          */
+        /**
+         * 模型选择键归一：只归一合法设备复合 ID——agentId 恰为
+         * "<deviceId>:<adapterId>" 且与记录的 deviceId/adapterId
+         * 对得上时按纯 adapterId 记，同类 Agent 跨设备共用选择。
+         * 其余带冒号的 ID（其他命名空间）原样保留，防止不同
+         * Agent 意外共享；纯 ID 原样。
+         */
+        internal fun acpModelKey(
+            agentId: String,
+            deviceId: String? = null,
+            adapterId: String? = null,
+        ): String {
+            val dev = deviceId?.trim().orEmpty()
+            if (dev.isEmpty() || !agentId.startsWith("$dev:")) return agentId
+            val tail = agentId.removePrefix("$dev:")
+            if (tail.isBlank() || tail.contains(':')) return agentId
+            val adapter = adapterId?.trim().orEmpty()
+            // adapterId 缺失（null/空）时身份不完整，不归一，
+            // 防止与纯 adapterId 的选择状态碰撞共享。
+            if (adapter.isEmpty() || tail != adapter) return agentId
+            return tail
+        }
+
         internal fun replyAttributionHeader(taskId: String, prompt: String): String {
             val title = prompt.trim().take(40).ifBlank { "远端轮次" }
             return "【任务 ${taskId.take(8)} · $title】"
@@ -453,6 +477,65 @@ class ChatViewModel : ViewModel() {
             runCatching { ConversationContinuity.valueOf(v) }
                 .getOrNull()?.let { continuityByAgent[k] = it }
         }
+    }
+
+    /**
+     * 通用模型切换（ACP session/set_model）：所有 ACP Agent 同一套。
+     * 已知清单来自 Hand hello（acp_models）与每轮 Result 回填；
+     * 用户选择按 Agent 记并持久化，下一轮经 Hand 透传。未选=Agent
+     * 默认模型，不下发 model_id。清单为空（非 ACP/未探到）不显示选择器。
+     */
+    data class AcpModelChoice(
+        val models: List<AcpModelOption> = emptyList(),
+        val currentModel: String? = null,
+        val selectedModel: String? = null,
+    )
+
+    private val acpModelByAgent = LinkedHashMap<String, AcpModelChoice>()
+    var onAcpModelChoiceChanged: ((Map<String, AcpModelChoice>) -> Unit)? = null
+
+    // 设备 Agent 的 agentId 可能是 "deviceId:opencode" 合法复合形，
+    // Hand hello 用纯 id；归一规则见 companion acpModelKey。
+    private fun acpModelKey(agent: AgentRecord): String =
+        acpModelKey(agent.agentId, agent.deviceId, agent.adapterId)
+
+    fun acpModelChoice(agent: AgentRecord? = selectedAgent): AcpModelChoice =
+        agent?.let { acpModelByAgent[acpModelKey(it)] } ?: AcpModelChoice()
+
+    /** hello/Result 学到清单或当前模型时回填；保留用户已选。 */
+    fun noteAcpModels(
+        agentId: String,
+        models: List<AcpModelOption>,
+        currentModel: String?,
+    ) {
+        if (agentId.isBlank() || (models.isEmpty() && currentModel.isNullOrBlank())) return
+        val key = agentId
+        val prev = acpModelByAgent[key] ?: AcpModelChoice()
+        val next = prev.copy(
+            models = if (models.isNotEmpty()) models else prev.models,
+            currentModel = currentModel?.takeIf { it.isNotBlank() } ?: prev.currentModel,
+        )
+        if (next == prev) return
+        acpModelByAgent[key] = next
+        onAcpModelChoiceChanged?.invoke(LinkedHashMap(acpModelByAgent))
+        publish(true)
+    }
+
+    /** 用户选模型（null=默认）；返回是否已记录。 */
+    fun setAcpModel(modelId: String?): Boolean {
+        val agent = selectedAgent ?: return false
+        val key = acpModelKey(agent)
+        val prev = acpModelByAgent[key] ?: AcpModelChoice()
+        acpModelByAgent[key] = prev.copy(
+            selectedModel = modelId?.trim()?.takeIf { it.isNotEmpty() })
+        onAcpModelChoiceChanged?.invoke(LinkedHashMap(acpModelByAgent))
+        publish(true)
+        return true
+    }
+
+    fun restoreAcpModelChoices(choices: Map<String, AcpModelChoice>) {
+        acpModelByAgent.clear()
+        for ((k, v) in choices) if (k.isNotBlank()) acpModelByAgent[k] = v
     }
 
     /** 本轮 provider 会话键：同一对话复用会话 id，独立对话每轮新键。 */
@@ -1637,6 +1720,7 @@ class ChatViewModel : ViewModel() {
                     taskId = remoteTaskId,
                     conversationId = providerThreadId(convId),
                     conversationContinuity = if (conversationContinuity() == ConversationContinuity.SAME) "same" else "independent",
+                    modelId = acpModelChoice(agent).selectedModel,
                     text = modelPrompt,
                     timeoutSeconds = 300,
                     goalVersion = goalVersion,
@@ -1667,6 +1751,7 @@ class ChatViewModel : ViewModel() {
                         }
                         is HandEvent.Result -> {
                             progressTicker?.cancel()
+                            noteAcpModels(acpModelKey(agent), event.acpModels, event.acpCurrentModel)
                             runTimeline.setAssistantText(turnId, event.output)
                             assistantText.clear()
                             assistantText.append(event.output)

@@ -1111,6 +1111,63 @@ def _choose_preferred_model(models: list[str], previous_model: str | None = None
     return models[0]
 
 
+
+def _acp_model_state(payload: dict | None) -> tuple[list[dict], str | None]:
+    """Parse ACP model state from session/new (or a session/update).
+
+    Standard shapes, all optional per agent:
+    - {"models": {"availableModels": [{"modelId","name"}], "currentModelId"}}
+    - {"configOptions": [{"id"/"category": "model", "currentValue",
+       "options": [{"value","name"}]}]}
+    - update {"sessionUpdate": "current_model_update", "currentModelId"}
+    Returns ([{"modelId","name"}], current_model_id_or_None). Unknown or
+    malformed shapes yield ([], None): never invent a model list.
+    """
+    if not isinstance(payload, dict):
+        return [], None
+    models: list[dict] = []
+    current: str | None = None
+
+    def _add(model_id, name=None):
+        mid = str(model_id or "").strip()
+        if mid and all(m["modelId"] != mid for m in models):
+            models.append({"modelId": mid, "name": str(name or mid).strip() or mid})
+
+    raw_models = payload.get("models")
+    if isinstance(raw_models, dict):
+        for item in raw_models.get("availableModels") or []:
+            if isinstance(item, dict):
+                _add(item.get("modelId") or item.get("id"), item.get("name"))
+            else:
+                _add(item)
+        cur = str(raw_models.get("currentModelId") or "").strip()
+        if cur:
+            current = cur
+    for opt in payload.get("configOptions") or []:
+        if not isinstance(opt, dict):
+            continue
+        if str(opt.get("category") or "") != "model" and str(opt.get("id") or "") != "model":
+            continue
+        for item in opt.get("options") or []:
+            if isinstance(item, dict):
+                _add(item.get("value") or item.get("modelId") or item.get("id"),
+                     item.get("name"))
+            else:
+                _add(item)
+        cur = str(opt.get("currentValue") or "").strip()
+        if cur:
+            current = cur
+    update = payload.get("update") if isinstance(payload.get("update"), dict) else payload
+    if isinstance(update, dict) and str(update.get("sessionUpdate") or "") == "current_model_update":
+        cur = str(update.get("currentModelId") or "").strip()
+        if cur:
+            current = cur
+    # currentModelId 只表示当前模型状态，不是可选清单：清单只能来自
+    # availableModels / model configOptions 的 options。current-only
+    # 时返回空清单，双端据此不展示选择器，不伪造完整目录。
+    return models, current
+
+
 def _capabilities_from_acp(agent_caps: dict | None) -> list[str]:
     """Derive unified Hand capability tags from standard ACP agentCapabilities."""
     caps = ["acp", "dev", "code", "agent"]
@@ -1485,6 +1542,7 @@ class AgentDiscoveryManager:
                 "probed_at_ts": now,
                 "consecutive_transient_failures": 0,
                 "models": [],
+                "acp_models": [],
                 "selected_model": None,
                 "model_probe_source": "acp",
                 "acp": {
@@ -1522,6 +1580,7 @@ class AgentDiscoveryManager:
                     "probe_attempts": attempts,
                     "consecutive_transient_failures": 0,
                     "models": list(prev.get("models") or []),
+                    "acp_models": list(prev.get("acp_models") or []),
                     "selected_model": prev.get("selected_model"),
                     "model_probe_source": "acp",
                     "acp": dict(prev.get("acp") or {"registry_id": agent_id, "registry_version": registry_version}),
@@ -1579,6 +1638,20 @@ class AgentDiscoveryManager:
             if version_changed
             else f"ACP initialize 握手成功（protocolVersion={info.get('protocolVersion')}）"
         )
+        known_models = list(prev.get("acp_models") or [])
+        selected_model = prev.get("selected_model")
+        model_attempted_at = float(prev.get("acp_model_probe_attempted_at") or 0)
+        if not known_models and now - model_attempted_at >= 3600.0:
+            model_attempted_at = now
+            try:
+                learned, learned_current = self._probe_acp_session_models(launch_argv, run_env)
+            except Exception:
+                # 模型探测失败隔离：不影响 initialize 已证明的可用性。
+                learned, learned_current = [], None
+            if learned:
+                known_models = learned
+            if learned_current:
+                selected_model = learned_current
         record = {
             "agent_id": agent_id,
             "display_name": resolved_name,
@@ -1598,9 +1671,11 @@ class AgentDiscoveryManager:
             "probed_at_ts": now,
             "probe_attempts": attempts,
             "consecutive_transient_failures": 0,
-            "models": list(prev.get("models") or []),
-            "selected_model": prev.get("selected_model"),
-            "model_probe_source": "acp",
+            "models": [m["modelId"] for m in known_models],
+            "acp_models": known_models,
+            "selected_model": selected_model,
+            "acp_model_probe_attempted_at": model_attempted_at,
+            "model_probe_source": "acp-session" if known_models else "acp",
             "acp": {
                 "registry_id": agent_id,
                 "registry_version": registry_version,
@@ -1690,6 +1765,7 @@ class AgentDiscoveryManager:
                     "probe_attempts": attempts,
                     "consecutive_transient_failures": 0,
                     "models": list(prev.get("models") or []),
+                    "acp_models": list(prev.get("acp_models") or []),
                     "selected_model": prev.get("selected_model"),
                     "model_probe_source": prev.get("model_probe_source", "none"),
                 }
@@ -1803,6 +1879,67 @@ class AgentDiscoveryManager:
         }
         self._save_record(agent_id, record, prev)
         return record
+
+
+    def note_acp_models(self, agent_id: str, models: list[dict],
+                        current: str | None) -> None:
+        """Cache ACP session model state into the discovery record so
+        hello can offer the picker before the next turn. No-op when the
+        agent has no record yet or nothing was learned."""
+        if not models and not current:
+            return
+        with self._lock:
+            prev = dict(self._records.get(agent_id) or {})
+            if not prev:
+                return
+            record = dict(prev)
+            if models:
+                record["acp_models"] = list(models)
+                record["models"] = [m["modelId"] for m in models]
+            if current:
+                record["selected_model"] = current
+            record["model_probe_source"] = "acp-session"
+            self._records[agent_id] = record
+            self.state.save_json("discovered_agents.json", self._records)
+
+    def _probe_acp_session_models(self, launch_argv, run_env):
+        """One throwaway ACP session to learn the model list.
+
+        Only called when no models are known yet and throttled by the
+        caller; failures return ([], None) and never affect agent
+        availability (initialize already proved the agent works).
+        """
+        if AcpClient is None:
+            return [], None
+        client = AcpClient(launch_argv, cwd=os.path.expanduser("~"), env=run_env)
+        session_id = None
+        try:
+            init = client.initialize(timeout=min(15.0, self.probe_timeout + 7.0))
+            auth_methods = init.get("authMethods") if isinstance(init, dict) else None
+            if auth_methods:
+                first = auth_methods[0] if isinstance(auth_methods[0], dict) else {}
+                if first.get("id"):
+                    client.authenticate(str(first["id"]), timeout=30.0)
+            sess = client.session_new(cwd=os.path.expanduser("~"), timeout=30.0)
+            if isinstance(sess, dict):
+                session_id = str(sess.get("sessionId") or "").strip() or None
+            return _acp_model_state(sess)
+        except Exception:
+            return [], None
+        finally:
+            # 临时会话显式清理：协议支持 session/close 就先关会话，
+            # 清理失败不影响探测结果，最后总关客户端进程。
+            if session_id:
+                try:
+                    close_session = getattr(client, "session_close", None)
+                    if callable(close_session):
+                        close_session(session_id, timeout=5.0)
+                except Exception:
+                    pass
+            try:
+                client.close()
+            except Exception:
+                pass
 
     def probe_agent(self, agent_id: str, spec: dict | None = None) -> dict:
         if spec is None and agent_id in self.acp_entries:
@@ -2414,7 +2551,8 @@ class HandServer:
     def _do_run_acp(self, conn, session_key, envelope, seq, task_id,
                     run_agent_id, folder, prompt, command, env, timeout_s,
                     attempt_id, client_id, staging, conversation_id="",
-                    conversation_continuity="", acp_options=None):
+                    conversation_continuity="", model_id="",
+                    acp_options=None):
         cache_key = ((run_agent_id, folder, conversation_id)
                      if conversation_id and conversation_continuity == "same" else None)
         lock = self._acp_key_lock_acquire(cache_key) if cache_key else None
@@ -2423,7 +2561,7 @@ class HandServer:
             self._do_run_acp_inner(
                 conn, session_key, envelope, seq, task_id, run_agent_id,
                 folder, prompt, command, env, timeout_s, attempt_id,
-                client_id, staging, cache_key=cache_key,
+                client_id, staging, cache_key=cache_key, model_id=model_id,
                 acp_options=acp_options or {})
         finally:
             if lock is not None:
@@ -2489,6 +2627,7 @@ class HandServer:
             client_id: str,
             staging,
             cache_key=None,
+            model_id: str = "",
             acp_options=None,
         ) -> None:
             """ACP turn; cache_key 非空（同一对话）复用会话，独立对话轮末释放。"""
@@ -2505,8 +2644,11 @@ class HandServer:
             op, op_explicit, src_id, policy, additional_dirs = _validated
             with self._acp_conversations_lock:
                 cached = self.acp_conversations.get(cache_key) if cache_key else None
+            cached_model_state: dict = {}
             if cached is not None and cached[2].poll() is None:
-                client, cached_session_id, proc, _last_used = cached
+                client, cached_session_id, proc = cached[0], cached[1], cached[2]
+                if len(cached) > 4 and isinstance(cached[4], dict):
+                    cached_model_state = dict(cached[4])
             else:
                 if cached is not None:
                     with self._acp_conversations_lock:
@@ -2630,6 +2772,17 @@ class HandServer:
                     "models": sess.get("models"),
                     "configOptions": sess.get("configOptions"),
                 })
+                # 通用模型切换：从会话回包学习可选清单与当前模型
+                # （current-only 不转可选清单，见 _acp_model_state）。
+                learned_models, learned_current = _acp_model_state(sess)
+                if learned_models or learned_current:
+                    cached_model_state = {
+                        "models": learned_models or cached_model_state.get("models") or [],
+                        "current": learned_current or cached_model_state.get("current"),
+                    }
+                    self.discovery.note_acp_models(
+                        run_agent_id, cached_model_state["models"],
+                        cached_model_state["current"])
                 # Mode/model/config apply on every turn, cached or fresh.
                 if acp_options.get("mode_id"):
                     client.session_set_mode(session_id, str(acp_options["mode_id"]),
@@ -2641,15 +2794,43 @@ class HandServer:
                     except AcpError:
                         client.session_set_model(session_id,
                                                  str(acp_options["model_id"]), timeout=tmo)
+                    cached_model_state["current"] = str(acp_options["model_id"])
+                    self.discovery.note_acp_models(
+                        run_agent_id, cached_model_state.get("models") or [],
+                        cached_model_state["current"])
+                else:
+                    # App 单聊选模型走顶层 model_id：prompt 前调
+                    # session/set_model，已是当前模型不重复调用，切换
+                    # 失败明确报错，绝不静默用旧模型冒充已切换。
+                    requested_model = str(model_id or "").strip()
+                    if requested_model and requested_model != cached_model_state.get("current"):
+                        try:
+                            client.session_set_model(
+                                session_id, requested_model,
+                                timeout=min(15.0, max(1.0, deadline - time.time())))
+                        except Exception as exc:
+                            raise AcpError(
+                                f"模型切换失败（{requested_model}）：{exc}") from exc
+                        cached_model_state["current"] = requested_model
+                        self.discovery.note_acp_models(
+                            run_agent_id, cached_model_state.get("models") or [],
+                            requested_model)
                 for cfg_id, cfg_val in (acp_options.get("config_options") or {}).items():
                     client.session_set_config_option(session_id, str(cfg_id),
                                                      cfg_val, timeout=tmo)
                 if cache_key:
                     with self._acp_conversations_lock:
-                        self.acp_conversations[cache_key] = (client, session_id, proc, time.time())
+                        self.acp_conversations[cache_key] = (
+                            client, session_id, proc, time.time(),
+                            dict(cached_model_state))
 
                 def _on_update(text: str, _raw: dict) -> None:
                     nonlocal next_seq
+                    _models, _current = _acp_model_state(_raw)
+                    if _current:
+                        cached_model_state["current"] = _current
+                    if _models:
+                        cached_model_state["models"] = _models
                     event = _raw.get("_acp_event") if isinstance(_raw, dict) else None
                     # ACP thought/reasoning is process, not reply body:
                     # tag it so both apps fold it into the process line
@@ -2691,12 +2872,21 @@ class HandServer:
                 final_thought = prompt_res.get("thought") or "".join(thought_chunks)
                 if final_thought:
                     result["thought"] = final_thought[-MAX_OUTPUT_CHARS:]
+                if cached_model_state.get("models"):
+                    result["acp_models_json"] = json.dumps(
+                        cached_model_state["models"], ensure_ascii=False)
+                if cached_model_state.get("current"):
+                    result["acp_current_model"] = str(cached_model_state["current"])
                 if staging is not None:
                     with self.process_lock:
                         if not self._was_control_stopped(task_id):
-                            result = self._save_artifact(
+                            _model_fields = {k: result[k] for k in
+                                ("acp_models_json", "acp_current_model",
+                                 "thought") if k in result}
+                        result = self._save_artifact(
                                 envelope, client_id, attempt_id, staging.name, result["output"]
                             )
+                        result.update(_model_fields)
             except TimeoutError:
                 try:
                     if 'session_id' in locals() and session_id:
@@ -2775,7 +2965,9 @@ class HandServer:
                     retain = bool(turn_ok and cache_key and cached_now is not None
                                   and cached_now[0] is client and proc.poll() is None)
                     if retain:
-                        self.acp_conversations[cache_key] = (client, cached_now[1], proc, time.time())
+                        self.acp_conversations[cache_key] = (
+                            client, cached_now[1], proc, time.time(),
+                            dict(cached_model_state))
                     elif cache_key and cached_now is not None and cached_now[0] is client:
                         self.acp_conversations.pop(cache_key, None)
                 if not retain:
@@ -2878,6 +3070,7 @@ class HandServer:
                                 "probe_status": probe.get("probe_status"),
                                 "probed_at": probe.get("probed_at"),
                                 "models": list(probe.get("models") or []),
+                                "acp_models": list(probe.get("acp_models") or []),
                                 "selected_model": probe.get("selected_model"),
                                 "model_probe_source": probe.get("model_probe_source", "none"),
                                 "previous_version": probe.get("previous_version"),
@@ -2898,6 +3091,7 @@ class HandServer:
                     "binary": probe.get("binary"), "version": probe.get("version"),
                     "probe_status": probe.get("probe_status"),
                     "models": list(probe.get("models") or []),
+                    "acp_models": list(probe.get("acp_models") or []),
                     "selected_model": probe.get("selected_model"),
                     "probed_at": probe.get("probed_at"),
                     "model_probe_source": probe.get("model_probe_source", "none"),
@@ -4368,6 +4562,7 @@ class HandServer:
                              client_id, staging,
                              conversation_id=str(args.get("conversation_id") or ""),
                              conversation_continuity=str(args.get("conversation_continuity") or ""),
+                             model_id=str(args.get("model_id") or ""),
                              acp_options=(json.loads(args["acp_options"])
                                           if str(args.get("acp_options") or "").strip().startswith("{")
                                           else {}))

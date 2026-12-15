@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
+import wherevercode.agent.core.mcp.AcpModelOption
 
 /**
  * 聊天历史恢复（阶段 3，U1/批 4）：默认会话快照。
@@ -116,6 +117,7 @@ class ChatHistoryStore(context: Context) {
          * 不存消息内容。
          */
         const val KEY_CONVERSATION_CONTINUITY: String = "conversation_continuity_v1"
+        const val KEY_ACP_MODEL_CHOICE: String = "acp_model_choice_v1"
     }
 
     private val prefs: SharedPreferences =
@@ -138,6 +140,54 @@ class ChatHistoryStore(context: Context) {
             while (keys.hasNext()) {
                 val sessionId = keys.next()
                 if (sessionId.isNotBlank()) out[sessionId] = obj.optString(sessionId, "SAME")
+            }
+            out
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    /** 通用模型切换：按 Agent 存已知清单/当前/已选模型（ACP）。 */
+    fun saveAcpModelChoices(choices: Map<String, ChatViewModel.AcpModelChoice>) {
+        val obj = JSONObject()
+        for ((agentId, choice) in choices) {
+            if (agentId.isBlank()) continue
+            val models = JSONArray()
+            for (m in choice.models) {
+                models.put(JSONObject().put("modelId", m.modelId).put("name", m.name))
+            }
+            obj.put(agentId, JSONObject()
+                .put("models", models)
+                .put("current", choice.currentModel ?: JSONObject.NULL)
+                .put("selected", choice.selectedModel ?: JSONObject.NULL))
+        }
+        prefs.edit().putString(KEY_ACP_MODEL_CHOICE, obj.toString()).apply()
+    }
+
+    fun loadAcpModelChoices(): Map<String, ChatViewModel.AcpModelChoice> {
+        val json = prefs.getString(KEY_ACP_MODEL_CHOICE, null) ?: return emptyMap()
+        return try {
+            val obj = JSONObject(json)
+            val out = LinkedHashMap<String, ChatViewModel.AcpModelChoice>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val agentId = keys.next()
+                val entry = obj.optJSONObject(agentId) ?: continue
+                val models = mutableListOf<AcpModelOption>()
+                val arr = entry.optJSONArray("models")
+                if (arr != null) for (i in 0 until arr.length()) {
+                    val m = arr.optJSONObject(i) ?: continue
+                    val id = m.optString("modelId").trim()
+                    if (id.isNotEmpty()) models += AcpModelOption(
+                        id, m.optString("name").trim().ifBlank { id })
+                }
+                out[agentId] = ChatViewModel.AcpModelChoice(
+                    models = models,
+                    currentModel = entry.optString("current").trim()
+                        .takeIf { it.isNotEmpty() && it != "null" },
+                    selectedModel = entry.optString("selected").trim()
+                        .takeIf { it.isNotEmpty() && it != "null" },
+                )
             }
             out
         } catch (_: Exception) {
