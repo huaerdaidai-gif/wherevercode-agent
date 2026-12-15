@@ -179,62 +179,78 @@
         android:paddingTop="4dp"
         android:paddingBottom="6dp">
 
-        <!-- 项目来源按钮（2026-11-22 双端统一，与 iOS ProjectSourceChip
-             同形态）：浮在输入卡上方、页面背景上，白底描边胶囊 +
-             来源图标 + 「提供方 · 目标」+ 下箭头（图标与文案由
-             MainActivity.updateContextPill 按当前来源设置），不再
-             收编进输入卡内部。 -->
-        <TextView
-            android:id="@+id/contextPill"
-            android:layout_width="wrap_content"
-            android:layout_height="32dp"
+        <!-- 双端对齐 N1（2026-12-15）：首页三芯片与 iOS ChatComposerBar
+             同行 HStack（项目来源 / 对话同一·独立 / 模型），不再竖排
+             三行；点按行为不变（项目选择器 / 对话连续性 / 模型选择，
+             接线见 MainActivity.bindChat）。窄屏下项目与模型芯片单行
+             省略，连续性芯片不压缩。 -->
+        <LinearLayout
+            android:id="@+id/homeChipRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
             android:layout_marginStart="2dp"
             android:layout_marginBottom="6dp"
-            android:background="@drawable/bg_chip_home"
             android:gravity="center_vertical"
-            android:paddingStart="10dp"
-            android:paddingEnd="10dp"
-            android:text="本机 · App 沙盒"
-            android:textColor="@color/home_text"
-            android:textSize="13sp"
-            android:contentDescription="当前项目上下文" />
+            android:orientation="horizontal">
 
-        <!-- 直连 Agent 开关（2026-11-22 自顶部横幅迁来）：只在远程
-             设备 Agent 对话里出现，与项目 chip 同行列排布；状态
-             看得见、点得到（maintainer 2026-11-12 口径不变）。 -->
-        <TextView
-            android:id="@+id/buttonDirectMode"
-            android:layout_width="wrap_content"
-            android:layout_height="28dp"
-            android:layout_marginStart="2dp"
-            android:layout_marginBottom="6dp"
-            android:background="@drawable/bg_chip_home"
-            android:gravity="center_vertical"
-            android:paddingStart="10dp"
-            android:paddingEnd="10dp"
-            android:text="直连 Agent：开"
-            android:textColor="@color/home_text"
-            android:textSize="12sp"
-            android:visibility="gone"
-            android:contentDescription="直连 Agent 开关" />
+            <!-- 项目来源按钮（2026-11-22 双端统一，与 iOS ProjectSourceChip
+                 同形态）：白底描边胶囊 + 来源图标 + 「提供方 · 目标」+
+                 下箭头（图标与文案由 MainActivity.updateContextPill
+                 按当前来源设置）。 -->
+            <TextView
+                android:id="@+id/contextPill"
+                android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:maxWidth="170dp"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:background="@drawable/bg_chip_home"
+                android:gravity="center_vertical"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:text="本机 · App 沙盒"
+                android:textColor="@color/home_text"
+                android:textSize="13sp"
+                android:contentDescription="当前项目上下文" />
 
-        <!-- 通用模型切换（ACP session/set_model）：已知模型清单时
-             才出现，与对话 chip 同列；点开选模型，下一轮透传。 -->
-        <TextView
-            android:id="@+id/buttonModelSelect"
-            android:layout_width="wrap_content"
-            android:layout_height="28dp"
-            android:layout_marginStart="2dp"
-            android:layout_marginBottom="6dp"
-            android:background="@drawable/bg_chip_home"
-            android:gravity="center_vertical"
-            android:paddingStart="10dp"
-            android:paddingEnd="10dp"
-            android:text="模型：默认"
-            android:textColor="@color/home_text"
-            android:textSize="12sp"
-            android:visibility="gone"
-            android:contentDescription="模型选择" />
+            <!-- 对话连续性开关（同一 / 独立）：与项目 chip 同行列排布，
+                 状态看得见、点得到（maintainer 2026-11-12 口径不变）。 -->
+            <TextView
+                android:id="@+id/buttonDirectMode"
+                android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_chip_home"
+                android:gravity="center_vertical"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:text="直连 Agent：开"
+                android:textColor="@color/home_text"
+                android:textSize="12sp"
+                android:visibility="gone"
+                android:contentDescription="直连 Agent 开关" />
+
+            <!-- 通用模型切换（ACP session/set_model）：已知模型清单时
+                 才出现，与项目 / 连续性 chip 同行；点开选模型，下一轮
+                 透传。 -->
+            <TextView
+                android:id="@+id/buttonModelSelect"
+                android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:layout_marginStart="8dp"
+                android:maxWidth="130dp"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:background="@drawable/bg_chip_home"
+                android:gravity="center_vertical"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:text="模型：默认"
+                android:textColor="@color/home_text"
+                android:textSize="12sp"
+                android:visibility="gone"
+                android:contentDescription="模型选择" />
+        </LinearLayout>
 
         <!-- 对话组件收敛（2026-11-20）：输入区骨架与频道页共用
              ChatComposerView（STACKED 排布：输入框 + 下层控制行 +
@@ -273,7 +289,7 @@
                 android:gravity="center"
                 android:paddingStart="10dp"
                 android:paddingEnd="10dp"
-                android:text="选择对话方 ⌄"
+                android:text="本机大脑（不使用 Agent） ⌄"
                 android:textColor="@color/home_text"
                 android:textSize="12sp"
                 android:maxWidth="200dp"
