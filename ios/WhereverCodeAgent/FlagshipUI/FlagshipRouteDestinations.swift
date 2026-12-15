@@ -7957,7 +7957,7 @@ public struct ControlHomeView: View {
     @State private var showWebhookPage = false
     @State private var showConnectedApps = false
     @State private var showSeatManagement = false
-    @State private var supervisionBadge = "看板"
+    @State private var supervisionBadge = "— 席"
 
     public init(
         appState: AppState,
@@ -8037,16 +8037,26 @@ public struct ControlHomeView: View {
     public static let usageBadgeText = "引擎事件"
     public static let usageSubtitleText = "查看已完成模型对话与运行事件（本机引擎日志）"
 
-    /// 监督卡徽标：进控制页时取一次真实快照（席位数 + 停摆数）；
-    /// 取不到（未配置/离线）时保持中性文案，不编数字。
+    /// N4 监督角标口径（对齐安卓 ConsoleSnapshot.supervisionBadge）：
+    /// 只认远程平台 supervision_card 汇总；未配置/未拉到显「— 席」，
+    /// 不拿本地名册（含机主 local-app）顶数，也不保留旧值。
+    public static func supervisionBadgeText(totalSeats: Int?, stalledSeats: Int = 0) -> String {
+        guard let totalSeats else { return "— 席" }
+        return stalledSeats > 0 ? "\(totalSeats) 席 · \(stalledSeats) 停摆" : "\(totalSeats) 席"
+    }
+
     private func loadSupervisionBadge() async {
-        guard let client = appState.makeChannelMcpClient() else { return }
+        guard !appState.channelUsesLocalPlatform, let client = appState.makeMcpClient() else {
+            supervisionBadge = Self.supervisionBadgeText(totalSeats: nil)
+            return
+        }
         let provider = PlatformSupervisorProvider(client: client, channelID: appState.settings.channelID)
         if let snapshot = try? await provider.loadSnapshot() {
-            let stalled = snapshot.summary.stalledSeats
-            supervisionBadge = stalled > 0
-                ? "\(snapshot.summary.totalSeats) 席 · \(stalled) 停摆"
-                : "\(snapshot.summary.totalSeats) 席"
+            supervisionBadge = Self.supervisionBadgeText(
+                totalSeats: snapshot.summary.totalSeats,
+                stalledSeats: snapshot.summary.stalledSeats)
+        } else {
+            supervisionBadge = Self.supervisionBadgeText(totalSeats: nil)
         }
     }
 
