@@ -437,7 +437,27 @@ public final class AppState: ObservableObject {
     /// 没配全（地址或凭证任一缺失）时为真——与安卓
     /// teamChannelEndpoint 同语义，远程配全后自动优先远程。
     public var channelUsesLocalPlatform: Bool {
-        !(settings.mcpEndpoint != nil && hasToken)
+        !channelRemoteConfigured
+    }
+
+    /// 远程频道是否配全（平台地址有效且持有凭证）。
+    public var channelRemoteConfigured: Bool {
+        settings.mcpEndpoint != nil && hasToken
+    }
+
+    /// 频道是否可用（N6）：远程配全，或本地平台服务真的已装。
+    /// 此前 `hasToken || channelUsesLocalPlatform` 是恒真式（无
+    /// token 时后项必真），未配置引导页永远不可达；本地回落也
+    /// 不得在本地服务没装起来时冒充可用/正在连接。与安卓
+    /// teamChannelEndpoint 同口径：本地服务为 null 才落未配置态。
+    public var channelAvailable: Bool {
+        Self.channelAvailable(
+            remoteConfigured: channelRemoteConfigured,
+            localInstalled: LocalPlatform.isInstalled)
+    }
+
+    public static func channelAvailable(remoteConfigured: Bool, localInstalled: Bool) -> Bool {
+        remoteConfigured || localInstalled
     }
 
     /// 频道专用的 MCP 客户端：远程配全走远程，否则回落本地平台
