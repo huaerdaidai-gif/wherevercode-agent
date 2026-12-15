@@ -2498,6 +2498,7 @@ class HandServer:
             next_seq = seq + 1
             turn_ok = False
             output_chunks: list[str] = []
+            thought_chunks: list[str] = []
             deadline = time.time() + timeout_s
             try:
                 if revoked_before_start:
@@ -2528,15 +2529,22 @@ class HandServer:
                     nonlocal next_seq
                     if not text:
                         return
-                    output_chunks.append(text)
-                    if self.turn_reporter is not None:
-                        self.turn_reporter.on_agent_output_line(run_agent_id, text)
+                    # ACP thought/reasoning is process, not reply body:
+                    # tag it so both apps fold it into the process line
+                    # and keep the body to the conclusion only.
+                    kind = "thought" if _raw.get("updateKind") == "thought" else "message"
+                    if kind == "thought":
+                        thought_chunks.append(text)
+                    else:
+                        output_chunks.append(text)
+                        if self.turn_reporter is not None:
+                            self.turn_reporter.on_agent_output_line(run_agent_id, text)
                     self._send(
                         conn,
                         session_key,
                         envelope,
                         "cross_device_progress",
-                        {"message": text[-1000:]},
+                        {"message": text[-1000:], "kind": kind},
                         next_seq,
                     )
                     next_seq += 1
@@ -2551,6 +2559,9 @@ class HandServer:
                 turn_ok = True
                 final_output = prompt_res.get("output") or "".join(output_chunks)
                 result = {"output": final_output[-MAX_OUTPUT_CHARS:]}
+                final_thought = prompt_res.get("thought") or "".join(thought_chunks)
+                if final_thought:
+                    result["thought"] = final_thought[-MAX_OUTPUT_CHARS:]
                 if staging is not None:
                     with self.process_lock:
                         if not self._was_control_stopped(task_id):

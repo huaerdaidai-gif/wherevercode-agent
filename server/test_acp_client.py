@@ -15,6 +15,12 @@ for line in sys.stdin:
         print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{}}),flush=True)
     elif method in ("session/set_mode","session/set_model","authenticate"):
         print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{}}),flush=True)
+    elif method=="session/prompt" and m["params"]["prompt"][0]["text"]=="thought-test":
+        for upd in ({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"thinking aloud"}},
+                    {"sessionUpdate":"tool_call","title":"secret tool text"},
+                    {"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"final answer"}}):
+            print(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":upd}}),flush=True)
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"stopReason":"end_turn"}}),flush=True)
     elif method=="session/prompt":
         print(json.dumps({"jsonrpc":"2.0","id":99,"method":"fs/write_text_file","params":{"path":m["params"]["prompt"][0]["text"],"content":"written"}}),flush=True)
         json.loads(sys.stdin.readline())
@@ -56,6 +62,14 @@ class AcpClientTest(unittest.TestCase):
         os.symlink("/etc/passwd", link)
         out = self.c.session_prompt("s1", link)
         self.assertNotIn("root:", out["output"])
+    def test_thought_split_from_output(self):
+        self.c.initialize(); self.c.session_new(cwd=self.ws)
+        seen = []
+        out = self.c.session_prompt("s1", "thought-test",
+                                    on_update=lambda t, p: seen.append((t, p.get("updateKind"))))
+        self.assertEqual(out["output"], "final answer")
+        self.assertEqual(out["thought"], "thinking aloud")
+        self.assertEqual(seen, [("thinking aloud", "thought"), ("final answer", "message")])
     def test_registry_seed_resolves(self):
         entries = load_acp_registry_entries()
         self.assertTrue(entries)

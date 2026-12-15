@@ -468,6 +468,7 @@ class ChatTimeline {
         speakerIsBrain: Boolean = true,
         taskAttribution: TurnTaskAttribution? = null,
         routeLabel: String? = null,
+        reasoning: String = "",
     ): String {
         nextTurnId += 1
         val id = "turn-$nextTurnId"
@@ -482,6 +483,10 @@ class ChatTimeline {
         turn.speakerIsBrain = speakerIsBrain
         turn.taskAttribution = taskAttribution
         turn.routeLabel = routeLabel
+        if (reasoning.isNotBlank()) {
+            turn.rawReasoning.append(reasoning)
+            recomputeReasoning(turn)
+        }
         turn.durationKnown = false
         turn.revision = revision + 1
         turns[id] = turn

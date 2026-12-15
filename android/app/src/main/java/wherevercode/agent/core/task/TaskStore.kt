@@ -274,7 +274,7 @@ interface TaskDao {
         DecompositionStateEntity::class,
         DecompositionSubtaskEntity::class,
     ],
-    version = 10,
+    version = 11,
     exportSchema = false,
 )
 abstract class TaskDatabase : RoomDatabase() {
@@ -826,6 +826,15 @@ abstract class TaskDatabase : RoomDatabase() {
             }
         }
 
+        /** Migration 10 -> 11: ACP thought column on conversation_messages. */
+        val MIGRATION_10_11: Migration = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE conversation_messages ADD COLUMN thought TEXT NOT NULL DEFAULT ''",
+                )
+            }
+        }
+
         /**
          * File-based database. Main-thread queries stay forbidden by
          * default (production callers must use a background thread);
@@ -838,7 +847,7 @@ abstract class TaskDatabase : RoomDatabase() {
             allowMainThreadQueries: Boolean = false,
         ): TaskDatabase =
             Room.databaseBuilder(context, TaskDatabase::class.java, name)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
                 .apply { if (allowMainThreadQueries) allowMainThreadQueries() }
                 .build()
 

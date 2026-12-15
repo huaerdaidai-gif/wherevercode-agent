@@ -36,6 +36,18 @@ final class SQLiteStoresTests: XCTestCase {
         XCTAssertEqual(try convStore.listMessages(conversationId: conv.id).count, 0)
     }
 
+    func testAssistantThoughtRoundTripsSeparateFromContent() throws {
+        let db = try SQLiteDatabase(path: ":memory:")
+        let convStore = try SQLiteConversationStore(db: db)
+        let conv = try convStore.createConversation(brainId: "opencode", title: "思考折叠")
+        try convStore.appendMessage(ConversationMessage(
+            conversationId: conv.id, role: "assistant", content: "在。",
+            thought: "thinking aloud"))
+        let msgs = try convStore.listMessages(conversationId: conv.id)
+        XCTAssertEqual(msgs.first?.content, "在。")
+        XCTAssertEqual(msgs.first?.thought, "thinking aloud")
+    }
+
     func testSecretRedactorMasksSensitiveTokens() {
         let raw = "Authorization: Bearer secret_token_123456789 and sk-abcdefghijklmnop1234"
         let redacted = SecretRedactor.redact(raw)

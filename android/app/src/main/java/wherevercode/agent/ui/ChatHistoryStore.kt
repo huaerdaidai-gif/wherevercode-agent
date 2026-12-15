@@ -31,6 +31,7 @@ data class SavedTurn(
     val taskId: String? = null,
     val taskTitle: String? = null,
     val routeLabel: String? = null,
+    val reasoning: String = "",
 )
 
 object ChatHistorySnapshot {
@@ -48,7 +49,8 @@ object ChatHistorySnapshot {
                     .put("speakerIsBrain", turn.speakerIsBrain)
                     .put("taskId", turn.taskAttribution?.taskId ?: JSONObject.NULL)
                     .put("taskTitle", turn.taskAttribution?.taskTitle ?: JSONObject.NULL)
-                    .put("routeLabel", turn.routeLabel ?: JSONObject.NULL),
+                    .put("routeLabel", turn.routeLabel ?: JSONObject.NULL)
+                    .put("reasoning", turn.reasoning),
             )
         }
         return array.toString()
@@ -71,6 +73,7 @@ object ChatHistorySnapshot {
                     taskId = if (obj.isNull("taskId")) null else obj.optString("taskId", null),
                     taskTitle = if (obj.isNull("taskTitle")) null else obj.optString("taskTitle", null),
                     routeLabel = if (obj.isNull("routeLabel")) null else obj.optString("routeLabel", null),
+                    reasoning = obj.optString("reasoning", ""),
                 )
             }
             out

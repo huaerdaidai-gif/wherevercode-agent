@@ -65,6 +65,8 @@ public final class LocalChatModel: ObservableObject {
     @Published public var attachedFiles: [String] = []
     @Published public var error: String? = nil
     @Published public var streaming: String = ""
+    /// ACP thought streaming this turn; folded, never shown as body.
+    @Published public var streamingThought: String = ""
     @Published public var isSending: Bool = false
     /// Conversation the in-flight turn belongs to. Navigation
     /// (new/open/delete-other) stays unlocked while it replies;
@@ -853,7 +855,8 @@ public final class LocalChatModel: ObservableObject {
                 try? data.conversations.appendMessage(userMsg)
                 reload()
 
-                let output = try await HandClient.shared.runAgent(
+                streamingThought = ""
+                let runResult = try await HandClient.shared.runAgentWithThought(
                     host: host,
                     port: port,
                     targetDeviceId: targetDev,
@@ -863,18 +866,26 @@ public final class LocalChatModel: ObservableObject {
                     timeoutSeconds: 60.0,
                     conversationId: providerThreadId(id),
                     conversationContinuity: conversationContinuity.rawValue
-                ) { progress in
+                ) { progress, kind in
                     Task { @MainActor in
-                        self.streaming = progress
+                        if kind == "thought" {
+                            self.streamingThought += progress
+                        } else {
+                            self.streaming = progress
+                        }
                     }
                 }
+                let output = runResult.output
+                let thought = runResult.thought.isEmpty ? streamingThought : runResult.thought
+                streamingThought = ""
 
                 let assistantMsg = ConversationMessage(
                     conversationId: id,
                     role: "assistant",
                     content: output.isEmpty ? "（直连已回复，无控制台输出）" : output,
                     source: agent.displayName,
-                    taskId: activeTaskId
+                    taskId: activeTaskId,
+                    thought: thought
                 )
                 try? data.conversations.appendMessage(assistantMsg)
 
@@ -1106,6 +1117,27 @@ public final class LocalChatModel: ObservableObject {
 /// 不外露 working / P0 等内部字段；暂停/任务中心走既有独立入口。
 /// 成果芯片与底部小图标行走 DmMiddlePresentation.plan（与 Android
 /// 同口径），见 TaskDeliverableChip / dmMiddleFooter。
+public struct ThoughtFoldView: View {
+    public let thought: String
+    @State private var expanded = false
+    public init(thought: String) { self.thought = thought }
+    public var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            Text(thought)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 4)
+        } label: {
+            Text("已处理 ›")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .tint(.secondary)
+    }
+}
+
 public struct AgentTaskInlineCard: View {
     public let taskId: String
     @ObservedObject private var localData: LocalData = .shared
@@ -1393,6 +1425,10 @@ public struct LocalChatHomeView: View {
                                        DmMiddleRules.isProcessAnchor(message, in: model.visibleMessages) {
                                         AgentTaskInlineCard(taskId: tid, onNavigateRoute: onSelectRoute)
                                     }
+                                    if message.role != "user",
+                                       !message.thought.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                        ThoughtFoldView(thought: message.thought)
+                                    }
                                     // 结论正文直露：助手回复不再套气泡卡，用户消息保留原气泡。
                                     Text(message.content)
                                         .font(.system(size: 15))
@@ -1431,11 +1467,16 @@ public struct LocalChatHomeView: View {
 
             } trailing: {
                 if model.isSending && model.sendingConversationID == model.conversationID {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                        Text(model.streaming.isEmpty ? "正在等待模型回复…" : model.streaming)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 6) {
+                        if !model.streamingThought.isEmpty {
+                            ThoughtFoldView(thought: model.streamingThought)
+                        }
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text(model.streaming.isEmpty ? "正在等待模型回复…" : model.streaming)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     .padding(.vertical, 8)
                 }

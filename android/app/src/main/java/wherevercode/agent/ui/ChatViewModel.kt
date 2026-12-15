@@ -852,6 +852,7 @@ class ChatViewModel : ViewModel() {
                 speakerIsBrain = speakerIsBrain,
                 taskAttribution = attribution,
                 routeLabel = saved.routeLabel,
+                reasoning = saved.reasoning,
             )
         }
         publish(true)
@@ -1612,6 +1613,7 @@ class ChatViewModel : ViewModel() {
             var terminalStatus: TurnStatus? = null
             var terminalError: String? = null
             val assistantText = StringBuilder()
+            val thoughtText = StringBuilder()
             // WhereverCode 修复（2026-11-11，CodeBuddy 卡死轮次）：冷启动无输出
             // 期间每秒刷新一条状态行（appendStatusNote 只留最新一条，
             // 不刷屏；ChatTurnView 只在轮次运行中显示它，终态自动消失）。
@@ -1653,7 +1655,13 @@ class ChatViewModel : ViewModel() {
                             // 提示性 notes（空响应/取消/改目标）仍在
                             // finally 里追加，不受影响。
                             if (event.message.isNotBlank()) {
-                                runTimeline.appendAssistantText(turnId, event.message + "\n")
+                                if (event.kind == "thought") {
+                                    // ACP 思考进过程折叠（已处理 ›），不进正文。
+                                    thoughtText.append(event.message)
+                                    runTimeline.appendReasoning(turnId, event.message)
+                                } else {
+                                    runTimeline.appendAssistantText(turnId, event.message + "\n")
+                                }
                                 publish()
                             }
                         }
@@ -1662,6 +1670,10 @@ class ChatViewModel : ViewModel() {
                             runTimeline.setAssistantText(turnId, event.output)
                             assistantText.clear()
                             assistantText.append(event.output)
+                            if (event.thought.isNotBlank() && thoughtText.isEmpty()) {
+                                thoughtText.append(event.thought)
+                                runTimeline.appendReasoning(turnId, event.thought)
+                            }
                             publish()
                         }
                         is HandEvent.Blocked -> {
@@ -1710,7 +1722,7 @@ class ChatViewModel : ViewModel() {
                         status = resolvedStatus,
                         error = if (resolvedStatus == TurnStatus.ERROR) resolutionMessage else null,
                     )
-                    persistRemoteTurn(convId, prompt, assistantText.toString(), null)
+                    persistRemoteTurn(convId, prompt, assistantText.toString(), null, thought = thoughtText.toString())
                     if (remoteRunTaskId == taskId) pausedTurn = resolvedStatus == TurnStatus.PAUSED
                     // WhereverCode 修复（2026-11-11，能用的 Agent 显示“未验证”）：
                     // 终态 DONE 且真回了内容 = 一次真实往返成功，比 hello
@@ -2833,6 +2845,7 @@ class ChatViewModel : ViewModel() {
         assistantText: String,
         taskId: String?,
         source: String = "remote-agent",
+        thought: String = "",
     ) {
         val store = components?.conversationStore ?: return
         try {
@@ -2859,6 +2872,7 @@ class ChatViewModel : ViewModel() {
                         source = source,
                         createdAtEpochSeconds = now,
                         taskId = taskId,
+                        thought = thought,
                     ),
                 )
             }

@@ -183,6 +183,37 @@ class HandClientTest {
     }
 
     @Test
+    fun thoughtProgressAndResultThoughtParsed() = runBlocking {
+        val connection = FakeTransportConnection(
+            listOf(
+                sealedFrame(
+                    sessionKey(),
+                    responseEnvelope(
+                        HandClient.TYPE_PROGRESS, 2,
+                        mapOf("message" to "thinking", "kind" to "thought"),
+                    ),
+                ),
+                sealedFrame(
+                    sessionKey(),
+                    responseEnvelope(
+                        HandClient.TYPE_RESULT, 3,
+                        mapOf("output" to "done", "thought" to "thinking"),
+                    ),
+                ),
+            ),
+        )
+        val events = client(FakeTransport(connection), FakeTrustChecker())
+            .call(request()).toList()
+        assertEquals(
+            listOf(
+                HandEvent.Progress(2, "thinking", null, "thought"),
+                HandEvent.Result(3, "done", thought = "thinking"),
+            ),
+            events,
+        )
+    }
+
+    @Test
     fun credentialSentWithEnvelope() = runBlocking {
         val connection = FakeTransportConnection(
             listOf(

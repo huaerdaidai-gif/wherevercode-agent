@@ -492,14 +492,28 @@ class AcpError(RuntimeError):
         self.stderr = stderr
 
 
-def _extract_update_text(update: object) -> str:
-    """Extract displayable text from a standard ACP session/update payload."""
+def _extract_update(update: object) -> tuple[str, str]:
+    """Classify an ACP session/update payload as (kind, text).
+
+    kind is "thought" for agent_thought_chunk (reasoning the UI folds
+    into the process line), "message" for agent_message_chunk / legacy
+    untyped text (the reply body), and "" for updates carrying no
+    displayable reply text (tool calls, plans, mode/config changes):
+    their text must never leak into the reply body.
+    """
     if not isinstance(update, dict):
-        return ""
+        return "", ""
+    session_update = str(update.get("sessionUpdate") or "")
+    if session_update == "agent_thought_chunk":
+        kind = "thought"
+    elif session_update in ("", "agent_message_chunk"):
+        kind = "message"
+    else:
+        return "", ""
     # Standard ACP: {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "..."}}
     content = update.get("content")
     if isinstance(content, dict) and isinstance(content.get("text"), str):
-        return content["text"]
+        return kind, content["text"]
     if isinstance(content, list):
         parts = [
             item.get("text", "")
@@ -507,13 +521,19 @@ def _extract_update_text(update: object) -> str:
             if isinstance(item, dict) and isinstance(item.get("text"), str)
         ]
         if parts:
-            return "".join(parts)
+            return kind, "".join(parts)
     # Direct text update: {"type": "text", "text": "..."} or {"delta": "..."}
     if isinstance(update.get("text"), str):
-        return update["text"]
+        return kind, update["text"]
     if isinstance(update.get("delta"), str):
-        return update["delta"]
-    return ""
+        return kind, update["delta"]
+    return "", ""
+
+
+def _extract_update_text(update: object) -> str:
+    """Reply-body text only; thought chunks are not body text."""
+    kind, text = _extract_update(update)
+    return text if kind == "message" else ""
 
 
 def _open_workspace_file(root, path, write):
@@ -719,9 +739,9 @@ class AcpClient:
             msg_method = msg.get("method")
             if msg_method == "session/update":
                 p = msg.get("params") if isinstance(msg.get("params"), dict) else {}
-                text = _extract_update_text(p.get("update"))
-                if on_update is not None:
-                    on_update(text, p)
+                kind, text = _extract_update(p.get("update"))
+                if on_update is not None and kind:
+                    on_update(text, {**p, "updateKind": kind})
                 continue
 
             # Bidirectional server->client request (e.g. session/request_permission)
@@ -827,9 +847,12 @@ class AcpClient:
         watch_conn=None,
     ) -> dict:
         collected: list[str] = []
+        thought_chunks: list[str] = []
 
         def _handle_update(text: str, raw_params: dict) -> None:
-            if text:
+            if text and raw_params.get("updateKind") == "thought":
+                thought_chunks.append(text)
+            elif text:
                 collected.append(text)
             if on_update is not None:
                 on_update(text, raw_params)
@@ -851,6 +874,7 @@ class AcpClient:
         return {
             "result": res,
             "output": output,
+            "thought": "".join(thought_chunks),
             "stopReason": res.get("stopReason") or res.get("status") or "end_turn",
         }
 

@@ -48,7 +48,13 @@ import wherevercode.agent.core.transport.TransportConnection
  */
 sealed class HandEvent {
     /** 进度事件（流式）。 */
-    data class Progress(val seq: Long, val message: String, val percent: Int? = null) : HandEvent()
+    data class Progress(
+        val seq: Long,
+        val message: String,
+        val percent: Int? = null,
+        /** "thought" = ACP reasoning (fold into process line); else reply body. */
+        val kind: String = "message",
+    ) : HandEvent()
 
     /** 终态：成功结果。 */
     data class Result(
@@ -57,6 +63,8 @@ sealed class HandEvent {
         val artifactPresent: Boolean? = null,
         val artifactBase64: String? = null,
         val artifactSha256: String? = null,
+        /** ACP thought/reasoning, separate from [output] conclusion. */
+        val thought: String = "",
     ) : HandEvent()
 
     /** 终态：被拒绝，任务进 blocked（可恢复）。reason 必须是中文可操作文案。 */
@@ -560,6 +568,7 @@ class HandClient(
                                     response.seq,
                                     response.args["message"].orEmpty(),
                                     percent,
+                                    response.args["kind"] ?: "message",
                                 ),
                             )
                         }
@@ -571,6 +580,7 @@ class HandClient(
                                 response.args["artifact_present"]?.toBooleanStrictOrNull(),
                                 response.args["artifact_b64"],
                                 response.args["artifact_sha256"],
+                                response.args["thought"].orEmpty(),
                             ))
                             done = true
                             connection.close()

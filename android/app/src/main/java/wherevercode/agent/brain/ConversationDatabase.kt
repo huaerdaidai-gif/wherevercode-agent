@@ -74,6 +74,7 @@ data class ConversationMessageEntity(
     /** [Message.toolCalls] as a JSON array string; "[]" when empty. */
     val toolCallsJson: String = "[]",
     val toolCallId: String? = null,
+    val thought: String = "",
 )
 
 fun Message.toEntity(): ConversationMessageEntity {
@@ -96,6 +97,7 @@ fun Message.toEntity(): ConversationMessageEntity {
         taskId = taskId,
         toolCallsJson = array.toString(),
         toolCallId = toolCallId,
+        thought = thought,
     )
 }
 
@@ -125,6 +127,7 @@ fun ConversationMessageEntity.toMessage(): Message {
         taskId = taskId,
         toolCalls = calls,
         toolCallId = toolCallId,
+        thought = thought,
     )
 }
 

@@ -58,6 +58,8 @@ public struct ConversationMessage: Equatable, Codable, Identifiable, Sendable {
     public var toolCalls: [ChatToolCall]
     /// For a tool message: the call it answers.
     public var toolCallId: String?
+    /// ACP thought/reasoning, folded in UI; never part of `content`.
+    public var thought: String
 
     public init(
         id: String = UUID().uuidString,
@@ -68,7 +70,8 @@ public struct ConversationMessage: Equatable, Codable, Identifiable, Sendable {
         createdAtEpochSeconds: Int64 = Int64(Date().timeIntervalSince1970),
         taskId: String? = nil,
         toolCalls: [ChatToolCall] = [],
-        toolCallId: String? = nil
+        toolCallId: String? = nil,
+        thought: String = ""
     ) {
         self.id = id
         self.conversationId = conversationId
@@ -79,6 +82,7 @@ public struct ConversationMessage: Equatable, Codable, Identifiable, Sendable {
         self.taskId = taskId
         self.toolCalls = toolCalls
         self.toolCallId = toolCallId
+        self.thought = thought
     }
 }
 
@@ -358,9 +362,12 @@ public final class SQLiteConversationStore: ConversationStore {
             createdAtEpochSeconds INTEGER NOT NULL,
             taskId TEXT,
             toolCallsJson TEXT NOT NULL DEFAULT '[]',
-            toolCallId TEXT
+            toolCallId TEXT,
+            thought TEXT NOT NULL DEFAULT ''
         )
         """)
+        // Existing installs: add the thought column (no-op if present).
+        try? db.execute("ALTER TABLE conversation_messages ADD COLUMN thought TEXT NOT NULL DEFAULT ''")
     }
 
     private func conversation(from row: [String: SQLiteValue]) -> Conversation {
@@ -389,7 +396,8 @@ public final class SQLiteConversationStore: ConversationStore {
             createdAtEpochSeconds: row["createdAtEpochSeconds"]?.intValue ?? 0,
             taskId: row["taskId"]?.textValue,
             toolCalls: toolCalls,
-            toolCallId: row["toolCallId"]?.textValue)
+            toolCallId: row["toolCallId"]?.textValue,
+            thought: row["thought"]?.textValue ?? "")
     }
 
     public func createConversation(brainId: String?, title: String) throws -> Conversation {
@@ -494,13 +502,13 @@ public final class SQLiteConversationStore: ConversationStore {
         try db.execute(
             """
             INSERT INTO conversation_messages
-            (id, conversationId, role, content, source, createdAtEpochSeconds, taskId, toolCallsJson, toolCallId)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (id, conversationId, role, content, source, createdAtEpochSeconds, taskId, toolCallsJson, toolCallId, thought)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [.text(message.id), .text(message.conversationId), .text(message.role),
              .text(message.content), .text(message.source), .int(message.createdAtEpochSeconds),
              message.taskId.map(SQLiteValue.text) ?? .null, .text(toolCallsJson),
-             message.toolCallId.map(SQLiteValue.text) ?? .null])
+             message.toolCallId.map(SQLiteValue.text) ?? .null, .text(message.thought)])
         return message
     }
 
