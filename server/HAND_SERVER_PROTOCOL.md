@@ -239,7 +239,9 @@ import + wmctrl；Android input/screencap/dumpsys（输入仅 ASCII）；
   陈旧 acp 拼套。回复 `{"staged": true, "version", "size"}`，带 acp
   时另加 `{"acp_version", "acp_size"}`。
 - `apply`：先把备份落齐再原子替换（acp 先、hand 后，hand 替换失败
-  则 acp 恢复原样，不留半套）。备份为 `hand_server.py.bak-<更新前
+  则 acp 恢复原样，不留半套；只有确认 acp 已恢复旧版本、或原本
+  不存在且已确认删除后才清 journal/watchdog，恢复失败保留两者并
+  明确报「回滚失败」）。备份为 `hand_server.py.bak-<更新前
   hand 版本>` 与同后缀 `acp_client.py.bak-<同后缀>`；更新前本无
   acp_client.py 时落 `acp_client.py.bak-<后缀>.absent` 标记。随后
   stage 最后原子写事务 manifest（state dir

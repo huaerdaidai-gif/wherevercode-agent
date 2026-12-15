@@ -2927,6 +2927,81 @@ class HandUpdateWithAcpTest(unittest.TestCase):
         self.assertEqual(len(self.errors), 1)
         self.assertEqual(pathlib.Path(self.live).read_text(), "# old hand\n")
 
+    def _apply_hand_replace_fails(self):
+        """故障注入：acp replace 成功、hand replace 失败。"""
+        real_replace = os.replace
+        def fake_replace(src, dst):
+            if dst == self.live:
+                raise OSError("injected hand replace failure")
+            return real_replace(src, dst)
+        with patch.object(hs.os, "replace", fake_replace):
+            self._apply()
+
+    def test_apply_hand_fail_acp_restore_fail_keeps_journal_watchdog(self):
+        # P1 故障注入：acp 已替换、Hand 替换失败、acp 备份恢复也失败
+        # -> live 半套（新 acp + 旧 Hand），journal/watchdog 必须保留，
+        # 错误必须明确报「回滚失败」。
+        watchdog = os.path.join(self.state, "update-watchdog.sh")
+        pathlib.Path(watchdog).write_text("# watchdog\n")
+        self._stage()
+        def broken_restore(src, dst):
+            raise OSError("injected acp restore failure")
+        self.hand._restore_file_atomic = broken_restore
+        self._apply_hand_replace_fails()
+        self.assertEqual(pathlib.Path(self.live).read_text(), "# old hand\n")
+        self.assertEqual(pathlib.Path(self.acp_live).read_text(), "# new acp\n")
+        txn = self.hand._read_txn()
+        self.assertIsNotNone(txn)
+        self.assertEqual(txn.get("phase"), "applying")
+        self.assertTrue(os.path.exists(watchdog))
+        self.assertEqual(len(self.errors), 1)
+        self.assertIn("回滚失败", self.errors[0][1])
+
+    def test_apply_hand_fail_acp_restore_ok_clears_journal_watchdog(self):
+        # 恢复确认（acp 回到旧版本）后才允许清 journal/watchdog。
+        watchdog = os.path.join(self.state, "update-watchdog.sh")
+        pathlib.Path(watchdog).write_text("# watchdog\n")
+        self._stage()
+        self._apply_hand_replace_fails()
+        self.assertEqual(pathlib.Path(self.live).read_text(), "# old hand\n")
+        self.assertEqual(pathlib.Path(self.acp_live).read_text(), "# old acp\n")
+        self.assertIsNone(self.hand._read_txn())
+        self.assertFalse(os.path.exists(watchdog))
+        self.assertEqual(len(self.errors), 1)
+        self.assertNotIn("回滚失败", self.errors[0][1])
+
+    def test_apply_hand_fail_acp_absent_delete_confirmed_clears(self):
+        # acp 原本不存在：确认新装 acp 已删除后才清 journal/watchdog。
+        os.unlink(self.acp_live)
+        watchdog = os.path.join(self.state, "update-watchdog.sh")
+        pathlib.Path(watchdog).write_text("# watchdog\n")
+        self._stage()
+        self._apply_hand_replace_fails()
+        self.assertEqual(pathlib.Path(self.live).read_text(), "# old hand\n")
+        self.assertFalse(os.path.exists(self.acp_live))
+        self.assertIsNone(self.hand._read_txn())
+        self.assertFalse(os.path.exists(watchdog))
+        self.assertNotIn("回滚失败", self.errors[0][1])
+
+    def test_apply_hand_fail_acp_absent_delete_fail_keeps_journal(self):
+        # acp 原本不存在但删除失败：保留 journal/watchdog 并报回滚失败。
+        os.unlink(self.acp_live)
+        watchdog = os.path.join(self.state, "update-watchdog.sh")
+        pathlib.Path(watchdog).write_text("# watchdog\n")
+        self._stage()
+        real_unlink = os.unlink
+        def fake_unlink(path, *a, **k):
+            if path == self.acp_live:
+                raise OSError("injected acp delete failure")
+            return real_unlink(path, *a, **k)
+        with patch.object(hs.os, "unlink", fake_unlink):
+            self._apply_hand_replace_fails()
+        self.assertEqual(pathlib.Path(self.live).read_text(), "# old hand\n")
+        self.assertEqual(pathlib.Path(self.acp_live).read_text(), "# new acp\n")
+        self.assertIsNotNone(self.hand._read_txn())
+        self.assertTrue(os.path.exists(watchdog))
+        self.assertIn("回滚失败", self.errors[0][1])
+
     def test_recovery_rolls_back_half_applied_pair(self):
         # 故障注入：acp 已换、hand 未换时断电，journal=applying
         backup = self.live + ".bak-old"

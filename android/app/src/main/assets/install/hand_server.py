@@ -4314,6 +4314,10 @@ class HandServer:
                         "暂存事务 manifest 缺失或与暂存文件不一致（可能 stage 中断），未动正在跑的版本，请重新 stage")
             return
         old_version = hand_code_version()
+        try:
+            old_live_version = self._file_sha256(live)[:12]
+        except OSError:
+            old_live_version = ""
         old_acp_version = acp_code_version(acp_live) if has_acp else ""
         suffix = old_version or "unknown"
         backup = live + ".bak-" + suffix
@@ -4384,14 +4388,48 @@ class HandServer:
             self._fsync_dir(os.path.dirname(live) or ".")
         except OSError as e:
             # hand 没换上而 acp 已换：把 acp 恢复原样，不留半套。
-            if has_acp and not os.path.isfile(acp_staged):
+            # journal/watchdog 是唯一自动恢复保障：只有确认 acp 已
+            # 恢复到旧版本（或原本不存在且已确认删除）、且 hand live
+            # 仍是旧版时才允许清除；恢复失败/无法确认必须保留两者，
+            # 并明确报「回滚失败」，不能只报 Hand 替换失败。
+            acp_replaced = has_acp and not os.path.isfile(acp_staged)
+            try:
+                hand_still_old = bool(old_live_version) and \
+                    self._file_sha256(live)[:12] == old_live_version
+            except OSError:
+                hand_still_old = False
+            recovered = hand_still_old
+            recovery_error = "" if hand_still_old else \
+                "Hand live 已替换或状态无法确认"
+            if recovered and acp_replaced:
                 try:
                     if acp_absent_marker:
                         os.unlink(acp_live)
-                    elif acp_backup:
+                        self._fsync_dir(os.path.dirname(acp_live) or ".")
+                        if os.path.exists(acp_live):
+                            raise OSError("acp_client.py 删除后仍存在")
+                    elif acp_backup and old_acp_version:
                         self._restore_file_atomic(acp_backup, acp_live)
-                except OSError:
-                    pass
+                        if acp_code_version(acp_live) != old_acp_version:
+                            raise OSError("acp 恢复后版本与旧版本不一致")
+                    else:
+                        raise OSError("acp 备份或旧版本缺失，无法确认恢复")
+                except OSError as restore_error:
+                    recovered = False
+                    recovery_error = str(restore_error)
+            if not recovered:
+                self.state.audit({
+                    "event": "hand_update_apply_rollback_failed",
+                    "client": envelope.get("source_device_id", ""),
+                    "to": new_version, "error": str(e),
+                    "recovery_error": recovery_error})
+                self._error(
+                    conn, session_key, envelope, seq + 1,
+                    ERR_PATH_NOT_ALLOWED,
+                    f"替换 Hand 文件失败且回滚失败：{e}；"
+                    f"恢复未确认（{recovery_error}），"
+                    "已保留 journal/watchdog 待自动恢复")
+                return
             self._clear_txn()
             try:
                 os.unlink(os.path.join(self.state.dir, "update-watchdog.sh"))
