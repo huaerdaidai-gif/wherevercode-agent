@@ -8114,19 +8114,8 @@ public struct ControlHomeView: View {
                 .foregroundStyle(Color(red: 0.16, green: 0.15, blue: 0.14))
 
             Spacer()
-
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(appState.hasToken ? Color.green : Color.orange)
-                    .frame(width: 8, height: 8)
-                Text(appState.hasToken ? "平台已配凭证" : "本地优先")
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Color.white, in: Capsule())
-            .overlay(Capsule().stroke(Color(red: 0.88, green: 0.87, blue: 0.85), lineWidth: 1))
+            // N3（对齐安卓 270）：连通状态不常驻——顶栏不再挂
+            // 「平台已配凭证/本地优先」胶囊，只在服务连接/MCP 卡角标显示。
         }
         .padding(.horizontal, 16)
         .padding(.top, 10)
