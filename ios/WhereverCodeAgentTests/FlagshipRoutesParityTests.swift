@@ -415,6 +415,12 @@ final class FlagshipRoutesParityTests: XCTestCase {
         var chatOnly = cloud
         chatOnly.dispatchable = false
         XCTAssertEqual(AgentPickerLabels.title(chatOnly), "C（仅对话）")
+        cli.deviceId = ""
+        XCTAssertEqual(AgentPickerLabels.placeLabel(cli), "本地", "空 deviceId 不得拼出远程设备标签")
+        platform.platformHost = ""
+        XCTAssertEqual(AgentPickerLabels.placeLabel(platform), "云端", "空 host 不得拼出云端后缀")
+        let subscription = AgentRecord(agentId: "s", displayName: "S", kind: .cloud, access: .cli, brainKind: "SUBSCRIPTION")
+        XCTAssertEqual(AgentPickerLabels.placeLabel(subscription), "本地")
     }
 
     func testAlign1SupervisionBadgeAndOwnerRoster() {
@@ -426,6 +432,8 @@ final class FlagshipRoutesParityTests: XCTestCase {
         XCTAssertTrue(LocalChannelService.isOwnerSeatID("local-app"))
         XCTAssertTrue(LocalChannelService.isOwnerSeatID("app"))
         XCTAssertFalse(LocalChannelService.isOwnerSeatID("muse1"))
+        XCTAssertFalse(LocalChannelService.isOwnerSeatID(""))
+        XCTAssertFalse(LocalChannelService.isOwnerSeatID("local-app-2"))
     }
 
     func testAlign1DirectMessageEntryImplemented() {
