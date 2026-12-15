@@ -3793,6 +3793,8 @@ public struct ChannelsHomeView: View {
             if !channelAvailable {
                 unconfiguredTokenView
             } else if selectedPartition == .directMessages, activeWorkspaceDM == nil {
+                // I06：搜索框常驻私聊列表主页第一层（不再只藏切换面板）。
+                searchField
                 directMessagesListView
             } else if let dm = activeWorkspaceDM, selectedPartition == .directMessages {
                 ChannelDetailWorkspaceView(
@@ -4032,9 +4034,8 @@ public struct ChannelsHomeView: View {
                         channelsListView
                     }
                 } else {
-                    // 全量对齐批四（2.5）：私聊分段补同款搜索框（filteredDMs
-                    // 过滤逻辑本已存在，此前只有频道分段有框）。
-                    searchField
+                    // I06：私聊搜索框已移到私聊列表主页第一层常驻，
+                    // 切换面板私聊分段不再重复放框（共用同一 searchQuery）。
                     directMessagesListView
                 }
             }
@@ -4133,7 +4134,8 @@ public struct ChannelsHomeView: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
                 .font(.system(size: 14))
-            TextField("搜索频道名称、简介或消息…", text: $searchQuery)
+            TextField(selectedPartition == .directMessages ? "搜索私聊对象、角色或消息…" : "搜索频道名称、简介或消息…", text: $searchQuery)
+                .accessibilityIdentifier(selectedPartition == .directMessages ? "dms.search" : "channels.search")
                 .font(.system(size: 14))
                 .textInputAutocapitalization(.never)
             if !searchQuery.isEmpty {
@@ -4411,10 +4413,12 @@ public struct ChannelsHomeView: View {
                         Image(systemName: "person.2.slash")
                             .font(.system(size: 40))
                             .foregroundStyle(.secondary.opacity(0.6))
-                        Text("暂无私聊")
+                        Text(searchQuery.isEmpty ? "暂无私聊" : "未找到匹配的私聊")
                             .font(.headline)
                             .foregroundStyle(Color(red: 0.20, green: 0.19, blue: 0.18))
-                        Text("点右上角「＋ 新建 → 发起私聊」，与频道成员开始 1:1 私聊\n（私聊只在频道成员之间，与单 Agent 对话并存）")
+                        Text(searchQuery.isEmpty
+                            ? "点右上角「＋ 新建 → 发起私聊」，与频道成员开始 1:1 私聊\n（私聊只在频道成员之间，与单 Agent 对话并存）"
+                            : "换个关键词试试，或清空搜索框查看全部私聊。")
                             .font(.caption)
                             .multilineTextAlignment(.center)
                             .foregroundStyle(.secondary)
@@ -7955,7 +7959,7 @@ public struct ControlHomeView: View {
     @State private var showWebhookPage = false
     @State private var showConnectedApps = false
     @State private var showSeatManagement = false
-    @State private var supervisionBadge = "看板"
+    @State private var supervisionBadge = "— 席"
 
     public init(
         appState: AppState,
@@ -8035,16 +8039,26 @@ public struct ControlHomeView: View {
     public static let usageBadgeText = "引擎事件"
     public static let usageSubtitleText = "查看已完成模型对话与运行事件（本机引擎日志）"
 
-    /// 监督卡徽标：进控制页时取一次真实快照（席位数 + 停摆数）；
-    /// 取不到（未配置/离线）时保持中性文案，不编数字。
+    /// N4 监督角标口径（对齐安卓 ConsoleSnapshot.supervisionBadge）：
+    /// 只认远程平台 supervision_card 汇总；未配置/未拉到显「— 席」，
+    /// 不拿本地名册（含机主 local-app）顶数，也不保留旧值。
+    public static func supervisionBadgeText(totalSeats: Int?, stalledSeats: Int = 0) -> String {
+        guard let totalSeats else { return "— 席" }
+        return stalledSeats > 0 ? "\(totalSeats) 席 · \(stalledSeats) 停摆" : "\(totalSeats) 席"
+    }
+
     private func loadSupervisionBadge() async {
-        guard let client = appState.makeChannelMcpClient() else { return }
+        guard !appState.channelUsesLocalPlatform, let client = appState.makeMcpClient() else {
+            supervisionBadge = Self.supervisionBadgeText(totalSeats: nil)
+            return
+        }
         let provider = PlatformSupervisorProvider(client: client, channelID: appState.settings.channelID)
         if let snapshot = try? await provider.loadSnapshot() {
-            let stalled = snapshot.summary.stalledSeats
-            supervisionBadge = stalled > 0
-                ? "\(snapshot.summary.totalSeats) 席 · \(stalled) 停摆"
-                : "\(snapshot.summary.totalSeats) 席"
+            supervisionBadge = Self.supervisionBadgeText(
+                totalSeats: snapshot.summary.totalSeats,
+                stalledSeats: snapshot.summary.stalledSeats)
+        } else {
+            supervisionBadge = Self.supervisionBadgeText(totalSeats: nil)
         }
     }
 
@@ -8112,19 +8126,8 @@ public struct ControlHomeView: View {
                 .foregroundStyle(Color(red: 0.16, green: 0.15, blue: 0.14))
 
             Spacer()
-
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(appState.hasToken ? Color.green : Color.orange)
-                    .frame(width: 8, height: 8)
-                Text(appState.hasToken ? "平台已配凭证" : "本地优先")
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Color.white, in: Capsule())
-            .overlay(Capsule().stroke(Color(red: 0.88, green: 0.87, blue: 0.85), lineWidth: 1))
+            // N3（对齐安卓 270）：连通状态不常驻——顶栏不再挂
+            // 「平台已配凭证/本地优先」胶囊，只在服务连接/MCP 卡角标显示。
         }
         .padding(.horizontal, 16)
         .padding(.top, 10)

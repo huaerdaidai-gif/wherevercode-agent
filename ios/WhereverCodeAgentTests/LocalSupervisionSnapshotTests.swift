@@ -159,6 +159,20 @@ final class LocalSupervisionSnapshotTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(summary.queuedTasks, 1)
     }
 
+    func testSupervisionRosterExcludesMachineOwner() throws {
+        let clock = ClockBox()
+        let service = newService(clock)
+        service.registerAgent(agentId: LocalPlatform.appAgentID, agentName: LocalPlatform.appAgentName, roles: [])
+        service.registerAgent(agentId: "app", agentName: "App", roles: [])
+        let card = try callOwner(service, "supervision_card")
+        // N4：只计 dev_1 / rev_1 两席，机主 local-app 与 app 不计入。
+        XCTAssertEqual(card["seat_count"] as? Int, 2)
+        XCTAssertEqual(SupervisorSummary.from(dict: card)?.totalSeats, 2)
+        let seatIds = SupervisorSeat.list(from: card).map(\.id)
+        XCTAssertFalse(seatIds.contains(LocalPlatform.appAgentID))
+        XCTAssertFalse(seatIds.contains("app"))
+    }
+
     func testSupervisionCardRejectsUnknownArguments() {
         let service = newService(ClockBox())
         XCTAssertThrowsError(try callOwner(service, "supervision_card", ["bad_key": 1]))

@@ -1755,11 +1755,17 @@ public final class LocalChannelService {
         ]
     }
 
+    /// N4：机主双身份（local-app / app）不是执行席位，不计入监督名册
+    /// 与 total_seats（与席位管理隐藏机主同口径）。
+    static func isOwnerSeatID(_ id: String) -> Bool {
+        id == LocalPlatform.appAgentID || id == "app"
+    }
+
     private func collectSupervisionRoster(visibleTasks: [TaskRecord]) -> [(String, String)] {
         var order: [String] = []
         var names: [String: String] = [:]
         for id in agentOrder {
-            guard let agent = agents[id], !agent.id.isEmpty else { continue }
+            guard let agent = agents[id], !agent.id.isEmpty, !Self.isOwnerSeatID(agent.id) else { continue }
             if names[agent.id] == nil { order.append(agent.id) }
             let displayName = agent.id == LocalPlatform.appAgentID
                 ? LocalPlatform.appAgentName
@@ -1767,11 +1773,11 @@ public final class LocalChannelService {
             names[agent.id] = displayName
         }
         for task in visibleTasks {
-            if !task.assigneeId.isEmpty && names[task.assigneeId] == nil {
+            if !task.assigneeId.isEmpty && !Self.isOwnerSeatID(task.assigneeId) && names[task.assigneeId] == nil {
                 order.append(task.assigneeId)
                 names[task.assigneeId] = task.assigneeName.isEmpty ? task.assigneeId : task.assigneeName
             }
-            if let claimedId = task.claimedById, !claimedId.isEmpty, names[claimedId] == nil {
+            if let claimedId = task.claimedById, !claimedId.isEmpty, !Self.isOwnerSeatID(claimedId), names[claimedId] == nil {
                 order.append(claimedId)
                 let cname = task.claimedByName ?? ""
                 names[claimedId] = cname.isEmpty ? claimedId : cname

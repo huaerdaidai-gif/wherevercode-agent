@@ -394,6 +394,65 @@ final class FlagshipRoutesParityTests: XCTestCase {
         XCTAssertEqual(FlagshipRoutes.all.first { $0.id == "notifications" }?.title, "消息中心")
     }
 
+    // 双端对齐整顿 iOS 六项（20261215align1）纯逻辑断言。
+    func testAlign1AgentPickerLabelsMatchAndroid() {
+        var cli = AgentRecord(agentId: "cli", displayName: "CLI", kind: .device, access: .cli, brainKind: "AGENT_RUNTIME")
+        XCTAssertEqual(AgentPickerLabels.placeLabel(cli), "本地")
+        cli.deviceId = "mac-1"
+        XCTAssertEqual(AgentPickerLabels.placeLabel(cli), "远程设备 · mac-1")
+        var platform = AgentRecord(agentId: "p", displayName: "P", kind: .cloud, access: .webhook, brainKind: "NONE")
+        platform.platformAgentId = "muse1"
+        XCTAssertEqual(AgentPickerLabels.subtitle(platform, isDefault: false), "平台 Agent · 云端")
+        platform.platformHost = "example.invalid"
+        XCTAssertEqual(AgentPickerLabels.placeLabel(platform), "云端 · example.invalid")
+        let cloud = AgentRecord(agentId: "c", displayName: "C", kind: .cloud, access: .api, brainKind: "MODEL_API")
+        XCTAssertEqual(AgentPickerLabels.subtitle(cloud, isDefault: true), "云端 Agent · 云端 · 默认 Agent")
+        XCTAssertFalse(AgentPickerLabels.subtitle(cloud, isDefault: false).contains("本地/云端"))
+        XCTAssertEqual(AgentPickerLabels.setDefaultLabel(isDefault: true), "已设为默认")
+        XCTAssertEqual(AgentPickerLabels.setDefaultLabel(isDefault: false), "设为默认")
+        XCTAssertEqual(AgentPickerLabels.kindLabel(cli), "设备 Agent")
+        XCTAssertEqual(AgentPickerLabels.title(cloud), "C")
+        var chatOnly = cloud
+        chatOnly.dispatchable = false
+        XCTAssertEqual(AgentPickerLabels.title(chatOnly), "C（仅对话）")
+        cli.deviceId = ""
+        XCTAssertEqual(AgentPickerLabels.placeLabel(cli), "本地", "空 deviceId 不得拼出远程设备标签")
+        platform.platformHost = ""
+        XCTAssertEqual(AgentPickerLabels.placeLabel(platform), "云端", "空 host 不得拼出云端后缀")
+        let subscription = AgentRecord(agentId: "s", displayName: "S", kind: .cloud, access: .cli, brainKind: "SUBSCRIPTION")
+        XCTAssertEqual(AgentPickerLabels.placeLabel(subscription), "本地")
+        let localModel = AgentRecord(agentId: "lm", displayName: "LM", kind: .localModel, access: .cli, brainKind: "NONE")
+        XCTAssertEqual(AgentPickerLabels.placeLabel(localModel), "本地", "本地模型不得标成云端")
+    }
+
+    func testAlign1SupervisionBadgeAndOwnerRoster() {
+        XCTAssertEqual(ControlHomeView.supervisionBadgeText(totalSeats: nil), "— 席")
+        XCTAssertEqual(ControlHomeView.supervisionBadgeText(totalSeats: 5), "5 席")
+        XCTAssertEqual(ControlHomeView.supervisionBadgeText(totalSeats: 5, stalledSeats: 2), "5 席 · 2 停摆")
+        XCTAssertEqual(ControlHomeView.supervisionBadgeText(totalSeats: 0), "0 席")
+        XCTAssertEqual(ControlHomeView.supervisionBadgeText(totalSeats: 5, stalledSeats: 0), "5 席")
+        XCTAssertEqual(ControlHomeView.supervisionBadgeText(totalSeats: nil, stalledSeats: 3), "— 席", "未配置时不得用停摆数顶出席位数")
+        XCTAssertEqual(ControlHomeView.supervisionBadgeText(totalSeats: 5, stalledSeats: -1), "5 席", "负停摆数按无停摆处理")
+        XCTAssertTrue(LocalChannelService.isOwnerSeatID("local-app"))
+        XCTAssertTrue(LocalChannelService.isOwnerSeatID("app"))
+        XCTAssertFalse(LocalChannelService.isOwnerSeatID("muse1"))
+        XCTAssertFalse(LocalChannelService.isOwnerSeatID(""))
+        XCTAssertFalse(LocalChannelService.isOwnerSeatID("local-app-2"))
+    }
+
+    func testAlign1DirectMessageEntryImplemented() {
+        let entry = EntryRegistry.find("feature_direct_message")
+        XCTAssertEqual(entry?.status, .implemented)
+        XCTAssertNil(entry?.todoMessage)
+        XCTAssertEqual(EntryRegistry.validate(), [])
+        let caps = AppFlagshipCapabilities(appState: nil)
+        XCTAssertEqual(caps.status(for: "supervision").state, .implementedUnverified)
+        XCTAssertEqual(caps.status(for: "notifications").state, .implementedUnverified)
+        XCTAssertEqual(caps.status(for: "devices").state, .implementedUnverified)
+        XCTAssertEqual(caps.status(for: "devicedetail").state, .implementedUnverified)
+        XCTAssertEqual(caps.status(for: "modelroute").state, .implementedUnverified)
+    }
+
     #if canImport(UIKit)
     @MainActor
     func testAll70FlagshipRoutesRenderInSimulatorHostingController() {
