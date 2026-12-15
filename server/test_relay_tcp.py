@@ -14,17 +14,17 @@ from relay_server import (  # noqa: E402
 )
 from relay_tcp_client import RelayTcpClient  # noqa: E402
 
-SECRET = "test-secret"
+TEST_SHARED_VALUE = "test-secret"
 SENTINEL = b"SENTINEL-PLAINTEXT-MUST-NOT-LOG"
 
 
 def start_server():
-    server = RelayServer(("127.0.0.1", 0), SECRET)
+    server = RelayServer(("127.0.0.1", 0), TEST_SHARED_VALUE)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, server.server_address[1]
 
 
-def raw_register(port, role, device, target="", secret=SECRET):
+def raw_register(port, role, device, target="", secret=TEST_SHARED_VALUE):
     conn = socket.create_connection(("127.0.0.1", port), timeout=5)
     conn.settimeout(5)
     reg = {"role": role, "device_id": device, "target_device_id": target}
@@ -43,7 +43,7 @@ def test_passthrough_and_heartbeat():
         sessions = []
         def on_data(session_id, body):
             sessions.append(session_id); got.append(body)
-        hand = RelayTcpClient(f"127.0.0.1:{port}", SECRET, "hand", "dev1",
+        hand = RelayTcpClient(f"127.0.0.1:{port}", TEST_SHARED_VALUE, "hand", "dev1",
                               on_data=on_data)
         hand.start()
         assert hand.registered.wait(5), "hand register"
@@ -120,7 +120,7 @@ def test_session_isolation_and_abnormal():
         def on_data(session_id, body):
             replies.append((session_id, body))
             hand.send_data(b"echo:" + body, session_id)
-        hand = RelayTcpClient(f"127.0.0.1:{port}", SECRET, "hand", "dev1",
+        hand = RelayTcpClient(f"127.0.0.1:{port}", TEST_SHARED_VALUE, "hand", "dev1",
                               on_data=on_data)
         hand.start(); assert hand.registered.wait(5)
         a = raw_register(port, "control", "ctlA", "dev1")
@@ -149,6 +149,27 @@ def test_session_isolation_and_abnormal():
         print("[isolation+abnormal] OK")
     finally:
         server.shutdown()
+
+import unittest  # noqa: E402
+
+
+class RelayTcpTest(unittest.TestCase):
+    """unittest entry points; the plain functions above stay runnable
+    directly (python3 server/test_relay_tcp.py). Without this wrapper
+    `python -m unittest server.test_relay_tcp` loads zero tests."""
+
+    def test_passthrough_and_heartbeat(self):
+        test_passthrough_and_heartbeat()
+
+    def test_supersede_and_bad_token(self):
+        test_supersede_and_bad_token()
+
+    def test_target_not_found_and_unregistered(self):
+        test_target_not_found_and_unregistered()
+
+    def test_session_isolation_and_abnormal(self):
+        test_session_isolation_and_abnormal()
+
 
 if __name__ == "__main__":
     test_passthrough_and_heartbeat()

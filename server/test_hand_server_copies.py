@@ -7,7 +7,9 @@ ACP discovery, pairing, mDNS/WebSocket/MCP, registry, self-update and
 webhook delivery all live in this single implementation; acp_client.py
 ships beside both copies (bundled install included) so ACP discovery
 works in standalone installs too; the two acp_client.py copies must
-also stay byte-identical.
+also stay byte-identical. relay_tcp_client.py likewise ships beside
+both copies so the outbound TCP relay (--tcp-relay) is not silently
+unavailable in bundled installs; its copies must stay byte-identical.
 Any change must land in both copies in the same commit.
 """
 
@@ -45,6 +47,19 @@ class HandServerCopiesTest(unittest.TestCase):
                         "acp_client.py missing from bundled install dir")
         self.assertEqual(_digest(server_acp), _digest(bundled_acp),
                          "acp_client.py copies drifted")
+
+
+    def test_relay_tcp_client_bundled_and_identical(self):
+        # Without relay_tcp_client.py beside the bundled hand_server.py,
+        # start_tcp_relay_bridge catches ImportError and the TCP relay is
+        # silently unavailable in standalone/bundled installs.
+        bundled = os.path.join(os.path.dirname(BUNDLED_COPY),
+                               "relay_tcp_client.py")
+        server = os.path.join(REPO_ROOT, "server", "relay_tcp_client.py")
+        self.assertTrue(os.path.isfile(bundled),
+                        "relay_tcp_client.py missing from bundled install dir")
+        self.assertEqual(_digest(server), _digest(bundled),
+                         "relay_tcp_client.py copies drifted")
 
 
 if __name__ == "__main__":

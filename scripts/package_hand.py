@@ -2,8 +2,8 @@
 """Repackage the WhereverCode Hand install bundle deterministically.
 
 Packs the current loose files from android/app/src/main/assets/install/
-(hand_server.py, acp_client.py, install-hand.sh, install-hand.ps1,
-uninstall-hand.sh, uninstall-hand.ps1) into
+(hand_server.py, acp_client.py, relay_tcp_client.py, install-hand.sh,
+install-hand.ps1, uninstall-hand.sh, uninstall-hand.ps1) into
 wherevercode-hand-<version>.tar.gz and wherevercode-hand-<version>.zip,
 then refreshes the matching entries in CHECKSUMS.sha256 (other entries
 are preserved verbatim, existing order and "<sha256>  <name>" format).
@@ -30,9 +30,9 @@ Usage:
   python3 scripts/package_hand.py --out-dir /tmp/hand-pkg   # elsewhere
   python3 scripts/package_hand.py --version 1.5.7
 
---check verifies: both archives exist, contain exactly the six files
+--check verifies: both archives exist, contain exactly the seven files
 byte-identical to the sources, are byte-identical to a fresh rebuild
-(determinism / staleness), and every CHECKSUMS.sha256 entry for the six
+(determinism / staleness), and every CHECKSUMS.sha256 entry for the seven
 files and both archives matches. Exit 0 = all good, 1 = mismatch.
 """
 
@@ -49,6 +49,7 @@ import zipfile
 FILES = (
     "hand_server.py",
     "acp_client.py",
+    "relay_tcp_client.py",
     "install-hand.sh",
     "install-hand.ps1",
     "uninstall-hand.sh",
@@ -275,7 +276,7 @@ def check(install_dir, out_dir, version):
         for problem in problems:
             print("FAIL: %s" % problem)
         return 1
-    print("OK: %s and %s contain the six current files byte-for-byte, "
+    print("OK: %s and %s contain the seven current files byte-for-byte, "
           "match a deterministic rebuild, and CHECKSUMS.sha256 agrees."
           % (tar_name, zip_name))
     return 0
@@ -290,7 +291,7 @@ def main(argv=None):
         description="Deterministically repackage the Hand install "
                     "bundle and refresh CHECKSUMS.sha256.")
     parser.add_argument("--install-dir", default=default_install,
-                        help="dir holding the six loose files "
+                        help="dir holding the seven loose files "
                              "(default: %(default)s)")
     parser.add_argument("--out-dir", default=None,
                         help="where archives + CHECKSUMS.sha256 go "
