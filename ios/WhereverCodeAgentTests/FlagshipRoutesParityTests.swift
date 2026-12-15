@@ -77,7 +77,7 @@ final class FlagshipRoutesParityTests: XCTestCase {
     }
 
     func testAlign3ChannelAvailabilityIsNotTautology() {
-        // N6（align3）远程未配且本地未装 → 不可用（显未配置引导页）；
+        // N6（align3）：远程未配且本地未装 → 不可用（显未配置引导页）；
         // 任一可用 → 可用。旧恒真式 hasToken || usesLocal 已撤。
         XCTAssertFalse(AppState.channelAvailable(remoteConfigured: false, localInstalled: false))
         XCTAssertTrue(AppState.channelAvailable(remoteConfigured: false, localInstalled: true))
