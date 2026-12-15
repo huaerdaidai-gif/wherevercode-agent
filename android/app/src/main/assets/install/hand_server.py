@@ -200,6 +200,8 @@ MAX_TEXT_BYTES = 2 * 1024 * 1024
 # 更新文件大小上限 2MB（live 文件约 160KB，留足余量；过大拒绝，
 # 防止误传/撑爆）。暂存、备份、看门狗文件都以 live 文件路径派生。
 MAX_HAND_UPDATE_BYTES = 2 * 1024 * 1024
+# acp_client.py 随 Hand 自更新同批下发时的大小上限（现约 39KB，同留余量）。
+MAX_ACP_CLIENT_UPDATE_BYTES = 2 * 1024 * 1024
 
 
 def hand_code_version() -> str:
@@ -212,6 +214,24 @@ def hand_code_version() -> str:
     try:
         digest = hashlib.sha256()
         with open(os.path.realpath(__file__), "rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                digest.update(chunk)
+        return digest.hexdigest()[:12]
+    except OSError:
+        return ""
+
+
+def acp_code_version(path: str | None = None) -> str:
+    """acp_client.py 代码版本 = 文件内容 SHA-256 前 12 位（同 hand 口径）。
+
+    默认取本文件同目录的 acp_client.py；文件不存在/读不到返回 ""，
+    调用方按“未知/未装”处理，不把未知当成最新。
+    """
+    target = path or os.path.join(
+        os.path.dirname(os.path.realpath(__file__)), "acp_client.py")
+    try:
+        digest = hashlib.sha256()
+        with open(target, "rb") as f:
             for chunk in iter(lambda: f.read(65536), b""):
                 digest.update(chunk)
         return digest.hexdigest()[:12]
@@ -233,7 +253,35 @@ PROBE_STATUS_NOT_INSTALLED = "not_installed"
 PROBE_STATUS_NOT_LOGGED_IN = "not_logged_in"
 PROBE_STATUS_TRANSIENT_FAILURE = "transient_failure"
 PROBE_STATUS_VERSION_CHANGED = "version_changed"
-DEFAULT_NON_ACP_ADAPTERS: dict[str, dict] = {}
+# 内置非 ACP 适配（真实 CLI、公开命令面；没装时探针如实 not_installed，
+# 绝不显示可用。用户 non_acp_adapters.json / 环境变量同 id 可覆盖本表）。
+# - aider：`aider --version` 探针；`aider --message <prompt>` 单条非交互
+#   运行并退出（aider 官方 scripting 用法）；模型走 `--model <model>`。
+#   aider 不在 ACP 注册表里，非 ACP 路径不与 ACP 席位重复。
+# - ollama：`ollama --version` 探针；`ollama list` 列本地已拉模型；
+#   `ollama run <model> <prompt>` 单条非交互运行。命令含 {model} 占位：
+#   探不到已拉模型（未 pull / 服务没起）时不报可用（见 probe_adapter_agent）。
+#   ollama 同样不在 ACP 注册表里。Copilot CLI 已有 ACP 注册
+#   （github-copilot-cli / copilot --acp），不在此重复造非 ACP 席位。
+DEFAULT_NON_ACP_ADAPTERS: dict[str, dict] = {
+    "aider": {
+        "display_name": "Aider",
+        "kind": "cli",
+        "capabilities": ["dev", "code", "agent"],
+        "binary_names": ["aider"],
+        "command": ["aider", "--message", "{prompt}"],
+        "probe": {"args": ["--version"]},
+        "model_flag": "--model",
+    },
+    "ollama": {
+        "display_name": "Ollama",
+        "kind": "cli",
+        "capabilities": ["chat", "code"],
+        "binary_names": ["ollama"],
+        "command": ["ollama", "run", "{model}", "{prompt}"],
+        "probe": {"args": ["--version"], "models_args": ["list"]},
+    },
+}
 
 ERR_NOT_AUTHORIZED = "cross_device_not_authorized"
 ERR_INVALID_CREDENTIAL = "invalid_credential"
@@ -1772,6 +1820,35 @@ class AgentDiscoveryManager:
             self._save_record(agent_id, record, prev)
             return record
 
+        if "{model}" in spec_obj.get("command", []) and not model_info.get("selected_model"):
+            # 命令必须带模型名（如 ollama run <model>）：CLI 装了但探不到
+            # 已拉模型/服务没起时如实不可用，不许显示可用却跑不起来。
+            record = {
+                "agent_id": agent_id,
+                "display_name": spec_obj.get("display_name", agent_id),
+                "kind": spec_obj.get("kind", "cli"),
+                "protocol": "adapter",
+                "capabilities": list(spec_obj.get("capabilities", ["dev"])),
+                "binary": binary,
+                "launch_argv": [],
+                "extra_env": dict(spec_obj.get("env") or {}),
+                "installed": True,
+                "available": False,
+                "version": version,
+                "previous_version": prev_version if version_changed else prev.get("previous_version"),
+                "probe_status": PROBE_STATUS_TRANSIENT_FAILURE,
+                "probe_reason": "CLI 已装，但未探到可用模型（命令需要模型名，如 ollama 需先 pull 模型且服务在跑），暂不可用",
+                "probed_at": now_iso,
+                "probed_at_ts": now,
+                "probe_attempts": attempts,
+                "consecutive_transient_failures": int(prev.get("consecutive_transient_failures", 0)) + 1,
+                "models": list(model_info.get("models") or []),
+                "selected_model": None,
+                "model_probe_source": model_info.get("model_probe_source", "none"),
+            }
+            self._save_record(agent_id, record, prev)
+            return record
+
         status = PROBE_STATUS_VERSION_CHANGED if version_changed else PROBE_STATUS_AVAILABLE
         reason = (
             f"版本变化：{prev_version} -> {version}（已自动刷新可用性与模型目录）"
@@ -1884,6 +1961,12 @@ class AgentDiscoveryManager:
             cmd = [binary, *template[1:]]
         else:
             cmd = [part.replace("{binary}", binary) for part in template]
+        if "{model}" in cmd:
+            if not selected_model:
+                # 占位模型名没着落（如 ollama 未探到已拉模型）：不拼
+                # 半截命令，调用方按不可用处理。
+                return []
+            cmd = [part.replace("{model}", selected_model) for part in cmd]
         model_flag = spec.get("model_flag")
         if model_flag and selected_model and model_flag not in cmd:
             cmd = [cmd[0], model_flag, selected_model, *cmd[1:]]
@@ -3010,6 +3093,10 @@ class HandServer:
             # 两个字段，直接忽略，hello 兼容不变。
             "hand_version": hand_code_version(),
             "update_supported": True,
+            # acp_client.py 同目录版本（自更新同批下发后 App 凭此验
+            # 两件套都到位）；没装 acp_client.py 时不带此字段。
+            **({"acp_version": acp_code_version()}
+               if acp_code_version() else {}),
             # 可选字段：注册表摘要（App 由此列出七类扩展与自定义项；
             # 不识该字段的旧版 App 直接忽略，hello 兼容不变）。
             "extensions": self._safe_hello_extensions(),
@@ -3684,68 +3771,147 @@ class HandServer:
         """本 Hand 文件的真实路径（解掉 releases/current 这类符号链接）。"""
         return os.path.realpath(__file__)
 
-    def _update_stage(self, conn, session_key, envelope, seq, args) -> None:
-        """暂存新版 Hand：写 <live>.new，验 sha256 + py_compile。
+    def _live_acp_path(self) -> str:
+        """与 live Hand 同目录的 acp_client.py 路径（自更新同批下发目标）。"""
+        return os.path.join(os.path.dirname(self._live_hand_path()),
+                            "acp_client.py")
 
-        只暂存、不替换、不重启；stage 失败不影响正在跑的版本。
-        回 cross_device_result，output 为 JSON：{"staged": true,
-        "version", "size"}。
+    @staticmethod
+    def _decode_update_payload(content_b64: str, expect_sha: str,
+                               label: str, max_bytes: int) -> bytes:
+        """解码并校验一份自更新载荷：base64、大小上限、sha256、语法。
+
+        任一不过抛 ValueError（消息可直接回给 App）；只校验不落盘，
+        两件套都验完才暂存，stage 失败不留半套暂存。
         """
-        content_b64 = str(args.get("content_b64", ""))
-        expect_sha = str(args.get("sha256", "")).lower()
-        version = str(args.get("version", ""))
-        if not content_b64 or not expect_sha or not version:
-            self._error(conn, session_key, envelope, seq + 1, ERR_COMMAND_NOT_ALLOWED,
-                        "stage 参数不完整：需要 content_b64 + sha256 + version")
-            return
         try:
             padded = content_b64 + "=" * (-len(content_b64) % 4)
             content = base64.urlsafe_b64decode(padded)
         except Exception:
-            self._error(conn, session_key, envelope, seq + 1, ERR_COMMAND_NOT_ALLOWED,
-                        "新 Hand 文件不是合法 base64")
-            return
-        if len(content) > MAX_HAND_UPDATE_BYTES:
-            self._error(conn, session_key, envelope, seq + 1, ERR_COMMAND_NOT_ALLOWED,
-                        f"新 Hand 文件太大（{len(content)} 字节，上限 {MAX_HAND_UPDATE_BYTES} 字节）")
-            return
+            raise ValueError(f"新 {label} 文件不是合法 base64")
+        if len(content) > max_bytes:
+            raise ValueError(
+                f"新 {label} 文件太大（{len(content)} 字节，上限 {max_bytes} 字节）")
         digest = hashlib.sha256(content).hexdigest()
-        if digest != expect_sha or digest[:12] != version:
+        if digest != expect_sha:
+            raise ValueError(
+                f"新 {label} 文件 sha256 与声明不一致（传输可能损坏），请重试")
+        try:
+            compile(content, label, "exec")
+        except SyntaxError as e:
+            raise ValueError(
+                f"新 {label} 文件语法不对（{e}），已丢弃暂存，未动正在跑的版本")
+        return content
+
+    @staticmethod
+    def _write_staged_tmp(staged: str, content: bytes) -> str:
+        tmp = staged + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(content)
+        os.chmod(tmp, 0o600)
+        return tmp
+
+    @staticmethod
+    def _restore_file_atomic(src: str, dst: str) -> None:
+        tmp = dst + ".rollback-tmp"
+        shutil.copy2(src, tmp)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, dst)
+
+    def _update_stage(self, conn, session_key, envelope, seq, args) -> None:
+        """暂存新版 Hand（可同批带 acp_client.py）：验 sha256 + 语法后落 .new。
+
+        只暂存、不替换、不重启；stage 失败不影响正在跑的版本，也不留
+        半套暂存。旧 App 只发 hand 本体（无 acp_* 参数）时保持兼容，
+        且会清掉上一轮遗留的 acp_client.py.new，避免 apply 把新 hand
+        与陈旧 acp 拼成一套。回 wherevercode_device_admin_reply：
+        {"staged": true, "version", "size"}，带 acp 时另加
+        {"acp_version", "acp_size"}。
+        """
+        content_b64 = str(args.get("content_b64", "") or "")
+        expect_sha = str(args.get("sha256", "") or "").lower()
+        version = str(args.get("version", "") or "")
+        acp_b64 = str(args.get("acp_content_b64", "") or "")
+        acp_sha = str(args.get("acp_sha256", "") or "").lower()
+        acp_version_arg = str(args.get("acp_version", "") or "")
+        if not content_b64 or not expect_sha or not version:
             self._error(conn, session_key, envelope, seq + 1, ERR_COMMAND_NOT_ALLOWED,
-                        "新 Hand 文件 sha256 与声明不一致（传输可能损坏），请重试")
+                        "stage 参数不完整：需要 content_b64 + sha256 + version")
+            return
+        if bool(acp_b64) != bool(acp_sha):
+            self._error(conn, session_key, envelope, seq + 1, ERR_COMMAND_NOT_ALLOWED,
+                        "stage 参数不完整：acp_content_b64 与 acp_sha256 必须同时提供（或都不提供）")
+            return
+        try:
+            content = self._decode_update_payload(
+                content_b64, expect_sha, "Hand", MAX_HAND_UPDATE_BYTES)
+            if hashlib.sha256(content).hexdigest()[:12] != version:
+                raise ValueError(
+                    "新 Hand 文件 sha256 与声明不一致（传输可能损坏），请重试")
+            acp_content = None
+            acp_version = ""
+            if acp_b64:
+                acp_content = self._decode_update_payload(
+                    acp_b64, acp_sha, "acp_client.py",
+                    MAX_ACP_CLIENT_UPDATE_BYTES)
+                acp_version = acp_sha[:12]
+                if acp_version_arg and acp_version_arg != acp_version:
+                    raise ValueError(
+                        "新 acp_client.py 文件 sha256 与声明不一致（传输可能损坏），请重试")
+        except ValueError as e:
+            self._error(conn, session_key, envelope, seq + 1,
+                        ERR_COMMAND_NOT_ALLOWED, str(e))
             return
         staged = self._live_hand_path() + ".new"
+        acp_staged = self._live_acp_path() + ".new"
+        tmps: list[str] = []
         try:
-            tmp = staged + ".tmp"
-            with open(tmp, "wb") as f:
-                f.write(content)
-            os.chmod(tmp, 0o600)
-            os.replace(tmp, staged)
+            if acp_content is None:
+                # 旧 App 只更新本体：清陈旧 acp 暂存，apply 只换 hand。
+                try:
+                    os.unlink(acp_staged)
+                except FileNotFoundError:
+                    pass
+            tmps.append(self._write_staged_tmp(staged, content))
+            if acp_content is not None:
+                tmps.append(self._write_staged_tmp(acp_staged, acp_content))
+            # 两份 tmp 都写好再逐个原子改名；任一失败清掉本轮暂存，
+            # 不留半套 .new 给 apply。
+            os.replace(tmps[0], staged)
+            if acp_content is not None:
+                os.replace(tmps[1], acp_staged)
         except OSError as e:
+            for path in (*tmps, staged, acp_staged):
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
             self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
                         f"暂存新版失败（写不进 {staged}）：{e}")
             return
-        try:
-            compile(content, staged, "exec")
-        except SyntaxError as e:
-            try:
-                os.unlink(staged)
-            except OSError:
-                pass
-            self._error(conn, session_key, envelope, seq + 1, ERR_COMMAND_NOT_ALLOWED,
-                        f"新 Hand 文件语法不对（{e}），已丢弃暂存，未动正在跑的版本")
-            return
-        self.state.audit({"event": "hand_update_stage", "client": envelope.get("source_device_id", ""),
-                          "version": version, "size": len(content)})
-        self._send(conn, session_key, envelope, "wherevercode_device_admin_reply",
-                   {"staged": True, "version": version, "size": len(content)}, seq + 1)
+        audit = {"event": "hand_update_stage",
+                 "client": envelope.get("source_device_id", ""),
+                 "version": version, "size": len(content)}
+        reply = {"staged": True, "version": version, "size": len(content)}
+        if acp_content is not None:
+            audit["acp_version"] = acp_version
+            audit["acp_size"] = len(acp_content)
+            reply["acp_version"] = acp_version
+            reply["acp_size"] = len(acp_content)
+        self.state.audit(audit)
+        self._send(conn, session_key, envelope,
+                   "wherevercode_device_admin_reply", reply, seq + 1)
 
-    def _update_watchdog_script(self, backup_path: str, new_version: str) -> str:
+    def _update_watchdog_script(self, backup_path: str, new_version: str,
+                                acp_backup_path: str | None = None,
+                                acp_was_absent: bool = False) -> str:
         """写自更新看门狗（state dir/update-watchdog.sh，detach 运行）。
 
         看门狗在 apply 后 25 秒开始检查：新版起来时会在 state dir 写
         update-health-<新版本>；文件在且是 2 分钟内写的 = 健康，退出。
-        三次都看不到 = 新版没起来：把备份拷回 live，重启服务（先试
+        三次都看不到 = 新版没起来：把备份拷回 live（同批更新的
+        acp_client.py 一并恢复：有备份拷回、更新前不存在则删掉新装
+        的），重启服务（先试
         launchd，再试 systemd，最后 nohup 原命令兜底），并留
         update-rollback-<新版本> 标记，App poll hello 时能看到回滚。
         """
@@ -3764,6 +3930,10 @@ class HandServer:
         sh.append('# Hand 自更新看门狗（apply 时生成，检查完自删）。')
         sh.append('LIVE=${WHEREVERCODE_WATCHDOG_LIVE:-' + shlex.quote(live) + '}')
         sh.append('BACKUP=' + shlex.quote(backup_path))
+        sh.append('ACP_LIVE=${WHEREVERCODE_WATCHDOG_ACP_LIVE:-'
+                  + shlex.quote(self._live_acp_path()) + '}')
+        sh.append('ACP_BACKUP=' + shlex.quote(acp_backup_path or ''))
+        sh.append('ACP_ABSENT=' + ('1' if acp_was_absent else '0'))
         sh.append('STATE=' + shlex.quote(state_dir))
         sh.append('PORT=%d' % self.port)
         sh.append('VERSION=' + shlex.quote(new_version))
@@ -3779,6 +3949,9 @@ class HandServer:
         sh.append('done')
         sh.append('# 新版没起来：恢复备份并重启。')
         sh.append('cp "$BACKUP" "$LIVE"')
+        sh.append('if [ "$ACP_ABSENT" = "1" ]; then rm -f "$ACP_LIVE"; '
+                  'elif [ -n "$ACP_BACKUP" ] && [ -f "$ACP_BACKUP" ]; then '
+                  'cp "$ACP_BACKUP" "$ACP_LIVE"; fi')
         sh.append('rm -f "$STATE/update-health-$VERSION"')
         sh.append('date -u +%Y-%m-%dT%H:%M:%SZ > "$STATE/update-rollback-$VERSION"')
         sh.append('if python3 -c "import socket; s=socket.socket(); s.settimeout(2); s.connect((\'127.0.0.1\', $PORT)); s.close()" 2>/dev/null; then')
@@ -3860,12 +4033,17 @@ class HandServer:
         sh.append('exit 1')
         return chr(10).join(sh) + chr(10)
 
-    def _write_update_watchdog(self, backup_path: str, new_version: str) -> str:
+    def _write_update_watchdog(self, backup_path: str, new_version: str,
+                               acp_backup_path: str | None = None,
+                               acp_was_absent: bool = False) -> str:
         state_dir = self.state.dir
         watchdog = os.path.join(state_dir, "update-watchdog.sh")
         log = os.path.join(state_dir, "update-watchdog.log")
         with open(watchdog, 'w', encoding='utf-8') as f:
-            f.write(self._update_watchdog_script(backup_path, new_version))
+            f.write(self._update_watchdog_script(
+                backup_path, new_version,
+                acp_backup_path=acp_backup_path,
+                acp_was_absent=acp_was_absent))
         os.chmod(watchdog, 0o700)
         with open(log, 'ab') as lf:
             subprocess.Popen(['/bin/sh', watchdog], start_new_session=True,
@@ -3886,33 +4064,85 @@ class HandServer:
             pass
 
     def _update_apply(self, conn, session_key, envelope, seq) -> None:
-        """应用已暂存的新版：备份 → 原子替换 → 看门狗 → 回包 → 退出重载。
+        """应用已暂存的新版：备份齐 → 原子替换（acp 先、hand 后）→ 看门狗。
 
-        退出后由 supervisor（launchd KeepAlive / systemd Restart=always）
-        或看门狗（nohup 设备）拉起新版；新版起不来时看门狗恢复备份。
-        回包先发再退出：App 收到 applied 后去 poll hello 验版本。
+        带 acp 暂存时两件套一起换：先把两份备份都落好（acp 原本不
+        存在时落 .absent 标记，回滚即删掉新装的 acp），再替换；hand
+        替换失败则把 acp 恢复原样，不留半套。备份后缀统一用更新前
+        hand 版本，rollback/watchdog 凭同一后缀配对恢复两者。
+        退出后由 supervisor 或看门狗拉起新版；回包先发再退出，带
+        acp 时回复另加 acp_version / acp_backup。
         """
         live = self._live_hand_path()
         staged = live + ".new"
+        acp_live = self._live_acp_path()
+        acp_staged = acp_live + ".new"
         if not os.path.isfile(staged):
             self._error(conn, session_key, envelope, seq + 1, ERR_COMMAND_NOT_ALLOWED,
                         "没有已暂存的新版本，请先 stage")
             return
+        has_acp = os.path.isfile(acp_staged)
+        try:
+            with open(staged, "rb") as f:
+                new_content = f.read()
+            compile(new_content, staged, "exec")
+            new_version = hashlib.sha256(new_content).hexdigest()[:12]
+            acp_version = ""
+            if has_acp:
+                with open(acp_staged, "rb") as f:
+                    acp_content = f.read()
+                compile(acp_content, acp_staged, "exec")
+                acp_version = hashlib.sha256(acp_content).hexdigest()[:12]
+        except (OSError, SyntaxError) as e:
+            self._error(conn, session_key, envelope, seq + 1, ERR_COMMAND_NOT_ALLOWED,
+                        f"已暂存的新版本不可用（{e}），未动正在跑的版本，请重新 stage")
+            return
         old_version = hand_code_version()
-        backup = live + ".bak-" + (old_version or "unknown")
+        suffix = old_version or "unknown"
+        backup = live + ".bak-" + suffix
+        acp_backup = acp_live + ".bak-" + suffix if has_acp else None
+        acp_absent_marker = (acp_backup + ".absent"
+                             if has_acp and not os.path.isfile(acp_live)
+                             else None)
+        # 先备份齐再替换：任一备份失败都不动 live。
         try:
             shutil.copy2(live, backup)
             os.chmod(backup, 0o600)
+            if has_acp:
+                if acp_absent_marker:
+                    with open(acp_absent_marker, "w", encoding="utf-8") as f:
+                        f.write("acp_client.py absent before update\n")
+                    os.chmod(acp_absent_marker, 0o600)
+                    # 同后缀旧备份与标记不能并存（回滚会配错对）。
+                    try:
+                        os.unlink(acp_backup)
+                    except OSError:
+                        pass
+                else:
+                    shutil.copy2(acp_live, acp_backup)
+                    os.chmod(acp_backup, 0o600)
+                    try:
+                        os.unlink(acp_backup + ".absent")
+                    except OSError:
+                        pass
         except OSError as e:
             self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
                         f"备份正在跑的版本失败：{e}")
             return
         try:
-            with open(staged, "rb") as f:
-                new_digest = hashlib.sha256(f.read()).hexdigest()
-            new_version = new_digest[:12]
+            if has_acp:
+                os.replace(acp_staged, acp_live)
             os.replace(staged, live)
         except OSError as e:
+            # hand 没换上而 acp 已换：把 acp 恢复原样，不留半套。
+            if has_acp and not os.path.isfile(acp_staged):
+                try:
+                    if acp_absent_marker:
+                        os.unlink(acp_live)
+                    elif acp_backup:
+                        self._restore_file_atomic(acp_backup, acp_live)
+                except OSError:
+                    pass
             self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
                         f"替换 Hand 文件失败：{e}")
             return
@@ -3922,49 +4152,107 @@ class HandServer:
         except OSError:
             pass
         try:
-            self._write_update_watchdog(backup, new_version)
+            self._write_update_watchdog(
+                backup, new_version,
+                acp_backup_path=acp_absent_marker or acp_backup,
+                acp_was_absent=bool(acp_absent_marker))
         except OSError as e:
             # 看门狗写不进也不拦更新：App poll hello 仍能发现新版没起来，
             # 再发 rollback；如实记一条审计，不报假成功。
             self.state.audit({"event": "hand_update_watchdog_failed",
                               "version": new_version, "error": str(e)})
-        self.state.audit({"event": "hand_update_apply", "client": envelope.get("source_device_id", ""),
-                          "from": old_version, "to": new_version, "backup": backup})
+        audit = {"event": "hand_update_apply",
+                 "client": envelope.get("source_device_id", ""),
+                 "from": old_version, "to": new_version, "backup": backup}
+        reply = {"applied": True, "version": new_version, "backup": backup}
+        if has_acp:
+            audit["acp_version"] = acp_version
+            audit["acp_backup"] = acp_absent_marker or acp_backup
+            reply["acp_version"] = acp_version
+            reply["acp_backup"] = acp_absent_marker or acp_backup
+        self.state.audit(audit)
         self._send(conn, session_key, envelope, "wherevercode_device_admin_reply",
-                   {"applied": True, "version": new_version, "backup": backup}, seq + 1)
+                   reply, seq + 1)
         # 1 秒后退出进程（回包先走完）：supervisor 或看门狗拉起新版。
         # 注意：这里是连接处理线程，sys.exit 只会退出本线程，必须用
         # os._exit 才能结束整个进程。
         threading.Timer(1.0, lambda: os._exit(0)).start()
 
     def _update_rollback(self, conn, session_key, envelope, seq) -> None:
-        """从备份恢复：<live>.bak-<版本> 拷回 live，退出重载。
+        """从备份恢复 hand（同后缀 acp 备份在则一并恢复），退出重载。
 
         备份不存在 = 没东西可回滚，如实报错，不碰正在跑的版本。
+        acp 侧：同后缀 .absent 标记在 = 更新前本无 acp，回滚删掉
+        新装的 acp；同后缀备份在 = 拷回；两者皆无（旧 App 只更新
+        本体的那次）= acp 不动。回复带 acp_version（如恢复了 acp）。
         """
         live = self._live_hand_path()
+        acp_live = self._live_acp_path()
         args = envelope.get("args", {}) or {}
         version = str(args.get("version", "")) if isinstance(args, dict) else ""
         candidates = []
         if version:
             candidates.append(live + ".bak-" + version)
-        import glob
         candidates += sorted(glob.glob(live + ".bak-*"), reverse=True)
         backup = next((c for c in candidates if os.path.isfile(c)), None)
         if backup is None:
             self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
                         "没有可用的备份（未找到 .bak-* 文件），无法回滚")
             return
+        suffix = backup[len(live) + len(".bak-"):]
+        acp_backup = acp_live + ".bak-" + suffix
+        acp_absent_marker = acp_backup + ".absent"
+        restore_acp = os.path.isfile(acp_backup)
+        remove_acp = os.path.isfile(acp_absent_marker)
+        # 先快照当前 acp，hand 恢复失败时把 acp 放回原样，不留半套。
+        acp_snapshot = None
+        acp_was_present = os.path.isfile(acp_live)
         try:
-            shutil.copy2(backup, live)
+            if (restore_acp or remove_acp) and acp_was_present:
+                acp_snapshot = acp_live + ".rollback-snapshot"
+                shutil.copy2(acp_live, acp_snapshot)
+            if remove_acp:
+                try:
+                    os.unlink(acp_live)
+                except FileNotFoundError:
+                    pass
+            elif restore_acp:
+                self._restore_file_atomic(acp_backup, acp_live)
+            self._restore_file_atomic(backup, live)
         except OSError as e:
+            try:
+                if acp_snapshot and os.path.isfile(acp_snapshot):
+                    self._restore_file_atomic(acp_snapshot, acp_live)
+                elif (restore_acp or remove_acp) and not acp_was_present:
+                    os.unlink(acp_live)
+            except OSError:
+                pass
             self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
                         f"恢复备份失败：{e}")
             return
-        self.state.audit({"event": "hand_update_rollback", "client": envelope.get("source_device_id", ""),
-                          "backup": backup})
+        finally:
+            if acp_snapshot:
+                try:
+                    os.unlink(acp_snapshot)
+                except OSError:
+                    pass
+        audit = {"event": "hand_update_rollback",
+                 "client": envelope.get("source_device_id", ""),
+                 "backup": backup}
+        reply = {"rolled_back": True, "backup": backup}
+        if restore_acp and not remove_acp:
+            audit["acp_backup"] = acp_backup
+            reply["acp_backup"] = acp_backup
+            restored = acp_code_version(acp_live)
+            if restored:
+                audit["acp_version"] = restored
+                reply["acp_version"] = restored
+        elif remove_acp:
+            audit["acp_removed"] = True
+            reply["acp_removed"] = True
+        self.state.audit(audit)
         self._send(conn, session_key, envelope, "wherevercode_device_admin_reply",
-                   {"rolled_back": True, "backup": backup}, seq + 1)
+                   reply, seq + 1)
         threading.Timer(1.0, lambda: os._exit(0)).start()
 
     # -- list/read/write --------------------------------------------------------

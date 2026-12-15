@@ -683,8 +683,11 @@ fun parseWsTokenReply(json: String): WsTokenResult? {
 
 /**
  * 解析 Hand 设备管理回包：`{"type":"wherevercode_device_admin_reply",
- * "version":1,"args":{...}}`。类型/版本不对、args 缺失、JSON 坏了
- * 都返回 null（调用方报“不是有效的设备管理回包”，不抛错）。
+ * "version":1,"args":{...}}`。服务端拒绝走 cross_device_error
+ * （args 带 code/message，如设备控制的 unavailable/confirm_required）：
+ * 原样回 [HandAdminResult.Failed]，让 UI 显示服务端原话，不吞成
+ * “回包无效”。其余类型/版本不对、args 缺失、JSON 坏了都返回 null
+ * （调用方报“不是有效的设备管理回包”，不抛错）。
  * 不能走 [HandProtocol.parseJson]：它只认 cross_device_tool_call 与
  * 三种回包类型，且要求 action 在白名单、task_id 非空——管理回包
  * 两项都不满足（与 parseWsTokenReply 同理）。
@@ -692,6 +695,20 @@ fun parseWsTokenReply(json: String): WsTokenResult? {
 fun parseHandAdminReply(json: String): HandAdminResult? {
     return try {
         val obj = JSONObject(json)
+        if (obj.optString("type", "") == HandClient.TYPE_ERROR) {
+            if (obj.optInt("version", -1) != 1) return null
+            val errArgs = obj.optJSONObject("args")
+            val code = errArgs?.optString("code", "") ?: ""
+            val message = errArgs?.optString("message", "") ?: ""
+            return HandAdminResult.Failed(
+                when {
+                    message.isNotBlank() && code.isNotBlank() -> "$message（$code）"
+                    message.isNotBlank() -> message
+                    code.isNotBlank() -> "服务端拒绝了该操作（$code）"
+                    else -> "服务端拒绝了该操作"
+                },
+            )
+        }
         if (obj.optString("type", "") != HandProtocol.DEVICE_ADMIN_REPLY_TYPE) return null
         if (obj.optInt("version", -1) != 1) return null
         val argsObj = obj.optJSONObject("args") ?: return null

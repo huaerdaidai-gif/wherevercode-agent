@@ -175,6 +175,27 @@ class HandAdminClientTest {
     }
 
     @Test
+    fun `parseHandAdminReply surfaces server error verbatim`() {
+        // 设备控制等管理动作被服务端拒绝时回 cross_device_error：
+        // 原文透传给 UI，不吞成“回包无效”。
+        val err = JSONObject()
+        err.put("type", HandClient.TYPE_ERROR)
+        err.put("version", 1)
+        err.put(
+            "args",
+            JSONObject()
+                .put("code", "command_not_allowed")
+                .put("message", "截图失败（macOS 多为屏幕录制未授权）"),
+        )
+        val parsed = parseHandAdminReply(err.toString())
+        assertTrue(parsed is HandAdminResult.Failed)
+        assertEquals(
+            "截图失败（macOS 多为屏幕录制未授权）（command_not_allowed）",
+            (parsed as HandAdminResult.Failed).reason,
+        )
+    }
+
+    @Test
     fun `parseHandAdminReply rejects wrong type version and bad json`() {
         assertNull(parseHandAdminReply(adminReplyJson(mapOf()).replace(
             HandProtocol.DEVICE_ADMIN_REPLY_TYPE, "cross_device_result",

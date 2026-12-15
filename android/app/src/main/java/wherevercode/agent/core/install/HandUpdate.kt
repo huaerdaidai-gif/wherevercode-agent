@@ -61,8 +61,20 @@ sealed class HandUpdateOutcome {
 
 /** Hand 管理调用的端口（HandClient 实现；单测用假实现）。 */
 interface HandAdminPort {
-    /** stage：把新文件发过去暂存（Hand 验 sha256 + py_compile）。 */
-    suspend fun stageUpdate(deviceId: String, content: ByteArray, sha256: String, version: String): Result<String>
+    /**
+     * stage：把新文件发过去暂存（Hand 验 sha256 + py_compile）。
+     * acpContent/acpSha256 是同批的 acp_client.py（自更新带 ACP，
+     * 缺了它新版 Hand 的 ACP 发现会用旧客户端）；两者同有同无，
+     * 都为 null 时只更新 hand 本体（兼容旧 Hand）。
+     */
+    suspend fun stageUpdate(
+        deviceId: String,
+        content: ByteArray,
+        sha256: String,
+        version: String,
+        acpContent: ByteArray? = null,
+        acpSha256: String? = null,
+    ): Result<String>
 
     /** apply：让 Hand 原子替换 live 文件并重启。 */
     suspend fun applyUpdate(deviceId: String): Result<String>
@@ -94,13 +106,16 @@ class HandUpdateRunner(
         sha256: String,
         newVersion: String,
         oldVersion: String,
+        /** 同批 acp_client.py 内容与 sha256（同有同无；null=只更新本体）。 */
+        acpContent: ByteArray? = null,
+        acpSha256: String? = null,
         /** 验版本超时（默认 60 秒；单测传小值）。 */
         verifyTimeoutMs: Long = 60_000,
         /** poll hello 间隔（默认 2 秒；单测传小值）。 */
         verifyIntervalMs: Long = 2_000,
     ): HandUpdateOutcome {
         onStep(HandUpdateStep.STAGING)
-        val staged = admin.stageUpdate(deviceId, content, sha256, newVersion)
+        val staged = admin.stageUpdate(deviceId, content, sha256, newVersion, acpContent, acpSha256)
         if (staged.isFailure) {
             return HandUpdateOutcome.Failed("暂存失败：${staged.exceptionOrNull()?.message ?: "未知错误"}")
         }

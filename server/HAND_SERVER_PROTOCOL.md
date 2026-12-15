@@ -222,3 +222,51 @@ import + wmctrl；Android input/screencap/dumpsys（输入仅 ASCII）；
 其余平台如实不可用。事件与心跳落 state-dir 的
 `device_events.json` / `device_heartbeats.json`，心跳超时
 600 秒生成去重的 `heartbeat_missed` 事件。
+
+## Hand 自更新（update_hand，可同批带 acp_client.py）
+
+入口：`wherevercode_device_admin` 密封动作 `action="update_hand"`，
+须 `confirmed=true`，`args.phase` 三段式：
+
+- `stage`：`args` 需 `content_b64`（Base64url）+ `sha256` + `version`
+  （= sha256 前 12 位）。可同批带 acp_client.py：另加可选
+  `acp_content_b64` + `acp_sha256`（必须同时提供或都不提供；可选
+  `acp_version` 若提供须等于 acp_sha256 前 12 位）。两份载荷都验
+  大小上限（各 2 MiB）、sha256 与 Python 语法，全部通过才暂存到
+  live 同目录 `hand_server.py.new` / `acp_client.py.new`；任一失败
+  不留半套暂存、不动正在跑的版本。旧 App 只发 hand 本体时保持兼容，
+  且服务端会清掉上一轮遗留的 `acp_client.py.new`，避免新 hand 与
+  陈旧 acp 拼套。回复 `{"staged": true, "version", "size"}`，带 acp
+  时另加 `{"acp_version", "acp_size"}`。
+- `apply`：先把备份落齐再原子替换（acp 先、hand 后，hand 替换失败
+  则 acp 恢复原样，不留半套）。备份为 `hand_server.py.bak-<更新前
+  hand 版本>` 与同后缀 `acp_client.py.bak-<同后缀>`；更新前本无
+  acp_client.py 时落 `acp_client.py.bak-<后缀>.absent` 标记。随后
+  写看门狗、回包、退出重载；新版起不来时看门狗把 hand 与 acp 一并
+  恢复（.absent 时删掉新装的 acp）。回复 `{"applied": true,
+  "version", "backup"}`，带 acp 时另加 `{"acp_version", "acp_backup"}`。
+- `rollback`：按 `args.version`（可选）或最新 `.bak-*` 恢复 hand，
+  同后缀 acp 备份在则一并恢复、`.absent` 标记在则删掉新装的 acp、
+  两者皆无（旧 App 只更新本体的那次）则 acp 不动。回复
+  `{"rolled_back": true, "backup"}`，恢复了 acp 时另加
+  `{"acp_backup", "acp_version"}`，删掉 acp 时另加 `{"acp_removed": true}`。
+
+hello 回包另带可选 `acp_version`（同目录 acp_client.py 内容
+SHA-256 前 12 位；没装 acp_client.py 时不带此字段），App 凭
+`hand_version` + `acp_version` 判断两件套是否都已同步到位。
+
+## 内置非 ACP 适配（默认表）
+
+`DEFAULT_NON_ACP_ADAPTERS` 内置两个真实非 ACP CLI（用户
+`non_acp_adapters.json` / `WHEREVERCODE_NON_ACP_ADAPTERS` 同 id
+可覆盖）：
+
+- `aider`：探针 `aider --version`；运行 `aider --message {prompt}`
+  （单条非交互），模型走 `--model <model>`。
+- `ollama`：探针 `ollama --version` + `ollama list` 列本地已拉
+  模型；运行 `ollama run {model} {prompt}`。探不到已拉模型（未
+  pull / 服务没起）时 `available=false`，不显示可用。
+
+没装的 CLI 探针如实 `probe_status="not_installed"`、`available=false`。
+Copilot CLI 已有 ACP 注册（`github-copilot-cli`，`copilot --acp`），
+不在非 ACP 默认表重复造席位。

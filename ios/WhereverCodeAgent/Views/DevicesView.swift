@@ -1000,6 +1000,11 @@ private struct DeviceDetailSheet: View {
     @State private var isRediscovering = false
     @State private var rediscoverResult: String?
     @State private var showHandUpdateHint = false
+    @State private var controlBusy = false
+    @State private var controlResult: String?
+    @State private var screenshotImage: UIImage?
+    @State private var screenshotPixelSize: (width: Int, height: Int)?
+    @State private var clickArmed = false
 
     var body: some View {
         NavigationStack {
@@ -1146,6 +1151,64 @@ private struct DeviceDetailSheet: View {
                             .foregroundStyle(.blue)
                     }
                 } header: { Text("远程文件管理 (Hand 协议)").textCase(nil) }
+
+                // 设备控制（截图 / 点击 / 状态）：走 HandClient
+                // .requestHandAdmin 的 device_admin 动作（screen_capture /
+                // screen_click / device_status，confirmed=true）。未配对
+                // 时按钮禁用并说明；失败原样显示服务端错误，不假成功。
+                Section {
+                    if !isLocallyAuthorized {
+                        Text("尚未完成配对，设备控制不可用：请先完成配对后再截图、点击或查看状态。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Button("截图") { captureScreenshot() }
+                        .disabled(controlBusy || !isLocallyAuthorized || (device.baseUrl?.isEmpty ?? true))
+                    Button(screenshotPixelSize == nil ? "点击（先截图）" : (clickArmed ? "取消点击" : "点击")) {
+                        if screenshotPixelSize == nil {
+                            controlResult = "先点「截图」拿到设备画面，再点图上位置发送点击。"
+                        } else {
+                            clickArmed.toggle()
+                            controlResult = clickArmed
+                                ? "已进入点击模式：点截图上要点击的位置。"
+                                : "已取消点击模式。"
+                        }
+                    }
+                    .disabled(controlBusy || !isLocallyAuthorized || screenshotPixelSize == nil)
+                    Button("状态") { loadDeviceStatus() }
+                        .disabled(controlBusy || !isLocallyAuthorized || (device.baseUrl?.isEmpty ?? true))
+
+                    if let screenshotImage, let pixelSize = screenshotPixelSize {
+                        GeometryReader { geo in
+                            Image(uiImage: screenshotImage)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: geo.size.width, height: geo.size.height)
+                                .contentShape(Rectangle())
+                                .gesture(
+                                    DragGesture(minimumDistance: 0)
+                                        .onEnded { value in
+                                            handleScreenshotTap(
+                                                location: value.location,
+                                                viewSize: geo.size,
+                                                pixelSize: pixelSize
+                                            )
+                                        },
+                                    // 未进入点击模式时不抢滚动手势。
+                                    including: clickArmed ? .all : .none
+                                )
+                        }
+                        .frame(height: 360)
+                        .accessibilityLabel("设备截图")
+                    }
+
+                    if let controlResult {
+                        Text(controlResult)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                } header: { Text("设备控制").textCase(nil) }
 
                 Section {
                     Button("查看关联任务") { onNavigateRoute("tasks") }
@@ -1395,6 +1458,103 @@ private struct DeviceDetailSheet: View {
                     self.fileOpResult = "读取目录失败：\(error.localizedDescription)"
                 }
             }
+        }
+    }
+
+    // MARK: - 设备控制（截图 / 点击 / 状态）
+
+    private func runDeviceControl(
+        action: String,
+        args: [String: String] = [:],
+        onOk: @escaping ([String: String]) -> Void
+    ) {
+        guard let raw = device.baseUrl, !raw.isEmpty else {
+            controlResult = "失败：设备地址为空，请先填地址并完成配对。"
+            return
+        }
+        guard !controlBusy else {
+            controlResult = "上一个设备控制请求还没回来，请稍等。"
+            return
+        }
+        let (host, port) = parseHostAndPort(raw)
+        let devId = device.deviceId ?? device.agentId
+        controlBusy = true
+        Task {
+            do {
+                let result = try await HandClient.shared.requestHandAdmin(
+                    host: host,
+                    port: port,
+                    targetDeviceId: devId,
+                    action: action,
+                    args: args
+                )
+                await MainActor.run {
+                    self.controlBusy = false
+                    onOk(result)
+                }
+            } catch {
+                await MainActor.run {
+                    self.controlBusy = false
+                    self.controlResult = "失败：\(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func captureScreenshot() {
+        controlResult = "正在截图…"
+        runDeviceControl(action: "screen_capture") { args in
+            let image = DeviceControlLogic.screenshotBase64(args: args)
+                .flatMap { Data(base64Encoded: $0) }
+                .flatMap { UIImage(data: $0) }
+            guard let image, let cgImage = image.cgImage else {
+                self.screenshotImage = nil
+                self.screenshotPixelSize = nil
+                self.clickArmed = false
+                self.controlResult =
+                    "截图失败：回包里没有可显示的 PNG 图片（format=\(args["format"] ?? "未返回")）。"
+                return
+            }
+            self.screenshotImage = image
+            self.screenshotPixelSize = (cgImage.width, cgImage.height)
+            self.clickArmed = false
+            self.controlResult =
+                "截图 \(cgImage.width)×\(cgImage.height)。点「点击」后，再点图上要点击的位置。"
+        }
+    }
+
+    private func loadDeviceStatus() {
+        controlResult = "正在读取设备状态…"
+        runDeviceControl(action: "device_status") { args in
+            self.controlResult = DeviceControlLogic.deviceStatusSummary(args: args)
+        }
+    }
+
+    private func handleScreenshotTap(
+        location: CGPoint,
+        viewSize: CGSize,
+        pixelSize: (width: Int, height: Int)
+    ) {
+        guard clickArmed else { return }
+        guard let coords = DeviceControlLogic.mapTapToImageCoords(
+            tapX: Double(location.x),
+            tapY: Double(location.y),
+            viewWidth: Double(viewSize.width),
+            viewHeight: Double(viewSize.height),
+            imageWidth: pixelSize.width,
+            imageHeight: pixelSize.height
+        ) else {
+            controlResult = "点的位置不在截图画面内，未发送点击。"
+            return
+        }
+        clickArmed = false
+        controlResult = "正在点击 (\(coords.x), \(coords.y))…"
+        runDeviceControl(
+            action: "screen_click",
+            args: ["x": String(coords.x), "y": String(coords.y)]
+        ) { _ in
+            self.controlResult =
+                "已点击 (\(coords.x), \(coords.y))。画面可能已变化，建议重新截图确认。"
         }
     }
 
