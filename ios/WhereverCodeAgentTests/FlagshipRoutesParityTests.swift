@@ -410,12 +410,19 @@ final class FlagshipRoutesParityTests: XCTestCase {
         XCTAssertFalse(AgentPickerLabels.subtitle(cloud, isDefault: false).contains("本地/云端"))
         XCTAssertEqual(AgentPickerLabels.setDefaultLabel(isDefault: true), "已设为默认")
         XCTAssertEqual(AgentPickerLabels.setDefaultLabel(isDefault: false), "设为默认")
+        XCTAssertEqual(AgentPickerLabels.kindLabel(cli), "设备 Agent")
+        XCTAssertEqual(AgentPickerLabels.title(cloud), "C")
+        var chatOnly = cloud
+        chatOnly.dispatchable = false
+        XCTAssertEqual(AgentPickerLabels.title(chatOnly), "C（仅对话）")
     }
 
     func testAlign1SupervisionBadgeAndOwnerRoster() {
         XCTAssertEqual(ControlHomeView.supervisionBadgeText(totalSeats: nil), "— 席")
         XCTAssertEqual(ControlHomeView.supervisionBadgeText(totalSeats: 5), "5 席")
         XCTAssertEqual(ControlHomeView.supervisionBadgeText(totalSeats: 5, stalledSeats: 2), "5 席 · 2 停摆")
+        XCTAssertEqual(ControlHomeView.supervisionBadgeText(totalSeats: 0), "0 席")
+        XCTAssertEqual(ControlHomeView.supervisionBadgeText(totalSeats: 5, stalledSeats: 0), "5 席")
         XCTAssertTrue(LocalChannelService.isOwnerSeatID("local-app"))
         XCTAssertTrue(LocalChannelService.isOwnerSeatID("app"))
         XCTAssertFalse(LocalChannelService.isOwnerSeatID("muse1"))
