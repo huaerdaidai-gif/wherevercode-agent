@@ -456,7 +456,7 @@ public final class AppState: ObservableObject {
             localInstalled: LocalPlatform.isInstalled)
     }
 
-    public static func channelAvailable(remoteConfigured: Bool, localInstalled: Bool) -> Bool {
+    public nonisolated static func channelAvailable(remoteConfigured: Bool, localInstalled: Bool) -> Bool {
         remoteConfigured || localInstalled
     }
 
