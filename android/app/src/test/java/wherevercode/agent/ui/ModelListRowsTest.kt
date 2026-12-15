@@ -113,6 +113,22 @@ class ModelListRowsTest {
         val muse = result.single { it.brainId == "muse-seat" }
         assertEquals("Muse 席位", muse.title)
         assertEquals("席位未配置", muse.statusText)
+        // D03 总数标题计数 = 可见行数（十个种子全可见，标题带 10）。
+        assertEquals("已添加的模型（10）", ModelListRows.addedModelsTitle(result.size))
+    }
+
+    @Test
+    fun `D03 added models title carries visible count`() {
+        assertEquals("已添加的模型（0）", ModelListRows.addedModelsTitle(0))
+        assertEquals("已添加的模型（3）", ModelListRows.addedModelsTitle(3))
+        // 计数只数可见行：平台 Agent 不入列，标题不把它算进去。
+        val result = rows(
+            listOf(
+                config("deepseek", BrainKind.MODEL_API, label = "DeepSeek API", authRef = "deepseek:api-key"),
+                config("grok-bot", BrainKind.PLATFORM_AGENT, label = "Grok Bot"),
+            ),
+        )
+        assertEquals("已添加的模型（1）", ModelListRows.addedModelsTitle(result.size))
     }
 
     @Test
