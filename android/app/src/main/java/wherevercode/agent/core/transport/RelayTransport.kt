@@ -84,6 +84,7 @@ object RelayTransport {
             val fromApp = PipedInputStream(256 * 1024)
             val appOutput = PipedOutputStream(fromApp)
             val sendLock = Any()
+            val lastPong = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
             Thread {
                 try {
                     while (true) {
@@ -99,6 +100,7 @@ object RelayTransport {
                         when (f.first) {
                             KIND_DATA -> { writeFrame(toApp, f.second); toApp.flush() }
                             KIND_PING -> synchronized(sendLock) { writeRelayFrame(rawOut, KIND_PONG, ByteArray(0)) }
+                            KIND_PONG -> lastPong.set(System.currentTimeMillis())
                             KIND_ERROR -> break
                         }
                     }
@@ -108,10 +110,12 @@ object RelayTransport {
             val stream = RelayStream(appInput, appOutput, socket,
                 listOf(toApp, appInput, fromApp, appOutput))
             Thread {
-                var lastPong = System.currentTimeMillis()
                 while (!stream.closed) {
                     Thread.sleep(25_000)
                     if (stream.closed) break
+                    if (System.currentTimeMillis() - lastPong.get() > 75_000) {
+                        stream.close(); break
+                    }
                     try {
                         synchronized(sendLock) { writeRelayFrame(rawOut, KIND_PING, ByteArray(0)) }
                     } catch (_: Exception) { stream.close(); break }
@@ -136,6 +140,7 @@ object RelayTransport {
 
     private fun writeRelayFrame(out: OutputStream, kind: Int, body: ByteArray) {
         val len = body.size + 1
+        require(len <= MAX_FRAME) { "中继发送帧超限 $len" }
         out.write(byteArrayOf(
             (len ushr 24).toByte(), (len ushr 16).toByte(),
             (len ushr 8).toByte(), len.toByte(), kind.toByte()))

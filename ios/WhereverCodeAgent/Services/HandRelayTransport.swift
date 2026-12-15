@@ -33,7 +33,7 @@ public enum HandRelayTransport {
         }
         public func readFrame() throws -> Data {
             while true {
-                let (kind, body) = try HandRelayTransport.readFrame(input)
+                let (kind, body) = try HandRelayTransport.readFrame(input, timeoutSeconds: readTimeoutSeconds)
                 if kind == HandRelayTransport.kindData { return body }
                 if kind == 5 { continue } // PONG 心跳回包
                 if kind == HandRelayTransport.kindError {
@@ -106,6 +106,9 @@ public enum HandRelayTransport {
 
     private static func writeFrame(_ output: OutputStream, kind: UInt8, body: Data) throws {
         let len = body.count + 1
+        guard len <= 4 * 1024 * 1024 + 1024 else {
+            throw RelayError(description: "中继发送帧超限 \(len)")
+        }
         var frame = Data([UInt8((len >> 24) & 0xff), UInt8((len >> 16) & 0xff),
                           UInt8((len >> 8) & 0xff), UInt8(len & 0xff), kind])
         frame.append(body)
@@ -119,20 +122,29 @@ public enum HandRelayTransport {
         }
     }
 
-    private static func readFrame(_ input: InputStream) throws -> (UInt8, Data) {
-        let header = try readExact(input, 4)
+    private static func readFrame(_ input: InputStream,
+                                  timeoutSeconds: Double = 15) throws -> (UInt8, Data) {
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        let header = try readExact(input, 4, deadline: deadline)
         let len = (Int(header[0]) << 24) | (Int(header[1]) << 16) | (Int(header[2]) << 8) | Int(header[3])
         guard len >= 1, len <= 4 * 1024 * 1024 + 1024 else {
             throw RelayError(description: "中继帧长异常 \(len)")
         }
-        let body = try readExact(input, len)
+        let body = try readExact(input, len, deadline: deadline)
         return (body[0], body.subdata(in: 1..<body.count))
     }
 
-    private static func readExact(_ input: InputStream, _ n: Int) throws -> Data {
+    private static func readExact(_ input: InputStream, _ n: Int,
+                                  deadline: Date) throws -> Data {
         var buf = Data(count: n)
         var got = 0
         while got < n {
+            while !input.hasBytesAvailable {
+                if Date() >= deadline {
+                    throw RelayError(description: "中继读取超时")
+                }
+                Thread.sleep(forTimeInterval: 0.05)
+            }
             let r = buf.withUnsafeMutableBytes {
                 input.read($0.baseAddress!.advanced(by: got), maxLength: n - got)
             }
