@@ -6,6 +6,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.TextView
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -66,18 +67,23 @@ class ModelPageLayoutTest {
         assertNotNull(root.findViewById<View>(R.id.buttonSaveModel))
         // 已添加块：模型自己的列表容器。
         assertNotNull(root.findViewById<View>(R.id.modelListContainer))
+        // D03 总数标题对齐 iOS「已添加的模型（N）」：布局默认值带（0），
+        // 运行时由 refreshModelList 按可见行数写入真实总数。
+        val title = root.findViewById<TextView>(R.id.modelListTitle)
+        assertNotNull(title)
+        assertEquals("已添加的模型（0）", title.text.toString())
 
         val texts = allTexts(root)
         val joined = texts.joinToString("\n")
         assertTrue(joined.contains("添加模型"))
-        assertTrue(joined.contains("已添加的模型"))
+        assertTrue(joined.contains("已添加的模型（"))
         assertTrue(joined.contains("常用模型服务商"))
         assertTrue(joined.contains("免费 token 模型服务商"))
         assertTrue(joined.contains("自动发现设备上的模型"))
         // 模型页不借大脑：全页文案不出现“大脑”。
         assertFalse("模型页文案不得出现“大脑”：$joined", joined.contains("大脑"))
         // 两块顺序：添加块在已添加块之前。
-        assertTrue(texts.indexOf("添加模型") < texts.indexOf("已添加的模型"))
+        assertTrue(texts.indexOf("添加模型") < texts.indexOfFirst { it.startsWith("已添加的模型") })
     }
 
     /**
