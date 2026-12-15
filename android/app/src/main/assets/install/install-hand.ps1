@@ -192,6 +192,18 @@ for ($i = 0; $i -lt 20; $i++) {
 if (-not $Ok) {
     Write-Error "Hand 服务未在 20 秒内监听端口 $Port；请看 $HostDir\wherevercode-hand.log。"; exit 1
 }
+# 记录 Hand 进程 PID（计划任务与直接启动都覆盖），供卸载时定位；
+# 卸载仍会核对命令行含 hand_server.py 与本状态目录才停，防 PID 复用误杀。
+try {
+    $HandProc = Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
+        $_.ProcessId -ne $PID -and $_.CommandLine -and
+        $_.CommandLine.IndexOf('hand_server.py', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+        $_.CommandLine.IndexOf($HostDir, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+    } | Select-Object -First 1
+    if ($HandProc) {
+        [string][int]$HandProc.ProcessId | Set-Content -LiteralPath (Join-Path $HostDir "hand.pid") -NoNewline
+    }
+} catch { }
 $Fingerprint = (& $Python $CurrentPy --state-dir $HostDir fingerprint 2>$null) -join "" -replace '\s',''
 if (-not $Fingerprint -or $Fingerprint.Length -ne 64) {
     Write-Error "读不到 Hand 指纹；请看 $HostDir\wherevercode-hand.log。"; exit 1
