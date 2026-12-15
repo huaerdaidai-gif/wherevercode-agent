@@ -43,6 +43,21 @@ data class DiscoveredPeer(
      * 台 Hand 没有意义，还会掩盖配对/鉴权错误）。
      */
     val fallbackHost: String? = null,
+    /**
+     * NAT 打洞（WCN1，见 NatTransport.kt）：中继地址 `host:port`。
+     * 来源：hello 回包 `nat.relay`（Hand 自报）或用户配置；
+     * "" = 无中继信息，TCP 连不上时不走打洞/转发，如实报错。
+     */
+    val natRelayAddress: String = "",
+    /**
+     * 中继共享令牌（与 Hand/中继配置一致，只用于注册 HMAC 证明，
+     * 本身不上网）。"" = 未配置——有中继地址没令牌同样走不了打洞。
+     */
+    val natRelayToken: String = "",
+    /** Hand 的 UDP 监听端口（hello `nat.udp_port`）；0 = 未知。 */
+    val natUdpPort: Int = 0,
+    /** Hand 自报候选（hello `nat.candidates`）；打洞时与 punch_accept 候选合并探。 */
+    val natCandidates: List<String> = emptyList(),
 ) {
     /** 建连时按序尝试的地址：首选在前，回落地址在后（与首选相同时去重）。 */
     fun hostsInPriorityOrder(): List<String> =

@@ -2087,6 +2087,12 @@ class HandServer:
     def fingerprint(self) -> str:
         return hashlib.sha256(self.public_key).hexdigest()
 
+    def nat_info(self) -> dict:
+        nat_server = getattr(self, "nat_server", None)
+        if nat_server is not None:
+            return nat_server.info()
+        return {"udp_port": self.port, "reflexive": "", "candidates": [], "relay": ""}
+
     # -- 配对码 ------------------------------------------------------------
     # 6 位数字短码：App 内配对的第二道验证（第一道是指纹核对）。
     # 2026-11-15 整改安全规范：
@@ -3145,6 +3151,8 @@ class HandServer:
             "extensions": self._safe_hello_extensions(),
             # 设备控制能力自报（吸收 power-king）：旧版 App 不识直接忽略。
             "device_control": device_capabilities(self),
+            # NAT 打洞自报：旧版 App 不识直接忽略。
+            "nat": self.nat_info(),
         }
         write_frame(conn, json.dumps(reply, ensure_ascii=False).encode("utf-8"))
         self.state.audit({"event": "hello", "client": client_id, "status": status})
@@ -5466,9 +5474,707 @@ class HandDiscoveryResponder:
                 continue
 
 
+# --------------------------------------------------------------------------
+# NAT 打洞（WCN1）：STUN 反射候选 + UDP 可靠流 + 中继信令/转发兜底。
+# 线协议见 server/HAND_NAT_PROTOCOL.md。帧内容与 TCP 完全一致
+# （4 字节大端长度 + hello/密封信封），加密边界不变；中继只转发
+# 密封帧与 hello，打不开信封。未配中继时只开 UDP 直连监听。
+# --------------------------------------------------------------------------
+
+NAT_MAGIC = b"WCN1"
+NAT_VERSION = 1
+NAT_DATA, NAT_ACK, NAT_FIN, NAT_PING, NAT_PONG, NAT_PROBE, NAT_PROBE_ACK = 1, 2, 3, 4, 5, 6, 7
+NAT_HEADER = struct.Struct(">4sBBH8sIIH")
+NAT_MAX_PAYLOAD = 1100
+NAT_WINDOW_BYTES = 64 * NAT_MAX_PAYLOAD
+NAT_REORDER_MAX = 256
+NAT_RTO_INITIAL = 0.3
+NAT_RTO_MAX = 2.0
+NAT_KEEPALIVE_SECONDS = 15.0
+NAT_SESSION_IDLE_SECONDS = 180.0
+STUN_MAGIC_COOKIE = 0x2112A442
+DEFAULT_STUN_SERVERS = ("stun.l.google.com:19302", "stun1.l.google.com:19302")
+RELAY_REGISTER_TTL = 30.0
+
+
+def nat_encode_packet(ptype: int, session_id: bytes, seq: int, ack: int, payload: bytes = b"") -> bytes:
+    return NAT_HEADER.pack(NAT_MAGIC, NAT_VERSION, ptype, 0, session_id,
+                           seq & 0xFFFFFFFF, ack & 0xFFFFFFFF, len(payload)) + payload
+
+
+def nat_decode_packet(data: bytes):
+    if len(data) < NAT_HEADER.size:
+        return None
+    magic, version, ptype, _flags, session_id, seq, ack, plen = NAT_HEADER.unpack(data[:NAT_HEADER.size])
+    if magic != NAT_MAGIC or version != NAT_VERSION or plen != len(data) - NAT_HEADER.size:
+        return None
+    return ptype, session_id, seq, ack, data[NAT_HEADER.size:]
+
+
+def parse_host_port(text: str, default_port: int = DEFAULT_PORT):
+    text = (text or "").strip()
+    if not text:
+        return None
+    if text.startswith("["):
+        host, _, rest = text[1:].partition("]")
+        port = int(rest[1:]) if rest.startswith(":") and rest[1:].isdigit() else default_port
+        return host, port
+    host, sep, port = text.rpartition(":")
+    if sep and port.isdigit():
+        return host, int(port)
+    return text, default_port
+
+
+def format_host_port(addr) -> str:
+    return f"{addr[0]}:{addr[1]}"
+
+
+def stun_build_binding_request(transaction_id: bytes) -> bytes:
+    return struct.pack(">HHI12s", 0x0001, 0, STUN_MAGIC_COOKIE, transaction_id)
+
+
+def stun_parse_binding_response(data: bytes, transaction_id: bytes):
+    """解析 STUN Binding Success Response，返回反射 (ip, port) 或 None。"""
+    if len(data) < 20:
+        return None
+    mtype, mlen, cookie, tid = struct.unpack(">HHI12s", data[:20])
+    if mtype != 0x0101 or cookie != STUN_MAGIC_COOKIE or tid != transaction_id:
+        return None
+    body = data[20:20 + mlen]
+    mapped = None
+    offset = 0
+    while offset + 4 <= len(body):
+        atype, alen = struct.unpack(">HH", body[offset:offset + 4])
+        value = body[offset + 4:offset + 4 + alen]
+        if len(value) < alen:
+            break
+        if atype in (0x0020, 0x0001) and alen >= 8 and value[1] == 0x01:
+            port = struct.unpack(">H", value[2:4])[0]
+            ip_bytes = value[4:8]
+            if atype == 0x0020:
+                port ^= (STUN_MAGIC_COOKIE >> 16)
+                ip_bytes = bytes(b ^ c for b, c in zip(ip_bytes, struct.pack(">I", STUN_MAGIC_COOKIE)))
+                return socket.inet_ntoa(ip_bytes), port
+            mapped = (socket.inet_ntoa(ip_bytes), port)
+        offset += 4 + ((alen + 3) // 4) * 4
+    return mapped
+
+
+def stun_reflexive_endpoint(sock: socket.socket, servers, timeout: float = 2.0):
+    """用已有 UDP socket 向 STUN 服务器查询反射地址（映射与监听端口一致）。"""
+    for entry in servers or ():
+        target = parse_host_port(entry, 19302)
+        if not target:
+            continue
+        try:
+            addr = (socket.gethostbyname(target[0]), target[1])
+        except OSError:
+            continue
+        tid = os.urandom(12)
+        deadline = time.time() + timeout
+        try:
+            sock.sendto(stun_build_binding_request(tid), addr)
+        except OSError:
+            continue
+        # 注意：此函数只在专用查询 socket 上调用，不与数据面共用 recv。
+        while time.time() < deadline:
+            sock.settimeout(max(0.05, deadline - time.time()))
+            try:
+                data, _src = sock.recvfrom(2048)
+            except OSError:
+                break
+            result = stun_parse_binding_response(data, tid)
+            if result:
+                return result
+    return None
+
+
+class UdpStreamChannel:
+    """WCN1 可靠字节流，伪装成 socket 接口（recv/sendall/settimeout/close），
+    使 handle_connection 的帧处理逻辑原样复用。send_packet 由传输层注入
+    （直连地址或经中继转发）。"""
+
+    def __init__(self, session_id: bytes, send_packet):
+        self.session_id = session_id
+        self._send_packet = send_packet
+        self._cond = threading.Condition()
+        self._recv_buf = bytearray()
+        self._reorder: dict[int, bytes] = {}
+        self._recv_next = 0
+        self._peer_fin = False
+        self._closed = False
+        self._timeout = None
+        self._send_next = 0
+        self._unacked: dict[int, tuple[bytes, float]] = {}
+        self._acked = 0
+        self._rto = NAT_RTO_INITIAL
+        self.last_activity = time.time()
+        self._pump = threading.Thread(target=self._pump_loop, daemon=True)
+        self._pump.start()
+
+    # socket 接口 -------------------------------------------------------
+    def settimeout(self, timeout) -> None:
+        self._timeout = timeout
+
+    def setsockopt(self, *args) -> None:
+        pass
+
+    def recv(self, n: int) -> bytes:
+        deadline = None if self._timeout is None else time.time() + self._timeout
+        with self._cond:
+            while not self._recv_buf:
+                if self._peer_fin or self._closed:
+                    return b""
+                wait = 0.5
+                if deadline is not None:
+                    wait = deadline - time.time()
+                    if wait <= 0:
+                        raise socket.timeout("udp stream recv timeout")
+                self._cond.wait(min(wait, 0.5))
+            chunk = bytes(self._recv_buf[:n])
+            del self._recv_buf[:n]
+            return chunk
+
+    def sendall(self, data: bytes) -> None:
+        offset = 0
+        while offset < len(data):
+            with self._cond:
+                while (self._send_next - self._acked) >= NAT_WINDOW_BYTES and not self._closed:
+                    self._cond.wait(0.5)
+                if self._closed:
+                    raise ConnectionError("udp stream closed")
+                piece = data[offset:offset + NAT_MAX_PAYLOAD]
+                seq = self._send_next
+                self._send_next += len(piece)
+                self._unacked[seq] = (piece, 0.0)
+                offset += len(piece)
+                self._cond.notify_all()
+        # 等全部确认，保证帧真正到达对端（与 TCP sendall 可靠性对齐）。
+        deadline = time.time() + max(30.0, self._timeout or 0)
+        with self._cond:
+            while self._acked < self._send_next:
+                if self._closed:
+                    raise ConnectionError("udp stream closed while waiting ack")
+                if time.time() > deadline:
+                    raise socket.timeout("udp stream ack timeout")
+                self._cond.wait(0.5)
+
+    def close(self) -> None:
+        with self._cond:
+            if self._closed:
+                return
+            self._closed = True
+            self._cond.notify_all()
+        try:
+            self._send_packet(nat_encode_packet(NAT_FIN, self.session_id, self._send_next, self._recv_next))
+        except Exception:
+            pass
+
+    # 传输层喂包 --------------------------------------------------------
+    def feed(self, ptype: int, seq: int, ack: int, payload: bytes) -> None:
+        self.last_activity = time.time()
+        with self._cond:
+            if ack > self._acked:
+                self._acked = ack
+                for s in [s for s in self._unacked if s + len(self._unacked[s][0]) <= ack]:
+                    del self._unacked[s]
+                self._rto = NAT_RTO_INITIAL
+            if ptype == NAT_DATA and payload:
+                if seq == self._recv_next:
+                    self._recv_buf += payload
+                    self._recv_next += len(payload)
+                    while self._recv_next in self._reorder:
+                        nxt = self._reorder.pop(self._recv_next)
+                        self._recv_buf += nxt
+                        self._recv_next += len(nxt)
+                elif seq > self._recv_next and len(self._reorder) < NAT_REORDER_MAX:
+                    self._reorder.setdefault(seq, payload)
+                self._send_packet(nat_encode_packet(NAT_ACK, self.session_id, 0, self._recv_next))
+            elif ptype == NAT_FIN:
+                if seq <= self._recv_next:
+                    self._peer_fin = True
+            elif ptype == NAT_PING:
+                self._send_packet(nat_encode_packet(NAT_PONG, self.session_id, 0, self._recv_next))
+            self._cond.notify_all()
+
+    def _pump_loop(self) -> None:
+        last_ping = time.time()
+        while True:
+            with self._cond:
+                if self._closed:
+                    return
+                now = time.time()
+                due = [(s, p) for s, (p, sent_at) in sorted(self._unacked.items())
+                       if now - sent_at >= self._rto]
+                ack_now = self._recv_next
+                self._cond.wait(0.05)
+            for seq, piece in due:
+                self._send_packet(nat_encode_packet(NAT_DATA, self.session_id, seq, ack_now, piece))
+                with self._cond:
+                    if seq in self._unacked:
+                        self._unacked[seq] = (piece, time.time())
+            if due and all(time.time() - sent >= self._rto for _p, sent in
+                           [self._unacked[s] for s, _ in due if s in self._unacked] or [(b"", 0)]):
+                self._rto = min(NAT_RTO_MAX, self._rto * 1.5)
+            if time.time() - last_ping >= NAT_KEEPALIVE_SECONDS and not self._closed:
+                last_ping = time.time()
+                self._send_packet(nat_encode_packet(NAT_PING, self.session_id, 0, ack_now))
+
+
+def load_nat_config(state_dir: str) -> dict:
+    cfg = {}
+    try:
+        with open(os.path.join(os.path.expanduser(state_dir), "nat.json"), encoding="utf-8") as f:
+            loaded = json.load(f)
+            if isinstance(loaded, dict):
+                cfg.update(loaded)
+    except (OSError, ValueError):
+        pass
+    env_map = {"stun_servers": "WHEREVERCODE_HAND_STUN", "relay": "WHEREVERCODE_HAND_RELAY",
+               "relay_token": "WHEREVERCODE_HAND_RELAY_TOKEN"}
+    for key, env_name in env_map.items():
+        if env_name in os.environ:
+            cfg[key] = os.environ[env_name]
+    return cfg
+
+
+class NatUdpServer:
+    """Hand 侧 UDP 数据面：直连监听 + STUN 反射 + 中继注册/信令/转发。"""
+
+    def __init__(self, hand: "HandServer", host: str, port: int, config: dict | None = None):
+        self.hand = hand
+        self.host = host
+        self.port = port
+        cfg = config if config is not None else load_nat_config(hand.state.dir)
+        stun_cfg = cfg.get("stun_servers", None)
+        if stun_cfg is None:
+            self.stun_servers = list(DEFAULT_STUN_SERVERS)
+        elif isinstance(stun_cfg, str):
+            self.stun_servers = [s.strip() for s in stun_cfg.split(",") if s.strip()]
+        else:
+            self.stun_servers = list(stun_cfg)
+        self.relay_addr = parse_host_port(str(cfg.get("relay", "") or ""), DEFAULT_PORT)
+        self._relay_secret = str(cfg.get("relay_token", "") or "")
+        self.sock: socket.socket | None = None
+        self.reflexive = None
+        self._channels: dict[bytes, UdpStreamChannel] = {}
+        self._channel_routes: dict[bytes, tuple] = {}  # session -> ("direct", addr)|("relay", device_id)
+        self._expected_punches: dict[bytes, tuple[str, float]] = {}
+        self._lock = threading.Lock()
+        self._stopped = threading.Event()
+        self._relay_registered_until = 0.0
+        self._probe_reply_times: dict[str, float] = {}
+
+    def candidates(self) -> list[str]:
+        out = []
+        if self.reflexive:
+            out.append(format_host_port(self.reflexive))
+        try:
+            lan = detect_lan_ip()
+            if lan:
+                out.append(f"{lan}:{self.port}")
+        except Exception:
+            pass
+        return list(dict.fromkeys(out))
+
+    def info(self) -> dict:
+        return {"udp_port": self.port,
+                "reflexive": format_host_port(self.reflexive) if self.reflexive else "",
+                "candidates": self.candidates(),
+                "relay": format_host_port(self.relay_addr) if self.relay_addr else ""}
+
+    def start(self) -> None:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((self.host if self.host else "0.0.0.0", self.port))
+        sock.settimeout(0.5)
+        self.sock = sock
+        threading.Thread(target=self._recv_loop, daemon=True).start()
+        threading.Thread(target=self._maintenance_loop, daemon=True).start()
+
+    def stop(self) -> None:
+        self._stopped.set()
+        with self._lock:
+            channels = list(self._channels.values())
+            self._channels.clear()
+        for channel in channels:
+            channel.close()
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+
+    # 发送路由 ----------------------------------------------------------
+    def _send_raw(self, data: bytes, addr) -> None:
+        if self.sock is None:
+            return
+        try:
+            self.sock.sendto(data, addr)
+        except OSError:
+            pass
+
+    def _channel_sender(self, session_id: bytes):
+        def send(data: bytes) -> None:
+            with self._lock:
+                route = self._channel_routes.get(session_id)
+            if not route:
+                return
+            if route[0] == "direct":
+                self._send_raw(data, route[1])
+            elif route[0] == "relay" and self.relay_addr:
+                header = json.dumps({"type": "forward", "from": self.hand.device_id,
+                                     "to": route[1]}).encode("utf-8")
+                self._send_raw(header + b"\n" + data, self.relay_addr)
+        return send
+
+    def _get_channel(self, session_id: bytes, route: tuple, addr) -> UdpStreamChannel:
+        with self._lock:
+            channel = self._channels.get(session_id)
+            if channel is None:
+                channel = UdpStreamChannel(session_id, self._channel_sender(session_id))
+                self._channels[session_id] = channel
+                self._channel_routes[session_id] = route
+                threading.Thread(target=self._run_channel, args=(channel, addr),
+                                 daemon=True).start()
+            elif route[0] == "direct":
+                # 直连包到达即升级路由（打洞成功后从中继切直连）。
+                self._channel_routes[session_id] = route
+            return channel
+
+    def _run_channel(self, channel: UdpStreamChannel, addr) -> None:
+        try:
+            self.hand.handle_connection(channel, addr)
+        finally:
+            with self._lock:
+                self._channels.pop(channel.session_id, None)
+                self._channel_routes.pop(channel.session_id, None)
+
+    # 收包 --------------------------------------------------------------
+    def _recv_loop(self) -> None:
+        while not self._stopped.is_set():
+            try:
+                data, addr = self.sock.recvfrom(65535)
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            try:
+                self._handle_datagram(data, addr)
+            except Exception:
+                continue  # 单个坏包不杀数据面
+
+    def _handle_datagram(self, data: bytes, addr) -> None:
+        if self.relay_addr and addr == self._resolved_relay():
+            if self._handle_relay_datagram(data):
+                return
+        packet = nat_decode_packet(data)
+        if packet is None:
+            self._maybe_stun_response(data)
+            return
+        ptype, session_id, seq, ack, payload = packet
+        if ptype == NAT_PROBE:
+            self._handle_probe(payload, addr)
+            return
+        if ptype == NAT_PROBE_ACK:
+            return  # 本端主动打洞的确认，路由由后续 DATA 建立
+        channel = self._get_channel(session_id, ("direct", addr), addr)
+        channel.feed(ptype, seq, ack, payload)
+
+    def _handle_probe(self, punch_id: bytes, addr) -> None:
+        now = time.time()
+        with self._lock:
+            expected = self._expected_punches.get(punch_id)
+            if expected and expected[1] < now:
+                self._expected_punches.pop(punch_id, None)
+                expected = None
+            # 限速：同一源 1 秒至多回一个 PROBE_ACK，防反射放大。
+            last = self._probe_reply_times.get(addr[0], 0.0)
+            if now - last < 1.0:
+                return
+            self._probe_reply_times[addr[0]] = now
+        if not expected:
+            return  # 未经中继信令约定的 punch_id 不应答
+        self._send_raw(nat_encode_packet(NAT_PROBE_ACK, b"\x00" * 8, 0, 0, punch_id), addr)
+
+    # 中继 --------------------------------------------------------------
+    _relay_resolved = None
+
+    def _resolved_relay(self):
+        if not self.relay_addr:
+            return None
+        if self._relay_resolved is None:
+            try:
+                self._relay_resolved = (socket.gethostbyname(self.relay_addr[0]), self.relay_addr[1])
+            except OSError:
+                return None
+        return self._relay_resolved
+
+    def _relay_send_json(self, obj: dict) -> None:
+        target = self._resolved_relay()
+        if target:
+            self._send_raw(json.dumps(obj).encode("utf-8"), target)
+
+    def _handle_relay_datagram(self, data: bytes) -> bool:
+        head, sep, raw = data.partition(b"\n")
+        try:
+            msg = json.loads(head.decode("utf-8"))
+        except Exception:
+            return False
+        if not isinstance(msg, dict):
+            return False
+        mtype = msg.get("type")
+        if mtype == "challenge":
+            nonce = bytes.fromhex(str(msg.get("nonce", "")))
+            proof = hmac.new(self._relay_secret.encode("utf-8"),
+                             nonce + self.hand.device_id.encode("utf-8"),
+                             hashlib.sha256).hexdigest()
+            self._relay_send_json({"type": "register_auth", "device_id": self.hand.device_id,
+                                   "role": "hand", "proof": proof})
+            return True
+        if mtype == "registered":
+            self._relay_registered_until = time.time() + RELAY_REGISTER_TTL
+            observed = parse_host_port(str(msg.get("observed", "")), self.port)
+            if observed:
+                self.reflexive = observed
+            return True
+        if mtype == "punch_request":
+            self._on_punch_request(msg)
+            return True
+        if mtype == "forward" and sep:
+            packet = nat_decode_packet(raw)
+            if packet is None:
+                return True
+            ptype, session_id, seq, ack, payload = packet
+            if ptype in (NAT_PROBE, NAT_PROBE_ACK):
+                return True
+            from_device = str(msg.get("from", ""))
+            channel = self._get_channel(session_id, ("relay", from_device),
+                                         ("relay", from_device))
+            channel.feed(ptype, seq, ack, payload)
+            return True
+        return False
+
+    def _on_punch_request(self, msg: dict) -> None:
+        try:
+            punch_id = bytes.fromhex(str(msg.get("punch_id", "")))
+        except ValueError:
+            return
+        if len(punch_id) != 16:
+            return
+        from_device = str(msg.get("from", ""))
+        with self._lock:
+            self._expected_punches[punch_id] = (from_device, time.time() + 30.0)
+        # 回 punch_accept（经中继），并主动向 App 候选打洞（同时打开）。
+        self._relay_send_json({"type": "punch_accept", "from": self.hand.device_id,
+                               "to": from_device, "punch_id": punch_id.hex(),
+                               "candidates": self.candidates()})
+        targets = list(msg.get("candidates") or [])
+        if msg.get("observed"):
+            targets.append(str(msg["observed"]))
+        for entry in dict.fromkeys(targets):
+            target = parse_host_port(str(entry), self.port)
+            if target:
+                for _ in range(3):
+                    self._send_raw(nat_encode_packet(NAT_PROBE, b"\x00" * 8, 0, 0, punch_id),
+                                   target)
+
+    def _maintenance_loop(self) -> None:
+        last_stun = 0.0
+        last_register = 0.0
+        while not self._stopped.wait(1.0):
+            now = time.time()
+            if self.stun_servers and now - last_stun >= 300.0:
+                last_stun = now
+                # STUN 必须从监听 socket 发出映射才对；响应在 _recv_loop
+                # 里被忽略，故这里用临时 socket 绑同端口不可行，改用
+                # 监听 socket 发请求、专用等待表收响应。
+                self._stun_via_listener()
+            if self.relay_addr and now - last_register >= 15.0:
+                last_register = now
+                self._relay_send_json({"type": "register", "device_id": self.hand.device_id,
+                                       "role": "hand"})
+            with self._lock:
+                idle = [sid for sid, ch in self._channels.items()
+                        if now - ch.last_activity > NAT_SESSION_IDLE_SECONDS]
+                channels = [self._channels.pop(sid) for sid in idle]
+                for sid in idle:
+                    self._channel_routes.pop(sid, None)
+            for channel in channels:
+                channel.close()
+
+    def _stun_via_listener(self) -> None:
+        # 从监听 socket 发 STUN 请求，响应由 _recv_loop 的 STUN 分支回收。
+        for entry in self.stun_servers:
+            target = parse_host_port(entry, 19302)
+            if not target:
+                continue
+            try:
+                addr = (socket.gethostbyname(target[0]), target[1])
+            except OSError:
+                continue
+            tid = os.urandom(12)
+            with self._lock:
+                self._stun_pending = (tid, time.time() + 3.0)
+            self._send_raw(stun_build_binding_request(tid), addr)
+            return
+
+    _stun_pending = None
+
+    def _maybe_stun_response(self, data: bytes) -> bool:
+        with self._lock:
+            pending = self._stun_pending
+        if not pending or pending[1] < time.time():
+            return False
+        result = stun_parse_binding_response(data, pending[0])
+        if result:
+            self.reflexive = result
+            with self._lock:
+                self._stun_pending = None
+            return True
+        return False
+
+
+class NatRelayServer:
+    """中继服务：注册表 + 打洞信令转发 + 数据转发兜底。不解密任何帧。"""
+
+    def __init__(self, host: str, port: int, secret: str):
+        self.host = host
+        self.port = port
+        self._secret = secret
+        self.sock: socket.socket | None = None
+        self._registry: dict[str, tuple[tuple, float]] = {}
+        self._challenges: dict[str, tuple[bytes, float]] = {}
+        self._lock = threading.Lock()
+        self._stopped = threading.Event()
+        self._rate: dict[str, list[float]] = {}
+
+    def start(self) -> None:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((self.host if self.host else "0.0.0.0", self.port))
+        sock.settimeout(0.5)
+        self.sock = sock
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def stop(self) -> None:
+        self._stopped.set()
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+
+    def _send_json(self, obj: dict, addr) -> None:
+        try:
+            self.sock.sendto(json.dumps(obj).encode("utf-8"), addr)
+        except OSError:
+            pass
+
+    def _rate_ok(self, ip: str) -> bool:
+        now = time.time()
+        with self._lock:
+            hits = [t for t in self._rate.get(ip, []) if now - t < 10.0]
+            hits.append(now)
+            self._rate[ip] = hits
+            return len(hits) <= 600
+
+    def _loop(self) -> None:
+        while not self._stopped.is_set():
+            try:
+                data, addr = self.sock.recvfrom(65535)
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            if not self._rate_ok(addr[0]):
+                continue
+            try:
+                self._handle(data, addr)
+            except Exception:
+                continue
+
+    def _registered_addr(self, device_id: str):
+        with self._lock:
+            entry = self._registry.get(device_id)
+            if entry and entry[1] > time.time():
+                return entry[0]
+            self._registry.pop(device_id, None)
+            return None
+
+    def _handle(self, data: bytes, addr) -> None:
+        head, sep, raw = data.partition(b"\n")
+        try:
+            msg = json.loads(head.decode("utf-8"))
+        except Exception:
+            return
+        if not isinstance(msg, dict):
+            return
+        mtype = msg.get("type")
+        if mtype == "register":
+            device_id = str(msg.get("device_id", ""))
+            if not device_id:
+                return
+            nonce = os.urandom(16)
+            with self._lock:
+                self._challenges[device_id] = (nonce, time.time() + 30.0)
+            self._send_json({"type": "challenge", "nonce": nonce.hex()}, addr)
+            return
+        if mtype == "register_auth":
+            device_id = str(msg.get("device_id", ""))
+            with self._lock:
+                challenge = self._challenges.pop(device_id, None)
+            if not challenge or challenge[1] < time.time():
+                return
+            expected = hmac.new(self._secret.encode("utf-8"),
+                                challenge[0] + device_id.encode("utf-8"),
+                                hashlib.sha256).hexdigest()
+            if not hmac.compare_digest(expected, str(msg.get("proof", ""))):
+                return
+            with self._lock:
+                self._registry[device_id] = (addr, time.time() + RELAY_REGISTER_TTL)
+            self._send_json({"type": "registered", "observed": format_host_port(addr)}, addr)
+            return
+        if mtype in ("punch_request", "punch_accept"):
+            from_device = str(msg.get("from", ""))
+            to_device = str(msg.get("to", ""))
+            # 信令只认已注册且源地址与注册一致的发送方。
+            if self._registered_addr(from_device) != addr:
+                return
+            target = self._registered_addr(to_device)
+            if not target:
+                self._send_json({"type": "peer_offline", "to": to_device}, addr)
+                return
+            forwarded = dict(msg)
+            forwarded["observed"] = format_host_port(addr)
+            self._send_json(forwarded, target)
+            return
+        if mtype == "forward" and sep:
+            from_device = str(msg.get("from", ""))
+            to_device = str(msg.get("to", ""))
+            if self._registered_addr(from_device) != addr:
+                return
+            target = self._registered_addr(to_device)
+            if target:
+                try:
+                    self.sock.sendto(data, target)
+                except OSError:
+                    pass
+            return
+
+
 def serve(state_dir: str, device_id: str, display_name: str, host: str, port: int) -> None:
     hand = HandServer(state_dir, device_id, display_name, port)
     hand.discovery.start()
+    nat_server = None
+    try:
+        nat_server = NatUdpServer(hand, host, port)
+        nat_server.start()
+        hand.nat_server = nat_server
+        print(f"nat udp listening on {host}:{port} (STUN 打洞 + 中继兜底）", flush=True)
+    except OSError as e:
+        nat_server = None
+        print(f"nat udp unavailable ({e})", flush=True)
     lan_responder: HandDiscoveryResponder | None = None
     try:
         lan_responder = HandDiscoveryResponder(
@@ -5512,6 +6218,8 @@ def serve(state_dir: str, device_id: str, display_name: str, host: str, port: in
             except KeyboardInterrupt:
                 pass
     finally:
+        if nat_server is not None:
+            nat_server.stop()
         hand.close_acp_conversations()
         if lan_responder is not None:
             lan_responder.stop()
@@ -5535,6 +6243,8 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command")
 
     sub.add_parser("serve", help="启动 Hand 服务")
+    relay_cmd = sub.add_parser("relay", help="启动 NAT 中继（打洞信令 + 转发兜底）")
+    relay_cmd.add_argument("--token", default="", help="中继共享令牌（或环境变量 WHEREVERCODE_HAND_RELAY_TOKEN）")
     sub.add_parser("fingerprint", help="打印服务端公钥指纹（SHA-256）")
     sub.add_parser("pair-list", help="列出已记录的客户端配对状态")
     approve = sub.add_parser("pair-approve", help="批准一个待配对的客户端")
@@ -5588,6 +6298,20 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("mcp", help="启动 stdio MCP 服务（list/read/write/run）")
 
     args = parser.parse_args(argv)
+    if args.command == "relay":
+        relay_secret = args.token or os.environ.get("WHEREVERCODE_HAND_RELAY_TOKEN", "")
+        if not relay_secret:
+            print("relay 需要 --token 或环境变量 WHEREVERCODE_HAND_RELAY_TOKEN", file=sys.stderr)
+            return 2
+        relay_server = NatRelayServer(args.host, args.port, relay_secret)
+        relay_server.start()
+        print(f"nat relay listening on udp {args.host}:{args.port}", flush=True)
+        try:
+            while True:
+                time.sleep(3600)
+        except KeyboardInterrupt:
+            relay_server.stop()
+        return 0
     hand = HandServer(args.state_dir, args.device_id, args.display_name, args.port)
 
     if args.command in (None, "serve"):
