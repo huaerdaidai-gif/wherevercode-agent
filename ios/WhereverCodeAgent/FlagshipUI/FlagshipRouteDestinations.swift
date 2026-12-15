@@ -4191,10 +4191,12 @@ public struct ChannelsHomeView: View {
                         .padding(.vertical, 8)
                         .background(Color(red: 0.16, green: 0.15, blue: 0.14), in: Capsule())
                 }
+                .accessibilityIdentifier("channels.unconfigured.agents")
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 20)
         }
+        .accessibilityIdentifier("channels.unconfigured")
         .refreshable {
             await refreshChannels()
         }
