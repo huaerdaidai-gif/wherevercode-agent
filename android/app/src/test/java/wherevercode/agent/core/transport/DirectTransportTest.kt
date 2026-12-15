@@ -606,3 +606,24 @@ class DirectTransportTest {
         conn.close()
     }
 }
+
+/** 通用模型切换：hello acp_models/selected_model 解析。 */
+class DirectTransportAcpModelsTest {
+    @org.junit.Test
+    fun parseHelloCarriesAcpModels() {
+        val hello = DirectTransport.parseHello(
+            """
+            {"type":"wherevercode_hello","version":1,"device_id":"k70",
+             "display_name":"k70","public_key_b64":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+             "agents":[{"agent_id":"opencode","display_name":"OpenCode",
+               "kind":"agent","capabilities":["dev"],"folder":"/tmp",
+               "available":true,
+               "acp_models":[{"modelId":"m1","name":"M1"}],
+               "models":["m1"],"selected_model":"m1"}]}
+            """.trimIndent(), "k70")
+        val agent = hello.agents.single()
+        org.junit.Assert.assertEquals("m1", agent.acpModels.single().modelId)
+        org.junit.Assert.assertEquals("M1", agent.acpModels.single().name)
+        org.junit.Assert.assertEquals("m1", agent.selectedModel)
+    }
+}

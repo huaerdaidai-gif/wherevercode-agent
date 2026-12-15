@@ -891,3 +891,37 @@ final class HandClientTests: XCTestCase {
         #endif
     }
 }
+
+/// 通用模型切换（ACP session/set_model）：hello/结果模型清单解析。
+final class AcpModelSwitchTests: XCTestCase {
+    func testParseHelloAcpModelsRichAndFallback() {
+        let rich = RemoteAgentInfo.parseAcpModels([
+            "acp_models": [["modelId": "m1", "name": "M1"], ["modelId": "m2"]],
+            "models": ["ignored"],
+        ])
+        XCTAssertEqual(rich.map(\.modelId), ["m1", "m2"])
+        XCTAssertEqual(rich.first?.name, "M1")
+        let fallback = RemoteAgentInfo.parseAcpModels(["models": ["a", "a", " b "]])
+        XCTAssertEqual(fallback.map(\.modelId), ["a", "b"])
+        XCTAssertTrue(RemoteAgentInfo.parseAcpModels([:]).isEmpty)
+    }
+
+    func testParseAcpModelsJsonGarbageIsEmpty() {
+        let models = RemoteAgentInfo.parseAcpModelsJson(
+            #"[{"modelId":"m1","name":"M1"},{"modelId":"m1"}]"#)
+        XCTAssertEqual(models.map(\.modelId), ["m1"])
+        XCTAssertTrue(RemoteAgentInfo.parseAcpModelsJson("not json").isEmpty)
+        XCTAssertTrue(RemoteAgentInfo.parseAcpModelsJson(nil).isEmpty)
+    }
+
+    func testRemoteAgentInfoDecodesLegacyJsonWithoutModels() throws {
+        let json = """
+        {"agentId":"opencode","displayName":"OpenCode","kind":"agent",
+         "capabilities":["dev"],"folder":"/tmp","available":true,"repos":[]}
+        """
+        let info = try JSONDecoder().decode(
+            RemoteAgentInfo.self, from: Data(json.utf8))
+        XCTAssertTrue(info.acpModels.isEmpty)
+        XCTAssertNil(info.selectedModel)
+    }
+}

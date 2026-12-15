@@ -22,6 +22,17 @@ public struct RemoteRepoCheckout: Codable, Equatable, Sendable {
     }
 }
 
+/** ACP Agent 的一个可选模型（Hand 从 session/new 模型状态透传）。 */
+public struct AcpModelOption: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { modelId }
+    public let modelId: String
+    public let name: String
+    public init(modelId: String, name: String) {
+        self.modelId = modelId
+        self.name = name.isEmpty ? modelId : name
+    }
+}
+
 public struct RemoteAgentInfo: Codable, Equatable, Identifiable, Sendable {
     public var id: String { agentId }
     public let agentId: String
@@ -31,6 +42,10 @@ public struct RemoteAgentInfo: Codable, Equatable, Identifiable, Sendable {
     public let folder: String
     public let available: Bool
     public let repos: [RemoteRepoCheckout]
+    /** ACP 模型清单（hello acp_models）；非 ACP/未探到为空。 */
+    public let acpModels: [AcpModelOption]
+    /** ACP 当前/已选模型（hello selected_model）。 */
+    public let selectedModel: String?
 
     public init(
         agentId: String,
@@ -39,7 +54,9 @@ public struct RemoteAgentInfo: Codable, Equatable, Identifiable, Sendable {
         capabilities: [String] = ["dev"],
         folder: String = "",
         available: Bool = true,
-        repos: [RemoteRepoCheckout] = []
+        repos: [RemoteRepoCheckout] = [],
+        acpModels: [AcpModelOption] = [],
+        selectedModel: String? = nil
     ) {
         self.agentId = agentId
         self.displayName = displayName
@@ -48,6 +65,70 @@ public struct RemoteAgentInfo: Codable, Equatable, Identifiable, Sendable {
         self.folder = folder
         self.available = available
         self.repos = repos
+        self.acpModels = acpModels
+        self.selectedModel = selectedModel
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentId, displayName, kind, capabilities, folder, available
+        case repos, acpModels, selectedModel
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        agentId = try c.decode(String.self, forKey: .agentId)
+        displayName = try c.decode(String.self, forKey: .displayName)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "agent"
+        capabilities = try c.decodeIfPresent([String].self, forKey: .capabilities) ?? []
+        folder = try c.decodeIfPresent(String.self, forKey: .folder) ?? ""
+        available = try c.decodeIfPresent(Bool.self, forKey: .available) ?? true
+        repos = try c.decodeIfPresent([RemoteRepoCheckout].self, forKey: .repos) ?? []
+        acpModels = try c.decodeIfPresent([AcpModelOption].self, forKey: .acpModels) ?? []
+        selectedModel = try c.decodeIfPresent(String.self, forKey: .selectedModel)
+    }
+
+    /** hello 条目解析 ACP 模型清单：acp_models 富清单优先，models 兜底。 */
+    public static func parseAcpModels(_ ag: [String: Any]) -> [AcpModelOption] {
+        var out: [AcpModelOption] = []
+        if let rich = ag["acp_models"] as? [[String: Any]] {
+            for item in rich {
+                let mid = (item["modelId"] as? String ?? "")
+                    .trimmingCharacters(in: .whitespaces)
+                if mid.isEmpty || out.contains(where: { $0.modelId == mid }) { continue }
+                out.append(AcpModelOption(
+                    modelId: mid,
+                    name: (item["name"] as? String ?? mid)
+                        .trimmingCharacters(in: .whitespaces)))
+            }
+        }
+        if out.isEmpty, let ids = ag["models"] as? [String] {
+            for raw in ids {
+                let mid = raw.trimmingCharacters(in: .whitespaces)
+                if !mid.isEmpty && !out.contains(where: { $0.modelId == mid }) {
+                    out.append(AcpModelOption(modelId: mid, name: mid))
+                }
+            }
+        }
+        return out
+    }
+
+    /** 解析 Hand 结果 args 的 acp_models_json；坏数据回空，不编造。 */
+    public static func parseAcpModelsJson(_ json: String?) -> [AcpModelOption] {
+        guard let json, !json.isEmpty,
+              let data = json.data(using: .utf8),
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]
+        else { return [] }
+        var out: [AcpModelOption] = []
+        for item in arr {
+            let mid = (item["modelId"] as? String ?? "")
+                .trimmingCharacters(in: .whitespaces)
+            if mid.isEmpty || out.contains(where: { $0.modelId == mid }) { continue }
+            out.append(AcpModelOption(
+                modelId: mid,
+                name: (item["name"] as? String ?? mid)
+                    .trimmingCharacters(in: .whitespaces)))
+        }
+        return out
     }
 }
 
@@ -842,7 +923,11 @@ public actor HandClient {
                         capabilities: caps,
                         folder: fld,
                         available: avail,
-                        repos: repos
+                        repos: repos,
+                        acpModels: RemoteAgentInfo.parseAcpModels(ag),
+                        selectedModel: (ag["selected_model"] as? String)?
+                            .trimmingCharacters(in: .whitespaces)
+                            .flatMap { $0.isEmpty ? nil : $0 }
                     ))
                 }
             }
@@ -1305,6 +1390,8 @@ public actor HandClient {
         timeoutSeconds: Double = 30.0,
         conversationId: String? = nil,
         conversationContinuity: String = "independent",
+        modelId: String? = nil,
+        onModelState: (([AcpModelOption], String?) -> Void)? = nil,
         onProgress: @escaping (String) -> Void
     ) async throws -> String {
         let argv = ["agent", agentId, prompt]
@@ -1325,11 +1412,26 @@ public actor HandClient {
                     a["conversation_id"] = conversationId
                 }
                 a["conversation_continuity"] = conversationContinuity
+                // 通用模型切换：Hand 在 ACP prompt 前透传
+                // session/set_model；未选模型不下发（用 Agent 默认）。
+                if let modelId, !modelId.isEmpty {
+                    a["model_id"] = modelId
+                }
                 return a
             }(),
             onProgress: onProgress
         )
         let args = res["args"] as? [String: Any]
+        if let onModelState {
+            let models = RemoteAgentInfo.parseAcpModelsJson(
+                args?["acp_models_json"] as? String)
+            let current = (args?["acp_current_model"] as? String)?
+                .trimmingCharacters(in: .whitespaces)
+                .flatMap { $0.isEmpty ? nil : $0 }
+            if !models.isEmpty || current != nil {
+                onModelState(models, current)
+            }
+        }
         return args?["output"] as? String ?? "执行完成"
     }
 

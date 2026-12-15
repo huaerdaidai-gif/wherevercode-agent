@@ -92,4 +92,43 @@ public final class ChatHistoryPrefs {
     public func setConversationContinuity(_ modes: [String: String]) throws {
         try kv.setJSON("chat.conversationContinuity", modes)
     }
+
+    /// 通用模型切换（ACP）：agentId -> 已知清单/当前/已选模型。
+    public func acpModelChoices() throws -> [String: AcpModelChoice] {
+        try kv.getJSON("chat.acpModelChoice", as: [String: AcpModelChoice].self) ?? [:]
+    }
+
+    public func setAcpModelChoices(_ choices: [String: AcpModelChoice]) throws {
+        try kv.setJSON("chat.acpModelChoice", choices)
+    }
+
+    /// hello 学到的 ACP 模型清单合并进持久化选择（保留用户已选）。
+    public func noteHelloAcpModels(_ hello: RemoteHello) {
+        var choices = (try? acpModelChoices()) ?? [:]
+        var changed = false
+        for agent in hello.agents {
+            if agent.acpModels.isEmpty && agent.selectedModel == nil { continue }
+            var next = choices[agent.agentId] ?? AcpModelChoice()
+            if !agent.acpModels.isEmpty { next.models = agent.acpModels }
+            if let selected = agent.selectedModel { next.currentModel = selected }
+            if choices[agent.agentId] != next {
+                choices[agent.agentId] = next
+                changed = true
+            }
+        }
+        if changed { try? setAcpModelChoices(choices) }
+    }
+}
+
+/// 通用模型切换的按 Agent 状态（双端同形）。
+public struct AcpModelChoice: Codable, Equatable, Sendable {
+    public var models: [AcpModelOption]
+    public var currentModel: String?
+    public var selectedModel: String?
+    public init(models: [AcpModelOption] = [], currentModel: String? = nil,
+                selectedModel: String? = nil) {
+        self.models = models
+        self.currentModel = currentModel
+        self.selectedModel = selectedModel
+    }
 }

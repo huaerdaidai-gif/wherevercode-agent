@@ -26,6 +26,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from unittest.mock import patch
 import uuid
 
@@ -2660,7 +2661,7 @@ class HandAcpConversationLifecycleTest(unittest.TestCase):
 
     def test_independent_never_cached_same_cached(self):
         seen = []
-        self.hand._do_run_acp_inner = lambda *a, cache_key=None: seen.append(cache_key)
+        self.hand._do_run_acp_inner = lambda *a, cache_key=None, **kw: seen.append(cache_key)
         args = (None, b"", {}, 0, "t", "agent", "/tmp", "hi", [], {}, 5, "", "c", None)
         self.hand._do_run_acp(*args, conversation_id="x#1", conversation_continuity="independent")
         self.hand._do_run_acp(*args, conversation_id="x", conversation_continuity="same")
@@ -2730,7 +2731,7 @@ class HandAcpConversationLifecycleTest(unittest.TestCase):
 
     def test_same_key_serialized_and_close_all(self):
         order = []
-        def inner(*a, cache_key=None):
+        def inner(*a, cache_key=None, **kw):
             order.append("start"); time.sleep(0.05); order.append("end")
         self.hand._do_run_acp_inner = inner
         args = (None, b"", {}, 0, "t", "agent", "/tmp", "hi", [], {}, 5, "", "c", None)
@@ -2744,6 +2745,137 @@ class HandAcpConversationLifecycleTest(unittest.TestCase):
         self.hand.close_acp_conversations()
         entry[0].close.assert_called_once()
         self.assertEqual(self.hand.acp_conversations, {})
+
+
+
+class AcpModelStateParseTest(unittest.TestCase):
+    def test_models_shape(self):
+        models, current = hs._acp_model_state({"models": {
+            "availableModels": [{"modelId": "a", "name": "A"}, {"modelId": "b"}],
+            "currentModelId": "b"}})
+        self.assertEqual(models, [{"modelId": "a", "name": "A"},
+                                  {"modelId": "b", "name": "b"}])
+        self.assertEqual(current, "b")
+
+    def test_config_options_shape(self):
+        models, current = hs._acp_model_state({"configOptions": [
+            {"id": "mode", "currentValue": "x", "options": [{"value": "x"}]},
+            {"category": "model", "currentValue": "m1",
+             "options": [{"value": "m1", "name": "M1"}, {"value": "m2"}]}]})
+        self.assertEqual([m["modelId"] for m in models], ["m1", "m2"])
+        self.assertEqual(current, "m1")
+
+    def test_current_model_update_and_garbage(self):
+        models, current = hs._acp_model_state(
+            {"update": {"sessionUpdate": "current_model_update",
+                        "currentModelId": "z"}})
+        self.assertEqual(current, "z")
+        self.assertEqual(models, [{"modelId": "z", "name": "z"}])
+        self.assertEqual(hs._acp_model_state(None), ([], None))
+        self.assertEqual(hs._acp_model_state({"models": "nope"}), ([], None))
+
+
+class HandAcpModelSwitchTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.hand = hs.HandServer(self.tmp.name, "dev", "Dev")
+        self.hand._send = mock.Mock()
+        self.hand._error = mock.Mock()
+
+    def tearDown(self):
+        self.hand.close_acp_conversations()
+        self.tmp.cleanup()
+
+    def _fake_client(self, set_model_error=None):
+        proc = mock.Mock()
+        proc.pid = 4242
+        proc.poll.return_value = None
+        client = mock.Mock()
+        client.start.return_value = proc
+        client.initialize.return_value = {}
+        client.session_new.return_value = {
+            "sessionId": "sess-1",
+            "models": {"availableModels": [
+                {"modelId": "m1", "name": "M1"},
+                {"modelId": "m2", "name": "M2"}],
+                "currentModelId": "m1"}}
+        client.session_prompt.return_value = {"output": "ok"}
+        if set_model_error:
+            client.session_set_model.side_effect = hs.AcpError(set_model_error)
+        return client, proc
+
+    def _run(self, model_id="", cache_key=None):
+        self.hand._do_run_acp_inner(
+            None, b"", {}, 0, "t", "opencode", "/tmp", "hi", ["fake"], {},
+            5, "", "c", None, cache_key=cache_key, model_id=model_id)
+
+    def _result_args(self):
+        # _send(envelope, ..., "cross_device_result", result, seq)
+        for call in self.hand._send.call_args_list:
+            if "cross_device_result" in call.args:
+                return call.args[call.args.index("cross_device_result") + 1]
+        return None
+
+    def test_model_id_forwarded_before_prompt_and_result_backfilled(self):
+        client, _ = self._fake_client()
+        with patch.object(hs, "AcpClient", return_value=client):
+            self._run(model_id="m2")
+        client.session_set_model.assert_called_once()
+        self.assertEqual(client.session_set_model.call_args.args[:2],
+                         ("sess-1", "m2"))
+        order = [c[0] for c in client.method_calls]
+        self.assertLess(order.index("session_set_model"),
+                        order.index("session_prompt"))
+        result = self._result_args()
+        self.assertIsNotNone(result)
+        self.assertEqual(json.loads(result["acp_models_json"]),
+                         [{"modelId": "m1", "name": "M1"},
+                          {"modelId": "m2", "name": "M2"}])
+        self.assertEqual(result["acp_current_model"], "m2")
+        self.hand._error.assert_not_called()
+
+    def test_current_model_not_resent_and_default_not_sent(self):
+        client, _ = self._fake_client()
+        with patch.object(hs, "AcpClient", return_value=client):
+            self._run(model_id="m1")
+            self._run(model_id="")
+        client.session_set_model.assert_not_called()
+        self.assertEqual(self._result_args()["acp_current_model"], "m1")
+
+    def test_set_model_failure_is_explicit_error_no_prompt(self):
+        client, _ = self._fake_client(set_model_error="unknown model")
+        with patch.object(hs, "AcpClient", return_value=client):
+            self._run(model_id="nope")
+        client.session_prompt.assert_not_called()
+        self.hand._error.assert_called_once()
+        reason = str(self.hand._error.call_args)
+        self.assertIn("模型切换失败", reason)
+        self.assertIn("nope", reason)
+
+    def test_cached_session_switches_model_next_turn(self):
+        client, _ = self._fake_client()
+        key = ("opencode", "/tmp", "x")
+        with patch.object(hs, "AcpClient", return_value=client) as ctor:
+            self._run(model_id="", cache_key=key)
+            self._run(model_id="m2", cache_key=key)
+            self._run(model_id="m2", cache_key=key)
+        ctor.assert_called_once()
+        client.session_new.assert_called_once()
+        client.session_set_model.assert_called_once()
+        entry = self.hand.acp_conversations[key]
+        self.assertEqual(entry[4]["current"], "m2")
+
+    def test_note_acp_models_into_discovery_record(self):
+        self.hand.discovery._records["opencode"] = {"agent_id": "opencode"}
+        self.hand.discovery.note_acp_models(
+            "opencode", [{"modelId": "m1", "name": "M1"}], "m1")
+        record = self.hand.discovery._records["opencode"]
+        self.assertEqual(record["acp_models"], [{"modelId": "m1", "name": "M1"}])
+        self.assertEqual(record["models"], ["m1"])
+        self.assertEqual(record["selected_model"], "m1")
+        # 未知 Agent 不新建记录、不编造。
+        self.hand.discovery.note_acp_models("ghost", [{"modelId": "m1", "name": "M1"}], "m1")
+        self.assertNotIn("ghost", self.hand.discovery._records)
 
 
 if __name__ == "__main__":
