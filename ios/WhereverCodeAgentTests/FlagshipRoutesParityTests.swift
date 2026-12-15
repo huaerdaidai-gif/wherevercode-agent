@@ -429,6 +429,8 @@ final class FlagshipRoutesParityTests: XCTestCase {
         XCTAssertEqual(ControlHomeView.supervisionBadgeText(totalSeats: 5, stalledSeats: 2), "5 席 · 2 停摆")
         XCTAssertEqual(ControlHomeView.supervisionBadgeText(totalSeats: 0), "0 席")
         XCTAssertEqual(ControlHomeView.supervisionBadgeText(totalSeats: 5, stalledSeats: 0), "5 席")
+        XCTAssertEqual(ControlHomeView.supervisionBadgeText(totalSeats: nil, stalledSeats: 3), "— 席", "未配置时不得用停摆数顶出席位数")
+        XCTAssertEqual(ControlHomeView.supervisionBadgeText(totalSeats: 5, stalledSeats: -1), "5 席", "负停摆数按无停摆处理")
         XCTAssertTrue(LocalChannelService.isOwnerSeatID("local-app"))
         XCTAssertTrue(LocalChannelService.isOwnerSeatID("app"))
         XCTAssertFalse(LocalChannelService.isOwnerSeatID("muse1"))
