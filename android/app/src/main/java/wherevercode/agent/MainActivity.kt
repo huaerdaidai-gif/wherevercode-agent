@@ -4175,6 +4175,26 @@ class MainActivity : AppCompatActivity() {
                 }
                 remoteDeviceStore.saveDevice(device)
                 val peer = device.toDiscoveredPeer(fingerprint)
+                // 中继自动配置：配对后经密封 admin 拿中继地址+令牌自动保存，
+                // 用户不用手填（失败不挡配对，下次连接直连仍可用）。
+                if (device.tcpRelayAddress.isBlank()) {
+                    try {
+                        val client = wsHandClient(peer)
+                        if (client != null) {
+                            val r = runBlocking {
+                                client.requestHandAdmin(peer, "device_status", emptyMap())
+                            }
+                            if (r is HandAdminResult.Ok) {
+                                val addr = r.args["tcp_relay_address"].orEmpty()
+                                val tok = r.args["tcp_relay_token"].orEmpty()
+                                if (addr.isNotBlank() && tok.isNotBlank()) {
+                                    remoteDeviceStore.saveDevice(
+                                        device.copy(tcpRelayAddress = addr, tcpRelayToken = tok))
+                                }
+                            }
+                        }
+                    } catch (_: Exception) { }
+                }
                 pairingManager.requestPairing(peer)
                 pairingManager.confirm(hello.deviceId, hello.publicKey)
                 // WhereverCode 修复（2026-11-11）：配对刚确认，顺手刷一遍快照，
