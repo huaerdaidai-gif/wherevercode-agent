@@ -107,7 +107,7 @@ final class HandClientTests: XCTestCase {
         let macCmd = DeviceInstallGuide.installCommand(for: .mac)
         XCTAssertTrue(macCmd.contains("install-hand.sh"))
         XCTAssertTrue(macCmd.contains("--port 18743"))
-        XCTAssertTrue(macCmd.contains("--version 'addc92ccb1a3'"))
+        XCTAssertTrue(macCmd.contains("--version '80b76822e7f9'"))
         // 一键命令自带建目录 + 下载完整安装包，不假设目录已存在，
         // 且 ~/ 不带引号（单引号包住不展开，cd 必失败）。
         XCTAssertTrue(macCmd.contains("mkdir -p ~/wherevercode-hand-install"))
@@ -127,8 +127,8 @@ final class HandClientTests: XCTestCase {
         XCTAssertTrue(uninstallCmd.contains("uninstall-hand.sh"))
 
         // 校验内置哈希与实际发布包一致
-        XCTAssertEqual(DeviceInstallGuide.scriptSha256["hand_server.py"], "addc92ccb1a32b24a397aa59a67cbfce0fed13a43335c2dfb05a2a93848403ca")
-        XCTAssertEqual(DeviceInstallGuide.scriptSha256["install-hand.sh"], "53f5c9e3069a66f166409f73e7fa374d2b4219aee2b1c82e89269bd487a8b2bf")
+        XCTAssertEqual(DeviceInstallGuide.scriptSha256["hand_server.py"], "80b76822e7f918142634efaab97e051e4c8c0ed097c1aa0f57635513b2e4a3e1")
+        XCTAssertEqual(DeviceInstallGuide.scriptSha256["install-hand.sh"], "13adebb124128b0dad509340265dc0958f1b45fc49715a4454e87c0da37b9f70")
     }
 
     // 5. 验证 Keychain 凭据隔离与未明文保存
@@ -889,6 +889,65 @@ final class HandClientTests: XCTestCase {
         XCTAssertEqual(hosts.count, Set(hosts).count)
         XCTAssertFalse(hosts.contains(""))
         #endif
+    }
+    // 设备控制：坐标换算（与安卓 DeviceControlLogic 同口径）
+    func testDeviceControlTapMapping() {
+        let center = DeviceControlLogic.mapTapToImageCoords(
+            tapX: 100, tapY: 50, viewWidth: 200, viewHeight: 100,
+            imageWidth: 1000, imageHeight: 500)
+        XCTAssertEqual(center?.x, 500)
+        XCTAssertEqual(center?.y, 250)
+        let corner = DeviceControlLogic.mapTapToImageCoords(
+            tapX: 200, tapY: 100, viewWidth: 200, viewHeight: 100,
+            imageWidth: 1000, imageHeight: 500)
+        XCTAssertEqual(corner?.x, 999)
+        XCTAssertEqual(corner?.y, 499)
+        // letterbox 留白不发点击
+        XCTAssertNil(DeviceControlLogic.mapTapToImageCoords(
+            tapX: 100, tapY: 10, viewWidth: 200, viewHeight: 200,
+            imageWidth: 1000, imageHeight: 500))
+        XCTAssertNil(DeviceControlLogic.mapTapToImageCoords(
+            tapX: 1, tapY: 1, viewWidth: 0, viewHeight: 100,
+            imageWidth: 100, imageHeight: 100))
+    }
+
+    func testDeviceControlScreenshotAndStatusSummary() {
+        XCTAssertEqual(
+            DeviceControlLogic.screenshotBase64(args: ["format": "png", "image_b64": "aGVsbG8="]),
+            "aGVsbG8=")
+        XCTAssertNil(DeviceControlLogic.screenshotBase64(args: ["format": "png"]))
+        XCTAssertNil(DeviceControlLogic.screenshotBase64(args: ["format": "jpeg", "image_b64": "x"]))
+        let summary = DeviceControlLogic.deviceStatusSummary(args: [
+            "display_name": "Mac", "platform": "macos", "hand_version": "abc123",
+            "uptime_seconds": "3723.4", "agents_count": "3",
+            "gui_available": "true", "events_pending": "2",
+            "heartbeats": "{\"a\":{}}"
+        ])
+        XCTAssertTrue(summary.contains("设备：Mac"))
+        XCTAssertTrue(summary.contains("运行时长：1 小时 2 分 3 秒"))
+        XCTAssertTrue(summary.contains("屏幕控制：可用"))
+        XCTAssertFalse(summary.contains("heartbeats"))
+        XCTAssertEqual(DeviceControlLogic.deviceStatusSummary(args: [:]), "服务端未返回状态字段。")
+        XCTAssertEqual(DeviceControlLogic.formatUptime(seconds: -5), "0 秒")
+    }
+
+    func testParseHandAdminReplyOkAndServerError() throws {
+        let ok = Data(#"{"type":"wherevercode_device_admin_reply","version":1,"args":{"format":"png","bytes":5,"gui_available":true,"uptime_seconds":12.5}}"#.utf8)
+        let args = try HandClient.parseHandAdminReply(ok)
+        XCTAssertEqual(args["format"], "png")
+        XCTAssertEqual(args["bytes"], "5")
+        XCTAssertEqual(args["gui_available"], "true")
+        XCTAssertEqual(args["uptime_seconds"], "12.5")
+
+        let err = Data(#"{"type":"cross_device_error","version":1,"args":{"code":"command_not_allowed","message":"截图失败（macOS 多为屏幕录制未授权）"}}"#.utf8)
+        XCTAssertThrowsError(try HandClient.parseHandAdminReply(err)) { error in
+            XCTAssertEqual(
+                error as? HandClientError,
+                .serverRejected(code: "command_not_allowed", message: "截图失败（macOS 多为屏幕录制未授权）"))
+        }
+        XCTAssertThrowsError(try HandClient.parseHandAdminReply(Data("not json".utf8)))
+        XCTAssertThrowsError(try HandClient.parseHandAdminReply(
+            Data(#"{"type":"cross_device_result","version":1,"args":{}}"#.utf8)))
     }
 }
 

@@ -1114,6 +1114,116 @@ public actor HandClient {
         }.value
     }
 
+    /// 通用 Hand 设备管理调用（与安卓 HandClient.requestHandAdmin 同款）：
+    /// 密封信封 type=wherevercode_device_admin、confirmed=true，动作如
+    /// screen_capture / screen_click（args 带 x/y）/ device_status。
+    /// 回包 args 统一转 [String: String]；服务端拒绝（cross_device_error）
+    /// 原样抛 serverRejected，让 UI 显示服务端原话，不假成功。
+    public func requestHandAdmin(
+        host: String,
+        port: Int = 18743,
+        targetDeviceId: String,
+        action: String,
+        args: [String: String] = [:]
+    ) async throws -> [String: String] {
+        return try await Task.detached {
+            let (ownId, ownPriv) = try HandIdentityManager.getOrCreateDeviceIdentity()
+            guard let peerPubData = HandIdentityManager.getPeerPublicKey(deviceId: targetDeviceId) else {
+                throw HandClientError.credentialError("本地未持有设备「\(targetDeviceId)」的配对公钥，无法发起设备控制，请重新配对。")
+            }
+            let peerCurvePub = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: peerPubData)
+
+            let sock = PosixTcpSocket()
+            try sock.connect(host: host, port: port, timeoutSeconds: 10.0)
+            defer { sock.close() }
+
+            // 1. Hello（须已 APPROVED，与 remoteRotatePairCode 同口径）
+            let helloObj: [String: Any] = [
+                "type": "wherevercode_hello",
+                "version": 1,
+                "device_id": ownId,
+                "public_key_b64": ownPriv.publicKey.rawRepresentation.base64EncodedString()
+            ]
+            try sock.writeFrame(try JSONSerialization.data(withJSONObject: helloObj))
+            let hData = try sock.readFrame()
+            guard let hJson = try? JSONSerialization.jsonObject(with: hData) as? [String: Any],
+                  let status = hJson["client_status"] as? String, status == "APPROVED" else {
+                throw HandClientError.serverRejected(code: "not_approved", message: "本设备尚未在目标机获得配对授权，无法发起设备控制。")
+            }
+
+            // 2. 派生会话密钥并发密封管理动作
+            let sessionKey = try HandCrypto.deriveSessionKey(ownPrivate: ownPriv, peerPublic: peerCurvePub)
+            let adminEnv: [String: Any] = [
+                "type": "wherevercode_device_admin",
+                "version": 1,
+                "seq": 1,
+                "task_id": "",
+                "agent_id": "",
+                "source_device_id": ownId,
+                "target_device_id": targetDeviceId,
+                "folder": "",
+                "action": action,
+                "args": args,
+                "confirmed": true
+            ]
+            let sealed = try HandCrypto.seal(sessionKey: sessionKey, plaintext: try JSONSerialization.data(withJSONObject: adminEnv))
+            try sock.writeFrame(sealed)
+
+            // 3. 读取应答（截图回包可达数 MB，帧上限 4MB 由 readFrame 执法）
+            let replySealed = try sock.readFrame()
+            let replyPlain = try HandCrypto.open(sessionKey: sessionKey, sealedData: replySealed)
+            return try HandClient.parseHandAdminReply(replyPlain)
+        }.value
+    }
+
+    /// 解析 device_admin 回包明文：device_admin_reply → args 字符串表；
+    /// cross_device_error → 抛 serverRejected（code/message 原文）；
+    /// 其余一律抛 invalidHandshake，不把坏回包当成功。
+    public static func parseHandAdminReply(_ data: Data) throws -> [String: String] {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let type = json["type"] as? String,
+              let version = json["version"] as? Int, version == 1 else {
+            throw HandClientError.invalidHandshake("回包不是有效的设备管理回包：对方 Hand 版本可能不一致，请检查目标设备 App 版本")
+        }
+        let args = json["args"] as? [String: Any] ?? [:]
+        if type == "cross_device_error" {
+            let code = args["code"] as? String ?? ""
+            let message = args["message"] as? String ?? ""
+            throw HandClientError.serverRejected(
+                code: code.isEmpty ? "command_not_allowed" : code,
+                message: message.isEmpty ? "服务端拒绝了该操作" : message
+            )
+        }
+        guard type == "wherevercode_device_admin_reply", json["args"] is [String: Any] else {
+            throw HandClientError.invalidHandshake("回包不是有效的设备管理回包：对方 Hand 版本可能不一致，请检查目标设备 App 版本")
+        }
+        var result: [String: String] = [:]
+        for (key, value) in args {
+            result[key] = stringifyAdminArg(value)
+        }
+        return result
+    }
+
+    /// args 值字符串化（与安卓 optString 同口径）：字符串原样，数字/布尔
+    /// 转字面量，嵌套对象/数组转 JSON 文本，null 转空串。
+    static func stringifyAdminArg(_ value: Any) -> String {
+        if let s = value as? String { return s }
+        if value is NSNull { return "" }
+        if let n = value as? NSNumber {
+            // JSONSerialization 的布尔也是 NSNumber：用 objCType 区分。
+            if String(cString: n.objCType) == "c" {
+                return n.boolValue ? "true" : "false"
+            }
+            return n.stringValue
+        }
+        if JSONSerialization.isValidJSONObject(value),
+           let data = try? JSONSerialization.data(withJSONObject: value),
+           let text = String(data: data, encoding: .utf8) {
+            return text
+        }
+        return "\(value)"
+    }
+
     /// 发起密封工具调用（list, read, write, authorize_project_folder, run）
     private func executeCall(
         host: String,
@@ -1846,5 +1956,97 @@ public final class HandCrossDeviceToolRegistry: ToolRegistry, @unchecked Sendabl
 
     public func isReadOnlyExtensionTool(_ name: String) -> Bool {
         name == "list_files" || name == "read_file" || name == "list" || name == "read"
+    }
+}
+
+// MARK: - 设备控制纯逻辑（截图 / 点击 / 状态，与安卓 DeviceControlLogic 同口径）
+
+/// 数据来自 Hand device_admin 动作（screen_capture / screen_click /
+/// device_status）的回包 args（[String: String]）。只做可单测的换算与
+/// 摘要，不触网、不碰 View；失败由调用方原样显示服务端错误。
+public enum DeviceControlLogic {
+
+    /// scaledToFit 显示时图片在容器内的实际矩形（letterbox 后）。
+    /// 任一尺寸非正返回 nil。
+    public static func displayedImageRect(
+        viewWidth: Double,
+        viewHeight: Double,
+        imageWidth: Int,
+        imageHeight: Int
+    ) -> (left: Double, top: Double, width: Double, height: Double)? {
+        guard viewWidth > 0, viewHeight > 0, imageWidth > 0, imageHeight > 0 else {
+            return nil
+        }
+        let scale = min(viewWidth / Double(imageWidth), viewHeight / Double(imageHeight))
+        let width = Double(imageWidth) * scale
+        let height = Double(imageHeight) * scale
+        return ((viewWidth - width) / 2.0, (viewHeight - height) / 2.0, width, height)
+    }
+
+    /// 用户点在显示图上的位置 → 原图坐标（screen_click 的 x/y）。
+    /// 点在 letterbox 空白处、或尺寸无效时返回 nil（不发点击）；
+    /// 贴边点钳到 [0, imageWidth-1] × [0, imageHeight-1]。
+    public static func mapTapToImageCoords(
+        tapX: Double,
+        tapY: Double,
+        viewWidth: Double,
+        viewHeight: Double,
+        imageWidth: Int,
+        imageHeight: Int
+    ) -> (x: Int, y: Int)? {
+        guard let rect = displayedImageRect(
+            viewWidth: viewWidth,
+            viewHeight: viewHeight,
+            imageWidth: imageWidth,
+            imageHeight: imageHeight
+        ) else {
+            return nil
+        }
+        guard tapX >= rect.left, tapX <= rect.left + rect.width,
+              tapY >= rect.top, tapY <= rect.top + rect.height else {
+            return nil
+        }
+        let x = min(max(Int(((tapX - rect.left) / rect.width * Double(imageWidth)).rounded(.down)), 0), imageWidth - 1)
+        let y = min(max(Int(((tapY - rect.top) / rect.height * Double(imageHeight)).rounded(.down)), 0), imageHeight - 1)
+        return (x, y)
+    }
+
+    /// screen_capture 回包里的 PNG base64。format 存在且不是 png、
+    /// 或 image_b64 缺失/为空时返回 nil（调用方如实报错，不假装有图）。
+    public static func screenshotBase64(args: [String: String]) -> String? {
+        let format = args["format"]?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
+        if !format.isEmpty && format != "png" { return nil }
+        let b64 = args["image_b64"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return b64.isEmpty ? nil : b64
+    }
+
+    /// device_status 回包摘要：只列已知字段，缺哪个就不写哪个。
+    public static func deviceStatusSummary(args: [String: String]) -> String {
+        var lines: [String] = []
+        if let v = args["display_name"], !v.isEmpty { lines.append("设备：\(v)") }
+        if let v = args["platform"], !v.isEmpty { lines.append("平台：\(v)") }
+        if let v = args["hand_version"], !v.isEmpty { lines.append("Hand 版本：\(v)") }
+        if let v = args["uptime_seconds"], let seconds = Double(v) {
+            lines.append("运行时长：\(formatUptime(seconds: seconds))")
+        }
+        if let v = args["agents_count"], !v.isEmpty { lines.append("Agent 数：\(v)") }
+        switch args["gui_available"]?.trimmingCharacters(in: .whitespaces).lowercased() {
+        case "true": lines.append("屏幕控制：可用")
+        case "false": lines.append("屏幕控制：不可用（该设备无 GUI 后端）")
+        default: break
+        }
+        if let v = args["events_pending"], !v.isEmpty { lines.append("待处理事件：\(v)") }
+        return lines.isEmpty ? "服务端未返回状态字段。" : lines.joined(separator: "\n")
+    }
+
+    /// 秒 → 「1 小时 2 分 3 秒」式短文案；负数按 0 处理。
+    public static func formatUptime(seconds: Double) -> String {
+        let total = max(Int64(seconds), 0)
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let secs = total % 60
+        if hours > 0 { return "\(hours) 小时 \(minutes) 分 \(secs) 秒" }
+        if minutes > 0 { return "\(minutes) 分 \(secs) 秒" }
+        return "\(secs) 秒"
     }
 }

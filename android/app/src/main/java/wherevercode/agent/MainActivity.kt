@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
@@ -24,8 +25,10 @@ import android.text.TextPaint
 import android.text.TextWatcher
 import android.text.method.LinkMovementMethod
 import android.text.style.ClickableSpan
+import android.util.Base64
 import android.util.Log
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -164,6 +167,7 @@ import wherevercode.agent.core.agent.SharedPreferencesManusTaskIdStore
 import wherevercode.agent.core.agent.SharedPreferencesPlatformReplyCursorStore
 import wherevercode.agent.core.control.ControlAction
 import wherevercode.agent.ui.CreateTaskDialog
+import wherevercode.agent.ui.DeviceControlLogic
 import wherevercode.agent.ui.TaskComposer
 import wherevercode.agent.ui.TaskControlActions
 import wherevercode.agent.ui.PlatformTasksDialog
@@ -4549,6 +4553,171 @@ class MainActivity : AppCompatActivity() {
                 )
             }
         }
+        // 设备控制（截图 / 点击 / 状态）：走已有密封管理通道
+        // HandClient.requestHandAdmin 的 device_admin 动作
+        // （screen_capture / screen_click / device_status，
+        // confirmed 由 requestHandAdmin 固定置 true）。未配对完成
+        // 时按钮禁用并说明；失败原样显示服务端错误，不假成功。
+        header("设备控制")
+        val controlResultView = UiKit.text(this, "", 12f, R.color.text_secondary).apply {
+            setPadding(0, dp(2), 0, 0)
+        }
+        val screenshotView = ImageView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+            adjustViewBounds = true
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            maxHeight = dp(360)
+            visibility = View.GONE
+            contentDescription = "设备截图"
+        }
+        var screenshotSize: Pair<Int, Int>? = null
+        var clickArmed = false
+        var controlBusy = false
+        val pairedForControl = pairing?.state == PairingState.CONFIRMED
+        if (!pairedForControl) {
+            line("尚未完成配对，设备控制不可用：请先完成配对后再截图、点击或查看状态。")
+        }
+        fun controlAdmin(
+            actionName: String,
+            args: Map<String, String>,
+            onOk: (Map<String, String>) -> Unit,
+        ) {
+            if (controlBusy) {
+                controlResultView.text = "上一个设备控制请求还没回来，请稍等。"
+                return
+            }
+            controlBusy = true
+            Thread {
+                val result = try {
+                    val peer = device.toDiscoveredPeer(pairing!!.fingerprintSha256)
+                    val client = wsHandClient(peer)
+                    if (client == null) {
+                        HandAdminResult.Failed("本地未持有该设备的配对公钥，无法发起设备控制，请重新配对。")
+                    } else {
+                        runBlocking { client.requestHandAdmin(peer, actionName, args) }
+                    }
+                } catch (e: Exception) {
+                    HandAdminResult.Failed(e.message ?: e.javaClass.simpleName)
+                }
+                runOnUiThread {
+                    controlBusy = false
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    when (result) {
+                        is HandAdminResult.Ok -> onOk(result.args)
+                        is HandAdminResult.Failed ->
+                            controlResultView.text = "失败：${result.reason}"
+                    }
+                }
+            }.start()
+        }
+        lateinit var clickButton: Button
+        fun refreshClickButton() {
+            clickButton.isEnabled = pairedForControl && screenshotSize != null
+            clickButton.text = when {
+                screenshotSize == null -> "点击（先截图）"
+                clickArmed -> "取消点击"
+                else -> "点击"
+            }
+        }
+        container.addView(Button(this).apply {
+            text = "截图"
+            isEnabled = pairedForControl
+            setOnClickListener {
+                controlResultView.text = "正在截图…"
+                controlAdmin("screen_capture", emptyMap()) { args ->
+                    val b64 = DeviceControlLogic.screenshotBase64(args)
+                    val bitmap = b64?.let {
+                        try {
+                            val bytes = Base64.decode(it, Base64.DEFAULT)
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                    if (bitmap == null) {
+                        screenshotSize = null
+                        screenshotView.visibility = View.GONE
+                        controlResultView.text =
+                            "截图失败：回包里没有可显示的 PNG 图片（format=${args["format"] ?: "未返回"}）。"
+                    } else {
+                        screenshotSize = bitmap.width to bitmap.height
+                        screenshotView.setImageBitmap(bitmap)
+                        screenshotView.visibility = View.VISIBLE
+                        controlResultView.text =
+                            "截图 ${bitmap.width}×${bitmap.height}。点「点击」后，再点图上要点击的位置。"
+                    }
+                    clickArmed = false
+                    refreshClickButton()
+                }
+            }
+        })
+        clickButton = Button(this).apply {
+            setOnClickListener {
+                if (screenshotSize == null) {
+                    controlResultView.text = "先点「截图」拿到设备画面，再点图上位置发送点击。"
+                    return@setOnClickListener
+                }
+                clickArmed = !clickArmed
+                controlResultView.text = if (clickArmed) {
+                    "已进入点击模式：点截图上要点击的位置。"
+                } else {
+                    "已取消点击模式。"
+                }
+                refreshClickButton()
+            }
+        }
+        container.addView(clickButton)
+        container.addView(Button(this).apply {
+            text = "状态"
+            isEnabled = pairedForControl
+            setOnClickListener {
+                controlResultView.text = "正在读取设备状态…"
+                controlAdmin("device_status", emptyMap()) { args ->
+                    controlResultView.text = DeviceControlLogic.deviceStatusSummary(args)
+                }
+            }
+        })
+        container.addView(screenshotView)
+        container.addView(controlResultView)
+        screenshotView.setOnTouchListener { view, event ->
+            if (!clickArmed) {
+                false
+            } else if (event.action != MotionEvent.ACTION_UP) {
+                // 点击模式下 DOWN 也要消费，否则收不到 UP（且防滚动抢手势）。
+                true
+            } else {
+                val size = screenshotSize
+                val coords = size?.let {
+                    DeviceControlLogic.mapTapToImageCoords(
+                        tapX = event.x.toDouble(),
+                        tapY = event.y.toDouble(),
+                        viewWidth = view.width.toDouble(),
+                        viewHeight = view.height.toDouble(),
+                        imageWidth = it.first,
+                        imageHeight = it.second,
+                    )
+                }
+                if (coords == null) {
+                    controlResultView.text = "点的位置不在截图画面内，未发送点击。"
+                } else {
+                    clickArmed = false
+                    refreshClickButton()
+                    controlResultView.text = "正在点击 (${coords.first}, ${coords.second})…"
+                    controlAdmin(
+                        "screen_click",
+                        mapOf("x" to coords.first.toString(), "y" to coords.second.toString()),
+                    ) {
+                        controlResultView.text =
+                            "已点击 (${coords.first}, ${coords.second})。画面可能已变化，建议重新截图确认。"
+                    }
+                }
+                true
+            }
+        }
+        refreshClickButton()
         header("管理操作")
         action("编辑地址") {
             detailDialog?.dismiss()

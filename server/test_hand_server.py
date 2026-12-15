@@ -3104,5 +3104,523 @@ class HandAcpModelSwitchTest(unittest.TestCase):
         self.assertNotIn("ghost", self.hand.discovery._records)
 
 
+class HandUpdateWithAcpTest(unittest.TestCase):
+    """自更新带 acp_client.py：stage/apply/rollback/watchdog 两件套，
+    旧 App 只发 hand 本体保持兼容。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.state = os.path.join(self.tmp.name, "state")
+        self.live_dir = os.path.join(self.tmp.name, "live")
+        os.makedirs(self.state)
+        os.makedirs(self.live_dir)
+        self.live = os.path.join(self.live_dir, "hand_server.py")
+        self.acp_live = os.path.join(self.live_dir, "acp_client.py")
+        pathlib.Path(self.live).write_text("# old hand\n")
+        pathlib.Path(self.acp_live).write_text("# old acp\n")
+        self.hand = hs.HandServer(self.state, "wd-test", "WD", port=1)
+        self.hand._live_hand_path = lambda: self.live
+        self.sent = []
+        self.errors = []
+        self.hand._send = lambda conn, sk, env, typ, args, seq: \
+            self.sent.append((typ, args))
+        self.hand._error = lambda conn, sk, env, seq, code, msg: \
+            self.errors.append((code, msg))
+        self.watchdog_calls = []
+        self.hand._write_update_watchdog = (
+            lambda backup, ver, **kw: self.watchdog_calls.append(
+                (backup, ver, kw)) or "wd")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    @staticmethod
+    def _payload(content: bytes) -> dict:
+        digest = hashlib.sha256(content).hexdigest()
+        return {"content_b64": base64.urlsafe_b64encode(content).decode(),
+                "sha256": digest, "version": digest[:12]}
+
+    def _stage(self, hand_content=b"# new hand\n", acp_content=b"# new acp\n"):
+        args = self._payload(hand_content)
+        if acp_content is not None:
+            acp = self._payload(acp_content)
+            args["acp_content_b64"] = acp["content_b64"]
+            args["acp_sha256"] = acp["sha256"]
+        self.hand._update_stage(None, b"", {"source_device_id": "app"}, 1, args)
+        return args
+
+    def _apply(self):
+        class FakeTimer:
+            def __init__(self, *a, **k):
+                pass
+
+            def start(self):
+                pass
+        with patch.object(hs.threading, "Timer", FakeTimer):
+            self.hand._update_apply(None, b"", {"source_device_id": "app"}, 1)
+
+    def _rollback(self):
+        class FakeTimer:
+            def __init__(self, *a, **k):
+                pass
+
+            def start(self):
+                pass
+        with patch.object(hs.threading, "Timer", FakeTimer):
+            self.hand._update_rollback(
+                None, b"", {"source_device_id": "app", "args": {}}, 1)
+
+    def test_stage_apply_rollback_with_acp_pair(self):
+        args = self._stage()
+        self.assertEqual(self.errors, [])
+        reply = self.sent[-1][1]
+        self.assertTrue(reply["staged"])
+        self.assertEqual(reply["acp_version"], args["acp_sha256"][:12])
+        self.assertEqual(pathlib.Path(self.live + ".new").read_bytes(),
+                         b"# new hand\n")
+        self.assertEqual(pathlib.Path(self.acp_live + ".new").read_bytes(),
+                         b"# new acp\n")
+        # stage 不动 live
+        self.assertEqual(pathlib.Path(self.live).read_text(), "# old hand\n")
+
+        self._apply()
+        self.assertEqual(self.errors, [])
+        reply = self.sent[-1][1]
+        self.assertTrue(reply["applied"])
+        self.assertEqual(reply["acp_version"], args["acp_sha256"][:12])
+        self.assertEqual(pathlib.Path(self.live).read_bytes(), b"# new hand\n")
+        self.assertEqual(pathlib.Path(self.acp_live).read_bytes(), b"# new acp\n")
+        # 两份备份同后缀（更新前 hand 版本），内容是旧版
+        self.assertEqual(pathlib.Path(reply["backup"]).read_text(), "# old hand\n")
+        self.assertEqual(pathlib.Path(reply["acp_backup"]).read_text(), "# old acp\n")
+        suffix = reply["backup"][len(self.live) + len(".bak-"):]
+        self.assertTrue(reply["acp_backup"].endswith(".bak-" + suffix))
+        # watchdog 收到 acp 备份
+        self.assertEqual(self.watchdog_calls[-1][2]["acp_backup_path"],
+                         reply["acp_backup"])
+        self.assertFalse(self.watchdog_calls[-1][2]["acp_was_absent"])
+
+        self._rollback()
+        self.assertEqual(self.errors, [])
+        reply = self.sent[-1][1]
+        self.assertTrue(reply["rolled_back"])
+        self.assertEqual(reply["acp_version"],
+                         hashlib.sha256(b"# old acp\n").hexdigest()[:12])
+        self.assertEqual(pathlib.Path(self.live).read_text(), "# old hand\n")
+        self.assertEqual(pathlib.Path(self.acp_live).read_text(), "# old acp\n")
+
+    def test_stage_without_acp_clears_stale_acp_and_apply_keeps_acp(self):
+        # 上一轮遗留的 acp 暂存不能与新 hand 拼套
+        pathlib.Path(self.acp_live + ".new").write_text("# stale acp\n")
+        self._stage(acp_content=None)
+        self.assertEqual(self.errors, [])
+        self.assertNotIn("acp_version", self.sent[-1][1])
+        self.assertFalse(os.path.exists(self.acp_live + ".new"))
+        self._apply()
+        self.assertEqual(self.errors, [])
+        self.assertNotIn("acp_version", self.sent[-1][1])
+        self.assertEqual(pathlib.Path(self.live).read_bytes(), b"# new hand\n")
+        self.assertEqual(pathlib.Path(self.acp_live).read_text(), "# old acp\n")
+        self.assertIsNone(self.watchdog_calls[-1][2]["acp_backup_path"])
+        # 回滚只恢复 hand，acp 不动
+        pathlib.Path(self.acp_live).write_text("# acp changed meanwhile\n")
+        self._rollback()
+        self.assertEqual(pathlib.Path(self.live).read_text(), "# old hand\n")
+        self.assertEqual(pathlib.Path(self.acp_live).read_text(),
+                         "# acp changed meanwhile\n")
+
+    def test_stage_bad_acp_sha_or_syntax_leaves_no_staged_pair(self):
+        args = self._payload(b"# new hand\n")
+        acp = self._payload(b"# new acp\n")
+        args["acp_content_b64"] = acp["content_b64"]
+        args["acp_sha256"] = "0" * 64
+        self.hand._update_stage(None, b"", {}, 1, args)
+        self.assertEqual(len(self.errors), 1)
+        self.assertFalse(os.path.exists(self.live + ".new"))
+        self.assertFalse(os.path.exists(self.acp_live + ".new"))
+
+        self.errors.clear()
+        self._stage(acp_content=b"def broken(:\n")
+        self.assertEqual(len(self.errors), 1)
+        self.assertFalse(os.path.exists(self.live + ".new"))
+        self.assertFalse(os.path.exists(self.acp_live + ".new"))
+        self.assertEqual(pathlib.Path(self.live).read_text(), "# old hand\n")
+
+        # acp 参数只给一半也拒绝
+        self.errors.clear()
+        args = self._payload(b"# new hand\n")
+        args["acp_content_b64"] = acp["content_b64"]
+        self.hand._update_stage(None, b"", {}, 1, args)
+        self.assertEqual(len(self.errors), 1)
+        self.assertFalse(os.path.exists(self.live + ".new"))
+
+    def test_apply_installs_acp_when_absent_and_rollback_removes_it(self):
+        os.unlink(self.acp_live)
+        self._stage()
+        self._apply()
+        self.assertEqual(self.errors, [])
+        reply = self.sent[-1][1]
+        self.assertTrue(reply["acp_backup"].endswith(".absent"))
+        self.assertEqual(pathlib.Path(self.acp_live).read_bytes(), b"# new acp\n")
+        self.assertTrue(self.watchdog_calls[-1][2]["acp_was_absent"])
+        self._rollback()
+        reply = self.sent[-1][1]
+        self.assertTrue(reply.get("acp_removed"))
+        self.assertFalse(os.path.exists(self.acp_live))
+        self.assertEqual(pathlib.Path(self.live).read_text(), "# old hand\n")
+
+    def test_apply_rejects_manifest_mismatch(self):
+        self._stage()
+        # stage 中断模拟：暂存文件被换/损坏，manifest 对不上
+        pathlib.Path(self.acp_live + ".new").write_bytes(b"# other acp\n")
+        self._apply()
+        self.assertEqual(len(self.errors), 1)
+        self.assertIn("manifest", self.errors[0][1])
+        self.assertEqual(pathlib.Path(self.live).read_text(), "# old hand\n")
+        self.assertEqual(pathlib.Path(self.acp_live).read_text(), "# old acp\n")
+
+    def test_apply_without_manifest_rejected(self):
+        pathlib.Path(self.live + ".new").write_bytes(b"# new hand\n")
+        self._apply()
+        self.assertEqual(len(self.errors), 1)
+        self.assertEqual(pathlib.Path(self.live).read_text(), "# old hand\n")
+
+    def _apply_hand_replace_fails(self):
+        """故障注入：acp replace 成功、hand replace 失败。"""
+        real_replace = os.replace
+        def fake_replace(src, dst):
+            if dst == self.live:
+                raise OSError("injected hand replace failure")
+            return real_replace(src, dst)
+        with patch.object(hs.os, "replace", fake_replace):
+            self._apply()
+
+    def test_apply_hand_fail_acp_restore_fail_keeps_journal_watchdog(self):
+        # P1 故障注入：acp 已替换、Hand 替换失败、acp 备份恢复也失败
+        # -> live 半套（新 acp + 旧 Hand），journal/watchdog 必须保留，
+        # 错误必须明确报「回滚失败」。
+        watchdog = os.path.join(self.state, "update-watchdog.sh")
+        pathlib.Path(watchdog).write_text("# watchdog\n")
+        self._stage()
+        def broken_restore(src, dst):
+            raise OSError("injected acp restore failure")
+        self.hand._restore_file_atomic = broken_restore
+        self._apply_hand_replace_fails()
+        self.assertEqual(pathlib.Path(self.live).read_text(), "# old hand\n")
+        self.assertEqual(pathlib.Path(self.acp_live).read_text(), "# new acp\n")
+        txn = self.hand._read_txn()
+        self.assertIsNotNone(txn)
+        self.assertEqual(txn.get("phase"), "applying")
+        self.assertTrue(os.path.exists(watchdog))
+        self.assertEqual(len(self.errors), 1)
+        self.assertIn("回滚失败", self.errors[0][1])
+
+    def test_apply_hand_fail_acp_restore_ok_clears_journal_watchdog(self):
+        # 恢复确认（acp 回到旧版本）后才允许清 journal/watchdog。
+        watchdog = os.path.join(self.state, "update-watchdog.sh")
+        pathlib.Path(watchdog).write_text("# watchdog\n")
+        self._stage()
+        self._apply_hand_replace_fails()
+        self.assertEqual(pathlib.Path(self.live).read_text(), "# old hand\n")
+        self.assertEqual(pathlib.Path(self.acp_live).read_text(), "# old acp\n")
+        self.assertIsNone(self.hand._read_txn())
+        self.assertFalse(os.path.exists(watchdog))
+        self.assertEqual(len(self.errors), 1)
+        self.assertNotIn("回滚失败", self.errors[0][1])
+
+    def test_apply_hand_fail_acp_absent_delete_confirmed_clears(self):
+        # acp 原本不存在：确认新装 acp 已删除后才清 journal/watchdog。
+        os.unlink(self.acp_live)
+        watchdog = os.path.join(self.state, "update-watchdog.sh")
+        pathlib.Path(watchdog).write_text("# watchdog\n")
+        self._stage()
+        self._apply_hand_replace_fails()
+        self.assertEqual(pathlib.Path(self.live).read_text(), "# old hand\n")
+        self.assertFalse(os.path.exists(self.acp_live))
+        self.assertIsNone(self.hand._read_txn())
+        self.assertFalse(os.path.exists(watchdog))
+        self.assertNotIn("回滚失败", self.errors[0][1])
+
+    def test_apply_hand_fail_acp_absent_delete_fail_keeps_journal(self):
+        # acp 原本不存在但删除失败：保留 journal/watchdog 并报回滚失败。
+        os.unlink(self.acp_live)
+        watchdog = os.path.join(self.state, "update-watchdog.sh")
+        pathlib.Path(watchdog).write_text("# watchdog\n")
+        self._stage()
+        real_unlink = os.unlink
+        def fake_unlink(path, *a, **k):
+            if path == self.acp_live:
+                raise OSError("injected acp delete failure")
+            return real_unlink(path, *a, **k)
+        with patch.object(hs.os, "unlink", fake_unlink):
+            self._apply_hand_replace_fails()
+        self.assertEqual(pathlib.Path(self.live).read_text(), "# old hand\n")
+        self.assertEqual(pathlib.Path(self.acp_live).read_text(), "# new acp\n")
+        self.assertIsNotNone(self.hand._read_txn())
+        self.assertTrue(os.path.exists(watchdog))
+        self.assertIn("回滚失败", self.errors[0][1])
+
+    def test_recovery_rolls_back_half_applied_pair(self):
+        # 故障注入：acp 已换、hand 未换时断电，journal=applying
+        backup = self.live + ".bak-old"
+        acp_backup = self.acp_live + ".bak-old"
+        pathlib.Path(backup).write_text("# old hand\n")
+        pathlib.Path(acp_backup).write_text("# old acp\n")
+        pathlib.Path(self.acp_live).write_text("# new acp\n")
+        self.hand._write_txn({
+            "txn_id": "t1", "phase": "applying",
+            "new_version": hashlib.sha256(b"# new hand\n").hexdigest()[:12],
+            "acp_version": hashlib.sha256(b"# new acp\n").hexdigest()[:12],
+            "old_version": hashlib.sha256(b"# old hand\n").hexdigest()[:12],
+            "old_acp_version": hashlib.sha256(b"# old acp\n").hexdigest()[:12],
+            "backup": backup, "acp_backup": acp_backup,
+            "acp_was_absent": False})
+        self.assertEqual(self.hand.recover_update_transaction(),
+                         "rolled_back")
+        self.assertEqual(pathlib.Path(self.live).read_text(), "# old hand\n")
+        self.assertEqual(pathlib.Path(self.acp_live).read_text(), "# old acp\n")
+        self.assertIsNone(self.hand._read_txn())
+
+    def test_recovery_commits_when_pair_is_new(self):
+        pathlib.Path(self.live).write_text("# new hand\n")
+        pathlib.Path(self.acp_live).write_text("# new acp\n")
+        self.hand._write_txn({
+            "txn_id": "t2", "phase": "applying",
+            "new_version": hashlib.sha256(b"# new hand\n").hexdigest()[:12],
+            "acp_version": hashlib.sha256(b"# new acp\n").hexdigest()[:12],
+            "old_version": "x", "backup": "/nonexistent",
+            "acp_backup": None, "acp_was_absent": False})
+        self.assertEqual(self.hand.recover_update_transaction(), "committed")
+        self.assertIsNone(self.hand._read_txn())
+
+    def test_recovery_missing_backup_keeps_journal(self):
+        self.hand._write_txn({
+            "txn_id": "t3", "phase": "applying", "new_version": "zzzz",
+            "acp_version": None, "old_version": "yyyy",
+            "backup": "/nonexistent/backup", "acp_backup": None,
+            "acp_was_absent": False})
+        with self.assertRaises(OSError):
+            self.hand.recover_update_transaction()
+        self.assertIsNotNone(self.hand._read_txn())
+
+    def test_watchdog_restore_failure_keeps_watchdog(self):
+        import subprocess
+        # acp 备份缺失：watchdog 必须失败退出且保留自身，不删不报成功
+        script = self.hand._update_watchdog_script(
+            self.live, "newver123456",
+            acp_backup_path=os.path.join(self.tmp.name, "missing-acp"),
+            acp_was_absent=False,
+            old_version=hashlib.sha256(b"# old hand\n").hexdigest()[:12],
+            old_acp_version="whatever1234")
+        watchdog = os.path.join(self.state, "update-watchdog.sh")
+        pathlib.Path(watchdog).write_text(script)
+        env = dict(os.environ,
+                   WHEREVERCODE_WATCHDOG_LIVE=self.live,
+                   WHEREVERCODE_WATCHDOG_ACP_LIVE=self.acp_live,
+                   WHEREVERCODE_WATCHDOG_RESTART="true",
+                   WHEREVERCODE_WATCHDOG_INITIAL_SLEEP="0",
+                   WHEREVERCODE_WATCHDOG_POLL_SLEEP="0")
+        result = subprocess.run(["sh", watchdog], capture_output=True,
+                                text=True, env=env, timeout=60)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(os.path.exists(watchdog))
+
+    def test_watchdog_script_restores_acp_backup_and_absent(self):
+        import subprocess
+        bindir = os.path.join(self.tmp.name, "bin")
+        os.makedirs(bindir)
+        for name in ("systemctl", "launchctl"):
+            path = os.path.join(bindir, name)
+            pathlib.Path(path).write_text("#!/bin/sh\nexit 1\n")
+            os.chmod(path, 0o755)
+        for absent in (False, True):
+            with self.subTest(acp_was_absent=absent):
+                backup = os.path.join(self.tmp.name, "backup.py")
+                acp_backup = os.path.join(self.tmp.name, "acp-backup.py")
+                pathlib.Path(backup).write_text("# old hand\n")
+                pathlib.Path(acp_backup).write_text("# old acp\n")
+                pathlib.Path(self.live).write_text("# broken new hand\n")
+                pathlib.Path(self.acp_live).write_text("# broken new acp\n")
+                script = self.hand._update_watchdog_script(
+                    backup, "newver123456",
+                    acp_backup_path=acp_backup, acp_was_absent=absent)
+                watchdog = os.path.join(self.state, "update-watchdog.sh")
+                pathlib.Path(watchdog).write_text(script)
+                env = dict(os.environ,
+                           PATH=bindir + os.pathsep + "/usr/bin:/bin",
+                           WHEREVERCODE_WATCHDOG_LIVE=self.live,
+                           WHEREVERCODE_WATCHDOG_ACP_LIVE=self.acp_live,
+                           WHEREVERCODE_WATCHDOG_RESTART="true",
+                           WHEREVERCODE_WATCHDOG_INITIAL_SLEEP="0",
+                           WHEREVERCODE_WATCHDOG_POLL_SLEEP="0",
+                           WHEREVERCODE_WATCHDOG_NOHUP_CHECK_SLEEP="1",
+                           WHEREVERCODE_WATCHDOG_LAUNCHD_CHECK_SLEEP="0")
+                subprocess.run(["sh", watchdog], capture_output=True,
+                               text=True, env=env, timeout=60)
+                self.assertEqual(pathlib.Path(self.live).read_text(),
+                                 "# old hand\n")
+                if absent:
+                    self.assertFalse(os.path.exists(self.acp_live))
+                else:
+                    self.assertEqual(pathlib.Path(self.acp_live).read_text(),
+                                     "# old acp\n")
+
+
+class HandDefaultNonAcpAdaptersTest(unittest.TestCase):
+    """内置非 ACP 适配 aider/ollama：形状、未装不报可用、命令构造。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.state_dir = os.path.join(self.tmp.name, "state")
+        self.bin_dir = os.path.join(self.tmp.name, "bin")
+        self.home = os.path.join(self.tmp.name, "home")
+        for d in (self.state_dir, self.bin_dir, self.home):
+            os.makedirs(d)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _manager(self, **kw):
+        store = hs.StateStore(self.state_dir)
+        kw.setdefault("acp_registry", {"version": "1.0.0", "agents": []})
+        kw.setdefault("search_dirs", (self.bin_dir,))
+        kw.setdefault("env_provider", lambda: {
+            "PATH": self.bin_dir, "HOME": self.home})
+        kw.setdefault("retry_backoff", (0.01,))
+        kw.setdefault("sleep_fn", lambda _: None)
+        return hs.AgentDiscoveryManager(store, **kw)
+
+    def _fake_cli(self, name, body):
+        path = os.path.join(self.bin_dir, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("#!/usr/bin/env python3\n" + body)
+        os.chmod(path, 0o755)
+        return path
+
+    def test_default_table_shape_and_normalized_specs(self):
+        self.assertEqual(set(hs.DEFAULT_NON_ACP_ADAPTERS), {"aider", "ollama"})
+        mgr = self._manager()
+        aider = mgr.non_acp_adapters["aider"]
+        self.assertEqual(aider["binary_names"], ["aider"])
+        self.assertEqual(aider["command"],
+                         ["aider", "--no-suggest-shell-commands",
+                          "--no-detect-urls", "--no-auto-commits",
+                          "--message", "{prompt}"])
+        self.assertNotIn("--yes-always", aider["command"])
+        self.assertEqual(aider["env"].get("AIDER_YES_ALWAYS"), "false")
+        self.assertEqual(aider["version_args"], ["--version"])
+        self.assertEqual(aider["model_flag"], "--model")
+        ollama = mgr.non_acp_adapters["ollama"]
+        self.assertEqual(ollama["binary_names"], ["ollama"])
+        self.assertEqual(ollama["command"],
+                         ["ollama", "run", "{model}", "{prompt}"])
+        self.assertEqual(ollama["version_args"], ["--version"])
+        self.assertEqual(ollama["models_args"], ["list"])
+
+    def test_user_config_overrides_default_same_id(self):
+        with open(os.path.join(self.state_dir, "non_acp_adapters.json"),
+                  "w", encoding="utf-8") as f:
+            json.dump({"aider": {"command": ["my-aider", "{prompt}"]}}, f)
+        mgr = self._manager()
+        self.assertEqual(mgr.non_acp_adapters["aider"]["command"],
+                         ["my-aider", "{prompt}"])
+        self.assertIn("ollama", mgr.non_acp_adapters)
+
+    def test_not_installed_defaults_report_unavailable(self):
+        mgr = self._manager()
+        with patch.object(hs, "resolve_cli_binary", return_value=None):
+            for agent_id in ("aider", "ollama"):
+                rec = mgr.probe_adapter_agent(agent_id)
+                self.assertFalse(rec["installed"], agent_id)
+                self.assertFalse(rec["available"], agent_id)
+                self.assertEqual(rec["probe_status"],
+                                 hs.PROBE_STATUS_NOT_INSTALLED)
+                self.assertEqual(rec["launch_argv"], [])
+
+    def test_command_construction(self):
+        mgr = self._manager()
+        aider = mgr.non_acp_adapters["aider"]
+        self.assertEqual(
+            hs.AgentDiscoveryManager._build_adapter_command(
+                aider, "/bin/aider"),
+            ["/bin/aider", "--no-suggest-shell-commands",
+             "--no-detect-urls", "--no-auto-commits",
+             "--message", "{prompt}"])
+        self.assertEqual(
+            hs.AgentDiscoveryManager._build_adapter_command(
+                aider, "/bin/aider", "gpt-4o"),
+            ["/bin/aider", "--model", "gpt-4o",
+             "--no-suggest-shell-commands", "--no-detect-urls",
+             "--no-auto-commits", "--message", "{prompt}"])
+        ollama = mgr.non_acp_adapters["ollama"]
+        self.assertEqual(
+            hs.AgentDiscoveryManager._build_adapter_command(
+                ollama, "/bin/ollama", "llama3.2:latest"),
+            ["/bin/ollama", "run", "llama3.2:latest", "{prompt}"])
+        # 没模型不拼半截命令
+        self.assertEqual(
+            hs.AgentDiscoveryManager._build_adapter_command(
+                ollama, "/bin/ollama"),
+            [])
+
+    def test_fake_aider_and_ollama_probe_available(self):
+        aider_bin = self._fake_cli("aider", """
+import sys
+if sys.argv[1:] == ["--version"]:
+    print("aider 0.86.2"); sys.exit(0)
+print("AIDER_OK:" + " ".join(sys.argv[1:]))
+""")
+        ollama_bin = self._fake_cli("ollama", """
+import sys
+if sys.argv[1:] == ["--version"]:
+    print("ollama version is 0.9.0"); sys.exit(0)
+if sys.argv[1:] == ["list"]:
+    print("NAME ID SIZE MODIFIED")
+    print("llama3.2:latest abc123 2.0GB 2 days ago")
+    sys.exit(0)
+print("OLLAMA_OK:" + " ".join(sys.argv[1:]))
+""")
+        mgr = self._manager()
+        # 无模型/凭证证据：已装但不可用（installed_unverified）
+        rec = mgr.probe_adapter_agent("aider")
+        self.assertTrue(rec["installed"], rec)
+        self.assertFalse(rec["available"], rec)
+        self.assertEqual(rec["probe_status"],
+                         hs.PROBE_STATUS_INSTALLED_UNVERIFIED)
+        self.assertEqual(rec["launch_argv"], [])
+        mgr = self._manager(env_provider=lambda: {
+            "PATH": self.bin_dir, "HOME": self.home,
+            "OPENAI_API_KEY": "test-key"})
+        rec = mgr.probe_adapter_agent("aider")
+        self.assertTrue(rec["available"], rec)
+        self.assertEqual(rec["version"], "0.86.2")
+        self.assertEqual(rec["launch_argv"],
+                         [aider_bin, "--no-suggest-shell-commands",
+                          "--no-detect-urls", "--no-auto-commits",
+                          "--message", "{prompt}"])
+        rec = mgr.probe_adapter_agent("ollama")
+        self.assertTrue(rec["available"], rec)
+        self.assertEqual(rec["version"], "0.9.0")
+        self.assertEqual(rec["selected_model"], "llama3.2:latest")
+        self.assertEqual(rec["launch_argv"],
+                         [ollama_bin, "run", "llama3.2:latest", "{prompt}"])
+
+    def test_ollama_installed_without_models_not_available(self):
+        self._fake_cli("ollama", """
+import sys
+if sys.argv[1:] == ["--version"]:
+    print("ollama version is 0.9.0"); sys.exit(0)
+if sys.argv[1:] == ["list"]:
+    print("NAME ID SIZE MODIFIED"); sys.exit(0)
+sys.exit(1)
+""")
+        mgr = self._manager()
+        rec = mgr.probe_adapter_agent("ollama")
+        self.assertTrue(rec["installed"])
+        self.assertFalse(rec["available"], rec)
+        self.assertEqual(rec["launch_argv"], [])
+        self.assertIsNone(rec["selected_model"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

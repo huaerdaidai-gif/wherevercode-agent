@@ -143,9 +143,13 @@ class HandUpdateController(
             ?: return toast("找不到 ${device.displayName} 的配对记录，无法更新（请重新配对）")
         val handClient = handClientFor(peer)
             ?: return toast("建 ${device.displayName} 的会话失败，无法更新（请重新配对）")
-        val sha256 = MessageDigest.getInstance("SHA-256")
-            .digest(bundle.handServerPy)
+        fun sha256Hex(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
+            .digest(bytes)
             .joinToString("") { "%02x".format(it) }
+        val sha256 = sha256Hex(bundle.handServerPy)
+        // 自更新同批带 acp_client.py：新版 Hand 配新版 ACP 客户端，
+        // 不留旧客户端与新本体错配。
+        val acpSha256 = sha256Hex(bundle.acpClientPy)
         val statusView = TextView(activity).apply {
             setPadding(48, 32, 48, 32)
             text = "正在暂存新版 Hand…"
@@ -161,15 +165,21 @@ class HandUpdateController(
                 content: ByteArray,
                 sha256: String,
                 version: String,
+                acpContent: ByteArray?,
+                acpSha256: String?,
             ): Result<String> = adminCall(
                 handClient,
                 peer,
-                mapOf(
-                    "phase" to "stage",
-                    "content_b64" to Base64.encodeToString(content, Base64.NO_WRAP),
-                    "sha256" to sha256,
-                    "version" to version,
-                ),
+                buildMap {
+                    put("phase", "stage")
+                    put("content_b64", Base64.encodeToString(content, Base64.NO_WRAP))
+                    put("sha256", sha256)
+                    put("version", version)
+                    if (acpContent != null && acpSha256 != null) {
+                        put("acp_content_b64", Base64.encodeToString(acpContent, Base64.NO_WRAP))
+                        put("acp_sha256", acpSha256)
+                    }
+                },
             )
 
             override suspend fun applyUpdate(deviceId: String): Result<String> =
@@ -197,6 +207,8 @@ class HandUpdateController(
                 sha256 = sha256,
                 newVersion = bundle.version,
                 oldVersion = device.handVersion,
+                acpContent = bundle.acpClientPy,
+                acpSha256 = acpSha256,
             )
             withContext(Dispatchers.Main) {
                 progress.dismiss()
