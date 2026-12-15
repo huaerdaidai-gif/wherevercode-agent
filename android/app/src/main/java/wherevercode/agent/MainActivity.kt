@@ -14379,6 +14379,32 @@ class MainActivity : AppCompatActivity() {
                     if (relay != null) {
                         editor.putString("relay_addr", relay.tcpRelayAddress)
                         editor.putString("relay_token", relay.tcpRelayToken)
+                    } else {
+                        // 记录里还没有中继配置：后台向已配对 Hand 经密封
+                        // admin 自动取，取到存好并重启主机服务，用户不手填。
+                        Thread {
+                            for (peer in pairedWsDevices()) {
+                                try {
+                                    val client = wsHandClient(peer) ?: continue
+                                    val r = runBlocking {
+                                        client.requestHandAdmin(peer, "device_status", emptyMap())
+                                    }
+                                    if (r is HandAdminResult.Ok) {
+                                        val addr = r.args["tcp_relay_address"].orEmpty()
+                                        val tok = r.args["tcp_relay_token"].orEmpty()
+                                        if (addr.isNotBlank() && tok.isNotBlank()) {
+                                            hostPrefs.edit()
+                                                .putString("relay_addr", addr)
+                                                .putString("relay_token", tok)
+                                                .apply()
+                                            stopService(Intent(this@MainActivity, HandHostService::class.java))
+                                            startService(Intent(this@MainActivity, HandHostService::class.java))
+                                            break
+                                        }
+                                    }
+                                } catch (_: Exception) { }
+                            }
+                        }.start()
                     }
                 }
                 editor.apply()
@@ -14392,6 +14418,18 @@ class MainActivity : AppCompatActivity() {
             }
         }
         box.addView(hostToggle)
+        val relayAddr = hostPrefs.getString("relay_addr", "").orEmpty()
+        val hostError = try {
+            java.io.File(filesDir, "hand-host-error.txt").readText().take(200)
+        } catch (_: Exception) { "" }
+        box.addView(
+            UiKit.text(
+                this,
+                "主机中继：" + (if (relayAddr.isBlank()) "未配置（开启时自动取）" else relayAddr) +
+                    if (hostError.isBlank()) "" else "\n主机错误：" + hostError,
+                11f, R.color.text_secondary,
+            ),
+        )
     }
 
     private fun deviceLines(): List<String> {
