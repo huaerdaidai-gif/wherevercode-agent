@@ -2461,12 +2461,63 @@ public func createProjectFromGitForm(name: String, repoUrl: String?, branch: Str
         ?? ProjectWithHomes(project: proj, homes: [loc], activeHome: loc)
 }
 
+/// A09 选择对话方行文案纯规则（与安卓 AgentPickerLabels 同口径）：
+/// 每行标清本地 / 云端 / 远程设备，不再用含糊的「本地/云端」兜底；
+/// 「设为默认」独立于点行选当前对话方。
+public enum AgentPickerLabels {
+    public static func kindLabel(_ agent: AgentRecord) -> String {
+        if agent.kind == .device { return "设备 Agent" }
+        if agent.platformAgentId != nil { return "平台 Agent" }
+        return "云端 Agent"
+    }
+
+    public static func placeLabel(_ agent: AgentRecord) -> String {
+        if agent.kind == .localModel { return "本地" }
+        if agent.kind == .device {
+            if let deviceId = agent.deviceId, !deviceId.isEmpty {
+                return "远程设备 · \(deviceId)"
+            }
+            return "本地"
+        }
+        if agent.platformAgentId != nil {
+            if let host = agent.platformHost, !host.isEmpty {
+                return "云端 · \(host)"
+            }
+            return "云端"
+        }
+        if agent.brainKind == "AGENT_RUNTIME" || agent.brainKind == "SUBSCRIPTION" {
+            return "本地"
+        }
+        return "云端"
+    }
+
+    public static func subtitle(_ agent: AgentRecord, isDefault: Bool) -> String {
+        let base = "\(kindLabel(agent)) · \(placeLabel(agent))"
+        return isDefault ? "\(base) · 默认 Agent" : base
+    }
+
+    public static func title(_ agent: AgentRecord) -> String {
+        agent.displayName + (agent.dispatchable ? "" : "（仅对话）")
+    }
+
+    public static func setDefaultLabel(isDefault: Bool) -> String {
+        isDefault ? "已设为默认" : "设为默认"
+    }
+}
+
 /// 对话方选择器（I07：首行「本机大脑（不使用 Agent）」对齐 Android，
 /// 其后智能建议与可选 Agent；整节不列已配置模型）
 public struct ModelAndAgentSheet: View {
     @ObservedObject var model: LocalChatModel
     var onManageAgents: () -> Void
     @Environment(\.dismiss) private var dismiss
+    /// A09：本页内设默认后即时刷新标记（默认存 kv，不经 @Published）。
+    @State private var defaultAgentIdOverride: String?? = nil
+
+    private var effectiveDefaultAgentId: String? {
+        if let override = defaultAgentIdOverride { return override }
+        return model.defaultAgentId
+    }
 
     private var availableAgents: [AgentRecord] {
         let allAgents = (try? model.data.agents.listAgents()) ?? []
@@ -2539,33 +2590,34 @@ public struct ModelAndAgentSheet: View {
                     } else {
                         ForEach(agents) { ag in
                             let isSelected = (model.selectedAgent?.agentId == ag.agentId)
+                            let isDefault = (effectiveDefaultAgentId == ag.agentId)
                             HStack {
+                                // A09：点行只选当前对话方，不改默认。
                                 Button {
                                     model.selectAgentInCurrentSession(ag)
                                 } label: {
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(ag.displayName + (ag.dispatchable ? "" : "（仅对话）"))
+                                        Text(AgentPickerLabels.title(ag))
                                             .foregroundStyle(.primary)
-                                        let kindDesc = ag.kind == .device ? "设备 Agent" : (ag.platformAgentId != nil ? "平台 Agent" : "云端 Agent")
-                                        Text("\(kindDesc) · \(ag.deviceId ?? (ag.platformHost ?? "本地/云端"))")
+                                        Text(AgentPickerLabels.subtitle(ag, isDefault: isDefault))
                                             .font(.caption2)
                                             .foregroundStyle(.secondary)
-                                        if model.defaultSelectionId == "agent:\(ag.agentId)" {
-                                            Text("默认 Agent").font(.caption2).foregroundStyle(.green)
-                                        }
                                     }
                                 }
                                 Spacer()
                                 if isSelected {
                                     Image(systemName: "checkmark").foregroundStyle(.blue)
                                 }
-                                if model.defaultSelectionId != "agent:\(ag.agentId)" {
-                                    Button("设为默认") {
-                                        model.setDefaultSelection(type: .agent, id: ag.agentId)
-                                    }
-                                    .font(.caption2)
-                                    .buttonStyle(.bordered)
+                                // A09：每行独立「设为默认」；已是默认明说且不可点，
+                                // 设默认不顺手改当前对话方、不关选择器。
+                                Button(AgentPickerLabels.setDefaultLabel(isDefault: isDefault)) {
+                                    model.setDefaultAgentPartner(ag.agentId)
+                                    defaultAgentIdOverride = ag.agentId
                                 }
+                                .font(.caption2)
+                                .buttonStyle(.bordered)
+                                .disabled(isDefault)
+                                .accessibilityIdentifier("chat.partner.setDefault.\(ag.agentId)")
                             }
                         }
                     }
