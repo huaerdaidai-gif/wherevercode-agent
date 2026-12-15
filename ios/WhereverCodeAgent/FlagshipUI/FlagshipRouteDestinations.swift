@@ -4413,10 +4413,12 @@ public struct ChannelsHomeView: View {
                         Image(systemName: "person.2.slash")
                             .font(.system(size: 40))
                             .foregroundStyle(.secondary.opacity(0.6))
-                        Text("暂无私聊")
+                        Text(searchQuery.isEmpty ? "暂无私聊" : "未找到匹配的私聊")
                             .font(.headline)
                             .foregroundStyle(Color(red: 0.20, green: 0.19, blue: 0.18))
-                        Text("点右上角「＋ 新建 → 发起私聊」，与频道成员开始 1:1 私聊\n（私聊只在频道成员之间，与单 Agent 对话并存）")
+                        Text(searchQuery.isEmpty
+                            ? "点右上角「＋ 新建 → 发起私聊」，与频道成员开始 1:1 私聊\n（私聊只在频道成员之间，与单 Agent 对话并存）"
+                            : "换个关键词试试，或清空搜索框查看全部私聊。")
                             .font(.caption)
                             .multilineTextAlignment(.center)
                             .foregroundStyle(.secondary)
