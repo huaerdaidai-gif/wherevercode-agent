@@ -838,7 +838,7 @@ public actor HandClient {
     /// 最近一次连接的逐级尝试记录（成功/失败原因），供 UI 或诊断如实呈现。
     public private(set) var lastConnectionAttempts: [String] = []
 
-    private func tracked<T>(_ body: @Sendable (HandAttemptLogBox) throws -> T) async throws -> T {
+    private func tracked<T>(_ body: @escaping @Sendable (HandAttemptLogBox) throws -> T) async throws -> T {
         let box = HandAttemptLogBox()
         do {
             let value = try await Task.detached { try body(box) }.value
