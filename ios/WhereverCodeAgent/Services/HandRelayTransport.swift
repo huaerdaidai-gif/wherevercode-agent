@@ -1,0 +1,114 @@
+import Foundation
+import CryptoKit
+
+/// TCP 出站中继客户端（协议见 server/RELAY_PROTOCOL.md，与安卓 RelayTransport 同版）。
+/// 控制端连中继、挑战应答注册（令牌不上网）、DATA 帧透传密封负载。
+public enum HandRelayTransport {
+    public struct RelayError: Error, CustomStringConvertible {
+        public let description: String
+    }
+
+    private static let kindRegister: UInt8 = 1
+    private static let kindRegistered: UInt8 = 2
+    private static let kindData: UInt8 = 3
+    private static let kindError: UInt8 = 6
+    private static let kindChallenge: UInt8 = 7
+    private static let kindProof: UInt8 = 8
+
+    /// 一条经中继的帧通道：send 发一帧负载，receive 收一帧负载。
+    public final class Channel {
+        private let input: InputStream
+        private let output: OutputStream
+        private let lock = NSLock()
+        init(input: InputStream, output: OutputStream) {
+            self.input = input; self.output = output
+        }
+        public func send(_ payload: Data) throws {
+            lock.lock(); defer { lock.unlock() }
+            try HandRelayTransport.writeFrame(output, kind: HandRelayTransport.kindData, body: payload)
+        }
+        public func receive() throws -> Data {
+            while true {
+                let (kind, body) = try HandRelayTransport.readFrame(input)
+                if kind == HandRelayTransport.kindData { return body }
+                if kind == HandRelayTransport.kindError {
+                    throw RelayError(description: "中继错误：\(String(data: body, encoding: .utf8) ?? "")")
+                }
+            }
+        }
+        public func close() { input.close(); output.close() }
+    }
+
+    public static func connect(relayAddress: String, secret: String,
+                               ownDeviceId: String, targetDeviceId: String) throws -> Channel {
+        let parts = relayAddress.split(separator: ":", maxSplits: 1)
+        guard parts.count == 2, let port = Int(parts[1]), (1...65535).contains(port) else {
+            throw RelayError(description: "中继地址不合法（\(relayAddress)）：应为 host:port")
+        }
+        var input: InputStream?
+        var output: OutputStream?
+        Stream.getStreamsToHost(withName: String(parts[0]), port: port,
+                                inputStream: &input, outputStream: &output)
+        guard let input, let output else {
+            throw RelayError(description: "中继连接失败 \(relayAddress)")
+        }
+        input.open(); output.open()
+        let reg: [String: Any] = ["role": "control", "device_id": ownDeviceId,
+                                  "target_device_id": targetDeviceId]
+        let regData = try JSONSerialization.data(withJSONObject: reg)
+        try writeFrame(output, kind: kindRegister, body: regData)
+        var frame = try readFrame(input)
+        if frame.0 == kindChallenge {
+            var msg = frame.1
+            msg.append(Data("|control|\(ownDeviceId)|\(targetDeviceId)".utf8))
+            let key = SymmetricKey(data: Data(secret.utf8))
+            let mac = HMAC<SHA256>.authenticationCode(for: msg, using: key)
+            let proof = mac.map { String(format: "%02x", $0) }.joined()
+            try writeFrame(output, kind: kindProof, body: Data(proof.utf8))
+            frame = try readFrame(input)
+        }
+        if frame.0 == kindError {
+            throw RelayError(description: "中继拒绝注册：\(String(data: frame.1, encoding: .utf8) ?? "")")
+        }
+        guard frame.0 == kindRegistered else {
+            throw RelayError(description: "中继注册回包异常 kind=\(frame.0)")
+        }
+        if let obj = try? JSONSerialization.jsonObject(with: frame.1) as? [String: Any],
+           (obj["target_present"] as? Bool) != true {
+            throw RelayError(description: "目标设备未在中继注册（Hand 未出站连接）")
+        }
+        return Channel(input: input, output: output)
+    }
+
+    private static func writeFrame(_ output: OutputStream, kind: UInt8, body: Data) throws {
+        let len = body.count + 1
+        var frame = Data([UInt8((len >> 24) & 0xff), UInt8((len >> 16) & 0xff),
+                          UInt8((len >> 8) & 0xff), UInt8(len & 0xff), kind])
+        frame.append(body)
+        let written = frame.withUnsafeBytes { output.write($0.baseAddress!, maxLength: frame.count) }
+        guard written == frame.count else { throw RelayError(description: "中继写入失败") }
+    }
+
+    private static func readFrame(_ input: InputStream) throws -> (UInt8, Data) {
+        let header = try readExact(input, 4)
+        let len = (Int(header[0]) << 24) | (Int(header[1]) << 16) | (Int(header[2]) << 8) | Int(header[3])
+        guard len >= 1, len <= 8 * 1024 * 1024 else {
+            throw RelayError(description: "中继帧长异常 \(len)")
+        }
+        let body = try readExact(input, len)
+        return (body[0], body.subdata(in: 1..<body.count))
+    }
+
+    private static func readExact(_ input: InputStream, _ n: Int) throws -> Data {
+        var buf = Data(count: n)
+        var got = 0
+        while got < n {
+            let r = buf.withUnsafeMutableBytes {
+                input.read($0.baseAddress!.advanced(by: got), maxLength: n - got)
+            }
+            guard r > 0 else { throw RelayError(description: "中继连接关闭") }
+            got += r
+        }
+        return buf
+    }
+}
