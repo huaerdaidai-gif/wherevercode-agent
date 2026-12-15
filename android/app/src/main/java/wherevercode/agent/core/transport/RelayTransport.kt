@@ -25,7 +25,7 @@ object RelayTransport {
     private const val KIND_ERROR = 6
     private const val KIND_CHALLENGE = 7
     private const val KIND_PROOF = 8
-    private const val MAX_FRAME = 4 * 1024 * 1024 + 1024
+    internal const val MAX_FRAME = 4 * 1024 * 1024 + 1024
     class RelayAuthException(message: String) : IOException(message)
 
     class RelayStream(
@@ -128,7 +128,7 @@ object RelayTransport {
         }
     }
 
-    private fun proofFor(secret: String, nonce: ByteArray, role: String,
+    internal fun proofFor(secret: String, nonce: ByteArray, role: String,
                          deviceId: String, target: String): String {
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(secret.toByteArray(), "HmacSHA256"))
@@ -137,7 +137,7 @@ object RelayTransport {
         return mac.doFinal().joinToString("") { "%02x".format(it) }
     }
 
-    private fun writeRelayFrame(out: OutputStream, kind: Int, body: ByteArray) {
+    internal fun writeRelayFrame(out: OutputStream, kind: Int, body: ByteArray) {
         val len = body.size + 1
         require(len <= MAX_FRAME) { "中继发送帧超限 $len" }
         out.write(byteArrayOf(
@@ -147,7 +147,7 @@ object RelayTransport {
         out.flush()
     }
 
-    private fun readRelayFrame(input: InputStream): Pair<Int, ByteArray> {
+    internal fun readRelayFrame(input: InputStream): Pair<Int, ByteArray> {
         val header = readExact(input, 4)
         val len = ((header[0].toInt() and 0xff) shl 24) or
             ((header[1].toInt() and 0xff) shl 16) or
