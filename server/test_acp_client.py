@@ -1,6 +1,10 @@
 import json, os, sys, tempfile, time, unittest
 sys.path.insert(0, os.path.dirname(__file__))
-from acp_client import AcpClient, load_acp_registry_entries, resolve_acp_launch_spec
+from acp_client import (AcpClient, AcpError, load_acp_registry_entries,
+                        resolve_acp_launch_spec, _terminal_output_limit,
+                        TERMINAL_OUTPUT_BYTE_LIMIT_DEFAULT,
+                        TERMINAL_OUTPUT_BYTE_LIMIT_MAX,
+                        TERMINAL_OUTPUT_BYTE_LIMIT_MIN)
 
 FAKE = r'''
 import json,sys
@@ -167,6 +171,23 @@ class AcpFullSurfaceTests(unittest.TestCase):
         with self.assertRaises(Exception):
             self.c._handle_terminal("terminal/create",
                                     {"command": "echo", "cwd": "/etc"})
+
+    @staticmethod
+    def _pid_running(pid):
+        """True if pid exists and is not a zombie (zombie == exited)."""
+        try:
+            with open(f"/proc/{pid}/stat", "rb") as fh:
+                state = fh.read().decode("utf-8", "replace") \
+                    .rsplit(")", 1)[1].split()[0]
+            return state not in ("Z", "X", "x")
+        except (OSError, IndexError):
+            pass
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return False
+        return True
+
     def test_terminal_release_kills_sigterm_ignoring_group(self):
         # Leader ignores SIGTERM and spawns a child: release must escalate
         # to SIGKILL for the whole group and only then drop the record.
@@ -188,8 +209,88 @@ class AcpFullSurfaceTests(unittest.TestCase):
         self.c._handle_terminal("terminal/release", {"terminalId": tid})
         self.assertNotIn(tid, self.c._terminals)
         self.assertIsNotNone(term.proc.poll())
-        with self.assertRaises(OSError):
-            os.kill(child_pid, 0)
+        self.assertFalse(self._pid_running(child_pid))
+
+    def test_terminal_release_leader_exits_child_ignores_sigterm(self):
+        # Leader exits first; its child ignores SIGTERM and stays in the
+        # group. Release must TERM, time out, SIGKILL, and poll until
+        # the group is confirmed gone before dropping the record.
+        ready = os.path.join(self.ws, "child-ready")
+        child = ("import signal,time;"
+                 "signal.signal(signal.SIGTERM, signal.SIG_IGN);"
+                 f"open({ready!r},'w').write('ready');"
+                 "time.sleep(60)")
+        script = ("import os,subprocess,sys,time;"
+                  f"c=subprocess.Popen([sys.executable,'-c',{child!r}]);"
+                  f"\nwhile not os.path.exists({ready!r}): time.sleep(0.02)"
+                  "\nprint(c.pid, flush=True)")
+        r = self.c._handle_terminal("terminal/create",
+            {"command": sys.executable, "args": ["-c", script],
+             "cwd": self.ws})
+        tid = r["terminalId"]; term = self.c._terminals[tid]
+        child_pid = None
+        for _ in range(100):
+            text, _trunc = term.output()
+            if text.strip():
+                child_pid = int(text.strip().splitlines()[0]); break
+            time.sleep(0.05)
+        self.assertIsNotNone(child_pid)
+        term.proc.wait(timeout=5)  # leader gone, child remains
+        self.assertTrue(self._pid_running(child_pid))
+        self.c._handle_terminal("terminal/release", {"terminalId": tid})
+        self.assertNotIn(tid, self.c._terminals)
+        self.assertFalse(term._group_alive())
+        self.assertFalse(self._pid_running(child_pid))
+
+    def test_terminal_release_unconfirmed_group_keeps_record(self):
+        r = self.c._handle_terminal("terminal/create",
+            {"command": sys.executable,
+             "args": ["-c", "import time;time.sleep(60)"], "cwd": self.ws})
+        tid = r["terminalId"]; term = self.c._terminals[tid]
+        real_wait = term._wait_group_gone
+        term._wait_group_gone = lambda timeout_s: False
+        try:
+            with self.assertRaises(AcpError):
+                self.c._handle_terminal("terminal/release",
+                                        {"terminalId": tid})
+            # disappearance unconfirmed: record must be retained
+            self.assertIn(tid, self.c._terminals)
+        finally:
+            term._wait_group_gone = real_wait
+        self.c._handle_terminal("terminal/release", {"terminalId": tid})
+        self.assertNotIn(tid, self.c._terminals)
+
+    def test_terminal_output_byte_limit_hard_bounds(self):
+        self.assertEqual(_terminal_output_limit(None),
+                         TERMINAL_OUTPUT_BYTE_LIMIT_DEFAULT)
+        self.assertEqual(_terminal_output_limit(2048), 2048)
+        # oversized peer request is clamped to the server hard maximum
+        self.assertEqual(_terminal_output_limit(10 ** 12),
+                         TERMINAL_OUTPUT_BYTE_LIMIT_MAX)
+        # zero / negative clamp to the minimum, never unbounded/empty
+        for bad in (0, -1, -10 ** 9):
+            self.assertEqual(_terminal_output_limit(bad),
+                             TERMINAL_OUTPUT_BYTE_LIMIT_MIN)
+        # illegal types are explicit errors, not silent coercions
+        for bad in ("2048", "", True, False, [2048], {"n": 1}, 1.5):
+            with self.assertRaises(AcpError, msg=repr(bad)):
+                _terminal_output_limit(bad)
+        # integration: huge limit on create is clamped on the terminal
+        r = self.c._handle_terminal("terminal/create",
+            {"command": sys.executable, "args": ["-c", "pass"],
+             "cwd": self.ws, "outputByteLimit": 10 ** 12})
+        term = self.c._terminals[r["terminalId"]]
+        self.assertEqual(term.limit, TERMINAL_OUTPUT_BYTE_LIMIT_MAX)
+        self.c._handle_terminal("terminal/release",
+                                {"terminalId": r["terminalId"]})
+        # illegal limit on create: error before spawn, no record leaked
+        before = set(self.c._terminals)
+        with self.assertRaises(AcpError):
+            self.c._handle_terminal("terminal/create",
+                {"command": sys.executable, "args": ["-c", "pass"],
+                 "cwd": self.ws, "outputByteLimit": "huge"})
+        self.assertEqual(set(self.c._terminals), before)
+
     def test_terminal_kill_waits_for_exit(self):
         r = self.c._handle_terminal("terminal/create",
             {"command": sys.executable,

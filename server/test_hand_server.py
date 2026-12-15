@@ -2762,6 +2762,31 @@ class HandAcpConversationLifecycleTest(unittest.TestCase):
         client.session_new.assert_not_called()
         client.session_prompt.assert_not_called()
 
+
+    def test_explicit_invalid_permission_policy_errors(self):
+        # Missing field defaults to auto; explicit auto/deny pass.
+        for options, want in (({}, "auto"),
+                              ({"permission_policy": "auto"}, "auto"),
+                              ({"permission_policy": "deny"}, "deny")):
+            _op, _exp, _src, policy, _dirs = self.hand._validate_acp_options(
+                options, "agent", "c", self.tmp.name)
+            self.assertEqual(policy, want)
+        # Explicit empty/null/non-string/wrong-case must error, never
+        # silently become the permissive "auto" default.
+        for bad in ("", None, 0, 1, True, "AUTO", " deny", ["deny"]):
+            with self.assertRaises(hs.AcpError, msg=repr(bad)):
+                self.hand._validate_acp_options(
+                    {"permission_policy": bad}, "agent", "c", self.tmp.name)
+        # And through the run path: explicit error, no session created.
+        client, proc = self._fake_acp_client()
+        with patch.object(hs, "AcpClient", return_value=client) as ctor:
+            self._run_cached_turn("t1", {"permission_policy": ""})
+            self.hand._error.assert_called_once()
+            self.assertIn("unsupported ACP permission_policy",
+                          str(self.hand._error.call_args))
+        ctor.assert_not_called()
+        client.session_new.assert_not_called()
+
     def test_additional_directories_grant_checked_and_passed(self):
         client, proc = self._fake_acp_client()
         sub = os.path.join(self.tmp.name, "sub"); os.mkdir(sub)

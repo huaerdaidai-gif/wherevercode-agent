@@ -559,12 +559,41 @@ def classify_acp_update(params: object) -> dict:
     return event
 
 
+# Server-side hard bounds for terminal output buffering. The ACP peer
+# may request a smaller limit, never a larger one: outputByteLimit is
+# clamped into [MIN, MAX] so a peer cannot make Hand buffer unbounded
+# output in memory.
+TERMINAL_OUTPUT_BYTE_LIMIT_MIN = 1024
+TERMINAL_OUTPUT_BYTE_LIMIT_DEFAULT = 1048576
+TERMINAL_OUTPUT_BYTE_LIMIT_MAX = 4 * 1024 * 1024
+
+
+def _terminal_output_limit(value) -> int:
+    """Validate/clamp a peer-supplied outputByteLimit.
+
+    Missing/None means the default. Integers are clamped into the
+    server hard bounds (oversized -> MAX, zero/negative -> MIN).
+    Anything else (bool, string, list, non-integral float, ...) is an
+    explicit AcpError, never a silent coercion.
+    """
+    if value is None:
+        return TERMINAL_OUTPUT_BYTE_LIMIT_DEFAULT
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise AcpError(f"invalid terminal outputByteLimit: {value!r}")
+    if isinstance(value, float):
+        if not value.is_integer():
+            raise AcpError(f"invalid terminal outputByteLimit: {value!r}")
+        value = int(value)
+    return max(TERMINAL_OUTPUT_BYTE_LIMIT_MIN,
+               min(TERMINAL_OUTPUT_BYTE_LIMIT_MAX, value))
+
+
 class _AcpTerminal:
     """One client-owned terminal (terminal/create) with bounded output."""
 
     def __init__(self, proc, output_byte_limit):
         self.proc = proc
-        self.limit = max(1024, int(output_byte_limit or 1048576))
+        self.limit = _terminal_output_limit(output_byte_limit)
         self.buf = bytearray()
         self.truncated = False
         self.lock = threading.Lock()
@@ -597,41 +626,98 @@ class _AcpTerminal:
             return {"exitCode": None, "signal": signal.Signals(-rc).name}
         return {"exitCode": rc, "signal": None}
 
-    def terminate(self, grace_s: float = 2.0) -> dict:
-        """Kill the whole process group and wait until it is really gone.
+    def _group_alive(self) -> bool:
+        """True while any non-zombie member of the process group lives.
 
-        SIGTERM first; anything still alive after the grace window (the
-        leader ignoring SIGTERM, or children it spawned) gets SIGKILL.
-        Returns the exit status; raises AcpError if the group survives
-        even SIGKILL, so callers never drop the record of a live process.
+        The leader is reaped via poll() first so its zombie cannot keep
+        the group "alive". Grandchildren orphaned by the leader's exit
+        are reparented to init; after SIGKILL they may briefly linger
+        as zombies, which are exited processes, not survivors -- on
+        Linux /proc distinguishes them, elsewhere killpg(0) decides.
         """
-        proc = self.proc
-        if proc.poll() is None:
-            for sig, wait_s in ((signal.SIGTERM, grace_s),
-                                (signal.SIGKILL, grace_s)):
-                try:
-                    os.killpg(proc.pid, sig)
-                except (OSError, ProcessLookupError):
-                    try:
-                        proc.send_signal(sig)
-                    except (OSError, ProcessLookupError):
-                        pass
-                try:
-                    proc.wait(timeout=wait_s)
-                    break
-                except subprocess.TimeoutExpired:
-                    continue
-        if proc.poll() is None:
-            raise AcpError("terminal process group did not exit after SIGKILL")
-        # Leader is gone; sweep any group members that outlived it.
+        self.proc.poll()
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
+            os.killpg(self.proc.pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            pass  # group exists, owned by someone else
+        except OSError:
+            return False
+        if os.path.isdir("/proc"):
+            found = False
+            try:
+                entries = os.listdir("/proc")
+            except OSError:
+                entries = []
+            for entry in entries:
+                if not entry.isdigit():
+                    continue
+                try:
+                    with open(f"/proc/{entry}/stat", "rb") as fh:
+                        stat = fh.read().decode("utf-8", "replace")
+                    fields = stat.rsplit(")", 1)[1].split()
+                    state, pgrp = fields[0], int(fields[2])
+                except (OSError, IndexError, ValueError):
+                    continue
+                if pgrp != self.proc.pid:
+                    continue
+                found = True
+                if state not in ("Z", "X", "x"):
+                    return True
+            if found:
+                return False  # only zombies remain: group has exited
+            # No member visible in /proc but killpg(0) succeeded: race
+            # with exit/reaping; treat as gone only if leader is reaped
+            # and a recheck agrees.
+            try:
+                os.killpg(self.proc.pid, 0)
+            except (ProcessLookupError, OSError):
+                return False
+            return True
+        return True
+
+    def _wait_group_gone(self, timeout_s: float) -> bool:
+        """Poll until the whole process group has disappeared."""
+        deadline = time.monotonic() + max(0.0, timeout_s)
+        while True:
+            if not self._group_alive():
+                return True
+            if time.monotonic() >= deadline:
+                return not self._group_alive()
+            time.sleep(0.02)
+
+    def _signal_group(self, sig) -> None:
+        try:
+            os.killpg(self.proc.pid, sig)
         except (OSError, ProcessLookupError):
-            pass
+            try:
+                self.proc.send_signal(sig)
+            except (OSError, ProcessLookupError):
+                pass
+
+    def terminate(self, grace_s: float = 2.0) -> dict:
+        """Kill the whole process group and confirm it has disappeared.
+
+        SIGTERM first, poll for the group to vanish; anything still
+        alive after the grace window (a leader ignoring SIGTERM, or
+        children that outlived a leader that exited first) gets
+        SIGKILL and is polled again. Raises AcpError if disappearance
+        cannot be confirmed, so callers keep the terminal record
+        instead of dropping a possibly-live process.
+        """
+        if self._group_alive():
+            self._signal_group(signal.SIGTERM)
+            if not self._wait_group_gone(grace_s):
+                self._signal_group(signal.SIGKILL)
+                if not self._wait_group_gone(grace_s):
+                    raise AcpError(
+                        "terminal process group did not exit after SIGKILL")
+        self.proc.poll()
         self.thread.join(timeout=2.0)
         try:
-            if proc.stdout is not None and not proc.stdout.closed:
-                proc.stdout.close()
+            if self.proc.stdout is not None and not self.proc.stdout.closed:
+                self.proc.stdout.close()
         except OSError:
             pass
         return self.exit_status() or {"exitCode": None, "signal": None}
@@ -1059,6 +1145,7 @@ class AcpClient:
             cwd = str(p.get("cwd") or self.cwd or os.getcwd())
             if self._authorized_root_for(cwd) is None:
                 raise AcpError("terminal cwd outside authorized workspace")
+            output_limit = _terminal_output_limit(p.get("outputByteLimit"))
             env = dict(self.env or os.environ)
             for item in p.get("env") or []:
                 if isinstance(item, dict) and item.get("name"):
@@ -1068,7 +1155,7 @@ class AcpClient:
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT, start_new_session=True)
             terminal_id = uuid.uuid4().hex
-            self._terminals[terminal_id] = _AcpTerminal(proc, p.get("outputByteLimit"))
+            self._terminals[terminal_id] = _AcpTerminal(proc, output_limit)
             return {"terminalId": terminal_id}
         term = self._terminals.get(str(p.get("terminalId") or ""))
         if term is None:

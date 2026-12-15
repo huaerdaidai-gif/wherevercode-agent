@@ -235,7 +235,8 @@ fs/terminal/elicitation 能力）、`authenticate`、`logout`、
 cancelled，默认 auto 选首个 allow）、`fs/read_text_file`、
 `fs/write_text_file`（授权工作区边界内）、
 `terminal/create|output|wait_for_exit|kill|release`（cwd 限授权
-工作区、输出有界截断）、`elicitation/create|complete`
+工作区、输出有界截断；`outputByteLimit` 由服务端硬钳制在
+1KiB–4MiB，超大钳到上限、负数钳到下限、非法类型显式报错）、`elicitation/create|complete`
 （无回调时 cancel，不假装用户已答）。
 
 `session/update` 按 kind 分流：只有 `agent_message_chunk` 是
@@ -247,7 +248,8 @@ current_mode/config_option/session_info/usage 以结构化
 prompt_blocks/permission_policy/additional_directories`；结果 `acp` 字段带
 sessionId/modes/models/configOptions/stopReason/usage/events。
 语义：未知 `session_op`、生命周期操作缺 `session_id`、非法
-`permission_policy` 一律显式报错，禁止静默回退 `session/new`；
+`permission_policy`（含显式空字符串/null，只有缺失字段才默认
+`auto`）一律显式报错，禁止静默回退 `session/new` 或默认策略；
 同一对话缓存会话每轮重新应用本轮 `permission_policy` 与
 mode/model/config，生命周期操作（list/close/delete/logout/
 load/resume/fork）不被缓存绕过，close/delete 命中缓存会话或
@@ -255,7 +257,8 @@ logout 时清缓存并关客户端；`additional_directories` 逐项过
 授权项目目录检查（越权拒绝），通过后透传
 `additionalDirectories` 并扩展 fs/terminal 授权根；
 `terminal/kill|release` 与客户端 close 保证整个进程组真退出
-（SIGTERM 超时强杀 SIGKILL），release 只在进程组确认退出后
-才删记录。
+（SIGTERM 后轮询确认进程组消失，超时强杀 SIGKILL 再轮询确认，
+leader 先退出而子进程忽略 SIGTERM 同样处理，僵尸成员视为已退出），
+release 只在进程组确认消失后才删记录，未确认抛错并保留记录。
 实验面（providers/nes/document/mcp/message、v2 Preview）未实现，
 不宣告、不假装。

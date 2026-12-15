@@ -2447,9 +2447,17 @@ class HandServer:
             raise AcpError(f"unsupported ACP session_op: {op!r}")
         if op in ("load", "resume", "fork", "close", "delete") and not src_id:
             raise AcpError(f"ACP session_op {op!r} requires session_id")
-        policy = str(acp_options.get("permission_policy") or "auto")
-        if policy not in ("auto", "deny"):
-            raise AcpError(f"unsupported ACP permission_policy: {policy!r}")
+        # Only a missing field defaults to "auto". An explicitly
+        # provided value must be exactly "auto" or "deny": explicit
+        # empty string / null / non-string is an error, never a
+        # silent upgrade to the permissive default.
+        if "permission_policy" not in acp_options:
+            policy = "auto"
+        else:
+            policy = acp_options.get("permission_policy")
+            if policy not in ("auto", "deny"):
+                raise AcpError(
+                    f"unsupported ACP permission_policy: {policy!r}")
         raw_additional = (acp_options.get("additional_directories")
                           or acp_options.get("additionalDirectories") or [])
         if not isinstance(raw_additional, list):
