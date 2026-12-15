@@ -1,5 +1,6 @@
 package wherevercode.agent.brain
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Entity
 import androidx.room.Index
@@ -74,7 +75,7 @@ data class ConversationMessageEntity(
     /** [Message.toolCalls] as a JSON array string; "[]" when empty. */
     val toolCallsJson: String = "[]",
     val toolCallId: String? = null,
-    val thought: String = "",
+    @ColumnInfo(defaultValue = "''") val thought: String = "",
 )
 
 fun Message.toEntity(): ConversationMessageEntity {
