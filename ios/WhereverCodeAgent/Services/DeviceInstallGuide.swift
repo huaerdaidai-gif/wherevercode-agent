@@ -45,16 +45,16 @@ public enum DeviceTargetOs: String, CaseIterable, Identifiable, Sendable {
 public struct DeviceInstallGuide: Sendable {
     public static let defaultPort: Int = 18743
     /// release 名与 Android 一致：hand_server.py 的 SHA-256 前 12 位（内容定版本）。
-    public static let defaultVersion: String = "b85335fe5277"
+    public static let defaultVersion: String = "addc92ccb1a3"
 
     public static let trustedBaseUrl = "https://raw.githubusercontent.com/huaerdaidai-gif/wherevercode-agent/main/android/app/src/main/assets/install"
 
     public static let scriptSha256: [String: String] = [
         "install-hand.sh": "53f5c9e3069a66f166409f73e7fa374d2b4219aee2b1c82e89269bd487a8b2bf",
-        "install-hand.ps1": "726a6e3983cbbbee228e2594ced2cce27e636ef54f982c634815d4b1b6b83247",
+        "install-hand.ps1": "a60e17391ab2e26a8eed54c4d4e47552f4127c1b63c482c7874bfdfc736ef82e",
         "uninstall-hand.sh": "b427c1efd0f58fdd8876bf1e1ddba18627a4f1de991357882362141c51c50e69",
-        "hand_server.py": "b85335fe52775ba35a3d69d51904e1e9f71e59aea46801217ea06ba0ae1da93b",
-        "uninstall-hand.ps1": "b237c8b133ed7dd07e58c301f69da7646d905f697d5b3b4afd518884c245a156",
+        "hand_server.py": "addc92ccb1a32b24a397aa59a67cbfce0fed13a43335c2dfb05a2a93848403ca",
+        "uninstall-hand.ps1": "9cc6c91201b765ed6edb7c9a7dab37d9e6e978b13a980bdc94007ccaf39fe712",
         "acp_client.py": "43719e8889742083623d45f4b23e3e43442239e81f0361a9d61817fe5167a68f"
     ]
 
