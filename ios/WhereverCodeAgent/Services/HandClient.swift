@@ -22,6 +22,17 @@ public struct RemoteRepoCheckout: Codable, Equatable, Sendable {
     }
 }
 
+/** ACP Agent 的一个可选模型（Hand 从 session/new 模型状态透传）。 */
+public struct AcpModelOption: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { modelId }
+    public let modelId: String
+    public let name: String
+    public init(modelId: String, name: String) {
+        self.modelId = modelId
+        self.name = name.isEmpty ? modelId : name
+    }
+}
+
 public struct RemoteAgentInfo: Codable, Equatable, Identifiable, Sendable {
     public var id: String { agentId }
     public let agentId: String
@@ -31,6 +42,10 @@ public struct RemoteAgentInfo: Codable, Equatable, Identifiable, Sendable {
     public let folder: String
     public let available: Bool
     public let repos: [RemoteRepoCheckout]
+    /** ACP 模型清单（hello acp_models）；非 ACP/未探到为空。 */
+    public let acpModels: [AcpModelOption]
+    /** ACP 当前/已选模型（hello selected_model）。 */
+    public let selectedModel: String?
 
     public init(
         agentId: String,
@@ -39,7 +54,9 @@ public struct RemoteAgentInfo: Codable, Equatable, Identifiable, Sendable {
         capabilities: [String] = ["dev"],
         folder: String = "",
         available: Bool = true,
-        repos: [RemoteRepoCheckout] = []
+        repos: [RemoteRepoCheckout] = [],
+        acpModels: [AcpModelOption] = [],
+        selectedModel: String? = nil
     ) {
         self.agentId = agentId
         self.displayName = displayName
@@ -48,6 +65,70 @@ public struct RemoteAgentInfo: Codable, Equatable, Identifiable, Sendable {
         self.folder = folder
         self.available = available
         self.repos = repos
+        self.acpModels = acpModels
+        self.selectedModel = selectedModel
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentId, displayName, kind, capabilities, folder, available
+        case repos, acpModels, selectedModel
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        agentId = try c.decode(String.self, forKey: .agentId)
+        displayName = try c.decode(String.self, forKey: .displayName)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "agent"
+        capabilities = try c.decodeIfPresent([String].self, forKey: .capabilities) ?? []
+        folder = try c.decodeIfPresent(String.self, forKey: .folder) ?? ""
+        available = try c.decodeIfPresent(Bool.self, forKey: .available) ?? true
+        repos = try c.decodeIfPresent([RemoteRepoCheckout].self, forKey: .repos) ?? []
+        acpModels = try c.decodeIfPresent([AcpModelOption].self, forKey: .acpModels) ?? []
+        selectedModel = try c.decodeIfPresent(String.self, forKey: .selectedModel)
+    }
+
+    /** hello 条目解析 ACP 模型清单：acp_models 富清单优先，models 兜底。 */
+    public static func parseAcpModels(_ ag: [String: Any]) -> [AcpModelOption] {
+        var out: [AcpModelOption] = []
+        if let rich = ag["acp_models"] as? [[String: Any]] {
+            for item in rich {
+                let mid = (item["modelId"] as? String ?? "")
+                    .trimmingCharacters(in: .whitespaces)
+                if mid.isEmpty || out.contains(where: { $0.modelId == mid }) { continue }
+                out.append(AcpModelOption(
+                    modelId: mid,
+                    name: (item["name"] as? String ?? mid)
+                        .trimmingCharacters(in: .whitespaces)))
+            }
+        }
+        if out.isEmpty, let ids = ag["models"] as? [String] {
+            for raw in ids {
+                let mid = raw.trimmingCharacters(in: .whitespaces)
+                if !mid.isEmpty && !out.contains(where: { $0.modelId == mid }) {
+                    out.append(AcpModelOption(modelId: mid, name: mid))
+                }
+            }
+        }
+        return out
+    }
+
+    /** 解析 Hand 结果 args 的 acp_models_json；坏数据回空，不编造。 */
+    public static func parseAcpModelsJson(_ json: String?) -> [AcpModelOption] {
+        guard let json, !json.isEmpty,
+              let data = json.data(using: .utf8),
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]
+        else { return [] }
+        var out: [AcpModelOption] = []
+        for item in arr {
+            let mid = (item["modelId"] as? String ?? "")
+                .trimmingCharacters(in: .whitespaces)
+            if mid.isEmpty || out.contains(where: { $0.modelId == mid }) { continue }
+            out.append(AcpModelOption(
+                modelId: mid,
+                name: (item["name"] as? String ?? mid)
+                    .trimmingCharacters(in: .whitespaces)))
+        }
+        return out
     }
 }
 
@@ -842,7 +923,13 @@ public actor HandClient {
                         capabilities: caps,
                         folder: fld,
                         available: avail,
-                        repos: repos
+                        repos: repos,
+                        acpModels: RemoteAgentInfo.parseAcpModels(ag),
+                        selectedModel: {
+                            let t = (ag["selected_model"] as? String)?
+                                .trimmingCharacters(in: .whitespaces)
+                            return (t?.isEmpty == false) ? t : nil
+                        }()
                     ))
                 }
             }
@@ -1146,7 +1233,7 @@ public actor HandClient {
         agentId: String,
         action: String,
         args: [String: String],
-        onProgress: ((String) -> Void)? = nil
+        onProgress: ((String, String) -> Void)? = nil
     ) async throws -> [String: Any] {
         return try await Task.detached {
             let (ownId, ownPriv) = try HandIdentityManager.getOrCreateDeviceIdentity()
@@ -1218,9 +1305,20 @@ public actor HandClient {
                 }
                 let type = resJson["type"] as? String ?? ""
                 if type == "cross_device_progress" {
-                    if let pArgs = resJson["args"] as? [String: Any],
-                       let msg = pArgs["message"] as? String {
-                        onProgress?(msg)
+                    if let pArgs = resJson["args"] as? [String: Any] {
+                        let msg = (pArgs["message"] as? String) ?? ""
+                        let formatted = msg.isEmpty
+                            ? Self.formatAcpEvent(pArgs["acp_event"] as? String)
+                            : msg
+                        // Thought folds into the process line, never
+                        // the body; old Hand without kind but with a
+                        // thought acp_event summary folds too.
+                        let kind = (pArgs["kind"] as? String)
+                            ?? ((msg.isEmpty &&
+                                 ((pArgs["acp_event"] as? String)?
+                                    .contains("agent_thought_chunk") ?? false))
+                                ? "thought" : "message")
+                        if !formatted.isEmpty { onProgress?(formatted, kind) }
                     }
                     continue
                 } else if type == "cross_device_result" {
@@ -1235,6 +1333,40 @@ public actor HandClient {
                 }
             }
         }.value
+    }
+
+    /// ACP structured update (plan/tool/commands/mode/config/thought) -> one line.
+    static func formatAcpEvent(_ raw: String?) -> String {
+        guard let raw, !raw.isEmpty,
+              let data = raw.data(using: .utf8),
+              let e = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return "" }
+        switch e["kind"] as? String ?? "" {
+        case "agent_thought_chunk":
+            return "思考：" + String((e["text"] as? String ?? "").prefix(200))
+        case "plan", "plan_update":
+            let entries = e["entries"] as? [[String: Any]] ?? []
+            let done = entries.filter { ($0["status"] as? String) == "completed" }.count
+            return "计划：\(done)/\(entries.count) 已完成"
+        case "tool_call", "tool_call_update":
+            let title = (e["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? (e["toolCallId"] as? String ?? "")
+            return "工具：\(title)（\(e["status"] as? String ?? "")）"
+        case "available_commands_update":
+            let cmds = e["availableCommands"] as? [[String: Any]] ?? []
+            return "可用命令：" + cmds.map { "/" + ($0["name"] as? String ?? "") }
+                .joined(separator: " ")
+        case "current_mode_update":
+            return "模式：" + (e["currentModeId"] as? String ?? "")
+        case "config_option_update":
+            return "配置已更新"
+        case "session_info_update":
+            return "会话信息已更新"
+        case "usage_update":
+            return "用量已更新"
+        default:
+            return ""
+        }
     }
 
     /// 列出远程项目目录中的文件
@@ -1404,6 +1536,12 @@ public actor HandClient {
         return (confirmed, msg)
     }
 
+    public struct HandRunResult: Sendable {
+        public let output: String
+        /// ACP thought/reasoning, separate from the output conclusion.
+        public let thought: String
+    }
+
     /// 执行远程 Agent 任务并流式获取日志
     public func runAgent(
         host: String,
@@ -1415,12 +1553,39 @@ public actor HandClient {
         timeoutSeconds: Double = 30.0,
         conversationId: String? = nil,
         conversationContinuity: String = "independent",
+        modelId: String? = nil,
+        onModelState: (([AcpModelOption], String?) -> Void)? = nil,
         onProgress: @escaping (String) -> Void
     ) async throws -> String {
+        try await runAgentWithThought(
+            host: host, port: port, targetDeviceId: targetDeviceId,
+            folder: folder, agentId: agentId, prompt: prompt,
+            timeoutSeconds: timeoutSeconds, conversationId: conversationId,
+            conversationContinuity: conversationContinuity,
+            modelId: modelId,
+            onModelState: onModelState,
+            onProgress: { message, _ in onProgress(message) }
+        ).output
+    }
+
+    public func runAgentWithThought(
+        host: String,
+        port: Int = 18743,
+        targetDeviceId: String,
+        folder: String,
+        agentId: String,
+        prompt: String,
+        timeoutSeconds: Double = 30.0,
+        conversationId: String? = nil,
+        conversationContinuity: String = "independent",
+        modelId: String? = nil,
+        onModelState: (([AcpModelOption], String?) -> Void)? = nil,
+        onProgress: @escaping (String, String) -> Void
+    ) async throws -> HandRunResult {
         let argv = ["agent", agentId, prompt]
         guard let argvData = try? JSONSerialization.data(withJSONObject: argv),
               let argvStr = String(data: argvData, encoding: .utf8) else {
-            return ""
+            return HandRunResult(output: "", thought: "")
         }
         let res = try await executeCall(
             host: host,
@@ -1435,12 +1600,29 @@ public actor HandClient {
                     a["conversation_id"] = conversationId
                 }
                 a["conversation_continuity"] = conversationContinuity
+                // 通用模型切换：Hand 在 ACP prompt 前透传
+                // session/set_model；未选模型不下发（用 Agent 默认）。
+                if let modelId, !modelId.isEmpty {
+                    a["model_id"] = modelId
+                }
                 return a
             }(),
             onProgress: onProgress
         )
         let args = res["args"] as? [String: Any]
-        return args?["output"] as? String ?? "执行完成"
+        if let onModelState {
+            let models = RemoteAgentInfo.parseAcpModelsJson(
+                args?["acp_models_json"] as? String)
+            let trimmedCurrent = (args?["acp_current_model"] as? String)?
+                .trimmingCharacters(in: .whitespaces)
+            let current = (trimmedCurrent?.isEmpty == false) ? trimmedCurrent : nil
+            if !models.isEmpty || current != nil {
+                onModelState(models, current)
+            }
+        }
+        return HandRunResult(
+            output: args?["output"] as? String ?? "执行完成",
+            thought: args?["thought"] as? String ?? "")
     }
 
     /// 判断已登记设备记录与发现的对端是否为同一物理设备（严格基于稳定 deviceId、已验证公钥引用或已配对公钥指纹，严禁按设备名称、IP 或端口猜测合并）

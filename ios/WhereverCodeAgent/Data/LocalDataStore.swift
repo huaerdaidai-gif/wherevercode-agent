@@ -92,7 +92,8 @@ public final class LocalData: ObservableObject {
                 createdAtEpochSeconds INTEGER NOT NULL,
                 taskId TEXT,
                 toolCallsJson TEXT NOT NULL DEFAULT '[]',
-                toolCallId TEXT
+                toolCallId TEXT,
+                thought TEXT NOT NULL DEFAULT ''
             )
             """,
             "CREATE INDEX IF NOT EXISTS index_conversation_messages_conversationId ON conversation_messages (conversationId)",

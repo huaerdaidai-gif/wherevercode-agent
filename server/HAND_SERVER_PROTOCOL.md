@@ -218,7 +218,22 @@ Hand 只跑注册 Agent，不开任意命令面。
 后端缺失/无权限如实报 `unavailable`。后端：macOS
 screencapture + 内嵌 Swift CGEvent helper（首次编译到 state-dir
 缓存）+ osascript 窗口；Linux xdotool + scrot/gnome-screenshot/
-import + wmctrl；Android input/screencap/dumpsys（输入仅 ASCII）；
+import + wmctrl；Android 优先无线调试 adb 自连
+（`adb shell /system/bin/input|screencap|dumpsys`，shell uid 才有
+截图/注入权限；Termux App uid 直连会被 Android 拒）。adb 目标
+（含回环）必须过本机身份校验才认：序列号双方一致，或序列号
+缺失时指纹+android_id 双因子一致，证据不足拒绝；用户声明目标
+（env/配对落盘）优先且只认声明目标，无声明时自动候选恰好一个
+才考虑、多个拒绝擅自挑选。截图与输入分别实测（exec-out
+screencap 验 PNG、input keyevent 0 验注入），不用身份探针推断
+全部能力；root/shell 直连同样真跑探针。hello/device_status
+不等待 adb 探针（返回缓存/占位、后台单飞刷新，失败缓存 10 秒
+快速重试），真正执行动作才同步探。无 adb 时直连 `/system/bin/*`
+绝对路径且过真权限探针才报 available，不再只看二进制存在。
+`adb_pair` 动作（confirmed=true）用无线调试配对码在本机配对+
+连接：`connect_target` 必填且与 `pair_target` 同主机（只许端口
+不同），自证只针对本次 connect_target，失败断开并清落盘；配对码
+走 stdin、不落盘、不进审计，只落盘 connect target；输入仅 ASCII；
 其余平台如实不可用。事件与心跳落 state-dir 的
 `device_events.json` / `device_heartbeats.json`，心跳超时
 600 秒生成去重的 `heartbeat_missed` 事件。
@@ -283,3 +298,70 @@ SHA-256 前 12 位；没装 acp_client.py 时不带此字段），App 凭
 没装的 CLI 探针如实 `probe_status="not_installed"`、`available=false`。
 Copilot CLI 已有 ACP 注册（`github-copilot-cli`，`copilot --acp`），
 不在非 ACP 默认表重复造席位。
+
+## 通用模型切换（ACP session/set_model）
+
+所有 ACP Agent 共用同一套，不做厂家专有分支：
+
+- **清单来源**：Hand 从 ACP `session/new` 回包的模型状态学习可选
+  模型（标准 `models.availableModels/currentModelId`，兼容
+  `configOptions` 里 category/id 为 `model` 的选项），以及
+  `session/update` 的 `current_model_update`。`currentModelId`
+  只表示当前模型状态，不是可选清单：清单只能来自
+  `availableModels` 或 model `configOptions` 的 `options`；
+  current-only 时清单为空，双端不展示选择器。发现阶段若尚无清单，
+  节流（每 Agent 每小时至多一次）开一个临时会话学习，探测后显式
+  `session/close` 清理临时会话再关客户端，失败不影响
+  Agent 可用性。App 侧选择按 Agent 记：只归一合法设备复合 ID
+  （`<deviceId>:<adapterId>` 与记录对得上）实现跨设备共用，
+  其他命名空间的带冒号 ID 原样隔离。清单缓存进发现记录，hello 的每个 Agent 带
+  `acp_models`（`[{modelId,name}]`）、`models`（id 数组，兼容旧
+  字段）与 `selected_model`（当前模型）。
+- **切换透传**：App 单聊选模型后，run args 带 `model_id`；Hand 在
+  ACP 会话建立后、`session/prompt` 前调 `session/set_model`
+  （`{sessionId, modelId}`）。已是当前模型不重复调用；切换失败
+  明确报错终止本轮，绝不静默用旧模型冒充已切换。未选模型不下发
+  `model_id`，用 Agent 默认。
+- **结果回填**：`cross_device_result` args 带 `acp_models_json`
+  （清单 JSON 字符串）与 `acp_current_model`，App 据此刷新选择器；
+  同一对话的缓存会话记住当前模型，换模型在下一轮生效。
+
+## ACP 全功能面（v1）
+
+Hand 作为 ACP client 实现 v1 稳定面：`initialize`（宣告
+fs/terminal/elicitation 能力）、`authenticate`、`logout`、
+`session/new|load|resume|fork|list|close|delete`、
+`session/prompt`（text/image/audio/resource 内容块）、
+`session/cancel`、`$/cancel_request`、`session/set_mode`、
+`session/set_model`、`session/set_config_option`；反向请求
+`session/request_permission`（`permission_policy=deny` 时一律
+cancelled，默认 auto 选首个 allow）、`fs/read_text_file`、
+`fs/write_text_file`（授权工作区边界内）、
+`terminal/create|output|wait_for_exit|kill|release`（cwd 限授权
+工作区、输出有界截断；`outputByteLimit` 由服务端硬钳制在
+1KiB–4MiB，超大钳到上限、负数钳到下限、非法类型显式报错）、`elicitation/create|complete`
+（无回调时 cancel，不假装用户已答）。
+
+`session/update` 按 kind 分流：只有 `agent_message_chunk` 是
+答复文本；thought/plan/tool_call/available_commands/
+current_mode/config_option/session_info/usage 以结构化
+`acp_event` 随 `cross_device_progress` 发给 App，双端格式化为
+一行过程摘要，不混入正文。run 的 `acp_options`（JSON 字符串）
+可带 `session_op/session_id/mode_id/model_id/config_options/
+prompt_blocks/permission_policy/additional_directories`；结果 `acp` 字段带
+sessionId/modes/models/configOptions/stopReason/usage/events。
+语义：未知 `session_op`、生命周期操作缺 `session_id`、非法
+`permission_policy`（含显式空字符串/null，只有缺失字段才默认
+`auto`）一律显式报错，禁止静默回退 `session/new` 或默认策略；
+同一对话缓存会话每轮重新应用本轮 `permission_policy` 与
+mode/model/config，生命周期操作（list/close/delete/logout/
+load/resume/fork）不被缓存绕过，close/delete 命中缓存会话或
+logout 时清缓存并关客户端；`additional_directories` 逐项过
+授权项目目录检查（越权拒绝），通过后透传
+`additionalDirectories` 并扩展 fs/terminal 授权根；
+`terminal/kill|release` 与客户端 close 保证整个进程组真退出
+（SIGTERM 后轮询确认进程组消失，超时强杀 SIGKILL 再轮询确认，
+leader 先退出而子进程忽略 SIGTERM 同样处理，僵尸成员视为已退出），
+release 只在进程组确认消失后才删记录，未确认抛错并保留记录。
+实验面（providers/nes/document/mcp/message、v2 Preview）未实现，
+不宣告、不假装。

@@ -2300,6 +2300,7 @@ private struct AddAgentSheet: View {
 
                 do {
                     let hello = try await HandClient.shared.probeHello(host: host, port: port)
+                    LocalData.shared.chatPrefs.noteHelloAcpModels(hello)
                     let devId = dev.deviceId ?? dev.agentId
                     for ag in hello.agents where ag.available && !ag.folder.isEmpty {
                         let fullAgentId = "\(devId):\(ag.agentId)"

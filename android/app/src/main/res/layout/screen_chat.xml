@@ -218,6 +218,24 @@
             android:visibility="gone"
             android:contentDescription="直连 Agent 开关" />
 
+        <!-- 通用模型切换（ACP session/set_model）：已知模型清单时
+             才出现，与对话 chip 同列；点开选模型，下一轮透传。 -->
+        <TextView
+            android:id="@+id/buttonModelSelect"
+            android:layout_width="wrap_content"
+            android:layout_height="28dp"
+            android:layout_marginStart="2dp"
+            android:layout_marginBottom="6dp"
+            android:background="@drawable/bg_chip_home"
+            android:gravity="center_vertical"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:text="模型：默认"
+            android:textColor="@color/home_text"
+            android:textSize="12sp"
+            android:visibility="gone"
+            android:contentDescription="模型选择" />
+
         <!-- 对话组件收敛（2026-11-20）：输入区骨架与频道页共用
              ChatComposerView（STACKED 排布：输入框 + 下层控制行 +
              发送钮由组件内建，沿用 inputPrompt / inputLowerRow /

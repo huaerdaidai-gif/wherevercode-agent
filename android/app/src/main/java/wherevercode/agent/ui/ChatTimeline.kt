@@ -339,6 +339,16 @@ class ChatTimeline {
         recomputeReasoning(turn)
     }
 
+    /** 终态 thought 权威快照：整体替换流式 reasoning（progress 片段可能被服务端截断）。 */
+    @Synchronized
+    fun setReasoning(turnId: String, text: String) {
+        val turn = turns[turnId] ?: return
+        turn.rawReasoning.clear()
+        turn.rawReasoning.append(text)
+        recomputeReasoning(turn)
+        touch(turn)
+    }
+
     @Synchronized
     fun appendReasoning(turnId: String, delta: String) {
         val turn = turns[turnId] ?: return
@@ -468,6 +478,7 @@ class ChatTimeline {
         speakerIsBrain: Boolean = true,
         taskAttribution: TurnTaskAttribution? = null,
         routeLabel: String? = null,
+        reasoning: String = "",
     ): String {
         nextTurnId += 1
         val id = "turn-$nextTurnId"
@@ -482,6 +493,10 @@ class ChatTimeline {
         turn.speakerIsBrain = speakerIsBrain
         turn.taskAttribution = taskAttribution
         turn.routeLabel = routeLabel
+        if (reasoning.isNotBlank()) {
+            turn.rawReasoning.append(reasoning)
+            recomputeReasoning(turn)
+        }
         turn.durationKnown = false
         turn.revision = revision + 1
         turns[id] = turn

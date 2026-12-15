@@ -66,6 +66,23 @@ class ChatTimelineTest {
     }
 
     @Test
+    fun `final thought snapshot replaces truncated streamed reasoning`() {
+        val timeline = ChatTimeline()
+        val turnId = timeline.beginUserTurn("想一下", "opencode")
+        // 服务端 progress 片段截断版（text[-1000:]）先流进来。
+        timeline.appendReasoning(turnId, "x".repeat(1000))
+        // 终态完整 thought 超过 1000 字符，权威校准。
+        val full = "y".repeat(5000)
+        timeline.setReasoning(turnId, full)
+        timeline.setAssistantText(turnId, "结论。")
+        timeline.finishTurn(turnId, TurnStatus.DONE)
+
+        val turn = timeline.snapshot().turns.single()
+        assertEquals(full, turn.reasoning)
+        assertEquals("结论。", turn.assistantText)
+    }
+
+    @Test
     fun `running tools are cancelled when the turn ends`() {
         val timeline = ChatTimeline()
         val turnId = timeline.beginUserTurn("跑命令", "DeepSeek")

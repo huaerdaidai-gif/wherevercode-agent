@@ -73,6 +73,10 @@ data class RemoteAgentInfo(
      * 不是 git 仓库时服务端发空数组，同样为空。
      */
     val repos: List<HelloRepoCheckout> = emptyList(),
+    /** ACP 模型清单（hello acp_models，Hand 缓存的 session 模型状态）。 */
+    val acpModels: List<wherevercode.agent.core.mcp.AcpModelOption> = emptyList(),
+    /** ACP 当前/已选模型（hello selected_model）；未知为 null。 */
+    val selectedModel: String? = null,
 )
 
 /** Hand hello 里一个 git 检出的实测值（分支/commit 缺失时为 null）。 */
@@ -217,6 +221,9 @@ class DirectTransport(
                         // P1 能力卡：repos 是可选 enrichment——一条坏记录
                         // 绝不能让整个 hello 失败，只跳过该条。
                         repos = parseHelloRepos(entry.optJSONArray("repos")),
+                        acpModels = parseHelloAcpModels(entry),
+                        selectedModel = entry.optString("selected_model")
+                            .trim().takeIf { it.isNotEmpty() },
                     )
                 }
             }
@@ -245,6 +252,35 @@ class DirectTransport(
          * 对象时跳过该条；branch/commit 缺失 = 未知（null），不编造。
          * 整个字段缺失（旧版服务端）时返回空列表。绝不抛异常。
          */
+        /** hello acp_models（富清单）优先，models（id 数组）兜底；坏条目跳过。 */
+        fun parseHelloAcpModels(
+            entry: JSONObject,
+        ): List<wherevercode.agent.core.mcp.AcpModelOption> {
+            val out = mutableListOf<wherevercode.agent.core.mcp.AcpModelOption>()
+            val rich = entry.optJSONArray("acp_models")
+            if (rich != null) {
+                for (i in 0 until rich.length()) {
+                    val obj = rich.optJSONObject(i) ?: continue
+                    val id = obj.optString("modelId").trim()
+                    if (id.isEmpty() || out.any { it.modelId == id }) continue
+                    out += wherevercode.agent.core.mcp.AcpModelOption(
+                        id, obj.optString("name").trim().ifBlank { id })
+                }
+            }
+            if (out.isEmpty()) {
+                val ids = entry.optJSONArray("models")
+                if (ids != null) {
+                    for (i in 0 until ids.length()) {
+                        val id = ids.optString(i).trim()
+                        if (id.isNotEmpty() && out.none { it.modelId == id }) {
+                            out += wherevercode.agent.core.mcp.AcpModelOption(id, id)
+                        }
+                    }
+                }
+            }
+            return out
+        }
+
         private fun parseHelloRepos(array: org.json.JSONArray?): List<HelloRepoCheckout> {
             if (array == null) return emptyList()
             val out = mutableListOf<HelloRepoCheckout>()

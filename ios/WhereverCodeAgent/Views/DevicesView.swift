@@ -1279,6 +1279,7 @@ private struct DeviceDetailSheet: View {
                 await MainActor.run {
                     self.isRediscovering = false
                     self.remoteHello = hello
+                    LocalData.shared.chatPrefs.noteHelloAcpModels(hello)
                     let devId = self.device.deviceId ?? self.device.agentId
                     let existing = (try? LocalData.shared.agents.listAgents()) ?? []
                     let existingIds = Set(existing.map(\.agentId))
@@ -1381,6 +1382,7 @@ private struct DeviceDetailSheet: View {
                     guard (try? LocalData.shared.agents.getAgent(agentId: self.device.agentId)) != nil else { return }
                     self.isProbing = false
                     self.remoteHello = hello
+                    LocalData.shared.chatPrefs.noteHelloAcpModels(hello)
                     self.device.memberConnectionState = hello.clientStatus == "APPROVED" ? "CONNECTED" : "PENDING"
                     self.device.lastTestSummary = "已连接（在线）"
                     try? LocalData.shared.agents.saveAgent(self.device)

@@ -183,6 +183,37 @@ class HandClientTest {
     }
 
     @Test
+    fun thoughtProgressAndResultThoughtParsed() = runBlocking {
+        val connection = FakeTransportConnection(
+            listOf(
+                sealedFrame(
+                    sessionKey(),
+                    responseEnvelope(
+                        HandClient.TYPE_PROGRESS, 2,
+                        mapOf("message" to "thinking", "kind" to "thought"),
+                    ),
+                ),
+                sealedFrame(
+                    sessionKey(),
+                    responseEnvelope(
+                        HandClient.TYPE_RESULT, 3,
+                        mapOf("output" to "done", "thought" to "thinking"),
+                    ),
+                ),
+            ),
+        )
+        val events = client(FakeTransport(connection), FakeTrustChecker())
+            .call(request()).toList()
+        assertEquals(
+            listOf(
+                HandEvent.Progress(2, "thinking", null, "thought"),
+                HandEvent.Result(3, "done", thought = "thinking"),
+            ),
+            events,
+        )
+    }
+
+    @Test
     fun credentialSentWithEnvelope() = runBlocking {
         val connection = FakeTransportConnection(
             listOf(
@@ -433,4 +464,25 @@ private class ResettingTransportConnection : TransportConnection {
         throw java.net.SocketException("Connection reset")
     }
     override suspend fun close() {}
+}
+
+/** 通用模型切换：acp_models_json 解析（坏数据回空、不编造）。 */
+class AcpModelStateParserTest {
+    @Test
+    fun parsesRichModelList() {
+        val models = AcpModelStateParser.parseModels(
+            """[{"modelId":"m1","name":"M1"},{"modelId":"m2"}]""")
+        assertEquals(
+            listOf(AcpModelOption("m1", "M1"), AcpModelOption("m2", "m2")),
+            models)
+    }
+
+    @Test
+    fun garbageAndDuplicatesYieldCleanList() {
+        assertTrue(AcpModelStateParser.parseModels(null).isEmpty())
+        assertTrue(AcpModelStateParser.parseModels("not json").isEmpty())
+        val models = AcpModelStateParser.parseModels(
+            """[{"modelId":"m1"},{"modelId":"m1","name":"dup"},{"name":"no-id"}]""")
+        assertEquals(listOf(AcpModelOption("m1", "m1")), models)
+    }
 }
