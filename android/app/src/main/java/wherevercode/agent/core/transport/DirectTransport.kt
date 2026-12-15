@@ -57,6 +57,13 @@ import org.json.JSONObject
  * 不回落——对方已应答，回落到同一台 Hand 没有意义，还会掩盖
  * 配对/鉴权错误（未配对在公网接口上同样被拒，见服务端
  * cross_device_not_authorized）。
+ *
+ * NAT 打洞（WCN1，协议见 server/HAND_NAT_PROTOCOL.md、实现见
+ * [NatTransport.kt]）：TCP（含回落地址）连不上时，若 peer 带中继
+ * 地址+共享令牌（hello `nat.relay` 学到或用户配置）且本机 device id
+ * 已知，依次试 UDP 打洞直连、中继转发；每级失败如实记录并汇总进
+ * 最终错误。帧内容与 TCP 完全一致，hello/密封失败同样不回落。
+ * 无中继配置时行为与从前完全一致（只走 TCP）。
  */
 data class RemoteAgentInfo(
     val agentId: String,
@@ -109,6 +116,11 @@ data class RemoteHello(
     val acpVersion: String = "",
     /** 远端 Hand 是否支持密封自更新（update_hand 动作）。旧版为 false。 */
     val updateSupported: Boolean = false,
+    /**
+     * NAT 打洞自报（hello `nat` 字段：udp_port/reflexive/candidates/relay）。
+     * 旧版服务端不发此字段时为全空 [NatHelloInfo]（不知道，不编造）。
+     */
+    val nat: NatHelloInfo = NatHelloInfo(),
 )
 
 class DirectTransport(
@@ -120,6 +132,14 @@ class DirectTransport(
      * 写不进而失败；真机上 Log.w 正常写 logcat。
      */
     private val onFallback: ((String) -> Unit)? = null,
+    /**
+     * 本机 device id 提供者（NAT 打洞向中继注册/发 punch_request 时
+     * 自报身份用）。null 或返回空 = 不知道本机 id，TCP 失败后不走
+     * 打洞（如实记原因）。生产由 MainActivity 接 DeviceIdentityStore。
+     */
+    private val ownDeviceIdProvider: (() -> String?)? = null,
+    /** 单测注入打洞编排（回环假中继）；生产为 null，现建 [NatConnector]。 */
+    private val natConnectorOverride: NatConnector? = null,
 ) : TransportAdapter {
 
     companion object {
@@ -243,6 +263,8 @@ class DirectTransport(
                 handVersion = obj.optString("hand_version", "").trim(),
                 acpVersion = obj.optString("acp_version", "").trim(),
                 updateSupported = obj.optBoolean("update_supported", false),
+                // NAT 打洞自报：可选 enrichment，坏了只当没报（NatHelloInfo.parse 宽容）。
+                nat = NatHelloInfo.parse(obj.optJSONObject("nat")),
             )
         }
 
@@ -305,17 +327,85 @@ class DirectTransport(
     override suspend fun discover(timeoutMs: Long): List<DiscoveredPeer> = emptyList()
 
     override suspend fun connect(peer: DiscoveredPeer): TransportConnection {
-        val socket = withContext(Dispatchers.IO) {
+        val opened = withContext(Dispatchers.IO) {
             try {
                 // 调用连接：远端 Agent 执行（冷启动可达 43 秒以上）期间
                 // 无帧是正常的，用 CALL_READ_TIMEOUT_MS（3 分钟），
                 // 不是 hello 探测的 30 秒（见 CALL_READ_TIMEOUT_MS 注释）。
-                connectWithFallback(peer, CALL_READ_TIMEOUT_MS)
+                // 顺序：TCP 直连（含回落地址）→ UDP 打洞 → 中继转发。
+                openConnection(
+                    peer = peer,
+                    readTimeoutMs = CALL_READ_TIMEOUT_MS,
+                    ownDeviceId = ownDeviceIdProvider?.invoke(),
+                    allowNat = true,
+                )
             } catch (e: IOException) {
                 throw IOException("连接 ${peer.displayName}（${peer.host}:${peer.port}）失败：${e.message}，请检查设备在线且 Hand 在运行", e)
             }
         }
-        return DirectTransportConnection(socket, peer)
+        return DirectTransportConnection(opened, peer)
+    }
+
+    /** 一条已打开的字节流连接（TCP socket 或 WCN1 可靠流，帧格式相同）。 */
+    private class OpenedConnection(
+        val input: java.io.InputStream,
+        val output: java.io.OutputStream,
+        val routeLabel: String,
+        val closeAction: () -> Unit,
+    )
+
+    /**
+     * 建连顺序：TCP 直连（含回落地址）→ UDP 打洞直连 → 中继转发
+     * （后两级在 [NatConnector] 内）。NAT 前置条件不满足时不试，
+     * 原因如实记日志并附进最终错误；NAT 试了失败同样汇总两路错误。
+     * 只在建连阶段回落：连上之后 hello/密封失败不回落（见类注释）。
+     */
+    private fun openConnection(
+        peer: DiscoveredPeer,
+        readTimeoutMs: Int,
+        ownDeviceId: String?,
+        allowNat: Boolean,
+    ): OpenedConnection {
+        val tcpError = try {
+            val socket = connectWithFallback(peer, readTimeoutMs)
+            return OpenedConnection(
+                input = socket.inputStream,
+                output = socket.outputStream,
+                routeLabel = "TCP直连",
+                closeAction = { try { socket.close() } catch (_: Exception) { } },
+            )
+        } catch (e: IOException) {
+            e
+        }
+        val natBlocker = when {
+            !allowNat -> "首次探测尚不知对方 device id，无法向中继点名打洞"
+            peer.natRelayAddress.isBlank() -> "未配置中继地址（hello 尚未学到 nat.relay，设备编辑页亦无入口）"
+            peer.natRelayToken.isBlank() -> "未配置中继共享令牌（设备编辑页尚无入口）"
+            ownDeviceId.isNullOrBlank() -> "本机 device id 未知，无法向中继注册"
+            else -> null
+        }
+        if (natBlocker != null) {
+            logFallback("TCP 连接 ${peer.displayName} 失败（${tcpError.message}）；NAT 打洞未试：$natBlocker")
+            throw IOException("${tcpError.message}；NAT 打洞未试：$natBlocker", tcpError)
+        }
+        logFallback("TCP 连接 ${peer.displayName} 失败（${tcpError.message}），改走 NAT 打洞/中继")
+        val connector = natConnectorOverride ?: NatConnector(log = { logFallback(it) })
+        val nat = try {
+            connector.connect(peer, ownDeviceId!!)
+        } catch (e: IOException) {
+            throw IOException(
+                "TCP 失败（${tcpError.message}）；NAT 打洞/中继亦失败（${e.message}）",
+                e,
+            )
+        }
+        nat.stream.readTimeoutMs = readTimeoutMs
+        logFallback("已与 ${peer.displayName} 建立 ${nat.routeLabel} 通道")
+        return OpenedConnection(
+            input = nat.stream.inputStream(),
+            output = nat.stream.outputStream(),
+            routeLabel = nat.routeLabel,
+            closeAction = { nat.close() },
+        )
     }
 
     /**
@@ -396,9 +486,15 @@ class DirectTransport(
     ): RemoteHello {
         require(ownPublicKey.size == 32) { "本机公钥必须是 32 字节" }
         return withContext(Dispatchers.IO) {
-            // hello 建连同样走首选→回落（只在 TCP 连接阶段回落；
-            // 连上之后 hello 读/解析失败不回落，见类注释）。
-            val socket = connectWithFallback(peer, READ_TIMEOUT_MS)
+            // hello 建连与调用连接同顺序：TCP（首选→回落）→ 打洞 → 中继；
+            // 只在建连阶段回落，连上之后 hello 读/解析失败不回落（见类注释）。
+            // 首次探测（expectedDeviceId=null）不知对方 id，不走打洞。
+            val opened = openConnection(
+                peer = peer,
+                readTimeoutMs = READ_TIMEOUT_MS,
+                ownDeviceId = ownDeviceId,
+                allowNat = expectedDeviceId != null,
+            )
             try {
                 val request = JSONObject()
                 request.put("type", HELLO_TYPE)
@@ -410,9 +506,9 @@ class DirectTransport(
                 )
                 val framed = java.io.ByteArrayOutputStream()
                 writeFrame(framed, request.toString().toByteArray(Charsets.UTF_8))
-                socket.outputStream.write(framed.toByteArray())
-                socket.outputStream.flush()
-                val frame = readFrame(socket.inputStream)
+                opened.output.write(framed.toByteArray())
+                opened.output.flush()
+                val frame = readFrame(opened.input)
                     ?: throw IOException("远端没有回 hello：对方可能不是 Hand 服务端")
                 parseHello(String(frame, Charsets.UTF_8), expectedDeviceId)
             } catch (e: IllegalArgumentException) {
@@ -420,7 +516,7 @@ class DirectTransport(
             } catch (e: IOException) {
                 throw IOException("与 ${peer.displayName} 的 hello 握手失败：${e.message}", e)
             } finally {
-                try { socket.close() } catch (_: Exception) { }
+                opened.closeAction()
             }
         }
     }
@@ -430,7 +526,7 @@ class DirectTransport(
     }
 
     private inner class DirectTransportConnection(
-        private val socket: Socket,
+        private val opened: OpenedConnection,
         private val peer: DiscoveredPeer,
     ) : TransportConnection {
 
@@ -475,10 +571,10 @@ class DirectTransport(
                 if (hello != null) writeFrame(out, hello)
                 writeFrame(out, body)
             }.toByteArray()
-            val out = socket.outputStream
+            val out = opened.output
             out.write(framed)
             out.flush()
-            val input = socket.inputStream
+            val input = opened.input
             var firstFrame = hello != null
             while (!closed) {
                 val frame = try {
@@ -532,7 +628,7 @@ class DirectTransport(
 
         override suspend fun close() {
             closed = true
-            try { socket.close() } catch (_: Exception) { }
+            opened.closeAction()
         }
     }
 }

@@ -139,6 +139,8 @@ public struct RemoteHello: Equatable, Sendable {
     public let agents: [RemoteAgentInfo]
     public let clientStatus: String
     public let handVersion: String
+    /// hello 回包自报的 NAT 信息（旧 Hand 无此字段时为 nil）。
+    public let nat: HandNatInfo?
 
     public var fingerprintSha256: String {
         SHA256.hash(data: publicKey).map { String(format: "%02x", $0) }.joined()
@@ -150,7 +152,8 @@ public struct RemoteHello: Equatable, Sendable {
         publicKey: Data,
         agents: [RemoteAgentInfo] = [],
         clientStatus: String = "",
-        handVersion: String = ""
+        handVersion: String = "",
+        nat: HandNatInfo? = nil
     ) {
         self.deviceId = deviceId
         self.displayName = displayName
@@ -158,6 +161,7 @@ public struct RemoteHello: Equatable, Sendable {
         self.agents = agents
         self.clientStatus = clientStatus
         self.handVersion = handVersion
+        self.nat = nat
     }
 }
 
@@ -748,7 +752,7 @@ public struct HandIdentityManager: Sendable {
 
 // MARK: - POSIX TCP Socket 帧传输引擎
 
-public final class PosixTcpSocket {
+public final class PosixTcpSocket: HandFrameTransport {
     private var fd: Int32 = -1
 
     public init() {}
@@ -855,6 +859,14 @@ public final class PosixTcpSocket {
         #endif
     }
 
+    public func setReadTimeout(_ seconds: Double) {
+        #if canImport(Darwin)
+        guard fd >= 0 else { return }
+        var tv = timeval(tv_sec: __darwin_time_t(seconds), tv_usec: __darwin_suseconds_t((seconds - Double(Int(seconds))) * 1_000_000))
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        #endif
+    }
+
     public func close() {
         #if canImport(Darwin)
         if fd >= 0 {
@@ -865,33 +877,260 @@ public final class PosixTcpSocket {
     }
 }
 
+// MARK: - 连接编排（TCP 直连 → UDP 打洞 → 中继转发）
+
+/// 线程安全的连接尝试日志盒：每级失败如实记录，不静默。
+final class HandAttemptLogBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String] = []
+    var entries: [String] {
+        lock.lock(); defer { lock.unlock() }
+        return storage
+    }
+    func append(_ entry: String) {
+        lock.lock(); storage.append(entry); lock.unlock()
+        NSLog("[HandConnect] %@", entry)
+    }
+}
+
+/// 已完成 hello 交换的会话；close 先发 FIN/关帧通道，再释放 NAT 套接字。
+struct HandSession {
+    let transport: HandFrameTransport
+    let helloJson: [String: Any]
+    let natAttempt: HandNatAttempt?
+    func close() {
+        transport.close()
+        natAttempt?.cancel()
+    }
+}
+
+/// hello 帧已收到但内容非法：对端已应答，不回落下一级
+/// （回落会掩盖配对/鉴权错误，与协议口径一致）。
+struct HandHelloFatalError: Error {
+    let underlying: Error
+}
+
 // MARK: - HandClient 服务主实现
 
 public actor HandClient {
     public static let shared = HandClient()
     private init() {}
 
-    /// 探测远端 Hand 服务端状态并交换 Hello
-    public func probeHello(host: String, port: Int = 18743, timeoutSeconds: Double = 15.0) async throws -> RemoteHello {
-        return try await Task.detached {
-            let (ownId, ownPriv) = try HandIdentityManager.getOrCreateDeviceIdentity()
-            let sock = PosixTcpSocket()
-            try sock.connect(host: host, port: port, timeoutSeconds: timeoutSeconds)
-            defer { sock.close() }
+    /// 最近一次连接的逐级尝试记录（成功/失败原因），供 UI 或诊断如实呈现。
+    public private(set) var lastConnectionAttempts: [String] = []
 
+    private func tracked<T>(_ body: @escaping @Sendable (HandAttemptLogBox) throws -> T) async throws -> T {
+        let box = HandAttemptLogBox()
+        do {
+            let value = try await Task.detached { try body(box) }.value
+            lastConnectionAttempts = box.entries
+            return value
+        } catch {
+            lastConnectionAttempts = box.entries
+            throw error
+        }
+    }
+
+    /// 配置中继（地址 + 共享令牌）。当前尚无 UI 入口调用此方法，
+    /// 地址可由 hello 的 nat.relay 自动保存，令牌只能由此写入 Keychain。
+    public func configureNatRelay(host: String, port: Int, sharedSecret: String) throws {
+        try HandNatRelayConfigStore.save(
+            endpoint: HandNatEndpoint(host: host, port: port),
+            sharedSecret: sharedSecret
+        )
+    }
+
+    /// 中继配置摘要（不回显令牌）：nil 表示未配置地址。
+    public func natRelaySummary() -> String? {
+        guard let endpoint = HandNatRelayConfigStore.loadEndpoint() else { return nil }
+        let hasSecret = HandNatRelayConfigStore.load() != nil
+        return hasSecret ? "\(endpoint)（令牌已存）" : "\(endpoint)（缺令牌，无法注册）"
+    }
+
+    /// 连接顺序：TCP 直连 → UDP 打洞直连（中继信令）→ 已知候选直连 → 中继转发。
+    /// 每级做完整 hello 交换才算成功；hello 帧已收到但非法则立即失败不回落；
+    /// 无应答/连接失败才进下一级。targetDeviceId 未知时只能 TCP
+    /// （打洞/转发都必须知道 Hand 的 device_id）。
+    nonisolated static func openHandSession(
+        host: String,
+        port: Int,
+        targetDeviceId: String?,
+        timeoutSeconds: Double,
+        logBox: HandAttemptLogBox
+    ) throws -> HandSession {
+        let (ownId, ownPriv) = try HandIdentityManager.getOrCreateDeviceIdentity()
+        let knownNat = targetDeviceId.flatMap { HandNatInfoStore.load(deviceId: $0) }
+        let relayConfig = HandNatRelayConfigStore.load()
+        let hasDirectCandidates = !(knownNat?.directCandidates(hostHint: host).isEmpty ?? true)
+        let natAvailable = targetDeviceId != nil && (relayConfig != nil || hasDirectCandidates)
+
+        func helloExchange(_ transport: HandFrameTransport, helloTimeout: Double) throws -> [String: Any] {
+            transport.setReadTimeout(helloTimeout)
+            if let natStream = transport as? HandNatStream {
+                natStream.writeTimeoutSeconds = max(helloTimeout, 5)
+            }
             let helloObj: [String: Any] = [
                 "type": "wherevercode_hello",
                 "version": 1,
                 "device_id": ownId,
                 "public_key_b64": ownPriv.publicKey.rawRepresentation.base64EncodedString()
             ]
-            let helloData = try JSONSerialization.data(withJSONObject: helloObj)
-            try sock.writeFrame(helloData)
-
-            let replyData = try sock.readFrame()
+            try transport.writeFrame(try JSONSerialization.data(withJSONObject: helloObj))
+            let replyData = try transport.readFrame()
             guard let replyJson = try? JSONSerialization.jsonObject(with: replyData) as? [String: Any],
-                  let type = replyJson["type"] as? String, type == "wherevercode_hello",
-                  let serverDeviceId = replyJson["device_id"] as? String,
+                  replyJson["type"] as? String == "wherevercode_hello",
+                  let helloDeviceId = replyJson["device_id"] as? String, !helloDeviceId.isEmpty,
+                  replyJson["public_key_b64"] as? String != nil else {
+                throw HandHelloFatalError(
+                    underlying: HandClientError.invalidHandshake("回包不是合法的 wherevercode_hello")
+                )
+            }
+            if let nat = HandNatInfo.parse(replyJson["nat"]) {
+                HandNatInfoStore.save(nat, deviceId: helloDeviceId)
+                if let relay = nat.relayEndpoint {
+                    HandNatRelayConfigStore.saveEndpointIfAbsent(relay)
+                }
+            }
+            transport.setReadTimeout(timeoutSeconds)
+            if let natStream = transport as? HandNatStream {
+                natStream.writeTimeoutSeconds = max(timeoutSeconds, 15)
+            }
+            return replyJson
+        }
+
+        var failures: [String] = []
+        func recordFailure(_ entry: String) {
+            failures.append(entry)
+            logBox.append(entry)
+        }
+
+        // 1) TCP 直连（有 NAT 后备时收紧等待，避免黑洞地址拖满超时）
+        let tcpTimeout = natAvailable ? min(timeoutSeconds, 5) : timeoutSeconds
+        let tcpSocket = PosixTcpSocket()
+        do {
+            try tcpSocket.connect(host: host, port: port, timeoutSeconds: tcpTimeout)
+            let helloJson = try helloExchange(tcpSocket, helloTimeout: tcpTimeout)
+            logBox.append("TCP 直连成功 \(host):\(port)")
+            return HandSession(transport: tcpSocket, helloJson: helloJson, natAttempt: nil)
+        } catch let fatal as HandHelloFatalError {
+            tcpSocket.close()
+            throw fatal.underlying
+        } catch {
+            tcpSocket.close()
+            if targetDeviceId == nil {
+                throw error // 不知目标 device_id，无 NAT 路径，保持原错误
+            }
+            recordFailure("TCP 直连失败：\(error.localizedDescription)")
+        }
+
+        guard let targetDeviceId else {
+            throw HandClientError.connectionFailed(failures.joined(separator: "；"))
+        }
+        if relayConfig == nil && !hasDirectCandidates {
+            recordFailure("NAT 不可用：未配置中继地址/令牌，且无已知直连候选（需先在局域网连通一次学到 hello 的 nat 字段，或配置中继）")
+            throw HandClientError.connectionFailed("全部连接方式失败：" + failures.joined(separator: "；"))
+        }
+
+        let attempt = HandNatAttempt(
+            ownDeviceId: ownId,
+            targetDeviceId: targetDeviceId,
+            relayConfig: relayConfig,
+            knownNat: knownNat,
+            hostHint: host
+        )
+        var attemptLogSeen = 0
+        func drainAttemptLog() {
+            while attemptLogSeen < attempt.log.count {
+                logBox.append(attempt.log[attemptLogSeen])
+                attemptLogSeen += 1
+            }
+        }
+
+        // 2) UDP 打洞直连（中继信令交换候选）
+        if relayConfig != nil {
+            var stream: HandNatStream?
+            do {
+                stream = try attempt.tryPunch()
+                drainAttemptLog()
+                let helloJson = try helloExchange(stream!, helloTimeout: 4)
+                logBox.append("UDP 打洞直连成功")
+                return HandSession(transport: stream!, helloJson: helloJson, natAttempt: attempt)
+            } catch let fatal as HandHelloFatalError {
+                drainAttemptLog()
+                stream?.close()
+                attempt.cancel()
+                throw fatal.underlying
+            } catch {
+                drainAttemptLog()
+                stream?.close()
+                recordFailure("UDP 打洞失败：\(error.localizedDescription)")
+            }
+        }
+
+        // 2b) 已知候选直连（局域网/已映射端口，无信令）
+        if hasDirectCandidates {
+            do {
+                let streams = try attempt.directCandidateStreams()
+                drainAttemptLog()
+                for stream in streams {
+                    do {
+                        let helloJson = try helloExchange(stream, helloTimeout: 2.5)
+                        logBox.append("已知候选 UDP 直连成功")
+                        return HandSession(transport: stream, helloJson: helloJson, natAttempt: attempt)
+                    } catch let fatal as HandHelloFatalError {
+                        stream.close()
+                        attempt.cancel()
+                        throw fatal.underlying
+                    } catch {
+                        stream.close()
+                        recordFailure("候选直连失败：\(error.localizedDescription)")
+                    }
+                }
+            } catch let fatal as HandHelloFatalError {
+                throw fatal.underlying
+            } catch {
+                drainAttemptLog()
+                recordFailure("已知候选直连失败：\(error.localizedDescription)")
+            }
+        }
+
+        // 3) 中继转发兜底
+        if relayConfig != nil {
+            var stream: HandNatStream?
+            do {
+                stream = try attempt.relayStream()
+                drainAttemptLog()
+                let helloJson = try helloExchange(stream!, helloTimeout: 5)
+                logBox.append("中继转发连接成功")
+                return HandSession(transport: stream!, helloJson: helloJson, natAttempt: attempt)
+            } catch let fatal as HandHelloFatalError {
+                drainAttemptLog()
+                stream?.close()
+                attempt.cancel()
+                throw fatal.underlying
+            } catch {
+                drainAttemptLog()
+                stream?.close()
+                recordFailure("中继转发失败：\(error.localizedDescription)")
+            }
+        }
+
+        attempt.cancel()
+        throw HandClientError.connectionFailed("全部连接方式失败：" + failures.joined(separator: "；"))
+    }
+
+    /// 探测远端 Hand 服务端状态并交换 Hello。
+    /// targetDeviceId 已知时连接顺序为 TCP→UDP 打洞→中继转发；
+    /// 未知时只能 TCP（打洞/转发必须知道 Hand 的 device_id）。
+    public func probeHello(host: String, port: Int = 18743, timeoutSeconds: Double = 15.0, targetDeviceId: String? = nil) async throws -> RemoteHello {
+        return try await tracked { logBox in
+            let session = try Self.openHandSession(
+                host: host, port: port, targetDeviceId: targetDeviceId,
+                timeoutSeconds: timeoutSeconds, logBox: logBox
+            )
+            defer { session.close() }
+            let replyJson = session.helloJson
+            guard let serverDeviceId = replyJson["device_id"] as? String,
                   let serverDisplayName = replyJson["display_name"] as? String ?? replyJson["device_id"] as? String,
                   let serverPubB64 = replyJson["public_key_b64"] as? String,
                   let serverPubKey = Data(base64Encoded: serverPubB64) else {
@@ -942,9 +1181,10 @@ public actor HandClient {
                 publicKey: serverPubKey,
                 agents: agentInfos,
                 clientStatus: status,
-                handVersion: version
+                handVersion: version,
+                nat: HandNatInfo.parse(replyJson["nat"])
             )
-        }.value
+        }
     }
 
     /// 发起配对确认（提交 6 位数字配对码并验证服务端公钥指纹）
@@ -961,24 +1201,16 @@ public actor HandClient {
             }
         }
 
-        return try await Task.detached {
-            let (ownId, ownPriv) = try HandIdentityManager.getOrCreateDeviceIdentity()
-            let sock = PosixTcpSocket()
-            try sock.connect(host: host, port: port, timeoutSeconds: 6.0)
-            defer { sock.close() }
-
-            // 1. Hello 交换
-            let helloObj: [String: Any] = [
-                "type": "wherevercode_hello",
-                "version": 1,
-                "device_id": ownId,
-                "public_key_b64": ownPriv.publicKey.rawRepresentation.base64EncodedString()
-            ]
-            try sock.writeFrame(try JSONSerialization.data(withJSONObject: helloObj))
-
-            let serverHelloData = try sock.readFrame()
-            guard let serverHelloJson = try? JSONSerialization.jsonObject(with: serverHelloData) as? [String: Any],
-                  let sPubB64 = serverHelloJson["public_key_b64"] as? String,
+        return try await tracked { logBox in
+            let (_, ownPriv) = try HandIdentityManager.getOrCreateDeviceIdentity()
+            // 1. 连接 + Hello 交换（TCP→UDP 打洞→中继转发）
+            let session = try Self.openHandSession(
+                host: host, port: port, targetDeviceId: hello.deviceId,
+                timeoutSeconds: 6.0, logBox: logBox
+            )
+            defer { session.close() }
+            let serverHelloJson = session.helloJson
+            guard let sPubB64 = serverHelloJson["public_key_b64"] as? String,
                   let sPubKey = Data(base64Encoded: sPubB64) else {
                 return .failed(reason: "目标设备 Hello 应答无效。")
             }
@@ -1004,12 +1236,12 @@ public actor HandClient {
             ]
             let envPlain = try JSONSerialization.data(withJSONObject: envObj)
             let sealed = try HandCrypto.seal(sessionKey: sessionKey, plaintext: envPlain)
-            try sock.writeFrame(sealed)
+            try session.transport.writeFrame(sealed)
 
             // 3. 读取密封回执
             let replySealed: Data
             do {
-                replySealed = try sock.readFrame()
+                replySealed = try session.transport.readFrame()
             } catch let error as HandClientError {
                 switch error {
                 case .connectionFailed(let msg):
@@ -1052,7 +1284,7 @@ public actor HandClient {
             } else {
                 return .failed(reason: "未知回执类型：\(type)")
             }
-        }.value
+        }
     }
 
     /// 请求已认证设备远程刷新配对码（必须持有已配对设备的私钥及对端公钥）
@@ -1061,28 +1293,21 @@ public actor HandClient {
         port: Int = 18743,
         targetDeviceId: String
     ) async throws -> (code: String, expiresIn: Int) {
-        return try await Task.detached {
-            let (ownId, ownPriv) = try HandIdentityManager.getOrCreateDeviceIdentity()
+        return try await tracked { logBox in
+            let (_, ownPriv) = try HandIdentityManager.getOrCreateDeviceIdentity()
             guard let peerPubData = HandIdentityManager.getPeerPublicKey(deviceId: targetDeviceId) else {
                 throw HandClientError.credentialError("本地未持有设备「\(targetDeviceId)」的配对公钥，无法发起授权刷新，请在目标机上直接运行 pair-code 命令。")
             }
             let peerCurvePub = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: peerPubData)
 
-            let sock = PosixTcpSocket()
-            try sock.connect(host: host, port: port, timeoutSeconds: 6.0)
-            defer { sock.close() }
-
-            // 1. Hello
-            let helloObj: [String: Any] = [
-                "type": "wherevercode_hello",
-                "version": 1,
-                "device_id": ownId,
-                "public_key_b64": ownPriv.publicKey.rawRepresentation.base64EncodedString()
-            ]
-            try sock.writeFrame(try JSONSerialization.data(withJSONObject: helloObj))
-            let hData = try sock.readFrame()
-            guard let hJson = try? JSONSerialization.jsonObject(with: hData) as? [String: Any],
-                  let status = hJson["client_status"] as? String, status == "APPROVED" else {
+            // 1. 连接 + Hello（TCP→UDP 打洞→中继转发）
+            let session = try Self.openHandSession(
+                host: host, port: port, targetDeviceId: targetDeviceId,
+                timeoutSeconds: 6.0, logBox: logBox
+            )
+            defer { session.close() }
+            let hJson = session.helloJson
+            guard let status = hJson["client_status"] as? String, status == "APPROVED" else {
                 throw HandClientError.serverRejected(code: "not_approved", message: "本设备尚未在目标机获得配对授权，无法远程刷新。")
             }
 
@@ -1098,10 +1323,10 @@ public actor HandClient {
                 "confirmed": true
             ]
             let sealed = try HandCrypto.seal(sessionKey: sessionKey, plaintext: try JSONSerialization.data(withJSONObject: adminEnv))
-            try sock.writeFrame(sealed)
+            try session.transport.writeFrame(sealed)
 
             // 4. 读取应答
-            let replySealed = try sock.readFrame()
+            let replySealed = try session.transport.readFrame()
             let replyPlain = try HandCrypto.open(sessionKey: sessionKey, sealedData: replySealed)
             guard let replyJson = try? JSONSerialization.jsonObject(with: replyPlain) as? [String: Any],
                   let type = replyJson["type"] as? String, type == "wherevercode_device_admin_reply",
@@ -1111,7 +1336,7 @@ public actor HandClient {
             }
             let ttl = args["expires_in"] as? Int ?? 300
             return (newCode, ttl)
-        }.value
+        }
     }
 
     /// 通用 Hand 设备管理调用（与安卓 HandClient.requestHandAdmin 同款）：
@@ -1235,28 +1460,21 @@ public actor HandClient {
         args: [String: String],
         onProgress: ((String, String) -> Void)? = nil
     ) async throws -> [String: Any] {
-        return try await Task.detached {
+        return try await tracked { logBox in
             let (ownId, ownPriv) = try HandIdentityManager.getOrCreateDeviceIdentity()
             guard let peerPubData = HandIdentityManager.getPeerPublicKey(deviceId: targetDeviceId) else {
                 throw HandClientError.credentialError("本地 Keychain 中未找到设备「\(targetDeviceId)」的配对公钥，请重新配对。")
             }
             let peerCurvePub = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: peerPubData)
 
-            let sock = PosixTcpSocket()
-            try sock.connect(host: host, port: port, timeoutSeconds: 10.0)
-            defer { sock.close() }
-
-            // 1. Hello
-            let helloObj: [String: Any] = [
-                "type": "wherevercode_hello",
-                "version": 1,
-                "device_id": ownId,
-                "public_key_b64": ownPriv.publicKey.rawRepresentation.base64EncodedString()
-            ]
-            try sock.writeFrame(try JSONSerialization.data(withJSONObject: helloObj))
-            let hData = try sock.readFrame()
-            guard let hJson = try? JSONSerialization.jsonObject(with: hData) as? [String: Any],
-                  let status = hJson["client_status"] as? String, status == "APPROVED" else {
+            // 1. 连接 + Hello（TCP→UDP 打洞→中继转发）
+            let session = try Self.openHandSession(
+                host: host, port: port, targetDeviceId: targetDeviceId,
+                timeoutSeconds: 10.0, logBox: logBox
+            )
+            defer { session.close() }
+            let hJson = session.helloJson
+            guard let status = hJson["client_status"] as? String, status == "APPROVED" else {
                 throw HandClientError.serverRejected(code: "not_approved", message: "本设备尚未在目标机上被批准配对。")
             }
 
@@ -1294,11 +1512,11 @@ public actor HandClient {
 
             let plainCall = try JSONSerialization.data(withJSONObject: callEnv)
             let sealedCall = try HandCrypto.seal(sessionKey: sessionKey, plaintext: plainCall)
-            try sock.writeFrame(sealedCall)
+            try session.transport.writeFrame(sealedCall)
 
             // 4. 读取回包循环
             while true {
-                let rSealed = try sock.readFrame()
+                let rSealed = try session.transport.readFrame()
                 let rPlain = try HandCrypto.open(sessionKey: sessionKey, sealedData: rSealed)
                 guard let resJson = try? JSONSerialization.jsonObject(with: rPlain) as? [String: Any] else {
                     throw HandClientError.invalidSealedBlob
@@ -1332,7 +1550,7 @@ public actor HandClient {
                     throw HandClientError.serverRejected(code: "bad_type", message: "未知响应帧：\(type)")
                 }
             }
-        }.value
+        }
     }
 
     /// ACP structured update (plan/tool/commands/mode/config/thought) -> one line.
@@ -1476,7 +1694,7 @@ public actor HandClient {
         let cleanFolder = Self.normalizePath(folder)
         var resolvedBase = Self.normalizePath(baseFolder)
         if resolvedBase.isEmpty {
-            if let hello = try? await probeHello(host: host, port: port),
+            if let hello = try? await probeHello(host: host, port: port, targetDeviceId: targetDeviceId),
                let ag = hello.agents.first(where: { $0.agentId == agentId }) {
                 resolvedBase = Self.normalizePath(ag.folder)
             } else {
@@ -1683,28 +1901,21 @@ public actor HandClient {
         port: Int = 18743,
         targetDeviceId: String
     ) async throws -> Bool {
-        return try await Task.detached {
-            let (ownId, ownPriv) = try HandIdentityManager.getOrCreateDeviceIdentity()
+        return try await tracked { logBox in
+            let (_, ownPriv) = try HandIdentityManager.getOrCreateDeviceIdentity()
             guard let peerPubData = HandIdentityManager.getPeerPublicKey(deviceId: targetDeviceId) else {
                 return true // 本地未存对端公钥，直接返回成功
             }
             let peerCurvePub = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: peerPubData)
 
-            let sock = PosixTcpSocket()
-            try sock.connect(host: host, port: port, timeoutSeconds: 3.0)
-            defer { sock.close() }
-
-            // 1. Hello
-            let helloObj: [String: Any] = [
-                "type": "wherevercode_hello",
-                "version": 1,
-                "device_id": ownId,
-                "public_key_b64": ownPriv.publicKey.rawRepresentation.base64EncodedString()
-            ]
-            try sock.writeFrame(try JSONSerialization.data(withJSONObject: helloObj))
-            let hData = try sock.readFrame()
-            guard let hJson = try? JSONSerialization.jsonObject(with: hData) as? [String: Any],
-                  let status = hJson["client_status"] as? String, status == "APPROVED" else {
+            // 1. 连接 + Hello（TCP→UDP 打洞→中继转发）
+            let session = try Self.openHandSession(
+                host: host, port: port, targetDeviceId: targetDeviceId,
+                timeoutSeconds: 3.0, logBox: logBox
+            )
+            defer { session.close() }
+            let hJson = session.helloJson
+            guard let status = hJson["client_status"] as? String, status == "APPROVED" else {
                 return true
             }
 
@@ -1720,9 +1931,9 @@ public actor HandClient {
                 "confirmed": true
             ]
             let sealed = try HandCrypto.seal(sessionKey: sessionKey, plaintext: try JSONSerialization.data(withJSONObject: adminEnv))
-            try sock.writeFrame(sealed)
+            try session.transport.writeFrame(sealed)
 
-            let replySealed = try sock.readFrame()
+            let replySealed = try session.transport.readFrame()
             let replyPlain = try HandCrypto.open(sessionKey: sessionKey, sealedData: replySealed)
             guard let replyJson = try? JSONSerialization.jsonObject(with: replyPlain) as? [String: Any],
                   let type = replyJson["type"] as? String, type == "wherevercode_device_admin_reply",
@@ -1731,7 +1942,7 @@ public actor HandClient {
                 return false
             }
             return true
-        }.value
+        }
     }
 
     /// 零摩擦自动配对（扫码 / 粘贴配对链接 / 深链共用）：
@@ -1747,7 +1958,7 @@ public actor HandClient {
         var lastError: Error?
         for candidate in candidates {
             do {
-                let h = try await probeHello(host: candidate, port: payload.port, timeoutSeconds: 5.0)
+                let h = try await probeHello(host: candidate, port: payload.port, timeoutSeconds: 5.0, targetDeviceId: payload.deviceId.isEmpty ? nil : payload.deviceId)
                 probedHello = h
                 connectedHost = candidate
                 break

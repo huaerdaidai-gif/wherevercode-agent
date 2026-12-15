@@ -66,6 +66,27 @@ data class RemoteDevice(
      * 与设备详情授权流程。
      */
     val defaultFolder: String = "",
+    /**
+     * NAT 打洞中继地址 `host:port`（WCN1）。来源：hello 回包
+     * `nat.relay` 自动记下（[withNatHello]），或用户手动配置。
+     * "" = 无中继信息，TCP 连不上时不走打洞/中继转发。
+     * UI 入口缺口：设备编辑页尚无此字段输入框，现只能靠 hello 自报
+     * 填充——首次连接仍须 TCP 可达（同网/Tailnet/公网直连）才能学到。
+     */
+    val natRelayAddress: String = "",
+    /**
+     * 中继共享令牌（与 Hand 的 WHEREVERCODE_HAND_RELAY_TOKEN 一致，
+     * 只用于注册 HMAC 证明，本身不上网）。注意：本记录存
+     * SharedPreferences 明文 JSON，与本机私钥的加密存储不同级——
+     * 它是中继的共享口令而非设备身份密钥，但仍应按秘密对待；
+     * UI 入口缺口同 [natRelayAddress]（尚无输入框，hello 不下发令牌，
+     * 令牌只能由用户配置，配置入口未接前打洞路径不会启用）。
+     */
+    val natRelayToken: String = "",
+    /** Hand 的 UDP 监听端口（hello `nat.udp_port`）；0 = 未知。 */
+    val natUdpPort: Int = 0,
+    /** Hand 自报候选（hello `nat.candidates`），打洞时合并探。 */
+    val natCandidates: List<String> = emptyList(),
 ) {
     /** 是否填了公网直连地址。 */
     fun hasPublicAddress(): Boolean = publicHost.isNotBlank()
@@ -87,7 +108,26 @@ data class RemoteDevice(
             fingerprintSha256 = fingerprintSha256,
             capabilities = listOf("hand"),
             fallbackHost = if (hasPublicAddress() && publicHost.trim() != host.trim()) host else null,
+            natRelayAddress = natRelayAddress,
+            natRelayToken = natRelayToken,
+            natUdpPort = natUdpPort,
+            natCandidates = natCandidates,
         )
+
+    /**
+     * 用一次成功 hello 的 `nat` 自报更新打洞信息：只用非空新值覆盖，
+     * hello 没报的项保留旧值（旧版 Hand 不发 nat，不能把已学到的
+     * 中继地址清掉）。调用方在 hello 成功后 saveDevice 落盘；
+     * 现有调用点尚未接此更新（见交付报告 UI/接线缺口）。
+     */
+    fun withNatHello(nat: NatHelloInfo): RemoteDevice {
+        if (nat.isEmpty) return this
+        return copy(
+            natRelayAddress = nat.relay.ifBlank { natRelayAddress },
+            natUdpPort = if (nat.udpPort in 1..65535) nat.udpPort else natUdpPort,
+            natCandidates = nat.candidates.ifEmpty { natCandidates },
+        )
+    }
 }
 
 object RemoteDeviceValidation {
@@ -117,6 +157,17 @@ object RemoteDeviceValidation {
         // 避免把多行文本当路径存下来。
         if (device.defaultFolder.any { it == '\n' || it == '\r' }) {
             errors += "默认授权目录不能含换行"
+        }
+        // NAT 打洞字段：可空（未配置）；填了必须合法，免得建连时才爆。
+        if (device.natRelayAddress.isNotBlank() && !HostPort.isValid(device.natRelayAddress)) {
+            errors += "中继地址应为 host:port（如 relay.example.com:3479）"
+        }
+        if (device.natRelayToken.any { it == '\n' || it == '\r' }) {
+            errors += "中继令牌不能含换行"
+        }
+        if (device.natUdpPort !in 0..65535) errors += "UDP 端口必须在 0~65535 之间"
+        if (device.natCandidates.any { !HostPort.isValid(it) }) {
+            errors += "打洞候选应为 ip:port 形式"
         }
         return errors
     }
@@ -197,6 +248,12 @@ class SharedPreferencesRemoteDeviceStore(context: Context) : RemoteDeviceStore {
             obj.put("host", device.host)
             obj.put("publicHost", device.publicHost)
             obj.put("defaultFolder", device.defaultFolder)
+            obj.put("natRelayAddress", device.natRelayAddress)
+            obj.put("natRelayToken", device.natRelayToken)
+            obj.put("natUdpPort", device.natUdpPort)
+            val natCandidates = JSONArray()
+            device.natCandidates.forEach { natCandidates.put(it) }
+            obj.put("natCandidates", natCandidates)
             obj.put("port", device.port)
             obj.put("addedAtEpochSeconds", device.addedAtEpochSeconds)
             obj.put("lastSeenEpochSeconds", device.lastSeenEpochSeconds)
@@ -227,6 +284,11 @@ class SharedPreferencesRemoteDeviceStore(context: Context) : RemoteDeviceStore {
                 publicHost = obj.optString("publicHost", ""),
                 // 旧记录没有默认授权目录时缺省 ""，不伪造、不迁移失败。
                 defaultFolder = obj.optString("defaultFolder", ""),
+                // 旧记录没有 NAT 字段时缺省空/0（未配置），不伪造。
+                natRelayAddress = obj.optString("natRelayAddress", ""),
+                natRelayToken = obj.optString("natRelayToken", ""),
+                natUdpPort = obj.optInt("natUdpPort", 0),
+                natCandidates = parseNatCandidates(obj.optJSONArray("natCandidates")),
                 port = obj.optInt("port", 0),
                 addedAtEpochSeconds = obj.optLong("addedAtEpochSeconds", 0),
                 // 旧记录没有这两个字段时缺省 0 / ""（从未在线 / 状态未知），
@@ -239,6 +301,16 @@ class SharedPreferencesRemoteDeviceStore(context: Context) : RemoteDeviceStore {
         } catch (_: Exception) {
             null
         }
+    }
+
+    private fun parseNatCandidates(array: JSONArray?): List<String> {
+        if (array == null) return emptyList()
+        val out = mutableListOf<String>()
+        for (i in 0 until array.length()) {
+            val candidate = array.optString(i, "").trim()
+            if (candidate.isNotEmpty()) out += candidate
+        }
+        return out
     }
 
     companion object {

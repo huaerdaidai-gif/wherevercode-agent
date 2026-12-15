@@ -1041,7 +1041,10 @@ class MainActivity : AppCompatActivity() {
             override fun put(ref: String, value: String) = brainKeyStore.putSecret(ref, value)
         })
     }
-    private val directTransport by lazy { DirectTransport() }
+    // NAT 打洞向中继注册需本机 device id：现取身份（与 hello 自报同一 id）。
+    private val directTransport by lazy {
+        DirectTransport(ownDeviceIdProvider = { deviceIdentityStore.getOrCreate().deviceId })
+    }
     private val remoteChatPort: RemoteAgentChatPort by lazy {
         val identity = deviceIdentityStore.getOrCreate()
         HandRemoteAgentChatPort(
