@@ -3013,6 +3013,8 @@ class HandServer:
             # 可选字段：注册表摘要（App 由此列出七类扩展与自定义项；
             # 不识该字段的旧版 App 直接忽略，hello 兼容不变）。
             "extensions": self._safe_hello_extensions(),
+            # 设备控制能力自报（吸收 power-king）：旧版 App 不识直接忽略。
+            "device_control": device_capabilities(self),
         }
         write_frame(conn, json.dumps(reply, ensure_ascii=False).encode("utf-8"))
         self.state.audit({"event": "hello", "client": client_id, "status": status})
@@ -3638,9 +3640,27 @@ class HandServer:
             self._send(conn, session_key, envelope, "wherevercode_device_admin_reply",
                        {"rotated": True, "pair_code": new_code, "expires_in": PAIR_CODE_TTL_SECONDS}, seq + 1)
             return
+        if action in DEVICE_CONTROL_ACTIONS:
+            # 设备控制（吸收 power-king 独有能力）：已配对 APPROVED 通道，
+            # GUI 写动作另须 confirmed=true（device_control_call 内执法）。
+            dc_args = envelope.get("args", {}) or {}
+            if not isinstance(dc_args, dict):
+                dc_args = {}
+            try:
+                result = device_control_call(
+                    self, action, dc_args,
+                    confirmed=envelope.get("confirmed") is True,
+                    via="device_admin:" + client_id)
+            except DeviceControlError as e:
+                self._error(conn, session_key, envelope, seq + 1,
+                            ERR_COMMAND_NOT_ALLOWED, e.message)
+                return
+            self._send(conn, session_key, envelope,
+                       "wherevercode_device_admin_reply", result, seq + 1)
+            return
         if action != "update_hand":
             self._error(conn, session_key, envelope, seq + 1, ERR_COMMAND_NOT_ALLOWED,
-                        "不支持的管理操作：只允许 update_hand / rotate_pair_code / unpair / revoke")
+                        "不支持的管理操作：只允许 update_hand / rotate_pair_code / unpair / revoke / 设备控制动作")
             return
         if envelope.get("confirmed") is not True:
             self._error(conn, session_key, envelope, seq + 1, ERR_COMMAND_NOT_ALLOWED,
@@ -6562,6 +6582,593 @@ def run_healthcheck(hand: "HandServer") -> dict:
 
 
 # --------------------------------------------------------------------------
+# 设备控制（吸收 power-king / gpt-bridge 的独有能力，2026-12-15）
+# --------------------------------------------------------------------------
+# power-king（Mac 上的 gpt-bridge，27 工具）与 Hand 的重叠部分
+# （文件 list/read/write、Agent 发现/运行、任务控制、hello 状态）
+# Hand 本来就有，不重复造。Hand 缺的是 power-king 独有的四块：
+#   1. 屏幕/GUI：screen_capture/click/type/key/scroll/drag
+#   2. 窗口：window_list/app_activate
+#   3. 设备状态/能力自报：device_status/device_capabilities
+#   4. 事件队列与心跳：events_list/events_ack/events_test/agent_heartbeat
+# 本节把这四块收进 Hand 本体（能力吸收、桥不搬：不带 GPT 专用
+# OAuth/Funnel 入口，入口复用 Hand 既有的两条已认证通道）：
+#   - MCP stdio 工具（本机可信调用方，如 Muse 经 Hand MCP 调用）
+#   - wherevercode_device_admin 密封动作（已配对 APPROVED 客户端）
+# 安全口径与 power-king 一致：GUI 写动作（click/type/key/scroll/
+# drag/app_activate）必须 confirmed=true，否则结构化拒绝；每次调用
+# 写审计（只记动作与结果，绝不记输入文本内容）；后端缺失/无权限
+# 时如实报 unavailable，绝不假装成功。桥长在哪台设备就控哪台，
+# 随那台设备睡醒；各平台后端见 _dc_backend()。
+
+DEVICE_CONTROL_ACTIONS = (
+    "device_status", "device_capabilities",
+    "screen_capture", "screen_click", "screen_type", "screen_key",
+    "screen_scroll", "screen_drag",
+    "window_list", "app_activate",
+    "events_list", "events_ack", "events_test", "agent_heartbeat",
+)
+DEVICE_CONTROL_GUI_MUTATING = frozenset({
+    "screen_click", "screen_type", "screen_key", "screen_scroll",
+    "screen_drag", "app_activate",
+})
+_DC_EVENTS_FILE = "device_events.json"
+_DC_HEARTBEATS_FILE = "device_heartbeats.json"
+_DC_MAX_EVENTS = 500
+_DC_MAX_SCREENSHOT_BYTES = 3 * 1024 * 1024
+_DC_HEARTBEAT_STALE_SECONDS = 600
+
+
+class DeviceControlError(RuntimeError):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def _dc_platform() -> str:
+    if sys.platform == "darwin":
+        return "macos"
+    if sys.platform.startswith("win"):
+        return "windows"
+    if os.environ.get("TERMUX_VERSION") or os.path.exists("/system/bin/input"):
+        return "android"
+    if sys.platform.startswith("linux"):
+        return "linux"
+    return sys.platform or "unknown"
+
+
+def _dc_backend() -> dict:
+    """本机 GUI 后端实探：有什么报什么，没有就如实 unavailable。"""
+    plat = _dc_platform()
+    if plat == "macos":
+        gui = bool(shutil.which("swiftc") or shutil.which("osascript"))
+        return {"platform": plat,
+                "screenshot": "screencapture" if shutil.which("screencapture") else None,
+                "gui": "swift-helper" if shutil.which("swiftc") else
+                       ("osascript" if shutil.which("osascript") else None),
+                "windows": "osascript" if shutil.which("osascript") else None,
+                "available": bool(gui and shutil.which("screencapture"))}
+    if plat == "linux":
+        shot = next((t for t in ("scrot", "gnome-screenshot", "import")
+                     if shutil.which(t)), None)
+        return {"platform": plat, "screenshot": shot,
+                "gui": "xdotool" if shutil.which("xdotool") else None,
+                "windows": "wmctrl" if shutil.which("wmctrl") else
+                           ("xdotool" if shutil.which("xdotool") else None),
+                "available": bool(shot and shutil.which("xdotool"))}
+    if plat == "android":
+        return {"platform": plat,
+                "screenshot": "screencap" if shutil.which("screencap") or
+                              os.path.exists("/system/bin/screencap") else None,
+                "gui": "input" if shutil.which("input") or
+                       os.path.exists("/system/bin/input") else None,
+                "windows": "dumpsys" if shutil.which("dumpsys") or
+                           os.path.exists("/system/bin/dumpsys") else None,
+                "available": bool(os.path.exists("/system/bin/input"))}
+    return {"platform": plat, "screenshot": None, "gui": None,
+            "windows": None, "available": False}
+
+
+def device_capabilities(hand: "HandServer") -> dict:
+    backend = _dc_backend()
+    gui_ok = bool(backend["gui"])
+    shot_ok = bool(backend["screenshot"])
+    win_ok = bool(backend["windows"])
+
+    def cap(ok, via, note=""):
+        return {"available": ok, "backend": via if ok else None,
+                **({"note": note} if note else {})}
+
+    plat = backend["platform"]
+    shot_note = ("macOS 屏幕录制未授权时截图只有壁纸+菜单栏："
+                 "系统设置→隐私与安全性→屏幕录制给 python3 开开关"
+                 if plat == "macos" else "")
+    return {
+        "device_id": hand.device_id, "display_name": hand.display_name,
+        "platform": plat, "hand_version": hand_code_version(),
+        "tools": {
+            "device_status": cap(True, "hand"),
+            "device_capabilities": cap(True, "hand"),
+            "screen_capture": cap(shot_ok, backend["screenshot"], shot_note),
+            "screen_click": cap(gui_ok, backend["gui"]),
+            "screen_type": cap(gui_ok, backend["gui"],
+                               "Android input 仅 ASCII" if plat == "android" else ""),
+            "screen_key": cap(gui_ok, backend["gui"]),
+            "screen_scroll": cap(gui_ok, backend["gui"]),
+            "screen_drag": cap(gui_ok, backend["gui"]),
+            "window_list": cap(win_ok, backend["windows"]),
+            "app_activate": cap(win_ok or gui_ok,
+                                backend["windows"] or backend["gui"]),
+            "events_list": cap(True, "hand"),
+            "events_ack": cap(True, "hand"),
+            "events_test": cap(True, "hand"),
+            "agent_heartbeat": cap(True, "hand"),
+        },
+        "gui_mutating_requires_confirm": True,
+    }
+
+
+def _dc_events(hand: "HandServer") -> list:
+    events = hand.state.load_json(_DC_EVENTS_FILE, [])
+    return events if isinstance(events, list) else []
+
+
+def _dc_publish_event(hand: "HandServer", event_type: str, data: dict) -> dict:
+    event = {"id": "evt-" + uuid.uuid4().hex[:12], "ts": int(time.time()),
+             "type": event_type, "data": data, "acked": False}
+    with hand.state.lock:
+        events = _dc_events(hand)
+        events.append(event)
+        hand.state.save_json(_DC_EVENTS_FILE, events[-_DC_MAX_EVENTS:])
+    try:
+        hand.publish_event("", "device." + event_type, event)
+    except Exception:
+        pass
+    return event
+
+
+def _dc_check_heartbeats(hand: "HandServer") -> None:
+    now = int(time.time())
+    stale = []
+    with hand.state.lock:
+        beats = hand.state.load_json(_DC_HEARTBEATS_FILE, {})
+        if not isinstance(beats, dict):
+            return
+        changed = False
+        for agent_id, rec in beats.items():
+            if not isinstance(rec, dict):
+                continue
+            last = int(rec.get("last_seen", 0) or 0)
+            if last and now - last > _DC_HEARTBEAT_STALE_SECONDS \
+                    and rec.get("stale_reported_for") != last:
+                # 先在锁内落去重标记并持久化，并发检查只会有一方
+                # 收集到这条过期心跳；事件发布移到锁外（见下）。
+                rec["stale_reported_for"] = last
+                changed = True
+                stale.append((agent_id, last))
+        if changed:
+            hand.state.save_json(_DC_HEARTBEATS_FILE, beats)
+    # 发布在 state.lock 之外：_dc_publish_event 自己要取 state.lock
+    # 写事件队列、还要往 WS 订阅者投递，持锁发布会把所有 state
+    # 操作堵在投递后面（锁嵌套 + 长持锁）。
+    for agent_id, last in stale:
+        _dc_publish_event(hand, "heartbeat_missed",
+                          {"agent_id": agent_id, "last_seen": last,
+                           "stale_seconds": now - last})
+
+
+def device_status(hand: "HandServer") -> dict:
+    _dc_check_heartbeats(hand)
+    events = _dc_events(hand)
+    beats = hand.state.load_json(_DC_HEARTBEATS_FILE, {})
+    return {
+        "device_id": hand.device_id, "display_name": hand.display_name,
+        "platform": _dc_platform(), "pid": os.getpid(),
+        "hand_version": hand_code_version(),
+        "uptime_seconds": round(max(0.0, time.time() -
+                                    getattr(hand, "started_at", time.time())), 3),
+        "agents_count": hand._hello_agents_count(),
+        "gui_available": _dc_backend()["available"],
+        "events_pending": sum(1 for e in events
+                              if isinstance(e, dict) and not e.get("acked")),
+        "heartbeats": beats if isinstance(beats, dict) else {},
+    }
+
+
+def _dc_num(args: dict, key: str) -> float:
+    try:
+        value = float(args.get(key))
+    except (TypeError, ValueError):
+        raise DeviceControlError("invalid", f"参数 {key} 必须是数字")
+    if not (-100000 <= value <= 100000):
+        raise DeviceControlError("invalid", f"参数 {key} 超出范围")
+    return value
+
+
+def _dc_run(argv: list, timeout: float = 20.0) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(argv, capture_output=True, text=True,
+                              timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise DeviceControlError("unavailable", f"后端命令失败：{e}")
+
+
+# macOS GUI helper：与 power-king 同思路（CGEvent），源码内嵌、
+# 首次使用时 swiftc 编译到 state-dir 缓存；无 swiftc 时退 osascript
+# 只做窗口/App，坐标动作如实 unavailable。
+_DC_SWIFT_HELPER = r'''
+import Cocoa
+let a = CommandLine.arguments
+func post(_ e: CGEvent?) { e?.post(tap: .cghidEventTap) }
+func mouse(_ type: CGEventType, _ x: Double, _ y: Double,
+           _ btn: CGMouseButton = .left, _ clicks: Int64 = 1) {
+    let e = CGEvent(mouseEventSource: nil, mouseType: type,
+                    mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: btn)
+    e?.setIntegerValueField(.mouseEventClickState, value: clicks)
+    post(e)
+}
+switch a.count > 1 ? a[1] : "" {
+case "click":
+    let x = Double(a[2])!, y = Double(a[3])!
+    let btn: CGMouseButton = a.count > 4 && a[4] == "right" ? .right : .left
+    let n = a.count > 5 ? Int(a[5])! : 1
+    mouse(.mouseMoved, x, y)
+    for i in 1...n {
+        mouse(btn == .right ? .rightMouseDown : .leftMouseDown, x, y, btn, Int64(i))
+        mouse(btn == .right ? .rightMouseUp : .leftMouseUp, x, y, btn, Int64(i))
+    }
+case "drag":
+    let x1 = Double(a[2])!, y1 = Double(a[3])!, x2 = Double(a[4])!, y2 = Double(a[5])!
+    mouse(.mouseMoved, x1, y1)
+    mouse(.leftMouseDown, x1, y1)
+    for i in 1...10 {
+        let t = Double(i) / 10.0
+        mouse(.leftMouseDragged, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t)
+        Thread.sleep(forTimeInterval: 0.02)
+    }
+    mouse(.leftMouseUp, x2, y2)
+case "scroll":
+    let dx = Int32(a[2])!, dy = Int32(a[3])!
+    post(CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
+                 wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0))
+case "type":
+    let text = a[2]
+    for ch in text {
+        var units = Array(String(ch).utf16)
+        let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)
+        down?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
+        post(down)
+        let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false)
+        up?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
+        post(up)
+    }
+case "key":
+    let codes: [String: CGKeyCode] = ["return": 36, "enter": 36, "tab": 48,
+        "space": 49, "escape": 53, "esc": 53, "delete": 51, "backspace": 51,
+        "left": 123, "right": 124, "down": 125, "up": 126, "home": 115,
+        "end": 119, "pageup": 116, "pagedown": 121]
+    guard let code = codes[a[2].lowercased()] else { exit(2) }
+    post(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true))
+    post(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false))
+default:
+    exit(2)
+}
+'''
+
+
+def _dc_mac_helper(hand: "HandServer") -> str:
+    helper = os.path.join(hand.state.dir, "gui-helper")
+    if os.path.isfile(helper) and os.access(helper, os.X_OK):
+        return helper
+    if not shutil.which("swiftc"):
+        raise DeviceControlError(
+            "unavailable", "macOS GUI 坐标动作需要 swiftc 编译 helper，本机没有")
+    src = os.path.join(hand.state.dir, "gui-helper.swift")
+    with open(src, "w", encoding="utf-8") as f:
+        f.write(_DC_SWIFT_HELPER)
+    proc = _dc_run(["swiftc", "-O", src, "-o", helper], timeout=180)
+    if proc.returncode != 0 or not os.path.isfile(helper):
+        raise DeviceControlError(
+            "unavailable", "gui-helper 编译失败：" + (proc.stderr or "")[-500:])
+    return helper
+
+
+def _dc_screenshot(hand: "HandServer") -> dict:
+    backend = _dc_backend()
+    if not backend["screenshot"]:
+        raise DeviceControlError(
+            "unavailable",
+            f"{backend['platform']} 无截图后端（装 scrot/xdotool 或在 Mac/Android 上跑 Hand）")
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
+        path = tmp.name
+    try:
+        tool = backend["screenshot"]
+        if tool == "screencapture":
+            proc = _dc_run(["screencapture", "-x", "-t", "png", path])
+        elif tool == "scrot":
+            proc = _dc_run(["scrot", "-o", path])
+        elif tool == "gnome-screenshot":
+            proc = _dc_run(["gnome-screenshot", "-f", path])
+        elif tool == "import":
+            proc = _dc_run(["import", "-window", "root", path])
+        elif tool == "screencap":
+            proc = _dc_run(["screencap", "-p", path])
+        else:
+            raise DeviceControlError("unavailable", f"未知截图后端 {tool}")
+        if proc.returncode != 0 or not os.path.isfile(path) \
+                or os.path.getsize(path) == 0:
+            raise DeviceControlError(
+                "unavailable",
+                "截图失败（macOS 多为屏幕录制未授权）：" +
+                (proc.stderr or proc.stdout or "")[-300:])
+        size = os.path.getsize(path)
+        if size > _DC_MAX_SCREENSHOT_BYTES:
+            raise DeviceControlError(
+                "unavailable", f"截图 {size} 字节超过上限 {_DC_MAX_SCREENSHOT_BYTES}")
+        with open(path, "rb") as f:
+            data = f.read()
+        return {"format": "png", "bytes": len(data),
+                "image_b64": base64.b64encode(data).decode("ascii")}
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def _dc_gui(hand: "HandServer", action: str, args: dict) -> dict:
+    backend = _dc_backend()
+    plat = backend["platform"]
+    if not backend["gui"]:
+        raise DeviceControlError(
+            "unavailable", f"{plat} 无 GUI 后端，{action} 不可用")
+    runs = 1  # argv 实际执行次数（仅 Android 双击为 2，其余恒 1）
+    if action == "screen_click":
+        x, y = _dc_num(args, "x"), _dc_num(args, "y")
+        button = str(args.get("button", "left"))
+        if button not in ("left", "right"):
+            raise DeviceControlError("invalid", "button 只许 left/right")
+        clicks = int(args.get("clicks", 1) or 1)
+        if clicks not in (1, 2):
+            raise DeviceControlError("invalid", "clicks 只许 1/2")
+        if plat == "macos":
+            argv = [_dc_mac_helper(hand), "click", str(x), str(y), button, str(clicks)]
+        elif plat == "linux":
+            argv = ["xdotool", "mousemove", str(int(x)), str(int(y)),
+                    "click", "--repeat", str(clicks),
+                    "3" if button == "right" else "1"]
+        elif plat == "android":
+            # input tap 一次命令恰好一次点击：双击就是把同一 argv
+            # 在函数尾统一执行 clicks 次，不在分支里先偷跑一次
+            # （旧写法分支内跑一次 + 尾部再跑一次，次数虽对但
+            # 首击退出码没人查、结构也易被误读成四次）。
+            argv = ["input", "tap", str(int(x)), str(int(y))]
+            runs = clicks
+        else:
+            raise DeviceControlError("unavailable", f"{plat} 不支持 {action}")
+    elif action == "screen_drag":
+        x1, y1 = _dc_num(args, "x1"), _dc_num(args, "y1")
+        x2, y2 = _dc_num(args, "x2"), _dc_num(args, "y2")
+        if plat == "macos":
+            argv = [_dc_mac_helper(hand), "drag", str(x1), str(y1), str(x2), str(y2)]
+        elif plat == "linux":
+            argv = ["xdotool", "mousemove", str(int(x1)), str(int(y1)),
+                    "mousedown", "1", "mousemove", str(int(x2)), str(int(y2)),
+                    "mouseup", "1"]
+        elif plat == "android":
+            argv = ["input", "swipe", str(int(x1)), str(int(y1)),
+                    str(int(x2)), str(int(y2)), "300"]
+        else:
+            raise DeviceControlError("unavailable", f"{plat} 不支持 {action}")
+    elif action == "screen_scroll":
+        dx, dy = int(_dc_num(args, "dx")), int(_dc_num(args, "dy"))
+        if plat == "macos":
+            argv = [_dc_mac_helper(hand), "scroll", str(dx), str(dy)]
+        elif plat == "linux":
+            btn = "5" if dy < 0 else "4"
+            argv = ["xdotool", "click", "--repeat",
+                    str(max(1, abs(dy) // 100 or 1)), btn]
+        elif plat == "android":
+            argv = ["input", "swipe", "500", "800", "500",
+                    str(800 + dy), "200"]
+        else:
+            raise DeviceControlError("unavailable", f"{plat} 不支持 {action}")
+    elif action == "screen_type":
+        text = str(args.get("text", ""))
+        if not text or len(text) > 10000:
+            raise DeviceControlError("invalid", "text 为空或超过 10000 字")
+        if plat == "macos":
+            argv = [_dc_mac_helper(hand), "type", text]
+        elif plat == "linux":
+            argv = ["xdotool", "type", "--", text]
+        elif plat == "android":
+            if not text.isascii():
+                raise DeviceControlError(
+                    "unavailable", "Android input text 仅 ASCII，中文请走剪贴板/App 内输入")
+            argv = ["input", "text", text.replace(" ", "%s")]
+        else:
+            raise DeviceControlError("unavailable", f"{plat} 不支持 {action}")
+    elif action == "screen_key":
+        key = str(args.get("key", "")).strip().lower()
+        if not re.fullmatch(r"[a-z0-9_+-]{1,32}", key):
+            raise DeviceControlError("invalid", "key 名称不合法")
+        if plat == "macos":
+            argv = [_dc_mac_helper(hand), "key", key]
+        elif plat == "linux":
+            argv = ["xdotool", "key", key]
+        elif plat == "android":
+            codes = {"return": "66", "enter": "66", "tab": "61",
+                     "space": "62", "escape": "111", "esc": "111",
+                     "delete": "67", "backspace": "67", "left": "21",
+                     "right": "22", "down": "20", "up": "19",
+                     "home": "3", "back": "4"}
+            if key not in codes:
+                raise DeviceControlError("invalid", f"Android 不支持按键 {key}")
+            argv = ["input", "keyevent", codes[key]]
+        else:
+            raise DeviceControlError("unavailable", f"{plat} 不支持 {action}")
+    else:
+        raise DeviceControlError("invalid", f"未知 GUI 动作 {action}")
+    for _ in range(runs):
+        proc = _dc_run(argv)
+        if proc.returncode != 0:
+            raise DeviceControlError(
+                "execution_failed",
+                f"{action} 失败（退出码 {proc.returncode}）："
+                + (proc.stderr or proc.stdout or "")[-300:])
+    return {"ok": True, "action": action, "backend": backend["gui"]}
+
+
+def _dc_window_list(hand: "HandServer") -> dict:
+    backend = _dc_backend()
+    plat = backend["platform"]
+    if not backend["windows"]:
+        raise DeviceControlError("unavailable", f"{plat} 无窗口列表后端")
+    if plat == "macos":
+        script = ('tell application "System Events" to get name of '
+                  'every process whose visible is true')
+        proc = _dc_run(["osascript", "-e", script])
+        front = _dc_run(["osascript", "-e",
+                         'tell application "System Events" to get name of '
+                         'first process whose frontmost is true'])
+        if proc.returncode != 0:
+            raise DeviceControlError("execution_failed",
+                                     "window_list 失败：" + (proc.stderr or "")[-300:])
+        apps = [a.strip() for a in proc.stdout.split(",") if a.strip()]
+        return {"apps": apps, "frontmost": front.stdout.strip(),
+                "backend": "osascript"}
+    if plat == "linux" and backend["windows"] == "wmctrl":
+        proc = _dc_run(["wmctrl", "-l"])
+        if proc.returncode != 0:
+            raise DeviceControlError("execution_failed",
+                                     "window_list 失败：" + (proc.stderr or "")[-300:])
+        windows = []
+        for line in proc.stdout.splitlines():
+            parts = line.split(None, 3)
+            if len(parts) == 4:
+                windows.append({"id": parts[0], "desktop": parts[1],
+                                "host": parts[2], "title": parts[3]})
+        return {"windows": windows, "backend": "wmctrl"}
+    if plat == "android":
+        proc = _dc_run(["dumpsys", "window", "windows"])
+        focus = ""
+        for line in proc.stdout.splitlines():
+            if "mCurrentFocus" in line or "mFocusedApp" in line:
+                focus = line.strip()
+                break
+        return {"focused": focus, "backend": "dumpsys"}
+    raise DeviceControlError("unavailable", f"{plat} 不支持 window_list")
+
+
+def _dc_app_activate(hand: "HandServer", args: dict) -> dict:
+    name = str(args.get("app", "")).strip()
+    if not name or len(name) > 200:
+        raise DeviceControlError("invalid", "app 名称为空或太长")
+    backend = _dc_backend()
+    plat = backend["platform"]
+    if plat == "macos":
+        proc = _dc_run(["osascript", "-e",
+                        "on run argv\n"
+                        "tell application (item 1 of argv) to activate\n"
+                        "end run", name])
+    elif plat == "linux" and backend["windows"] == "wmctrl":
+        proc = _dc_run(["wmctrl", "-a", name])
+    elif plat == "android":
+        if not re.fullmatch(r"[a-zA-Z0-9_.]+", name):
+            raise DeviceControlError("invalid", "Android app 须为包名")
+        proc = _dc_run(["monkey", "-p", name, "-c",
+                        "android.intent.category.LAUNCHER", "1"])
+    else:
+        raise DeviceControlError("unavailable", f"{plat} 不支持 app_activate")
+    if proc.returncode != 0:
+        raise DeviceControlError(
+            "execution_failed",
+            f"app_activate 失败：{(proc.stderr or proc.stdout or '')[-300:]}")
+    result = {"ok": True, "app": name, "backend": backend["windows"]}
+    if plat == "macos":
+        try:
+            result["frontmost"] = _dc_window_list(hand).get("frontmost", "")
+        except DeviceControlError:
+            pass
+    return result
+
+
+def device_control_call(hand: "HandServer", action: str, args: dict,
+                        *, confirmed: bool, via: str) -> dict:
+    """设备控制统一入口：确认门 + 审计 + 结构化结果。"""
+    if action not in DEVICE_CONTROL_ACTIONS:
+        raise DeviceControlError("invalid", f"未知设备控制动作 {action}")
+    if not isinstance(args, dict):
+        args = {}
+    if action in DEVICE_CONTROL_GUI_MUTATING and confirmed is not True:
+        hand.state.audit({"event": "device_control", "action": action,
+                          "via": via, "ok": False, "reason": "confirm_required"})
+        raise DeviceControlError(
+            "confirm_required",
+            f"{action} 是 GUI 写动作，需要 confirmed=true（与 power-king 同口径）")
+    try:
+        if action == "device_status":
+            result = device_status(hand)
+        elif action == "device_capabilities":
+            result = device_capabilities(hand)
+        elif action == "screen_capture":
+            result = _dc_screenshot(hand)
+        elif action in DEVICE_CONTROL_GUI_MUTATING and action != "app_activate":
+            result = _dc_gui(hand, action, args)
+        elif action == "window_list":
+            result = _dc_window_list(hand)
+        elif action == "app_activate":
+            result = _dc_app_activate(hand, args)
+        elif action == "events_list":
+            _dc_check_heartbeats(hand)
+            pending_only = args.get("pending_only", True) is not False
+            events = [e for e in _dc_events(hand) if isinstance(e, dict)
+                      and (not pending_only or not e.get("acked"))]
+            result = {"events": events[-100:], "pending":
+                      sum(1 for e in events if not e.get("acked"))}
+        elif action == "events_ack":
+            ids = args.get("ids") or ([args["id"]] if args.get("id") else [])
+            if not isinstance(ids, list) or not ids:
+                raise DeviceControlError("invalid", "events_ack 需要 ids 列表")
+            acked = 0
+            with hand.state.lock:
+                events = _dc_events(hand)
+                for e in events:
+                    if isinstance(e, dict) and e.get("id") in ids \
+                            and not e.get("acked"):
+                        e["acked"] = True
+                        acked += 1
+                hand.state.save_json(_DC_EVENTS_FILE, events)
+            result = {"ok": True, "acked": acked}
+        elif action == "events_test":
+            result = {"ok": True, "event": _dc_publish_event(
+                hand, "test", {"message": str(args.get("message", "ping"))[:200]})}
+        elif action == "agent_heartbeat":
+            agent_id = str(args.get("agent_id", "")).strip()
+            if not agent_id or len(agent_id) > 128:
+                raise DeviceControlError("invalid", "agent_heartbeat 需要 agent_id")
+            now = int(time.time())
+            with hand.state.lock:
+                beats = hand.state.load_json(_DC_HEARTBEATS_FILE, {})
+                if not isinstance(beats, dict):
+                    beats = {}
+                beats[agent_id] = {"last_seen": now,
+                                   "status": str(args.get("status", "alive"))[:64]}
+                hand.state.save_json(_DC_HEARTBEATS_FILE, beats)
+            result = {"ok": True, "agent_id": agent_id, "last_seen": now}
+        else:  # pragma: no cover - 上面已穷举
+            raise DeviceControlError("invalid", f"未知设备控制动作 {action}")
+    except DeviceControlError:
+        hand.state.audit({"event": "device_control", "action": action,
+                          "via": via, "ok": False})
+        raise
+    hand.state.audit({"event": "device_control", "action": action,
+                      "via": via, "ok": True})
+    return result
+
+
+# --------------------------------------------------------------------------
 # MCP 服务（mcp 扩展点；同时是 protocol/mcp 的一个实现）
 # --------------------------------------------------------------------------
 # 只学老项目 cross_device_mcp.py 的协议思路（stdio JSON-RPC 2.0、
@@ -6610,6 +7217,52 @@ def mcp_tool_defs() -> list[dict]:
                                         "timeout": {"type": "number"}},
                          "required": ["agent_id", "folder", "prompt"],
                          "additionalProperties": False}},
+    ] + _dc_mcp_tool_defs()
+
+
+def _dc_mcp_tool_defs() -> list[dict]:
+    """设备控制 MCP 工具（吸收 power-king 独有能力）。
+
+    GUI 写动作的 inputSchema 带 confirm，执法在 device_control_call；
+    截图回 MCP image content，其余回 JSON 文本。
+    """
+    def tool(name, desc, props=None, required=None):
+        return {"name": name, "description": desc,
+                "inputSchema": {"type": "object",
+                                "properties": props or {},
+                                "required": required or [],
+                                "additionalProperties": False}}
+    confirm = {"confirm": {"type": "boolean",
+                           "description": "GUI 写动作必须 true"}}
+    num = {"type": "number"}
+    return [
+        tool("device_status", "本设备状态：平台/版本/运行时长/Agent 数/事件与心跳。"),
+        tool("device_capabilities", "本设备能力自报：每个设备控制工具是否可用及后端。"),
+        tool("screen_capture", "截取本设备屏幕（PNG）。"),
+        tool("screen_click", "在本设备屏幕坐标点击。",
+             {"x": num, "y": num, "button": {"type": "string"},
+              "clicks": {"type": "integer"}, **confirm}, ["x", "y"]),
+        tool("screen_type", "在本设备当前焦点输入文本（不记审计正文）。",
+             {"text": {"type": "string"}, **confirm}, ["text"]),
+        tool("screen_key", "在本设备发送按键（return/tab/escape/方向键等）。",
+             {"key": {"type": "string"}, **confirm}, ["key"]),
+        tool("screen_scroll", "在本设备滚动（dx/dy 像素）。",
+             {"dx": num, "dy": num, **confirm}, ["dx", "dy"]),
+        tool("screen_drag", "在本设备从 (x1,y1) 拖到 (x2,y2)。",
+             {"x1": num, "y1": num, "x2": num, "y2": num, **confirm},
+             ["x1", "y1", "x2", "y2"]),
+        tool("window_list", "列出本设备可见 App/窗口与前台 App。"),
+        tool("app_activate", "把本设备上的 App 切到前台（Android 传包名）。",
+             {"app": {"type": "string"}, **confirm}, ["app"]),
+        tool("events_list", "读设备事件队列（默认只看未 ack）。",
+             {"pending_only": {"type": "boolean"}}),
+        tool("events_ack", "确认已处理事件（ids 列表）。",
+             {"ids": {"type": "array", "items": {"type": "string"}}}, ["ids"]),
+        tool("events_test", "往事件队列发一条测试事件。",
+             {"message": {"type": "string"}}),
+        tool("agent_heartbeat", "上报 Agent 心跳（超时未报生成 heartbeat_missed 事件）。",
+             {"agent_id": {"type": "string"}, "status": {"type": "string"}},
+             ["agent_id"]),
     ]
 
 
@@ -6646,6 +7299,18 @@ def _servable_folders(hand: "HandServer") -> list[str]:
 
 
 def _mcp_call_tool(hand: "HandServer", name: str, args: dict) -> dict:
+    if name in DEVICE_CONTROL_ACTIONS:
+        try:
+            result = device_control_call(
+                hand, name, args,
+                confirmed=args.get("confirm") is True, via="mcp")
+        except DeviceControlError as e:
+            return _mcp_error_text(e.message, e.code)
+        if name == "screen_capture":
+            return {"content": [{"type": "image", "data": result["image_b64"],
+                                 "mimeType": "image/png"}],
+                    "isError": False}
+        return _mcp_text(json.dumps(result, ensure_ascii=False))
     if name == "list":
         folder = str(args.get("folder", ""))
         if canonical_folder(folder) not in _servable_folders(hand):
