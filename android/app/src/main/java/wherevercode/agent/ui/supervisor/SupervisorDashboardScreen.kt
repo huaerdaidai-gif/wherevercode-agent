@@ -206,6 +206,8 @@ fun SupervisorRoot(
     provider: SupervisorDataProvider,
     onOpenTasks: () -> Unit,
     onOpenTask: (String) -> Unit = {},
+    /** N2：控制页「席位管理」卡进入时为 true——同板同能力，标题/引导切落点。 */
+    seatManagementMode: Boolean = false,
 ) {
     var state by remember { mutableStateOf(SupervisorUiState(isLoading = true)) }
     var selectedId by remember { mutableStateOf<String?>(null) }
@@ -282,6 +284,7 @@ fun SupervisorRoot(
                 onDecisionTaskClick = { selectedDecisionTask = it },
                 onOpenApprovals = onOpenTasks,
                 onOpenTask = onOpenTask,
+                seatManagementMode = seatManagementMode,
             )
         }
     }
@@ -296,6 +299,7 @@ fun SupervisorDashboardScreen(
     onDecisionTaskClick: (SupervisorDecisionTask) -> Unit = {},
     onOpenApprovals: () -> Unit = {},
     onOpenTask: (String) -> Unit = {},
+    seatManagementMode: Boolean = false,
 ) {
     var filter by remember { mutableStateOf(SupervisorFilter.ALL) }
     val showPendingDecisions = state.pendingDecisions.isNotEmpty() &&
@@ -320,8 +324,21 @@ fun SupervisorDashboardScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("席位监督", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            if (seatManagementMode) "席位管理" else "席位监督",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
                         SupervisorConnectionBadge(connectionState = state.connectionState)
+                    }
+                    if (seatManagementMode) {
+                        // N2 落点引导：改名/删除复用席位卡与详情既有能力；
+                        // 新建席位不在此页，仍在控制 → Agent（与 iOS 卡副标题同口径）。
+                        Text(
+                            "点席位卡「管理席位（改 ID）」改名，详情内可删除席位；新建席位在控制 → Agent。",
+                            fontSize = 11.sp,
+                            color = TextSecondary,
+                        )
                     }
                     if (state.sourceMode == SupervisorSourceMode.LOCAL || (!state.isLoading && state.errorText == null)) {
                         Text(
