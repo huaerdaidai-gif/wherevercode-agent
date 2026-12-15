@@ -87,6 +87,10 @@ data class RemoteDevice(
     val natUdpPort: Int = 0,
     /** Hand 自报候选（hello `nat.candidates`），打洞时合并探。 */
     val natCandidates: List<String> = emptyList(),
+    /** TCP 出站中继地址 host:port；"" = 未配置。 */
+    val tcpRelayAddress: String = "",
+    /** TCP 中继共享令牌（挑战应答，不上网；明文 JSON 存储同 natRelayToken）。 */
+    val tcpRelayToken: String = "",
 ) {
     /** 是否填了公网直连地址。 */
     fun hasPublicAddress(): Boolean = publicHost.isNotBlank()
@@ -112,6 +116,8 @@ data class RemoteDevice(
             natRelayToken = natRelayToken,
             natUdpPort = natUdpPort,
             natCandidates = natCandidates,
+            tcpRelayAddress = tcpRelayAddress,
+            tcpRelayToken = tcpRelayToken,
         )
 
     /**
@@ -249,6 +255,8 @@ class SharedPreferencesRemoteDeviceStore(context: Context) : RemoteDeviceStore {
             obj.put("publicHost", device.publicHost)
             obj.put("defaultFolder", device.defaultFolder)
             obj.put("natRelayAddress", device.natRelayAddress)
+        obj.put("tcpRelayAddress", device.tcpRelayAddress)
+        obj.put("tcpRelayToken", device.tcpRelayToken)
             obj.put("natRelayToken", device.natRelayToken)
             obj.put("natUdpPort", device.natUdpPort)
             val natCandidates = JSONArray()
@@ -286,6 +294,8 @@ class SharedPreferencesRemoteDeviceStore(context: Context) : RemoteDeviceStore {
                 defaultFolder = obj.optString("defaultFolder", ""),
                 // 旧记录没有 NAT 字段时缺省空/0（未配置），不伪造。
                 natRelayAddress = obj.optString("natRelayAddress", ""),
+                tcpRelayAddress = obj.optString("tcpRelayAddress", ""),
+                tcpRelayToken = obj.optString("tcpRelayToken", ""),
                 natRelayToken = obj.optString("natRelayToken", ""),
                 natUdpPort = obj.optInt("natUdpPort", 0),
                 natCandidates = parseNatCandidates(obj.optJSONArray("natCandidates")),
