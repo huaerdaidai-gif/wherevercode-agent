@@ -114,13 +114,21 @@ class MainLayoutTest {
         )
         assertEquals(14f, input.textSize / density, 0.01f)
         // WhereverCode 聊天清理 20261111：输入框 hint 改干净；设备/Agent 胶囊常驻
-        // 输入框（默认“选择对话方 ⌄”，文案随路由刷新），点按开选 Agent 对话框。
+        // 输入框，点按开选 Agent 对话框。N1（2026-12-15）：无 Agent 默认
+        // 文案对齐 iOS partnerLabel「本机大脑（不使用 Agent） ⌄」。
         assertEquals("向 Agent 提问或分派任务", input.hint.toString())
         assertEquals(
-            "选择对话方 ⌄",
+            "本机大脑（不使用 Agent） ⌄",
             chat.findViewById<android.widget.TextView>(R.id.buttonAgentSelect).text.toString(),
         )
         assertNotNull(chat.findViewById<View>(R.id.buttonAgentSelect))
+        // N1：首页三芯片同行（对齐 iOS ChatComposerBar HStack）——项目
+        // 来源 / 对话连续性 / 模型三芯片同属 homeChipRow，不再竖排三行。
+        val chipRow = chat.findViewById<View>(R.id.homeChipRow)
+        assertNotNull(chipRow)
+        assertEquals(chipRow, chat.findViewById<View>(R.id.contextPill).parent)
+        assertEquals(chipRow, chat.findViewById<View>(R.id.buttonDirectMode).parent)
+        assertEquals(chipRow, chat.findViewById<View>(R.id.buttonModelSelect).parent)
         assertNotNull(chat.findViewById<View>(R.id.buttonChatChangeGoal))
         assertNotNull(chat.findViewById<View>(R.id.buttonChatConsole))
         // WhereverCode C2-3-R4：双层输入区——上层只有输入框，下层一行含 + /
