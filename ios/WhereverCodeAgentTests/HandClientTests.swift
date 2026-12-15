@@ -948,6 +948,19 @@ final class AcpModelSwitchTests: XCTestCase {
             "deviceA:other")
     }
 
+    @MainActor
+    func testAcpModelKeyMissingAdapterIdIsNotNormalized() {
+        // adapterId 缺失（nil/空/空白）时身份不完整：保留原始
+        // 复合 ID，不得归一成纯 codex 与纯 ID 选择状态碰撞。
+        for adapter in [nil, "", "   "] as [String?] {
+            let key = LocalChatModel.acpModelKey("deviceA:codex",
+                                                 deviceId: "deviceA",
+                                                 adapterId: adapter)
+            XCTAssertEqual(key, "deviceA:codex")
+            XCTAssertNotEqual(key, "codex")
+        }
+    }
+
     func testRemoteAgentInfoDecodesLegacyJsonWithoutModels() throws {
         let json = """
         {"agentId":"opencode","displayName":"OpenCode","kind":"agent",

@@ -113,7 +113,9 @@ class ChatViewModel : ViewModel() {
             val tail = agentId.removePrefix("$dev:")
             if (tail.isBlank() || tail.contains(':')) return agentId
             val adapter = adapterId?.trim().orEmpty()
-            if (adapter.isNotEmpty() && tail != adapter) return agentId
+            // adapterId 缺失（null/空）时身份不完整，不归一，
+            // 防止与纯 adapterId 的选择状态碰撞共享。
+            if (adapter.isEmpty() || tail != adapter) return agentId
             return tail
         }
 

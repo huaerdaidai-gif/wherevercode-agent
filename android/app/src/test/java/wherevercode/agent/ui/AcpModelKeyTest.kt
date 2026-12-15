@@ -43,6 +43,17 @@ class AcpModelKeyTest {
     }
 
     @Test
+    fun missingAdapterIdIsNotNormalized() {
+        // adapterId 缺失（null/空/空白）时身份不完整：保留原始
+        // 复合 ID，不得归一成纯 codex 与纯 ID 选择状态碰撞。
+        for (adapter in listOf<String?>(null, "", "   ")) {
+            val key = ChatViewModel.acpModelKey("deviceA:codex", "deviceA", adapter)
+            assertEquals("deviceA:codex", key)
+            assertNotEquals("codex", key)
+        }
+    }
+
+    @Test
     fun currentOnlyChoiceHasEmptySelectableList() {
         // current-only：只有当前模型、无可选清单时选择器不展示
         // （MainActivity 以 models.isEmpty() 隐藏芯片）。

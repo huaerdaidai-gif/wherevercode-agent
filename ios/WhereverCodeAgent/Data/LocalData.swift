@@ -65,7 +65,9 @@ public final class LocalChatModel: ObservableObject {
         let tail = String(agentId.dropFirst(dev.count + 1))
         guard !tail.isEmpty, !tail.contains(":") else { return agentId }
         let adapter = (adapterId ?? "").trimmingCharacters(in: .whitespaces)
-        if !adapter.isEmpty && tail != adapter { return agentId }
+        // adapterId 缺失（nil/空）时身份不完整，不归一，
+        // 防止与纯 adapterId 的选择状态碰撞共享。
+        if adapter.isEmpty || tail != adapter { return agentId }
         return tail
     }
     public static func acpModelKey(_ agent: AgentRecord) -> String {
