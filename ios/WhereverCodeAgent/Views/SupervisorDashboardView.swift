@@ -820,6 +820,17 @@ public struct SupervisorDashboardView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 SupervisorConnectionBadgeView(state: viewModel.connectionState)
             }
+            // I10（对齐安卓 SupervisorDashboardScreen 刷新按钮）：显式刷新
+            // 与下拉刷新共用 manualRefresh，不再只有下拉手势。
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    Task { await viewModel.manualRefresh() }
+                } label: {
+                    Label("刷新", systemImage: "arrow.clockwise")
+                }
+                .disabled(viewModel.isLoading)
+                .accessibilityIdentifier("supervision.refresh")
+            }
         }
         .onAppear {
             isViewVisible = true
