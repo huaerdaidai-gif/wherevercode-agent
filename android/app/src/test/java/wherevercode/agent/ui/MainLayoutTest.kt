@@ -236,6 +236,108 @@ class MainLayoutTest {
         assertTrue(chat.findViewById<View>(R.id.inputPrompt).measuredWidth > 0)
     }
 
+    /**
+     * N1 返工（2026-12-15 审查阻断）：homeChipRow 三芯片同行时，项目 /
+     * 模型芯片 0dp + 权重（1.3 / 1.0）按剩余空间收缩、单行省略，
+     * 连续性芯片 wrap_content 保可见。320 / 360 / 411dp 三种宽度下
+     * 用超长文案实测：三芯片总宽（含间距）不超行宽、右缘不溢出，
+     * 且宽屏下 maxWidth 封顶（项目 ≤170dp、模型 ≤130dp）不无限拉长；
+     * 模型芯片隐藏时项目芯片同样封顶。
+     */
+    @Test
+    @Config(qualifiers = "w320dp-h800dp-xhdpi")
+    fun `home chip row shrinks weighted chips and fits narrow widths`() {
+        val density = RuntimeEnvironment.getApplication().resources.displayMetrics.density
+        fun dp(value: Int): Int = (value * density + 0.5f).toInt()
+        listOf(320, 360, 411).forEach { widthDp ->
+            val chat = LayoutInflater.from(themed()).inflate(R.layout.screen_chat, null)
+            val contextPill = chat.findViewById<android.widget.TextView>(R.id.contextPill)
+            val direct = chat.findViewById<android.widget.TextView>(R.id.buttonDirectMode)
+            val model = chat.findViewById<android.widget.TextView>(R.id.buttonModelSelect)
+            contextPill.text = "GitHub · huaerdaidai-gif/wherevercode-agent-very-long-project"
+            direct.text = "对话：独立"
+            direct.visibility = View.VISIBLE
+            model.text = "模型：a-very-long-model-name-that-must-ellipsize ⌄"
+            model.visibility = View.VISIBLE
+            // 权重接线钉住：项目 / 模型可收缩，连续性不带权重。
+            val contextParams = contextPill.layoutParams as android.widget.LinearLayout.LayoutParams
+            val modelParams = model.layoutParams as android.widget.LinearLayout.LayoutParams
+            val directParams = direct.layoutParams as android.widget.LinearLayout.LayoutParams
+            assertEquals(0, contextParams.width)
+            assertEquals(1.3f, contextParams.weight, 0.01f)
+            assertEquals(0, modelParams.width)
+            assertEquals(1f, modelParams.weight, 0.01f)
+            assertEquals(0f, directParams.weight, 0.01f)
+            assertEquals(android.text.TextUtils.TruncateAt.END, contextPill.ellipsize)
+            assertEquals(android.text.TextUtils.TruncateAt.END, model.ellipsize)
+            assertEquals(1, contextPill.maxLines)
+            assertEquals(1, model.maxLines)
+
+            val widthPx = dp(widthDp)
+            chat.measure(
+                View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+            )
+            val chipRow = chat.findViewById<View>(R.id.homeChipRow)
+            assertTrue(
+                "chip row must fit ${widthDp}dp",
+                chipRow.measuredWidth <= widthPx,
+            )
+            val chipsTotal = contextPill.measuredWidth + direct.measuredWidth +
+                model.measuredWidth + dp(16)
+            assertTrue(
+                "three chips + margins ($chipsTotal) must fit row " +
+                    "(${chipRow.measuredWidth}) at ${widthDp}dp",
+                chipsTotal <= chipRow.measuredWidth + 1,
+            )
+            assertTrue("direct chip stays visible at ${widthDp}dp", direct.measuredWidth > 0)
+            assertTrue(
+                "context chip capped at 170dp at ${widthDp}dp",
+                contextPill.measuredWidth <= dp(170) + 1,
+            )
+            assertTrue(
+                "model chip capped at 130dp at ${widthDp}dp",
+                model.measuredWidth <= dp(130) + 1,
+            )
+            if (widthDp == 320) {
+                assertTrue(
+                    "context chip actually shrinks below cap at 320dp",
+                    contextPill.measuredWidth < dp(170),
+                )
+                assertTrue(
+                    "model chip actually shrinks below cap at 320dp",
+                    model.measuredWidth < dp(130),
+                )
+            }
+            chat.layout(0, 0, chat.measuredWidth, chat.measuredHeight)
+            assertTrue(
+                "model chip right edge inside row at ${widthDp}dp",
+                model.right <= chipRow.width + 1,
+            )
+            assertTrue(
+                "direct chip right edge inside row at ${widthDp}dp",
+                direct.right <= chipRow.width + 1,
+            )
+        }
+        // 模型芯片隐藏（无 Agent / 无模型清单）时，项目芯片权重扩张
+        // 仍被 maxWidth 封顶，不拉满整行。
+        val chat = LayoutInflater.from(themed()).inflate(R.layout.screen_chat, null)
+        val contextPill = chat.findViewById<android.widget.TextView>(R.id.contextPill)
+        val direct = chat.findViewById<android.widget.TextView>(R.id.buttonDirectMode)
+        contextPill.text = "GitHub · huaerdaidai-gif/wherevercode-agent-very-long-project"
+        direct.text = "对话：同一"
+        direct.visibility = View.VISIBLE
+        chat.measure(
+            View.MeasureSpec.makeMeasureSpec(dp(411), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+        )
+        assertTrue(
+            "context chip capped at 170dp without model chip",
+            contextPill.measuredWidth <= dp(170) + 1,
+        )
+        assertTrue("direct chip stays visible without model chip", direct.measuredWidth > 0)
+    }
+
     /** 已删的资源 id 不存在（getIdentifier 返回 0）。 */
     private fun assertIdAbsent(name: String) {
         assertEquals(
