@@ -4,6 +4,8 @@
 
     <!-- Foreground service keeps the agent process alive while in background. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Lets the app ask the user to exempt it from battery optimization. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Agent CLIs talk to their vendors over HTTPS (CodeBuddy / Codex login). -->
@@ -82,6 +84,15 @@
         <service
             android:name=".AgentService"
             android:exported="false" />
+
+        <service
+            android:name=".HandHostService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-enabled on-device agent host (Hand) with outbound relay" />
+        </service>
 
         <!-- Shares the Hand install bundle (hand_server.py + install script)
              and update APKs via content URIs; only cache/install/ and

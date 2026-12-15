@@ -1470,6 +1470,9 @@ class MainActivity : AppCompatActivity() {
         runner = AgentRunner(applicationContext, runtime)
         toolApprovalGate.attach(this)
         startService(Intent(this, AgentService::class.java))
+        if (getSharedPreferences(HandHostService.PREFS, MODE_PRIVATE).getBoolean("enabled", false)) {
+            startService(Intent(this, HandHostService::class.java))
+        }
 
         chatViewModel = ViewModelProvider(this)[ChatViewModel::class.java]
         chatViewModel.attachRunner(runner)
