@@ -85,13 +85,16 @@ object RelayTransport {
             val appOutput = PipedOutputStream(fromApp)
             val sendLock = Any()
             val lastPong = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
+            lateinit var streamRef: RelayStream
             Thread {
                 try {
                     while (true) {
                         val payload = readFrame(fromApp) ?: break
                         synchronized(sendLock) { writeRelayFrame(rawOut, KIND_DATA, payload) }
                     }
-                } catch (_: Exception) { }
+                } catch (_: Exception) {
+                    if (::streamRef.isInitialized) streamRef.close()
+                }
             }.apply { isDaemon = true; name = "relay-send"; start() }
             Thread {
                 try {
@@ -105,10 +108,12 @@ object RelayTransport {
                         }
                     }
                 } catch (_: Exception) { }
+                if (::streamRef.isInitialized) streamRef.close()
                 try { toApp.close() } catch (_: Exception) { }
             }.apply { isDaemon = true; name = "relay-recv"; start() }
             val stream = RelayStream(appInput, appOutput, socket,
                 listOf(toApp, appInput, fromApp, appOutput))
+            streamRef = stream
             Thread {
                 while (!stream.closed) {
                     Thread.sleep(25_000)
