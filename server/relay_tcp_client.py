@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import socket
+import ssl
 import threading
 import time
 from typing import Callable
@@ -25,7 +26,7 @@ HEARTBEAT_INTERVAL = 25.0
 class RelayTcpClient:
     def __init__(self, relay_addr: str, shared_secret: str, role: str,
                  device_id: str, target_device_id: str = "",
-                 on_data=None, on_disconnect=None) -> None:
+                 on_data=None, on_disconnect=None, tls_ca: str = "") -> None:
         host, _, port = relay_addr.rpartition(":")
         self._host = host or "127.0.0.1"
         self._port = int(port)
@@ -37,6 +38,7 @@ class RelayTcpClient:
         self._on_disconnect = on_disconnect or (lambda: None)
         self._send_lock = threading.Lock()
         self._last_pong = time.monotonic()
+        self._tls_ca = tls_ca
         self._conn: socket.socket | None = None
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -46,6 +48,9 @@ class RelayTcpClient:
 
     def connect_once(self, timeout: float = 10.0) -> None:
         conn = socket.create_connection((self._host, self._port), timeout=timeout)
+        if self._tls_ca:
+            ctx = ssl.create_default_context(cafile=self._tls_ca)
+            conn = ctx.wrap_socket(conn, server_hostname=self._host)
         conn.settimeout(95.0)
         reg = {"role": self._role, "device_id": self._device_id,
                "target_device_id": self._target}

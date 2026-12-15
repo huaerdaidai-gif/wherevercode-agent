@@ -35,7 +35,7 @@ First frame on a connection must be REGISTER:
 
 - Token never crosses the wire: relay replies CHALLENGE (nonce), client
   answers PROOF = HMAC-SHA256(secret, nonce|role|device_id|target) hex.
-  Optional TLS: relay `--tls-cert/--tls-key`.
+  Optional TLS: relay `--tls-cert/--tls-key` (must be paired, startup fails otherwise), client `tls_ca=<ca file>` verifies cert and hostname.
 - Per-device identity binding: relay `--devices devices.json` maps
   `role:device_id` to a per-device secret; unlisted identities rejected.
 - Session isolation: relay tags control DATA with an 8-byte session id
@@ -43,7 +43,7 @@ First frame on a connection must be REGISTER:
   only to the originating control. No broadcast.
 - A newer connection with the same role+device_id supersedes the old one.
 - Control DATA forwards to the hand named by `target_device_id`.
-- Hand DATA forwards to every control targeting that hand.
+- Hand DATA carries the session id and forwards only to that control.
 - DATA before REGISTER, or to an absent target, returns ERROR.
 
 ## Heartbeat and reconnect

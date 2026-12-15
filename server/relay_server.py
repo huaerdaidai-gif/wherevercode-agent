@@ -104,7 +104,8 @@ class RelayServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     def __init__(self, addr, shared_secret: str,
                  devices: dict | None = None) -> None:
         self._secret = shared_secret
-        self._devices = devices or {}  # "role:device_id" -> per-device secret
+        # None = allowlist not configured; {} = configured empty -> reject all
+        self._devices = devices
         self._hands: dict[str, _Peer] = {}
         self._controls: dict[str, _Peer] = {}
         self._lock = threading.Lock()
@@ -212,11 +213,13 @@ class _RelayHandler(socketserver.BaseRequestHandler):
             if kind2 != KIND_PROOF or len(body2) > 256:
                 self._error(1, "unauthorized")
                 return
-            secret = self.server._devices.get(f"{role}:{device_id}",
-                                              self.server._secret)
-            if self.server._devices and f"{role}:{device_id}" not in self.server._devices:
-                self._error(1, "unauthorized")
-                return
+            if self.server._devices is not None:
+                secret = self.server._devices.get(f"{role}:{device_id}")
+                if not secret:
+                    self._error(1, "unauthorized")
+                    return
+            else:
+                secret = self.server._secret
             expected = proof_for(secret, nonce, role, device_id, target)
             if not hmac.compare_digest(body2.decode("utf-8", "replace"), expected):
                 self._error(1, "unauthorized")
@@ -273,10 +276,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tls-cert", default="")
     parser.add_argument("--tls-key", default="")
     args = parser.parse_args(argv)
-    devices = {}
+    devices = None
     if args.devices:
         with open(args.devices, encoding="utf-8") as fh:
             devices = json.load(fh)
+        if not isinstance(devices, dict) or not all(
+                isinstance(k, str) and isinstance(v, str) and v
+                for k, v in devices.items()):
+            parser.error("--devices must be a JSON object of non-empty secrets")
+    if bool(args.tls_cert) != bool(args.tls_key):
+        parser.error("--tls-cert and --tls-key must be configured together")
     server = RelayServer((args.host, args.port), args.token, devices)
     if args.tls_cert and args.tls_key:
         import ssl
