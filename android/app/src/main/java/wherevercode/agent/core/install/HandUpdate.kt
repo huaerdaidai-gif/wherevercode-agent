@@ -129,8 +129,14 @@ class HandUpdateRunner(
         val deadline = System.currentTimeMillis() + verifyTimeoutMs
         while (System.currentTimeMillis() < deadline) {
             val hello = probeHello(deviceId)
+            // 成套更新必须双验：只更新本体（acpSha256=null，旧 Hand
+            // 兼容路径）才不验 acp_version；带 acp 时 hello 报的
+            // acp_version 必须等于同批 acp sha 前 12 位，否则不算成功。
+            val expectedAcpVersion = acpSha256?.take(12)
             if (hello != null && hello.handVersion == newVersion &&
-                hello.deviceId == expectedDeviceId
+                hello.deviceId == expectedDeviceId &&
+                (expectedAcpVersion == null ||
+                    hello.acpVersion == expectedAcpVersion)
             ) {
                 onStep(HandUpdateStep.DONE)
                 return HandUpdateOutcome.Updated(newVersion)

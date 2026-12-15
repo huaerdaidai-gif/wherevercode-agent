@@ -101,6 +101,8 @@ data class RemoteHello(
      * 服务端没给，不知道（不得当成最新、也不得当成落后）。
      */
     val handVersion: String = "",
+    /** 远端 acp_client.py 版本（hello acp_version）；"" = 未报/未装。 */
+    val acpVersion: String = "",
     /** 远端 Hand 是否支持密封自更新（update_hand 动作）。旧版为 false。 */
     val updateSupported: Boolean = false,
 )
@@ -232,6 +234,7 @@ class DirectTransport(
                 // （文件内容 SHA-256 前 12 位）与是否支持自更新；
                 // 旧版服务端没这两个字段时按 "" / false（不知道）。
                 handVersion = obj.optString("hand_version", "").trim(),
+                acpVersion = obj.optString("acp_version", "").trim(),
                 updateSupported = obj.optBoolean("update_supported", false),
             )
         }

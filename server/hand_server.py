@@ -253,6 +253,7 @@ PROBE_STATUS_NOT_INSTALLED = "not_installed"
 PROBE_STATUS_NOT_LOGGED_IN = "not_logged_in"
 PROBE_STATUS_TRANSIENT_FAILURE = "transient_failure"
 PROBE_STATUS_VERSION_CHANGED = "version_changed"
+PROBE_STATUS_INSTALLED_UNVERIFIED = "installed_unverified"
 # 内置非 ACP 适配（真实 CLI、公开命令面；没装时探针如实 not_installed，
 # 绝不显示可用。用户 non_acp_adapters.json / 环境变量同 id 可覆盖本表）。
 # - aider：`aider --version` 探针；`aider --message <prompt>` 单条非交互
@@ -269,9 +270,22 @@ DEFAULT_NON_ACP_ADAPTERS: dict[str, dict] = {
         "kind": "cli",
         "capabilities": ["dev", "code", "agent"],
         "binary_names": ["aider"],
-        "command": ["aider", "--message", "{prompt}"],
+        # 非交互 fail-closed：关 shell 建议/URL 抓取/自动提交，绝不
+        # --yes-always；stdin EOF 即使被 aider 当默认 yes，也无 shell
+        # 建议可执行。env 双保险关 yes-always（用户配置/env 可覆盖）。
+        "command": ["aider", "--no-suggest-shell-commands",
+                    "--no-detect-urls", "--no-auto-commits",
+                    "--message", "{prompt}"],
         "probe": {"args": ["--version"]},
         "model_flag": "--model",
+        "env": {"AIDER_YES_ALWAYS": "false"},
+        # 已装 != 可运行：无模型/凭证证据时只报 installed_unverified。
+        "requires_runnable_evidence": True,
+        "runnable_env": ["AIDER_MODEL", "OPENAI_API_KEY",
+                         "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
+                         "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY",
+                         "GROQ_API_KEY", "MISTRAL_API_KEY"],
+        "runnable_files": ["~/.aider.conf.yml", "~/.aider.conf.yaml"],
     },
     "ollama": {
         "display_name": "Ollama",
@@ -1219,6 +1233,10 @@ def _normalize_adapter_config(agent_id: str, raw: dict | str) -> dict:
         "model_flag": probe_cfg.get("model_flag") or cfg.get("model_flag"),
         "model_probe_args": list(probe_cfg.get("model_probe_args") or cfg.get("model_probe_args") or []),
         "candidate_models": list(probe_cfg.get("candidate_models") or cfg.get("candidate_models") or []),
+        "requires_runnable_evidence": bool(
+            cfg.get("requires_runnable_evidence")),
+        "runnable_env": list(cfg.get("runnable_env") or []),
+        "runnable_files": list(cfg.get("runnable_files") or []),
     }
 
 
@@ -1849,6 +1867,38 @@ class AgentDiscoveryManager:
             self._save_record(agent_id, record, prev)
             return record
 
+        if spec_obj.get("requires_runnable_evidence"):
+            evidence = bool(model_info.get("selected_model")) or any(
+                str(run_env.get(k) or "").strip()
+                for k in spec_obj.get("runnable_env") or []) or any(
+                os.path.isfile(os.path.expanduser(str(f)))
+                for f in spec_obj.get("runnable_files") or [])
+            if not evidence:
+                record = {
+                    "agent_id": agent_id,
+                    "display_name": spec_obj.get("display_name", agent_id),
+                    "kind": spec_obj.get("kind", "cli"),
+                    "protocol": "adapter",
+                    "capabilities": list(spec_obj.get("capabilities", ["dev"])),
+                    "binary": binary,
+                    "launch_argv": [],
+                    "extra_env": dict(spec_obj.get("env") or {}),
+                    "installed": True,
+                    "available": False,
+                    "version": version,
+                    "previous_version": prev_version if version_changed else prev.get("previous_version"),
+                    "probe_status": PROBE_STATUS_INSTALLED_UNVERIFIED,
+                    "probe_reason": "已安装、运行能力未验证：未探到模型或凭证证据（配置模型/API key 后自动复探）",
+                    "probed_at": now_iso,
+                    "probed_at_ts": now,
+                    "probe_attempts": attempts,
+                    "consecutive_transient_failures": 0,
+                    "models": list(model_info.get("models") or []),
+                    "selected_model": model_info.get("selected_model"),
+                    "model_probe_source": model_info.get("model_probe_source", "none"),
+                }
+                self._save_record(agent_id, record, prev)
+                return record
         status = PROBE_STATUS_VERSION_CHANGED if version_changed else PROBE_STATUS_AVAILABLE
         reason = (
             f"版本变化：{prev_version} -> {version}（已自动刷新可用性与模型目录）"
@@ -3808,6 +3858,8 @@ class HandServer:
         tmp = staged + ".tmp"
         with open(tmp, "wb") as f:
             f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
         os.chmod(tmp, 0o600)
         return tmp
 
@@ -3816,7 +3868,115 @@ class HandServer:
         tmp = dst + ".rollback-tmp"
         shutil.copy2(src, tmp)
         os.chmod(tmp, 0o600)
+        with open(tmp, "rb") as f:
+            os.fsync(f.fileno())
         os.replace(tmp, dst)
+        HandServer._fsync_dir(os.path.dirname(dst) or ".")
+
+    @staticmethod
+    def _fsync_dir(path: str) -> None:
+        try:
+            fd = os.open(path, os.O_RDONLY)
+        except OSError:
+            return
+        try:
+            os.fsync(fd)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+
+    def _txn_path(self) -> str:
+        return os.path.join(self.state.dir, "update-transaction.json")
+
+    def _write_txn(self, txn: dict) -> None:
+        """事务 manifest/journal 原子落盘+fsync（断电后仍可恢复判定）。"""
+        path = self._txn_path()
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(txn, f, ensure_ascii=False, sort_keys=True)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+        self._fsync_dir(os.path.dirname(path) or ".")
+
+    def _read_txn(self) -> dict | None:
+        try:
+            with open(self._txn_path(), encoding="utf-8") as f:
+                txn = json.load(f)
+            return txn if isinstance(txn, dict) else None
+        except (OSError, ValueError):
+            return None
+
+    def _clear_txn(self) -> None:
+        try:
+            os.unlink(self._txn_path())
+        except OSError:
+            pass
+        self._fsync_dir(self.state.dir)
+
+    @staticmethod
+    def _file_sha256(path: str) -> str:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
+    def recover_update_transaction(self) -> str:
+        """启动恢复：apply 中断/断电留下的半套在此收口。
+
+        journal phase=applying 且 live 两件套 != manifest 新版对 ->
+        原子恢复两份备份（acp 原本不存在则删除），清 journal，
+        返回 "rolled_back"（调用方应退出让 supervisor 拉起旧版）。
+        两件套已是新版对 -> 清 journal 返回 "committed"。
+        无 journal / 仅 staged -> "none"（staged 不动 live）。
+        恢复失败保留 journal 并抛 OSError，绝不假装恢复成功。
+        """
+        txn = self._read_txn()
+        if not txn or txn.get("phase") != "applying":
+            return "none"
+        live = self._live_hand_path()
+        acp_live = self._live_acp_path()
+        def ver(path):
+            try:
+                return self._file_sha256(path)[:12]
+            except OSError:
+                return ""
+        hand_ok = ver(live) == txn.get("new_version")
+        acp_ok = True
+        if txn.get("acp_version"):
+            acp_ok = ver(acp_live) == txn.get("acp_version")
+        if hand_ok and acp_ok:
+            self._clear_txn()
+            return "committed"
+        backup = str(txn.get("backup") or "")
+        if not backup or not os.path.isfile(backup):
+            raise OSError("update transaction backup missing: " + backup)
+        if txn.get("acp_version"):
+            if txn.get("acp_was_absent"):
+                try:
+                    os.unlink(acp_live)
+                except FileNotFoundError:
+                    pass
+                self._fsync_dir(os.path.dirname(acp_live) or ".")
+            else:
+                acp_backup = str(txn.get("acp_backup") or "")
+                if not acp_backup or not os.path.isfile(acp_backup):
+                    raise OSError(
+                        "update transaction acp backup missing: " + acp_backup)
+                self._restore_file_atomic(acp_backup, acp_live)
+                if ver(acp_live) != txn.get("old_acp_version"):
+                    raise OSError("acp restore version mismatch")
+        self._restore_file_atomic(backup, live)
+        if ver(live) != txn.get("old_version"):
+            raise OSError("hand restore version mismatch")
+        self._clear_txn()
+        self.state.audit({"event": "hand_update_txn_recovered_rollback",
+                          "txn": txn.get("txn_id", ""),
+                          "to": txn.get("old_version", "")})
+        return "rolled_back"
 
     def _update_stage(self, conn, session_key, envelope, seq, args) -> None:
         """暂存新版 Hand（可同批带 acp_client.py）：验 sha256 + 语法后落 .new。
@@ -3880,7 +4040,20 @@ class HandServer:
             os.replace(tmps[0], staged)
             if acp_content is not None:
                 os.replace(tmps[1], acp_staged)
+            self._fsync_dir(os.path.dirname(staged) or ".")
+            # manifest 最后原子落盘：崩溃在两份 replace 之间时，
+            # manifest 缺失/与暂存 sha 不符，apply 必拒，不拼半套。
+            self._write_txn({
+                "txn_id": uuid.uuid4().hex,
+                "phase": "staged",
+                "new_version": version,
+                "hand_sha256": expect_sha,
+                "acp_version": acp_version or None,
+                "acp_sha256": acp_sha or None,
+                "staged_at": int(time.time()),
+            })
         except OSError as e:
+            self._clear_txn()
             for path in (*tmps, staged, acp_staged):
                 try:
                     os.unlink(path)
@@ -3904,7 +4077,9 @@ class HandServer:
 
     def _update_watchdog_script(self, backup_path: str, new_version: str,
                                 acp_backup_path: str | None = None,
-                                acp_was_absent: bool = False) -> str:
+                                acp_was_absent: bool = False,
+                                old_version: str = "",
+                                old_acp_version: str = "") -> str:
         """写自更新看门狗（state dir/update-watchdog.sh，detach 运行）。
 
         看门狗在 apply 后 25 秒开始检查：新版起来时会在 state dir 写
@@ -3937,27 +4112,41 @@ class HandServer:
         sh.append('STATE=' + shlex.quote(state_dir))
         sh.append('PORT=%d' % self.port)
         sh.append('VERSION=' + shlex.quote(new_version))
+        sh.append('OLD_VERSION=' + shlex.quote(old_version))
+        sh.append('OLD_ACP_VERSION=' + shlex.quote(old_acp_version))
         sh.append('RESTART=${WHEREVERCODE_WATCHDOG_RESTART:-' + shlex.quote(restart_cmd) + '}')
         sh.append('sleep ${WHEREVERCODE_WATCHDOG_INITIAL_SLEEP:-25}')
         sh.append('i=0')
         sh.append('while [ "$i" -lt 3 ]; do')
         sh.append('  if [ -f "$STATE/update-health-$VERSION" ] && [ -n "$(find "$STATE/update-health-$VERSION" -mmin -2 2>/dev/null)" ]; then')
-        sh.append('    rm -f "$STATE/update-watchdog.sh"')
+        sh.append('    rm -f "$STATE/update-watchdog.sh" "$STATE/update-transaction.json"')
         sh.append('    exit 0')
         sh.append('  fi')
         sh.append('  sleep ${WHEREVERCODE_WATCHDOG_POLL_SLEEP:-5}; i=$((i + 1))')
         sh.append('done')
-        sh.append('# 新版没起来：恢复备份并重启。')
-        sh.append('cp "$BACKUP" "$LIVE"')
-        sh.append('if [ "$ACP_ABSENT" = "1" ]; then rm -f "$ACP_LIVE"; '
-                  'elif [ -n "$ACP_BACKUP" ] && [ -f "$ACP_BACKUP" ]; then '
-                  'cp "$ACP_BACKUP" "$ACP_LIVE"; fi')
-        sh.append('rm -f "$STATE/update-health-$VERSION"')
+        sh.append('# 新版没起来：原子恢复两份备份并验版本，任一失败保留看门狗。')
+        sh.append('restore_atomic() {')
+        sh.append('  _src="$1"; _dst="$2"; _tmp="$_dst.watchdog-tmp"')
+        sh.append('  cp "$_src" "$_tmp" || return 1')
+        sh.append('  chmod 600 "$_tmp" || { rm -f "$_tmp"; return 1; }')
+        sh.append('  mv -f "$_tmp" "$_dst" || { rm -f "$_tmp"; return 1; }')
+        sh.append('}')
+        sh.append('verify_version() {')
+        sh.append('  [ -z "$2" ] && return 0')
+        sh.append('  _v=$(python3 -c "import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],\"rb\").read()).hexdigest()[:12])" "$1" 2>/dev/null) || return 1')
+        sh.append('  [ "$_v" = "$2" ]')
+        sh.append('}')
+        sh.append('if [ "$ACP_ABSENT" = "1" ]; then rm -f "$ACP_LIVE" || exit 1; '
+                  'elif [ -n "$ACP_BACKUP" ]; then '
+                  '[ -f "$ACP_BACKUP" ] || exit 1; '
+                  'restore_atomic "$ACP_BACKUP" "$ACP_LIVE" || exit 1; '
+                  'verify_version "$ACP_LIVE" "$OLD_ACP_VERSION" || exit 1; fi')
+        sh.append('restore_atomic "$BACKUP" "$LIVE" || exit 1')
+        sh.append('verify_version "$LIVE" "$OLD_VERSION" || exit 1')
+        sh.append('rm -f "$STATE/update-health-$VERSION" "$STATE/update-transaction.json"')
         sh.append('date -u +%Y-%m-%dT%H:%M:%SZ > "$STATE/update-rollback-$VERSION"')
-        sh.append('if python3 -c "import socket; s=socket.socket(); s.settimeout(2); s.connect((\'127.0.0.1\', $PORT)); s.close()" 2>/dev/null; then')
-        sh.append('  rm -f "$STATE/update-watchdog.sh"')
-        sh.append('  exit 0')
-        sh.append('fi')
+        # 端口可连不等于恢复成功：不以 connect 作为成功依据，
+        # 继续走重启路径并以进程存活判定。
         # Restart order: new user service first; legacy units only when
         # they verifiably exist AND the new service is unavailable or
         # failed to restart. Existence is proven by `systemctl cat`
@@ -4035,7 +4224,9 @@ class HandServer:
 
     def _write_update_watchdog(self, backup_path: str, new_version: str,
                                acp_backup_path: str | None = None,
-                               acp_was_absent: bool = False) -> str:
+                               acp_was_absent: bool = False,
+                               old_version: str = "",
+                               old_acp_version: str = "") -> str:
         state_dir = self.state.dir
         watchdog = os.path.join(state_dir, "update-watchdog.sh")
         log = os.path.join(state_dir, "update-watchdog.log")
@@ -4043,7 +4234,9 @@ class HandServer:
             f.write(self._update_watchdog_script(
                 backup_path, new_version,
                 acp_backup_path=acp_backup_path,
-                acp_was_absent=acp_was_absent))
+                acp_was_absent=acp_was_absent,
+                old_version=old_version,
+                old_acp_version=old_acp_version))
         os.chmod(watchdog, 0o700)
         with open(log, 'ab') as lf:
             subprocess.Popen(['/bin/sh', watchdog], start_new_session=True,
@@ -4062,6 +4255,14 @@ class HandServer:
             os.chmod(path, 0o600)
         except OSError:
             pass
+        txn = self._read_txn()
+        if txn and txn.get("phase") == "applying" \
+                and txn.get("new_version") == hand_code_version():
+            acp_ok = True
+            if txn.get("acp_version"):
+                acp_ok = acp_code_version(self._live_acp_path()) == txn["acp_version"]
+            if acp_ok:
+                self._clear_txn()
 
     def _update_apply(self, conn, session_key, envelope, seq) -> None:
         """应用已暂存的新版：备份齐 → 原子替换（acp 先、hand 后）→ 看门狗。
@@ -4097,7 +4298,23 @@ class HandServer:
             self._error(conn, session_key, envelope, seq + 1, ERR_COMMAND_NOT_ALLOWED,
                         f"已暂存的新版本不可用（{e}），未动正在跑的版本，请重新 stage")
             return
+        txn = self._read_txn()
+        manifest_ok = bool(
+            txn and txn.get("phase") in ("staged", "applying")
+            and txn.get("new_version") == new_version
+            and txn.get("hand_sha256") == hashlib.sha256(new_content).hexdigest()
+            and bool(txn.get("acp_version")) == has_acp
+            and (not has_acp or (
+                txn.get("acp_version") == acp_version
+                and txn.get("acp_sha256")
+                == hashlib.sha256(acp_content).hexdigest())))
+        if not manifest_ok:
+            self._error(conn, session_key, envelope, seq + 1,
+                        ERR_COMMAND_NOT_ALLOWED,
+                        "暂存事务 manifest 缺失或与暂存文件不一致（可能 stage 中断），未动正在跑的版本，请重新 stage")
+            return
         old_version = hand_code_version()
+        old_acp_version = acp_code_version(acp_live) if has_acp else ""
         suffix = old_version or "unknown"
         backup = live + ".bak-" + suffix
         acp_backup = acp_live + ".bak-" + suffix if has_acp else None
@@ -4129,10 +4346,42 @@ class HandServer:
             self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
                         f"备份正在跑的版本失败：{e}")
             return
+        for _bp in (backup, acp_backup, acp_absent_marker):
+            if _bp and os.path.isfile(_bp):
+                with open(_bp, "rb") as _bf:
+                    os.fsync(_bf.fileno())
+        self._fsync_dir(os.path.dirname(live) or ".")
+        # journal + watchdog 必须在第一次 replace 之前就位：两份
+        # replace 之间进程中断/断电，启动恢复与 watchdog 都能凭
+        # journal 原子恢复两份备份，不留半套无保护窗口。
+        txn.update({
+            "phase": "applying",
+            "old_version": old_version,
+            "old_acp_version": old_acp_version or None,
+            "backup": backup,
+            "acp_backup": acp_backup,
+            "acp_was_absent": bool(acp_absent_marker),
+            "applying_at": int(time.time()),
+        })
+        try:
+            self._write_txn(txn)
+            self._write_update_watchdog(
+                backup, new_version,
+                acp_backup_path=acp_absent_marker or acp_backup,
+                acp_was_absent=bool(acp_absent_marker),
+                old_version=old_version,
+                old_acp_version=old_acp_version)
+        except OSError as e:
+            self._error(conn, session_key, envelope, seq + 1,
+                        ERR_PATH_NOT_ALLOWED,
+                        f"写更新事务 journal/watchdog 失败，未替换正在跑的版本：{e}")
+            return
         try:
             if has_acp:
                 os.replace(acp_staged, acp_live)
+                self._fsync_dir(os.path.dirname(acp_live) or ".")
             os.replace(staged, live)
+            self._fsync_dir(os.path.dirname(live) or ".")
         except OSError as e:
             # hand 没换上而 acp 已换：把 acp 恢复原样，不留半套。
             if has_acp and not os.path.isfile(acp_staged):
@@ -4143,6 +4392,11 @@ class HandServer:
                         self._restore_file_atomic(acp_backup, acp_live)
                 except OSError:
                     pass
+            self._clear_txn()
+            try:
+                os.unlink(os.path.join(self.state.dir, "update-watchdog.sh"))
+            except OSError:
+                pass
             self._error(conn, session_key, envelope, seq + 1, ERR_PATH_NOT_ALLOWED,
                         f"替换 Hand 文件失败：{e}")
             return
@@ -4151,16 +4405,8 @@ class HandServer:
             os.unlink(os.path.join(self.state.dir, "update-health-" + new_version))
         except OSError:
             pass
-        try:
-            self._write_update_watchdog(
-                backup, new_version,
-                acp_backup_path=acp_absent_marker or acp_backup,
-                acp_was_absent=bool(acp_absent_marker))
-        except OSError as e:
-            # 看门狗写不进也不拦更新：App poll hello 仍能发现新版没起来，
-            # 再发 rollback；如实记一条审计，不报假成功。
-            self.state.audit({"event": "hand_update_watchdog_failed",
-                              "version": new_version, "error": str(e)})
+        # watchdog 已在 replace 前启动；journal 保留到新版健康
+        # （mark_healthy_start / watchdog 健康判定清 journal）。
         audit = {"event": "hand_update_apply",
                  "client": envelope.get("source_device_id", ""),
                  "from": old_version, "to": new_version, "backup": backup}
@@ -4236,6 +4482,7 @@ class HandServer:
                     os.unlink(acp_snapshot)
                 except OSError:
                     pass
+        self._clear_txn()
         audit = {"event": "hand_update_rollback",
                  "client": envelope.get("source_device_id", ""),
                  "backup": backup}
@@ -5623,6 +5870,17 @@ class HandDiscoveryResponder:
 
 def serve(state_dir: str, device_id: str, display_name: str, host: str, port: int) -> None:
     hand = HandServer(state_dir, device_id, display_name, port)
+    try:
+        recovered = hand.recover_update_transaction()
+    except OSError as e:
+        print(f"update transaction recovery failed: {e}", flush=True)
+        raise
+    if recovered == "rolled_back":
+        # 文件已恢复旧版对，但本进程加载的可能是半套代码：
+        # 退出让 supervisor/watchdog 以旧版文件重新拉起。
+        print("update transaction rolled back; exiting for restart",
+              flush=True)
+        os._exit(0)
     hand.discovery.start()
     lan_responder: HandDiscoveryResponder | None = None
     try:

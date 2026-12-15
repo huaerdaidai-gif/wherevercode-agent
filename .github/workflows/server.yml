@@ -38,7 +38,7 @@ jobs:
             BASE="origin/main"
             git fetch --no-tags --depth=1 origin main >/dev/null 2>&1 || true
           fi
-          if git diff --name-only "$BASE"...HEAD 2>/dev/null | grep -qE '^(server/|scripts/check_coverage\.py$|\.github/workflows/server\.yml$)'; then
+          if git diff --name-only "$BASE"...HEAD 2>/dev/null | grep -qE '^(server/|scripts/check_coverage\.py$|scripts/package_hand\.py$|android/app/src/main/assets/install/|\.github/workflows/server\.yml$)'; then
             echo "server=true" >> "$GITHUB_OUTPUT"
           else
             echo "server=false" >> "$GITHUB_OUTPUT"
@@ -60,6 +60,7 @@ jobs:
           set -euo pipefail
           python -m pip install --only-binary=:all: 'cryptography>=41,<47' 'coverage>=7,<8'
           python -m coverage run --include='server/hand_server.py,scripts/check_coverage.py' -m unittest server.test_hand_server server.test_hand_server_copies server.test_coverage_gate -v
+          python3 scripts/package_hand.py --check
           python -m coverage report -m --include='server/hand_server.py,scripts/check_coverage.py'
           python -m coverage json --include='server/hand_server.py,scripts/check_coverage.py' -o server-coverage.json
           python -m coverage xml --include='server/hand_server.py,scripts/check_coverage.py' -o server-coverage.xml

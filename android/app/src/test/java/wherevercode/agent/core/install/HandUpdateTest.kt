@@ -66,12 +66,13 @@ class HandUpdateTest {
         }
     }
 
-    private fun hello(deviceId: String, version: String) = RemoteHello(
+    private fun hello(deviceId: String, version: String, acpVersion: String = "") = RemoteHello(
         deviceId = deviceId,
         displayName = "Mac",
         publicKey = ByteArray(32),
         agents = emptyList(),
         handVersion = version,
+        acpVersion = acpVersion,
     )
 
     private fun run(
@@ -79,6 +80,7 @@ class HandUpdateTest {
         probeVersions: List<String>,
         expectedDeviceId: String = "mac",
         acpSha256: String? = null,
+        probeAcpVersion: String = "",
     ): HandUpdateOutcome {
         var probeCount = 0
         val runner = HandUpdateRunner(
@@ -86,7 +88,7 @@ class HandUpdateTest {
             probeHello = {
                 val version = probeVersions.getOrNull(probeCount) ?: probeVersions.last()
                 probeCount++
-                hello("mac", version)
+                hello("mac", version, probeAcpVersion)
             },
         )
         return runBlocking {
@@ -118,9 +120,20 @@ class HandUpdateTest {
     @Test
     fun `stage carries acp client when provided`() {
         val admin = FakeAdmin()
-        val outcome = run(admin, listOf("237ad2080ea3"), acpSha256 = "f".repeat(64))
+        val outcome = run(admin, listOf("237ad2080ea3"), acpSha256 = "f".repeat(64),
+            probeAcpVersion = "f".repeat(12))
         assertTrue(outcome is HandUpdateOutcome.Updated)
         assertEquals(listOf("stage:237ad2080ea3:acp=ffffffffffff", "apply"), admin.calls)
+    }
+
+    @Test
+    fun `acp version mismatch does not count as updated`() {
+        // 成套更新：hand 新版但 acp 还是旧版 = 半套，必须回滚不报成功。
+        val admin = FakeAdmin()
+        val outcome = run(admin, listOf("237ad2080ea3"), acpSha256 = "f".repeat(64),
+            probeAcpVersion = "e".repeat(12))
+        assertTrue(outcome is HandUpdateOutcome.RolledBack)
+        assertEquals(listOf("stage:237ad2080ea3:acp=ffffffffffff", "apply", "rollback"), admin.calls)
     }
 
     @Test

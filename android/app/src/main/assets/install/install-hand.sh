@@ -24,7 +24,7 @@
 set -eu
 umask 077
 
-VERSION="1.5.6"
+VERSION="1.5.7"
 STATE_DIR_OVERRIDE=""
 PORT="18743"
 DEVICE_ID=""

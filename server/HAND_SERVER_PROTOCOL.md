@@ -242,8 +242,14 @@ import + wmctrl；Android input/screencap/dumpsys（输入仅 ASCII）；
   则 acp 恢复原样，不留半套）。备份为 `hand_server.py.bak-<更新前
   hand 版本>` 与同后缀 `acp_client.py.bak-<同后缀>`；更新前本无
   acp_client.py 时落 `acp_client.py.bak-<后缀>.absent` 标记。随后
-  写看门狗、回包、退出重载；新版起不来时看门狗把 hand 与 acp 一并
-  恢复（.absent 时删掉新装的 acp）。回复 `{"applied": true,
+  stage 最后原子写事务 manifest（state dir
+  `update-transaction.json`，含 txn id 与两份 sha），apply 校验
+  manifest 与暂存文件一致才继续；apply 在第一次替换前先写
+  phase=applying journal 并启动看门狗，两份 replace 之间中断/断电
+  时，启动恢复（serve 入口）与看门狗都凭 journal 原子恢复两份
+  备份并验旧版本，恢复失败保留 journal/watchdog 不报成功；新版
+  健康启动后清 journal。随后回包、退出重载；新版起不来时看门狗
+  把 hand 与 acp 一并恢复（.absent 时删掉新装的 acp）。回复 `{"applied": true,
   "version", "backup"}`，带 acp 时另加 `{"acp_version", "acp_backup"}`。
 - `rollback`：按 `args.version`（可选）或最新 `.bak-*` 恢复 hand，
   同后缀 acp 备份在则一并恢复、`.absent` 标记在则删掉新装的 acp、
@@ -261,8 +267,13 @@ SHA-256 前 12 位；没装 acp_client.py 时不带此字段），App 凭
 `non_acp_adapters.json` / `WHEREVERCODE_NON_ACP_ADAPTERS` 同 id
 可覆盖）：
 
-- `aider`：探针 `aider --version`；运行 `aider --message {prompt}`
-  （单条非交互），模型走 `--model <model>`。
+- `aider`：探针 `aider --version`；运行
+  `aider --no-suggest-shell-commands --no-detect-urls
+  --no-auto-commits --message {prompt}`（单条非交互 fail-closed，
+  绝不 `--yes-always`，env `AIDER_YES_ALWAYS=false`），模型走
+  `--model <model>`。已装但无模型/凭证证据时
+  `installed=true, available=false,
+  probe_status="installed_unverified"`，不冒充可运行。
 - `ollama`：探针 `ollama --version` + `ollama list` 列本地已拉
   模型；运行 `ollama run {model} {prompt}`。探不到已拉模型（未
   pull / 服务没起）时 `available=false`，不显示可用。
