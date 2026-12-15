@@ -14,6 +14,8 @@ public struct AppFlagshipCapabilities: FlagshipCapabilityProvider {
         "projects", "projectdetail", "files", "editor", "diff",
         // 工作台 - 协作 (5)
         "channels", "channel", "agents", "agentdetail", "delegate",
+        // N8 全表复扫核真：监督/消息中心/设备/模型路由落点均为真实页
+        "supervision", "notifications", "devices", "devicedetail", "modelroute",
         // 工作台 - 连接 (5)
         "models", "mcp", "skills", "connections", "connectmodel",
         // 控制台 - 系统 (5)
@@ -25,8 +27,8 @@ public struct AppFlagshipCapabilities: FlagshipCapabilityProvider {
     /// 已有本地状态/协议定义，但依赖远端 Hand 配对或服务端尚未开放的 MCP 接口（18 个路由，诚实标记为 ADAPTER_PENDING）
     public static let adapterPendingRoutes: Set<String> = [
         "git", "team", "agentresume", "handoff",
-        "devices", "devicedetail", "modelroute", "agentimport", "network", "routes",
-        "notifications", "usage", "sync", "recovery", "loopguard", "templates",
+        "agentimport", "network", "routes",
+        "usage", "sync", "recovery", "loopguard", "templates",
         "extensions", "extensiondetail"
     ]
 
