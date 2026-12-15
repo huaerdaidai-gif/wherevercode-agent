@@ -14365,6 +14365,33 @@ class MainActivity : AppCompatActivity() {
                 },
             )
         }
+        // 本机当主机开关（P0）：默认关；开则前台服务托管 Hand，
+        // 中继配置自动取已配对设备记录里已有的，不让用户手填。
+        val hostPrefs = getSharedPreferences(HandHostService.PREFS, MODE_PRIVATE)
+        val hostToggle = CheckBox(this).apply {
+            text = "本机当主机（Hand 内嵌，熄屏待命）"
+            isChecked = hostPrefs.getBoolean("enabled", false)
+            setOnCheckedChangeListener { _, checked ->
+                val editor = hostPrefs.edit().putBoolean("enabled", checked)
+                if (checked) {
+                    val relay = remoteDeviceStore.listDevices()
+                        .firstOrNull { it.tcpRelayAddress.isNotBlank() }
+                    if (relay != null) {
+                        editor.putString("relay_addr", relay.tcpRelayAddress)
+                        editor.putString("relay_token", relay.tcpRelayToken)
+                    }
+                }
+                editor.apply()
+                if (checked) {
+                    startService(Intent(this@MainActivity, HandHostService::class.java))
+                    toast("本机主机已开启")
+                } else {
+                    stopService(Intent(this@MainActivity, HandHostService::class.java))
+                    toast("本机主机已关闭")
+                }
+            }
+        }
+        box.addView(hostToggle)
     }
 
     private fun deviceLines(): List<String> {
