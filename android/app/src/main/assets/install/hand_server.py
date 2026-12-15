@@ -2551,7 +2551,8 @@ class HandServer:
     def _do_run_acp(self, conn, session_key, envelope, seq, task_id,
                     run_agent_id, folder, prompt, command, env, timeout_s,
                     attempt_id, client_id, staging, conversation_id="",
-                    conversation_continuity="", model_id=""):
+                    conversation_continuity="", model_id="",
+                    acp_options=None):
         cache_key = ((run_agent_id, folder, conversation_id)
                      if conversation_id and conversation_continuity == "same" else None)
         lock = self._acp_key_lock_acquire(cache_key) if cache_key else None
@@ -2560,11 +2561,54 @@ class HandServer:
             self._do_run_acp_inner(
                 conn, session_key, envelope, seq, task_id, run_agent_id,
                 folder, prompt, command, env, timeout_s, attempt_id,
-                client_id, staging, cache_key=cache_key, model_id=model_id)
+                client_id, staging, cache_key=cache_key, model_id=model_id,
+                acp_options=acp_options or {})
         finally:
             if lock is not None:
                 self._acp_key_lock_release(cache_key, lock)
             self._evict_acp_conversations()
+
+    def _validate_acp_options(self, acp_options, run_agent_id, client_id, folder):
+        """Validate acp_options before any session work.
+
+        Unknown session_op, lifecycle ops without session_id, bad
+        permission_policy and unauthorized additionalDirectories are
+        explicit errors -- never a silent fall-through to session/new
+        or a silently dropped directory.
+        Returns (op, op_explicit, session_id, policy, additional_dirs).
+        """
+        op_explicit = "session_op" in acp_options
+        op = str(acp_options.get("session_op") or "new")
+        src_id = str(acp_options.get("session_id") or "")
+        if op not in ("new", "load", "resume", "fork", "list",
+                      "close", "delete", "logout"):
+            raise AcpError(f"unsupported ACP session_op: {op!r}")
+        if op in ("load", "resume", "fork", "close", "delete") and not src_id:
+            raise AcpError(f"ACP session_op {op!r} requires session_id")
+        # Only a missing field defaults to "auto". An explicitly
+        # provided value must be exactly "auto" or "deny": explicit
+        # empty string / null / non-string is an error, never a
+        # silent upgrade to the permissive default.
+        if "permission_policy" not in acp_options:
+            policy = "auto"
+        else:
+            policy = acp_options.get("permission_policy")
+            if policy not in ("auto", "deny"):
+                raise AcpError(
+                    f"unsupported ACP permission_policy: {policy!r}")
+        raw_additional = (acp_options.get("additional_directories")
+                          or acp_options.get("additionalDirectories") or [])
+        if not isinstance(raw_additional, list):
+            raise AcpError("ACP additional_directories must be a list")
+        additional_dirs = []
+        grants = self.authorized_folders(run_agent_id, client_id) + [folder]
+        for entry in raw_additional:
+            entry = str(entry or "")
+            if not entry or not is_folder_authorized(entry, grants):
+                raise AcpError(
+                    f"ACP additional directory not authorized: {entry!r}")
+            additional_dirs.append(os.path.realpath(entry))
+        return op, op_explicit, src_id, policy, additional_dirs
 
     def _do_run_acp_inner(
             self,
@@ -2584,8 +2628,20 @@ class HandServer:
             staging,
             cache_key=None,
             model_id: str = "",
+            acp_options=None,
         ) -> None:
             """ACP turn; cache_key 非空（同一对话）复用会话，独立对话轮末释放。"""
+            acp_options = acp_options or {}
+            try:
+                _validated = self._validate_acp_options(acp_options, run_agent_id, client_id, folder)
+            except AcpError as exc:
+                with self.process_lock:
+                    self.starting_tasks.discard(task_id)
+                if staging is not None:
+                    staging.cleanup()
+                self._error(conn, session_key, envelope, seq + 1, ERR_AGENT_NOT_FOUND, f"ACP 执行失败：{exc}"[:2000])
+                return
+            op, op_explicit, src_id, policy, additional_dirs = _validated
             with self._acp_conversations_lock:
                 cached = self.acp_conversations.get(cache_key) if cache_key else None
             cached_model_state: dict = {}
@@ -2601,6 +2657,13 @@ class HandServer:
                 cached_session_id = ""
                 client = AcpClient(command, cwd=folder, env=env, start_new_session=True)
                 proc = None
+            # Every turn re-applies this request's permission policy and
+            # authorized roots, cached session or not: a cached client
+            # must never keep a previous turn's policy.
+            client.permission_policy = policy
+            client.authorized_roots = list(additional_dirs)
+            acp_meta: dict = {}
+            session_id = ""
             try:
                 if proc is None:
                     proc = client.start()
@@ -2643,9 +2706,8 @@ class HandServer:
             try:
                 if revoked_before_start:
                     raise AcpError("revoked before start")
-                if cached_session_id:
-                    session_id = cached_session_id
-                else:
+                tmo = min(30.0, max(1.0, deadline - time.time()))
+                if not cached_session_id:
                     init = client.initialize(timeout=min(15.0, max(1.0, deadline - time.time())))
                     auth_methods = init.get("authMethods") if isinstance(init, dict) else None
                     if auth_methods:
@@ -2653,49 +2715,113 @@ class HandServer:
                         if first.get("id"):
                             client.authenticate(str(first["id"]),
                                                 timeout=min(30.0, max(1.0, deadline - time.time())))
-                    sess = client.session_new(
-                        cwd=folder,
-                        timeout=min(30.0, max(1.0, deadline - time.time())),
-                        watch_conn=conn,
-                    )
-                    session_id = str(sess.get("sessionId") or "")
-                    if not session_id:
-                        raise AcpError("ACP session/new returned empty sessionId")
-                    learned_models, learned_current = _acp_model_state(sess)
-                    if learned_models or learned_current:
-                        cached_model_state = {
-                            "models": learned_models or cached_model_state.get("models") or [],
-                            "current": learned_current or cached_model_state.get("current"),
-                        }
-                        self.discovery.note_acp_models(
-                            run_agent_id, cached_model_state["models"],
-                            cached_model_state["current"])
+                    acp_meta = {"agentCapabilities": init.get("agentCapabilities") or {},
+                                "authMethods": init.get("authMethods") or []}
+                # Lifecycle ops run even on a cached session; the cache
+                # never bypasses them into a plain prompt.
+                if op == "list":
+                    listed = client.session_list(cwd=folder, timeout=tmo)
+                    result = {"output": json.dumps(listed, ensure_ascii=False),
+                              "acp": {**acp_meta, "sessions": listed.get("sessions") or []}}
+                    turn_ok = True
+                    self._send(conn, session_key, envelope,
+                               "cross_device_result", result, next_seq)
+                    return
+                if op in ("close", "delete"):
+                    getattr(client, f"session_{op}")(src_id, timeout=tmo)
+                    if cache_key and src_id == cached_session_id:
+                        with self._acp_conversations_lock:
+                            self.acp_conversations.pop(cache_key, None)
+                    result = {"output": f"ACP session {op} done: {src_id}",
+                              "acp": {**acp_meta, "sessionId": src_id}}
+                    turn_ok = True
+                    self._send(conn, session_key, envelope,
+                               "cross_device_result", result, next_seq)
+                    return
+                if op == "logout":
+                    client.logout(timeout=tmo)
                     if cache_key:
                         with self._acp_conversations_lock:
-                            self.acp_conversations[cache_key] = (
-                                client, session_id, proc, time.time(), dict(cached_model_state))
-                # 通用模型切换（ACP session/set_model）：App 选了模型就
-                # 在 prompt 前透传；已是当前模型不重复调用；切换失败
-                # 明确报错，绝不静默用旧模型冒充已切换。
-                requested_model = str(model_id or "").strip()
-                if requested_model and requested_model != cached_model_state.get("current"):
+                            self.acp_conversations.pop(cache_key, None)
+                    result = {"output": "ACP logout done", "acp": acp_meta}
+                    turn_ok = True
+                    self._send(conn, session_key, envelope,
+                               "cross_device_result", result, next_seq)
+                    return
+                if op in ("load", "resume", "fork"):
+                    sess = getattr(client, f"session_{op}")(
+                        src_id, cwd=folder, timeout=tmo, watch_conn=conn,
+                        additional_directories=additional_dirs or None)
+                    session_id = str(sess.get("sessionId") or src_id)
+                elif op == "new" and (op_explicit or not cached_session_id):
+                    sess = client.session_new(
+                        cwd=folder, timeout=tmo, watch_conn=conn,
+                        additional_directories=additional_dirs or None)
+                    session_id = str(sess.get("sessionId") or "")
+                else:
+                    # Same-conversation turn without an explicit op:
+                    # reuse the cached session (config below still runs).
+                    sess = {}
+                    session_id = cached_session_id
+                if not session_id:
+                    raise AcpError("ACP session establishment returned empty sessionId")
+                acp_meta.update({
+                    "sessionId": session_id,
+                    "modes": sess.get("modes"),
+                    "models": sess.get("models"),
+                    "configOptions": sess.get("configOptions"),
+                })
+                # 通用模型切换：从会话回包学习可选清单与当前模型
+                # （current-only 不转可选清单，见 _acp_model_state）。
+                learned_models, learned_current = _acp_model_state(sess)
+                if learned_models or learned_current:
+                    cached_model_state = {
+                        "models": learned_models or cached_model_state.get("models") or [],
+                        "current": learned_current or cached_model_state.get("current"),
+                    }
+                    self.discovery.note_acp_models(
+                        run_agent_id, cached_model_state["models"],
+                        cached_model_state["current"])
+                # Mode/model/config apply on every turn, cached or fresh.
+                if acp_options.get("mode_id"):
+                    client.session_set_mode(session_id, str(acp_options["mode_id"]),
+                                            timeout=tmo)
+                if acp_options.get("model_id"):
                     try:
-                        client.session_set_model(
-                            session_id, requested_model,
-                            timeout=min(15.0, max(1.0, deadline - time.time())))
-                    except Exception as exc:
-                        raise AcpError(
-                            f"模型切换失败（{requested_model}）：{exc}") from exc
-                    cached_model_state["current"] = requested_model
+                        client.session_set_config_option(
+                            session_id, "model", str(acp_options["model_id"]), timeout=tmo)
+                    except AcpError:
+                        client.session_set_model(session_id,
+                                                 str(acp_options["model_id"]), timeout=tmo)
+                    cached_model_state["current"] = str(acp_options["model_id"])
                     self.discovery.note_acp_models(
                         run_agent_id, cached_model_state.get("models") or [],
-                        requested_model)
-                    if cache_key:
-                        with self._acp_conversations_lock:
-                            if cache_key in self.acp_conversations:
-                                self.acp_conversations[cache_key] = (
-                                    client, session_id, proc, time.time(),
-                                    dict(cached_model_state))
+                        cached_model_state["current"])
+                else:
+                    # App 单聊选模型走顶层 model_id：prompt 前调
+                    # session/set_model，已是当前模型不重复调用，切换
+                    # 失败明确报错，绝不静默用旧模型冒充已切换。
+                    requested_model = str(model_id or "").strip()
+                    if requested_model and requested_model != cached_model_state.get("current"):
+                        try:
+                            client.session_set_model(
+                                session_id, requested_model,
+                                timeout=min(15.0, max(1.0, deadline - time.time())))
+                        except Exception as exc:
+                            raise AcpError(
+                                f"模型切换失败（{requested_model}）：{exc}") from exc
+                        cached_model_state["current"] = requested_model
+                        self.discovery.note_acp_models(
+                            run_agent_id, cached_model_state.get("models") or [],
+                            requested_model)
+                for cfg_id, cfg_val in (acp_options.get("config_options") or {}).items():
+                    client.session_set_config_option(session_id, str(cfg_id),
+                                                     cfg_val, timeout=tmo)
+                if cache_key:
+                    with self._acp_conversations_lock:
+                        self.acp_conversations[cache_key] = (
+                            client, session_id, proc, time.time(),
+                            dict(cached_model_state))
 
                 def _on_update(text: str, _raw: dict) -> None:
                     nonlocal next_seq
@@ -2704,31 +2830,38 @@ class HandServer:
                         cached_model_state["current"] = _current
                     if _models:
                         cached_model_state["models"] = _models
-                    if not text:
+                    event = _raw.get("_acp_event") if isinstance(_raw, dict) else None
+                    if text:
+                        output_chunks.append(text)
+                        if self.turn_reporter is not None:
+                            self.turn_reporter.on_agent_output_line(run_agent_id, text)
+                    if not text and not event:
                         return
-                    output_chunks.append(text)
-                    if self.turn_reporter is not None:
-                        self.turn_reporter.on_agent_output_line(run_agent_id, text)
-                    self._send(
-                        conn,
-                        session_key,
-                        envelope,
-                        "cross_device_progress",
-                        {"message": text[-1000:]},
-                        next_seq,
-                    )
+                    args = {"message": text[-1000:]}
+                    if isinstance(event, dict):
+                        slim = {k: v for k, v in event.items() if k != "update"}
+                        args["acp_event"] = json.dumps(slim, ensure_ascii=False)[:4000]
+                    self._send(conn, session_key, envelope,
+                               "cross_device_progress", args, next_seq)
                     next_seq += 1
 
                 prompt_res = client.session_prompt(
                     session_id,
                     prompt,
+                    prompt_blocks=acp_options.get("prompt_blocks") or None,
                     timeout=max(1.0, deadline - time.time()),
                     on_update=_on_update,
                     watch_conn=conn,
                 )
                 turn_ok = True
                 final_output = prompt_res.get("output") or "".join(output_chunks)
-                result = {"output": final_output[-MAX_OUTPUT_CHARS:]}
+                result = {"output": final_output[-MAX_OUTPUT_CHARS:],
+                          "acp": {**(acp_meta if 'acp_meta' in locals() else {}),
+                                  "sessionId": session_id,
+                                  "stopReason": prompt_res.get("stopReason"),
+                                  "usage": prompt_res.get("usage"),
+                                  "events": [e for e in prompt_res.get("events", [])
+                                             if e.get("kind") != "agent_message_chunk"][-50:]}}
                 if cached_model_state.get("models"):
                     result["acp_models_json"] = json.dumps(
                         cached_model_state["models"], ensure_ascii=False)
@@ -4418,7 +4551,10 @@ class HandServer:
                              client_id, staging,
                              conversation_id=str(args.get("conversation_id") or ""),
                              conversation_continuity=str(args.get("conversation_continuity") or ""),
-                             model_id=str(args.get("model_id") or ""))
+                             model_id=str(args.get("model_id") or ""),
+                             acp_options=(json.loads(args["acp_options"])
+                                          if str(args.get("acp_options") or "").strip().startswith("{")
+                                          else {}))
             return
         try:
             entry = dict(reg)
