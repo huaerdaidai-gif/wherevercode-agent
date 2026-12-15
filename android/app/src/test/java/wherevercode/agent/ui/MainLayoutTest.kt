@@ -258,6 +258,10 @@ class MainLayoutTest {
             contextPill.text = "GitHub · huaerdaidai-gif/wherevercode-agent-very-long-project"
             direct.text = "对话：独立"
             direct.visibility = View.VISIBLE
+            // Robolectric 字体度量把固定文案测得远小于真机（padding
+            // 20dp + 12sp 五字真机约 72-80dp），剩余空间被高估会把
+            // 加权芯片拉过封顶；以 minWidth 模拟真机固定文案宽度。
+            direct.minWidth = dp(72)
             model.text = "模型：a-very-long-model-name-that-must-ellipsize ⌄"
             model.visibility = View.VISIBLE
             // 权重接线钉住：项目 / 模型可收缩，连续性不带权重。
@@ -299,11 +303,15 @@ class MainLayoutTest {
             )
             assertTrue("direct chip stays visible at ${widthDp}dp", direct.measuredWidth > 0)
             assertTrue(
-                "context chip capped at 170dp at ${widthDp}dp",
+                "context chip capped at 170dp at ${widthDp}dp " +
+                    "(measured ${contextPill.measuredWidth / density}dp, " +
+                    "direct ${direct.measuredWidth / density}dp, " +
+                    "row ${chipRow.measuredWidth / density}dp)",
                 contextPill.measuredWidth <= dp(170) + 1,
             )
             assertTrue(
-                "model chip capped at 130dp at ${widthDp}dp",
+                "model chip capped at 130dp at ${widthDp}dp " +
+                    "(measured ${model.measuredWidth / density}dp)",
                 model.measuredWidth <= dp(130) + 1,
             )
             if (widthDp == 320) {
@@ -334,6 +342,7 @@ class MainLayoutTest {
         contextPill.text = "GitHub · huaerdaidai-gif/wherevercode-agent-very-long-project"
         direct.text = "对话：同一"
         direct.visibility = View.VISIBLE
+        direct.minWidth = dp(72)
         chat.measure(
             View.MeasureSpec.makeMeasureSpec(dp(411), View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
