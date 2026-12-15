@@ -698,12 +698,12 @@ private struct AddDeviceSheet: View {
                         // 自动保存，用户不用手填。
                         Task {
                             if let args = try? await HandClient.shared.requestHandAdmin(
-                                host: cleanHost, port: port,
-                                targetDeviceId: hello.deviceId,
+                                host: outcome.host, port: outcome.port,
+                                targetDeviceId: outcome.hello.deviceId,
                                 action: "device_status"),
                                let addr = args["tcp_relay_address"], !addr.isEmpty,
                                let tok = args["tcp_relay_token"], !tok.isEmpty {
-                                HandClient.shared.configureTcpRelay(
+                                try? HandClient.shared.configureTcpRelay(
                                     address: addr, sharedSecret: tok)
                             }
                         }
@@ -820,7 +820,7 @@ private struct AddDeviceSheet: View {
                                 action: "device_status"),
                                let addr = args["tcp_relay_address"], !addr.isEmpty,
                                let tok = args["tcp_relay_token"], !tok.isEmpty {
-                                HandClient.shared.configureTcpRelay(
+                                try? HandClient.shared.configureTcpRelay(
                                     address: addr, sharedSecret: tok)
                             }
                         }
