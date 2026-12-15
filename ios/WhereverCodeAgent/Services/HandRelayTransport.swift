@@ -104,7 +104,7 @@ public enum HandRelayTransport {
         return channel
     }
 
-    private static func writeFrame(_ output: OutputStream, kind: UInt8, body: Data) throws {
+    static func writeFrame(_ output: OutputStream, kind: UInt8, body: Data) throws {
         let len = body.count + 1
         guard len <= 4 * 1024 * 1024 + 1024 else {
             throw RelayError(description: "中继发送帧超限 \(len)")
@@ -122,7 +122,7 @@ public enum HandRelayTransport {
         }
     }
 
-    private static func readFrame(_ input: InputStream,
+    static func readFrame(_ input: InputStream,
                                   timeoutSeconds: Double = 15) throws -> (UInt8, Data) {
         let deadline = Date().addingTimeInterval(timeoutSeconds)
         let header = try readExact(input, 4, deadline: deadline)
