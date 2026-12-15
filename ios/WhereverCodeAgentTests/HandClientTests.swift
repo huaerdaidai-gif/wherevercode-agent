@@ -107,7 +107,7 @@ final class HandClientTests: XCTestCase {
         let macCmd = DeviceInstallGuide.installCommand(for: .mac)
         XCTAssertTrue(macCmd.contains("install-hand.sh"))
         XCTAssertTrue(macCmd.contains("--port 18743"))
-        XCTAssertTrue(macCmd.contains("--version '63d93cfcb3ad'"))
+        XCTAssertTrue(macCmd.contains("--version '897e37117642'"))
         // 一键命令自带建目录 + 下载完整安装包，不假设目录已存在，
         // 且 ~/ 不带引号（单引号包住不展开，cd 必失败）。
         XCTAssertTrue(macCmd.contains("mkdir -p ~/wherevercode-hand-install"))
@@ -127,7 +127,7 @@ final class HandClientTests: XCTestCase {
         XCTAssertTrue(uninstallCmd.contains("uninstall-hand.sh"))
 
         // 校验内置哈希与实际发布包一致
-        XCTAssertEqual(DeviceInstallGuide.scriptSha256["hand_server.py"], "63d93cfcb3addd2512c1180b8a097633120eff3e81665a65a5aabc27f42e23d8")
+        XCTAssertEqual(DeviceInstallGuide.scriptSha256["hand_server.py"], "897e3711764225236f7f53d5bb5173c65e13d89592b3ddd8a4f4b3afd659297b")
         XCTAssertEqual(DeviceInstallGuide.scriptSha256["install-hand.sh"], "53f5c9e3069a66f166409f73e7fa374d2b4219aee2b1c82e89269bd487a8b2bf")
     }
 

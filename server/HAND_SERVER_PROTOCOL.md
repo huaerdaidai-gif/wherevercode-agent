@@ -222,3 +222,43 @@ import + wmctrl；Android input/screencap/dumpsys（输入仅 ASCII）；
 其余平台如实不可用。事件与心跳落 state-dir 的
 `device_events.json` / `device_heartbeats.json`，心跳超时
 600 秒生成去重的 `heartbeat_missed` 事件。
+
+## ACP 全功能面（v1）
+
+Hand 作为 ACP client 实现 v1 稳定面：`initialize`（宣告
+fs/terminal/elicitation 能力）、`authenticate`、`logout`、
+`session/new|load|resume|fork|list|close|delete`、
+`session/prompt`（text/image/audio/resource 内容块）、
+`session/cancel`、`$/cancel_request`、`session/set_mode`、
+`session/set_model`、`session/set_config_option`；反向请求
+`session/request_permission`（`permission_policy=deny` 时一律
+cancelled，默认 auto 选首个 allow）、`fs/read_text_file`、
+`fs/write_text_file`（授权工作区边界内）、
+`terminal/create|output|wait_for_exit|kill|release`（cwd 限授权
+工作区、输出有界截断；`outputByteLimit` 由服务端硬钳制在
+1KiB–4MiB，超大钳到上限、负数钳到下限、非法类型显式报错）、`elicitation/create|complete`
+（无回调时 cancel，不假装用户已答）。
+
+`session/update` 按 kind 分流：只有 `agent_message_chunk` 是
+答复文本；thought/plan/tool_call/available_commands/
+current_mode/config_option/session_info/usage 以结构化
+`acp_event` 随 `cross_device_progress` 发给 App，双端格式化为
+一行过程摘要，不混入正文。run 的 `acp_options`（JSON 字符串）
+可带 `session_op/session_id/mode_id/model_id/config_options/
+prompt_blocks/permission_policy/additional_directories`；结果 `acp` 字段带
+sessionId/modes/models/configOptions/stopReason/usage/events。
+语义：未知 `session_op`、生命周期操作缺 `session_id`、非法
+`permission_policy`（含显式空字符串/null，只有缺失字段才默认
+`auto`）一律显式报错，禁止静默回退 `session/new` 或默认策略；
+同一对话缓存会话每轮重新应用本轮 `permission_policy` 与
+mode/model/config，生命周期操作（list/close/delete/logout/
+load/resume/fork）不被缓存绕过，close/delete 命中缓存会话或
+logout 时清缓存并关客户端；`additional_directories` 逐项过
+授权项目目录检查（越权拒绝），通过后透传
+`additionalDirectories` 并扩展 fs/terminal 授权根；
+`terminal/kill|release` 与客户端 close 保证整个进程组真退出
+（SIGTERM 后轮询确认进程组消失，超时强杀 SIGKILL 再轮询确认，
+leader 先退出而子进程忽略 SIGTERM 同样处理，僵尸成员视为已退出），
+release 只在进程组确认消失后才删记录，未确认抛错并保留记录。
+实验面（providers/nes/document/mcp/message、v2 Preview）未实现，
+不宣告、不假装。
