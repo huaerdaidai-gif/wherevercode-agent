@@ -371,6 +371,8 @@ private struct AddDeviceSheet: View {
     @State private var portStr = "18743"
     @State private var publicHost = ""
     @State private var folder = "~/Projects"
+    @State private var tcpRelayAddress = ""
+    @State private var tcpRelayToken = ""
     @State private var pairCode = ""
     @State private var showAdvanced = false
     @State private var selectedPeer: DiscoveredPeer?
@@ -533,6 +535,10 @@ private struct AddDeviceSheet: View {
                     TextField("默认授权目录（如 ~/Projects）", text: $folder)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                    TextField("TCP 中继地址（可选）host:port", text: $tcpRelayAddress)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    SecureField("TCP 中继令牌（可选）", text: $tcpRelayToken)
                 }
             }
         } header: { Text("手动连接信息").textCase(nil) }
@@ -716,6 +722,11 @@ private struct AddDeviceSheet: View {
     }
 
     private func startProbe() {
+        let relayAddr = tcpRelayAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        let relayTok = tcpRelayToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !relayAddr.isEmpty && !relayTok.isEmpty {
+            try? HandClient.shared.configureTcpRelay(address: relayAddr, sharedSecret: relayTok)
+        }
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if cleanName == "agy" || (selectedPeer?.displayName.lowercased() == "agy") {
             errorMessage = "agy 是 Agent，不得登记为设备。请在 Agent 页面添加。"

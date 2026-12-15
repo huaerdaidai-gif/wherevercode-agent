@@ -58,6 +58,10 @@ data class DiscoveredPeer(
     val natUdpPort: Int = 0,
     /** Hand 自报候选（hello `nat.candidates`）；打洞时与 punch_accept 候选合并探。 */
     val natCandidates: List<String> = emptyList(),
+    /** TCP 出站中继地址 host:port（RELAY_PROTOCOL）；"" = 未配置。 */
+    val tcpRelayAddress: String = "",
+    /** TCP 中继共享令牌（挑战应答，不上网）。 */
+    val tcpRelayToken: String = "",
 ) {
     /** 建连时按序尝试的地址：首选在前，回落地址在后（与首选相同时去重）。 */
     fun hostsInPriorityOrder(): List<String> =

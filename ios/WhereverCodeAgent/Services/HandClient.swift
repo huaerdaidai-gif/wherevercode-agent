@@ -940,6 +940,11 @@ public actor HandClient {
         )
     }
 
+    /// 配置 TCP 出站中继（地址 host:port + 共享令牌，令牌进 Keychain）。
+    nonisolated public func configureTcpRelay(address: String, sharedSecret: String) throws {
+        try HandTcpRelayConfigStore.save(address: address, secret: sharedSecret)
+    }
+
     /// 中继配置摘要（不回显令牌）：nil 表示未配置地址。
     public func natRelaySummary() -> String? {
         guard let endpoint = HandNatRelayConfigStore.loadEndpoint() else { return nil }
@@ -1025,6 +1030,28 @@ public actor HandClient {
 
         guard let targetDeviceId else {
             throw HandClientError.connectionFailed(failures.joined(separator: "；"))
+        }
+        // 1.5) TCP 出站中继（主流保底路线，代理 VPN 下 Hand 出站可达）
+        if let tcpRelay = HandTcpRelayConfigStore.load() {
+            var channel: HandRelayTransport.Channel?
+            do {
+                channel = try HandRelayTransport.connect(
+                    relayAddress: tcpRelay.address, secret: tcpRelay.secret,
+                    ownDeviceId: ownId, targetDeviceId: targetDeviceId)
+                let helloJson = try helloExchange(channel!, helloTimeout: min(timeoutSeconds, 10))
+                logBox.append("TCP 中继成功 \(tcpRelay.address)")
+                return HandSession(transport: channel!, helloJson: helloJson, natAttempt: nil)
+            } catch let fatal as HandHelloFatalError {
+                channel?.close()
+                throw fatal.underlying
+            } catch let relayError as HandRelayTransport.RelayError where relayError.isAuth {
+                channel?.close()
+                throw HandClientError.connectionFailed(
+                    failures.joined(separator: "；") + "；" + relayError.description)
+            } catch {
+                channel?.close()
+                recordFailure("TCP 中继失败：\(error.localizedDescription)")
+            }
         }
         if relayConfig == nil && !hasDirectCandidates {
             recordFailure("NAT 不可用：未配置中继地址/令牌，且无已知直连候选（需先在局域网连通一次学到 hello 的 nat 字段，或配置中继）")

@@ -377,6 +377,20 @@ class DirectTransport(
         } catch (e: IOException) {
             e
         }
+        if (peer.tcpRelayAddress.isNotBlank() && peer.tcpRelayToken.isNotBlank() &&
+            !ownDeviceId.isNullOrBlank() && peer.deviceId.isNotBlank()) {
+            try {
+                val relay = RelayTransport.connect(
+                    peer.tcpRelayAddress, peer.tcpRelayToken,
+                    ownDeviceId, peer.deviceId, readTimeoutMs)
+                logFallback("TCP 直连失败（${tcpError.message}），已改走 TCP 中继")
+                return OpenedConnection(relay.input, relay.output, "TCP中继") { relay.close() }
+            } catch (authError: RelayTransport.RelayAuthException) {
+                throw IOException("TCP 直连失败（${tcpError.message}）；${authError.message}", authError)
+            } catch (relayError: IOException) {
+                logFallback("TCP 中继亦失败（${relayError.message}），继续试 NAT")
+            }
+        }
         val natBlocker = when {
             !allowNat -> "首次探测尚不知对方 device id，无法向中继点名打洞"
             peer.natRelayAddress.isBlank() -> "未配置中继地址（hello 尚未学到 nat.relay，设备编辑页亦无入口）"
