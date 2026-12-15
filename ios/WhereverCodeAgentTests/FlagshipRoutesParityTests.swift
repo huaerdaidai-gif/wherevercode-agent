@@ -436,6 +436,9 @@ final class FlagshipRoutesParityTests: XCTestCase {
         let caps = AppFlagshipCapabilities(appState: nil)
         XCTAssertEqual(caps.status(for: "supervision").state, .implementedUnverified)
         XCTAssertEqual(caps.status(for: "notifications").state, .implementedUnverified)
+        XCTAssertEqual(caps.status(for: "devices").state, .implementedUnverified)
+        XCTAssertEqual(caps.status(for: "devicedetail").state, .implementedUnverified)
+        XCTAssertEqual(caps.status(for: "modelroute").state, .implementedUnverified)
     }
 
     #if canImport(UIKit)
