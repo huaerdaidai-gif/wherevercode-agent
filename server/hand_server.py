@@ -2414,7 +2414,7 @@ class HandServer:
     def _do_run_acp(self, conn, session_key, envelope, seq, task_id,
                     run_agent_id, folder, prompt, command, env, timeout_s,
                     attempt_id, client_id, staging, conversation_id="",
-                    conversation_continuity=""):
+                    conversation_continuity="", acp_options=None):
         cache_key = ((run_agent_id, folder, conversation_id)
                      if conversation_id and conversation_continuity == "same" else None)
         lock = self._acp_key_lock_acquire(cache_key) if cache_key else None
@@ -2423,7 +2423,8 @@ class HandServer:
             self._do_run_acp_inner(
                 conn, session_key, envelope, seq, task_id, run_agent_id,
                 folder, prompt, command, env, timeout_s, attempt_id,
-                client_id, staging, cache_key=cache_key)
+                client_id, staging, cache_key=cache_key,
+                acp_options=acp_options or {})
         finally:
             if lock is not None:
                 self._acp_key_lock_release(cache_key, lock)
@@ -2446,8 +2447,10 @@ class HandServer:
             client_id: str,
             staging,
             cache_key=None,
+            acp_options=None,
         ) -> None:
             """ACP turn; cache_key 非空（同一对话）复用会话，独立对话轮末释放。"""
+            acp_options = acp_options or {}
             with self._acp_conversations_lock:
                 cached = self.acp_conversations.get(cache_key) if cache_key else None
             if cached is not None and cached[2].poll() is None:
@@ -2459,6 +2462,8 @@ class HandServer:
                     cached[0].close()
                 cached_session_id = ""
                 client = AcpClient(command, cwd=folder, env=env, start_new_session=True)
+                if str(acp_options.get('permission_policy') or '') == 'deny':
+                    client.permission_policy = 'deny'
                 proc = None
             try:
                 if proc is None:
@@ -2512,45 +2517,103 @@ class HandServer:
                         if first.get("id"):
                             client.authenticate(str(first["id"]),
                                                 timeout=min(30.0, max(1.0, deadline - time.time())))
-                    sess = client.session_new(
-                        cwd=folder,
-                        timeout=min(30.0, max(1.0, deadline - time.time())),
-                        watch_conn=conn,
-                    )
-                    session_id = str(sess.get("sessionId") or "")
+                    acp_meta = {"agentCapabilities": init.get("agentCapabilities") or {},
+                                "authMethods": init.get("authMethods") or []}
+                    op = str(acp_options.get("session_op") or "new")
+                    src_id = str(acp_options.get("session_id") or "")
+                    tmo = min(30.0, max(1.0, deadline - time.time()))
+                    if op == "list":
+                        listed = client.session_list(cwd=folder, timeout=tmo)
+                        result = {"output": json.dumps(listed, ensure_ascii=False),
+                                  "acp": {**acp_meta, "sessions": listed.get("sessions") or []}}
+                        turn_ok = True
+                        self._send(conn, session_key, envelope,
+                                   "cross_device_result", result, next_seq)
+                        return
+                    if op in ("close", "delete") and src_id:
+                        getattr(client, f"session_{op}")(src_id, timeout=tmo)
+                        result = {"output": f"ACP session {op} done: {src_id}",
+                                  "acp": {**acp_meta, "sessionId": src_id}}
+                        turn_ok = True
+                        self._send(conn, session_key, envelope,
+                                   "cross_device_result", result, next_seq)
+                        return
+                    if op == "logout":
+                        client.logout(timeout=tmo)
+                        result = {"output": "ACP logout done", "acp": acp_meta}
+                        turn_ok = True
+                        self._send(conn, session_key, envelope,
+                                   "cross_device_result", result, next_seq)
+                        return
+                    if op in ("load", "resume", "fork") and src_id:
+                        sess = getattr(client, f"session_{op}")(
+                            src_id, cwd=folder, timeout=tmo, watch_conn=conn)
+                    else:
+                        sess = client.session_new(
+                            cwd=folder, timeout=tmo, watch_conn=conn)
+                    session_id = str(sess.get("sessionId") or src_id)
                     if not session_id:
-                        raise AcpError("ACP session/new returned empty sessionId")
+                        raise AcpError("ACP session establishment returned empty sessionId")
+                    acp_meta.update({
+                        "sessionId": session_id,
+                        "modes": sess.get("modes"),
+                        "models": sess.get("models"),
+                        "configOptions": sess.get("configOptions"),
+                    })
+                    # mode/model/config selection (config_option is the
+                    # unified surface; set_mode/set_model kept for agents
+                    # that only advertise those).
+                    if acp_options.get("mode_id"):
+                        client.session_set_mode(session_id, str(acp_options["mode_id"]),
+                                                timeout=tmo)
+                    if acp_options.get("model_id"):
+                        try:
+                            client.session_set_config_option(
+                                session_id, "model", str(acp_options["model_id"]), timeout=tmo)
+                        except AcpError:
+                            client.session_set_model(session_id,
+                                                     str(acp_options["model_id"]), timeout=tmo)
+                    for cfg_id, cfg_val in (acp_options.get("config_options") or {}).items():
+                        client.session_set_config_option(session_id, str(cfg_id),
+                                                         cfg_val, timeout=tmo)
                     if cache_key:
                         with self._acp_conversations_lock:
                             self.acp_conversations[cache_key] = (client, session_id, proc, time.time())
 
                 def _on_update(text: str, _raw: dict) -> None:
                     nonlocal next_seq
-                    if not text:
+                    event = _raw.get("_acp_event") if isinstance(_raw, dict) else None
+                    if text:
+                        output_chunks.append(text)
+                        if self.turn_reporter is not None:
+                            self.turn_reporter.on_agent_output_line(run_agent_id, text)
+                    if not text and not event:
                         return
-                    output_chunks.append(text)
-                    if self.turn_reporter is not None:
-                        self.turn_reporter.on_agent_output_line(run_agent_id, text)
-                    self._send(
-                        conn,
-                        session_key,
-                        envelope,
-                        "cross_device_progress",
-                        {"message": text[-1000:]},
-                        next_seq,
-                    )
+                    args = {"message": text[-1000:]}
+                    if isinstance(event, dict):
+                        slim = {k: v for k, v in event.items() if k != "update"}
+                        args["acp_event"] = json.dumps(slim, ensure_ascii=False)[:4000]
+                    self._send(conn, session_key, envelope,
+                               "cross_device_progress", args, next_seq)
                     next_seq += 1
 
                 prompt_res = client.session_prompt(
                     session_id,
                     prompt,
+                    prompt_blocks=acp_options.get("prompt_blocks") or None,
                     timeout=max(1.0, deadline - time.time()),
                     on_update=_on_update,
                     watch_conn=conn,
                 )
                 turn_ok = True
                 final_output = prompt_res.get("output") or "".join(output_chunks)
-                result = {"output": final_output[-MAX_OUTPUT_CHARS:]}
+                result = {"output": final_output[-MAX_OUTPUT_CHARS:],
+                          "acp": {**(acp_meta if 'acp_meta' in locals() else {}),
+                                  "sessionId": session_id,
+                                  "stopReason": prompt_res.get("stopReason"),
+                                  "usage": prompt_res.get("usage"),
+                                  "events": [e for e in prompt_res.get("events", [])
+                                             if e.get("kind") != "agent_message_chunk"][-50:]}}
                 if staging is not None:
                     with self.process_lock:
                         if not self._was_control_stopped(task_id):
@@ -4227,7 +4290,10 @@ class HandServer:
                              folder, prompt, command, env, timeout_s, attempt_id,
                              client_id, staging,
                              conversation_id=str(args.get("conversation_id") or ""),
-                             conversation_continuity=str(args.get("conversation_continuity") or ""))
+                             conversation_continuity=str(args.get("conversation_continuity") or ""),
+                             acp_options=(json.loads(args["acp_options"])
+                                          if str(args.get("acp_options") or "").strip().startswith("{")
+                                          else {}))
             return
         try:
             entry = dict(reg)

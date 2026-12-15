@@ -2660,7 +2660,7 @@ class HandAcpConversationLifecycleTest(unittest.TestCase):
 
     def test_independent_never_cached_same_cached(self):
         seen = []
-        self.hand._do_run_acp_inner = lambda *a, cache_key=None: seen.append(cache_key)
+        self.hand._do_run_acp_inner = lambda *a, cache_key=None, acp_options=None: seen.append(cache_key)
         args = (None, b"", {}, 0, "t", "agent", "/tmp", "hi", [], {}, 5, "", "c", None)
         self.hand._do_run_acp(*args, conversation_id="x#1", conversation_continuity="independent")
         self.hand._do_run_acp(*args, conversation_id="x", conversation_continuity="same")
@@ -2730,7 +2730,7 @@ class HandAcpConversationLifecycleTest(unittest.TestCase):
 
     def test_same_key_serialized_and_close_all(self):
         order = []
-        def inner(*a, cache_key=None):
+        def inner(*a, cache_key=None, acp_options=None):
             order.append("start"); time.sleep(0.05); order.append("end")
         self.hand._do_run_acp_inner = inner
         args = (None, b"", {}, 0, "t", "agent", "/tmp", "hi", [], {}, 5, "", "c", None)

@@ -555,13 +555,9 @@ class HandClient(
                     when (response.type) {
                         TYPE_PROGRESS -> {
                             val percent = response.args["percent"]?.toIntOrNull()
-                            emit(
-                                HandEvent.Progress(
-                                    response.seq,
-                                    response.args["message"].orEmpty(),
-                                    percent,
-                                ),
-                            )
+                            val message = response.args["message"].orEmpty()
+                                .ifEmpty { formatAcpEvent(response.args["acp_event"]) }
+                            emit(HandEvent.Progress(response.seq, message, percent))
                         }
 
                         TYPE_RESULT -> {
@@ -704,5 +700,39 @@ fun parseHandAdminReply(json: String): HandAdminResult? {
         HandAdminResult.Ok(args)
     } catch (_: Exception) {
         null
+    }
+}
+
+/** ACP structured update (plan/tool/commands/mode/config/thought) -> one line. */
+internal fun formatAcpEvent(raw: String?): String {
+    if (raw.isNullOrBlank()) return ""
+    return try {
+        val e = JSONObject(raw)
+        when (e.optString("kind")) {
+            "agent_thought_chunk" -> "思考：" + e.optString("text").take(200)
+            "plan", "plan_update" -> {
+                val entries = e.optJSONArray("entries")
+                val done = (0 until (entries?.length() ?: 0)).count {
+                    entries?.optJSONObject(it)?.optString("status") == "completed"
+                }
+                "计划：$done/${entries?.length() ?: 0} 已完成"
+            }
+            "tool_call", "tool_call_update" ->
+                "工具：" + e.optString("title").ifEmpty { e.optString("toolCallId") } +
+                    "（" + e.optString("status") + "）"
+            "available_commands_update" -> {
+                val cmds = e.optJSONArray("availableCommands")
+                "可用命令：" + (0 until (cmds?.length() ?: 0)).joinToString(" ") {
+                    "/" + (cmds?.optJSONObject(it)?.optString("name") ?: "")
+                }
+            }
+            "current_mode_update" -> "模式：" + e.optString("currentModeId")
+            "config_option_update" -> "配置已更新"
+            "session_info_update" -> "会话信息已更新"
+            "usage_update" -> "用量已更新"
+            else -> ""
+        }
+    } catch (_: Exception) {
+        ""
     }
 }

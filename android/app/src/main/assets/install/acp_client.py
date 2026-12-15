@@ -16,6 +16,8 @@ import platform
 import select
 import shutil
 import signal
+import threading
+import uuid
 import subprocess
 import time
 from typing import Callable
@@ -461,6 +463,86 @@ def _extract_update_text(update: object) -> str:
     return ""
 
 
+
+ACP_UPDATE_KINDS = (
+    "user_message_chunk", "agent_message_chunk", "agent_thought_chunk",
+    "tool_call", "tool_call_update", "plan", "plan_update", "plan_removed",
+    "available_commands_update", "current_mode_update",
+    "config_option_update", "session_info_update", "usage_update",
+)
+
+
+def classify_acp_update(params: object) -> dict:
+    """Normalize a session/update notification into a structured event.
+
+    Only agent_message_chunk text is answer text; thought/user/tool/plan/
+    commands/mode/config updates keep their own kind so callers never mix
+    reasoning or replayed history into the final answer.
+    """
+    p = params if isinstance(params, dict) else {}
+    update = p.get("update") if isinstance(p.get("update"), dict) else {}
+    kind = str(update.get("sessionUpdate") or "unknown")
+    event = {"kind": kind, "sessionId": str(p.get("sessionId") or ""), "update": update}
+    if kind in ("agent_message_chunk", "agent_thought_chunk", "user_message_chunk"):
+        event["text"] = _extract_update_text(update)
+    elif kind == "plan" or kind == "plan_update":
+        event["entries"] = update.get("entries") if isinstance(update.get("entries"), list) else []
+    elif kind == "available_commands_update":
+        event["availableCommands"] = (
+            update.get("availableCommands")
+            if isinstance(update.get("availableCommands"), list) else [])
+    elif kind == "current_mode_update":
+        event["currentModeId"] = str(update.get("currentModeId") or "")
+    elif kind == "config_option_update":
+        event["configOptions"] = (
+            update.get("configOptions")
+            if isinstance(update.get("configOptions"), list) else [])
+    elif kind in ("tool_call", "tool_call_update"):
+        event["toolCallId"] = str(update.get("toolCallId") or "")
+        event["title"] = str(update.get("title") or "")
+        event["status"] = str(update.get("status") or "")
+    return event
+
+
+class _AcpTerminal:
+    """One client-owned terminal (terminal/create) with bounded output."""
+
+    def __init__(self, proc, output_byte_limit):
+        self.proc = proc
+        self.limit = max(1024, int(output_byte_limit or 1048576))
+        self.buf = bytearray()
+        self.truncated = False
+        self.lock = threading.Lock()
+        self.thread = threading.Thread(target=self._pump, daemon=True)
+        self.thread.start()
+
+    def _pump(self):
+        try:
+            while True:
+                chunk = os.read(self.proc.stdout.fileno(), 65536)
+                if not chunk:
+                    break
+                with self.lock:
+                    self.buf += chunk
+                    if len(self.buf) > self.limit:
+                        del self.buf[: len(self.buf) - self.limit]
+                        self.truncated = True
+        except OSError:
+            pass
+
+    def output(self):
+        with self.lock:
+            return bytes(self.buf).decode("utf-8", errors="replace"), self.truncated
+
+    def exit_status(self):
+        rc = self.proc.poll()
+        if rc is None:
+            return None
+        if rc < 0:
+            return {"exitCode": None, "signal": signal.Signals(-rc).name}
+        return {"exitCode": rc, "signal": None}
+
+
 def _open_workspace_file(root, path, write):
     """Open path under root via dir_fd walk with O_NOFOLLOW: no symlink
     component (static or swapped in) can escape the workspace."""
@@ -518,6 +600,9 @@ class AcpClient:
         self._next_id = 1
         self._stdout_buf = b""
         self._stderr_chunks: list[str] = []
+        self._terminals: dict[str, _AcpTerminal] = {}
+        self.on_elicitation: Callable[[dict], dict] | None = None
+        self.permission_policy: str = "auto"  # auto | deny
 
     def start(self) -> subprocess.Popen:
         if self.proc is not None:
@@ -664,9 +749,10 @@ class AcpClient:
             msg_method = msg.get("method")
             if msg_method == "session/update":
                 p = msg.get("params") if isinstance(msg.get("params"), dict) else {}
-                text = _extract_update_text(p.get("update"))
+                event = classify_acp_update(p)
+                text = event.get("text", "") if event["kind"] == "agent_message_chunk" else ""
                 if on_update is not None:
-                    on_update(text, p)
+                    on_update(text, {**p, "_acp_event": event})
                 continue
 
             # Bidirectional server->client request (e.g. session/request_permission)
@@ -674,6 +760,8 @@ class AcpClient:
                 p = msg.get("params") if isinstance(msg.get("params"), dict) else {}
                 if on_permission is not None:
                     perm_result = on_permission(p)
+                elif self.permission_policy == "deny":
+                    perm_result = {"outcome": {"outcome": "cancelled"}}
                 else:
                     # Pick first allow option if provided, otherwise return cancelled.
                     options = p.get("options") if isinstance(p.get("options"), list) else []
@@ -717,6 +805,30 @@ class AcpClient:
                                      "error": {"code": -32603, "message": str(exc)}})
                 continue
 
+
+            if msg_method and msg_method.startswith("terminal/") and "id" in msg:
+                p = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+                try:
+                    result = self._handle_terminal(msg_method, p)
+                    self._send_json({"jsonrpc": "2.0", "id": msg["id"], "result": result})
+                except Exception as exc:
+                    self._send_json({"jsonrpc": "2.0", "id": msg["id"],
+                                     "error": {"code": -32603, "message": str(exc)}})
+                continue
+
+            if msg_method == "elicitation/create" and "id" in msg:
+                p = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+                try:
+                    result = (self.on_elicitation(p) if self.on_elicitation is not None
+                              else {"action": "cancel"})
+                except Exception:
+                    result = {"action": "cancel"}
+                self._send_json({"jsonrpc": "2.0", "id": msg["id"], "result": result})
+                continue
+
+            if msg_method == "elicitation/complete":
+                continue
+
             # Any other unknown server->client request gets a standard Method Not Found error
             if msg_method and "id" in msg:
                 self._send_json({
@@ -737,7 +849,7 @@ class AcpClient:
             "initialize",
             {
                 "protocolVersion": protocol_version,
-                "clientCapabilities": client_capabilities if client_capabilities is not None else {"fs": {"readTextFile": True, "writeTextFile": True}},
+                "clientCapabilities": client_capabilities if client_capabilities is not None else {"fs": {"readTextFile": True, "writeTextFile": True}, "terminal": True, "elicitation": {"form": {}}},
                 "clientInfo": self.client_info,
             },
             timeout=timeout,
@@ -748,34 +860,36 @@ class AcpClient:
         *,
         cwd: str,
         mcp_servers: list[dict] | None = None,
+        additional_directories: list[str] | None = None,
         timeout: float = 15.0,
         watch_conn=None,
     ) -> dict:
-        return self.request(
-            "session/new",
-            {
-                "cwd": cwd,
-                "mcpServers": list(mcp_servers or []),
-            },
-            timeout=timeout,
-            watch_conn=watch_conn,
-        )
+        params = {"cwd": cwd, "mcpServers": list(mcp_servers or [])}
+        if additional_directories:
+            params["additionalDirectories"] = list(additional_directories)
+        return self.request("session/new", params, timeout=timeout,
+                            watch_conn=watch_conn)
 
     def session_prompt(
         self,
         session_id: str,
         prompt_text: str,
         *,
+        prompt_blocks: list[dict] | None = None,
         timeout: float = 600.0,
         on_update: Callable[[str, dict], None] | None = None,
         on_permission: Callable[[dict], dict] | None = None,
         watch_conn=None,
     ) -> dict:
         collected: list[str] = []
+        events: list[dict] = []
 
         def _handle_update(text: str, raw_params: dict) -> None:
             if text:
                 collected.append(text)
+            event = raw_params.get("_acp_event") if isinstance(raw_params, dict) else None
+            if isinstance(event, dict):
+                events.append(event)
             if on_update is not None:
                 on_update(text, raw_params)
 
@@ -783,7 +897,7 @@ class AcpClient:
             "session/prompt",
             {
                 "sessionId": session_id,
-                "prompt": [{"type": "text", "text": prompt_text}],
+                "prompt": list(prompt_blocks) if prompt_blocks else [{"type": "text", "text": prompt_text}],
             },
             timeout=timeout,
             on_update=_handle_update,
@@ -796,7 +910,9 @@ class AcpClient:
         return {
             "result": res,
             "output": output,
+            "events": events,
             "stopReason": res.get("stopReason") or res.get("status") or "end_turn",
+            "usage": res.get("usage") if isinstance(res.get("usage"), dict) else None,
         }
 
     def authenticate(self, method_id: str, *, timeout: float = 30.0) -> dict:
@@ -822,7 +938,112 @@ class AcpClient:
         return self.request("session/set_model",
                             {"sessionId": session_id, "modelId": model_id}, timeout=timeout)
 
+
+    def _handle_terminal(self, method: str, p: dict) -> dict:
+        if method == "terminal/create":
+            command = str(p.get("command") or "")
+            if not command:
+                raise AcpError("terminal/create requires command")
+            args = [str(a) for a in p.get("args") or []]
+            cwd = str(p.get("cwd") or self.cwd or os.getcwd())
+            root = os.path.realpath(self.cwd or os.getcwd())
+            if os.path.commonpath([root, os.path.realpath(cwd)]) != root:
+                raise AcpError("terminal cwd outside authorized workspace")
+            env = dict(self.env or os.environ)
+            for item in p.get("env") or []:
+                if isinstance(item, dict) and item.get("name"):
+                    env[str(item["name"])] = str(item.get("value") or "")
+            proc = subprocess.Popen(
+                [command, *args], cwd=cwd, env=env,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, start_new_session=True)
+            terminal_id = uuid.uuid4().hex
+            self._terminals[terminal_id] = _AcpTerminal(proc, p.get("outputByteLimit"))
+            return {"terminalId": terminal_id}
+        term = self._terminals.get(str(p.get("terminalId") or ""))
+        if term is None:
+            raise AcpError("unknown terminalId")
+        if method == "terminal/output":
+            text, truncated = term.output()
+            return {"output": text, "truncated": truncated,
+                    "exitStatus": term.exit_status()}
+        if method == "terminal/wait_for_exit":
+            term.proc.wait()
+            term.thread.join(timeout=2.0)
+            return term.exit_status() or {"exitCode": None, "signal": None}
+        if method == "terminal/kill":
+            if term.proc.poll() is None:
+                try:
+                    os.killpg(term.proc.pid, signal.SIGTERM)
+                except (OSError, ProcessLookupError):
+                    pass
+            return {}
+        if method == "terminal/release":
+            if term.proc.poll() is None:
+                try:
+                    os.killpg(term.proc.pid, signal.SIGTERM)
+                except (OSError, ProcessLookupError):
+                    pass
+            self._terminals.pop(str(p.get("terminalId") or ""), None)
+            return {}
+        raise AcpError(f"unsupported terminal method: {method}")
+
+    def logout(self, *, timeout: float = 15.0) -> dict:
+        return self.request("logout", {}, timeout=timeout)
+
+    def session_list(self, *, cwd: str | None = None, cursor: str | None = None,
+                     timeout: float = 15.0) -> dict:
+        params: dict = {}
+        if cwd:
+            params["cwd"] = cwd
+        if cursor:
+            params["cursor"] = cursor
+        return self.request("session/list", params, timeout=timeout)
+
+    def session_resume(self, session_id: str, *, cwd: str,
+                       mcp_servers: list[dict] | None = None,
+                       additional_directories: list[str] | None = None,
+                       timeout: float = 30.0, on_update=None, watch_conn=None) -> dict:
+        params = {"sessionId": session_id, "cwd": cwd,
+                  "mcpServers": list(mcp_servers or [])}
+        if additional_directories:
+            params["additionalDirectories"] = list(additional_directories)
+        return self.request("session/resume", params, timeout=timeout,
+                            on_update=on_update, watch_conn=watch_conn)
+
+    def session_fork(self, session_id: str, *, cwd: str,
+                     mcp_servers: list[dict] | None = None,
+                     additional_directories: list[str] | None = None,
+                     timeout: float = 30.0, on_update=None, watch_conn=None) -> dict:
+        params = {"sessionId": session_id, "cwd": cwd,
+                  "mcpServers": list(mcp_servers or [])}
+        if additional_directories:
+            params["additionalDirectories"] = list(additional_directories)
+        return self.request("session/fork", params, timeout=timeout,
+                            on_update=on_update, watch_conn=watch_conn)
+
+    def session_close(self, session_id: str, *, timeout: float = 15.0) -> dict:
+        return self.request("session/close", {"sessionId": session_id}, timeout=timeout)
+
+    def session_delete(self, session_id: str, *, timeout: float = 15.0) -> dict:
+        return self.request("session/delete", {"sessionId": session_id}, timeout=timeout)
+
+    def session_set_config_option(self, session_id: str, config_id: str, value,
+                                  *, timeout: float = 15.0) -> dict:
+        return self.request("session/set_config_option",
+                            {"sessionId": session_id, "configId": config_id,
+                             "value": value}, timeout=timeout)
+
+    def cancel_request(self, request_id) -> None:
+        self._send_json({"jsonrpc": "2.0", "method": "$/cancel_request",
+                         "params": {"requestId": request_id}})
+
     def close(self) -> int | None:
+        for terminal_id in list(self._terminals):
+            try:
+                self._handle_terminal('terminal/release', {'terminalId': terminal_id})
+            except Exception:
+                pass
         proc = self.proc
         if proc is None:
             return None

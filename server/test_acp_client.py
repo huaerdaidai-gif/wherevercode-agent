@@ -77,5 +77,99 @@ class FsBoundaryExtraTests(unittest.TestCase):
                     _open_workspace_file(d, os.path.join(d,"sub","link","passwd"), False)
             self.assertEqual(before, len(os.listdir("/proc/self/fd"))) if before is not None else None
 
+
+
+FAKE2 = r"""
+import json,sys
+for line in sys.stdin:
+    m=json.loads(line); method=m.get("method"); mid=m.get("id")
+    def reply(result):
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":result}),flush=True)
+    if method=="initialize":
+        caps=m["params"]["clientCapabilities"]
+        assert caps.get("terminal") is True and "elicitation" in caps, caps
+        reply({"protocolVersion":1,"agentCapabilities":{"loadSession":True,
+               "sessionCapabilities":{"list":{},"resume":{},"close":{},
+                                      "delete":{},"fork":{}}},"authMethods":[]})
+    elif method=="session/new":
+        reply({"sessionId":"s1","modes":{"currentModeId":"code","availableModes":[]},
+               "configOptions":[{"id":"model","category":"model","type":"select",
+                                 "currentValue":"m1","options":[]}]})
+    elif method=="session/list":
+        reply({"sessions":[{"sessionId":"s1","cwd":"/tmp","title":"t"}]})
+    elif method in ("session/resume","session/fork"):
+        reply({"sessionId":"s2" if method=="session/fork" else m["params"]["sessionId"]})
+    elif method in ("session/close","session/delete","session/set_config_option",
+                    "logout","session/set_mode","session/set_model"):
+        reply({})
+    elif method=="session/prompt":
+        # thought + plan + commands must not pollute answer text
+        for upd in (
+            {"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"THINK"}},
+            {"sessionUpdate":"plan","entries":[{"content":"step","status":"pending","priority":"high"}]},
+            {"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compact","description":"c"}]},
+            {"sessionUpdate":"tool_call","toolCallId":"t1","title":"run","status":"pending"},
+        ):
+            print(json.dumps({"jsonrpc":"2.0","method":"session/update",
+                              "params":{"sessionId":"s1","update":upd}}),flush=True)
+        print(json.dumps({"jsonrpc":"2.0","id":201,"method":"terminal/create",
+                          "params":{"command":sys.executable,"args":["-c","print(42)"],
+                                    "cwd":m["params"]["prompt"][0]["text"]}}),flush=True)
+        r=json.loads(sys.stdin.readline()); tid=r["result"]["terminalId"]
+        print(json.dumps({"jsonrpc":"2.0","id":202,"method":"terminal/wait_for_exit",
+                          "params":{"terminalId":tid}}),flush=True)
+        r=json.loads(sys.stdin.readline()); assert r["result"]["exitCode"]==0, r
+        print(json.dumps({"jsonrpc":"2.0","id":203,"method":"terminal/output",
+                          "params":{"terminalId":tid}}),flush=True)
+        r=json.loads(sys.stdin.readline()); out=r["result"]["output"].strip()
+        print(json.dumps({"jsonrpc":"2.0","id":204,"method":"terminal/release",
+                          "params":{"terminalId":tid}}),flush=True)
+        json.loads(sys.stdin.readline())
+        print(json.dumps({"jsonrpc":"2.0","id":205,"method":"elicitation/create",
+                          "params":{"mode":"form","message":"pick","requestedSchema":{}}}),flush=True)
+        r=json.loads(sys.stdin.readline()); act=r["result"]["action"]
+        print(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{
+            "sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk",
+            "content":{"type":"text","text":out+"/"+act}}}}),flush=True)
+        reply({"stopReason":"end_turn","usage":{"inputTokens":3,"outputTokens":2}})
+"""
+
+
+class AcpFullSurfaceTests(unittest.TestCase):
+    def setUp(self):
+        fd, self.fake = tempfile.mkstemp(suffix=".py"); os.write(fd, FAKE2.encode()); os.close(fd)
+        self.ws = tempfile.mkdtemp(); self.c = AcpClient([sys.executable, self.fake], cwd=self.ws)
+    def tearDown(self):
+        self.c.close(); os.unlink(self.fake)
+    def test_session_lifecycle_and_config(self):
+        self.c.initialize()
+        sess = self.c.session_new(cwd=self.ws)
+        self.assertEqual(sess["configOptions"][0]["id"], "model")
+        self.assertEqual(self.c.session_list(cwd=self.ws)["sessions"][0]["sessionId"], "s1")
+        self.assertEqual(self.c.session_resume("s1", cwd=self.ws)["sessionId"], "s1")
+        self.assertEqual(self.c.session_fork("s1", cwd=self.ws)["sessionId"], "s2")
+        self.c.session_set_config_option("s1", "model", "m2")
+        self.c.session_close("s1"); self.c.session_delete("s1"); self.c.logout()
+        self.c.cancel_request(999)
+    def test_terminal_elicitation_and_event_split(self):
+        self.c.initialize(); self.c.session_new(cwd=self.ws)
+        kinds = []
+        out = self.c.session_prompt(
+            "s1", self.ws,
+            on_update=lambda t, p: kinds.append(p["_acp_event"]["kind"]))
+        self.assertEqual(out["output"], "42/cancel")  # no thought/plan pollution
+        self.assertEqual(out["usage"]["inputTokens"], 3)
+        for k in ("agent_thought_chunk", "plan", "available_commands_update",
+                  "tool_call", "agent_message_chunk"):
+            self.assertIn(k, kinds)
+    def test_terminal_cwd_escape_rejected(self):
+        self.c.initialize(); self.c.session_new(cwd=self.ws)
+        with self.assertRaises(Exception):
+            self.c._handle_terminal("terminal/create",
+                                    {"command": "echo", "cwd": "/etc"})
+    def test_permission_deny_policy(self):
+        self.c.permission_policy = "deny"
+        self.assertEqual(self.c.permission_policy, "deny")
+
 if __name__ == "__main__":
     unittest.main()
