@@ -15831,6 +15831,16 @@ class MCPService:
                 "rate_limit", "window_seconds", "daily_budget",
                 "budget_window_seconds", "structured_mentions", "allowlist")
             profile = {key: a[key] for key in profile_fields if key in a}
+            # payload/auth are a pair (signed+hmac, minimal+opaque_header);
+            # infer the missing half so a lone payload_mode does not hit
+            # the engine default and fail registration. An explicitly
+            # mismatched pair still reaches the engine and is rejected.
+            if profile.get("payload_mode") == "minimal" \
+                    and "auth_mode" not in profile:
+                profile["auth_mode"] = "opaque_header"
+            if profile.get("auth_mode") == "opaque_header" \
+                    and "payload_mode" not in profile:
+                profile["payload_mode"] = "minimal"
             webhook_url = merge_webhook_url_port(
                 a.get("webhook_url"), a.get("port"))
             wake_lock = getattr(engine, "_lock", None)
