@@ -7079,6 +7079,8 @@ def serve(state_dir: str, device_id: str, display_name: str, host: str, port: in
                 print(f"lan discovery enabled: udp/{lan_responder.port}", flush=True)
             # 自更新看门狗凭它判断新版是不是真的起来了。
             hand.mark_healthy_start()
+            hand.tcp_relay_addr = tcp_relay
+            hand.tcp_relay_secret = tcp_relay_secret
             if tcp_relay:
                 start_tcp_relay_bridge(hand, tcp_relay, tcp_relay_secret)
             # 局域网发现：mDNS 广播（best-effort，失败不影响主服务）。
@@ -9362,6 +9364,11 @@ def device_control_call(hand: "HandServer", action: str, args: dict,
     try:
         if action == "device_status":
             result = device_status(hand)
+            # 中继自动配置：已批准客户端经密封 admin 通道拿到中继
+            # 地址+令牌，App 配对后自动保存，用户不用手填。
+            if getattr(hand, "tcp_relay_addr", ""):
+                result["tcp_relay_address"] = hand.tcp_relay_addr
+                result["tcp_relay_token"] = hand.tcp_relay_secret
         elif action == "device_capabilities":
             result = device_capabilities(hand)
         elif action == "adb_pair":

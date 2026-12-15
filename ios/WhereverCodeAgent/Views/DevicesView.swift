@@ -694,6 +694,19 @@ private struct AddDeviceSheet: View {
                             deviceFolder: selectedFolder
                         )
                         try? LocalData.shared.agents.saveAgent(rec)
+                        // 中继自动配置：配对后经密封 admin 拿中继地址+令牌
+                        // 自动保存，用户不用手填。
+                        Task {
+                            if let args = try? await HandClient.shared.requestHandAdmin(
+                                host: cleanHost, port: port,
+                                targetDeviceId: hello.deviceId,
+                                action: "device_status"),
+                               let addr = args["tcp_relay_address"], !addr.isEmpty,
+                               let tok = args["tcp_relay_token"], !tok.isEmpty {
+                                HandClient.shared.configureTcpRelay(
+                                    address: addr, sharedSecret: tok)
+                            }
+                        }
                         onSaved(rec)
                         dismiss()
                     case .codeExpired(let reason):
@@ -798,6 +811,19 @@ private struct AddDeviceSheet: View {
                             deviceFolder: selectedFolder
                         )
                         try? LocalData.shared.agents.saveAgent(rec)
+                        // 中继自动配置：配对后经密封 admin 拿中继地址+令牌
+                        // 自动保存，用户不用手填。
+                        Task {
+                            if let args = try? await HandClient.shared.requestHandAdmin(
+                                host: cleanHost, port: port,
+                                targetDeviceId: hello.deviceId,
+                                action: "device_status"),
+                               let addr = args["tcp_relay_address"], !addr.isEmpty,
+                               let tok = args["tcp_relay_token"], !tok.isEmpty {
+                                HandClient.shared.configureTcpRelay(
+                                    address: addr, sharedSecret: tok)
+                            }
+                        }
 
                         // 核心硬规则：配对成功不得自动建 Agent 记录、不得触发任何扫描；发现与配对完全独立！
                         onSaved(rec)
