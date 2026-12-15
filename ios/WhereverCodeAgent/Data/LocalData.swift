@@ -356,6 +356,14 @@ public final class LocalChatModel: ObservableObject {
         persistSessionConfig()
     }
 
+    /// A09（对齐安卓）：「设为默认」是独立动作，只写默认对话方，
+    /// 不改当前会话已选对话方（点行才选当前）；清默认大脑标记
+    /// 只动 kv，不触发当前模型切换。
+    public func setDefaultAgentPartner(_ agentId: String) {
+        defaultAgentId = agentId
+        try? data.kv.set("chat.defaultBrainId", nil)
+    }
+
     public func setAsDefaultBrain(_ brainId: String) {
         setDefaultSelection(type: .brain, id: brainId)
     }
