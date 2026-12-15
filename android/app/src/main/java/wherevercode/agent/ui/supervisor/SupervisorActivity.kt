@@ -14,6 +14,8 @@ import wherevercode.agent.core.agent.PlatformConnectionStore
 import wherevercode.agent.core.platform.LocalPlatform
 
 const val EXTRA_SUPERVISION_TASK_ID = "wherevercode.agent.extra.SUPERVISION_TASK_ID"
+/** N2：控制页「席位管理」卡进入——同一监督宿主，标题/引导切席位管理落点。 */
+const val EXTRA_SEAT_MANAGEMENT = "wherevercode.agent.extra.SEAT_MANAGEMENT"
 const val EXTRA_SUPERVISION_PENDING_APPROVALS = "wherevercode.agent.extra.SUPERVISION_PENDING_APPROVALS"
 
 /**
@@ -68,6 +70,7 @@ class SupervisorActivity : ComponentActivity() {
                     provider = provider,
                     onOpenTasks = { openMainActivity(pendingApprovals = true) },
                     onOpenTask = { taskId -> openMainActivity(taskId = taskId) },
+                    seatManagementMode = intent.getBooleanExtra(EXTRA_SEAT_MANAGEMENT, false),
                 )
             }
         }

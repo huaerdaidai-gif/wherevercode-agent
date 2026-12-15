@@ -939,7 +939,14 @@ public struct ProjectsHomeView: View {
                         TextField("Git 仓库地址（可选）", text: $newProjectRepo)
                         TextField("默认分支", text: $newProjectBranch)
                         TextField("工作区路径（如 Documents/workspace）", text: $newProjectPath)
-                    } header: { Text("项目基本信息").textCase(nil) }
+                    } header: { Text("项目基本信息").textCase(nil) } footer: {
+                        // A10 双端同校验：与安卓文件夹来源同一套错误文案
+                        // （名称必填、分支合法、工作区路径必填且为本机相对路径）。
+                        if let error = NewProjectFormValidation.error(
+                            name: newProjectName, branch: newProjectBranch, path: newProjectPath) {
+                            Text(error).foregroundStyle(.red)
+                        }
+                    }
                 }
                 .navigationTitle("新建项目")
                 .navigationBarTitleDisplayMode(.inline)
@@ -952,7 +959,8 @@ public struct ProjectsHomeView: View {
                             createProject()
                             showNewProjectSheet = false
                         }
-                        .disabled(newProjectName.trimmingCharacters(in: .whitespaces).isEmpty)
+                        .disabled(NewProjectFormValidation.error(
+                            name: newProjectName, branch: newProjectBranch, path: newProjectPath) != nil)
                     }
                 }
             }
@@ -3743,10 +3751,13 @@ public struct ChannelsHomeView: View {
         self.onNavigateRoute = onNavigateRoute
     }
 
-    /// 频道可用性：有平台凭证走远程；没配全时走 App 内嵌的本地
-    /// 平台（频道三层一期·本地层），频道页不再落未配置死页。
+    /// 频道可用性（N6）：远程配全走远程；没配全时走 App 内嵌的
+    /// 本地平台（频道三层一期·本地层）——但本地服务真的已装才算
+    /// 可用。此前 `hasToken || channelUsesLocalPlatform` 恒真，
+    /// unconfiguredTokenView 不可达；现远程未配且本地未装时显
+    /// 未配置引导页（与安卓 teamChannelEndpoint 落未配置态同口径）。
     private var channelAvailable: Bool {
-        appState.hasToken || appState.channelUsesLocalPlatform
+        appState.channelAvailable
     }
 
     private var filteredChannels: [ChannelItem] {
@@ -4164,6 +4175,9 @@ public struct ChannelsHomeView: View {
                     .font(.system(size: 40))
                     .foregroundStyle(.secondary.opacity(0.6))
                     .padding(.top, 40)
+                Text("频道未配置")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(Color(red: 0.16, green: 0.15, blue: 0.14))
                 Text("频道还没法连：先去 Agent 页加一个平台 Agent，并在表单的平台凭证栏填入 App 的平台凭证（由你的平台管理员签发）。")
                     .font(.subheadline)
                     .foregroundStyle(Color(red: 0.20, green: 0.19, blue: 0.18))
@@ -4179,16 +4193,23 @@ public struct ChannelsHomeView: View {
                         .padding(.vertical, 8)
                         .background(Color(red: 0.16, green: 0.15, blue: 0.14), in: Capsule())
                 }
+                .accessibilityIdentifier("channels.unconfigured.agents")
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 20)
         }
+        .accessibilityIdentifier("channels.unconfigured")
         .refreshable {
             await refreshChannels()
         }
     }
 
     private func refreshChannels() async {
+        if !channelAvailable {
+            // N6：未配置引导页下拉刷新先重试装本地平台；装起来后
+            // 本地频道可用，仍装不起来则继续显引导页，不冒充已连接。
+            LocalPlatform.install()
+        }
         if channelAvailable {
             await appState.loadChannels()
         }
@@ -5145,6 +5166,20 @@ public struct ChannelDetailWorkspaceView: View {
     }
 
     private var connectionStateText: String {
+        // N6：本地回落不得冒充远程连接——本地层文案明说本机，
+        // 不写「正在连接频道 / WS 已连 / 重连推送」等远程口径。
+        if appState.channelUsesLocalPlatform {
+            switch connectionState {
+            case .live:
+                return "● 本地频道（本机实时）"
+            case .connecting:
+                return "○ 本地频道准备中…"
+            case .polling:
+                return "○ 本地频道（本机补读）"
+            case .stopped:
+                return "○ 本地频道未连接"
+            }
+        }
         switch connectionState {
         case .live:
             return "● 直播推送（WS 已连）"
@@ -7001,7 +7036,7 @@ public struct ChannelDetailWorkspaceView: View {
 
     private func startFeed() {
         guard feed == nil,
-              (appState.hasToken || appState.channelUsesLocalPlatform),
+              appState.channelAvailable,
               let transport = appState.makeChannelTransport(),
               let wsURL = appState.channelWebSocketURL(channelID: currentChannelId) else {
             connectionState = .stopped
@@ -8169,12 +8204,15 @@ public struct ControlHomeView: View {
                 routeId: "supervision"
             )
 
+            // N2：席位管理卡 routeId 不再复用 supervision——否则
+            // accessibilityIdentifier 与监督卡重复（control.card.supervision
+            // 两张），自动化/无障碍无法区分；点击仍开 SeatManagementView。
             controlCard(
                 title: "席位管理",
                 subtitle: "新建席位、席位改名（rename_seat_id）与删除入口",
                 icon: "person.2.badge.gearshape",
                 badge: supervisionBadge,
-                routeId: "supervision"
+                routeId: "seat-management"
             ) { showSeatManagement = true }
 
             controlCard(
@@ -8201,12 +8239,14 @@ public struct ControlHomeView: View {
                 routeId: "automation"
             ) { showWebhookPage = true }
 
+            // 同 N2 去重：已连接应用卡 routeId 不再复用 connections
+            // （与服务连接卡 a11y 重复）；点击仍开已连接应用页。
             controlCard(
                 title: "已连接应用",
                 subtitle: "批准外部 AI 客户端只读连接，查看与撤销授权",
                 icon: "app.connected.to.app.below.fill",
                 badge: "只读授权",
-                routeId: "connections"
+                routeId: "connected-apps"
             ) { showConnectedApps = true }
 
             controlCard(
