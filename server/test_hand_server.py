@@ -2770,9 +2770,137 @@ class AcpModelStateParseTest(unittest.TestCase):
             {"update": {"sessionUpdate": "current_model_update",
                         "currentModelId": "z"}})
         self.assertEqual(current, "z")
-        self.assertEqual(models, [{"modelId": "z", "name": "z"}])
+        # current-only 不得伪造成可选清单。
+        self.assertEqual(models, [])
         self.assertEqual(hs._acp_model_state(None), ([], None))
         self.assertEqual(hs._acp_model_state({"models": "nope"}), ([], None))
+
+
+    def test_current_not_in_available_models_not_added(self):
+        models, current = hs._acp_model_state({"models": {
+            "availableModels": [{"modelId": "a"}],
+            "currentModelId": "z"}})
+        self.assertEqual([m["modelId"] for m in models], ["a"])
+        self.assertEqual(current, "z")
+
+    def test_config_current_value_only_is_empty_list(self):
+        models, current = hs._acp_model_state({"configOptions": [
+            {"category": "model", "currentValue": "m1"}]})
+        self.assertEqual(models, [])
+        self.assertEqual(current, "m1")
+
+
+class AcpSessionModelProbeTest(unittest.TestCase):
+    """临时会话探测专项：资源清理、失败隔离、每小时节流。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = hs.StateStore(self.tmp.name)
+        self.now = [1_000_000.0]
+        reg = {"agents": [{
+            "id": "probe-acp", "name": "Probe ACP", "version": "1.0.0",
+            "distribution": {"binary": {"any": {"cmd": sys.executable}}},
+        }]}
+        self.mgr = hs.AgentDiscoveryManager(
+            self.store, acp_registry=reg, non_acp_adapters={},
+            now_fn=lambda: self.now[0], sleep_fn=lambda _: None)
+        self.mgr._run_acp_initialize_probe = lambda argv, env: (
+            True, {"protocolVersion": 1, "agentInfo": {"name": "Probe", "version": "1.0.0"}},
+            None, 1, None)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _fake_client(self, session=None, session_error=None,
+                     close_error=None, init_error=None):
+        client = mock.Mock()
+        client.initialize.return_value = {}
+        if init_error:
+            client.initialize.side_effect = init_error
+        if session_error:
+            client.session_new.side_effect = session_error
+        else:
+            client.session_new.return_value = session or {
+                "sessionId": "sess-9",
+                "models": {"availableModels": [{"modelId": "m1"}],
+                           "currentModelId": "m1"}}
+        if close_error:
+            client.session_close.side_effect = close_error
+        return client
+
+    def test_probe_closes_session_then_client(self):
+        client = self._fake_client()
+        with patch.object(hs, "AcpClient", return_value=client):
+            models, current = self.mgr._probe_acp_session_models(["fake"], {})
+        self.assertEqual([m["modelId"] for m in models], ["m1"])
+        self.assertEqual(current, "m1")
+        client.session_close.assert_called_once()
+        self.assertEqual(client.session_close.call_args.args[0], "sess-9")
+        client.close.assert_called_once()
+
+    def test_probe_session_new_failure_still_closes_client(self):
+        client = self._fake_client(session_error=RuntimeError("boom"))
+        with patch.object(hs, "AcpClient", return_value=client):
+            self.assertEqual(
+                self.mgr._probe_acp_session_models(["fake"], {}), ([], None))
+        client.session_close.assert_not_called()
+        client.close.assert_called_once()
+
+    def test_probe_initialize_failure_still_closes_client(self):
+        client = self._fake_client(init_error=RuntimeError("nope"))
+        with patch.object(hs, "AcpClient", return_value=client):
+            self.assertEqual(
+                self.mgr._probe_acp_session_models(["fake"], {}), ([], None))
+        client.close.assert_called_once()
+
+    def test_probe_session_close_failure_does_not_lose_models(self):
+        client = self._fake_client(close_error=RuntimeError("close fail"))
+        with patch.object(hs, "AcpClient", return_value=client):
+            models, current = self.mgr._probe_acp_session_models(["fake"], {})
+        self.assertEqual([m["modelId"] for m in models], ["m1"])
+        client.close.assert_called_once()
+
+    def test_probe_current_only_yields_empty_list(self):
+        client = self._fake_client(session={
+            "sessionId": "s1",
+            "models": {"currentModelId": "only-current"}})
+        with patch.object(hs, "AcpClient", return_value=client):
+            models, current = self.mgr._probe_acp_session_models(["fake"], {})
+        self.assertEqual(models, [])
+        self.assertEqual(current, "only-current")
+
+    def test_discovery_probe_failure_isolated_and_throttled_hourly(self):
+        calls = []
+        def failing(argv, env):
+            calls.append(self.now[0])
+            raise RuntimeError("probe exploded")
+        self.mgr._probe_acp_session_models = failing
+        r1 = self.mgr.probe_acp_agent("probe-acp")
+        self.assertTrue(r1["available"])
+        self.assertEqual(r1["acp_models"], [])
+        self.assertEqual(len(calls), 1)
+        # 一小时内连续发现不重复开临时会话。
+        self.now[0] += 1800
+        r2 = self.mgr.probe_acp_agent("probe-acp")
+        self.assertTrue(r2["available"])
+        self.assertEqual(len(calls), 1)
+        # 过一小时才允许再次探测。
+        self.now[0] += 1801
+        r3 = self.mgr.probe_acp_agent("probe-acp")
+        self.assertTrue(r3["available"])
+        self.assertEqual(len(calls), 2)
+
+    def test_discovery_known_models_not_reprobed(self):
+        calls = []
+        def learned(argv, env):
+            calls.append(1)
+            return ([{"modelId": "m1", "name": "M1"}], "m1")
+        self.mgr._probe_acp_session_models = learned
+        r1 = self.mgr.probe_acp_agent("probe-acp")
+        self.assertEqual([m["modelId"] for m in r1["acp_models"]], ["m1"])
+        self.now[0] += 7200
+        self.mgr.probe_acp_agent("probe-acp")
+        self.assertEqual(len(calls), 1)
 
 
 class HandAcpModelSwitchTest(unittest.TestCase):

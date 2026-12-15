@@ -96,6 +96,27 @@ class ChatViewModel : ViewModel() {
          * Codex 的“可靠性修复”回复被当成团队任务的结果，maintainer
          * 当场懵了）。标题取自用户原话，空原话时写“远端轮次”。
          */
+        /**
+         * 模型选择键归一：只归一合法设备复合 ID——agentId 恰为
+         * "<deviceId>:<adapterId>" 且与记录的 deviceId/adapterId
+         * 对得上时按纯 adapterId 记，同类 Agent 跨设备共用选择。
+         * 其余带冒号的 ID（其他命名空间）原样保留，防止不同
+         * Agent 意外共享；纯 ID 原样。
+         */
+        internal fun acpModelKey(
+            agentId: String,
+            deviceId: String? = null,
+            adapterId: String? = null,
+        ): String {
+            val dev = deviceId?.trim().orEmpty()
+            if (dev.isEmpty() || !agentId.startsWith("$dev:")) return agentId
+            val tail = agentId.removePrefix("$dev:")
+            if (tail.isBlank() || tail.contains(':')) return agentId
+            val adapter = adapterId?.trim().orEmpty()
+            if (adapter.isNotEmpty() && tail != adapter) return agentId
+            return tail
+        }
+
         internal fun replyAttributionHeader(taskId: String, prompt: String): String {
             val title = prompt.trim().take(40).ifBlank { "远端轮次" }
             return "【任务 ${taskId.take(8)} · $title】"
@@ -471,13 +492,13 @@ class ChatViewModel : ViewModel() {
     private val acpModelByAgent = LinkedHashMap<String, AcpModelChoice>()
     var onAcpModelChoiceChanged: ((Map<String, AcpModelChoice>) -> Unit)? = null
 
-    // 设备 Agent 的 agentId 可能是 "deviceId:opencode" 复合形，Hand
-    // hello/结果用的是纯 id；统一按纯 id 记（同类 Agent 共用选择）。
-    private fun acpModelKey(agentId: String): String =
-        agentId.substringAfterLast(':')
+    // 设备 Agent 的 agentId 可能是 "deviceId:opencode" 合法复合形，
+    // Hand hello 用纯 id；归一规则见 companion acpModelKey。
+    private fun acpModelKey(agent: AgentRecord): String =
+        acpModelKey(agent.agentId, agent.deviceId, agent.adapterId)
 
-    fun acpModelChoice(agentId: String? = selectedAgent?.agentId): AcpModelChoice =
-        agentId?.let { acpModelByAgent[acpModelKey(it)] } ?: AcpModelChoice()
+    fun acpModelChoice(agent: AgentRecord? = selectedAgent): AcpModelChoice =
+        agent?.let { acpModelByAgent[acpModelKey(it)] } ?: AcpModelChoice()
 
     /** hello/Result 学到清单或当前模型时回填；保留用户已选。 */
     fun noteAcpModels(
@@ -486,7 +507,7 @@ class ChatViewModel : ViewModel() {
         currentModel: String?,
     ) {
         if (agentId.isBlank() || (models.isEmpty() && currentModel.isNullOrBlank())) return
-        val key = acpModelKey(agentId)
+        val key = agentId
         val prev = acpModelByAgent[key] ?: AcpModelChoice()
         val next = prev.copy(
             models = if (models.isNotEmpty()) models else prev.models,
@@ -500,8 +521,8 @@ class ChatViewModel : ViewModel() {
 
     /** 用户选模型（null=默认）；返回是否已记录。 */
     fun setAcpModel(modelId: String?): Boolean {
-        val agentId = selectedAgent?.agentId ?: return false
-        val key = acpModelKey(agentId)
+        val agent = selectedAgent ?: return false
+        val key = acpModelKey(agent)
         val prev = acpModelByAgent[key] ?: AcpModelChoice()
         acpModelByAgent[key] = prev.copy(
             selectedModel = modelId?.trim()?.takeIf { it.isNotEmpty() })
@@ -1695,7 +1716,7 @@ class ChatViewModel : ViewModel() {
                     taskId = remoteTaskId,
                     conversationId = providerThreadId(convId),
                     conversationContinuity = if (conversationContinuity() == ConversationContinuity.SAME) "same" else "independent",
-                    modelId = acpModelChoice(agent.agentId).selectedModel,
+                    modelId = acpModelChoice(agent).selectedModel,
                     text = modelPrompt,
                     timeoutSeconds = 300,
                     goalVersion = goalVersion,
@@ -1720,7 +1741,7 @@ class ChatViewModel : ViewModel() {
                         }
                         is HandEvent.Result -> {
                             progressTicker?.cancel()
-                            noteAcpModels(agent.agentId, event.acpModels, event.acpCurrentModel)
+                            noteAcpModels(acpModelKey(agent), event.acpModels, event.acpCurrentModel)
                             runTimeline.setAssistantText(turnId, event.output)
                             assistantText.clear()
                             assistantText.append(event.output)

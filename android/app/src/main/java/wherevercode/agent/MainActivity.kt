@@ -15637,7 +15637,7 @@ class MainActivity : AppCompatActivity() {
     private fun showAcpModelPicker() {
         if (!::chatViewModel.isInitialized) return
         val agent = chatViewModel.selectedAgent ?: return
-        val choice = chatViewModel.acpModelChoice(agent.agentId)
+        val choice = chatViewModel.acpModelChoice(agent)
         if (choice.models.isEmpty()) {
             toast("暂无模型清单：先发一条消息，或在设备页重新发现")
             return

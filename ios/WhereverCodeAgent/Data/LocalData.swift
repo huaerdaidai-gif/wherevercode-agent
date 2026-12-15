@@ -52,17 +52,34 @@ public final class LocalChatModel: ObservableObject {
     /// 通用模型切换（ACP session/set_model）：清单来自 Hand hello
     /// 与每轮结果回填，选择按 Agent 记并持久化；未选=默认模型。
     @Published public var acpModelByAgent: [String: AcpModelChoice] = [:]
-    public static func acpModelKey(_ agentId: String) -> String {
-        agentId.contains(":") ? String(agentId.split(separator: ":").last!) : agentId
+    /// 模型选择键归一：只归一合法设备复合 ID——agentId 恰为
+    /// "<deviceId>:<adapterId>" 且与记录的 deviceId/adapterId
+    /// 对得上时按纯 adapterId 记，同类 Agent 跨设备共用选择。
+    /// 其余带冒号的 ID（其他命名空间）原样保留，防止不同
+    /// Agent 意外共享；纯 ID 原样。与 Android 同一套规则。
+    public static func acpModelKey(_ agentId: String,
+                                   deviceId: String? = nil,
+                                   adapterId: String? = nil) -> String {
+        let dev = (deviceId ?? "").trimmingCharacters(in: .whitespaces)
+        guard !dev.isEmpty, agentId.hasPrefix(dev + ":") else { return agentId }
+        let tail = String(agentId.dropFirst(dev.count + 1))
+        guard !tail.isEmpty, !tail.contains(":") else { return agentId }
+        let adapter = (adapterId ?? "").trimmingCharacters(in: .whitespaces)
+        if !adapter.isEmpty && tail != adapter { return agentId }
+        return tail
+    }
+    public static func acpModelKey(_ agent: AgentRecord) -> String {
+        acpModelKey(agent.agentId, deviceId: agent.deviceId,
+                    adapterId: agent.adapterId)
     }
     public var acpModelChoice: AcpModelChoice {
         guard let agent = selectedAgent else { return AcpModelChoice() }
-        return acpModelByAgent[Self.acpModelKey(agent.agentId)] ?? AcpModelChoice()
+        return acpModelByAgent[Self.acpModelKey(agent)] ?? AcpModelChoice()
     }
     public func noteAcpModels(agentId: String, models: [AcpModelOption],
                               currentModel: String?) {
         if agentId.isEmpty || (models.isEmpty && (currentModel ?? "").isEmpty) { return }
-        let key = Self.acpModelKey(agentId)
+        let key = agentId
         var next = acpModelByAgent[key] ?? AcpModelChoice()
         if !models.isEmpty { next.models = models }
         if let currentModel, !currentModel.isEmpty { next.currentModel = currentModel }
@@ -72,7 +89,7 @@ public final class LocalChatModel: ObservableObject {
     }
     public func setAcpModel(_ modelId: String?) {
         guard let agent = selectedAgent else { return }
-        let key = Self.acpModelKey(agent.agentId)
+        let key = Self.acpModelKey(agent)
         var next = acpModelByAgent[key] ?? AcpModelChoice()
         next.selectedModel = modelId?.trimmingCharacters(in: .whitespaces)
             .flatMap { $0.isEmpty ? nil : $0 }
@@ -897,7 +914,7 @@ public final class LocalChatModel: ObservableObject {
                     modelId: acpModelChoice.selectedModel,
                     onModelState: { [weak self] models, current in
                         Task { @MainActor in
-                            self?.noteAcpModels(agentId: realAgentId,
+                            self?.noteAcpModels(agentId: LocalChatModel.acpModelKey(agent),
                                                 models: models,
                                                 currentModel: current)
                         }

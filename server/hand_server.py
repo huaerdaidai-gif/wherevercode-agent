@@ -1162,8 +1162,9 @@ def _acp_model_state(payload: dict | None) -> tuple[list[dict], str | None]:
         cur = str(update.get("currentModelId") or "").strip()
         if cur:
             current = cur
-    if current:
-        _add(current)
+    # currentModelId 只表示当前模型状态，不是可选清单：清单只能来自
+    # availableModels / model configOptions 的 options。current-only
+    # 时返回空清单，双端据此不展示选择器，不伪造完整目录。
     return models, current
 
 
@@ -1642,7 +1643,11 @@ class AgentDiscoveryManager:
         model_attempted_at = float(prev.get("acp_model_probe_attempted_at") or 0)
         if not known_models and now - model_attempted_at >= 3600.0:
             model_attempted_at = now
-            learned, learned_current = self._probe_acp_session_models(launch_argv, run_env)
+            try:
+                learned, learned_current = self._probe_acp_session_models(launch_argv, run_env)
+            except Exception:
+                # 模型探测失败隔离：不影响 initialize 已证明的可用性。
+                learned, learned_current = [], None
             if learned:
                 known_models = learned
             if learned_current:
@@ -1666,7 +1671,7 @@ class AgentDiscoveryManager:
             "probed_at_ts": now,
             "probe_attempts": attempts,
             "consecutive_transient_failures": 0,
-            "models": [m["modelId"] for m in known_models] or list(prev.get("models") or []),
+            "models": [m["modelId"] for m in known_models],
             "acp_models": known_models,
             "selected_model": selected_model,
             "acp_model_probe_attempted_at": model_attempted_at,
@@ -1907,6 +1912,7 @@ class AgentDiscoveryManager:
         if AcpClient is None:
             return [], None
         client = AcpClient(launch_argv, cwd=os.path.expanduser("~"), env=run_env)
+        session_id = None
         try:
             init = client.initialize(timeout=min(15.0, self.probe_timeout + 7.0))
             auth_methods = init.get("authMethods") if isinstance(init, dict) else None
@@ -1915,11 +1921,25 @@ class AgentDiscoveryManager:
                 if first.get("id"):
                     client.authenticate(str(first["id"]), timeout=30.0)
             sess = client.session_new(cwd=os.path.expanduser("~"), timeout=30.0)
+            if isinstance(sess, dict):
+                session_id = str(sess.get("sessionId") or "").strip() or None
             return _acp_model_state(sess)
         except Exception:
             return [], None
         finally:
-            client.close()
+            # 临时会话显式清理：协议支持 session/close 就先关会话，
+            # 清理失败不影响探测结果，最后总关客户端进程。
+            if session_id:
+                try:
+                    close_session = getattr(client, "session_close", None)
+                    if callable(close_session):
+                        close_session(session_id, timeout=5.0)
+                except Exception:
+                    pass
+            try:
+                client.close()
+            except Exception:
+                pass
 
     def probe_agent(self, agent_id: str, spec: dict | None = None) -> dict:
         if spec is None and agent_id in self.acp_entries:

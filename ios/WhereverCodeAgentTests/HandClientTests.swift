@@ -914,6 +914,40 @@ final class AcpModelSwitchTests: XCTestCase {
         XCTAssertTrue(RemoteAgentInfo.parseAcpModelsJson(nil).isEmpty)
     }
 
+    @MainActor
+    func testAcpModelKeyLegitDeviceCompositeSharesAcrossDevices() {
+        XCTAssertEqual(
+            LocalChatModel.acpModelKey("deviceA:opencode",
+                                       deviceId: "deviceA",
+                                       adapterId: "opencode"),
+            "opencode")
+        XCTAssertEqual(
+            LocalChatModel.acpModelKey("deviceB:opencode",
+                                       deviceId: "deviceB",
+                                       adapterId: "opencode"),
+            "opencode")
+    }
+
+    @MainActor
+    func testAcpModelKeyOtherNamespaceIsNotNormalized() {
+        XCTAssertEqual(
+            LocalChatModel.acpModelKey("vendorA:codex",
+                                       deviceId: "deviceA",
+                                       adapterId: "codex"),
+            "vendorA:codex")
+        XCTAssertEqual(LocalChatModel.acpModelKey("vendorA:codex"),
+                       "vendorA:codex")
+        XCTAssertEqual(
+            LocalChatModel.acpModelKey("opencode", deviceId: "deviceA",
+                                       adapterId: "opencode"),
+            "opencode")
+        XCTAssertEqual(
+            LocalChatModel.acpModelKey("deviceA:other",
+                                       deviceId: "deviceA",
+                                       adapterId: "opencode"),
+            "deviceA:other")
+    }
+
     func testRemoteAgentInfoDecodesLegacyJsonWithoutModels() throws {
         let json = """
         {"agentId":"opencode","displayName":"OpenCode","kind":"agent",
