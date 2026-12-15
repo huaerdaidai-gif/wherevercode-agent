@@ -941,7 +941,7 @@ public actor HandClient {
     }
 
     /// 配置 TCP 出站中继（地址 host:port + 共享令牌，令牌进 Keychain）。
-    public func configureTcpRelay(address: String, sharedSecret: String) throws {
+    nonisolated public func configureTcpRelay(address: String, sharedSecret: String) throws {
         try HandTcpRelayConfigStore.save(address: address, secret: sharedSecret)
     }
 
