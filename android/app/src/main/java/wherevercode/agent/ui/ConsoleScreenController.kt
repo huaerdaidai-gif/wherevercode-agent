@@ -62,6 +62,10 @@ class ConsoleScreenController(
     private val onOpenMcp: () -> Unit = {},
     private val onOpenConnections: () -> Unit = {},
     private val onOpenSupervision: () -> Unit = {},
+    /** N2：席位管理卡（对齐 iOS 控制页同位卡；复用监督页「管理席位」rename/delete）。 */
+    private val onOpenSeatManagement: () -> Unit = {},
+    /** N2：已连接应用卡（对齐 iOS 控制页同位卡；复用公开 MCP 已连接应用屏）。 */
+    private val onOpenConnectedApps: () -> Unit = {},
     private val onToast: (String) -> Unit = {},
     private val onOpenModels: () -> Unit = {},
     private val onOpenUsage: () -> Unit = {},
@@ -969,6 +973,17 @@ class ConsoleScreenController(
             isTodo = false,
             onClick = { onOpenSupervision() },
         ))
+        // N2 双端入口对齐：与 iOS 控制页同序补「席位管理」卡（监督之后、
+        // 模型之前）；能力复用监督页席位卡「管理席位」的 rename/delete，
+        // 不新做一套席位能力。角标与监督卡同源同一汇总。
+        container.addView(controlCard(
+            title = "席位管理",
+            subtitle = "新建席位、席位改名（rename_seat_id）与删除入口",
+            iconRes = R.drawable.ic_team,
+            badge = ConsoleSnapshot.supervisionBadge(snapshot?.platformSummary),
+            isTodo = false,
+            onClick = { onOpenSeatManagement() },
+        ))
         container.addView(controlCard(
             title = "模型",
             subtitle = "添加模型服务商与免费 Token，配置智能路由",
@@ -1004,6 +1019,17 @@ class ConsoleScreenController(
                 renderModules()
                 root.post { root.scrollTo(0, 0) }
             },
+        ))
+        // N2 双端入口对齐：与 iOS 控制页同序补「已连接应用」卡（Webhook
+        // 之后、任务中心之前）；复用 MCP 页既有已连接应用屏（批准/撤销），
+        // 不新做授权能力。
+        container.addView(controlCard(
+            title = "已连接应用",
+            subtitle = "批准外部 AI 客户端只读连接，查看与撤销授权",
+            iconRes = R.drawable.ic_grid,
+            badge = "只读授权",
+            isTodo = false,
+            onClick = { onOpenConnectedApps() },
         ))
         container.addView(controlCard(
             title = "任务中心",
