@@ -4,7 +4,7 @@ public struct AppFlagshipCapabilities: FlagshipCapabilityProvider {
     public let appState: AppState?
     public var onOpenTab: ((AppTab) -> Void)?
 
-    /// 具备真实本地交互、SQLite 持久化、Keychain 存储、沙盒文件读写或 MCP/HTTPS 网络调用的 39 个路由（尚未在真机完成端到端 UI 验收，诚实标记为 IMPLEMENTED_UNVERIFIED）
+    /// 具备真实本地交互、SQLite 持久化、Keychain 存储、沙盒文件读写或 MCP/HTTPS 网络调用的 44 个路由（尚未在真机完成端到端 UI 验收，诚实标记为 IMPLEMENTED_UNVERIFIED）
     public static let implementedRoutes: Set<String> = [
         // 对话 (5)
         "chat", "conversation", "history", "search", "voice",
@@ -24,7 +24,7 @@ public struct AppFlagshipCapabilities: FlagshipCapabilityProvider {
         "memory", "skillsmarket", "skillbuilder", "context", "research", "personas"
     ]
 
-    /// 已有本地状态/协议定义，但依赖远端 Hand 配对或服务端尚未开放的 MCP 接口（18 个路由，诚实标记为 ADAPTER_PENDING）
+    /// 已有本地状态/协议定义，但依赖远端 Hand 配对或服务端尚未开放的 MCP 接口（13 个路由，诚实标记为 ADAPTER_PENDING）
     public static let adapterPendingRoutes: Set<String> = [
         "git", "team", "agentresume", "handoff",
         "agentimport", "network", "routes",
