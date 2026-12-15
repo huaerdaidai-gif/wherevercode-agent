@@ -254,12 +254,16 @@
         </LinearLayout>
 
         <!-- 已添加模型块：模型自己的列表（ModelListRows 按类型分组
-             渲染到 modelListContainer），末尾不放添加按钮。 -->
+             渲染到 modelListContainer），末尾不放添加按钮。D03 总数
+             标题对齐 iOS「已添加的模型（N）」：N=可见行数，由
+             MainActivity.refreshModelList 每次刷新时写入；布局默认值
+             带（0），任何时刻都不出现无总数标题。 -->
         <TextView
+            android:id="@+id/modelListTitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="20dp"
-            android:text="已添加的模型"
+            android:text="已添加的模型（0）"
             android:textColor="@color/text_primary"
             android:textSize="14sp"
             android:textStyle="bold" />

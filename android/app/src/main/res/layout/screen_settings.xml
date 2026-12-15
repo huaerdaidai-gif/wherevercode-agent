@@ -1216,6 +1216,80 @@
             android:textColor="@color/text_tertiary"
             android:textSize="10sp" />
 
+        <!-- A15 连接管理子链接（2026-12-15，对齐 iOS
+             ConnectionManagementView）：代码仓授权与高级设置不再同页
+             展开长表单，改子链接下沉到既有 REPOS / TOKEN 分节，点按
+             接线见 MainActivity.bindPlatformConnectionSettings，返回
+             先回连接管理。本容器是根布局直接子级但不是 TextView，
+             SettingsSections 锚点扫描（只认直接子级 TextView）不受
+             影响；容器内标题与锚点同名也无妨（非直接子级）。 -->
+        <LinearLayout
+            android:id="@+id/connectionsSublinks"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="代码仓授权"
+                android:textColor="@color/text_primary"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="GitHub / GitLab / Gitee 授权在子页里保存，状态只显示已配 / 未配。"
+                android:textColor="@color/text_tertiary"
+                android:textSize="10sp" />
+
+            <TextView
+                android:id="@+id/buttonConnectionsRepos"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_card"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
+                android:text="仓库授权　›"
+                android:textColor="@color/text_primary"
+                android:textSize="14sp"
+                android:contentDescription="打开仓库授权子页" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:text="高级设置"
+                android:textColor="@color/text_primary"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/buttonConnectionsToken"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_card"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
+                android:text="手动地址、凭证与令牌签发　›"
+                android:textColor="@color/text_primary"
+                android:textSize="14sp"
+                android:contentDescription="打开手动地址、凭证与令牌签发子页" />
+        </LinearLayout>
+
         <!-- GitHub 闭环（2026-11-11）：设置页 GitHub 授权行。放在高级配置
              折叠之外，常驻可见——用户在设置里找得到。token 只存本机
              Keystore，状态只显示“已配/未配”，绝不显示 token 值。 -->

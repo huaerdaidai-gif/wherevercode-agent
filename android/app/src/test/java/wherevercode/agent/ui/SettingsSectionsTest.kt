@@ -76,17 +76,37 @@ class SettingsSectionsTest {
     }
 
     @Test
-    fun `connections section shows repos and token blocks together`() {
+    fun `connections section shows status and sublinks, repos and token sunk`() {
+        // A15：连接管理对齐 iOS 分组粒度——本页只显连接平台块 + 代码仓
+        // 授权 / 高级设置子链接行，仓库授权与令牌签发长表单下沉子页，
+        // 不再同页展开。
         val root = rootWithHome()
         SettingsSections.apply(root, SettingsSections.Section.CONNECTIONS)
         assertEquals(View.VISIBLE, visibilityOf(root, R.id.platformConnectionSummaryAddress))
         assertEquals(View.VISIBLE, visibilityOf(root, R.id.platformConnectionSummaryConnectionState))
+        assertEquals(View.VISIBLE, visibilityOf(root, R.id.connectionsSublinks))
+        assertEquals(View.VISIBLE, visibilityOf(root, R.id.buttonConnectionsRepos))
+        assertEquals(View.VISIBLE, visibilityOf(root, R.id.buttonConnectionsToken))
+        assertEquals(View.GONE, visibilityOf(root, R.id.githubAuthStatus))
+        assertEquals(View.GONE, visibilityOf(root, R.id.gitlabAuthStatus))
+        assertEquals(View.GONE, visibilityOf(root, R.id.giteeAuthStatus))
+        assertEquals(View.GONE, visibilityOf(root, R.id.platformTokenStatus))
+        assertEquals(View.GONE, visibilityOf(root, R.id.brainListContainer))
+        assertEquals(View.GONE, visibilityOf(root, R.id.handAutoSyncRow))
+    }
+
+    @Test
+    fun `repos subpage shows repo auth blocks without connection status`() {
+        // A15 子链接落点：仓库授权分节只显三家授权块，连接平台块与
+        // 子链接行不残留。
+        val root = rootWithHome()
+        SettingsSections.apply(root, SettingsSections.Section.REPOS)
         assertEquals(View.VISIBLE, visibilityOf(root, R.id.githubAuthStatus))
         assertEquals(View.VISIBLE, visibilityOf(root, R.id.gitlabAuthStatus))
         assertEquals(View.VISIBLE, visibilityOf(root, R.id.giteeAuthStatus))
-        assertEquals(View.VISIBLE, visibilityOf(root, R.id.platformTokenStatus))
-        assertEquals(View.GONE, visibilityOf(root, R.id.brainListContainer))
-        assertEquals(View.GONE, visibilityOf(root, R.id.handAutoSyncRow))
+        assertEquals(View.GONE, visibilityOf(root, R.id.platformConnectionSummaryAddress))
+        assertEquals(View.GONE, visibilityOf(root, R.id.connectionsSublinks))
+        assertEquals(View.GONE, visibilityOf(root, R.id.platformTokenStatus))
     }
 
     @Test

@@ -94,15 +94,16 @@ class BrainCapsuleVisibilityTest {
                 selectorText.endsWith(" ⌄"),
         )
 
-        // 切回新对话：胶囊仍隐藏，选择器回到未选态文案。
+        // 切回新对话：胶囊仍隐藏，选择器回到无 Agent 文案（N1 对齐
+        // iOS partnerLabel「本机大脑（不使用 Agent）」）。
         assertTrue(viewModel.newConversation())
         assertTrue(
             "切回新对话仍不应显示大脑胶囊",
             waitForCapsuleVisibility(activity, View.GONE),
         )
         assertEquals(
-            "新对话里选择器应回到未选态",
-            "选择对话方 ⌄",
+            "新对话里选择器应回到无 Agent 文案",
+            "本机大脑（不使用 Agent） ⌄",
             activity.findViewById<TextView>(R.id.buttonAgentSelect).text.toString(),
         )
 

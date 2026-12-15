@@ -23,7 +23,12 @@ object SettingsSections {
         BRAIN("大脑", setOf(Block.BRAIN)),
         REPOS("仓库授权", setOf(Block.REPOS)),
         TOKEN("平台连接与令牌签发", setOf(Block.TOKEN)),
-        CONNECTIONS("连接管理", setOf(Block.CONNECTION_STATUS, Block.REPOS, Block.TOKEN)),
+        // A15（2026-12-15）：连接管理对齐 iOS ConnectionManagementView
+        // 分组粒度——本页只显连接平台块，代码仓授权与手动地址/凭证/
+        // 令牌签发改子链接下沉到 REPOS / TOKEN 分节（子链接行在
+        // screen_settings 连接平台块末尾，接线见 MainActivity），
+        // 不再三块长表单同页滚动；三块内容与接线一字不动。
+        CONNECTIONS("连接管理", setOf(Block.CONNECTION_STATUS)),
         WORKSPACE("工作区", setOf(Block.WORKSPACE)),
         AUTONOMY("自主度", setOf(Block.AUTONOMY)),
         HAND("跨端同步", setOf(Block.HAND)),

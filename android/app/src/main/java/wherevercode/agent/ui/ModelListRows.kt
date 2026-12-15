@@ -52,6 +52,13 @@ object ModelListRows {
     /** 列表行里免费条目的标注文案（与 iOS 行「免费」角标同义）。 */
     const val FREE_TAG: String = "免费"
 
+    /**
+     * D03 已添加模型总数标题（对齐 iOS ModelSettingsView
+     * 「已添加的模型（N）」）：N = 可见行数（[buildRows] 的 size，
+     * 分组标题行不重复计；平台席位行计入，与分组条目数一致）。
+     */
+    fun addedModelsTitle(visibleCount: Int): String = "已添加的模型（$visibleCount）"
+
     /** 这条连接是不是免费额度条目：免费预设流程与设备发现落配置时 extra 写 tier=free。 */
     fun isFreeTier(config: BrainConfig): Boolean =
         config.extra[FreeProviderPresets.EXTRA_TIER] == FreeProviderPresets.TIER_FREE
