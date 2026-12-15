@@ -79,3 +79,63 @@ class FsBoundaryExtraTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AcpRegistrySeedTests(unittest.TestCase):
+    def test_seed_covers_registry_without_legacy_duplicates(self):
+        entries = load_acp_registry_entries()
+        ids = [e["id"] for e in entries]
+        self.assertEqual(len(ids), len(set(ids)))
+        # 44 official registry entries (46 read 2026-12-15 minus the
+        # opencode-v2 / kimi legacy duplicates) + 5 documented non-registry
+        # ACP CLIs preconfigured by Orca/Paseo.
+        self.assertEqual(len(ids), 49)
+        self.assertNotIn("opencode-v2", ids)
+        self.assertNotIn("kimi", ids)
+        for expected in ("kiro", "cursor", "cline", "codebuddy-code",
+                         "kimi-code", "qoder", "trae-cli", "hermes",
+                         "openclaw", "deepseek-harness", "fx", "muse-code"):
+            self.assertIn(expected, ids)
+
+    def test_unverified_seed_agents_are_candidates(self):
+        from acp_client import acp_verification_level
+        self.assertEqual(acp_verification_level("opencode"), "verified")
+        for agent_id in ("kiro", "cursor", "trae-cli", "hermes", "claude-acp"):
+            self.assertEqual(acp_verification_level(agent_id), "candidate")
+
+    def test_local_cli_fallbacks_resolve_installed_clis(self):
+        entries = {e["id"]: e for e in load_acp_registry_entries()}
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("kiro-cli", "traecli", "cline", "dsh"):
+                path = os.path.join(d, name)
+                with open(path, "w") as fh:
+                    fh.write("#!/bin/sh\n")
+                os.chmod(path, 0o755)
+            env = {"PATH": d}
+            self.assertEqual(
+                resolve_acp_launch_spec(entries["kiro"], search_dirs=(d,), env=env)[0][1:],
+                ["acp"])
+            self.assertEqual(
+                resolve_acp_launch_spec(entries["trae-cli"], search_dirs=(d,), env=env)[0][1:],
+                ["acp", "serve"])
+            self.assertEqual(
+                resolve_acp_launch_spec(entries["cline"], search_dirs=(d,), env=env)[0][1:],
+                ["--acp"])
+            self.assertEqual(
+                resolve_acp_launch_spec(entries["deepseek-harness"], search_dirs=(d,), env=env)[0][1:],
+                ["--profile", "acp"])
+
+    def test_package_only_entry_needs_explicit_npx_opt_in(self):
+        entries = {e["id"]: e for e in load_acp_registry_entries()}
+        with tempfile.TemporaryDirectory() as d:
+            npx = os.path.join(d, "npx")
+            with open(npx, "w") as fh:
+                fh.write("#!/bin/sh\n")
+            os.chmod(npx, 0o755)
+            env = {"PATH": d}
+            argv, _ = resolve_acp_launch_spec(
+                entries["deepagents"], search_dirs=(d,), env=env)
+            self.assertIsNone(argv)
+            argv, _ = resolve_acp_launch_spec(
+                entries["deepagents"], search_dirs=(d,), env=env, allow_npx=True)
+            self.assertEqual(argv[1:], ["-y", "deepagents-acp@0.1.7"])
