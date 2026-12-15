@@ -62,7 +62,7 @@ class ConsoleScreenController(
     private val onOpenMcp: () -> Unit = {},
     private val onOpenConnections: () -> Unit = {},
     private val onOpenSupervision: () -> Unit = {},
-    /** N2：席位管理卡（对齐 iOS 控制页同位卡；复用监督页「管理席位」rename/delete）。 */
+    /** N2 席位管理卡：对齐 iOS 控制页同位卡，复用监督页「管理席位」rename/delete。 */
     private val onOpenSeatManagement: () -> Unit = {},
     /** N2：已连接应用卡（对齐 iOS 控制页同位卡；复用公开 MCP 已连接应用屏）。 */
     private val onOpenConnectedApps: () -> Unit = {},
