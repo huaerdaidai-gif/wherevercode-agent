@@ -487,8 +487,9 @@ class ConsoleScreenControllerTest {
         assertContains(texts, "https://platform.example.test")
         assertNotContains(texts, "/api/open/v1/mcp")
         // 270：快照未到角标显示「—」，不凭 Token 旧状态报已连接。
+        // 整串精确匹配角标，避免 N2「已连接应用」卡标题子串误命中。
         assertContains(texts, "—")
-        assertNotContains(texts, "已连接")
+        assertFalse(texts.contains("已连接"))
         assertNotContains(texts, "配置 Token")
 
         val without = controller()
