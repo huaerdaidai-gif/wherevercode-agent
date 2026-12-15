@@ -47,6 +47,8 @@ data class Message(
      */
     val toolCalls: List<ChatToolCall> = emptyList(),
     val toolCallId: String? = null,
+    /** ACP thought/reasoning, folded in UI; never part of [content]. */
+    val thought: String = "",
 ) {
     init {
         require(role in ROLES) { "unknown message role: $role" }

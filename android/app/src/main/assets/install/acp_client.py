@@ -494,14 +494,28 @@ class AcpError(RuntimeError):
         self.stderr = stderr
 
 
-def _extract_update_text(update: object) -> str:
-    """Extract displayable text from a standard ACP session/update payload."""
+def _extract_update(update: object) -> tuple[str, str]:
+    """Classify an ACP session/update payload as (kind, text).
+
+    kind is "thought" for agent_thought_chunk (reasoning the UI folds
+    into the process line), "message" for agent_message_chunk / legacy
+    untyped text (the reply body), and "" for updates carrying no
+    displayable reply text (tool calls, plans, mode/config changes):
+    their text must never leak into the reply body.
+    """
     if not isinstance(update, dict):
-        return ""
+        return "", ""
+    session_update = str(update.get("sessionUpdate") or "")
+    if session_update == "agent_thought_chunk":
+        kind = "thought"
+    elif session_update in ("", "agent_message_chunk"):
+        kind = "message"
+    else:
+        return "", ""
     # Standard ACP: {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "..."}}
     content = update.get("content")
     if isinstance(content, dict) and isinstance(content.get("text"), str):
-        return content["text"]
+        return kind, content["text"]
     if isinstance(content, list):
         parts = [
             item.get("text", "")
@@ -509,13 +523,19 @@ def _extract_update_text(update: object) -> str:
             if isinstance(item, dict) and isinstance(item.get("text"), str)
         ]
         if parts:
-            return "".join(parts)
+            return kind, "".join(parts)
     # Direct text update: {"type": "text", "text": "..."} or {"delta": "..."}
     if isinstance(update.get("text"), str):
-        return update["text"]
+        return kind, update["text"]
     if isinstance(update.get("delta"), str):
-        return update["delta"]
-    return ""
+        return kind, update["delta"]
+    return "", ""
+
+
+def _extract_update_text(update: object) -> str:
+    """Reply-body text only; thought chunks are not body text."""
+    kind, text = _extract_update(update)
+    return text if kind == "message" else ""
 
 
 
@@ -539,7 +559,9 @@ def classify_acp_update(params: object) -> dict:
     kind = str(update.get("sessionUpdate") or "unknown")
     event = {"kind": kind, "sessionId": str(p.get("sessionId") or ""), "update": update}
     if kind in ("agent_message_chunk", "agent_thought_chunk", "user_message_chunk"):
-        event["text"] = _extract_update_text(update)
+        # Thought text rides the event (folded by the UI), never the
+        # reply body; _extract_update_text would blank it out.
+        event["text"] = _extract_update(update)[1]
     elif kind == "plan" or kind == "plan_update":
         event["entries"] = update.get("entries") if isinstance(update.get("entries"), list) else []
     elif kind == "available_commands_update":
@@ -941,9 +963,10 @@ class AcpClient:
             if msg_method == "session/update":
                 p = msg.get("params") if isinstance(msg.get("params"), dict) else {}
                 event = classify_acp_update(p)
-                text = event.get("text", "") if event["kind"] == "agent_message_chunk" else ""
+                kind, text = _extract_update(p.get("update"))
                 if on_update is not None:
-                    on_update(text, {**p, "_acp_event": event})
+                    on_update(text, {**p, "updateKind": kind,
+                                     "_acp_event": event})
                 continue
 
             # Bidirectional server->client request (e.g. session/request_permission)
@@ -1075,10 +1098,13 @@ class AcpClient:
         watch_conn=None,
     ) -> dict:
         collected: list[str] = []
+        thought_chunks: list[str] = []
         events: list[dict] = []
 
         def _handle_update(text: str, raw_params: dict) -> None:
-            if text:
+            if text and raw_params.get("updateKind") == "thought":
+                thought_chunks.append(text)
+            elif text:
                 collected.append(text)
             event = raw_params.get("_acp_event") if isinstance(raw_params, dict) else None
             if isinstance(event, dict):
@@ -1103,6 +1129,7 @@ class AcpClient:
         return {
             "result": res,
             "output": output,
+            "thought": "".join(thought_chunks),
             "events": events,
             "stopReason": res.get("stopReason") or res.get("status") or "end_turn",
             "usage": res.get("usage") if isinstance(res.get("usage"), dict) else None,

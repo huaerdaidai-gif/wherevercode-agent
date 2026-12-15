@@ -1123,7 +1123,7 @@ public actor HandClient {
         agentId: String,
         action: String,
         args: [String: String],
-        onProgress: ((String) -> Void)? = nil
+        onProgress: ((String, String) -> Void)? = nil
     ) async throws -> [String: Any] {
         return try await Task.detached {
             let (ownId, ownPriv) = try HandIdentityManager.getOrCreateDeviceIdentity()
@@ -1200,7 +1200,15 @@ public actor HandClient {
                         let formatted = msg.isEmpty
                             ? Self.formatAcpEvent(pArgs["acp_event"] as? String)
                             : msg
-                        if !formatted.isEmpty { onProgress?(formatted) }
+                        // Thought folds into the process line, never
+                        // the body; old Hand without kind but with a
+                        // thought acp_event summary folds too.
+                        let kind = (pArgs["kind"] as? String)
+                            ?? ((msg.isEmpty &&
+                                 ((pArgs["acp_event"] as? String)?
+                                    .contains("agent_thought_chunk") ?? false))
+                                ? "thought" : "message")
+                        if !formatted.isEmpty { onProgress?(formatted, kind) }
                     }
                     continue
                 } else if type == "cross_device_result" {
@@ -1418,6 +1426,12 @@ public actor HandClient {
         return (confirmed, msg)
     }
 
+    public struct HandRunResult: Sendable {
+        public let output: String
+        /// ACP thought/reasoning, separate from the output conclusion.
+        public let thought: String
+    }
+
     /// 执行远程 Agent 任务并流式获取日志
     public func runAgent(
         host: String,
@@ -1433,10 +1447,35 @@ public actor HandClient {
         onModelState: (([AcpModelOption], String?) -> Void)? = nil,
         onProgress: @escaping (String) -> Void
     ) async throws -> String {
+        try await runAgentWithThought(
+            host: host, port: port, targetDeviceId: targetDeviceId,
+            folder: folder, agentId: agentId, prompt: prompt,
+            timeoutSeconds: timeoutSeconds, conversationId: conversationId,
+            conversationContinuity: conversationContinuity,
+            modelId: modelId,
+            onModelState: onModelState,
+            onProgress: { message, _ in onProgress(message) }
+        ).output
+    }
+
+    public func runAgentWithThought(
+        host: String,
+        port: Int = 18743,
+        targetDeviceId: String,
+        folder: String,
+        agentId: String,
+        prompt: String,
+        timeoutSeconds: Double = 30.0,
+        conversationId: String? = nil,
+        conversationContinuity: String = "independent",
+        modelId: String? = nil,
+        onModelState: (([AcpModelOption], String?) -> Void)? = nil,
+        onProgress: @escaping (String, String) -> Void
+    ) async throws -> HandRunResult {
         let argv = ["agent", agentId, prompt]
         guard let argvData = try? JSONSerialization.data(withJSONObject: argv),
               let argvStr = String(data: argvData, encoding: .utf8) else {
-            return ""
+            return HandRunResult(output: "", thought: "")
         }
         let res = try await executeCall(
             host: host,
@@ -1471,7 +1510,9 @@ public actor HandClient {
                 onModelState(models, current)
             }
         }
-        return args?["output"] as? String ?? "执行完成"
+        return HandRunResult(
+            output: args?["output"] as? String ?? "执行完成",
+            thought: args?["thought"] as? String ?? "")
     }
 
     /// 判断已登记设备记录与发现的对端是否为同一物理设备（严格基于稳定 deviceId、已验证公钥引用或已配对公钥指纹，严禁按设备名称、IP 或端口猜测合并）

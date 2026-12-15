@@ -2702,6 +2702,7 @@ class HandServer:
             next_seq = seq + 1
             turn_ok = False
             output_chunks: list[str] = []
+            thought_chunks: list[str] = []
             deadline = time.time() + timeout_s
             try:
                 if revoked_before_start:
@@ -2831,13 +2832,19 @@ class HandServer:
                     if _models:
                         cached_model_state["models"] = _models
                     event = _raw.get("_acp_event") if isinstance(_raw, dict) else None
-                    if text:
+                    # ACP thought/reasoning is process, not reply body:
+                    # tag it so both apps fold it into the process line
+                    # and keep the body to the conclusion only.
+                    kind = "thought" if _raw.get("updateKind") == "thought" else "message"
+                    if text and kind == "thought":
+                        thought_chunks.append(text)
+                    elif text:
                         output_chunks.append(text)
                         if self.turn_reporter is not None:
                             self.turn_reporter.on_agent_output_line(run_agent_id, text)
                     if not text and not event:
                         return
-                    args = {"message": text[-1000:]}
+                    args = {"message": text[-1000:], "kind": kind}
                     if isinstance(event, dict):
                         slim = {k: v for k, v in event.items() if k != "update"}
                         args["acp_event"] = json.dumps(slim, ensure_ascii=False)[:4000]
@@ -2862,6 +2869,9 @@ class HandServer:
                                   "usage": prompt_res.get("usage"),
                                   "events": [e for e in prompt_res.get("events", [])
                                              if e.get("kind") != "agent_message_chunk"][-50:]}}
+                final_thought = prompt_res.get("thought") or "".join(thought_chunks)
+                if final_thought:
+                    result["thought"] = final_thought[-MAX_OUTPUT_CHARS:]
                 if cached_model_state.get("models"):
                     result["acp_models_json"] = json.dumps(
                         cached_model_state["models"], ensure_ascii=False)
@@ -2871,7 +2881,8 @@ class HandServer:
                     with self.process_lock:
                         if not self._was_control_stopped(task_id):
                             _model_fields = {k: result[k] for k in
-                                ("acp_models_json", "acp_current_model") if k in result}
+                                ("acp_models_json", "acp_current_model",
+                                 "thought") if k in result}
                         result = self._save_artifact(
                                 envelope, client_id, attempt_id, staging.name, result["output"]
                             )

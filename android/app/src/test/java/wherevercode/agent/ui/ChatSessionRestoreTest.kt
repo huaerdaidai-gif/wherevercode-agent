@@ -12,7 +12,7 @@ import wherevercode.agent.brain.Message
  */
 class ChatSessionRestoreTest {
 
-    private fun msg(role: String, content: String, at: Long) =
+    private fun msg(role: String, content: String, at: Long, thought: String = "") =
         Message(
             id = "m-$role-$at",
             conversationId = "s1",
@@ -20,7 +20,21 @@ class ChatSessionRestoreTest {
             content = content,
             source = role,
             createdAtEpochSeconds = at,
+            thought = thought,
         )
+
+    @Test
+    fun `assistant thought restores as reasoning not body`() {
+        val turns = ChatSessionRestore.messagesToTurns(
+            listOf(
+                msg("user", "在吗", 1),
+                msg("assistant", "在。", 2, thought = "thinking aloud"),
+            ),
+        )
+        assertEquals(1, turns.size)
+        assertEquals("在。", turns[0].assistantText)
+        assertEquals("thinking aloud", turns[0].reasoning)
+    }
 
     @Test
     fun `pairs user and assistant messages into turns in order`() {

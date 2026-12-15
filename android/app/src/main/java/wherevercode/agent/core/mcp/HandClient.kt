@@ -71,7 +71,13 @@ object AcpModelStateParser {
 
 sealed class HandEvent {
     /** 进度事件（流式）。 */
-    data class Progress(val seq: Long, val message: String, val percent: Int? = null) : HandEvent()
+    data class Progress(
+        val seq: Long,
+        val message: String,
+        val percent: Int? = null,
+        /** "thought" = ACP reasoning (fold into process line); else reply body. */
+        val kind: String = "message",
+    ) : HandEvent()
 
     /** 终态：成功结果。 */
     data class Result(
@@ -80,6 +86,8 @@ sealed class HandEvent {
         val artifactPresent: Boolean? = null,
         val artifactBase64: String? = null,
         val artifactSha256: String? = null,
+        /** ACP thought/reasoning, separate from [output] conclusion. */
+        val thought: String = "",
         /** ACP 模型清单（Hand 透传 session/new 模型状态）；非 ACP 为空。 */
         val acpModels: List<AcpModelOption> = emptyList(),
         /** 本轮结束时 ACP 会话的当前模型；未知为 null。 */
@@ -582,9 +590,25 @@ class HandClient(
                     when (response.type) {
                         TYPE_PROGRESS -> {
                             val percent = response.args["percent"]?.toIntOrNull()
-                            val message = response.args["message"].orEmpty()
+                            val rawMessage = response.args["message"].orEmpty()
+                            val message = rawMessage
                                 .ifEmpty { formatAcpEvent(response.args["acp_event"]) }
-                            emit(HandEvent.Progress(response.seq, message, percent))
+                            // Thought folds into the process line, never
+                            // the body; old Hand without kind but with a
+                            // thought acp_event summary folds too.
+                            val kind = response.args["kind"]
+                                ?: if (rawMessage.isEmpty() &&
+                                    response.args["acp_event"]
+                                        ?.contains("agent_thought_chunk") == true
+                                ) "thought" else "message"
+                            emit(
+                                HandEvent.Progress(
+                                    response.seq,
+                                    message,
+                                    percent,
+                                    kind,
+                                ),
+                            )
                         }
 
                         TYPE_RESULT -> {
@@ -594,6 +618,7 @@ class HandClient(
                                 response.args["artifact_present"]?.toBooleanStrictOrNull(),
                                 response.args["artifact_b64"],
                                 response.args["artifact_sha256"],
+                                response.args["thought"].orEmpty(),
                                 AcpModelStateParser.parseModels(
                                     response.args["acp_models_json"]),
                                 response.args["acp_current_model"]

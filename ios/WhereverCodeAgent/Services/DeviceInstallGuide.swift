@@ -45,7 +45,7 @@ public enum DeviceTargetOs: String, CaseIterable, Identifiable, Sendable {
 public struct DeviceInstallGuide: Sendable {
     public static let defaultPort: Int = 18743
     /// release 名与 Android 一致：hand_server.py 的 SHA-256 前 12 位（内容定版本）。
-    public static let defaultVersion: String = "af2d0e19479c"
+    public static let defaultVersion: String = "addc92ccb1a3"
 
     public static let trustedBaseUrl = "https://raw.githubusercontent.com/huaerdaidai-gif/wherevercode-agent/main/android/app/src/main/assets/install"
 
@@ -53,9 +53,9 @@ public struct DeviceInstallGuide: Sendable {
         "install-hand.sh": "53f5c9e3069a66f166409f73e7fa374d2b4219aee2b1c82e89269bd487a8b2bf",
         "install-hand.ps1": "a60e17391ab2e26a8eed54c4d4e47552f4127c1b63c482c7874bfdfc736ef82e",
         "uninstall-hand.sh": "b427c1efd0f58fdd8876bf1e1ddba18627a4f1de991357882362141c51c50e69",
-        "hand_server.py": "af2d0e19479c3be2100a25e62bf6511a432dfe58e61f54fd73413ca0cf7ad1f8",
+        "hand_server.py": "addc92ccb1a32b24a397aa59a67cbfce0fed13a43335c2dfb05a2a93848403ca",
         "uninstall-hand.ps1": "9cc6c91201b765ed6edb7c9a7dab37d9e6e978b13a980bdc94007ccaf39fe712",
-        "acp_client.py": "d8ed52f898c51bb806762acbeaef65cd73c1cc805eb51cf694bb30d91c2ba5c1"
+        "acp_client.py": "43719e8889742083623d45f4b23e3e43442239e81f0361a9d61817fe5167a68f"
     ]
 
     /// 一键安装包文件清单（缺 acp_client.py 会导致 ACP 发现关闭，必须下全）。

@@ -28,6 +28,7 @@ object ChatSessionRestore {
         var pendingUser: String? = null
         var pendingAssistant = StringBuilder()
         var pendingTaskId: String? = null
+        var pendingThought = StringBuilder()
         fun flush() {
             val user = pendingUser ?: return
             turns += SavedTurn(
@@ -36,10 +37,12 @@ object ChatSessionRestore {
                 status = TurnStatus.DONE.name,
                 error = null,
                 taskId = pendingTaskId,
+                reasoning = pendingThought.toString(),
             )
             pendingUser = null
             pendingAssistant = StringBuilder()
             pendingTaskId = null
+            pendingThought = StringBuilder()
         }
         for (message in messages) {
             when (message.role) {
@@ -52,6 +55,10 @@ object ChatSessionRestore {
                     if (message.source.startsWith("tool-call:")) continue
                     if (pendingAssistant.isNotEmpty()) pendingAssistant.append("\n")
                     pendingAssistant.append(message.content)
+                    if (message.thought.isNotBlank()) {
+                        if (pendingThought.isNotEmpty()) pendingThought.append("\n")
+                        pendingThought.append(message.thought)
+                    }
                     if (pendingTaskId == null) pendingTaskId = message.taskId
                 }
                 else -> Unit
