@@ -69,6 +69,16 @@ if (-not (Test-Path $HandPy)) {
         if (-not $Success) {
             Write-Error "未能找到或下载 hand_server.py；请检查网络或使用 -BundleDir 指定本地路径。"; exit 1
         }
+        # acp_client.py 缺了 ACP 发现静默关闭，下载模式一并下全。
+        foreach ($url in @(
+            "https://raw.githubusercontent.com/huaerdaidai-gif/wherevercode-agent/main/android/app/src/main/assets/install/acp_client.py",
+            "https://cdn.jsdelivr.net/gh/huaerdaidai-gif/wherevercode-agent@main/android/app/src/main/assets/install/acp_client.py"
+        )) {
+            try {
+                Invoke-WebRequest -Uri $url -OutFile (Join-Path $DlDir "acp_client.py") -TimeoutSec 30
+                if ((Test-Path (Join-Path $DlDir "acp_client.py")) -and ((Get-Item (Join-Path $DlDir "acp_client.py")).Length -gt 0)) { break }
+            } catch { }
+        }
     }
 }
 
@@ -119,6 +129,14 @@ if (Test-Path $Marker) {
 $ReleaseDir = Join-Path (Join-Path $HostDir "releases") $Version
 New-Item -ItemType Directory -Force -Path $ReleaseDir | Out-Null
 Copy-Item $HandPy (Join-Path $ReleaseDir "hand_server.py") -Force
+$AcpPy = Join-Path (Split-Path $HandPy) "acp_client.py"
+if (-not (Test-Path $AcpPy) -or ((Get-Item $AcpPy).Length -eq 0)) {
+    Write-Error "acp_client.py 缺失或为空，安装终止（ACP 缺失禁止安装成功）。"; exit 1
+}
+& $Python -m py_compile $AcpPy
+if ($LASTEXITCODE -ne 0) { Write-Error "acp_client.py 语法校验失败，安装终止。"; exit 1 }
+Copy-Item $AcpPy (Join-Path $ReleaseDir "acp_client.py") -Force
+if (-not (Test-Path (Join-Path $ReleaseDir "acp_client.py"))) { Write-Error "acp_client.py 未装入 release，安装终止。"; exit 1 }
 $CurrentFile = Join-Path $HostDir "current-version.txt"
 $PrevVersion = $null
 if (Test-Path $CurrentFile) { $PrevVersion = (Get-Content $CurrentFile -Raw).Trim() }
@@ -174,6 +192,18 @@ for ($i = 0; $i -lt 20; $i++) {
 if (-not $Ok) {
     Write-Error "Hand 服务未在 20 秒内监听端口 $Port；请看 $HostDir\wherevercode-hand.log。"; exit 1
 }
+# 记录 Hand 进程 PID（计划任务与直接启动都覆盖），供卸载时定位；
+# 卸载仍会核对命令行含 hand_server.py 与本状态目录才停，防 PID 复用误杀。
+try {
+    $HandProc = Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
+        $_.ProcessId -ne $PID -and $_.CommandLine -and
+        $_.CommandLine.IndexOf('hand_server.py', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+        $_.CommandLine.IndexOf($HostDir, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+    } | Select-Object -First 1
+    if ($HandProc) {
+        [string][int]$HandProc.ProcessId | Set-Content -LiteralPath (Join-Path $HostDir "hand.pid") -NoNewline
+    }
+} catch { }
 $Fingerprint = (& $Python $CurrentPy --state-dir $HostDir fingerprint 2>$null) -join "" -replace '\s',''
 if (-not $Fingerprint -or $Fingerprint.Length -ne 64) {
     Write-Error "读不到 Hand 指纹；请看 $HostDir\wherevercode-hand.log。"; exit 1

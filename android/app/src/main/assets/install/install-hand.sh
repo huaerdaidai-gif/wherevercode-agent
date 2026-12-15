@@ -186,6 +186,18 @@ https://raw.githubusercontent.com/huaerdaidai-gif/wherevercode-agent/main/server
   if [ "$DOWNLOADED" -eq 1 ] && [ -f "$TARGET_DL" ]; then
     HAND_SERVER_SRC="$TARGET_DL"
     echo "成功下载 hand_server.py。" >&2
+    # acp_client.py 与 hand_server.py 同目录才会被装进 release，
+    # 缺了它 ACP 发现静默关闭；下载模式必须一并下全。
+    for dl_url in "$FETCH_BASE/acp_client.py" \
+      "https://cdn.jsdelivr.net/gh/huaerdaidai-gif/wherevercode-agent@main/android/app/src/main/assets/install/acp_client.py"; do
+      if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --connect-timeout 10 --max-time 60 "$dl_url" -o "$DL_DIR/acp_client.py.tmp" 2>/dev/null && mv -f "$DL_DIR/acp_client.py.tmp" "$DL_DIR/acp_client.py" && break
+      elif command -v wget >/dev/null 2>&1; then
+        wget -q --timeout=10 -O "$DL_DIR/acp_client.py.tmp" "$dl_url" 2>/dev/null && mv -f "$DL_DIR/acp_client.py.tmp" "$DL_DIR/acp_client.py" && break
+      fi
+      rm -f "$DL_DIR/acp_client.py.tmp"
+    done
+    [ -s "$DL_DIR/acp_client.py" ] || { echo "acp_client.py 下载失败或为空，安装终止（ACP 缺失禁止安装成功）。" >&2; exit 1; }
   else
     echo "从官方发布源下载 hand_server.py 失败；请检查网络或使用 --bundle-dir 指定包含 hand_server.py 的本地目录。" >&2
     exit 1
@@ -217,16 +229,17 @@ cp "$HAND_SERVER_SRC" "$RELEASE_DIR/hand_server.py.tmp"
 chmod 600 "$RELEASE_DIR/hand_server.py.tmp"
 mv -f "$RELEASE_DIR/hand_server.py.tmp" "$RELEASE_DIR/hand_server.py"
 HAND_SRC_DIR=$(dirname -- "$HAND_SERVER_SRC")
+[ -s "$HAND_SRC_DIR/acp_client.py" ] || { echo "acp_client.py 缺失或为空，安装终止（ACP 缺失禁止安装成功）。" >&2; exit 1; }
+"$HAND_PYTHON" -m py_compile "$HAND_SRC_DIR/acp_client.py" || { echo "acp_client.py 语法校验失败，安装终止。" >&2; exit 1; }
 if [ -f "$HAND_SRC_DIR/hand_turn_reporter.py" ]; then
   cp "$HAND_SRC_DIR/hand_turn_reporter.py" "$RELEASE_DIR/hand_turn_reporter.py.tmp"
   chmod 600 "$RELEASE_DIR/hand_turn_reporter.py.tmp"
   mv -f "$RELEASE_DIR/hand_turn_reporter.py.tmp" "$RELEASE_DIR/hand_turn_reporter.py"
 fi
-if [ -f "$HAND_SRC_DIR/acp_client.py" ]; then
-  cp "$HAND_SRC_DIR/acp_client.py" "$RELEASE_DIR/acp_client.py.tmp"
-  chmod 600 "$RELEASE_DIR/acp_client.py.tmp"
-  mv -f "$RELEASE_DIR/acp_client.py.tmp" "$RELEASE_DIR/acp_client.py"
-fi
+cp "$HAND_SRC_DIR/acp_client.py" "$RELEASE_DIR/acp_client.py.tmp"
+chmod 600 "$RELEASE_DIR/acp_client.py.tmp"
+mv -f "$RELEASE_DIR/acp_client.py.tmp" "$RELEASE_DIR/acp_client.py"
+[ -s "$RELEASE_DIR/acp_client.py" ] || { echo "acp_client.py 未装入 release，安装终止。" >&2; exit 1; }
 
 OLD_RELEASE=""
 if [ -L "$HOST_DIR/current" ]; then
