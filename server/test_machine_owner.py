@@ -1,5 +1,6 @@
 """机主最高权限：owner scope 放行所有 owner/admin/coordinator/成员门。"""
 
+import base64
 import os
 import sys
 import tempfile
@@ -8,6 +9,11 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from platform import Store, PlatformError  # noqa: E402
+
+# Webhook creation requires the master key (test-only value).
+os.environ.setdefault(
+    "V5_WEBHOOK_MASTER_KEY",
+    base64.b64encode(b"test-master-key-0123456789abcdef").decode("ascii"))
 
 
 class MachineOwnerTests(unittest.TestCase):

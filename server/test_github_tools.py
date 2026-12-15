@@ -230,7 +230,8 @@ class GitHubToolsBase(ServerMixin, unittest.TestCase):
         self.addCleanup(self._http_patch.stop)
         self._env_patch = mock.patch.dict(
             os.environ, {"V5_GITHUB_TOKEN": FAKE_CREDENTIAL,
-                         "V5_GITHUB_WRITES_ENABLED": "1"})
+                         "V5_GITHUB_WRITES_ENABLED": "1",
+                         "V5_GITHUB_REPOS": AGENT_REPO + "," + PLATFORM_REPO})
         self._env_patch.start()
         self.addCleanup(self._env_patch.stop)
 

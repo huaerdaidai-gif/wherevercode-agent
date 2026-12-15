@@ -748,7 +748,7 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (
   source_token_id TEXT);
 CREATE TABLE IF NOT EXISTS channel_webhooks (
   webhook_id TEXT PRIMARY KEY, channel_id TEXT NOT NULL,
-  name TEXT NOT NULL, secret_hash TEXT NOT NULL,
+  name TEXT NOT NULL, secret_hash TEXT NOT NULL, secret_enc TEXT,
   created_by TEXT NOT NULL, created_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS webhook_effects (
   webhook_id TEXT NOT NULL, effect_key TEXT NOT NULL,
@@ -1310,6 +1310,12 @@ class Store:
             if "grant_id" not in cols:
                 self._conn.execute(
                     "ALTER TABLE tasks ADD COLUMN grant_id TEXT")
+                self._conn.commit()
+            wh_cols = [r[1] for r in self._conn.execute(
+                "PRAGMA table_info(channel_webhooks)").fetchall()]
+            if "secret_enc" not in wh_cols:
+                self._conn.execute(
+                    "ALTER TABLE channel_webhooks ADD COLUMN secret_enc TEXT")
                 self._conn.commit()
             # Execution-generation binding stamped onto a review when it
             # is opened. NULL is NOT backfilled to the parent's current
@@ -6366,22 +6372,95 @@ class Store:
         if not self.is_privileged_caller(channel_id, agent_id):
             raise PlatformError("只有频道 owner / 协调者才能管理 Webhook", 403, "forbidden")
 
+    # Webhook secrets are stored hash + master-key-encrypted ciphertext
+    # (V5_WEBHOOK_MASTER_KEY, base64 32 bytes, only in the server env).
+    # Encrypt-then-MAC with stdlib HMAC-SHA256: keystream blocks are
+    # HMAC(enc_key, nonce || counter), tag is HMAC(mac_key, nonce ||
+    # ciphertext). A leaked DB alone cannot forge signatures (the old
+    # scheme used secret_hash itself as the HMAC key; legacy rows with
+    # secret_enc IS NULL still verify that way).
+    @staticmethod
+    def _webhook_master_key():
+        raw = os.environ.get("V5_WEBHOOK_MASTER_KEY", "").strip()
+        if not raw:
+            raise PlatformError(
+                "V5_WEBHOOK_MASTER_KEY 未配置，拒绝创建/验签 Webhook",
+                503, "webhook_master_key_missing")
+        try:
+            key = base64.b64decode(raw, validate=True)
+        except Exception:
+            raise PlatformError("V5_WEBHOOK_MASTER_KEY 不是合法 base64",
+                                503, "webhook_master_key_invalid")
+        if len(key) != 32:
+            raise PlatformError("V5_WEBHOOK_MASTER_KEY 必须是 32 字节的 base64",
+                                503, "webhook_master_key_invalid")
+        return key
+
+    @classmethod
+    def _webhook_encrypt_secret(cls, secret):
+        master = cls._webhook_master_key()
+        enc_key = hmac.new(master, b"v5-webhook-enc", hashlib.sha256).digest()
+        mac_key = hmac.new(master, b"v5-webhook-mac", hashlib.sha256).digest()
+        nonce = secrets.token_bytes(16)
+        plain = secret.encode("utf-8")
+        stream = b""
+        counter = 0
+        while len(stream) < len(plain):
+            stream += hmac.new(enc_key, nonce + counter.to_bytes(4, "big"),
+                               hashlib.sha256).digest()
+            counter += 1
+        cipher = bytes(a ^ b for a, b in zip(plain, stream))
+        tag = hmac.new(mac_key, nonce + cipher, hashlib.sha256).digest()
+        return "v1:" + base64.b64encode(nonce + tag + cipher).decode("ascii")
+
+    @classmethod
+    def _webhook_decrypt_secret(cls, secret_enc):
+        master = cls._webhook_master_key()
+        if not isinstance(secret_enc, str) or not secret_enc.startswith("v1:"):
+            raise PlatformError("Webhook secret 密文格式不支持",
+                                503, "webhook_secret_undecryptable")
+        try:
+            blob = base64.b64decode(secret_enc[3:], validate=True)
+        except Exception:
+            raise PlatformError("Webhook secret 密文损坏",
+                                503, "webhook_secret_undecryptable")
+        if len(blob) < 48:
+            raise PlatformError("Webhook secret 密文损坏",
+                                503, "webhook_secret_undecryptable")
+        nonce, tag, cipher = blob[:16], blob[16:48], blob[48:]
+        mac_key = hmac.new(master, b"v5-webhook-mac", hashlib.sha256).digest()
+        expect = hmac.new(mac_key, nonce + cipher, hashlib.sha256).digest()
+        if not hmac.compare_digest(tag, expect):
+            raise PlatformError("Webhook secret 密文校验失败（主密钥不符或数据被篡改）",
+                                503, "webhook_secret_undecryptable")
+        enc_key = hmac.new(master, b"v5-webhook-enc", hashlib.sha256).digest()
+        stream = b""
+        counter = 0
+        while len(stream) < len(cipher):
+            stream += hmac.new(enc_key, nonce + counter.to_bytes(4, "big"),
+                               hashlib.sha256).digest()
+            counter += 1
+        plain = bytes(a ^ b for a, b in zip(cipher, stream))
+        return plain.decode("utf-8")
+
     def create_webhook(self, caller_id, channel_id, name):
         name = _text(name, "name", 100)
         with self._lock:
             self._require_privileged(channel_id, caller_id)
             webhook_id = "whk_" + secrets.token_urlsafe(12)
             secret = "whsec_" + secrets.token_urlsafe(32)
+            secret_enc = self._webhook_encrypt_secret(secret)
             self._conn.execute(
                 "INSERT INTO channel_webhooks (webhook_id, channel_id, name, secret_hash,"
-                " created_by, created_at) VALUES (?,?,?,?,?,?)",
-                (webhook_id, channel_id, name, _hash_token(secret), caller_id, _now()))
+                " secret_enc, created_by, created_at) VALUES (?,?,?,?,?,?,?)",
+                (webhook_id, channel_id, name, _hash_token(secret), secret_enc,
+                 caller_id, _now()))
             self._conn.commit()
         return {"webhook_id": webhook_id, "channel_id": channel_id, "name": name,
                 "secret": secret,
                 "url_path": WEBHOOK_PATH_PREFIX + webhook_id,
-                "signature": "请求头 X-Webhook-Signature: sha256=HMAC_SHA256(key=sha256_hex(secret), body)",
-                "note": "secret 只在这一次返回，库里只存哈希，丢了只能删掉重建。"}
+                "signature": "请求头 X-Webhook-Signature: sha256=HMAC_SHA256(key=secret, body)",
+                "note": "secret 只在这一次返回，库里存哈希与主密钥加密的密文，丢了只能删掉重建。"}
 
     def list_webhooks(self, caller_id, channel_id):
         with self._lock:
@@ -6411,12 +6490,24 @@ class Store:
 
     def get_webhook(self, webhook_id):
         return self._conn.execute(
-            "SELECT webhook_id, channel_id, name, secret_hash FROM channel_webhooks"
+            "SELECT webhook_id, channel_id, name, secret_hash, secret_enc"
+            " FROM channel_webhooks"
             " WHERE webhook_id=?", (webhook_id,)).fetchone()
 
     @staticmethod
     def webhook_signature(secret_hash, body):
+        # Legacy rows only (secret_enc IS NULL): the stored hash was
+        # the HMAC key. New rows never take this path.
         return hmac.new(secret_hash.encode("ascii"), body, hashlib.sha256).hexdigest()
+
+    @classmethod
+    def webhook_expected_signature(cls, hook, body):
+        secret_enc = hook["secret_enc"] if "secret_enc" in hook.keys() else None
+        if secret_enc is not None:
+            secret = cls._webhook_decrypt_secret(secret_enc)
+            return hmac.new(secret.encode("utf-8"), body,
+                            hashlib.sha256).hexdigest()
+        return cls.webhook_signature(hook["secret_hash"], body)
 
     def post_webhook_message(self, webhook, text, effect_key, sender_name=None):
         """入帖：只写消息（外部来源），不触发任何 Agent 执行。
@@ -9372,7 +9463,8 @@ def _number(desc):
 # official GitHub connector (measured unusable in wake sessions,
 # task b2e64625). The credential lives ONLY in the server environment
 # variable V5_GITHUB_TOKEN; it never enters code, tool results, or
-# logs. Repos are whitelist-fenced to the two project repos. Writes to
+# logs. Repos are whitelist-fenced to the operator-configured repo set
+# (V5_GITHUB_REPOS). Writes to
 # main/master are refused, mirroring the v5platform client guard.
 # There is deliberately NO merge tool: merging stays the owner's call.
 # Claude Chat review (channel post cac7aebc, adopted 2026-12-07):
@@ -9383,10 +9475,13 @@ def _number(desc):
 # global write circuit breaker V5_GITHUB_WRITES_ENABLED.
 
 GITHUB_API_BASE = "https://api.github.com"
-GITHUB_REPO_WHITELIST = (
-    "huaerdaidai-gif/wherevercode-agent",
-    "huaerdaidai-gif/wherevercode-v5-platform",
-)
+
+
+def _github_repo_whitelist():
+    # Operator-configured repo set (V5_GITHUB_REPOS, comma-separated
+    # owner/name). No repo is baked into the code; unset = deny all.
+    raw = os.environ.get("V5_GITHUB_REPOS", "")
+    return tuple(r.strip() for r in raw.split(",") if r.strip())
 GITHUB_PROTECTED_BRANCHES = ("main", "master")
 GITHUB_BRANCH_PREFIXES = ("feat/", "fix/", "docs/", "chore/", "test/")
 GITHUB_WORKFLOWS_PREFIX = ".github/workflows"
@@ -9719,10 +9814,14 @@ def _github_check_repo(repo):
     if not isinstance(repo, str) or not repo.strip():
         raise PlatformError("repo 不能为空")
     repo = repo.strip()
-    if repo not in GITHUB_REPO_WHITELIST:
+    whitelist = _github_repo_whitelist()
+    if not whitelist:
+        raise PlatformError("未配置 V5_GITHUB_REPOS 仓库白名单", 403,
+                            "github_repo_not_whitelisted")
+    if repo not in whitelist:
         raise PlatformError(
             "仓库不在白名单内，已拒绝：" + repo + "（只允许 "
-            + "、".join(GITHUB_REPO_WHITELIST) + "）",
+            + "、".join(whitelist) + "）",
             403, "github_repo_not_whitelisted")
     return repo
 
@@ -12513,7 +12612,8 @@ def _project_status(store, agent, a):
     """Read-only composite project snapshot: main HEAD, open PRs, recent merged PRs, seat todos."""
     repo_raw = a.get("repo")
     if repo_raw is None:
-        repo_raw = GITHUB_REPO_WHITELIST[-1]
+        whitelist = _github_repo_whitelist()
+        repo_raw = whitelist[-1] if whitelist else None
     branch = _github_optional_str(a.get("branch"), "branch") or "main"
     project_id = _github_optional_str(a.get("project_id"), "project_id")
     merged_limit = a.get("recent_merged_limit")
@@ -13280,8 +13380,7 @@ AGENT_TOOL_DEFS = [
         [])},
     {"name": "github_branch_head",
      "description": "读白名单仓库某个分支的最新 commit SHA（只读）。"
-                    "repo 只许 huaerdaidai-gif/wherevercode-agent 与 "
-                    "huaerdaidai-gif/wherevercode-v5-platform，白名单外拒绝。"
+                    "repo 只许服务端环境变量 V5_GITHUB_REPOS 白名单内的仓库，白名单外拒绝。"
                     "凭证在平台服务端，调用方不需要也不得提供任何令牌；"
                     "服务端未配置凭证时本工具直接报错（fail closed）。"
                     "返回带 GitHub 限流余量 rate_limit。",
@@ -17461,8 +17560,11 @@ def make_handler(service, store, hub=None, webhook_only=False):
                 sig = sig[7:]
             ok = False
             if hook is not None and sig:
-                ok = hmac.compare_digest(
-                    store.webhook_signature(hook["secret_hash"], body), sig.lower())
+                try:
+                    ok = hmac.compare_digest(
+                        store.webhook_expected_signature(hook, body), sig.lower())
+                except PlatformError:
+                    ok = False
             if not ok:
                 self._send_json(401, {"ok": False, "error": "invalid_signature",
                                       "message": "签名无效"})

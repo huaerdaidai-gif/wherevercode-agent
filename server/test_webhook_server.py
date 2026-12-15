@@ -1,5 +1,8 @@
 """Webhook ingress and owner-managed outbound seat regressions."""
 
+import base64
+import hashlib
+import hmac
 import json
 import os
 import socket
@@ -21,6 +24,16 @@ from platform import MCPService, Store, make_handler
 from test_platform import ServerMixin
 from awm.webhook_wake_outbox import WebhookWakeOutbox
 from wake.agent_wake import AgentWakeEngine, WebhookTransport
+
+
+# Deterministic test-only master key (32 bytes, base64).
+os.environ.setdefault(
+    "V5_WEBHOOK_MASTER_KEY",
+    base64.b64encode(b"test-master-key-0123456789abcdef").decode("ascii"))
+
+
+def _sign(secret, body):
+    return hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
 
 
 class _Poster:
@@ -63,7 +76,7 @@ class TestChannelWebhookSignature(ServerMixin, unittest.TestCase):
             self.store._conn.commit()
         hook = self.store.create_webhook(self.owner_id, self.channel_id, "test hook")
         self.webhook_id = hook["webhook_id"]
-        self.secret_hash = vp._hash_token(hook["secret"])
+        self.secret = hook["secret"]
 
     def tearDown(self):
         self.stop_server()
@@ -84,7 +97,7 @@ class TestChannelWebhookSignature(ServerMixin, unittest.TestCase):
 
     def test_raw_body_signature_and_signed_effect_key_are_authoritative(self):
         body = b'{"effect_key":"body-key","text":"signed message"}'
-        signature = self.store.webhook_signature(self.secret_hash, body)
+        signature = _sign(self.secret, body)
         status, first = self._post(body, signature, effect_header="unsigned-key")
         self.assertEqual(status, 200)
         self.assertFalse(first["duplicate"])
@@ -94,14 +107,14 @@ class TestChannelWebhookSignature(ServerMixin, unittest.TestCase):
         self.assertEqual(first["message"]["id"], second["message"]["id"])
 
         no_key = b'{"text":"signed but no body key"}'
-        no_key_sig = self.store.webhook_signature(self.secret_hash, no_key)
+        no_key_sig = _sign(self.secret, no_key)
         status, rejected = self._post(no_key, no_key_sig, effect_header="header-only-key")
         self.assertEqual(status, 400)
         self.assertEqual(rejected["error"], "bad_effect_key")
 
     def test_mutated_raw_body_fails_signature_revalidation(self):
         original = b'{"effect_key":"tamper-key","text":"original"}'
-        signature = self.store.webhook_signature(self.secret_hash, original)
+        signature = _sign(self.secret, original)
         mutated = b'{"effect_key":"tamper-key","text":"changed"}'
         status, rejected = self._post(mutated, signature)
         self.assertEqual(status, 401)
@@ -568,7 +581,7 @@ class TestWebhookOnlyListener(unittest.TestCase):
             self.store._conn.commit()
         hook = self.store.create_webhook(owner_id, channel_id, "hook")
         self.webhook_id = hook["webhook_id"]
-        self.secret_hash = vp._hash_token(hook["secret"])
+        self.secret = hook["secret"]
 
     def tearDown(self):
         self.webhook_server.shutdown()
@@ -593,7 +606,7 @@ class TestWebhookOnlyListener(unittest.TestCase):
 
     def test_webhook_only_listener_and_main_route_unchanged(self):
         body = b'{"effect_key":"listener-key-1","text":"via listener"}'
-        signature = self.store.webhook_signature(self.secret_hash, body)
+        signature = _sign(self.secret, body)
         path = vp.WEBHOOK_PATH_PREFIX + self.webhook_id
         status, payload = self._request(
             self.webhook_port, "POST", path, body, signature)
@@ -619,7 +632,7 @@ class TestWebhookOnlyListener(unittest.TestCase):
         body2 = b'{"effect_key":"listener-key-2","text":"via main"}'
         status, payload = self._request(
             self.main_port, "POST", path, body2,
-            self.store.webhook_signature(self.secret_hash, body2))
+            _sign(self.secret, body2))
         self.assertEqual(status, 200)
         status, health = self._request(
             self.main_port, "GET", "/api/open/v1/mcp/health")
