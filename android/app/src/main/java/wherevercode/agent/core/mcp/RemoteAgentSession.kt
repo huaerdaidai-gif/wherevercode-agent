@@ -92,6 +92,7 @@ interface RemoteAgentChatPort {
         timeoutSeconds: Long = 300, goalVersion: Long = 1, epoch: Long = 1,
         conversationId: String? = null,
         conversationContinuity: String = "independent",
+        modelId: String? = null,
     ): Flow<HandEvent> = runAgent(target, taskId, text, timeoutSeconds, goalVersion, epoch)
 
     fun runTask(
@@ -207,8 +208,8 @@ class HandRemoteAgentChatPort(
     override fun runAgentConversation(
         target: RemoteTarget, taskId: String, text: String, timeoutSeconds: Long,
         goalVersion: Long, epoch: Long, conversationId: String?,
-        conversationContinuity: String,
-    ): Flow<HandEvent> = run(target, taskId, text, timeoutSeconds, goalVersion, epoch, null, conversationId, conversationContinuity)
+        conversationContinuity: String, modelId: String?,
+    ): Flow<HandEvent> = run(target, taskId, text, timeoutSeconds, goalVersion, epoch, null, conversationId, conversationContinuity, modelId)
 
     override fun runTask(
         target: RemoteTarget, taskId: String, text: String, timeoutSeconds: Long,
@@ -232,6 +233,7 @@ class HandRemoteAgentChatPort(
         goalVersion: Long, epoch: Long, attemptId: String?,
         conversationId: String? = null,
         conversationContinuity: String = "independent",
+        modelId: String? = null,
     ): Flow<HandEvent> {
         val blocked = blockedReason(target.peer)
         if (blocked != null) {
@@ -262,6 +264,9 @@ class HandRemoteAgentChatPort(
                     if (attemptId != null) put("attempt", attemptId)
                     if (!conversationId.isNullOrBlank()) put("conversation_id", conversationId)
                     put("conversation_continuity", conversationContinuity)
+                    // 通用模型切换：Hand 在 ACP prompt 前透传
+                    // session/set_model；未选模型不下发（用 Agent 默认）。
+                    if (!modelId.isNullOrBlank()) put("model_id", modelId)
                 },
             ),
         )

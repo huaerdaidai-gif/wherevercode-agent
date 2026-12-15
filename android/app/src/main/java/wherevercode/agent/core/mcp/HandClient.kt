@@ -46,6 +46,29 @@ import wherevercode.agent.core.transport.TransportConnection
  * - `cross_device_result`：终态结果，args["output"]，服务端随后关闭流；
  * - `cross_device_error`：终态拒绝，args["code"] / args["message"]，服务端随后关闭流。
  */
+/** ACP Agent 的一个可选模型（Hand 从 session/new 模型状态透传）。 */
+data class AcpModelOption(val modelId: String, val name: String)
+
+/** 解析 Hand 回包的 acp_models_json（JSON 数组字符串）；坏数据回空，不编造。 */
+object AcpModelStateParser {
+    fun parseModels(json: String?): List<AcpModelOption> {
+        if (json.isNullOrBlank()) return emptyList()
+        return try {
+            val arr = org.json.JSONArray(json)
+            val out = mutableListOf<AcpModelOption>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("modelId").trim()
+                if (id.isEmpty() || out.any { it.modelId == id }) continue
+                out += AcpModelOption(id, obj.optString("name").trim().ifBlank { id })
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+}
+
 sealed class HandEvent {
     /** 进度事件（流式）。 */
     data class Progress(val seq: Long, val message: String, val percent: Int? = null) : HandEvent()
@@ -57,6 +80,10 @@ sealed class HandEvent {
         val artifactPresent: Boolean? = null,
         val artifactBase64: String? = null,
         val artifactSha256: String? = null,
+        /** ACP 模型清单（Hand 透传 session/new 模型状态）；非 ACP 为空。 */
+        val acpModels: List<AcpModelOption> = emptyList(),
+        /** 本轮结束时 ACP 会话的当前模型；未知为 null。 */
+        val acpCurrentModel: String? = null,
     ) : HandEvent()
 
     /** 终态：被拒绝，任务进 blocked（可恢复）。reason 必须是中文可操作文案。 */
@@ -567,6 +594,10 @@ class HandClient(
                                 response.args["artifact_present"]?.toBooleanStrictOrNull(),
                                 response.args["artifact_b64"],
                                 response.args["artifact_sha256"],
+                                AcpModelStateParser.parseModels(
+                                    response.args["acp_models_json"]),
+                                response.args["acp_current_model"]
+                                    ?.trim()?.takeIf { it.isNotEmpty() },
                             ))
                             done = true
                             connection.close()

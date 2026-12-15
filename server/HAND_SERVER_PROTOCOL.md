@@ -223,6 +223,33 @@ import + wmctrl；Android input/screencap/dumpsys（输入仅 ASCII）；
 `device_events.json` / `device_heartbeats.json`，心跳超时
 600 秒生成去重的 `heartbeat_missed` 事件。
 
+## 通用模型切换（ACP session/set_model）
+
+所有 ACP Agent 共用同一套，不做厂家专有分支：
+
+- **清单来源**：Hand 从 ACP `session/new` 回包的模型状态学习可选
+  模型（标准 `models.availableModels/currentModelId`，兼容
+  `configOptions` 里 category/id 为 `model` 的选项），以及
+  `session/update` 的 `current_model_update`。`currentModelId`
+  只表示当前模型状态，不是可选清单：清单只能来自
+  `availableModels` 或 model `configOptions` 的 `options`；
+  current-only 时清单为空，双端不展示选择器。发现阶段若尚无清单，
+  节流（每 Agent 每小时至多一次）开一个临时会话学习，探测后显式
+  `session/close` 清理临时会话再关客户端，失败不影响
+  Agent 可用性。App 侧选择按 Agent 记：只归一合法设备复合 ID
+  （`<deviceId>:<adapterId>` 与记录对得上）实现跨设备共用，
+  其他命名空间的带冒号 ID 原样隔离。清单缓存进发现记录，hello 的每个 Agent 带
+  `acp_models`（`[{modelId,name}]`）、`models`（id 数组，兼容旧
+  字段）与 `selected_model`（当前模型）。
+- **切换透传**：App 单聊选模型后，run args 带 `model_id`；Hand 在
+  ACP 会话建立后、`session/prompt` 前调 `session/set_model`
+  （`{sessionId, modelId}`）。已是当前模型不重复调用；切换失败
+  明确报错终止本轮，绝不静默用旧模型冒充已切换。未选模型不下发
+  `model_id`，用 Agent 默认。
+- **结果回填**：`cross_device_result` args 带 `acp_models_json`
+  （清单 JSON 字符串）与 `acp_current_model`，App 据此刷新选择器；
+  同一对话的缓存会话记住当前模型，换模型在下一轮生效。
+
 ## ACP 全功能面（v1）
 
 Hand 作为 ACP client 实现 v1 稳定面：`initialize`（宣告

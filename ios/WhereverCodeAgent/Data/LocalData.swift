@@ -49,6 +49,55 @@ public final class LocalChatModel: ObservableObject {
             : ConversationContinuity.same.rawValue
         try? data.chatPrefs.setConversationContinuity(continuityByAgent)
     }
+    /// 通用模型切换（ACP session/set_model）：清单来自 Hand hello
+    /// 与每轮结果回填，选择按 Agent 记并持久化；未选=默认模型。
+    @Published public var acpModelByAgent: [String: AcpModelChoice] = [:]
+    /// 模型选择键归一：只归一合法设备复合 ID——agentId 恰为
+    /// "<deviceId>:<adapterId>" 且与记录的 deviceId/adapterId
+    /// 对得上时按纯 adapterId 记，同类 Agent 跨设备共用选择。
+    /// 其余带冒号的 ID（其他命名空间）原样保留，防止不同
+    /// Agent 意外共享；纯 ID 原样。与 Android 同一套规则。
+    public static func acpModelKey(_ agentId: String,
+                                   deviceId: String? = nil,
+                                   adapterId: String? = nil) -> String {
+        let dev = (deviceId ?? "").trimmingCharacters(in: .whitespaces)
+        guard !dev.isEmpty, agentId.hasPrefix(dev + ":") else { return agentId }
+        let tail = String(agentId.dropFirst(dev.count + 1))
+        guard !tail.isEmpty, !tail.contains(":") else { return agentId }
+        let adapter = (adapterId ?? "").trimmingCharacters(in: .whitespaces)
+        // adapterId 缺失（nil/空）时身份不完整，不归一，
+        // 防止与纯 adapterId 的选择状态碰撞共享。
+        if adapter.isEmpty || tail != adapter { return agentId }
+        return tail
+    }
+    public static func acpModelKey(_ agent: AgentRecord) -> String {
+        acpModelKey(agent.agentId, deviceId: agent.deviceId,
+                    adapterId: agent.adapterId)
+    }
+    public var acpModelChoice: AcpModelChoice {
+        guard let agent = selectedAgent else { return AcpModelChoice() }
+        return acpModelByAgent[Self.acpModelKey(agent)] ?? AcpModelChoice()
+    }
+    public func noteAcpModels(agentId: String, models: [AcpModelOption],
+                              currentModel: String?) {
+        if agentId.isEmpty || (models.isEmpty && (currentModel ?? "").isEmpty) { return }
+        let key = agentId
+        var next = acpModelByAgent[key] ?? AcpModelChoice()
+        if !models.isEmpty { next.models = models }
+        if let currentModel, !currentModel.isEmpty { next.currentModel = currentModel }
+        if next == acpModelByAgent[key] { return }
+        acpModelByAgent[key] = next
+        try? data.chatPrefs.setAcpModelChoices(acpModelByAgent)
+    }
+    public func setAcpModel(_ modelId: String?) {
+        guard let agent = selectedAgent else { return }
+        let key = Self.acpModelKey(agent)
+        var next = acpModelByAgent[key] ?? AcpModelChoice()
+        let trimmedModel = modelId?.trimmingCharacters(in: .whitespaces)
+        next.selectedModel = (trimmedModel?.isEmpty == false) ? trimmedModel : nil
+        acpModelByAgent[key] = next
+        try? data.chatPrefs.setAcpModelChoices(acpModelByAgent)
+    }
     /// 本轮 provider 会话键：同一对话稳定，独立对话每轮新键。
     public func providerThreadId(_ conversationId: String) -> String {
         conversationContinuity == .same
@@ -159,6 +208,7 @@ public final class LocalChatModel: ObservableObject {
         self.selectedAgent = nil
         self.webSearchEnabled = ((try? data.kv.get("chat.webSearchEnabled")) ?? nil) == "1"
         self.continuityByAgent = (try? data.chatPrefs.conversationContinuity()) ?? [:]
+        self.acpModelByAgent = (try? data.chatPrefs.acpModelChoices()) ?? [:]
         self.conversationID = data.chatPrefs.currentSessionId
         self.defaultConversationID = data.chatPrefs.currentSessionId
         if let id = conversationID, let conversation = try? data.conversations.getConversation(id: id) {
@@ -862,7 +912,15 @@ public final class LocalChatModel: ObservableObject {
                     prompt: finalPrompt,
                     timeoutSeconds: 60.0,
                     conversationId: providerThreadId(id),
-                    conversationContinuity: conversationContinuity.rawValue
+                    conversationContinuity: conversationContinuity.rawValue,
+                    modelId: acpModelChoice.selectedModel,
+                    onModelState: { [weak self] models, current in
+                        Task { @MainActor in
+                            self?.noteAcpModels(agentId: LocalChatModel.acpModelKey(agent),
+                                                models: models,
+                                                currentModel: current)
+                        }
+                    }
                 ) { progress in
                     Task { @MainActor in
                         self.streaming = progress
@@ -2536,6 +2594,34 @@ public struct ChatComposerBar: View {
                         .background(Color(red: 0.94, green: 0.93, blue: 0.90), in: Capsule())
                 }
                 .accessibilityIdentifier("chat.conversationContinuity")
+                if !model.acpModelChoice.models.isEmpty {
+                    Menu {
+                        Button("默认模型") { model.setAcpModel(nil) }
+                        ForEach(model.acpModelChoice.models) { option in
+                            Button {
+                                model.setAcpModel(option.modelId)
+                            } label: {
+                                if option.modelId == model.acpModelChoice.selectedModel {
+                                    Label(option.name, systemImage: "checkmark")
+                                } else if option.modelId == model.acpModelChoice.currentModel {
+                                    Text("\(option.name)（当前）")
+                                } else {
+                                    Text(option.name)
+                                }
+                            }
+                        }
+                    } label: {
+                        let choice = model.acpModelChoice
+                        let shownId = choice.selectedModel ?? choice.currentModel
+                        let shown = choice.models.first(where: { $0.modelId == shownId })?.name
+                            ?? shownId ?? "默认"
+                        Text("模型：\(shown) ⌄")
+                            .font(.system(size: 12, weight: .medium))
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(Color(red: 0.94, green: 0.93, blue: 0.90), in: Capsule())
+                    }
+                    .accessibilityIdentifier("chat.modelSelect")
+                }
             }
 
             // 对话组件收敛：卡片内部与频道页共用 DialogComposerView
