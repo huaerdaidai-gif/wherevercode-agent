@@ -421,6 +421,8 @@ final class FlagshipRoutesParityTests: XCTestCase {
         XCTAssertEqual(AgentPickerLabels.placeLabel(platform), "云端", "空 host 不得拼出云端后缀")
         let subscription = AgentRecord(agentId: "s", displayName: "S", kind: .cloud, access: .cli, brainKind: "SUBSCRIPTION")
         XCTAssertEqual(AgentPickerLabels.placeLabel(subscription), "本地")
+        let localModel = AgentRecord(agentId: "lm", displayName: "LM", kind: .localModel, access: .cli, brainKind: "NONE")
+        XCTAssertEqual(AgentPickerLabels.placeLabel(localModel), "本地", "本地模型不得标成云端")
     }
 
     func testAlign1SupervisionBadgeAndOwnerRoster() {
