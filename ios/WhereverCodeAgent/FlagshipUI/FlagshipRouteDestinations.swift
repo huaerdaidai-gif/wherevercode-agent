@@ -3793,6 +3793,8 @@ public struct ChannelsHomeView: View {
             if !channelAvailable {
                 unconfiguredTokenView
             } else if selectedPartition == .directMessages, activeWorkspaceDM == nil {
+                // I06：搜索框常驻私聊列表主页第一层（不再只藏切换面板）。
+                searchField
                 directMessagesListView
             } else if let dm = activeWorkspaceDM, selectedPartition == .directMessages {
                 ChannelDetailWorkspaceView(
@@ -4032,9 +4034,8 @@ public struct ChannelsHomeView: View {
                         channelsListView
                     }
                 } else {
-                    // 全量对齐批四（2.5）：私聊分段补同款搜索框（filteredDMs
-                    // 过滤逻辑本已存在，此前只有频道分段有框）。
-                    searchField
+                    // I06：私聊搜索框已移到私聊列表主页第一层常驻，
+                    // 切换面板私聊分段不再重复放框（共用同一 searchQuery）。
                     directMessagesListView
                 }
             }
@@ -4133,7 +4134,8 @@ public struct ChannelsHomeView: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
                 .font(.system(size: 14))
-            TextField("搜索频道名称、简介或消息…", text: $searchQuery)
+            TextField(selectedPartition == .directMessages ? "搜索私聊对象、角色或消息…" : "搜索频道名称、简介或消息…", text: $searchQuery)
+                .accessibilityIdentifier(selectedPartition == .directMessages ? "dms.search" : "channels.search")
                 .font(.system(size: 14))
                 .textInputAutocapitalization(.never)
             if !searchQuery.isEmpty {
