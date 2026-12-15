@@ -6,7 +6,9 @@ Static checks only (no PowerShell on CI): the uninstall script must
 cover both start paths (scheduled task and direct Start-Process
 launcher), verify a recorded PID against the process command line
 before stopping it, refuse deletion while a Hand process remains,
-and refuse custom state dirs without the ownership marker.
+refuse custom state dirs without the ownership marker, fail
+closed on CIM process-enumeration errors, and check every parent
+path component for reparse points.
 """
 
 import os
@@ -64,6 +66,38 @@ class HandWindowsUninstallTest(unittest.TestCase):
         # Ownership validation precedes stopping/deleting anything.
         self.assertLess(
             self.uninstall.index("无法确认这是专用 WhereverCode Hand 目录"),
+            self.uninstall.index("Remove-Item -LiteralPath $ResolvedStateDir"),
+        )
+
+    def test_cim_enumeration_failure_is_fail_closed(self):
+        # A CIM/WMI failure must never be treated as "no Hand process":
+        # that would let the uninstall delete the state dir of a still
+        # running Hand. Enumeration failure throws, the caller exits
+        # nonzero, and neither backup nor recursive delete is reached.
+        self.assertNotIn("catch { $All = @() }", self.uninstall)
+        self.assertIn("CIM 查询失败", self.uninstall)
+        self.assertIn("throw", self.uninstall)
+        self.assertIn("exit 3", self.uninstall)
+        # The fail-closed exit precedes backup creation and deletion.
+        self.assertLess(
+            self.uninstall.index("exit 3"),
+            self.uninstall.index("Remove-Item -LiteralPath $ResolvedStateDir"),
+        )
+        self.assertLess(
+            self.uninstall.index("CIM 查询失败"),
+            self.uninstall.index("Remove-Item -LiteralPath $ResolvedStateDir"),
+        )
+
+    def test_parent_reparse_points_are_checked(self):
+        # Every ancestor component (parent Junction/Symlink included),
+        # not just the state dir itself, must be checked for
+        # ReparsePoint before any recursive delete.
+        self.assertIn("$CursorItem = $StateItem", self.uninstall)
+        self.assertIn("while ($null -ne $CursorItem)", self.uninstall)
+        self.assertIn("$CursorItem = $CursorItem.Parent", self.uninstall)
+        self.assertIn("父级是重解析点", self.uninstall)
+        self.assertLess(
+            self.uninstall.index("$CursorItem = $CursorItem.Parent"),
             self.uninstall.index("Remove-Item -LiteralPath $ResolvedStateDir"),
         )
 
