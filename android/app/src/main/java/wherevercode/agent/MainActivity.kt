@@ -3805,7 +3805,7 @@ class MainActivity : AppCompatActivity() {
             inputType = InputType.TYPE_CLASS_TEXT
         }
         val relayAddressInput = EditText(this).apply {
-            hint = "TCP 中继地址（可选）host:port，如 192.168.1.5:18744"
+            hint = "TCP 中继地址（可选）host:port，如 relay.example.com:18744"
             setSingleLine(true)
             inputType = InputType.TYPE_CLASS_TEXT
         }
