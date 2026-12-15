@@ -442,6 +442,13 @@ class MainActivity : AppCompatActivity() {
     /** 当前打开的设置分节；null = 在设置首页（或不在设置页）。 */
     private var settingsSection: SettingsSections.Section? = null
 
+    /**
+     * A15 子链接下沉的父分节：从连接管理子链接进仓库授权 / 令牌签发
+     * 时记 CONNECTIONS，返回先回连接管理（对齐 iOS NavigationLink
+     * 返回栈）；从设置首页直达等其余入口为 null，返回语义不变。
+     */
+    private var settingsSectionParent: SettingsSections.Section? = null
+
     /** WhereverCode 应用更新（2026-11-11）：设置页“关于”分节的更新控制器。 */
     private lateinit var appUpdateSettings: AppUpdateSettings
 
@@ -2511,14 +2518,23 @@ class MainActivity : AppCompatActivity() {
     /** 落设置首页：旧长表单各块全隐，只显首页菜单；平台状态现取刷新。 */
     private fun showSettingsHome() {
         settingsSection = null
+        settingsSectionParent = null
         SettingsSections.applyHome(settingsRootLayout())
         settingsHomeController.render()
         (screenSettings as ScrollView).scrollTo(0, 0)
     }
 
-    /** 从首页进行一节：只显该节的块（内容与接线一字不动）+ 页头（标题换成本节名）。 */
-    private fun openSettingsSection(section: SettingsSections.Section) {
+    /**
+     * 从首页进行一节：只显该节的块（内容与接线一字不动）+ 页头
+     * （标题换成本节名）。[parent] 非空表示经子链接下沉进入（A15
+     * 连接管理 → 仓库授权 / 令牌签发），返回先回父分节。
+     */
+    private fun openSettingsSection(
+        section: SettingsSections.Section,
+        parent: SettingsSections.Section? = null,
+    ) {
         settingsSection = section
+        settingsSectionParent = parent
         settingsHomeController.root.visibility = View.GONE
         SettingsSections.apply(settingsRootLayout(), section)
         setSettingsHeaderTitle(section.title)
@@ -2544,8 +2560,16 @@ class MainActivity : AppCompatActivity() {
         (titleBox.getChildAt(1) as? TextView)?.visibility = View.GONE
     }
 
-    /** 设置页头返回键：在分节里先回首页，在首页才离开设置。 */
+    /** 设置页头返回键：子链接分节先回父分节，普通分节回首页，首页才离开设置。 */
     private fun onSettingsBack() {
+        // A15：连接管理子链接下沉的分节，返回先回连接管理；回到连接
+        // 管理后再返回，才走下面的协调器语义（控制页进的回控制页，
+        // 设置首页进的回设置首页）。
+        val parent = settingsSectionParent
+        if (parent != null && settingsSection != null) {
+            openSettingsSection(parent)
+            return
+        }
         // 270：从控制页进的连接管理，返回直接回控制页（协调器执行）。
         navigationCoordinator().handleSettingsBack(
             consoleBackTarget = consoleSubpageBackTarget,
@@ -14862,6 +14886,23 @@ class MainActivity : AppCompatActivity() {
             }
         screenSettings.findViewById<View>(R.id.buttonPairingPaste)
             .setOnClickListener { showPairingPasteDialog() }
+        // A15 连接管理子链接（对齐 iOS ConnectionManagementView 的
+        // 代码仓授权 / 高级设置 NavigationLink）：下沉到既有 REPOS /
+        // TOKEN 分节，内容与接线一字不动，返回先回连接管理。
+        screenSettings.findViewById<View>(R.id.buttonConnectionsRepos)
+            .setOnClickListener {
+                openSettingsSection(
+                    SettingsSections.Section.REPOS,
+                    SettingsSections.Section.CONNECTIONS,
+                )
+            }
+        screenSettings.findViewById<View>(R.id.buttonConnectionsToken)
+            .setOnClickListener {
+                openSettingsSection(
+                    SettingsSections.Section.TOKEN,
+                    SettingsSections.Section.CONNECTIONS,
+                )
+            }
         screenSettings.findViewById<View>(R.id.buttonSavePlatformAddress)
             .setOnClickListener { savePlatformConnectionAddress() }
         screenSettings.findViewById<View>(R.id.buttonSavePlatformCredential)
@@ -15776,8 +15817,11 @@ class MainActivity : AppCompatActivity() {
         if (!::chatViewModel.isInitialized) return
         val agent = chatViewModel.selectedAgent
         if (::buttonAgentSelect.isInitialized) {
+            // N1（2026-12-15）：无 Agent 时与 iOS partnerLabel 同文案
+            // 「本机大脑（不使用 Agent）」——当前就是本机大脑在答，
+            // 不再写「选择对话方」像还没选；点按仍开选择器（接线不变）。
             buttonAgentSelect.text = if (agent == null) {
-                "选择对话方 ⌄"
+                "本机大脑（不使用 Agent） ⌄"
             } else {
                 "${partnerSelectorLabel(agent)} ⌄"
             }
@@ -17284,6 +17328,9 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------------------------------------
 
     private lateinit var modelListContainer: LinearLayout
+
+    /** D03 已添加模型总数标题（「已添加的模型（N）」，N=可见行数）。 */
+    private lateinit var modelListTitle: TextView
     private lateinit var modelFormLabel: EditText
     private lateinit var modelFormBaseUrl: EditText
     private lateinit var modelFormModel: EditText
@@ -17308,6 +17355,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun bindModels() {
         modelListContainer = screenModels.findViewById(R.id.modelListContainer)
+        modelListTitle = screenModels.findViewById(R.id.modelListTitle)
         modelFormLabel = screenModels.findViewById(R.id.modelFormLabel)
         modelFormBaseUrl = screenModels.findViewById(R.id.modelFormBaseUrl)
         modelFormModel = screenModels.findViewById(R.id.modelFormModel)
@@ -17391,13 +17439,31 @@ class MainActivity : AppCompatActivity() {
      */
     private fun refreshModelList() {
         if (!::modelListContainer.isInitialized) return
+        val configs = modelConfigStore.listEntries().map { it.toBrainConfig() }
+        // D03 总数标题：N = 可见行数（与 iOS groupedModelCount 同口径，
+        // 分组标题行不计）。可见性与 isConfigured / siwcSignedIn 无关
+        // （那两个只影响状态文案），故 components 未就绪时也先按同一
+        // 口径计数，标题任何时刻都带真实总数。
+        if (::modelListTitle.isInitialized) {
+            modelListTitle.text = ModelListRows.addedModelsTitle(
+                ModelListRows.buildRows(
+                    configs = configs,
+                    currentBrainId = null,
+                    isConfigured = { false },
+                    siwcSignedIn = false,
+                ).size,
+            )
+        }
         val components = brainComponents ?: return
         val rows = ModelListRows.buildRows(
-            configs = modelConfigStore.listEntries().map { it.toBrainConfig() },
+            configs = configs,
             currentBrainId = components.runtimeConfigStore.currentBrainId(),
             isConfigured = { brainId -> components.isBrainConfigured(brainId) },
             siwcSignedIn = components.authManager.isSignedIn(),
         )
+        if (::modelListTitle.isInitialized) {
+            modelListTitle.text = ModelListRows.addedModelsTitle(rows.size)
+        }
         // 已删内置模型的恢复行（对齐 iOS 4.18）：模型侧墓碑里记着、大脑
         // 存储里还有种子副本、模型存储里已无条目的，列表末尾给
         // 「＋ 重新添加 …」行——删模型时大脑副本一字未动，写回即原样。
