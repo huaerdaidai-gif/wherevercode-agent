@@ -15,7 +15,9 @@ Error codes: 1 unauthorized, 2 bad request, 3 duplicate/invalid device id,
 from __future__ import annotations
 
 import argparse
+import hashlib
 import hmac
+import os
 import json
 import socket
 import socketserver
@@ -28,22 +30,36 @@ KIND_DATA = 3
 KIND_PING = 4
 KIND_PONG = 5
 KIND_ERROR = 6
+KIND_CHALLENGE = 7
+KIND_PROOF = 8
+SESSION_ID_BYTES = 8
+MAX_REGISTER_BYTES = 4096
 MAX_FRAME_BYTES = 4 * 1024 * 1024 + 1024
 HEARTBEAT_TIMEOUT = 90.0
 
 
 def encode_frame(kind: int, body: bytes = b"") -> bytes:
+    if len(body) + 1 > MAX_FRAME_BYTES:
+        raise ValueError("frame too large")
     return (len(body) + 1).to_bytes(4, "big") + bytes([kind]) + body
 
 
+def proof_for(secret: str, nonce: bytes, role: str, device_id: str,
+              target: str) -> str:
+    msg = nonce + b"|" + role.encode() + b"|" + device_id.encode() + b"|" + target.encode()
+    return hmac.new(secret.encode(), msg, hashlib.sha256).hexdigest()
+
+
 def read_exact(conn: socket.socket, n: int) -> bytes:
-    buf = b""
-    while len(buf) < n:
-        chunk = conn.recv(n - len(buf))
+    buf = bytearray(n)
+    view = memoryview(buf)
+    got = 0
+    while got < n:
+        chunk = conn.recv_into(view[got:], n - got)
         if not chunk:
             raise ConnectionError("closed")
-        buf += chunk
-    return buf
+        got += chunk
+    return bytes(buf)
 
 
 def read_relay_frame(conn: socket.socket) -> tuple[int, bytes]:
@@ -64,6 +80,7 @@ class _Peer:
         self.target = target
         self.lock = threading.Lock()
         self.last_seen = time.monotonic()
+        self.session_id = os.urandom(SESSION_ID_BYTES)
 
     def send(self, kind: int, body: bytes = b"") -> None:
         with self.lock:
@@ -84,8 +101,10 @@ class RelayServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, addr, shared_secret: str) -> None:
+    def __init__(self, addr, shared_secret: str,
+                 devices: dict | None = None) -> None:
         self._secret = shared_secret
+        self._devices = devices or {}  # "role:device_id" -> per-device secret
         self._hands: dict[str, _Peer] = {}
         self._controls: dict[str, _Peer] = {}
         self._lock = threading.Lock()
@@ -120,25 +139,29 @@ class RelayServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
             hand = self._hands.get(peer.target)
         if hand is None:
             return False
-        hand.send(KIND_DATA, body)
+        hand.send(KIND_DATA, peer.session_id + body)
         self.log_meta(
             f"data control={peer.device_id} -> hand={peer.target} bytes={len(body)}")
         return True
 
     def forward_from_hand(self, peer: _Peer, body: bytes) -> int:
+        if len(body) < SESSION_ID_BYTES:
+            return 0
+        session_id, payload = body[:SESSION_ID_BYTES], body[SESSION_ID_BYTES:]
         with self._lock:
             targets = [c for c in self._controls.values()
-                       if c.target == peer.device_id]
+                       if c.target == peer.device_id
+                       and c.session_id == session_id]
         sent = 0
         for control in targets:
             try:
-                control.send(KIND_DATA, body)
+                control.send(KIND_DATA, payload)
                 sent += 1
             except OSError:
                 self.unregister(control)
         if sent:
             self.log_meta(
-                f"data hand={peer.device_id} -> controls={sent} bytes={len(body)}")
+                f"data hand={peer.device_id} -> controls={sent} bytes={len(payload)}")
         return sent
 
 
@@ -161,16 +184,41 @@ class _RelayHandler(socketserver.BaseRequestHandler):
             if kind != KIND_REGISTER:
                 self._error(6, "not registered")
                 return
+            if len(body) > MAX_REGISTER_BYTES:
+                self._error(5, "frame too large")
+                return
             try:
                 reg = json.loads(body.decode("utf-8"))
             except Exception:
                 self._error(2, "bad request")
                 return
-            role = str(reg.get("role", ""))
-            device_id = str(reg.get("device_id", "")).strip()
-            target = str(reg.get("target_device_id", "")).strip()
-            supplied = str(reg.get("token", ""))
-            if not hmac.compare_digest(supplied, self.server._secret):
+            if not isinstance(reg, dict):
+                self._error(2, "bad request")
+                return
+            role = reg.get("role", "")
+            device_id = reg.get("device_id", "")
+            target = reg.get("target_device_id", "")
+            if not all(isinstance(v, str) for v in (role, device_id, target)):
+                self._error(2, "bad request")
+                return
+            role, device_id, target = role.strip(), device_id.strip(), target.strip()
+            if len(device_id) > 128 or len(target) > 128:
+                self._error(2, "bad request")
+                return
+            # Challenge-response: token never crosses the wire.
+            nonce = os.urandom(32)
+            conn.sendall(encode_frame(KIND_CHALLENGE, nonce))
+            kind2, body2 = read_relay_frame(conn)
+            if kind2 != KIND_PROOF or len(body2) > 256:
+                self._error(1, "unauthorized")
+                return
+            secret = self.server._devices.get(f"{role}:{device_id}",
+                                              self.server._secret)
+            if self.server._devices and f"{role}:{device_id}" not in self.server._devices:
+                self._error(1, "unauthorized")
+                return
+            expected = proof_for(secret, nonce, role, device_id, target)
+            if not hmac.compare_digest(body2.decode("utf-8", "replace"), expected):
                 self._error(1, "unauthorized")
                 return
             if role not in ("hand", "control") or not device_id:
@@ -203,7 +251,9 @@ class _RelayHandler(socketserver.BaseRequestHandler):
                     self._error(3, "duplicate register")
                 else:
                     self._error(2, "bad request")
-        except (ConnectionError, ValueError, OSError, socket.timeout):
+        except ValueError:
+            self._error(5, "frame too large")
+        except (ConnectionError, OSError, socket.timeout):
             pass
         finally:
             if peer is not None:
@@ -218,8 +268,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=18744)
     parser.add_argument("--token", required=True,
                         help="shared relay token (forwarding only, DATA stays sealed)")
+    parser.add_argument("--devices", default="",
+                        help="JSON file mapping role:device_id to per-device secret; when set, unlisted identities are rejected")
+    parser.add_argument("--tls-cert", default="")
+    parser.add_argument("--tls-key", default="")
     args = parser.parse_args(argv)
-    with RelayServer((args.host, args.port), args.token) as server:
+    devices = {}
+    if args.devices:
+        with open(args.devices, encoding="utf-8") as fh:
+            devices = json.load(fh)
+    server = RelayServer((args.host, args.port), args.token, devices)
+    if args.tls_cert and args.tls_key:
+        import ssl
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(args.tls_cert, args.tls_key)
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    with server:
         print(f"relay listening on {args.host}:{args.port}", flush=True)
         try:
             server.serve_forever()

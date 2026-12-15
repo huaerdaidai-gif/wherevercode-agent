@@ -8,8 +8,9 @@ import time
 
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
 from relay_server import (  # noqa: E402
-    KIND_DATA, KIND_ERROR, KIND_PING, KIND_PONG, KIND_REGISTER,
-    KIND_REGISTERED, RelayServer, encode_frame, read_relay_frame,
+    KIND_CHALLENGE, KIND_DATA, KIND_ERROR, KIND_PING, KIND_PONG,
+    KIND_PROOF, KIND_REGISTER, KIND_REGISTERED, RelayServer,
+    encode_frame, proof_for, read_relay_frame,
 )
 from relay_tcp_client import RelayTcpClient  # noqa: E402
 
@@ -26,9 +27,12 @@ def start_server():
 def raw_register(port, role, device, target="", secret=SECRET):
     conn = socket.create_connection(("127.0.0.1", port), timeout=5)
     conn.settimeout(5)
-    reg = {"role": role, "device_id": device,
-           "target_device_id": target, "token": secret}
+    reg = {"role": role, "device_id": device, "target_device_id": target}
     conn.sendall(encode_frame(KIND_REGISTER, json.dumps(reg).encode()))
+    kind, nonce = read_relay_frame(conn)
+    if kind == KIND_CHALLENGE:
+        proof = proof_for(secret, nonce, role, device, target)
+        conn.sendall(encode_frame(KIND_PROOF, proof.encode()))
     return conn
 
 
@@ -36,8 +40,11 @@ def test_passthrough_and_heartbeat():
     server, port = start_server()
     try:
         got = []
+        sessions = []
+        def on_data(session_id, body):
+            sessions.append(session_id); got.append(body)
         hand = RelayTcpClient(f"127.0.0.1:{port}", SECRET, "hand", "dev1",
-                              on_data=got.append)
+                              on_data=on_data)
         hand.start()
         assert hand.registered.wait(5), "hand register"
         control = raw_register(port, "control", "ctl1", "dev1")
@@ -49,7 +56,7 @@ def test_passthrough_and_heartbeat():
         while not got and time.time() < deadline:
             time.sleep(0.05)
         assert got == [SENTINEL], got
-        hand.send_data(b"reply-bytes")
+        hand.send_data(b"reply-bytes", sessions[0])
         kind, body = read_relay_frame(control)
         assert (kind, body) == (KIND_DATA, b"reply-bytes")
         control.sendall(encode_frame(KIND_PING))
@@ -104,8 +111,48 @@ def test_target_not_found_and_unregistered():
         server.shutdown()
 
 
+
+
+def test_session_isolation_and_abnormal():
+    server, port = start_server()
+    try:
+        replies = []
+        def on_data(session_id, body):
+            replies.append((session_id, body))
+            hand.send_data(b"echo:" + body, session_id)
+        hand = RelayTcpClient(f"127.0.0.1:{port}", SECRET, "hand", "dev1",
+                              on_data=on_data)
+        hand.start(); assert hand.registered.wait(5)
+        a = raw_register(port, "control", "ctlA", "dev1")
+        read_relay_frame(a)
+        b = raw_register(port, "control", "ctlB", "dev1")
+        read_relay_frame(b)
+        a.sendall(encode_frame(KIND_DATA, b"for-a"))
+        b.sendall(encode_frame(KIND_DATA, b"for-b"))
+        kind, body = read_relay_frame(a)
+        assert body == b"echo:for-a", body
+        kind, body = read_relay_frame(b)
+        assert body == b"echo:for-b", body
+        # abnormal register JSON (array) -> error, server stays up
+        raw = socket.create_connection(("127.0.0.1", port), timeout=5)
+        raw.settimeout(5)
+        raw.sendall(encode_frame(KIND_REGISTER, b"[1,2]"))
+        kind, body = read_relay_frame(raw)
+        assert kind == KIND_ERROR
+        # oversize frame header -> error code 5
+        raw2 = socket.create_connection(("127.0.0.1", port), timeout=5)
+        raw2.settimeout(5)
+        raw2.sendall((99 * 1024 * 1024).to_bytes(4, "big"))
+        kind, body = read_relay_frame(raw2)
+        assert kind == KIND_ERROR and json.loads(body)["code"] == 5
+        hand.close()
+        print("[isolation+abnormal] OK")
+    finally:
+        server.shutdown()
+
 if __name__ == "__main__":
     test_passthrough_and_heartbeat()
     test_supersede_and_bad_token()
     test_target_not_found_and_unregistered()
+    test_session_isolation_and_abnormal()
     print("PASS")

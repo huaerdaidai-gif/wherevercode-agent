@@ -6948,64 +6948,77 @@ class NatRelayServer:
 def start_tcp_relay_bridge(hand: "HandServer", relay_addr: str,
                            shared_secret: str) -> None:
     """Outbound TCP relay: register device_id, bridge DATA frames into
-    handle_connection via socketpair. Replies return as DATA. Runs in its
-    own threads so Agent sessions never block relay keepalive."""
+    handle_connection via per-control-session socketpairs. Replies are
+    tagged with the session id so the relay routes them only to the
+    originating control. Disconnect closes every session both ends."""
     try:
         from relay_tcp_client import RelayTcpClient
     except ImportError:
         print("tcp relay unavailable: relay_tcp_client missing", flush=True)
         return
-    pair_lock = threading.Lock()
-    state: dict = {"sock": None}
-
-    def ensure_bridge(client) -> socket.socket:
-        with pair_lock:
-            if state["sock"] is not None:
-                return state["sock"]
-            relay_end, conn_end = socket.socketpair()
-            state["sock"] = relay_end
-            threading.Thread(
-                target=hand.handle_connection,
-                args=(conn_end, ("tcp-relay", relay_addr)),
-                daemon=True, name="tcp-relay-hand").start()
-
-            def reply_pump() -> None:
-                try:
-                    while True:
-                        payload = read_frame(relay_end, timeout=3600)
-                        client.send_data(payload)
-                except (ConnectionError, ValueError, OSError):
-                    pass
-                finally:
-                    with pair_lock:
-                        if state["sock"] is relay_end:
-                            state["sock"] = None
-                    try:
-                        relay_end.close()
-                    except OSError:
-                        pass
-
-            threading.Thread(target=reply_pump, daemon=True,
-                             name="tcp-relay-reply").start()
-            return relay_end
-
+    lock = threading.Lock()
+    sessions: dict = {}  # session_id -> relay_end socket
     client_holder: dict = {}
 
-    def on_data(body: bytes) -> None:
-        sock = ensure_bridge(client_holder["client"])
+    def close_session(session_id: bytes) -> None:
+        with lock:
+            sock = sessions.pop(session_id, None)
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+    def ensure_session(session_id: bytes) -> socket.socket:
+        with lock:
+            existing = sessions.get(session_id)
+            if existing is not None:
+                return existing
+            relay_end, conn_end = socket.socketpair()
+            sessions[session_id] = relay_end
+        threading.Thread(
+            target=hand.handle_connection,
+            args=(conn_end, ("tcp-relay", relay_addr)),
+            daemon=True, name="tcp-relay-hand").start()
+
+        def reply_pump() -> None:
+            try:
+                while True:
+                    payload = read_frame(relay_end, timeout=3600)
+                    client_holder["client"].send_data(payload, session_id)
+            except (ConnectionError, ValueError, OSError):
+                pass
+            finally:
+                close_session(session_id)
+
+        threading.Thread(target=reply_pump, daemon=True,
+                         name="tcp-relay-reply").start()
+        return relay_end
+
+    def on_data(session_id: bytes, body: bytes) -> None:
+        sock = ensure_session(session_id)
         try:
             write_frame(sock, body)
         except OSError:
-            with pair_lock:
-                state["sock"] = None
+            close_session(session_id)
+
+    def on_disconnect() -> None:
+        with lock:
+            ids = list(sessions)
+        for session_id in ids:
+            close_session(session_id)
 
     client = RelayTcpClient(relay_addr, shared_secret, "hand",
-                            hand.device_id, on_data=on_data)
+                            hand.device_id, on_data=on_data,
+                            on_disconnect=on_disconnect)
     client_holder["client"] = client
     client.start()
     print(f"tcp relay outbound to {relay_addr} device={hand.device_id}",
           flush=True)
-
 
 def serve(state_dir: str, device_id: str, display_name: str, host: str, port: int, tcp_relay: str = "", tcp_relay_secret: str = "") -> None:
     hand = HandServer(state_dir, device_id, display_name, port)

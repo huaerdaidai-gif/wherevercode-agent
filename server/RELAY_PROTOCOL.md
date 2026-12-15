@@ -21,16 +21,26 @@ Max frame 4 MiB + 1 KiB.
 | 4    | PING       | empty                                            |
 | 5    | PONG       | empty                                            |
 | 6    | ERROR      | JSON `{code, message}`                           |
+| 7    | CHALLENGE  | 32-byte nonce                                    |
+| 8    | PROOF      | HMAC-SHA256 hex, see Registration                |
 
 ## Registration
 
 First frame on a connection must be REGISTER:
 
 ```json
-{"role": "hand", "device_id": "k70", "token": "<shared relay token>"}
-{"role": "control", "device_id": "iphone", "target_device_id": "k70", "token": "..."}
+{"role": "hand", "device_id": "k70"}
+{"role": "control", "device_id": "iphone", "target_device_id": "k70"}
 ```
 
+- Token never crosses the wire: relay replies CHALLENGE (nonce), client
+  answers PROOF = HMAC-SHA256(secret, nonce|role|device_id|target) hex.
+  Optional TLS: relay `--tls-cert/--tls-key`.
+- Per-device identity binding: relay `--devices devices.json` maps
+  `role:device_id` to a per-device secret; unlisted identities rejected.
+- Session isolation: relay tags control DATA with an 8-byte session id
+  toward Hand; Hand replies carry the same id; relay routes each reply
+  only to the originating control. No broadcast.
 - A newer connection with the same role+device_id supersedes the old one.
 - Control DATA forwards to the hand named by `target_device_id`.
 - Hand DATA forwards to every control targeting that hand.
@@ -60,10 +70,9 @@ Android EncryptedSharedPreferences, iOS Keychain. Pairing reuses the
 existing pair code + fingerprint; relay token only gates forwarding,
 Hand sealing and pairing approval remain the trust boundary.
 
-## Known v1 limits
+## Known limits
 
-- One bridge connection per Hand: multiple controls share it and hand
-  replies broadcast to controls targeting that hand. Per-control
-  multiplexing is a later step.
 - App-side relay transport/settings UI not yet landed; reference client
   is `relay_tcp_client.py` (both roles).
+- Shared-secret mode (no `--devices`) trusts every token holder; use
+  per-device secrets and TLS beyond a private LAN.
