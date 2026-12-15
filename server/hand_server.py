@@ -5495,6 +5495,9 @@ NAT_SESSION_IDLE_SECONDS = 180.0
 STUN_MAGIC_COOKIE = 0x2112A442
 DEFAULT_STUN_SERVERS = ("stun.l.google.com:19302", "stun1.l.google.com:19302")
 RELAY_REGISTER_TTL = 30.0
+# punch_id 统一定义（三端一致）：16 字节随机数，信令里 hex 编码为 32 字符，
+# PROBE/PROBE_ACK payload 为 16 字节原始值。Android/iOS 生成端同此长度。
+NAT_PUNCH_ID_BYTES = 16
 
 
 def nat_encode_packet(ptype: int, session_id: bytes, seq: int, ack: int, payload: bytes = b"") -> bytes:
@@ -5960,8 +5963,8 @@ class NatUdpServer:
             punch_id = bytes.fromhex(str(msg.get("punch_id", "")))
         except ValueError:
             return
-        if len(punch_id) != 16:
-            return
+        if len(punch_id) != NAT_PUNCH_ID_BYTES:
+            return  # punch_id 长度不符协议（16 字节）：不回 accept、不登记预期
         from_device = str(msg.get("from", ""))
         with self._lock:
             self._expected_punches[punch_id] = (from_device, time.time() + 30.0)

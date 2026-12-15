@@ -15,7 +15,10 @@ hello（与 TCP 路径同等暴露）与密封帧，打不开信封。
 - session_id 8B（客户端随机生成，同一连接不变）
 - seq 4B（DATA 字节流序号 = 该包首字节在流中的偏移；PROBE 时 0）
 - ack 4B（累计确认：已连续收到的字节数；无数据时填当前累计值）
-- payload_len 2B 后跟 payload（DATA ≤ 1100B；PROBE payload = punch_id 原始字节）
+- payload_len 2B 后跟 payload（DATA ≤ 1100B；PROBE/PROBE_ACK payload = punch_id 原始字节）
+- punch_id 统一定义（三端一致，Android/iOS/Python 同值）：16 字节随机数；
+  信令 JSON 里 hex 编码为 32 字符，PROBE/PROBE_ACK payload 为 16 字节原始值。
+  长度不符的 punch_request，Hand 不回 punch_accept、不登记预期 PROBE。
 
 语义：发送端窗口 64 包，RTO 初始 300ms、超时重传未确认包、退避上限 2s；
 接收端乱序缓存（上限 256 包），累计 ACK，每收 DATA 回 ACK；
@@ -42,7 +45,7 @@ STUN 只泄露本机公网映射地址给 STUN 服务器，不含身份与密钥
   中继回 `{"type":"registered","observed":"ip:port"}`。
   注册 30s 过期，客户端每 15s 重注册保活（同流程，challenge 可复用至过期）。
 - 打洞请求：App 发 `{"type":"punch_request","from":app_id,"to":hand_id,
-  "punch_id":hex16,"candidates":["ip:port",…]}`；中继转发给 Hand 并附
+  "punch_id":hex32（16 字节）,"candidates":["ip:port",…]}`；中继转发给 Hand 并附
   `"observed":"ip:port"`（App 在中继看到的源地址）。Hand 回
   `{"type":"punch_accept","from":hand_id,"to":app_id,"punch_id":…,
   "candidates":[…]}`，中继转发给 App 并附 Hand observed。

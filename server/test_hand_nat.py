@@ -165,13 +165,14 @@ class RelayIntegrationTest(unittest.TestCase):
             self.assertGreater(nat._relay_registered_until, time.time())
 
             # 打洞信令：punch_request → punch_accept + Hand 主动 PROBE
-            punch_id = os.urandom(16)
+            punch_id = os.urandom(hs.NAT_PUNCH_ID_BYTES)
+            self.assertEqual(len(punch_id.hex()), 32)  # 信令 hex32，三端一致
             app.sendto(json.dumps({"type": "punch_request", "from": "app-test",
                                    "to": "hand-test", "punch_id": punch_id.hex(),
                                    "candidates": [observed]}).encode(), relay_addr)
-            got_accept = got_probe = False
+            got_accept = got_probe = got_probe_ack = False
             app.settimeout(5)
-            while not (got_accept and got_probe):
+            while not (got_accept and got_probe and got_probe_ack):
                 data, src = app.recvfrom(65535)
                 pkt = hs.nat_decode_packet(data)
                 if pkt and pkt[0] == hs.NAT_PROBE and pkt[4] == punch_id:
@@ -180,13 +181,13 @@ class RelayIntegrationTest(unittest.TestCase):
                     app.sendto(hs.nat_encode_packet(hs.NAT_PROBE, b"\x00" * 8, 0, 0, punch_id),
                                ("127.0.0.1", hand_port))
                 elif pkt and pkt[0] == hs.NAT_PROBE_ACK and pkt[4] == punch_id:
-                    pass
+                    got_probe_ack = True
                 else:
                     msg = json.loads(data)
                     if msg.get("type") == "punch_accept":
                         got_accept = True
                         self.assertEqual(msg["punch_id"], punch_id.hex())
-            self.assertTrue(got_accept and got_probe)
+            self.assertTrue(got_accept and got_probe and got_probe_ack)
 
             # 中继转发数据面：WCN1 DATA 经中继到 Hand，回复经中继回来
             session_id = os.urandom(8)
@@ -208,6 +209,101 @@ class RelayIntegrationTest(unittest.TestCase):
                     except socket.timeout:
                         continue
                     head, sep, raw = data.partition(b"\n")
+                    if not sep:
+                        continue
+                    pkt = hs.nat_decode_packet(raw)
+                    if pkt:
+                        channel.feed(pkt[0], pkt[2], pkt[3], pkt[4])
+
+            t = threading.Thread(target=reader, daemon=True)
+            t.start()
+            try:
+                channel.sendall(b"ping?")
+                self.assertTrue(fake.done.wait(10))
+                self.assertEqual(fake.received[0], b"ping?")
+                channel.settimeout(10)
+                self.assertEqual(channel.recv(1024), b"pong!")
+            finally:
+                stop.set()
+                channel.close()
+        finally:
+            app.close()
+            nat.stop()
+            relay.stop()
+
+    def test_punch_id_length_unified_and_wrong_length_rejected(self):
+        # 统一定义：16 字节 / hex32（Android PUNCH_ID_BYTES、iOS punchIdBytes 同值）。
+        self.assertEqual(hs.NAT_PUNCH_ID_BYTES, 16)
+        self.assertEqual(len(bytes(range(16)).hex()), 32)
+
+    def test_wrong_length_punch_id_no_accept_then_forward_fallback(self):
+        """真实 Python Hand 服务端参与：8 字节旧 punch_id 被拒（无 accept），
+        打洞失败后中继 forward 仍通（不直接终止连接）。"""
+        import tempfile
+        relay_port, hand_port = free_udp_port(), free_udp_port()
+        secret = "relay-secret-2"
+        relay = hs.NatRelayServer("127.0.0.1", relay_port, secret)
+        relay.start()
+        fake = FakeHand(tempfile.mkdtemp())
+        fake.port = hand_port
+        nat = hs.NatUdpServer(fake, "127.0.0.1", hand_port,
+                              config={"stun_servers": "",
+                                      "relay": f"127.0.0.1:{relay_port}",
+                                      "relay_token": secret})
+        nat.start()
+        app = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        app.bind(("127.0.0.1", 0))
+        relay_addr = ("127.0.0.1", relay_port)
+        try:
+            app.settimeout(5)
+            app.sendto(json.dumps({"type": "register", "device_id": "app-test",
+                                   "role": "app"}).encode(), relay_addr)
+            msg = json.loads(app.recvfrom(4096)[0])
+            proof = hmac.new(secret.encode(),
+                             bytes.fromhex(msg["nonce"]) + b"app-test",
+                             hashlib.sha256).hexdigest()
+            app.sendto(json.dumps({"type": "register_auth", "device_id": "app-test",
+                                   "role": "app", "proof": proof}).encode(), relay_addr)
+            observed = json.loads(app.recvfrom(4096)[0])["observed"]
+            deadline = time.time() + 5
+            while nat._relay_registered_until < time.time() and time.time() < deadline:
+                time.sleep(0.1)
+            self.assertGreater(nat._relay_registered_until, time.time())
+
+            # 旧版 App 的 8 字节 punch_id：真实 Hand 必须拒绝，不回 punch_accept。
+            bad_id = os.urandom(8)
+            app.sendto(json.dumps({"type": "punch_request", "from": "app-test",
+                                   "to": "hand-test", "punch_id": bad_id.hex(),
+                                   "candidates": [observed]}).encode(), relay_addr)
+            app.settimeout(1.5)
+            with self.assertRaises(socket.timeout):
+                while True:
+                    data, _src = app.recvfrom(65535)
+                    pkt = hs.nat_decode_packet(data)
+                    if pkt and pkt[0] in (hs.NAT_PROBE, hs.NAT_PROBE_ACK):
+                        self.fail("错长 punch_id 不应触发 PROBE/PROBE_ACK")
+                    if json.loads(data).get("type") == "punch_accept":
+                        self.fail("错长 punch_id 不应回 punch_accept")
+
+            # 打洞失败 → 中继 forward 兜底：数据面仍通、回复经中继回来。
+            session_id = os.urandom(8)
+
+            def app_send(raw):
+                header = json.dumps({"type": "forward", "from": "app-test",
+                                     "to": "hand-test"}).encode()
+                app.sendto(header + b"\n" + raw, relay_addr)
+
+            channel = hs.UdpStreamChannel(session_id, app_send)
+            stop = threading.Event()
+
+            def reader():
+                app.settimeout(0.5)
+                while not stop.is_set():
+                    try:
+                        data, _src = app.recvfrom(65535)
+                    except socket.timeout:
+                        continue
+                    _head, sep, raw = data.partition(b"\n")
                     if not sep:
                         continue
                     pkt = hs.nat_decode_packet(raw)

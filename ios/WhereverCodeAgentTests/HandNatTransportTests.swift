@@ -24,6 +24,17 @@ final class HandNatTransportTests: XCTestCase {
         XCTAssertEqual(Wcn1Packet.decode(encoded), packet)
     }
 
+    func testPunchIdLengthUnifiedWithServer() {
+        // 三端统一：16 字节 / hex32（Python NAT_PUNCH_ID_BYTES、Android PUNCH_ID_BYTES）。
+        XCTAssertEqual(Wcn1Packet.punchIdBytes, 16)
+        let punch = Data((0..<Wcn1Packet.punchIdBytes).map { UInt8($0) })
+        XCTAssertEqual(punch.hexString.count, 32)
+        let probe = Wcn1Packet(type: .probe, sessionId: 0, seq: 0, ack: 0, payload: punch)
+        XCTAssertEqual(Wcn1Packet.decode(probe.encoded())?.payload, punch)
+        let ack = Wcn1Packet(type: .probeAck, sessionId: 0, seq: 0, ack: 0, payload: punch)
+        XCTAssertEqual(Wcn1Packet.decode(ack.encoded())?.payload.count, 16)
+    }
+
     func testWcn1DecodeRejectsInvalid() {
         let good = Wcn1Packet(type: .ack, sessionId: 7, seq: 0, ack: 42).encoded()
         XCTAssertNotNil(Wcn1Packet.decode(good))

@@ -522,6 +522,7 @@ class NatTransportTest {
         val udp = NatUdpSocket()
         @Volatile var running = true
         @Volatile var stream: Wcn1Stream? = null
+        @Volatile var lastPunchIdHex: String? = null
 
         val thread = Thread {
             // 注册（role=hand）。
@@ -551,7 +552,13 @@ class NatTransportTest {
                             relayAddress,
                         )
                         "punch_request" -> {
+                            // 与真实 Python Hand 同规则：punch_id 必须 16 字节（hex32），
+                            // 错长不回 punch_accept（回归：旧版 App 发 8 字节被真服务端拒）。
+                            lastPunchIdHex = message.optString("punch_id")
                             punchId = RelayAuth.hexToBytes(message.optString("punch_id"))
+                            if (punchId?.size != NatConnector.PUNCH_ID_BYTES) {
+                                punchId = null
+                            } else {
                             val candidates = JSONArray().put("127.0.0.1:${udp.localPort}")
                             udp.sendJson(
                                 JSONObject()
@@ -575,6 +582,7 @@ class NatTransportTest {
                                             ?.let { udp.send(probe, it) }
                                     }
                                 }
+                            }
                             }
                         }
                     }
@@ -704,6 +712,7 @@ class NatTransportTest {
             val connection = connector.connect(natPeer(relay), "app-1")
             try {
                 assertEquals("UDP打洞直连", connection.routeLabel)
+                assertEquals(32, hand.lastPunchIdHex?.length) // punch_id 16 字节 hex32，与真服务端一致
                 val message = "hello-over-punched-udp".toByteArray()
                 connection.stream.write(message)
                 connection.stream.flush()
@@ -736,6 +745,7 @@ class NatTransportTest {
             val connection = connector.connect(natPeer(relay), "app-1")
             try {
                 assertEquals("中继转发", connection.routeLabel)
+                assertEquals(32, hand.lastPunchIdHex?.length)
                 val message = "hello-over-relay-forward".toByteArray()
                 connection.stream.write(message)
                 connection.stream.flush()

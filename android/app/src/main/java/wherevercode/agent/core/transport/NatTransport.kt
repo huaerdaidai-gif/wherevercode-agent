@@ -888,6 +888,8 @@ class NatConnector(
         const val REGISTER_TIMEOUT_MS = 3_000L
         const val STUN_TIMEOUT_MS = 700L
         const val RELAY_KEEPALIVE_MS = 15_000L
+        /** punch_id 统一定义（三端一致）：16 字节，信令 hex 32 字符，PROBE payload 原始 16 字节。 */
+        const val PUNCH_ID_BYTES = 16
     }
 
     fun connect(peer: DiscoveredPeer, ownDeviceId: String): NatConnection {
@@ -907,7 +909,7 @@ class NatConnector(
             if (observed.isNotBlank()) candidates += observed
             log("已向中继注册（观测地址 ${observed.ifBlank { "未知" }}），开始打洞 ${peer.displayName}")
 
-            val punchId = ByteArray(8).also { random.nextBytes(it) }
+            val punchId = ByteArray(PUNCH_ID_BYTES).also { random.nextBytes(it) }
             val winner = punch(
                 udp = udp,
                 relayAddress = relayAddress,

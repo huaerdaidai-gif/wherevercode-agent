@@ -73,6 +73,10 @@ public struct Wcn1Packet: Equatable, Sendable {
     public static let maxPayload = 1100
     public static let windowPackets = 64
     public static let maxOutOfOrderPackets = 256
+    /// punch_id 统一定义（三端一致）：16 字节随机数，信令 hex 32 字符，
+    /// PROBE/PROBE_ACK payload 为 16 字节原始值（与 Python NAT_PUNCH_ID_BYTES、
+    /// Android NatConnector.PUNCH_ID_BYTES 同值）。
+    public static let punchIdBytes = 16
 
     public var type: Wcn1PacketType
     public var sessionId: UInt64
@@ -1067,7 +1071,7 @@ public final class HandNatAttempt {
         if let reflexive, !ownCandidates.contains(reflexive.description) {
             ownCandidates.append(reflexive.description)
         }
-        let punch = Data.randomBytes(8) // punch_id hex16
+        let punch = Data.randomBytes(Wcn1Packet.punchIdBytes) // punch_id 16 字节 / hex32
         punchId = punch
         guard let request = HandNatRelaySignal.jsonDatagram([
             "type": "punch_request",
