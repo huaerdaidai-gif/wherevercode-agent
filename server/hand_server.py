@@ -6944,7 +6944,70 @@ class NatRelayServer:
             return
 
 
-def serve(state_dir: str, device_id: str, display_name: str, host: str, port: int) -> None:
+
+def start_tcp_relay_bridge(hand: "HandServer", relay_addr: str,
+                           shared_secret: str) -> None:
+    """Outbound TCP relay: register device_id, bridge DATA frames into
+    handle_connection via socketpair. Replies return as DATA. Runs in its
+    own threads so Agent sessions never block relay keepalive."""
+    try:
+        from relay_tcp_client import RelayTcpClient
+    except ImportError:
+        print("tcp relay unavailable: relay_tcp_client missing", flush=True)
+        return
+    pair_lock = threading.Lock()
+    state: dict = {"sock": None}
+
+    def ensure_bridge(client) -> socket.socket:
+        with pair_lock:
+            if state["sock"] is not None:
+                return state["sock"]
+            relay_end, conn_end = socket.socketpair()
+            state["sock"] = relay_end
+            threading.Thread(
+                target=hand.handle_connection,
+                args=(conn_end, ("tcp-relay", relay_addr)),
+                daemon=True, name="tcp-relay-hand").start()
+
+            def reply_pump() -> None:
+                try:
+                    while True:
+                        payload = read_frame(relay_end, timeout=3600)
+                        client.send_data(payload)
+                except (ConnectionError, ValueError, OSError):
+                    pass
+                finally:
+                    with pair_lock:
+                        if state["sock"] is relay_end:
+                            state["sock"] = None
+                    try:
+                        relay_end.close()
+                    except OSError:
+                        pass
+
+            threading.Thread(target=reply_pump, daemon=True,
+                             name="tcp-relay-reply").start()
+            return relay_end
+
+    client_holder: dict = {}
+
+    def on_data(body: bytes) -> None:
+        sock = ensure_bridge(client_holder["client"])
+        try:
+            write_frame(sock, body)
+        except OSError:
+            with pair_lock:
+                state["sock"] = None
+
+    client = RelayTcpClient(relay_addr, shared_secret, "hand",
+                            hand.device_id, on_data=on_data)
+    client_holder["client"] = client
+    client.start()
+    print(f"tcp relay outbound to {relay_addr} device={hand.device_id}",
+          flush=True)
+
+
+def serve(state_dir: str, device_id: str, display_name: str, host: str, port: int, tcp_relay: str = "", tcp_relay_secret: str = "") -> None:
     hand = HandServer(state_dir, device_id, display_name, port)
     try:
         recovered = hand.recover_update_transaction()
@@ -7003,6 +7066,8 @@ def serve(state_dir: str, device_id: str, display_name: str, host: str, port: in
                 print(f"lan discovery enabled: udp/{lan_responder.port}", flush=True)
             # 自更新看门狗凭它判断新版是不是真的起来了。
             hand.mark_healthy_start()
+            if tcp_relay:
+                start_tcp_relay_bridge(hand, tcp_relay, tcp_relay_secret)
             # 局域网发现：mDNS 广播（best-effort，失败不影响主服务）。
             start_mdns_advertiser(hand)
             try:
@@ -7034,7 +7099,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     sub = parser.add_subparsers(dest="command")
 
-    sub.add_parser("serve", help="启动 Hand 服务")
+    serve_cmd = sub.add_parser("serve", help="启动 Hand 服务")
+    serve_cmd.add_argument("--tcp-relay", default="", help="TCP 中继 host:port（出站注册，代理 VPN 下可用）")
+    serve_cmd.add_argument("--tcp-relay-token", default="", help="TCP 中继共享令牌")
     relay_cmd = sub.add_parser("relay", help="启动 NAT 中继（打洞信令 + 转发兜底）")
     relay_cmd.add_argument("--token", default="", help="中继共享令牌（或环境变量 WHEREVERCODE_HAND_RELAY_TOKEN）")
     sub.add_parser("fingerprint", help="打印服务端公钥指纹（SHA-256）")
@@ -7107,7 +7174,9 @@ def main(argv: list[str] | None = None) -> int:
     hand = HandServer(args.state_dir, args.device_id, args.display_name, args.port)
 
     if args.command in (None, "serve"):
-        serve(args.state_dir, args.device_id, args.display_name, args.host, args.port)
+        serve(args.state_dir, args.device_id, args.display_name, args.host,
+              args.port, getattr(args, "tcp_relay", ""),
+              getattr(args, "tcp_relay_token", ""))
         return 0
     if args.command == "doctor":
         checks = []
