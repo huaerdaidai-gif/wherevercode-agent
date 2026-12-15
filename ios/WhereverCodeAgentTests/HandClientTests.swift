@@ -107,7 +107,7 @@ final class HandClientTests: XCTestCase {
         let macCmd = DeviceInstallGuide.installCommand(for: .mac)
         XCTAssertTrue(macCmd.contains("install-hand.sh"))
         XCTAssertTrue(macCmd.contains("--port 18743"))
-        XCTAssertTrue(macCmd.contains("--version '2c5288ab4175'"))
+        XCTAssertTrue(macCmd.contains("--version 'af2d0e19479c'"))
         // 一键命令自带建目录 + 下载完整安装包，不假设目录已存在，
         // 且 ~/ 不带引号（单引号包住不展开，cd 必失败）。
         XCTAssertTrue(macCmd.contains("mkdir -p ~/wherevercode-hand-install"))
@@ -127,7 +127,7 @@ final class HandClientTests: XCTestCase {
         XCTAssertTrue(uninstallCmd.contains("uninstall-hand.sh"))
 
         // 校验内置哈希与实际发布包一致
-        XCTAssertEqual(DeviceInstallGuide.scriptSha256["hand_server.py"], "2c5288ab4175c6848aa00b09c26906f172119c9797e9a7fe7685200b5602fac2")
+        XCTAssertEqual(DeviceInstallGuide.scriptSha256["hand_server.py"], "af2d0e19479c3be2100a25e62bf6511a432dfe58e61f54fd73413ca0cf7ad1f8")
         XCTAssertEqual(DeviceInstallGuide.scriptSha256["install-hand.sh"], "53f5c9e3069a66f166409f73e7fa374d2b4219aee2b1c82e89269bd487a8b2bf")
     }
 
@@ -889,5 +889,86 @@ final class HandClientTests: XCTestCase {
         XCTAssertEqual(hosts.count, Set(hosts).count)
         XCTAssertFalse(hosts.contains(""))
         #endif
+    }
+}
+
+/// 通用模型切换（ACP session/set_model）：hello/结果模型清单解析。
+final class AcpModelSwitchTests: XCTestCase {
+    func testParseHelloAcpModelsRichAndFallback() {
+        let rich = RemoteAgentInfo.parseAcpModels([
+            "acp_models": [["modelId": "m1", "name": "M1"], ["modelId": "m2"]],
+            "models": ["ignored"],
+        ])
+        XCTAssertEqual(rich.map(\.modelId), ["m1", "m2"])
+        XCTAssertEqual(rich.first?.name, "M1")
+        let fallback = RemoteAgentInfo.parseAcpModels(["models": ["a", "a", " b "]])
+        XCTAssertEqual(fallback.map(\.modelId), ["a", "b"])
+        XCTAssertTrue(RemoteAgentInfo.parseAcpModels([:]).isEmpty)
+    }
+
+    func testParseAcpModelsJsonGarbageIsEmpty() {
+        let models = RemoteAgentInfo.parseAcpModelsJson(
+            #"[{"modelId":"m1","name":"M1"},{"modelId":"m1"}]"#)
+        XCTAssertEqual(models.map(\.modelId), ["m1"])
+        XCTAssertTrue(RemoteAgentInfo.parseAcpModelsJson("not json").isEmpty)
+        XCTAssertTrue(RemoteAgentInfo.parseAcpModelsJson(nil).isEmpty)
+    }
+
+    @MainActor
+    func testAcpModelKeyLegitDeviceCompositeSharesAcrossDevices() {
+        XCTAssertEqual(
+            LocalChatModel.acpModelKey("deviceA:opencode",
+                                       deviceId: "deviceA",
+                                       adapterId: "opencode"),
+            "opencode")
+        XCTAssertEqual(
+            LocalChatModel.acpModelKey("deviceB:opencode",
+                                       deviceId: "deviceB",
+                                       adapterId: "opencode"),
+            "opencode")
+    }
+
+    @MainActor
+    func testAcpModelKeyOtherNamespaceIsNotNormalized() {
+        XCTAssertEqual(
+            LocalChatModel.acpModelKey("vendorA:codex",
+                                       deviceId: "deviceA",
+                                       adapterId: "codex"),
+            "vendorA:codex")
+        XCTAssertEqual(LocalChatModel.acpModelKey("vendorA:codex"),
+                       "vendorA:codex")
+        XCTAssertEqual(
+            LocalChatModel.acpModelKey("opencode", deviceId: "deviceA",
+                                       adapterId: "opencode"),
+            "opencode")
+        XCTAssertEqual(
+            LocalChatModel.acpModelKey("deviceA:other",
+                                       deviceId: "deviceA",
+                                       adapterId: "opencode"),
+            "deviceA:other")
+    }
+
+    @MainActor
+    func testAcpModelKeyMissingAdapterIdIsNotNormalized() {
+        // adapterId 缺失（nil/空/空白）时身份不完整：保留原始
+        // 复合 ID，不得归一成纯 codex 与纯 ID 选择状态碰撞。
+        for adapter in [nil, "", "   "] as [String?] {
+            let key = LocalChatModel.acpModelKey("deviceA:codex",
+                                                 deviceId: "deviceA",
+                                                 adapterId: adapter)
+            XCTAssertEqual(key, "deviceA:codex")
+            XCTAssertNotEqual(key, "codex")
+        }
+    }
+
+    func testRemoteAgentInfoDecodesLegacyJsonWithoutModels() throws {
+        let json = """
+        {"agentId":"opencode","displayName":"OpenCode","kind":"agent",
+         "capabilities":["dev"],"folder":"/tmp","available":true,"repos":[]}
+        """
+        let info = try JSONDecoder().decode(
+            RemoteAgentInfo.self, from: Data(json.utf8))
+        XCTAssertTrue(info.acpModels.isEmpty)
+        XCTAssertNil(info.selectedModel)
     }
 }

@@ -372,6 +372,185 @@ class DeviceControlTest(unittest.TestCase):
                     confirmed=False)
             self.assertEqual(cm.exception.code, "confirm_required")
 
+    # --- GPT 返修：身份绑定 / hello 非阻塞 / 分别实测 ---
+    def _adb_fake(self, connected, serial="MINE", fingerprint="FP",
+                  android_id="AID", shot=b"\x89PNGdata", input_rc=0):
+        def fake_run(argv, timeout=20.0, stdin_text=None):
+            joined = " ".join(argv)
+            if argv[1:] == ["devices"]:
+                lines = "".join(f"{t}\tdevice\n" for t in connected)
+                return subprocess.CompletedProcess(
+                    argv, 0, "List of devices attached\n" + lines, "")
+            if "get-state" in joined:
+                return subprocess.CompletedProcess(argv, 0, "device\n", "")
+            if joined.endswith("/system/bin/id"):
+                return subprocess.CompletedProcess(
+                    argv, 0, "uid=2000(shell) gid=2000(shell)", "")
+            if "ro.serialno" in joined or "ro.boot.serialno" in joined:
+                return subprocess.CompletedProcess(argv, 0, serial + "\n", "")
+            if "ro.build.fingerprint" in joined:
+                return subprocess.CompletedProcess(
+                    argv, 0, fingerprint + "\n", "")
+            if "android_id" in joined:
+                return subprocess.CompletedProcess(
+                    argv, 0, android_id + "\n", "")
+            if "/system/bin/input" in joined:
+                return subprocess.CompletedProcess(
+                    argv, input_rc, "",
+                    "SecurityException: INJECT_EVENTS" if input_rc else "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        def fake_binary(argv, timeout=20.0):
+            return subprocess.CompletedProcess(argv, 0, shot, b"")
+
+        return fake_run, fake_binary
+
+    def test_adb_loopback_serial_missing_identity_insufficient_refused(self):
+        fake_run, fake_binary = self._adb_fake(
+            ["127.0.0.1:37123"], serial="", fingerprint="", android_id="")
+        with patch.object(hs, "_dc_adb_binary", return_value="/usr/bin/adb"), \
+                patch.object(hs, "_dc_local_identity", return_value={
+                    "serial": "", "fingerprint": "", "android_id": ""}), \
+                patch.object(hs, "_dc_run", side_effect=fake_run), \
+                patch.object(hs, "_dc_run_binary", side_effect=fake_binary):
+            os.environ.pop("WHEREVERCODE_HAND_ADB_TARGET", None)
+            probe = hs._dc_adb_probe_uncached(self.hand)
+        self.assertFalse(probe["ok"])
+        self.assertIn("身份证据不足", probe["note"])
+
+    def test_adb_serial_missing_fingerprint_android_id_match_ok(self):
+        fake_run, fake_binary = self._adb_fake(
+            ["127.0.0.1:37123"], serial="")
+        with patch.object(hs, "_dc_adb_binary", return_value="/usr/bin/adb"), \
+                patch.object(hs, "_dc_local_identity", return_value={
+                    "serial": "", "fingerprint": "FP", "android_id": "AID"}), \
+                patch.object(hs, "_dc_run", side_effect=fake_run), \
+                patch.object(hs, "_dc_run_binary", side_effect=fake_binary):
+            os.environ.pop("WHEREVERCODE_HAND_ADB_TARGET", None)
+            probe = hs._dc_adb_probe_uncached(self.hand)
+        self.assertTrue(probe["ok"])
+        self.assertTrue(probe["shot_ok"])
+        self.assertTrue(probe["gui_ok"])
+
+    def test_adb_auto_multiple_candidates_refused_declared_only(self):
+        fake_run, fake_binary = self._adb_fake(
+            ["192.0.2.10:37123", "192.0.2.11:37123"])
+        with patch.object(hs, "_dc_adb_binary", return_value="/usr/bin/adb"), \
+                patch.object(hs, "_dc_local_identity", return_value={
+                    "serial": "MINE", "fingerprint": "FP",
+                    "android_id": "AID"}), \
+                patch.object(hs, "_dc_run", side_effect=fake_run), \
+                patch.object(hs, "_dc_run_binary", side_effect=fake_binary):
+            os.environ.pop("WHEREVERCODE_HAND_ADB_TARGET", None)
+            probe = hs._dc_adb_probe_uncached(self.hand)
+            self.assertFalse(probe["ok"])
+            self.assertIn("多个设备", probe["note"])
+            probe = hs._dc_adb_probe_uncached(
+                self.hand, only_target="192.0.2.11:37123")
+            self.assertTrue(probe["ok"])
+            self.assertEqual(probe["target"], "192.0.2.11:37123")
+
+    def test_adb_shot_and_input_measured_separately(self):
+        fake_run, fake_binary = self._adb_fake(
+            ["192.0.2.10:37123"], shot=b"Capturing failed", input_rc=0)
+        with patch.object(hs, "_dc_adb_binary", return_value="/usr/bin/adb"), \
+                patch.object(hs, "_dc_local_identity", return_value={
+                    "serial": "MINE", "fingerprint": "FP",
+                    "android_id": "AID"}), \
+                patch.object(hs, "_dc_run", side_effect=fake_run), \
+                patch.object(hs, "_dc_run_binary", side_effect=fake_binary):
+            os.environ.pop("WHEREVERCODE_HAND_ADB_TARGET", None)
+            probe = hs._dc_adb_probe_uncached(self.hand)
+        self.assertTrue(probe["ok"])  # 身份已自证
+        self.assertFalse(probe["shot_ok"])
+        self.assertTrue(probe["gui_ok"])
+
+    def test_direct_probe_root_also_real_probe(self):
+        def fake_run(argv, timeout=20.0, stdin_text=None):
+            if "screencap" in argv[0]:
+                return subprocess.CompletedProcess(
+                    argv, 1, "", "Capturing failed")
+            return subprocess.CompletedProcess(
+                argv, 1, "", "SecurityException: INJECT_EVENTS")
+
+        with patch.object(hs.os, "getuid", return_value=0), \
+                patch.object(hs.os.path, "exists", return_value=True), \
+                patch.object(hs, "_dc_run", side_effect=fake_run):
+            probe = hs._dc_android_direct_probe_uncached()
+        self.assertFalse(probe["shot_ok"])
+        self.assertFalse(probe["gui_ok"])
+
+    def test_hello_probe_wait_false_returns_placeholder(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow():
+            started.set()
+            release.wait(5)
+            return {"ok": True, "note": ""}
+
+        try:
+            result = hs._dc_cached_probe(
+                "test-hello", 60.0, slow, wait=False,
+                placeholder={"ok": False, "note": "探针进行中"})
+            self.assertFalse(result["ok"])
+            self.assertTrue(started.wait(2))
+        finally:
+            release.set()
+
+    def test_adb_pair_connect_required_same_host(self):
+        with patch.object(hs, "_dc_platform", return_value="android"), \
+                patch.object(hs, "_dc_adb_binary", return_value="/usr/bin/adb"):
+            for args in ({"pair_target": "192.0.2.10:40001",
+                          "code": "123456"},
+                         {"pair_target": "192.0.2.10:40001",
+                          "connect_target": "192.0.2.11:37123",
+                          "code": "123456"}):
+                with self.assertRaises(hs.DeviceControlError):
+                    self.call("adb_pair", args, confirmed=True)
+
+    def test_adb_pair_self_proof_only_connect_target(self):
+        calls = []
+
+        def fake_run(argv, timeout=20.0, stdin_text=None):
+            calls.append(list(argv))
+            if "pair" in argv:
+                return subprocess.CompletedProcess(
+                    argv, 0, "Successfully paired to 192.0.2.10:40001", "")
+            if "connect" in argv:
+                return subprocess.CompletedProcess(
+                    argv, 0, "connected to 192.0.2.10:37123", "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        seen = {}
+
+        def fake_probe(hand, wait=True, only_target=""):
+            seen["only_target"] = only_target
+            return {"ok": False, "adb": "/usr/bin/adb", "target": None,
+                    "shot_ok": False, "gui_ok": False,
+                    "note": "序列号与本机不一致，拒绝控制"}
+
+        with patch.object(hs, "_dc_platform", return_value="android"), \
+                patch.object(hs, "_dc_adb_binary", return_value="/usr/bin/adb"), \
+                patch.object(hs, "_dc_run", side_effect=fake_run), \
+                patch.object(hs, "_dc_adb_probe", side_effect=fake_probe):
+            with self.assertRaises(hs.DeviceControlError):
+                self.call("adb_pair", {
+                    "pair_target": "192.0.2.10:40001",
+                    "connect_target": "192.0.2.10:37123",
+                    "code": "123456"}, confirmed=True)
+        self.assertEqual(seen["only_target"], "192.0.2.10:37123")
+        self.assertIn(["/usr/bin/adb", "disconnect", "192.0.2.10:37123"],
+                      calls)
+        self.assertEqual(self.hand.state.load_json(hs._DC_ADB_FILE, {}), {})
+
+    def test_workflow_runs_device_control_tests(self):
+        wf = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "..", ".github", "workflows", "server.yml")
+        with open(wf, encoding="utf-8") as f:
+            self.assertIn("server.test_hand_device_control", f.read())
+
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -46,6 +46,29 @@ import wherevercode.agent.core.transport.TransportConnection
  * - `cross_device_result`：终态结果，args["output"]，服务端随后关闭流；
  * - `cross_device_error`：终态拒绝，args["code"] / args["message"]，服务端随后关闭流。
  */
+/** ACP Agent 的一个可选模型（Hand 从 session/new 模型状态透传）。 */
+data class AcpModelOption(val modelId: String, val name: String)
+
+/** 解析 Hand 回包的 acp_models_json（JSON 数组字符串）；坏数据回空，不编造。 */
+object AcpModelStateParser {
+    fun parseModels(json: String?): List<AcpModelOption> {
+        if (json.isNullOrBlank()) return emptyList()
+        return try {
+            val arr = org.json.JSONArray(json)
+            val out = mutableListOf<AcpModelOption>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("modelId").trim()
+                if (id.isEmpty() || out.any { it.modelId == id }) continue
+                out += AcpModelOption(id, obj.optString("name").trim().ifBlank { id })
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+}
+
 sealed class HandEvent {
     /** 进度事件（流式）。 */
     data class Progress(val seq: Long, val message: String, val percent: Int? = null) : HandEvent()
@@ -57,6 +80,10 @@ sealed class HandEvent {
         val artifactPresent: Boolean? = null,
         val artifactBase64: String? = null,
         val artifactSha256: String? = null,
+        /** ACP 模型清单（Hand 透传 session/new 模型状态）；非 ACP 为空。 */
+        val acpModels: List<AcpModelOption> = emptyList(),
+        /** 本轮结束时 ACP 会话的当前模型；未知为 null。 */
+        val acpCurrentModel: String? = null,
     ) : HandEvent()
 
     /** 终态：被拒绝，任务进 blocked（可恢复）。reason 必须是中文可操作文案。 */
@@ -555,13 +582,9 @@ class HandClient(
                     when (response.type) {
                         TYPE_PROGRESS -> {
                             val percent = response.args["percent"]?.toIntOrNull()
-                            emit(
-                                HandEvent.Progress(
-                                    response.seq,
-                                    response.args["message"].orEmpty(),
-                                    percent,
-                                ),
-                            )
+                            val message = response.args["message"].orEmpty()
+                                .ifEmpty { formatAcpEvent(response.args["acp_event"]) }
+                            emit(HandEvent.Progress(response.seq, message, percent))
                         }
 
                         TYPE_RESULT -> {
@@ -571,6 +594,10 @@ class HandClient(
                                 response.args["artifact_present"]?.toBooleanStrictOrNull(),
                                 response.args["artifact_b64"],
                                 response.args["artifact_sha256"],
+                                AcpModelStateParser.parseModels(
+                                    response.args["acp_models_json"]),
+                                response.args["acp_current_model"]
+                                    ?.trim()?.takeIf { it.isNotEmpty() },
                             ))
                             done = true
                             connection.close()
@@ -704,5 +731,39 @@ fun parseHandAdminReply(json: String): HandAdminResult? {
         HandAdminResult.Ok(args)
     } catch (_: Exception) {
         null
+    }
+}
+
+/** ACP structured update (plan/tool/commands/mode/config/thought) -> one line. */
+internal fun formatAcpEvent(raw: String?): String {
+    if (raw.isNullOrBlank()) return ""
+    return try {
+        val e = JSONObject(raw)
+        when (e.optString("kind")) {
+            "agent_thought_chunk" -> "思考：" + e.optString("text").take(200)
+            "plan", "plan_update" -> {
+                val entries = e.optJSONArray("entries")
+                val done = (0 until (entries?.length() ?: 0)).count {
+                    entries?.optJSONObject(it)?.optString("status") == "completed"
+                }
+                "计划：$done/${entries?.length() ?: 0} 已完成"
+            }
+            "tool_call", "tool_call_update" ->
+                "工具：" + e.optString("title").ifEmpty { e.optString("toolCallId") } +
+                    "（" + e.optString("status") + "）"
+            "available_commands_update" -> {
+                val cmds = e.optJSONArray("availableCommands")
+                "可用命令：" + (0 until (cmds?.length() ?: 0)).joinToString(" ") {
+                    "/" + (cmds?.optJSONObject(it)?.optString("name") ?: "")
+                }
+            }
+            "current_mode_update" -> "模式：" + e.optString("currentModeId")
+            "config_option_update" -> "配置已更新"
+            "session_info_update" -> "会话信息已更新"
+            "usage_update" -> "用量已更新"
+            else -> ""
+        }
+    } catch (_: Exception) {
+        ""
     }
 }

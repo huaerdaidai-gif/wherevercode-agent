@@ -1111,6 +1111,63 @@ def _choose_preferred_model(models: list[str], previous_model: str | None = None
     return models[0]
 
 
+
+def _acp_model_state(payload: dict | None) -> tuple[list[dict], str | None]:
+    """Parse ACP model state from session/new (or a session/update).
+
+    Standard shapes, all optional per agent:
+    - {"models": {"availableModels": [{"modelId","name"}], "currentModelId"}}
+    - {"configOptions": [{"id"/"category": "model", "currentValue",
+       "options": [{"value","name"}]}]}
+    - update {"sessionUpdate": "current_model_update", "currentModelId"}
+    Returns ([{"modelId","name"}], current_model_id_or_None). Unknown or
+    malformed shapes yield ([], None): never invent a model list.
+    """
+    if not isinstance(payload, dict):
+        return [], None
+    models: list[dict] = []
+    current: str | None = None
+
+    def _add(model_id, name=None):
+        mid = str(model_id or "").strip()
+        if mid and all(m["modelId"] != mid for m in models):
+            models.append({"modelId": mid, "name": str(name or mid).strip() or mid})
+
+    raw_models = payload.get("models")
+    if isinstance(raw_models, dict):
+        for item in raw_models.get("availableModels") or []:
+            if isinstance(item, dict):
+                _add(item.get("modelId") or item.get("id"), item.get("name"))
+            else:
+                _add(item)
+        cur = str(raw_models.get("currentModelId") or "").strip()
+        if cur:
+            current = cur
+    for opt in payload.get("configOptions") or []:
+        if not isinstance(opt, dict):
+            continue
+        if str(opt.get("category") or "") != "model" and str(opt.get("id") or "") != "model":
+            continue
+        for item in opt.get("options") or []:
+            if isinstance(item, dict):
+                _add(item.get("value") or item.get("modelId") or item.get("id"),
+                     item.get("name"))
+            else:
+                _add(item)
+        cur = str(opt.get("currentValue") or "").strip()
+        if cur:
+            current = cur
+    update = payload.get("update") if isinstance(payload.get("update"), dict) else payload
+    if isinstance(update, dict) and str(update.get("sessionUpdate") or "") == "current_model_update":
+        cur = str(update.get("currentModelId") or "").strip()
+        if cur:
+            current = cur
+    # currentModelId 只表示当前模型状态，不是可选清单：清单只能来自
+    # availableModels / model configOptions 的 options。current-only
+    # 时返回空清单，双端据此不展示选择器，不伪造完整目录。
+    return models, current
+
+
 def _capabilities_from_acp(agent_caps: dict | None) -> list[str]:
     """Derive unified Hand capability tags from standard ACP agentCapabilities."""
     caps = ["acp", "dev", "code", "agent"]
@@ -1485,6 +1542,7 @@ class AgentDiscoveryManager:
                 "probed_at_ts": now,
                 "consecutive_transient_failures": 0,
                 "models": [],
+                "acp_models": [],
                 "selected_model": None,
                 "model_probe_source": "acp",
                 "acp": {
@@ -1522,6 +1580,7 @@ class AgentDiscoveryManager:
                     "probe_attempts": attempts,
                     "consecutive_transient_failures": 0,
                     "models": list(prev.get("models") or []),
+                    "acp_models": list(prev.get("acp_models") or []),
                     "selected_model": prev.get("selected_model"),
                     "model_probe_source": "acp",
                     "acp": dict(prev.get("acp") or {"registry_id": agent_id, "registry_version": registry_version}),
@@ -1579,6 +1638,20 @@ class AgentDiscoveryManager:
             if version_changed
             else f"ACP initialize 握手成功（protocolVersion={info.get('protocolVersion')}）"
         )
+        known_models = list(prev.get("acp_models") or [])
+        selected_model = prev.get("selected_model")
+        model_attempted_at = float(prev.get("acp_model_probe_attempted_at") or 0)
+        if not known_models and now - model_attempted_at >= 3600.0:
+            model_attempted_at = now
+            try:
+                learned, learned_current = self._probe_acp_session_models(launch_argv, run_env)
+            except Exception:
+                # 模型探测失败隔离：不影响 initialize 已证明的可用性。
+                learned, learned_current = [], None
+            if learned:
+                known_models = learned
+            if learned_current:
+                selected_model = learned_current
         record = {
             "agent_id": agent_id,
             "display_name": resolved_name,
@@ -1598,9 +1671,11 @@ class AgentDiscoveryManager:
             "probed_at_ts": now,
             "probe_attempts": attempts,
             "consecutive_transient_failures": 0,
-            "models": list(prev.get("models") or []),
-            "selected_model": prev.get("selected_model"),
-            "model_probe_source": "acp",
+            "models": [m["modelId"] for m in known_models],
+            "acp_models": known_models,
+            "selected_model": selected_model,
+            "acp_model_probe_attempted_at": model_attempted_at,
+            "model_probe_source": "acp-session" if known_models else "acp",
             "acp": {
                 "registry_id": agent_id,
                 "registry_version": registry_version,
@@ -1690,6 +1765,7 @@ class AgentDiscoveryManager:
                     "probe_attempts": attempts,
                     "consecutive_transient_failures": 0,
                     "models": list(prev.get("models") or []),
+                    "acp_models": list(prev.get("acp_models") or []),
                     "selected_model": prev.get("selected_model"),
                     "model_probe_source": prev.get("model_probe_source", "none"),
                 }
@@ -1803,6 +1879,67 @@ class AgentDiscoveryManager:
         }
         self._save_record(agent_id, record, prev)
         return record
+
+
+    def note_acp_models(self, agent_id: str, models: list[dict],
+                        current: str | None) -> None:
+        """Cache ACP session model state into the discovery record so
+        hello can offer the picker before the next turn. No-op when the
+        agent has no record yet or nothing was learned."""
+        if not models and not current:
+            return
+        with self._lock:
+            prev = dict(self._records.get(agent_id) or {})
+            if not prev:
+                return
+            record = dict(prev)
+            if models:
+                record["acp_models"] = list(models)
+                record["models"] = [m["modelId"] for m in models]
+            if current:
+                record["selected_model"] = current
+            record["model_probe_source"] = "acp-session"
+            self._records[agent_id] = record
+            self.state.save_json("discovered_agents.json", self._records)
+
+    def _probe_acp_session_models(self, launch_argv, run_env):
+        """One throwaway ACP session to learn the model list.
+
+        Only called when no models are known yet and throttled by the
+        caller; failures return ([], None) and never affect agent
+        availability (initialize already proved the agent works).
+        """
+        if AcpClient is None:
+            return [], None
+        client = AcpClient(launch_argv, cwd=os.path.expanduser("~"), env=run_env)
+        session_id = None
+        try:
+            init = client.initialize(timeout=min(15.0, self.probe_timeout + 7.0))
+            auth_methods = init.get("authMethods") if isinstance(init, dict) else None
+            if auth_methods:
+                first = auth_methods[0] if isinstance(auth_methods[0], dict) else {}
+                if first.get("id"):
+                    client.authenticate(str(first["id"]), timeout=30.0)
+            sess = client.session_new(cwd=os.path.expanduser("~"), timeout=30.0)
+            if isinstance(sess, dict):
+                session_id = str(sess.get("sessionId") or "").strip() or None
+            return _acp_model_state(sess)
+        except Exception:
+            return [], None
+        finally:
+            # 临时会话显式清理：协议支持 session/close 就先关会话，
+            # 清理失败不影响探测结果，最后总关客户端进程。
+            if session_id:
+                try:
+                    close_session = getattr(client, "session_close", None)
+                    if callable(close_session):
+                        close_session(session_id, timeout=5.0)
+                except Exception:
+                    pass
+            try:
+                client.close()
+            except Exception:
+                pass
 
     def probe_agent(self, agent_id: str, spec: dict | None = None) -> dict:
         if spec is None and agent_id in self.acp_entries:
@@ -2414,7 +2551,8 @@ class HandServer:
     def _do_run_acp(self, conn, session_key, envelope, seq, task_id,
                     run_agent_id, folder, prompt, command, env, timeout_s,
                     attempt_id, client_id, staging, conversation_id="",
-                    conversation_continuity=""):
+                    conversation_continuity="", model_id="",
+                    acp_options=None):
         cache_key = ((run_agent_id, folder, conversation_id)
                      if conversation_id and conversation_continuity == "same" else None)
         lock = self._acp_key_lock_acquire(cache_key) if cache_key else None
@@ -2423,11 +2561,54 @@ class HandServer:
             self._do_run_acp_inner(
                 conn, session_key, envelope, seq, task_id, run_agent_id,
                 folder, prompt, command, env, timeout_s, attempt_id,
-                client_id, staging, cache_key=cache_key)
+                client_id, staging, cache_key=cache_key, model_id=model_id,
+                acp_options=acp_options or {})
         finally:
             if lock is not None:
                 self._acp_key_lock_release(cache_key, lock)
             self._evict_acp_conversations()
+
+    def _validate_acp_options(self, acp_options, run_agent_id, client_id, folder):
+        """Validate acp_options before any session work.
+
+        Unknown session_op, lifecycle ops without session_id, bad
+        permission_policy and unauthorized additionalDirectories are
+        explicit errors -- never a silent fall-through to session/new
+        or a silently dropped directory.
+        Returns (op, op_explicit, session_id, policy, additional_dirs).
+        """
+        op_explicit = "session_op" in acp_options
+        op = str(acp_options.get("session_op") or "new")
+        src_id = str(acp_options.get("session_id") or "")
+        if op not in ("new", "load", "resume", "fork", "list",
+                      "close", "delete", "logout"):
+            raise AcpError(f"unsupported ACP session_op: {op!r}")
+        if op in ("load", "resume", "fork", "close", "delete") and not src_id:
+            raise AcpError(f"ACP session_op {op!r} requires session_id")
+        # Only a missing field defaults to "auto". An explicitly
+        # provided value must be exactly "auto" or "deny": explicit
+        # empty string / null / non-string is an error, never a
+        # silent upgrade to the permissive default.
+        if "permission_policy" not in acp_options:
+            policy = "auto"
+        else:
+            policy = acp_options.get("permission_policy")
+            if policy not in ("auto", "deny"):
+                raise AcpError(
+                    f"unsupported ACP permission_policy: {policy!r}")
+        raw_additional = (acp_options.get("additional_directories")
+                          or acp_options.get("additionalDirectories") or [])
+        if not isinstance(raw_additional, list):
+            raise AcpError("ACP additional_directories must be a list")
+        additional_dirs = []
+        grants = self.authorized_folders(run_agent_id, client_id) + [folder]
+        for entry in raw_additional:
+            entry = str(entry or "")
+            if not entry or not is_folder_authorized(entry, grants):
+                raise AcpError(
+                    f"ACP additional directory not authorized: {entry!r}")
+            additional_dirs.append(os.path.realpath(entry))
+        return op, op_explicit, src_id, policy, additional_dirs
 
     def _do_run_acp_inner(
             self,
@@ -2446,12 +2627,28 @@ class HandServer:
             client_id: str,
             staging,
             cache_key=None,
+            model_id: str = "",
+            acp_options=None,
         ) -> None:
             """ACP turn; cache_key 非空（同一对话）复用会话，独立对话轮末释放。"""
+            acp_options = acp_options or {}
+            try:
+                _validated = self._validate_acp_options(acp_options, run_agent_id, client_id, folder)
+            except AcpError as exc:
+                with self.process_lock:
+                    self.starting_tasks.discard(task_id)
+                if staging is not None:
+                    staging.cleanup()
+                self._error(conn, session_key, envelope, seq + 1, ERR_AGENT_NOT_FOUND, f"ACP 执行失败：{exc}"[:2000])
+                return
+            op, op_explicit, src_id, policy, additional_dirs = _validated
             with self._acp_conversations_lock:
                 cached = self.acp_conversations.get(cache_key) if cache_key else None
+            cached_model_state: dict = {}
             if cached is not None and cached[2].poll() is None:
-                client, cached_session_id, proc, _last_used = cached
+                client, cached_session_id, proc = cached[0], cached[1], cached[2]
+                if len(cached) > 4 and isinstance(cached[4], dict):
+                    cached_model_state = dict(cached[4])
             else:
                 if cached is not None:
                     with self._acp_conversations_lock:
@@ -2460,6 +2657,13 @@ class HandServer:
                 cached_session_id = ""
                 client = AcpClient(command, cwd=folder, env=env, start_new_session=True)
                 proc = None
+            # Every turn re-applies this request's permission policy and
+            # authorized roots, cached session or not: a cached client
+            # must never keep a previous turn's policy.
+            client.permission_policy = policy
+            client.authorized_roots = list(additional_dirs)
+            acp_meta: dict = {}
+            session_id = ""
             try:
                 if proc is None:
                     proc = client.start()
@@ -2502,9 +2706,8 @@ class HandServer:
             try:
                 if revoked_before_start:
                     raise AcpError("revoked before start")
-                if cached_session_id:
-                    session_id = cached_session_id
-                else:
+                tmo = min(30.0, max(1.0, deadline - time.time()))
+                if not cached_session_id:
                     init = client.initialize(timeout=min(15.0, max(1.0, deadline - time.time())))
                     auth_methods = init.get("authMethods") if isinstance(init, dict) else None
                     if auth_methods:
@@ -2512,51 +2715,167 @@ class HandServer:
                         if first.get("id"):
                             client.authenticate(str(first["id"]),
                                                 timeout=min(30.0, max(1.0, deadline - time.time())))
-                    sess = client.session_new(
-                        cwd=folder,
-                        timeout=min(30.0, max(1.0, deadline - time.time())),
-                        watch_conn=conn,
-                    )
-                    session_id = str(sess.get("sessionId") or "")
-                    if not session_id:
-                        raise AcpError("ACP session/new returned empty sessionId")
+                    acp_meta = {"agentCapabilities": init.get("agentCapabilities") or {},
+                                "authMethods": init.get("authMethods") or []}
+                # Lifecycle ops run even on a cached session; the cache
+                # never bypasses them into a plain prompt.
+                if op == "list":
+                    listed = client.session_list(cwd=folder, timeout=tmo)
+                    result = {"output": json.dumps(listed, ensure_ascii=False),
+                              "acp": {**acp_meta, "sessions": listed.get("sessions") or []}}
+                    turn_ok = True
+                    self._send(conn, session_key, envelope,
+                               "cross_device_result", result, next_seq)
+                    return
+                if op in ("close", "delete"):
+                    getattr(client, f"session_{op}")(src_id, timeout=tmo)
+                    if cache_key and src_id == cached_session_id:
+                        with self._acp_conversations_lock:
+                            self.acp_conversations.pop(cache_key, None)
+                    result = {"output": f"ACP session {op} done: {src_id}",
+                              "acp": {**acp_meta, "sessionId": src_id}}
+                    turn_ok = True
+                    self._send(conn, session_key, envelope,
+                               "cross_device_result", result, next_seq)
+                    return
+                if op == "logout":
+                    client.logout(timeout=tmo)
                     if cache_key:
                         with self._acp_conversations_lock:
-                            self.acp_conversations[cache_key] = (client, session_id, proc, time.time())
+                            self.acp_conversations.pop(cache_key, None)
+                    result = {"output": "ACP logout done", "acp": acp_meta}
+                    turn_ok = True
+                    self._send(conn, session_key, envelope,
+                               "cross_device_result", result, next_seq)
+                    return
+                if op in ("load", "resume", "fork"):
+                    sess = getattr(client, f"session_{op}")(
+                        src_id, cwd=folder, timeout=tmo, watch_conn=conn,
+                        additional_directories=additional_dirs or None)
+                    session_id = str(sess.get("sessionId") or src_id)
+                elif op == "new" and (op_explicit or not cached_session_id):
+                    sess = client.session_new(
+                        cwd=folder, timeout=tmo, watch_conn=conn,
+                        additional_directories=additional_dirs or None)
+                    session_id = str(sess.get("sessionId") or "")
+                else:
+                    # Same-conversation turn without an explicit op:
+                    # reuse the cached session (config below still runs).
+                    sess = {}
+                    session_id = cached_session_id
+                if not session_id:
+                    raise AcpError("ACP session establishment returned empty sessionId")
+                acp_meta.update({
+                    "sessionId": session_id,
+                    "modes": sess.get("modes"),
+                    "models": sess.get("models"),
+                    "configOptions": sess.get("configOptions"),
+                })
+                # 通用模型切换：从会话回包学习可选清单与当前模型
+                # （current-only 不转可选清单，见 _acp_model_state）。
+                learned_models, learned_current = _acp_model_state(sess)
+                if learned_models or learned_current:
+                    cached_model_state = {
+                        "models": learned_models or cached_model_state.get("models") or [],
+                        "current": learned_current or cached_model_state.get("current"),
+                    }
+                    self.discovery.note_acp_models(
+                        run_agent_id, cached_model_state["models"],
+                        cached_model_state["current"])
+                # Mode/model/config apply on every turn, cached or fresh.
+                if acp_options.get("mode_id"):
+                    client.session_set_mode(session_id, str(acp_options["mode_id"]),
+                                            timeout=tmo)
+                if acp_options.get("model_id"):
+                    try:
+                        client.session_set_config_option(
+                            session_id, "model", str(acp_options["model_id"]), timeout=tmo)
+                    except AcpError:
+                        client.session_set_model(session_id,
+                                                 str(acp_options["model_id"]), timeout=tmo)
+                    cached_model_state["current"] = str(acp_options["model_id"])
+                    self.discovery.note_acp_models(
+                        run_agent_id, cached_model_state.get("models") or [],
+                        cached_model_state["current"])
+                else:
+                    # App 单聊选模型走顶层 model_id：prompt 前调
+                    # session/set_model，已是当前模型不重复调用，切换
+                    # 失败明确报错，绝不静默用旧模型冒充已切换。
+                    requested_model = str(model_id or "").strip()
+                    if requested_model and requested_model != cached_model_state.get("current"):
+                        try:
+                            client.session_set_model(
+                                session_id, requested_model,
+                                timeout=min(15.0, max(1.0, deadline - time.time())))
+                        except Exception as exc:
+                            raise AcpError(
+                                f"模型切换失败（{requested_model}）：{exc}") from exc
+                        cached_model_state["current"] = requested_model
+                        self.discovery.note_acp_models(
+                            run_agent_id, cached_model_state.get("models") or [],
+                            requested_model)
+                for cfg_id, cfg_val in (acp_options.get("config_options") or {}).items():
+                    client.session_set_config_option(session_id, str(cfg_id),
+                                                     cfg_val, timeout=tmo)
+                if cache_key:
+                    with self._acp_conversations_lock:
+                        self.acp_conversations[cache_key] = (
+                            client, session_id, proc, time.time(),
+                            dict(cached_model_state))
 
                 def _on_update(text: str, _raw: dict) -> None:
                     nonlocal next_seq
-                    if not text:
+                    _models, _current = _acp_model_state(_raw)
+                    if _current:
+                        cached_model_state["current"] = _current
+                    if _models:
+                        cached_model_state["models"] = _models
+                    event = _raw.get("_acp_event") if isinstance(_raw, dict) else None
+                    if text:
+                        output_chunks.append(text)
+                        if self.turn_reporter is not None:
+                            self.turn_reporter.on_agent_output_line(run_agent_id, text)
+                    if not text and not event:
                         return
-                    output_chunks.append(text)
-                    if self.turn_reporter is not None:
-                        self.turn_reporter.on_agent_output_line(run_agent_id, text)
-                    self._send(
-                        conn,
-                        session_key,
-                        envelope,
-                        "cross_device_progress",
-                        {"message": text[-1000:]},
-                        next_seq,
-                    )
+                    args = {"message": text[-1000:]}
+                    if isinstance(event, dict):
+                        slim = {k: v for k, v in event.items() if k != "update"}
+                        args["acp_event"] = json.dumps(slim, ensure_ascii=False)[:4000]
+                    self._send(conn, session_key, envelope,
+                               "cross_device_progress", args, next_seq)
                     next_seq += 1
 
                 prompt_res = client.session_prompt(
                     session_id,
                     prompt,
+                    prompt_blocks=acp_options.get("prompt_blocks") or None,
                     timeout=max(1.0, deadline - time.time()),
                     on_update=_on_update,
                     watch_conn=conn,
                 )
                 turn_ok = True
                 final_output = prompt_res.get("output") or "".join(output_chunks)
-                result = {"output": final_output[-MAX_OUTPUT_CHARS:]}
+                result = {"output": final_output[-MAX_OUTPUT_CHARS:],
+                          "acp": {**(acp_meta if 'acp_meta' in locals() else {}),
+                                  "sessionId": session_id,
+                                  "stopReason": prompt_res.get("stopReason"),
+                                  "usage": prompt_res.get("usage"),
+                                  "events": [e for e in prompt_res.get("events", [])
+                                             if e.get("kind") != "agent_message_chunk"][-50:]}}
+                if cached_model_state.get("models"):
+                    result["acp_models_json"] = json.dumps(
+                        cached_model_state["models"], ensure_ascii=False)
+                if cached_model_state.get("current"):
+                    result["acp_current_model"] = str(cached_model_state["current"])
                 if staging is not None:
                     with self.process_lock:
                         if not self._was_control_stopped(task_id):
-                            result = self._save_artifact(
+                            _model_fields = {k: result[k] for k in
+                                ("acp_models_json", "acp_current_model") if k in result}
+                        result = self._save_artifact(
                                 envelope, client_id, attempt_id, staging.name, result["output"]
                             )
+                        result.update(_model_fields)
             except TimeoutError:
                 try:
                     if 'session_id' in locals() and session_id:
@@ -2635,7 +2954,9 @@ class HandServer:
                     retain = bool(turn_ok and cache_key and cached_now is not None
                                   and cached_now[0] is client and proc.poll() is None)
                     if retain:
-                        self.acp_conversations[cache_key] = (client, cached_now[1], proc, time.time())
+                        self.acp_conversations[cache_key] = (
+                            client, cached_now[1], proc, time.time(),
+                            dict(cached_model_state))
                     elif cache_key and cached_now is not None and cached_now[0] is client:
                         self.acp_conversations.pop(cache_key, None)
                 if not retain:
@@ -2738,6 +3059,7 @@ class HandServer:
                                 "probe_status": probe.get("probe_status"),
                                 "probed_at": probe.get("probed_at"),
                                 "models": list(probe.get("models") or []),
+                                "acp_models": list(probe.get("acp_models") or []),
                                 "selected_model": probe.get("selected_model"),
                                 "model_probe_source": probe.get("model_probe_source", "none"),
                                 "previous_version": probe.get("previous_version"),
@@ -2758,6 +3080,7 @@ class HandServer:
                     "binary": probe.get("binary"), "version": probe.get("version"),
                     "probe_status": probe.get("probe_status"),
                     "models": list(probe.get("models") or []),
+                    "acp_models": list(probe.get("acp_models") or []),
                     "selected_model": probe.get("selected_model"),
                     "probed_at": probe.get("probed_at"),
                     "model_probe_source": probe.get("model_probe_source", "none"),
@@ -3014,7 +3337,7 @@ class HandServer:
             # 不识该字段的旧版 App 直接忽略，hello 兼容不变）。
             "extensions": self._safe_hello_extensions(),
             # 设备控制能力自报（吸收 power-king）：旧版 App 不识直接忽略。
-            "device_control": device_capabilities(self),
+            "device_control": device_capabilities(self, wait_probe=False),
         }
         write_frame(conn, json.dumps(reply, ensure_ascii=False).encode("utf-8"))
         self.state.audit({"event": "hello", "client": client_id, "status": status})
@@ -4227,7 +4550,11 @@ class HandServer:
                              folder, prompt, command, env, timeout_s, attempt_id,
                              client_id, staging,
                              conversation_id=str(args.get("conversation_id") or ""),
-                             conversation_continuity=str(args.get("conversation_continuity") or ""))
+                             conversation_continuity=str(args.get("conversation_continuity") or ""),
+                             model_id=str(args.get("model_id") or ""),
+                             acp_options=(json.loads(args["acp_options"])
+                                          if str(args.get("acp_options") or "").strip().startswith("{")
+                                          else {}))
             return
         try:
             entry = dict(reg)
@@ -6625,6 +6952,8 @@ _DC_ADB_PROBE_TTL = 60.0
 _DC_DIRECT_PROBE_TTL = 300.0
 _dc_probe_cache: dict = {}
 _dc_probe_lock = threading.Lock()
+_dc_probe_inflight: set = set()
+_DC_PROBE_FAILURE_TTL = 10.0
 
 
 class DeviceControlError(RuntimeError):
@@ -6651,15 +6980,49 @@ def _dc_clear_probe_cache() -> None:
         _dc_probe_cache.clear()
 
 
-def _dc_cached_probe(key: str, ttl: float, fn) -> dict:
-    now = time.monotonic()
+def _dc_probe_fresh(hit, ttl: float) -> bool:
+    result = hit[1]
+    failed = result.get("ok") is False or (
+        "shot_ok" in result and not result.get("shot_ok")
+        and not result.get("gui_ok"))
+    effective = min(ttl, _DC_PROBE_FAILURE_TTL) if failed else ttl
+    return time.monotonic() - hit[0] < effective
+
+
+def _dc_cached_probe(key: str, ttl: float, fn, *, wait: bool = True,
+                     placeholder: dict | None = None) -> dict:
+    """探针缓存：wait=False（hello）绝不同步等 adb 子进程——返回
+    现有缓存（哪怕已过期）或占位，并后台单飞刷新；wait=True
+    （真正执行截图/点击/capabilities 动作）才同步真探。失败结果
+    只缓存 10 秒，允许快速重试，不让一次超时拖住后续握手。"""
     with _dc_probe_lock:
         hit = _dc_probe_cache.get(key)
-        if hit and now - hit[0] < ttl:
+        if hit and _dc_probe_fresh(hit, ttl):
             return dict(hit[1])
+        if not wait:
+            if key not in _dc_probe_inflight:
+                _dc_probe_inflight.add(key)
+
+                def _refresh():
+                    try:
+                        result = fn()
+                    except Exception as e:  # 后台探针绝不拖垮 hello
+                        result = dict(placeholder or {})
+                        result.setdefault("ok", False)
+                        result["note"] = f"探针失败：{e}"
+                    with _dc_probe_lock:
+                        _dc_probe_cache[key] = (time.monotonic(),
+                                                dict(result))
+                        _dc_probe_inflight.discard(key)
+
+                threading.Thread(target=_refresh, daemon=True,
+                                 name="hand-dc-probe").start()
+            if hit:
+                return dict(hit[1])
+            return dict(placeholder or {"ok": False, "note": "探针进行中"})
     result = fn()
     with _dc_probe_lock:
-        _dc_probe_cache[key] = (now, dict(result))
+        _dc_probe_cache[key] = (time.monotonic(), dict(result))
     return result
 
 
@@ -6686,15 +7049,111 @@ def _dc_adb_target_ok(target: str) -> bool:
     return bool(m) and 1 <= int(m.group(2)) <= 65535
 
 
-def _dc_local_serial() -> str:
+def _dc_local_prop(name: str) -> str:
     getprop = os.path.join(_DC_ANDROID_BIN, "getprop")
     if not os.path.exists(getprop):
         return ""
     try:
-        proc = _dc_run([getprop, "ro.serialno"], timeout=5)
+        proc = _dc_run([getprop, name], timeout=5)
     except DeviceControlError:
         return ""
     return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def _dc_local_serial() -> str:
+    return _dc_local_prop("ro.serialno") or _dc_local_prop("ro.boot.serialno")
+
+
+def _dc_local_identity() -> dict:
+    """本机身份：序列号优先；读不到时用指纹+android_id 双因子。
+
+    回环地址本身不证明是本机（localhost 端口可被转发/代理到别的
+    设备），序列号缺失时也必须有可靠本机身份校验才认目标。"""
+    android_id = ""
+    settings = os.path.join(_DC_ANDROID_BIN, "settings")
+    if os.path.exists(settings):
+        try:
+            proc = _dc_run([settings, "get", "secure", "android_id"],
+                           timeout=5)
+            if proc.returncode == 0:
+                android_id = proc.stdout.strip()
+                if android_id.lower() == "null":
+                    android_id = ""
+        except DeviceControlError:
+            android_id = ""
+    return {"serial": _dc_local_serial(),
+            "fingerprint": _dc_local_prop("ro.build.fingerprint"),
+            "android_id": android_id}
+
+
+def _dc_identity_matches(local: dict, remote: dict) -> tuple:
+    """(是否本机, 说明)。序列号双方都有时必须相等；任一缺失时
+    退到指纹+android_id 双因子都相等；证据不足一律拒绝。"""
+    ls, rs = local.get("serial", ""), remote.get("serial", "")
+    if ls and rs:
+        if ls == rs:
+            return True, ""
+        return False, "序列号与本机不一致，拒绝控制"
+    lf, rf = local.get("fingerprint", ""), remote.get("fingerprint", "")
+    la, ra = local.get("android_id", ""), remote.get("android_id", "")
+    if lf and rf and la and ra:
+        if lf == rf and la == ra:
+            return True, ""
+        return False, "指纹/android_id 与本机不一致，拒绝控制"
+    return False, ("本机身份证据不足（序列号读不到且指纹/android_id "
+                   "不全），无法自证是本机，拒绝控制")
+
+
+def _dc_adb_remote_identity(adb: str, target: str) -> dict:
+    def prop(name):
+        proc = _dc_adb_shell(adb, target, "/system/bin/getprop", name,
+                             timeout=5)
+        return proc.stdout.strip() if proc.returncode == 0 else ""
+    serial = prop("ro.serialno") or prop("ro.boot.serialno")
+    android_id = ""
+    proc = _dc_adb_shell(adb, target, "/system/bin/settings", "get",
+                         "secure", "android_id", timeout=5)
+    if proc.returncode == 0:
+        android_id = proc.stdout.strip()
+        if android_id.lower() == "null":
+            android_id = ""
+    return {"serial": serial,
+            "fingerprint": prop("ro.build.fingerprint"),
+            "android_id": android_id}
+
+
+def _dc_adb_capability_probe(adb: str, target: str) -> dict:
+    """截图与输入分别实测，不用一个身份探针推断全部 GUI 能力。"""
+    shot_ok = gui_ok = windows_ok = False
+    notes = []
+    try:
+        proc = _dc_run_binary(
+            [adb, "-s", target, "exec-out", "/system/bin/screencap", "-p"],
+            timeout=15)
+        shot_ok = proc.returncode == 0 and \
+            (proc.stdout or b"").startswith(b"\x89PNG")
+        if not shot_ok:
+            notes.append("adb screencap 实测失败（ROM 未允许截图）")
+    except DeviceControlError:
+        notes.append("adb screencap 实测失败")
+    try:
+        proc = _dc_adb_shell(adb, target, "/system/bin/input",
+                             "keyevent", "0", timeout=10)
+        out = (proc.stderr or "") + (proc.stdout or "")
+        gui_ok = proc.returncode == 0 and "SecurityException" not in out \
+            and "INJECT_EVENTS" not in out
+        if not gui_ok:
+            notes.append("adb input 实测被拒（ROM 未允许注入）")
+    except DeviceControlError:
+        notes.append("adb input 实测失败")
+    try:
+        proc = _dc_adb_shell(adb, target, "/system/bin/ls",
+                             "/system/bin/dumpsys", timeout=5)
+        windows_ok = proc.returncode == 0
+    except DeviceControlError:
+        windows_ok = False
+    return {"shot_ok": shot_ok, "gui_ok": gui_ok,
+            "windows_ok": windows_ok, "note": "；".join(notes)}
 
 
 def _dc_adb_shell(adb: str, target: str, *args: str,
@@ -6702,37 +7161,46 @@ def _dc_adb_shell(adb: str, target: str, *args: str,
     return _dc_run([adb, "-s", target, "shell", *args], timeout=timeout)
 
 
-def _dc_adb_probe_uncached(hand: "HandServer | None" = None) -> dict:
-    """无线 adb 自连真探：get-state + shell uid + 序列号自证。
+def _dc_adb_probe_uncached(hand: "HandServer | None" = None,
+                           only_target: str = "") -> dict:
+    """无线 adb 自连真探：身份自证 + 截图/输入分别实测。
 
-    Hand 在 Termux（App uid）里直连 /system/bin/screencap|input 会被
-    Android 拒（Capturing failed / INJECT_EVENTS）；经无线调试 adb
-    自连后命令以 shell uid 执行，才有截图/注入权限。目标来源：
-    env WHEREVERCODE_HAND_ADB_TARGET > 配对时落盘的 target >
-    adb devices 里已连接的 host:port。非回环目标必须序列号与本机
-    一致才认，防 IP 复用连到别人的手机上乱点。
+    目标来源严格区分：用户声明（env / 配对落盘 / only_target 指定）
+    优先且只认声明目标；无声明时 adb devices 自动候选只在恰好
+    一个时才考虑，多个不擅自挑。任何目标（含回环）都必须过本机
+    身份校验（序列号，或指纹+android_id 双因子），防连错设备。
     """
     adb = _dc_adb_binary()
     if not adb:
         return {"ok": False, "adb": None, "target": None,
+                "shot_ok": False, "gui_ok": False, "windows_ok": False,
                 "note": "未找到 adb 客户端（Termux 里 pkg install android-tools），"
                         "无线调试自连不可用"}
-    targets: list[str] = []
-    env_target = os.environ.get("WHEREVERCODE_HAND_ADB_TARGET", "").strip()
-    if env_target:
-        if not _dc_adb_target_ok(env_target):
+    declared: list[str] = []
+    if only_target:
+        if not _dc_adb_target_ok(only_target):
             return {"ok": False, "adb": adb, "target": None,
-                    "note": "WHEREVERCODE_HAND_ADB_TARGET 不是合法 host:port"}
-        targets.append(env_target)
-    if hand is not None:
-        saved = hand.state.load_json(_DC_ADB_FILE, {})
-        saved_target = str(saved.get("target", "")).strip() \
-            if isinstance(saved, dict) else ""
-        if saved_target and _dc_adb_target_ok(saved_target) \
-                and saved_target not in targets:
-            targets.append(saved_target)
-    # 已声明目标先 connect（幂等；无线端口没变时重连即恢复）
-    for target in list(targets):
+                    "shot_ok": False, "gui_ok": False, "windows_ok": False,
+                    "note": "指定 adb 目标不是合法 host:port"}
+        declared.append(only_target)
+    else:
+        env_target = os.environ.get("WHEREVERCODE_HAND_ADB_TARGET",
+                                    "").strip()
+        if env_target:
+            if not _dc_adb_target_ok(env_target):
+                return {"ok": False, "adb": adb, "target": None,
+                        "shot_ok": False, "gui_ok": False,
+                        "windows_ok": False,
+                        "note": "WHEREVERCODE_HAND_ADB_TARGET 不是合法 host:port"}
+            declared.append(env_target)
+        if hand is not None:
+            saved = hand.state.load_json(_DC_ADB_FILE, {})
+            saved_target = str(saved.get("target", "")).strip() \
+                if isinstance(saved, dict) else ""
+            if saved_target and _dc_adb_target_ok(saved_target) \
+                    and saved_target not in declared:
+                declared.append(saved_target)
+    for target in list(declared):
         try:
             _dc_run([adb, "connect", target], timeout=5)
         except DeviceControlError:
@@ -6741,6 +7209,7 @@ def _dc_adb_probe_uncached(hand: "HandServer | None" = None) -> dict:
         proc = _dc_run([adb, "devices"], timeout=10)
     except DeviceControlError as e:
         return {"ok": False, "adb": adb, "target": None,
+                "shot_ok": False, "gui_ok": False, "windows_ok": False,
                 "note": f"adb devices 失败：{e.message}"}
     connected = []
     for line in proc.stdout.splitlines()[1:]:
@@ -6748,14 +7217,23 @@ def _dc_adb_probe_uncached(hand: "HandServer | None" = None) -> dict:
         if len(parts) >= 2 and parts[1] == "device" \
                 and _dc_adb_target_ok(parts[0]):
             connected.append(parts[0])
-    for target in connected:
-        if target not in targets:
-            targets.append(target)
+    if declared:
+        targets = declared
+    elif len(connected) == 1:
+        targets = connected
+    elif len(connected) > 1:
+        return {"ok": False, "adb": adb, "target": None,
+                "shot_ok": False, "gui_ok": False, "windows_ok": False,
+                "note": "adb 已连接多个设备且未声明目标，拒绝擅自挑选；"
+                        "用 adb_pair 指定 connect_target"}
+    else:
+        targets = []
     if not targets:
         return {"ok": False, "adb": adb, "target": None,
+                "shot_ok": False, "gui_ok": False, "windows_ok": False,
                 "note": "adb 未连接本机：开无线调试后用 adb_pair 配对，"
                         "或在 Termux 里 adb pair/connect 后重试"}
-    local_serial = _dc_local_serial()
+    local_identity = _dc_local_identity()
     last_note = ""
     for target in targets:
         if target not in connected:
@@ -6771,34 +7249,42 @@ def _dc_adb_probe_uncached(hand: "HandServer | None" = None) -> dict:
                 last_note = (f"adb shell uid 不是 shell/root："
                              f"{ident.stdout.strip()[:80]}")
                 continue
-            if local_serial:
-                remote = _dc_adb_shell(
-                    adb, target, "/system/bin/getprop", "ro.serialno")
-                if remote.stdout.strip() != local_serial:
-                    last_note = f"adb 目标 {target} 序列号与本机不一致，拒绝控制"
-                    continue
-            elif not target.startswith(("127.0.0.1:", "localhost:")):
-                last_note = (f"本机序列号读不到，非回环 adb 目标 {target} "
-                             "无法自证是本机，拒绝控制")
+            remote_identity = _dc_adb_remote_identity(adb, target)
+            matched, why = _dc_identity_matches(local_identity,
+                                                remote_identity)
+            if not matched:
+                last_note = f"adb 目标 {target} {why}"
                 continue
         except DeviceControlError as e:
             last_note = e.message
             continue
-        return {"ok": True, "adb": adb, "target": target, "note": ""}
+        caps = _dc_adb_capability_probe(adb, target)
+        return {"ok": True, "adb": adb, "target": target,
+                "shot_ok": caps["shot_ok"], "gui_ok": caps["gui_ok"],
+                "windows_ok": caps["windows_ok"], "note": caps["note"]}
     return {"ok": False, "adb": adb, "target": None,
+            "shot_ok": False, "gui_ok": False, "windows_ok": False,
             "note": last_note or "adb 自连探针未通过"}
 
 
-def _dc_adb_probe(hand: "HandServer | None" = None) -> dict:
+def _dc_adb_probe(hand: "HandServer | None" = None, *,
+                  wait: bool = True, only_target: str = "") -> dict:
     env_target = os.environ.get("WHEREVERCODE_HAND_ADB_TARGET", "").strip()
     saved_target = ""
     if hand is not None:
         saved = hand.state.load_json(_DC_ADB_FILE, {})
         if isinstance(saved, dict):
             saved_target = str(saved.get("target", ""))
-    key = f"adb:{_dc_adb_binary()}:{env_target}:{saved_target}"
-    return _dc_cached_probe(key, _DC_ADB_PROBE_TTL,
-                            lambda: _dc_adb_probe_uncached(hand))
+    key = (f"adb:{_dc_adb_binary()}:{env_target}:{saved_target}:"
+           f"{only_target}")
+    return _dc_cached_probe(
+        key, _DC_ADB_PROBE_TTL,
+        lambda: _dc_adb_probe_uncached(hand, only_target),
+        wait=wait,
+        placeholder={"ok": False, "adb": _dc_adb_binary(),
+                     "target": None, "shot_ok": False, "gui_ok": False,
+                     "windows_ok": False,
+                     "note": "adb 自连探针进行中（hello 不等待）"})
 
 
 def _dc_android_direct_probe_uncached() -> dict:
@@ -6813,10 +7299,8 @@ def _dc_android_direct_probe_uncached() -> dict:
     if not os.path.exists(shot_bin) and not os.path.exists(input_bin):
         return {"shot_ok": False, "gui_ok": False,
                 "note": "/system/bin/screencap 与 input 都不存在"}
-    uid = os.getuid() if hasattr(os, "getuid") else -1
-    if uid in (0, 2000):
-        return {"shot_ok": os.path.exists(shot_bin),
-                "gui_ok": os.path.exists(input_bin), "note": ""}
+    # root/shell 直连也不只查二进制存在：与 App uid 一样真跑探针，
+    # ROM 拒绝时如实报不可用，不保留误报路径。
     shot_ok = gui_ok = False
     notes = []
     if os.path.exists(shot_bin):
@@ -6841,13 +7325,20 @@ def _dc_android_direct_probe_uncached() -> dict:
     return {"shot_ok": shot_ok, "gui_ok": gui_ok, "note": "；".join(notes)}
 
 
-def _dc_android_direct_probe() -> dict:
-    return _dc_cached_probe("android-direct", _DC_DIRECT_PROBE_TTL,
-                            _dc_android_direct_probe_uncached)
+def _dc_android_direct_probe(*, wait: bool = True) -> dict:
+    return _dc_cached_probe(
+        "android-direct", _DC_DIRECT_PROBE_TTL,
+        _dc_android_direct_probe_uncached, wait=wait,
+        placeholder={"shot_ok": False, "gui_ok": False,
+                     "note": "直连探针进行中（hello 不等待）"})
 
 
-def _dc_backend(hand: "HandServer | None" = None) -> dict:
-    """本机 GUI 后端实探：有什么报什么，没有就如实 unavailable。"""
+def _dc_backend(hand: "HandServer | None" = None, *,
+                wait_probe: bool = True) -> dict:
+    """本机 GUI 后端实探：有什么报什么，没有就如实 unavailable。
+
+    wait_probe=False 只用于 hello/device_status 快照：返回缓存或
+    占位并后台刷新，绝不同步等 adb 探针拖住握手。"""
     plat = _dc_platform()
     if plat == "macos":
         gui = bool(shutil.which("swiftc") or shutil.which("osascript"))
@@ -6866,16 +7357,23 @@ def _dc_backend(hand: "HandServer | None" = None) -> dict:
                            ("xdotool" if shutil.which("xdotool") else None),
                 "available": bool(shot and shutil.which("xdotool"))}
     if plat == "android":
-        # 优先无线 adb 自连（shell uid，真有权限）；不行才直连
-        # /system/bin 绝对路径（不靠 PATH，Termux PATH 无 /system/bin）
-        # 且必须过真权限探针才报 available。
-        adb_probe = _dc_adb_probe(hand)
-        if adb_probe["ok"]:
-            return {"platform": plat, "screenshot": "adb-screencap",
-                    "gui": "adb-input", "windows": "adb-dumpsys",
-                    "available": True, "adb": adb_probe["adb"],
-                    "adb_target": adb_probe["target"], "note": ""}
-        direct = _dc_android_direct_probe()
+        # 优先无线 adb 自连（shell uid + 身份自证 + 截图/输入分别
+        # 实测）；不行才直连 /system/bin 绝对路径真探权限。
+        adb_probe = _dc_adb_probe(hand, wait=wait_probe)
+        if adb_probe["ok"] and (adb_probe.get("shot_ok")
+                                or adb_probe.get("gui_ok")):
+            return {"platform": plat,
+                    "screenshot": "adb-screencap"
+                    if adb_probe.get("shot_ok") else None,
+                    "gui": "adb-input" if adb_probe.get("gui_ok") else None,
+                    "windows": "adb-dumpsys"
+                    if adb_probe.get("windows_ok") else None,
+                    "available": bool(adb_probe.get("shot_ok")
+                                      and adb_probe.get("gui_ok")),
+                    "adb": adb_probe["adb"],
+                    "adb_target": adb_probe["target"],
+                    "note": adb_probe.get("note", "")}
+        direct = _dc_android_direct_probe(wait=wait_probe)
         note = "；".join(n for n in (adb_probe["note"], direct["note"]) if n)
         return {"platform": plat,
                 "screenshot": "screencap" if direct["shot_ok"] else None,
@@ -6896,8 +7394,9 @@ def _dc_android_prefix(backend: dict) -> list:
     return []
 
 
-def device_capabilities(hand: "HandServer") -> dict:
-    backend = _dc_backend(hand)
+def device_capabilities(hand: "HandServer", *,
+                        wait_probe: bool = True) -> dict:
+    backend = _dc_backend(hand, wait_probe=wait_probe)
     gui_ok = bool(backend["gui"])
     shot_ok = bool(backend["screenshot"])
     win_ok = bool(backend["windows"])
@@ -7003,7 +7502,7 @@ def device_status(hand: "HandServer") -> dict:
         "uptime_seconds": round(max(0.0, time.time() -
                                     getattr(hand, "started_at", time.time())), 3),
         "agents_count": hand._hello_agents_count(),
-        "gui_available": _dc_backend(hand)["available"],
+        "gui_available": _dc_backend(hand, wait_probe=False)["available"],
         "events_pending": sum(1 for e in events
                               if isinstance(e, dict) and not e.get("acked")),
         "heartbeats": beats if isinstance(beats, dict) else {},
@@ -7369,14 +7868,18 @@ def _dc_app_activate(hand: "HandServer", args: dict) -> dict:
     return result
 
 
+def _dc_adb_host(target: str) -> str:
+    host = target.rsplit(":", 1)[0].lower()
+    return "127.0.0.1" if host == "localhost" else host
+
+
 def _dc_adb_pair(hand: "HandServer", args: dict) -> dict:
     """无线调试配对+连接：Funk 开无线调试给配对码，Agent 在本机配。
 
-    配对码走 stdin 不进 argv（ps 看不到）、不落盘、不进审计；
-    只落盘 connect target（host:port）。连接后序列号自证不是
-    本机就断开拒绝。pair_target 是配对端口、connect_target 是
-    无线调试主端口，两者不同（Android 11+ 无线调试形态）。
-    """
+    connect_target 必填且与 pair_target 同主机（只许端口不同），
+    自证只针对本次 connect_target，不许配对 A 却控制 B。配对码
+    走 stdin 不进 argv、不落盘、不进审计；只落盘 connect target。
+    身份自证失败就断开本次连接并清落盘。"""
     if _dc_platform() != "android":
         raise DeviceControlError("unavailable", "adb_pair 只在 Android Hand 上可用")
     adb = _dc_adb_binary()
@@ -7389,8 +7892,17 @@ def _dc_adb_pair(hand: "HandServer", args: dict) -> dict:
     code = str(args.get("code", "")).strip()
     if not _dc_adb_target_ok(pair_target):
         raise DeviceControlError("invalid", "pair_target 须为 host:port")
-    if connect_target and not _dc_adb_target_ok(connect_target):
+    if not connect_target:
+        raise DeviceControlError(
+            "invalid",
+            "connect_target 必填（无线调试主页面 IP:端口，与配对端口不同）")
+    if not _dc_adb_target_ok(connect_target):
         raise DeviceControlError("invalid", "connect_target 须为 host:port")
+    if _dc_adb_host(pair_target) != _dc_adb_host(connect_target):
+        raise DeviceControlError(
+            "invalid",
+            "pair_target 与 connect_target 必须同主机（只许端口不同），"
+            "不许配对 A 却控制 B")
     if not re.fullmatch(r"[0-9]{6}", code):
         raise DeviceControlError("invalid", "code 须为无线调试 6 位配对码")
     proc = _dc_run([adb, "pair", pair_target], timeout=30,
@@ -7401,40 +7913,33 @@ def _dc_adb_pair(hand: "HandServer", args: dict) -> dict:
             "execution_failed",
             "adb pair 失败（配对码过期/端口不对最常见）："
             + out.replace(code, "***")[-300:])
-    connected = ""
-    if connect_target:
-        proc = _dc_run([adb, "connect", connect_target], timeout=30)
-        out = (proc.stdout or "") + (proc.stderr or "")
-        if "connected" not in out:
-            raise DeviceControlError(
-                "execution_failed",
-                "已配对但 adb connect 失败：" + out[-300:])
-        connected = connect_target
-    if connected:
-        with hand.state.lock:
-            hand.state.save_json(_DC_ADB_FILE, {"target": connected})
-    _dc_clear_probe_cache()
-    probe = _dc_adb_probe(hand)
-    if not probe["ok"]:
-        if connected:
-            # 序列号对不上等自证失败：断开且不留落盘 target，
-            # 不给后续探针留连错设备的机会。
-            try:
-                _dc_run([adb, "disconnect", connected], timeout=10)
-            except DeviceControlError:
-                pass
-            with hand.state.lock:
-                hand.state.save_json(_DC_ADB_FILE, {})
-            _dc_clear_probe_cache()
+    proc = _dc_run([adb, "connect", connect_target], timeout=30)
+    out = (proc.stdout or "") + (proc.stderr or "")
+    if "connected" not in out:
         raise DeviceControlError(
             "execution_failed",
-            "已配对但自连探针未通过：" + probe["note"])
-    if probe["target"] != connected:
+            "已配对但 adb connect 失败：" + out[-300:])
+    with hand.state.lock:
+        hand.state.save_json(_DC_ADB_FILE, {"target": connect_target})
+    _dc_clear_probe_cache()
+    # 自证只针对本次 connect_target，不由其他已连接候选替代。
+    probe = _dc_adb_probe(hand, only_target=connect_target)
+    if not probe["ok"] or probe["target"] != connect_target:
+        try:
+            _dc_run([adb, "disconnect", connect_target], timeout=10)
+        except DeviceControlError:
+            pass
         with hand.state.lock:
-            hand.state.save_json(_DC_ADB_FILE, {"target": probe["target"]})
-    return {"ok": True, "paired": True, "adb_target": probe["target"],
-            "backend": "adb-input"}
-
+            hand.state.save_json(_DC_ADB_FILE, {})
+        _dc_clear_probe_cache()
+        raise DeviceControlError(
+            "execution_failed",
+            "已配对但本机身份自证未通过：" + probe["note"])
+    return {"ok": True, "paired": True, "adb_target": connect_target,
+            "backend": "adb-input",
+            "shot_ok": bool(probe.get("shot_ok")),
+            "gui_ok": bool(probe.get("gui_ok")),
+            "note": probe.get("note", "")}
 
 
 def device_control_call(hand: "HandServer", action: str, args: dict,
@@ -7587,7 +8092,7 @@ def _dc_mcp_tool_defs() -> list[dict]:
              {"pair_target": {"type": "string"},
               "connect_target": {"type": "string"},
               "code": {"type": "string"}, **confirm},
-             ["pair_target", "code"]),
+             ["pair_target", "connect_target", "code"]),
         tool("screen_capture", "截取本设备屏幕（PNG）。"),
         tool("screen_click", "在本设备屏幕坐标点击。",
              {"x": num, "y": num, "button": {"type": "string"},

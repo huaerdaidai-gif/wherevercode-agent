@@ -705,6 +705,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var brainDisplayNameView: TextView
     /** 直连 Agent 开关 chip（项目 chip 下方，仅远程设备 Agent 对话出现）。 */
     private lateinit var buttonDirectMode: TextView
+    private lateinit var buttonModelSelect: TextView
     private lateinit var buttonSignInChatGpt: Button
     private lateinit var buttonSignOut: Button
     private lateinit var cloudflareStatus: TextView
@@ -1498,8 +1499,14 @@ class MainActivity : AppCompatActivity() {
             chatHistoryStore.saveConversationContinuity(modes)
         }
         chatViewModel.restoreConversationContinuity(chatHistoryStore.loadConversationContinuity())
+        // 通用模型切换（ACP）：按 Agent 的模型选择持久化与恢复。
+        chatViewModel.onAcpModelChoiceChanged = { choices ->
+            chatHistoryStore.saveAcpModelChoices(choices)
+        }
+        chatViewModel.restoreAcpModelChoices(chatHistoryStore.loadAcpModelChoices())
         chatViewModel.state.observe(this) { state ->
             renderChat(state)
+            updateChatRouteBanner()
             // WhereverCode C2（批 2）：轮次到终态时才 finishSend（方案 §1.5 的决定：
             // 不在 beginSend 后立即 finishSend，避免“发送中”一闪而过；
             // 输入框早已在发送接受时清空，这里只同步模型状态，并把
@@ -2917,6 +2924,8 @@ class MainActivity : AppCompatActivity() {
                 updateChatRouteBanner()
             }
         }
+        buttonModelSelect = screenChat.findViewById(R.id.buttonModelSelect)
+        buttonModelSelect.setOnClickListener { showAcpModelPicker() }
         chatControls = screenChat.findViewById(R.id.chatControls)
         buttonChatPause = screenChat.findViewById(R.id.buttonChatPause)
         buttonChatStop = screenChat.findViewById(R.id.buttonChatStop)
@@ -3394,6 +3403,13 @@ class MainActivity : AppCompatActivity() {
             val store = brainComponents?.capabilityCardStore
                 ?: SharedPreferencesCapabilityCardStore(this)
             store.noteHello(hello.deviceId, hello)
+            // 通用模型切换：hello 带 ACP 模型清单时喂给单聊选择器。
+            if (::chatViewModel.isInitialized) {
+                for (agent in hello.agents) {
+                    chatViewModel.noteAcpModels(
+                        agent.agentId, agent.acpModels, agent.selectedModel)
+                }
+            }
         } catch (_: Exception) {
             // 快照存失败不影响主流程。
         }
@@ -15601,8 +15617,52 @@ class MainActivity : AppCompatActivity() {
                 if (chatViewModel.conversationContinuity() == ConversationContinuity.SAME)
                     "对话：同一" else "对话：独立"
         }
+        if (::buttonModelSelect.isInitialized) {
+            val choice = chatViewModel.acpModelChoice()
+            if (agent == null || choice.models.isEmpty()) {
+                buttonModelSelect.visibility = View.GONE
+            } else {
+                val shownId = choice.selectedModel ?: choice.currentModel
+                val shown = choice.models.firstOrNull { it.modelId == shownId }?.name
+                    ?: shownId ?: "默认"
+                buttonModelSelect.visibility = View.VISIBLE
+                buttonModelSelect.text = "模型：$shown ⌄"
+            }
+        }
         updateContextPill()
         refreshBrainCapsule()
+    }
+
+    /** 通用模型选择（ACP session/set_model，所有 ACP Agent 通用）。 */
+    private fun showAcpModelPicker() {
+        if (!::chatViewModel.isInitialized) return
+        val agent = chatViewModel.selectedAgent ?: return
+        val choice = chatViewModel.acpModelChoice(agent)
+        if (choice.models.isEmpty()) {
+            toast("暂无模型清单：先发一条消息，或在设备页重新发现")
+            return
+        }
+        val labels = mutableListOf("默认模型")
+        labels += choice.models.map { m ->
+            val mark = when (m.modelId) {
+                choice.selectedModel -> "（已选）"
+                choice.currentModel -> "（当前）"
+                else -> ""
+            }
+            "${m.name}$mark"
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("${agent.displayName} · 选择模型")
+            .setItems(labels.toTypedArray()) { _, which ->
+                val modelId = if (which == 0) null else choice.models[which - 1].modelId
+                if (chatViewModel.setAcpModel(modelId)) {
+                    toast(if (modelId == null) "已切回默认模型"
+                        else "模型已选：${choice.models[which - 1].name}，下一条消息生效")
+                    updateChatRouteBanner()
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun refreshBrainCapsule() {
