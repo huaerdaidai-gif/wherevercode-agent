@@ -2660,7 +2660,7 @@ class HandAcpConversationLifecycleTest(unittest.TestCase):
 
     def test_independent_never_cached_same_cached(self):
         seen = []
-        self.hand._do_run_acp_inner = lambda *a, cache_key=None: seen.append(cache_key)
+        self.hand._do_run_acp_inner = lambda *a, cache_key=None, acp_options=None: seen.append(cache_key)
         args = (None, b"", {}, 0, "t", "agent", "/tmp", "hi", [], {}, 5, "", "c", None)
         self.hand._do_run_acp(*args, conversation_id="x#1", conversation_continuity="independent")
         self.hand._do_run_acp(*args, conversation_id="x", conversation_continuity="same")
@@ -2680,12 +2680,13 @@ class HandAcpConversationLifecycleTest(unittest.TestCase):
             client.session_prompt.return_value = {"output": "ok"}
         return client, proc
 
-    def _run_cached_turn(self, task_id):
+    def _run_cached_turn(self, task_id, acp_options=None, folder="/tmp"):
         self.hand._send = unittest.mock.Mock()
         self.hand._error = unittest.mock.Mock()
         self.hand._do_run_acp_inner(
-            None, b"", {}, 0, task_id, "agent", "/tmp", "hi", ["fake"], {},
-            5, "", "c", None, cache_key=("agent", "/tmp", "x"))
+            None, b"", {}, 0, task_id, "agent", folder, "hi", ["fake"], {},
+            5, "", "c", None, cache_key=("agent", folder, "x"),
+            acp_options=acp_options)
 
     def test_same_conversation_second_turn_hits_cache(self):
         # 真实缓存命中：第一轮建会话入缓存，第二轮复用同一 session_id，
@@ -2706,6 +2707,103 @@ class HandAcpConversationLifecycleTest(unittest.TestCase):
         self.assertEqual(entry[1], "sess-1")
         self.assertIs(entry[2], proc)
         self.hand._error.assert_not_called()
+
+    def test_cached_turn_reapplies_policy_and_config(self):
+        client, proc = self._fake_acp_client()
+        with patch.object(hs, "AcpClient", return_value=client):
+            self._run_cached_turn("t1", {"permission_policy": "deny"})
+            self.assertEqual(client.permission_policy, "deny")
+            self._run_cached_turn("t2", {
+                "permission_policy": "auto", "mode_id": "plan",
+                "model_id": "m2", "config_options": {"effort": "high"}})
+        # Second (cached) turn re-applied policy and config, no new session.
+        self.assertEqual(client.permission_policy, "auto")
+        client.session_new.assert_called_once()
+        client.session_set_mode.assert_called_once()
+        self.assertEqual(client.session_set_mode.call_args.args[:2],
+                         ("sess-1", "plan"))
+        cfg_calls = [c.args for c in
+                     client.session_set_config_option.call_args_list]
+        self.assertIn(("sess-1", "model", "m2"), cfg_calls)
+        self.assertIn(("sess-1", "effort", "high"), cfg_calls)
+        self.hand._error.assert_not_called()
+
+    def test_cached_lifecycle_ops_not_bypassed(self):
+        client, proc = self._fake_acp_client()
+        client.session_list.return_value = {"sessions": []}
+        with patch.object(hs, "AcpClient", return_value=client):
+            self._run_cached_turn("t1")
+            self._run_cached_turn("t2", {"session_op": "list"})
+            client.session_list.assert_called_once()
+            # list did not prompt again and kept the cached session
+            self.assertEqual(client.session_prompt.call_count, 1)
+            self.assertIn(("agent", "/tmp", "x"), self.hand.acp_conversations)
+            self._run_cached_turn("t3", {"session_op": "close",
+                                         "session_id": "sess-1"})
+        client.session_close.assert_called_once()
+        self.assertEqual(client.session_prompt.call_count, 1)
+        # closing the cached session evicts it and closes the client
+        self.assertEqual(self.hand.acp_conversations, {})
+        client.close.assert_called_once()
+        self.hand._error.assert_not_called()
+
+    def test_invalid_op_and_missing_session_id_error_explicitly(self):
+        client, proc = self._fake_acp_client()
+        with patch.object(hs, "AcpClient", return_value=client) as ctor:
+            self._run_cached_turn("t1", {"session_op": "bogus"})
+            self.hand._error.assert_called_once()
+            self.assertIn("unsupported ACP session_op",
+                          str(self.hand._error.call_args))
+            self._run_cached_turn("t2", {"session_op": "close"})
+            self.assertIn("requires session_id",
+                          str(self.hand._error.call_args))
+        # never silently fell through to a new session / prompt
+        ctor.assert_not_called()
+        client.session_new.assert_not_called()
+        client.session_prompt.assert_not_called()
+
+
+    def test_explicit_invalid_permission_policy_errors(self):
+        # Missing field defaults to auto; explicit auto/deny pass.
+        for options, want in (({}, "auto"),
+                              ({"permission_policy": "auto"}, "auto"),
+                              ({"permission_policy": "deny"}, "deny")):
+            _op, _exp, _src, policy, _dirs = self.hand._validate_acp_options(
+                options, "agent", "c", self.tmp.name)
+            self.assertEqual(policy, want)
+        # Explicit empty/null/non-string/wrong-case must error, never
+        # silently become the permissive "auto" default.
+        for bad in ("", None, 0, 1, True, "AUTO", " deny", ["deny"]):
+            with self.assertRaises(hs.AcpError, msg=repr(bad)):
+                self.hand._validate_acp_options(
+                    {"permission_policy": bad}, "agent", "c", self.tmp.name)
+        # And through the run path: explicit error, no session created.
+        client, proc = self._fake_acp_client()
+        with patch.object(hs, "AcpClient", return_value=client) as ctor:
+            self._run_cached_turn("t1", {"permission_policy": ""})
+            self.hand._error.assert_called_once()
+            self.assertIn("unsupported ACP permission_policy",
+                          str(self.hand._error.call_args))
+        ctor.assert_not_called()
+        client.session_new.assert_not_called()
+
+    def test_additional_directories_grant_checked_and_passed(self):
+        client, proc = self._fake_acp_client()
+        sub = os.path.join(self.tmp.name, "sub"); os.mkdir(sub)
+        with patch.object(hs, "AcpClient", return_value=client):
+            self._run_cached_turn(
+                "t1", {"additional_directories": ["/etc"]},
+                folder=self.tmp.name)
+            self.hand._error.assert_called_once()
+            self.assertIn("not authorized", str(self.hand._error.call_args))
+            client.session_new.assert_not_called()
+            self._run_cached_turn(
+                "t2", {"additional_directories": [sub]},
+                folder=self.tmp.name)
+        self.assertEqual(
+            client.session_new.call_args.kwargs["additional_directories"],
+            [os.path.realpath(sub)])
+        self.assertEqual(client.authorized_roots, [os.path.realpath(sub)])
 
     def test_acp_failure_releases_cache_and_client(self):
         client, proc = self._fake_acp_client(fail=True)
@@ -2730,7 +2828,7 @@ class HandAcpConversationLifecycleTest(unittest.TestCase):
 
     def test_same_key_serialized_and_close_all(self):
         order = []
-        def inner(*a, cache_key=None):
+        def inner(*a, cache_key=None, acp_options=None):
             order.append("start"); time.sleep(0.05); order.append("end")
         self.hand._do_run_acp_inner = inner
         args = (None, b"", {}, 0, "t", "agent", "/tmp", "hi", [], {}, 5, "", "c", None)

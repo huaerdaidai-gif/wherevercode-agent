@@ -1108,9 +1108,12 @@ public actor HandClient {
                 }
                 let type = resJson["type"] as? String ?? ""
                 if type == "cross_device_progress" {
-                    if let pArgs = resJson["args"] as? [String: Any],
-                       let msg = pArgs["message"] as? String {
-                        onProgress?(msg)
+                    if let pArgs = resJson["args"] as? [String: Any] {
+                        let msg = (pArgs["message"] as? String) ?? ""
+                        let formatted = msg.isEmpty
+                            ? Self.formatAcpEvent(pArgs["acp_event"] as? String)
+                            : msg
+                        if !formatted.isEmpty { onProgress?(formatted) }
                     }
                     continue
                 } else if type == "cross_device_result" {
@@ -1125,6 +1128,40 @@ public actor HandClient {
                 }
             }
         }.value
+    }
+
+    /// ACP structured update (plan/tool/commands/mode/config/thought) -> one line.
+    static func formatAcpEvent(_ raw: String?) -> String {
+        guard let raw, !raw.isEmpty,
+              let data = raw.data(using: .utf8),
+              let e = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return "" }
+        switch e["kind"] as? String ?? "" {
+        case "agent_thought_chunk":
+            return "思考：" + String((e["text"] as? String ?? "").prefix(200))
+        case "plan", "plan_update":
+            let entries = e["entries"] as? [[String: Any]] ?? []
+            let done = entries.filter { ($0["status"] as? String) == "completed" }.count
+            return "计划：\(done)/\(entries.count) 已完成"
+        case "tool_call", "tool_call_update":
+            let title = (e["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? (e["toolCallId"] as? String ?? "")
+            return "工具：\(title)（\(e["status"] as? String ?? "")）"
+        case "available_commands_update":
+            let cmds = e["availableCommands"] as? [[String: Any]] ?? []
+            return "可用命令：" + cmds.map { "/" + ($0["name"] as? String ?? "") }
+                .joined(separator: " ")
+        case "current_mode_update":
+            return "模式：" + (e["currentModeId"] as? String ?? "")
+        case "config_option_update":
+            return "配置已更新"
+        case "session_info_update":
+            return "会话信息已更新"
+        case "usage_update":
+            return "用量已更新"
+        default:
+            return ""
+        }
     }
 
     /// 列出远程项目目录中的文件
