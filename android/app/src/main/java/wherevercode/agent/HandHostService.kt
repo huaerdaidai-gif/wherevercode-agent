@@ -57,18 +57,19 @@ class HandHostService : Service() {
             } catch (_: Exception) { }
             while (heartbeatRunning.get()) {
                 try {
-                    val stat = try { File("/proc/self/stat").readText().split(" ") } catch (_: Exception) { emptyList() }
+                    val raw = try { File("/proc/self/stat").readText() } catch (_: Exception) { "" }
+                    val stat = raw.substringAfterLast(") ").split(" ")
                     val line = "t=" + System.currentTimeMillis() +
                         " elapsed=" + SystemClock.elapsedRealtime() +
                         " uptime=" + SystemClock.uptimeMillis() +
                         " pid=" + Process.myPid() +
-                        " utime=" + (stat.getOrNull(13) ?: "?") +
-                        " stime=" + (stat.getOrNull(14) ?: "?") +
+                        " utime=" + (stat.getOrNull(11) ?: "?") +
+                        " stime=" + (stat.getOrNull(12) ?: "?") +
                         " wake=" + (wakeLock?.isHeld ?: false) +
                         " wifi=" + (wifiLock?.isHeld ?: false) +
                         " screen=" + (getSystemService(POWER_SERVICE) as PowerManager).isInteractive +
                         " doze=" + (getSystemService(POWER_SERVICE) as PowerManager).isDeviceIdleMode + "\n"
-                    if (file.length() > 5_000_000) file.writeText("")
+                    if (file.length() > 5_000_000) file.renameTo(File(file.path + ".1"))
                     file.appendText(line)
                 } catch (_: Exception) { }
                 Thread.sleep(1000)

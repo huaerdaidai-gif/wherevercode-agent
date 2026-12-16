@@ -94,7 +94,6 @@ def _watchdog_loop():
                     fh.flush(); os.fsync(fh.fileno())
             except Exception:
                 pass
-            _last_beat[0] = time.monotonic()
 
 
 def _heartbeat_loop():
@@ -103,16 +102,16 @@ def _heartbeat_loop():
         try:
             boot = time.clock_gettime(time.CLOCK_BOOTTIME)
             mono = time.clock_gettime(time.CLOCK_MONOTONIC)
-            stat = open("/proc/self/stat").read().split()
+            stat = open("/proc/self/stat").read().rsplit(") ", 1)[-1].split()
             with open(path, "a", encoding="utf-8") as fh:
                 fh.write("t=%d boottime=%.3f monotonic=%.3f pid=%d utime=%s stime=%s\n"
                          % (int(time.time() * 1000), boot, mono, os.getpid(),
-                            stat[13], stat[14]))
+                            stat[11], stat[12]))
                 fh.flush()
                 os.fsync(fh.fileno())
+            _last_beat[0] = time.monotonic()
         except Exception:
             pass
-        _last_beat[0] = time.monotonic()
         time.sleep(1)
 
 
