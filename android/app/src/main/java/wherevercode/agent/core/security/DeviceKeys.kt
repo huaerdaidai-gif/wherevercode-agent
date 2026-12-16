@@ -147,6 +147,67 @@ fun deriveDirectionKey(sessionKey: ByteArray, direction: String): ByteArray {
         return hkdfSha256(sessionKey, salt, info, 32)
     }
 
+    /**
+     * Connection key (corrected seal v2): HKDF-SHA256, ikm=session key,
+     * salt=SHA256(session_id | transcript),
+     * info="wherevercode-hand-connection/v2". Per-connection isolation:
+     * reconnecting with a new session/transcript yields a new key.
+     */
+    fun deriveConnectionKey(
+        sessionKey: ByteArray,
+        sessionId: ByteArray,
+        transcript: ByteArray,
+    ): ByteArray {
+        val salt = MessageDigest.getInstance("SHA-256").digest(sessionId + transcript)
+        return hkdfSha256(
+            sessionKey, salt,
+            "wherevercode-hand-connection/v2".toByteArray(Charsets.UTF_8), 32,
+        )
+    }
+
+    /** Direction key from connection key: info ".../v2/c2h" or ".../v2/h2c", salt=SHA256(info). */
+    fun deriveHandDirectionKey(connectionKey: ByteArray, direction: String): ByteArray {
+        require(direction == "h2c" || direction == "c2h") { "bad_direction" }
+        val info = ("wherevercode-hand-connection/v2/" + direction)
+            .toByteArray(Charsets.UTF_8)
+        val salt = MessageDigest.getInstance("SHA-256").digest(info)
+        return hkdfSha256(connectionKey, salt, info, 32)
+    }
+
+    fun sealWithDirectionKey(
+        directionKey: ByteArray,
+        plaintext: ByteArray,
+        aad: ByteArray,
+    ): ByteArray {
+        val nonce = ByteArray(NONCE_BYTES)
+        SecureRandom().nextBytes(nonce)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(
+            Cipher.ENCRYPT_MODE, SecretKeySpec(directionKey, "AES"),
+            GCMParameterSpec(TAG_BITS, nonce),
+        )
+        cipher.updateAAD(aad)
+        return nonce + cipher.doFinal(plaintext)
+    }
+
+    fun openWithDirectionKey(
+        directionKey: ByteArray,
+        sealed: ByteArray,
+        aad: ByteArray,
+    ): ByteArray {
+        if (sealed.size < NONCE_BYTES + TAG_BITS / 8) {
+            throw IllegalArgumentException("cross_device_crypto_bad_sealed")
+        }
+        val nonce = sealed.copyOfRange(0, NONCE_BYTES)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(
+            Cipher.DECRYPT_MODE, SecretKeySpec(directionKey, "AES"),
+            GCMParameterSpec(TAG_BITS, nonce),
+        )
+        cipher.updateAAD(aad)
+        return cipher.doFinal(sealed.copyOfRange(NONCE_BYTES, sealed.size))
+    }
+
     fun buildAad(sessionId: ByteArray, deviceId: String, direction: String, version: Int, seq: Long): ByteArray {
         val parts = listOf(sessionId, deviceId.toByteArray(Charsets.UTF_8), direction.toByteArray(Charsets.UTF_8),
             version.toString().toByteArray(Charsets.UTF_8), seq.toString().toByteArray(Charsets.UTF_8))
