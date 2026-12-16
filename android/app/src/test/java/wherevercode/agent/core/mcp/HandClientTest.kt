@@ -54,7 +54,12 @@ private class FakeTransportConnection(
         publicKey: ByteArray,
         challenge: ByteArray,
     ): HelloNegotiation? {
-        val version = negotiatedSealVersion ?: return null
+        val version = negotiatedSealVersion ?: run {
+            // Preserve the interface default: legacy hello is sent
+            // (and recorded) before returning null.
+            sendHello(deviceId, publicKey)
+            return null
+        }
         return HelloNegotiation(version, ByteArray(16) { 9 }, "ab".repeat(32))
     }
 
