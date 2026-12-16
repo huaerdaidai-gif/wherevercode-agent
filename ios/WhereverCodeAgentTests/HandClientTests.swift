@@ -66,6 +66,63 @@ final class HandClientTests: XCTestCase {
         XCTAssertThrowsError(try HandCrypto.open(sessionKey: key, sealedData: tampered))
     }
 
+    // 2b. v2 AAD/transcript 与服务端 Python build_aad/build_transcript 逐字节一致
+    // golden 由 Python 独立复算：build_aad(b"", "iphone-test", "c2h", 2, 1) 等。
+    func testV2AadAndTranscriptGoldenVectors() throws {
+        func hex(_ data: Data) -> String { data.map { String(format: "%02x", $0) }.joined() }
+        XCTAssertEqual(
+            hex(HandCrypto.buildAad(sessionId: Data(), deviceId: "iphone-test", direction: "c2h", version: 2, seq: 1)),
+            "0000000b6970686f6e652d746573740003633268000132000131"
+        )
+        XCTAssertEqual(
+            hex(HandCrypto.buildAad(sessionId: Data(), deviceId: "iphone-test", direction: "h2c", version: 2, seq: 1)),
+            "0000000b6970686f6e652d746573740003683263000132000131"
+        )
+        let pubA = Data(repeating: 0x11, count: 32)
+        let pubB = Data(repeating: 0x22, count: 32)
+        XCTAssertEqual(
+            HandCrypto.transcriptHashHex(
+                deviceA: "hand-test", deviceB: "iphone-test",
+                publicKeyA: pubA, publicKeyB: pubB
+            ),
+            "ea85b6cb3799ad24b4ea55e8616b74b40e2ee603f9d0d7200d20063b98cd00dd"
+        )
+        XCTAssertTrue(HandCrypto.verifyTranscriptHash(
+            "EA85B6CB3799AD24B4EA55E8616B74B40E2EE603F9D0D7200D20063B98CD00DD",
+            deviceA: "hand-test", deviceB: "iphone-test",
+            publicKeyA: pubA, publicKeyB: pubB
+        ))
+        // 任一绑定字段变化（设备 id/公钥）都必须校验失败。
+        XCTAssertFalse(HandCrypto.verifyTranscriptHash(
+            "ea85b6cb3799ad24b4ea55e8616b74b40e2ee603f9d0d7200d20063b98cd00dd",
+            deviceA: "hand-test", deviceB: "iphone-other",
+            publicKeyA: pubA, publicKeyB: pubB
+        ))
+        XCTAssertFalse(HandCrypto.verifyTranscriptHash(
+            "ea85b6cb3799ad24b4ea55e8616b74b40e2ee603f9d0d7200d20063b98cd00dd",
+            deviceA: "hand-test", deviceB: "iphone-test",
+            publicKeyA: pubB, publicKeyB: pubA
+        ))
+    }
+
+    // 2c. v2 方向隔离：c2h 密封只能 c2h AAD 解，h2c/错 seq/错 device 全拒。
+    func testV2SealOpenDirectionIsolation() throws {
+        let key = SymmetricKey(size: .bits256)
+        let message = Data("{\"type\":\"cross_device_pair_confirm\"}".utf8)
+        let aadC2h = HandCrypto.buildAad(sessionId: Data(), deviceId: "iphone-test", direction: "c2h", version: 2, seq: 1)
+        let sealed = try HandCrypto.sealV2(sessionKey: key, plaintext: message, aad: aadC2h, direction: "c2h")
+        XCTAssertEqual(
+            try HandCrypto.openV2(sessionKey: key, sealedData: sealed, aad: aadC2h, direction: "c2h"),
+            message
+        )
+        let aadH2c = HandCrypto.buildAad(sessionId: Data(), deviceId: "iphone-test", direction: "h2c", version: 2, seq: 1)
+        XCTAssertThrowsError(try HandCrypto.openV2(sessionKey: key, sealedData: sealed, aad: aadH2c, direction: "h2c"))
+        let aadSeq2 = HandCrypto.buildAad(sessionId: Data(), deviceId: "iphone-test", direction: "c2h", version: 2, seq: 2)
+        XCTAssertThrowsError(try HandCrypto.openV2(sessionKey: key, sealedData: sealed, aad: aadSeq2, direction: "c2h"))
+        // v1 open 不能解 v2 帧（无异常降级通道）。
+        XCTAssertThrowsError(try HandCrypto.open(sessionKey: key, sealedData: sealed))
+    }
+
     // 3. 验证 v2 规范任务凭据签发与格式
     func testV2TaskCredentialSigning() throws {
         let key = SymmetricKey(size: .bits256)
