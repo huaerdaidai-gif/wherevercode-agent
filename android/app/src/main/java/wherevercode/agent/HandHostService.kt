@@ -290,6 +290,9 @@ class HandHostService : Service() {
             "ld-musl-aarch64.so.1" to "44647d7cfa8cceb2ed06ff43b8bcde6c2e6a960ae4d1ca25f010d5b4f4bfe870",
             "libstdc++.so.6" to "b626ff6f60950cddabc0c71ee4c92fb09a15f6874802fd37f4515696752dbfb9",
             "libgcc_s.so.1" to "69c45f16064b7b61b9a3d64c37395d13368a8fe719745d49e9508ec650fea971",
+            // LD_PRELOAD spawn-rewrite shim: ACP private-server
+            // re-exec fix (see p3_opencode.py / execshim.c).
+            "execshim.so" to "c5fe2bab2a689ec789d87e8f16960e86bb7beca33a34da68a12a27544052d8bc",
         )
         fun sha256(f: File): String =
             java.security.MessageDigest.getInstance("SHA-256")

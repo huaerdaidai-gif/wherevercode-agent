@@ -14,6 +14,7 @@ import wherevercode.agent.core.security.DeviceKeys
 import wherevercode.agent.core.security.PeerTrustChecker
 import wherevercode.agent.core.security.parseTaskCredential
 import wherevercode.agent.core.transport.DiscoveredPeer
+import wherevercode.agent.core.transport.HelloNegotiation
 import wherevercode.agent.core.transport.TransportAdapter
 import wherevercode.agent.core.transport.TransportConnection
 
@@ -31,6 +32,7 @@ private class FakeTransportConnection(
     private val scriptedFrames: List<ByteArray>,
     private val onBeforeFrame: ((index: Int) -> Unit)? = null,
     private val legacySealWithoutHello: Boolean = true,
+    private val negotiatedSealVersion: Int? = null,
 ) : TransportConnection {
         override val allowsLegacySealWithoutHello: Boolean
             get() = legacySealWithoutHello
@@ -45,6 +47,20 @@ private class FakeTransportConnection(
         helloDeviceId = deviceId
         helloPublicKey = publicKey
         events.add("hello:$deviceId")
+    }
+
+    override suspend fun negotiateHello(
+        deviceId: String,
+        publicKey: ByteArray,
+        challenge: ByteArray,
+    ): HelloNegotiation? {
+        val version = negotiatedSealVersion ?: run {
+            // Preserve the interface default: legacy hello is sent
+            // (and recorded) before returning null.
+            sendHello(deviceId, publicKey)
+            return null
+        }
+        return HelloNegotiation(version, ByteArray(16) { 9 }, "ab".repeat(32))
     }
 
     override suspend fun send(bytes: ByteArray) {
@@ -417,6 +433,29 @@ class HandClientTest {
         val blocked = events[0] as HandEvent.Blocked
         assertTrue(blocked.reason.contains("hello"))
         assertNull(connection.sentBytes)
+    }
+
+    @Test
+    fun nonV2SealVersion_rejectedWithoutSending() = runBlocking {
+        // Strict v2 only: a negotiated seal_version of 1, 3, or an
+        // illegal value must fail closed in HandClient instead of
+        // being spoken as v2, and no sealed envelope may be sent.
+        for (version in listOf(1, 3, 0, -1)) {
+            val connection = FakeTransportConnection(
+                emptyList(),
+                legacySealWithoutHello = false,
+                negotiatedSealVersion = version,
+            )
+            val events = client(FakeTransport(connection), FakeTrustChecker())
+                .call(request()).toList()
+            assertEquals("seal_version=$version", 1, events.size)
+            val blocked = events[0] as HandEvent.Blocked
+            assertTrue(
+                "seal_version=$version: ${blocked.reason}",
+                blocked.reason.contains("seal_version=$version"),
+            )
+            assertNull("seal_version=$version", connection.sentBytes)
+        }
     }
 
     @Test

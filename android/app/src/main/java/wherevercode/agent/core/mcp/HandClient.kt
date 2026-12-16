@@ -270,6 +270,13 @@ class HandClient(
                 peer,
             )
         }
+        if (negotiation.sealVersion != SealedCodec.VERSION) {
+            throw IllegalStateException(
+                "hello seal_version=${negotiation.sealVersion} 不受支持" +
+                    "（只接受 ${SealedCodec.VERSION}）：拒绝按 v2 发送，" +
+                    "请升级目标设备 Hand 后重试",
+            )
+        }
         val transcript = SealedCodec.transcript(
             handDeviceId = peer.deviceId,
             clientDeviceId = ownDeviceId,
