@@ -7,7 +7,9 @@ pure-Python RFC 7748 ladder written here; AES-256-GCM is a pure-Python
 implementation written here (S-box derived from GF(2^8) inversion).
 Expected values are embedded below, transcribed from
 docs/native-hand/golden-vectors.json at baseline
-43611e1793d5f46316622eddf65c4f8439b96698. If a golden-vectors.json sits
+43611e1793d5f46316622eddf65c4f8439b96698, plus the seal_v2_corrected
+group from the corrected final (SPEC.md:38-64, feat head
+ded863119d0ec0f6b13e07a1b149269cee3f52f7). If a golden-vectors.json sits
 next to this script, the embedded values are cross-checked against it.
 
 Run:  python3 docs/native-hand/vectors_muse4.py
@@ -59,6 +61,33 @@ V = {
     "unknown_kind_frame": "0000000163",
     "truncated_frame": "0000001003",
 }
+# seal_v2_corrected group (SPEC.md:38-64): server-random 16B session_id,
+# 9B frame header, AAD sender device_id, session_id+transcript in KDF.
+VC = {
+    "session_id": "000102030405060708090a0b0c0d0e0f",
+    "challenge": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+    "hand_device_id": "hand-1",
+    "client_device_id": "app-1",
+    "hand_pub": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "client_pub": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+    "transcript": (
+        "000668616e642d3100056170702d310020630dcd2966c4336691125448bbb25b4"
+        "ff412a49c732db2c8abc1b8581bd710dd002072dbb7336c76780023f83da4c355"
+        "f2eeea85733b13d3477697917790c12290840010000102030405060708090a0b"
+        "0c0d0e0f000131000468616e640020202122232425262728292a2b2c2d2e2f30"
+        "3132333435363738393a3b3c3d3e3f"
+    ),
+    "transcript_hash": "be5467a0d43866907cc7cf0da6823ca1bae6d0aab21df956d685effc79b33c1c",
+    "connection_key": "6c2136aed448db544e0d5a53259575f6520ba71f0b294c8734e5d0daba35b233",
+    "c2h": "31ebd215d2e327b4d5c15f4eec00f41e15cd0ac3949c2a32759053544b336962",
+    "h2c": "4cea8d7f91097d6242ef094c3efa63a55769d2438d0c1416459137c3ede8ee2e",
+    "aad_c2h": "0010000102030405060708090a0b0c0d0e0f00056170702d310003633268000132000131",
+    "aad_h2c": "0010000102030405060708090a0b0c0d0e0f000668616e642d310003683263000132000132",
+    "nonce": "000102030405060708090a0b",
+    "frame_c2h": "020000000000000001000102030405060708090a0b8d6db637f51698bd60adfc9287a04fc75d06e2ec5285e25990",
+    "frame_h2c": "020000000000000002000102030405060708090a0b47f9573b9523d5f46cb034e924b40de83503a3530c9555b145",
+}
+
 HKDF_INFO = b"wherevercode-cross-device/v1"
 # hand_server.py MAX_FRAME_BYTES (baseline :197); SPEC.md/relay limit is
 # 4MiB+1KiB, under which the oversize vector (4MiB+1) would NOT be oversize.
@@ -266,6 +295,75 @@ def parse_frame(data):
     return kind, data[5:4 + length]
 
 
+def require_nonzero_shared(shared):
+    """Handshake gate (SPEC.md:52): all-zero X25519 shared secret is
+    refused before any key derivation, even if the primitive returned
+    it without throwing."""
+    if shared == bytes(32):
+        raise ValueError("all-zero X25519 shared secret: handshake rejected")
+    return shared
+
+
+def verify_transcript_hash(transcript_bytes, expected_hash_hex):
+    """Handshake gate (SPEC.md:45,49): recomputed transcript_hash must
+    match the hello reply, else the connection is rejected."""
+    actual = hashlib.sha256(transcript_bytes).hexdigest()
+    if not hmac.compare_digest(actual, expected_hash_hex):
+        raise ValueError(f"transcript_hash mismatch actual={actual}")
+    return actual
+
+
+def connection_key(session_key, session_id, transcript_bytes):
+    # SPEC.md:53: salt=SHA256(session_id|transcript),
+    # info=wherevercode-hand-connection/v2 (cross-connection isolation).
+    return hkdf_sha256(session_key,
+                       hashlib.sha256(session_id + transcript_bytes).digest(),
+                       b"wherevercode-hand-connection/v2", 32)
+
+
+def connection_direction_key(conn_key, direction):
+    # SPEC.md:54: ikm=connection_key, salt=SHA256(info).
+    info = b"wherevercode-hand-connection/v2/" + direction.encode()
+    return hkdf_sha256(conn_key, hashlib.sha256(info).digest(), info, 32)
+
+
+def seal_v2_frame(key, session_id, sender_device_id, direction, seq,
+                  nonce, plaintext):
+    # SPEC.md:57-58: 9B header [version=2:1B][seq:8B BE] + nonce + ct+tag;
+    # AAD binds session|sender|direction|"2"|seq (sender, never receiver).
+    aad = build_aad(session_id, sender_device_id, direction, 2, seq)
+    return (bytes([2]) + seq.to_bytes(8, "big") + nonce
+            + aes_gcm_encrypt(key, nonce, plaintext, aad))
+
+
+def open_v2_frame(frame, key, session_id, sender_device_id, direction,
+                  expected_seq=None):
+    """Open a corrected v2 frame. version!=2 is rejected outright with
+    no v1 fallback attempt (SPEC.md:46,57); header seq must match the
+    expected/envelope seq; AAD uses the sender device_id."""
+    if len(frame) < 9 + 12 + 16:
+        raise ValueError("truncated v2 frame")
+    if frame[0] != 2:
+        raise ValueError(f"unsupported seal version {frame[0]}: rejected, no v1 fallback")
+    seq = int.from_bytes(frame[1:9], "big")
+    if expected_seq is not None and seq != expected_seq:
+        raise ValueError(f"header seq {seq} != expected seq {expected_seq}")
+    nonce, blob = frame[9:21], frame[21:]
+    aad = build_aad(session_id, sender_device_id, direction, 2, seq)
+    return seq, aes_gcm_decrypt(key, nonce, blob, aad)
+
+
+def validate_v2_hello(seal_version, challenge):
+    """SPEC.md:43-46: v2 hello must carry a 32B challenge; missing/short
+    challenge or unknown version rejects the connection, never a
+    silent v1 downgrade."""
+    if seal_version != 2:
+        raise ValueError(f"seal_version {seal_version} != 2: rejected, no v1 downgrade")
+    if challenge is None or len(challenge) != 32:
+        raise ValueError("v2 hello without 32B challenge: rejected, no v1 downgrade")
+    return True
+
+
 def main():
     print(f"python={sys.version.split()[0]} platform={sys.platform}")
     here = os.path.dirname(os.path.abspath(__file__))
@@ -278,6 +376,19 @@ def main():
                  ("direction_keys.c2h_hex", gv["direction_keys"]["c2h_hex"], V["c2h"]),
                  ("aad_hex", gv["aad_hex"], V["aad"]),
                  ("transcript_hex", gv["transcript_hex"], V["transcript"])]
+        if "seal_v2_corrected" in gv:
+            c = gv["seal_v2_corrected"]
+            pairs += [
+                ("seal_v2_corrected.transcript_hex", c["transcript_hex"], VC["transcript"]),
+                ("seal_v2_corrected.transcript_hash", c["transcript_hash"], VC["transcript_hash"]),
+                ("seal_v2_corrected.connection_key_hex", c["connection_key_hex"], VC["connection_key"]),
+                ("seal_v2_corrected.direction_keys.c2h_hex", c["direction_keys"]["c2h_hex"], VC["c2h"]),
+                ("seal_v2_corrected.direction_keys.h2c_hex", c["direction_keys"]["h2c_hex"], VC["h2c"]),
+                ("seal_v2_corrected.aad_c2h_hex", c["aad_c2h_hex"], VC["aad_c2h"]),
+                ("seal_v2_corrected.aad_h2c_hex", c["aad_h2c_hex"], VC["aad_h2c"]),
+                ("seal_v2_corrected.frame_c2h.frame_hex", c["frame_c2h"]["frame_hex"], VC["frame_c2h"]),
+                ("seal_v2_corrected.frame_h2c.frame_hex", c["frame_h2c"]["frame_hex"], VC["frame_h2c"]),
+            ]
         for name, file_val, embedded in pairs:
             check(f"embedded==golden-vectors.json:{name}", embedded, file_val)
     else:
@@ -376,15 +487,35 @@ def main():
     aad_seq2 = build_aad(b"12345678", "app-host", "h2c", 2, 2)
     gcm_rejects("aad_wrong_seq", h2c, bytes(12), sealed, aad_seq2)
 
-    # transcript tamper: any field change changes the transcript bytes/hash
+    # transcript tamper: recompute transcript_hash and run the handshake
+    # gate; a tampered field must fail hash verification, not merely
+    # produce different bytes.
+    good_hash = hashlib.sha256(transcript).hexdigest()
+    print(f"PASS transcript_hash_verify actual={verify_transcript_hash(transcript, good_hash)}")
     tampered = build_transcript("a", "b", bytes(32), bytes([1] * 32),
                                 b"12345678", 2, "control", bytes(32))
-    check_reject("transcript_tampered_role", tampered.hex() != V["transcript"])
-    # low-order / all-zero peer public key -> all-zero shared secret, reject
+    tampered_hash = hashlib.sha256(tampered).hexdigest()
+    print(f"INFO transcript tampered_hash={tampered_hash} expected_hash={good_hash}")
+    try:
+        verify_transcript_hash(tampered, good_hash)
+        check_reject("transcript_tampered_role_handshake", False, "gate accepted")
+    except ValueError as exc:
+        check_reject("transcript_tampered_role_handshake", True, str(exc))
+    # low-order / all-zero peer public key: the ladder returns an all-zero
+    # shared secret WITHOUT throwing; the handshake gate must refuse it
+    # before derivation (returning zero alone is not a rejection).
     zero_shared = x25519(priv_a, 0)
-    check_reject("x25519_all_zero_peer_pub", zero_shared == bytes(32),
-                 f"shared={zero_shared.hex()}")
-    # replay: monotonic seq per (session,direction); duplicate/rollback reject
+    print(f"INFO x25519 all-zero peer: primitive returned shared={zero_shared.hex()} (no throw)")
+    try:
+        require_nonzero_shared(zero_shared)
+        check_reject("x25519_all_zero_peer_pub_handshake", False, "gate accepted")
+    except ValueError as exc:
+        check_reject("x25519_all_zero_peer_pub_handshake", True, str(exc))
+    print(f"PASS x25519_nonzero_shared_accepted actual={require_nonzero_shared(shared_ab).hex()}")
+    # replay: INDEPENDENT MODEL ONLY. This state machine is written in
+    # this script and does not call any production replay guard; it
+    # evaluates the SPEC.md:60 rule (seq<=last or jump>1024 rejects), it is
+    # not evidence that the real implementation rejects.
     last = {}
     def replay_ok(session, direction, seq):
         key = (session, direction)
@@ -396,9 +527,130 @@ def main():
                    replay_ok(b"12345678", "h2c", 1),
                    replay_ok(b"12345678", "h2c", 0),
                    replay_ok(b"12345678", "h2c", 5000)]
-    print(f"INFO replay seq 1,1,0,5000 -> {seq_results}")
-    check_reject("replay_duplicate_rollback_jump",
-                 seq_results == [True, False, False, False])
+    print(f"INFO model.replay seq 1,1,0,5000 -> {seq_results} (independent model, not production guard)")
+    print(f"{'PASS' if seq_results == [True, False, False, False] else 'FAIL'} "
+          f"model.replay_duplicate_rollback_jump results={seq_results}")
+    if seq_results != [True, False, False, False]:
+        FAILURES.append("model.replay_duplicate_rollback_jump")
+
+
+    # ------------------------------------------------ seal_v2_corrected
+    # SPEC.md:38-64 corrected final. Inputs are the golden-vectors.json
+    # seal_v2_corrected group; every value is recomputed here, not copied.
+    print("INFO seal_v2_corrected SPEC.md:38-64 session=16B server-random frame=9B-header aad=sender")
+    sid = bytes.fromhex(VC["session_id"])
+    challenge = bytes.fromhex(VC["challenge"])
+    print(f"PASS seal_v2_corrected.hello_challenge_32B accepted={validate_v2_hello(2, challenge)}")
+    c_transcript = build_transcript(
+        VC["hand_device_id"], VC["client_device_id"],
+        bytes.fromhex(VC["hand_pub"]), bytes.fromhex(VC["client_pub"]),
+        sid, 1, "hand", challenge)
+    check("seal_v2_corrected.transcript", c_transcript.hex(), VC["transcript"])
+    check("seal_v2_corrected.transcript_hash",
+          verify_transcript_hash(c_transcript, VC["transcript_hash"]),
+          VC["transcript_hash"])
+    conn_key = connection_key(session_key, sid, c_transcript)
+    check("seal_v2_corrected.connection_key", conn_key.hex(), VC["connection_key"])
+    c_c2h = connection_direction_key(conn_key, "c2h")
+    c_h2c = connection_direction_key(conn_key, "h2c")
+    check("seal_v2_corrected.direction_keys.c2h", c_c2h.hex(), VC["c2h"])
+    check("seal_v2_corrected.direction_keys.h2c", c_h2c.hex(), VC["h2c"])
+    aad_c2h_v2 = build_aad(sid, VC["client_device_id"], "c2h", 2, 1)
+    aad_h2c_v2 = build_aad(sid, VC["hand_device_id"], "h2c", 2, 2)
+    check("seal_v2_corrected.aad_c2h", aad_c2h_v2.hex(), VC["aad_c2h"])
+    check("seal_v2_corrected.aad_h2c", aad_h2c_v2.hex(), VC["aad_h2c"])
+    nonce_v2 = bytes.fromhex(VC["nonce"])
+    frame_c2h = seal_v2_frame(c_c2h, sid, VC["client_device_id"], "c2h", 1,
+                              nonce_v2, b"hello-c2h")
+    frame_h2c = seal_v2_frame(c_h2c, sid, VC["hand_device_id"], "h2c", 2,
+                              nonce_v2, b"hello-h2c")
+    check("seal_v2_corrected.frame_c2h", frame_c2h.hex(), VC["frame_c2h"])
+    check("seal_v2_corrected.frame_h2c", frame_h2c.hex(), VC["frame_h2c"])
+    seq_c, pt_c = open_v2_frame(frame_c2h, c_c2h, sid, VC["client_device_id"],
+                                "c2h", expected_seq=1)
+    seq_h, pt_h = open_v2_frame(frame_h2c, c_h2c, sid, VC["hand_device_id"],
+                                "h2c", expected_seq=2)
+    print(f"PASS seal_v2_corrected.open_c2h seq={seq_c} plaintext={pt_c!r}")
+    print(f"PASS seal_v2_corrected.open_h2c seq={seq_h} plaintext={pt_h!r}")
+    if pt_c != b"hello-c2h" or pt_h != b"hello-h2c":
+        FAILURES.append("seal_v2_corrected.open_plaintext")
+
+    def v2_rejects(name, fn):
+        try:
+            fn()
+            check_reject(name, False, "accepted")
+        except ValueError as exc:
+            check_reject(name, True, str(exc))
+
+    # negative 1: version byte != 2 -> reject, no v1 fallback
+    for bad_version in (1, 3):
+        bad = bytes([bad_version]) + frame_c2h[1:]
+        v2_rejects(f"seal_v2_corrected.version_{bad_version}_no_v1_fallback",
+                   lambda bad=bad: open_v2_frame(
+                       bad, c_c2h, sid, VC["client_device_id"], "c2h", 1))
+    # negative 2: header seq != expected/envelope seq -> reject
+    v2_rejects("seal_v2_corrected.header_seq_mismatch",
+               lambda: open_v2_frame(frame_c2h, c_c2h, sid,
+                                     VC["client_device_id"], "c2h", 2))
+    seq_tampered = frame_c2h[:8] + bytes([9]) + frame_c2h[9:]
+    v2_rejects("seal_v2_corrected.header_seq_tampered_aad",
+               lambda: open_v2_frame(seq_tampered, c_c2h, sid,
+                                     VC["client_device_id"], "c2h", 9))
+    # negative 3: AAD device = receiver instead of sender -> AEAD fail
+    v2_rejects("seal_v2_corrected.aad_receiver_device",
+               lambda: open_v2_frame(frame_c2h, c_c2h, sid,
+                                     VC["hand_device_id"], "c2h", 1))
+    v2_rejects("seal_v2_corrected.aad_receiver_device_h2c",
+               lambda: open_v2_frame(frame_h2c, c_h2c, sid,
+                                     VC["client_device_id"], "h2c", 2))
+    # negative 4: same frame under a different session_id/transcript
+    # (new connection) -> different connection key, AEAD fail
+    sid2 = bytes([sid[0] ^ 1]) + sid[1:]
+    transcript2 = build_transcript(
+        VC["hand_device_id"], VC["client_device_id"],
+        bytes.fromhex(VC["hand_pub"]), bytes.fromhex(VC["client_pub"]),
+        sid2, 1, "hand", challenge)
+    conn2 = connection_key(session_key, sid2, transcript2)
+    print(f"INFO seal_v2_corrected.cross_connection conn_key={conn_key.hex()} conn_key_new={conn2.hex()} differ={conn_key != conn2}")
+    if conn_key == conn2:
+        FAILURES.append("seal_v2_corrected.cross_connection_key_isolation")
+    v2_rejects("seal_v2_corrected.old_frame_new_session",
+               lambda: open_v2_frame(
+                   frame_c2h, connection_direction_key(conn2, "c2h"), sid2,
+                   VC["client_device_id"], "c2h", 1))
+    # negative 5: replayed seq <= last seen, same session+direction.
+    # AEAD is verified first (real frame above); the seq guard itself is
+    # an independent model of SPEC.md:60, labelled as such, and the
+    # side-effect counter proves rejection happens before side effects.
+    seen = {}
+    side_effects = []
+    def model_accept(seq):
+        if seq <= seen.get("c2h", 0):
+            raise ValueError(f"replayed seq {seq} <= last {seen.get('c2h', 0)}")
+        seen["c2h"] = seq
+        side_effects.append(seq)
+    model_accept(seq_c)
+    v2_rejects("seal_v2_corrected.model_replay_duplicate_seq",
+               lambda: model_accept(1))
+    v2_rejects("seal_v2_corrected.model_replay_rollback_seq",
+               lambda: model_accept(0))
+    print(f"INFO seal_v2_corrected.model_replay side_effects={side_effects} (model guard, not production)")
+    if side_effects != [1]:
+        FAILURES.append("seal_v2_corrected.model_replay_side_effects")
+    # negative 6: v2 hello without 32B challenge -> reject, no downgrade
+    v2_rejects("seal_v2_corrected.hello_missing_challenge",
+               lambda: validate_v2_hello(2, None))
+    v2_rejects("seal_v2_corrected.hello_short_challenge",
+               lambda: validate_v2_hello(2, challenge[:16]))
+    v2_rejects("seal_v2_corrected.hello_unknown_version",
+               lambda: validate_v2_hello(3, challenge))
+    # transcript tamper under corrected inputs: hash gate rejects
+    tampered_c = build_transcript(
+        VC["hand_device_id"], VC["client_device_id"],
+        bytes.fromhex(VC["hand_pub"]), bytes.fromhex(VC["client_pub"]),
+        sid, 1, "control", challenge)
+    v2_rejects("seal_v2_corrected.transcript_tampered_handshake",
+               lambda: verify_transcript_hash(tampered_c, VC["transcript_hash"]))
 
     print(f"RESULT {'ALL PASS' if not FAILURES else 'FAILURES: ' + ','.join(FAILURES)}")
     return 1 if FAILURES else 0
