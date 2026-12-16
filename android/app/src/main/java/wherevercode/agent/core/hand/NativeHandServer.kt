@@ -1052,16 +1052,18 @@ class NativeHandServer(
                 outboundDirection = "h2c", inboundDirection = "c2h")
         } else null
 
-        fun open(sealed: ByteArray): JSONObject? = try {
-            val plaintext = if (codec != null) {
-                val opened = codec.open(sealed)
-                if (opened.seq != 1L) return null
-                opened.plaintext
-            } else {
-                DeviceKeys.open(sessionKey, sealed)
-            }
-            JSONObject(String(plaintext, Charsets.UTF_8))
-        } catch (_: Exception) { null }
+        fun open(sealed: ByteArray): JSONObject? {
+            return try {
+                val plaintext = if (codec != null) {
+                    val opened = codec.open(sealed)
+                    if (opened.seq != 1L) return null
+                    opened.plaintext
+                } else {
+                    DeviceKeys.open(sessionKey, sealed)
+                }
+                JSONObject(String(plaintext, Charsets.UTF_8))
+            } catch (_: Exception) { null }
+        }
 
         fun send(envelope: JSONObject, type: String, args: JSONObject, seq: Long) {
             val resp = JSONObject()
