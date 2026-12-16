@@ -5,12 +5,12 @@ Independence: this script does NOT import any production code from this
 repository. HMAC/HKDF/SHA-256 use the Python standard library; X25519 is a
 pure-Python RFC 7748 ladder written here; AES-256-GCM is a pure-Python
 implementation written here (S-box derived from GF(2^8) inversion).
-Expected values are embedded below, transcribed from
-docs/native-hand/golden-vectors.json at baseline
-43611e1793d5f46316622eddf65c4f8439b96698, plus the seal_v2_corrected
-group from the corrected final (SPEC.md:38-64, feat head
-ded863119d0ec0f6b13e07a1b149269cee3f52f7). If a golden-vectors.json sits
-next to this script, the embedded values are cross-checked against it.
+Expected values are embedded below and MUST match the shared
+docs/native-hand/golden-vectors.json on this branch (including the
+seal_v2_corrected group, SPEC.md:38-64, and the frame_limit group,
+SPEC.md F1 ruling). This script reads the adjacent golden-vectors.json
+and cross-checks every embedded value against it; a missing file or a
+missing seal_v2_corrected/frame_limit group is a FAIL, not a NOTE.
 
 Run:  python3 docs/native-hand/vectors_muse4.py
 Exit code 0 iff every positive vector matches and every negative is rejected.
@@ -89,9 +89,11 @@ VC = {
 }
 
 HKDF_INFO = b"wherevercode-cross-device/v1"
-# hand_server.py MAX_FRAME_BYTES (baseline :197); SPEC.md/relay limit is
-# 4MiB+1KiB, under which the oversize vector (4MiB+1) would NOT be oversize.
-# Recorded as a finding in vectors-muse4-evidence.md; not masked here.
+# F1 ruling (2026-12-16, SPEC.md F1): canonical max frame length is
+# 4 MiB = 4194304 bytes; length includes kind, excludes the 4-byte
+# length prefix. 4194304 allowed, 4194305 rejected. The former
+# 4MiB+1KiB SPEC/relay limit is void (relay production constants still
+# carry +1024 on this branch; unifying them is a separate task).
 MAX_FRAME_BYTES = 4 * 1024 * 1024
 KNOWN_KINDS = set(range(1, 9))
 
@@ -368,17 +370,36 @@ def main():
     print(f"python={sys.version.split()[0]} platform={sys.platform}")
     here = os.path.dirname(os.path.abspath(__file__))
     sibling = os.path.join(here, "golden-vectors.json")
+    print("INFO reading adjacent shared golden file: docs/native-hand/golden-vectors.json")
     if os.path.exists(sibling):
         gv = json.load(open(sibling))
+        print("INFO golden-vectors.json loaded; cross-checking embedded "
+              "values against shared file (incl. seal_v2_corrected)")
         pairs = [("relay_proof.proof", gv["relay_proof"]["proof"], V["proof"]),
                  ("session_key_hex", gv["session_key_hex"], V["session_key"]),
                  ("direction_keys.h2c_hex", gv["direction_keys"]["h2c_hex"], V["h2c"]),
                  ("direction_keys.c2h_hex", gv["direction_keys"]["c2h_hex"], V["c2h"]),
                  ("aad_hex", gv["aad_hex"], V["aad"]),
                  ("transcript_hex", gv["transcript_hex"], V["transcript"])]
-        if "seal_v2_corrected" in gv:
+        if "seal_v2_corrected" not in gv:
+            print("FAIL golden-vectors.json missing seal_v2_corrected group")
+            FAILURES.append("golden.seal_v2_corrected_missing")
+        else:
             c = gv["seal_v2_corrected"]
             pairs += [
+                ("seal_v2_corrected.session_key_hex", c["session_key_hex"], V["session_key"]),
+                ("seal_v2_corrected.session_id_hex", c["session_id_hex"], VC["session_id"]),
+                ("seal_v2_corrected.challenge_hex", c["challenge_hex"], VC["challenge"]),
+                ("seal_v2_corrected.hand_device_id", c["hand_device_id"], VC["hand_device_id"]),
+                ("seal_v2_corrected.client_device_id", c["client_device_id"], VC["client_device_id"]),
+                ("seal_v2_corrected.hand_public_key_hex", c["hand_public_key_hex"], VC["hand_pub"]),
+                ("seal_v2_corrected.client_public_key_hex", c["client_public_key_hex"], VC["client_pub"]),
+                ("seal_v2_corrected.nonce_hex", c["nonce_hex"], VC["nonce"]),
+                ("seal_v2_corrected.frame_c2h.seq", str(c["frame_c2h"]["seq"]), "1"),
+                ("seal_v2_corrected.frame_h2c.seq", str(c["frame_h2c"]["seq"]), "2"),
+                ("seal_v2_corrected.frame_c2h.plaintext", c["frame_c2h"]["plaintext"], "hello-c2h"),
+                ("seal_v2_corrected.frame_h2c.plaintext", c["frame_h2c"]["plaintext"], "hello-h2c"),
+                ("seal_v2_corrected.negative.count", str(len(c["negative"])), "6"),
                 ("seal_v2_corrected.transcript_hex", c["transcript_hex"], VC["transcript"]),
                 ("seal_v2_corrected.transcript_hash", c["transcript_hash"], VC["transcript_hash"]),
                 ("seal_v2_corrected.connection_key_hex", c["connection_key_hex"], VC["connection_key"]),
@@ -389,10 +410,27 @@ def main():
                 ("seal_v2_corrected.frame_c2h.frame_hex", c["frame_c2h"]["frame_hex"], VC["frame_c2h"]),
                 ("seal_v2_corrected.frame_h2c.frame_hex", c["frame_h2c"]["frame_hex"], VC["frame_h2c"]),
             ]
+        if "frame_limit" not in gv:
+            print("FAIL golden-vectors.json missing frame_limit group")
+            FAILURES.append("golden.frame_limit_missing")
+        else:
+            fl = gv["frame_limit"]
+            pairs += [
+                ("frame_limit.canonical_max_frame_length_bytes",
+                 str(fl["canonical_max_frame_length_bytes"]), str(MAX_FRAME_BYTES)),
+                ("frame_limit.allowed_max_length", str(fl["allowed_max_length"]), "4194304"),
+                ("frame_limit.rejected_min_length", str(fl["rejected_min_length"]), "4194305"),
+                ("frame_limit.length_includes_kind", str(fl["length_includes_kind"]), "True"),
+                ("frame_limit.length_includes_length_prefix",
+                 str(fl["length_includes_length_prefix"]), "False"),
+                ("frame_limit.oversize_frame_len_hex",
+                 fl["oversize_frame_len_hex"], V["oversize_len"]),
+            ]
         for name, file_val, embedded in pairs:
             check(f"embedded==golden-vectors.json:{name}", embedded, file_val)
     else:
-        print("NOTE golden-vectors.json not adjacent; embedded values only")
+        print("FAIL golden-vectors.json not adjacent to script: docs/native-hand/golden-vectors.json")
+        FAILURES.append("golden.file_missing")
 
     # relay proof: HMAC-SHA256(secret, nonce | "|" role "|" device "|" target)
     nonce = bytes(range(32))
@@ -457,9 +495,18 @@ def main():
             check_reject(name, False, "parser accepted")
         except ValueError as exc:
             check_reject(name, True, str(exc))
-    print("NOTE oversize length 0x00400001=4194305 > hand MAX_FRAME_BYTES="
-          f"{MAX_FRAME_BYTES} (rejected above) but <= SPEC/relay limit "
-          "4MiB+1KiB=4195328; see evidence doc finding F1")
+    # F1 boundary: length includes kind, excludes 4-byte prefix.
+    max_frame = bytearray(4 + MAX_FRAME_BYTES)
+    max_frame[0:4] = MAX_FRAME_BYTES.to_bytes(4, "big")
+    max_frame[4] = 3  # kind=DATA; body is the remaining length-1 bytes
+    bkind, bbody = parse_frame(bytes(max_frame))
+    print(f"PASS frame_limit.allowed_4194304 kind={bkind} body_len={len(bbody)} "
+          "(length includes kind, excludes 4-byte prefix)")
+    if bkind != 3 or len(bbody) != MAX_FRAME_BYTES - 1:
+        FAILURES.append("frame_limit.allowed_4194304")
+    print("PASS frame_limit.rejected_4194305 length=0x00400001=4194305 > "
+          f"canonical MAX_FRAME_BYTES={MAX_FRAME_BYTES} (rejected above; "
+          "F1 ruling, former 4MiB+1KiB limit void)")
 
     def gcm_rejects(name, key, nonce12, blob, aad_bytes):
         try:
