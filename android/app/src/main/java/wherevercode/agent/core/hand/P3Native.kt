@@ -163,6 +163,17 @@ object P3Native {
         env["PATH"] = parts.joinToString(":")
         env["SHELL"] = "/system/bin/sh"
         if (env["OPENCODE_PRINT_LOGS"].isNullOrBlank()) env["OPENCODE_PRINT_LOGS"] = "1"
+        // The sandbox process may have no working DNS/outbound route
+        // (proxy-VPN TUN + musl/Bun resolver): models.dev fetch then
+        // times out inside session/prompt and the whole prompt hangs
+        // to the 300s cap (314 real-device). The bundled catalog
+        // snapshot is enough; never fetch it or auto-update here.
+        if (env["OPENCODE_DISABLE_MODELS_FETCH"].isNullOrBlank()) {
+            env["OPENCODE_DISABLE_MODELS_FETCH"] = "1"
+        }
+        if (env["OPENCODE_DISABLE_AUTOUPDATE"].isNullOrBlank()) {
+            env["OPENCODE_DISABLE_AUTOUPDATE"] = "1"
+        }
         for (key in listOf("TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
             "XDG_CACHE_HOME", "XDG_STATE_HOME")) {
             File(env[key]!!).mkdirs()
@@ -293,7 +304,8 @@ object P3Native {
             "XDG_STATE_HOME='$p3/xdg/state' " +
             "PATH='$p3/bin:/system/bin:/system/xbin:'\"\$PATH\" " +
             "SHELL=/system/bin/sh " +
-            "OPENCODE_PRINT_LOGS=1 LD_LIBRARY_PATH=${libDir.path} " +
+            "OPENCODE_PRINT_LOGS=1 OPENCODE_DISABLE_MODELS_FETCH=1 " +
+            "OPENCODE_DISABLE_AUTOUPDATE=1 LD_LIBRARY_PATH=${libDir.path} " +
             "OPENCODE_BIN=${binary.path} P3_LOADER=$loader " +
             "P3_EXECSHIM=${libDir.path}/execshim.so " +
             "LD_PRELOAD=${libDir.path}/execshim.so " +
@@ -568,9 +580,19 @@ class AcpSession(
                     "\nstderr: ${stderrText()}")
             }
             val line = readLineWithTimeout(remaining)
-                ?: throw P3Native.P3Error("ACP stdout closed waiting for $method" +
-                    " (exit=${if (proc.isAlive) "running" else proc.exitValue()})" +
-                    "\nstderr: ${stderrText()}")
+                ?: throw P3Native.P3Error(
+                    if (proc.isAlive) {
+                        // Still running but silent past the deadline:
+                        // that is a timeout, not a closed stdout
+                        // (314 misreported it and hid the real cause).
+                        "ACP $method timed out after ${timeoutSeconds}s" +
+                            " (process still running, no output)" +
+                            "\nstderr: ${stderrText()}"
+                    } else {
+                        "ACP stdout closed waiting for $method" +
+                            " (exit=${proc.exitValue()})" +
+                            "\nstderr: ${stderrText()}"
+                    })
             if (line.isBlank()) continue
             val msg = try { JSONObject(line) } catch (_: Exception) { continue }
             if (msg.optInt("id", -1) == id && (msg.has("result") || msg.has("error"))) {

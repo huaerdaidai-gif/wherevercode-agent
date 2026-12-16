@@ -59,6 +59,9 @@ class P3NativeTest {
         assertTrue(env["TMPDIR"]!!.startsWith(state.path))
         assertTrue(File(env["XDG_CONFIG_HOME"], "opencode/opencode.json").isFile)
         assertTrue(env["PATH"]!!.contains("/system/bin"))
+        // models.dev fetch must never hang session/prompt (314)
+        assertEquals("1", env["OPENCODE_DISABLE_MODELS_FETCH"])
+        assertEquals("1", env["OPENCODE_DISABLE_AUTOUPDATE"])
     }
 
     @Test
@@ -74,6 +77,7 @@ class P3NativeTest {
         assertTrue(text.contains("LD_PRELOAD="))
         assertTrue(text.contains("execshim.so"))
         assertTrue(text.contains("--argv0"))
+        assertTrue(text.contains("OPENCODE_DISABLE_MODELS_FETCH=1"))
         assertTrue(wrapper.canExecute())
     }
 

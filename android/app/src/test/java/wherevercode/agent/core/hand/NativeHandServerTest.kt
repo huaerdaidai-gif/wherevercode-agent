@@ -282,4 +282,150 @@ class NativeHandServerTest {
             srv.stop()
         }
     }
+
+    /**
+     * Fake relay server end-to-end: registration (challenge/proof),
+     * then health -> hello -> pair -> device_status over DATA frames
+     * tagged with the relay's 8-byte session id, exactly like
+     * server/relay_server.py. Regression for 314: RelayBridge sliced
+     * a 16-byte session id, eating 8 payload bytes, so every relay
+     * session died silently with no reply frame.
+     */
+    @Test
+    fun `relay bridge end to end health hello pairing device status`() {
+        val state = tempDir()
+        val freePort = java.net.ServerSocket(0).use { it.localPort }
+        val srv = NativeHandServer(state, port = freePort)
+        srv.start()
+        val relayServer = java.net.ServerSocket(0)
+        try {
+            val secret = "relay-test-secret"
+            srv.setRelay("127.0.0.1:${relayServer.localPort}", secret)
+            val hand = relayServer.accept()
+            hand.soTimeout = 10_000
+            fun readRelayFrame(): RelayClient.Frame {
+                val header = NativeHandServer.readExact(hand.inputStream, 4)!!
+                val len = RelayClient.decodeLength(header)
+                val rest = NativeHandServer.readExact(hand.inputStream, len)!!
+                return RelayClient.decodeFrame(header + rest)
+            }
+            fun writeRelayFrame(kind: Int, body: ByteArray) {
+                hand.outputStream.write(RelayClient.encodeFrame(kind, body))
+                hand.outputStream.flush()
+            }
+            val register = readRelayFrame()
+            assertEquals(RelayClient.KIND_REGISTER, register.kind)
+            assertEquals("hand",
+                JSONObject(String(register.body, Charsets.UTF_8)).optString("role"))
+            val nonce = ByteArray(32) { 7 }
+            writeRelayFrame(RelayClient.KIND_CHALLENGE, nonce)
+            val proof = readRelayFrame()
+            assertEquals(RelayClient.KIND_PROOF, proof.kind)
+            assertTrue(RelayClient.verifyProof(
+                secret.toByteArray(Charsets.UTF_8), nonce,
+                "hand", "app-host", "",
+                String(proof.body, Charsets.UTF_8)))
+            writeRelayFrame(RelayClient.KIND_REGISTERED,
+                JSONObject().put("type", "registered").toString()
+                    .toByteArray(Charsets.UTF_8))
+            val deadline = System.currentTimeMillis() + 5000
+            while (!srv.relayRegistered() &&
+                System.currentTimeMillis() < deadline) Thread.sleep(20)
+            assertTrue("relay bridge registered", srv.relayRegistered())
+            assertEquals(8, RelayClient.SESSION_ID_BYTES)
+
+            var sessionSeq = 0
+            fun controlSend(session: ByteArray, payload: ByteArray) =
+                writeRelayFrame(RelayClient.KIND_DATA, session + payload)
+            fun controlRecv(session: ByteArray): ByteArray {
+                while (true) {
+                    val frame = readRelayFrame()
+                    if (frame.kind == RelayClient.KIND_PING) {
+                        writeRelayFrame(RelayClient.KIND_PONG, ByteArray(0))
+                        continue
+                    }
+                    assertEquals(RelayClient.KIND_DATA, frame.kind)
+                    val prefix = frame.body.copyOfRange(
+                        0, RelayClient.SESSION_ID_BYTES)
+                    assertTrue("reply carries the 8-byte session id",
+                        prefix.contentEquals(session))
+                    return frame.body.copyOfRange(
+                        RelayClient.SESSION_ID_BYTES, frame.body.size)
+                }
+            }
+            fun newSession(): ByteArray =
+                ByteArray(RelayClient.SESSION_ID_BYTES) { (sessionSeq + 1).toByte() }
+                    .also { sessionSeq++ }
+
+            // health over relay
+            val healthSession = newSession()
+            controlSend(healthSession, JSONObject()
+                .put("type", "wherevercode_health").put("version", 1)
+                .toString().toByteArray(Charsets.UTF_8))
+            val health = JSONObject(String(
+                controlRecv(healthSession), Charsets.UTF_8))
+            assertEquals("wherevercode_health_ok", health.optString("type"))
+
+            // hello + pair confirm over one relay session
+            val kp = DeviceKeys.generateKeyPair()
+            val challenge = ByteArray(32) { 9 }
+            fun relayHello(session: ByteArray): Pair<JSONObject, SealedCodec> {
+                val hello = JSONObject()
+                    .put("type", "wherevercode_hello").put("version", 1)
+                    .put("device_id", "phone-relay")
+                    .put("public_key_b64",
+                        Base64.getEncoder().encodeToString(kp.publicKey))
+                    .put("seal_version", 2)
+                    .put("challenge_b64",
+                        Base64.getEncoder().encodeToString(challenge))
+                controlSend(session, hello.toString().toByteArray(Charsets.UTF_8))
+                val reply = JSONObject(String(
+                    controlRecv(session), Charsets.UTF_8))
+                val handPub = Base64.getDecoder()
+                    .decode(reply.optString("public_key_b64"))
+                val sealedSessionId = Base64.getDecoder()
+                    .decode(reply.optString("session_id_b64"))
+                val transcript = SealedCodec.transcript(
+                    reply.optString("device_id"), "phone-relay", handPub,
+                    kp.publicKey, sealedSessionId, 1, "hand", challenge)
+                val sessionKey = DeviceKeys.deriveSessionKey(kp.privateKey, handPub)
+                val codec = SealedCodec(sessionKey, sealedSessionId, transcript,
+                    "phone-relay", reply.optString("device_id"), "c2h", "h2c")
+                return reply to codec
+            }
+            fun relayCall(session: ByteArray, codec: SealedCodec,
+                          envelope: JSONObject): JSONObject {
+                controlSend(session, codec.seal(
+                    envelope.toString().toByteArray(Charsets.UTF_8), 1))
+                val opened = codec.open(controlRecv(session))
+                return JSONObject(String(opened.plaintext, Charsets.UTF_8))
+            }
+
+            val code = srv.rotatePairCode()
+            val pairSession = newSession()
+            val (hello1, codec1) = relayHello(pairSession)
+            assertEquals("PENDING", hello1.optString("client_status"))
+            val pairReply = relayCall(pairSession, codec1, JSONObject()
+                .put("type", "cross_device_pair_confirm").put("version", 1)
+                .put("code", code).put("seq", 1))
+            assertEquals("cross_device_pair_approved",
+                pairReply.optString("type"))
+
+            // device_status over a fresh relay session
+            val statusSession = newSession()
+            val (hello2, codec2) = relayHello(statusSession)
+            assertEquals("APPROVED", hello2.optString("client_status"))
+            val status = relayCall(statusSession, codec2, JSONObject()
+                .put("type", "wherevercode_device_admin").put("version", 1)
+                .put("seq", 1).put("action", "device_status"))
+            assertEquals("wherevercode_device_admin_reply",
+                status.optString("type"))
+            assertEquals("app-host",
+                status.optJSONObject("args")!!.optString("device_id"))
+            hand.close()
+        } finally {
+            relayServer.close()
+            srv.stop()
+        }
+    }
 }

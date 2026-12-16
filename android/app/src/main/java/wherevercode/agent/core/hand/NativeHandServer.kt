@@ -3,8 +3,6 @@ package wherevercode.agent.core.hand
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
-import java.io.PipedInputStream
-import java.io.PipedOutputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -152,9 +150,14 @@ class NativeHandServer(
             else -> ""
         }
         if (address.isNotBlank() && secret.isNotBlank()) {
-            relay = RelayBridge(address, secret, deviceId) { input, output, label ->
-                handleConnection(input, output, label)
-            }.also { it.start() }
+            relay = RelayBridge(address, secret, deviceId,
+                handler = { input, output, label ->
+                    handleConnection(input, output, label)
+                },
+                audit = { event, error ->
+                    audit(JSONObject().put("event", event)
+                        .put("error", error.take(300)))
+                }).also { it.start() }
         }
     }
 
@@ -1345,16 +1348,75 @@ class NativeHandServer(
 }
 
 /**
+ * Queue-backed byte stream pair for relay sessions. Piped streams
+ * die silently when the creating/reader thread state changes
+ * ("Read end dead"); a blocking queue has no thread affinity and
+ * close() is an explicit EOF sentinel.
+ */
+internal class QueueInputStream(
+    private val queue: LinkedBlockingQueue<ByteArray>,
+) : InputStream() {
+    private var current: ByteArray = ByteArray(0)
+    private var pos = 0
+    private var eof = false
+
+    override fun read(): Int {
+        val one = ByteArray(1)
+        val n = read(one, 0, 1)
+        return if (n < 0) -1 else one[0].toInt() and 0xff
+    }
+
+    override fun read(buf: ByteArray, off: Int, len: Int): Int {
+        if (len == 0) return 0
+        while (pos >= current.size) {
+            if (eof) return -1
+            current = queue.take()
+            pos = 0
+            if (current.isEmpty()) { eof = true; return -1 }
+        }
+        val n = minOf(len, current.size - pos)
+        current.copyInto(buf, off, pos, pos + n)
+        pos += n
+        return n
+    }
+}
+
+internal class QueueOutputStream(
+    private val queue: LinkedBlockingQueue<ByteArray>,
+) : OutputStream() {
+    @Volatile private var closed = false
+
+    override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
+
+    override fun write(buf: ByteArray, off: Int, len: Int) {
+        if (closed) throw java.io.IOException("relay session stream closed")
+        if (len > 0) queue.put(buf.copyOfRange(off, off + len))
+    }
+
+    override fun close() {
+        if (!closed) {
+            closed = true
+            queue.put(ByteArray(0))
+        }
+    }
+}
+
+/**
  * Outbound TCP relay bridge (role=hand): register with challenge/proof,
- * heartbeat, reconnect with backoff; each control session (16-byte id
- * prefix on DATA bodies) is bridged into the Hand connection handler
- * over pipes, framing payloads exactly like a direct TCP connection.
+ * heartbeat, reconnect with backoff; each control session (8-byte id
+ * prefix on DATA bodies, RelayClient.SESSION_ID_BYTES — matching
+ * server/relay_server.py) is bridged into the Hand connection handler
+ * over queue streams, framing payloads exactly like a direct TCP
+ * connection. Session errors are audited, never silently swallowed:
+ * the 314 failure (16-byte slice eating payload) was invisible
+ * precisely because every exception here was caught and dropped.
  */
 class RelayBridge(
     private val address: String,
     private val secret: String,
     private val deviceId: String,
     private val handler: (InputStream, OutputStream, String) -> Unit,
+    private val audit: (String, String) -> Unit = { _, _ -> },
 ) {
     @Volatile var registered: Boolean = false
         private set
@@ -1363,7 +1425,7 @@ class RelayBridge(
     @Volatile private var stopped = false
     @Volatile private var socket: Socket? = null
     private val sendLock = Any()
-    private val sessions = ConcurrentHashMap<String, PipedOutputStream>()
+    private val sessions = ConcurrentHashMap<String, QueueOutputStream>()
 
     fun start() {
         Thread { runLoop() }.apply { isDaemon = true; name = "native-relay"; start() }
@@ -1410,9 +1472,14 @@ class RelayBridge(
                     val frame = readRelayFrame(input) ?: break
                     when (frame.first) {
                         RelayClient.KIND_DATA -> {
-                            if (frame.second.size >= 16) {
-                                val sessionId = frame.second.copyOfRange(0, 16)
-                                onData(sessionId, frame.second.copyOfRange(16, frame.second.size))
+                            if (frame.second.size >= RelayClient.SESSION_ID_BYTES) {
+                                val sessionId = frame.second.copyOfRange(
+                                    0, RelayClient.SESSION_ID_BYTES)
+                                onData(sessionId, frame.second.copyOfRange(
+                                    RelayClient.SESSION_ID_BYTES, frame.second.size))
+                            } else {
+                                audit("relay_data_short",
+                                    "DATA body ${frame.second.size}B shorter than session id")
                             }
                         }
                         RelayClient.KIND_PONG ->
@@ -1424,12 +1491,14 @@ class RelayBridge(
                         }
                         RelayClient.KIND_ERROR -> {
                             lastError = String(frame.second, Charsets.UTF_8)
+                            audit("relay_error_frame", lastError)
                         }
                     }
                 }
                 heartbeat.interrupt()
             } catch (e: Exception) {
                 lastError = e.message ?: e.toString()
+                if (!stopped) audit("relay_loop_error", lastError)
             } finally {
                 registered = false
                 sessions.values.forEach { try { it.close() } catch (_: Exception) { } }
@@ -1483,24 +1552,25 @@ class RelayBridge(
 
     private fun onData(sessionId: ByteArray, body: ByteArray) {
         val key = sessionId.joinToString("") { "%02x".format(it) }
-        val pipeOut = sessions.computeIfAbsent(key) {
-            val toHand = PipedOutputStream()
-            val handInput = PipedInputStream(toHand, 256 * 1024)
-            val fromHand = PipedOutputStream()
-            val handOutput = PipedInputStream(fromHand, 256 * 1024)
+        val toHand = sessions.computeIfAbsent(key) {
+            val inbound = LinkedBlockingQueue<ByteArray>()
+            val outbound = LinkedBlockingQueue<ByteArray>()
+            val handInput = QueueInputStream(inbound)
+            val handOutput = QueueOutputStream(outbound)
+            val replyInput = QueueInputStream(outbound)
             Thread {
-                try { handler(handInput, fromHand, "tcp-relay") }
-                catch (_: Exception) { }
-                finally {
+                try { handler(handInput, handOutput, "tcp-relay") }
+                catch (e: Exception) {
+                    audit("relay_session_handler_error", e.toString())
+                } finally {
                     sessions.remove(key)
-                    try { toHand.close() } catch (_: Exception) { }
-                    try { fromHand.close() } catch (_: Exception) { }
+                    try { handOutput.close() } catch (_: Exception) { }
                 }
             }.apply { isDaemon = true; name = "native-relay-hand"; start() }
             Thread {
                 try {
                     while (true) {
-                        val payload = NativeHandServer.readFrame(handOutput) ?: break
+                        val payload = NativeHandServer.readFrame(replyInput) ?: break
                         val conn = socket ?: break
                         synchronized(sendLock) {
                             conn.outputStream.write(RelayClient.encodeFrame(
@@ -1508,24 +1578,34 @@ class RelayBridge(
                             conn.outputStream.flush()
                         }
                     }
-                } catch (_: Exception) { }
+                } catch (e: Exception) {
+                    audit("relay_session_reply_error", e.toString())
+                }
             }.apply { isDaemon = true; name = "native-relay-reply"; start() }
-            toHand
+            QueueOutputStream(inbound)
         }
         try {
-            NativeHandServer.writeFrame(pipeOut, body)
-        } catch (_: Exception) {
+            NativeHandServer.writeFrame(toHand, body)
+        } catch (e: Exception) {
+            audit("relay_session_write_error", e.toString())
             sessions.remove(key)
+            try { toHand.close() } catch (_: Exception) { }
         }
     }
 
     private fun readRelayFrame(input: InputStream): Pair<Int, ByteArray>? {
         val header = NativeHandServer.readExact(input, 4) ?: return null
         val len = try { RelayClient.decodeLength(header) }
-            catch (_: Exception) { return null }
+            catch (e: Exception) {
+                audit("relay_frame_bad_length", e.toString())
+                return null
+            }
         val rest = NativeHandServer.readExact(input, len) ?: return null
         val frame = try { RelayClient.decodeFrame(header + rest) }
-            catch (_: Exception) { return null }
+            catch (e: Exception) {
+                audit("relay_frame_bad", e.toString())
+                return null
+            }
         return frame.kind to frame.body
     }
 }
