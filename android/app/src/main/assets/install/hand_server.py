@@ -3576,10 +3576,11 @@ class HandServer:
 
     def _revoked_for_execution(self, client_id: str) -> bool:
         """副作用前撤销复查：内存守卫 + 落盘状态双查（CLI 跨进程撤销
-        只改文件，内存集合看不到；落盘非 APPROVED 一律不执行）。"""
+        只改文件，内存集合看不到）。入口 hello 已保证 APPROVED 才进
+        主链路，这里只拦明确 REVOKED，不把无记录误判为撤销。"""
         if self.revocation_guard.is_revoked(client_id):
             return True
-        return self.client_status(client_id) != "APPROVED"
+        return self.client_status(client_id) == "REVOKED"
 
     def _safe_hello_agents(self):
         try:
