@@ -30,8 +30,10 @@ import wherevercode.agent.core.transport.TransportConnection
 private class FakeTransportConnection(
     private val scriptedFrames: List<ByteArray>,
     private val onBeforeFrame: ((index: Int) -> Unit)? = null,
+    private val legacySealWithoutHello: Boolean = true,
 ) : TransportConnection {
-        override val allowsLegacySealWithoutHello: Boolean get() = true
+        override val allowsLegacySealWithoutHello: Boolean
+            get() = legacySealWithoutHello
     var sentBytes: ByteArray? = null
     var closed = false
     /** 调用顺序记录：sendHello 记 "hello:<deviceId>"，send 记 "send"。 */
@@ -396,6 +398,25 @@ class HandClientTest {
         assertEquals(listOf("hello:k70", "send"), connection.events)
         assertEquals("k70", connection.helloDeviceId)
         assertTrue(connection.helloPublicKey?.contentEquals(ownKeyPair.publicKey) == true)
+    }
+
+    @Test
+    fun noHelloNegotiation_rejectedWithoutLegacyOverride() = runBlocking {
+        // Production-shaped connection: negotiateHello returns null
+        // (default) and allowsLegacySealWithoutHello is false, so
+        // HandClient must refuse v2 instead of deriving a
+        // deterministic session id with a zero challenge, and must
+        // not send any sealed envelope.
+        val connection = FakeTransportConnection(
+            emptyList(),
+            legacySealWithoutHello = false,
+        )
+        val events = client(FakeTransport(connection), FakeTrustChecker())
+            .call(request()).toList()
+        assertEquals(1, events.size)
+        val blocked = events[0] as HandEvent.Blocked
+        assertTrue(blocked.reason.contains("hello"))
+        assertNull(connection.sentBytes)
     }
 
     @Test
