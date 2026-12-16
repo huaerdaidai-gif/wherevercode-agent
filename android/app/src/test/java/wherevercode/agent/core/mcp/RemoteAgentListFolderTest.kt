@@ -9,6 +9,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import wherevercode.agent.core.project.parseFolderListJson
+import wherevercode.agent.core.hand.SealedCodec
 import wherevercode.agent.core.security.DeviceKeys
 import wherevercode.agent.core.security.PeerTrustChecker
 import wherevercode.agent.core.transport.DirectTransport
@@ -66,8 +67,18 @@ class RemoteAgentListFolderTest {
     private fun sessionKey(): ByteArray =
         DeviceKeys.deriveSessionKey(ownKeyPair.privateKey, peerKeyPair.publicKey)
 
+    /** Peer-side (hand) v2 codec mirroring HandClient's channel. */
+    private fun peerCodec(key: ByteArray = sessionKey()): SealedCodec = SealedCodec(
+        key,
+        SealedCodec.sessionIdFor(ownKeyPair.publicKey, peerKeyPair.publicKey),
+        "remote-host",
+        "k70",
+        "h2c",
+        "c2h",
+    )
+
     private fun sealedFrame(envelope: HandEnvelope): ByteArray =
-        DeviceKeys.seal(sessionKey(), HandProtocol.toJson(envelope).toByteArray(Charsets.UTF_8))
+        peerCodec().seal(HandProtocol.toJson(envelope).toByteArray(Charsets.UTF_8), envelope.seq)
 
     private fun responseEnvelope(
         type: String,
@@ -99,7 +110,7 @@ class RemoteAgentListFolderTest {
 
     private fun sentEnvelope(connection: FakeConnection): HandEnvelope? {
         val sent = connection.sentBytes ?: return null
-        val opened = DeviceKeys.open(sessionKey(), sent)
+        val opened = peerCodec().open(sent).plaintext
         return HandProtocol.parseJson(String(opened, Charsets.UTF_8))
     }
 
