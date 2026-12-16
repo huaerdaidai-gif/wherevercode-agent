@@ -133,5 +133,37 @@ class TestReviewerIdentity(PoolBase):
                          ("approved", "pending_verification"))
         self.assertEqual(len(self.events("hist-known", "approved")), 1)
 
+    def test_historical_verdict_no_reviewer_no_actor_pending(self):
+        # GPT P0-1: verdict present, reviewer NULL, no actor event =>
+        # approval_validity pending_verification (approve + changes),
+        # idempotent, events preserved.
+        c = self.store._conn
+        now = 2000.0
+        for tid, state, verdict in (
+                ("hist-noactor-approve", "approved", "approve"),
+                ("hist-noactor-changes", "changes_requested",
+                 "changes_requested")):
+            c.execute("INSERT INTO tasks (task_id, project_id, kind, title,"
+                      " goal, state, verdict, created_at, updated_at)"
+                      " VALUES (?,?,?,?,?,?,?,?,?)",
+                      (tid, "p", "work", "t", "g", state, verdict, now, now))
+            c.execute("INSERT INTO task_events (task_id, at, who, kind,"
+                      " text, actor_id) VALUES (?,?,?,?,?,NULL)",
+                      (tid, now + 5, "unknown", state, "legacy"))
+        c.commit()
+        self.store._backfill_reviewer_identity()
+        for _ in range(2):  # idempotent
+            flagged = self.store._flag_unauthorized_approvals()
+            for tid in ("hist-noactor-approve", "hist-noactor-changes"):
+                self.assertIn(tid, flagged)
+                row = self.store._row(tid)
+                self.assertIsNone(row["reviewer_id"])
+                self.assertEqual(row["approval_validity"],
+                                 "pending_verification")
+        self.assertEqual(len(self.events("hist-noactor-approve",
+                                         "approved")), 1)
+        self.assertEqual(len(self.events("hist-noactor-changes",
+                                         "changes_requested")), 1)
+
 if __name__ == "__main__":
     unittest.main()

@@ -2603,16 +2603,20 @@ class Store:
         d4ab0408 approved by xiaodou with no designation) are marked
         approval_validity='pending_verification'. State and original
         audit events are preserved; validity is not assumed."""
+        # Also covers historical verdicts with no reviewer at all
+        # (reviewer NULL/empty and no trusted actor event to backfill
+        # from): identity unknown => validity pending, never verified.
         rows = self._conn.execute(
             "SELECT task_id, reviewer_id, assigned_reviewer_id FROM tasks"
             " WHERE kind='work' AND verdict IS NOT NULL"
-            " AND reviewer_id IS NOT NULL"
-            " AND (assigned_reviewer_id IS NULL"
+            " AND (reviewer_id IS NULL OR reviewer_id=''"
+            "      OR assigned_reviewer_id IS NULL"
             "      OR assigned_reviewer_id <> reviewer_id)").fetchall()
         for r in rows:
             self._conn.execute(
                 "UPDATE tasks SET approval_validity='pending_verification'"
-                " WHERE task_id=? AND approval_validity IS NULL", (r[0],))
+                " WHERE task_id=? AND (approval_validity IS NULL"
+                " OR approval_validity<>'pending_verification')", (r[0],))
         self._conn.commit()
         return [r[0] for r in rows]
 
