@@ -14420,7 +14420,7 @@ class MainActivity : AppCompatActivity() {
         box.addView(hostToggle)
         val relayAddr = hostPrefs.getString("relay_addr", "").orEmpty()
         val hostError = try {
-            java.io.File(filesDir, "hand-host-error.txt").readText().take(200)
+            java.io.File(filesDir, "hand-host-error.txt").readText().takeLast(1200)
         } catch (_: Exception) { "" }
         box.addView(
             UiKit.text(
