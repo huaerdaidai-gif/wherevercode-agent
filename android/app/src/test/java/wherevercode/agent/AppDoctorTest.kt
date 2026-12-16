@@ -66,6 +66,25 @@ class AppDoctorTest {
         assertFalse(script.contains("cat <<"))
     }
 
+    @Test fun mcpProbeStrictValidation() {
+        val good = """{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"WhereverCode","version":"1"}}}"""
+        assertTrue(AppDoctor.validateMcpInitialize(good, 1).first)
+        // substring "result" alone must fail
+        assertFalse(AppDoctor.validateMcpInitialize("""{"result":{}}""", 1).first)
+        assertFalse(AppDoctor.validateMcpInitialize(good, 2).first)
+        assertFalse(AppDoctor.validateMcpInitialize(
+            """{"jsonrpc":"2.0","id":1,"error":{"message":"no"}}""", 1).first)
+        assertFalse(AppDoctor.validateMcpInitialize("not json", 1).first)
+        val tools = """{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"agent_channel_messages"},{"name":"agent_channel_post"},{"name":"start_task"}]}}"""
+        assertTrue(AppDoctor.validateMcpTools(tools, 2,
+            listOf("agent_channel_messages", "start_task")).first)
+        assertFalse(AppDoctor.validateMcpTools(tools, 2,
+            listOf("nonexistent_tool")).first)
+        assertFalse(AppDoctor.validateMcpTools(
+            """{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}""", 2,
+            listOf("start_task")).first)
+    }
+
     @Test fun parseHostPortForms() {
         assertEquals("example.com" to 443, AppDoctor.parseHostPort("https://example.com", 18744))
         assertEquals("example.com" to 8443, AppDoctor.parseHostPort("https://example.com:8443/x", 443))

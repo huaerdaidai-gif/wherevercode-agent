@@ -3258,6 +3258,7 @@ class MainActivity : AppCompatActivity() {
             box.setOnClickListener { onClick() }
             return box
         }
+        var phase = P3Shell.Phase.OPEN
         val dialog = AlertDialog.Builder(this)
             .setTitle("选择对话方")
             .setView(ScrollView(this).apply { addView(content) })
@@ -5501,6 +5502,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), dp(8))
         }
+        var phase = P3Shell.Phase.OPEN
         val dialog = AlertDialog.Builder(this)
             .setTitle("给“${project.name}”指定家")
             .setView(container)
@@ -7610,9 +7612,12 @@ class MainActivity : AppCompatActivity() {
             minLines = 6
             hint = "{\"schemaVersion\":1,\"id\":\"example\",\"kind\":\"agent\",\"name\":\"示例\",\"version\":\"1.0.0\",\"permissions\":[]}"
         }
+        var phase = P3Shell.Phase.OPEN
         val dialog = AlertDialog.Builder(this).setTitle("导入扩展清单")
             .setMessage("仅保存能力与权限声明；凭据与连接配置请使用现有设置。不会安装或启用扩展。")
             .setView(input).setPositiveButton("预览", null).setNegativeButton("取消", null).create()
+        dialog.setOnDismissListener {
+            phase = P3Shell.nextPhase(phase, "close") }
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 try {
@@ -13577,6 +13582,8 @@ class MainActivity : AppCompatActivity() {
         }
         val dialog = formBuilder.create()
         agentFormDialog = dialog
+        dialog.setOnDismissListener {
+            phase = P3Shell.nextPhase(phase, "close") }
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val kind = currentKind()
@@ -14608,16 +14615,21 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(16), dp(8), dp(16), 0)
             addView(scroll); addView(input)
         }
+        var phase = P3Shell.Phase.OPEN
         val dialog = AlertDialog.Builder(this)
             .setTitle("终端 Shell（P3 沙盒）")
             .setView(layout)
             .setNegativeButton("关闭", null)
             .setPositiveButton("运行", null)
             .create()
+        dialog.setOnDismissListener {
+            phase = P3Shell.nextPhase(phase, "close") }
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val cmd = input.text.toString().trim()
                 if (cmd.isEmpty()) return@setOnClickListener
+                if (phase != P3Shell.Phase.OPEN) return@setOnClickListener
+                phase = P3Shell.nextPhase(phase, "run")
                 input.text.clear()
                 output.append("\n$ " + cmd + "\n")
                 Thread {
@@ -14628,8 +14640,10 @@ class MainActivity : AppCompatActivity() {
                             e.stackTraceToString() + "\n")
                     }
                     runOnUiThread {
-                        if (!P3Shell.shouldDeliver(isFinishing, isDestroyed,
+                        if (!P3Shell.canDeliver(phase) ||
+                            !P3Shell.shouldDeliver(isFinishing, isDestroyed,
                                 dialog.isShowing)) return@runOnUiThread
+                        phase = P3Shell.nextPhase(phase, "done")
                         output.append(r.output)
                         scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
                     }
@@ -14637,6 +14651,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         dialog.show()
+        phase = P3Shell.nextPhase(phase, "run")
         // Auto-run doctor directly (not performClick: positive-button
         // click can dismiss the dialog = terminal flash/crash on K70).
         Thread {
@@ -14646,9 +14661,11 @@ class MainActivity : AppCompatActivity() {
                     e.stackTraceToString() + "\n")
             }
             runOnUiThread {
-                if (!P3Shell.shouldDeliver(isFinishing, isDestroyed,
+                if (!P3Shell.canDeliver(phase) ||
+                    !P3Shell.shouldDeliver(isFinishing, isDestroyed,
                         dialog.isShowing))
                     return@runOnUiThread
+                phase = P3Shell.nextPhase(phase, "done")
                 output.append("\n$ doctor\n" + r.output)
                 scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
             }
@@ -14704,7 +14721,7 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) { false to "$host:$port 不可达：" + e.message }
     }
 
-    /** Authenticated MCP API probe: initialize with Bearer token (no token logged). */
+    /** Strict MCP probe: initialize envelope + tools/list business tools. */
     private fun apiProbe(): Pair<Boolean, String> {
         val token = platformCredentialStore.loadPlatformToken()
             ?: return false to AppDoctor.layered(false, null, null)
@@ -14712,20 +14729,40 @@ class MainActivity : AppCompatActivity() {
             .mcpEndpoint(resolvedPlatformHost())
         if (endpoint.isBlank()) return false to AppDoctor.layered(false, null, null)
         val tcp = tcpProbe(endpoint, 443)
-        return try {
-            val conn = java.net.URL(endpoint).openConnection() as java.net.HttpURLConnection
+        fun rpc(id: Int, method: String, params: String): Pair<Int, String> {
+            val conn = java.net.URL(endpoint).openConnection()
+                as java.net.HttpURLConnection
             conn.connectTimeout = 3000; conn.readTimeout = 5000
             conn.requestMethod = "POST"; conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("Accept", "application/json")
             conn.setRequestProperty("Authorization", "Bearer $token")
             conn.outputStream.use { it.write(
-              "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"doctor\",\"version\":\"1\"}}}"
-              .toByteArray()) }
+                ("{\"jsonrpc\":\"2.0\",\"id\":" + id +
+                 ",\"method\":\"" + method + "\",\"params\":" + params + "}")
+                .toByteArray()) }
             val code = conn.responseCode
-            val body = try { (if (code in 200..299) conn.inputStream else conn.errorStream)
-                ?.bufferedReader()?.readText().orEmpty() } catch (_: Exception) { "" }
-            val ok = code in 200..299 && body.contains("result")
-            ok to AppDoctor.layered(true, tcp.first, ok) + " HTTP $code"
+            val body = try { (if (code in 200..299) conn.inputStream
+                else conn.errorStream)?.bufferedReader()?.readText().orEmpty()
+            } catch (_: Exception) { "" }
+            return code to body
+        }
+        return try {
+            val (code, body) = rpc(1, "initialize",
+                "{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"doctor\",\"version\":\"1\"}}")
+            if (code !in 200..299)
+                return false to AppDoctor.layered(true, tcp.first, false) + " HTTP $code"
+            val init = AppDoctor.validateMcpInitialize(body, 1)
+            if (!init.first)
+                return false to AppDoctor.layered(true, tcp.first, false) + " " + init.second
+            val (code2, body2) = rpc(2, "tools/list", "{}")
+            if (code2 !in 200..299)
+                return false to AppDoctor.layered(true, tcp.first, false) +
+                    " " + init.second + " tools/list HTTP $code2"
+            val tools = AppDoctor.validateMcpTools(body2, 2, listOf(
+                "agent_channel_messages", "agent_channel_post", "start_task"))
+            tools.first to AppDoctor.layered(true, tcp.first, tools.first) +
+                " " + init.second + " " + tools.second
         } catch (e: Exception) {
             false to AppDoctor.layered(true, tcp.first, false) + " " + e.message
         }
@@ -14826,6 +14863,7 @@ class MainActivity : AppCompatActivity() {
                 "体检中（实时探针：平台/中继/Hand/终端）…", 12f,
                 R.color.text_secondary))
         }
+        var phase = P3Shell.Phase.OPEN
         val dialog = AlertDialog.Builder(this)
             .setTitle("全 App 体检 Doctor")
             .setView(ScrollView(this).apply { addView(layout) })
@@ -15203,7 +15241,9 @@ class MainActivity : AppCompatActivity() {
                             }
                             .setNegativeButton("关闭", null)
                             .create()
-                        dialog.setOnShowListener {
+                        dialog.setOnDismissListener {
+            phase = P3Shell.nextPhase(phase, "close") }
+        dialog.setOnShowListener {
                             dialog.window?.setFlags(
                                 android.view.WindowManager.LayoutParams.FLAG_SECURE,
                                 android.view.WindowManager.LayoutParams.FLAG_SECURE,
@@ -15924,6 +15964,7 @@ class MainActivity : AppCompatActivity() {
      * 日志）。令牌值只出现在这一个对话框里。
      */
     private fun showIssuedTokenDialog(issued: IssueTokenResult.Issued) {
+        var phase = P3Shell.Phase.OPEN
         val dialog = AlertDialog.Builder(this)
             .setTitle("令牌已签发（只显示一次）")
             .setMessage(
@@ -15934,6 +15975,8 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("复制令牌") { _, _ -> copyToClipboard(issued.token) }
             .setNegativeButton("关闭", null)
             .create()
+        dialog.setOnDismissListener {
+            phase = P3Shell.nextPhase(phase, "close") }
         dialog.setOnShowListener {
             dialog.window?.setFlags(
                 android.view.WindowManager.LayoutParams.FLAG_SECURE,

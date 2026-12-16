@@ -87,6 +87,48 @@ object AppDoctor {
         " / TCP" + when (tcp) { true -> "可达"; false -> "不可达"; null -> "未测" } +
         " / API鉴权" + when (api) { true -> "成功"; false -> "失败"; null -> "未测" }
 
+    /**
+     * Strict MCP initialize validation: JSON-RPC 2.0 envelope, matching
+     * id, no error, result with protocolVersion + serverInfo.name +
+     * capabilities object. Substring "result" is NOT enough.
+     */
+    fun validateMcpInitialize(body: String, expectId: Int): Pair<Boolean, String> {
+        val o = try { org.json.JSONObject(body) } catch (e: Exception) {
+            return false to "非 JSON 响应" }
+        if (o.optString("jsonrpc") != "2.0") return false to "jsonrpc!=2.0"
+        if (!o.has("id") || o.optInt("id", -1) != expectId)
+            return false to "id 不匹配"
+        if (o.has("error") && !o.isNull("error"))
+            return false to "MCP error: " + o.optJSONObject("error")?.optString("message")
+        val r = o.optJSONObject("result") ?: return false to "无 result"
+        val pv = r.optString("protocolVersion")
+        if (pv.isBlank()) return false to "无 protocolVersion"
+        val name = r.optJSONObject("serverInfo")?.optString("name").orEmpty()
+        if (name.isBlank()) return false to "无 serverInfo.name"
+        if (r.optJSONObject("capabilities") == null)
+            return false to "无 capabilities"
+        return true to "MCP $pv server=$name"
+    }
+
+    /** Business capability: tools/list must expose channel+task tools. */
+    fun validateMcpTools(body: String, expectId: Int,
+                         required: List<String>): Pair<Boolean, String> {
+        val o = try { org.json.JSONObject(body) } catch (e: Exception) {
+            return false to "tools/list 非 JSON" }
+        if (o.optString("jsonrpc") != "2.0" || o.optInt("id", -1) != expectId)
+            return false to "tools/list 信封不匹配"
+        if (o.has("error") && !o.isNull("error"))
+            return false to "tools/list error"
+        val tools = o.optJSONObject("result")?.optJSONArray("tools")
+            ?: return false to "tools/list 无 tools"
+        val names = (0 until tools.length()).mapNotNull {
+            tools.optJSONObject(it)?.optString("name") }.toSet()
+        val missing = required.filter { it !in names }
+        return if (missing.isEmpty())
+            true to "业务工具齐全(${names.size})"
+        else false to "缺业务工具: " + missing.joinToString(",")
+    }
+
     /** Plain-text rendering of a check list (dialog/share, not the shell). */
     fun renderText(checks: List<Check>): String =
         checks.joinToString("\n") { c ->
