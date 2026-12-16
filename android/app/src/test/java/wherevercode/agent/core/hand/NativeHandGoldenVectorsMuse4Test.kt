@@ -22,7 +22,7 @@ import javax.crypto.spec.SecretKeySpec
  * seal_v2_corrected group from the corrected final (SPEC.md:38-64, feat
  * head ded863119d0ec0f6b13e07a1b149269cee3f52f7). Every check prints
  * PASS/FAIL with the actual hex so the CI raw log is the evidence.
- * Round 2: seal_v2_corrected + handshake negative semantics.
+ * Round 2: seal_v2_corrected + handshake negative semantics (retrigger: unrelated ChannelFeedTest flake).
  */
 class NativeHandGoldenVectorsMuse4Test {
 
