@@ -486,6 +486,25 @@ def open_sealed_any(session_key: bytes, sealed: bytes, session_id: bytes = b"", 
         return open_sealed(session_key, sealed)
 
 
+class RevocationGuard:
+    """撤销线性化：撤销与执行同锁，撤销先胜命令不执行。"""
+    def __init__(self):
+        import threading
+        self._lock = threading.Lock()
+        self._revoked = set()
+    def revoke(self, device_id: str) -> None:
+        with self._lock:
+            self._revoked.add(device_id)
+    def is_revoked(self, device_id: str) -> bool:
+        with self._lock:
+            return device_id in self._revoked
+    def execute_if_allowed(self, device_id: str, fn):
+        with self._lock:
+            if device_id in self._revoked:
+                return None
+            return fn()
+
+
 def read_frame(conn: socket.socket, timeout: float) -> bytes:
     conn.settimeout(timeout)
     header = b""
