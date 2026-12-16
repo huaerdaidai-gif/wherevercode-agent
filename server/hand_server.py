@@ -546,8 +546,25 @@ def allow_v1_compat() -> bool:
         not in ("0", "false", "no", "off")
 
 
+def parse_seal_version(hello: dict):
+    """hello seal_version 严格解析：只接受 JSON 整数 1/2。
+
+    缺失字段 = 旧客户端，按 v1 兼容路径返回 1。显式字段类型错误
+    （bool/float/string/null 等）或未知整数一律返回 None 拒绝连接，
+    绝不把 true 当 1、2.0 当 2，也绝不把类型错误当 v1 兼容降级。
+    """
+    if "seal_version" not in hello:
+        return 1
+    value = hello["seal_version"]
+    if type(value) is int and value in (1, 2):
+        return value
+    return None
+
+
 def seal_negotiated(session_key: bytes, plaintext: bytes, peer_version: int, session_id: bytes, device_id: str, direction: str, seq: int, transcript: bytes = b"") -> bytes:
     """device_id 一律发送方（outbound=自己）。未知版本拒绝，不降级。"""
+    if type(peer_version) is not int:
+        raise ValueError(f"unknown seal_version: {peer_version!r}")
     if peer_version == 2:
         return seal_v2(session_key, plaintext, build_aad(session_id, device_id, direction, 2, seq), direction,
                        session_id=session_id, transcript=transcript, seq=seq)
@@ -568,6 +585,8 @@ def open_sealed_any(session_key: bytes, sealed: bytes, session_id: bytes = b"", 
     重放检查在 AEAD 验证通过之后、返回明文（即任何副作用）之前
     同锁推进，未认证的帧烧不掉序号。
     """
+    if type(seal_version) is not int:
+        raise ValueError(f"unknown seal_version: {seal_version!r}")
     if seal_version == 2:
         if len(session_id) != SESSION_ID_BYTES or not device_id \
                 or direction not in ("h2c", "c2h") or seq < 1 or not transcript:
@@ -3752,10 +3771,9 @@ class HandServer:
         # 兼容开关开启（双密钥窗口）时进入隔离的 v1 路径。transcript
         # 绑定双方 device/公钥指纹/session/challenge 并参与连接
         # 密钥派生（跨连接隔离）。
-        try:
-            client_seal_version = int(hello.get("seal_version", 1))
-        except (TypeError, ValueError):
-            return
+        client_seal_version = parse_seal_version(hello)
+        if client_seal_version is None:
+            return  # seal_version 类型错误/未知：拒绝，不当 v1 兼容
         try:
             challenge = b64d(str(hello.get("challenge_b64", "")))
         except Exception:
