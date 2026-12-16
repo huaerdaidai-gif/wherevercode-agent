@@ -104,11 +104,15 @@ object HandRuntime {
         return true
     }
 
-    /** 服务销毁/系统回收：非用户主动停止时回 STOPPED，可由下次启动再拉。 */
+    /**
+     * 服务销毁/系统回收：回 STOPPED 可由下次启动再拉；但 FAILED 与
+     * USER_STOPPED 不覆盖——启动失败后服务自停，诊断必须保留失败
+     * 原因，不能被随后的 onDestroy 洗成普通停止。
+     */
     @Synchronized
     fun markStopped(gen: Long, nowMs: Long = System.currentTimeMillis()): Boolean {
         if (gen != generation) return false
-        if (phase != Phase.USER_STOPPED) {
+        if (phase != Phase.USER_STOPPED && phase != Phase.FAILED) {
             phase = Phase.STOPPED
             HandDiagnostics.recordState("stopped", nowMs)
         }
