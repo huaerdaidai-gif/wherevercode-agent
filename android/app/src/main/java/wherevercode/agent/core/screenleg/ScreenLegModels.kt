@@ -156,6 +156,9 @@ class ScreenLegJournal(private val file: File, private val sessionId: String = j
     /** Ids that were mid-flight at crash: must freeze for human verification. */
     fun crashedInFlight(): List<Long> =
         lastStates().filterValues { it == ActionState.RUNNING || it == ActionState.INJECTING }.keys.toList()
+
+    /** Highest id ever journaled, any session: nextId seeds above it, no reuse. */
+    fun maxId(): Long = lastStates().keys.maxOrNull() ?: 0L
 }
 
 class ScreenLegActionQueue(private val journal: ScreenLegJournal? = null) {
@@ -169,12 +172,12 @@ class ScreenLegActionQueue(private val journal: ScreenLegJournal? = null) {
     private val states = LinkedHashMap<Long, ActionState>()
 
     init {
+        nextId = (journal?.maxId() ?: 0L) + 1
         // R5: a previous process died mid-flight -> freeze, never replay.
         val crashed = journal?.crashedInFlight().orEmpty()
         if (crashed.isNotEmpty()) {
             frozen = true
             crashed.forEach { states[it] = ActionState.UNKNOWN }
-            nextId = (journal?.lastStates()?.keys?.maxOrNull() ?: 0L) + 1
         }
     }
 
@@ -198,6 +201,7 @@ class ScreenLegActionQueue(private val journal: ScreenLegJournal? = null) {
         label: String,
     ): ClickRequest? = synchronized(lock) {
         if (stopped || frozen) return null
+        if (queue.size >= MAX_QUEUE) return null
         val req = ClickRequest(
             nextId++, elementNumber, expectedFingerprint,
             observationVersion, windowId, targetPackage, label,
@@ -233,6 +237,7 @@ class ScreenLegActionQueue(private val journal: ScreenLegJournal? = null) {
         synchronized(lock) {
             // Only the current running id may complete; others cannot pollute state.
             if (running?.id != id) return
+            if (states[id] == ActionState.UNKNOWN) { running = null; injecting = false; return }
             running = null
             injecting = false
             when (outcome) {
@@ -297,5 +302,6 @@ class ScreenLegActionQueue(private val journal: ScreenLegJournal? = null) {
 
     companion object {
         const val MAX_STATES = 512
+        const val MAX_QUEUE = 32
     }
 }

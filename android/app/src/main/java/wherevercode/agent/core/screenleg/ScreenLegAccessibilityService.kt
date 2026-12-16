@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicLong
 class ScreenLegAccessibilityService : AccessibilityService() {
 
     private val eventVersion = AtomicLong(0)
+    private val pendingIdentities = mutableMapOf<Long, NodeIdentity>()
     lateinit var queue: ScreenLegActionQueue
         private set
 
@@ -35,6 +36,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         private set
 
     override fun onServiceConnected() {
+        pendingIdentities.clear()
         queue = ScreenLegActionQueue(ScreenLegJournal(File(filesDir, "screen-leg-journal.log")))
         instance = this
     }
@@ -55,6 +57,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         if (::queue.isInitialized) queue.emergencyStop()
+        pendingIdentities.clear()
         targetPackage = null
         if (instance === this) instance = null
         super.onDestroy()
@@ -123,6 +126,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             }
         }
         for (i in 0 until node.childCount) {
+            if (visited[0] > MAX_VISITED) break
             node.getChild(i)?.let { collect(it, target, out, depth + 1, deadline, visited) }
         }
     }
@@ -145,6 +149,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         val bounds = Rect().also { node.getBoundsInScreen(it) }
         if (identityOf(node, bounds) == expected) out += node
         for (i in 0 until node.childCount) {
+            if (visited[0] > MAX_VISITED) break
             node.getChild(i)?.let { findLiveMatches(it, expected, depth + 1, deadline, out, visited) }
         }
     }
@@ -158,6 +163,11 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         if (!::queue.isInitialized) return null
         val element = observation.byNumber(elementNumber) ?: return null
         if (observation.targetPackage != targetPackage) return null
+        if (observation.version != eventVersion.get()) return null
+        if (observation.foregroundPackage != targetPackage) return null
+        val root = rootInActiveWindow ?: return null
+        if (root.windowId != observation.windowId) return null
+        if (pendingIdentities.size >= ScreenLegActionQueue.MAX_QUEUE) return null
         return queue.enqueue(
             elementNumber = element.number,
             expectedFingerprint = element.identity.fingerprint(),
@@ -168,7 +178,6 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         ).also { if (it != null) pendingIdentities[it.id] = element.identity }
     }
 
-    private val pendingIdentities = mutableMapOf<Long, NodeIdentity>() // bounded by queue; cleared on stop/retarget
 
     fun executeNext(): ClickOutcome? {
         if (!::queue.isInitialized) return ClickOutcome.REJECTED_NOT_CONNECTED
@@ -184,9 +193,18 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         // Post-verify: performAction true only means the system accepted
         // the request. Re-observe; if the target window vanished or the
         // version never moved, the business result is unconfirmed.
+        val versionBefore = request.observationVersion
         val verified = if (outcome == ClickOutcome.CLICKED) {
-            val after = observe()
-            if (after == null) ClickOutcome.REJECTED_PERFORM_FAILED else outcome
+            // Postcondition: the target window must actually change.
+            // performAction true alone is SUBMITTED, not DONE. No change
+            // within the wait, or window gone, is UNKNOWN (freeze).
+            var changed = false
+            val deadline = SystemClock.elapsedRealtime() + POST_VERIFY_MS
+            while (SystemClock.elapsedRealtime() < deadline) {
+                if (eventVersion.get() != versionBefore) { changed = true; break }
+                Thread.sleep(50)
+            }
+            if (changed && observe() != null) outcome else ClickOutcome.REJECTED_PERFORM_FAILED
         } else outcome
         queue.complete(request.id, verified)
         return verified
@@ -228,6 +246,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         const val MAX_ELEMENTS = 500
         const val MAX_VISITED = 2000
         const val COLLECT_BUDGET_MS = 300L
+        const val POST_VERIFY_MS = 1500L
 
         @Volatile
         var instance: ScreenLegAccessibilityService? = null
