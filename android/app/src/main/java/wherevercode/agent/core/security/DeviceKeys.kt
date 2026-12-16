@@ -112,6 +112,41 @@ object DeviceKeys {
         }
     }
 
+fun deriveDirectionKey(sessionKey: ByteArray, direction: String): ByteArray {
+        require(direction == "h2c" || direction == "c2h") { "bad_direction" }
+        val info = (HKDF_INFO + "/" + direction).toByteArray(Charsets.UTF_8)
+        val salt = MessageDigest.getInstance("SHA-256").digest(info)
+        return hkdfSha256(sessionKey, salt, info, 32)
+    }
+
+    fun buildAad(sessionId: ByteArray, deviceId: String, direction: String, version: Int, seq: Long): ByteArray {
+        val parts = listOf(sessionId, deviceId.toByteArray(Charsets.UTF_8), direction.toByteArray(Charsets.UTF_8),
+            version.toString().toByteArray(Charsets.UTF_8), seq.toString().toByteArray(Charsets.UTF_8))
+        var out = ByteArray(0)
+        for (part in parts) {
+            out += byteArrayOf((part.size shr 8).toByte(), part.size.toByte()) + part
+        }
+        return out
+    }
+
+    fun sealV2(sessionKey: ByteArray, plaintext: ByteArray, aad: ByteArray, direction: String): ByteArray {
+        val nonce = ByteArray(NONCE_BYTES)
+        SecureRandom().nextBytes(nonce)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(deriveDirectionKey(sessionKey, direction), "AES"), GCMParameterSpec(TAG_BITS, nonce))
+        cipher.updateAAD(aad)
+        return nonce + cipher.doFinal(plaintext)
+    }
+
+    fun openV2(sessionKey: ByteArray, sealed: ByteArray, aad: ByteArray, direction: String): ByteArray {
+        if (sealed.size < NONCE_BYTES + TAG_BITS / 8) throw IllegalArgumentException("cross_device_crypto_bad_sealed")
+        val nonce = sealed.copyOfRange(0, NONCE_BYTES)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(deriveDirectionKey(sessionKey, direction), "AES"), GCMParameterSpec(TAG_BITS, nonce))
+        cipher.updateAAD(aad)
+        return cipher.doFinal(sealed.copyOfRange(NONCE_BYTES, sealed.size))
+    }
+
     /** HKDF-SHA256 (RFC 5869): extract + expand. */
     fun hkdfSha256(ikm: ByteArray, salt: ByteArray, info: ByteArray, length: Int): ByteArray {
         val mac = Mac.getInstance("HmacSHA256")
