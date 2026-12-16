@@ -274,3 +274,27 @@ def test_v1_compat_switch_and_no_downgrade_helpers():
     blob = h.seal_negotiated(bytes(32), b"x", 2, SID, "hand-1", "h2c", 1,
                              transcript=TRANSCRIPT)
     assert blob[0] == 2
+
+
+def test_parse_seal_version_strict_types():
+    # Missing field: legacy client, v1 compat path.
+    assert h.parse_seal_version({}) == 1
+    assert h.parse_seal_version({"seal_version": 1}) == 1
+    assert h.parse_seal_version({"seal_version": 2}) == 2
+    # Explicit wrong types / unknown values are rejected, never coerced:
+    # true is not 1, 2.0 is not 2, "2" is not 2, null is not v1 compat.
+    for bad in (True, False, 1.0, 2.0, "1", "2", None, 0, 3, -1, [2], {"v": 2}):
+        assert h.parse_seal_version({"seal_version": bad}) is None, bad
+    # The seal/open helpers likewise reject non-int versions.
+    for bad in (True, 2.0, "2", None):
+        try:
+            h.seal_negotiated(bytes(32), b"x", bad, SID, "hand-1", "h2c", 1,
+                              transcript=TRANSCRIPT)
+            assert False, bad
+        except ValueError:
+            pass
+        try:
+            h.open_sealed_any(bytes(32), b"x", seal_version=bad)
+            assert False, bad
+        except ValueError:
+            pass
