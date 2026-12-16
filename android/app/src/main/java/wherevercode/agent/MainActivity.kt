@@ -14584,9 +14584,10 @@ class MainActivity : AppCompatActivity() {
     /** P3 sandbox terminal: sh as App UID, pinned HOME/TMPDIR/XDG/PATH. */
     private fun showP3ShellDialog() {
         val stateDir = File(filesDir, "hand-host")
+        writeDoctorCommand()
         val output = TextView(this).apply {
             text = "沙盒终端（无 root，HOME=${stateDir.absolutePath}）\n" +
-                "试试：pwd; ls; opencode --version\n"
+                "试试：doctor; pwd; ls; opencode --version\n"
             typeface = android.graphics.Typeface.MONOSPACE
             textSize = 11f
             setTextIsSelectable(true)
@@ -14597,7 +14598,8 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(320))
         }
         val input = EditText(this).apply {
-            hint = "输入命令，如 opencode --version"
+            hint = "输入命令，如 doctor"
+            setText("doctor")
             typeface = android.graphics.Typeface.MONOSPACE
             setSingleLine(true)
         }
@@ -14632,10 +14634,12 @@ class MainActivity : AppCompatActivity() {
             }
         }
         dialog.show()
+        // Opens ready: doctor prefilled and run once immediately.
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
     }
 
     /** Whole-App doctor page: permissions/host/relay/opencode/update/storage/battery. */
-    private fun showDoctorDialog() {
+    private fun doctorChecks(): List<AppDoctor.Check> {
         fun granted(perm: String) =
             ContextCompat.checkSelfPermission(this, perm) ==
                 android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -14647,7 +14651,7 @@ class MainActivity : AppCompatActivity() {
         val agent = if (agents != null && agents.length() > 0)
             agents.getJSONObject(0) else JSONObject()
         val pm = getSystemService(POWER_SERVICE) as PowerManager
-        val checks = AppDoctor.checks(AppDoctor.Inputs(
+        return AppDoctor.checks(AppDoctor.Inputs(
             notificationsGranted = Build.VERSION.SDK_INT < 33 ||
                 granted(Manifest.permission.POST_NOTIFICATIONS),
             cameraGranted = granted(Manifest.permission.CAMERA),
@@ -14668,6 +14672,23 @@ class MainActivity : AppCompatActivity() {
                 packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
             } catch (_: Exception) { "?" },
         ))
+    }
+
+    /** Install `doctor` into p3/bin (on shell PATH) with fresh checks. */
+    private fun writeDoctorCommand() {
+        try {
+            val bin = File(filesDir, "hand-host/p3/bin").apply { mkdirs() }
+            val script = File(bin, "doctor")
+            val text = AppDoctor.renderText(doctorChecks())
+            script.writeText("#!/system/bin/sh\ncat <<'EOF'\n" +
+                text + "EOF\n")
+            script.setExecutable(true)
+        } catch (_: Exception) { }
+    }
+
+    private fun showDoctorDialog() {
+        writeDoctorCommand()
+        val checks = doctorChecks()
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(8))

@@ -24,6 +24,14 @@ class AppDoctorTest {
     }
 
     @Test
+    fun renderTextForShellDoctorCommand() {
+        val text = AppDoctor.renderText(AppDoctor.checks(inputs(false)))
+        assertTrue(text.contains("[FAIL] opencode / ACP"))
+        assertTrue(text.contains("修复:"))
+        assertTrue(text.contains("[OK] 版本"))
+    }
+
+    @Test
     fun brokenHasFixForEachSubsystem() {
         val fixes = AppDoctor.checks(inputs(false)).mapNotNull { it.fix }.toSet()
         assertTrue(fixes.containsAll(

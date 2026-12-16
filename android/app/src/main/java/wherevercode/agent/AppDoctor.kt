@@ -27,6 +27,13 @@ object AppDoctor {
         val versionName: String,
     )
 
+    /** Plain-text rendering for the shell `doctor` command. */
+    fun renderText(checks: List<Check>): String =
+        checks.joinToString("\n") { c ->
+            (if (c.ok) "[OK] " else "[FAIL] ") + c.name + ": " + c.detail +
+                if (c.fixLabel != null) "  -> 修复: " + c.fixLabel else ""
+        } + "\n"
+
     fun checks(i: Inputs): List<Check> = listOf(
         Check("版本", true, i.versionName),
         Check("通知权限", i.notificationsGranted,
