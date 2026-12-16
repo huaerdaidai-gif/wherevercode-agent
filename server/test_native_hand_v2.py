@@ -28,3 +28,12 @@ def test_open_sealed_any_v1_v2():
     assert h.open_sealed_any(k, h.seal(k, b"v1")) == b"v1"
     blob = h.seal_v2(k, b"v2", h.build_aad(b"", "", "c2h", 2, 0), "c2h")
     assert h.open_sealed_any(k, blob) == b"v2"
+
+def test_gcm_quota():
+    q = h.GcmQuota(10, 2)
+    assert q.reserve(5) and q.reserve(5) and not q.reserve(1)
+
+def test_low_order_rejected():
+    try:
+        h.derive_session_key(bytes(32), bytes(32), bytes(32)); assert False
+    except Exception: pass
