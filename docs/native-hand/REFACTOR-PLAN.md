@@ -36,3 +36,11 @@ CLI 进程托管、流式输出、权限门。
 - backup 策略A完全禁止、规则双保险
 - vectors 全组含负向、三端执行 muse4
 - 熄屏证据原始日志、真实任务单独验
+
+## 派单门槛整改（GPT 近20轮）
+1. 字节级协议冻结：帧/HMAC/X25519/HKDF/方向密钥/transcript/AAD/GCM/协商/重放/轮换/撤销/迁移/负向，vectors 全组。
+2. 主链路调用图：hello transcript_hash+seal_version、解密 open_sealed_any、回包 seal_v2、ReplayGuard、RevocationGuard 均已接入源码。
+3. 原子边界：单连接 generation、撤销同锁、重放同锁。
+4. 迁移状态机 pending→keystore_written→confirmed→old_deleted，故障注入 muse2。
+5. Kotlin DeviceKeys.kt / Swift HandClient.swift 对应实现已落地，三端 vectors muse4 独立复算，禁止改生产实现。
+6. 验收矩阵：熄屏证据规范、切网重连去重、杀进程恢复、畸形帧、资源耗尽、撤销竞态、包体积同口径基线。
