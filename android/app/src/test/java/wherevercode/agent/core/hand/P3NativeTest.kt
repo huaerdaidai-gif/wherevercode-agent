@@ -65,6 +65,8 @@ class P3NativeTest {
     fun `wrapper uses loader argv0 and execshim`() {
         val state = tempDir()
         val lib = File(state, "p3/lib").apply { mkdirs() }
+        File(lib, "execshim.so").writeBytes(byteArrayOf(1))
+        File(lib, "ld-musl-aarch64.so.1").writeBytes(byteArrayOf(1))
         val bin = File(state, "p3/bin")
         val binary = File(state, "p3/opencode")
         val wrapper = P3Native.writeWrapper(bin, lib, binary)
