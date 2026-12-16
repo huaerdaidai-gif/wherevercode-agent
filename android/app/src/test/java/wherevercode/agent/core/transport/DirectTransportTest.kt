@@ -384,6 +384,42 @@ class DirectTransportTest {
     }
 
     @Test
+    fun `negotiateHello sends seal v2 challenge and returns session`() = runBlocking {
+        val serverPubKey = ByteArray(32) { 7 }
+        val fingerprint = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(serverPubKey).joinToString("") { "%02x".format(it) }
+        val sessionId = ByteArray(8) { 9 }
+        var seenHello: JSONObject? = null
+        val port = startServer { request, out ->
+            seenHello = JSONObject(String(request, Charsets.UTF_8))
+            val reply = JSONObject(helloJson(
+                publicKeyB64 = java.util.Base64.getEncoder()
+                    .encodeToString(serverPubKey),
+            ))
+            reply.put("seal_version", 2)
+            reply.put(
+                "session_id_b64",
+                java.util.Base64.getEncoder().encodeToString(sessionId),
+            )
+            reply.put("transcript_hash", "ab".repeat(32))
+            writeFrame(out, reply.toString().toByteArray(Charsets.UTF_8))
+        }
+        val conn = DirectTransport()
+            .connect(peer.copy(port = port, fingerprintSha256 = fingerprint))
+        val negotiation = conn.negotiateHello("k70", ByteArray(32) { 3 }, ByteArray(32) { 5 })
+        assertEquals(2, negotiation?.sealVersion)
+        assertTrue(negotiation?.sessionId?.contentEquals(sessionId) == true)
+        assertEquals("ab".repeat(32), negotiation?.transcriptHash)
+        assertEquals(2, seenHello?.getInt("seal_version"))
+        assertEquals(
+            32,
+            java.util.Base64.getDecoder()
+                .decode(seenHello?.getString("challenge_b64")).size,
+        )
+        conn.close()
+    }
+
+    @Test
     fun `hello reply with wrong device id is rejected`() = runBlocking {
         val port = startServerFrames(2) { _, out ->
             writeFrame(out, helloJson(deviceId = "someone-else").toByteArray(Charsets.UTF_8))
