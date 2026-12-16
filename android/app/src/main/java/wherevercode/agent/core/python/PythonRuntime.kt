@@ -17,13 +17,12 @@ import java.util.concurrent.TimeUnit
  * 实现：
  * - [ProcessPythonRuntime]：启动系统 python3 子进程（JVM 测试 / Termux
  *   等有 python 可执行文件的环境）。
- * - Chaquopy 实现（app 层，AndroidApp 内嵌 CPython 3.11）在 app 模块，
- *   通过 [PreferEmbeddedPythonRuntime] 组合：优先内嵌运行时，不可用时
- *   回退到系统 python3。
+ * - APK 不再内嵌 Python（Chaquopy 已移除）；Android 上通常无系统
+ *   python3，探针如实报告不可用。
  */
 data class PythonProbe(
     val available: Boolean,
-    /** 人类可读的运行时标签，例如"内嵌 CPython 3.11（Chaquopy）"。 */
+    /** 人类可读的运行时标签，例如"系统 python3"。 */
     val label: String,
     val version: String? = null,
     val executable: String? = null,

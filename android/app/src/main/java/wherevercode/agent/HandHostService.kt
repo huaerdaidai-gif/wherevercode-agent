@@ -16,15 +16,13 @@ import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
-import com.chaquo.python.Python
-import com.chaquo.python.android.AndroidPlatform
 import java.io.File
 import wherevercode.agent.core.hand.HandDiagnostics
 import wherevercode.agent.core.hand.HandRuntime
 import java.util.UUID
 
 /**
- * P0: 本机当主机。Hand 在 App 前台服务里托管（Chaquopy 内嵌 Python），
+ * P0: 本机当主机。Hand 在 App 前台服务里托管（内嵌 Python 内嵌 Python），
  * Partial WakeLock 保 CPU，中继出站由 Hand 本体负责。
  * 诚实边界：前台服务不是 Doze 豁免，熄屏可用性以真机实测为准。
  *
@@ -190,22 +188,10 @@ class HandHostService : Service() {
         val gen = generation
         Thread {
             try {
-                if (!Python.isStarted()) Python.start(AndroidPlatform(applicationContext))
-                val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                val stateDir = File(filesDir, "hand-host").absolutePath
-                // P3: extract bundled musl shim for opencode; hand_host
-                // downloads/verifies the binary and registers it for ACP.
-                val shimDir = ensureShim(this)
-                Python.getInstance().getModule("hand_host").callAttr(
-                    "start", stateDir,
-                    prefs.getString("relay_addr", "") ?: "",
-                    prefs.getString("relay_token", "") ?: "",
-                    shimDir.absolutePath,
-                    File(filesDir, "p3-import.tar.gz")
-                        .takeIf { it.exists() && it.length() > 0 }
-                        ?.absolutePath ?: "",
-                    logDir().absolutePath,
-                    sessionId,
+                ensureShim(this)
+                throw IllegalStateException(
+                    "原生 Hand 主机未接线：APK 已移除 内嵌 Python，" +
+                        "内嵌主机与 P3 opencode 托管不可用（阶段2原生服务端未完成）",
                 )
                 // 迟到成功（已被用户停止/新一代取代）由 generation 栅栏忽略。
                 if (HandRuntime.markRunning(gen)) {
@@ -326,19 +312,19 @@ class HandHostService : Service() {
         fun prepareP3(context: Context, onDone: (String) -> Unit) {
             Thread {
                 val result = try {
-                    if (!Python.isStarted()) {
-                        Python.start(AndroidPlatform(context.applicationContext))
-                    }
-                    val shimDir = ensureShim(context)
-                    val importFile = File(context.filesDir, "p3-import.tar.gz")
-                    Python.getInstance().getModule("hand_host").callAttr(
-                        "prepare_p3",
-                        File(context.filesDir, "hand-host").absolutePath,
-                        shimDir.absolutePath,
-                        if (importFile.exists() && importFile.length() > 0) {
-                            importFile.absolutePath
-                        } else "",
-                    ).toString()
+                    ensureShim(context)
+                    val msg = "error: 原生 P3 未接线：APK 已移除 内嵌 Python，" +
+                        "opencode 导入/下载/ACP 探针不可用（阶段2原生实现未完成）"
+                    val stateDir = File(context.filesDir, "hand-host").apply { mkdirs() }
+                    File(stateDir, "p3-error.txt").writeText(msg)
+                    File(stateDir, "p3-status.json").writeText(
+                        org.json.JSONObject()
+                            .put("state", "error")
+                            .put("error", msg)
+                            .put("updated_at", System.currentTimeMillis() / 1000)
+                            .toString(),
+                    )
+                    msg
                 } catch (e: Throwable) {
                     File(context.filesDir, "hand-host-error.txt")
                         .writeText(e.toString())

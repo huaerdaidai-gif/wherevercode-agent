@@ -8,7 +8,6 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("com.google.devtools.ksp")
-    id("com.chaquo.python")
     id("jacoco")
 }
 
@@ -254,15 +253,6 @@ tasks.register<org.gradle.testing.jacoco.tasks.JacocoReport>("jacocoTestDebugUni
     )
 }
 
-chaquopy {
-    defaultConfig {
-        version = "3.11"
-        buildPython("python3.11")
-        pip {
-            install("cryptography")
-        }
-    }
-}
 
 dependencies {
     implementation("androidx.core:core-ktx:1.12.0")
