@@ -462,6 +462,15 @@ def build_transcript(device_a: str, device_b: str, pub_a: bytes, pub_b: bytes, s
     return b"".join(len(x).to_bytes(2, "big") + x for x in parts)
 
 
+SEAL_VERSION = 2  # v2=方向密钥+AAD+重放；对端不支持时回落 v1，协商字段 seal_version
+
+
+def seal_negotiated(session_key: bytes, plaintext: bytes, peer_version: int, session_id: bytes, device_id: str, direction: str, seq: int) -> bytes:
+    if peer_version >= 2:
+        return seal_v2(session_key, plaintext, build_aad(session_id, device_id, direction, 2, seq), direction)
+    return seal(session_key, plaintext)
+
+
 def read_frame(conn: socket.socket, timeout: float) -> bytes:
     conn.settimeout(timeout)
     header = b""
