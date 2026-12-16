@@ -602,6 +602,18 @@ class HandClient(
                         // frame, do not block the task.
                         return@collect
                     } catch (e: IllegalArgumentException) {
+                        // 无帧头时重放的上一帧会先以 expectedSeq 验签失败；
+                        // 用上一 seq 复验：能验过且被重放守卫拒绝的才是
+                        // 真重放，丢弃不阻塞；验不过仍按篡改阻塞。
+                        val isReplay = expectedSeq > request.firstSeq + 1 && try {
+                            codec.open(frame, expectedSeq - 1)
+                            false
+                        } catch (_: SealedCodec.ReplayException) {
+                            true
+                        } catch (_: IllegalArgumentException) {
+                            false
+                        }
+                        if (isReplay) return@collect
                         emit(
                             HandEvent.Blocked(
                                 "结果信封验签失败：回包被篡改或会话密钥不匹配，请重新配对后重试",
