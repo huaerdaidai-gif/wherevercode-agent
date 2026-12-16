@@ -14546,6 +14546,10 @@ class MainActivity : AppCompatActivity() {
                 bindLocalDeviceDiagnostics()
             }
         })
+        box.addView(Button(this).apply {
+            text = "终端 Shell（P3 沙盒）"
+            setOnClickListener { showP3ShellDialog() }
+        })
         // 自动取失败时的高级后路：手动填中继地址+令牌，保存即重启主机。
         val relayAddrInput = EditText(this).apply {
             hint = "中继地址 host:port（高级）"
@@ -14571,6 +14575,59 @@ class MainActivity : AppCompatActivity() {
                 bindLocalDeviceDiagnostics()
             }
         })
+    }
+
+    /** P3 sandbox terminal: sh as App UID, pinned HOME/TMPDIR/XDG/PATH. */
+    private fun showP3ShellDialog() {
+        val stateDir = File(filesDir, "hand-host")
+        val output = TextView(this).apply {
+            text = "沙盒终端（无 root，HOME=${stateDir.absolutePath}）\n" +
+                "试试：pwd; ls; opencode --version\n"
+            typeface = android.graphics.Typeface.MONOSPACE
+            textSize = 11f
+            setTextIsSelectable(true)
+        }
+        val scroll = ScrollView(this).apply {
+            addView(output)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(320))
+        }
+        val input = EditText(this).apply {
+            hint = "输入命令，如 opencode --version"
+            typeface = android.graphics.Typeface.MONOSPACE
+            setSingleLine(true)
+        }
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), 0)
+            addView(scroll); addView(input)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("终端 Shell（P3 沙盒）")
+            .setView(layout)
+            .setNegativeButton("关闭", null)
+            .setPositiveButton("运行", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val cmd = input.text.toString().trim()
+                if (cmd.isEmpty()) return@setOnClickListener
+                input.text.clear()
+                output.append("\n$ " + cmd + "\n")
+                Thread {
+                    val r = try {
+                        P3Shell.run(stateDir, cmd)
+                    } catch (e: Exception) {
+                        P3Shell.Result(-1, "shell 启动失败：" + e + "\n")
+                    }
+                    runOnUiThread {
+                        output.append(r.output)
+                        scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
+                    }
+                }.start()
+            }
+        }
+        dialog.show()
     }
 
     private fun deviceLines(): List<String> {

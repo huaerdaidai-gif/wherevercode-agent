@@ -219,7 +219,13 @@ class P3ProbeEnvTest(P3AcpGateTest):
             p3.OPENCODE_TARBALL_SHA256 = orig
             p3.probe_version = orig_probe
         for k, v in env.items():
-            self.assertEqual(seen["env"][k], v)
+            if k == "PATH":  # sandbox prepends p3/bin + /system/bin
+                for part in v.split(os.pathsep):
+                    self.assertIn(part, seen["env"][k].split(os.pathsep))
+                self.assertIn("/system/bin",
+                              seen["env"][k].split(os.pathsep))
+            else:
+                self.assertEqual(seen["env"][k], v)
         self.assertTrue(os.path.isdir(seen["env"]["TMPDIR"]))
         self.assertTrue(os.path.isdir(seen["env"]["XDG_CONFIG_HOME"]))
         self.assertEqual(seen["cwd"], self.tmp.name)
@@ -291,6 +297,15 @@ class P3SandboxEnvTest(P3AcpGateTest):
         body = open(st["wrapper"]).read()
         self.assertIn("TMPDIR=", body)
         self.assertIn("XDG_CONFIG_HOME=", body)
+        self.assertIn("/system/bin", body)
+        self.assertIn("SHELL=/system/bin/sh", body)
+
+    def test_sandbox_env_has_shell_path(self):
+        env = p3.ensure_sandbox_env({}, self.tmp.name)
+        self.assertEqual(env["SHELL"], "/system/bin/sh")
+        parts = env["PATH"].split(os.pathsep)
+        self.assertIn("/system/bin", parts)
+        self.assertTrue(parts[0].endswith(os.path.join("p3", "bin")))
 
     def test_acp_stderr_shown_in_status_error(self):
         class Boom(Exception):

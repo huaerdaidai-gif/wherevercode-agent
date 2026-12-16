@@ -193,6 +193,13 @@ def ensure_sandbox_env(env, state_dir):
     env["XDG_CACHE_HOME"] = os.path.join(p3_dir, "xdg", "cache")
     env["XDG_STATE_HOME"] = os.path.join(p3_dir, "xdg", "state")
     env.setdefault("LANG", "C.UTF-8")
+    # Shell for the Agent's own tool calls: App process PATH may lack
+    # /system/bin, so `sh`/coreutils lookup fails inside opencode.
+    bin_dir = os.path.join(p3_dir, "bin")
+    parts = [bin_dir, "/system/bin", "/system/xbin"] + \
+        [x for x in env.get("PATH", "").split(os.pathsep) if x]
+    env["PATH"] = os.pathsep.join(dict.fromkeys(parts))
+    env["SHELL"] = "/system/bin/sh"
     for key in ("TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
                 "XDG_CACHE_HOME", "XDG_STATE_HOME"):
         os.makedirs(env[key], exist_ok=True)
@@ -260,8 +267,10 @@ def write_wrapper(bin_dir, lib_dir, binary_path):
         "TMPDIR='%s/tmp' XDG_CONFIG_HOME='%s/xdg/config' "
         "XDG_DATA_HOME='%s/xdg/data' XDG_CACHE_HOME='%s/xdg/cache' "
         "XDG_STATE_HOME='%s/xdg/state' "
+        "PATH='%s/bin:/system/bin:/system/xbin:'\"$PATH\" "
+        "SHELL=/system/bin/sh "
         "LD_LIBRARY_PATH=%s exec %s %s \"$@\"\n"
-        % (p3_dir, p3_dir, p3_dir, p3_dir, p3_dir,
+        % (p3_dir, p3_dir, p3_dir, p3_dir, p3_dir, p3_dir,
            lib_dir, loader, binary_path)
     )
     with open(wrapper, "w") as fh:
