@@ -505,6 +505,19 @@ class RevocationGuard:
             return fn()
 
 
+class GcmQuota:
+    """GCM 额度原子预留：2^36 字节或 2^32 次先到轮换，超限拒绝。"""
+    def __init__(self, max_bytes=1 << 36, max_calls=1 << 32):
+        import threading
+        self._lock = threading.Lock(); self._bytes = 0; self._calls = 0
+        self.max_bytes = max_bytes; self.max_calls = max_calls
+    def reserve(self, nbytes: int) -> bool:
+        with self._lock:
+            if self._bytes + nbytes > self.max_bytes or self._calls + 1 > self.max_calls:
+                return False
+            self._bytes += nbytes; self._calls += 1; return True
+
+
 def read_frame(conn: socket.socket, timeout: float) -> bytes:
     conn.settimeout(timeout)
     header = b""
