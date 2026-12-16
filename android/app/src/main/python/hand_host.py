@@ -6,7 +6,7 @@ _thread = None
 _status = "stopped"
 
 
-def start(state_dir, relay_addr, relay_token, shim_dir=""):
+def start(state_dir, relay_addr, relay_token, shim_dir="", import_path=""):
     global _thread, _status
     if _thread is not None and _thread.is_alive():
         return _status
@@ -21,12 +21,22 @@ def start(state_dir, relay_addr, relay_token, shim_dir=""):
             if shim_dir:
                 try:
                     import p3_opencode
-                    wrapper = p3_opencode.prepare(state_dir, shim_dir)
+                    wrapper = p3_opencode.prepare(
+                        state_dir, shim_dir,
+                        tarball_path=import_path or None)
                     bin_dir = os.path.dirname(wrapper)
                     prev = os.environ.get("WHEREVERCODE_AGENT_SEARCH_DIRS", "")
                     os.environ["WHEREVERCODE_AGENT_SEARCH_DIRS"] = (
                         bin_dir + (os.pathsep + prev if prev else ""))
+                    # PATH too: adapter resolve_binary uses shutil.which,
+                    # ACP discovery uses the search-dirs env above.
+                    os.environ["PATH"] = bin_dir + os.pathsep + os.environ.get("PATH", "")
                     os.environ.setdefault("HOME", state_dir)
+                    err = os.path.join(state_dir, "p3-error.txt")
+                    if os.path.exists(err):
+                        os.remove(err)
+                    if import_path and os.path.exists(import_path):
+                        os.remove(import_path)
                 except Exception as exc:  # noqa: BLE001
                     with open(os.path.join(state_dir, "p3-error.txt"), "w") as fh:
                         fh.write("p3 opencode prepare failed: %s" % exc)

@@ -16,7 +16,10 @@ is rejected loudly instead of silently "running" as an empty script
 (the exact failure that produced exit-0 zero output on device).
 """
 import hashlib
+import json
 import os
+import subprocess
+import time
 import tarfile
 import urllib.request
 
@@ -35,6 +38,68 @@ SHIM_FILES = ("ld-musl-aarch64.so.1", "libstdc++.so.6", "libgcc_s.so.1")
 
 class P3Error(RuntimeError):
     pass
+
+
+def status_path(state_dir):
+    return os.path.join(state_dir, "p3-status.json")
+
+
+def write_status(state_dir, state, **fields):
+    """Atomic status for the App UI: progress + full error, never stale.
+
+    A new prepare/import clears the previous error by overwriting the
+    whole file; the UI shows `error` verbatim when state == "error".
+    """
+    os.makedirs(state_dir, exist_ok=True)
+    payload = {"state": state, "version": OPENCODE_VERSION,
+               "updated_at": int(time.time()), "error": ""}
+    payload.update(fields)
+    tmp = status_path(state_dir) + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(payload, fh, ensure_ascii=False)
+    os.replace(tmp, status_path(state_dir))
+    return payload
+
+
+def read_status(state_dir):
+    try:
+        with open(status_path(state_dir)) as fh:
+            return json.load(fh)
+    except Exception:
+        return {"state": "absent", "error": ""}
+
+
+def download_tarball(url, dest, state_dir):
+    """Chunked download with byte progress written to the status file."""
+    tmp = dest + ".tmp"
+    done = 0
+    with urllib.request.urlopen(url, timeout=60) as resp:
+        total = int(resp.headers.get("Content-Length") or 0)
+        write_status(state_dir, "downloading", bytes_done=0,
+                     bytes_total=total)
+        with open(tmp, "wb") as out:
+            while True:
+                chunk = resp.read(1 << 20)
+                if not chunk:
+                    break
+                out.write(chunk)
+                done += len(chunk)
+                write_status(state_dir, "downloading", bytes_done=done,
+                             bytes_total=total)
+    _require_nonempty(tmp, "downloaded opencode tarball")
+    os.replace(tmp, dest)
+    return dest
+
+
+def probe_version(wrapper, timeout=30):
+    """Run `opencode --version` through the wrapper; full output or error."""
+    proc = subprocess.run([wrapper, "--version"], capture_output=True,
+                          text=True, timeout=timeout)
+    out = (proc.stdout + proc.stderr).strip()
+    if proc.returncode != 0 or not out:
+        raise P3Error("opencode --version exit %s output: %s"
+                      % (proc.returncode, out or "<empty>"))
+    return out.splitlines()[0]
 
 
 def _sha256_file(path):
@@ -101,7 +166,7 @@ def write_wrapper(bin_dir, lib_dir, binary_path):
     return wrapper
 
 
-def prepare(state_dir, shim_dir, tarball_path=None, download=True):
+def prepare(state_dir, shim_dir, tarball_path=None, download=True, probe=True):
     """Install shim + opencode under <state>/p3; return wrapper path.
 
     shim_dir holds the three bundled shim files (extracted from App
@@ -109,6 +174,16 @@ def prepare(state_dir, shim_dir, tarball_path=None, download=True):
     local tarball; otherwise the pinned release asset is downloaded.
     Idempotent: an existing verified binary is reused.
     """
+    write_status(state_dir, "importing" if tarball_path else "preparing")
+    try:
+        return _prepare_inner(state_dir, shim_dir, tarball_path, download,
+                              probe)
+    except Exception as exc:
+        write_status(state_dir, "error", error=str(exc))
+        raise
+
+
+def _prepare_inner(state_dir, shim_dir, tarball_path, download, probe):
     p3_dir = os.path.join(state_dir, "p3")
     lib_dir = os.path.join(p3_dir, "lib")
     bin_dir = os.path.join(p3_dir, "bin")
@@ -130,15 +205,24 @@ def prepare(state_dir, shim_dir, tarball_path=None, download=True):
         _require_nonempty(dst, "installed shim " + name)
 
     binary = os.path.join(p3_dir, "opencode")
-    if not (os.path.isfile(binary) and os.path.getsize(binary) > 0):
-        if tarball_path:
-            verify_tarball(tarball_path)
-            extract_opencode(tarball_path, binary)
-        elif download:
-            tmp_tar = os.path.join(p3_dir, "opencode.tar.gz.tmp")
-            urllib.request.urlretrieve(OPENCODE_URL, tmp_tar)
+    # An explicit import always replaces the installed binary; a plain
+    # prepare reuses a verified existing one.
+    if tarball_path:
+        write_status(state_dir, "verifying",
+                     bytes_done=os.path.getsize(tarball_path)
+                     if os.path.isfile(tarball_path) else 0)
+        verify_tarball(tarball_path)
+        write_status(state_dir, "extracting")
+        extract_opencode(tarball_path, binary)
+    elif not (os.path.isfile(binary) and os.path.getsize(binary) > 0):
+        if download:
+            tmp_tar = os.path.join(p3_dir, "opencode.tar.gz")
             try:
+                download_tarball(OPENCODE_URL, tmp_tar, state_dir)
+                write_status(state_dir, "verifying",
+                             bytes_done=os.path.getsize(tmp_tar))
                 verify_tarball(tmp_tar)
+                write_status(state_dir, "extracting")
                 extract_opencode(tmp_tar, binary)
             finally:
                 if os.path.exists(tmp_tar):
@@ -146,4 +230,12 @@ def prepare(state_dir, shim_dir, tarball_path=None, download=True):
         else:
             raise P3Error("opencode binary absent and download disabled")
     _require_nonempty(binary, "opencode binary")
-    return write_wrapper(bin_dir, lib_dir, binary)
+    wrapper = write_wrapper(bin_dir, lib_dir, binary)
+    version_line = probe_version(wrapper) if probe else ""
+    write_status(state_dir, "ready", wrapper=wrapper,
+                 binary_bytes=os.path.getsize(binary),
+                 agents=[{"agent_id": "opencode",
+                          "display_name": "OpenCode",
+                          "available": True,
+                          "version": version_line}])
+    return wrapper

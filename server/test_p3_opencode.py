@@ -41,7 +41,7 @@ class P3OpencodeTest(unittest.TestCase):
         orig = p3.OPENCODE_TARBALL_SHA256
         p3.OPENCODE_TARBALL_SHA256 = digest
         try:
-            wrapper = p3.prepare(self.tmp.name, self.shim, tarball_path=tar)
+            wrapper = p3.prepare(self.tmp.name, self.shim, tarball_path=tar, probe=False)
         finally:
             p3.OPENCODE_TARBALL_SHA256 = orig
         self.assertTrue(os.access(wrapper, os.X_OK))
@@ -65,6 +65,70 @@ class P3OpencodeTest(unittest.TestCase):
         open(os.path.join(self.shim, "libgcc_s.so.1"), "wb").close()
         with self.assertRaises(p3.P3Error):
             p3.prepare(self.tmp.name, self.shim, download=False)
+
+    def test_status_ready_and_error_full(self):
+        tar = os.path.join(self.tmp.name, "oc.tar.gz")
+        digest = _make_tarball(tar, {"opencode": b"\x7fELFfake"})
+        orig = p3.OPENCODE_TARBALL_SHA256
+        p3.OPENCODE_TARBALL_SHA256 = digest
+        try:
+            p3.prepare(self.tmp.name, self.shim, tarball_path=tar, probe=False)
+        finally:
+            p3.OPENCODE_TARBALL_SHA256 = orig
+        st = p3.read_status(self.tmp.name)
+        self.assertEqual(st["state"], "ready")
+        self.assertEqual(st["agents"][0]["agent_id"], "opencode")
+        self.assertTrue(st["agents"][0]["available"])
+        self.assertGreater(st["binary_bytes"], 0)
+        # A later failure overwrites with the full error, no stale ready.
+        bad = os.path.join(self.tmp.name, "bad.tar.gz")
+        _make_tarball(bad, {"opencode": b"y"})
+        with self.assertRaises(p3.P3Error):
+            p3.prepare(self.tmp.name, self.shim, tarball_path=bad, probe=False)
+        st = p3.read_status(self.tmp.name)
+        self.assertEqual(st["state"], "error")
+        self.assertIn("sha256 mismatch", st["error"])
+
+    def test_import_replaces_existing_binary(self):
+        for payload in (b"\x7fELFv1", b"\x7fELFv2-longer"):
+            tar = os.path.join(self.tmp.name, "oc.tar.gz")
+            digest = _make_tarball(tar, {"opencode": payload})
+            orig = p3.OPENCODE_TARBALL_SHA256
+            p3.OPENCODE_TARBALL_SHA256 = digest
+            try:
+                p3.prepare(self.tmp.name, self.shim, tarball_path=tar,
+                           probe=False)
+            finally:
+                p3.OPENCODE_TARBALL_SHA256 = orig
+        binary = os.path.join(self.tmp.name, "p3", "opencode")
+        self.assertEqual(open(binary, "rb").read(), b"\x7fELFv2-longer")
+
+    def test_download_progress_status(self):
+        import io as _io
+        payload = b"x" * (2 << 20 + 5)
+
+        class Resp(_io.BytesIO):
+            headers = {"Content-Length": str(len(payload))}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        orig = p3.urllib.request.urlopen
+        p3.urllib.request.urlopen = lambda url, timeout=0: Resp(payload)
+        try:
+            dest = os.path.join(self.tmp.name, "dl.tar.gz")
+            p3.download_tarball("https://example.invalid/x", dest,
+                                self.tmp.name)
+        finally:
+            p3.urllib.request.urlopen = orig
+        self.assertEqual(os.path.getsize(dest), len(payload))
+        st = p3.read_status(self.tmp.name)
+        self.assertEqual(st["state"], "downloading")
+        self.assertEqual(st["bytes_done"], len(payload))
+        self.assertEqual(st["bytes_total"], len(payload))
 
     def test_unexpected_members_rejected(self):
         tar = os.path.join(self.tmp.name, "oc.tar.gz")

@@ -58,6 +58,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import java.io.File
+import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -683,6 +684,38 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+
+    /** P3: import a user-downloaded opencode tarball (no adb, no typing). */
+    private val p3ImportLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        Thread {
+            try {
+                val dst = File(filesDir, "p3-import.tar.gz")
+                val tmp = File(filesDir, "p3-import.tar.gz.tmp")
+                contentResolver.openInputStream(uri)?.use { input ->
+                    tmp.outputStream().use { input.copyTo(it) }
+                } ?: error("无法打开所选文件")
+                require(tmp.length() > 0) { "所选文件为空（0 字节）" }
+                if (dst.exists()) dst.delete()
+                check(tmp.renameTo(dst)) { "导入文件落盘失败" }
+                runOnUiThread {
+                    val prefs = getSharedPreferences(HandHostService.PREFS, MODE_PRIVATE)
+                    if (prefs.getBoolean("enabled", false)) {
+                        stopService(Intent(this, HandHostService::class.java))
+                        startService(Intent(this, HandHostService::class.java))
+                        toast("opencode 已导入，主机重启校验中")
+                    } else {
+                        toast("opencode 已导入，开启本机当主机后校验")
+                    }
+                    bindLocalDeviceDiagnostics()
+                }
+            } catch (e: Exception) {
+                runOnUiThread { toast("导入失败：${e.message}") }
+            }
+        }.start()
+    }
     private lateinit var buttonPlus: View
     /** WhereverCode 按主流改（maintainer 2026-11-11）：“+”菜单附件——待发送的附件与输入框上方条带。 */
     private val pendingAttachments = mutableListOf<ChatAttachment>()
@@ -14430,6 +14463,55 @@ class MainActivity : AppCompatActivity() {
                 11f, R.color.text_secondary,
             ),
         )
+
+        // P3: opencode 本机 Agent。状态/进度/错误全显（p3-status.json），
+        // 导入走文件选择器，下载由主机启动时自动进行。
+        val p3StatusFile = File(filesDir, "hand-host/p3-status.json")
+        val p3Text = try {
+            val j = JSONObject(p3StatusFile.readText())
+            val state = j.optString("state", "absent")
+            val done = j.optLong("bytes_done", 0)
+            val total = j.optLong("bytes_total", 0)
+            val pct = if (total > 0) " ${done * 100 / total}%" else ""
+            val agents = j.optJSONArray("agents")
+            val agentLine = if (agents != null && agents.length() > 0) {
+                val a = agents.getJSONObject(0)
+                "\nAgent：${a.optString("display_name")} " +
+                    a.optString("version") +
+                    if (a.optBoolean("available")) "（可用，可派单）" else "（不可用）"
+            } else ""
+            val err = j.optString("error", "")
+            "opencode（本机 Agent）：$state$pct" +
+                (if (done > 0) " $done/$total 字节" else "") +
+                agentLine +
+                if (err.isBlank()) "" else "\nopencode 错误：" + err
+        } catch (_: Exception) {
+            "opencode（本机 Agent）：未安装（开启主机自动下载，或导入安装包）"
+        }
+        box.addView(UiKit.text(this, p3Text, 11f, R.color.text_secondary))
+        box.addView(Button(this).apply {
+            text = "导入 opencode 安装包"
+            setOnClickListener {
+                p3ImportLauncher.launch(arrayOf("application/gzip", "application/x-gzip", "*/*"))
+            }
+        })
+        box.addView(Button(this).apply {
+            text = "下载 / 重试 opencode"
+            setOnClickListener {
+                val prefs = getSharedPreferences(HandHostService.PREFS, MODE_PRIVATE)
+                if (!prefs.getBoolean("enabled", false)) {
+                    toast("先开启本机当主机")
+                } else {
+                    stopService(Intent(this@MainActivity, HandHostService::class.java))
+                    startService(Intent(this@MainActivity, HandHostService::class.java))
+                    toast("主机重启，opencode 下载/校验中")
+                }
+            }
+        })
+        box.addView(Button(this).apply {
+            text = "刷新 opencode 状态"
+            setOnClickListener { bindLocalDeviceDiagnostics() }
+        })
         // 自动取失败时的高级后路：手动填中继地址+令牌，保存即重启主机。
         val relayAddrInput = EditText(this).apply {
             hint = "中继地址 host:port（高级）"

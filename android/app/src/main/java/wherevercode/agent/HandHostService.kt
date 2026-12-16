@@ -65,6 +65,9 @@ class HandHostService : Service() {
                     prefs.getString("relay_addr", "") ?: "",
                     prefs.getString("relay_token", "") ?: "",
                     shimDir.absolutePath,
+                    File(filesDir, "p3-import.tar.gz")
+                        .takeIf { it.exists() && it.length() > 0 }
+                        ?.absolutePath ?: "",
                 )
             } catch (e: Exception) {
                 File(filesDir, "hand-host-error.txt").writeText(e.toString())
