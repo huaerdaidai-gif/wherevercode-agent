@@ -34,5 +34,12 @@
     "aad": "aad",
     "plaintext": "hello",
     "ct_hex": "208eab615ab1b3aca84bde1b8ef5a1a0959293ff1a"
+  },
+  "negative": {
+    "bad_proof": "0000000000000000000000000000000000000000000000000000000000000000",
+    "oversize_frame_len_hex": "00400001",
+    "zero_len_frame_hex": "00000000",
+    "unknown_kind_frame_hex": "0000000163",
+    "truncated_frame_hex": "0000001003"
   }
 }
