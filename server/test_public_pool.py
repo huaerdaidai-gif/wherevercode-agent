@@ -254,6 +254,65 @@ class TestPublicReviewPool(PoolBase):
         self.assertIsNone(row["assigned_reviewer_id"])
         self.assertEqual(self.events(review_id, "reassigned"), [])
 
+    def test_reassign_review_to_claimed_by_executor_rejected(self):
+        # Pool work claimed (not designated): parent assignee stays
+        # empty, claimed_by is the executor. Assigning the review
+        # to that executor must be rejected, not create a dead task.
+        lead_id, lead = self.make_seat(
+            scopes=("agent", "coordinator"), name="claim-lead")
+        self.grant(lead_id)
+        task_id = self.start(self.owner)  # pool, no designated agent
+        is_err, res = self.call(lead, "claim_task", {"task_id": task_id})
+        self.assertFalse(is_err, self.msg(res))
+        is_err, res = self.call(lead, "submit_result", {
+            "task_id": task_id, "summary": "done", "branch": "work/x",
+            "commit": SHA_A})
+        self.assertFalse(is_err, self.msg(res))
+        # Simulate assignee later changed away from the executor;
+        # claimed_by still names who actually delivered.
+        other_id, _other = self.make_seat(name="later-assignee")
+        self.store._conn.execute(
+            "UPDATE tasks SET assignee_id=? WHERE task_id=?",
+            (other_id, task_id))
+        self.store._conn.commit()
+        parent = self.store._row(task_id)
+        self.assertEqual(parent["claimed_by_id"], lead_id)
+        self.assertNotEqual(parent["assignee_id"], lead_id)
+        review_id = self.store.review_of(task_id)["task_id"]
+        coord_id, coord = self.make_seat(
+            scopes=("agent", "coordinator"), name="coord5")
+        self.grant(coord_id)
+        is_err, res = self.call(coord, "reassign_task", {
+            "task_id": review_id, "agent": lead_id,
+            "reason": "指派原领取者"})
+        self.assertTrue(is_err)
+        self.assertIn("原执行者", self.msg(res))
+        row = self.store._row(review_id)
+        self.assertIsNone(row["assignee_id"])
+        self.assertIsNone(row["assigned_reviewer_id"])
+        self.assertEqual(self.events(review_id, "reassigned"), [])
+
+    def test_reassign_orphan_review_rejected(self):
+        task_id, review_id, _ = self._pool_review()
+        # Orphan setup only: parent row gone, self-review can no
+        # longer be disproven, assignment must fail closed.
+        self.store._conn.execute(
+            "DELETE FROM tasks WHERE task_id=?", (task_id,))
+        self.store._conn.commit()
+        rev_id, _rev = self.make_seat(name="orphan-rev")
+        coord_id, coord = self.make_seat(
+            scopes=("agent", "coordinator"), name="coord6")
+        self.grant(coord_id)
+        is_err, res = self.call(coord, "reassign_task", {
+            "task_id": review_id, "agent": rev_id,
+            "reason": "指派孤儿审查单"})
+        self.assertTrue(is_err)
+        self.assertIn("父任务", self.msg(res))
+        row = self.store._row(review_id)
+        self.assertIsNone(row["assignee_id"])
+        self.assertIsNone(row["assigned_reviewer_id"])
+        self.assertEqual(self.events(review_id, "reassigned"), [])
+
 class TestOneActiveTaskRule(PoolBase):
     def test_busy_seat_refused_public_and_designated(self):
         dev_id, dev = self.make_seat(scopes=("agent", "coordinator"),

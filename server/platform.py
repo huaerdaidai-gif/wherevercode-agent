@@ -5829,7 +5829,13 @@ class Store:
             if row["kind"] == "review":
                 parent = self._row(row["parent_id"]) \
                     if row.get("parent_id") else None
-                if parent and parent.get("assignee_id") == new_agent_id:
+                if parent is None:
+                    raise PlatformError(
+                        "审查单找不到父任务，无法证明不是自审，"
+                        "已拒绝指派（fail closed）",
+                        409, "orphan_review")
+                if new_agent_id in (parent.get("assignee_id"),
+                                    parent.get("claimed_by_id")):
                     raise PlatformError(
                         "审查任务不能指派给原执行者",
                         409, "reviewer_is_executor")
