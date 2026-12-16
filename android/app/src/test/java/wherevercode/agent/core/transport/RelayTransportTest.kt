@@ -7,6 +7,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import wherevercode.agent.core.hand.RelayClient
 
 class RelayTransportTest {
     @Test fun `frame cap is exactly 4 MiB`() {
@@ -29,6 +30,18 @@ class RelayTransportTest {
         val f = RelayTransport.readRelayFrame(ByteArrayInputStream(out.toByteArray()))
         assertEquals(3, f.first)
         assertArrayEquals("hello".toByteArray(), f.second)
+    }
+    @Test fun `decodeLength boundary exactly cap and cap plus one`() {
+        fun header(len: Int) = byteArrayOf(
+            (len ushr 24).toByte(), (len ushr 16).toByte(),
+            (len ushr 8).toByte(), len.toByte())
+        assertEquals(4_194_304, RelayClient.decodeLength(header(4_194_304)))
+        try {
+            RelayClient.decodeLength(header(4_194_305))
+            fail("should reject")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message!!.contains("bad frame length"))
+        }
     }
     @Test fun `oversize send rejected`() {
         try {

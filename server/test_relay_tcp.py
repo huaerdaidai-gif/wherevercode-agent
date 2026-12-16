@@ -165,8 +165,13 @@ def test_frame_cap_boundary():
     # Receive side: exactly at cap accepted, cap+1 header rejected.
     left, right = socket.socketpair()
     try:
-        left.sendall(frame)
+        # Send concurrently: a 4 MiB frame exceeds the socket buffer,
+        # so a synchronous sendall before reading would deadlock.
+        sender = threading.Thread(target=left.sendall, args=(frame,))
+        sender.start()
         kind, body = read_relay_frame(right)
+        sender.join(5)
+        assert not sender.is_alive(), "frame sender stuck"
         assert kind == KIND_DATA and len(body) == MAX_FRAME_BYTES - 1
         left.sendall((MAX_FRAME_BYTES + 1).to_bytes(4, "big"))
         try:
