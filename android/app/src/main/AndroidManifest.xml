@@ -106,5 +106,19 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+        <!-- Screen-leg feasibility: accessibility eyes/hand. User must enable
+             it manually in system Settings; nothing runs until then. -->
+        <service
+            android:name=".core.screenleg.ScreenLegAccessibilityService"
+            android:exported="true"
+            android:label="@string/screen_leg_a11y_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/screen_leg_accessibility_service" />
+        </service>
     </application>
 </manifest>
