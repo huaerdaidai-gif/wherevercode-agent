@@ -14695,19 +14695,39 @@ class MainActivity : AppCompatActivity() {
 
     /** TCP reachability probe (doctor runs off the UI thread). */
     private fun tcpProbe(hostPort: String, defaultPort: Int): Pair<Boolean, String> {
-        val host = hostPort.substringBeforeLast(":").trim()
-            .removePrefix("http://").removePrefix("https://")
-            .substringBefore("/")
-        val port = hostPort.substringAfterLast(":", "")
-            .substringBefore("/").toIntOrNull() ?: defaultPort
-        if (host.isBlank()) return false to "地址未配置"
+        val hp = AppDoctor.parseHostPort(hostPort, defaultPort)
+            ?: return false to "地址未配置/无法解析：$hostPort"
+        val (host, port) = hp
         return try {
-            java.net.Socket().use { sock ->
-                sock.connect(java.net.InetSocketAddress(host, port), 3000)
-            }
+            java.net.Socket().use { it.connect(java.net.InetSocketAddress(host, port), 3000) }
             true to "$host:$port TCP 可达"
+        } catch (e: Exception) { false to "$host:$port 不可达：" + e.message }
+    }
+
+    /** Authenticated MCP API probe: initialize with Bearer token (no token logged). */
+    private fun apiProbe(): Pair<Boolean, String> {
+        val token = platformCredentialStore.loadPlatformToken()
+            ?: return false to AppDoctor.layered(false, null, null)
+        val endpoint = wherevercode.agent.core.agent.PlatformAgent
+            .mcpEndpoint(resolvedPlatformHost())
+        if (endpoint.isBlank()) return false to AppDoctor.layered(false, null, null)
+        val tcp = tcpProbe(endpoint, 443)
+        return try {
+            val conn = java.net.URL(endpoint).openConnection() as java.net.HttpURLConnection
+            conn.connectTimeout = 3000; conn.readTimeout = 5000
+            conn.requestMethod = "POST"; conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("Authorization", "Bearer $token")
+            conn.outputStream.use { it.write(
+              "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"doctor\",\"version\":\"1\"}}}"
+              .toByteArray()) }
+            val code = conn.responseCode
+            val body = try { (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader()?.readText().orEmpty() } catch (_: Exception) { "" }
+            val ok = code in 200..299 && body.contains("result")
+            ok to AppDoctor.layered(true, tcp.first, ok) + " HTTP $code"
         } catch (e: Exception) {
-            false to "$host:$port 不可达：" + e.message
+            false to AppDoctor.layered(true, tcp.first, false) + " " + e.message
         }
     }
 
@@ -14736,27 +14756,19 @@ class MainActivity : AppCompatActivity() {
             probe("席位/Agent", "agents", "去添加 Agent") {
                 val dispatchable = agents.count { it.dispatchable }
                 (agents.isNotEmpty()) to
-                    "已添加 ${agents.size} 个 Agent，可派单 $dispatchable 个"
+                    "配置态：已添加 ${agents.size} 个，可派单 $dispatchable 个（未实测启动）"
             },
-            probe("频道", "channel", "去频道页") {
-                if (!hasToken) false to "平台凭证未配，频道不可用"
-                else tcpProbe(platformHost, 443).let { (ok, d) ->
-                    ok to "平台 $d，凭证已配" }
-            },
-            probe("任务中心", "tasks", "去任务中心") {
-                if (!hasToken) false to "缺平台凭证，派单通道不可用"
-                else tcpProbe(platformHost, 443).let { (ok, d) ->
-                    ok to "派单通道 $d" }
-            },
+            probe("频道", "channel", "去频道页") { apiProbe() },
+            probe("任务中心", "tasks", "去任务中心") { apiProbe() },
             probe("单聊引擎", "chat", "去添加 Agent") {
                 (agents.isNotEmpty()) to
-                    "可单聊 Agent ${agents.size} 个（网页席位引擎前台运行）"
+                    "配置态：可单聊 Agent ${agents.size} 个（未实测回复）"
             },
             probe("设备", "devices", "去设备页") {
                 val devices = remoteDeviceStore.listDevices()
                 val seen = devices.count { it.lastSeenEpochSeconds > 0 }
                 (devices.isNotEmpty()) to
-                    "已登记设备 ${devices.size} 台，曾在线 $seen 台"
+                    "配置态：已登记 ${devices.size} 台，曾在线 $seen 台（未实测当前连通）"
             },
             probe("项目", "projects", "去项目页") {
                 val n = projectStore.listProjects().size
@@ -14766,7 +14778,7 @@ class MainActivity : AppCompatActivity() {
                 val entries = modelConfigStore.listEntries()
                 val current = modelConfigStore.currentModelId()
                 val ok = entries.isNotEmpty() && current != null
-                ok to "模型配置 ${entries.size} 条，当前 " +
+                ok to "配置态：模型 ${entries.size} 条，当前 " +
                     (current ?: "未选（单聊/大脑无模型可用）")
             },
             probe("本机 Hand 端口", "host", "开启/重启主机") {
@@ -14774,7 +14786,7 @@ class MainActivity : AppCompatActivity() {
                     false to "本机主机未开启"
                 else tcpProbe("127.0.0.1:18743", 18743)
             },
-            probe("中继连通", "relay", "开启主机自动取中继") {
+            probe("中继连通", "relay", "去设置检查中继") {
                 if (relayAddr.isBlank()) false to "中继地址未配置"
                 else tcpProbe(relayAddr, 18744)
             },
@@ -14878,7 +14890,9 @@ class MainActivity : AppCompatActivity() {
                 "projects" -> showEntry(DrawerController.ID_PROJECTS)
                 "models" -> showEntry(DrawerController.ID_MODELS)
                 "shell" -> showP3ShellDialog()
-                "relay" -> doctorFix("host")
+                "relay" -> { showEntry(DrawerController.ID_SETTINGS)
+                    toast("检查中继地址/令牌后重新体检（未自动重启主机）")
+                    bindLocalDeviceDiagnostics() }
                 "update" -> showEntry(DrawerController.ID_SETTINGS)
                 "storage" -> {
                     cacheDir.deleteRecursively(); toast("缓存已清理")

@@ -61,4 +61,19 @@ class P3ShellTest {
             state.deleteRecursively()
         }
     }
+
+    @Test fun terminalLifecycleConcurrency() {
+        var p = P3Shell.Phase.OPEN
+        p = P3Shell.nextPhase(p, "run"); assertEquals(P3Shell.Phase.RUNNING, p)
+        // close during run: no delivery after
+        p = P3Shell.nextPhase(p, "close"); assertFalse(P3Shell.canDeliver(p))
+        p = P3Shell.nextPhase(p, "done"); assertEquals(P3Shell.Phase.CLOSED, p)
+        p = P3Shell.nextPhase(p, "reopen"); assertTrue(P3Shell.canDeliver(p))
+        p = P3Shell.nextPhase(p, "destroy"); assertFalse(P3Shell.canDeliver(p))
+        assertEquals(P3Shell.Phase.DESTROYED, P3Shell.nextPhase(p, "reopen"))
+        // repeated open/run/done cycles
+        repeat(5) { var q = P3Shell.Phase.OPEN
+            q = P3Shell.nextPhase(q, "run"); q = P3Shell.nextPhase(q, "done")
+            assertEquals(P3Shell.Phase.OPEN, q) }
+    }
 }

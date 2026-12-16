@@ -39,6 +39,17 @@ object P3Shell {
         if (command.trim() == "doctor")
             "sh \"${stateDir.absolutePath}/p3/bin/doctor\"" else command
 
+    /** Lifecycle state machine for terminal dialog (flash regression). */
+    enum class Phase { OPEN, RUNNING, CLOSED, DESTROYED }
+    fun nextPhase(p: Phase, event: String): Phase = when (event) {
+        "run" -> if (p == Phase.OPEN) Phase.RUNNING else p
+        "done" -> if (p == Phase.RUNNING) Phase.OPEN else p
+        "close" -> if (p == Phase.DESTROYED) p else Phase.CLOSED
+        "destroy" -> Phase.DESTROYED
+        "reopen" -> if (p == Phase.CLOSED) Phase.OPEN else p
+        else -> p }
+    fun canDeliver(p: Phase): Boolean = p == Phase.OPEN || p == Phase.RUNNING
+
     /** Dialog result delivery guard (terminal flash regression). */
     fun shouldDeliver(finishing: Boolean, destroyed: Boolean,
                       dialogShowing: Boolean): Boolean =

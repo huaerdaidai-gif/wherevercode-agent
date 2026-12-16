@@ -46,7 +46,7 @@ object AppDoctor {
         val s = stateDirPath
         return """
             #!/system/bin/sh
-            echo "== WhereverCode doctor (live) =="
+            echo "== WhereverCode doctor (live, local sandbox scope; channel/task API probe is in Doctor page) =="
             date
             id
             echo "-- storage --"
@@ -69,6 +69,23 @@ object AppDoctor {
             ls -la "$s/p3" 2>&1
         """.trimIndent() + "\n"
     }
+
+    /** Parse host:port via URI (https://domain, host:port, [::1]:port). */
+    fun parseHostPort(raw: String, defaultPort: Int): Pair<String, Int>? {
+        val t = raw.trim(); if (t.isBlank()) return null
+        val uri = try { java.net.URI(if ("://" in t) t else "tcp://$t") }
+            catch (_: Exception) { return null }
+        val host = uri.host ?: return null
+        val port = if (uri.port > 0) uri.port else when (uri.scheme) {
+            "https" -> 443; "http" -> 80; else -> defaultPort }
+        return host to port
+    }
+
+    /** Layered probe wording: never call config/TCP "功能可用". */
+    fun layered(config: Boolean, tcp: Boolean?, api: Boolean?): String =
+        "配置" + (if (config) "已配" else "未配") +
+        " / TCP" + when (tcp) { true -> "可达"; false -> "不可达"; null -> "未测" } +
+        " / API鉴权" + when (api) { true -> "成功"; false -> "失败"; null -> "未测" }
 
     /** Plain-text rendering of a check list (dialog/share, not the shell). */
     fun renderText(checks: List<Check>): String =

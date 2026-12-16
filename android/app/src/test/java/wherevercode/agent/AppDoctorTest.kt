@@ -65,4 +65,14 @@ class AppDoctorTest {
         assertFalse(script.contains("0.5.8"))
         assertFalse(script.contains("cat <<"))
     }
+
+    @Test fun parseHostPortForms() {
+        assertEquals("example.com" to 443, AppDoctor.parseHostPort("https://example.com", 18744))
+        assertEquals("example.com" to 8443, AppDoctor.parseHostPort("https://example.com:8443/x", 443))
+        assertEquals("192.168.1.5" to 18744, AppDoctor.parseHostPort("192.168.1.5:18744", 443))
+        assertEquals("192.168.1.5" to 18744, AppDoctor.parseHostPort("192.168.1.5", 18744))
+        assertEquals("example.com" to 80, AppDoctor.parseHostPort("http://example.com", 443))
+        assertEquals(null, AppDoctor.parseHostPort("", 443))
+        assertTrue(AppDoctor.layered(true, true, false).contains("API鉴权失败"))
+    }
 }
