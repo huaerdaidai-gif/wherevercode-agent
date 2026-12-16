@@ -1,0 +1,2 @@
+65
+{"ok": true, "target": "app-host", "latency_ms": 754, "health": {"type": "wherevercode_health_ok", "version": 1, "device_id": "app-host", "pid": 25081, "fingerprint": "774154d25af93c5c394412f55e8a30e185d04555cdc6865db22cce1ad2db604e", "uptime_seconds": 8317.455, "agents_count": 0}}

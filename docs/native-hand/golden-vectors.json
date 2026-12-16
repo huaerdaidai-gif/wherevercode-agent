@@ -1,0 +1,25 @@
+{
+  "relay_proof": {
+    "secret": "test-secret",
+    "nonce_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "role": "hand",
+    "device_id": "app-host",
+    "target": "",
+    "proof": "2293a59245e350114939d1aa72d1b0bd4813311bf80027d394ff8ea691bdb16b"
+  },
+  "frame_data": {
+    "kind": 3,
+    "body_hex": "6869",
+    "frame_hex": "00000003036869"
+  },
+  "frame_ping": {
+    "kind": 4,
+    "body_hex": "",
+    "frame_hex": "0000000104"
+  },
+  "hkdf_salt": {
+    "pub_a_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+    "pub_b_hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "salt_hex": "bba91ca85dc914b2ec3efb9e16e7267bf9193b14350d20fba8a8b406730ae30a"
+  }
+}
