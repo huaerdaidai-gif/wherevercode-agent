@@ -16,15 +16,15 @@ import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
-import com.chaquo.python.Python
-import com.chaquo.python.android.AndroidPlatform
 import java.io.File
 import wherevercode.agent.core.hand.HandDiagnostics
 import wherevercode.agent.core.hand.HandRuntime
+import wherevercode.agent.core.hand.NativeHandServer
+import wherevercode.agent.core.hand.P3Native
 import java.util.UUID
 
 /**
- * P0: 本机当主机。Hand 在 App 前台服务里托管（Chaquopy 内嵌 Python），
+ * P0: 本机当主机。Hand 在 App 前台服务里原生托管（NativeHandServer + P3Native，无 Python），
  * Partial WakeLock 保 CPU，中继出站由 Hand 本体负责。
  * 诚实边界：前台服务不是 Doze 豁免，熄屏可用性以真机实测为准。
  *
@@ -190,24 +190,43 @@ class HandHostService : Service() {
         val gen = generation
         Thread {
             try {
-                if (!Python.isStarted()) Python.start(AndroidPlatform(applicationContext))
-                val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                val stateDir = File(filesDir, "hand-host").absolutePath
-                // P3: extract bundled musl shim for opencode; hand_host
-                // downloads/verifies the binary and registers it for ACP.
                 val shimDir = ensureShim(this)
-                Python.getInstance().getModule("hand_host").callAttr(
-                    "start", stateDir,
-                    prefs.getString("relay_addr", "") ?: "",
-                    prefs.getString("relay_token", "") ?: "",
-                    shimDir.absolutePath,
-                    File(filesDir, "p3-import.tar.gz")
-                        .takeIf { it.exists() && it.length() > 0 }
-                        ?.absolutePath ?: "",
-                    logDir().absolutePath,
-                    sessionId,
-                )
-                // 迟到成功（已被用户停止/新一代取代）由 generation 栅栏忽略。
+                val stateDir = File(filesDir, "hand-host").apply { mkdirs() }
+                val server = NativeHandServer(stateDir)
+                server.getOrCreatePairCode()
+                nativeServer = server
+                server.start()
+                val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+                val relayAddr = prefs.getString("relay_addr", "").orEmpty()
+                val relayToken = prefs.getString("relay_token", "").orEmpty()
+                if (relayAddr.isNotBlank()) server.setRelay(relayAddr, relayToken)
+                writeHostStatus(server, relayAddr, relayToken.isNotBlank())
+                // P3 prepare in background: download/import failure is
+                // recorded in p3-status.json, never blocks Hand itself.
+                Thread {
+                    try {
+                        val importFile = File(filesDir, "p3-import.tar.gz")
+                        P3Native.prepare(
+                            stateDir, shimDir,
+                            tarball = if (importFile.exists() && importFile.length() > 0)
+                                importFile else null,
+                        )
+                        if (importFile.exists()) importFile.delete()
+                        File(stateDir, "p3-error.txt").delete()
+                    } catch (e: Throwable) {
+                        try {
+                            File(stateDir, "p3-error.txt")
+                                .writeText("p3 opencode prepare failed: $e")
+                        } catch (_: Exception) { }
+                    }
+                }.apply { isDaemon = true; name = "p3-prepare"; start() }
+                // Status refresh loop: relay registration truth, pair code.
+                Thread {
+                    while (nativeServer === server && server.isRunning()) {
+                        Thread.sleep(5000)
+                        writeHostStatus(server, relayAddr, relayToken.isNotBlank())
+                    }
+                }.apply { isDaemon = true; name = "hand-host-status"; start() }
                 if (HandRuntime.markRunning(gen)) {
                     heartbeatHandler.removeCallbacks(heartbeatRunnable)
                     heartbeatHandler.postDelayed(heartbeatRunnable, HEARTBEAT_INTERVAL_MS)
@@ -222,8 +241,6 @@ class HandHostService : Service() {
                     File(logDir(), "hand-host-error.txt").appendText(text)
                 } catch (_: Exception) { }
                 if (HandRuntime.markFailed(gen, e)) {
-                    // 启动失败不留假常驻：放 WakeLock、撤前台通知、自停；
-                    // FAILED 状态与错误全文保留在 HandRuntime/Diagnostics。
                     wakeLock?.let { if (it.isHeld) it.release() }
                     wifiLock?.let { if (it.isHeld) it.release() }
                     HandDiagnostics.recordWakeLock(false)
@@ -233,6 +250,34 @@ class HandHostService : Service() {
                 }
             }
         }.start()
+    }
+
+    private fun writeHostStatus(server: NativeHandServer, relayAddr: String, hasSecret: Boolean) {
+        val relayState = when {
+            relayAddr.isBlank() -> "relay_state=off"
+            server.relayRegistered() -> "relay_state=registered"
+            else -> "relay_state=not_registered last_error=" +
+                server.relayLastError().replace("\n", " ").take(200)
+                    .ifEmpty { "none_yet" }
+        }
+        val pair = server.pairCodeInfo()
+        val pairText = if (pair.optString("status") == "ACTIVE") {
+            "pair_code=" + pair.optString("code")
+        } else "pair_code=none"
+        val base = "relay=" + relayAddr.ifEmpty { "none" } +
+            " secret=" + (if (hasSecret) "set" else "empty") +
+            " status=running " + relayState +
+            " t=" + System.currentTimeMillis() +
+            " hand_alive=" + (if (server.isRunning()) 1 else 0) +
+            " agents_count=" + server.agents().length()
+        try {
+            File(filesDir, "hand-host-status.txt").writeText(base + " " + pairText + "\n")
+        } catch (_: Exception) { }
+        try {
+            if (logDir().absolutePath != filesDir.absolutePath) {
+                File(logDir(), "hand-host-status.txt").writeText(base + "\n")
+            }
+        } catch (_: Exception) { }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -258,6 +303,8 @@ class HandHostService : Service() {
         // 用户停止时 phase 已是 USER_STOPPED，markStopped 不覆盖。
         HandRuntime.markStopped(generation)
         marker("onDestroy")
+        nativeServer?.stop()
+        nativeServer = null
         heartbeatGeneration.incrementAndGet()
         heartbeatRunning.set(false)
         wakeLock?.let { if (it.isHeld) it.release() }
@@ -271,6 +318,7 @@ class HandHostService : Service() {
         val heartbeatRunning = java.util.concurrent.atomic.AtomicBoolean(false)
         val heartbeatGeneration = java.util.concurrent.atomic.AtomicInteger(0)
         val processSessionId: String = UUID.randomUUID().toString()
+        @Volatile var nativeServer: NativeHandServer? = null
         private const val CHANNEL_ID = "wherevercode-hand-host"
         private const val NOTIFICATION_ID = 2
         const val PREFS = "hand_host"
@@ -326,22 +374,25 @@ class HandHostService : Service() {
         fun prepareP3(context: Context, onDone: (String) -> Unit) {
             Thread {
                 val result = try {
-                    if (!Python.isStarted()) {
-                        Python.start(AndroidPlatform(context.applicationContext))
-                    }
                     val shimDir = ensureShim(context)
+                    val stateDir = File(context.filesDir, "hand-host")
+                        .apply { mkdirs() }
                     val importFile = File(context.filesDir, "p3-import.tar.gz")
-                    Python.getInstance().getModule("hand_host").callAttr(
-                        "prepare_p3",
-                        File(context.filesDir, "hand-host").absolutePath,
-                        shimDir.absolutePath,
-                        if (importFile.exists() && importFile.length() > 0) {
-                            importFile.absolutePath
-                        } else "",
-                    ).toString()
+                    P3Native.prepare(
+                        stateDir, shimDir,
+                        tarball = if (importFile.exists() && importFile.length() > 0)
+                            importFile else null,
+                    )
+                    if (importFile.exists()) importFile.delete()
+                    File(stateDir, "p3-error.txt").delete()
+                    "ready"
                 } catch (e: Throwable) {
-                    File(context.filesDir, "hand-host-error.txt")
-                        .writeText(e.toString())
+                    try {
+                        val stateDir = File(context.filesDir, "hand-host")
+                            .apply { mkdirs() }
+                        File(stateDir, "p3-error.txt")
+                            .writeText("p3 opencode prepare failed: $e")
+                    } catch (_: Exception) { }
                     "error: $e"
                 }
                 onDone(result)

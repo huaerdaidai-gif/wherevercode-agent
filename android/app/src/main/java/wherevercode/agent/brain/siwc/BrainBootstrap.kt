@@ -92,7 +92,7 @@ import wherevercode.agent.core.project.GitHostProjectPort
 import wherevercode.agent.core.project.KeystoreGitHostCredentialStore
 import wherevercode.agent.core.project.Project
 import wherevercode.agent.core.project.ProjectLocation
-import wherevercode.agent.core.python.PreferEmbeddedPythonRuntime
+import wherevercode.agent.core.python.PythonRuntime
 import wherevercode.agent.core.python.ProcessPythonRuntime
 import wherevercode.agent.core.security.CommandLimits
 import wherevercode.agent.core.security.InMemoryAuditLog
@@ -152,7 +152,6 @@ import wherevercode.agent.core.task.TaskStepEvent
 import wherevercode.agent.core.task.TaskStepStore
 import wherevercode.agent.core.task.TaskStore
 import wherevercode.agent.core.workspace.FileWorkspaceAdapter
-import wherevercode.agent.python.ChaquopyPythonRuntime
 import java.io.File
 
 /**
@@ -455,8 +454,8 @@ object BrainBootstrap {
         val genericCredentialStore: KeystoreGenericOpenAiCredentialStore,
         /** 2026-11-09：本进程的写轮次/工作区适配器（诊断与恢复用）。 */
         val workspaceAdapter: FileWorkspaceAdapter,
-        /** 2026-11-09：真实 Python 运行时（内嵌 Chaquopy + 系统 python3 回退）。 */
-        val pythonRuntime: PreferEmbeddedPythonRuntime,
+        /** 2026-11-09：Python 运行时（系统 python3；APK 已移除内嵌 Python）。 */
+        val pythonRuntime: PythonRuntime,
         /** 2026-11-09：暂停/停止/改目标的本轮控制态，UI 写入、引擎读取。 */
         val turnController: TurnController,
         /** UI V2 任务页：真实持久任务库。阶段 1 起聊天轮次经 TurnTaskRecorder 自动写入。 */
@@ -854,13 +853,10 @@ object BrainBootstrap {
             ),
         )
 
-        // 真实 Python：优先 APK 内嵌 CPython（Chaquopy，不受 W^X 限制），
+        // Python：系统 python3 探针，无内嵌运行时。
         // 不可用时回退系统 python3；两者都不可用 → python_unavailable，
         // 明确报告能力缺口，绝不模拟执行。
-        val pythonRuntime = PreferEmbeddedPythonRuntime(
-            embedded = ChaquopyPythonRuntime(appContext),
-            fallback = ProcessPythonRuntime(),
-        )
+        val pythonRuntime: PythonRuntime = ProcessPythonRuntime()
 
         // 2026-11-11 MCP + 插件：扩展工具栈（注册表 → 插件 → MCP
         // 服务器 → 工具桥），在 ToolRegistry 之前建好——桥要作为可选

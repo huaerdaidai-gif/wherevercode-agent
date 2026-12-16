@@ -1,13 +1,11 @@
 package wherevercode.agent
 
 import android.content.Context
-import com.chaquo.python.Python
-import com.chaquo.python.android.AndroidPlatform
 import java.io.File
 import java.util.concurrent.TimeUnit
 
 /**
- * The in-app runtime: Python 3 (Chaquopy, in-process), Node (provisioned binary),
+ * The in-app runtime: Node (provisioned binary),
  * and shell commands.
  *
  * Execution rules (see android/README.md for the verified Android 10 W^X rule):
@@ -106,14 +104,14 @@ class RuntimeEnv(private val context: Context) {
         return runProcess(listOf(linker.absolutePath, elf.absolutePath) + args)
     }
 
-    /** Python probe via Chaquopy: real CPython in-process, no exec needed. */
-    fun pythonProbe(): String = try {
-        if (!Python.isStarted()) Python.start(AndroidPlatform(context))
-        val module = Python.getInstance().getModule("spike_probe")
-        val result = module.callAttr("probe", workspaceDir.absolutePath)
-        "Python 探针：\n$result"
-    } catch (e: Exception) {
-        "Python 探针失败：${e.message}\n（Chaquopy 未启动或 spike_probe.py 有问题）"
+    /** Python probe: no embedded Python in the APK; report system python3 truthfully. */
+    fun pythonProbe(): String {
+        val (code, out) = runShell("python3 --version 2>&1")
+        return if (code == 0) {
+            "Python 探针：$out"
+        } else {
+            "Python 探针失败：exit=$code $out\n（APK 已移除内嵌 Python，系统无 python3）"
+        }
     }
 
     fun shellProbe(): String {
