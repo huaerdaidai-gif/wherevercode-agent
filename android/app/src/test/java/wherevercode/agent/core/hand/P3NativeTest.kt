@@ -65,6 +65,29 @@ class P3NativeTest {
     }
 
     @Test
+    fun `provider configured detection and env injection`() {
+        val state = tempDir()
+        val env = P3Native.sandboxEnv(emptyMap(), state)
+        // Seeded empty {} config is NOT configured (315 hang).
+        assertTrue(!P3Native.providerConfigured(state, env))
+        val injected = P3Native.opencodeProviderEnv(
+            "https://example.com/v1/", "glm-test", "sk-test-value")
+        assertTrue(P3Native.providerConfigured(state, env + injected))
+        // Key rides only in its env var, never inside config content.
+        assertTrue(!injected["OPENCODE_CONFIG_CONTENT"]!!
+            .contains("sk-test-value"))
+        assertTrue(injected["OPENCODE_CONFIG_CONTENT"]!!
+            .contains("{env:WHEREVERCODE_OPENCODE_API_KEY}"))
+        assertTrue(injected["OPENCODE_CONFIG_CONTENT"]!!
+            .contains("wherevercode/glm-test"))
+        // Provider block written into opencode.json also counts.
+        val cfg = java.io.File(env["XDG_CONFIG_HOME"],
+            "opencode/opencode.json")
+        cfg.writeText("{\"provider\":{\"x\":{}}}")
+        assertTrue(P3Native.providerConfigured(state, env))
+    }
+
+    @Test
     fun `wrapper uses loader argv0 and execshim`() {
         val state = tempDir()
         val lib = File(state, "p3/lib").apply { mkdirs() }
