@@ -51,6 +51,9 @@ class HandHostService : Service() {
     private fun startHeartbeat() {
         Thread {
             val file = File(filesDir, "hand-host-heartbeat-kotlin.log")
+            try {
+                file.appendText("session pid=" + Process.myPid() + " t=" + System.currentTimeMillis() + "\n")
+            } catch (_: Exception) { }
             while (true) {
                 try {
                     val stat = try { File("/proc/self/stat").readText().split(" ") } catch (_: Exception) { emptyList() }
@@ -59,7 +62,9 @@ class HandHostService : Service() {
                         " uptime=" + SystemClock.uptimeMillis() +
                         " pid=" + Process.myPid() +
                         " utime=" + (stat.getOrNull(13) ?: "?") +
-                        " stime=" + (stat.getOrNull(14) ?: "?") + "\n"
+                        " stime=" + (stat.getOrNull(14) ?: "?") +
+                        " wake=" + (wakeLock?.isHeld ?: false) +
+                        " wifi=" + (wifiLock?.isHeld ?: false) + "\n"
                     file.appendText(line)
                 } catch (_: Exception) { }
                 Thread.sleep(1000)
