@@ -471,6 +471,17 @@ def seal_negotiated(session_key: bytes, plaintext: bytes, peer_version: int, ses
     return seal(session_key, plaintext)
 
 
+def open_sealed_any(session_key: bytes, sealed: bytes, session_id: bytes = b"", device_id: str = "", direction: str = "c2h", seq: int = 0, guard=None) -> bytes:
+    """主链路解密：先 v2（方向密钥+AAD+重放），失败回落 v1（窗口内）。"""
+    try:
+        pt = open_sealed_v2(session_key, sealed, build_aad(session_id, device_id, direction, 2, seq), direction)
+        if guard is not None and not guard.check_and_advance(session_id, direction, seq):
+            raise ValueError("replay rejected")
+        return pt
+    except Exception:
+        return open_sealed(session_key, sealed)
+
+
 def read_frame(conn: socket.socket, timeout: float) -> bytes:
     conn.settimeout(timeout)
     header = b""
@@ -3570,7 +3581,7 @@ class HandServer:
         except Exception:
             return
         try:
-            plaintext = open_sealed(session_key, sealed)
+            plaintext = open_sealed_any(session_key, sealed)
         except Exception:
             return  # 验签失败：静默关闭，不泄露原因细节
         try:
@@ -3640,7 +3651,7 @@ class HandServer:
         except Exception:
             return
         try:
-            plaintext = open_sealed(session_key, sealed)
+            plaintext = open_sealed_any(session_key, sealed)
             envelope = json.loads(plaintext.decode("utf-8"))
             if isinstance(envelope, dict):
                 task_id = str(envelope.get("task_id", "") or "")
@@ -3906,7 +3917,7 @@ class HandServer:
             return
 
         try:
-            plaintext = open_sealed(session_key, sealed)
+            plaintext = open_sealed_any(session_key, sealed)
             envelope = json.loads(plaintext.decode("utf-8"))
         except Exception:
             return  # 解不开：静默关闭
