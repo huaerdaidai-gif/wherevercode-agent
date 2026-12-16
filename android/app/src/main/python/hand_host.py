@@ -15,6 +15,12 @@ def start(state_dir, relay_addr, relay_token):
         os.remove(os.path.join(os.path.dirname(state_dir), "hand-host-error.txt"))
     except OSError:
         pass
+    try:
+        status_path = os.path.join(os.path.dirname(state_dir), "hand-host-status.txt")
+        with open(status_path, "w", encoding="utf-8") as fh:
+            fh.write("relay=%s token=%s" % (relay_addr or "none", "set" if relay_token else "empty"))
+    except Exception:
+        pass
 
     def run():
         global _status

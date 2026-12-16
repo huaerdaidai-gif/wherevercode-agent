@@ -14422,10 +14422,14 @@ class MainActivity : AppCompatActivity() {
         val hostError = try {
             java.io.File(filesDir, "hand-host-error.txt").readText()
         } catch (_: Exception) { "" }
+        val hostStatus = try {
+            java.io.File(filesDir, "hand-host-status.txt").readText()
+        } catch (_: Exception) { "" }
         box.addView(
             UiKit.text(
                 this,
                 "主机中继：" + (if (relayAddr.isBlank()) "未配置（开启时自动取）" else relayAddr) +
+                    (if (hostStatus.isBlank()) "" else "\n主机状态：" + hostStatus) +
                     if (hostError.isBlank()) "" else "\n主机错误：" + hostError,
                 11f, R.color.text_secondary,
             ),
