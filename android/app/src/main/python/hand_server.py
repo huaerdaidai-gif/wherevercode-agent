@@ -432,6 +432,11 @@ def build_aad(session_id: bytes, device_id: str, direction: str, version: int, s
 
 
 def seal_v2(session_key: bytes, plaintext: bytes, aad: bytes, direction: str) -> bytes:
+    global _GCM_QUOTA
+    if _GCM_QUOTA is None:
+        _GCM_QUOTA = GcmQuota()
+    if not _GCM_QUOTA.reserve(len(plaintext)):
+        raise ValueError('gcm quota exceeded, rotate key')
     nonce = os.urandom(12)
     return nonce + AESGCM(derive_direction_key(session_key, direction)).encrypt(nonce, plaintext, aad)
 
@@ -505,6 +510,9 @@ class RevocationGuard:
             if device_id in self._revoked:
                 return None
             return fn()
+
+
+_GCM_QUOTA = None
 
 
 class GcmQuota:
