@@ -31,3 +31,6 @@ muse1 中继编解码，muse2 鉴权 Keystore backup_rules，muse3 运行时 hea
 - 测试与 vectors：muse4，不改实现凑绿
 ## 迁移与回滚
 迁移：旧令牌读入 Keystore 落盘确认后才删旧文件，中断重启幂等续跑。回滚：回退旧 APK 重新配对，双密钥窗口 7 天。包体积基线：306 APK 32,308,716 字节，摘 Chaquopy 后对比上报。iOS 薄壳：Swift 同协议，前台主机，模块与安卓一一对应。
+
+## 降级与迁移状态机（补）
+降级：双密钥窗口内允许 v1，窗口外拒绝 v1；协商字段缺失按 v1 处理仅限窗口内。迁移状态机：pending→keystore_written→confirmed→old_deleted，每步落盘阶段标识，重启按阶段续跑，Keystore 异常停在当前阶段报错不删旧文件。撤销防回滚：服务端撤销记录优先于本地恢复状态。
