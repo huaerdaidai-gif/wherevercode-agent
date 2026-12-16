@@ -94,6 +94,8 @@ class HandHostService : Service() {
                 }
             } catch (_: Throwable) { }
             var beats = 0
+            var logFailures = 0
+            var lastOk = 0L
             while (heartbeatRunning.get() && heartbeatGeneration.get() == generation) {
                 try {
                     val raw = try { File("/proc/self/stat").readText() } catch (_: Exception) { "" }
@@ -107,18 +109,20 @@ class HandHostService : Service() {
                         " wake=" + (wakeLock?.isHeld ?: false) +
                         " wifi=" + (wifiLock?.isHeld ?: false) +
                         " screen=" + (getSystemService(POWER_SERVICE) as PowerManager).isInteractive +
-                        " doze=" + (getSystemService(POWER_SERVICE) as PowerManager).isDeviceIdleMode + "\n"
+                        " doze=" + (getSystemService(POWER_SERVICE) as PowerManager).isDeviceIdleMode +
+                        " kt_log_failures=" + logFailures + " kt_last_ok=" + lastOk + "\n"
                     if (file.length() > 5_000_000) {
                         val old = File(file.path + ".1")
                         if (old.exists()) old.delete()
                         if (!file.renameTo(old)) file.writeText("")
                     }
                     file.appendText(line)
+                    lastOk = System.currentTimeMillis()
                     beats++
                     if (beats % 300 == 0) {
                         try { events.appendText(envInfo() + "\n") } catch (_: Throwable) { }
                     }
-                } catch (_: Exception) { }
+                } catch (_: Exception) { logFailures++ }
                 try {
                     Thread.sleep(1000)
                 } catch (_: InterruptedException) {

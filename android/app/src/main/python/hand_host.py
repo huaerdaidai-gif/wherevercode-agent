@@ -68,7 +68,7 @@ def _write_status():
         time.strftime("%H:%M:%S"),
         int(time.time() * 1000),
         _log_failures[0],
-    )
+    ) + " hand_alive=%d" % (1 if (_thread is not None and _thread.is_alive()) else 0)
     try:
         with open(_status_path(), "w", encoding="utf-8") as fh:
             fh.write(base + " " + _pair_code_text() + "\n")
@@ -230,7 +230,11 @@ def start(state_dir, relay_addr, relay_secret, log_dir=None, session_id=""):
             try:
                 _faulthandler_fh = open(
                     os.path.join(_log_dir, "hand-host-faulthandler.log"),
-                    "w", encoding="utf-8")
+                    "a", encoding="utf-8")
+                _faulthandler_fh.write(
+                    "session session_id=%s pid=%d t=%d\n"
+                    % (_session_id, os.getpid(), int(time.time() * 1000)))
+                _faulthandler_fh.flush()
             except Exception:
                 _faulthandler_fh = None
         _applied = wanted
@@ -257,7 +261,11 @@ def start(state_dir, relay_addr, relay_secret, log_dir=None, session_id=""):
                     tcp_relay=wanted[0], tcp_relay_secret=wanted[1],
                 )
                 _status = "stopped"
+                _append_event("hand_exit t=%d session_id=%s status=stopped\n"
+                              % (int(time.time() * 1000), _session_id))
             except Exception as exc:  # noqa: BLE001
+                _append_event("hand_exit t=%d session_id=%s status=error err=%s\n"
+                              % (int(time.time() * 1000), _session_id, exc))
                 _status = "error: %s" % exc
                 try:
                     import traceback
