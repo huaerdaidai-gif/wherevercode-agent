@@ -48,17 +48,14 @@ class HandHostService : Service() {
         startHeartbeat()
     }
 
-    @Volatile private var heartbeatRunning = false
-
     private fun startHeartbeat() {
-        if (heartbeatRunning) return
-        heartbeatRunning = true
+        if (!heartbeatRunning.compareAndSet(false, true)) return
         Thread {
             val file = File(getExternalFilesDir(null) ?: filesDir, "hand-host-heartbeat-kotlin.log")
             try {
                 file.appendText("session pid=" + Process.myPid() + " t=" + System.currentTimeMillis() + "\n")
             } catch (_: Exception) { }
-            while (heartbeatRunning) {
+            while (heartbeatRunning.get()) {
                 try {
                     val stat = try { File("/proc/self/stat").readText().split(" ") } catch (_: Exception) { emptyList() }
                     val line = "t=" + System.currentTimeMillis() +
@@ -99,6 +96,7 @@ class HandHostService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
 
     override fun onDestroy() {
+        heartbeatRunning.set(false)
         wakeLock?.let { if (it.isHeld) it.release() }
         wifiLock?.let { if (it.isHeld) it.release() }
         super.onDestroy()
@@ -107,6 +105,7 @@ class HandHostService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
+        val heartbeatRunning = java.util.concurrent.atomic.AtomicBoolean(false)
         private const val CHANNEL_ID = "wherevercode-hand-host"
         private const val NOTIFICATION_ID = 2
         const val PREFS = "hand_host"
