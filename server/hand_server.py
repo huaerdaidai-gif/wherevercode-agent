@@ -418,12 +418,35 @@ def open_sealed(session_key: bytes, sealed: bytes) -> bytes:
     return AESGCM(session_key).decrypt(nonce, ciphertext, None)
 
 
-def derive_direction_key(session_key: bytes, direction: str) -> bytes:
-    """方向密钥隔离：h2c=hand->control，c2h=control->hand。"""
+CONNECTION_INFO = b"wherevercode-hand-connection/v2"
+SESSION_ID_BYTES = 16
+CHALLENGE_BYTES = 32
+
+
+def derive_connection_key(session_key: bytes, session_id: bytes,
+                          transcript: bytes) -> bytes:
+    """连接密钥（更正定版）：session_id+transcript 参与派生，跨连接隔离。
+
+    同一对设备重连得到相同 session_key 时，随机 session_id 与绑定
+    challenge 的 transcript 仍使连接密钥不同；旧连接帧在新连接下
+    AEAD 必然失败，GCM 额度也不能靠换 session 重置同一把密钥。
+    """
+    if len(session_id) != SESSION_ID_BYTES or not transcript:
+        raise ValueError("v2 connection key needs 16B session_id and transcript")
+    salt = hashlib.sha256(session_id + transcript).digest()
+    return hkdf_sha256(session_key, salt, CONNECTION_INFO, 32)
+
+
+def derive_direction_key(connection_key: bytes, direction: str) -> bytes:
+    """方向密钥隔离：h2c=hand->control，c2h=control->hand。
+
+    输入是 derive_connection_key 的连接密钥，不是会话密钥。
+    """
     if direction not in ("h2c", "c2h"):
         raise ValueError("bad direction")
-    salt = hashlib.sha256(HKDF_INFO + b"/" + direction.encode()).digest()
-    return hkdf_sha256(session_key, salt, HKDF_INFO + b"/" + direction.encode(), 32)
+    info = CONNECTION_INFO + b"/" + direction.encode()
+    salt = hashlib.sha256(info).digest()
+    return hkdf_sha256(connection_key, salt, info, 32)
 
 
 def build_aad(session_id: bytes, device_id: str, direction: str, version: int, seq: int) -> bytes:
@@ -431,28 +454,64 @@ def build_aad(session_id: bytes, device_id: str, direction: str, version: int, s
     return b"".join(len(x).to_bytes(2, "big") + x for x in parts)
 
 
+def _v2_direction_key(session_key: bytes, direction: str,
+                      session_id: bytes, transcript: bytes) -> bytes:
+    return derive_direction_key(
+        derive_connection_key(session_key, session_id, transcript), direction)
+
+
 def seal_v2(session_key: bytes, plaintext: bytes, aad: bytes, direction: str,
-            session_id: bytes = b"") -> bytes:
+            session_id: bytes = b"", transcript: bytes = b"",
+            seq: int = 1, _nonce: bytes | None = None) -> bytes:
+    """v2 帧（更正定版）：9B 头 [version=2][seq 8B BE] + 12B 随机
+    nonce + AES-256-GCM 密文 + 16B tag。version/seq 同时进 AAD。
+
+    AAD 由调用方按发送方 device 构造（build_aad）；额度按真实方向
+    密钥计（SHA256(方向密钥) 为键），加密前同锁原子预留，超限
+    fail closed。_nonce 仅供 golden vectors 复算，生产恒为 CSPRNG。
+    """
     global _GCM_QUOTA
     if _GCM_QUOTA is None:
         _GCM_QUOTA = GcmQuota()
-    # 额度按方向密钥计（session+direction 独立计数），加密前同锁原子预留；
-    # 超限 fail closed，绝不先加密再记账。
-    if not _GCM_QUOTA.reserve(len(plaintext), direction, session_id):
+    if seq < 1:
+        raise ValueError("v2 seq must be >= 1")
+    direction_key = _v2_direction_key(session_key, direction, session_id, transcript)
+    if not _GCM_QUOTA.reserve(len(plaintext), direction,
+                              hashlib.sha256(direction_key).digest()):
         raise ValueError('gcm quota exceeded, rotate key')
-    nonce = os.urandom(12)
-    return nonce + AESGCM(derive_direction_key(session_key, direction)).encrypt(nonce, plaintext, aad)
+    nonce = os.urandom(12) if _nonce is None else _nonce
+    if len(nonce) != 12:
+        raise ValueError("v2 nonce must be 12 bytes")
+    header = bytes([2]) + seq.to_bytes(8, "big")
+    return header + nonce + AESGCM(direction_key).encrypt(nonce, plaintext, aad)
 
 
-def open_sealed_v2(session_key: bytes, sealed: bytes, aad: bytes, direction: str) -> bytes:
-    if len(sealed) < 12 + 16:
-        raise ValueError("sealed blob too short")
-    nonce, ciphertext = sealed[:12], sealed[12:]
-    return AESGCM(derive_direction_key(session_key, direction)).decrypt(nonce, ciphertext, aad)
+def parse_v2_header(sealed: bytes) -> int:
+    """解析 9B 帧头并返回 seq；version!=2 或帧太短直接拒绝，不回退 v1。"""
+    if len(sealed) < 9 + 12 + 16:
+        raise ValueError("v2 sealed blob too short")
+    if sealed[0] != 2:
+        raise ValueError("unsupported seal version in frame header")
+    seq = int.from_bytes(sealed[1:9], "big")
+    if seq < 1:
+        raise ValueError("bad v2 seq in frame header")
+    return seq
+
+
+def open_sealed_v2(session_key: bytes, sealed: bytes, aad: bytes, direction: str,
+                   session_id: bytes = b"", transcript: bytes = b"",
+                   expected_seq: int | None = None) -> bytes:
+    seq = parse_v2_header(sealed)
+    if expected_seq is not None and seq != expected_seq:
+        raise ValueError("v2 frame seq mismatch")
+    nonce, ciphertext = sealed[9:21], sealed[21:]
+    direction_key = _v2_direction_key(session_key, direction, session_id, transcript)
+    return AESGCM(direction_key).decrypt(nonce, ciphertext, aad)
 
 
 class ReplayGuard:
-    """每会话每方向单调序号：同锁检查推进，最大前跳 1024，重复倒退拒绝。"""
+    """每会话每方向单调序号：同锁检查推进，最大前跳 1024，重复/倒退/
+    乱序（seq<=已见最大值）一律拒绝。条目数有界，防长跑内存增长。"""
     def __init__(self):
         import threading
         self._lock = threading.Lock()
@@ -464,6 +523,8 @@ class ReplayGuard:
             if seq <= last or seq - last > 1024:
                 return False
             self._last[key] = seq
+            while len(self._last) > 8192:
+                self._last.pop(next(iter(self._last)))
             return True
 
 
@@ -472,32 +533,47 @@ def build_transcript(device_a: str, device_b: str, pub_a: bytes, pub_b: bytes, s
     return b"".join(len(x).to_bytes(2, "big") + x for x in parts)
 
 
-SEAL_VERSION = 2  # v2=方向密钥+AAD+重放；对端不支持时回落 v1，协商字段 seal_version
+SEAL_VERSION = 2  # v2=9B帧头+发送方AAD+连接密钥隔离+重放（更正定版）
 
 
-def seal_negotiated(session_key: bytes, plaintext: bytes, peer_version: int, session_id: bytes, device_id: str, direction: str, seq: int) -> bytes:
-    if peer_version >= 2:
+def allow_v1_compat() -> bool:
+    """v1 兼容显式开关：双密钥窗口内默认开，窗口到期置 0 拒绝旧客户端。
+
+    只影响 hello 未声明 seal_version 或声明为 1 的旧客户端；声明 v2
+    的连接永不降级（见 _handle_connection 协商与 open_sealed_any）。
+    """
+    return os.environ.get("WHEREVERCODE_HAND_ALLOW_V1", "1").strip().lower() \
+        not in ("0", "false", "no", "off")
+
+
+def seal_negotiated(session_key: bytes, plaintext: bytes, peer_version: int, session_id: bytes, device_id: str, direction: str, seq: int, transcript: bytes = b"") -> bytes:
+    """device_id 一律发送方（outbound=自己）。未知版本拒绝，不降级。"""
+    if peer_version == 2:
         return seal_v2(session_key, plaintext, build_aad(session_id, device_id, direction, 2, seq), direction,
-                       session_id=session_id)
-    return seal(session_key, plaintext)
+                       session_id=session_id, transcript=transcript, seq=seq)
+    if peer_version == 1:
+        return seal(session_key, plaintext)
+    raise ValueError(f"unknown seal_version: {peer_version}")
 
 
 _REPLAY_GUARD = ReplayGuard() if 'ReplayGuard' in globals() else None
 
 
-def open_sealed_any(session_key: bytes, sealed: bytes, session_id: bytes = b"", device_id: str = "", direction: str = "c2h", seq: int = 0, guard='default', seal_version: int = 1) -> bytes:
+def open_sealed_any(session_key: bytes, sealed: bytes, session_id: bytes = b"", device_id: str = "", direction: str = "c2h", seq: int = 0, guard='default', seal_version: int = 1, transcript: bytes = b"") -> bytes:
     """主链路解密：显式版本分支，禁止异常触发降级。v2 失败即拒绝。
 
-    v2 必须带真实 session_id/device_id/direction/seq（hello 协商产生，
-    见 _handle_connection）：缺 session 或 seq<1 直接拒绝，不再出现
-    session_id=b"" 时 ReplayGuard 被条件跳过的主链路漏洞。重放检查在
-    AEAD 验证通过之后、返回明文（即任何副作用）之前同锁推进，未认证
-    的帧烧不掉序号。
+    v2 必须带真实 session_id（16B）/device_id（发送方）/direction/
+    seq/transcript（hello 协商产生，见 _handle_connection）：缺任一
+    直接拒绝。9B 帧头 version 必须为 2、帧头 seq 必须等于 seq。
+    重放检查在 AEAD 验证通过之后、返回明文（即任何副作用）之前
+    同锁推进，未认证的帧烧不掉序号。
     """
     if seal_version == 2:
-        if not session_id or not device_id or direction not in ("h2c", "c2h") or seq < 1:
-            raise ValueError("v2 frame missing session/device/direction/seq")
-        pt = open_sealed_v2(session_key, sealed, build_aad(session_id, device_id, direction, 2, seq), direction)
+        if len(session_id) != SESSION_ID_BYTES or not device_id \
+                or direction not in ("h2c", "c2h") or seq < 1 or not transcript:
+            raise ValueError("v2 frame missing session/device/direction/seq/transcript")
+        pt = open_sealed_v2(session_key, sealed, build_aad(session_id, device_id, direction, 2, seq), direction,
+                            session_id=session_id, transcript=transcript, expected_seq=seq)
         g = _REPLAY_GUARD if guard == 'default' else guard
         if g is None or not g.check_and_advance(session_id, direction, seq):
             raise ValueError("replay rejected")
@@ -539,9 +615,11 @@ _GCM_QUOTA = None
 
 
 class GcmQuota:
-    """GCM 额度原子预留：按方向密钥（session+direction）独立计数，
-    2^36 字节或 2^32 次先到轮换，超限拒绝。h2c 用满不误伤 c2h，
-    新 session 新密钥计数从零（崩溃重启新 session，计数不回退旧密钥）。
+    """GCM 额度原子预留：按真实方向密钥独立计数（key_id=
+    SHA256(方向密钥)，方向密钥由连接密钥派生、每连接必换），
+    2^36 字节或 2^32 次先到者 fail closed 强制重握手。额度对应
+    真实密钥生命周期：换 session 必换密钥，不能重置同一把密钥的
+    计数；h2c 用满不误伤 c2h。
     """
     def __init__(self, max_bytes=1 << 36, max_calls=1 << 32):
         import threading
@@ -549,19 +627,19 @@ class GcmQuota:
         self._usage: dict[tuple[bytes, str], list[int]] = {}
         self.max_bytes = max_bytes; self.max_calls = max_calls
     def reserve(self, nbytes: int, direction: str = "h2c",
-                session_id: bytes = b"") -> bool:
+                key_id: bytes = b"") -> bool:
         if direction not in ("h2c", "c2h"):
             return False
         with self._lock:
-            key = (bytes(session_id), direction)
+            key = (bytes(key_id), direction)
             used_bytes, used_calls = self._usage.get(key, (0, 0))
             if used_bytes + nbytes > self.max_bytes or used_calls + 1 > self.max_calls:
                 return False
             self._usage[key] = [used_bytes + nbytes, used_calls + 1]
             return True
-    def usage(self, direction: str = "h2c", session_id: bytes = b"") -> tuple[int, int]:
+    def usage(self, direction: str = "h2c", key_id: bytes = b"") -> tuple[int, int]:
         with self._lock:
-            used = self._usage.get((bytes(session_id), direction), (0, 0))
+            used = self._usage.get((bytes(key_id), direction), (0, 0))
             return used[0], used[1]
 
 
@@ -3545,12 +3623,13 @@ class HandServer:
     # -- 连接处理 ------------------------------------------------------------
 
     def _set_seal_ctx(self, conn, session_id: bytes, seal_version: int,
-                      client_id: str) -> None:
+                      client_id: str, transcript: bytes = b"") -> None:
         with self._seal_ctx_lock:
             self._seal_ctx[id(conn)] = {
                 "session_id": session_id,
                 "seal_version": seal_version,
                 "client_id": client_id,
+                "transcript": transcript,
             }
 
     def _get_seal_ctx(self, conn) -> dict:
@@ -3559,9 +3638,10 @@ class HandServer:
 
     def _open_client_frame(self, conn, session_key: bytes, sealed: bytes,
                            client_id: str) -> bytes:
-        """主链路解密入口：传 hello 协商出的真实 seal_version/session，
-        direction 恒为 c2h。每连接只收一帧密封请求，seq 恒为 1（AAD
-        绑定该 seq；信封内若带 seq 必须与之相等，解密后复查）。v2 时
+        """主链路解密入口：传 hello 协商出的真实 seal_version/session/
+        transcript，direction 恒为 c2h，AAD device=发送方 client_id。
+        每连接只收一帧密封请求，seq 恒为 1（9B 帧头与 AAD 双绑；
+        信封内若带 seq 必须与之相等，解密后复查）。v2 时
         ReplayGuard 在返回明文前检查推进，重复帧在副作用前被拒。"""
         ctx = self._get_seal_ctx(conn)
         return open_sealed_any(
@@ -3572,6 +3652,7 @@ class HandServer:
             seq=1,
             guard=self.replay_guard,
             seal_version=int(ctx.get("seal_version", 1)),
+            transcript=ctx.get("transcript", b""),
         )
 
     def _revoked_for_execution(self, client_id: str) -> bool:
@@ -3665,24 +3746,35 @@ class HandServer:
         except Exception:
             return
         status = self.note_client_hello(client_id, client_pub_b64)
-        # 原生 Hand 阶段1：seal_version 协商 + 服务端随机 session_id。
-        # 客户端 hello 声明 seal_version>=2 才走 v2（方向密钥+AAD+重放）；
-        # 缺失/旧版按 v1（双密钥窗口内兼容）。session_id 随 hello 回包
-        # 下发，之后每帧 AAD 绑定它；transcript 同步绑定真实 session 与
-        # 客户端挑战（若提供 32B challenge_b64）。
+        # 原生 Hand 密封 v2 更正定版：服务端随机 16B session_id；
+        # 客户端声明 seal_version=2 必须带 32B challenge，否则拒绝
+        # 连接、绝不静默降级 v1。未声明/声明 1 的旧客户端只在 v1
+        # 兼容开关开启（双密钥窗口）时进入隔离的 v1 路径。transcript
+        # 绑定双方 device/公钥指纹/session/challenge 并参与连接
+        # 密钥派生（跨连接隔离）。
         try:
             client_seal_version = int(hello.get("seal_version", 1))
         except (TypeError, ValueError):
-            client_seal_version = 1
-        seal_version = 2 if client_seal_version >= 2 else 1
-        session_id = os.urandom(8)
+            return
         try:
             challenge = b64d(str(hello.get("challenge_b64", "")))
-            if len(challenge) != 32:
-                challenge = b""
         except Exception:
             challenge = b""
-        self._set_seal_ctx(conn, session_id, seal_version, client_id)
+        if client_seal_version == 2:
+            if len(challenge) != CHALLENGE_BYTES:
+                return  # v2 无 32B challenge：拒绝，不降级
+            seal_version = 2
+        elif client_seal_version == 1:
+            if not allow_v1_compat():
+                return  # v1 窗口已关闭
+            seal_version = 1
+            if len(challenge) != CHALLENGE_BYTES:
+                challenge = b""
+        else:
+            return  # 未知 seal_version：拒绝，不协商降级
+        session_id = os.urandom(SESSION_ID_BYTES)
+        transcript = build_transcript(self.device_id, client_id, self.public_key, client_pub, session_id, VERSION, "hand", challenge)
+        self._set_seal_ctx(conn, session_id, seal_version, client_id, transcript)
         reply = {
             "type": "wherevercode_hello",
             "version": VERSION,
@@ -3712,7 +3804,7 @@ class HandServer:
             # 不识该字段的旧版 App 直接忽略，hello 兼容不变）。
             "seal_version": seal_version,
             "session_id_b64": b64e(session_id),
-            "transcript_hash": hashlib.sha256(build_transcript(self.device_id, client_id, self.public_key, client_pub, session_id, VERSION, "hand", challenge)).hexdigest(),
+            "transcript_hash": hashlib.sha256(transcript).hexdigest(),
             "extensions": self._safe_hello_extensions(),
             # 设备控制能力自报（吸收 power-king）：旧版 App 不识直接忽略。
             "device_control": device_capabilities(self, wait_probe=False),
@@ -4161,16 +4253,19 @@ class HandServer:
             resp["seal_version"] = int(ctx.get("seal_version", 1))
         payload = json.dumps(resp, ensure_ascii=False).encode("utf-8")
         if int(ctx.get("seal_version", 1)) >= 2:
-            # AAD 绑定真实 session 与对端 device，额度按 session+h2c 计。
+            # AAD device 一律发送方：h2c 发送方是 Hand 自己
+            # （self.device_id），不是接收方 client_id（更正定版）。
             aad = build_aad(ctx.get("session_id", b""),
-                            str(ctx.get("client_id") or envelope.get("source_device_id", "")),
+                            self.device_id,
                             "h2c", 2, seq)
             write_frame(conn, seal_v2(session_key, payload, aad, "h2c",
-                                      session_id=ctx.get("session_id", b"")))
+                                      session_id=ctx.get("session_id", b""),
+                                      transcript=ctx.get("transcript", b""),
+                                      seq=seq))
         elif int(envelope.get("seal_version", 1)) >= 2:
-            # 无连接上下文的旧调用路径（单测直调 _send）：保持旧行为。
-            aad = build_aad(b"", str(envelope.get("source_device_id", "")), "h2c", 2, seq)
-            write_frame(conn, seal_v2(session_key, payload, aad, "h2c"))
+            # 无连接上下文却声称 v2：缺 session/transcript 无法按定版
+            # 密封，fail closed，绝不用空 session 凑帧或降级 v1。
+            raise ValueError("v2 reply without seal context")
         else:
             write_frame(conn, seal(session_key, payload))
 
