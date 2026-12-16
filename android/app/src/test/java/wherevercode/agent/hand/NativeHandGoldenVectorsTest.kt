@@ -1,4 +1,4 @@
-// CI evidence backfilled in docs/native-hand/vectors/logs/kotlin.log
+// CI evidence: docs/native-hand/vectors/logs/kotlin.log (rerun after unrelated ChannelFeedTest flake)
 package wherevercode.agent.hand
 
 import org.junit.Assert.assertEquals
