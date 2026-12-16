@@ -257,6 +257,7 @@ tasks.register<org.gradle.testing.jacoco.tasks.JacocoReport>("jacocoTestDebugUni
 chaquopy {
     defaultConfig {
         version = "3.11"
+        buildPython("python3.11")
         pip {
             install("cryptography")
         }
