@@ -24,6 +24,13 @@ def start(state_dir, relay_addr, relay_token):
             _status = "stopped"
         except Exception as exc:  # noqa: BLE001
             _status = "error: %s" % exc
+            try:
+                import traceback
+                err_path = os.path.join(os.path.dirname(state_dir), "hand-host-error.txt")
+                with open(err_path, "w", encoding="utf-8") as fh:
+                    fh.write(traceback.format_exc())
+            except Exception:
+                pass
 
     _thread = threading.Thread(target=run, daemon=True, name="hand-host")
     _thread.start()
