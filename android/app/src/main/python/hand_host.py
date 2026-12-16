@@ -76,6 +76,27 @@ def _status_loop():
         _write_status()
 
 
+_last_beat = [0.0]
+
+
+def _watchdog_loop():
+    import sys, traceback
+    path = os.path.join(os.path.dirname(_state_dir), "hand-host-heartbeat-python.log")
+    while True:
+        time.sleep(1)
+        if _last_beat[0] and time.time() - _last_beat[0] > 3:
+            try:
+                with open(path, "a", encoding="utf-8") as fh:
+                    fh.write("watchdog stall t=%d\n" % int(time.time() * 1000))
+                    for tid, frame in sys._current_frames().items():
+                        fh.write("thread %s\n" % tid)
+                        fh.write("".join(traceback.format_stack(frame)))
+                    fh.flush(); os.fsync(fh.fileno())
+            except Exception:
+                pass
+            _last_beat[0] = time.time()
+
+
 def _heartbeat_loop():
     path = os.path.join(os.path.dirname(_state_dir), "hand-host-heartbeat-python.log")
     while True:
@@ -91,6 +112,7 @@ def _heartbeat_loop():
                 os.fsync(fh.fileno())
         except Exception:
             pass
+        _last_beat[0] = time.time()
         time.sleep(1)
 
 
@@ -127,6 +149,8 @@ def start(state_dir, relay_addr, relay_secret):
                              name="hand-host-status").start()
             threading.Thread(target=_heartbeat_loop, daemon=True,
                              name="hand-host-heartbeat").start()
+            threading.Thread(target=_watchdog_loop, daemon=True,
+                             name="hand-host-watchdog").start()
 
         def run():
             global _status
