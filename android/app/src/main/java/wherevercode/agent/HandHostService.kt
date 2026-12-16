@@ -79,7 +79,15 @@ class HandHostService : Service() {
                 }
             } catch (e: Exception) {
                 File(filesDir, "hand-host-error.txt").writeText(e.stackTraceToString())
-                HandRuntime.markFailed(gen, e)
+                if (HandRuntime.markFailed(gen, e)) {
+                    // 启动失败不留假常驻：放 WakeLock、撤前台通知、自停；
+                    // FAILED 状态与错误全文保留在 HandRuntime/Diagnostics。
+                    wakeLock?.let { if (it.isHeld) it.release() }
+                    HandDiagnostics.recordWakeLock(false)
+                    HandDiagnostics.recordForeground(false)
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
             }
         }.start()
     }
