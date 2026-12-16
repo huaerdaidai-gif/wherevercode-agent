@@ -77,6 +77,13 @@ class PoolBase(ServerMixin, unittest.TestCase):
             rows = [r for r in rows if r["kind"] == kind]
         return rows
 
+    def snap(self, task_id):
+        # Full-row snapshot: version, assignee/assigned_reviewer/
+        # claimed_by, state/dispatch fields, pool_claimed - a
+        # rejected operation must leave every column untouched.
+        row = self.store._row(task_id)
+        return None if row is None else dict(row)
+
 
 class TestPublicWorkPool(PoolBase):
     def test_public_task_claimed_by_undesignated_seat_full_flow(self):
@@ -245,6 +252,7 @@ class TestPublicReviewPool(PoolBase):
         coord_id, coord = self.make_seat(scopes=("agent", "coordinator"),
                                          name="coord4")
         self.grant(coord_id)
+        before_parent, before_review = self.snap(task_id), self.snap(review_id)
         is_err, res = self.call(coord, "reassign_task", {
             "task_id": review_id, "agent": lead_id, "reason": "指派原执行者"})
         self.assertTrue(is_err)
@@ -253,6 +261,8 @@ class TestPublicReviewPool(PoolBase):
         self.assertIsNone(row["assignee_id"])
         self.assertIsNone(row["assigned_reviewer_id"])
         self.assertEqual(self.events(review_id, "reassigned"), [])
+        self.assertEqual(self.snap(task_id), before_parent)
+        self.assertEqual(self.snap(review_id), before_review)
 
     def test_reassign_review_to_claimed_by_executor_rejected(self):
         # Pool work claimed (not designated): parent assignee stays
@@ -282,6 +292,7 @@ class TestPublicReviewPool(PoolBase):
         coord_id, coord = self.make_seat(
             scopes=("agent", "coordinator"), name="coord5")
         self.grant(coord_id)
+        before_parent, before_review = self.snap(task_id), self.snap(review_id)
         is_err, res = self.call(coord, "reassign_task", {
             "task_id": review_id, "agent": lead_id,
             "reason": "指派原领取者"})
@@ -291,6 +302,8 @@ class TestPublicReviewPool(PoolBase):
         self.assertIsNone(row["assignee_id"])
         self.assertIsNone(row["assigned_reviewer_id"])
         self.assertEqual(self.events(review_id, "reassigned"), [])
+        self.assertEqual(self.snap(task_id), before_parent)
+        self.assertEqual(self.snap(review_id), before_review)
 
     def test_reassign_orphan_review_rejected(self):
         task_id, review_id, _ = self._pool_review()
@@ -303,6 +316,7 @@ class TestPublicReviewPool(PoolBase):
         coord_id, coord = self.make_seat(
             scopes=("agent", "coordinator"), name="coord6")
         self.grant(coord_id)
+        before_review = self.snap(review_id)
         is_err, res = self.call(coord, "reassign_task", {
             "task_id": review_id, "agent": rev_id,
             "reason": "指派孤儿审查单"})
@@ -312,6 +326,8 @@ class TestPublicReviewPool(PoolBase):
         self.assertIsNone(row["assignee_id"])
         self.assertIsNone(row["assigned_reviewer_id"])
         self.assertEqual(self.events(review_id, "reassigned"), [])
+        self.assertEqual(self.snap(review_id), before_review)
+        self.assertIsNone(self.snap(task_id))
 
 class TestOneActiveTaskRule(PoolBase):
     def test_busy_seat_refused_public_and_designated(self):
