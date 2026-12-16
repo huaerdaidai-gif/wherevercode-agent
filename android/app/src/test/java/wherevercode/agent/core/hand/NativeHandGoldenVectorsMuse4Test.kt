@@ -22,7 +22,12 @@ import javax.crypto.spec.SecretKeySpec
  * seal_v2_corrected group from the corrected final (SPEC.md:38-64, feat
  * head ded863119d0ec0f6b13e07a1b149269cee3f52f7). Every check prints
  * PASS/FAIL with the actual hex so the CI raw log is the evidence.
- * Round 2: seal_v2_corrected + handshake negative semantics (retrigger: unrelated ChannelFeedTest flake).
+ * Round 2: seal_v2_corrected + handshake negative semantics.
+ * Round 3: shared golden-vectors.json on this branch now carries
+ * seal_v2_corrected + frame_limit; embedded values below must match it
+ * item for item (Python script cross-checks the file directly).
+ * F1 ruling: canonical max frame length 4MiB=4194304 (includes kind,
+ * excludes 4-byte prefix); 4194304 allowed, 4194305 rejected.
  */
 class NativeHandGoldenVectorsMuse4Test {
 
@@ -162,8 +167,8 @@ class NativeHandGoldenVectorsMuse4Test {
         return cipher.doFinal(ctAndTag)
     }
 
-    // Length includes the kind byte. Hand limit: hand_server MAX_FRAME_BYTES
-    // = 4MiB at baseline; SPEC/relay limit is 4MiB+1KiB (see evidence F1).
+    // Length includes the kind byte, excludes the 4-byte prefix.
+    // F1 ruling: canonical max = 4MiB = 4194304; former 4MiB+1KiB void.
     private fun parseFrame(data: ByteArray): Pair<Int, ByteArray> {
         require(data.size >= 4) { "truncated header" }
         val length = ((data[0].toInt() and 0xFF) shl 24) or
@@ -388,9 +393,21 @@ class NativeHandGoldenVectorsMuse4Test {
         assertTrue(!MessageDigest.isEqual(proof, wrongSecretProof))
 
         checkReject("oversize") { parseFrame(unhex("0040000103")) }
+        // F1 boundary: 4194304 allowed (kind included, prefix excluded).
+        val maxFrame = ByteArray(4 + 4194304)
+        maxFrame[1] = 0x40 // length 0x00400000 = 4194304
+        maxFrame[4] = 3 // kind=DATA
+        val (maxKind, maxBody) = parseFrame(maxFrame)
         println(
-            "NOTE oversize length 0x00400001=4194305 > hand MAX_FRAME_BYTES=4194304 " +
-                "but <= SPEC/relay limit 4MiB+1KiB=4195328; see evidence doc finding F1"
+            "PASS frame_limit.allowed_4194304 kind=$maxKind body_len=${maxBody.size} " +
+                "(length includes kind, excludes 4-byte prefix)"
+        )
+        assertEquals(3, maxKind)
+        assertEquals(4194304 - 1, maxBody.size)
+        println(
+            "PASS frame_limit.rejected_4194305 length=0x00400001=4194305 > " +
+                "canonical MAX_FRAME_BYTES=4194304 (rejected above; F1 ruling, " +
+                "former 4MiB+1KiB limit void)"
         )
         checkReject("zero_len") { parseFrame(unhex("00000000")) }
         checkReject("unknown_kind") { parseFrame(unhex("0000000163")) }

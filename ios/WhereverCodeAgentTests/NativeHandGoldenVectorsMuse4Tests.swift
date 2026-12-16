@@ -14,6 +14,11 @@ import XCTest
 /// the actual hex so the CI raw log is the evidence.
 /// CI entry: iOS SPM job `swift test --package-path ios` (see evidence doc).
 /// Round 2: seal_v2_corrected + handshake negative semantics.
+/// Round 3: shared golden-vectors.json on this branch now carries
+/// seal_v2_corrected + frame_limit; embedded values below must match it
+/// item for item (Python script cross-checks the file directly).
+/// F1 ruling: canonical max frame length 4MiB=4194304 (includes kind,
+/// excludes 4-byte prefix); 4194304 allowed, 4194305 rejected.
 final class NativeHandGoldenVectorsMuse4Tests: XCTestCase {
 
     private func hex(_ data: Data) -> String {
@@ -95,8 +100,8 @@ final class NativeHandGoldenVectorsMuse4Tests: XCTestCase {
         return try AES.GCM.open(box, using: SymmetricKey(data: key), authenticating: aad)
     }
 
-    /// Length includes the kind byte. Hand limit: hand_server MAX_FRAME_BYTES
-    /// = 4MiB at baseline; SPEC/relay limit is 4MiB+1KiB (see evidence F1).
+    /// Length includes the kind byte, excludes the 4-byte prefix.
+    /// F1 ruling: canonical max = 4MiB = 4194304; former 4MiB+1KiB void.
     private func parseFrame(_ data: Data) throws -> (Int, Data) {
         struct FrameError: Error, CustomStringConvertible {
             let description: String
@@ -306,8 +311,18 @@ final class NativeHandGoldenVectorsMuse4Tests: XCTestCase {
         XCTAssertNotEqual(wrongSecretProof, proof)
 
         checkReject("oversize") { _ = try parseFrame(unhex("0040000103")) }
-        print("NOTE oversize length 0x00400001=4194305 > hand MAX_FRAME_BYTES=4194304 "
-            + "but <= SPEC/relay limit 4MiB+1KiB=4195328; see evidence doc finding F1")
+        // F1 boundary: 4194304 allowed (kind included, prefix excluded).
+        var maxFrame = Data(count: 4 + 4194304)
+        maxFrame[1] = 0x40 // length 0x00400000 = 4194304
+        maxFrame[4] = 3 // kind=DATA
+        let (maxKind, maxBody) = try parseFrame(maxFrame)
+        print("PASS frame_limit.allowed_4194304 kind=\(maxKind) body_len=\(maxBody.count) "
+            + "(length includes kind, excludes 4-byte prefix)")
+        XCTAssertEqual(maxKind, 3)
+        XCTAssertEqual(maxBody.count, 4194304 - 1)
+        print("PASS frame_limit.rejected_4194305 length=0x00400001=4194305 > "
+            + "canonical MAX_FRAME_BYTES=4194304 (rejected above; F1 ruling, "
+            + "former 4MiB+1KiB limit void)")
         checkReject("zero_len") { _ = try parseFrame(unhex("00000000")) }
         checkReject("unknown_kind") { _ = try parseFrame(unhex("0000000163")) }
         checkReject("truncated") { _ = try parseFrame(unhex("0000001003")) }
