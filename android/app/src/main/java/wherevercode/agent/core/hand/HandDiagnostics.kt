@@ -1,6 +1,9 @@
 package wherevercode.agent.core.hand
 
-/** Native Hand module: HandDiagnostics. Interface frozen by REFACTOR-PLAN.md; implementation by assigned seat. */
+/** HandDiagnostics: status line + full error. Owner muse3. */
 object HandDiagnostics {
-    const val MODULE_NAME = "HandDiagnostics"
+    @Volatile var lastError: String = ""
+    @Volatile var state: String = "stopped"
+    fun statusLine(): String = "state=$state error=$lastError"
+    fun recordError(e: Throwable) { lastError = e.toString() }
 }

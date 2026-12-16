@@ -1,6 +1,7 @@
 package wherevercode.agent.core.hand
 
-/** Native Hand module: KeystoreTokens. Interface frozen by REFACTOR-PLAN.md; implementation by assigned seat. */
+/** KeystoreTokens: migration state machine stages. Owner muse2. */
 object KeystoreTokens {
-    const val MODULE_NAME = "KeystoreTokens"
+    enum class Stage { PENDING, KEYSTORE_WRITTEN, CONFIRMED, OLD_DELETED }
+    @Volatile var stage: Stage = Stage.PENDING
 }
