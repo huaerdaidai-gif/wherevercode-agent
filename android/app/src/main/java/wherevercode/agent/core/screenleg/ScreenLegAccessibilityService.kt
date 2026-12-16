@@ -50,6 +50,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         if (::queue.isInitialized) queue.emergencyStop()
+        pendingIdentities.clear()
     }
 
     override fun onDestroy() {
@@ -65,6 +66,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         targetPackage = pkg
         eventVersion.incrementAndGet()
         if (::queue.isInitialized) queue.retarget()
+        pendingIdentities.clear()
     }
 
     fun observe(): Observation? {
@@ -166,7 +168,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         ).also { if (it != null) pendingIdentities[it.id] = element.identity }
     }
 
-    private val pendingIdentities = mutableMapOf<Long, NodeIdentity>()
+    private val pendingIdentities = mutableMapOf<Long, NodeIdentity>() // bounded by queue; cleared on stop/retarget
 
     fun executeNext(): ClickOutcome? {
         if (!::queue.isInitialized) return ClickOutcome.REJECTED_NOT_CONNECTED
@@ -190,15 +192,6 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         return verified
     }
 
-    fun executeNext(expectedIdentity: NodeIdentity): ClickOutcome? {
-        if (!::queue.isInitialized) return ClickOutcome.REJECTED_NOT_CONNECTED
-        if (queue.isStopped()) return ClickOutcome.REJECTED_STOPPED
-        if (queue.isFrozen()) return ClickOutcome.REJECTED_FROZEN
-        val request = queue.takeNext() ?: return null
-        val outcome = performClick(request, expectedIdentity)
-        queue.complete(request.id, outcome)
-        return outcome
-    }
 
     private fun performClick(request: ClickRequest, expected: NodeIdentity): ClickOutcome {
         val target = targetPackage ?: return ClickOutcome.REJECTED_NOT_CONNECTED
