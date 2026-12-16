@@ -486,7 +486,7 @@ def open_sealed_any(session_key: bytes, sealed: bytes, session_id: bytes = b"", 
     try:
         pt = open_sealed_v2(session_key, sealed, build_aad(session_id, device_id, direction, 2, seq), direction)
         g = _REPLAY_GUARD if guard == 'default' else guard
-        if g is not None and not g.check_and_advance(session_id, direction, seq):
+        if g is not None and session_id and not g.check_and_advance(session_id, direction, seq):
             raise ValueError("replay rejected")
         return pt
     except Exception:
