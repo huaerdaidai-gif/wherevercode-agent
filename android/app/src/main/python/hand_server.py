@@ -441,6 +441,27 @@ def open_sealed_v2(session_key: bytes, sealed: bytes, aad: bytes, direction: str
     return AESGCM(derive_direction_key(session_key, direction)).decrypt(nonce, ciphertext, aad)
 
 
+class ReplayGuard:
+    """每会话每方向单调序号：同锁检查推进，最大前跳 1024，重复倒退拒绝。"""
+    def __init__(self):
+        import threading
+        self._lock = threading.Lock()
+        self._last = {}
+    def check_and_advance(self, session_id: bytes, direction: str, seq: int) -> bool:
+        with self._lock:
+            key = (session_id, direction)
+            last = self._last.get(key, 0)
+            if seq <= last or seq - last > 1024:
+                return False
+            self._last[key] = seq
+            return True
+
+
+def build_transcript(device_a: str, device_b: str, pub_a: bytes, pub_b: bytes, session_id: bytes, version: int, role: str, challenge: bytes) -> bytes:
+    parts = [device_a.encode(), device_b.encode(), hashlib.sha256(pub_a).digest(), hashlib.sha256(pub_b).digest(), session_id, str(version).encode(), role.encode(), challenge]
+    return b"".join(len(x).to_bytes(2, "big") + x for x in parts)
+
+
 def read_frame(conn: socket.socket, timeout: float) -> bytes:
     conn.settimeout(timeout)
     header = b""
