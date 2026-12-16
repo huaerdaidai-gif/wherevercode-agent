@@ -1,13 +1,13 @@
-# SPEC 与现实现一致性矩阵（2026-12-16）
-| 项 | 现实现 | SPEC v8 | 状态 |
-|---|---|---|---|
-| 帧/HMAC/session | relay_server.py | 同 | 一致 |
-| AES-GCM/X25519/HKDF | hand_server.py | 同 | 一致 |
-| 方向密钥 h2c/c2h | 无 | 新增 | 协议变更，muse1 实施 |
-| AAD 结构化 | 无（None） | 新增 | 协议变更，muse1 实施 |
-| transcript 互验 | hello 密封 | 扩展字段 | 协议变更，muse1 实施 |
-| 重放序号 | seq 字段已有 | 状态机 | 部分，muse1 补 |
-| 配对限流 | 码过期一次性锁定 | 阈值写死 | 部分，muse2 补 |
-| 撤销线性化 | 删登记断会话 | 同锁复查 | 部分，muse2 补 |
-| backup | allowBackup=false | 规则文件双保险 | 策略A完全禁止备份，规则保留防误开 |
-| 熄屏 | 306 真机 153 分钟以上 health | 验收 90 分钟 | 已实测，真实任务未验 |
+# SPEC 与现实现一致性矩阵（2026-12-16 终版交叉对比）
+| GPT P0 | 状态 |
+|---|---|
+| 方向密钥/AAD | 代码落地，主链路解密接入，加密回包待 App 同步 |
+| 重放 | ReplayGuard 接入主链路 |
+| transcript | 函数落地，握手接入待 App 同步 |
+| 配对限流 | 阈值写死，代码部分 |
+| 撤销线性化 | 未做，muse2 |
+| 三端 vectors | Python 全组，Android/iOS muse4 |
+| 迁移回滚 | 状态机文档，代码 muse2 |
+| 熄屏证据 | 153 分钟以上 health，真实任务未验 |
+| backup | allowBackup=false 策略A |
+| 分工 | 文件级 muse1-4 |
