@@ -70,4 +70,32 @@ class DeviceKeysTest {
     fun `hkdf info string is the cross-device v1 string`() {
         assertEquals("wherevercode-cross-device/v1", DeviceKeys.HKDF_INFO)
     }
+
+    private fun hexBytes(hex: String): ByteArray =
+        ByteArray(hex.length / 2) { i -> hex.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+
+    @Test
+    fun `x25519 matches RFC 7748 Alice vector`() {
+        // RFC 7748 section 6.1: Alice private -> Alice public.
+        val alicePrivate = hexBytes("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+        val alicePublic = hexBytes("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")
+        assertArrayEquals(alicePublic, DeviceKeys.publicKeyFromPrivate(alicePrivate))
+    }
+
+    @Test
+    fun `deriveSessionKey rejects low-order peer public keys`() {
+        val own = DeviceKeys.generateKeyPair()
+        val lowOrder = listOf(
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "0100000000000000000000000000000000000000000000000000000000000000",
+            "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        )
+        for (hex in lowOrder) {
+            assertThrows(IllegalArgumentException::class.java) {
+                DeviceKeys.deriveSessionKey(own.privateKey, hexBytes(hex))
+            }
+        }
+    }
 }

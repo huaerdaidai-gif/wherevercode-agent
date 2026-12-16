@@ -1,6 +1,5 @@
 package wherevercode.agent.core.security
 
-import java.math.BigInteger
 import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.Cipher
@@ -13,8 +12,9 @@ import javax.crypto.spec.SecretKeySpec
  *
  * Ported from the old project's `cross_device_crypto.py`
  * (blob 347d199a, main fd6b43d2):
- * - X25519 key agreement (RFC 7748) — old code used a pure-Python ladder;
- *   this port uses a pure-Kotlin ladder over BigInteger.
+ * - X25519 key agreement (RFC 7748) — fixed-limb (16x16-bit) Montgomery
+ *   ladder with branchless conditional swaps; no BigInteger (its variable
+ *   length arithmetic is not constant-time).
  * - Session key: HKDF-SHA256 over the shared secret, salt = SHA-256 of
  *   the two public keys sorted (order-independent), info =
  *   "wherevercode-cross-device/v1" (kept byte-identical so old devices
@@ -30,23 +30,47 @@ import javax.crypto.spec.SecretKeySpec
  *   here (and vice versa) — the envelope format changed with the
  *   contract, by design.
  *
- * X25519 implementation choice (contract allows two options): pure-Kotlin
- * RFC 7748, NOT BouncyCastle. Reasons: minSdk is 26 and JCA "XDH" needs
- * API 31+; a pure-Kotlin ladder adds no dependency, works identically in
- * JVM unit tests and on the phone, and the old project already proved a
- * pure-language ladder. ECDH P-256 is NOT used (it would break interop
- * with old devices).
+ * X25519 implementation choice: pure-Kotlin RFC 7748, NOT BouncyCastle.
+ * Reasons: minSdk is 26 and JCA "XDH" needs API 31+; a pure-Kotlin ladder
+ * adds no dependency and works identically in JVM unit tests and on the
+ * phone. The ladder runs a fixed number of limb operations with
+ * branchless swaps and no data-dependent branches on secret bits (the
+ * only branches are on public values: the fixed inversion exponent and
+ * the final all-zero / low-order rejection). ECDH P-256 is NOT used (it
+ * would break interop with old devices).
+ *
+ * Low-order peer public keys are rejected two ways: an explicit
+ * constant-time comparison against the known low-order u-coordinate
+ * encodings, and an all-zero shared
+ * secret check after the ladder (RFC 7748 section 6.1).
  */
 object DeviceKeys {
     const val HKDF_INFO: String = "wherevercode-cross-device/v1"
 
     data class KeyPair(val publicKey: ByteArray, val privateKey: ByteArray)
 
-    // BigInteger.TWO is absent on older Android releases supported by minSdk 26.
-    private val TWO: BigInteger = BigInteger.valueOf(2)
-    private val P: BigInteger = TWO.pow(255).subtract(BigInteger.valueOf(19))
-    private val A24: BigInteger = BigInteger.valueOf(121665)
     private val BASE_POINT: ByteArray = ByteArray(32).also { it[0] = 9 }
+
+    // p = 2^255 - 19 in 16 little-endian 16-bit limbs.
+    private val P_LIMBS: LongArray = LongArray(16) { i ->
+        when (i) {
+            0 -> 0xFFEDL
+            15 -> 0x7FFFL
+            else -> 0xFFFFL
+        }
+    }
+
+    // Low-order u-coordinate encodings rejected up front (0, 1, p-1, p,
+    // p+1). Defence in depth only: the authoritative check is the
+    // all-zero shared secret rejection in deriveSessionKey, which also
+    // catches the remaining order-8 curve/twist points.
+    private val LOW_ORDER_U: Array<ByteArray> = arrayOf(
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "0100000000000000000000000000000000000000000000000000000000000000",
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    ).map { hex -> ByteArray(32) { i -> hex.substring(i * 2, i * 2 + 2).toInt(16).toByte() } }.toTypedArray()
     private const val NONCE_BYTES: Int = 12
     private const val TAG_BITS: Int = 128
 
@@ -58,7 +82,7 @@ object DeviceKeys {
 
     fun publicKeyFromPrivate(privateKey: ByteArray): ByteArray {
         require(privateKey.size == 32) { "cross_device_crypto_bad_key" }
-        return x25519(clamp(privateKey), BASE_POINT)
+        return x25519(privateKey, BASE_POINT)
     }
 
     /**
@@ -69,8 +93,12 @@ object DeviceKeys {
         require(ownPrivateKey.size == 32 && peerPublicKey.size == 32) {
             "cross_device_crypto_bad_key"
         }
+        require(!isLowOrderU(peerPublicKey)) { "cross_device_crypto_low_order_public_key" }
         val ownPublic = publicKeyFromPrivate(ownPrivateKey)
-        val shared = x25519(clamp(ownPrivateKey), peerPublicKey)
+        val shared = x25519(ownPrivateKey, peerPublicKey)
+        var sharedOr = 0
+        for (byte in shared) sharedOr = sharedOr or (byte.toInt() and 0xFF)
+        require(sharedOr != 0) { "cross_device_crypto_low_order_public_key" }
         val (first, second) = if (compareBytes(ownPublic, peerPublicKey) <= 0) {
             ownPublic to peerPublicKey
         } else {
@@ -176,64 +204,160 @@ fun deriveDirectionKey(sessionKey: ByteArray, direction: String): ByteArray {
         return a.size - b.size
     }
 
-    private fun clamp(raw: ByteArray): BigInteger {
-        val key = raw.copyOf()
-        key[0] = (key[0].toInt() and 248).toByte()
-        key[31] = (key[31].toInt() and 127).toByte()
-        key[31] = (key[31].toInt() or 64).toByte()
-        return BigInteger(1, key.reversedArray())
+    private fun isLowOrderU(u: ByteArray): Boolean {
+        var matched = 0
+        for (candidate in LOW_ORDER_U) {
+            var diff = 0
+            for (i in 0 until 32) {
+                diff = diff or ((u[i].toInt() xor candidate[i].toInt()) and 0xFF)
+            }
+            // diff == 0 -> match; fold without branching on which candidate.
+            matched = matched or (1 - minOf(diff, 1))
+        }
+        return matched != 0
     }
 
-    private fun decodeU(data: ByteArray): BigInteger {
-        val reversed = data.reversedArray()
-        val mask = TWO.pow(255).subtract(BigInteger.ONE)
-        return BigInteger(1, reversed).and(mask)
+    // ---- Fixed-limb field arithmetic mod 2^255 - 19 (16 x 16-bit limbs) ----
+    // Every operation runs a fixed number of limb steps. Limbs are Long so
+    // products of two 16-bit limbs and their 16-term sums cannot overflow.
+
+    private fun feNormalize(t: LongArray): LongArray {
+        val work = LongArray(32)
+        t.copyInto(work, 0, 0, minOf(t.size, 32))
+        repeat(4) {
+            // Fold limbs >= 16: 2^256 = 38 (mod p).
+            for (i in 31 downTo 16) {
+                work[i - 16] += work[i] * 38L
+                work[i] = 0L
+            }
+            var carry = 0L
+            for (i in 0 until 16) {
+                val v = work[i] + carry
+                work[i] = v and 0xFFFFL
+                carry = v ushr 16
+            }
+            work[0] += carry * 38L
+        }
+        return work.copyOfRange(0, 16)
     }
 
-    private fun encodeU(value: BigInteger): ByteArray {
-        val masked = value.and(TWO.pow(255).subtract(BigInteger.ONE))
-        val bigEndian = masked.toByteArray()
-        val stripped = if (bigEndian.size > 32) bigEndian.copyOfRange(bigEndian.size - 32, bigEndian.size) else bigEndian
-        val padded = ByteArray(32)
-        stripped.copyInto(padded, 32 - stripped.size)
-        return padded.reversedArray()
+    private fun feAdd(a: LongArray, b: LongArray): LongArray =
+        feNormalize(LongArray(16) { a[it] + b[it] })
+
+    private fun feSub(a: LongArray, b: LongArray): LongArray =
+        feNormalize(LongArray(16) { a[it] + 2L * P_LIMBS[it] - b[it] })
+
+    private fun feMul(a: LongArray, b: LongArray): LongArray {
+        val t = LongArray(32)
+        for (i in 0 until 16) {
+            for (j in 0 until 16) {
+                t[i + j] += a[i] * b[j]
+            }
+        }
+        return feNormalize(t)
+    }
+
+    private fun feMulSmall(a: LongArray, m: Long): LongArray =
+        feNormalize(LongArray(16) { a[it] * m })
+
+    private fun feDecode(data: ByteArray): LongArray {
+        val out = LongArray(16)
+        for (i in 0 until 16) {
+            var v = (data[2 * i].toInt() and 0xFF) or ((data[2 * i + 1].toInt() and 0xFF) shl 8)
+            if (i == 15) v = v and 0x7FFF
+            out[i] = v.toLong()
+        }
+        return out
+    }
+
+    private fun feEncode(aIn: LongArray): ByteArray {
+        var a = feNormalize(aIn)
+        // Branchless conditional subtract p, twice (a < 2^256 < 3p).
+        repeat(2) {
+            val diff = LongArray(16)
+            var borrow = 0L
+            for (i in 0 until 16) {
+                var v = a[i] - P_LIMBS[i] - borrow
+                // borrow = 1 iff v < 0, computed branchlessly.
+                borrow = (v shr 63) and 1L
+                v += borrow shl 16
+                diff[i] = v
+            }
+            val mask = borrow - 1L // borrow=0 -> -1 (take diff); borrow=1 -> 0 (keep a)
+            a = LongArray(16) { (diff[it] and mask) or (a[it] and mask.inv()) }
+        }
+        val out = ByteArray(32)
+        for (i in 0 until 16) {
+            out[2 * i] = (a[i] and 0xFFL).toByte()
+            out[2 * i + 1] = ((a[i] ushr 8) and 0xFFL).toByte()
+        }
+        return out
+    }
+
+    private fun feInvert(a: LongArray): LongArray {
+        // a^(p-2); exponent is public, so branching on its bits is fine.
+        var result = LongArray(16).also { it[0] = 1L }
+        // p - 2 = 2^255 - 21: bits 254..5 set, low bits 01011 pattern.
+        for (bit in 254 downTo 0) {
+            result = feMul(result, result)
+            val exponentBit = when {
+                bit >= 5 -> 1
+                bit == 4 -> 0
+                bit == 3 -> 1
+                bit == 2 -> 0
+                bit == 1 -> 1
+                else -> 1
+            }
+            if (exponentBit == 1) result = feMul(result, a)
+        }
+        return result
+    }
+
+    private fun feCswap(swap: Int, a: LongArray, b: LongArray) {
+        val mask = (-swap).toLong()
+        for (i in 0 until 16) {
+            val diff = mask and (a[i] xor b[i])
+            a[i] = a[i] xor diff
+            b[i] = b[i] xor diff
+        }
     }
 
     /** Montgomery ladder, RFC 7748. Returns the 32-byte shared u-coordinate. */
-    private fun x25519(scalar: BigInteger, pointBytes: ByteArray): ByteArray {
-        val u = decodeU(pointBytes)
-        var x1 = u
-        var x2 = BigInteger.ONE
-        var z2 = BigInteger.ZERO
-        var x3 = u
-        var z3 = BigInteger.ONE
+    private fun x25519(privateKey: ByteArray, pointBytes: ByteArray): ByteArray {
+        val scalar = privateKey.copyOf()
+        scalar[0] = (scalar[0].toInt() and 248).toByte()
+        scalar[31] = (scalar[31].toInt() and 127).toByte()
+        scalar[31] = (scalar[31].toInt() or 64).toByte()
+        val x1 = feDecode(pointBytes)
+        var x2 = LongArray(16).also { it[0] = 1L }
+        var z2 = LongArray(16)
+        var x3 = x1.copyOf()
+        var z3 = LongArray(16).also { it[0] = 1L }
         var swap = 0
         for (bit in 254 downTo 0) {
-            val k = scalar.testBit(bit)
-            swap = swap xor (if (k) 1 else 0)
-            if (swap == 1) {
-                val t = x2; x2 = x3; x3 = t
-                val t2 = z2; z2 = z3; z3 = t2
-            }
-            swap = if (k) 1 else 0
-            val a = (x2 + z2).mod(P)
-            val aa = a.multiply(a).mod(P)
-            val b = (x2 - z2).mod(P)
-            val bb = b.multiply(b).mod(P)
-            val e = (aa - bb).mod(P)
-            val c = (x3 + z3).mod(P)
-            val d = (x3 - z3).mod(P)
-            val da = d.multiply(a).mod(P)
-            val cb = c.multiply(b).mod(P)
-            x3 = (da + cb).mod(P).let { it.multiply(it).mod(P) }
-            z3 = x1.multiply((da - cb).mod(P).let { it.multiply(it).mod(P) }).mod(P)
-            x2 = aa.multiply(bb).mod(P)
-            z2 = e.multiply(aa + A24.multiply(e)).mod(P)
+            val k = (scalar[bit / 8].toInt() ushr (bit % 8)) and 1
+            swap = swap xor k
+            feCswap(swap, x2, x3)
+            feCswap(swap, z2, z3)
+            swap = k
+            val a = feAdd(x2, z2)
+            val aa = feMul(a, a)
+            val b = feSub(x2, z2)
+            val bb = feMul(b, b)
+            val e = feSub(aa, bb)
+            val c = feAdd(x3, z3)
+            val d = feSub(x3, z3)
+            val da = feMul(d, a)
+            val cb = feMul(c, b)
+            val daPlusCb = feAdd(da, cb)
+            val daMinusCb = feSub(da, cb)
+            x3 = feMul(daPlusCb, daPlusCb)
+            z3 = feMul(x1, feMul(daMinusCb, daMinusCb))
+            x2 = feMul(aa, bb)
+            z2 = feMul(e, feAdd(aa, feMulSmall(e, 121665L)))
         }
-        if (swap == 1) {
-            val t = x2; x2 = x3; x3 = t
-            val t2 = z2; z2 = z3; z3 = t2
-        }
-        return encodeU(x2.multiply(z2.modPow(P.subtract(TWO), P)).mod(P))
+        feCswap(swap, x2, x3)
+        feCswap(swap, z2, z3)
+        return feEncode(feMul(x2, feInvert(z2)))
     }
 }
