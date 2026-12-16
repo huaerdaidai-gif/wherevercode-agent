@@ -122,6 +122,158 @@ final class HandClientTests: XCTestCase {
         // v1 open 不能解 v2 帧（无异常降级通道）。
         XCTAssertThrowsError(try HandCrypto.open(sessionKey: key, sealedData: sealed))
     }
+    // 2d. sendPairConfirm 协商：seal_version 缺失才 v1 兼容；错类型/
+    // 版本3/v2 transcript 缺失或篡改一律拒绝且不发送配对帧；合法 v2 收发成功。
+    func testSendPairConfirmSealNegotiation() throws {
+        let ownId = "iphone-test"
+        let serverId = "hand-test"
+        let ownPriv = Curve25519.KeyAgreement.PrivateKey()
+        let serverPriv = Curve25519.KeyAgreement.PrivateKey()
+        let serverPub = serverPriv.publicKey.rawRepresentation
+        let sessionKey = try HandCrypto.deriveSessionKey(
+            ownPrivate: serverPriv, peerPublic: ownPriv.publicKey
+        )
+        let transcript = HandCrypto.transcriptHashHex(
+            deviceA: serverId, deviceB: ownId,
+            publicKeyA: serverPub,
+            publicKeyB: ownPriv.publicKey.rawRepresentation
+        )
+        let approvedPlain = Data(#"{"type":"cross_device_pair_approved"}"#.utf8)
+
+        final class FakeTransport {
+            var sent: [Data] = []
+            var reply: Data?
+            var saved: [(String, Data)] = []
+        }
+
+        // 经 JSONSerialization 构造 hello，保证 seal_version 的
+        // NSNumber/NSNull/字符串等真实线缆类型参与协商判定。
+        func helloJson(sealVersionField: String?, transcriptField: String?) throws -> [String: Any] {
+            var fields = [
+                "\"device_id\":\"\(serverId)\"",
+                "\"public_key_b64\":\"\(serverPub.base64EncodedString())\"",
+                "\"client_status\":\"PENDING\""
+            ]
+            if let sealVersionField { fields.append("\"seal_version\":\(sealVersionField)") }
+            if let transcriptField { fields.append("\"transcript_hash\":\(transcriptField)") }
+            let data = Data("{\(fields.joined(separator: ","))}".utf8)
+            return try XCTUnwrap(
+                try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            )
+        }
+
+        func run(
+            _ hello: [String: Any], reply: Data?
+        ) throws -> (PairConfirmResult, FakeTransport) {
+            let fake = FakeTransport()
+            fake.reply = reply
+            let result = try HandClient.performPairConfirm(
+                serverHelloJson: hello,
+                helloPublicKey: serverPub,
+                targetDeviceId: serverId,
+                ownId: ownId,
+                ownPriv: ownPriv,
+                cleanCode: "123456",
+                writeFrame: { fake.sent.append($0) },
+                readFrame: { try XCTUnwrap(fake.reply) },
+                savePeerPublicKey: { fake.saved.append(($0, $1)) }
+            )
+            return (result, fake)
+        }
+
+        func envelope(_ plain: Data) throws -> [String: Any] {
+            try XCTUnwrap(
+                try JSONSerialization.jsonObject(with: plain) as? [String: Any]
+            )
+        }
+
+        // 缺失字段：v1 兼容窗口，配对帧走 v1 且信封不带 seal_version。
+        let missingHello = try helloJson(sealVersionField: nil, transcriptField: nil)
+        XCTAssertEqual(
+            HandClient.pairSealNegotiation(serverHelloJson: missingHello), .v1
+        )
+        let v1Reply = try HandCrypto.seal(sessionKey: sessionKey, plaintext: approvedPlain)
+        let (v1Result, v1Fake) = try run(missingHello, reply: v1Reply)
+        XCTAssertEqual(v1Result, .approved)
+        XCTAssertEqual(v1Fake.sent.count, 1)
+        let v1Env = try envelope(
+            HandCrypto.open(sessionKey: sessionKey, sealedData: v1Fake.sent[0])
+        )
+        XCTAssertEqual(v1Env["type"] as? String, "cross_device_pair_confirm")
+        XCTAssertNil(v1Env["seal_version"])
+        XCTAssertEqual(v1Fake.saved.count, 1)
+
+        // 字段存在但类型错误/非整数/不是 2（含未知版本 3、显式 1）：
+        // 全部拒绝，且绝不发送配对帧、不保存公钥。
+        for field in ["\"2\"", "true", "2.0", "null", "3", "1", "0", "-2", "[2]"] {
+            let hello = try helloJson(
+                sealVersionField: field,
+                transcriptField: "\"\(transcript)\""
+            )
+            XCTAssertEqual(
+                HandClient.pairSealNegotiation(serverHelloJson: hello), .rejected,
+                "seal_version=\(field) 必须拒绝"
+            )
+            let (result, fake) = try run(hello, reply: nil)
+            guard case .failed = result else {
+                XCTFail("seal_version=\(field) 应 failed，实际 \(result)")
+                continue
+            }
+            XCTAssertTrue(fake.sent.isEmpty, "seal_version=\(field) 不得发送配对帧")
+            XCTAssertTrue(fake.saved.isEmpty)
+        }
+
+        // v2 但 transcript_hash 缺失/篡改/类型错误：拒绝且不发帧。
+        let tampered = String(repeating: "0", count: 64)
+        for transcriptField in [nil, "\"\(tampered)\"", "123"] as [String?] {
+            let hello = try helloJson(
+                sealVersionField: "2", transcriptField: transcriptField
+            )
+            let (result, fake) = try run(hello, reply: nil)
+            guard case .failed = result else {
+                XCTFail("transcript=\(String(describing: transcriptField)) 应 failed，实际 \(result)")
+                continue
+            }
+            XCTAssertTrue(fake.sent.isEmpty, "transcript 校验失败不得发送配对帧")
+            XCTAssertTrue(fake.saved.isEmpty)
+        }
+
+        // 合法 v2：transcript 一致，c2h 发帧 + h2c 回执收发成功。
+        let v2Hello = try helloJson(
+            sealVersionField: "2", transcriptField: "\"\(transcript)\""
+        )
+        XCTAssertEqual(
+            HandClient.pairSealNegotiation(serverHelloJson: v2Hello), .v2
+        )
+        let v2Reply = try HandCrypto.sealV2(
+            sessionKey: sessionKey, plaintext: approvedPlain,
+            aad: HandCrypto.buildAad(
+                sessionId: Data(), deviceId: ownId,
+                direction: "h2c", version: 2, seq: 1
+            ),
+            direction: "h2c"
+        )
+        let (v2Result, v2Fake) = try run(v2Hello, reply: v2Reply)
+        XCTAssertEqual(v2Result, .approved)
+        XCTAssertEqual(v2Fake.sent.count, 1)
+        let v2Env = try envelope(try HandCrypto.openV2(
+            sessionKey: sessionKey, sealedData: v2Fake.sent[0],
+            aad: HandCrypto.buildAad(
+                sessionId: Data(), deviceId: ownId,
+                direction: "c2h", version: 2, seq: 1
+            ),
+            direction: "c2h"
+        ))
+        XCTAssertEqual(v2Env["type"] as? String, "cross_device_pair_confirm")
+        XCTAssertEqual(v2Env["seal_version"] as? Int, 2)
+        XCTAssertEqual(v2Env["seq"] as? Int, 1)
+        XCTAssertEqual(v2Env["source_device_id"] as? String, ownId)
+        XCTAssertEqual(v2Env["target_device_id"] as? String, serverId)
+        XCTAssertEqual(v2Env["code"] as? String, "123456")
+        XCTAssertEqual(v2Fake.saved.count, 1)
+        XCTAssertEqual(v2Fake.saved.first?.0, serverId)
+        XCTAssertEqual(v2Fake.saved.first?.1, serverPub)
+    }
 
     // 3. 验证 v2 规范任务凭据签发与格式
     func testV2TaskCredentialSigning() throws {
