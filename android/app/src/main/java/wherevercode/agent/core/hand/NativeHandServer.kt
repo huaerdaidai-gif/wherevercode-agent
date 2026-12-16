@@ -54,6 +54,7 @@ class NativeHandServer(
     private val displayName: String = "App Host",
     val port: Int = DEFAULT_PORT,
     private val allowV1: Boolean = true,
+    private val onRelayConfig: ((String, String) -> Unit)? = null,
 ) {
     private val lock = Any()
     private val random = SecureRandom()
@@ -110,6 +111,7 @@ class NativeHandServer(
 
     fun isRunning(): Boolean = running
     fun relayRegistered(): Boolean = relay?.registered == true
+    fun relayHasSecret(): Boolean = relaySecret.isNotBlank()
     fun relayLastError(): String = relay?.lastError ?: relayConfigError
 
     fun start() {
@@ -597,6 +599,30 @@ class NativeHandServer(
                     JSONObject().put("rotated", true)
                         .put("pair_code", rotatePairCode())
                         .put("expires_in", PAIR_CODE_TTL_SECONDS), seq + 1)
+            }
+            "set_relay_config" -> {
+                // Approved paired client pushes relay address+token over
+                // the sealed admin channel (auto-config: user never
+                // types a token). Persist via callback, apply live.
+                if (!envelope.optBoolean("confirmed")) {
+                    channel.error(envelope, seq + 1, ERR_COMMAND_NOT_ALLOWED,
+                        "下发中继配置需要确认（confirmed 缺失）"); return
+                }
+                val args = envelope.optJSONObject("args") ?: JSONObject()
+                val addr = args.optString("tcp_relay_address").trim()
+                val secret = args.optString("tcp_relay_token").trim()
+                if (addr.isBlank() || secret.isBlank()) {
+                    channel.error(envelope, seq + 1, ERR_COMMAND_NOT_ALLOWED,
+                        "中继地址与令牌都不能为空"); return
+                }
+                setRelay(addr, secret)
+                try { onRelayConfig?.invoke(addr, secret) } catch (_: Exception) { }
+                audit(JSONObject().put("event", "set_relay_config")
+                    .put("client", clientId).put("relay", addr))
+                channel.send(envelope, "wherevercode_device_admin_reply",
+                    JSONObject().put("relay_config_set", true)
+                        .put("tcp_relay_address", addr)
+                        .put("relay_registered", relayRegistered()), seq + 1)
             }
             "device_status", "device_capabilities" -> {
                 val args = JSONObject()
