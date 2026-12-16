@@ -420,6 +420,47 @@ class DirectTransportTest {
     }
 
     @Test
+    fun `negotiateHello rejects non-v2 seal_version`() = runBlocking {
+        // Strict v2 only at the transport layer too: 1, 3, illegal
+        // numbers and a non-numeric value must fail closed instead
+        // of returning a HelloNegotiation spoken as v2.
+        val serverPubKey = ByteArray(32) { 7 }
+        val fingerprint = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(serverPubKey).joinToString("") { "%02x".format(it) }
+        for (version in listOf<Any>(1, 3, 0, -1, "bogus")) {
+            val port = startServer { _, out ->
+                val reply = JSONObject(helloJson(
+                    publicKeyB64 = java.util.Base64.getEncoder()
+                        .encodeToString(serverPubKey),
+                ))
+                reply.put("seal_version", version)
+                reply.put(
+                    "session_id_b64",
+                    java.util.Base64.getEncoder()
+                        .encodeToString(ByteArray(16) { 9 }),
+                )
+                reply.put("transcript_hash", "ab".repeat(32))
+                writeFrame(out, reply.toString().toByteArray(Charsets.UTF_8))
+            }
+            val conn = DirectTransport()
+                .connect(peer.copy(port = port, fingerprintSha256 = fingerprint))
+            try {
+                conn.negotiateHello("k70", ByteArray(32) { 3 }, ByteArray(32) { 5 })
+                fail("seal_version=$version must be rejected")
+            } catch (e: java.io.IOException) {
+                assertTrue(
+                    "seal_version=$version: ${e.message}",
+                    e.message?.contains("seal_version") == true,
+                )
+            } finally {
+                conn.close()
+                server?.close()
+                serverThread?.join(1000)
+            }
+        }
+    }
+
+    @Test
     fun `hello reply with wrong device id is rejected`() = runBlocking {
         val port = startServerFrames(2) { _, out ->
             writeFrame(out, helloJson(deviceId = "someone-else").toByteArray(Charsets.UTF_8))
