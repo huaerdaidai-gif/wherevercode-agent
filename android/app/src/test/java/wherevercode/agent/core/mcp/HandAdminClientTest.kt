@@ -8,6 +8,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import wherevercode.agent.core.hand.SealedCodec
 import wherevercode.agent.core.security.DeviceKeys
 import wherevercode.agent.core.security.PeerTrustChecker
 import wherevercode.agent.core.transport.DiscoveredPeer
@@ -86,6 +87,16 @@ class HandAdminClientTest {
     private fun sessionKey(): ByteArray =
         DeviceKeys.deriveSessionKey(ownKeyPair.privateKey, peerKeyPair.publicKey)
 
+    /** Peer-side (hand) v2 codec mirroring HandClient's channel. */
+    private fun peerCodec(key: ByteArray = sessionKey()): SealedCodec = SealedCodec(
+        key,
+        SealedCodec.sessionIdFor(ownKeyPair.publicKey, peerKeyPair.publicKey),
+        "mac",
+        "k70",
+        "h2c",
+        "c2h",
+    )
+
     private fun client(
         transport: TransportAdapter,
         trustChecker: PeerTrustChecker,
@@ -110,7 +121,7 @@ class HandAdminClientTest {
     }
 
     private fun sealedReply(args: Map<String, String>): ByteArray =
-        DeviceKeys.seal(sessionKey(), adminReplyJson(args).toByteArray(Charsets.UTF_8))
+        peerCodec().seal(adminReplyJson(args).toByteArray(Charsets.UTF_8), seq = 2)
 
     @Test
     fun `requestHandAdmin sends confirmed admin envelope and returns args`() = runBlocking {
@@ -131,7 +142,7 @@ class HandAdminClientTest {
         assertEquals("237ad2080ea3", ok.args["version"])
         // 发出去的信封：管理类型 + update_hand + confirmed=true。
         val sent = JSONObject(
-            String(DeviceKeys.open(sessionKey(), connection.sentBytes!!), Charsets.UTF_8),
+            String(peerCodec().open(connection.sentBytes!!).plaintext, Charsets.UTF_8),
         )
         assertEquals(HandProtocol.DEVICE_ADMIN_TYPE, sent.getString("type"))
         assertEquals("update_hand", sent.getString("action"))
@@ -158,7 +169,7 @@ class HandAdminClientTest {
         bad.put("version", 1)
         bad.put("args", JSONObject())
         val connection = AdminFakeTransportConnection(
-            listOf(DeviceKeys.seal(sessionKey(), bad.toString().toByteArray(Charsets.UTF_8))),
+            listOf(peerCodec().seal(bad.toString().toByteArray(Charsets.UTF_8), seq = 2)),
         )
         val result = client(
             AdminFakeTransport(connection),

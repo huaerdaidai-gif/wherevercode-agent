@@ -9,6 +9,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import wherevercode.agent.core.hand.SealedCodec
 import wherevercode.agent.core.security.DeviceKeys
 import wherevercode.agent.core.security.PeerTrustChecker
 import wherevercode.agent.core.security.parseTaskCredential
@@ -109,8 +110,18 @@ class HandClientTest {
     private fun sessionKey(): ByteArray =
         DeviceKeys.deriveSessionKey(ownKeyPair.privateKey, peerKeyPair.publicKey)
 
+    /** Peer-side (hand) v2 codec mirroring HandClient's channel. */
+    private fun peerCodec(key: ByteArray = sessionKey()): SealedCodec = SealedCodec(
+        key,
+        SealedCodec.sessionIdFor(ownKeyPair.publicKey, peerKeyPair.publicKey),
+        "testdevice",
+        "k70",
+        "h2c",
+        "c2h",
+    )
+
     private fun sealedFrame(key: ByteArray, envelope: HandEnvelope): ByteArray =
-        DeviceKeys.seal(key, HandProtocol.toJson(envelope).toByteArray(Charsets.UTF_8))
+        peerCodec(key).seal(HandProtocol.toJson(envelope).toByteArray(Charsets.UTF_8), envelope.seq)
 
     private fun responseEnvelope(
         type: String,
@@ -226,7 +237,7 @@ class HandClientTest {
         client(FakeTransport(connection), FakeTrustChecker()).call(request()).toList()
         val sent = connection.sentBytes
         assertTrue(sent != null)
-        val opened = DeviceKeys.open(sessionKey(), sent!!)
+        val opened = peerCodec().open(sent!!).plaintext
         val envelope = HandProtocol.parseJson(String(opened, Charsets.UTF_8))
         assertEquals("task-1", envelope?.taskId)
         val credential = parseTaskCredential(envelope?.args?.get("credential").orEmpty())

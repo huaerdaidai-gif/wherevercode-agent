@@ -7,6 +7,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import wherevercode.agent.core.hand.SealedCodec
 import wherevercode.agent.core.security.DeviceKeys
 import wherevercode.agent.core.security.PeerTrustChecker
 import wherevercode.agent.core.security.RemoteCredentialKeys
@@ -83,6 +84,16 @@ class HandClientWsTokenTest {
     private fun sessionKey(): ByteArray =
         DeviceKeys.deriveSessionKey(ownKeyPair.privateKey, peerKeyPair.publicKey)
 
+    /** Peer-side (hand) v2 codec mirroring HandClient's channel. */
+    private fun peerCodec(key: ByteArray = sessionKey()): SealedCodec = SealedCodec(
+        key,
+        SealedCodec.sessionIdFor(ownKeyPair.publicKey, peerKeyPair.publicKey),
+        "remote-device",
+        "k70",
+        "h2c",
+        "c2h",
+    )
+
     private fun client(connection: TransportConnection, trust: PeerTrustChecker) =
         HandClient(
             transport = WsTokenFakeTransport(connection),
@@ -115,7 +126,7 @@ class HandClientWsTokenTest {
     }
 
     private fun sealedReply(json: String): ByteArray =
-        DeviceKeys.seal(sessionKey(), json.toByteArray(Charsets.UTF_8))
+        peerCodec().seal(json.toByteArray(Charsets.UTF_8), seq = 2)
 
     @Test
     fun ok_returnsTokenAndExpiresIn() = runBlocking {
@@ -133,7 +144,7 @@ class HandClientWsTokenTest {
         val connection = WsTokenFakeConnection(listOf(sealedReply(replyJson())))
         client(connection, trust()).requestWsToken(peer)
         val sent = requireNotNull(connection.sentBytes) { "未发出任何请求" }
-        val opened = DeviceKeys.open(sessionKey(), sent)
+        val opened = peerCodec().open(sent).plaintext
         val obj = JSONObject(String(opened, Charsets.UTF_8))
         assertEquals(HandClient.TYPE_WS_TOKEN, obj.optString("type"))
         assertEquals(1, obj.optInt("version"))
