@@ -599,6 +599,24 @@ public struct HandCrypto {
         return try AES.GCM.open(sealedBox, using: sessionKey)
     }
 
+public static func deriveDirectionKey(sessionKey: SymmetricKey, direction: String) -> SymmetricKey {
+        let info = hkdfInfo + "/" + direction
+        let salt = Data(SHA256.hash(data: Data(info.utf8)))
+        return HKDF<SHA256>.deriveKey(inputKeyMaterial: sessionKey, salt: salt, info: Data(info.utf8), outputByteCount: 32)
+    }
+
+    public static func sealV2(sessionKey: SymmetricKey, plaintext: Data, aad: Data, direction: String) throws -> Data {
+        let nonce = AES.GCM.Nonce()
+        let box = try AES.GCM.seal(plaintext, using: deriveDirectionKey(sessionKey: sessionKey, direction: direction), nonce: nonce, authenticating: aad)
+        guard let combined = box.combined else { throw HandClientError.cryptoError("sealV2 export failed") }
+        return combined
+    }
+
+    public static func openV2(sessionKey: SymmetricKey, sealedData: Data, aad: Data, direction: String) throws -> Data {
+        let box = try AES.GCM.SealedBox(combined: sealedData)
+        return try AES.GCM.open(box, using: deriveDirectionKey(sessionKey: sessionKey, direction: direction), authenticating: aad)
+    }
+
     /// 签发 v2 规范任务凭据 (HMAC-SHA256 + Base64URL)
     public static func issueV2Credential(
         userId: String = "",
