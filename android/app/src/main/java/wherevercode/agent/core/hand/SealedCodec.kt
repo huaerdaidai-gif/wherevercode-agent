@@ -7,21 +7,24 @@ import wherevercode.agent.core.security.DeviceKeys
  * SealedCodec: v2 sealed frames for the Hand channel. Owner muse1.
  * Spec: docs/native-hand/SPEC.md (sealing & keys section).
  *
- * Wire format: [version=2][seq: 8-byte big-endian][nonce+AES-256-GCM ct+tag].
- * The seq travels in cleartext in the header because the receiver cannot
- * know it before opening the frame; it is bound into the GCM AAD together
- * with session id, sender device id, direction and version, so tampering
- * with the header fails authentication. There is no v1 fallback: a frame
- * whose version byte is not 2 is rejected outright.
+ * Wire format: [12-byte nonce][AES-256-GCM ct+tag], exactly the server
+ * side seal_v2/open_sealed_v2 bytes (SPEC: nonce prefix, tag suffix).
+ * There is no version/seq header on the wire: version and seq are bound
+ * into the GCM AAD together with session id, device id and direction,
+ * and the receiver supplies the expected seq (request seq is 1, replies
+ * start at request seq + 1 and increase by one per frame). A frame
+ * sealed for any other seq/version fails authentication; there is no
+ * v1 fallback.
  *
  * Direction keys and AAD come from [DeviceKeys.sealV2]/[DeviceKeys.openV2]
- * (c2h = control -> hand, h2c = hand -> control). AAD device id is always
- * the *sender's* device id.
+ * (c2h = control -> hand, h2c = hand -> control). AAD device id is the
+ * *client/control* device id in both directions, matching the server
+ * (_open_client_frame and _send both bind client_id).
  *
- * Session id: both sides derive it deterministically from the two public
- * keys (see [sessionIdFor]) so no extra negotiation round is needed; the
- * server side must compute the identical value from the hello public key
- * and its own public key.
+ * Session id: 8 random bytes issued by the server in the hello reply
+ * (session_id_b64, SPEC: server-random session). [sessionIdFor] remains
+ * only as the legacy derivation for transports without hello
+ * negotiation.
  *
  * Replay: per channel, inbound seqs are checked and advanced atomically
  * under one lock before the plaintext is handed to the caller. Maximum
@@ -78,44 +81,30 @@ class SealedCodec(
             outboundBytes += plaintext.size
         }
         val aad = DeviceKeys.buildAad(sessionId, outboundDeviceId, outboundDirection, VERSION, seq)
-        val sealed = DeviceKeys.sealV2(sessionKey, plaintext, aad, outboundDirection)
-        val out = ByteArray(HEADER_BYTES + sealed.size)
-        out[0] = VERSION.toByte()
-        for (i in 0 until 8) {
-            out[1 + i] = (seq ushr (56 - 8 * i)).toByte()
-        }
-        sealed.copyInto(out, HEADER_BYTES)
-        return out
+        return DeviceKeys.sealV2(sessionKey, plaintext, aad, outboundDirection)
     }
 
     /**
-     * Open one inbound frame. Authentication failure, wrong version and
+     * Open one inbound frame sealed for [expectedSeq]. Authentication
+     * failure (including a frame sealed for another seq or as v1) and
      * replay all throw IllegalArgumentException; the caller must treat
      * the frame as rejected and must not fall back to v1 opening.
      */
-    fun open(frame: ByteArray): Opened {
-        require(frame.size > HEADER_BYTES) { "sealed frame too short" }
-        require(frame[0].toInt() == VERSION) { "unsupported seal version" }
-        var seq = 0L
-        for (i in 0 until 8) {
-            seq = (seq shl 8) or (frame[1 + i].toLong() and 0xFF)
-        }
-        require(seq >= 1) { "bad seq" }
-        val aad = DeviceKeys.buildAad(sessionId, inboundDeviceId, inboundDirection, VERSION, seq)
+    fun open(frame: ByteArray, expectedSeq: Long): Opened {
+        require(frame.size >= NONCE_BYTES + TAG_BYTES) { "sealed frame too short" }
+        require(expectedSeq >= 1) { "bad seq" }
+        val aad = DeviceKeys.buildAad(
+            sessionId, inboundDeviceId, inboundDirection, VERSION, expectedSeq,
+        )
         val plaintext = try {
-            DeviceKeys.openV2(
-                sessionKey,
-                frame.copyOfRange(HEADER_BYTES, frame.size),
-                aad,
-                inboundDirection,
-            )
+            DeviceKeys.openV2(sessionKey, frame, aad, inboundDirection)
         } catch (e: Exception) {
             throw IllegalArgumentException("sealed frame authentication failed", e)
         }
         synchronized(lock) {
-            checkAndAdvanceInbound(seq)
+            checkAndAdvanceInbound(expectedSeq)
         }
-        return Opened(seq, plaintext)
+        return Opened(expectedSeq, plaintext)
     }
 
     private fun checkAndAdvanceInbound(seq: Long) {
@@ -140,11 +129,49 @@ class SealedCodec(
     companion object {
         const val VERSION = 2
         const val SESSION_ID_BYTES = 8
-        const val HEADER_BYTES = 9
+        const val NONCE_BYTES = 12
+        const val TAG_BYTES = 16
         const val MAX_SEQ_JUMP = 1024L
         const val WINDOW_BITS = 64L
         const val DEFAULT_MAX_BYTES = 1L shl 36
         const val DEFAULT_MAX_CALLS = 1L shl 32
+
+        /**
+         * Hello transcript hash, byte-identical to the server
+         * build_transcript: length-prefixed (2-byte BE) parts
+         * handDeviceId, clientDeviceId, sha256(handPub), sha256(clientPub),
+         * sessionId, version, role, challenge; SHA-256 hex of the join.
+         */
+        fun transcriptHash(
+            handDeviceId: String,
+            clientDeviceId: String,
+            handPublicKey: ByteArray,
+            clientPublicKey: ByteArray,
+            sessionId: ByteArray,
+            version: Int,
+            role: String,
+            challenge: ByteArray,
+        ): String {
+            val md = MessageDigest.getInstance("SHA-256")
+            val parts = listOf(
+                handDeviceId.toByteArray(Charsets.UTF_8),
+                clientDeviceId.toByteArray(Charsets.UTF_8),
+                md.digest(handPublicKey),
+                md.digest(clientPublicKey),
+                sessionId,
+                version.toString().toByteArray(Charsets.UTF_8),
+                role.toByteArray(Charsets.UTF_8),
+                challenge,
+            )
+            val joined = java.io.ByteArrayOutputStream()
+            for (part in parts) {
+                joined.write(part.size ushr 8)
+                joined.write(part.size)
+                joined.write(part)
+            }
+            return md.digest(joined.toByteArray())
+                .joinToString("") { "%02x".format(it) }
+        }
 
         /**
          * Deterministic 8-byte session id: first 8 bytes of
