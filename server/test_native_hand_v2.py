@@ -1,3 +1,9 @@
+"""Native Hand seal v2 tests -- corrected final (2026-12-16).
+
+9B frame header, AAD sender device, server-random 16B session,
+session+transcript connection KDF, explicit v1 compat switch.
+Golden values: docs/native-hand/golden-vectors.json seal_v2_corrected.
+"""
 import hashlib
 import os
 import sys
