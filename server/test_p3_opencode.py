@@ -154,7 +154,7 @@ class P3AcpGateTest(P3OpencodeTest):
         orig = p3.OPENCODE_TARBALL_SHA256
         orig_probe = p3.probe_version
         p3.OPENCODE_TARBALL_SHA256 = digest
-        p3.probe_version = lambda w, timeout=30: "opencode v2.5.1"
+        p3.probe_version = lambda w, timeout=30, env=None, cwd=None: "opencode v2.5.1"
         try:
             p3.prepare(self.tmp.name, self.shim, tarball_path=tar,
                        acp_probe=acp_probe)
@@ -164,12 +164,12 @@ class P3AcpGateTest(P3OpencodeTest):
         return p3.read_status(self.tmp.name)
 
     def test_available_only_after_acp_initialize(self):
-        st = self._prepare(lambda w: {"protocolVersion": 1})
+        st = self._prepare(lambda w, env=None, cwd=None: {"protocolVersion": 1})
         self.assertTrue(st["agents"][0]["available"])
         self.assertTrue(st["agents"][0]["version_verified"])
 
     def test_acp_failure_not_available_reason_shown(self):
-        def boom(w):
+        def boom(w, env=None, cwd=None):
             raise RuntimeError("handshake timeout")
         st = self._prepare(boom)
         agent = st["agents"][0]
@@ -195,3 +195,30 @@ class P3AcpGateTest(P3OpencodeTest):
             fh.write(b"tampered")
         with self.assertRaises(p3.P3Error):
             p3.install_shims(self.shim, os.path.join(self.tmp.name, "lib2"))
+
+
+class P3ProbeEnvTest(P3AcpGateTest):
+    def test_probe_uses_final_dispatch_env_and_cwd(self):
+        seen = {}
+        def capture(w, env=None, cwd=None):
+            seen["env"] = env; seen["cwd"] = cwd
+            return {"protocolVersion": 1}
+        tar = os.path.join(self.tmp.name, "oc.tar.gz")
+        digest = _make_tarball(tar, {"opencode": b"\x7fELFfake"})
+        orig = p3.OPENCODE_TARBALL_SHA256
+        orig_probe = p3.probe_version
+        p3.OPENCODE_TARBALL_SHA256 = digest
+        p3.probe_version = lambda w, timeout=30, env=None, cwd=None: (
+            seen.update(version_env=env, version_cwd=cwd) or "opencode v2.5.1")
+        env = {"PATH": "/state/p3/bin:/usr/bin", "HOME": self.tmp.name,
+               "WHEREVERCODE_AGENT_SEARCH_DIRS": "/state/p3/bin"}
+        try:
+            p3.prepare(self.tmp.name, self.shim, tarball_path=tar,
+                       acp_probe=capture, env=env, cwd=self.tmp.name)
+        finally:
+            p3.OPENCODE_TARBALL_SHA256 = orig
+            p3.probe_version = orig_probe
+        self.assertEqual(seen["env"], env)
+        self.assertEqual(seen["cwd"], self.tmp.name)
+        self.assertEqual(seen["version_env"], env)
+        self.assertEqual(seen["version_cwd"], self.tmp.name)

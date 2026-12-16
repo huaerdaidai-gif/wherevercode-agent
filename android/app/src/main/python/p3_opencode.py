@@ -102,10 +102,10 @@ def download_tarball(url, dest, state_dir):
     return dest
 
 
-def probe_version(wrapper, timeout=30):
+def probe_version(wrapper, timeout=30, env=None, cwd=None):
     """Run `opencode --version` through the wrapper; full output or error."""
     proc = subprocess.run([wrapper, "--version"], capture_output=True,
-                          text=True, timeout=timeout)
+                          text=True, timeout=timeout, env=env, cwd=cwd)
     out = (proc.stdout + proc.stderr).strip()
     if proc.returncode != 0 or not out:
         raise P3Error("opencode --version exit %s output: %s"
@@ -174,7 +174,7 @@ def install_shims(shim_dir, lib_dir):
         os.replace(tmp, dst)
 
 
-def probe_acp(wrapper, timeout=30):
+def probe_acp(wrapper, timeout=30, env=None, cwd=None):
     """Real ACP initialize handshake; raises with reason on failure.
 
     `available` may only be reported when this succeeds -- a binary
@@ -184,7 +184,8 @@ def probe_acp(wrapper, timeout=30):
         from acp_client import probe_acp_initialize
     except ImportError:
         from server.acp_client import probe_acp_initialize  # noqa
-    result = probe_acp_initialize([wrapper, "acp"], timeout=timeout)
+    result = probe_acp_initialize([wrapper, "acp"], timeout=timeout,
+                                  env=env, cwd=cwd)
     if not isinstance(result, dict) or result.get("protocolVersion") is None:
         raise P3Error("ACP initialize returned no protocolVersion: %r"
                       % (result,))
@@ -230,7 +231,7 @@ def write_wrapper(bin_dir, lib_dir, binary_path):
     return wrapper
 
 
-def prepare(state_dir, shim_dir, tarball_path=None, download=True, probe=True, acp_probe=None):
+def prepare(state_dir, shim_dir, tarball_path=None, download=True, probe=True, acp_probe=None, env=None, cwd=None):
     """Install shim + opencode under <state>/p3; return wrapper path.
 
     shim_dir holds the three bundled shim files (extracted from App
@@ -241,13 +242,13 @@ def prepare(state_dir, shim_dir, tarball_path=None, download=True, probe=True, a
     write_status(state_dir, "importing" if tarball_path else "preparing")
     try:
         return _prepare_inner(state_dir, shim_dir, tarball_path, download,
-                              probe, acp_probe)
+                              probe, acp_probe, env=env, cwd=cwd)
     except Exception as exc:
         write_status(state_dir, "error", error=str(exc))
         raise
 
 
-def _prepare_inner(state_dir, shim_dir, tarball_path, download, probe, acp_probe=None):
+def _prepare_inner(state_dir, shim_dir, tarball_path, download, probe, acp_probe=None, env=None, cwd=None):
     p3_dir = os.path.join(state_dir, "p3")
     lib_dir = os.path.join(p3_dir, "lib")
     bin_dir = os.path.join(p3_dir, "bin")
@@ -280,7 +281,14 @@ def _prepare_inner(state_dir, shim_dir, tarball_path, download, probe, acp_probe
             raise P3Error("opencode binary absent and download disabled")
     _require_nonempty(binary, "opencode binary")
     wrapper = write_wrapper(bin_dir, lib_dir, binary)
-    version_line = probe_version(wrapper) if probe else ""
+    # Probe with the final dispatch env/cwd (hand_host sets PATH,
+    # search-dirs and HOME before prepare); defaults mirror dispatch
+    # inheritance from os.environ with the state dir as cwd/HOME.
+    if env is None:
+        env = dict(os.environ)
+    if cwd is None:
+        cwd = state_dir
+    version_line = probe_version(wrapper, env=env, cwd=cwd) if probe else ""
     # Installer truth: installed/executable/version_verified only.
     # `available` (dispatchable) requires a real ACP initialize probe.
     agent = {"agent_id": "opencode", "display_name": "OpenCode",
@@ -290,7 +298,7 @@ def _prepare_inner(state_dir, shim_dir, tarball_path, download, probe, acp_probe
              "acp_error": ""}
     if probe:
         try:
-            (acp_probe or probe_acp)(wrapper)
+            (acp_probe or probe_acp)(wrapper, env=env, cwd=cwd)
             agent["available"] = True
         except Exception as exc:  # noqa: BLE001 - reason shown in UI
             agent["acp_error"] = "ACP initialize failed: %s" % exc

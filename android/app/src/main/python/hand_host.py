@@ -21,17 +21,25 @@ def start(state_dir, relay_addr, relay_token, shim_dir="", import_path=""):
             if shim_dir:
                 try:
                     import p3_opencode
-                    wrapper = p3_opencode.prepare(
-                        state_dir, shim_dir,
-                        tarball_path=import_path or None)
-                    bin_dir = os.path.dirname(wrapper)
+                    # Final dispatch env BEFORE prepare/probe: the ACP
+                    # probe must run with the same PATH/search-dirs/HOME
+                    # and cwd Hand later dispatches with, or `available`
+                    # proves a different environment than dispatch uses.
+                    bin_dir = os.path.join(state_dir, "p3", "bin")
                     prev = os.environ.get("WHEREVERCODE_AGENT_SEARCH_DIRS", "")
-                    os.environ["WHEREVERCODE_AGENT_SEARCH_DIRS"] = (
-                        bin_dir + (os.pathsep + prev if prev else ""))
+                    if bin_dir not in prev.split(os.pathsep):
+                        os.environ["WHEREVERCODE_AGENT_SEARCH_DIRS"] = (
+                            bin_dir + (os.pathsep + prev if prev else ""))
                     # PATH too: adapter resolve_binary uses shutil.which,
                     # ACP discovery uses the search-dirs env above.
-                    os.environ["PATH"] = bin_dir + os.pathsep + os.environ.get("PATH", "")
-                    os.environ.setdefault("HOME", state_dir)
+                    path = os.environ.get("PATH", "")
+                    if bin_dir not in path.split(os.pathsep):
+                        os.environ["PATH"] = bin_dir + os.pathsep + path
+                    os.environ["HOME"] = state_dir
+                    wrapper = p3_opencode.prepare(
+                        state_dir, shim_dir,
+                        tarball_path=import_path or None,
+                        env=dict(os.environ), cwd=state_dir)
                     err = os.path.join(state_dir, "p3-error.txt")
                     if os.path.exists(err):
                         os.remove(err)
