@@ -46,10 +46,25 @@ class HandHostService : Service() {
                 if (!Python.isStarted()) Python.start(AndroidPlatform(applicationContext))
                 val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 val stateDir = File(filesDir, "hand-host").absolutePath
+                // P3: extract bundled musl shim for opencode; hand_host
+                // downloads/verifies the binary and registers it for ACP.
+                val shimDir = File(filesDir, "p3-shim").apply { mkdirs() }
+                for (name in listOf("ld-musl-aarch64.so.1", "libstdc++.so.6", "libgcc_s.so.1")) {
+                    val dst = File(shimDir, name)
+                    assets.open("p3/$name").use { input ->
+                        val bytes = input.readBytes()
+                        require(bytes.isNotEmpty()) { "p3 shim asset empty: $name" }
+                        if (!dst.exists() || dst.length() != bytes.size.toLong()) {
+                            dst.writeBytes(bytes)
+                        }
+                    }
+                    dst.setExecutable(true, false)
+                }
                 Python.getInstance().getModule("hand_host").callAttr(
                     "start", stateDir,
                     prefs.getString("relay_addr", "") ?: "",
                     prefs.getString("relay_token", "") ?: "",
+                    shimDir.absolutePath,
                 )
             } catch (e: Exception) {
                 File(filesDir, "hand-host-error.txt").writeText(e.toString())

@@ -6,7 +6,7 @@ _thread = None
 _status = "stopped"
 
 
-def start(state_dir, relay_addr, relay_token):
+def start(state_dir, relay_addr, relay_token, shim_dir=""):
     global _thread, _status
     if _thread is not None and _thread.is_alive():
         return _status
@@ -16,6 +16,20 @@ def start(state_dir, relay_addr, relay_token):
         global _status
         try:
             import hand_server
+            # P3: register bundled opencode for ACP discovery. Failure is
+            # recorded, never blocks Hand itself.
+            if shim_dir:
+                try:
+                    import p3_opencode
+                    wrapper = p3_opencode.prepare(state_dir, shim_dir)
+                    bin_dir = os.path.dirname(wrapper)
+                    prev = os.environ.get("WHEREVERCODE_AGENT_SEARCH_DIRS", "")
+                    os.environ["WHEREVERCODE_AGENT_SEARCH_DIRS"] = (
+                        bin_dir + (os.pathsep + prev if prev else ""))
+                    os.environ.setdefault("HOME", state_dir)
+                except Exception as exc:  # noqa: BLE001
+                    with open(os.path.join(state_dir, "p3-error.txt"), "w") as fh:
+                        fh.write("p3 opencode prepare failed: %s" % exc)
             _status = "running"
             hand_server.serve(
                 state_dir=state_dir, device_id="app-host", display_name="App Host", host="0.0.0.0", port=18743,
