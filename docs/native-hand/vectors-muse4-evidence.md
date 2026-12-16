@@ -121,3 +121,98 @@ channel delivery post for this task.
 - iOS Xcode simulator test target inclusion of the new Swift file depends on
   the Xcode project file list; the SPM `swift test` target picks it up by
   directory. CI evidence states which one actually ran it.
+
+## Round 2 rework (changes_requested): seal_v2_corrected + negative semantics
+
+Review feedback (task round 2) and channel review 9190dc98 / c60bae66
+required: (1) all three sides add the `seal_v2_corrected` group, (2)
+X25519 all-zero must verify handshake rejection, not just zero output,
+(3) transcript tamper must verify transcript_hash + handshake rejection,
+(4) replay must be labelled an independent model, not real-implementation
+rejection evidence. This round addresses all four; only test/evidence
+files changed, no production code.
+
+Corrected-final source: SPEC.md:38-64 and golden-vectors.json
+`seal_v2_corrected` (lines 51-88) at feat/screen-leg-feasibility-20261216
+head ded863119d0ec0f6b13e07a1b149269cee3f52f7. Formulas recomputed
+independently on each side (SPEC line refs):
+
+- Handshake/hello (SPEC.md:43-46): seal_version=2 + 32B challenge;
+  server-random 16B session_id; missing/short challenge or unknown
+  version rejects, never silent v1 downgrade.
+- transcript (SPEC.md:49): LP(hand_device_id)|LP(client_device_id)|
+  LP(SHA256(hand_pub))|LP(SHA256(client_pub))|LP(session_id)|LP("1")|
+  LP("hand")|LP(challenge); transcript_hash=hex(SHA256(transcript))
+  = be5467a0d43866907cc7cf0da6823ca1bae6d0aab21df956d685effc79b33c1c.
+  Note LP("1") is protocol VERSION, distinct from seal_version=2.
+- connection_key (SPEC.md:52-53): HKDF-SHA256(ikm=session_key,
+  salt=SHA256(session_id|transcript),
+  info="wherevercode-hand-connection/v2")
+  = 6c2136aed448db544e0d5a53259575f6520ba71f0b294c8734e5d0daba35b233.
+- direction keys (SPEC.md:54): ikm=connection_key, salt=SHA256(info),
+  info="wherevercode-hand-connection/v2/c2h"|".../h2c"
+  c2h=31ebd215d2e327b4d5c15f4eec00f41e15cd0ac3949c2a32759053544b336962
+  h2c=4cea8d7f91097d6242ef094c3efa63a55769d2438d0c1416459137c3ede8ee2e.
+- frame/AAD (SPEC.md:57-58): 9B header [version=2:1B][seq:8B BE] +
+  12B nonce + ct + 16B tag; AAD=LP(session_id)|LP(sender_device_id)|
+  LP(direction)|LP("2")|LP(seq decimal). Sender: c2h=app-1 (seq 1),
+  h2c=hand-1 (seq 2). frame_c2h/frame_h2c hex recomputed byte-exact and
+  opened back to "hello-c2h"/"hello-h2c" on all three sides.
+
+Corrected negatives (all three sides, each asserted rejected):
+1. version byte 1 and 3 -> rejected, no v1 fallback attempt.
+2. header seq != expected/envelope seq -> rejected; tampered header
+   seq byte -> AEAD fail (seq is in AAD).
+3. AAD device = receiver instead of sender (both directions) -> AEAD fail.
+4. Same frame under a different session_id/transcript (new connection):
+   connection_key differs (cross-connection isolation) and AEAD fails.
+5. Replayed duplicate/rollback seq in same session+direction: AEAD is
+   verified on the real frame first; the seq guard itself is an
+   INDEPENDENT MODEL of SPEC.md:60 written in each test (labelled
+   `model_replay_*`), with a side-effect counter proving rejection
+   before side effects. This is model evaluation, NOT evidence the
+   production replay guard rejects. The older replay check is likewise
+   relabelled `model.replay_duplicate_rollback_jump`.
+6. v2 hello missing challenge / 16B challenge / seal_version=3 ->
+   rejected, no v1 downgrade.
+Plus: corrected transcript tamper (role hand->control) fails the
+transcript_hash handshake gate.
+
+Negative-semantics fixes for the pre-corrected vectors:
+- X25519 all-zero peer pub: primitive outcome recorded separately
+  (Python/Kotlin ladder returns all-zero shared secret without throwing;
+  Swift CryptoKit may throw or return zero). The asserted rejection is
+  the explicit handshake gate `require_nonzero_shared` /
+  `requireNonZeroShared` refusing all-zero shared secret before key
+  derivation (SPEC.md:52 "全零拒绝"), with a nonzero-shared accepted
+  control. Zero output alone is no longer labelled "rejected".
+- Transcript tamper: transcript_hash is recomputed for both good and
+  tampered transcripts and the handshake gate
+  `verify_transcript_hash` / `verifyTranscriptHash` must reject the
+  tampered one against the good hash; byte inequality alone is no
+  longer the assertion.
+
+F1 frame limit: still unresolved at this round. Coordinator ruling on
+hand 4MiB vs SPEC/relay 4MiB+1KiB had not been recorded in the channel
+as of the round-2 claim; the oversize vector and its NOTE are unchanged
+and not masked. Evidence will be updated with the final ruling when given.
+
+Python round-2 raw run: `python3 docs/native-hand/vectors_muse4.py`,
+full output in docs/native-hand/vectors-muse4-python.log, ending
+`RESULT ALL PASS` exit 0. Raw PASS lines include (excerpt):
+`PASS seal_v2_corrected.transcript_hash actual=be5467a0...`,
+`PASS seal_v2_corrected.connection_key actual=6c2136ae...`,
+`PASS seal_v2_corrected.frame_c2h actual=020000000000000001...`,
+`PASS negative.seal_v2_corrected.version_1_no_v1_fallback rejected=True`,
+`PASS negative.seal_v2_corrected.aad_receiver_device rejected=True`,
+`PASS negative.seal_v2_corrected.old_frame_new_session rejected=True`,
+`PASS negative.seal_v2_corrected.hello_missing_challenge rejected=True`,
+`PASS negative.x25519_all_zero_peer_pub_handshake rejected=True`,
+`PASS negative.transcript_tampered_role_handshake rejected=True`,
+`PASS model.replay_duplicate_rollback_jump results=[True, False, False, False]`.
+With an adjacent golden-vectors.json containing seal_v2_corrected, the
+script additionally cross-checks embedded corrected values against the
+file (verified locally against the feat-head copy, ALL PASS).
+Kotlin/Swift round-2 evidence is the CI run on the round-2 head
+(recorded in submit summary + channel delivery post); skipped jobs are
+not counted as passing.
