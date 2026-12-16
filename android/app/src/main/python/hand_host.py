@@ -83,9 +83,13 @@ _last_beat = [0.0]
 def _watchdog_loop():
     import sys, traceback
     path = os.path.join(_log_dir, "hand-host-heartbeat-python.log")
+    started = time.monotonic()
+    dumped_for = 0.0
     while True:
         time.sleep(1)
-        if _last_beat[0] and time.monotonic() - _last_beat[0] > 3:
+        ref = _last_beat[0] or started
+        if time.monotonic() - ref > 3 and dumped_for != ref:
+            dumped_for = ref
             try:
                 with open(path, "a", encoding="utf-8") as fh:
                     fh.write("watchdog stall t=%d\n" % int(time.time() * 1000))
