@@ -856,11 +856,11 @@ class NativeHandServer(
         // A progress frame every 15s proves liveness on the wire; the
         // overall deadline below guarantees a terminal error frame.
         val runStartedAt = System.currentTimeMillis()
-        @Volatile var runDone = false
+        val runDone = java.util.concurrent.atomic.AtomicBoolean(false)
         val heartbeat = Thread {
-            while (!runDone) {
+            while (!runDone.get()) {
                 Thread.sleep(15_000)
-                if (!runDone) {
+                if (!runDone.get()) {
                     val elapsed = (System.currentTimeMillis() - runStartedAt) / 1000
                     progress("Agent 仍在执行（已 ${elapsed} 秒，上限 ${timeoutS.toInt()} 秒）")
                 }
@@ -933,7 +933,7 @@ class NativeHandServer(
             publishEvent(clientId, "agent.run.finished", JSONObject()
                 .put("task_id", taskId).put("agent_id", agentId)
                 .put("status", "ok").put("detail", "执行完成。"))
-            runDone = true
+            runDone.set(true)
             heartbeat.interrupt()
             synchronized(progressLock) {
                 channel.send(envelope, "cross_device_result",
@@ -951,7 +951,7 @@ class NativeHandServer(
                     e.message?.contains("timed out") == true -> ERR_AGENT_TIMEOUT
                 else -> ERR_EXECUTION_FAILED
             }
-            runDone = true
+            runDone.set(true)
             heartbeat.interrupt()
             synchronized(progressLock) {
                 try {
@@ -959,7 +959,7 @@ class NativeHandServer(
                 } catch (_: Exception) { }
             }
         } finally {
-            runDone = true
+            runDone.set(true)
             heartbeat.interrupt()
             processes.remove(taskId)
         }
