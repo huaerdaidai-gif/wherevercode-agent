@@ -210,16 +210,22 @@ class HandClient(
 
     /**
      * v2 sealed channel for one peer connection: c2h outbound, h2c
-     * inbound, AAD device id = own (client) id in both directions
-     * (server binds client_id), session id from hello negotiation.
+     * inbound, AAD device id = sender (outbound own, inbound peer),
+     * session id + transcript from hello negotiation.
      * No v1 fallback.
      */
-    private fun sealedCodec(sessionKey: ByteArray, sessionId: ByteArray): SealedCodec =
+    private fun sealedCodec(
+        sessionKey: ByteArray,
+        sessionId: ByteArray,
+        transcript: ByteArray,
+        peer: DiscoveredPeer,
+    ): SealedCodec =
         SealedCodec(
             sessionKey = sessionKey,
             sessionId = sessionId,
+            transcript = transcript,
             outboundDeviceId = ownDeviceId,
-            inboundDeviceId = ownDeviceId,
+            inboundDeviceId = peer.deviceId,
             outboundDirection = "c2h",
             inboundDirection = "h2c",
         )
@@ -242,9 +248,31 @@ class HandClient(
         }
         val negotiation = connection.negotiateHello(
             ownDeviceId, ownKeyPair.publicKey, challenge,
-        ) ?: return sealedCodec(
-            sessionKey,
-            SealedCodec.sessionIdFor(ownKeyPair.publicKey, peerKey),
+        ) ?: run {
+            // 无协商传输（LanTransport/旧替身）：派生 session +
+            // 零 challenge transcript，仅供该遗留路径两端一致。
+            val legacySessionId =
+                SealedCodec.sessionIdFor(ownKeyPair.publicKey, peerKey)
+            return sealedCodec(
+                sessionKey,
+                legacySessionId,
+                SealedCodec.transcript(
+                    peer.deviceId, ownDeviceId, peerKey,
+                    ownKeyPair.publicKey, legacySessionId, 1, "hand",
+                    ByteArray(32),
+                ),
+                peer,
+            )
+        }
+        val transcript = SealedCodec.transcript(
+            handDeviceId = peer.deviceId,
+            clientDeviceId = ownDeviceId,
+            handPublicKey = peerKey,
+            clientPublicKey = ownKeyPair.publicKey,
+            sessionId = negotiation.sessionId,
+            version = 1,
+            role = "hand",
+            challenge = challenge,
         )
         val expected = SealedCodec.transcriptHash(
             handDeviceId = peer.deviceId,
@@ -265,7 +293,7 @@ class HandClient(
                 "hello transcript_hash 不符：对方身份或会话被篡改，请重新配对后重试",
             )
         }
-        return sealedCodec(sessionKey, negotiation.sessionId)
+        return sealedCodec(sessionKey, negotiation.sessionId, transcript, peer)
     }
 
     /**
@@ -347,7 +375,7 @@ class HandClient(
                 return WsTokenResult.Failed("读取回包失败：${e.message}，请重试")
             }
             val opened = try {
-                codec.open(frame, envelope.seq + 1).plaintext
+                codec.open(frame).plaintext
             } catch (e: IllegalArgumentException) {
                 return WsTokenResult.Failed("回包验签失败：回包被篡改或会话密钥不匹配，请重新配对后重试")
             }
@@ -438,7 +466,7 @@ class HandClient(
                 return HandAdminResult.Failed("读取回包失败：${e.message}，请重试")
             }
             val opened = try {
-                codec.open(frame, envelope.seq + 1).plaintext
+                codec.open(frame).plaintext
             } catch (e: IllegalArgumentException) {
                 return HandAdminResult.Failed("回包验签失败：回包被篡改或会话密钥不匹配，请重新配对后重试")
             }
@@ -576,9 +604,6 @@ class HandClient(
             // 7. 流式回包：验签 → 解析 → taskId 核对 → seq 防重放 → 按类型发事件。
             val replayGuard = ReplayGuard()
             replayGuard.checkAndRecord(request.firstSeq, nowEpochSeconds())
-            // 回包 seq 自请求 seq+1 起逐帧 +1（服务端 _send/next_seq
-            // 口径），开包前以此作 AAD expected seq。
-            var expectedSeq = request.firstSeq + 1
             var done = false
             try {
                 connection.incoming().collect { frame ->
@@ -596,24 +621,12 @@ class HandClient(
                         return@collect
                     }
                     val openedFrame = try {
-                        codec.open(frame, expectedSeq).also { expectedSeq += 1 }
+                        codec.open(frame)
                     } catch (e: SealedCodec.ReplayException) {
                         // Authentic but replayed/out-of-window seq: drop the
                         // frame, do not block the task.
                         return@collect
                     } catch (e: IllegalArgumentException) {
-                        // 无帧头时重放的上一帧会先以 expectedSeq 验签失败；
-                        // 用上一 seq 复验：能验过且被重放守卫拒绝的才是
-                        // 真重放，丢弃不阻塞；验不过仍按篡改阻塞。
-                        val isReplay = expectedSeq > request.firstSeq + 1 && try {
-                            codec.open(frame, expectedSeq - 1)
-                            false
-                        } catch (_: SealedCodec.ReplayException) {
-                            true
-                        } catch (_: IllegalArgumentException) {
-                            false
-                        }
-                        if (isReplay) return@collect
                         emit(
                             HandEvent.Blocked(
                                 "结果信封验签失败：回包被篡改或会话密钥不匹配，请重新配对后重试",
@@ -639,7 +652,7 @@ class HandClient(
                     if (response.seq != openedFrame.seq) {
                         emit(
                             HandEvent.Blocked(
-                                "回包序号与密封 AAD 绑定序号不一致：可能串话或被篡改，请重试",
+                                "回包序号与密封帧头不一致：可能串话或被篡改，请重试",
                                 HandProtocol.Errors.INVALID_CREDENTIAL,
                             ),
                         )
