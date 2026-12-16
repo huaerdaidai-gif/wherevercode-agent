@@ -1,6 +1,7 @@
 package wherevercode.agent.core.hand
 
-/** Native Hand module: HandRuntime. Interface frozen by REFACTOR-PLAN.md; implementation by assigned seat. */
+/** HandRuntime: lifecycle state. Owner muse3. User stop persisted by caller. */
 object HandRuntime {
-    const val MODULE_NAME = "HandRuntime"
+    @Volatile var running: Boolean = false
+    @Volatile var userStopped: Boolean = false
 }
