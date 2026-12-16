@@ -20,3 +20,14 @@ golden vectors 文件 native-hand-golden-vectors.json（proof/frame/salt 样例�
 
 ## 分工
 muse1 中继编解码，muse2 鉴权 Keystore backup_rules，muse3 运行时 health，muse4 vectors 与独立验证。协议冻结先行，文件所有权分开。
+
+## 原生薄壳模块划分（文件级）
+- android/.../core/hand/RelayClient.kt：帧编解码、HMAC 证明、心跳重连（muse1）
+- android/.../core/hand/SealedCodec.kt：方向密钥、AAD、重放（muse1）
+- android/.../core/hand/PairingAuth.kt：配对码、限流、登记（muse2）
+- android/.../core/hand/KeystoreTokens.kt：令牌迁移幂等（muse2）
+- android/.../core/hand/HandRuntime.kt：前台服务、WakeLock、health（muse3）
+- android/.../core/hand/HandDiagnostics.kt：状态行、错误全显（muse3）
+- 测试与 vectors：muse4，不改实现凑绿
+## 迁移与回滚
+迁移：旧令牌读入 Keystore 落盘确认后才删旧文件，中断重启幂等续跑。回滚：回退旧 APK 重新配对，双密钥窗口 7 天。包体积基线：306 APK 32,308,716 字节，摘 Chaquopy 后对比上报。iOS 薄壳：Swift 同协议，前台主机，模块与安卓一一对应。
