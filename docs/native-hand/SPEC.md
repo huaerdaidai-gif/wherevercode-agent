@@ -34,3 +34,32 @@ muse1 中继编解码，muse2 鉴权 Keystore backup_rules，muse3 运行时 hea
 
 ## 降级与迁移状态机（补）
 降级：双密钥窗口内允许 v1，窗口外拒绝 v1；协商字段缺失按 v1 处理仅限窗口内。迁移状态机：pending→keystore_written→confirmed→old_deleted，每步落盘阶段标识，重启按阶段续跑，Keystore 异常停在当前阶段报错不删旧文件。撤销防回滚：服务端撤销记录优先于本地恢复状态。
+
+## 密封 v2 更正定版（2026-12-16，唯一约定，覆盖上文冲突处）
+
+依据频道更正定版（21:08）与开工批准（21:14）；此前 AAD device=接收方、无帧头、确定性 sessionId 的写法全部作废。字节级约定如下，三端（Python/Kotlin/Swift）必须逐字节一致，vectors 见 golden-vectors.json 的 `seal_v2_corrected` 组。
+
+### 握手顺序与协商
+1. 客户端每连接用 CSPRNG 生成 32B challenge（不缓存复用），建立连接后先发 hello：`seal_version=2`、`challenge_b64`（32B）、`device_id`、`public_key_b64`。
+2. 服务端生成 16B 随机 session_id（CSPRNG，连接级），hello 回包带 `seal_version=2`、`session_id_b64`、`transcript_hash`、服务端 `device_id` 与 `public_key_b64`。禁止用双公钥确定性派生 sessionId。
+3. 客户端验证：回包 seal_version 必须为 2、session_id 必须为 16B、服务端公钥与配对记录一致、transcript_hash 与本地按下面公式复算一致；任一不符拒绝连接。验证通过后才派生连接/方向密钥、建 SealedCodec、加密发送。普通调用、管理调用、WS token、配对确认、错误回包等所有密封路径都走同一约定。
+4. v2 hello 缺 32B challenge 或 seal_version 不是 1/2：服务端拒绝连接，绝不静默降级 v1。v2 帧认证失败绝不回退 v1 尝试；v2 客户端永不接受 v1 响应。
+
+### transcript
+`transcript = LP(hand_device_id) | LP(client_device_id) | LP(SHA256(hand_pub)) | LP(SHA256(client_pub)) | LP(session_id) | LP("1") | LP("hand") | LP(challenge)`，其中 LP(x)=2B 大端长度前缀+x；"1" 是协议 VERSION（与 seal_version=2 不同，seal 版本由下面 KDF info 与 AAD 绑定）。`transcript_hash = hex(SHA256(transcript))`。
+
+### KDF（跨连接密钥隔离）
+- 会话密钥（不变）：X25519 共享秘密（全零拒绝）→ HKDF-SHA256，salt=SHA256(两公钥排序拼接)，info=`wherevercode-cross-device/v1`，L=32。
+- 连接密钥：HKDF-SHA256，ikm=会话密钥，salt=SHA256(session_id | transcript)，info=`wherevercode-hand-connection/v2`，L=32。session_id 与 transcript 必须参与派生：同设备重连必换连接密钥，旧连接帧在新连接下 AEAD 必然失败，GCM 额度不能靠换 session 重置同一把密钥的计数。
+- 方向密钥：HKDF-SHA256，ikm=连接密钥，info=`wherevercode-hand-connection/v2/c2h` 或 `.../h2c`，salt=SHA256(info)，L=32。c2h=App→Hand，h2c=Hand→App。
+
+### 帧格式与 AAD
+- v2 帧 = 9B 明文帧头 `[version=2:1B][seq:8B 大端]` + 12B nonce + AES-256-GCM 密文 + 16B tag。version 与 seq 同时进 AAD；帧头 seq 必须与解密后信封 seq 一致，不一致拒绝；version!=2 拒绝且不回退 v1。
+- AAD = `LP(session_id) | LP(sender_device_id) | LP(direction) | LP("2") | LP(seq 十进制字符串)`。device 一律发送方：c2h=App device_id，h2c=Hand device_id（Python outbound=self.device_id、inbound=client_id；Android/Swift outbound=own、inbound=peer）。
+- nonce：12B CSPRNG 随机，每帧新生成，不由 seq 构造（防同 seq 重封时 nonce 复用）；唯一性靠每连接新方向密钥 + 额度上限（随机 nonce 调用次数上限 2^32，明文字节上限 2^36，先到者 fail closed 强制重握手换密钥）。额度按真实方向密钥计（服务端以 SHA256(方向密钥) 为计数键），加密前同锁原子预留。
+- seq：每连接每方向从 1 起单调递增（当前主链路每连接一帧请求 seq=1，回包 seq=请求 seq+1 起递增）。接收端维护每 session+方向已见最大 seq，拒绝 seq<=已见最大值（不接受乱序），最大前跳 1024；检查推进在 AEAD 通过后、任何副作用前同锁原子完成，未认证帧不烧序号。
+
+### v1 兼容策略（明确隔离）
+- 仅当 hello 未声明 seal_version 或声明为 1 时才进入 v1 路径（旧帧格式 nonce+ct+tag、会话密钥直封、无 AAD），且受服务端显式开关 `WHEREVERCODE_HAND_ALLOW_V1` 控制（默认开=双密钥窗口内；窗口到期运营置 0 后旧客户端一律拒绝）。
+- 声明 v2 的连接永不降级：协商失败、challenge 缺失、帧认证失败都直接拒绝，不尝试 v1。v1 路径不产生 v2 帧，v2 路径不接受 v1 帧。
+
