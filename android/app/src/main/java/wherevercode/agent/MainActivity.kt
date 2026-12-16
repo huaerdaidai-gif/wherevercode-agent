@@ -14379,7 +14379,12 @@ class MainActivity : AppCompatActivity() {
         val hostPrefs = getSharedPreferences(HandHostService.PREFS, MODE_PRIVATE)
         val hostToggle = CheckBox(this).apply {
             text = "本机当主机（Hand 内嵌，熄屏待命）"
-            isChecked = hostPrefs.getBoolean("enabled", false)
+            // 开关显示与启动决策同口径：用户停止落盘时即使 enabled
+            // 残留为 true 也显示关闭，避免“显示开着、实际没跑”。
+            isChecked = HandRuntime.shouldAutoStart(
+                enabledPersisted = hostPrefs.getBoolean(HandHostService.KEY_ENABLED, false),
+                userStoppedPersisted = hostPrefs.getBoolean(HandHostService.KEY_USER_STOPPED, false),
+            )
             setOnCheckedChangeListener { _, checked ->
                 // 用户开关即落盘：关=用户停止（重启不自动拉起），开=清停止标记。
                 val editor = hostPrefs.edit()
