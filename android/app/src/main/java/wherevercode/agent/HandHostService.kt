@@ -49,14 +49,30 @@ class HandHostService : Service() {
                 // P3: extract bundled musl shim for opencode; hand_host
                 // downloads/verifies the binary and registers it for ACP.
                 val shimDir = File(filesDir, "p3-shim").apply { mkdirs() }
-                for (name in listOf("ld-musl-aarch64.so.1", "libstdc++.so.6", "libgcc_s.so.1")) {
+                // Pinned shim hashes: verify on every start; corrupt or
+                // missing copies restore from assets via temp+verify+
+                // atomic rename, never trusted by size alone.
+                val shimSha256 = mapOf(
+                    "ld-musl-aarch64.so.1" to "44647d7cfa8cceb2ed06ff43b8bcde6c2e6a960ae4d1ca25f010d5b4f4bfe870",
+                    "libstdc++.so.6" to "b626ff6f60950cddabc0c71ee4c92fb09a15f6874802fd37f4515696752dbfb9",
+                    "libgcc_s.so.1" to "69c45f16064b7b61b9a3d64c37395d13368a8fe719745d49e9508ec650fea971",
+                )
+                fun sha256(f: File): String =
+                    java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(f.readBytes())
+                        .joinToString("") { "%02x".format(it) }
+                for ((name, want) in shimSha256) {
                     val dst = File(shimDir, name)
-                    assets.open("p3/$name").use { input ->
-                        val bytes = input.readBytes()
-                        require(bytes.isNotEmpty()) { "p3 shim asset empty: $name" }
-                        if (!dst.exists() || dst.length() != bytes.size.toLong()) {
-                            dst.writeBytes(bytes)
+                    if (!dst.exists() || sha256(dst) != want) {
+                        val tmp = File(shimDir, "$name.tmp")
+                        assets.open("p3/$name").use { input ->
+                            tmp.outputStream().use { input.copyTo(it) }
                         }
+                        require(tmp.length() > 0 && sha256(tmp) == want) {
+                            "p3 shim asset sha256 mismatch: $name"
+                        }
+                        tmp.setExecutable(true, false)
+                        check(tmp.renameTo(dst)) { "p3 shim restore failed: $name" }
                     }
                     dst.setExecutable(true, false)
                 }

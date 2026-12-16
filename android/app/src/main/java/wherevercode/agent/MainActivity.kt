@@ -14478,7 +14478,13 @@ class MainActivity : AppCompatActivity() {
                 val a = agents.getJSONObject(0)
                 "\nAgent：${a.optString("display_name")} " +
                     a.optString("version") +
-                    if (a.optBoolean("available")) "（可用，可派单）" else "（不可用）"
+                    when {
+                        a.optBoolean("available") -> "（可用，可派单）"
+                        a.optString("acp_error").isNotBlank() ->
+                            "（已安装，ACP 握手失败：" + a.optString("acp_error") + "）"
+                        a.optBoolean("installed") -> "（已安装，未通过 ACP 探活）"
+                        else -> "（不可用）"
+                    }
             } else ""
             val err = j.optString("error", "")
             "opencode（本机 Agent）：$state$pct" +

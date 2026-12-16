@@ -34,6 +34,17 @@ OPENCODE_TARBALL_SHA256 = (
     "befa94dd732dbb13cfc10c01bb5c84cba25885ee82b4fa8edf656d6958ff96d7"
 )
 SHIM_FILES = ("ld-musl-aarch64.so.1", "libstdc++.so.6", "libgcc_s.so.1")
+# Pinned sha256 of the three bundled shim assets (computed 2026-12-16).
+# Verified on every start; a corrupt installed copy is restored from
+# the asset-extracted shim dir, never trusted by size alone.
+SHIM_SHA256 = {
+    "ld-musl-aarch64.so.1":
+        "44647d7cfa8cceb2ed06ff43b8bcde6c2e6a960ae4d1ca25f010d5b4f4bfe870",
+    "libstdc++.so.6":
+        "b626ff6f60950cddabc0c71ee4c92fb09a15f6874802fd37f4515696752dbfb9",
+    "libgcc_s.so.1":
+        "69c45f16064b7b61b9a3d64c37395d13368a8fe719745d49e9508ec650fea971",
+}
 
 
 class P3Error(RuntimeError):
@@ -127,6 +138,59 @@ def verify_tarball(path, expected_sha256=None):
     return actual
 
 
+def _verify_shim(path, name):
+    _require_nonempty(path, "shim " + name)
+    actual = _sha256_file(path)
+    if actual != SHIM_SHA256[name]:
+        raise P3Error("shim %s sha256 mismatch: got %s want %s"
+                      % (name, actual, SHIM_SHA256[name]))
+
+
+def install_shims(shim_dir, lib_dir):
+    """Verify pinned shim hashes; restore corrupt/missing from assets.
+
+    Source (asset-extracted) and installed copies are both hash-checked
+    on every start. Restore goes temp-write -> verify -> atomic replace.
+    """
+    os.makedirs(lib_dir, exist_ok=True)
+    for name in SHIM_FILES:
+        src = os.path.join(shim_dir, name)
+        _verify_shim(src, name)
+        dst = os.path.join(lib_dir, name)
+        try:
+            _verify_shim(dst, name)
+            continue
+        except Exception:
+            pass  # missing/corrupt installed copy: restore below
+        tmp = dst + ".tmp"
+        with open(src, "rb") as a, open(tmp, "wb") as b:
+            while True:
+                chunk = a.read(1 << 20)
+                if not chunk:
+                    break
+                b.write(chunk)
+        os.chmod(tmp, 0o755)
+        _verify_shim(tmp, name)
+        os.replace(tmp, dst)
+
+
+def probe_acp(wrapper, timeout=30):
+    """Real ACP initialize handshake; raises with reason on failure.
+
+    `available` may only be reported when this succeeds -- a binary
+    that prints --version but cannot speak ACP is not dispatchable.
+    """
+    try:
+        from acp_client import probe_acp_initialize
+    except ImportError:
+        from server.acp_client import probe_acp_initialize  # noqa
+    result = probe_acp_initialize([wrapper, "acp"], timeout=timeout)
+    if not isinstance(result, dict) or result.get("protocolVersion") is None:
+        raise P3Error("ACP initialize returned no protocolVersion: %r"
+                      % (result,))
+    return result
+
+
 def extract_opencode(tarball_path, dest_path):
     """Extract the single `opencode` member; reject anything else."""
     with tarfile.open(tarball_path, "r:gz") as tf:
@@ -166,7 +230,7 @@ def write_wrapper(bin_dir, lib_dir, binary_path):
     return wrapper
 
 
-def prepare(state_dir, shim_dir, tarball_path=None, download=True, probe=True):
+def prepare(state_dir, shim_dir, tarball_path=None, download=True, probe=True, acp_probe=None):
     """Install shim + opencode under <state>/p3; return wrapper path.
 
     shim_dir holds the three bundled shim files (extracted from App
@@ -177,32 +241,17 @@ def prepare(state_dir, shim_dir, tarball_path=None, download=True, probe=True):
     write_status(state_dir, "importing" if tarball_path else "preparing")
     try:
         return _prepare_inner(state_dir, shim_dir, tarball_path, download,
-                              probe)
+                              probe, acp_probe)
     except Exception as exc:
         write_status(state_dir, "error", error=str(exc))
         raise
 
 
-def _prepare_inner(state_dir, shim_dir, tarball_path, download, probe):
+def _prepare_inner(state_dir, shim_dir, tarball_path, download, probe, acp_probe=None):
     p3_dir = os.path.join(state_dir, "p3")
     lib_dir = os.path.join(p3_dir, "lib")
     bin_dir = os.path.join(p3_dir, "bin")
-    os.makedirs(lib_dir, exist_ok=True)
-    for name in SHIM_FILES:
-        src = os.path.join(shim_dir, name)
-        _require_nonempty(src, "shim " + name)
-        dst = os.path.join(lib_dir, name)
-        if not (os.path.isfile(dst)
-                and os.path.getsize(dst) == os.path.getsize(src)):
-            with open(src, "rb") as a, open(dst + ".tmp", "wb") as b:
-                while True:
-                    chunk = a.read(1 << 20)
-                    if not chunk:
-                        break
-                    b.write(chunk)
-            os.chmod(dst + ".tmp", 0o755)
-            os.replace(dst + ".tmp", dst)
-        _require_nonempty(dst, "installed shim " + name)
+    install_shims(shim_dir, lib_dir)
 
     binary = os.path.join(p3_dir, "opencode")
     # An explicit import always replaces the installed binary; a plain
@@ -232,10 +281,20 @@ def _prepare_inner(state_dir, shim_dir, tarball_path, download, probe):
     _require_nonempty(binary, "opencode binary")
     wrapper = write_wrapper(bin_dir, lib_dir, binary)
     version_line = probe_version(wrapper) if probe else ""
+    # Installer truth: installed/executable/version_verified only.
+    # `available` (dispatchable) requires a real ACP initialize probe.
+    agent = {"agent_id": "opencode", "display_name": "OpenCode",
+             "installed": True, "executable": os.access(wrapper, os.X_OK),
+             "version_verified": bool(version_line),
+             "version": version_line, "available": False,
+             "acp_error": ""}
+    if probe:
+        try:
+            (acp_probe or probe_acp)(wrapper)
+            agent["available"] = True
+        except Exception as exc:  # noqa: BLE001 - reason shown in UI
+            agent["acp_error"] = "ACP initialize failed: %s" % exc
     write_status(state_dir, "ready", wrapper=wrapper,
-                 binary_bytes=os.path.getsize(binary),
-                 agents=[{"agent_id": "opencode",
-                          "display_name": "OpenCode",
-                          "available": True,
-                          "version": version_line}])
+                 binary_bytes=os.path.getsize(binary), agents=[agent],
+                 error=agent["acp_error"])
     return wrapper

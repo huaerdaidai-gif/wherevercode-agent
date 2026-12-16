@@ -28,11 +28,15 @@ class P3OpencodeTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.shim = os.path.join(self.tmp.name, "shim")
         os.makedirs(self.shim)
+        self._orig_shim_sha = dict(p3.SHIM_SHA256)
         for name in p3.SHIM_FILES:
+            data = b"\x7fELF" + name.encode()
             with open(os.path.join(self.shim, name), "wb") as fh:
-                fh.write(b"\x7fELF" + name.encode())
+                fh.write(data)
+            p3.SHIM_SHA256[name] = hashlib.sha256(data).hexdigest()
 
     def tearDown(self):
+        p3.SHIM_SHA256.clear(); p3.SHIM_SHA256.update(self._orig_shim_sha)
         self.tmp.cleanup()
 
     def test_prepare_imports_tarball_and_writes_wrapper(self):
@@ -78,7 +82,9 @@ class P3OpencodeTest(unittest.TestCase):
         st = p3.read_status(self.tmp.name)
         self.assertEqual(st["state"], "ready")
         self.assertEqual(st["agents"][0]["agent_id"], "opencode")
-        self.assertTrue(st["agents"][0]["available"])
+        # probe=False: installer truth only, never available.
+        self.assertTrue(st["agents"][0]["installed"])
+        self.assertFalse(st["agents"][0]["available"])
         self.assertGreater(st["binary_bytes"], 0)
         # A later failure overwrites with the full error, no stale ready.
         bad = os.path.join(self.tmp.name, "bad.tar.gz")
@@ -139,3 +145,53 @@ class P3OpencodeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class P3AcpGateTest(P3OpencodeTest):
+    def _prepare(self, acp_probe):
+        tar = os.path.join(self.tmp.name, "oc.tar.gz")
+        digest = _make_tarball(tar, {"opencode": b"\x7fELFfake"})
+        orig = p3.OPENCODE_TARBALL_SHA256
+        orig_probe = p3.probe_version
+        p3.OPENCODE_TARBALL_SHA256 = digest
+        p3.probe_version = lambda w, timeout=30: "opencode v2.5.1"
+        try:
+            p3.prepare(self.tmp.name, self.shim, tarball_path=tar,
+                       acp_probe=acp_probe)
+        finally:
+            p3.OPENCODE_TARBALL_SHA256 = orig
+            p3.probe_version = orig_probe
+        return p3.read_status(self.tmp.name)
+
+    def test_available_only_after_acp_initialize(self):
+        st = self._prepare(lambda w: {"protocolVersion": 1})
+        self.assertTrue(st["agents"][0]["available"])
+        self.assertTrue(st["agents"][0]["version_verified"])
+
+    def test_acp_failure_not_available_reason_shown(self):
+        def boom(w):
+            raise RuntimeError("handshake timeout")
+        st = self._prepare(boom)
+        agent = st["agents"][0]
+        self.assertFalse(agent["available"])
+        self.assertTrue(agent["installed"])
+        self.assertIn("handshake timeout", agent["acp_error"])
+        self.assertIn("handshake timeout", st["error"])
+
+    def test_corrupt_installed_shim_restored(self):
+        lib = os.path.join(self.tmp.name, "p3", "lib")
+        os.makedirs(lib)
+        for name in p3.SHIM_FILES:
+            with open(os.path.join(lib, name), "wb") as fh:
+                fh.write(b"corrupt-same-ish")
+        p3.install_shims(self.shim, lib)
+        for name in p3.SHIM_FILES:
+            self.assertEqual(
+                hashlib.sha256(open(os.path.join(lib, name), "rb").read()).hexdigest(),
+                p3.SHIM_SHA256[name])
+
+    def test_corrupt_source_shim_rejected(self):
+        with open(os.path.join(self.shim, "libgcc_s.so.1"), "wb") as fh:
+            fh.write(b"tampered")
+        with self.assertRaises(p3.P3Error):
+            p3.install_shims(self.shim, os.path.join(self.tmp.name, "lib2"))
