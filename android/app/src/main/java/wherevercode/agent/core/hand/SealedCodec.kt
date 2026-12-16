@@ -5,26 +5,24 @@ import wherevercode.agent.core.security.DeviceKeys
 
 /**
  * SealedCodec: v2 sealed frames for the Hand channel. Owner muse1.
- * Spec: docs/native-hand/SPEC.md (sealing & keys section).
+ * Spec: docs/native-hand/SPEC.md, corrected seal v2 section
+ * (2026-12-16, the single agreed convention).
  *
- * Wire format: [12-byte nonce][AES-256-GCM ct+tag], exactly the server
- * side seal_v2/open_sealed_v2 bytes (SPEC: nonce prefix, tag suffix).
- * There is no version/seq header on the wire: version and seq are bound
- * into the GCM AAD together with session id, device id and direction,
- * and the receiver supplies the expected seq (request seq is 1, replies
- * start at request seq + 1 and increase by one per frame). A frame
- * sealed for any other seq/version fails authentication; there is no
- * v1 fallback.
+ * Wire format: [version=2][seq: 8-byte big-endian][12-byte nonce]
+ * [AES-256-GCM ct+tag]. Version and seq are bound into the GCM AAD
+ * together with session id, sender device id and direction, so
+ * tampering with the header fails authentication. There is no v1
+ * fallback: a frame whose version byte is not 2 is rejected outright.
  *
- * Direction keys and AAD come from [DeviceKeys.sealV2]/[DeviceKeys.openV2]
- * (c2h = control -> hand, h2c = hand -> control). AAD device id is the
- * *client/control* device id in both directions, matching the server
- * (_open_client_frame and _send both bind client_id).
+ * AAD device id is always the *sender's* device id (c2h = app,
+ * h2c = hand). Keys: connection key = HKDF(session key,
+ * salt=SHA256(session_id | transcript), info=.../v2); direction keys
+ * derive from the connection key, so every connection (new server
+ * session + transcript) gets fresh direction keys.
  *
- * Session id: 8 random bytes issued by the server in the hello reply
- * (session_id_b64, SPEC: server-random session). [sessionIdFor] remains
- * only as the legacy derivation for transports without hello
- * negotiation.
+ * Session id: 16 random bytes issued by the server in the hello reply
+ * (session_id_b64). [sessionIdFor] remains only as the legacy
+ * derivation for transports without hello negotiation.
  *
  * Replay: per channel, inbound seqs are checked and advanced atomically
  * under one lock before the plaintext is handed to the caller. Maximum
@@ -32,12 +30,13 @@ import wherevercode.agent.core.security.DeviceKeys
  * are rejected.
  *
  * GCM quota: outbound plaintext bytes/calls are reserved atomically
- * before encryption, per channel (i.e. per direction key); exceeding the
- * quota fails closed and the session key must be rotated.
+ * before encryption, per channel (i.e. per direction key); exceeding
+ * the quota fails closed and the session key must be rotated.
  */
 class SealedCodec(
-    private val sessionKey: ByteArray,
+    sessionKey: ByteArray,
     private val sessionId: ByteArray,
+    transcript: ByteArray,
     private val outboundDeviceId: String,
     private val inboundDeviceId: String,
     private val outboundDirection: String,
@@ -50,6 +49,9 @@ class SealedCodec(
     private var outboundCalls = 0L
     private var highestInboundSeq = 0L
     private var inboundWindowBits = 0L
+
+    private val outboundKey: ByteArray
+    private val inboundKey: ByteArray
 
     /** Replay/window rejection: frame is authentic but its seq is not new. */
     class ReplayException(message: String) : IllegalArgumentException(message)
@@ -64,9 +66,13 @@ class SealedCodec(
     init {
         require(sessionKey.size == 32) { "bad session key" }
         require(sessionId.size == SESSION_ID_BYTES) { "bad session id" }
+        require(transcript.isNotEmpty()) { "bad transcript" }
         require(outboundDirection == "c2h" || outboundDirection == "h2c") { "bad direction" }
         require(inboundDirection == "c2h" || inboundDirection == "h2c") { "bad direction" }
         require(outboundDirection != inboundDirection) { "directions must differ" }
+        val connectionKey = DeviceKeys.deriveConnectionKey(sessionKey, sessionId, transcript)
+        outboundKey = DeviceKeys.deriveHandDirectionKey(connectionKey, outboundDirection)
+        inboundKey = DeviceKeys.deriveHandDirectionKey(connectionKey, inboundDirection)
     }
 
     /** Seal one outbound frame. [seq] is the envelope seq, must be >= 1. */
@@ -81,30 +87,43 @@ class SealedCodec(
             outboundBytes += plaintext.size
         }
         val aad = DeviceKeys.buildAad(sessionId, outboundDeviceId, outboundDirection, VERSION, seq)
-        return DeviceKeys.sealV2(sessionKey, plaintext, aad, outboundDirection)
+        val sealed = DeviceKeys.sealWithDirectionKey(outboundKey, plaintext, aad)
+        val out = ByteArray(HEADER_BYTES + sealed.size)
+        out[0] = VERSION.toByte()
+        for (i in 0 until 8) {
+            out[1 + i] = (seq ushr (56 - 8 * i)).toByte()
+        }
+        sealed.copyInto(out, HEADER_BYTES)
+        return out
     }
 
     /**
-     * Open one inbound frame sealed for [expectedSeq]. Authentication
-     * failure (including a frame sealed for another seq or as v1) and
+     * Open one inbound frame. Authentication failure, wrong version and
      * replay all throw IllegalArgumentException; the caller must treat
      * the frame as rejected and must not fall back to v1 opening.
      */
-    fun open(frame: ByteArray, expectedSeq: Long): Opened {
-        require(frame.size >= NONCE_BYTES + TAG_BYTES) { "sealed frame too short" }
-        require(expectedSeq >= 1) { "bad seq" }
-        val aad = DeviceKeys.buildAad(
-            sessionId, inboundDeviceId, inboundDirection, VERSION, expectedSeq,
-        )
+    fun open(frame: ByteArray): Opened {
+        require(frame.size > HEADER_BYTES) { "sealed frame too short" }
+        require(frame[0].toInt() == VERSION) { "unsupported seal version" }
+        var seq = 0L
+        for (i in 0 until 8) {
+            seq = (seq shl 8) or (frame[1 + i].toLong() and 0xFF)
+        }
+        require(seq >= 1) { "bad seq" }
+        val aad = DeviceKeys.buildAad(sessionId, inboundDeviceId, inboundDirection, VERSION, seq)
         val plaintext = try {
-            DeviceKeys.openV2(sessionKey, frame, aad, inboundDirection)
+            DeviceKeys.openWithDirectionKey(
+                inboundKey,
+                frame.copyOfRange(HEADER_BYTES, frame.size),
+                aad,
+            )
         } catch (e: Exception) {
             throw IllegalArgumentException("sealed frame authentication failed", e)
         }
         synchronized(lock) {
-            checkAndAdvanceInbound(expectedSeq)
+            checkAndAdvanceInbound(seq)
         }
-        return Opened(expectedSeq, plaintext)
+        return Opened(seq, plaintext)
     }
 
     private fun checkAndAdvanceInbound(seq: Long) {
@@ -128,21 +147,20 @@ class SealedCodec(
 
     companion object {
         const val VERSION = 2
-        const val SESSION_ID_BYTES = 8
-        const val NONCE_BYTES = 12
-        const val TAG_BYTES = 16
+        const val SESSION_ID_BYTES = 16
+        const val HEADER_BYTES = 9
         const val MAX_SEQ_JUMP = 1024L
         const val WINDOW_BITS = 64L
         const val DEFAULT_MAX_BYTES = 1L shl 36
         const val DEFAULT_MAX_CALLS = 1L shl 32
 
         /**
-         * Hello transcript hash, byte-identical to the server
+         * Hello transcript bytes, identical to the server
          * build_transcript: length-prefixed (2-byte BE) parts
-         * handDeviceId, clientDeviceId, sha256(handPub), sha256(clientPub),
-         * sessionId, version, role, challenge; SHA-256 hex of the join.
+         * handDeviceId, clientDeviceId, sha256(handPub),
+         * sha256(clientPub), sessionId, version, role, challenge.
          */
-        fun transcriptHash(
+        fun transcript(
             handDeviceId: String,
             clientDeviceId: String,
             handPublicKey: ByteArray,
@@ -151,7 +169,7 @@ class SealedCodec(
             version: Int,
             role: String,
             challenge: ByteArray,
-        ): String {
+        ): ByteArray {
             val md = MessageDigest.getInstance("SHA-256")
             val parts = listOf(
                 handDeviceId.toByteArray(Charsets.UTF_8),
@@ -169,14 +187,32 @@ class SealedCodec(
                 joined.write(part.size)
                 joined.write(part)
             }
-            return md.digest(joined.toByteArray())
-                .joinToString("") { "%02x".format(it) }
+            return joined.toByteArray()
         }
 
+        /** SHA-256 hex of [transcript], as sent in the hello reply. */
+        fun transcriptHash(
+            handDeviceId: String,
+            clientDeviceId: String,
+            handPublicKey: ByteArray,
+            clientPublicKey: ByteArray,
+            sessionId: ByteArray,
+            version: Int,
+            role: String,
+            challenge: ByteArray,
+        ): String = MessageDigest.getInstance("SHA-256")
+            .digest(
+                transcript(
+                    handDeviceId, clientDeviceId, handPublicKey,
+                    clientPublicKey, sessionId, version, role, challenge,
+                ),
+            )
+            .joinToString("") { "%02x".format(it) }
+
         /**
-         * Deterministic 8-byte session id: first 8 bytes of
-         * SHA-256 over the two public keys sorted bytewise. Both sides
-         * compute the same value from the same key pair.
+         * Legacy deterministic 16-byte session id for transports
+         * without hello negotiation: first 16 bytes of SHA-256 over
+         * the two public keys sorted bytewise.
          */
         fun sessionIdFor(publicKeyA: ByteArray, publicKeyB: ByteArray): ByteArray {
             require(publicKeyA.size == 32 && publicKeyB.size == 32) { "bad public key" }
