@@ -9,8 +9,8 @@ import time
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
 from relay_server import (  # noqa: E402
     KIND_CHALLENGE, KIND_DATA, KIND_ERROR, KIND_PING, KIND_PONG,
-    KIND_PROOF, KIND_REGISTER, KIND_REGISTERED, RelayServer,
-    encode_frame, proof_for, read_relay_frame,
+    KIND_PROOF, KIND_REGISTER, KIND_REGISTERED, MAX_FRAME_BYTES,
+    RelayServer, encode_frame, proof_for, read_relay_frame,
 )
 from relay_tcp_client import RelayTcpClient  # noqa: E402
 
@@ -150,6 +150,36 @@ def test_session_isolation_and_abnormal():
     finally:
         server.shutdown()
 
+def test_frame_cap_boundary():
+    # Canonical cap is exactly 4_194_304 bytes for the length field
+    # (kind + body), same as RelayClient/RelayTransport.
+    assert MAX_FRAME_BYTES == 4_194_304, MAX_FRAME_BYTES
+    # Send side: exactly at cap accepted, one byte over rejected.
+    frame = encode_frame(KIND_DATA, b"x" * (MAX_FRAME_BYTES - 1))
+    assert len(frame) == MAX_FRAME_BYTES + 4
+    try:
+        encode_frame(KIND_DATA, b"x" * MAX_FRAME_BYTES)
+        raise AssertionError("oversize encode should reject")
+    except ValueError:
+        pass
+    # Receive side: exactly at cap accepted, cap+1 header rejected.
+    left, right = socket.socketpair()
+    try:
+        left.sendall(frame)
+        kind, body = read_relay_frame(right)
+        assert kind == KIND_DATA and len(body) == MAX_FRAME_BYTES - 1
+        left.sendall((MAX_FRAME_BYTES + 1).to_bytes(4, "big"))
+        try:
+            read_relay_frame(right)
+            raise AssertionError("oversize header should reject")
+        except ValueError:
+            pass
+    finally:
+        left.close()
+        right.close()
+    print("[frame-cap] OK")
+
+
 import unittest  # noqa: E402
 
 
@@ -170,10 +200,14 @@ class RelayTcpTest(unittest.TestCase):
     def test_session_isolation_and_abnormal(self):
         test_session_isolation_and_abnormal()
 
+    def test_frame_cap_boundary(self):
+        test_frame_cap_boundary()
+
 
 if __name__ == "__main__":
     test_passthrough_and_heartbeat()
     test_supersede_and_bad_token()
     test_target_not_found_and_unregistered()
     test_session_isolation_and_abnormal()
+    test_frame_cap_boundary()
     print("PASS")
