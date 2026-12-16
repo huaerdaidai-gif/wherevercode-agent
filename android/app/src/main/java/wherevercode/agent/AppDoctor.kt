@@ -164,7 +164,7 @@ object AppDoctor {
             if (i.hostEnabled && i.hostError.isBlank()) null else "开启/重启主机"),
         Check("中继", i.relayAddr.isNotBlank(),
             if (i.relayAddr.isNotBlank()) i.relayAddr else "未配置（开启主机时自动取）",
-            if (i.relayAddr.isNotBlank()) null else "host",
+            if (i.relayAddr.isNotBlank()) null else "relay",
             if (i.relayAddr.isNotBlank()) null else "开启主机自动取"),
         Check("opencode / ACP", i.p3Available,
             "状态 " + i.p3State +

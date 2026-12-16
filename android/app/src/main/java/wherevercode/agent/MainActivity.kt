@@ -3258,7 +3258,6 @@ class MainActivity : AppCompatActivity() {
             box.setOnClickListener { onClick() }
             return box
         }
-        var phase = P3Shell.Phase.OPEN
         val dialog = AlertDialog.Builder(this)
             .setTitle("选择对话方")
             .setView(ScrollView(this).apply { addView(content) })
@@ -5502,7 +5501,6 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), dp(8))
         }
-        var phase = P3Shell.Phase.OPEN
         val dialog = AlertDialog.Builder(this)
             .setTitle("给“${project.name}”指定家")
             .setView(container)
@@ -7612,12 +7610,9 @@ class MainActivity : AppCompatActivity() {
             minLines = 6
             hint = "{\"schemaVersion\":1,\"id\":\"example\",\"kind\":\"agent\",\"name\":\"示例\",\"version\":\"1.0.0\",\"permissions\":[]}"
         }
-        var phase = P3Shell.Phase.OPEN
         val dialog = AlertDialog.Builder(this).setTitle("导入扩展清单")
             .setMessage("仅保存能力与权限声明；凭据与连接配置请使用现有设置。不会安装或启用扩展。")
             .setView(input).setPositiveButton("预览", null).setNegativeButton("取消", null).create()
-        dialog.setOnDismissListener {
-            phase = P3Shell.nextPhase(phase, "close") }
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 try {
@@ -13582,8 +13577,6 @@ class MainActivity : AppCompatActivity() {
         }
         val dialog = formBuilder.create()
         agentFormDialog = dialog
-        dialog.setOnDismissListener {
-            phase = P3Shell.nextPhase(phase, "close") }
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val kind = currentKind()
@@ -14722,26 +14715,31 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Strict MCP probe: initialize envelope + tools/list business tools. */
-    private fun apiProbe(): Pair<Boolean, String> {
+    private fun apiProbe(requiredTools: List<String>): Pair<Boolean, String> {
         val token = platformCredentialStore.loadPlatformToken()
             ?: return false to AppDoctor.layered(false, null, null)
         val endpoint = wherevercode.agent.core.agent.PlatformAgent
             .mcpEndpoint(resolvedPlatformHost())
         if (endpoint.isBlank()) return false to AppDoctor.layered(false, null, null)
         val tcp = tcpProbe(endpoint, 443)
+        var sessionId: String? = null
+        var protocolVersion: String? = null
         fun rpc(id: Int, method: String, params: String): Pair<Int, String> {
             val conn = java.net.URL(endpoint).openConnection()
                 as java.net.HttpURLConnection
             conn.connectTimeout = 3000; conn.readTimeout = 5000
             conn.requestMethod = "POST"; conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/json")
-            conn.setRequestProperty("Accept", "application/json")
+            conn.setRequestProperty("Accept", "application/json, text/event-stream")
+            sessionId?.let { conn.setRequestProperty("Mcp-Session-Id", it) }
+            protocolVersion?.let { conn.setRequestProperty("MCP-Protocol-Version", it) }
             conn.setRequestProperty("Authorization", "Bearer $token")
             conn.outputStream.use { it.write(
                 ("{\"jsonrpc\":\"2.0\",\"id\":" + id +
                  ",\"method\":\"" + method + "\",\"params\":" + params + "}")
                 .toByteArray()) }
             val code = conn.responseCode
+            conn.getHeaderField("Mcp-Session-Id")?.let { sessionId = it }
             val body = try { (if (code in 200..299) conn.inputStream
                 else conn.errorStream)?.bufferedReader()?.readText().orEmpty()
             } catch (_: Exception) { "" }
@@ -14755,12 +14753,30 @@ class MainActivity : AppCompatActivity() {
             val init = AppDoctor.validateMcpInitialize(body, 1)
             if (!init.first)
                 return false to AppDoctor.layered(true, tcp.first, false) + " " + init.second
+            protocolVersion = org.json.JSONObject(body).optJSONObject("result")
+                ?.optString("protocolVersion")?.takeIf { it.isNotBlank() }
+            // Streamable HTTP lifecycle: initialized notification (no id)
+            runCatching {
+                val conn = java.net.URL(endpoint).openConnection()
+                    as java.net.HttpURLConnection
+                conn.connectTimeout = 3000; conn.readTimeout = 5000
+                conn.requestMethod = "POST"; conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.setRequestProperty("Accept", "application/json, text/event-stream")
+                conn.setRequestProperty("Authorization", "Bearer $token")
+                sessionId?.let { conn.setRequestProperty("Mcp-Session-Id", it) }
+                protocolVersion?.let {
+                    conn.setRequestProperty("MCP-Protocol-Version", it) }
+                conn.outputStream.use { it.write(
+                    "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+                    .toByteArray()) }
+                conn.responseCode
+            }
             val (code2, body2) = rpc(2, "tools/list", "{}")
             if (code2 !in 200..299)
                 return false to AppDoctor.layered(true, tcp.first, false) +
                     " " + init.second + " tools/list HTTP $code2"
-            val tools = AppDoctor.validateMcpTools(body2, 2, listOf(
-                "agent_channel_messages", "agent_channel_post", "start_task"))
+            val tools = AppDoctor.validateMcpTools(body2, 2, requiredTools)
             tools.first to AppDoctor.layered(true, tcp.first, tools.first) +
                 " " + init.second + " " + tools.second
         } catch (e: Exception) {
@@ -14795,8 +14811,8 @@ class MainActivity : AppCompatActivity() {
                 (agents.isNotEmpty()) to
                     "配置态：已添加 ${agents.size} 个，可派单 $dispatchable 个（未实测启动）"
             },
-            probe("频道", "channel", "去频道页") { apiProbe() },
-            probe("任务中心", "tasks", "去任务中心") { apiProbe() },
+            probe("频道", "channel", "去频道页") { apiProbe(listOf("agent_channel_messages", "agent_channel_post")) },
+            probe("任务中心", "tasks", "去任务中心") { apiProbe(listOf("start_task", "get_task")) },
             probe("单聊引擎", "chat", "去添加 Agent") {
                 (agents.isNotEmpty()) to
                     "配置态：可单聊 Agent ${agents.size} 个（未实测回复）"
@@ -14863,7 +14879,6 @@ class MainActivity : AppCompatActivity() {
                 "体检中（实时探针：平台/中继/Hand/终端）…", 12f,
                 R.color.text_secondary))
         }
-        var phase = P3Shell.Phase.OPEN
         val dialog = AlertDialog.Builder(this)
             .setTitle("全 App 体检 Doctor")
             .setView(ScrollView(this).apply { addView(layout) })
@@ -15241,8 +15256,6 @@ class MainActivity : AppCompatActivity() {
                             }
                             .setNegativeButton("关闭", null)
                             .create()
-                        dialog.setOnDismissListener {
-            phase = P3Shell.nextPhase(phase, "close") }
         dialog.setOnShowListener {
                             dialog.window?.setFlags(
                                 android.view.WindowManager.LayoutParams.FLAG_SECURE,
@@ -15964,7 +15977,6 @@ class MainActivity : AppCompatActivity() {
      * 日志）。令牌值只出现在这一个对话框里。
      */
     private fun showIssuedTokenDialog(issued: IssueTokenResult.Issued) {
-        var phase = P3Shell.Phase.OPEN
         val dialog = AlertDialog.Builder(this)
             .setTitle("令牌已签发（只显示一次）")
             .setMessage(
@@ -15975,8 +15987,6 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("复制令牌") { _, _ -> copyToClipboard(issued.token) }
             .setNegativeButton("关闭", null)
             .create()
-        dialog.setOnDismissListener {
-            phase = P3Shell.nextPhase(phase, "close") }
         dialog.setOnShowListener {
             dialog.window?.setFlags(
                 android.view.WindowManager.LayoutParams.FLAG_SECURE,
