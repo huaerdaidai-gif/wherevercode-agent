@@ -64,7 +64,8 @@ class HandHostService : Service() {
                         " utime=" + (stat.getOrNull(13) ?: "?") +
                         " stime=" + (stat.getOrNull(14) ?: "?") +
                         " wake=" + (wakeLock?.isHeld ?: false) +
-                        " wifi=" + (wifiLock?.isHeld ?: false) + "\n"
+                        " wifi=" + (wifiLock?.isHeld ?: false) +
+                        " screen=" + (getSystemService(POWER_SERVICE) as PowerManager).isInteractive + "\n"
                     file.appendText(line)
                 } catch (_: Exception) { }
                 Thread.sleep(1000)
