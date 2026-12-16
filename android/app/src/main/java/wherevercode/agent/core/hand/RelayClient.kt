@@ -38,10 +38,10 @@ object RelayClient {
     fun encodeFrame(kind: Int, body: ByteArray): ByteArray {
         require(kind in KIND_REGISTER..KIND_PROOF) { "bad frame kind" }
         if (kind == KIND_REGISTER) {
-            require(body.size <= MAX_REGISTER_BODY) { "register frame too large" }
+            require(body.size <= MAX_REGISTER_BODY) { "register frame too large（超限）" }
         }
         val len = 1 + body.size
-        require(len <= MAX_FRAME) { "frame too large" }
+        require(len <= MAX_FRAME) { "frame too large（超限）" }
         val out = ByteArray(4 + len)
         out[0] = (len ushr 24).toByte()
         out[1] = (len ushr 16).toByte()
