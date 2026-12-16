@@ -2961,11 +2961,47 @@ class Store:
             raise PlatformError("同席轮换被拒绝", 409, block)
         nonce = secrets.token_hex(16)
         epoch = int(row.get("nonce_epoch") or 0) + 1
+        # Legacy claimed review (a6b09fb7): a coordinator claimed
+        # from the public pool BEFORE the claim gate existed, so
+        # no assigned_reviewer was stamped and pool_claimed=1;
+        # the verdict gate then rejects its own claimant. On
+        # rotation claim, a coordinator with an active grant for
+        # this project/channel formally self-assigns (same stamp
+        # as a fresh controlled claim). Ordinary seats and the
+        # executor never self-assign this way.
+        _legacy = {}
+        if row["kind"] == "review" and row.get("pool_claimed"):
+            _parent = self._row(row["parent_id"]) \
+                if row.get("parent_id") else None
+            _assigned = {row.get("assigned_reviewer_id"),
+                         (_parent or {}).get("assigned_reviewer_id")}
+            _agent = self.get_agent(agent_id) or {}
+            _coord = "coordinator" in \
+                (_agent.get("scopes") or "").split(",") and \
+                self.has_grant(agent_id, row.get("project_id"),
+                               self._effective_channel_id(row))
+            if (_parent is not None and _coord
+                    and agent_id not in _assigned
+                    and not any(_assigned)
+                    and agent_id not in (_parent["assignee_id"],
+                                         _parent["claimed_by_id"])):
+                _legacy = dict(pool_claimed=0,
+                               assigned_reviewer_id=agent_id,
+                               assigned_reviewer_name=agent_name)
+                self._update(_parent["task_id"],
+                             assigned_reviewer_id=agent_id,
+                             assigned_reviewer_name=agent_name)
         self._update(
             row["task_id"], expected_version=row["version"],
             generation_nonce=nonce, nonce_epoch=epoch,
             last_nonce_rotation_at=now, last_nonce_activity_at=now,
-            lease_until=now + self.lease_seconds)
+            lease_until=now + self.lease_seconds, **_legacy)
+        if _legacy:
+            self._event(
+                row["task_id"], agent_name,
+                "review_legacy_self_assigned",
+                f"{agent_name} 存量审查单轮换领取时正式自指派为审查人",
+                actor_id=agent_id)
         self._event(
             row["task_id"], agent_name, "claim_nonce_rotated",
             f"{agent_name} 同席轮换了领取凭证（代次不变，旧凭证立即失效）",

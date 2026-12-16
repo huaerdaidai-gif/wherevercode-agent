@@ -653,6 +653,80 @@ class TestPoolScopeR2(PoolBase):
                                 {"task_id": review["task_id"]})
         self.assertFalse(is_err, self.msg(res))
 
+    def _legacy_claimed_review(self, claimant_id, claimant):
+        # Simulate a pre-gate public-pool claim: coordinator/ordinary
+        # seat holds the review, pool_claimed=1, no assigned
+        # reviewer stamped on review or parent.
+        lead_id, lead = self.make_seat(name="lead")
+        self.add_member(self.chan, lead_id)
+        task_id = self.start_channeled(self.owner, agent=lead_id)
+        is_err, res = self.call(lead, "claim_task", {"task_id": task_id})
+        self.assertFalse(is_err, self.msg(res))
+        is_err, res = self.call(lead, "submit_result", {
+            "task_id": task_id, "summary": "done", "branch": "work/x",
+            "commit": SHA_A})
+        self.assertFalse(is_err, self.msg(res))
+        review = self.store.review_of(task_id)
+        with self.store._lock:
+            self.store._conn.execute(
+                "UPDATE tasks SET state='claimed', assignee_id=?,"
+                " claimed_by_id=?, pool_claimed=1,"
+                " assigned_reviewer_id=NULL, assigned_reviewer_name=NULL,"
+                " lease_until=strftime('%s','now')+7200,"
+                " last_nonce_activity_at=strftime('%s','now')-3600"
+                " WHERE task_id=?",
+                (claimant_id, claimant_id, review["task_id"]))
+            self.store._conn.execute(
+                "UPDATE tasks SET assigned_reviewer_id=NULL,"
+                " assigned_reviewer_name=NULL WHERE task_id=?",
+                (task_id,))
+            self.store._conn.commit()
+        return task_id, review["task_id"]
+
+    def test_legacy_coordinator_review_rotation_self_assigns(self):
+        # a6b09fb7: claimed before the gate, verdict was rejected
+        # review_not_authorized. Rotation claim self-assigns.
+        coord_id, coord = self.make_seat(
+            scopes=("agent", "coordinator"), name="coord")
+        self.grant(coord_id, chan=self.chan)
+        task_id, review_id = self._legacy_claimed_review(coord_id, coord)
+        is_err, res = self.call(coord, "claim_task",
+                                {"task_id": review_id,
+                                 "attempt_id": "legacy-rotate-1"})
+        self.assertFalse(is_err, self.msg(res))
+        self.assertTrue(res.get("nonce_rotated"), self.msg(res))
+        row = self.store._row(review_id)
+        self.assertEqual(row["assigned_reviewer_id"], coord_id)
+        self.assertEqual(row["pool_claimed"], 0)
+        self.assertEqual(
+            self.store._row(task_id)["assigned_reviewer_id"], coord_id)
+        self.assertEqual(len(self.events(
+            review_id, "review_legacy_self_assigned")), 1)
+        is_err, res = self.call(coord, "submit_result", {
+            "task_id": review_id, "verdict": "approve",
+            "summary": "ok", "attempt_id": "legacy-verdict-1",
+            "execution_generation": res["execution_generation"],
+            "execution_nonce": res["execution_nonce"]})
+        self.assertFalse(is_err, self.msg(res))
+
+    def test_legacy_ordinary_review_rotation_no_self_assign(self):
+        seat_id, seat = self.make_seat(name="ordinary")
+        task_id, review_id = self._legacy_claimed_review(seat_id, seat)
+        is_err, res = self.call(seat, "claim_task",
+                                {"task_id": review_id,
+                                 "attempt_id": "legacy-rotate-2"})
+        self.assertFalse(is_err, self.msg(res))
+        row = self.store._row(review_id)
+        self.assertIsNone(row["assigned_reviewer_id"])
+        self.assertEqual(row["pool_claimed"], 1)
+        is_err, res2 = self.call(seat, "submit_result", {
+            "task_id": review_id, "verdict": "approve",
+            "summary": "ok", "attempt_id": "legacy-verdict-2",
+            "execution_generation": res["execution_generation"],
+            "execution_nonce": res["execution_nonce"]})
+        self.assertTrue(is_err)
+        self.assertIn("审查授权", self.msg(res2))
+
     def test_start_rework_refused_when_busy_no_round_consumed(self):
         # Item 4: start_rework runs the same one-active-task gate in
         # its transaction; a refusal consumes no round / rework flag.
