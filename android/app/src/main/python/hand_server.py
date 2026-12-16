@@ -471,11 +471,15 @@ def seal_negotiated(session_key: bytes, plaintext: bytes, peer_version: int, ses
     return seal(session_key, plaintext)
 
 
-def open_sealed_any(session_key: bytes, sealed: bytes, session_id: bytes = b"", device_id: str = "", direction: str = "c2h", seq: int = 0, guard=None) -> bytes:
+_REPLAY_GUARD = None
+
+
+def open_sealed_any(session_key: bytes, sealed: bytes, session_id: bytes = b"", device_id: str = "", direction: str = "c2h", seq: int = 0, guard='default') -> bytes:
     """主链路解密：先 v2（方向密钥+AAD+重放），失败回落 v1（窗口内）。"""
     try:
         pt = open_sealed_v2(session_key, sealed, build_aad(session_id, device_id, direction, 2, seq), direction)
-        if guard is not None and not guard.check_and_advance(session_id, direction, seq):
+        g = _REPLAY_GUARD if guard == 'default' else guard
+        if g is not None and not g.check_and_advance(session_id, direction, seq):
             raise ValueError("replay rejected")
         return pt
     except Exception:
