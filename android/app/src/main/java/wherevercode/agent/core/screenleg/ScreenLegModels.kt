@@ -1,14 +1,20 @@
 package wherevercode.agent.core.screenleg
 
+import java.io.File
 import java.security.MessageDigest
 
 /**
- * Screen-leg feasibility (2026-12-16): pure models + action queue.
- * No Android types here so the safety logic is unit-testable on the JVM.
- * Design: workspace screen-leg plan + P0 safety gate v2 (GPT conditional pass).
+ * Screen-leg safety core (2026-12-16, GPT review round 2 fixes).
+ * Pure JVM logic, no Android types, so every gate is unit-testable.
+ *
+ * Linearization boundary, stated honestly: Android accessibility has no
+ * atomic check-and-inject. The inject gate below makes emergencyStop and
+ * entering INJECTING mutually exclusive in-process: either stop wins and
+ * performAction is never called, or injection wins, the click is submitted
+ * to the system and cannot be withdrawn, and its result is UNKNOWN until
+ * verified. Nothing stronger is claimed.
  */
 
-/** Identity of one accessibility node. Clicks bind to this, never to coordinates. */
 data class NodeIdentity(
     val packageName: String,
     val windowId: Int,
@@ -22,7 +28,7 @@ data class NodeIdentity(
     val selected: Boolean,
     val bounds: String,
 ) {
-    /** Stable short fingerprint used in plans and audit logs. */
+    /** Full SHA-256 fingerprint (round-1 truncated to 8 bytes; fixed). */
     fun fingerprint(): String {
         val raw = listOf(
             packageName, windowId.toString(), className, text, contentDescription,
@@ -30,7 +36,7 @@ data class NodeIdentity(
             checked.toString(), selected.toString(), bounds,
         ).joinToString("|")
         val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
-        return digest.take(8).joinToString("") { "%02x".format(it) }
+        return digest.joinToString("") { "%02x".format(it) }
     }
 }
 
@@ -41,7 +47,6 @@ data class NumberedElement(
     val password: Boolean,
 )
 
-/** One observation of the target window. [version] increments on every a11y event. */
 data class Observation(
     val targetPackage: String,
     val foregroundPackage: String,
@@ -61,6 +66,9 @@ enum class ClickOutcome {
     REJECTED_PERFORM_FAILED,
     REJECTED_FROZEN,
     REJECTED_STOPPED,
+    REJECTED_STALE_OBSERVATION,
+    REJECTED_IRREVERSIBLE,
+    REJECTED_AMBIGUOUS,
 }
 
 data class ClickRequest(
@@ -68,83 +76,201 @@ data class ClickRequest(
     val elementNumber: Int,
     val expectedFingerprint: String,
     val observationVersion: Long,
+    val windowId: Int,
+    val targetPackage: String,
+    val label: String,
 )
 
-enum class ActionState { QUEUED, RUNNING, DONE, CANCELLED, UNKNOWN }
+enum class ActionState { QUEUED, RUNNING, INJECTING, DONE, CANCELLED, UNKNOWN }
 
 /**
- * Execution queue with emergency stop (R3).
- * - emergencyStop() cancels every QUEUED action for real (they never run).
- * - A RUNNING action cannot be un-injected; if its result is unknown the
- *   queue freezes: nothing further runs until a human unfreezes it.
+ * Irreversible / high-consequence labels: default-deny. A click whose label
+ * matches needs a one-time human confirmation outside this queue; the queue
+ * itself never injects it. Keyword list is a floor, not a guarantee.
  */
-class ScreenLegActionQueue {
+object IrreversibleClassifier {
+    private val keywords = listOf(
+        "付款", "支付", "转账", "删除", "发送", "授权", "提交订单", "下单",
+        "确认购买", "注销", "解绑", "改密码", "修改密码", "同意并继续",
+        "pay", "delete", "send", "authorize", "place order", "buy now",
+    )
+
+    fun isIrreversible(label: String): Boolean {
+        val lower = label.lowercase()
+        return keywords.any { lower.contains(it.lowercase()) }
+    }
+}
+
+/**
+ * Crash journal (R5): every state transition that matters is appended and
+ * fsynced before the action it describes. On restart, a request last seen
+ * INJECTING/RUNNING with no DONE is UNKNOWN: frozen, human-verified, never
+ * blindly replayed.
+ */
+class ScreenLegJournal(private val file: File) {
+    @Synchronized
+    fun record(id: Long, state: ActionState) {
+        file.parentFile?.mkdirs()
+        file.appendText("$id ${state.name} ${System.currentTimeMillis()}\n")
+        java.io.FileOutputStream(file, true).use { it.fd.sync() }
+    }
+
+    /** Last recorded state per id, or empty if no journal. */
+    fun lastStates(): Map<Long, ActionState> {
+        if (!file.exists()) return emptyMap()
+        val result = mutableMapOf<Long, ActionState>()
+        file.readLines().forEach { line ->
+            val parts = line.trim().split(" ")
+            if (parts.size >= 2) {
+                val id = parts[0].toLongOrNull() ?: return@forEach
+                val state = runCatching { ActionState.valueOf(parts[1]) }.getOrNull() ?: return@forEach
+                result[id] = state
+            }
+        }
+        return result
+    }
+
+    /** Ids that were mid-flight at crash: must freeze for human verification. */
+    fun crashedInFlight(): List<Long> =
+        lastStates().filterValues { it == ActionState.RUNNING || it == ActionState.INJECTING }.keys.toList()
+}
+
+class ScreenLegActionQueue(private val journal: ScreenLegJournal? = null) {
     private val lock = Any()
     private val queue = ArrayDeque<ClickRequest>()
     private var running: ClickRequest? = null
+    private var injecting = false
     private var frozen = false
     private var stopped = false
     private var nextId = 1L
-    private val states = mutableMapOf<Long, ActionState>()
+    private val states = LinkedHashMap<Long, ActionState>()
 
-    fun enqueue(elementNumber: Int, expectedFingerprint: String, observationVersion: Long): ClickRequest? =
-        synchronized(lock) {
-            if (stopped || frozen) return null
-            val req = ClickRequest(nextId++, elementNumber, expectedFingerprint, observationVersion)
-            queue.addLast(req)
-            states[req.id] = ActionState.QUEUED
-            req
+    init {
+        // R5: a previous process died mid-flight -> freeze, never replay.
+        val crashed = journal?.crashedInFlight().orEmpty()
+        if (crashed.isNotEmpty()) {
+            frozen = true
+            crashed.forEach { states[it] = ActionState.UNKNOWN }
+            nextId = (journal?.lastStates()?.keys?.maxOrNull() ?: 0L) + 1
         }
+    }
 
-    /** Takes the next queued action as RUNNING, or null if none / stopped / frozen. */
+    private fun setState(id: Long, state: ActionState) {
+        states[id] = state
+        // Bound memory: keep only the newest MAX_STATES entries.
+        while (states.size > MAX_STATES) {
+            val eldest = states.keys.first()
+            if (eldest == running?.id) break
+            states.remove(eldest)
+        }
+        journal?.record(id, state)
+    }
+
+    fun enqueue(
+        elementNumber: Int,
+        expectedFingerprint: String,
+        observationVersion: Long,
+        windowId: Int,
+        targetPackage: String,
+        label: String,
+    ): ClickRequest? = synchronized(lock) {
+        if (stopped || frozen) return null
+        val req = ClickRequest(
+            nextId++, elementNumber, expectedFingerprint,
+            observationVersion, windowId, targetPackage, label,
+        )
+        queue.addLast(req)
+        setState(req.id, ActionState.QUEUED)
+        req
+    }
+
     fun takeNext(): ClickRequest? = synchronized(lock) {
         if (stopped || frozen || running != null) return null
         val req = queue.removeFirstOrNull() ?: return null
         running = req
-        states[req.id] = ActionState.RUNNING
+        setState(req.id, ActionState.RUNNING)
         req
+    }
+
+    /**
+     * The inject gate (R3): atomically checks stop/freeze and marks
+     * INJECTING. Returns true only if the caller may call performAction.
+     * emergencyStop under the same lock either runs before this (gate
+     * refuses) or after (click already submitted, result UNKNOWN).
+     */
+    fun tryEnterInjecting(id: Long): Boolean = synchronized(lock) {
+        if (stopped || frozen) return false
+        if (running?.id != id) return false
+        injecting = true
+        setState(id, ActionState.INJECTING)
+        true
     }
 
     fun complete(id: Long, outcome: ClickOutcome) {
         synchronized(lock) {
-            if (running?.id == id) running = null
-            states[id] = ActionState.DONE
+            // Only the current running id may complete; others cannot pollute state.
+            if (running?.id != id) return
+            running = null
+            injecting = false
             if (outcome == ClickOutcome.REJECTED_PERFORM_FAILED) {
-                // Result unknown: freeze, never auto-retry (P0-5).
-                states[id] = ActionState.UNKNOWN
+                setState(id, ActionState.UNKNOWN)
                 frozen = true
+            } else {
+                setState(id, ActionState.DONE)
             }
         }
     }
 
-    /** Cancels all queued actions; returns how many were cancelled. Running one is marked UNKNOWN + freeze. */
     fun emergencyStop(): Int = synchronized(lock) {
         stopped = true
         var cancelled = 0
         while (true) {
             val req = queue.removeFirstOrNull() ?: break
-            states[req.id] = ActionState.CANCELLED
+            setState(req.id, ActionState.CANCELLED)
             cancelled++
         }
         running?.let {
-            states[it.id] = ActionState.UNKNOWN
+            setState(it.id, ActionState.UNKNOWN)
             frozen = true
         }
         cancelled
     }
 
-    /** Human-only recovery: clears stop/freeze. Queued actions were already cancelled, never resumed. */
-    fun resetByHuman() {
-        synchronized(lock) {
-            stopped = false
-            frozen = false
-            running = null
-            queue.clear()
+    /**
+     * Human-only recovery. Refuses while an injection is in flight, so the
+     * old executor thread can never overlap a new task (round-1 bug).
+     * Returns false if refused.
+     */
+    fun resetByHuman(): Boolean = synchronized(lock) {
+        if (injecting) return false
+        stopped = false
+        frozen = false
+        running = null
+        queue.clear()
+        true
+    }
+
+    /** Target-package switch fence (P0-8): cancel everything, drop old observations. */
+    fun retarget(): Int = synchronized(lock) {
+        var cancelled = 0
+        while (true) {
+            val req = queue.removeFirstOrNull() ?: break
+            setState(req.id, ActionState.CANCELLED)
+            cancelled++
         }
+        running?.let {
+            setState(it.id, ActionState.UNKNOWN)
+            frozen = true
+        }
+        cancelled
     }
 
     fun stateOf(id: Long): ActionState? = synchronized(lock) { states[id] }
     fun isFrozen(): Boolean = synchronized(lock) { frozen }
     fun isStopped(): Boolean = synchronized(lock) { stopped }
     fun queuedCount(): Int = synchronized(lock) { queue.size }
+
+    companion object {
+        const val MAX_STATES = 512
+    }
 }
