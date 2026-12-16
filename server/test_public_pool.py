@@ -236,6 +236,23 @@ class TestPublicReviewPool(PoolBase):
             "summary": "指派审查打回"})
         self.assertFalse(is_err, self.msg(res))
         self.assertEqual(self.store._row(task_id)["reviewer_id"], rev_id)
+        ev = self.events(review_id, "reassigned")
+        self.assertEqual(len(ev), 1)
+        self.assertEqual(ev[0]["actor_id"], coord_id)
+
+    def test_reassign_review_to_executor_rejected(self):
+        task_id, review_id, (lead_id, lead) = self._pool_review()
+        coord_id, coord = self.make_seat(scopes=("agent", "coordinator"),
+                                         name="coord4")
+        self.grant(coord_id)
+        is_err, res = self.call(coord, "reassign_task", {
+            "task_id": review_id, "agent": lead_id, "reason": "指派原执行者"})
+        self.assertTrue(is_err)
+        self.assertIn("原执行者", self.msg(res))
+        row = self.store._row(review_id)
+        self.assertIsNone(row["assignee_id"])
+        self.assertIsNone(row["assigned_reviewer_id"])
+        self.assertEqual(self.events(review_id, "reassigned"), [])
 
 class TestOneActiveTaskRule(PoolBase):
     def test_busy_seat_refused_public_and_designated(self):

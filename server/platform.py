@@ -5827,6 +5827,12 @@ class Store:
             old_name = row["assignee_name"]
             _extra = {}
             if row["kind"] == "review":
+                parent = self._row(row["parent_id"]) \
+                    if row.get("parent_id") else None
+                if parent and parent.get("assignee_id") == new_agent_id:
+                    raise PlatformError(
+                        "审查任务不能指派给原执行者",
+                        409, "reviewer_is_executor")
                 # Formal reviewer assignment entry: reassigning a
                 # review designates the reviewer (pool_claimed=0)
                 # on both review and parent, so claim+verdict are
@@ -5848,7 +5854,8 @@ class Store:
                     " ('pending','sent','blocked')",
                     (new_agent_id, task_id))
             self._event(task_id, agent_id, "reassigned",
-                        f"转交：{old_name} → {target['name']}：{reason}")
+                        f"转交：{old_name} → {target['name']}：{reason}",
+                        actor_id=agent_id)
             self._conn.commit()
         return {"ok": True, "task": owner_view(self._row(task_id), self)}
 
