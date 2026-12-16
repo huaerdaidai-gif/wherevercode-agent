@@ -25,6 +25,15 @@ object RelayClient {
     const val KIND_CHALLENGE = 7
     const val KIND_PROOF = 8
 
+    /**
+     * Session id prefix the relay tags onto DATA bodies toward Hand
+     * (and Hand must echo on replies). Must match SESSION_ID_BYTES
+     * in server/relay_server.py — it is 8, not the 16-byte sealed
+     * session id. Slicing 16 here ate the first 8 payload bytes and
+     * silently killed every relay session (314 real-device).
+     */
+    const val SESSION_ID_BYTES = 8
+
     const val HEARTBEAT_INTERVAL_SECONDS = 25L
     const val HEARTBEAT_TIMEOUT_SECONDS = 75L
 
