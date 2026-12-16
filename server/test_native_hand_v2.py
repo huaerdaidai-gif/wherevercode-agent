@@ -26,8 +26,8 @@ def test_revocation_guard():
 def test_open_sealed_any_v1_v2():
     k = bytes(32)
     assert h.open_sealed_any(k, h.seal(k, b"v1")) == b"v1"
-    blob = h.seal_v2(k, b"v2", h.build_aad(b"", "", "c2h", 2, 0), "c2h")
-    assert h.open_sealed_any(k, blob) == b"v2"
+    blob = h.seal_v2(k, b"v2", h.build_aad(b"", "", "c2h", 2, 7), "c2h")
+    assert h.open_sealed_any(k, blob, seq=7) == b"v2"
 
 def test_gcm_quota():
     q = h.GcmQuota(10, 2)
