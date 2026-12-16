@@ -91,7 +91,7 @@ def _status_loop():
         time.sleep(5)
         _write_status()
         current = _relay_state_text()
-        if last_relay is not None and current != last_relay:
+        if last_relay is None or current != last_relay:
             try:
                 _append_event("relay_change t=%d %s\n"
                               % (int(time.time() * 1000), current))
@@ -167,7 +167,7 @@ def _watchdog_loop():
 
 def _heartbeat_loop():
     try:
-        _append_event("session session_id=%s pid=%d t=%d dir=%s\n"
+        _append_event("session src=py session_id=%s pid=%d t=%d dir=%s\n"
                     % (_session_id, os.getpid(), int(time.time() * 1000), _log_dir))
     except Exception:
         pass
@@ -181,6 +181,14 @@ def _heartbeat_loop():
                 % (int(time.time() * 1000), boot, mono, os.getpid(),
                    stat[11], stat[12]))
             _last_beat[0] = time.monotonic()
+            if _faulthandler_fh is not None:
+                try:
+                    import faulthandler
+                    faulthandler.cancel_dump_traceback_later()
+                    faulthandler.dump_traceback_later(
+                        10, repeat=False, file=_faulthandler_fh)
+                except Exception:
+                    pass
         except Exception:
             pass
         time.sleep(1)
@@ -194,7 +202,7 @@ def start(state_dir, relay_addr, relay_secret, log_dir=None, session_id=""):
         _session_id = session_id
         if _status_thread_started:
             try:
-                _append_event("session session_id=%s pid=%d t=%d dir=%s\n"
+                _append_event("session src=py session_id=%s pid=%d t=%d dir=%s\n"
                             % (_session_id, os.getpid(),
                                int(time.time() * 1000), _log_dir))
             except Exception:
@@ -217,23 +225,12 @@ def start(state_dir, relay_addr, relay_secret, log_dir=None, session_id=""):
                 _status = "error: relay reconfig failed: %s" % exc
             _write_status()
             return _status
-        for base in {os.path.dirname(state_dir), _log_dir}:
-            if not base:
-                continue
-            try:
-                os.remove(os.path.join(base, "hand-host-error.txt"))
-            except OSError:
-                pass
         global _faulthandler_fh
         if _faulthandler_fh is None:
             try:
-                import faulthandler
                 _faulthandler_fh = open(
-                    os.path.join(_log_dir, "hand-host-events.log"),
-                    "a", encoding="utf-8")
-                faulthandler.enable(file=_faulthandler_fh)
-                faulthandler.dump_traceback_later(
-                    60, repeat=True, file=_faulthandler_fh)
+                    os.path.join(_log_dir, "hand-host-faulthandler.log"),
+                    "w", encoding="utf-8")
             except Exception:
                 _faulthandler_fh = None
         _applied = wanted

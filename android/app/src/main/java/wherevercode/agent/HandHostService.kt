@@ -57,7 +57,10 @@ class HandHostService : Service() {
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "wherevercode:hand-host")
             .apply { setReferenceCounted(false); acquire() }
         val wifi = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
-        wifiLock = wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "wherevercode:hand-host")
+        wifiLock = wifi.createWifiLock(
+                if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                else WifiManager.WIFI_MODE_FULL_HIGH_PERF,
+                "wherevercode:hand-host")
             .apply { setReferenceCounted(false); acquire() }
         marker("onCreate dir=" + logDir().absolutePath)
         startHand()
@@ -69,13 +72,17 @@ class HandHostService : Service() {
         val generation = heartbeatGeneration.incrementAndGet()
         Thread {
             val file = File(logDir(), "hand-host-heartbeat-kotlin.log")
+            val events = File(logDir(), "hand-host-events.log")
             try {
-                val events = File(logDir(), "hand-host-events.log")
                 events.appendText(
-                    "session session_id=" + sessionId + " pid=" + Process.myPid() +
+                    "session src=kt session_id=" + sessionId + " pid=" + Process.myPid() +
                         " t=" + System.currentTimeMillis() + " dir=" + logDir().absolutePath + "\n",
                 )
+            } catch (_: Throwable) { }
+            try {
                 events.appendText(envInfo() + "\n")
+            } catch (_: Throwable) { }
+            try {
                 if (Build.VERSION.SDK_INT >= 30) {
                     val am = getSystemService(ACTIVITY_SERVICE) as ActivityManager
                     for (info in am.getHistoricalProcessExitReasons(packageName, 0, 3)) {
@@ -85,7 +92,8 @@ class HandHostService : Service() {
                         )
                     }
                 }
-            } catch (_: Exception) { }
+            } catch (_: Throwable) { }
+            var beats = 0
             while (heartbeatRunning.get() && heartbeatGeneration.get() == generation) {
                 try {
                     val raw = try { File("/proc/self/stat").readText() } catch (_: Exception) { "" }
@@ -106,6 +114,10 @@ class HandHostService : Service() {
                         if (!file.renameTo(old)) file.writeText("")
                     }
                     file.appendText(line)
+                    beats++
+                    if (beats % 300 == 0) {
+                        try { events.appendText(envInfo() + "\n") } catch (_: Throwable) { }
+                    }
                 } catch (_: Exception) { }
                 try {
                     Thread.sleep(1000)
@@ -122,9 +134,11 @@ class HandHostService : Service() {
         val version = try {
             packageManager.getPackageInfo(packageName, 0).versionName
         } catch (_: Exception) { "?" }
-        val standby = try {
-            (getSystemService("usagestats") as android.app.usage.UsageStatsManager).appStandbyBucket
-        } catch (_: Exception) { -1 }
+        val standby = if (Build.VERSION.SDK_INT >= 28) {
+            try {
+                (getSystemService("usagestats") as android.app.usage.UsageStatsManager).appStandbyBucket
+            } catch (_: Throwable) { -1 }
+        } else { -1 }
         val battery = getSystemService(BATTERY_SERVICE) as android.os.BatteryManager
         val cm = getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
         val caps = cm.getNetworkCapabilities(cm.activeNetwork)
@@ -141,7 +155,7 @@ class HandHostService : Service() {
             " version=" + version +
             " battery_whitelist=" + pm.isIgnoringBatteryOptimizations(packageName) +
             " power_save=" + pm.isPowerSaveMode +
-            " bg_restricted=" + am.isBackgroundRestricted +
+            " bg_restricted=" + (if (Build.VERSION.SDK_INT >= 28) am.isBackgroundRestricted else false) +
             " standby_bucket=" + standby +
             " net=" + net +
             " battery_pct=" + battery.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) +
@@ -162,11 +176,13 @@ class HandHostService : Service() {
                     sessionId,
                 )
             } catch (e: Throwable) {
+                val text = "error t=" + System.currentTimeMillis() +
+                    " session_id=" + sessionId + "\n" + e.toString() + "\n"
                 try {
-                    File(filesDir, "hand-host-error.txt").writeText(e.toString())
+                    File(filesDir, "hand-host-error.txt").appendText(text)
                 } catch (_: Exception) { }
                 try {
-                    File(logDir(), "hand-host-error.txt").writeText(e.toString())
+                    File(logDir(), "hand-host-error.txt").appendText(text)
                 } catch (_: Exception) { }
             }
         }.start()
