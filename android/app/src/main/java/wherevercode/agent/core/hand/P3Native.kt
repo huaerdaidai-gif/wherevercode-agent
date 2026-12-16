@@ -184,6 +184,60 @@ object P3Native {
         return env
     }
 
+    /**
+     * True when the sandbox opencode has a model provider it can call:
+     * injected OPENCODE_CONFIG_CONTENT, a provider block in
+     * opencode.json, stored auth.json credentials, or a provider
+     * *_API_KEY in env. Empty {} config (315 real device) is NOT
+     * configured: session/prompt then hangs to the run timeout with
+     * no error frame, so callers must fail fast instead.
+     */
+    fun providerConfigured(stateDir: File, env: Map<String, String>): Boolean {
+        val injected = env["OPENCODE_CONFIG_CONTENT"].orEmpty()
+        if (injected.contains("\"provider\"") || injected.contains("\"providers\"")) {
+            return true
+        }
+        if (env.any { (k, v) -> k.endsWith("_API_KEY") && v.isNotBlank() }) return true
+        val p3 = File(stateDir, "p3")
+        val cfg = File(p3, "xdg/config/opencode/opencode.json")
+        try {
+            if (cfg.isFile) {
+                val obj = JSONObject(cfg.readText())
+                val provider = obj.optJSONObject("provider")
+                    ?: obj.optJSONObject("providers")
+                if (provider != null && provider.length() > 0) return true
+            }
+        } catch (_: Exception) { }
+        val auth = File(p3, "xdg/data/opencode/auth.json")
+        try {
+            if (auth.isFile && JSONObject(auth.readText()).length() > 0) return true
+        } catch (_: Exception) { }
+        return false
+    }
+
+    /**
+     * Env that injects one OpenAI-compatible provider (from the App
+     * model page: baseUrl + model + Keystore-held key) into sandbox
+     * opencode without writing the key to any file: config content
+     * references {env:...}, the key itself rides only in env.
+     */
+    fun opencodeProviderEnv(
+        baseUrl: String, model: String, apiKey: String,
+    ): Map<String, String> {
+        val config = JSONObject()
+            .put("provider", JSONObject().put("wherevercode", JSONObject()
+                .put("npm", "@ai-sdk/openai-compatible")
+                .put("options", JSONObject()
+                    .put("baseURL", baseUrl.trim().trimEnd('/'))
+                    .put("apiKey", "{env:WHEREVERCODE_OPENCODE_API_KEY}"))
+                .put("models", JSONObject().put(model, JSONObject()))))
+            .put("model", "wherevercode/$model")
+        return mapOf(
+            "OPENCODE_CONFIG_CONTENT" to config.toString(),
+            "WHEREVERCODE_OPENCODE_API_KEY" to apiKey,
+        )
+    }
+
     fun downloadTarball(url: String, dest: File, stateDir: File): File {
         val tmp = File(dest.path + ".tmp")
         var done = 0L

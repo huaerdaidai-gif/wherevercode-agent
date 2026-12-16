@@ -21,6 +21,8 @@ import wherevercode.agent.core.hand.HandDiagnostics
 import wherevercode.agent.core.hand.HandRuntime
 import wherevercode.agent.core.hand.NativeHandServer
 import wherevercode.agent.core.hand.P3Native
+import wherevercode.agent.brain.BrainKeyStore
+import wherevercode.agent.models.ModelConfigStore
 import java.util.UUID
 
 /**
@@ -197,6 +199,32 @@ class HandHostService : Service() {
                         .putString("relay_addr", addr)
                         .putString("relay_token", secret)
                         .apply()
+                }, opencodeEnvProvider = {
+                    // Inject the App model page's current provider into
+                    // sandbox opencode (315: empty {} config hung the
+                    // prompt). Key stays in Keystore; only env carries
+                    // it into the child process, never a file.
+                    try {
+                        val store = ModelConfigStore(applicationContext)
+                        val entry = store.currentModelId()
+                            ?.let { store.getEntry(it) }
+                            ?: store.listEntries().firstOrNull {
+                                !it.baseUrl.isNullOrBlank() &&
+                                    it.model.isNotBlank() &&
+                                    !it.authRef.isNullOrBlank()
+                            }
+                        val base = entry?.baseUrl
+                        val model = entry?.model
+                        val ref = entry?.authRef
+                        if (!base.isNullOrBlank() && !model.isNullOrBlank() &&
+                            !ref.isNullOrBlank()) {
+                            val key = BrainKeyStore(applicationContext)
+                                .getSecret(ref)
+                            if (!key.isNullOrBlank()) {
+                                P3Native.opencodeProviderEnv(base, model, key)
+                            } else emptyMap()
+                        } else emptyMap()
+                    } catch (_: Exception) { emptyMap() }
                 })
                 server.getOrCreatePairCode()
                 nativeServer = server

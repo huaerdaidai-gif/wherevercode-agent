@@ -53,6 +53,7 @@ class NativeHandServer(
     val port: Int = DEFAULT_PORT,
     private val allowV1: Boolean = true,
     private val onRelayConfig: ((String, String) -> Unit)? = null,
+    private val opencodeEnvProvider: (() -> Map<String, String>)? = null,
 ) {
     private val lock = Any()
     private val random = SecureRandom()
@@ -838,25 +839,64 @@ class NativeHandServer(
         var nextSeq = seq + 1
         publishEvent(clientId, "agent.run.started", JSONObject()
             .put("task_id", taskId).put("agent_id", agentId).put("folder", folder))
+        val progressLock = Any()
         fun progress(message: String) {
             publishEvent(clientId, "agent.run.progress", JSONObject()
                 .put("task_id", taskId).put("agent_id", agentId)
                 .put("message", message.takeLast(1000)))
-            try {
-                channel.send(envelope, "cross_device_progress",
-                    JSONObject().put("message", message.takeLast(1000)), nextSeq++)
-            } catch (_: Exception) { }
+            synchronized(progressLock) {
+                try {
+                    channel.send(envelope, "cross_device_progress",
+                        JSONObject().put("message", message.takeLast(1000)), nextSeq++)
+                } catch (_: Exception) { }
+            }
         }
+        // Heartbeat progress while a run is silent: 315 relay dispatch
+        // sent no frame for 360s (prompt hung, client gave up first).
+        // A progress frame every 15s proves liveness on the wire; the
+        // overall deadline below guarantees a terminal error frame.
+        val runStartedAt = System.currentTimeMillis()
+        val runDone = java.util.concurrent.atomic.AtomicBoolean(false)
+        val heartbeat = Thread {
+            while (!runDone.get()) {
+                Thread.sleep(15_000)
+                if (!runDone.get()) {
+                    val elapsed = (System.currentTimeMillis() - runStartedAt) / 1000
+                    progress("Agent 仍在执行（已 ${elapsed} 秒，上限 ${timeoutS.toInt()} 秒）")
+                }
+            }
+        }.apply { isDaemon = true; name = "native-hand-run-heartbeat"; start() }
         try {
             val output: String = if (agentId == "opencode") {
                 val env = P3Native.sandboxEnv(System.getenv(), stateDir)
+                try {
+                    opencodeEnvProvider?.invoke()?.let { env.putAll(it) }
+                } catch (_: Exception) { }
+                if (!P3Native.providerConfigured(stateDir, env)) {
+                    throw P3Native.P3Error(
+                        "opencode 未配置模型服务商：沙盒配置为空且 App 模型页" +
+                        "没有可注入的服务商（地址+模型+Key）。请先在模型页" +
+                        "添加并设为当前模型，再重新派发。")
+                }
                 val session = AcpSession(command, env, File(folder), File(folder))
                 acpSessions[taskId] = session
                 try {
-                    session.initialize(30)
-                    val sessionId = session.sessionNew(File(folder), 30)
+                    // timeoutS is the OVERALL budget (initialize +
+                    // session/new + prompt), not per-step: 315 client
+                    // waited 360s while the server default was 600s.
+                    fun remaining(): Long {
+                        val left = timeoutS.toLong() -
+                            (System.currentTimeMillis() - runStartedAt) / 1000
+                        if (left <= 0) throw P3Native.P3Error(
+                            "Agent 执行超时（${timeoutS.toInt()} 秒）" +
+                            "\nstderr: ${session.stderrText()}")
+                        return left
+                    }
+                    session.initialize(minOf(30L, remaining()))
+                    val sessionId = session.sessionNew(
+                        File(folder), minOf(30L, remaining()))
                     val result = session.sessionPrompt(
-                        sessionId, prompt, timeoutS.toLong()) { progress(it) }
+                        sessionId, prompt, remaining()) { progress(it) }
                     result.optString("output")
                 } finally {
                     acpSessions.remove(taskId)
@@ -893,21 +933,34 @@ class NativeHandServer(
             publishEvent(clientId, "agent.run.finished", JSONObject()
                 .put("task_id", taskId).put("agent_id", agentId)
                 .put("status", "ok").put("detail", "执行完成。"))
-            channel.send(envelope, "cross_device_result",
-                JSONObject().put("output", output.takeLast(MAX_OUTPUT_CHARS)), nextSeq)
+            runDone.set(true)
+            heartbeat.interrupt()
+            synchronized(progressLock) {
+                channel.send(envelope, "cross_device_result",
+                    JSONObject().put("output", output.takeLast(MAX_OUTPUT_CHARS)), nextSeq)
+            }
         } catch (e: Exception) {
             publishEvent(clientId, "agent.run.finished", JSONObject()
                 .put("task_id", taskId).put("agent_id", agentId)
                 .put("status", "error").put("detail", e.message?.take(200) ?: ""))
             val code = when {
                 taskId in revokedTasks -> ERR_REMOTE_CONTROLLED_STOP
-                e.message?.contains("超时") == true -> ERR_AGENT_TIMEOUT
+                e.message?.contains("未配置模型服务商") == true ->
+                    "provider_not_configured"
+                e.message?.contains("超时") == true ||
+                    e.message?.contains("timed out") == true -> ERR_AGENT_TIMEOUT
                 else -> ERR_EXECUTION_FAILED
             }
-            try {
-                channel.error(envelope, nextSeq, code, e.message ?: "执行失败")
-            } catch (_: Exception) { }
+            runDone.set(true)
+            heartbeat.interrupt()
+            synchronized(progressLock) {
+                try {
+                    channel.error(envelope, nextSeq, code, e.message ?: "执行失败")
+                } catch (_: Exception) { }
+            }
         } finally {
+            runDone.set(true)
+            heartbeat.interrupt()
             processes.remove(taskId)
         }
     }
