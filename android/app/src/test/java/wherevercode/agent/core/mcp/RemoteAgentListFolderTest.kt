@@ -71,7 +71,7 @@ class RemoteAgentListFolderTest {
     private fun peerCodec(key: ByteArray = sessionKey()): SealedCodec = SealedCodec(
         key,
         SealedCodec.sessionIdFor(ownKeyPair.publicKey, peerKeyPair.publicKey),
-        "remote-host",
+        "k70",
         "k70",
         "h2c",
         "c2h",
@@ -110,7 +110,7 @@ class RemoteAgentListFolderTest {
 
     private fun sentEnvelope(connection: FakeConnection): HandEnvelope? {
         val sent = connection.sentBytes ?: return null
-        val opened = peerCodec().open(sent).plaintext
+        val opened = peerCodec().open(sent, 1).plaintext
         return HandProtocol.parseJson(String(opened, Charsets.UTF_8))
     }
 
