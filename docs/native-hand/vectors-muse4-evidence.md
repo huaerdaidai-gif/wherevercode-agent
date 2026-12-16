@@ -216,3 +216,59 @@ file (verified locally against the feat-head copy, ALL PASS).
 Kotlin/Swift round-2 evidence is the CI run on the round-2 head
 (recorded in submit summary + channel delivery post); skipped jobs are
 not counted as passing.
+
+## Round 3 (final-review rework, channel af55a3b2)
+
+Blocking items addressed; no production code changed, no merge/deploy/
+release:
+
+1. Shared golden file: `docs/native-hand/golden-vectors.json` on this
+   branch now formally contains the `seal_v2_corrected` group (16B
+   session_id, 32B challenge, hand-1/app-1, transcript/transcript_hash
+   be5467a0..., connection_key 6c2136ae..., v2 direction keys, sender
+   AAD c2h/h2c, nonce, frame_c2h seq1/frame_h2c seq2, six negative
+   descriptions) plus a `frame_limit` group (below). Values are item-
+   for-item identical to the embedded corrected constants in the
+   Python/Kotlin/Swift vector tests.
+2. SPEC consistency: `docs/native-hand/SPEC.md` now carries the
+   corrected v2 section (handshake/hello seal_version=2 + 32B
+   challenge, server-random 16B session_id, transcript formula +
+   transcript_hash, connection_key KDF salt=SHA256(session_id|
+   transcript) info=wherevercode-hand-connection/v2, direction keys
+   from connection_key, 9B frame header [version=2][seq 8B BE],
+   sender-device AAD, six negative rules, v1 isolation) and the
+   pre-existing conflicting statements were corrected in place
+   (16B session_id, connection-key-derived direction keys, sender
+   AAD, transcript formula, golden file name). No protocol was
+   invented in this round; the corrected section is the 2026-12-16
+   final already used by the three vector tests.
+3. F1 frame limit ruling implemented in SPEC + vectors: canonical
+   max frame length = 4 MiB = 4,194,304 bytes; length includes the
+   kind byte and excludes the 4-byte length prefix; 4,194,304 is
+   allowed, 4,194,305 is rejected. All three sides assert both
+   boundary values (`frame_limit.allowed_4194304` parses a full
+   max-length DATA frame, body_len=4194303; oversize 0x00400001 is
+   rejected). The former 4MiB+1KiB limit is void.
+   Relay production constants on this branch still read
+   4*1024*1024+1024 (RelayClient.kt, RelayTransport.kt,
+   relay_server.py). This test task must not change production
+   implementation, so unifying the relay constants to 4,194,304 is
+   an explicit unresolved item for a separate implementation task;
+   relay is NOT yet unified and is not claimed to be.
+4. Python cross-validation: `python3 docs/native-hand/vectors_muse4.py`
+   now reads the adjacent shared `golden-vectors.json`, prints
+   `INFO reading adjacent shared golden file: ...` and one
+   `PASS embedded==golden-vectors.json:<field>` line per field
+   (including every seal_v2_corrected and frame_limit field). A
+   missing file or missing group is a FAIL. Raw log:
+   `docs/native-hand/vectors-muse4-python.log`, ending
+   `RESULT ALL PASS` exit 0. The old
+   "NOTE golden-vectors.json not adjacent; embedded values only"
+   line no longer occurs on this branch.
+5. Replay remains independent-model evaluation only
+   (`model_replay_*` / `model.replay_*`); production replay-guard
+   rejection is NOT claimed as verified.
+
+Not verified in this round: real-device pairing / screen-off /
+network switching; whether production actually calls v2 on the main
+path; relay constant unification (separate task, above).
