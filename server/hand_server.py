@@ -4008,7 +4008,12 @@ class HandServer:
             "action": envelope.get("action", ""),
             "args": args,
         }
-        write_frame(conn, seal(session_key, json.dumps(resp, ensure_ascii=False).encode("utf-8")))
+        payload = json.dumps(resp, ensure_ascii=False).encode("utf-8")
+        if int(envelope.get("seal_version", 1)) >= 2:
+            aad = build_aad(b"", str(envelope.get("source_device_id", "")), "h2c", 2, seq)
+            write_frame(conn, seal_v2(session_key, payload, aad, "h2c"))
+        else:
+            write_frame(conn, seal(session_key, payload))
 
     def _error(self, conn, session_key, envelope, seq, code, message) -> None:
         self._send(conn, session_key, envelope, "cross_device_error",
