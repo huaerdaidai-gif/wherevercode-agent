@@ -275,6 +275,10 @@ object P3Native {
 
     fun writeWrapper(binDir: File, libDir: File, binary: File): File {
         binDir.mkdirs()
+        // Fail loudly instead of ACP "cannot load serve" later:
+        // without execshim the loader re-exec is unrewritten.
+        requireNonempty(File(libDir, "execshim.so"), "execshim.so")
+        requireNonempty(File(libDir, "ld-musl-aarch64.so.1"), "musl loader")
         val wrapper = File(binDir, "opencode")
         val loader = File(libDir, "ld-musl-aarch64.so.1").path
         val p3 = libDir.parentFile.path
@@ -371,6 +375,9 @@ object P3Native {
         download: Boolean = true, probe: Boolean = true,
         env: Map<String, String> = System.getenv(), cwd: File = stateDir,
     ): File {
+        // Clear stale ACP evidence from a previous build/install so
+        // the UI never shows an old "cannot load serve" as current.
+        try { File(stateDir, "p3/acp-probe.log").delete() } catch (_: Exception) { }
         writeStatus(stateDir, if (tarball != null) "importing" else "preparing")
         try {
             return prepareInner(stateDir, shimDir, tarball, download, probe, env, cwd)
