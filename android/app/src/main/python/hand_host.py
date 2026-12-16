@@ -36,6 +36,19 @@ def _relay_state_text():
     return "relay_state=not_registered last_error=%s" % (err or "none_yet")
 
 
+def _pair_code_text():
+    try:
+        import json as _json
+        path = os.path.join(_state_dir, "pair_code.json")
+        data = _json.loads(open(path, encoding="utf-8").read())
+        code = str(data.get("code", "")).strip()
+        if code and not data.get("consumed") and not data.get("revoked"):
+            return "pair_code=%s" % code
+    except Exception:
+        pass
+    return "pair_code=none"
+
+
 def _write_status():
     if not _state_dir:
         return
@@ -51,7 +64,8 @@ def _write_status():
                     _relay_state_text(),
                     time.strftime("%H:%M:%S"),
                 )
-            )
+                + " " + _pair_code_text() + "\n"
+                )
     except Exception:
         pass
 

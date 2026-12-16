@@ -7,6 +7,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.os.IBinder
+import android.net.wifi.WifiManager
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.chaquo.python.Python
@@ -21,6 +22,7 @@ import java.io.File
 class HandHostService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -36,6 +38,9 @@ class HandHostService : Service() {
         startForeground(NOTIFICATION_ID, notification)
         val pm = getSystemService(POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "wherevercode:hand-host")
+            .apply { setReferenceCounted(false); acquire() }
+        val wifi = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
+        wifiLock = wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "wherevercode:hand-host")
             .apply { setReferenceCounted(false); acquire() }
         startHand()
     }
@@ -61,6 +66,7 @@ class HandHostService : Service() {
 
     override fun onDestroy() {
         wakeLock?.let { if (it.isHeld) it.release() }
+        wifiLock?.let { if (it.isHeld) it.release() }
         super.onDestroy()
     }
 
