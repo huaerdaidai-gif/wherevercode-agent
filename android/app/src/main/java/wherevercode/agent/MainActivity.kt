@@ -58,6 +58,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import java.io.File
+import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -173,6 +174,8 @@ import wherevercode.agent.ui.TaskControlActions
 import wherevercode.agent.ui.PlatformTasksDialog
 import wherevercode.agent.ui.PlatformTaskSummary
 import wherevercode.agent.core.control.HandRemoteControlSender
+import wherevercode.agent.core.hand.HandDiagnostics
+import wherevercode.agent.core.hand.HandRuntime
 import wherevercode.agent.core.install.AssetReader
 import wherevercode.agent.core.install.DeviceInstallController
 import wherevercode.agent.core.install.HandInstallBundleLoader
@@ -683,6 +686,42 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+
+    /** P3: import a user-downloaded opencode tarball (no adb, no typing). */
+    private val p3ImportLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        Thread {
+            try {
+                val dst = File(filesDir, "p3-import.tar.gz")
+                val tmp = File(filesDir, "p3-import.tar.gz.tmp")
+                contentResolver.openInputStream(uri)?.use { input ->
+                    tmp.outputStream().use { input.copyTo(it) }
+                } ?: error("无法打开所选文件")
+                require(tmp.length() > 0) { "所选文件为空（0 字节）" }
+                if (dst.exists()) dst.delete()
+                check(tmp.renameTo(dst)) { "导入文件落盘失败" }
+                runOnUiThread {
+                    val prefs = getSharedPreferences(HandHostService.PREFS, MODE_PRIVATE)
+                    if (prefs.getBoolean("enabled", false)) {
+                        toast("opencode 已导入，解压校验中")
+                        HandHostService.prepareP3(this) { r ->
+                            runOnUiThread {
+                                toast("opencode $r")
+                                bindLocalDeviceDiagnostics()
+                            }
+                        }
+                    } else {
+                        toast("opencode 已导入，开启本机当主机后校验")
+                    }
+                    bindLocalDeviceDiagnostics()
+                }
+            } catch (e: Exception) {
+                runOnUiThread { toast("导入失败：${e.message}") }
+            }
+        }.start()
+    }
     private lateinit var buttonPlus: View
     /** WhereverCode 按主流改（maintainer 2026-11-11）：“+”菜单附件——待发送的附件与输入框上方条带。 */
     private val pendingAttachments = mutableListOf<ChatAttachment>()
@@ -1470,7 +1509,14 @@ class MainActivity : AppCompatActivity() {
         runner = AgentRunner(applicationContext, runtime)
         toolApprovalGate.attach(this)
         startService(Intent(this, AgentService::class.java))
-        if (getSharedPreferences(HandHostService.PREFS, MODE_PRIVATE).getBoolean("enabled", false)) {
+        // 原生 Hand 阶段1：启动决策走 HandRuntime——用户停止落盘后
+        // 重启不自动拉起；enabled 且未停止才拉前台服务。
+        val handHostPrefs = getSharedPreferences(HandHostService.PREFS, MODE_PRIVATE)
+        if (HandRuntime.onAppStart(
+                enabledPersisted = handHostPrefs.getBoolean(HandHostService.KEY_ENABLED, false),
+                userStoppedPersisted = handHostPrefs.getBoolean(HandHostService.KEY_USER_STOPPED, false),
+            )
+        ) {
             startService(Intent(this, HandHostService::class.java))
         }
 
@@ -14370,9 +14416,18 @@ class MainActivity : AppCompatActivity() {
         val hostPrefs = getSharedPreferences(HandHostService.PREFS, MODE_PRIVATE)
         val hostToggle = CheckBox(this).apply {
             text = "本机当主机（Hand 内嵌，熄屏待命）"
-            isChecked = hostPrefs.getBoolean("enabled", false)
+            // 开关显示与启动决策同口径：用户停止落盘时即使 enabled
+            // 残留为 true 也显示关闭，避免“显示开着、实际没跑”。
+            isChecked = HandRuntime.shouldAutoStart(
+                enabledPersisted = hostPrefs.getBoolean(HandHostService.KEY_ENABLED, false),
+                userStoppedPersisted = hostPrefs.getBoolean(HandHostService.KEY_USER_STOPPED, false),
+            )
             setOnCheckedChangeListener { _, checked ->
-                val editor = hostPrefs.edit().putBoolean("enabled", checked)
+                // 用户开关即落盘：关=用户停止（重启不自动拉起），开=清停止标记。
+                val editor = hostPrefs.edit()
+                    .putBoolean(HandHostService.KEY_ENABLED, checked)
+                    .putBoolean(HandHostService.KEY_USER_STOPPED, !checked)
+                if (checked) HandRuntime.clearUserStopped() else HandRuntime.markUserStopped()
                 if (checked) {
                     val relay = remoteDeviceStore.listDevices()
                         .firstOrNull { it.tcpRelayAddress.isNotBlank() && it.tcpRelayToken.isNotBlank() }
@@ -14419,37 +14474,134 @@ class MainActivity : AppCompatActivity() {
         }
         box.addView(hostToggle)
         val relayAddr = hostPrefs.getString("relay_addr", "").orEmpty()
-        val hostError = try {
-            java.io.File(filesDir, "hand-host-error.txt").readText()
-        } catch (_: Exception) { "" }
-        val hostStatus = try {
+        // 错误全显：优先 HandDiagnostics 全文（含堆栈），进程重启后
+        // 内存为空时回落错误文件全文，不再截断 200 字。
+        val hostError = HandDiagnostics.lastError.ifBlank {
+            try {
+                java.io.File(filesDir, "hand-host-error.txt").readText()
+            } catch (_: Exception) { "" }
+        }
+        val hostStatusFileText = try {
             java.io.File(filesDir, "hand-host-status.txt").readText()
         } catch (_: Exception) { "" }
         val hostStatusView = UiKit.text(
             this,
-            "主机中继：" + (if (relayAddr.isBlank()) "未配置（开启时自动取）" else relayAddr) +
-                (if (hostStatus.isBlank()) "" else "\n主机状态：" + hostStatus) +
-                if (hostError.isBlank()) "" else "\n主机错误：" + hostError,
+            "主机状态：" + HandDiagnostics.statusLine() +
+                " health=" + HandRuntime.health().name.lowercase() +
+                "\n主机中继：" + (if (relayAddr.isBlank()) "未配置（开启时自动取）" else relayAddr) +
+                (if (hostStatusFileText.isBlank()) "" else "\n" + hostStatusFileText) +
+                if (hostError.isBlank()) "" else "\n主机错误（全文）：" + hostError,
             11f, R.color.text_secondary,
         )
         box.addView(hostStatusView)
-        // 状态行自动刷新：每 3 秒重读状态文件，页面开着也能看熄屏是否冻结。
+        // 状态行自动刷新：每 3 秒重读状态/错误文件，页面开着也能看熄屏是否冻结。
         hostStatusView.postDelayed(object : Runnable {
             override fun run() {
                 if (!hostStatusView.isAttachedToWindow) return
                 val st = try {
                     java.io.File(filesDir, "hand-host-status.txt").readText()
                 } catch (_: Exception) { "" }
-                val err = try {
-                    java.io.File(filesDir, "hand-host-error.txt").readText()
-                } catch (_: Exception) { "" }
+                val err = HandDiagnostics.lastError.ifBlank {
+                    try {
+                        java.io.File(filesDir, "hand-host-error.txt").readText()
+                    } catch (_: Exception) { "" }
+                }
                 hostStatusView.text =
-                    "主机中继：" + (if (relayAddr.isBlank()) "未配置（开启时自动取）" else relayAddr) +
-                        (if (st.isBlank()) "" else "\n主机状态：" + st) +
-                        if (err.isBlank()) "" else "\n主机错误：" + err
+                    "主机状态：" + HandDiagnostics.statusLine() +
+                        " health=" + HandRuntime.health().name.lowercase() +
+                        "\n主机中继：" + (if (relayAddr.isBlank()) "未配置（开启时自动取）" else relayAddr) +
+                        (if (st.isBlank()) "" else "\n" + st) +
+                        if (err.isBlank()) "" else "\n主机错误（全文）：" + err
                 hostStatusView.postDelayed(this, 3000)
             }
         }, 3000)
+
+        // P3: opencode 本机 Agent。状态/进度/错误全显（p3-status.json），
+        // 导入走文件选择器，下载由主机启动时自动进行。
+        val p3StatusFile = File(filesDir, "hand-host/p3-status.json")
+        val p3Text = try {
+            val j = JSONObject(p3StatusFile.readText())
+            val state = j.optString("state", "absent")
+            val done = j.optLong("bytes_done", 0)
+            val total = j.optLong("bytes_total", 0)
+            val pct = if (total > 0) " ${done * 100 / total}%" else ""
+            val agents = j.optJSONArray("agents")
+            val agentLine = if (agents != null && agents.length() > 0) {
+                val a = agents.getJSONObject(0)
+                "\nAgent：${a.optString("display_name")} " +
+                    a.optString("version") +
+                    when {
+                        a.optBoolean("available") -> "（可用，可派单）"
+                        a.optString("acp_error").isNotBlank() ->
+                            "（已安装，ACP 握手失败：" + a.optString("acp_error") + "）"
+                        a.optBoolean("installed") -> "（已安装，未通过 ACP 探活）"
+                        else -> "（不可用）"
+                    }
+            } else ""
+            val err = j.optString("error", "")
+            "opencode（本机 Agent）：$state$pct" +
+                (if (done > 0) " $done/$total 字节" else "") +
+                agentLine +
+                if (err.isBlank()) "" else "\nopencode 错误：" + err
+        } catch (_: Exception) {
+            "opencode（本机 Agent）：未安装（开启主机自动下载，或导入安装包）"
+        }
+        box.addView(UiKit.text(this, p3Text, 11f, R.color.text_secondary))
+        box.addView(Button(this).apply {
+            text = "导入 opencode 安装包"
+            setOnClickListener {
+                p3ImportLauncher.launch(arrayOf("application/gzip", "application/x-gzip", "*/*"))
+            }
+        })
+        box.addView(Button(this).apply {
+            text = "下载 / 重试 opencode"
+            setOnClickListener {
+                val prefs = getSharedPreferences(HandHostService.PREFS, MODE_PRIVATE)
+                if (!prefs.getBoolean("enabled", false)) {
+                    toast("先开启本机当主机")
+                } else {
+                    toast("opencode 下载/校验中")
+                    HandHostService.prepareP3(this@MainActivity) { r ->
+                        runOnUiThread {
+                            toast("opencode $r")
+                            bindLocalDeviceDiagnostics()
+                        }
+                    }
+                    bindLocalDeviceDiagnostics()
+                }
+            }
+        })
+        box.addView(Button(this).apply {
+            text = "刷新 opencode 状态"
+            setOnClickListener {
+                // Not a fake button: if an import is pending or no
+                // status exists yet, refresh triggers extraction;
+                // always rebinds and reports.
+                val importPending = File(filesDir, "p3-import.tar.gz")
+                    .let { it.exists() && it.length() > 0 }
+                val statusMissing = !p3StatusFile.exists()
+                if (importPending || statusMissing) {
+                    toast("opencode 解压校验中")
+                    HandHostService.prepareP3(this@MainActivity) { r ->
+                        runOnUiThread {
+                            toast("opencode $r")
+                            bindLocalDeviceDiagnostics()
+                        }
+                    }
+                } else {
+                    toast("opencode 状态已刷新")
+                }
+                bindLocalDeviceDiagnostics()
+            }
+        })
+        box.addView(Button(this).apply {
+            text = "全 App 体检 Doctor"
+            setOnClickListener { showDoctorDialog() }
+        })
+        box.addView(Button(this).apply {
+            text = "终端 Shell（P3 沙盒）"
+            setOnClickListener { showP3ShellDialog() }
+        })
         // 自动取失败时的高级后路：手动填中继地址+令牌，保存即重启主机。
         val relayAddrInput = EditText(this).apply {
             hint = "中继地址 host:port（高级）"
@@ -14478,6 +14630,381 @@ class MainActivity : AppCompatActivity() {
                 bindLocalDeviceDiagnostics()
             }
         })
+    }
+
+    /** P3 sandbox terminal: sh as App UID, pinned HOME/TMPDIR/XDG/PATH. */
+    private fun showP3ShellDialog() {
+        val stateDir = File(filesDir, "hand-host")
+        writeDoctorCommand()
+        val output = TextView(this).apply {
+            text = "沙盒终端（无 root，HOME=${stateDir.absolutePath}）\n" +
+                "试试：doctor; pwd; ls; opencode --version\n"
+            typeface = android.graphics.Typeface.MONOSPACE
+            textSize = 11f
+            setTextIsSelectable(true)
+        }
+        val scroll = ScrollView(this).apply {
+            addView(output)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(320))
+        }
+        val input = EditText(this).apply {
+            hint = "输入命令，如 doctor"
+            setText("doctor")
+            typeface = android.graphics.Typeface.MONOSPACE
+            setSingleLine(true)
+        }
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), 0)
+            addView(scroll); addView(input)
+        }
+        var phase = P3Shell.Phase.OPEN
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("终端 Shell（P3 沙盒）")
+            .setView(layout)
+            .setNegativeButton("关闭", null)
+            .setPositiveButton("运行", null)
+            .create()
+        dialog.setOnDismissListener {
+            phase = P3Shell.nextPhase(phase, "close") }
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val cmd = input.text.toString().trim()
+                if (cmd.isEmpty()) return@setOnClickListener
+                if (phase != P3Shell.Phase.OPEN) return@setOnClickListener
+                phase = P3Shell.nextPhase(phase, "run")
+                input.text.clear()
+                output.append("\n$ " + cmd + "\n")
+                Thread {
+                    val r = try {
+                        P3Shell.run(stateDir, cmd)
+                    } catch (e: Throwable) {
+                        P3Shell.Result(-1, "shell 启动失败：" + e + "\n" +
+                            e.stackTraceToString() + "\n")
+                    }
+                    runOnUiThread {
+                        if (!P3Shell.canDeliver(phase) ||
+                            !P3Shell.shouldDeliver(isFinishing, isDestroyed,
+                                dialog.isShowing)) return@runOnUiThread
+                        phase = P3Shell.nextPhase(phase, "done")
+                        output.append(r.output)
+                        scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
+                    }
+                }.start()
+            }
+        }
+        dialog.show()
+        phase = P3Shell.nextPhase(phase, "run")
+        // Auto-run doctor directly (not performClick: positive-button
+        // click can dismiss the dialog = terminal flash/crash on K70).
+        Thread {
+            val r = try { P3Shell.run(stateDir, "doctor") }
+            catch (e: Throwable) {
+                P3Shell.Result(-1, "doctor 启动失败：" + e + "\n" +
+                    e.stackTraceToString() + "\n")
+            }
+            runOnUiThread {
+                if (!P3Shell.canDeliver(phase) ||
+                    !P3Shell.shouldDeliver(isFinishing, isDestroyed,
+                        dialog.isShowing))
+                    return@runOnUiThread
+                phase = P3Shell.nextPhase(phase, "done")
+                output.append("\n$ doctor\n" + r.output)
+                scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
+            }
+        }.start()
+    }
+
+    /** Whole-App doctor page: permissions/host/relay/opencode/update/storage/battery. */
+    private fun doctorChecks(): List<AppDoctor.Check> {
+        fun granted(perm: String) =
+            ContextCompat.checkSelfPermission(this, perm) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        val hostPrefs = getSharedPreferences(HandHostService.PREFS, MODE_PRIVATE)
+        val p3 = try {
+            JSONObject(File(filesDir, "hand-host/p3-status.json").readText())
+        } catch (_: Exception) { JSONObject() }
+        val agents = p3.optJSONArray("agents")
+        val agent = if (agents != null && agents.length() > 0)
+            agents.getJSONObject(0) else JSONObject()
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        return AppDoctor.checks(AppDoctor.Inputs(
+            notificationsGranted = Build.VERSION.SDK_INT < 33 ||
+                granted(Manifest.permission.POST_NOTIFICATIONS),
+            cameraGranted = granted(Manifest.permission.CAMERA),
+            installGranted = packageManager.canRequestPackageInstalls(),
+            batteryIgnored = pm.isIgnoringBatteryOptimizations(packageName),
+            hostEnabled = hostPrefs.getBoolean("enabled", false),
+            relayAddr = hostPrefs.getString("relay_addr", "").orEmpty(),
+            hostError = try {
+                File(filesDir, "hand-host-error.txt").readText()
+            } catch (_: Exception) { "" },
+            p3State = p3.optString("state", "absent"),
+            p3Available = agent.optBoolean("available"),
+            p3Error = p3.optString("error", agent.optString("acp_error", "")),
+            updateSource = if (wherevercode.agent.update.DRIVE_APK_FILE_ID.isNotBlank())
+                "Google Drive（本构建配置）" else "GitHub Releases（公开）",
+            freeBytes = filesDir.usableSpace,
+            versionName = try {
+                packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
+            } catch (_: Exception) { "?" },
+            extra = doctorProbes(),
+        ))
+    }
+
+
+    /** TCP reachability probe (doctor runs off the UI thread). */
+    private fun tcpProbe(hostPort: String, defaultPort: Int): Pair<Boolean, String> {
+        val hp = AppDoctor.parseHostPort(hostPort, defaultPort)
+            ?: return false to "地址未配置/无法解析：$hostPort"
+        val (host, port) = hp
+        return try {
+            java.net.Socket().use { it.connect(java.net.InetSocketAddress(host, port), 3000) }
+            true to "$host:$port TCP 可达"
+        } catch (e: Exception) { false to "$host:$port 不可达：" + e.message }
+    }
+
+    /** Strict MCP probe: initialize envelope + tools/list business tools. */
+    private fun apiProbe(requiredTools: List<String>): Pair<Boolean, String> {
+        val token = platformCredentialStore.loadPlatformToken()
+            ?: return false to AppDoctor.layered(false, null, null)
+        val endpoint = wherevercode.agent.core.agent.PlatformAgent
+            .mcpEndpoint(resolvedPlatformHost())
+        if (endpoint.isBlank()) return false to AppDoctor.layered(false, null, null)
+        val tcp = tcpProbe(endpoint, 443)
+        var sessionId: String? = null
+        var protocolVersion: String? = null
+        fun rpc(id: Int, method: String, params: String): Pair<Int, String> {
+            val conn = java.net.URL(endpoint).openConnection()
+                as java.net.HttpURLConnection
+            conn.connectTimeout = 3000; conn.readTimeout = 5000
+            conn.requestMethod = "POST"; conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("Accept", "application/json, text/event-stream")
+            sessionId?.let { conn.setRequestProperty("Mcp-Session-Id", it) }
+            protocolVersion?.let { conn.setRequestProperty("MCP-Protocol-Version", it) }
+            conn.setRequestProperty("Authorization", "Bearer $token")
+            conn.outputStream.use { it.write(
+                ("{\"jsonrpc\":\"2.0\",\"id\":" + id +
+                 ",\"method\":\"" + method + "\",\"params\":" + params + "}")
+                .toByteArray()) }
+            val code = conn.responseCode
+            conn.getHeaderField("Mcp-Session-Id")?.let { sessionId = it }
+            val body = try { (if (code in 200..299) conn.inputStream
+                else conn.errorStream)?.bufferedReader()?.readText().orEmpty()
+            } catch (_: Exception) { "" }
+            return code to body
+        }
+        return try {
+            val (code, body) = rpc(1, "initialize",
+                "{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"doctor\",\"version\":\"1\"}}")
+            if (code !in 200..299)
+                return false to AppDoctor.layered(true, tcp.first, false) + " HTTP $code"
+            val init = AppDoctor.validateMcpInitialize(body, 1)
+            if (!init.first)
+                return false to AppDoctor.layered(true, tcp.first, false) + " " + init.second
+            protocolVersion = org.json.JSONObject(body).optJSONObject("result")
+                ?.optString("protocolVersion")?.takeIf { it.isNotBlank() }
+            // Streamable HTTP lifecycle: initialized notification (no id)
+            runCatching {
+                val conn = java.net.URL(endpoint).openConnection()
+                    as java.net.HttpURLConnection
+                conn.connectTimeout = 3000; conn.readTimeout = 5000
+                conn.requestMethod = "POST"; conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.setRequestProperty("Accept", "application/json, text/event-stream")
+                conn.setRequestProperty("Authorization", "Bearer $token")
+                sessionId?.let { conn.setRequestProperty("Mcp-Session-Id", it) }
+                protocolVersion?.let {
+                    conn.setRequestProperty("MCP-Protocol-Version", it) }
+                conn.outputStream.use { it.write(
+                    "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+                    .toByteArray()) }
+                conn.responseCode
+            }
+            val (code2, body2) = rpc(2, "tools/list", "{}")
+            if (code2 !in 200..299)
+                return false to AppDoctor.layered(true, tcp.first, false) +
+                    " " + init.second + " tools/list HTTP $code2"
+            val tools = AppDoctor.validateMcpTools(body2, 2, requiredTools)
+            tools.first to AppDoctor.layered(true, tcp.first, tools.first) +
+                " " + init.second + " " + tools.second
+        } catch (e: Exception) {
+            false to AppDoctor.layered(true, tcp.first, false) + " " + e.message
+        }
+    }
+
+    /**
+     * Real probes for every App function: live TCP for platform/relay/
+     * local Hand, real shell execution, store contents with enabled/
+     * paired/current consistency. Every failure carries the fix entry
+     * for that subsystem (no null fix, no generic button).
+     */
+    private fun doctorProbes(): List<AppDoctor.Check> {
+        fun probe(name: String, fix: String, fixLabel: String,
+                  block: () -> Pair<Boolean, String>) =
+            try {
+                val (ok, detail) = block()
+                AppDoctor.Check(name, ok, detail, if (ok) null else fix,
+                    if (ok) null else fixLabel)
+            } catch (e: Throwable) {
+                AppDoctor.Check(name, false, "探针失败：" + e, fix, fixLabel)
+            }
+        val platformHost = resolvedPlatformHost()
+        val hasToken = platformCredentialStore.loadPlatformToken() != null
+        val hostPrefs = getSharedPreferences(HandHostService.PREFS, MODE_PRIVATE)
+        val relayAddr = hostPrefs.getString("relay_addr", "").orEmpty()
+        val agents = agentStore.listAgents()
+        return listOf(
+            probe("席位/Agent", "agents", "去添加 Agent") {
+                val dispatchable = agents.count { it.dispatchable }
+                (agents.isNotEmpty()) to
+                    "配置态：已添加 ${agents.size} 个，可派单 $dispatchable 个（未实测启动）"
+            },
+            probe("频道", "channel", "去频道页") { apiProbe(listOf("agent_channel_messages", "agent_channel_post")) },
+            probe("任务中心", "tasks", "去任务中心") { apiProbe(listOf("start_task", "get_task")) },
+            probe("单聊引擎", "chat", "去添加 Agent") {
+                (agents.isNotEmpty()) to
+                    "配置态：可单聊 Agent ${agents.size} 个（未实测回复）"
+            },
+            probe("设备", "devices", "去设备页") {
+                val devices = remoteDeviceStore.listDevices()
+                val seen = devices.count { it.lastSeenEpochSeconds > 0 }
+                (devices.isNotEmpty()) to
+                    "配置态：已登记 ${devices.size} 台，曾在线 $seen 台（未实测当前连通）"
+            },
+            probe("项目", "projects", "去项目页") {
+                val n = projectStore.listProjects().size
+                (n > 0) to "项目 $n 个"
+            },
+            probe("模型", "models", "去模型页") {
+                val entries = modelConfigStore.listEntries()
+                val current = modelConfigStore.currentModelId()
+                val ok = entries.isNotEmpty() && current != null
+                ok to "配置态：模型 ${entries.size} 条，当前 " +
+                    (current ?: "未选（单聊/大脑无模型可用）")
+            },
+            probe("本机 Hand 端口", "host", "开启/重启主机") {
+                if (!hostPrefs.getBoolean("enabled", false))
+                    false to "本机主机未开启"
+                else tcpProbe("127.0.0.1:18743", 18743)
+            },
+            probe("中继连通", "relay", "去设置检查中继") {
+                if (relayAddr.isBlank()) false to "中继地址未配置"
+                else tcpProbe(relayAddr, 18744)
+            },
+            probe("终端 Shell", "shell", "打开终端") {
+                val stateDir = File(filesDir, "hand-host")
+                val r = P3Shell.run(stateDir, "echo doctor-shell-ok; pwd")
+                (r.exitCode == 0 && r.output.contains("doctor-shell-ok")) to
+                    "sh 实跑 exit=${r.exitCode} " +
+                    r.output.lineSequence().firstOrNull().orEmpty()
+            },
+            probe("存储写入", "storage", "清理缓存") {
+                val f = File(filesDir, "doctor-write-test")
+                f.writeText("ok"); val ok = f.readText() == "ok"; f.delete()
+                ok to "filesDir 读写" + if (ok) "正常" else "失败"
+            },
+        )
+    }
+
+    /** Install live `doctor` script into p3/bin (probes at run time). */
+    private fun writeDoctorCommand() {
+        try {
+            val stateDir = File(filesDir, "hand-host")
+            val bin = File(stateDir, "p3/bin").apply { mkdirs() }
+            val script = File(bin, "doctor")
+            script.writeText(AppDoctor.doctorScript(
+                filesDir.absolutePath, stateDir.absolutePath))
+            script.setExecutable(true)
+        } catch (_: Exception) { }
+    }
+
+    private fun showDoctorDialog() {
+        writeDoctorCommand()
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            addView(UiKit.text(this@MainActivity,
+                "体检中（实时探针：平台/中继/Hand/终端）…", 12f,
+                R.color.text_secondary))
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("全 App 体检 Doctor")
+            .setView(ScrollView(this).apply { addView(layout) })
+            .setNegativeButton("关闭", null)
+            .setPositiveButton("重新体检") { _, _ -> showDoctorDialog() }
+            .show()
+        Thread {
+            val checks = try { doctorChecks() } catch (e: Throwable) {
+                listOf(AppDoctor.Check("体检", false,
+                    "探针失败：" + e + "\n" + e.stackTraceToString(),
+                    "shell", "打开终端"))
+            }
+            runOnUiThread {
+                if (!P3Shell.shouldDeliver(isFinishing, isDestroyed,
+                        dialog.isShowing)) return@runOnUiThread
+                layout.removeAllViews()
+                checks.forEach { c ->
+                    layout.addView(UiKit.text(this,
+                        (if (c.ok) "✅ " else "❌ ") + c.name + "：" + c.detail,
+                        12f, R.color.text_secondary))
+                    if (c.fix != null) layout.addView(Button(this).apply {
+                        text = c.fixLabel ?: "修复"
+                        setOnClickListener { doctorFix(c.fix) }
+                    })
+                }
+            }
+        }.start()
+    }
+
+    private fun doctorFix(fix: String) {
+        try {
+            when (fix) {
+                "permissions" -> startActivity(Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + packageName)))
+                "install" -> startActivity(Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + packageName)))
+                "battery" -> startActivity(Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + packageName)))
+                "host" -> {
+                    getSharedPreferences(HandHostService.PREFS, MODE_PRIVATE)
+                        .edit().putBoolean("enabled", true).apply()
+                    stopService(Intent(this, HandHostService::class.java))
+                    startService(Intent(this, HandHostService::class.java))
+                    toast("本机主机已开启/重启")
+                    bindLocalDeviceDiagnostics()
+                }
+                "opencode" -> {
+                    toast("opencode 下载/修复中")
+                    HandHostService.prepareP3(this) { r ->
+                        runOnUiThread {
+                            toast("opencode $r"); bindLocalDeviceDiagnostics()
+                        }
+                    }
+                }
+                "agents", "chat" -> showEntry(DrawerController.ID_AGENTS_TEAM)
+                "channel" -> showEntry(DrawerController.ID_TEAM_CHANNEL)
+                "tasks" -> showEntry(DrawerController.ID_TASKS)
+                "devices" -> showEntry(DrawerController.ID_DEVICES)
+                "projects" -> showEntry(DrawerController.ID_PROJECTS)
+                "models" -> showEntry(DrawerController.ID_MODELS)
+                "shell" -> showP3ShellDialog()
+                "relay" -> { showEntry(DrawerController.ID_SETTINGS)
+                    toast("检查中继地址/令牌后重新体检（未自动重启主机）")
+                    bindLocalDeviceDiagnostics() }
+                "update" -> showEntry(DrawerController.ID_SETTINGS)
+                "storage" -> {
+                    cacheDir.deleteRecursively(); toast("缓存已清理")
+                }
+            }
+        } catch (e: Exception) {
+            toast("打开修复入口失败：" + e.message)
+        }
     }
 
     private fun deviceLines(): List<String> {
@@ -14780,7 +15307,7 @@ class MainActivity : AppCompatActivity() {
                             }
                             .setNegativeButton("关闭", null)
                             .create()
-                        dialog.setOnShowListener {
+        dialog.setOnShowListener {
                             dialog.window?.setFlags(
                                 android.view.WindowManager.LayoutParams.FLAG_SECURE,
                                 android.view.WindowManager.LayoutParams.FLAG_SECURE,

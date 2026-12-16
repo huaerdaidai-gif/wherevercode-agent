@@ -9,6 +9,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import wherevercode.agent.core.hand.SealedCodec
 import wherevercode.agent.core.security.DeviceKeys
 import wherevercode.agent.core.security.PeerTrustChecker
 import wherevercode.agent.core.security.parseTaskCredential
@@ -29,7 +30,10 @@ import wherevercode.agent.core.transport.TransportConnection
 private class FakeTransportConnection(
     private val scriptedFrames: List<ByteArray>,
     private val onBeforeFrame: ((index: Int) -> Unit)? = null,
+    private val legacySealWithoutHello: Boolean = true,
 ) : TransportConnection {
+        override val allowsLegacySealWithoutHello: Boolean
+            get() = legacySealWithoutHello
     var sentBytes: ByteArray? = null
     var closed = false
     /** 调用顺序记录：sendHello 记 "hello:<deviceId>"，send 记 "send"。 */
@@ -109,8 +113,23 @@ class HandClientTest {
     private fun sessionKey(): ByteArray =
         DeviceKeys.deriveSessionKey(ownKeyPair.privateKey, peerKeyPair.publicKey)
 
+    /** Peer-side (hand) v2 codec mirroring HandClient's channel. */
+    private fun peerCodec(key: ByteArray = sessionKey()): SealedCodec = SealedCodec(
+        key,
+        SealedCodec.sessionIdFor(ownKeyPair.publicKey, peerKeyPair.publicKey),
+        SealedCodec.transcript(
+            "testdevice", "k70", peerKeyPair.publicKey, ownKeyPair.publicKey,
+            SealedCodec.sessionIdFor(ownKeyPair.publicKey, peerKeyPair.publicKey),
+            1, "hand", ByteArray(32),
+        ),
+        "testdevice",
+        "k70",
+        "h2c",
+        "c2h",
+    )
+
     private fun sealedFrame(key: ByteArray, envelope: HandEnvelope): ByteArray =
-        DeviceKeys.seal(key, HandProtocol.toJson(envelope).toByteArray(Charsets.UTF_8))
+        peerCodec(key).seal(HandProtocol.toJson(envelope).toByteArray(Charsets.UTF_8), envelope.seq)
 
     private fun responseEnvelope(
         type: String,
@@ -226,7 +245,7 @@ class HandClientTest {
         client(FakeTransport(connection), FakeTrustChecker()).call(request()).toList()
         val sent = connection.sentBytes
         assertTrue(sent != null)
-        val opened = DeviceKeys.open(sessionKey(), sent!!)
+        val opened = peerCodec().open(sent!!).plaintext
         val envelope = HandProtocol.parseJson(String(opened, Charsets.UTF_8))
         assertEquals("task-1", envelope?.taskId)
         val credential = parseTaskCredential(envelope?.args?.get("credential").orEmpty())
@@ -382,6 +401,25 @@ class HandClientTest {
     }
 
     @Test
+    fun noHelloNegotiation_rejectedWithoutLegacyOverride() = runBlocking {
+        // Production-shaped connection: negotiateHello returns null
+        // (default) and allowsLegacySealWithoutHello is false, so
+        // HandClient must refuse v2 instead of deriving a
+        // deterministic session id with a zero challenge, and must
+        // not send any sealed envelope.
+        val connection = FakeTransportConnection(
+            emptyList(),
+            legacySealWithoutHello = false,
+        )
+        val events = client(FakeTransport(connection), FakeTrustChecker())
+            .call(request()).toList()
+        assertEquals(1, events.size)
+        val blocked = events[0] as HandEvent.Blocked
+        assertTrue(blocked.reason.contains("hello"))
+        assertNull(connection.sentBytes)
+    }
+
+    @Test
     fun zeroFrames_blockedNotSilentEmpty() = runBlocking {
         // WhereverCode 修复（2026-11-11，Grok/CodeBuddy 对话“空响应”）：
         // 服务端静默关闭、零帧回包时，过去是静默空事件、聊天层只能
@@ -458,6 +496,7 @@ class HandClientTest {
 // 测试替身：incoming 一抛 Connection reset（模拟旧版 Hand 对 PENDING
 // 直接掐连接），其余与 FakeTransportConnection 同款。
 private class ResettingTransportConnection : TransportConnection {
+        override val allowsLegacySealWithoutHello: Boolean get() = true
     override suspend fun sendHello(deviceId: String, publicKey: ByteArray) {}
     override suspend fun send(bytes: ByteArray) {}
     override fun incoming(): Flow<ByteArray> = flow {

@@ -86,7 +86,37 @@ interface TransportAdapter {
     suspend fun close()
 }
 
+/**
+ * hello 协商结果（原生 Hand 阶段1）：服务端在 hello 回包下发的
+ * seal_version 与随机 session_id，以及绑定双方 id/公钥/session/
+ * 挑战的 transcript_hash。上层据此建 v2 SealedCodec 并复算
+ * transcript_hash，不符 fail closed。
+ */
+data class HelloNegotiation(
+    val sealVersion: Int,
+    val sessionId: ByteArray,
+    val transcriptHash: String,
+) {
+    override fun equals(other: Any?): Boolean =
+        other is HelloNegotiation && sealVersion == other.sealVersion &&
+            sessionId.contentEquals(other.sessionId) &&
+            transcriptHash == other.transcriptHash
+
+    override fun hashCode(): Int =
+        31 * (31 * sealVersion + sessionId.contentHashCode()) +
+            transcriptHash.hashCode()
+}
+
 interface TransportConnection {
+    /**
+     * True only for test doubles that pre-seal frames without hello
+     * negotiation. Production transports must leave this false:
+     * without a real negotiated session the sealed channel fails
+     * closed instead of deriving a deterministic session id with a
+     * zero challenge (pseudo-handshake).
+     */
+    val allowsLegacySealWithoutHello: Boolean get() = false
+
     /**
      * 发送一次请求信封（已 seal 的密文帧）。
      * 每连接只能调一次；重复调用抛 [IllegalStateException]。
@@ -108,6 +138,23 @@ interface TransportConnection {
      * 回包（只认密封帧）。
      */
     suspend fun sendHello(deviceId: String, publicKey: ByteArray) {}
+
+    /**
+     * 发 hello 并读回协商结果（seal_version=2 + 32B challenge）。
+     * 默认实现退回旧 [sendHello] 并返回 null：上层随即 fail closed
+     * （仅 [allowsLegacySealWithoutHello] 的测试替身例外）。
+     * 需要 hello 的传输（[DirectTransport]）重写为真协商：写 hello
+     * 帧、读并核对回包、返回 [HelloNegotiation]；协商失败抛错，
+     * 不得静默降级。
+     */
+    suspend fun negotiateHello(
+        deviceId: String,
+        publicKey: ByteArray,
+        challenge: ByteArray,
+    ): HelloNegotiation? {
+        sendHello(deviceId, publicKey)
+        return null
+    }
 
     /**
      * 流式回包：每帧是对方发来的已 seal 的密文。

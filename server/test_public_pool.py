@@ -77,6 +77,21 @@ class PoolBase(ServerMixin, unittest.TestCase):
             rows = [r for r in rows if r["kind"] == kind]
         return rows
 
+    def snap(self, task_id):
+        # Full-row snapshot: version, assignee/assigned_reviewer/
+        # claimed_by, state/dispatch fields, pool_claimed - a
+        # rejected operation must leave every column untouched.
+        row = self.store._row(task_id)
+        return None if row is None else dict(row)
+
+    def dispatch_snap(self):
+        # Whole app_seat_dispatches table: a rejected reassign must
+        # not create, supersede, cancel or re-pend any dispatch row.
+        rows = self.store._conn.execute(
+            "SELECT * FROM app_seat_dispatches ORDER BY task_id"
+        ).fetchall()
+        return [dict(r) for r in rows]
+
 
 class TestPublicWorkPool(PoolBase):
     def test_public_task_claimed_by_undesignated_seat_full_flow(self):
@@ -181,7 +196,7 @@ class TestPublicReviewPool(PoolBase):
             self.assertIn(review_id,
                           [t["task_id"] for t in self.my_tasks(tok)])
 
-    def test_executor_cannot_claim_own_review_but_coordinator_can(self):
+    def test_pool_review_self_claim_rejected_assigned_can(self):
         task_id, review_id, (lead_id, lead) = self._pool_review()
         # The executor holds coordinator scope, so only the self-review
         # fence can be what refuses this claim.
@@ -190,31 +205,143 @@ class TestPublicReviewPool(PoolBase):
         self.assertIn("防自审", self.msg(res))
         self.assertEqual(
             len(self.events(review_id, "claim_refused_self_review")), 1)
-        # A plain (non-coordinator) seat is refused by the scope fence.
+        # Ordinary seat self-claim rejected (xiaodou a124c11e).
         _, plain = self.make_seat(name="plain")
         is_err, res = self.call(plain, "claim_task", {"task_id": review_id})
         self.assertTrue(is_err)
-        self.assertIn("coordinator", self.msg(res))
-        self.assertEqual(
-            len(self.events(review_id, "claim_refused_not_coordinator")), 1)
-        # Another coordinator claims it and rules: the loop closes.
-        # r2 item 3 (ChatGPT c7042996): a pool review now needs an
-        # active coordinator grant for THIS project, not just the
-        # global coordinator scope - so coord2 gets a project-wide
-        # grant for proj-pool before claiming.
+        self.assertIn("自领", self.msg(res))
+        # Coordinator controlled claim via real API: scope+grant
+        # formally self-assigns, then verdict is authorized.
         coord2_id, coord2 = self.make_seat(scopes=("agent", "coordinator"),
                                            name="coord2")
-        is_err, res = self.call(self.owner, "coordinator_grant", {
-            "agent_id": coord2_id, "project_id": "proj-pool"})
-        self.assertFalse(is_err, self.msg(res))
+        self.grant(coord2_id)
         is_err, res = self.call(coord2, "claim_task",
                                 {"task_id": review_id})
         self.assertFalse(is_err, self.msg(res))
+        row = self.store._row(review_id)
+        self.assertEqual(row["assigned_reviewer_id"], coord2_id)
+        self.assertEqual(row["pool_claimed"], 0)
         is_err, res = self.call(coord2, "submit_result", {
-            "task_id": review_id, "verdict": "approve", "summary": "池审通过"})
+            "task_id": review_id, "verdict": "approve", "summary": "协调领取审查通过"})
         self.assertFalse(is_err, self.msg(res))
         self.assertEqual(self.store._row(task_id)["state"], "approved")
+        self.assertEqual(self.store._row(task_id)["reviewer_id"], coord2_id)
 
+    def test_coordinator_reassign_review_formal_assign_e2e(self):
+        # Formal assign entry, real API only (no DB patching):
+        # coordinator reassigns pool review to a plain reviewer,
+        # who then claims and rules.
+        task_id, review_id, _ = self._pool_review()
+        coord_id, coord = self.make_seat(scopes=("agent", "coordinator"),
+                                         name="coord3")
+        self.grant(coord_id)
+        rev_id, rev = self.make_seat(name="rev2")
+        is_err, res = self.call(rev, "claim_task", {"task_id": review_id})
+        self.assertTrue(is_err)
+        is_err, res = self.call(coord, "reassign_task", {
+            "task_id": review_id, "agent": rev_id, "reason": "正式指派审查"})
+        self.assertFalse(is_err, self.msg(res))
+        row = self.store._row(review_id)
+        self.assertEqual(row["assigned_reviewer_id"], rev_id)
+        self.assertEqual(row["pool_claimed"], 0)
+        is_err, res = self.call(rev, "claim_task", {"task_id": review_id})
+        self.assertFalse(is_err, self.msg(res))
+        is_err, res = self.call(rev, "submit_result", {
+            "task_id": review_id, "verdict": "changes_requested",
+            "summary": "指派审查打回"})
+        self.assertFalse(is_err, self.msg(res))
+        self.assertEqual(self.store._row(task_id)["reviewer_id"], rev_id)
+        ev = self.events(review_id, "reassigned")
+        self.assertEqual(len(ev), 1)
+        self.assertEqual(ev[0]["actor_id"], coord_id)
+
+    def test_reassign_review_to_executor_rejected(self):
+        task_id, review_id, (lead_id, lead) = self._pool_review()
+        coord_id, coord = self.make_seat(scopes=("agent", "coordinator"),
+                                         name="coord4")
+        self.grant(coord_id)
+        before_parent, before_review = self.snap(task_id), self.snap(review_id)
+        before_dispatch = self.dispatch_snap()
+        is_err, res = self.call(coord, "reassign_task", {
+            "task_id": review_id, "agent": lead_id, "reason": "指派原执行者"})
+        self.assertTrue(is_err)
+        self.assertIn("原执行者", self.msg(res))
+        row = self.store._row(review_id)
+        self.assertIsNone(row["assignee_id"])
+        self.assertIsNone(row["assigned_reviewer_id"])
+        self.assertEqual(self.events(review_id, "reassigned"), [])
+        self.assertEqual(self.snap(task_id), before_parent)
+        self.assertEqual(self.snap(review_id), before_review)
+        self.assertEqual(self.dispatch_snap(), before_dispatch)
+
+    def test_reassign_review_to_claimed_by_executor_rejected(self):
+        # Pool work claimed (not designated): parent assignee stays
+        # empty, claimed_by is the executor. Assigning the review
+        # to that executor must be rejected, not create a dead task.
+        lead_id, lead = self.make_seat(
+            scopes=("agent", "coordinator"), name="claim-lead")
+        self.grant(lead_id)
+        task_id = self.start(self.owner)  # pool, no designated agent
+        is_err, res = self.call(lead, "claim_task", {"task_id": task_id})
+        self.assertFalse(is_err, self.msg(res))
+        is_err, res = self.call(lead, "submit_result", {
+            "task_id": task_id, "summary": "done", "branch": "work/x",
+            "commit": SHA_A})
+        self.assertFalse(is_err, self.msg(res))
+        # Simulate assignee later changed away from the executor;
+        # claimed_by still names who actually delivered.
+        other_id, _other = self.make_seat(name="later-assignee")
+        self.store._conn.execute(
+            "UPDATE tasks SET assignee_id=? WHERE task_id=?",
+            (other_id, task_id))
+        self.store._conn.commit()
+        parent = self.store._row(task_id)
+        self.assertEqual(parent["claimed_by_id"], lead_id)
+        self.assertNotEqual(parent["assignee_id"], lead_id)
+        review_id = self.store.review_of(task_id)["task_id"]
+        coord_id, coord = self.make_seat(
+            scopes=("agent", "coordinator"), name="coord5")
+        self.grant(coord_id)
+        before_parent, before_review = self.snap(task_id), self.snap(review_id)
+        before_dispatch = self.dispatch_snap()
+        is_err, res = self.call(coord, "reassign_task", {
+            "task_id": review_id, "agent": lead_id,
+            "reason": "指派原领取者"})
+        self.assertTrue(is_err)
+        self.assertIn("原执行者", self.msg(res))
+        row = self.store._row(review_id)
+        self.assertIsNone(row["assignee_id"])
+        self.assertIsNone(row["assigned_reviewer_id"])
+        self.assertEqual(self.events(review_id, "reassigned"), [])
+        self.assertEqual(self.snap(task_id), before_parent)
+        self.assertEqual(self.snap(review_id), before_review)
+        self.assertEqual(self.dispatch_snap(), before_dispatch)
+
+    def test_reassign_orphan_review_rejected(self):
+        task_id, review_id, _ = self._pool_review()
+        # Orphan setup only: parent row gone, self-review can no
+        # longer be disproven, assignment must fail closed.
+        self.store._conn.execute(
+            "DELETE FROM tasks WHERE task_id=?", (task_id,))
+        self.store._conn.commit()
+        rev_id, _rev = self.make_seat(name="orphan-rev")
+        coord_id, coord = self.make_seat(
+            scopes=("agent", "coordinator"), name="coord6")
+        self.grant(coord_id)
+        before_review = self.snap(review_id)
+        before_dispatch = self.dispatch_snap()
+        is_err, res = self.call(coord, "reassign_task", {
+            "task_id": review_id, "agent": rev_id,
+            "reason": "指派孤儿审查单"})
+        self.assertTrue(is_err)
+        self.assertIn("父任务", self.msg(res))
+        row = self.store._row(review_id)
+        self.assertIsNone(row["assignee_id"])
+        self.assertIsNone(row["assigned_reviewer_id"])
+        self.assertEqual(self.events(review_id, "reassigned"), [])
+        self.assertEqual(self.snap(review_id), before_review)
+        self.assertIsNone(self.snap(task_id))
+        self.assertEqual(self.dispatch_snap(), before_dispatch)
 
 class TestOneActiveTaskRule(PoolBase):
     def test_busy_seat_refused_public_and_designated(self):
@@ -514,16 +641,91 @@ class TestPoolScopeR2(PoolBase):
         is_err, res = self.call(other, "claim_task",
                                 {"task_id": review["task_id"]})
         self.assertTrue(is_err)
-        self.assertIn("coordinator 授权", self.msg(res))
+        self.assertIn("自领", self.msg(res))
         self.assertEqual(
             len(self.events(review["task_id"],
-                            "claim_refused_no_project_grant")), 1)
+                            "claim_refused_review_not_authorized")), 1)
         coord_id, coord = self.make_seat(
             scopes=("agent", "coordinator"), name="coord")
         self.grant(coord_id, chan=self.chan)
+        # In-scope coordinator controlled claim succeeds (formal).
         is_err, res = self.call(coord, "claim_task",
                                 {"task_id": review["task_id"]})
         self.assertFalse(is_err, self.msg(res))
+
+    def _legacy_claimed_review(self, claimant_id, claimant):
+        # Simulate a pre-gate public-pool claim: coordinator/ordinary
+        # seat holds the review, pool_claimed=1, no assigned
+        # reviewer stamped on review or parent.
+        lead_id, lead = self.make_seat(name="lead")
+        self.add_member(self.chan, lead_id)
+        task_id = self.start_channeled(self.owner, agent=lead_id)
+        is_err, res = self.call(lead, "claim_task", {"task_id": task_id})
+        self.assertFalse(is_err, self.msg(res))
+        is_err, res = self.call(lead, "submit_result", {
+            "task_id": task_id, "summary": "done", "branch": "work/x",
+            "commit": SHA_A})
+        self.assertFalse(is_err, self.msg(res))
+        review = self.store.review_of(task_id)
+        with self.store._lock:
+            self.store._conn.execute(
+                "UPDATE tasks SET state='claimed', assignee_id=?,"
+                " claimed_by_id=?, pool_claimed=1,"
+                " assigned_reviewer_id=NULL, assigned_reviewer_name=NULL,"
+                " lease_until=strftime('%s','now')+7200,"
+                " last_nonce_activity_at=strftime('%s','now')-3600"
+                " WHERE task_id=?",
+                (claimant_id, claimant_id, review["task_id"]))
+            self.store._conn.execute(
+                "UPDATE tasks SET assigned_reviewer_id=NULL,"
+                " assigned_reviewer_name=NULL WHERE task_id=?",
+                (task_id,))
+            self.store._conn.commit()
+        return task_id, review["task_id"]
+
+    def test_legacy_coordinator_review_rotation_self_assigns(self):
+        # a6b09fb7: claimed before the gate, verdict was rejected
+        # review_not_authorized. Rotation claim self-assigns.
+        coord_id, coord = self.make_seat(
+            scopes=("agent", "coordinator"), name="coord")
+        self.grant(coord_id, chan=self.chan)
+        task_id, review_id = self._legacy_claimed_review(coord_id, coord)
+        is_err, res = self.call(coord, "claim_task",
+                                {"task_id": review_id,
+                                 "attempt_id": "legacy-rotate-1"})
+        self.assertFalse(is_err, self.msg(res))
+        self.assertTrue(res.get("nonce_rotated"), self.msg(res))
+        row = self.store._row(review_id)
+        self.assertEqual(row["assigned_reviewer_id"], coord_id)
+        self.assertEqual(row["pool_claimed"], 0)
+        self.assertEqual(
+            self.store._row(task_id)["assigned_reviewer_id"], coord_id)
+        self.assertEqual(len(self.events(
+            review_id, "review_legacy_self_assigned")), 1)
+        is_err, res = self.call(coord, "submit_result", {
+            "task_id": review_id, "verdict": "approve",
+            "summary": "ok", "attempt_id": "legacy-verdict-1",
+            "execution_generation": res["execution_generation"],
+            "execution_nonce": res["execution_nonce"]})
+        self.assertFalse(is_err, self.msg(res))
+
+    def test_legacy_ordinary_review_rotation_no_self_assign(self):
+        seat_id, seat = self.make_seat(name="ordinary")
+        task_id, review_id = self._legacy_claimed_review(seat_id, seat)
+        is_err, res = self.call(seat, "claim_task",
+                                {"task_id": review_id,
+                                 "attempt_id": "legacy-rotate-2"})
+        self.assertFalse(is_err, self.msg(res))
+        row = self.store._row(review_id)
+        self.assertIsNone(row["assigned_reviewer_id"])
+        self.assertEqual(row["pool_claimed"], 1)
+        is_err, res2 = self.call(seat, "submit_result", {
+            "task_id": review_id, "verdict": "approve",
+            "summary": "ok", "attempt_id": "legacy-verdict-2",
+            "execution_generation": res["execution_generation"],
+            "execution_nonce": res["execution_nonce"]})
+        self.assertTrue(is_err)
+        self.assertIn("审查授权", self.msg(res2))
 
     def test_start_rework_refused_when_busy_no_round_consumed(self):
         # Item 4: start_rework runs the same one-active-task gate in

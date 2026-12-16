@@ -388,6 +388,8 @@ def derive_session_key(own_private: bytes, own_public: bytes, peer_public: bytes
     private = X25519PrivateKey.from_private_bytes(own_private)
     peer = X25519PublicKey.from_public_bytes(peer_public)
     shared = private.exchange(peer)
+    if shared == bytes(32):
+        raise ValueError('all-zero shared secret rejected')
     first, second = (
         (own_public, peer_public)
         if own_public <= peer_public
@@ -414,6 +416,250 @@ def open_sealed(session_key: bytes, sealed: bytes) -> bytes:
         raise ValueError("sealed blob too short")
     nonce, ciphertext = sealed[:12], sealed[12:]
     return AESGCM(session_key).decrypt(nonce, ciphertext, None)
+
+
+CONNECTION_INFO = b"wherevercode-hand-connection/v2"
+SESSION_ID_BYTES = 16
+CHALLENGE_BYTES = 32
+
+
+def derive_connection_key(session_key: bytes, session_id: bytes,
+                          transcript: bytes) -> bytes:
+    """连接密钥（更正定版）：session_id+transcript 参与派生，跨连接隔离。
+
+    同一对设备重连得到相同 session_key 时，随机 session_id 与绑定
+    challenge 的 transcript 仍使连接密钥不同；旧连接帧在新连接下
+    AEAD 必然失败，GCM 额度也不能靠换 session 重置同一把密钥。
+    """
+    if len(session_id) != SESSION_ID_BYTES or not transcript:
+        raise ValueError("v2 connection key needs 16B session_id and transcript")
+    salt = hashlib.sha256(session_id + transcript).digest()
+    return hkdf_sha256(session_key, salt, CONNECTION_INFO, 32)
+
+
+def derive_direction_key(connection_key: bytes, direction: str) -> bytes:
+    """方向密钥隔离：h2c=hand->control，c2h=control->hand。
+
+    输入是 derive_connection_key 的连接密钥，不是会话密钥。
+    """
+    if direction not in ("h2c", "c2h"):
+        raise ValueError("bad direction")
+    info = CONNECTION_INFO + b"/" + direction.encode()
+    salt = hashlib.sha256(info).digest()
+    return hkdf_sha256(connection_key, salt, info, 32)
+
+
+def build_aad(session_id: bytes, device_id: str, direction: str, version: int, seq: int) -> bytes:
+    parts = [session_id, device_id.encode(), direction.encode(), str(version).encode(), str(seq).encode()]
+    return b"".join(len(x).to_bytes(2, "big") + x for x in parts)
+
+
+def _v2_direction_key(session_key: bytes, direction: str,
+                      session_id: bytes, transcript: bytes) -> bytes:
+    return derive_direction_key(
+        derive_connection_key(session_key, session_id, transcript), direction)
+
+
+def seal_v2(session_key: bytes, plaintext: bytes, aad: bytes, direction: str,
+            session_id: bytes = b"", transcript: bytes = b"",
+            seq: int = 1, _nonce: bytes | None = None) -> bytes:
+    """v2 帧（更正定版）：9B 头 [version=2][seq 8B BE] + 12B 随机
+    nonce + AES-256-GCM 密文 + 16B tag。version/seq 同时进 AAD。
+
+    AAD 由调用方按发送方 device 构造（build_aad）；额度按真实方向
+    密钥计（SHA256(方向密钥) 为键），加密前同锁原子预留，超限
+    fail closed。_nonce 仅供 golden vectors 复算，生产恒为 CSPRNG。
+    """
+    global _GCM_QUOTA
+    if _GCM_QUOTA is None:
+        _GCM_QUOTA = GcmQuota()
+    if seq < 1:
+        raise ValueError("v2 seq must be >= 1")
+    direction_key = _v2_direction_key(session_key, direction, session_id, transcript)
+    if not _GCM_QUOTA.reserve(len(plaintext), direction,
+                              hashlib.sha256(direction_key).digest()):
+        raise ValueError('gcm quota exceeded, rotate key')
+    nonce = os.urandom(12) if _nonce is None else _nonce
+    if len(nonce) != 12:
+        raise ValueError("v2 nonce must be 12 bytes")
+    header = bytes([2]) + seq.to_bytes(8, "big")
+    return header + nonce + AESGCM(direction_key).encrypt(nonce, plaintext, aad)
+
+
+def parse_v2_header(sealed: bytes) -> int:
+    """解析 9B 帧头并返回 seq；version!=2 或帧太短直接拒绝，不回退 v1。"""
+    if len(sealed) < 9 + 12 + 16:
+        raise ValueError("v2 sealed blob too short")
+    if sealed[0] != 2:
+        raise ValueError("unsupported seal version in frame header")
+    seq = int.from_bytes(sealed[1:9], "big")
+    if seq < 1:
+        raise ValueError("bad v2 seq in frame header")
+    return seq
+
+
+def open_sealed_v2(session_key: bytes, sealed: bytes, aad: bytes, direction: str,
+                   session_id: bytes = b"", transcript: bytes = b"",
+                   expected_seq: int | None = None) -> bytes:
+    seq = parse_v2_header(sealed)
+    if expected_seq is not None and seq != expected_seq:
+        raise ValueError("v2 frame seq mismatch")
+    nonce, ciphertext = sealed[9:21], sealed[21:]
+    direction_key = _v2_direction_key(session_key, direction, session_id, transcript)
+    return AESGCM(direction_key).decrypt(nonce, ciphertext, aad)
+
+
+class ReplayGuard:
+    """每会话每方向单调序号：同锁检查推进，最大前跳 1024，重复/倒退/
+    乱序（seq<=已见最大值）一律拒绝。条目数有界，防长跑内存增长。"""
+    def __init__(self):
+        import threading
+        self._lock = threading.Lock()
+        self._last = {}
+    def check_and_advance(self, session_id: bytes, direction: str, seq: int) -> bool:
+        with self._lock:
+            key = (session_id, direction)
+            last = self._last.get(key, 0)
+            if seq <= last or seq - last > 1024:
+                return False
+            self._last[key] = seq
+            while len(self._last) > 8192:
+                self._last.pop(next(iter(self._last)))
+            return True
+
+
+def build_transcript(device_a: str, device_b: str, pub_a: bytes, pub_b: bytes, session_id: bytes, version: int, role: str, challenge: bytes) -> bytes:
+    parts = [device_a.encode(), device_b.encode(), hashlib.sha256(pub_a).digest(), hashlib.sha256(pub_b).digest(), session_id, str(version).encode(), role.encode(), challenge]
+    return b"".join(len(x).to_bytes(2, "big") + x for x in parts)
+
+
+SEAL_VERSION = 2  # v2=9B帧头+发送方AAD+连接密钥隔离+重放（更正定版）
+
+
+def allow_v1_compat() -> bool:
+    """v1 兼容显式开关：双密钥窗口内默认开，窗口到期置 0 拒绝旧客户端。
+
+    只影响 hello 未声明 seal_version 或声明为 1 的旧客户端；声明 v2
+    的连接永不降级（见 _handle_connection 协商与 open_sealed_any）。
+    """
+    return os.environ.get("WHEREVERCODE_HAND_ALLOW_V1", "1").strip().lower() \
+        not in ("0", "false", "no", "off")
+
+
+def parse_seal_version(hello: dict):
+    """hello seal_version 严格解析：只接受 JSON 整数 1/2。
+
+    缺失字段 = 旧客户端，按 v1 兼容路径返回 1。显式字段类型错误
+    （bool/float/string/null 等）或未知整数一律返回 None 拒绝连接，
+    绝不把 true 当 1、2.0 当 2，也绝不把类型错误当 v1 兼容降级。
+    """
+    if "seal_version" not in hello:
+        return 1
+    value = hello["seal_version"]
+    if type(value) is int and value in (1, 2):
+        return value
+    return None
+
+
+def seal_negotiated(session_key: bytes, plaintext: bytes, peer_version: int, session_id: bytes, device_id: str, direction: str, seq: int, transcript: bytes = b"") -> bytes:
+    """device_id 一律发送方（outbound=自己）。未知版本拒绝，不降级。"""
+    if type(peer_version) is not int:
+        raise ValueError(f"unknown seal_version: {peer_version!r}")
+    if peer_version == 2:
+        return seal_v2(session_key, plaintext, build_aad(session_id, device_id, direction, 2, seq), direction,
+                       session_id=session_id, transcript=transcript, seq=seq)
+    if peer_version == 1:
+        return seal(session_key, plaintext)
+    raise ValueError(f"unknown seal_version: {peer_version}")
+
+
+_REPLAY_GUARD = ReplayGuard() if 'ReplayGuard' in globals() else None
+
+
+def open_sealed_any(session_key: bytes, sealed: bytes, session_id: bytes = b"", device_id: str = "", direction: str = "c2h", seq: int = 0, guard='default', seal_version: int = 1, transcript: bytes = b"") -> bytes:
+    """主链路解密：显式版本分支，禁止异常触发降级。v2 失败即拒绝。
+
+    v2 必须带真实 session_id（16B）/device_id（发送方）/direction/
+    seq/transcript（hello 协商产生，见 _handle_connection）：缺任一
+    直接拒绝。9B 帧头 version 必须为 2、帧头 seq 必须等于 seq。
+    重放检查在 AEAD 验证通过之后、返回明文（即任何副作用）之前
+    同锁推进，未认证的帧烧不掉序号。
+    """
+    if type(seal_version) is not int:
+        raise ValueError(f"unknown seal_version: {seal_version!r}")
+    if seal_version == 2:
+        if len(session_id) != SESSION_ID_BYTES or not device_id \
+                or direction not in ("h2c", "c2h") or seq < 1 or not transcript:
+            raise ValueError("v2 frame missing session/device/direction/seq/transcript")
+        pt = open_sealed_v2(session_key, sealed, build_aad(session_id, device_id, direction, 2, seq), direction,
+                            session_id=session_id, transcript=transcript, expected_seq=seq)
+        g = _REPLAY_GUARD if guard == 'default' else guard
+        if g is None or not g.check_and_advance(session_id, direction, seq):
+            raise ValueError("replay rejected")
+        return pt
+    if seal_version == 1:
+        return open_sealed(session_key, sealed)
+    raise ValueError(f"unknown seal_version: {seal_version}")
+
+
+class RevocationGuard:
+    """撤销线性化：撤销与执行决策同锁。线性化点是 execute_if_allowed
+    在锁内判定未撤销的那一刻：撤销在此之前完成则 fn 绝不运行；在此
+    之后撤销，执行已先行线性化（长任务不持锁阻塞撤销，靠 stop 控制
+    调用终止，审计记录已发生的动作）。fn 开头应再复查落盘状态，
+    覆盖 CLI 跨进程撤销。
+    """
+    def __init__(self):
+        import threading
+        self._lock = threading.RLock()
+        self._revoked = set()
+    def revoke(self, device_id: str) -> None:
+        with self._lock:
+            self._revoked.add(device_id)
+    def clear(self, device_id: str) -> None:
+        """重新配对批准后解除撤销（与 revoke 同锁线性化）。"""
+        with self._lock:
+            self._revoked.discard(device_id)
+    def is_revoked(self, device_id: str) -> bool:
+        with self._lock:
+            return device_id in self._revoked
+    def execute_if_allowed(self, device_id: str, fn):
+        with self._lock:
+            if device_id in self._revoked:
+                return None
+        return fn()
+
+
+_GCM_QUOTA = None
+
+
+class GcmQuota:
+    """GCM 额度原子预留：按真实方向密钥独立计数（key_id=
+    SHA256(方向密钥)，方向密钥由连接密钥派生、每连接必换），
+    2^36 字节或 2^32 次先到者 fail closed 强制重握手。额度对应
+    真实密钥生命周期：换 session 必换密钥，不能重置同一把密钥的
+    计数；h2c 用满不误伤 c2h。
+    """
+    def __init__(self, max_bytes=1 << 36, max_calls=1 << 32):
+        import threading
+        self._lock = threading.Lock()
+        self._usage: dict[tuple[bytes, str], list[int]] = {}
+        self.max_bytes = max_bytes; self.max_calls = max_calls
+    def reserve(self, nbytes: int, direction: str = "h2c",
+                key_id: bytes = b"") -> bool:
+        if direction not in ("h2c", "c2h"):
+            return False
+        with self._lock:
+            key = (bytes(key_id), direction)
+            used_bytes, used_calls = self._usage.get(key, (0, 0))
+            if used_bytes + nbytes > self.max_bytes or used_calls + 1 > self.max_calls:
+                return False
+            self._usage[key] = [used_bytes + nbytes, used_calls + 1]
+            return True
+    def usage(self, direction: str = "h2c", key_id: bytes = b"") -> tuple[int, int]:
+        with self._lock:
+            used = self._usage.get((bytes(key_id), direction), (0, 0))
+            return used[0], used[1]
 
 
 def read_frame(conn: socket.socket, timeout: float) -> bytes:
@@ -2320,6 +2566,21 @@ class HandServer:
         self._pair_lock = threading.RLock()
         self._pair_failures: dict[str, list[float]] = {}
         self._pair_lockouts: dict[str, float] = {}
+        # 原生 Hand 阶段1（muse2）：重放/撤销守卫真实实例化并接入主链路。
+        # 撤销集合从 paired_clients.json 的 REVOKED 记录播种，重启不复活；
+        # 执行前还会复查落盘状态（覆盖 CLI pair-revoke 跨进程撤销）。
+        self.replay_guard = ReplayGuard()
+        self.revocation_guard = RevocationGuard()
+        try:
+            for _cid, _entry in self.state.load_json("paired_clients.json", {}).items():
+                if isinstance(_entry, dict) and _entry.get("status") == "REVOKED":
+                    self.revocation_guard.revoke(_cid)
+        except Exception:
+            pass
+        # 每连接密封上下文：id(conn) -> {session_id, seal_version, client_id}，
+        # hello 协商时写入，_send/_open_client_frame 读取。
+        self._seal_ctx_lock = threading.Lock()
+        self._seal_ctx: dict[int, dict] = {}
         self.turn_reporter = turn_reporter
         self.discovery = discovery_manager if discovery_manager is not None else AgentDiscoveryManager(
             self.state, acp_registry=acp_registry, acp_registry_path=acp_registry_path,
@@ -2638,6 +2899,7 @@ class HandServer:
                 entry["approved_at"] = int(time.time())
                 clients[device_id] = entry
                 self.state.save_json("paired_clients.json", clients)
+            self.revocation_guard.clear(device_id)
 
     def _acp_key_lock_acquire(self, key):
         with self._acp_conversations_lock:
@@ -3379,6 +3641,47 @@ class HandServer:
 
     # -- 连接处理 ------------------------------------------------------------
 
+    def _set_seal_ctx(self, conn, session_id: bytes, seal_version: int,
+                      client_id: str, transcript: bytes = b"") -> None:
+        with self._seal_ctx_lock:
+            self._seal_ctx[id(conn)] = {
+                "session_id": session_id,
+                "seal_version": seal_version,
+                "client_id": client_id,
+                "transcript": transcript,
+            }
+
+    def _get_seal_ctx(self, conn) -> dict:
+        with self._seal_ctx_lock:
+            return dict(self._seal_ctx.get(id(conn), {}))
+
+    def _open_client_frame(self, conn, session_key: bytes, sealed: bytes,
+                           client_id: str) -> bytes:
+        """主链路解密入口：传 hello 协商出的真实 seal_version/session/
+        transcript，direction 恒为 c2h，AAD device=发送方 client_id。
+        每连接只收一帧密封请求，seq 恒为 1（9B 帧头与 AAD 双绑；
+        信封内若带 seq 必须与之相等，解密后复查）。v2 时
+        ReplayGuard 在返回明文前检查推进，重复帧在副作用前被拒。"""
+        ctx = self._get_seal_ctx(conn)
+        return open_sealed_any(
+            session_key, sealed,
+            session_id=ctx.get("session_id", b""),
+            device_id=client_id,
+            direction="c2h",
+            seq=1,
+            guard=self.replay_guard,
+            seal_version=int(ctx.get("seal_version", 1)),
+            transcript=ctx.get("transcript", b""),
+        )
+
+    def _revoked_for_execution(self, client_id: str) -> bool:
+        """副作用前撤销复查：内存守卫 + 落盘状态双查（CLI 跨进程撤销
+        只改文件，内存集合看不到）。入口 hello 已保证 APPROVED 才进
+        主链路，这里只拦明确 REVOKED，不把无记录误判为撤销。"""
+        if self.revocation_guard.is_revoked(client_id):
+            return True
+        return self.client_status(client_id) == "REVOKED"
+
     def _safe_hello_agents(self):
         try:
             return self.agents()
@@ -3462,6 +3765,34 @@ class HandServer:
         except Exception:
             return
         status = self.note_client_hello(client_id, client_pub_b64)
+        # 原生 Hand 密封 v2 更正定版：服务端随机 16B session_id；
+        # 客户端声明 seal_version=2 必须带 32B challenge，否则拒绝
+        # 连接、绝不静默降级 v1。未声明/声明 1 的旧客户端只在 v1
+        # 兼容开关开启（双密钥窗口）时进入隔离的 v1 路径。transcript
+        # 绑定双方 device/公钥指纹/session/challenge 并参与连接
+        # 密钥派生（跨连接隔离）。
+        client_seal_version = parse_seal_version(hello)
+        if client_seal_version is None:
+            return  # seal_version 类型错误/未知：拒绝，不当 v1 兼容
+        try:
+            challenge = b64d(str(hello.get("challenge_b64", "")))
+        except Exception:
+            challenge = b""
+        if client_seal_version == 2:
+            if len(challenge) != CHALLENGE_BYTES:
+                return  # v2 无 32B challenge：拒绝，不降级
+            seal_version = 2
+        elif client_seal_version == 1:
+            if not allow_v1_compat():
+                return  # v1 窗口已关闭
+            seal_version = 1
+            if len(challenge) != CHALLENGE_BYTES:
+                challenge = b""
+        else:
+            return  # 未知 seal_version：拒绝，不协商降级
+        session_id = os.urandom(SESSION_ID_BYTES)
+        transcript = build_transcript(self.device_id, client_id, self.public_key, client_pub, session_id, VERSION, "hand", challenge)
+        self._set_seal_ctx(conn, session_id, seal_version, client_id, transcript)
         reply = {
             "type": "wherevercode_hello",
             "version": VERSION,
@@ -3489,6 +3820,9 @@ class HandServer:
                if acp_code_version() else {}),
             # 可选字段：注册表摘要（App 由此列出七类扩展与自定义项；
             # 不识该字段的旧版 App 直接忽略，hello 兼容不变）。
+            "seal_version": seal_version,
+            "session_id_b64": b64e(session_id),
+            "transcript_hash": hashlib.sha256(transcript).hexdigest(),
             "extensions": self._safe_hello_extensions(),
             # 设备控制能力自报（吸收 power-king）：旧版 App 不识直接忽略。
             "device_control": device_capabilities(self, wait_probe=False),
@@ -3515,13 +3849,22 @@ class HandServer:
         except Exception:
             return
         try:
-            plaintext = open_sealed(session_key, sealed)
+            plaintext = self._open_client_frame(conn, session_key, sealed, client_id)
         except Exception:
             return  # 验签失败：静默关闭，不泄露原因细节
         try:
             envelope = json.loads(plaintext.decode("utf-8"))
         except Exception:
             return
+        # v2：信封内 seq 若存在必须等于 AAD 绑定的首帧 seq=1，防止
+        # 明文层序号与密码学绑定序号不一致时被下游误用。
+        _ctx = self._get_seal_ctx(conn)
+        if int(_ctx.get("seal_version", 1)) >= 2 and "seq" in envelope:
+            try:
+                if int(envelope.get("seq")) != 1:
+                    return
+            except (TypeError, ValueError):
+                return
         # 2026-11-15 幂等配对确认：已批准（APPROVED）客户端再次发送配对确认时，
         # 直接回 cross_device_pair_approved，防止连接过早关闭导致「远端过早关闭连接」
         if envelope.get("type") == "cross_device_pair_confirm" \
@@ -3545,6 +3888,9 @@ class HandServer:
                 and envelope.get("version") == VERSION:
             # 2026-11-11 控制台 WebSocket：签发 WS 票据。这条分支仍在
             # APPROVED 检查之后——只有已配对客户端能领票。票据不记日志。
+            # 签发前复查撤销（hello 后被撤销的连接不得领票）。
+            if self._revoked_for_execution(client_id):
+                return
             token, expires_in = self.issue_ws_token(client_id)
             self._send(conn, session_key, envelope,
                        "wherevercode_ws_token_reply",
@@ -3585,7 +3931,7 @@ class HandServer:
         except Exception:
             return
         try:
-            plaintext = open_sealed(session_key, sealed)
+            plaintext = self._open_client_frame(conn, session_key, sealed, client_id)
             envelope = json.loads(plaintext.decode("utf-8"))
             if isinstance(envelope, dict):
                 task_id = str(envelope.get("task_id", "") or "")
@@ -3851,7 +4197,7 @@ class HandServer:
             return
 
         try:
-            plaintext = open_sealed(session_key, sealed)
+            plaintext = self._open_client_frame(conn, session_key, sealed, client_id)
             envelope = json.loads(plaintext.decode("utf-8"))
         except Exception:
             return  # 解不开：静默关闭
@@ -3886,6 +4232,7 @@ class HandServer:
                     entry["approved_at"] = now
                 clients[client_id] = entry
                 self.state.save_json("paired_clients.json", clients)
+            self.revocation_guard.clear(client_id)
             self.state.audit({"event": "pair_approved", "client": client_id, "via": "pair_code"})
             try:
                 self._send(
@@ -3919,7 +4266,26 @@ class HandServer:
             "action": envelope.get("action", ""),
             "args": args,
         }
-        write_frame(conn, seal(session_key, json.dumps(resp, ensure_ascii=False).encode("utf-8")))
+        ctx = self._get_seal_ctx(conn)
+        if ctx:
+            resp["seal_version"] = int(ctx.get("seal_version", 1))
+        payload = json.dumps(resp, ensure_ascii=False).encode("utf-8")
+        if int(ctx.get("seal_version", 1)) >= 2:
+            # AAD device 一律发送方：h2c 发送方是 Hand 自己
+            # （self.device_id），不是接收方 client_id（更正定版）。
+            aad = build_aad(ctx.get("session_id", b""),
+                            self.device_id,
+                            "h2c", 2, seq)
+            write_frame(conn, seal_v2(session_key, payload, aad, "h2c",
+                                      session_id=ctx.get("session_id", b""),
+                                      transcript=ctx.get("transcript", b""),
+                                      seq=seq))
+        elif int(envelope.get("seal_version", 1)) >= 2:
+            # 无连接上下文却声称 v2：缺 session/transcript 无法按定版
+            # 密封，fail closed，绝不用空 session 凑帧或降级 v1。
+            raise ValueError("v2 reply without seal context")
+        else:
+            write_frame(conn, seal(session_key, payload))
 
     def _error(self, conn, session_key, envelope, seq, code, message) -> None:
         self._send(conn, session_key, envelope, "cross_device_error",
@@ -4009,19 +4375,30 @@ class HandServer:
                 return
         self.state.audit({"event": "call", "task": task_id, "agent": agent_id,
                           "action": action, "client": client_id})
-        if action == "authorize_project_folder":
-            self._do_authorize_project_folder(
-                conn, session_key, envelope, seq, task_id, agent_id, args, client_id)
-        elif action == "get_artifact":
-            self._get_artifact(conn, session_key, envelope, seq, client_id, args)
-        elif action == "list":
-            self._do_list(conn, session_key, envelope, seq, folder, args)
-        elif action == "read":
-            self._do_read(conn, session_key, envelope, seq, folder, args)
-        elif action == "write":
-            self._do_write(conn, session_key, envelope, seq, folder, args)
-        else:
-            self._do_run(conn, session_key, envelope, seq, task_id, agent_id, folder, args, client_id)
+        # 撤销线性化：副作用（写文件/启动 CLI/授权目录/读工件）执行前
+        # 在撤销锁内复查内存守卫与落盘状态；撤销先胜则命令不执行。
+        # stop 控制调用例外：撤销后仍须能停掉已启动的进程。
+        def _execute() -> None:
+            if not self._is_stop_call(action, args) \
+                    and self._revoked_for_execution(client_id):
+                self._error(conn, session_key, envelope, seq + 1,
+                            ERR_DEVICE_REVOKED, "设备配对已被撤销，命令未执行。")
+                return
+            if action == "authorize_project_folder":
+                self._do_authorize_project_folder(
+                    conn, session_key, envelope, seq, task_id, agent_id, args, client_id)
+            elif action == "get_artifact":
+                self._get_artifact(conn, session_key, envelope, seq, client_id, args)
+            elif action == "list":
+                self._do_list(conn, session_key, envelope, seq, folder, args)
+            elif action == "read":
+                self._do_read(conn, session_key, envelope, seq, folder, args)
+            elif action == "write":
+                self._do_write(conn, session_key, envelope, seq, folder, args)
+            else:
+                self._do_run(conn, session_key, envelope, seq, task_id, agent_id, folder, args, client_id)
+        self.revocation_guard.execute_if_allowed(client_id, _execute) \
+            if not self._is_stop_call(action, args) else _execute()
 
     @staticmethod
     def _is_stop_call(action: str, args: dict) -> bool:
@@ -4091,12 +4468,20 @@ class HandServer:
     def _handle_device_admin(self, conn, session_key, client_id, envelope) -> None:
         seq = int(envelope.get("seq", 1))
         action = str(envelope.get("action", ""))
+        # 撤销复查在副作用前：已撤销设备除 unpair/revoke 本身外，
+        # 不得刷新配对码、设备控制或自更新。
+        if action not in ("unpair", "revoke") and self._revoked_for_execution(client_id):
+            self._error(conn, session_key, envelope, seq + 1,
+                        ERR_DEVICE_REVOKED, "设备配对已被撤销，管理动作未执行。")
+            return
         if action in ("unpair", "revoke"):
             if envelope.get("confirmed") is not True:
                 self._error(conn, session_key, envelope, seq + 1, ERR_COMMAND_NOT_ALLOWED,
                             "取消配对需要确认（confirmed 缺失）")
                 return
             now = int(time.time())
+            # 撤销先失效（内存守卫立即生效）再清理落盘记录。
+            self.revocation_guard.revoke(client_id)
             with self.state.lock:
                 clients = self.state.load_json("paired_clients.json", {})
                 entry = clients.get(client_id)

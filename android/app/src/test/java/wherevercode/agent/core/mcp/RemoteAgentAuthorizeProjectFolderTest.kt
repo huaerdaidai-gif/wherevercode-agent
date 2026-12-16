@@ -7,6 +7,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import wherevercode.agent.core.hand.SealedCodec
 import wherevercode.agent.core.security.DeviceKeys
 import wherevercode.agent.core.security.PeerTrustChecker
 import wherevercode.agent.core.transport.DirectTransport
@@ -48,12 +49,13 @@ class RemoteAgentAuthorizeProjectFolderTest {
      * 脚本帧会被丢掉。
      */
     private inner class LazyResponseConnection : TransportConnection {
+        override val allowsLegacySealWithoutHello: Boolean get() = true
         var sentBytes: ByteArray? = null
         var closed = false
         override suspend fun send(bytes: ByteArray) { sentBytes = bytes }
         override fun incoming(): Flow<ByteArray> = flow {
             val sent = sentBytes ?: return@flow
-            val req = HandProtocol.parseJson(String(DeviceKeys.open(sessionKey(), sent), Charsets.UTF_8))
+            val req = HandProtocol.parseJson(String(peerCodec().open(sent).plaintext, Charsets.UTF_8))
             val reply = HandEnvelope(
                 type = HandClient.TYPE_RESULT,
                 seq = 2,
@@ -65,7 +67,7 @@ class RemoteAgentAuthorizeProjectFolderTest {
                 action = "authorize_project_folder",
                 args = mapOf("output" to "authorized"),
             )
-            emit(DeviceKeys.seal(sessionKey(), HandProtocol.toJson(reply).toByteArray(Charsets.UTF_8)))
+            emit(peerCodec().seal(HandProtocol.toJson(reply).toByteArray(Charsets.UTF_8), reply.seq))
         }
         override suspend fun close() { closed = true }
     }
@@ -88,6 +90,21 @@ class RemoteAgentAuthorizeProjectFolderTest {
     private fun sessionKey(): ByteArray =
         DeviceKeys.deriveSessionKey(ownKeyPair.privateKey, peerKeyPair.publicKey)
 
+    /** Peer-side (hand) v2 codec mirroring HandClient's channel. */
+    private fun peerCodec(key: ByteArray = sessionKey()): SealedCodec = SealedCodec(
+        key,
+        SealedCodec.sessionIdFor(ownKeyPair.publicKey, peerKeyPair.publicKey),
+        SealedCodec.transcript(
+            "remote-host", "k70", peerKeyPair.publicKey, ownKeyPair.publicKey,
+            SealedCodec.sessionIdFor(ownKeyPair.publicKey, peerKeyPair.publicKey),
+            1, "hand", ByteArray(32),
+        ),
+        "remote-host",
+        "k70",
+        "h2c",
+        "c2h",
+    )
+
     private fun port(
         transport: TransportAdapter,
         trusted: Boolean = true,
@@ -101,7 +118,7 @@ class RemoteAgentAuthorizeProjectFolderTest {
 
     private fun sentEnvelope(connection: LazyResponseConnection): HandEnvelope? {
         val sent = connection.sentBytes ?: return null
-        val opened = DeviceKeys.open(sessionKey(), sent)
+        val opened = peerCodec().open(sent).plaintext
         return HandProtocol.parseJson(String(opened, Charsets.UTF_8))
     }
 

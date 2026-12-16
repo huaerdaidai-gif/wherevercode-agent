@@ -167,8 +167,8 @@ CLAIM_LEASE_SECONDS = 180       # web-seat claim lease; exceeds typical cloud tu
 # Rotation is allowed only after this much silence since the last
 # nonce-authenticated report, submit, or release, and at most once
 # per task per interval. Heartbeats do not reset the silence clock.
-NONCE_SILENT_SECONDS = 0  # nonce丢失即时恢复，同席位重领轮换
-NONCE_ROTATION_INTERVAL = 0
+NONCE_SILENT_SECONDS = 900
+NONCE_ROTATION_INTERVAL = 1800
 CLAIM_MAX_TOTAL_SECONDS = 600   # bounded renewal window per holder (10 minutes)
 PRESENCE_ONLINE_SECONDS = 45    # seat-instance heartbeat lease: fresh = online/background
 PRESENCE_HEARTBEAT_SECONDS = 15 # advised client heartbeat cadence
@@ -654,11 +654,13 @@ CREATE TABLE IF NOT EXISTS tasks (
   kind TEXT NOT NULL, parent_id TEXT,
   assignee_id TEXT, assignee_name TEXT,
   reviewer_id TEXT, reviewer_name TEXT,
+  assigned_reviewer_id TEXT, assigned_reviewer_name TEXT,
   title TEXT NOT NULL, goal TEXT NOT NULL, state TEXT NOT NULL,
   round INTEGER NOT NULL DEFAULT 1, max_rounds INTEGER NOT NULL DEFAULT 3,
   lease_until REAL,
   summary TEXT, branch TEXT, commit_sha TEXT, pr_url TEXT,
-  verdict TEXT, feedback TEXT, decision_reason TEXT,
+  verdict TEXT, feedback TEXT, decision_reason TEXT, reviewed_at REAL,
+  approval_validity TEXT,
   claimed_by_id TEXT, claimed_by_name TEXT,
   reserved_for_id TEXT, reserved_until REAL,
   delivery_total_pages INTEGER NOT NULL DEFAULT 0,
@@ -1350,6 +1352,34 @@ class Store:
                     "ALTER TABLE tasks ADD COLUMN nonce_epoch"
                     " INTEGER NOT NULL DEFAULT 0")
                 self._conn.commit()
+            # Approval identity P0 (2026-12-16): actual reviewer must
+            # land on the task row in the same transaction as the
+            # verdict. reviewed_at + backfill from trusted audit
+            # events only (approved/changes_requested/verdict with a
+            # non-null actor_id); never guess an identity.
+            if "reviewed_at" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN reviewed_at REAL")
+                self._conn.commit()
+            for _c in ("assigned_reviewer_id", "assigned_reviewer_name"):
+                if _c not in cols:
+                    self._conn.execute(
+                        f"ALTER TABLE tasks ADD COLUMN {_c} TEXT")
+            # Pre-verdict reviewer_id was the designation; preserve it
+            # as assigned so actual-reviewer recording cannot turn a
+            # public-pool review into a designated one on rework.
+            self._conn.execute(
+                "UPDATE tasks SET assigned_reviewer_id=reviewer_id,"
+                " assigned_reviewer_name=reviewer_name"
+                " WHERE verdict IS NULL AND assigned_reviewer_id IS NULL"
+                " AND reviewer_id IS NOT NULL")
+            self._conn.commit()
+            if "approval_validity" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN approval_validity TEXT")
+                self._conn.commit()
+            self._backfill_reviewer_identity()
+            self._flag_unauthorized_approvals()
             # Public task pool (Funk ruling 2026-12-06, task c616dda3):
             # a task may exist with NO assignee (assignee_id NULL) -
             # it sits in the public pool until a seat claims it. The
@@ -2567,6 +2597,53 @@ class Store:
         return 0
 
     # -- tasks ---------------------------------------------------------------
+    def _flag_unauthorized_approvals(self):
+        """Audit scan: verdicts whose actual reviewer was never the
+        assigned reviewer (public-pool self-claim approvals, e.g.
+        d4ab0408 approved by xiaodou with no designation) are marked
+        approval_validity='pending_verification'. State and original
+        audit events are preserved; validity is not assumed."""
+        # Also covers historical verdicts with no reviewer at all
+        # (reviewer NULL/empty and no trusted actor event to backfill
+        # from): identity unknown => validity pending, never verified.
+        rows = self._conn.execute(
+            "SELECT task_id, reviewer_id, assigned_reviewer_id FROM tasks"
+            " WHERE kind='work' AND verdict IS NOT NULL"
+            " AND (reviewer_id IS NULL OR reviewer_id=''"
+            "      OR assigned_reviewer_id IS NULL"
+            "      OR assigned_reviewer_id <> reviewer_id)").fetchall()
+        for r in rows:
+            self._conn.execute(
+                "UPDATE tasks SET approval_validity='pending_verification'"
+                " WHERE task_id=? AND (approval_validity IS NULL"
+                " OR approval_validity<>'pending_verification')", (r[0],))
+        self._conn.commit()
+        return [r[0] for r in rows]
+
+    def _backfill_reviewer_identity(self):
+        """Fill reviewer_id/name/reviewed_at from the latest trusted
+        verdict audit event for rows that have a verdict but no
+        recorded reviewer. Rows without such an event stay NULL."""
+        rows = self._conn.execute(
+            "SELECT task_id FROM tasks WHERE verdict IS NOT NULL"
+            " AND (reviewer_id IS NULL OR reviewer_id='')").fetchall()
+        for r in rows:
+            ev = self._conn.execute(
+                "SELECT actor_id, who, at FROM task_events"
+                " WHERE task_id=? AND actor_id IS NOT NULL"
+                " AND actor_id<>'' AND kind IN"
+                " ('approved','changes_requested','verdict',"
+                "  'rounds_exceeded')"
+                " ORDER BY seq DESC LIMIT 1", (r[0],)).fetchone()
+            if ev:
+                self._conn.execute(
+                    "UPDATE tasks SET reviewer_id=?, reviewer_name=?,"
+                    " reviewed_at=COALESCE(reviewed_at,?)"
+                    " WHERE task_id=? AND (reviewer_id IS NULL"
+                    " OR reviewer_id='')",
+                    (ev[0], ev[1] or ev[0], ev[2], r[0]))
+        self._conn.commit()
+
     def _row(self, task_id):
         row = self._conn.execute(
             "SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
@@ -2884,11 +2961,47 @@ class Store:
             raise PlatformError("同席轮换被拒绝", 409, block)
         nonce = secrets.token_hex(16)
         epoch = int(row.get("nonce_epoch") or 0) + 1
+        # Legacy claimed review (a6b09fb7): a coordinator claimed
+        # from the public pool BEFORE the claim gate existed, so
+        # no assigned_reviewer was stamped and pool_claimed=1;
+        # the verdict gate then rejects its own claimant. On
+        # rotation claim, a coordinator with an active grant for
+        # this project/channel formally self-assigns (same stamp
+        # as a fresh controlled claim). Ordinary seats and the
+        # executor never self-assign this way.
+        _legacy = {}
+        if row["kind"] == "review" and row.get("pool_claimed"):
+            _parent = self._row(row["parent_id"]) \
+                if row.get("parent_id") else None
+            _assigned = {row.get("assigned_reviewer_id"),
+                         (_parent or {}).get("assigned_reviewer_id")}
+            _agent = self.get_agent(agent_id) or {}
+            _coord = "coordinator" in \
+                (_agent.get("scopes") or "").split(",") and \
+                self.has_grant(agent_id, row.get("project_id"),
+                               self._effective_channel_id(row))
+            if (_parent is not None and _coord
+                    and agent_id not in _assigned
+                    and not any(_assigned)
+                    and agent_id not in (_parent["assignee_id"],
+                                         _parent["claimed_by_id"])):
+                _legacy = dict(pool_claimed=0,
+                               assigned_reviewer_id=agent_id,
+                               assigned_reviewer_name=agent_name)
+                self._update(_parent["task_id"],
+                             assigned_reviewer_id=agent_id,
+                             assigned_reviewer_name=agent_name)
         self._update(
             row["task_id"], expected_version=row["version"],
             generation_nonce=nonce, nonce_epoch=epoch,
             last_nonce_rotation_at=now, last_nonce_activity_at=now,
-            lease_until=now + self.lease_seconds)
+            lease_until=now + self.lease_seconds, **_legacy)
+        if _legacy:
+            self._event(
+                row["task_id"], agent_name,
+                "review_legacy_self_assigned",
+                f"{agent_name} 存量审查单轮换领取时正式自指派为审查人",
+                actor_id=agent_id)
         self._event(
             row["task_id"], agent_name, "claim_nonce_rotated",
             f"{agent_name} 同席轮换了领取凭证（代次不变，旧凭证立即失效）",
@@ -3248,14 +3361,17 @@ class Store:
                         ) else "claim"
                     self._conn.execute(
                         "INSERT INTO tasks (task_id, project_id, kind, parent_id, assignee_id,"
-                        " assignee_name, reviewer_id, reviewer_name, title, goal, state,"
+                        " assignee_name, reviewer_id, reviewer_name,"
+                        " assigned_reviewer_id, assigned_reviewer_name,"
+                        " title, goal, state,"
                         " round, max_rounds, created_at, updated_at, created_by,"
                         " channel_id, source_message_id, dispatch_route, grant_id,"
                         " seat_pool_id, seat_pool_member_id, seat_pool_task_type,"
                         " seat_pool_quota_charged)"
-                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (task_id, project_id, "work", None, assignee_id, assignee_name,
-                         reviewer_id, reviewer_name, title, goal, QUEUED, 1, 3, now, now,
+                         reviewer_id, reviewer_name, reviewer_id, reviewer_name,
+                         title, goal, QUEUED, 1, 3, now, now,
                          created_by, channel_id, source_message_id,
                          dispatch_route, grant_id,
                          pool_binding["pool_id"] if pool_binding else None,
@@ -4280,33 +4396,35 @@ class Store:
                     409, "self_review_forbidden")
         if public:
             if row["kind"] == "review":
-                claimant = self.get_agent(agent_id) or {}
-                scopes = [s.strip() for s in
-                          (claimant.get("scopes") or "").split(",")]
-                if "coordinator" not in scopes and "owner" not in scopes:
+                # Claim gate (Funk 2026-12-17, xiaodou a124c11e):
+                # public-pool self-claim of a review is rejected.
+                # Only the assigned reviewer, or a seat formally
+                # dispatched by a coordinator (designated assignee,
+                # handled by the non-public path), may claim.
+                _parent = self._row(row["parent_id"]) if row.get("parent_id") else None
+                _assigned = {row.get("assigned_reviewer_id"),
+                             (_parent or {}).get("assigned_reviewer_id")}
+                # Coordinator controlled claim: coordinator scope +
+                # active grant for this project/channel is a formal
+                # self-assignment (stamped in claim_task), not a
+                # public self-claim. Ordinary seats stay rejected.
+                _agent = self.get_agent(agent_id) or {}
+                _coord = "coordinator" in (_agent.get("scopes") or "").split(",") and \
+                    self.has_grant(agent_id, row.get("project_id"),
+                                   self._effective_channel_id(row))
+                self._claim_formal_review = bool(_coord)
+                if agent_id not in _assigned and not _coord:
                     self._pending_claim_audit = {
                         "task_id": task_id, "agent_id": agent_id,
                         "agent_name": agent_name,
-                        "kind": "claim_refused_not_coordinator",
-                        "text": f"{agent_name} 领取公开审查单被拒："
-                                "审查池只许 coordinator 席位领取"}
+                        "kind": "claim_refused_review_not_authorized",
+                        "text": f"{agent_name} 领取审查单被拒："
+                                "公开池自领不许，只有指定审查人或"
+                                "coordinator 正式派单才能领"}
                     raise PlatformError(
-                        "公开审查单只许 coordinator 席位领取",
-                        403, "review_pool_coordinator_only")
-                channel_id = self._effective_channel_id(row)
-                if ("owner" not in scopes
-                        and not self.has_grant(agent_id, row.get("project_id"),
-                                               channel_id)):
-                    self._pending_claim_audit = {
-                        "task_id": task_id, "agent_id": agent_id,
-                        "agent_name": agent_name,
-                        "kind": "claim_refused_no_project_grant",
-                        "text": f"{agent_name} 领取公开审查单被拒："
-                                "没有该项目/频道的 coordinator 授权"}
-                    raise PlatformError(
-                        "没有该项目/频道的 coordinator 授权，"
-                        "不能领取本项目审查单",
-                        403, "project_grant_required")
+                        "审查单不许公开池自领：只有指定审查人或经 "
+                        "coordinator 正式派单的席位才能领取",
+                        403, "review_claim_not_authorized")
             elif row["kind"] == "work":
                 if not self._pool_scope_ok(agent_id, row):
                     self._pending_claim_audit = {
@@ -4423,8 +4541,17 @@ class Store:
             # re-verified on rework) from a designated one (original
             # binding stands). A designated claim leaves the marker
             # at its default 0.
+            _formal = public and row["kind"] == "review" and \
+                getattr(self, "_claim_formal_review", False)
             bind = dict(assignee_id=agent_id, assignee_name=agent_name,
-                        pool_claimed=1) if public else {}
+                        pool_claimed=0 if _formal else 1,
+                        **(dict(assigned_reviewer_id=agent_id,
+                                assigned_reviewer_name=agent_name)
+                           if _formal else {})) if public else {}
+            if _formal and row.get("parent_id"):
+                self._update(row["parent_id"],
+                             assigned_reviewer_id=agent_id,
+                             assigned_reviewer_name=agent_name)
             self._update(task_id, state=CLAIMED, lease_until=now + self.lease_seconds,
                          claimed_by_id=agent_id, claimed_by_name=agent_name,
                          attempt=row["attempt"] + 1, attempt_id=attempt_id,
@@ -5144,6 +5271,14 @@ class Store:
                        execution_generation=None, execution_nonce=None):
         if verdict not in ("approve", "changes_requested"):
             raise PlatformError("verdict 只能是 approve 或 changes_requested")
+        # Approval identity P0: actor comes only from the server
+        # auth context (agent_id/agent_name args); unresolvable
+        # identity fails closed before any state transition.
+        if not isinstance(agent_id, str) or not agent_id.strip() \
+                or not isinstance(agent_name, str) or not agent_name.strip():
+            raise PlatformError("审查人身份无法解析，拒绝审批",
+                                403, "reviewer_identity_required")
+        agent_id, agent_name = agent_id.strip(), agent_name.strip()
         summary = _text(summary, "summary", MAX_SUMMARY_CHARS)
         with self._lock:
             row = self._row(task_id)
@@ -5162,6 +5297,22 @@ class Store:
             if row["kind"] != "review":
                 raise PlatformError("开发任务请用 submit_result 交 summary + branch/commit，不要用 verdict",
                               409, "use_submit_for_work_tasks")
+            # Approval authz P0: claiming from the public pool does
+            # NOT grant verdict rights. Only the assigned reviewer,
+            # or a reviewer formally dispatched by a coordinator
+            # (designated claim, pool_claimed=0), may approve or
+            # request changes. Login/channel membership/coordinator
+            # scope alone is not authorization (xiaodou d4ab0408).
+            _work0 = self._row(row["parent_id"]) if row.get("parent_id") else None
+            _assigned = {row.get("assigned_reviewer_id"),
+                         (_work0 or {}).get("assigned_reviewer_id")}
+            _designated = not row.get("pool_claimed") and \
+                agent_id in (row["assignee_id"], row["claimed_by_id"])
+            if agent_id not in _assigned and not _designated:
+                raise PlatformError(
+                    "没有本任务的审查授权：只有指定审查人或经 coordinator "
+                    "正式派单领取的审查席位才能提交结论",
+                    403, "review_not_authorized")
             self._require_review_binding(row)
             # Stale-review guard (task 3a688455): a review is bound to
             # the submission commit it was opened against. If the work
@@ -5188,8 +5339,11 @@ class Store:
                 if stored is not None:
                     self._end_atomic(ok=True)
                     return stored
+                reviewed_at = _now()
                 self._update(task_id, expected_version=row["version"],
                              state=DONE, verdict=verdict, feedback=summary,
+                             reviewer_id=agent_id, reviewer_name=agent_name,
+                             reviewed_at=reviewed_at, approval_validity='verified',
                              lease_until=None, claimed_by_id=None, claimed_by_name=None,
                              last_nonce_activity_at=_now())
                 verdict_text = f"审查结论：{verdict}\n" + summary
@@ -5207,6 +5361,8 @@ class Store:
                                 actor_id=agent_id, generation=row.get("bound_generation"))
                 elif verdict == "approve":
                     self._update(work["task_id"], state=APPROVED, verdict=verdict, feedback=summary,
+                                 reviewer_id=agent_id, reviewer_name=agent_name,
+                                 reviewed_at=reviewed_at, approval_validity='verified',
                                  decision_reason=None, claimed_by_id=None, claimed_by_name=None,
                                  reserved_for_id=None, reserved_until=None)
                     self._event(work["task_id"], agent_name, "approved", "审查通过\n" + summary,
@@ -5214,6 +5370,8 @@ class Store:
                 elif work["round"] < work["max_rounds"]:
                     reserved = work.get("claimed_by_id")
                     self._update(work["task_id"], state=QUEUED, verdict=verdict, feedback=summary,
+                                 reviewer_id=agent_id, reviewer_name=agent_name,
+                                 reviewed_at=reviewed_at, approval_validity='verified',
                                  round=work["round"] + 1, claimed_by_id=None, claimed_by_name=None,
                                  rework_pending=0,
                                  reserved_for_id=reserved,
@@ -5238,6 +5396,8 @@ class Store:
                     note = "结论已转给实现方，任务已打回返工。"
                 else:
                     self._update(work["task_id"], state=NEEDS_DECISION, verdict=verdict,
+                                 reviewer_id=agent_id, reviewer_name=agent_name,
+                                 reviewed_at=reviewed_at, approval_validity='verified',
                                  feedback=summary, decision_reason="rounds_exceeded",
                                  claimed_by_id=None, claimed_by_name=None,
                                  reserved_for_id=None, reserved_until=None)
@@ -5285,7 +5445,8 @@ class Store:
             " channel_id, source_message_id, bound_generation)"
             " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (review_id, work["project_id"], "review", work["task_id"],
-             work["reviewer_id"], work["reviewer_name"],
+             work.get("assigned_reviewer_id") if "assigned_reviewer_id" in work else work["reviewer_id"],
+             work.get("assigned_reviewer_name") if "assigned_reviewer_name" in work else work["reviewer_name"],
              "审查：" + work["title"][:110], work["goal"], QUEUED,
              work["round"], work["max_rounds"],
              summary, branch, commit, pr_url, now, now,
@@ -5700,8 +5861,33 @@ class Store:
                 raise PlatformError("新执行者不是该频道的成员",
                               409, "assignee_not_member")
             old_name = row["assignee_name"]
+            _extra = {}
+            if row["kind"] == "review":
+                parent = self._row(row["parent_id"]) \
+                    if row.get("parent_id") else None
+                if parent is None:
+                    raise PlatformError(
+                        "审查单找不到父任务，无法证明不是自审，"
+                        "已拒绝指派（fail closed）",
+                        409, "orphan_review")
+                if new_agent_id in (parent.get("assignee_id"),
+                                    parent.get("claimed_by_id")):
+                    raise PlatformError(
+                        "审查任务不能指派给原执行者",
+                        409, "reviewer_is_executor")
+                # Formal reviewer assignment entry: reassigning a
+                # review designates the reviewer (pool_claimed=0)
+                # on both review and parent, so claim+verdict are
+                # authorized without any DB-side patching.
+                _extra = dict(assigned_reviewer_id=new_agent_id,
+                              assigned_reviewer_name=target["name"],
+                              pool_claimed=0)
+                if row.get("parent_id"):
+                    self._update(row["parent_id"],
+                                 assigned_reviewer_id=new_agent_id,
+                                 assigned_reviewer_name=target["name"])
             self._update(task_id, assignee_id=new_agent_id,
-                         assignee_name=target["name"])
+                         assignee_name=target["name"], **_extra)
             if row["state"] == DISPATCHED:
                 self._conn.execute(
                     "UPDATE app_seat_dispatches SET agent_id=?,"
@@ -5710,7 +5896,8 @@ class Store:
                     " ('pending','sent','blocked')",
                     (new_agent_id, task_id))
             self._event(task_id, agent_id, "reassigned",
-                        f"转交：{old_name} → {target['name']}：{reason}")
+                        f"转交：{old_name} → {target['name']}：{reason}",
+                        actor_id=agent_id)
             self._conn.commit()
         return {"ok": True, "task": owner_view(self._row(task_id), self)}
 
@@ -15181,6 +15368,8 @@ class MCPService:
             if verdict is not None:
                 if verdict not in ("approve", "changes_requested"):
                     raise PlatformError("verdict 只能是 approve 或 changes_requested")
+                # Client-supplied reviewer_id/name in args are never
+                # read: identity is the authenticated agent only.
                 result = s.submit_verdict(task_id, agent_id, agent_name, verdict,
                                           a.get("summary"),
                                           expected_version=a.get("expected_version"),

@@ -1,0 +1,12 @@
+434:def seal_v2(session_key: bytes, plaintext: bytes, aad: bytes, direction: str) -> bytes:
+446:class ReplayGuard:
+472:        return seal_v2(session_key, plaintext, build_aad(session_id, device_id, direction, 2, seq), direction)
+476:_REPLAY_GUARD = ReplayGuard() if 'ReplayGuard' in globals() else None
+479:def open_sealed_any(session_key: bytes, sealed: bytes, session_id: bytes = b"", device_id: str = "", direction: str = "c2h", seq: int = 0, guard='default') -> bytes:
+491:class RevocationGuard:
+510:class GcmQuota:
+3597:            "transcript_hash": hashlib.sha256(build_transcript(self.device_id, client_id, self.public_key, client_pub, b"", VERSION, "hand", b"")).hexdigest(),
+3624:            plaintext = open_sealed_any(session_key, sealed)
+3694:            plaintext = open_sealed_any(session_key, sealed)
+3960:            plaintext = open_sealed_any(session_key, sealed)
+4031:            write_frame(conn, seal_v2(session_key, payload, aad, "h2c"))

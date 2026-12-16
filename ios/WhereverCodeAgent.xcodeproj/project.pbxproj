@@ -84,6 +84,7 @@
 			AF29026DEB46CEBD6478E0B0,
 				DA000000000000000000T802,
 			DA000000000000000000D301,
+			DA000000000000000000D401,
 			DA000000000000000000N703,
 			DA000000000000000000E501,
 			DA000000000000000000F301,
@@ -409,6 +410,7 @@
 			7667F7CA498D0ED82757FFC2,
 			DA000000000000000000T801,
 			DA000000000000000000D302,
+			DA000000000000000000D402,
 			DA000000000000000000N704,
 			DA000000000000000000E502,
 			DA000000000000000000F302,
@@ -543,8 +545,10 @@
 		DA000000000000000000R701 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandRelayTransport.swift; sourceTree = "<group>"; };
 		DA000000000000000000R702 = {isa = PBXBuildFile; fileRef = DA000000000000000000R701; };
 		DA000000000000000000D301 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandClientTests.swift; sourceTree = "<group>"; };
+		DA000000000000000000D401 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeHandGoldenVectorsMuse4Tests.swift; sourceTree = "<group>"; };
 		DA000000000000000000N703 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandNatTransportTests.swift; sourceTree = "<group>"; };
 		DA000000000000000000D302 = {isa = PBXBuildFile; fileRef = DA000000000000000000D301; };
+		DA000000000000000000D402 = {isa = PBXBuildFile; fileRef = DA000000000000000000D401; };
 		DA000000000000000000N704 = {isa = PBXBuildFile; fileRef = DA000000000000000000N703; };
 		DA000000000000000000E101 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FreeProviderPresets.swift; sourceTree = "<group>"; };
 		DA000000000000000000E102 = {isa = PBXBuildFile; fileRef = DA000000000000000000E101; };

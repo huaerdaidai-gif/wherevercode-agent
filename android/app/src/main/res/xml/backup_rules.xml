@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="sharedpref" path="hand_host.xml"/>
+    <exclude domain="file" path="screen-leg-journal.log"/>
+    <exclude domain="file" path="paired_clients.json"/>
+    <exclude domain="file" path="server_key.json"/>
+    <exclude domain="file" path="pair_code.json"/>
+</full-backup-content>

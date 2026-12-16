@@ -7,9 +7,8 @@ import java.io.PipedInputStream
 import java.io.PipedOutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
-import javax.crypto.Mac
-import javax.crypto.spec.SecretKeySpec
 import org.json.JSONObject
+import wherevercode.agent.core.hand.RelayClient
 
 /**
  * TCP 出站中继客户端（协议见 server/RELAY_PROTOCOL.md）。
@@ -17,15 +16,17 @@ import org.json.JSONObject
  * 对上层暴露与直连相同的字节流（4 字节大端长度 + 负载）。
  */
 object RelayTransport {
-    private const val KIND_REGISTER = 1
-    private const val KIND_REGISTERED = 2
-    private const val KIND_DATA = 3
-    private const val KIND_PING = 4
-    private const val KIND_PONG = 5
-    private const val KIND_ERROR = 6
-    private const val KIND_CHALLENGE = 7
-    private const val KIND_PROOF = 8
-    internal const val MAX_FRAME = 4 * 1024 * 1024 + 1024
+    // Frame kinds, codec, proof and heartbeat policy live in RelayClient
+    // (core/hand, muse1); this transport only owns the socket and threads.
+    private const val KIND_REGISTER = RelayClient.KIND_REGISTER
+    private const val KIND_REGISTERED = RelayClient.KIND_REGISTERED
+    private const val KIND_DATA = RelayClient.KIND_DATA
+    private const val KIND_PING = RelayClient.KIND_PING
+    private const val KIND_PONG = RelayClient.KIND_PONG
+    private const val KIND_ERROR = RelayClient.KIND_ERROR
+    private const val KIND_CHALLENGE = RelayClient.KIND_CHALLENGE
+    private const val KIND_PROOF = RelayClient.KIND_PROOF
+    internal const val MAX_FRAME = RelayClient.MAX_FRAME
     class RelayAuthException(message: String) : IOException(message)
 
     class RelayStream(
@@ -110,9 +111,9 @@ object RelayTransport {
             }.apply { isDaemon = true; name = "relay-recv"; start() }
             Thread {
                 while (!stream.closed) {
-                    Thread.sleep(25_000)
+                    Thread.sleep(RelayClient.HEARTBEAT_INTERVAL_SECONDS * 1000)
                     if (stream.closed) break
-                    if (System.currentTimeMillis() - lastPong.get() > 75_000) {
+                    if (RelayClient.heartbeatTimedOut(lastPong.get() / 1000, System.currentTimeMillis() / 1000)) {
                         stream.close(); break
                     }
                     try {
@@ -129,32 +130,27 @@ object RelayTransport {
     }
 
     internal fun proofFor(secret: String, nonce: ByteArray, role: String,
-                         deviceId: String, target: String): String {
-        val mac = Mac.getInstance("HmacSHA256")
-        mac.init(SecretKeySpec(secret.toByteArray(), "HmacSHA256"))
-        mac.update(nonce)
-        mac.update("|$role|$deviceId|$target".toByteArray())
-        return mac.doFinal().joinToString("") { "%02x".format(it) }
-    }
+                         deviceId: String, target: String): String =
+        RelayClient.proof(secret.toByteArray(Charsets.UTF_8), nonce, role, deviceId, target)
 
     internal fun writeRelayFrame(out: OutputStream, kind: Int, body: ByteArray) {
-        val len = body.size + 1
-        require(len <= MAX_FRAME) { "中继发送帧超限 $len" }
-        out.write(byteArrayOf(
-            (len ushr 24).toByte(), (len ushr 16).toByte(),
-            (len ushr 8).toByte(), len.toByte(), kind.toByte()))
-        out.write(body)
+        out.write(RelayClient.encodeFrame(kind, body))
         out.flush()
     }
 
     internal fun readRelayFrame(input: InputStream): Pair<Int, ByteArray> {
         val header = readExact(input, 4)
-        val len = ((header[0].toInt() and 0xff) shl 24) or
-            ((header[1].toInt() and 0xff) shl 16) or
-            ((header[2].toInt() and 0xff) shl 8) or (header[3].toInt() and 0xff)
-        if (len < 1 || len > MAX_FRAME) throw IOException("中继帧长异常 $len")
-        val body = readExact(input, len)
-        return body[0].toInt() to body.copyOfRange(1, body.size)
+        val len = try {
+            RelayClient.decodeLength(header)
+        } catch (e: IllegalArgumentException) {
+            throw IOException("中继帧长异常", e)
+        }
+        val frame = try {
+            RelayClient.decodeFrame(header + readExact(input, len))
+        } catch (e: IllegalArgumentException) {
+            throw IOException("中继帧异常", e)
+        }
+        return frame.kind to frame.body
     }
 
     private fun readExact(input: InputStream, n: Int): ByteArray {

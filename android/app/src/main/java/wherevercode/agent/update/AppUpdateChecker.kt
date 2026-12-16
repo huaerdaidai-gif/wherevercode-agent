@@ -23,14 +23,20 @@ class AppUpdateChecker(
     private val auth: GoogleDriveAuth,
     private val source: DriveUpdateSource,
     private val appContext: Context,
+    private val githubSource: GithubReleaseUpdateSource =
+        GithubReleaseUpdateSource(UrlConnectionGithubHttpPort()),
+    private val useDrive: Boolean = driveUpdateConfigured(),
     private val installedApkInfoProvider: InstalledApkInfoProvider =
         PackageManagerInstalledApkInfoProvider(appContext),
 ) {
     /** 检查更新。未配 client id / 未登录时抛对应 [AppUpdateError]。 */
     suspend fun check(clientId: String): UpdateDecision {
-        requireClientId(clientId)
-        val accessToken = auth.ensureAccessToken(clientId)
-        val remote = source.fetchMetadata(accessToken)
+        val remote = if (useDrive) {
+            requireClientId(clientId)
+            source.fetchMetadata(auth.ensureAccessToken(clientId))
+        } else {
+            githubSource.fetchMetadata()
+        }
         val installed = installedApkInfoProvider.installedApkInfo()
         return decideUpdate(remote, installed)
     }
@@ -43,13 +49,15 @@ class AppUpdateChecker(
         clientId: String,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
     ): File {
-        requireClientId(clientId)
-        val accessToken = auth.ensureAccessToken(clientId)
-        val remote = source.fetchMetadata(accessToken)
+        val accessToken = if (useDrive) {
+            requireClientId(clientId)
+            auth.ensureAccessToken(clientId)
+        } else null
+        val remote = if (useDrive) source.fetchMetadata(accessToken!!) else githubSource.fetchMetadata()
         val outFile = downloadFile()
         try {
             FileOutputStream(outFile).use { out ->
-                source.downloadApk(accessToken, out, onProgress)
+                if (useDrive) source.downloadApk(accessToken!!, out, onProgress) else githubSource.downloadApk(out, onProgress)
             }
             verifyDownloaded(outFile, remote)
             AppUpdateInstaller.requireCompatiblePackage(appContext, outFile)

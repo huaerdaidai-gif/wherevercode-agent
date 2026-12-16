@@ -12,6 +12,61 @@ import time
 
 _thread = None
 _status = "stopped"
+_p3_lock = threading.Lock()
+
+
+def _p3_env(state_dir):
+    bin_dir = os.path.join(state_dir, "p3", "bin")
+    prev = os.environ.get("WHEREVERCODE_AGENT_SEARCH_DIRS", "")
+    if bin_dir not in prev.split(os.pathsep):
+        os.environ["WHEREVERCODE_AGENT_SEARCH_DIRS"] = (
+            bin_dir + (os.pathsep + prev if prev else ""))
+    path = os.environ.get("PATH", "")
+    if bin_dir not in path.split(os.pathsep):
+        os.environ["PATH"] = bin_dir + os.pathsep + path
+    os.environ["HOME"] = state_dir
+    # Same writable dirs the ACP probe uses, so real dispatch inherits
+    # them too (App sandbox has no usable /tmp or XDG dirs).
+    try:
+        import p3_opencode
+        os.environ.update(p3_opencode.ensure_sandbox_env(os.environ,
+                                                         state_dir))
+    except Exception:
+        pass
+    return bin_dir
+
+
+def prepare_p3(state_dir, shim_dir, import_path=""):
+    """Run P3 import/download/extract NOW, even while Hand serves.
+
+    Root cause of 308 dead import: start() early-returns while the
+    server thread lives, and stop/startService never stops that
+    thread, so an imported tarball was never extracted and no
+    p3-status.json was ever written. This entry is callable any
+    time; serialized so import/refresh cannot race."""
+    if not _p3_lock.acquire(blocking=False):
+        return "busy"
+    try:
+        import p3_opencode
+        _p3_env(state_dir)
+        p3_opencode.prepare(
+            state_dir, shim_dir,
+            tarball_path=import_path or None,
+            env=dict(os.environ), cwd=state_dir)
+        err = os.path.join(state_dir, "p3-error.txt")
+        if os.path.exists(err):
+            os.remove(err)
+        if import_path and os.path.exists(import_path):
+            os.remove(import_path)
+        return "ready"
+    except Exception as exc:  # noqa: BLE001 - status file carries it
+        with open(os.path.join(state_dir, "p3-error.txt"), "w") as fh:
+            fh.write("p3 opencode prepare failed: %s" % exc)
+        return "error: %s" % exc
+    finally:
+        _p3_lock.release()
+
+
 _applied = None  # (relay_addr, relay_secret) currently in effect
 _state_dir = ""
 _status_thread_started = False
@@ -194,7 +249,7 @@ def _heartbeat_loop():
         time.sleep(1)
 
 
-def start(state_dir, relay_addr, relay_secret, log_dir=None, session_id=""):
+def start(state_dir, relay_addr, relay_secret, shim_dir="", import_path="", log_dir=None, session_id=""):
     global _thread, _status, _applied, _state_dir, _status_thread_started
     global _log_dir, _session_id
     _log_dir = log_dir or os.path.dirname(state_dir)
@@ -212,6 +267,8 @@ def start(state_dir, relay_addr, relay_secret, log_dir=None, session_id=""):
         wanted = (relay_addr or "", relay_secret or "")
         os.makedirs(state_dir, exist_ok=True)
         if _thread is not None and _thread.is_alive():
+            if shim_dir:
+                prepare_p3(state_dir, shim_dir, import_path)
             if wanted == _applied:
                 _write_status()
                 return _status
@@ -253,6 +310,10 @@ def start(state_dir, relay_addr, relay_secret, log_dir=None, session_id=""):
             global _status
             try:
                 import hand_server
+                # P3: register bundled opencode for ACP discovery.
+                # Failure is recorded, never blocks Hand itself.
+                if shim_dir:
+                    prepare_p3(state_dir, shim_dir, import_path)
                 _status = "running"
                 _write_status()
                 hand_server.serve(

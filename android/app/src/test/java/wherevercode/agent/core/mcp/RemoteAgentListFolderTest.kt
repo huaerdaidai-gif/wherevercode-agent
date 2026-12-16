@@ -9,6 +9,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import wherevercode.agent.core.project.parseFolderListJson
+import wherevercode.agent.core.hand.SealedCodec
 import wherevercode.agent.core.security.DeviceKeys
 import wherevercode.agent.core.security.PeerTrustChecker
 import wherevercode.agent.core.transport.DirectTransport
@@ -41,6 +42,7 @@ class RemoteAgentListFolderTest {
     private class FakeConnection(
         private val scriptedFrames: List<ByteArray>,
     ) : TransportConnection {
+        override val allowsLegacySealWithoutHello: Boolean get() = true
         var sentBytes: ByteArray? = null
         var closed = false
         override suspend fun send(bytes: ByteArray) { sentBytes = bytes }
@@ -66,8 +68,23 @@ class RemoteAgentListFolderTest {
     private fun sessionKey(): ByteArray =
         DeviceKeys.deriveSessionKey(ownKeyPair.privateKey, peerKeyPair.publicKey)
 
+    /** Peer-side (hand) v2 codec mirroring HandClient's channel. */
+    private fun peerCodec(key: ByteArray = sessionKey()): SealedCodec = SealedCodec(
+        key,
+        SealedCodec.sessionIdFor(ownKeyPair.publicKey, peerKeyPair.publicKey),
+        SealedCodec.transcript(
+            "remote-host", "k70", peerKeyPair.publicKey, ownKeyPair.publicKey,
+            SealedCodec.sessionIdFor(ownKeyPair.publicKey, peerKeyPair.publicKey),
+            1, "hand", ByteArray(32),
+        ),
+        "remote-host",
+        "k70",
+        "h2c",
+        "c2h",
+    )
+
     private fun sealedFrame(envelope: HandEnvelope): ByteArray =
-        DeviceKeys.seal(sessionKey(), HandProtocol.toJson(envelope).toByteArray(Charsets.UTF_8))
+        peerCodec().seal(HandProtocol.toJson(envelope).toByteArray(Charsets.UTF_8), envelope.seq)
 
     private fun responseEnvelope(
         type: String,
@@ -99,7 +116,7 @@ class RemoteAgentListFolderTest {
 
     private fun sentEnvelope(connection: FakeConnection): HandEnvelope? {
         val sent = connection.sentBytes ?: return null
-        val opened = DeviceKeys.open(sessionKey(), sent)
+        val opened = peerCodec().open(sent).plaintext
         return HandProtocol.parseJson(String(opened, Charsets.UTF_8))
     }
 
