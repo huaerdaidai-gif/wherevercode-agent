@@ -60,8 +60,10 @@ class AppDoctorTest {
         assertTrue(script.contains("hand-host-error.txt"))
         assertTrue(script.contains("date"))
         assertTrue(script.contains("--version"))
-        // ...and embeds no check results from write time.
-        assertFalse(script.contains("[FAIL] opencode"))
+        // ...and embeds no check results from write time. Live conditional
+        // echoes (e.g. "[FAIL] opencode wrapper absent") are fine; the
+        // snapshot renderText form "[FAIL] opencode / ACP: ..." is not.
+        assertFalse(script.contains("[FAIL] opencode / ACP"))
         assertFalse(script.contains("0.5.8"))
         assertFalse(script.contains("cat <<"))
     }
