@@ -599,22 +599,162 @@ public struct HandCrypto {
         return try AES.GCM.open(sealedBox, using: sessionKey)
     }
 
-public static func deriveDirectionKey(sessionKey: SymmetricKey, direction: String) -> SymmetricKey {
-        let info = hkdfInfo + "/" + direction
+    /// corrected v2 连接密钥 info（docs/native-hand/SPEC.md 更正定版）。
+    public static let connectionInfo = "wherevercode-hand-connection/v2"
+
+    /// 每连接 32B CSPRNG challenge（不缓存复用），hello 以
+    /// challenge_b64 声明，绑定进 transcript。
+    public static func randomChallenge() -> Data {
+        SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+    }
+
+    /// 连接密钥：HKDF(ikm=会话密钥, salt=SHA256(session_id|transcript),
+    /// info=wherevercode-hand-connection/v2)。session_id 与 transcript
+    /// 必须参与派生，同设备重连必换密钥，旧连接帧在新连接下必然失败。
+    public static func deriveConnectionKey(sessionKey: SymmetricKey, sessionId: Data, transcript: Data) -> SymmetricKey {
+        let salt = Data(SHA256.hash(data: sessionId + transcript))
+        return HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: sessionKey, salt: salt,
+            info: Data(connectionInfo.utf8), outputByteCount: 32
+        )
+    }
+
+    /// 方向密钥：HKDF(ikm=连接密钥,
+    /// info=wherevercode-hand-connection/v2/c2h|h2c, salt=SHA256(info))。
+    public static func deriveDirectionKey(connectionKey: SymmetricKey, direction: String) -> SymmetricKey {
+        let info = connectionInfo + "/" + direction
         let salt = Data(SHA256.hash(data: Data(info.utf8)))
-        return HKDF<SHA256>.deriveKey(inputKeyMaterial: sessionKey, salt: salt, info: Data(info.utf8), outputByteCount: 32)
+        return HKDF<SHA256>.deriveKey(inputKeyMaterial: connectionKey, salt: salt, info: Data(info.utf8), outputByteCount: 32)
     }
 
-    public static func sealV2(sessionKey: SymmetricKey, plaintext: Data, aad: Data, direction: String) throws -> Data {
-        let nonce = AES.GCM.Nonce()
-        let box = try AES.GCM.seal(plaintext, using: deriveDirectionKey(sessionKey: sessionKey, direction: direction), nonce: nonce, authenticating: aad)
+    /// corrected v2 密封帧：9B 明文帧头 [version=2][seq 8B 大端] +
+    /// 12B 随机 nonce + 密文 + 16B tag；AAD 绑定
+    /// session|sender|direction|"2"|seq（device 一律发送方）。
+    public static func sealV2(
+        connectionKey: SymmetricKey, plaintext: Data,
+        sessionId: Data, senderDeviceId: String, direction: String, seq: UInt64
+    ) throws -> Data {
+        try sealV2(
+            connectionKey: connectionKey, plaintext: plaintext,
+            sessionId: sessionId, senderDeviceId: senderDeviceId,
+            direction: direction, seq: seq, nonceData: nil
+        )
+    }
+
+    /// nonceData 仅供 golden 向量单测固定 nonce；生产路径恒为 nil 随机。
+    static func sealV2(
+        connectionKey: SymmetricKey, plaintext: Data,
+        sessionId: Data, senderDeviceId: String, direction: String, seq: UInt64,
+        nonceData: Data?
+    ) throws -> Data {
+        guard seq <= UInt64(Int.max) else {
+            throw HandClientError.cryptoError("sealV2 seq out of range")
+        }
+        let nonce = try nonceData.map { try AES.GCM.Nonce(data: $0) } ?? AES.GCM.Nonce()
+        let aad = buildAad(sessionId: sessionId, deviceId: senderDeviceId, direction: direction, version: 2, seq: Int(seq))
+        let box = try AES.GCM.seal(
+            plaintext,
+            using: deriveDirectionKey(connectionKey: connectionKey, direction: direction),
+            nonce: nonce, authenticating: aad
+        )
         guard let combined = box.combined else { throw HandClientError.cryptoError("sealV2 export failed") }
-        return combined
+        var frame = Data([2])
+        frame.append(contentsOf: withUnsafeBytes(of: seq.bigEndian) { Array($0) })
+        frame.append(combined)
+        return frame
     }
 
-    public static func openV2(sessionKey: SymmetricKey, sealedData: Data, aad: Data, direction: String) throws -> Data {
-        let box = try AES.GCM.SealedBox(combined: sealedData)
-        return try AES.GCM.open(box, using: deriveDirectionKey(sessionKey: sessionKey, direction: direction), authenticating: aad)
+    /// corrected v2 解封：帧头 version 必须为 2、seq 必须等于期望值，
+    /// 任一不符拒绝且不回退 v1；AAD 以发送方 device 复算。
+    public static func openV2(
+        connectionKey: SymmetricKey, sealedData: Data,
+        sessionId: Data, senderDeviceId: String, direction: String, expectedSeq: UInt64
+    ) throws -> Data {
+        guard expectedSeq <= UInt64(Int.max),
+              sealedData.count >= 9 + 12 + 16, sealedData[sealedData.startIndex] == 2 else {
+            throw HandClientError.invalidSealedBlob
+        }
+        let headerSeq = sealedData.dropFirst().prefix(8).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+        guard headerSeq == expectedSeq else {
+            throw HandClientError.invalidSealedBlob
+        }
+        let aad = buildAad(sessionId: sessionId, deviceId: senderDeviceId, direction: direction, version: 2, seq: Int(expectedSeq))
+        let box = try AES.GCM.SealedBox(combined: sealedData.dropFirst(9))
+        return try AES.GCM.open(
+            box,
+            using: deriveDirectionKey(connectionKey: connectionKey, direction: direction),
+            authenticating: aad
+        )
+    }
+
+    /// 长度前缀编码（2 字节大端 + 内容），与服务端 build_aad/build_transcript 同款。
+    public static func lengthPrefixed(_ parts: [Data]) -> Data {
+        var out = Data()
+        for part in parts {
+            out.append(UInt8((part.count >> 8) & 0xff))
+            out.append(UInt8(part.count & 0xff))
+            out.append(part)
+        }
+        return out
+    }
+
+    /// v2 AAD：session|device|direction|version|seq 长度前缀（服务端 build_aad）。
+    public static func buildAad(sessionId: Data, deviceId: String, direction: String, version: Int, seq: Int) -> Data {
+        lengthPrefixed([
+            sessionId,
+            Data(deviceId.utf8),
+            Data(direction.utf8),
+            Data(String(version).utf8),
+            Data(String(seq).utf8),
+        ])
+    }
+
+    /// 握手 transcript（corrected v2）：LP(hand_id)|LP(client_id)|
+    /// LP(SHA256(hand_pub))|LP(SHA256(client_pub))|LP(session_id 16B)|
+    /// LP("1")|LP("hand")|LP(challenge 32B)。session/challenge 不得为空。
+    public static func buildTranscript(
+        deviceA: String, deviceB: String,
+        publicKeyA: Data, publicKeyB: Data,
+        sessionId: Data, version: Int, role: String, challenge: Data
+    ) -> Data {
+        lengthPrefixed([
+            Data(deviceA.utf8),
+            Data(deviceB.utf8),
+            Data(SHA256.hash(data: publicKeyA)),
+            Data(SHA256.hash(data: publicKeyB)),
+            sessionId,
+            Data(String(version).utf8),
+            Data(role.utf8),
+            challenge,
+        ])
+    }
+
+    public static func transcriptHashHex(
+        deviceA: String, deviceB: String,
+        publicKeyA: Data, publicKeyB: Data,
+        sessionId: Data, version: Int = 1, role: String = "hand", challenge: Data
+    ) -> String {
+        let transcript = buildTranscript(
+            deviceA: deviceA, deviceB: deviceB,
+            publicKeyA: publicKeyA, publicKeyB: publicKeyB,
+            sessionId: sessionId, version: version, role: role, challenge: challenge
+        )
+        return SHA256.hash(data: transcript).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 校验服务端 hello 的 transcript_hash 与本地复算一致（大小写不敏感）。
+    public static func verifyTranscriptHash(
+        _ expectedHex: String,
+        deviceA: String, deviceB: String,
+        publicKeyA: Data, publicKeyB: Data,
+        sessionId: Data, version: Int = 1, role: String = "hand", challenge: Data
+    ) -> Bool {
+        let actual = transcriptHashHex(
+            deviceA: deviceA, deviceB: deviceB,
+            publicKeyA: publicKeyA, publicKeyB: publicKeyB,
+            sessionId: sessionId, version: version, role: role, challenge: challenge
+        )
+        return actual == expectedHex.lowercased()
     }
 
     /// 签发 v2 规范任务凭据 (HMAC-SHA256 + Base64URL)
@@ -916,6 +1056,9 @@ struct HandSession {
     let transport: HandFrameTransport
     let helloJson: [String: Any]
     let natAttempt: HandNatAttempt?
+    /// 本连接 hello 声明的 32B challenge（仅 seal_version=2 时非空），
+    /// 供 transcript 复算；每连接新生成，不跨连接复用。
+    var challenge: Data? = nil
     func close() {
         transport.close()
         natAttempt?.cancel()
@@ -979,7 +1122,8 @@ public actor HandClient {
         port: Int,
         targetDeviceId: String?,
         timeoutSeconds: Double,
-        logBox: HandAttemptLogBox
+        logBox: HandAttemptLogBox,
+        sealVersion: Int? = nil
     ) throws -> HandSession {
         let (ownId, ownPriv) = try HandIdentityManager.getOrCreateDeviceIdentity()
         let knownNat = targetDeviceId.flatMap { HandNatInfoStore.load(deviceId: $0) }
@@ -987,17 +1131,30 @@ public actor HandClient {
         let hasDirectCandidates = !(knownNat?.directCandidates(hostHint: host).isEmpty ?? true)
         let natAvailable = targetDeviceId != nil && (relayConfig != nil || hasDirectCandidates)
 
-        func helloExchange(_ transport: HandFrameTransport, helloTimeout: Double) throws -> [String: Any] {
+        func helloExchange(_ transport: HandFrameTransport, helloTimeout: Double) throws -> (json: [String: Any], challenge: Data?) {
             transport.setReadTimeout(helloTimeout)
             if let natStream = transport as? HandNatStream {
                 natStream.writeTimeoutSeconds = max(helloTimeout, 5)
             }
-            let helloObj: [String: Any] = [
+            var helloObj: [String: Any] = [
                 "type": "wherevercode_hello",
                 "version": 1,
                 "device_id": ownId,
                 "public_key_b64": ownPriv.publicKey.rawRepresentation.base64EncodedString()
             ]
+            // 仅调用方明确要 v2 收发时才在 hello 协商 seal_version；
+            // 其余链路仍 v1，不让服务端误判整条连接已切 v2。
+            // corrected v2：每连接新生成 32B challenge 并以
+            // challenge_b64 声明，缺失时服务端拒绝且不降级 v1。
+            var challenge: Data?
+            if let sealVersion {
+                helloObj["seal_version"] = sealVersion
+                if sealVersion == 2 {
+                    let fresh = HandCrypto.randomChallenge()
+                    challenge = fresh
+                    helloObj["challenge_b64"] = fresh.base64EncodedString()
+                }
+            }
             try transport.writeFrame(try JSONSerialization.data(withJSONObject: helloObj))
             let replyData = try transport.readFrame()
             guard let replyJson = try? JSONSerialization.jsonObject(with: replyData) as? [String: Any],
@@ -1018,7 +1175,7 @@ public actor HandClient {
             if let natStream = transport as? HandNatStream {
                 natStream.writeTimeoutSeconds = max(timeoutSeconds, 15)
             }
-            return replyJson
+            return (replyJson, challenge)
         }
 
         var failures: [String] = []
@@ -1032,9 +1189,9 @@ public actor HandClient {
         let tcpSocket = PosixTcpSocket()
         do {
             try tcpSocket.connect(host: host, port: port, timeoutSeconds: tcpTimeout)
-            let helloJson = try helloExchange(tcpSocket, helloTimeout: tcpTimeout)
+            let hello = try helloExchange(tcpSocket, helloTimeout: tcpTimeout)
             logBox.append("TCP 直连成功 \(host):\(port)")
-            return HandSession(transport: tcpSocket, helloJson: helloJson, natAttempt: nil)
+            return HandSession(transport: tcpSocket, helloJson: hello.json, natAttempt: nil, challenge: hello.challenge)
         } catch let fatal as HandHelloFatalError {
             tcpSocket.close()
             throw fatal.underlying
@@ -1056,9 +1213,9 @@ public actor HandClient {
                 channel = try HandRelayTransport.connect(
                     relayAddress: tcpRelay.address, secret: tcpRelay.secret,
                     ownDeviceId: ownId, targetDeviceId: targetDeviceId)
-                let helloJson = try helloExchange(channel!, helloTimeout: min(timeoutSeconds, 10))
+                let hello = try helloExchange(channel!, helloTimeout: min(timeoutSeconds, 10))
                 logBox.append("TCP 中继成功 \(tcpRelay.address)")
-                return HandSession(transport: channel!, helloJson: helloJson, natAttempt: nil)
+                return HandSession(transport: channel!, helloJson: hello.json, natAttempt: nil, challenge: hello.challenge)
             } catch let fatal as HandHelloFatalError {
                 channel?.close()
                 throw fatal.underlying
@@ -1097,9 +1254,9 @@ public actor HandClient {
             do {
                 stream = try attempt.tryPunch()
                 drainAttemptLog()
-                let helloJson = try helloExchange(stream!, helloTimeout: 4)
+                let hello = try helloExchange(stream!, helloTimeout: 4)
                 logBox.append("UDP 打洞直连成功")
-                return HandSession(transport: stream!, helloJson: helloJson, natAttempt: attempt)
+                return HandSession(transport: stream!, helloJson: hello.json, natAttempt: attempt, challenge: hello.challenge)
             } catch let fatal as HandHelloFatalError {
                 drainAttemptLog()
                 stream?.close()
@@ -1119,9 +1276,9 @@ public actor HandClient {
                 drainAttemptLog()
                 for stream in streams {
                     do {
-                        let helloJson = try helloExchange(stream, helloTimeout: 2.5)
+                        let hello = try helloExchange(stream, helloTimeout: 2.5)
                         logBox.append("已知候选 UDP 直连成功")
-                        return HandSession(transport: stream, helloJson: helloJson, natAttempt: attempt)
+                        return HandSession(transport: stream, helloJson: hello.json, natAttempt: attempt, challenge: hello.challenge)
                     } catch let fatal as HandHelloFatalError {
                         stream.close()
                         attempt.cancel()
@@ -1145,9 +1302,9 @@ public actor HandClient {
             do {
                 stream = try attempt.relayStream()
                 drainAttemptLog()
-                let helloJson = try helloExchange(stream!, helloTimeout: 5)
+                let hello = try helloExchange(stream!, helloTimeout: 5)
                 logBox.append("中继转发连接成功")
-                return HandSession(transport: stream!, helloJson: helloJson, natAttempt: attempt)
+                return HandSession(transport: stream!, helloJson: hello.json, natAttempt: attempt, challenge: hello.challenge)
             } catch let fatal as HandHelloFatalError {
                 drainAttemptLog()
                 stream?.close()
@@ -1247,88 +1404,233 @@ public actor HandClient {
         }
 
         return try await tracked { logBox in
-            let (_, ownPriv) = try HandIdentityManager.getOrCreateDeviceIdentity()
-            // 1. 连接 + Hello 交换（TCP→UDP 打洞→中继转发）
+            let (ownId, ownPriv) = try HandIdentityManager.getOrCreateDeviceIdentity()
+            // 1. 连接 + Hello 交换（TCP→UDP 打洞→中继转发）；hello 协商 seal_version=2
             let session = try Self.openHandSession(
                 host: host, port: port, targetDeviceId: hello.deviceId,
-                timeoutSeconds: 6.0, logBox: logBox
+                timeoutSeconds: 6.0, logBox: logBox, sealVersion: 2
             )
             defer { session.close() }
-            let serverHelloJson = session.helloJson
-            guard let sPubB64 = serverHelloJson["public_key_b64"] as? String,
-                  let sPubKey = Data(base64Encoded: sPubB64) else {
-                return .failed(reason: "目标设备 Hello 应答无效。")
-            }
-            guard sPubKey == hello.publicKey else {
-                return .failed(reason: "目标设备公钥与已核对的指纹不匹配，可能存在中间人或密钥已被重置。")
-            }
+            return try Self.performPairConfirm(
+                serverHelloJson: session.helloJson,
+                clientChallenge: session.challenge,
+                helloPublicKey: hello.publicKey,
+                targetDeviceId: hello.deviceId,
+                ownId: ownId,
+                ownPriv: ownPriv,
+                cleanCode: cleanCode,
+                writeFrame: { try session.transport.writeFrame($0) },
+                readFrame: { try session.transport.readFrame() },
+                savePeerPublicKey: { try HandIdentityManager.savePeerPublicKey(deviceId: $0, publicKey: $1) }
+            )
+        }
+    }
 
-            // 幂等直通：若目标机在 Hello 中已将当前设备标记为 APPROVED
-            // 直接保存公钥并返回成功，免去多余的配对确认，彻底避免连接被远端过早关闭
-            if let clientStatus = serverHelloJson["client_status"] as? String, clientStatus == "APPROVED" {
-                try HandIdentityManager.savePeerPublicKey(deviceId: hello.deviceId, publicKey: sPubKey)
-                return .approved
+    /// sendPairConfirm 的 seal 版本协商结论。
+    enum PairSealNegotiation: Equatable {
+        /// seal_version 字段缺失：旧服务端 v1 兼容窗口。
+        case v1
+        /// seal_version 为整数 2：v2 收发 + transcript 校验。
+        case v2
+        /// 字段存在但类型错误/非整数/不是 2：拒绝且不发配对帧。
+        case rejected
+    }
+
+    /// 严格解析服务端 hello 的 seal_version：仅字段真正缺失时
+    /// 允许 v1；存在时必须是整数且恰好 2。Bool/浮点经 NSNumber
+    /// 桥接时 `as? Int` 也会成功，必须按 objCType 排除，不能把
+    /// 字段缺失与类型错误混为一谈，更不能把未知版本当 v2。
+    nonisolated static func pairSealNegotiation(serverHelloJson: [String: Any]) -> PairSealNegotiation {
+        guard let raw = serverHelloJson["seal_version"] else { return .v1 }
+        guard let number = raw as? NSNumber else { return .rejected }
+        let objCType = String(cString: number.objCType)
+        guard !["c", "B", "f", "d"].contains(objCType) else { return .rejected }
+        return (number.int64Value == 2 && number.stringValue == "2") ? .v2 : .rejected
+    }
+
+    /// sendPairConfirm 在 hello 交换之后的协商与收发核心，帧
+    /// 读写与公钥保存经闭包注入，便于单测断言非法协商不发帧。
+    nonisolated static func performPairConfirm(
+        serverHelloJson: [String: Any],
+        clientChallenge: Data?,
+        helloPublicKey: Data,
+        targetDeviceId: String,
+        ownId: String,
+        ownPriv: Curve25519.KeyAgreement.PrivateKey,
+        cleanCode: String,
+        writeFrame: (Data) throws -> Void,
+        readFrame: () throws -> Data,
+        savePeerPublicKey: (String, Data) throws -> Void
+    ) throws -> PairConfirmResult {
+        guard let sPubB64 = serverHelloJson["public_key_b64"] as? String,
+              let sPubKey = Data(base64Encoded: sPubB64) else {
+            return .failed(reason: "目标设备 Hello 应答无效。")
+        }
+        guard sPubKey == helloPublicKey else {
+            return .failed(reason: "目标设备公钥与已核对的指纹不匹配，可能存在中间人或密钥已被重置。")
+        }
+
+        // v2 协商（严格版本协商，不降级）：seal_version 字段真正
+        // 缺失时才允许旧服务端 v1 窗口；字段存在时必须是整数且
+        // 恰好 2，类型错误/浮点/布尔/未知版本（如 3）一律拒绝，
+        // 且在发送 pair_confirm 帧之前拒绝。
+        // corrected v2：本连接 challenge 必须为 32B，服务端回包
+        // 必须带 16B session_id_b64 与 transcript_hash，且按
+        // LP(hand_id)|LP(client_id)|LP(SHA256(hand_pub))|
+        // LP(SHA256(client_pub))|LP(session_id)|LP("1")|LP("hand")|
+        // LP(challenge) 复算一致；任一不符发帧前拒绝，不降级 v1。
+        let negotiation = pairSealNegotiation(serverHelloJson: serverHelloJson)
+        guard negotiation != .rejected else {
+            return .failed(reason: "目标设备握手 seal_version 非法（存在时必须是整数 2），已拒绝且未发送配对帧。")
+        }
+        let useV2 = negotiation == .v2
+        let serverDeviceId = (serverHelloJson["device_id"] as? String) ?? targetDeviceId
+        var v2SessionId: Data?
+        var v2Transcript: Data?
+        if useV2 {
+            guard let challenge = clientChallenge, challenge.count == 32,
+                  let sessionIdB64 = serverHelloJson["session_id_b64"] as? String,
+                  let sessionId = Data(base64Encoded: sessionIdB64),
+                  sessionId.count == 16 else {
+                return .failed(reason: "目标设备握手 corrected v2 参数非法（challenge 须 32B、session_id 须 16B），已拒绝且未发送配对帧。")
             }
-
-            // 2. 派生会话密钥并封装密封帧
-            let peerCurvePub = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: sPubKey)
-            let sessionKey = try HandCrypto.deriveSessionKey(ownPrivate: ownPriv, peerPublic: peerCurvePub)
-
-            let envObj: [String: Any] = [
-                "type": "cross_device_pair_confirm",
-                "version": 1,
-                "code": cleanCode
-            ]
-            let envPlain = try JSONSerialization.data(withJSONObject: envObj)
-            let sealed = try HandCrypto.seal(sessionKey: sessionKey, plaintext: envPlain)
-            try session.transport.writeFrame(sealed)
-
-            // 3. 读取密封回执
-            let replySealed: Data
-            do {
-                replySealed = try session.transport.readFrame()
-            } catch let error as HandClientError {
-                switch error {
-                case .connectionFailed(let msg):
-                    return .failed(reason: "远端过早关闭连接：\(msg)（请核对目标机配对服务状态）")
-                default:
-                    return .failed(reason: error.localizedDescription)
-                }
-            } catch {
-                return .failed(reason: "读取回执失败：\(error.localizedDescription)")
+            let transcript = HandCrypto.buildTranscript(
+                deviceA: serverDeviceId, deviceB: ownId,
+                publicKeyA: sPubKey,
+                publicKeyB: ownPriv.publicKey.rawRepresentation,
+                sessionId: sessionId, version: 1, role: "hand", challenge: challenge
+            )
+            guard let transcriptHash = serverHelloJson["transcript_hash"] as? String,
+                  HandCrypto.verifyTranscriptHash(
+                      transcriptHash,
+                      deviceA: serverDeviceId, deviceB: ownId,
+                      publicKeyA: sPubKey,
+                      publicKeyB: ownPriv.publicKey.rawRepresentation,
+                      sessionId: sessionId, challenge: challenge
+                  ) else {
+                return .failed(reason: "目标设备握手 transcript_hash 校验失败，可能存在中间人或对端协议不一致。")
             }
+            v2SessionId = sessionId
+            v2Transcript = transcript
+        }
 
-            let replyPlain = try HandCrypto.open(sessionKey: sessionKey, sealedData: replySealed)
-            guard let replyJson = try? JSONSerialization.jsonObject(with: replyPlain) as? [String: Any] else {
-                return .failed(reason: "回执信封无法解析为 JSON。")
-            }
+        // 幂等直通：若目标机在 Hello 中已将当前设备标记为 APPROVED
+        // 直接保存公钥并返回成功，免去多余的配对确认，彻底避免连接被远端过早关闭
+        if let clientStatus = serverHelloJson["client_status"] as? String, clientStatus == "APPROVED" {
+            try savePeerPublicKey(targetDeviceId, sPubKey)
+            return .approved
+        }
 
-            let type = replyJson["type"] as? String ?? ""
-            if type == "cross_device_pair_approved" {
-                // 保存公钥到 Keychain
-                try HandIdentityManager.savePeerPublicKey(deviceId: hello.deviceId, publicKey: sPubKey)
-                return .approved
-            } else if type == "cross_device_error" {
-                let args = replyJson["args"] as? [String: Any]
-                let code = args?["code"] as? String ?? ""
-                let message = args?["message"] as? String ?? "配对被远端拒绝。"
-                switch code {
-                case "pair_code_expired":
-                    return .codeExpired(reason: message)
-                case "pair_code_consumed":
-                    return .codeConsumed(reason: message)
-                case "pair_code_wrong":
-                    return .codeWrong(reason: message)
-                case "pair_code_locked":
-                    return .clientLocked(reason: message)
-                case "device_revoked":
-                    return .revoked(reason: message)
-                default:
-                    return .rejected(code: code, reason: message)
-                }
-            } else {
-                return .failed(reason: "未知回执类型：\(type)")
+        // 2. 派生会话密钥并封装密封帧
+        let peerCurvePub = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: sPubKey)
+        let sessionKey = try HandCrypto.deriveSessionKey(ownPrivate: ownPriv, peerPublic: peerCurvePub)
+
+        var envObj: [String: Any] = [
+            "type": "cross_device_pair_confirm",
+            "version": 1,
+            "code": cleanCode
+        ]
+        if useV2 {
+            // 信封 seal_version/seq/source/target 与帧头/AAD 一致；
+            // 服务端以 h2c corrected v2 回包（seq=2，sender=服务端）。
+            envObj["seal_version"] = 2
+            envObj["seq"] = 1
+            envObj["source_device_id"] = ownId
+            envObj["target_device_id"] = targetDeviceId
+        }
+        let envPlain = try JSONSerialization.data(withJSONObject: envObj)
+        // corrected v2 收发：connection_key 由 session+transcript
+        // 派生，方向密钥再由 connection_key 派生；帧带 9B 头
+        // [version=2][seq]，AAD device 为发送方。c2h 首帧 seq=1，
+        // h2c 回包 seq=请求 seq+1=2、sender=服务端 device_id。
+        var connectionKey: SymmetricKey?
+        let sealed: Data
+        if useV2 {
+            guard let v2SessionId, let v2Transcript else {
+                return .failed(reason: "corrected v2 会话上下文缺失，已拒绝且未发送配对帧。")
             }
+            let derived = HandCrypto.deriveConnectionKey(
+                sessionKey: sessionKey, sessionId: v2SessionId, transcript: v2Transcript
+            )
+            connectionKey = derived
+            sealed = try HandCrypto.sealV2(
+                connectionKey: derived, plaintext: envPlain,
+                sessionId: v2SessionId, senderDeviceId: ownId,
+                direction: "c2h", seq: 1
+              )
+        } else {
+            sealed = try HandCrypto.seal(sessionKey: sessionKey, plaintext: envPlain)
+        }
+        try writeFrame(sealed)
+
+        // 3. 读取密封回执
+        let replySealed: Data
+        do {
+            replySealed = try readFrame()
+        } catch let error as HandClientError {
+            switch error {
+            case .connectionFailed(let msg):
+                return .failed(reason: "远端过早关闭连接：\(msg)（请核对目标机配对服务状态）")
+            default:
+                return .failed(reason: error.localizedDescription)
+            }
+        } catch {
+            return .failed(reason: "读取回执失败：\(error.localizedDescription)")
+        }
+
+        let replyPlain: Data
+        if useV2 {
+            guard let connectionKey, let v2SessionId else {
+                return .failed(reason: "corrected v2 会话上下文缺失，已拒绝回执。")
+            }
+            // 帧头 version/seq 与 AAD sender 在 openV2 内严格校验，
+            // 认证失败直接抛错，绝不回退 v1 尝试。
+            replyPlain = try HandCrypto.openV2(
+                connectionKey: connectionKey, sealedData: replySealed,
+                sessionId: v2SessionId, senderDeviceId: serverDeviceId,
+                direction: "h2c", expectedSeq: 2
+              )
+        } else {
+            replyPlain = try HandCrypto.open(sessionKey: sessionKey, sealedData: replySealed)
+        }
+        guard let replyJson = try? JSONSerialization.jsonObject(with: replyPlain) as? [String: Any] else {
+            return .failed(reason: "回执信封无法解析为 JSON。")
+        }
+        // v2 信封 seq（若携带）必须与帧头 seq=2 一致。
+        if useV2, let rawSeq = replyJson["seq"] {
+            let seqNumber = rawSeq as? NSNumber
+            let seqType = seqNumber.map { String(cString: $0.objCType) } ?? ""
+            guard let seqNumber, !["c", "B", "f", "d"].contains(seqType),
+                  seqNumber.int64Value == 2, seqNumber.stringValue == "2" else {
+                return .failed(reason: "回执信封 seq 与帧头不一致，已拒绝。")
+            }
+        }
+
+        let type = replyJson["type"] as? String ?? ""
+        if type == "cross_device_pair_approved" {
+            // 保存公钥到 Keychain
+            try savePeerPublicKey(targetDeviceId, sPubKey)
+            return .approved
+        } else if type == "cross_device_error" {
+            let args = replyJson["args"] as? [String: Any]
+            let code = args?["code"] as? String ?? ""
+            let message = args?["message"] as? String ?? "配对被远端拒绝。"
+            switch code {
+            case "pair_code_expired":
+                return .codeExpired(reason: message)
+            case "pair_code_consumed":
+                return .codeConsumed(reason: message)
+            case "pair_code_wrong":
+                return .codeWrong(reason: message)
+            case "pair_code_locked":
+                return .clientLocked(reason: message)
+            case "device_revoked":
+                return .revoked(reason: message)
+            default:
+                return .rejected(code: code, reason: message)
+            }
+        } else {
+            return .failed(reason: "未知回执类型：\(type)")
         }
     }
 

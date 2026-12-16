@@ -48,6 +48,15 @@
   },
   "aad_hex": "0008313233343536373800086170702d686f73740003683263000132000131",
   "transcript_hex": "000161000162002066687aadf862bd776c8fc18b8e9f8e20089714856ee233b3902a591d0d5f2925002072cd6e8422c407fb6d098690f1130b7ded7ec2f7f5e1d30bd9d521f01536379300083132333435363738000132000468616e6400200000000000000000000000000000000000000000000000000000000000000000",
+  "frame_limit": {
+    "note": "F1 ruling 2026-12-16 (channel af55a3b2): canonical max frame length unified to 4 MiB; the former 4MiB+1KiB SPEC/relay limit is void. Length includes the kind byte, excludes the 4-byte length prefix.",
+    "canonical_max_frame_length_bytes": 4194304,
+    "allowed_max_length": 4194304,
+    "rejected_min_length": 4194305,
+    "length_includes_kind": true,
+    "length_includes_length_prefix": false,
+    "oversize_frame_len_hex": "00400001"
+  },
   "seal_v2_corrected": {
     "note": "2026-12-16 corrected final: 9B header, AAD sender device, server-random 16B session, session+transcript in KDF. See SPEC.md corrected section.",
     "session_key_hex": "701c2fb2e79db5559d418ee2eb2455d63247f666060911dda55adb290cad93c1",

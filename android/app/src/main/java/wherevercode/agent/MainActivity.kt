@@ -174,6 +174,8 @@ import wherevercode.agent.ui.TaskControlActions
 import wherevercode.agent.ui.PlatformTasksDialog
 import wherevercode.agent.ui.PlatformTaskSummary
 import wherevercode.agent.core.control.HandRemoteControlSender
+import wherevercode.agent.core.hand.HandDiagnostics
+import wherevercode.agent.core.hand.HandRuntime
 import wherevercode.agent.core.install.AssetReader
 import wherevercode.agent.core.install.DeviceInstallController
 import wherevercode.agent.core.install.HandInstallBundleLoader
@@ -1507,7 +1509,14 @@ class MainActivity : AppCompatActivity() {
         runner = AgentRunner(applicationContext, runtime)
         toolApprovalGate.attach(this)
         startService(Intent(this, AgentService::class.java))
-        if (getSharedPreferences(HandHostService.PREFS, MODE_PRIVATE).getBoolean("enabled", false)) {
+        // 原生 Hand 阶段1：启动决策走 HandRuntime——用户停止落盘后
+        // 重启不自动拉起；enabled 且未停止才拉前台服务。
+        val handHostPrefs = getSharedPreferences(HandHostService.PREFS, MODE_PRIVATE)
+        if (HandRuntime.onAppStart(
+                enabledPersisted = handHostPrefs.getBoolean(HandHostService.KEY_ENABLED, false),
+                userStoppedPersisted = handHostPrefs.getBoolean(HandHostService.KEY_USER_STOPPED, false),
+            )
+        ) {
             startService(Intent(this, HandHostService::class.java))
         }
 
@@ -14407,9 +14416,18 @@ class MainActivity : AppCompatActivity() {
         val hostPrefs = getSharedPreferences(HandHostService.PREFS, MODE_PRIVATE)
         val hostToggle = CheckBox(this).apply {
             text = "本机当主机（Hand 内嵌，熄屏待命）"
-            isChecked = hostPrefs.getBoolean("enabled", false)
+            // 开关显示与启动决策同口径：用户停止落盘时即使 enabled
+            // 残留为 true 也显示关闭，避免“显示开着、实际没跑”。
+            isChecked = HandRuntime.shouldAutoStart(
+                enabledPersisted = hostPrefs.getBoolean(HandHostService.KEY_ENABLED, false),
+                userStoppedPersisted = hostPrefs.getBoolean(HandHostService.KEY_USER_STOPPED, false),
+            )
             setOnCheckedChangeListener { _, checked ->
-                val editor = hostPrefs.edit().putBoolean("enabled", checked)
+                // 用户开关即落盘：关=用户停止（重启不自动拉起），开=清停止标记。
+                val editor = hostPrefs.edit()
+                    .putBoolean(HandHostService.KEY_ENABLED, checked)
+                    .putBoolean(HandHostService.KEY_USER_STOPPED, !checked)
+                if (checked) HandRuntime.clearUserStopped() else HandRuntime.markUserStopped()
                 if (checked) {
                     val relay = remoteDeviceStore.listDevices()
                         .firstOrNull { it.tcpRelayAddress.isNotBlank() }
@@ -14456,14 +14474,20 @@ class MainActivity : AppCompatActivity() {
         }
         box.addView(hostToggle)
         val relayAddr = hostPrefs.getString("relay_addr", "").orEmpty()
-        val hostError = try {
-            java.io.File(filesDir, "hand-host-error.txt").readText().take(200)
-        } catch (_: Exception) { "" }
+        // 错误全显：优先 HandDiagnostics 全文（含堆栈），进程重启后
+        // 内存为空时回落错误文件全文，不再截断 200 字。
+        val hostError = HandDiagnostics.lastError.ifBlank {
+            try {
+                java.io.File(filesDir, "hand-host-error.txt").readText()
+            } catch (_: Exception) { "" }
+        }
         box.addView(
             UiKit.text(
                 this,
-                "主机中继：" + (if (relayAddr.isBlank()) "未配置（开启时自动取）" else relayAddr) +
-                    if (hostError.isBlank()) "" else "\n主机错误：" + hostError,
+                "主机状态：" + HandDiagnostics.statusLine() +
+                    " health=" + HandRuntime.health().name.lowercase() +
+                    "\n主机中继：" + (if (relayAddr.isBlank()) "未配置（开启时自动取）" else relayAddr) +
+                    if (hostError.isBlank()) "" else "\n主机错误（全文）：" + hostError,
                 11f, R.color.text_secondary,
             ),
         )
