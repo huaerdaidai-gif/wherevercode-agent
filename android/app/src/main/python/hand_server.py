@@ -471,7 +471,7 @@ def seal_negotiated(session_key: bytes, plaintext: bytes, peer_version: int, ses
     return seal(session_key, plaintext)
 
 
-_REPLAY_GUARD = None
+_REPLAY_GUARD = ReplayGuard() if 'ReplayGuard' in globals() else None
 
 
 def open_sealed_any(session_key: bytes, sealed: bytes, session_id: bytes = b"", device_id: str = "", direction: str = "c2h", seq: int = 0, guard='default') -> bytes:
