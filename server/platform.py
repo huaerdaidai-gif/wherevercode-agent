@@ -660,6 +660,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   lease_until REAL,
   summary TEXT, branch TEXT, commit_sha TEXT, pr_url TEXT,
   verdict TEXT, feedback TEXT, decision_reason TEXT, reviewed_at REAL,
+  approval_validity TEXT,
   claimed_by_id TEXT, claimed_by_name TEXT,
   reserved_for_id TEXT, reserved_until REAL,
   delivery_total_pages INTEGER NOT NULL DEFAULT 0,
@@ -1373,7 +1374,12 @@ class Store:
                 " WHERE verdict IS NULL AND assigned_reviewer_id IS NULL"
                 " AND reviewer_id IS NOT NULL")
             self._conn.commit()
+            if "approval_validity" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN approval_validity TEXT")
+                self._conn.commit()
             self._backfill_reviewer_identity()
+            self._flag_unauthorized_approvals()
             # Public task pool (Funk ruling 2026-12-06, task c616dda3):
             # a task may exist with NO assignee (assignee_id NULL) -
             # it sits in the public pool until a seat claims it. The
@@ -2591,6 +2597,25 @@ class Store:
         return 0
 
     # -- tasks ---------------------------------------------------------------
+    def _flag_unauthorized_approvals(self):
+        """Audit scan: verdicts whose actual reviewer was never the
+        assigned reviewer (public-pool self-claim approvals, e.g.
+        d4ab0408 approved by xiaodou with no designation) are marked
+        approval_validity='pending_verification'. State and original
+        audit events are preserved; validity is not assumed."""
+        rows = self._conn.execute(
+            "SELECT task_id, reviewer_id, assigned_reviewer_id FROM tasks"
+            " WHERE kind='work' AND verdict IS NOT NULL"
+            " AND reviewer_id IS NOT NULL"
+            " AND (assigned_reviewer_id IS NULL"
+            "      OR assigned_reviewer_id <> reviewer_id)").fetchall()
+        for r in rows:
+            self._conn.execute(
+                "UPDATE tasks SET approval_validity='pending_verification'"
+                " WHERE task_id=? AND approval_validity IS NULL", (r[0],))
+        self._conn.commit()
+        return [r[0] for r in rows]
+
     def _backfill_reviewer_identity(self):
         """Fill reviewer_id/name/reviewed_at from the latest trusted
         verdict audit event for rows that have a verdict but no
@@ -5221,6 +5246,22 @@ class Store:
             if row["kind"] != "review":
                 raise PlatformError("开发任务请用 submit_result 交 summary + branch/commit，不要用 verdict",
                               409, "use_submit_for_work_tasks")
+            # Approval authz P0: claiming from the public pool does
+            # NOT grant verdict rights. Only the assigned reviewer,
+            # or a reviewer formally dispatched by a coordinator
+            # (designated claim, pool_claimed=0), may approve or
+            # request changes. Login/channel membership/coordinator
+            # scope alone is not authorization (xiaodou d4ab0408).
+            _work0 = self._row(row["parent_id"]) if row.get("parent_id") else None
+            _assigned = {row.get("assigned_reviewer_id"),
+                         (_work0 or {}).get("assigned_reviewer_id")}
+            _designated = not row.get("pool_claimed") and \
+                agent_id in (row["assignee_id"], row["claimed_by_id"])
+            if agent_id not in _assigned and not _designated:
+                raise PlatformError(
+                    "没有本任务的审查授权：只有指定审查人或经 coordinator "
+                    "正式派单领取的审查席位才能提交结论",
+                    403, "review_not_authorized")
             self._require_review_binding(row)
             # Stale-review guard (task 3a688455): a review is bound to
             # the submission commit it was opened against. If the work
@@ -5251,7 +5292,7 @@ class Store:
                 self._update(task_id, expected_version=row["version"],
                              state=DONE, verdict=verdict, feedback=summary,
                              reviewer_id=agent_id, reviewer_name=agent_name,
-                             reviewed_at=reviewed_at,
+                             reviewed_at=reviewed_at, approval_validity='verified',
                              lease_until=None, claimed_by_id=None, claimed_by_name=None,
                              last_nonce_activity_at=_now())
                 verdict_text = f"审查结论：{verdict}\n" + summary
@@ -5270,7 +5311,7 @@ class Store:
                 elif verdict == "approve":
                     self._update(work["task_id"], state=APPROVED, verdict=verdict, feedback=summary,
                                  reviewer_id=agent_id, reviewer_name=agent_name,
-                                 reviewed_at=reviewed_at,
+                                 reviewed_at=reviewed_at, approval_validity='verified',
                                  decision_reason=None, claimed_by_id=None, claimed_by_name=None,
                                  reserved_for_id=None, reserved_until=None)
                     self._event(work["task_id"], agent_name, "approved", "审查通过\n" + summary,
@@ -5279,7 +5320,7 @@ class Store:
                     reserved = work.get("claimed_by_id")
                     self._update(work["task_id"], state=QUEUED, verdict=verdict, feedback=summary,
                                  reviewer_id=agent_id, reviewer_name=agent_name,
-                                 reviewed_at=reviewed_at,
+                                 reviewed_at=reviewed_at, approval_validity='verified',
                                  round=work["round"] + 1, claimed_by_id=None, claimed_by_name=None,
                                  rework_pending=0,
                                  reserved_for_id=reserved,
@@ -5305,7 +5346,7 @@ class Store:
                 else:
                     self._update(work["task_id"], state=NEEDS_DECISION, verdict=verdict,
                                  reviewer_id=agent_id, reviewer_name=agent_name,
-                                 reviewed_at=reviewed_at,
+                                 reviewed_at=reviewed_at, approval_validity='verified',
                                  feedback=summary, decision_reason="rounds_exceeded",
                                  claimed_by_id=None, claimed_by_name=None,
                                  reserved_for_id=None, reserved_until=None)

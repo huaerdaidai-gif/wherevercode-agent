@@ -210,6 +210,16 @@ class TestPublicReviewPool(PoolBase):
         is_err, res = self.call(coord2, "claim_task",
                                 {"task_id": review_id})
         self.assertFalse(is_err, self.msg(res))
+        # Approval authz P0 (2026-12-16): pool self-claim alone
+        # grants no verdict rights; coordinator dispatch (assigned
+        # reviewer) is required before the verdict lands.
+        is_err, res = self.call(coord2, "submit_result", {
+            "task_id": review_id, "verdict": "approve", "summary": "池审通过"})
+        self.assertTrue(is_err, self.msg(res))
+        c = self.store._conn
+        c.execute("UPDATE tasks SET assigned_reviewer_id=?,"
+                  " assigned_reviewer_name='coord2' WHERE task_id IN (?,?)",
+                  (coord2_id, task_id, review_id)); c.commit()
         is_err, res = self.call(coord2, "submit_result", {
             "task_id": review_id, "verdict": "approve", "summary": "池审通过"})
         self.assertFalse(is_err, self.msg(res))

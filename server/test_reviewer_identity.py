@@ -39,18 +39,29 @@ class TestReviewerIdentity(PoolBase):
         rrow = self.store._row(review["task_id"])
         self.assertEqual(rrow["reviewer_id"], rev_id)
 
-    def test_public_pool_changes_requested_records_actual(self):
+    def test_public_pool_self_claim_no_verdict_rights(self):
+        # Pool claim (even coordinator scope+grant) is not approval
+        # authorization: both verdicts rejected, state unchanged.
         coord_id, coord = self.make_seat(scopes=("agent", "coordinator"), name="coord")
         self.grant(coord_id)
         tid, review = self.flow()
-        self.assertIsNone(self.store._row(tid)["assigned_reviewer_id"])
         self.call(coord, "claim_task", {"task_id": review["task_id"]})
+        for v in ("approve", "changes_requested"):
+            is_err, res = self.verdict(coord, review["task_id"], v)
+            self.assertTrue(is_err, (v, self.msg(res)))
+        row = self.store._row(tid)
+        self.assertEqual((row["state"], row["verdict"]), ("reviewing", None))
+        # Coordinator formally dispatches this seat as reviewer:
+        # assigned_reviewer set, then verdict lands verified.
+        c = self.store._conn
+        c.execute("UPDATE tasks SET assigned_reviewer_id=?,"
+                  " assigned_reviewer_name='coord' WHERE task_id IN (?,?)",
+                  (coord_id, tid, review["task_id"])); c.commit()
         is_err, res = self.verdict(coord, review["task_id"], "changes_requested")
         self.assertFalse(is_err, self.msg(res))
         row = self.store._row(tid)
-        self.assertEqual(row["reviewer_id"], coord_id)
-        self.assertIsNone(row["assigned_reviewer_id"])  # pool stays pool
-        self.assertIsNotNone(row["reviewed_at"])
+        self.assertEqual((row["reviewer_id"], row["approval_validity"]),
+                         (coord_id, "verified"))
 
     def test_missing_actor_fails_closed(self):
         rev_id, rev = self.make_seat(name="rev")
@@ -114,6 +125,13 @@ class TestReviewerIdentity(PoolBase):
         self.assertEqual((row["reviewer_id"], row["reviewer_name"],
                           row["reviewed_at"]), ("xiaodou", "小豆", now + 5))
         self.assertIsNone(self.store._row("hist-unknown")["reviewer_id"])
+        # Unauthorized historical approval flagged, events preserved.
+        flagged = self.store._flag_unauthorized_approvals()
+        self.assertIn("hist-known", flagged)
+        row = self.store._row("hist-known")
+        self.assertEqual((row["state"], row["approval_validity"]),
+                         ("approved", "pending_verification"))
+        self.assertEqual(len(self.events("hist-known", "approved")), 1)
 
 if __name__ == "__main__":
     unittest.main()
