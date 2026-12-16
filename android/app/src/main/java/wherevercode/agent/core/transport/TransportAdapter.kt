@@ -109,6 +109,15 @@ data class HelloNegotiation(
 
 interface TransportConnection {
     /**
+     * True only for test doubles that pre-seal frames without hello
+     * negotiation. Production transports must leave this false:
+     * without a real negotiated session the sealed channel fails
+     * closed instead of deriving a deterministic session id with a
+     * zero challenge (pseudo-handshake).
+     */
+    val allowsLegacySealWithoutHello: Boolean get() = false
+
+    /**
      * 发送一次请求信封（已 seal 的密文帧）。
      * 每连接只能调一次；重复调用抛 [IllegalStateException]。
      *
@@ -132,8 +141,8 @@ interface TransportConnection {
 
     /**
      * 发 hello 并读回协商结果（seal_version=2 + 32B challenge）。
-     * 默认实现退回旧 [sendHello] 并返回 null：不需要 hello 的传输
-     * （[LanTransport]）与旧测试替身走上层的派生 session 回落。
+     * 默认实现退回旧 [sendHello] 并返回 null：上层随即 fail closed
+     * （仅 [allowsLegacySealWithoutHello] 的测试替身例外）。
      * 需要 hello 的传输（[DirectTransport]）重写为真协商：写 hello
      * 帧、读并核对回包、返回 [HelloNegotiation]；协商失败抛错，
      * 不得静默降级。

@@ -13,7 +13,7 @@ import javax.crypto.spec.SecretKeySpec
  * An illegal length is a protocol error: the caller must disconnect.
  */
 object RelayClient {
-    const val MAX_FRAME = 4 * 1024 * 1024 + 1024
+    const val MAX_FRAME = 4 * 1024 * 1024
     const val MAX_REGISTER_BODY = 4096
 
     const val KIND_REGISTER = 1

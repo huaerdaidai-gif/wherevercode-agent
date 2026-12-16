@@ -68,15 +68,15 @@ class SealedCodecTest {
     }
 
     @Test
-    fun `replay duplicate and rollback are rejected, window allows reorder`() {
+    fun `replay duplicate rollback and reorder are rejected`() {
         val c = controlCodec()
         val h = handCodec()
         val f1 = c.seal("one".toByteArray(Charsets.UTF_8), seq = 1)
         val f2 = c.seal("two".toByteArray(Charsets.UTF_8), seq = 2)
         val f3 = c.seal("three".toByteArray(Charsets.UTF_8), seq = 3)
         h.open(f2)
-        h.open(f1)
         assertThrows(IllegalArgumentException::class.java) { h.open(f1) }
+        assertThrows(IllegalArgumentException::class.java) { h.open(f2) }
         h.open(f3)
         assertThrows(IllegalArgumentException::class.java) { h.open(f2) }
     }

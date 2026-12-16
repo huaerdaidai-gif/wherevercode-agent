@@ -9,6 +9,9 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 class RelayTransportTest {
+    @Test fun `frame cap is exactly 4 MiB`() {
+        assertEquals(4_194_304, RelayTransport.MAX_FRAME)
+    }
     @Test fun `frame round trip`() {
         val out = ByteArrayOutputStream()
         RelayTransport.writeRelayFrame(out, 3, "hello".toByteArray())

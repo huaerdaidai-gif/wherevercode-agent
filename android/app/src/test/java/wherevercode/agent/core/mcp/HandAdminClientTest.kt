@@ -26,6 +26,7 @@ import wherevercode.agent.core.transport.TransportConnection
 private class AdminFakeTransportConnection(
     private val scriptedFrames: List<ByteArray>,
 ) : TransportConnection {
+        override val allowsLegacySealWithoutHello: Boolean get() = true
     var sentBytes: ByteArray? = null
     var closed = false
     var helloDeviceId: String? = null

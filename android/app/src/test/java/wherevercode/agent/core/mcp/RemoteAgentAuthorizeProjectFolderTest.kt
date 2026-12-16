@@ -49,6 +49,7 @@ class RemoteAgentAuthorizeProjectFolderTest {
      * 脚本帧会被丢掉。
      */
     private inner class LazyResponseConnection : TransportConnection {
+        override val allowsLegacySealWithoutHello: Boolean get() = true
         var sentBytes: ByteArray? = null
         var closed = false
         override suspend fun send(bytes: ByteArray) { sentBytes = bytes }

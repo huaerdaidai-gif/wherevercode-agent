@@ -26,8 +26,8 @@ import wherevercode.agent.core.security.DeviceKeys
  *
  * Replay: per channel, inbound seqs are checked and advanced atomically
  * under one lock before the plaintext is handed to the caller. Maximum
- * forward jump 1024, out-of-order window 64, duplicates and rollbacks
- * are rejected.
+ * forward jump 1024; seq <= highest seen is always rejected
+ * (strictly monotonic, no out-of-order window).
  *
  * GCM quota: outbound plaintext bytes/calls are reserved atomically
  * before encryption, per channel (i.e. per direction key); exceeding
@@ -48,7 +48,6 @@ class SealedCodec(
     private var outboundBytes = 0L
     private var outboundCalls = 0L
     private var highestInboundSeq = 0L
-    private var inboundWindowBits = 0L
 
     private val outboundKey: ByteArray
     private val inboundKey: ByteArray
@@ -127,22 +126,13 @@ class SealedCodec(
     }
 
     private fun checkAndAdvanceInbound(seq: Long) {
-        if (seq > highestInboundSeq) {
-            val jump = seq - highestInboundSeq
-            if (jump > MAX_SEQ_JUMP) throw ReplayException("seq jump too large")
-            inboundWindowBits = if (jump >= WINDOW_BITS) {
-                1L
-            } else {
-                (inboundWindowBits shl jump.toInt()) or 1L
-            }
-            highestInboundSeq = seq
-            return
+        if (seq <= highestInboundSeq) {
+            throw ReplayException("replayed or out-of-order seq")
         }
-        val diff = highestInboundSeq - seq
-        if (diff >= WINDOW_BITS) throw ReplayException("seq outside replay window")
-        val bit = 1L shl diff.toInt()
-        if (inboundWindowBits and bit != 0L) throw ReplayException("replayed seq")
-        inboundWindowBits = inboundWindowBits or bit
+        if (seq - highestInboundSeq > MAX_SEQ_JUMP) {
+            throw ReplayException("seq jump too large")
+        }
+        highestInboundSeq = seq
     }
 
     companion object {
@@ -150,7 +140,6 @@ class SealedCodec(
         const val SESSION_ID_BYTES = 16
         const val HEADER_BYTES = 9
         const val MAX_SEQ_JUMP = 1024L
-        const val WINDOW_BITS = 64L
         const val DEFAULT_MAX_BYTES = 1L shl 36
         const val DEFAULT_MAX_CALLS = 1L shl 32
 

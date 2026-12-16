@@ -21,7 +21,7 @@ final class HandRelayTransportTests: XCTestCase {
         output?.open()
         XCTAssertThrowsError(try HandRelayTransport.writeFrame(
             try XCTUnwrap(output), kind: 3,
-            body: Data(count: 4 * 1024 * 1024 + 1024)))
+            body: Data(count: 4 * 1024 * 1024)))
     }
     func testReadTimeoutEnforced() throws {
         var input: InputStream?

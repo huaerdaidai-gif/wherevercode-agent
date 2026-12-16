@@ -42,6 +42,7 @@ class RemoteAgentListFolderTest {
     private class FakeConnection(
         private val scriptedFrames: List<ByteArray>,
     ) : TransportConnection {
+        override val allowsLegacySealWithoutHello: Boolean get() = true
         var sentBytes: ByteArray? = null
         var closed = false
         override suspend fun send(bytes: ByteArray) { sentBytes = bytes }

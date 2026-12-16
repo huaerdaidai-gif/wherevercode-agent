@@ -234,8 +234,9 @@ class HandClient(
      * connect 后先 hello 协商再 seal：发 seal_version=2 + 32B 随机
      * challenge，采用服务端下发的随机 session_id 并复算
      * transcript_hash（绑定双方 id/公钥/session/challenge），不符
-     * 抛错 fail closed。传输无协商（返回 null，LanTransport/旧替身）
-     * 时回落派生 session id。
+     * 抛错 fail closed。传输无协商（返回 null）一律拒绝 v2，
+     * 不派生确定性 session id、不零 challenge 伪握手；仅显式
+     * allowsLegacySealWithoutHello 的测试替身走遗留派生。
      */
     private suspend fun negotiateCodec(
         connection: TransportConnection,
@@ -249,8 +250,13 @@ class HandClient(
         val negotiation = connection.negotiateHello(
             ownDeviceId, ownKeyPair.publicKey, challenge,
         ) ?: run {
-            // 无协商传输（LanTransport/旧替身）：派生 session +
-            // 零 challenge transcript，仅供该遗留路径两端一致。
+            if (!connection.allowsLegacySealWithoutHello) {
+                throw IllegalStateException(
+                    "传输未完成 hello 协商（seal v2）：拒绝派生 session 伪握手，" +
+                        "请升级目标设备 Hand 或改用支持协商的传输后重试",
+                )
+            }
+            // 测试替身遗留路径：派生 session + 零 challenge。
             val legacySessionId =
                 SealedCodec.sessionIdFor(ownKeyPair.publicKey, peerKey)
             return sealedCodec(

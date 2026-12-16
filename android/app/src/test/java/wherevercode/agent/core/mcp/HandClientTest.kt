@@ -31,6 +31,7 @@ private class FakeTransportConnection(
     private val scriptedFrames: List<ByteArray>,
     private val onBeforeFrame: ((index: Int) -> Unit)? = null,
 ) : TransportConnection {
+        override val allowsLegacySealWithoutHello: Boolean get() = true
     var sentBytes: ByteArray? = null
     var closed = false
     /** 调用顺序记录：sendHello 记 "hello:<deviceId>"，send 记 "send"。 */
@@ -70,6 +71,7 @@ private class FakeTransport(
     override suspend fun discover(timeoutMs: Long): List<DiscoveredPeer> = emptyList()
 
     override suspend fun connect(peer: DiscoveredPeer): TransportConnection {
+        override val allowsLegacySealWithoutHello: Boolean get() = true
         connectCalled = true
         return connection
     }
@@ -474,6 +476,7 @@ class HandClientTest {
 // 测试替身：incoming 一抛 Connection reset（模拟旧版 Hand 对 PENDING
 // 直接掐连接），其余与 FakeTransportConnection 同款。
 private class ResettingTransportConnection : TransportConnection {
+        override val allowsLegacySealWithoutHello: Boolean get() = true
     override suspend fun sendHello(deviceId: String, publicKey: ByteArray) {}
     override suspend fun send(bytes: ByteArray) {}
     override fun incoming(): Flow<ByteArray> = flow {
