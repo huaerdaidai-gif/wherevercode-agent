@@ -76,6 +76,24 @@ def _status_loop():
         _write_status()
 
 
+def _heartbeat_loop():
+    path = os.path.join(os.path.dirname(_state_dir), "hand-host-heartbeat-python.log")
+    while True:
+        try:
+            boot = time.clock_gettime(time.CLOCK_BOOTTIME)
+            mono = time.clock_gettime(time.CLOCK_MONOTONIC)
+            stat = open("/proc/self/stat").read().split()
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write("t=%d boottime=%.3f monotonic=%.3f pid=%d utime=%s stime=%s\n"
+                         % (int(time.time() * 1000), boot, mono, os.getpid(),
+                            stat[13], stat[14]))
+                fh.flush()
+                os.fsync(fh.fileno())
+        except Exception:
+            pass
+        time.sleep(1)
+
+
 def start(state_dir, relay_addr, relay_secret):
     global _thread, _status, _applied, _state_dir, _status_thread_started
     with _lock:
@@ -107,6 +125,8 @@ def start(state_dir, relay_addr, relay_secret):
             _status_thread_started = True
             threading.Thread(target=_status_loop, daemon=True,
                              name="hand-host-status").start()
+            threading.Thread(target=_heartbeat_loop, daemon=True,
+                             name="hand-host-heartbeat").start()
 
         def run():
             global _status

@@ -9,6 +9,8 @@ import android.content.Intent
 import android.os.IBinder
 import android.net.wifi.WifiManager
 import android.os.PowerManager
+import android.os.Process
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
@@ -43,6 +45,26 @@ class HandHostService : Service() {
         wifiLock = wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "wherevercode:hand-host")
             .apply { setReferenceCounted(false); acquire() }
         startHand()
+        startHeartbeat()
+    }
+
+    private fun startHeartbeat() {
+        Thread {
+            val file = File(filesDir, "hand-host-heartbeat-kotlin.log")
+            while (true) {
+                try {
+                    val stat = try { File("/proc/self/stat").readText().split(" ") } catch (_: Exception) { emptyList() }
+                    val line = "t=" + System.currentTimeMillis() +
+                        " elapsed=" + SystemClock.elapsedRealtime() +
+                        " uptime=" + SystemClock.uptimeMillis() +
+                        " pid=" + Process.myPid() +
+                        " utime=" + (stat.getOrNull(13) ?: "?") +
+                        " stime=" + (stat.getOrNull(14) ?: "?") + "\n"
+                    file.appendText(line)
+                } catch (_: Exception) { }
+                Thread.sleep(1000)
+            }
+        }.start()
     }
 
     private fun startHand() {
