@@ -144,7 +144,7 @@ object P3Native {
 
     /**
      * Writable sandbox env for opencode (Bun) inside the App: pin
-     * TMPDIR/XDG_*/HOME under <state>/p3 and seed a minimal config.
+     * TMPDIR/XDG/HOME under <state>/p3 and seed a minimal config.
      * Returns a new map; the caller's env is not mutated.
      */
     fun sandboxEnv(base: Map<String, String>, stateDir: File): MutableMap<String, String> {
