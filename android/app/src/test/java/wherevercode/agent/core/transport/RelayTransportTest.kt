@@ -12,6 +12,17 @@ class RelayTransportTest {
     @Test fun `frame cap is exactly 4 MiB`() {
         assertEquals(4_194_304, RelayTransport.MAX_FRAME)
     }
+    @Test fun `frame exactly at cap accepted send and receive`() {
+        // Length field (kind + body) == 4_194_304 exactly: accepted.
+        // One byte more (4_194_305) is rejected by the oversize tests.
+        val body = ByteArray(RelayTransport.MAX_FRAME - 1) { (it % 251).toByte() }
+        val out = ByteArrayOutputStream()
+        RelayTransport.writeRelayFrame(out, 3, body)
+        assertEquals(RelayTransport.MAX_FRAME + 4, out.size())
+        val f = RelayTransport.readRelayFrame(ByteArrayInputStream(out.toByteArray()))
+        assertEquals(3, f.first)
+        assertArrayEquals(body, f.second)
+    }
     @Test fun `frame round trip`() {
         val out = ByteArrayOutputStream()
         RelayTransport.writeRelayFrame(out, 3, "hello".toByteArray())
