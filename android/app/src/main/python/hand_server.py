@@ -388,6 +388,8 @@ def derive_session_key(own_private: bytes, own_public: bytes, peer_public: bytes
     private = X25519PrivateKey.from_private_bytes(own_private)
     peer = X25519PublicKey.from_public_bytes(peer_public)
     shared = private.exchange(peer)
+    if shared == bytes(32):
+        raise ValueError('all-zero shared secret rejected')
     first, second = (
         (own_public, peer_public)
         if own_public <= peer_public
