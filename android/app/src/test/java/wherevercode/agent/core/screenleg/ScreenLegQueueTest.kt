@@ -109,6 +109,24 @@ class ScreenLegQueueTest {
     }
 
     @Test
+    fun `default deny allowlist`() {
+        assertTrue(LowRiskAllowlist.isAllowed("确定"))
+        assertTrue(LowRiskAllowlist.isAllowed(" OK "))
+        assertFalse(LowRiskAllowlist.isAllowed(""))
+        assertFalse(LowRiskAllowlist.isAllowed("立即付款"))
+        assertFalse(LowRiskAllowlist.isAllowed("删除"))
+    }
+
+    @Test
+    fun `rejected outcome is not done`() {
+        val q = ScreenLegActionQueue()
+        val a = q.enq(1)!!
+        q.takeNext()
+        q.complete(a.id, ClickOutcome.REJECTED_STALE_OBSERVATION)
+        assertEquals(ActionState.REJECTED, q.stateOf(a.id))
+    }
+
+    @Test
     fun `irreversible labels classified`() {
         assertTrue(IrreversibleClassifier.isIrreversible("立即付款"))
         assertTrue(IrreversibleClassifier.isIrreversible("删除账号"))

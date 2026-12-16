@@ -27,13 +27,14 @@ data class NodeIdentity(
     val checked: Boolean,
     val selected: Boolean,
     val bounds: String,
+    val password: Boolean = false,
 ) {
     /** Full SHA-256 fingerprint (round-1 truncated to 8 bytes; fixed). */
     fun fingerprint(): String {
         val raw = listOf(
             packageName, windowId.toString(), className, text, contentDescription,
             viewIdResourceName, clickable.toString(), enabled.toString(),
-            checked.toString(), selected.toString(), bounds,
+            checked.toString(), selected.toString(), bounds, password.toString(),
         ).joinToString("|")
         val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }
@@ -81,13 +82,28 @@ data class ClickRequest(
     val label: String,
 )
 
-enum class ActionState { QUEUED, RUNNING, INJECTING, DONE, CANCELLED, UNKNOWN }
+enum class ActionState { QUEUED, RUNNING, INJECTING, DONE, CANCELLED, UNKNOWN, REJECTED }
 
 /**
  * Irreversible / high-consequence labels: default-deny. A click whose label
  * matches needs a one-time human confirmation outside this queue; the queue
  * itself never injects it. Keyword list is a floor, not a guarantee.
  */
+/**
+ * Default-deny (GPT round 3): only labels explicitly in the low-risk
+ * allowlist may be injected by the queue. Everything else, including
+ * unlabelled icon buttons, needs the separate human-confirmation channel
+ * bound to package+window+identity+action+expiry (not yet built; until
+ * then it is simply refused).
+ */
+object LowRiskAllowlist {
+    private val allowed = setOf(
+        "确定", "取消", "返回", "关闭", "知道了", "下一步", "上一步", "完成",
+        "ok", "cancel", "back", "close", "next", "done",
+    )
+    fun isAllowed(label: String): Boolean = label.trim().lowercase() in allowed
+}
+
 object IrreversibleClassifier {
     private val keywords = listOf(
         "付款", "支付", "转账", "删除", "发送", "授权", "提交订单", "下单",
@@ -107,11 +123,15 @@ object IrreversibleClassifier {
  * INJECTING/RUNNING with no DONE is UNKNOWN: frozen, human-verified, never
  * blindly replayed.
  */
-class ScreenLegJournal(private val file: File) {
+class ScreenLegJournal(private val file: File, private val sessionId: String = java.util.UUID.randomUUID().toString()) {
     @Synchronized
     fun record(id: Long, state: ActionState) {
         file.parentFile?.mkdirs()
-        file.appendText("$id ${state.name} ${System.currentTimeMillis()}\n")
+        if (file.exists() && file.length() > MAX_JOURNAL_BYTES) {
+            val keep = file.readLines().takeLast(200)
+            file.writeText(keep.joinToString("\n") + "\n")
+        }
+        file.appendText("$sessionId $id ${state.name} ${System.currentTimeMillis()}\n")
         java.io.FileOutputStream(file, true).use { it.fd.sync() }
     }
 
@@ -121,14 +141,17 @@ class ScreenLegJournal(private val file: File) {
         val result = mutableMapOf<Long, ActionState>()
         file.readLines().forEach { line ->
             val parts = line.trim().split(" ")
-            if (parts.size >= 2) {
-                val id = parts[0].toLongOrNull() ?: return@forEach
-                val state = runCatching { ActionState.valueOf(parts[1]) }.getOrNull() ?: return@forEach
+            // Format: sessionId id STATE ts. Corrupt/truncated lines skipped.
+            if (parts.size >= 3) {
+                val id = parts[1].toLongOrNull() ?: return@forEach
+                val state = runCatching { ActionState.valueOf(parts[2]) }.getOrNull() ?: return@forEach
                 result[id] = state
             }
         }
         return result
     }
+
+    companion object { const val MAX_JOURNAL_BYTES = 256 * 1024L }
 
     /** Ids that were mid-flight at crash: must freeze for human verification. */
     fun crashedInFlight(): List<Long> =
@@ -212,11 +235,13 @@ class ScreenLegActionQueue(private val journal: ScreenLegJournal? = null) {
             if (running?.id != id) return
             running = null
             injecting = false
-            if (outcome == ClickOutcome.REJECTED_PERFORM_FAILED) {
-                setState(id, ActionState.UNKNOWN)
-                frozen = true
-            } else {
-                setState(id, ActionState.DONE)
+            when (outcome) {
+                ClickOutcome.CLICKED -> setState(id, ActionState.DONE)
+                ClickOutcome.REJECTED_PERFORM_FAILED -> {
+                    setState(id, ActionState.UNKNOWN)
+                    frozen = true
+                }
+                else -> setState(id, ActionState.REJECTED)
             }
         }
     }
