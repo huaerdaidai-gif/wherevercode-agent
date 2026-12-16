@@ -47,5 +47,52 @@
     "c2h_hex": "5de5bb94e81a04bc339493983a00561bcb92858a49e7dacad2f3d55289a86327"
   },
   "aad_hex": "0008313233343536373800086170702d686f73740003683263000132000131",
-  "transcript_hex": "000161000162002066687aadf862bd776c8fc18b8e9f8e20089714856ee233b3902a591d0d5f2925002072cd6e8422c407fb6d098690f1130b7ded7ec2f7f5e1d30bd9d521f01536379300083132333435363738000132000468616e6400200000000000000000000000000000000000000000000000000000000000000000"
+  "transcript_hex": "000161000162002066687aadf862bd776c8fc18b8e9f8e20089714856ee233b3902a591d0d5f2925002072cd6e8422c407fb6d098690f1130b7ded7ec2f7f5e1d30bd9d521f01536379300083132333435363738000132000468616e6400200000000000000000000000000000000000000000000000000000000000000000",
+  "frame_limit": {
+    "note": "F1 ruling 2026-12-16 (channel af55a3b2): canonical max frame length unified to 4 MiB; the former 4MiB+1KiB SPEC/relay limit is void. Length includes the kind byte, excludes the 4-byte length prefix.",
+    "canonical_max_frame_length_bytes": 4194304,
+    "allowed_max_length": 4194304,
+    "rejected_min_length": 4194305,
+    "length_includes_kind": true,
+    "length_includes_length_prefix": false,
+    "oversize_frame_len_hex": "00400001"
+  },
+  "seal_v2_corrected": {
+    "note": "2026-12-16 corrected final: 9B header, AAD sender device, server-random 16B session, session+transcript in KDF. See SPEC.md corrected section.",
+    "session_key_hex": "701c2fb2e79db5559d418ee2eb2455d63247f666060911dda55adb290cad93c1",
+    "session_id_hex": "000102030405060708090a0b0c0d0e0f",
+    "challenge_hex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+    "hand_device_id": "hand-1",
+    "client_device_id": "app-1",
+    "hand_public_key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "client_public_key_hex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+    "transcript_hex": "000668616e642d3100056170702d310020630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd002072dbb7336c76780023f83da4c355f2eeea85733b13d3477697917790c12290840010000102030405060708090a0b0c0d0e0f000131000468616e640020202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+    "transcript_hash": "be5467a0d43866907cc7cf0da6823ca1bae6d0aab21df956d685effc79b33c1c",
+    "connection_key_hex": "6c2136aed448db544e0d5a53259575f6520ba71f0b294c8734e5d0daba35b233",
+    "direction_keys": {
+      "c2h_hex": "31ebd215d2e327b4d5c15f4eec00f41e15cd0ac3949c2a32759053544b336962",
+      "h2c_hex": "4cea8d7f91097d6242ef094c3efa63a55769d2438d0c1416459137c3ede8ee2e"
+    },
+    "aad_c2h_hex": "0010000102030405060708090a0b0c0d0e0f00056170702d310003633268000132000131",
+    "aad_h2c_hex": "0010000102030405060708090a0b0c0d0e0f000668616e642d310003683263000132000132",
+    "nonce_hex": "000102030405060708090a0b",
+    "frame_c2h": {
+      "seq": 1,
+      "plaintext": "hello-c2h",
+      "frame_hex": "020000000000000001000102030405060708090a0b8d6db637f51698bd60adfc9287a04fc75d06e2ec5285e25990"
+    },
+    "frame_h2c": {
+      "seq": 2,
+      "plaintext": "hello-h2c",
+      "frame_hex": "020000000000000002000102030405060708090a0b47f9573b9523d5f46cb034e924b40de83503a3530c9555b145"
+    },
+    "negative": [
+      "frame version byte != 2 -> reject, no v1 fallback",
+      "header seq != envelope seq / expected seq -> reject",
+      "AAD device = receiver instead of sender -> AEAD fail",
+      "same frame under a different session_id/transcript (new connection) -> AEAD fail",
+      "replayed seq <= last seen in same session+direction -> reject before side effects",
+      "v2 hello without 32B challenge -> connection rejected, no silent v1 downgrade"
+    ]
+  }
 }
