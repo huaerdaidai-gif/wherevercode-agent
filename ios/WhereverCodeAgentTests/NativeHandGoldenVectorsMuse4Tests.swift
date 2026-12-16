@@ -13,6 +13,7 @@ import XCTest
 /// ded863119d0ec0f6b13e07a1b149269cee3f52f7). Every check prints PASS/FAIL with
 /// the actual hex so the CI raw log is the evidence.
 /// CI entry: iOS SPM job `swift test --package-path ios` (see evidence doc).
+/// Round 2: seal_v2_corrected + handshake negative semantics.
 final class NativeHandGoldenVectorsMuse4Tests: XCTestCase {
 
     private func hex(_ data: Data) -> String {
