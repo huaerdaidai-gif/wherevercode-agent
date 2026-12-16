@@ -252,6 +252,17 @@ final class HandClientTests: XCTestCase {
             sessionId: otherSession, senderDeviceId: "iphone-test",
             direction: "c2h", expectedSeq: 1
         ))
+        // seq 超 Int.max：拒绝而非 Int 转换 trap。
+        XCTAssertThrowsError(try HandCrypto.sealV2(
+            connectionKey: connectionKey, plaintext: message,
+            sessionId: sessionId, senderDeviceId: "iphone-test",
+            direction: "c2h", seq: UInt64.max
+        ))
+        XCTAssertThrowsError(try HandCrypto.openV2(
+            connectionKey: connectionKey, sealedData: sealed,
+            sessionId: sessionId, senderDeviceId: "iphone-test",
+            direction: "c2h", expectedSeq: UInt64.max
+        ))
         // v1 open 不能解 v2 帧（无异常降级通道）。
         XCTAssertThrowsError(try HandCrypto.open(sessionKey: sessionKey, sealedData: sealed))
     }
