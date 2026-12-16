@@ -81,12 +81,14 @@ _last_beat = [0.0]
 
 def _watchdog_loop():
     import sys, traceback
-    path = os.path.join(os.path.dirname(_state_dir), "hand-host-heartbeat-python.log")
+    path = os.path.join(_log_dir, "hand-host-heartbeat-python.log")
     while True:
         time.sleep(1)
         if _last_beat[0] and time.monotonic() - _last_beat[0] > 3:
             try:
-                with open(path, "a", encoding="utf-8") as fh:
+                if os.path.exists(path) and os.path.getsize(path) > 5_000_000:
+                os.replace(path, path + ".1")
+            with open(path, "a", encoding="utf-8") as fh:
                     fh.write("watchdog stall t=%d\n" % int(time.time() * 1000))
                     for tid, frame in sys._current_frames().items():
                         fh.write("thread %s\n" % tid)
@@ -98,7 +100,7 @@ def _watchdog_loop():
 
 
 def _heartbeat_loop():
-    path = os.path.join(os.path.dirname(_state_dir), "hand-host-heartbeat-python.log")
+    path = os.path.join(_log_dir, "hand-host-heartbeat-python.log")
     while True:
         try:
             boot = time.clock_gettime(time.CLOCK_BOOTTIME)
@@ -116,8 +118,9 @@ def _heartbeat_loop():
         time.sleep(1)
 
 
-def start(state_dir, relay_addr, relay_secret):
-    global _thread, _status, _applied, _state_dir, _status_thread_started
+def start(state_dir, relay_addr, relay_secret, log_dir=None):
+    global _thread, _status, _applied, _state_dir, _status_thread_started, _log_dir
+    _log_dir = log_dir or os.path.dirname(state_dir)
     with _lock:
         _state_dir = state_dir
         wanted = (relay_addr or "", relay_secret or "")

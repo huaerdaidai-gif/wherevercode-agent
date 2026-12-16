@@ -86,6 +86,7 @@ class HandHostService : Service() {
                     "start", stateDir,
                     prefs.getString("relay_addr", "") ?: "",
                     prefs.getString("relay_token", "") ?: "",
+                    (getExternalFilesDir(null) ?: filesDir).absolutePath,
                 )
             } catch (e: Exception) {
                 File(filesDir, "hand-host-error.txt").writeText(e.toString())
