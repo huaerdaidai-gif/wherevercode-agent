@@ -40,19 +40,14 @@ class TestReviewerIdentity(PoolBase):
         self.assertEqual(rrow["reviewer_id"], rev_id)
 
     def test_public_pool_self_claim_rejected(self):
-        # Pool self-claim (even coordinator scope+grant) rejected
-        # at claim gate; assigned reviewer may claim and rule.
+        # Ordinary seat self-claim rejected; coordinator scope+grant
+        # controlled claim formally assigns and may rule (real API).
+        _, plain = self.make_seat(name="plain")
         coord_id, coord = self.make_seat(scopes=("agent", "coordinator"), name="coord")
         self.grant(coord_id)
         tid, review = self.flow()
-        is_err, res = self.call(coord, "claim_task", {"task_id": review["task_id"]})
+        is_err, res = self.call(plain, "claim_task", {"task_id": review["task_id"]})
         self.assertTrue(is_err, self.msg(res))
-        row = self.store._row(tid)
-        self.assertEqual((row["state"], row["verdict"]), ("reviewing", None))
-        c = self.store._conn
-        c.execute("UPDATE tasks SET assigned_reviewer_id=?,"
-                  " assigned_reviewer_name='coord' WHERE task_id IN (?,?)",
-                  (coord_id, tid, review["task_id"])); c.commit()
         is_err, res = self.call(coord, "claim_task", {"task_id": review["task_id"]})
         self.assertFalse(is_err, self.msg(res))
         is_err, res = self.verdict(coord, review["task_id"], "changes_requested")

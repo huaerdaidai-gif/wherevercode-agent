@@ -190,33 +190,52 @@ class TestPublicReviewPool(PoolBase):
         self.assertIn("防自审", self.msg(res))
         self.assertEqual(
             len(self.events(review_id, "claim_refused_self_review")), 1)
-        # Public-pool self-claim rejected for plain and coordinator
-        # seats alike (xiaodou a124c11e).
+        # Ordinary seat self-claim rejected (xiaodou a124c11e).
         _, plain = self.make_seat(name="plain")
         is_err, res = self.call(plain, "claim_task", {"task_id": review_id})
         self.assertTrue(is_err)
         self.assertIn("自领", self.msg(res))
+        # Coordinator controlled claim via real API: scope+grant
+        # formally self-assigns, then verdict is authorized.
         coord2_id, coord2 = self.make_seat(scopes=("agent", "coordinator"),
                                            name="coord2")
-        self.call(self.owner, "coordinator_grant", {
-            "agent_id": coord2_id, "project_id": "proj-pool"})
-        is_err, res = self.call(coord2, "claim_task",
-                                {"task_id": review_id})
-        self.assertTrue(is_err, self.msg(res))
-        self.assertEqual(len(self.events(
-            review_id, "claim_refused_review_not_authorized")), 2)
-        # Once formally assigned, the reviewer may claim and rule.
-        c = self.store._conn
-        c.execute("UPDATE tasks SET assigned_reviewer_id=?,"
-                  " assigned_reviewer_name='coord2' WHERE task_id IN (?,?)",
-                  (coord2_id, task_id, review_id)); c.commit()
+        self.grant(coord2_id)
         is_err, res = self.call(coord2, "claim_task",
                                 {"task_id": review_id})
         self.assertFalse(is_err, self.msg(res))
+        row = self.store._row(review_id)
+        self.assertEqual(row["assigned_reviewer_id"], coord2_id)
+        self.assertEqual(row["pool_claimed"], 0)
         is_err, res = self.call(coord2, "submit_result", {
-            "task_id": review_id, "verdict": "approve", "summary": "指定审查通过"})
+            "task_id": review_id, "verdict": "approve", "summary": "协调领取审查通过"})
         self.assertFalse(is_err, self.msg(res))
         self.assertEqual(self.store._row(task_id)["state"], "approved")
+        self.assertEqual(self.store._row(task_id)["reviewer_id"], coord2_id)
+
+    def test_coordinator_reassign_review_formal_assign_e2e(self):
+        # Formal assign entry, real API only (no DB patching):
+        # coordinator reassigns pool review to a plain reviewer,
+        # who then claims and rules.
+        task_id, review_id, _ = self._pool_review()
+        coord_id, coord = self.make_seat(scopes=("agent", "coordinator"),
+                                         name="coord3")
+        self.grant(coord_id)
+        rev_id, rev = self.make_seat(name="rev2")
+        is_err, res = self.call(rev, "claim_task", {"task_id": review_id})
+        self.assertTrue(is_err)
+        is_err, res = self.call(coord, "reassign_task", {
+            "task_id": review_id, "agent": rev_id, "reason": "正式指派审查"})
+        self.assertFalse(is_err, self.msg(res))
+        row = self.store._row(review_id)
+        self.assertEqual(row["assigned_reviewer_id"], rev_id)
+        self.assertEqual(row["pool_claimed"], 0)
+        is_err, res = self.call(rev, "claim_task", {"task_id": review_id})
+        self.assertFalse(is_err, self.msg(res))
+        is_err, res = self.call(rev, "submit_result", {
+            "task_id": review_id, "verdict": "changes_requested",
+            "summary": "指派审查打回"})
+        self.assertFalse(is_err, self.msg(res))
+        self.assertEqual(self.store._row(task_id)["reviewer_id"], rev_id)
 
 class TestOneActiveTaskRule(PoolBase):
     def test_busy_seat_refused_public_and_designated(self):
@@ -523,9 +542,10 @@ class TestPoolScopeR2(PoolBase):
         coord_id, coord = self.make_seat(
             scopes=("agent", "coordinator"), name="coord")
         self.grant(coord_id, chan=self.chan)
+        # In-scope coordinator controlled claim succeeds (formal).
         is_err, res = self.call(coord, "claim_task",
                                 {"task_id": review["task_id"]})
-        self.assertTrue(is_err, self.msg(res))
+        self.assertFalse(is_err, self.msg(res))
 
     def test_start_rework_refused_when_busy_no_round_consumed(self):
         # Item 4: start_rework runs the same one-active-task gate in

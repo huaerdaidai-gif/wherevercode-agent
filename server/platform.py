@@ -4368,7 +4368,16 @@ class Store:
                 _parent = self._row(row["parent_id"]) if row.get("parent_id") else None
                 _assigned = {row.get("assigned_reviewer_id"),
                              (_parent or {}).get("assigned_reviewer_id")}
-                if agent_id not in _assigned:
+                # Coordinator controlled claim: coordinator scope +
+                # active grant for this project/channel is a formal
+                # self-assignment (stamped in claim_task), not a
+                # public self-claim. Ordinary seats stay rejected.
+                _agent = self.get_agent(agent_id) or {}
+                _coord = "coordinator" in (_agent.get("scopes") or "").split(",") and \
+                    self.has_grant(agent_id, row.get("project_id"),
+                                   self._effective_channel_id(row))
+                self._claim_formal_review = bool(_coord)
+                if agent_id not in _assigned and not _coord:
                     self._pending_claim_audit = {
                         "task_id": task_id, "agent_id": agent_id,
                         "agent_name": agent_name,
@@ -4496,8 +4505,17 @@ class Store:
             # re-verified on rework) from a designated one (original
             # binding stands). A designated claim leaves the marker
             # at its default 0.
+            _formal = public and row["kind"] == "review" and \
+                getattr(self, "_claim_formal_review", False)
             bind = dict(assignee_id=agent_id, assignee_name=agent_name,
-                        pool_claimed=1) if public else {}
+                        pool_claimed=0 if _formal else 1,
+                        **(dict(assigned_reviewer_id=agent_id,
+                                assigned_reviewer_name=agent_name)
+                           if _formal else {})) if public else {}
+            if _formal and row.get("parent_id"):
+                self._update(row["parent_id"],
+                             assigned_reviewer_id=agent_id,
+                             assigned_reviewer_name=agent_name)
             self._update(task_id, state=CLAIMED, lease_until=now + self.lease_seconds,
                          claimed_by_id=agent_id, claimed_by_name=agent_name,
                          attempt=row["attempt"] + 1, attempt_id=attempt_id,
@@ -5807,8 +5825,21 @@ class Store:
                 raise PlatformError("新执行者不是该频道的成员",
                               409, "assignee_not_member")
             old_name = row["assignee_name"]
+            _extra = {}
+            if row["kind"] == "review":
+                # Formal reviewer assignment entry: reassigning a
+                # review designates the reviewer (pool_claimed=0)
+                # on both review and parent, so claim+verdict are
+                # authorized without any DB-side patching.
+                _extra = dict(assigned_reviewer_id=new_agent_id,
+                              assigned_reviewer_name=target["name"],
+                              pool_claimed=0)
+                if row.get("parent_id"):
+                    self._update(row["parent_id"],
+                                 assigned_reviewer_id=new_agent_id,
+                                 assigned_reviewer_name=target["name"])
             self._update(task_id, assignee_id=new_agent_id,
-                         assignee_name=target["name"])
+                         assignee_name=target["name"], **_extra)
             if row["state"] == DISPATCHED:
                 self._conn.execute(
                     "UPDATE app_seat_dispatches SET agent_id=?,"
