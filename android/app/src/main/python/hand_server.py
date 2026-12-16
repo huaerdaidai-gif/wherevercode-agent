@@ -416,6 +416,31 @@ def open_sealed(session_key: bytes, sealed: bytes) -> bytes:
     return AESGCM(session_key).decrypt(nonce, ciphertext, None)
 
 
+def derive_direction_key(session_key: bytes, direction: str) -> bytes:
+    """方向密钥隔离：h2c=hand->control，c2h=control->hand。"""
+    if direction not in ("h2c", "c2h"):
+        raise ValueError("bad direction")
+    salt = hashlib.sha256(HKDF_INFO + b"/" + direction.encode()).digest()
+    return hkdf_sha256(session_key, salt, HKDF_INFO + b"/" + direction.encode(), 32)
+
+
+def build_aad(session_id: bytes, device_id: str, direction: str, version: int, seq: int) -> bytes:
+    parts = [session_id, device_id.encode(), direction.encode(), str(version).encode(), str(seq).encode()]
+    return b"".join(len(x).to_bytes(2, "big") + x for x in parts)
+
+
+def seal_v2(session_key: bytes, plaintext: bytes, aad: bytes, direction: str) -> bytes:
+    nonce = os.urandom(12)
+    return nonce + AESGCM(derive_direction_key(session_key, direction)).encrypt(nonce, plaintext, aad)
+
+
+def open_sealed_v2(session_key: bytes, sealed: bytes, aad: bytes, direction: str) -> bytes:
+    if len(sealed) < 12 + 16:
+        raise ValueError("sealed blob too short")
+    nonce, ciphertext = sealed[:12], sealed[12:]
+    return AESGCM(derive_direction_key(session_key, direction)).decrypt(nonce, ciphertext, aad)
+
+
 def read_frame(conn: socket.socket, timeout: float) -> bytes:
     conn.settimeout(timeout)
     header = b""
