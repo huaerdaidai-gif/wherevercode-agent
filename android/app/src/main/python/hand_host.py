@@ -98,6 +98,11 @@ def _watchdog_loop():
 
 def _heartbeat_loop():
     path = os.path.join(_log_dir, "hand-host-heartbeat-python.log")
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write("session pid=%d t=%d\n" % (os.getpid(), int(time.time() * 1000)))
+    except Exception:
+        pass
     while True:
         try:
             boot = time.clock_gettime(time.CLOCK_BOOTTIME)
