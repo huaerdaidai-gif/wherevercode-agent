@@ -105,8 +105,8 @@ class NativeHandGoldenVectorsMuse4Test {
             z2 = mod(e.multiply(mod(aa.add(mod(a24.multiply(e))))))
         }
         if (swap == 1) {
-            val tx = x2; x2 = x3; x3 = tx
-            val tz = z2; z2 = z3; z3 = tz
+            x2 = x3
+            z2 = z3
         }
         val result = mod(x2.multiply(z2.modPow(p.subtract(BigInteger.valueOf(2)), p)))
         val bytes = result.toByteArray()

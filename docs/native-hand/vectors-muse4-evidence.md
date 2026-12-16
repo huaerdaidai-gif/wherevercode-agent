@@ -88,9 +88,28 @@ No third-party packages (no cryptography/PyCrypto/nacl needed).
 
 ## Kotlin / Swift raw runs (CI)
 
-Added in a follow-up commit on this branch once CI finishes: workflow run
-ids, job conclusions for the exact head SHA, and the PASS lines extracted
-from the raw CI logs. Skipped/abandoned jobs are not counted as passing.
+First head d4284a75f9a475aa858202b9d21d4ac1b36d7575:
+- Android CI run 49792782958: completed/success. Job "Android Compile &
+  Unit Tests" (153404467606) success; raw log shows compilation of
+  NativeHandGoldenVectorsMuse4Test.kt, `> Task :app:testDebugUnitTest`,
+  `BUILD SUCCESSFUL in 5m 48s`, `Android gradle gate finished (rc=0)`.
+  Per-vector PASS prints are captured in the test XML inside artifact
+  `wherevercode-agent-test-reports-d4284a75f9a475aa858202b9d21d4ac1b36d7575`
+  (Gradle console does not expand test stdout in this workflow).
+  Lint job success; emulator/package jobs skipped (non-blocking by design,
+  not counted as passing evidence).
+- Hand Server Tests run 49792782841: completed/success (no server paths
+  changed; gate passed without running server tests — Python evidence is
+  the local raw log above, not this run).
+- iOS run 49792782711: completed/failure ONLY because the SPM job
+  (153404454685) was `abandoned` by the runner queue
+  (gate log: "spm-tests=abandoned"); contract-checks success, Xcode
+  simulator job success (148 selected tests; pure-logic files incl. this
+  one run via SPM, not in the simulator selected set). Abandoned is not
+  counted as passing. `github_rerun_workflow` is disabled server-side
+  (V5_GITHUB_ENABLE_RERUN unset), so this follow-up commit re-triggers CI.
+Final head run ids/conclusions are recorded in the submit summary and the
+channel delivery post for this task.
 
 ## Not verified
 

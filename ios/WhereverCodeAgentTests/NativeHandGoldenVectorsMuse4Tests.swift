@@ -10,6 +10,7 @@ import XCTest
 /// from docs/native-hand/golden-vectors.json at baseline
 /// 43611e1793d5f46316622eddf65c4f8439b96698. Every check prints PASS/FAIL with
 /// the actual hex so the CI raw log is the evidence.
+/// CI entry: iOS SPM job `swift test --package-path ios` (see evidence doc).
 final class NativeHandGoldenVectorsMuse4Tests: XCTestCase {
 
     private func hex(_ data: Data) -> String {
