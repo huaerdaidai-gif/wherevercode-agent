@@ -18,7 +18,9 @@ import javax.crypto.spec.SecretKeySpec
  * production helper. It uses only JCA primitives (MessageDigest, Mac, Cipher)
  * plus an RFC 7748 X25519 ladder written in this file. Expected values are
  * embedded below, transcribed from docs/native-hand/golden-vectors.json at
- * baseline 43611e1793d5f46316622eddf65c4f8439b96698. Every check prints
+ * baseline 43611e1793d5f46316622eddf65c4f8439b96698, plus the
+ * seal_v2_corrected group from the corrected final (SPEC.md:38-64, feat
+ * head ded863119d0ec0f6b13e07a1b149269cee3f52f7). Every check prints
  * PASS/FAIL with the actual hex so the CI raw log is the evidence.
  */
 class NativeHandGoldenVectorsMuse4Test {
@@ -171,6 +173,94 @@ class NativeHandGoldenVectorsMuse4Test {
         val kind = data[4].toInt() and 0xFF
         require(kind in 1..8) { "unknown kind $kind" }
         return kind to data.copyOfRange(5, 4 + length)
+    }
+
+    // Handshake gate (SPEC.md:52): all-zero X25519 shared secret is refused
+    // before any key derivation, even if the primitive returned it.
+    private fun requireNonZeroShared(shared: ByteArray): ByteArray {
+        require(!shared.all { it == 0.toByte() }) {
+            "all-zero X25519 shared secret: handshake rejected"
+        }
+        return shared
+    }
+
+    // Handshake gate (SPEC.md:45,49): recomputed transcript_hash must match.
+    private fun verifyTranscriptHash(transcript: ByteArray, expectedHashHex: String): ByteArray {
+        val actual = sha256(transcript)
+        require(actual.hex() == expectedHashHex) {
+            "transcript_hash mismatch actual=${actual.hex()}"
+        }
+        return actual
+    }
+
+    private fun buildTranscript(
+        handDeviceId: String, clientDeviceId: String,
+        handPub: ByteArray, clientPub: ByteArray, sessionId: ByteArray,
+        version: String, role: String, challenge: ByteArray
+    ): ByteArray {
+        val parts = listOf(
+            handDeviceId.toByteArray(Charsets.UTF_8),
+            clientDeviceId.toByteArray(Charsets.UTF_8),
+            sha256(handPub), sha256(clientPub), sessionId,
+            version.toByteArray(Charsets.UTF_8),
+            role.toByteArray(Charsets.UTF_8), challenge
+        )
+        var out = ByteArray(0)
+        for (part in parts) out += lp(part)
+        return out
+    }
+
+    // SPEC.md:53: salt=SHA256(session_id|transcript), cross-connection isolation.
+    private fun connectionKey(
+        sessionKey: ByteArray, sessionId: ByteArray, transcript: ByteArray
+    ): ByteArray = hkdf(
+        sessionKey, sha256(sessionId + transcript),
+        "wherevercode-hand-connection/v2".toByteArray(Charsets.UTF_8)
+    )
+
+    // SPEC.md:54: ikm=connection_key, salt=SHA256(info).
+    private fun connectionDirectionKey(connKey: ByteArray, direction: String): ByteArray {
+        val info = "wherevercode-hand-connection/v2/$direction".toByteArray(Charsets.UTF_8)
+        return hkdf(connKey, sha256(info), info)
+    }
+
+    // SPEC.md:57-58: 9B header [version=2:1B][seq:8B BE] + nonce + ct+tag;
+    // AAD binds session|sender|direction|"2"|seq (sender, never receiver).
+    private fun sealV2Frame(
+        key: ByteArray, sessionId: ByteArray, senderDeviceId: String,
+        direction: String, seq: Long, nonce: ByteArray, plaintext: ByteArray
+    ): ByteArray {
+        val header = byteArrayOf(2) + ByteArray(8) { ((seq shr (56 - it * 8)) and 0xFF).toByte() }
+        val aad = buildAad(sessionId, senderDeviceId, direction, 2, seq)
+        return header + nonce + aesGcmEncrypt(key, nonce, plaintext, aad)
+    }
+
+    // version!=2 rejected outright, no v1 fallback (SPEC.md:46,57);
+    // header seq must match expected/envelope seq; AAD uses sender device_id.
+    private fun openV2Frame(
+        frame: ByteArray, key: ByteArray, sessionId: ByteArray,
+        senderDeviceId: String, direction: String, expectedSeq: Long
+    ): Pair<Long, ByteArray> {
+        require(frame.size >= 9 + 12 + 16) { "truncated v2 frame" }
+        require(frame[0].toInt() == 2) {
+            "unsupported seal version ${frame[0]}: rejected, no v1 fallback"
+        }
+        var seq = 0L
+        for (i in 1..8) seq = (seq shl 8) or (frame[i].toLong() and 0xFF)
+        require(seq == expectedSeq) { "header seq $seq != expected seq $expectedSeq" }
+        val nonce = frame.copyOfRange(9, 21)
+        val blob = frame.copyOfRange(21, frame.size)
+        val aad = buildAad(sessionId, senderDeviceId, direction, 2, seq)
+        return seq to aesGcmDecrypt(key, nonce, blob, aad)
+    }
+
+    // SPEC.md:43-46: v2 hello must carry a 32B challenge; missing/short
+    // challenge or unknown version rejects, never a silent v1 downgrade.
+    private fun validateV2Hello(sealVersion: Int, challenge: ByteArray?) {
+        require(sealVersion == 2) { "seal_version $sealVersion != 2: rejected, no v1 downgrade" }
+        require(challenge != null && challenge.size == 32) {
+            "v2 hello without 32B challenge: rejected, no v1 downgrade"
+        }
     }
 
     @Test
@@ -350,25 +440,32 @@ class NativeHandGoldenVectorsMuse4Test {
             )
         }
 
-        val tamperedTranscriptParts = listOf(
-            "a".toByteArray(Charsets.UTF_8), "b".toByteArray(Charsets.UTF_8),
-            sha256(ByteArray(32)), sha256(ByteArray(32) { 1 }),
-            "12345678".toByteArray(Charsets.UTF_8),
-            "2".toByteArray(Charsets.UTF_8), "control".toByteArray(Charsets.UTF_8),
-            ByteArray(32)
+        // Transcript tamper: recompute transcript_hash and run the handshake
+        // gate; a tampered field must fail hash verification, not merely
+        // produce different bytes.
+        val goodHash = sha256(transcript).hex()
+        println("PASS transcript_hash_verify actual=${verifyTranscriptHash(transcript, goodHash).hex()}")
+        val tamperedTranscript = buildTranscript(
+            "a", "b", ByteArray(32), ByteArray(32) { 1 },
+            "12345678".toByteArray(Charsets.UTF_8), "2", "control", ByteArray(32)
         )
-        var tamperedTranscript = ByteArray(0)
-        for (part in tamperedTranscriptParts) tamperedTranscript += lp(part)
-        println(
-            "PASS negative.transcript_tampered_role rejected=" +
-                "${tamperedTranscript.hex() != transcript.hex()}"
-        )
-        assertTrue(tamperedTranscript.hex() != transcript.hex())
+        println("INFO transcript tampered_hash=${sha256(tamperedTranscript).hex()} expected_hash=$goodHash")
+        checkReject("transcript_tampered_role_handshake") {
+            verifyTranscriptHash(tamperedTranscript, goodHash)
+        }
 
+        // All-zero peer pub: the ladder returns an all-zero shared secret
+        // WITHOUT throwing; the handshake gate must refuse it before
+        // derivation (returning zero alone is not a rejection).
         val zeroShared = x25519(privA, ByteArray(32))
-        println("PASS negative.x25519_all_zero_peer_pub rejected=${zeroShared.all { it == 0.toByte() }} shared=${zeroShared.hex()}")
-        assertTrue(zeroShared.all { it == 0.toByte() })
+        println("INFO x25519 all-zero peer: primitive returned shared=${zeroShared.hex()} (no throw)")
+        checkReject("x25519_all_zero_peer_pub_handshake") { requireNonZeroShared(zeroShared) }
+        println("PASS x25519_nonzero_shared_accepted actual=${requireNonZeroShared(sharedAb).hex()}")
 
+        // Replay: INDEPENDENT MODEL ONLY. This state machine is written in
+        // this test and does not call any production replay guard; it
+        // evaluates the SPEC.md:60 rule, it is not evidence that the real
+        // implementation rejects.
         val lastSeq = mutableMapOf<String, Long>()
         fun replayOk(session: String, direction: String, seq: Long): Boolean {
             val key = "$session/$direction"
@@ -381,9 +478,161 @@ class NativeHandGoldenVectorsMuse4Test {
             replayOk("12345678", "h2c", 1), replayOk("12345678", "h2c", 1),
             replayOk("12345678", "h2c", 0), replayOk("12345678", "h2c", 5000)
         )
-        println("INFO replay seq 1,1,0,5000 -> $seqResults")
-        println("PASS negative.replay_duplicate_rollback_jump rejected=${seqResults == listOf(true, false, false, false)}")
+        println("INFO model.replay seq 1,1,0,5000 -> $seqResults (independent model, not production guard)")
+        println("PASS model.replay_duplicate_rollback_jump results=$seqResults")
         assertEquals(listOf(true, false, false, false), seqResults)
+
+        // ---- seal_v2_corrected (SPEC.md:38-64) ----
+        println("INFO seal_v2_corrected SPEC.md:38-64 session=16B server-random frame=9B-header aad=sender")
+        val sid = unhex("000102030405060708090a0b0c0d0e0f")
+        val challenge = unhex("202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f")
+        validateV2Hello(2, challenge)
+        println("PASS seal_v2_corrected.hello_challenge_32B accepted=true")
+        val cTranscript = buildTranscript(
+            "hand-1", "app-1",
+            unhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"),
+            unhex("202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f"),
+            sid, "1", "hand", challenge
+        )
+        check(
+            "seal_v2_corrected.transcript", cTranscript,
+            "000668616e642d3100056170702d310020630dcd2966c4336691125448bbb25b4" +
+                "ff412a49c732db2c8abc1b8581bd710dd002072dbb7336c76780023f83da4c355" +
+                "f2eeea85733b13d3477697917790c12290840010000102030405060708090a0b" +
+                "0c0d0e0f000131000468616e640020202122232425262728292a2b2c2d2e2f30" +
+                "3132333435363738393a3b3c3d3e3f"
+        )
+        check(
+            "seal_v2_corrected.transcript_hash",
+            verifyTranscriptHash(
+                cTranscript,
+                "be5467a0d43866907cc7cf0da6823ca1bae6d0aab21df956d685effc79b33c1c"
+            ),
+            "be5467a0d43866907cc7cf0da6823ca1bae6d0aab21df956d685effc79b33c1c"
+        )
+        val connKey = connectionKey(sessionKey, sid, cTranscript)
+        check(
+            "seal_v2_corrected.connection_key", connKey,
+            "6c2136aed448db544e0d5a53259575f6520ba71f0b294c8734e5d0daba35b233"
+        )
+        val cC2h = connectionDirectionKey(connKey, "c2h")
+        val cH2c = connectionDirectionKey(connKey, "h2c")
+        check(
+            "seal_v2_corrected.direction_keys.c2h", cC2h,
+            "31ebd215d2e327b4d5c15f4eec00f41e15cd0ac3949c2a32759053544b336962"
+        )
+        check(
+            "seal_v2_corrected.direction_keys.h2c", cH2c,
+            "4cea8d7f91097d6242ef094c3efa63a55769d2438d0c1416459137c3ede8ee2e"
+        )
+        check(
+            "seal_v2_corrected.aad_c2h", buildAad(sid, "app-1", "c2h", 2, 1),
+            "0010000102030405060708090a0b0c0d0e0f00056170702d310003633268000132000131"
+        )
+        check(
+            "seal_v2_corrected.aad_h2c", buildAad(sid, "hand-1", "h2c", 2, 2),
+            "0010000102030405060708090a0b0c0d0e0f000668616e642d310003683263000132000132"
+        )
+        val nonceV2 = unhex("000102030405060708090a0b")
+        val frameC2h = sealV2Frame(
+            cC2h, sid, "app-1", "c2h", 1, nonceV2,
+            "hello-c2h".toByteArray(Charsets.UTF_8)
+        )
+        val frameH2c = sealV2Frame(
+            cH2c, sid, "hand-1", "h2c", 2, nonceV2,
+            "hello-h2c".toByteArray(Charsets.UTF_8)
+        )
+        check(
+            "seal_v2_corrected.frame_c2h", frameC2h,
+            "020000000000000001000102030405060708090a0b8d6db637f51698bd60adfc9287a04fc75d06e2ec5285e25990"
+        )
+        check(
+            "seal_v2_corrected.frame_h2c", frameH2c,
+            "020000000000000002000102030405060708090a0b47f9573b9523d5f46cb034e924b40de83503a3530c9555b145"
+        )
+        val openedC = openV2Frame(frameC2h, cC2h, sid, "app-1", "c2h", 1)
+        val openedH = openV2Frame(frameH2c, cH2c, sid, "hand-1", "h2c", 2)
+        println("PASS seal_v2_corrected.open_c2h seq=${openedC.first} plaintext=${String(openedC.second, Charsets.UTF_8)}")
+        println("PASS seal_v2_corrected.open_h2c seq=${openedH.first} plaintext=${String(openedH.second, Charsets.UTF_8)}")
+        assertEquals("hello-c2h", String(openedC.second, Charsets.UTF_8))
+        assertEquals("hello-h2c", String(openedH.second, Charsets.UTF_8))
+
+        // negative 1: version byte != 2 -> reject, no v1 fallback
+        for (badVersion in listOf(1, 3)) {
+            val bad = frameC2h.copyOf()
+            bad[0] = badVersion.toByte()
+            checkReject("seal_v2_corrected.version_${badVersion}_no_v1_fallback") {
+                openV2Frame(bad, cC2h, sid, "app-1", "c2h", 1)
+            }
+        }
+        // negative 2: header seq != expected/envelope seq -> reject
+        checkReject("seal_v2_corrected.header_seq_mismatch") {
+            openV2Frame(frameC2h, cC2h, sid, "app-1", "c2h", 2)
+        }
+        val seqTampered = frameC2h.copyOf()
+        seqTampered[8] = 9
+        checkReject("seal_v2_corrected.header_seq_tampered_aad") {
+            openV2Frame(seqTampered, cC2h, sid, "app-1", "c2h", 9)
+        }
+        // negative 3: AAD device = receiver instead of sender -> AEAD fail
+        checkReject("seal_v2_corrected.aad_receiver_device") {
+            openV2Frame(frameC2h, cC2h, sid, "hand-1", "c2h", 1)
+        }
+        checkReject("seal_v2_corrected.aad_receiver_device_h2c") {
+            openV2Frame(frameH2c, cH2c, sid, "app-1", "h2c", 2)
+        }
+        // negative 4: same frame under a different session_id/transcript
+        val sid2 = sid.copyOf()
+        sid2[0] = (sid2[0].toInt() xor 1).toByte()
+        val transcript2 = buildTranscript(
+            "hand-1", "app-1",
+            unhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"),
+            unhex("202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f"),
+            sid2, "1", "hand", challenge
+        )
+        val conn2 = connectionKey(sessionKey, sid2, transcript2)
+        println(
+            "INFO seal_v2_corrected.cross_connection conn_key=${connKey.hex()} " +
+                "conn_key_new=${conn2.hex()} differ=${connKey.hex() != conn2.hex()}"
+        )
+        assertTrue(connKey.hex() != conn2.hex())
+        checkReject("seal_v2_corrected.old_frame_new_session") {
+            openV2Frame(frameC2h, connectionDirectionKey(conn2, "c2h"), sid2, "app-1", "c2h", 1)
+        }
+        // negative 5: replayed seq <= last seen (independent model guard;
+        // AEAD verified above, side-effect counter proves pre-side-effect)
+        val seenSeq = mutableMapOf<String, Long>()
+        val sideEffects = mutableListOf<Long>()
+        fun modelAccept(seq: Long) {
+            val last = seenSeq["c2h"] ?: 0L
+            require(seq > last) { "replayed seq $seq <= last $last" }
+            seenSeq["c2h"] = seq
+            sideEffects.add(seq)
+        }
+        modelAccept(openedC.first)
+        checkReject("seal_v2_corrected.model_replay_duplicate_seq") { modelAccept(1) }
+        checkReject("seal_v2_corrected.model_replay_rollback_seq") { modelAccept(0) }
+        println("INFO seal_v2_corrected.model_replay side_effects=$sideEffects (model guard, not production)")
+        assertEquals(listOf(1L), sideEffects)
+        // negative 6: v2 hello without 32B challenge -> reject, no downgrade
+        checkReject("seal_v2_corrected.hello_missing_challenge") { validateV2Hello(2, null) }
+        checkReject("seal_v2_corrected.hello_short_challenge") {
+            validateV2Hello(2, challenge.copyOfRange(0, 16))
+        }
+        checkReject("seal_v2_corrected.hello_unknown_version") { validateV2Hello(3, challenge) }
+        // transcript tamper under corrected inputs: hash gate rejects
+        val tamperedC = buildTranscript(
+            "hand-1", "app-1",
+            unhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"),
+            unhex("202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f"),
+            sid, "1", "control", challenge
+        )
+        checkReject("seal_v2_corrected.transcript_tampered_handshake") {
+            verifyTranscriptHash(
+                tamperedC,
+                "be5467a0d43866907cc7cf0da6823ca1bae6d0aab21df956d685effc79b33c1c"
+            )
+        }
 
         println("RESULT ALL PASS")
     }
