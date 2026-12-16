@@ -1,3 +1,4 @@
+// CI evidence backfilled in docs/native-hand/vectors/logs/swift.log
 import XCTest
 import CryptoKit
 

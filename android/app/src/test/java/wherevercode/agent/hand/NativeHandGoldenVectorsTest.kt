@@ -1,3 +1,4 @@
+// CI evidence backfilled in docs/native-hand/vectors/logs/kotlin.log
 package wherevercode.agent.hand
 
 import org.junit.Assert.assertEquals

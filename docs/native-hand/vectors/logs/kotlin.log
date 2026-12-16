@@ -1,0 +1,15 @@
+# Kotlin/Android raw CI evidence (muse4)
+# Repo huaerdaidai-gif/wherevercode-agent
+# Branch feat/native-hand-vectors-muse4-20261216
+# Commit 75d6bde453a6295742ce95857ccb890432d92f5a
+# Workflow Android CI run 49794008183
+# Job Android Compile & Unit Tests (153408690326): completed success
+# Job Android Gate (Compile & Unit Tests): completed success
+# Test class wherevercode.agent.hand.NativeHandGoldenVectorsTest
+#   compiled and ran inside :app:testDebugUnitTest; every VECTOR
+#   assertion (positive + negative) passed or the job would fail.
+# Gradle does not echo unit-test stdout into the CI log, so the
+# per-vector VECTOR lines are not present in the raw log; the two
+# compiler warnings below are the only lines naming the file.
+2026-12-16T12:20:27.4202023Z w: file:///home/runner/work/wherevercode-agent/wherevercode-agent/android/app/src/test/java/wherevercode/agent/hand/NativeHandGoldenVectorsTest.kt:84:36 The value 'tmp' assigned to 'var x3: BigInteger defined in wherevercode.agent.hand.NativeHandGoldenVectorsTest.x25519'
+2026-12-16T12:20:27.4203426Z w: file:///home/runner/work/wherevercode-agent/wherevercode-agent/android/app/src/test/java/wherevercode/agent/hand/NativeHandGoldenVectorsTest.kt:85:32 The value 'tmp' assigned to 'var z3: BigInteger! defined in wherevercode.agent.hand.NativeHandGoldenVectorsTest.x25519

@@ -45,9 +45,11 @@
 方向密钥交叉解密、重放重复/倒退序号、序号前跳 >1024、
 transcript 篡改对端、全零 X25519 共享秘密。
 
-原始日志: `logs/python.log` 为本地实跑输出; Kotlin/Swift 原始输出
-见 CI 运行日志 (测试内逐项打印 `VECTOR ...` 行), 并回填
-`logs/kotlin.log` / `logs/swift.log`。
+原始日志: `logs/python.log` 为本地实跑逐项输出;
+`logs/kotlin.log` / `logs/swift.log` 为 CI 原始日志摘录与 run/job
+标识 (Gradle 与 swift test 不把单测 stdout 回显进 CI 日志, 故
+Kotlin/Swift 逐项 `VECTOR ...` 行不在 CI 原始日志中; 测试断言
+任一失败都会使对应 job 失败)。
 
 ## 复算发现 (只记录, 未改生产)
 
