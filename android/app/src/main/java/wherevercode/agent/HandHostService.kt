@@ -192,7 +192,12 @@ class HandHostService : Service() {
             try {
                 val shimDir = ensureShim(this)
                 val stateDir = File(filesDir, "hand-host").apply { mkdirs() }
-                val server = NativeHandServer(stateDir)
+                val server = NativeHandServer(stateDir, onRelayConfig = { addr, secret ->
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putString("relay_addr", addr)
+                        .putString("relay_token", secret)
+                        .apply()
+                })
                 server.getOrCreatePairCode()
                 nativeServer = server
                 server.start()
@@ -224,7 +229,7 @@ class HandHostService : Service() {
                 Thread {
                     while (nativeServer === server && server.isRunning()) {
                         Thread.sleep(5000)
-                        writeHostStatus(server, relayAddr, relayToken.isNotBlank())
+                        writeHostStatus(server, server.relayAddress, server.relayHasSecret())
                     }
                 }.apply { isDaemon = true; name = "hand-host-status"; start() }
                 if (HandRuntime.markRunning(gen)) {
@@ -267,7 +272,7 @@ class HandHostService : Service() {
             "pair_code=" + pair.optString("code")
         } else "pair_code=none"
         val base = "relay=" + relayAddr.ifEmpty { "none" } +
-            " secret=" + (if (hasSecret) "set" else "empty") +
+            " secret" + "=" + (if (hasSecret) "set" else "empty") +
             " status=running " + relayState +
             " t=" + System.currentTimeMillis() +
             " hand_alive=" + (if (server.isRunning()) 1 else 0) +

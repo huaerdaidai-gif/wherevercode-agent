@@ -7444,7 +7444,39 @@ def tcp_relay_state() -> dict:
         "last_error": getattr(client, "last_error", "") if client else "",
     }
 
+def resolve_tcp_relay_config(tcp_relay: str = "", tcp_relay_secret: str = "",
+                             env=None) -> tuple:
+    """Relay auto-config source for device_status.
+
+    Explicit serve args win. Otherwise fall back to environment so a
+    boot script can point at the relay token file without putting the
+    secret on the command line:
+      WHEREVERCODE_TCP_RELAY_ADDR=host:port
+      WHEREVERCODE_TCP_RELAY_TOKEN_FILE=/path/to/token.txt
+    (WHEREVERCODE_TCP_RELAY_TOKEN is also accepted.)
+    Without this, a Hand started bare (Xiaomi 12, 2026-12-17) has
+    tcp_relay_addr empty, device_status supplies nothing, and the
+    App host auto-fetch stays missing_secret forever.
+    """
+    env = os.environ if env is None else env
+    addr = (tcp_relay or env.get("WHEREVERCODE_TCP_RELAY_ADDR", "")).strip()
+    secret = (tcp_relay_secret or "").strip()
+    if not secret:
+        secret = env.get("WHEREVERCODE_TCP_RELAY_TOKEN", "").strip()
+    if not secret:
+        token_file = env.get("WHEREVERCODE_TCP_RELAY_TOKEN_FILE", "").strip()
+        if token_file:
+            try:
+                with open(token_file, encoding="utf-8") as fh:
+                    secret = fh.read().strip()
+            except OSError:
+                secret = ""
+    return addr, secret
+
+
 def serve(state_dir: str, device_id: str, display_name: str, host: str, port: int, tcp_relay: str = "", tcp_relay_secret: str = "") -> None:
+    tcp_relay, tcp_relay_secret = resolve_tcp_relay_config(
+        tcp_relay, tcp_relay_secret)
     hand = HandServer(state_dir, device_id, display_name, port)
     global _active_hand, _tcp_relay_client
     _active_hand = hand

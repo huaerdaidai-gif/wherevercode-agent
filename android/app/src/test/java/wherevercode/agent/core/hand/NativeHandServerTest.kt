@@ -177,6 +177,42 @@ class NativeHandServerTest {
     }
 
     @Test
+    fun `set relay config admin applies live and persists via callback`() {
+        val state = tempDir()
+        var persisted: Pair<String, String>? = null
+        val freePort = java.net.ServerSocket(0).use { it.localPort }
+        val srv = NativeHandServer(state, port = freePort,
+            onRelayConfig = { addr, secret -> persisted = addr to secret })
+        srv.start()
+        try {
+            srv.setRelay("192.0.2.5:18744", "")
+            assertEquals(false, srv.relayHasSecret())
+            val kp = DeviceKeys.generateKeyPair()
+            val code = srv.rotatePairCode()
+            val c1 = connect(freePort, "phone-1", kp)
+            c1.call(JSONObject().put("type", "cross_device_pair_confirm")
+                .put("version", 1).put("code", code).put("seq", 1))
+            c1.socket.close()
+            val c2 = connect(freePort, "phone-1", kp)
+            val reply = c2.call(JSONObject()
+                .put("type", "wherevercode_device_admin").put("version", 1)
+                .put("seq", 1).put("action", "set_relay_config")
+                .put("confirmed", true)
+                .put("args", JSONObject()
+                    .put("tcp_relay_address", "127.0.0.1:1")
+                    .put("tcp_relay_token", "test-secret")))
+            assertEquals("wherevercode_device_admin_reply", reply.optString("type"))
+            assertEquals(true, reply.optJSONObject("args")!!.optBoolean("relay_config_set"))
+            assertEquals("127.0.0.1:1", srv.relayAddress)
+            assertEquals(true, srv.relayHasSecret())
+            assertEquals("127.0.0.1:1" to "test-secret", persisted)
+            c2.socket.close()
+        } finally {
+            srv.stop()
+        }
+    }
+
+    @Test
     fun `pair code wrong attempts lock`() {
         val srv = NativeHandServer(tempDir(), port = 0)
         srv.rotatePairCode()
