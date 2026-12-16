@@ -599,7 +599,7 @@ public struct HandCrypto {
         return try AES.GCM.open(sealedBox, using: sessionKey)
     }
 
-/// corrected v2 连接密钥 info（docs/native-hand/SPEC.md 更正定版）。
+    /// corrected v2 连接密钥 info（docs/native-hand/SPEC.md 更正定版）。
     public static let connectionInfo = "wherevercode-hand-connection/v2"
 
     /// 每连接 32B CSPRNG challenge（不缓存复用），hello 以
@@ -647,6 +647,9 @@ public struct HandCrypto {
         sessionId: Data, senderDeviceId: String, direction: String, seq: UInt64,
         nonceData: Data?
     ) throws -> Data {
+        guard seq <= UInt64(Int.max) else {
+            throw HandClientError.cryptoError("sealV2 seq out of range")
+        }
         let nonce = try nonceData.map { try AES.GCM.Nonce(data: $0) } ?? AES.GCM.Nonce()
         let aad = buildAad(sessionId: sessionId, deviceId: senderDeviceId, direction: direction, version: 2, seq: Int(seq))
         let box = try AES.GCM.seal(
@@ -667,7 +670,8 @@ public struct HandCrypto {
         connectionKey: SymmetricKey, sealedData: Data,
         sessionId: Data, senderDeviceId: String, direction: String, expectedSeq: UInt64
     ) throws -> Data {
-        guard sealedData.count >= 9 + 12 + 16, sealedData[sealedData.startIndex] == 2 else {
+        guard expectedSeq <= UInt64(Int.max),
+              sealedData.count >= 9 + 12 + 16, sealedData[sealedData.startIndex] == 2 else {
             throw HandClientError.invalidSealedBlob
         }
         let headerSeq = sealedData.dropFirst().prefix(8).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
