@@ -28,13 +28,13 @@ class HandHostService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
-    private val sessionId: String = UUID.randomUUID().toString()
+    private val sessionId: String get() = processSessionId
 
     private fun logDir(): File = getExternalFilesDir(null) ?: filesDir
 
     private fun marker(event: String) {
         try {
-            File(logDir(), "hand-host-heartbeat-kotlin.log").appendText(
+            File(logDir(), "hand-host-events.log").appendText(
                 "event=" + event + " session_id=" + sessionId +
                     " pid=" + Process.myPid() + " t=" + System.currentTimeMillis() + "\n",
             )
@@ -70,14 +70,16 @@ class HandHostService : Service() {
         Thread {
             val file = File(logDir(), "hand-host-heartbeat-kotlin.log")
             try {
-                file.appendText(
+                val events = File(logDir(), "hand-host-events.log")
+                events.appendText(
                     "session session_id=" + sessionId + " pid=" + Process.myPid() +
                         " t=" + System.currentTimeMillis() + " dir=" + logDir().absolutePath + "\n",
                 )
+                events.appendText(envInfo() + "\n")
                 if (Build.VERSION.SDK_INT >= 30) {
                     val am = getSystemService(ACTIVITY_SERVICE) as ActivityManager
                     for (info in am.getHistoricalProcessExitReasons(packageName, 0, 3)) {
-                        file.appendText(
+                        events.appendText(
                             "prev_exit reason=" + info.reason + " status=" + info.status +
                                 " t=" + info.timestamp + " desc=" + (info.description ?: "") + "\n",
                         )
@@ -112,6 +114,38 @@ class HandHostService : Service() {
                 }
             }
         }.start()
+    }
+
+    private fun envInfo(): String {
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        val am = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+        val version = try {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        } catch (_: Exception) { "?" }
+        val standby = try {
+            (getSystemService("usagestats") as android.app.usage.UsageStatsManager).appStandbyBucket
+        } catch (_: Exception) { -1 }
+        val battery = getSystemService(BATTERY_SERVICE) as android.os.BatteryManager
+        val cm = getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+        val net = when {
+            caps == null -> "none"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+            else -> "other"
+        }
+        return "env session_id=" + sessionId +
+            " model=" + Build.MANUFACTURER + "/" + Build.MODEL +
+            " sdk=" + Build.VERSION.SDK_INT +
+            " fingerprint=" + Build.FINGERPRINT +
+            " version=" + version +
+            " battery_whitelist=" + pm.isIgnoringBatteryOptimizations(packageName) +
+            " power_save=" + pm.isPowerSaveMode +
+            " bg_restricted=" + am.isBackgroundRestricted +
+            " standby_bucket=" + standby +
+            " net=" + net +
+            " battery_pct=" + battery.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) +
+            " charging=" + battery.isCharging
     }
 
     private fun startHand() {
@@ -167,6 +201,7 @@ class HandHostService : Service() {
     companion object {
         val heartbeatRunning = java.util.concurrent.atomic.AtomicBoolean(false)
         val heartbeatGeneration = java.util.concurrent.atomic.AtomicInteger(0)
+        val processSessionId: String = UUID.randomUUID().toString()
         private const val CHANNEL_ID = "wherevercode-hand-host"
         private const val NOTIFICATION_ID = 2
         const val PREFS = "hand_host"

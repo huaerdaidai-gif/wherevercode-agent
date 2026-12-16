@@ -21,6 +21,8 @@ _lock = threading.Lock()
 _log_lock = threading.Lock()
 _last_beat = [0.0]
 _LOG_MAX = 5_000_000
+_log_failures = [0]
+_faulthandler_fh = None
 
 
 def _status_path():
@@ -58,12 +60,14 @@ def _write_status():
     if not _state_dir:
         return
     addr, secret = _applied or ("", "")
-    base = "relay=%s secret=%s status=%s %s updated=%s" % (
+    base = "relay=%s secret=%s status=%s %s updated=%s t=%d log_failures=%d" % (
         addr or "none",
         "set" if secret else "empty",
         _status,
         _relay_state_text(),
         time.strftime("%H:%M:%S"),
+        int(time.time() * 1000),
+        _log_failures[0],
     )
     try:
         with open(_status_path(), "w", encoding="utf-8") as fh:
@@ -82,9 +86,18 @@ def _write_status():
 
 
 def _status_loop():
+    last_relay = None
     while True:
         time.sleep(5)
         _write_status()
+        current = _relay_state_text()
+        if last_relay is not None and current != last_relay:
+            try:
+                _append_event("relay_change t=%d %s\n"
+                              % (int(time.time() * 1000), current))
+            except Exception:
+                pass
+        last_relay = current
 
 
 def _heartbeat_path():
@@ -102,14 +115,25 @@ def _rotate_if_needed(path):
         pass
 
 
-def _append_log(text):
-    path = _heartbeat_path()
+def _append_file(path, text):
     with _log_lock:
         _rotate_if_needed(path)
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
+        try:
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(text)
+                fh.flush()
+                os.fsync(fh.fileno())
+        except Exception:
+            _log_failures[0] += 1
+            raise
+
+
+def _append_log(text):
+    _append_file(_heartbeat_path(), text)
+
+
+def _append_event(text):
+    _append_file(os.path.join(_log_dir, "hand-host-events.log"), text)
 
 
 def _watchdog_loop():
@@ -122,7 +146,7 @@ def _watchdog_loop():
         now = time.monotonic()
         if dumped_for is not None and _last_beat[0] > dumped_for:
             try:
-                _append_log("watchdog recovered t=%d stall_s=%.1f\n"
+                _append_event("watchdog recovered t=%d stall_s=%.1f\n"
                             % (int(time.time() * 1000), _last_beat[0] - dumped_for))
             except Exception:
                 pass
@@ -135,7 +159,7 @@ def _watchdog_loop():
                 chunks.append("thread %s name=%s\n" % (tid, names.get(tid, "?")))
                 chunks.append("".join(traceback.format_stack(frame)))
             try:
-                _append_log("".join(chunks))
+                _append_event("".join(chunks))
                 dumped_for = ref
             except Exception:
                 pass  # retry next second; do not mark dumped on failure
@@ -143,7 +167,7 @@ def _watchdog_loop():
 
 def _heartbeat_loop():
     try:
-        _append_log("session session_id=%s pid=%d t=%d dir=%s\n"
+        _append_event("session session_id=%s pid=%d t=%d dir=%s\n"
                     % (_session_id, os.getpid(), int(time.time() * 1000), _log_dir))
     except Exception:
         pass
@@ -170,7 +194,7 @@ def start(state_dir, relay_addr, relay_secret, log_dir=None, session_id=""):
         _session_id = session_id
         if _status_thread_started:
             try:
-                _append_log("session session_id=%s pid=%d t=%d dir=%s\n"
+                _append_event("session session_id=%s pid=%d t=%d dir=%s\n"
                             % (_session_id, os.getpid(),
                                int(time.time() * 1000), _log_dir))
             except Exception:
@@ -193,10 +217,25 @@ def start(state_dir, relay_addr, relay_secret, log_dir=None, session_id=""):
                 _status = "error: relay reconfig failed: %s" % exc
             _write_status()
             return _status
-        try:
-            os.remove(os.path.join(os.path.dirname(state_dir), "hand-host-error.txt"))
-        except OSError:
-            pass
+        for base in {os.path.dirname(state_dir), _log_dir}:
+            if not base:
+                continue
+            try:
+                os.remove(os.path.join(base, "hand-host-error.txt"))
+            except OSError:
+                pass
+        global _faulthandler_fh
+        if _faulthandler_fh is None:
+            try:
+                import faulthandler
+                _faulthandler_fh = open(
+                    os.path.join(_log_dir, "hand-host-events.log"),
+                    "a", encoding="utf-8")
+                faulthandler.enable(file=_faulthandler_fh)
+                faulthandler.dump_traceback_later(
+                    60, repeat=True, file=_faulthandler_fh)
+            except Exception:
+                _faulthandler_fh = None
         _applied = wanted
         _status = "starting"
         _write_status()
@@ -225,13 +264,16 @@ def start(state_dir, relay_addr, relay_secret, log_dir=None, session_id=""):
                 _status = "error: %s" % exc
                 try:
                     import traceback
-                    text = traceback.format_exc()
+                    text = "error t=%d session_id=%s\n%s" % (
+                        int(time.time() * 1000), _session_id,
+                        traceback.format_exc())
                     for base in {os.path.dirname(state_dir), _log_dir}:
                         if not base:
                             continue
                         try:
-                            with open(os.path.join(base, "hand-host-error.txt"),
-                                      "w", encoding="utf-8") as fh:
+                            err = os.path.join(base, "hand-host-error.txt")
+                            _rotate_if_needed(err)
+                            with open(err, "a", encoding="utf-8") as fh:
                                 fh.write(text)
                         except Exception:
                             pass

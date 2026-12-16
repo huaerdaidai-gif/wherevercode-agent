@@ -11,49 +11,77 @@ from a relay/network outage.
 The relay secret is read from --token-file or the RELAY_TOKEN env var and
 is never written to the log.
 
+Caveats: "absent" lags reality - the relay only evicts a frozen Hand
+after its heartbeat timeout (90s in relay_server.py), so freezes shorter
+than that show only in the on-device heartbeat gap. Timestamps are this
+machine's clock; keep it NTP-synced and note any offset vs the phone.
+Each probe registers as a real control client with the shared secret;
+that is a visible session on the relay, not a passive tap.
+
 Example:
   RELAY_TOKEN=... python3 tools/hand_host_external_probe.py \
       --relay relay.example.com:18744 --target app-host \
       --interval 5 --log external-probe.log
 """
 import argparse
+import json
 import os
+import socket
 import sys
-import threading
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "..", "server"))
-from relay_tcp_client import RelayTcpClient  # noqa: E402
+from relay_server import (  # noqa: E402
+    KIND_CHALLENGE, KIND_ERROR, KIND_PROOF, KIND_REGISTER,
+    KIND_REGISTERED, encode_frame, proof_for, read_relay_frame,
+)
 
 
 def probe_once(relay, secret, target, timeout):
-    """Return (result, duration_ms, error). result: present|absent|error|timeout."""
-    client = RelayTcpClient(relay, secret, "control",
-                            "external-probe-%d" % os.getpid(), target)
-    box = {}
+    """Return (result, duration_ms, error). result: present|absent|error|timeout.
 
-    def run():
-        try:
-            client.connect_once(timeout=timeout)
-            box["present"] = client.target_present
-        except Exception as exc:  # noqa: BLE001
-            box["error"] = "%s: %s" % (type(exc).__name__, exc)
-
+    Raw handshake with the timeout applied to every step, so a stuck
+    relay cannot leak a thread or socket blocked for 95s.
+    """
+    host, _, port = relay.rpartition(":")
+    device_id = "external-probe-%d" % os.getpid()
     started = time.monotonic()
-    thread = threading.Thread(target=run, daemon=True)
-    thread.start()
-    thread.join(timeout + 2)
-    duration_ms = int((time.monotonic() - started) * 1000)
+    conn = None
     try:
-        client.close()
-    except Exception:
-        pass
-    if thread.is_alive():
-        return "timeout", duration_ms, "no reply within %ss" % (timeout + 2)
-    if "error" in box:
-        return "error", duration_ms, box["error"][:200]
-    return ("present" if box.get("present") else "absent"), duration_ms, ""
+        conn = socket.create_connection((host or "127.0.0.1", int(port)),
+                                        timeout=timeout)
+        conn.settimeout(timeout)
+        reg = {"role": "control", "device_id": device_id,
+               "target_device_id": target}
+        conn.sendall(encode_frame(KIND_REGISTER, json.dumps(reg).encode()))
+        kind, body = read_relay_frame(conn)
+        if kind == KIND_CHALLENGE:
+            proof = proof_for(secret, body, "control", device_id, target)
+            conn.sendall(encode_frame(KIND_PROOF, proof.encode()))
+            kind, body = read_relay_frame(conn)
+        duration_ms = int((time.monotonic() - started) * 1000)
+        if kind == KIND_ERROR:
+            info = json.loads(body.decode("utf-8", "replace") or "{}")
+            return "error", duration_ms, "relay error %s: %s" % (
+                info.get("code"), info.get("message"))
+        if kind != KIND_REGISTERED:
+            return "error", duration_ms, "relay register failed"
+        info = json.loads(body.decode("utf-8", "replace") or "{}")
+        return ("present" if info.get("target_present") else "absent"), \
+            duration_ms, ""
+    except (socket.timeout, TimeoutError):
+        return "timeout", int((time.monotonic() - started) * 1000), \
+            "no reply within %ss" % timeout
+    except Exception as exc:  # noqa: BLE001
+        return "error", int((time.monotonic() - started) * 1000), \
+            ("%s: %s" % (type(exc).__name__, exc))[:200]
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except OSError:
+                pass
 
 
 def main(argv=None):
