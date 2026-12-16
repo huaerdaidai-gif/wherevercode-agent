@@ -14425,15 +14425,31 @@ class MainActivity : AppCompatActivity() {
         val hostStatus = try {
             java.io.File(filesDir, "hand-host-status.txt").readText()
         } catch (_: Exception) { "" }
-        box.addView(
-            UiKit.text(
-                this,
-                "主机中继：" + (if (relayAddr.isBlank()) "未配置（开启时自动取）" else relayAddr) +
-                    (if (hostStatus.isBlank()) "" else "\n主机状态：" + hostStatus) +
-                    if (hostError.isBlank()) "" else "\n主机错误：" + hostError,
-                11f, R.color.text_secondary,
-            ),
+        val hostStatusView = UiKit.text(
+            this,
+            "主机中继：" + (if (relayAddr.isBlank()) "未配置（开启时自动取）" else relayAddr) +
+                (if (hostStatus.isBlank()) "" else "\n主机状态：" + hostStatus) +
+                if (hostError.isBlank()) "" else "\n主机错误：" + hostError,
+            11f, R.color.text_secondary,
         )
+        box.addView(hostStatusView)
+        // 状态行自动刷新：每 3 秒重读状态文件，页面开着也能看熄屏是否冻结。
+        hostStatusView.postDelayed(object : Runnable {
+            override fun run() {
+                if (!hostStatusView.isAttachedToWindow) return
+                val st = try {
+                    java.io.File(filesDir, "hand-host-status.txt").readText()
+                } catch (_: Exception) { "" }
+                val err = try {
+                    java.io.File(filesDir, "hand-host-error.txt").readText()
+                } catch (_: Exception) { "" }
+                hostStatusView.text =
+                    "主机中继：" + (if (relayAddr.isBlank()) "未配置（开启时自动取）" else relayAddr) +
+                        (if (st.isBlank()) "" else "\n主机状态：" + st) +
+                        if (err.isBlank()) "" else "\n主机错误：" + err
+                hostStatusView.postDelayed(this, 3000)
+            }
+        }, 3000)
         // 自动取失败时的高级后路：手动填中继地址+令牌，保存即重启主机。
         val relayAddrInput = EditText(this).apply {
             hint = "中继地址 host:port（高级）"
