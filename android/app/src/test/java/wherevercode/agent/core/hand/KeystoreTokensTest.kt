@@ -5,6 +5,11 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.fail
 import org.junit.Test
 
+/**
+ * Covers Keystore token migration: the secure copy is re-verified
+ * (CONFIRMED stage + legacy entry gone) before the legacy token is
+ * deleted, and read/write failures fail closed without data loss.
+ */
 class KeystoreTokensTest {
     private class FakeStore : TokenStore {
         val values = mutableMapOf<String, String>()
