@@ -4,6 +4,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/**
+ * Covers pairing authentication rate limiting: restore failures
+ * (unreadable or unparseable persisted state) fail closed instead
+ * of resetting the limiter.
+ */
 class PairingAuthTest {
     private class MemoryStore : PairingRateLimiter.Store {
         var value: String? = null
