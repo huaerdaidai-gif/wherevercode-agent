@@ -488,6 +488,10 @@ class AcpError(RuntimeError):
     """Error raised during ACP JSON-RPC communication."""
 
     def __init__(self, message: str, *, code: int | None = None, data=None, stderr: str = ""):
+        # stderr is part of the message: callers that only str() the
+        # error (p3 status/UI) must still show why the agent died.
+        if stderr and stderr.strip() and stderr.strip() not in message:
+            message = message + "\nstderr: " + stderr.strip()
         super().__init__(message)
         self.code = code
         self.data = data
@@ -915,10 +919,27 @@ class AcpClient:
                                 return parsed
                         except json.JSONDecodeError:
                             pass
-                    rc = self.proc.poll()
+                    # Wait briefly and drain stderr to EOF: a
+                    # nonblocking read races the dying process and
+                    # loses the actual failure reason (309 rc=1
+                    # showed no stderr at all).
+                    try:
+                        rc = self.proc.wait(timeout=2)
+                    except Exception:
+                        rc = self.proc.poll()
+                    if err_fd is not None:
+                        while True:
+                            ready, _, _ = select.select([err_fd], [], [], 0.5)
+                            if not ready:
+                                break
+                            chunk = os.read(err_fd, 65536)
+                            if not chunk:
+                                break
+                            self._stderr_chunks.append(
+                                chunk.decode("utf-8", errors="replace"))
                     raise AcpError(
                         f"ACP agent closed stdout unexpectedly (rc={rc})",
-                        stderr=self.read_stderr(),
+                        stderr="".join(self._stderr_chunks),
                     )
                 self._stdout_buf += chunk
 

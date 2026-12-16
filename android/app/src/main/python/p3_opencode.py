@@ -174,6 +174,37 @@ def install_shims(shim_dir, lib_dir):
         os.replace(tmp, dst)
 
 
+def ensure_sandbox_env(env, state_dir):
+    """Writable sandbox env for opencode (Bun) inside the App.
+
+    Termux provided TMPDIR/XDG_*/HOME config; the App sandbox provides
+    none: HOME was the state dir but TMPDIR/XDG were unset, so opencode
+    fell back to /tmp and ~/.config paths it cannot create on Android
+    and `acp` exited rc=1 with stdout closed (--version still worked,
+    it touches no dirs). Pin every writable dir under <state>/p3,
+    create them, and seed a minimal config if absent (never overwrite
+    a user config). Returns a new dict; caller env is not mutated."""
+    env = dict(env or {})
+    p3_dir = os.path.join(state_dir, "p3")
+    env["HOME"] = state_dir
+    env["TMPDIR"] = os.path.join(p3_dir, "tmp")
+    env["XDG_CONFIG_HOME"] = os.path.join(p3_dir, "xdg", "config")
+    env["XDG_DATA_HOME"] = os.path.join(p3_dir, "xdg", "data")
+    env["XDG_CACHE_HOME"] = os.path.join(p3_dir, "xdg", "cache")
+    env["XDG_STATE_HOME"] = os.path.join(p3_dir, "xdg", "state")
+    env.setdefault("LANG", "C.UTF-8")
+    for key in ("TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+                "XDG_CACHE_HOME", "XDG_STATE_HOME"):
+        os.makedirs(env[key], exist_ok=True)
+    cfg_dir = os.path.join(env["XDG_CONFIG_HOME"], "opencode")
+    os.makedirs(cfg_dir, exist_ok=True)
+    cfg = os.path.join(cfg_dir, "opencode.json")
+    if not os.path.exists(cfg):
+        with open(cfg, "w") as fh:
+            fh.write("{}\n")
+    return env
+
+
 def probe_acp(wrapper, timeout=30, env=None, cwd=None):
     """Real ACP initialize handshake; raises with reason on failure.
 
@@ -219,11 +250,19 @@ def write_wrapper(bin_dir, lib_dir, binary_path):
     os.makedirs(bin_dir, exist_ok=True)
     wrapper = os.path.join(bin_dir, "opencode")
     loader = os.path.join(lib_dir, "ld-musl-aarch64.so.1")
+    p3_dir = os.path.dirname(lib_dir)
     script = (
         "#!/bin/sh\n"
         "# P3 wrapper: musl opencode via bundled loader (K70-verified).\n"
+        "# Pin writable dirs under p3/: App sandbox has no usable /tmp\n"
+        "# or XDG dirs; without these `acp` exits rc=1 (309 on K70).\n"
         "unset LD_PRELOAD\n"
-        "LD_LIBRARY_PATH=%s exec %s %s \"$@\"\n" % (lib_dir, loader, binary_path)
+        "TMPDIR='%s/tmp' XDG_CONFIG_HOME='%s/xdg/config' "
+        "XDG_DATA_HOME='%s/xdg/data' XDG_CACHE_HOME='%s/xdg/cache' "
+        "XDG_STATE_HOME='%s/xdg/state' "
+        "LD_LIBRARY_PATH=%s exec %s %s \"$@\"\n"
+        % (p3_dir, p3_dir, p3_dir, p3_dir, p3_dir,
+           lib_dir, loader, binary_path)
     )
     with open(wrapper, "w") as fh:
         fh.write(script)
@@ -284,8 +323,8 @@ def _prepare_inner(state_dir, shim_dir, tarball_path, download, probe, acp_probe
     # Probe with the final dispatch env/cwd (hand_host sets PATH,
     # search-dirs and HOME before prepare); defaults mirror dispatch
     # inheritance from os.environ with the state dir as cwd/HOME.
-    if env is None:
-        env = dict(os.environ)
+    env = ensure_sandbox_env(env if env is not None else os.environ,
+                             state_dir)
     if cwd is None:
         cwd = state_dir
     version_line = probe_version(wrapper, env=env, cwd=cwd) if probe else ""
@@ -301,7 +340,10 @@ def _prepare_inner(state_dir, shim_dir, tarball_path, download, probe, acp_probe
             (acp_probe or probe_acp)(wrapper, env=env, cwd=cwd)
             agent["available"] = True
         except Exception as exc:  # noqa: BLE001 - reason shown in UI
+            stderr = getattr(exc, "stderr", "") or ""
             agent["acp_error"] = "ACP initialize failed: %s" % exc
+            if stderr.strip() and stderr.strip() not in agent["acp_error"]:
+                agent["acp_error"] += "\nstderr: " + stderr.strip()
     write_status(state_dir, "ready", wrapper=wrapper,
                  binary_bytes=os.path.getsize(binary), agents=[agent],
                  error=agent["acp_error"])

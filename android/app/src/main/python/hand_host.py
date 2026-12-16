@@ -17,6 +17,14 @@ def _p3_env(state_dir):
     if bin_dir not in path.split(os.pathsep):
         os.environ["PATH"] = bin_dir + os.pathsep + path
     os.environ["HOME"] = state_dir
+    # Same writable dirs the ACP probe uses, so real dispatch inherits
+    # them too (App sandbox has no usable /tmp or XDG dirs).
+    try:
+        import p3_opencode
+        os.environ.update(p3_opencode.ensure_sandbox_env(os.environ,
+                                                         state_dir))
+    except Exception:
+        pass
     return bin_dir
 
 

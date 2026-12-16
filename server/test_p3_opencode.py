@@ -218,9 +218,12 @@ class P3ProbeEnvTest(P3AcpGateTest):
         finally:
             p3.OPENCODE_TARBALL_SHA256 = orig
             p3.probe_version = orig_probe
-        self.assertEqual(seen["env"], env)
+        for k, v in env.items():
+            self.assertEqual(seen["env"][k], v)
+        self.assertTrue(os.path.isdir(seen["env"]["TMPDIR"]))
+        self.assertTrue(os.path.isdir(seen["env"]["XDG_CONFIG_HOME"]))
         self.assertEqual(seen["cwd"], self.tmp.name)
-        self.assertEqual(seen["version_env"], env)
+        self.assertEqual(seen["version_env"], seen["env"])
         self.assertEqual(seen["version_cwd"], self.tmp.name)
 
 
@@ -262,3 +265,49 @@ class HandHostPrepareP3Test(unittest.TestCase):
                     sys.modules.pop(n, None)
                 else:
                     sys.modules[n] = v
+
+
+
+class P3SandboxEnvTest(P3AcpGateTest):
+    """309: acp rc=1 in App sandbox (no TMPDIR/XDG), stderr hidden."""
+
+    def test_ensure_sandbox_env_creates_dirs_and_config(self):
+        env = p3.ensure_sandbox_env({"PATH": "/usr/bin"}, self.tmp.name)
+        for key in ("TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+                    "XDG_CACHE_HOME", "XDG_STATE_HOME"):
+            self.assertTrue(os.path.isdir(env[key]), key)
+            self.assertTrue(env[key].startswith(self.tmp.name), key)
+        cfg = os.path.join(env["XDG_CONFIG_HOME"], "opencode",
+                           "opencode.json")
+        self.assertEqual(open(cfg).read().strip(), "{}")
+        with open(cfg, "w") as fh:
+            fh.write('{"model":"x"}')
+        p3.ensure_sandbox_env({}, self.tmp.name)
+        self.assertIn('"model"', open(cfg).read())
+
+    def test_wrapper_pins_sandbox_dirs(self):
+        st = self._prepare(lambda w, env=None, cwd=None:
+                           {"protocolVersion": 1})
+        body = open(st["wrapper"]).read()
+        self.assertIn("TMPDIR=", body)
+        self.assertIn("XDG_CONFIG_HOME=", body)
+
+    def test_acp_stderr_shown_in_status_error(self):
+        class Boom(Exception):
+            stderr = "mkdir /tmp/opencode: permission denied"
+        def boom(w, env=None, cwd=None):
+            raise Boom("ACP agent closed stdout unexpectedly (rc=1)")
+        st = self._prepare(boom)
+        self.assertIn("permission denied", st["error"])
+        self.assertIn("permission denied", st["agents"][0]["acp_error"])
+
+    def test_probe_initialize_captures_child_stderr(self):
+        import acp_client
+        script = os.path.join(self.tmp.name, "fake-acp.sh")
+        with open(script, "w") as fh:
+            fh.write("#!/bin/sh\necho 'fatal: no config dir' >&2\nexit 1\n")
+        os.chmod(script, 0o755)
+        with self.assertRaises(acp_client.AcpError) as ctx:
+            acp_client.probe_acp_initialize([script], timeout=5)
+        self.assertIn("rc=1", str(ctx.exception))
+        self.assertIn("fatal: no config dir", str(ctx.exception))
