@@ -84,7 +84,7 @@ def _watchdog_loop():
     path = os.path.join(os.path.dirname(_state_dir), "hand-host-heartbeat-python.log")
     while True:
         time.sleep(1)
-        if _last_beat[0] and time.time() - _last_beat[0] > 3:
+        if _last_beat[0] and time.monotonic() - _last_beat[0] > 3:
             try:
                 with open(path, "a", encoding="utf-8") as fh:
                     fh.write("watchdog stall t=%d\n" % int(time.time() * 1000))
@@ -94,7 +94,7 @@ def _watchdog_loop():
                     fh.flush(); os.fsync(fh.fileno())
             except Exception:
                 pass
-            _last_beat[0] = time.time()
+            _last_beat[0] = time.monotonic()
 
 
 def _heartbeat_loop():
@@ -112,7 +112,7 @@ def _heartbeat_loop():
                 os.fsync(fh.fileno())
         except Exception:
             pass
-        _last_beat[0] = time.time()
+        _last_beat[0] = time.monotonic()
         time.sleep(1)
 
 
