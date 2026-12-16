@@ -21,5 +21,18 @@
     "pub_a_hex": "0000000000000000000000000000000000000000000000000000000000000000",
     "pub_b_hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
     "salt_hex": "bba91ca85dc914b2ec3efb9e16e7267bf9193b14350d20fba8a8b406730ae30a"
+  },
+  "x25519": {
+    "priv_a_hex": "0101010101010101010101010101010101010101010101010101010101010101",
+    "priv_b_hex": "0202020202020202020202020202020202020202020202020202020202020202",
+    "shared_hex": "2ed76ab549b1e73c031eb49c9448f0798aea81b698279a0c3dc3e49fbfc4b953"
+  },
+  "session_key_hex": "701c2fb2e79db5559d418ee2eb2455d63247f666060911dda55adb290cad93c1",
+  "aesgcm": {
+    "key_hex": "701c2fb2e79db5559d418ee2eb2455d63247f666060911dda55adb290cad93c1",
+    "nonce_hex": "000000000000000000000000",
+    "aad": "aad",
+    "plaintext": "hello",
+    "ct_hex": "208eab615ab1b3aca84bde1b8ef5a1a0959293ff1a"
   }
 }
