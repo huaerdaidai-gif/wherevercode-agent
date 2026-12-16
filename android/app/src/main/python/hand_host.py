@@ -15,6 +15,7 @@ _status = "stopped"
 _applied = None  # (relay_addr, relay_secret) currently in effect
 _state_dir = ""
 _status_thread_started = False
+_log_dir = ""
 _lock = threading.Lock()
 
 
