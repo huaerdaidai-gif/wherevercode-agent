@@ -114,7 +114,7 @@ class HandClientTest {
     private fun peerCodec(key: ByteArray = sessionKey()): SealedCodec = SealedCodec(
         key,
         SealedCodec.sessionIdFor(ownKeyPair.publicKey, peerKeyPair.publicKey),
-        "testdevice",
+        "k70",
         "k70",
         "h2c",
         "c2h",
@@ -237,7 +237,7 @@ class HandClientTest {
         client(FakeTransport(connection), FakeTrustChecker()).call(request()).toList()
         val sent = connection.sentBytes
         assertTrue(sent != null)
-        val opened = peerCodec().open(sent!!).plaintext
+        val opened = peerCodec().open(sent!!, 1).plaintext
         val envelope = HandProtocol.parseJson(String(opened, Charsets.UTF_8))
         assertEquals("task-1", envelope?.taskId)
         val credential = parseTaskCredential(envelope?.args?.get("credential").orEmpty())

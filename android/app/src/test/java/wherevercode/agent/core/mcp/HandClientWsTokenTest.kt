@@ -88,7 +88,7 @@ class HandClientWsTokenTest {
     private fun peerCodec(key: ByteArray = sessionKey()): SealedCodec = SealedCodec(
         key,
         SealedCodec.sessionIdFor(ownKeyPair.publicKey, peerKeyPair.publicKey),
-        "remote-device",
+        "k70",
         "k70",
         "h2c",
         "c2h",
@@ -144,7 +144,7 @@ class HandClientWsTokenTest {
         val connection = WsTokenFakeConnection(listOf(sealedReply(replyJson())))
         client(connection, trust()).requestWsToken(peer)
         val sent = requireNotNull(connection.sentBytes) { "未发出任何请求" }
-        val opened = peerCodec().open(sent).plaintext
+        val opened = peerCodec().open(sent, 1).plaintext
         val obj = JSONObject(String(opened, Charsets.UTF_8))
         assertEquals(HandClient.TYPE_WS_TOKEN, obj.optString("type"))
         assertEquals(1, obj.optInt("version"))
