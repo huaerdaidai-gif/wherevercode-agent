@@ -199,7 +199,7 @@ class HandHostService : Service() {
                 val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
                 val relayAddr = prefs.getString("relay_addr", "").orEmpty()
                 val relayToken = prefs.getString("relay_token", "").orEmpty()
-                if (relayAddr.isNotBlank()) server.setRelay(relayAddr, relayToken)
+                server.setRelay(relayAddr, relayToken)
                 writeHostStatus(server, relayAddr, relayToken.isNotBlank())
                 // P3 prepare in background: download/import failure is
                 // recorded in p3-status.json, never blocks Hand itself.
@@ -255,6 +255,8 @@ class HandHostService : Service() {
     private fun writeHostStatus(server: NativeHandServer, relayAddr: String, hasSecret: Boolean) {
         val relayState = when {
             relayAddr.isBlank() -> "relay_state=off"
+            !hasSecret -> "relay_state=missing_secret last_error=" +
+                server.relayLastError().replace("\n", " ").take(200)
             server.relayRegistered() -> "relay_state=registered"
             else -> "relay_state=not_registered last_error=" +
                 server.relayLastError().replace("\n", " ").take(200)

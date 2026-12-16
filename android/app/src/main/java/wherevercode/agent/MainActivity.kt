@@ -424,6 +424,7 @@ import wherevercode.agent.ui.WorkMode
 class MainActivity : AppCompatActivity() {
 
     private val toolApprovalGate by lazy { AndroidApprovalGate.get(this) }
+    @Volatile private var relayAutoFetchStarted = false
 
     private lateinit var chatViewModel: ChatViewModel
     private lateinit var runtime: RuntimeEnv
@@ -14400,6 +14401,58 @@ class MainActivity : AppCompatActivity() {
      * 本机信息原在设备页（型号 / 系统 / ABI / 包 / 电池优化 / 前台服务）。
      * 设备页只留添加与已添加两块；这段原样挪到设置页「开发者诊断」。
      */
+    /**
+     * Relay auto-config: take address+token from a paired Hand via
+     * sealed admin, persist, restart host. Called on toggle-on AND
+     * whenever diagnostics bind with host enabled but token missing
+     * (312: upgrade auto-start had address with empty secret and
+     * never re-fetched, relay stayed not_registered Empty key).
+     */
+    private fun autoFetchRelayConfig() {
+        if (relayAutoFetchStarted) return
+        relayAutoFetchStarted = true
+        val hostPrefs = getSharedPreferences(HandHostService.PREFS, MODE_PRIVATE)
+        Thread {
+            try {
+                val relay = remoteDeviceStore.listDevices()
+                    .firstOrNull { it.tcpRelayAddress.isNotBlank() && it.tcpRelayToken.isNotBlank() }
+                if (relay != null) {
+                    hostPrefs.edit()
+                        .putString("relay_addr", relay.tcpRelayAddress)
+                        .putString("relay_token", relay.tcpRelayToken)
+                        .apply()
+                } else {
+                    for (peer in pairedWsDevices()) {
+                        try {
+                            val client = wsHandClient(peer) ?: continue
+                            val r = runBlocking {
+                                client.requestHandAdmin(peer, "device_status", emptyMap())
+                            }
+                            if (r is HandAdminResult.Ok) {
+                                val addr = r.args["tcp_relay_address"].orEmpty()
+                                val tok = r.args["tcp_relay_token"].orEmpty()
+                                if (addr.isNotBlank() && tok.isNotBlank()) {
+                                    hostPrefs.edit()
+                                        .putString("relay_addr", addr)
+                                        .putString("relay_token", tok)
+                                        .apply()
+                                    break
+                                }
+                            }
+                        } catch (_: Exception) { }
+                    }
+                }
+                if (hostPrefs.getString("relay_token", "").orEmpty().isNotBlank() &&
+                    hostPrefs.getBoolean(HandHostService.KEY_ENABLED, false)) {
+                    stopService(Intent(this@MainActivity, HandHostService::class.java))
+                    startService(Intent(this@MainActivity, HandHostService::class.java))
+                }
+            } finally {
+                relayAutoFetchStarted = false
+            }
+        }.start()
+    }
+
     private fun bindLocalDeviceDiagnostics() {
         val box = screenSettings.findViewById<LinearLayout>(R.id.settingsLocalDeviceInfo) ?: return
         box.removeAllViews()
@@ -14474,6 +14527,10 @@ class MainActivity : AppCompatActivity() {
         }
         box.addView(hostToggle)
         val relayAddr = hostPrefs.getString("relay_addr", "").orEmpty()
+        if (hostPrefs.getBoolean(HandHostService.KEY_ENABLED, false) &&
+            hostPrefs.getString("relay_token", "").orEmpty().isBlank()) {
+            autoFetchRelayConfig()
+        }
         // 错误全显：优先 HandDiagnostics 全文（含堆栈），进程重启后
         // 内存为空时回落错误文件全文，不再截断 200 字。
         val hostError = HandDiagnostics.lastError.ifBlank {
@@ -14519,7 +14576,7 @@ class MainActivity : AppCompatActivity() {
         // P3: opencode 本机 Agent。状态/进度/错误全显（p3-status.json），
         // 导入走文件选择器，下载由主机启动时自动进行。
         val p3StatusFile = File(filesDir, "hand-host/p3-status.json")
-        val p3Text = try {
+        fun p3StatusText(): String = try {
             val j = JSONObject(p3StatusFile.readText())
             val state = j.optString("state", "absent")
             val done = j.optLong("bytes_done", 0)
@@ -14546,7 +14603,17 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {
             "opencode（本机 Agent）：未安装（开启主机自动下载，或导入安装包）"
         }
-        box.addView(UiKit.text(this, p3Text, 11f, R.color.text_secondary))
+        val p3View = UiKit.text(this, p3StatusText(), 11f, R.color.text_secondary)
+        box.addView(p3View)
+        // Auto-refresh like host status: a stale ACP error from the
+        // previous build must not sit on screen as current truth.
+        p3View.postDelayed(object : Runnable {
+            override fun run() {
+                if (!p3View.isAttachedToWindow) return
+                p3View.text = p3StatusText()
+                p3View.postDelayed(this, 3000)
+            }
+        }, 3000)
         box.addView(Button(this).apply {
             text = "导入 opencode 安装包"
             setOnClickListener {

@@ -168,6 +168,15 @@ class NativeHandServerTest {
     }
 
     @Test
+    fun `relay empty secret does not register and reports missing secret`() {
+        val srv = NativeHandServer(tempDir(), port = 0)
+        srv.setRelay("127.0.0.1:18744", "")
+        assertEquals(false, srv.relayRegistered())
+        assertTrue(srv.relayLastError().contains("relay secret missing"))
+        srv.stop()
+    }
+
+    @Test
     fun `pair code wrong attempts lock`() {
         val srv = NativeHandServer(tempDir(), port = 0)
         srv.rotatePairCode()

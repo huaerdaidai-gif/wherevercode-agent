@@ -64,6 +64,7 @@ class NativeHandServer(
     @Volatile var relayAddress: String = ""
         private set
     @Volatile private var relaySecret: String = ""
+    @Volatile private var relayConfigError: String = ""
 
     private val privateKey: ByteArray
     val publicKey: ByteArray
@@ -109,7 +110,7 @@ class NativeHandServer(
 
     fun isRunning(): Boolean = running
     fun relayRegistered(): Boolean = relay?.registered == true
-    fun relayLastError(): String = relay?.lastError ?: ""
+    fun relayLastError(): String = relay?.lastError ?: relayConfigError
 
     fun start() {
         if (running) return
@@ -142,7 +143,13 @@ class NativeHandServer(
     fun setRelay(address: String, secret: String) {
         relay?.close(); relay = null
         relayAddress = address; relaySecret = secret
-        if (address.isNotBlank()) {
+        relayConfigError = when {
+            address.isBlank() -> ""
+            secret.isBlank() ->
+                "relay secret missing: auto-config has not supplied a token yet"
+            else -> ""
+        }
+        if (address.isNotBlank() && secret.isNotBlank()) {
             relay = RelayBridge(address, secret, deviceId) { input, output, label ->
                 handleConnection(input, output, label)
             }.also { it.start() }
