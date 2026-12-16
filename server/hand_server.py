@@ -3578,6 +3578,8 @@ class HandServer:
                if acp_code_version() else {}),
             # 可选字段：注册表摘要（App 由此列出七类扩展与自定义项；
             # 不识该字段的旧版 App 直接忽略，hello 兼容不变）。
+            "seal_version": SEAL_VERSION,
+            "transcript_hash": hashlib.sha256(build_transcript(self.device_id, client_id, self.public_key, client_pub, b"", VERSION, "hand", b"")).hexdigest(),
             "extensions": self._safe_hello_extensions(),
             # 设备控制能力自报（吸收 power-king）：旧版 App 不识直接忽略。
             "device_control": device_capabilities(self, wait_probe=False),
