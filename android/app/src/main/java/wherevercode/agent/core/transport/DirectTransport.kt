@@ -587,7 +587,7 @@ class DirectTransport(
         /**
          * 真协商（原生 Hand 阶段1）：立刻写 hello 帧（seal_version=2
          * + 32B challenge），读回包并核对设备 id/公钥指纹，要求回包
-         * seal_version>=2 且带 8B session_id 与 transcript_hash，
+         * seal_version>=2 且带 16B session_id 与 transcript_hash，
          * 否则 fail closed（不降级 v1）。之后 [incoming] 不再写
          * hello、不再跳过首帧。
          */
@@ -625,7 +625,7 @@ class DirectTransport(
             }
             verifyHelloReply(reply)
             val hello = parseHello(String(reply, Charsets.UTF_8), peer.deviceId)
-            if (hello.sealVersion < 2 || hello.sessionId.size != 8 ||
+            if (hello.sealVersion < 2 || hello.sessionId.size != 16 ||
                 hello.transcriptHash.isEmpty()
             ) {
                 throw IOException(
