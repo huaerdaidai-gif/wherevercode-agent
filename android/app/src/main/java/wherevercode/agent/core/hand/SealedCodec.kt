@@ -48,6 +48,9 @@ class SealedCodec(
     private var highestInboundSeq = 0L
     private var inboundWindowBits = 0L
 
+    /** Replay/window rejection: frame is authentic but its seq is not new. */
+    class ReplayException(message: String) : IllegalArgumentException(message)
+
     data class Opened(val seq: Long, val plaintext: ByteArray) {
         override fun equals(other: Any?): Boolean =
             other is Opened && seq == other.seq && plaintext.contentEquals(other.plaintext)
@@ -118,7 +121,7 @@ class SealedCodec(
     private fun checkAndAdvanceInbound(seq: Long) {
         if (seq > highestInboundSeq) {
             val jump = seq - highestInboundSeq
-            require(jump <= MAX_SEQ_JUMP) { "seq jump too large" }
+            if (jump > MAX_SEQ_JUMP) throw ReplayException("seq jump too large")
             inboundWindowBits = if (jump >= WINDOW_BITS) {
                 1L
             } else {
@@ -128,9 +131,9 @@ class SealedCodec(
             return
         }
         val diff = highestInboundSeq - seq
-        require(diff < WINDOW_BITS) { "seq outside replay window" }
+        if (diff >= WINDOW_BITS) throw ReplayException("seq outside replay window")
         val bit = 1L shl diff.toInt()
-        require(inboundWindowBits and bit == 0L) { "replayed seq" }
+        if (inboundWindowBits and bit != 0L) throw ReplayException("replayed seq")
         inboundWindowBits = inboundWindowBits or bit
     }
 

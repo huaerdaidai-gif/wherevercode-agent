@@ -11,6 +11,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import wherevercode.agent.core.mcp.HandEnvelope
 import wherevercode.agent.core.mcp.HandProtocol
+import wherevercode.agent.core.hand.SealedCodec
 import wherevercode.agent.core.security.DeviceKeys
 import wherevercode.agent.core.security.PeerTrustChecker
 import wherevercode.agent.core.security.ReplayGuard
@@ -33,8 +34,8 @@ import wherevercode.agent.core.transport.TransportConnection
  * 2. 配对信任（[PeerTrustChecker]，未配对直接拒绝）；
  * 3. 会话密钥：[DeviceKeys.deriveSessionKey]（X25519 + HKDF）；
  * 4. 任务凭证：[TaskCredentialIssuer.issue]（TTL 900s），[toWire] 后随信封发送；
- * 5. 信封：[HandProtocol.toJson] → [DeviceKeys.seal] → 一次 POST；
- * 6. 流式回包：每帧 [DeviceKeys.open] 验签 → [HandProtocol.parseJson] →
+ * 5. 信封：[HandProtocol.toJson] → [SealedCodec.seal]（v2 方向密钥+AAD）；
+ * 6. 流式回包：每帧 [SealedCodec.open] 验签 → [HandProtocol.parseJson] →
  *    taskId 核对 → [ReplayGuard] 校验 seq（重放帧丢弃）→ 按类型发事件。
  *
  * 绝不回落本地执行：本类没有任何本地执行路径。任何一步拒绝，
@@ -208,6 +209,21 @@ class HandClient(
     }
 
     /**
+     * v2 sealed channel for one peer connection: c2h outbound, h2c inbound,
+     * AAD device id = sender, session id derived from both public keys
+     * (see [SealedCodec.sessionIdFor]). No v1 fallback.
+     */
+    private fun sealedCodec(sessionKey: ByteArray, peer: DiscoveredPeer, peerKey: ByteArray): SealedCodec =
+        SealedCodec(
+            sessionKey = sessionKey,
+            sessionId = SealedCodec.sessionIdFor(ownKeyPair.publicKey, peerKey),
+            outboundDeviceId = ownDeviceId,
+            inboundDeviceId = peer.deviceId,
+            outboundDirection = "c2h",
+            inboundDirection = "h2c",
+        )
+
+    /**
      * 领控制台 WS token（WhereverCode 控制台实时推送，2026-11-11）。
      *
      * 经密封通道，已配对客户端才能领：复用 [call] 的信任检查、会话密钥
@@ -254,10 +270,11 @@ class HandClient(
             action = "",
             args = emptyMap(),
         )
+        val codec = sealedCodec(sessionKey, peer, peerKey)
         val sealed = try {
-            DeviceKeys.seal(
-                sessionKey,
+            codec.seal(
                 HandProtocol.toJson(envelope).toByteArray(Charsets.UTF_8),
+                envelope.seq,
             )
         } catch (e: Exception) {
             return WsTokenResult.Failed("信封加密失败：${e.message}，请重试")
@@ -286,7 +303,7 @@ class HandClient(
                 return WsTokenResult.Failed("读取回包失败：${e.message}，请重试")
             }
             val opened = try {
-                DeviceKeys.open(sessionKey, frame)
+                codec.open(frame).plaintext
             } catch (e: IllegalArgumentException) {
                 return WsTokenResult.Failed("回包验签失败：回包被篡改或会话密钥不匹配，请重新配对后重试")
             }
@@ -348,10 +365,11 @@ class HandClient(
             args = args,
             confirmed = true,
         )
+        val codec = sealedCodec(sessionKey, peer, peerKey)
         val sealed = try {
-            DeviceKeys.seal(
-                sessionKey,
+            codec.seal(
                 HandProtocol.toJson(envelope).toByteArray(Charsets.UTF_8),
+                envelope.seq,
             )
         } catch (e: Exception) {
             return HandAdminResult.Failed("信封加密失败：${e.message}，请重试")
@@ -376,7 +394,7 @@ class HandClient(
                 return HandAdminResult.Failed("读取回包失败：${e.message}，请重试")
             }
             val opened = try {
-                DeviceKeys.open(sessionKey, frame)
+                codec.open(frame).plaintext
             } catch (e: IllegalArgumentException) {
                 return HandAdminResult.Failed("回包验签失败：回包被篡改或会话密钥不匹配，请重新配对后重试")
             }
@@ -463,10 +481,11 @@ class HandClient(
             action = request.action,
             args = request.args + ("credential" to credential.toWire()),
         )
+        val codec = sealedCodec(sessionKey, request.peer, peerKey)
         val sealed = try {
-            DeviceKeys.seal(
-                sessionKey,
+            codec.seal(
                 HandProtocol.toJson(envelope).toByteArray(Charsets.UTF_8),
+                envelope.seq,
             )
         } catch (e: Exception) {
             emit(
@@ -531,8 +550,12 @@ class HandClient(
                         connection.close()
                         return@collect
                     }
-                    val opened = try {
-                        DeviceKeys.open(sessionKey, frame)
+                    val openedFrame = try {
+                        codec.open(frame)
+                    } catch (e: SealedCodec.ReplayException) {
+                        // Authentic but replayed/out-of-window seq: drop the
+                        // frame, do not block the task.
+                        return@collect
                     } catch (e: IllegalArgumentException) {
                         emit(
                             HandEvent.Blocked(
@@ -544,11 +567,22 @@ class HandClient(
                         connection.close()
                         return@collect
                     }
-                    val response = HandProtocol.parseJson(String(opened, Charsets.UTF_8))
+                    val response = HandProtocol.parseJson(String(openedFrame.plaintext, Charsets.UTF_8))
                     if (response == null) {
                         emit(
                             HandEvent.Blocked(
                                 "收到无法解析的回包：对方 Hand 版本可能不一致，请检查目标设备 App 版本",
+                                HandProtocol.Errors.INVALID_CREDENTIAL,
+                            ),
+                        )
+                        done = true
+                        connection.close()
+                        return@collect
+                    }
+                    if (response.seq != openedFrame.seq) {
+                        emit(
+                            HandEvent.Blocked(
+                                "回包序号与密封帧头不一致：可能串话或被篡改，请重试",
                                 HandProtocol.Errors.INVALID_CREDENTIAL,
                             ),
                         )
