@@ -703,9 +703,13 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     val prefs = getSharedPreferences(HandHostService.PREFS, MODE_PRIVATE)
                     if (prefs.getBoolean("enabled", false)) {
-                        stopService(Intent(this, HandHostService::class.java))
-                        startService(Intent(this, HandHostService::class.java))
-                        toast("opencode 已导入，主机重启校验中")
+                        toast("opencode 已导入，解压校验中")
+                        HandHostService.prepareP3(this) { r ->
+                            runOnUiThread {
+                                toast("opencode $r")
+                                bindLocalDeviceDiagnostics()
+                            }
+                        }
                     } else {
                         toast("opencode 已导入，开启本机当主机后校验")
                     }
@@ -14508,15 +14512,39 @@ class MainActivity : AppCompatActivity() {
                 if (!prefs.getBoolean("enabled", false)) {
                     toast("先开启本机当主机")
                 } else {
-                    stopService(Intent(this@MainActivity, HandHostService::class.java))
-                    startService(Intent(this@MainActivity, HandHostService::class.java))
-                    toast("主机重启，opencode 下载/校验中")
+                    toast("opencode 下载/校验中")
+                    HandHostService.prepareP3(this@MainActivity) { r ->
+                        runOnUiThread {
+                            toast("opencode $r")
+                            bindLocalDeviceDiagnostics()
+                        }
+                    }
+                    bindLocalDeviceDiagnostics()
                 }
             }
         })
         box.addView(Button(this).apply {
             text = "刷新 opencode 状态"
-            setOnClickListener { bindLocalDeviceDiagnostics() }
+            setOnClickListener {
+                // Not a fake button: if an import is pending or no
+                // status exists yet, refresh triggers extraction;
+                // always rebinds and reports.
+                val importPending = File(filesDir, "p3-import.tar.gz")
+                    .let { it.exists() && it.length() > 0 }
+                val statusMissing = !p3StatusFile.exists()
+                if (importPending || statusMissing) {
+                    toast("opencode 解压校验中")
+                    HandHostService.prepareP3(this@MainActivity) { r ->
+                        runOnUiThread {
+                            toast("opencode $r")
+                            bindLocalDeviceDiagnostics()
+                        }
+                    }
+                } else {
+                    toast("opencode 状态已刷新")
+                }
+                bindLocalDeviceDiagnostics()
+            }
         })
         // 自动取失败时的高级后路：手动填中继地址+令牌，保存即重启主机。
         val relayAddrInput = EditText(this).apply {

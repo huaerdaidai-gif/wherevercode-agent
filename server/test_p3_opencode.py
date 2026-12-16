@@ -222,3 +222,43 @@ class P3ProbeEnvTest(P3AcpGateTest):
         self.assertEqual(seen["cwd"], self.tmp.name)
         self.assertEqual(seen["version_env"], env)
         self.assertEqual(seen["version_cwd"], self.tmp.name)
+
+
+class HandHostPrepareP3Test(unittest.TestCase):
+    """308 regression: import while Hand thread alive must extract."""
+
+    def test_prepare_p3_callable_while_server_thread_alive(self):
+        import types
+        import time
+        calls = []
+        hs = types.ModuleType("hand_server")
+        hs.serve = lambda **k: time.sleep(3)
+        p3mod = types.ModuleType("p3_opencode")
+        p3mod.prepare = lambda *a, **k: calls.append(a) or "/wrapper"
+        saved = {n: sys.modules.get(n) for n in ("hand_server", "p3_opencode", "hand_host")}
+        sys.modules["hand_server"] = hs
+        sys.modules["p3_opencode"] = p3mod
+        sys.modules.pop("hand_host", None)
+        try:
+            import hand_host
+            with tempfile.TemporaryDirectory() as d:
+                imp = os.path.join(d, "p3-import.tar.gz")
+                with open(imp, "wb") as fh:
+                    fh.write(b"x")
+                hand_host.start(d, "", "", "shim", imp)
+                time.sleep(0.5)
+                self.assertEqual(len(calls), 1)
+                self.assertFalse(os.path.exists(imp))
+                # Second import while thread alive: old code early-
+                # returned in start() and never extracted.
+                with open(imp, "wb") as fh:
+                    fh.write(b"y")
+                self.assertEqual(hand_host.prepare_p3(d, "shim", imp), "ready")
+                self.assertEqual(len(calls), 2)
+                self.assertFalse(os.path.exists(imp))
+        finally:
+            for n, v in saved.items():
+                if v is None:
+                    sys.modules.pop(n, None)
+                else:
+                    sys.modules[n] = v

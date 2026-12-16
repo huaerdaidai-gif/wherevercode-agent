@@ -4,6 +4,51 @@ import threading
 
 _thread = None
 _status = "stopped"
+_p3_lock = threading.Lock()
+
+
+def _p3_env(state_dir):
+    bin_dir = os.path.join(state_dir, "p3", "bin")
+    prev = os.environ.get("WHEREVERCODE_AGENT_SEARCH_DIRS", "")
+    if bin_dir not in prev.split(os.pathsep):
+        os.environ["WHEREVERCODE_AGENT_SEARCH_DIRS"] = (
+            bin_dir + (os.pathsep + prev if prev else ""))
+    path = os.environ.get("PATH", "")
+    if bin_dir not in path.split(os.pathsep):
+        os.environ["PATH"] = bin_dir + os.pathsep + path
+    os.environ["HOME"] = state_dir
+    return bin_dir
+
+
+def prepare_p3(state_dir, shim_dir, import_path=""):
+    """Run P3 import/download/extract NOW, even while Hand serves.
+
+    Root cause of 308 dead import: start() early-returns while the
+    server thread lives, and stop/startService never stops that
+    thread, so an imported tarball was never extracted and no
+    p3-status.json was ever written. This entry is callable any
+    time; serialized so import/refresh cannot race."""
+    if not _p3_lock.acquire(blocking=False):
+        return "busy"
+    try:
+        import p3_opencode
+        _p3_env(state_dir)
+        p3_opencode.prepare(
+            state_dir, shim_dir,
+            tarball_path=import_path or None,
+            env=dict(os.environ), cwd=state_dir)
+        err = os.path.join(state_dir, "p3-error.txt")
+        if os.path.exists(err):
+            os.remove(err)
+        if import_path and os.path.exists(import_path):
+            os.remove(import_path)
+        return "ready"
+    except Exception as exc:  # noqa: BLE001 - status file carries it
+        with open(os.path.join(state_dir, "p3-error.txt"), "w") as fh:
+            fh.write("p3 opencode prepare failed: %s" % exc)
+        return "error: %s" % exc
+    finally:
+        _p3_lock.release()
 
 
 def start(state_dir, relay_addr, relay_token, shim_dir="", import_path=""):
@@ -19,35 +64,7 @@ def start(state_dir, relay_addr, relay_token, shim_dir="", import_path=""):
             # P3: register bundled opencode for ACP discovery. Failure is
             # recorded, never blocks Hand itself.
             if shim_dir:
-                try:
-                    import p3_opencode
-                    # Final dispatch env BEFORE prepare/probe: the ACP
-                    # probe must run with the same PATH/search-dirs/HOME
-                    # and cwd Hand later dispatches with, or `available`
-                    # proves a different environment than dispatch uses.
-                    bin_dir = os.path.join(state_dir, "p3", "bin")
-                    prev = os.environ.get("WHEREVERCODE_AGENT_SEARCH_DIRS", "")
-                    if bin_dir not in prev.split(os.pathsep):
-                        os.environ["WHEREVERCODE_AGENT_SEARCH_DIRS"] = (
-                            bin_dir + (os.pathsep + prev if prev else ""))
-                    # PATH too: adapter resolve_binary uses shutil.which,
-                    # ACP discovery uses the search-dirs env above.
-                    path = os.environ.get("PATH", "")
-                    if bin_dir not in path.split(os.pathsep):
-                        os.environ["PATH"] = bin_dir + os.pathsep + path
-                    os.environ["HOME"] = state_dir
-                    wrapper = p3_opencode.prepare(
-                        state_dir, shim_dir,
-                        tarball_path=import_path or None,
-                        env=dict(os.environ), cwd=state_dir)
-                    err = os.path.join(state_dir, "p3-error.txt")
-                    if os.path.exists(err):
-                        os.remove(err)
-                    if import_path and os.path.exists(import_path):
-                        os.remove(import_path)
-                except Exception as exc:  # noqa: BLE001
-                    with open(os.path.join(state_dir, "p3-error.txt"), "w") as fh:
-                        fh.write("p3 opencode prepare failed: %s" % exc)
+                prepare_p3(state_dir, shim_dir, import_path)
             _status = "running"
             hand_server.serve(
                 state_dir=state_dir, device_id="app-host", display_name="App Host", host="0.0.0.0", port=18743,
