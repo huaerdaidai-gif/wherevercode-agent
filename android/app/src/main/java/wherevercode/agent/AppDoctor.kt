@@ -25,6 +25,7 @@ object AppDoctor {
         val updateSource: String,
         val freeBytes: Long,
         val versionName: String,
+        val extra: List<Check> = emptyList(),
     )
 
     /** Plain-text rendering for the shell `doctor` command. */
@@ -75,5 +76,5 @@ object AppDoctor {
                 if (i.freeBytes > 500L * 1024 * 1024) "" else "，不足 500MB，opencode 下载可能失败",
             if (i.freeBytes > 500L * 1024 * 1024) null else "storage",
             if (i.freeBytes > 500L * 1024 * 1024) null else "清理缓存"),
-    )
+    ) + i.extra
 }

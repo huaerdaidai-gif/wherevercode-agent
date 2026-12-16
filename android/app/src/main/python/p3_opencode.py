@@ -200,6 +200,7 @@ def ensure_sandbox_env(env, state_dir):
         [x for x in env.get("PATH", "").split(os.pathsep) if x]
     env["PATH"] = os.pathsep.join(dict.fromkeys(parts))
     env["SHELL"] = "/system/bin/sh"
+    env.setdefault("OPENCODE_PRINT_LOGS", "1")
     for key in ("TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
                 "XDG_CACHE_HOME", "XDG_STATE_HOME"):
         os.makedirs(env[key], exist_ok=True)
@@ -269,9 +270,9 @@ def write_wrapper(bin_dir, lib_dir, binary_path):
         "XDG_STATE_HOME='%s/xdg/state' "
         "PATH='%s/bin:/system/bin:/system/xbin:'\"$PATH\" "
         "SHELL=/system/bin/sh "
-        "LD_LIBRARY_PATH=%s exec %s %s \"$@\"\n"
+        "OPENCODE_PRINT_LOGS=1 LD_LIBRARY_PATH=%s exec %s --argv0 %s %s \"$@\"\n"
         % (p3_dir, p3_dir, p3_dir, p3_dir, p3_dir, p3_dir,
-           lib_dir, loader, binary_path)
+           lib_dir, loader, binary_path, binary_path)
     )
     with open(wrapper, "w") as fh:
         fh.write(script)

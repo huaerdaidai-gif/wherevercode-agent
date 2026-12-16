@@ -42,7 +42,9 @@ object P3Shell {
             "XDG_CACHE_HOME", "XDG_STATE_HOME")
             .forEach { File(env.getValue(it)).mkdirs() }
         stateDir.mkdirs()
-        val proc = ProcessBuilder(SHELL_PATH, "-c", command)
+        val effective = if (command.trim() == "doctor")
+            "sh \"$stateDir/p3/bin/doctor\"" else command
+        val proc = ProcessBuilder(SHELL_PATH, "-c", effective)
             .directory(stateDir)
             .redirectErrorStream(true)
             .apply { environment().clear(); environment().putAll(env) }

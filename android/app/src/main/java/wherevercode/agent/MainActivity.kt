@@ -14623,10 +14623,12 @@ class MainActivity : AppCompatActivity() {
                 Thread {
                     val r = try {
                         P3Shell.run(stateDir, cmd)
-                    } catch (e: Exception) {
-                        P3Shell.Result(-1, "shell 启动失败：" + e + "\n")
+                    } catch (e: Throwable) {
+                        P3Shell.Result(-1, "shell 启动失败：" + e + "\n" +
+                            e.stackTraceToString() + "\n")
                     }
                     runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
                         output.append(r.output)
                         scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
                     }
@@ -14634,8 +14636,21 @@ class MainActivity : AppCompatActivity() {
             }
         }
         dialog.show()
-        // Opens ready: doctor prefilled and run once immediately.
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        // Auto-run doctor directly (not performClick: positive-button
+        // click can dismiss the dialog = terminal flash/crash on K70).
+        Thread {
+            val r = try { P3Shell.run(stateDir, "doctor") }
+            catch (e: Throwable) {
+                P3Shell.Result(-1, "doctor 启动失败：" + e + "\n" +
+                    e.stackTraceToString() + "\n")
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || !dialog.isShowing)
+                    return@runOnUiThread
+                output.append("\n$ doctor\n" + r.output)
+                scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
+            }
+        }.start()
     }
 
     /** Whole-App doctor page: permissions/host/relay/opencode/update/storage/battery. */
@@ -14671,7 +14686,64 @@ class MainActivity : AppCompatActivity() {
             versionName = try {
                 packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
             } catch (_: Exception) { "?" },
+            extra = doctorProbes(),
         ))
+    }
+
+
+    /** Real probes for every App function (counts/config/write test). */
+    private fun doctorProbes(): List<AppDoctor.Check> {
+        fun probe(name: String, fix: String?, block: () -> Pair<Boolean, String>) =
+            try {
+                val (ok, detail) = block()
+                AppDoctor.Check(name, ok, detail, if (ok) null else fix,
+                    if (ok) null else "去处理")
+            } catch (e: Throwable) {
+                AppDoctor.Check(name, false, "探针失败：" + e, fix, "去处理")
+            }
+        val platformHost = resolvedPlatformHost()
+        val hasToken = platformCredentialStore.loadPlatformToken() != null
+        return listOf(
+            probe("席位/Agent", null) {
+                val n = agentStore.listAgents().size
+                (n > 0) to "已添加 $n 个 Agent"
+            },
+            probe("频道", null) {
+                (platformHost.isNotBlank() && hasToken) to
+                    "平台 $platformHost，凭证" + if (hasToken) "已配" else "未配"
+            },
+            probe("任务中心", null) {
+                (platformHost.isNotBlank() && hasToken) to
+                    "派单通道" + if (hasToken) "已配凭证" else "缺凭证"
+            },
+            probe("单聊引擎", null) {
+                val n = agentStore.listAgents().size
+                (n > 0) to "可单聊 Agent $n 个（网页席位引擎前台运行）"
+            },
+            probe("设备", null) {
+                val n = remoteDeviceStore.listDevices().size
+                (n > 0) to "已配对/登记设备 $n 台"
+            },
+            probe("项目", null) {
+                val n = projectStore.listProjects().size
+                (n > 0) to "项目 $n 个"
+            },
+            probe("模型", null) {
+                val n = modelConfigStore.listEntries().size
+                (n > 0) to "模型配置 $n 条，当前 " +
+                    (modelConfigStore.currentModelId() ?: "未选")
+            },
+            probe("终端 Shell", null) {
+                val sh = File("/system/bin/sh")
+                (sh.exists() && sh.canExecute()) to
+                    "/system/bin/sh " + if (sh.canExecute()) "可执行" else "不可执行"
+            },
+            probe("存储写入", "storage") {
+                val f = File(filesDir, "doctor-write-test")
+                f.writeText("ok"); val ok = f.readText() == "ok"; f.delete()
+                ok to "filesDir 读写" + if (ok) "正常" else "失败"
+            },
+        )
     }
 
     /** Install `doctor` into p3/bin (on shell PATH) with fresh checks. */
