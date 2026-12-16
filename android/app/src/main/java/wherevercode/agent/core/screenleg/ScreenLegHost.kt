@@ -1,0 +1,103 @@
+package wherevercode.agent.core.screenleg
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Host tool surface for the screen leg: sealed-admin actions dispatched
+ * from NativeHandServer to the accessibility service. Every failure is
+ * an explicit error object, never a silent empty reply. Password node
+ * text never leaves the service (collection already strips it).
+ */
+object ScreenLegHost {
+
+    fun handle(action: String, args: JSONObject): JSONObject {
+        val svc = ScreenLegAccessibilityService.instance
+        if (action == "screen_status") {
+            return JSONObject()
+                .put("connected", svc != null)
+                .put("status", svc?.statusLine() ?: "connected=false (enable accessibility service in system Settings)")
+                .put("target_package", svc?.targetPackage ?: JSONObject.NULL)
+                .put("pending_confirmation", svc?.pendingConfirmation()?.let { pendingJson(it) } ?: JSONObject.NULL)
+                .put("audit", auditJson(svc))
+        }
+        if (svc == null) {
+            return error("screen_not_connected",
+                "屏幕腿未连接：请在系统设置无障碍里开启 WhereverCode 屏幕腿")
+        }
+        return try {
+            when (action) {
+                "screen_set_target" -> {
+                    val pkg = args.optString("package").trim()
+                    svc.setTargetPackage(pkg.ifBlank { null })
+                    svc.auditLog.add("set_target", pkg, "ok")
+                    JSONObject().put("target_package", svc.targetPackage ?: JSONObject.NULL)
+                }
+                "screen_observe" -> {
+                    val obs = svc.observe()
+                        ?: return error("screen_observe_failed",
+                            "观察失败：未设目标包或目标 App 不在前台（target=${svc.targetPackage})")
+                    observationJson(obs)
+                }
+                "screen_click" -> {
+                    val number = args.optInt("element", -1)
+                    if (number < 1) return error("screen_bad_args", "element 编号必填")
+                    val (outcome, pending) = svc.clickElement(number)
+                    JSONObject()
+                        .put("outcome", outcome?.name ?: "none")
+                        .put("needs_confirmation", pending != null)
+                        .put("pending_confirmation", pending?.let { pendingJson(it) } ?: JSONObject.NULL)
+                }
+                "screen_swipe" -> JSONObject().put("outcome",
+                    svc.swipeElement(args.optInt("element", -1), args.optString("direction", "up")))
+                "screen_input" -> JSONObject().put("outcome",
+                    svc.inputText(args.optInt("element", -1), args.optString("text")))
+                "screen_global" -> JSONObject().put("outcome",
+                    svc.globalAction(args.optString("name", "back")))
+                "screen_stop" -> JSONObject().put("cancelled", svc.emergencyStopNow())
+                "screen_reset" -> JSONObject().put("reset", svc.resetByHumanNow())
+                else -> error("screen_unknown_action", "不支持的屏幕腿操作：$action")
+            }
+        } catch (e: Exception) {
+            error("screen_failed", "屏幕腿执行失败：${e.message}")
+        }
+    }
+
+    private fun error(code: String, message: String): JSONObject =
+        JSONObject().put("error", code).put("message", message)
+
+    private fun pendingJson(p: PendingConfirmation): JSONObject = JSONObject()
+        .put("id", p.id).put("element", p.elementNumber).put("label", p.label)
+        .put("target_package", p.targetPackage).put("expires_at_ms", p.expiresAtMs)
+
+    private fun auditJson(svc: ScreenLegAccessibilityService?): JSONArray {
+        val arr = JSONArray()
+        svc?.auditLog?.tail(20)?.forEach {
+            arr.put(JSONObject().put("ts", it.tsMs).put("action", it.action)
+                .put("detail", it.detail).put("outcome", it.outcome))
+        }
+        return arr
+    }
+
+    private fun observationJson(obs: Observation): JSONObject {
+        val elements = JSONArray()
+        obs.elements.forEach { e ->
+            elements.put(JSONObject()
+                .put("number", e.number)
+                .put("label", e.label)
+                .put("class", e.identity.className)
+                .put("clickable", e.identity.clickable)
+                .put("editable", e.editable)
+                .put("scrollable", e.scrollable)
+                .put("enabled", e.identity.enabled)
+                .put("bounds", e.identity.bounds)
+                .put("fingerprint", e.identity.fingerprint()))
+        }
+        return JSONObject()
+            .put("target_package", obs.targetPackage)
+            .put("foreground_package", obs.foregroundPackage)
+            .put("window_id", obs.windowId)
+            .put("version", obs.version)
+            .put("elements", elements)
+    }
+}

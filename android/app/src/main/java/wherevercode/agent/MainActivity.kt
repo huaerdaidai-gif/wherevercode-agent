@@ -14665,6 +14665,74 @@ class MainActivity : AppCompatActivity() {
             text = "全 App 体检 Doctor"
             setOnClickListener { showDoctorDialog() }
         })
+        // 屏幕腿：无障碍眼睛/手。状态全显，权限引导，待确认批准/拒绝，急停。
+        val screenView = UiKit.text(this, "", 11f, R.color.text_secondary)
+        fun screenStatusText(): String {
+            val svc = wherevercode.agent.core.screenleg.ScreenLegAccessibilityService.instance
+            val pending = svc?.pendingConfirmation()
+            return "屏幕腿：" + (svc?.statusLine()
+                ?: "未连接（点下方按钮去系统设置无障碍开启）") +
+                if (pending != null) "\n待确认：#${pending.elementNumber}「${pending.label}」" +
+                    "（${pending.targetPackage}）点下方批准/拒绝" else ""
+        }
+        screenView.text = screenStatusText()
+        box.addView(screenView)
+        screenView.postDelayed(object : Runnable {
+            override fun run() {
+                if (!screenView.isAttachedToWindow) return
+                screenView.text = screenStatusText()
+                screenView.postDelayed(this, 3000)
+            }
+        }, 3000)
+        box.addView(Button(this).apply {
+            text = "开启屏幕腿（系统无障碍设置）"
+            setOnClickListener {
+                try {
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                } catch (e: Exception) {
+                    toast("打开无障碍设置失败：${e.message}")
+                }
+            }
+        })
+        box.addView(Button(this).apply {
+            text = "批准屏幕腿待确认动作"
+            setOnClickListener {
+                val svc = wherevercode.agent.core.screenleg.ScreenLegAccessibilityService.instance
+                val pending = svc?.pendingConfirmation()
+                if (svc == null || pending == null) {
+                    toast("没有待确认动作")
+                } else {
+                    Thread {
+                        val outcome = svc.approvePending(pending.id)
+                        runOnUiThread { toast("屏幕腿确认执行：$outcome") }
+                    }.start()
+                }
+            }
+        })
+        box.addView(Button(this).apply {
+            text = "拒绝屏幕腿待确认动作"
+            setOnClickListener {
+                val svc = wherevercode.agent.core.screenleg.ScreenLegAccessibilityService.instance
+                val pending = svc?.pendingConfirmation()
+                toast(if (svc != null && pending != null && svc.rejectPending(pending.id))
+                    "已拒绝" else "没有待确认动作")
+            }
+        })
+        box.addView(Button(this).apply {
+            text = "屏幕腿急停"
+            setOnClickListener {
+                val svc = wherevercode.agent.core.screenleg.ScreenLegAccessibilityService.instance
+                toast(if (svc == null) "屏幕腿未连接"
+                    else "已急停，取消 ${svc.emergencyStopNow()} 个排队动作")
+            }
+        })
+        box.addView(Button(this).apply {
+            text = "屏幕腿恢复（人工）"
+            setOnClickListener {
+                val svc = wherevercode.agent.core.screenleg.ScreenLegAccessibilityService.instance
+                toast(if (svc != null && svc.resetByHumanNow()) "已恢复" else "恢复被拒绝（注入中或未连接）")
+            }
+        })
         box.addView(Button(this).apply {
             text = "终端 Shell（P3 沙盒）"
             setOnClickListener { showP3ShellDialog() }
