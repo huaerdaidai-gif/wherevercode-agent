@@ -86,9 +86,7 @@ def _watchdog_loop():
         time.sleep(1)
         if _last_beat[0] and time.monotonic() - _last_beat[0] > 3:
             try:
-                if os.path.exists(path) and os.path.getsize(path) > 5_000_000:
-                os.replace(path, path + ".1")
-            with open(path, "a", encoding="utf-8") as fh:
+                with open(path, "a", encoding="utf-8") as fh:
                     fh.write("watchdog stall t=%d\n" % int(time.time() * 1000))
                     for tid, frame in sys._current_frames().items():
                         fh.write("thread %s\n" % tid)
