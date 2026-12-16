@@ -69,6 +69,16 @@ class HandRuntimeTest {
     }
 
     @Test
+    fun `failed phase survives subsequent service stop`() {
+        val gen = HandRuntime.beginStart(nowMs = 0)
+        assertTrue(HandRuntime.markFailed(gen, RuntimeException("boom"), nowMs = 10))
+        assertTrue(HandRuntime.markStopped(gen, nowMs = 20))
+        assertEquals(HandRuntime.Phase.FAILED, HandRuntime.phase)
+        assertEquals("failed", HandDiagnostics.state)
+        assertTrue(HandDiagnostics.lastError.contains("boom"))
+    }
+
+    @Test
     fun `restart after stop gets new generation and old callbacks ignored`() {
         val gen1 = HandRuntime.beginStart(nowMs = 0)
         assertTrue(HandRuntime.markRunning(gen1, nowMs = 10))
