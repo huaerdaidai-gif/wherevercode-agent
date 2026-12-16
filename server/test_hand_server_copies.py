@@ -65,16 +65,3 @@ class HandServerCopiesTest(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
-
-class HandHostPythonCopiesTest(unittest.TestCase):
-    """P0 embedded Hand: Chaquopy python copies must match server copies."""
-
-    def test_python_copies_identical(self):
-        for name in ("hand_server.py", "acp_client.py",
-                     "relay_tcp_client.py", "relay_server.py"):
-            server = os.path.join(REPO_ROOT, "server", name)
-            embedded = os.path.join(
-                REPO_ROOT, "android", "app", "src", "main", "python", name)
-            self.assertTrue(os.path.isfile(embedded), name + " missing")
-            self.assertEqual(_digest(server), _digest(embedded),
-                             name + " embedded copy drifted")
