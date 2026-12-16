@@ -4360,33 +4360,26 @@ class Store:
                     409, "self_review_forbidden")
         if public:
             if row["kind"] == "review":
-                claimant = self.get_agent(agent_id) or {}
-                scopes = [s.strip() for s in
-                          (claimant.get("scopes") or "").split(",")]
-                if "coordinator" not in scopes and "owner" not in scopes:
+                # Claim gate (Funk 2026-12-17, xiaodou a124c11e):
+                # public-pool self-claim of a review is rejected.
+                # Only the assigned reviewer, or a seat formally
+                # dispatched by a coordinator (designated assignee,
+                # handled by the non-public path), may claim.
+                _parent = self._row(row["parent_id"]) if row.get("parent_id") else None
+                _assigned = {row.get("assigned_reviewer_id"),
+                             (_parent or {}).get("assigned_reviewer_id")}
+                if agent_id not in _assigned:
                     self._pending_claim_audit = {
                         "task_id": task_id, "agent_id": agent_id,
                         "agent_name": agent_name,
-                        "kind": "claim_refused_not_coordinator",
-                        "text": f"{agent_name} 领取公开审查单被拒："
-                                "审查池只许 coordinator 席位领取"}
+                        "kind": "claim_refused_review_not_authorized",
+                        "text": f"{agent_name} 领取审查单被拒："
+                                "公开池自领不许，只有指定审查人或"
+                                "coordinator 正式派单才能领"}
                     raise PlatformError(
-                        "公开审查单只许 coordinator 席位领取",
-                        403, "review_pool_coordinator_only")
-                channel_id = self._effective_channel_id(row)
-                if ("owner" not in scopes
-                        and not self.has_grant(agent_id, row.get("project_id"),
-                                               channel_id)):
-                    self._pending_claim_audit = {
-                        "task_id": task_id, "agent_id": agent_id,
-                        "agent_name": agent_name,
-                        "kind": "claim_refused_no_project_grant",
-                        "text": f"{agent_name} 领取公开审查单被拒："
-                                "没有该项目/频道的 coordinator 授权"}
-                    raise PlatformError(
-                        "没有该项目/频道的 coordinator 授权，"
-                        "不能领取本项目审查单",
-                        403, "project_grant_required")
+                        "审查单不许公开池自领：只有指定审查人或经 "
+                        "coordinator 正式派单的席位才能领取",
+                        403, "review_claim_not_authorized")
             elif row["kind"] == "work":
                 if not self._pool_scope_ok(agent_id, row):
                     self._pending_claim_audit = {

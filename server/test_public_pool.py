@@ -181,7 +181,7 @@ class TestPublicReviewPool(PoolBase):
             self.assertIn(review_id,
                           [t["task_id"] for t in self.my_tasks(tok)])
 
-    def test_executor_cannot_claim_own_review_but_coordinator_can(self):
+    def test_pool_review_self_claim_rejected_assigned_can(self):
         task_id, review_id, (lead_id, lead) = self._pool_review()
         # The executor holds coordinator scope, so only the self-review
         # fence can be what refuses this claim.
@@ -190,41 +190,33 @@ class TestPublicReviewPool(PoolBase):
         self.assertIn("防自审", self.msg(res))
         self.assertEqual(
             len(self.events(review_id, "claim_refused_self_review")), 1)
-        # A plain (non-coordinator) seat is refused by the scope fence.
+        # Public-pool self-claim rejected for plain and coordinator
+        # seats alike (xiaodou a124c11e).
         _, plain = self.make_seat(name="plain")
         is_err, res = self.call(plain, "claim_task", {"task_id": review_id})
         self.assertTrue(is_err)
-        self.assertIn("coordinator", self.msg(res))
-        self.assertEqual(
-            len(self.events(review_id, "claim_refused_not_coordinator")), 1)
-        # Another coordinator claims it and rules: the loop closes.
-        # r2 item 3 (ChatGPT c7042996): a pool review now needs an
-        # active coordinator grant for THIS project, not just the
-        # global coordinator scope - so coord2 gets a project-wide
-        # grant for proj-pool before claiming.
+        self.assertIn("自领", self.msg(res))
         coord2_id, coord2 = self.make_seat(scopes=("agent", "coordinator"),
                                            name="coord2")
-        is_err, res = self.call(self.owner, "coordinator_grant", {
+        self.call(self.owner, "coordinator_grant", {
             "agent_id": coord2_id, "project_id": "proj-pool"})
-        self.assertFalse(is_err, self.msg(res))
         is_err, res = self.call(coord2, "claim_task",
                                 {"task_id": review_id})
-        self.assertFalse(is_err, self.msg(res))
-        # Approval authz P0 (2026-12-16): pool self-claim alone
-        # grants no verdict rights; coordinator dispatch (assigned
-        # reviewer) is required before the verdict lands.
-        is_err, res = self.call(coord2, "submit_result", {
-            "task_id": review_id, "verdict": "approve", "summary": "池审通过"})
         self.assertTrue(is_err, self.msg(res))
+        self.assertEqual(len(self.events(
+            review_id, "claim_refused_review_not_authorized")), 2)
+        # Once formally assigned, the reviewer may claim and rule.
         c = self.store._conn
         c.execute("UPDATE tasks SET assigned_reviewer_id=?,"
                   " assigned_reviewer_name='coord2' WHERE task_id IN (?,?)",
                   (coord2_id, task_id, review_id)); c.commit()
+        is_err, res = self.call(coord2, "claim_task",
+                                {"task_id": review_id})
+        self.assertFalse(is_err, self.msg(res))
         is_err, res = self.call(coord2, "submit_result", {
-            "task_id": review_id, "verdict": "approve", "summary": "池审通过"})
+            "task_id": review_id, "verdict": "approve", "summary": "指定审查通过"})
         self.assertFalse(is_err, self.msg(res))
         self.assertEqual(self.store._row(task_id)["state"], "approved")
-
 
 class TestOneActiveTaskRule(PoolBase):
     def test_busy_seat_refused_public_and_designated(self):
@@ -524,16 +516,16 @@ class TestPoolScopeR2(PoolBase):
         is_err, res = self.call(other, "claim_task",
                                 {"task_id": review["task_id"]})
         self.assertTrue(is_err)
-        self.assertIn("coordinator 授权", self.msg(res))
+        self.assertIn("自领", self.msg(res))
         self.assertEqual(
             len(self.events(review["task_id"],
-                            "claim_refused_no_project_grant")), 1)
+                            "claim_refused_review_not_authorized")), 1)
         coord_id, coord = self.make_seat(
             scopes=("agent", "coordinator"), name="coord")
         self.grant(coord_id, chan=self.chan)
         is_err, res = self.call(coord, "claim_task",
                                 {"task_id": review["task_id"]})
-        self.assertFalse(is_err, self.msg(res))
+        self.assertTrue(is_err, self.msg(res))
 
     def test_start_rework_refused_when_busy_no_round_consumed(self):
         # Item 4: start_rework runs the same one-active-task gate in
