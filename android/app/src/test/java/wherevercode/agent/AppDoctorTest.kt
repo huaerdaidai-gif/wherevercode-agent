@@ -1,0 +1,33 @@
+package wherevercode.agent
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AppDoctorTest {
+    private fun inputs(ok: Boolean) = AppDoctor.Inputs(
+        notificationsGranted = ok, cameraGranted = ok, installGranted = ok,
+        batteryIgnored = ok, hostEnabled = ok,
+        relayAddr = if (ok) "192.168.1.5:18744" else "",
+        hostError = "", p3State = if (ok) "ready" else "absent",
+        p3Available = ok, p3Error = if (ok) "" else "rc=1",
+        updateSource = "GitHub Releases（公开）",
+        freeBytes = if (ok) 2L shl 30 else 100L * 1024 * 1024,
+        versionName = "0.5.8",
+    )
+
+    @Test
+    fun allOkHasOnlyUpdateFix() {
+        val checks = AppDoctor.checks(inputs(true))
+        assertTrue(checks.all { it.ok })
+        assertEquals(listOf("update"), checks.mapNotNull { it.fix })
+    }
+
+    @Test
+    fun brokenHasFixForEachSubsystem() {
+        val fixes = AppDoctor.checks(inputs(false)).mapNotNull { it.fix }.toSet()
+        assertTrue(fixes.containsAll(
+            setOf("permissions", "install", "battery", "host",
+                "opencode", "update", "storage")))
+    }
+}

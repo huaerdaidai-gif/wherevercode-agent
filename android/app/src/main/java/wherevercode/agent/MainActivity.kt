@@ -14547,6 +14547,10 @@ class MainActivity : AppCompatActivity() {
             }
         })
         box.addView(Button(this).apply {
+            text = "全 App 体检 Doctor"
+            setOnClickListener { showDoctorDialog() }
+        })
+        box.addView(Button(this).apply {
             text = "终端 Shell（P3 沙盒）"
             setOnClickListener { showP3ShellDialog() }
         })
@@ -14628,6 +14632,99 @@ class MainActivity : AppCompatActivity() {
             }
         }
         dialog.show()
+    }
+
+    /** Whole-App doctor page: permissions/host/relay/opencode/update/storage/battery. */
+    private fun showDoctorDialog() {
+        fun granted(perm: String) =
+            ContextCompat.checkSelfPermission(this, perm) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        val hostPrefs = getSharedPreferences(HandHostService.PREFS, MODE_PRIVATE)
+        val p3 = try {
+            JSONObject(File(filesDir, "hand-host/p3-status.json").readText())
+        } catch (_: Exception) { JSONObject() }
+        val agents = p3.optJSONArray("agents")
+        val agent = if (agents != null && agents.length() > 0)
+            agents.getJSONObject(0) else JSONObject()
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        val checks = AppDoctor.checks(AppDoctor.Inputs(
+            notificationsGranted = Build.VERSION.SDK_INT < 33 ||
+                granted(Manifest.permission.POST_NOTIFICATIONS),
+            cameraGranted = granted(Manifest.permission.CAMERA),
+            installGranted = packageManager.canRequestPackageInstalls(),
+            batteryIgnored = pm.isIgnoringBatteryOptimizations(packageName),
+            hostEnabled = hostPrefs.getBoolean("enabled", false),
+            relayAddr = hostPrefs.getString("relay_addr", "").orEmpty(),
+            hostError = try {
+                File(filesDir, "hand-host-error.txt").readText()
+            } catch (_: Exception) { "" },
+            p3State = p3.optString("state", "absent"),
+            p3Available = agent.optBoolean("available"),
+            p3Error = p3.optString("error", agent.optString("acp_error", "")),
+            updateSource = if (wherevercode.agent.update.DRIVE_APK_FILE_ID.isNotBlank())
+                "Google Drive（本构建配置）" else "GitHub Releases（公开）",
+            freeBytes = filesDir.usableSpace,
+            versionName = try {
+                packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
+            } catch (_: Exception) { "?" },
+        ))
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
+        checks.forEach { c ->
+            layout.addView(UiKit.text(this,
+                (if (c.ok) "✅ " else "❌ ") + c.name + "：" + c.detail,
+                12f, R.color.text_secondary))
+            if (c.fix != null) layout.addView(Button(this).apply {
+                text = c.fixLabel ?: "修复"
+                setOnClickListener { doctorFix(c.fix) }
+            })
+        }
+        AlertDialog.Builder(this)
+            .setTitle("全 App 体检 Doctor")
+            .setView(ScrollView(this).apply { addView(layout) })
+            .setNegativeButton("关闭", null)
+            .setPositiveButton("重新体检") { _, _ -> showDoctorDialog() }
+            .show()
+    }
+
+    private fun doctorFix(fix: String) {
+        try {
+            when (fix) {
+                "permissions" -> startActivity(Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + packageName)))
+                "install" -> startActivity(Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + packageName)))
+                "battery" -> startActivity(Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + packageName)))
+                "host" -> {
+                    getSharedPreferences(HandHostService.PREFS, MODE_PRIVATE)
+                        .edit().putBoolean("enabled", true).apply()
+                    stopService(Intent(this, HandHostService::class.java))
+                    startService(Intent(this, HandHostService::class.java))
+                    toast("本机主机已开启/重启")
+                    bindLocalDeviceDiagnostics()
+                }
+                "opencode" -> {
+                    toast("opencode 下载/修复中")
+                    HandHostService.prepareP3(this) { r ->
+                        runOnUiThread {
+                            toast("opencode $r"); bindLocalDeviceDiagnostics()
+                        }
+                    }
+                }
+                "update" -> toast("在「关于」页点检查更新")
+                "storage" -> {
+                    cacheDir.deleteRecursively(); toast("缓存已清理")
+                }
+            }
+        } catch (e: Exception) {
+            toast("打开修复入口失败：" + e.message)
+        }
     }
 
     private fun deviceLines(): List<String> {
