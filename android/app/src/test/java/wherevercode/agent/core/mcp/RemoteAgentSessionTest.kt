@@ -58,7 +58,6 @@ class RemoteAgentSessionTest {
         var connectCalled = false
         override suspend fun discover(timeoutMs: Long): List<DiscoveredPeer> = emptyList()
         override suspend fun connect(peer: DiscoveredPeer): TransportConnection {
-        override val allowsLegacySealWithoutHello: Boolean get() = true
             connectCalled = true
             return connection
         }
