@@ -34,17 +34,27 @@ object P3Shell {
 
     data class Result(val exitCode: Int, val output: String)
 
+    /** `doctor` runs the live script via sh (W^X: no exec from data dir). */
+    fun effectiveCommand(stateDir: File, command: String): String =
+        if (command.trim() == "doctor")
+            "sh \"${stateDir.absolutePath}/p3/bin/doctor\"" else command
+
+    /** Dialog result delivery guard (terminal flash regression). */
+    fun shouldDeliver(finishing: Boolean, destroyed: Boolean,
+                      dialogShowing: Boolean): Boolean =
+        !finishing && !destroyed && dialogShowing
+
     /** Run one command line; full stdout+stderr, never truncated. */
-    fun run(stateDir: File, command: String): Result {
+    fun run(stateDir: File, command: String,
+            shellPath: String = SHELL_PATH): Result {
         val env = sandboxEnv(stateDir, System.getenv())
         env.values.forEach { /* dirs created below for writable ones */ }
         listOf("TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
             "XDG_CACHE_HOME", "XDG_STATE_HOME")
             .forEach { File(env.getValue(it)).mkdirs() }
         stateDir.mkdirs()
-        val effective = if (command.trim() == "doctor")
-            "sh \"$stateDir/p3/bin/doctor\"" else command
-        val proc = ProcessBuilder(SHELL_PATH, "-c", effective)
+        val effective = effectiveCommand(stateDir, command)
+        val proc = ProcessBuilder(shellPath, "-c", effective)
             .directory(stateDir)
             .redirectErrorStream(true)
             .apply { environment().clear(); environment().putAll(env) }

@@ -14628,7 +14628,8 @@ class MainActivity : AppCompatActivity() {
                             e.stackTraceToString() + "\n")
                     }
                     runOnUiThread {
-                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        if (!P3Shell.shouldDeliver(isFinishing, isDestroyed,
+                                dialog.isShowing)) return@runOnUiThread
                         output.append(r.output)
                         scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
                     }
@@ -14645,7 +14646,8 @@ class MainActivity : AppCompatActivity() {
                     e.stackTraceToString() + "\n")
             }
             runOnUiThread {
-                if (isFinishing || isDestroyed || !dialog.isShowing)
+                if (!P3Shell.shouldDeliver(isFinishing, isDestroyed,
+                        dialog.isShowing))
                     return@runOnUiThread
                 output.append("\n$ doctor\n" + r.output)
                 scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
@@ -14691,54 +14693,99 @@ class MainActivity : AppCompatActivity() {
     }
 
 
-    /** Real probes for every App function (counts/config/write test). */
+    /** TCP reachability probe (doctor runs off the UI thread). */
+    private fun tcpProbe(hostPort: String, defaultPort: Int): Pair<Boolean, String> {
+        val host = hostPort.substringBeforeLast(":").trim()
+            .removePrefix("http://").removePrefix("https://")
+            .substringBefore("/")
+        val port = hostPort.substringAfterLast(":", "")
+            .substringBefore("/").toIntOrNull() ?: defaultPort
+        if (host.isBlank()) return false to "地址未配置"
+        return try {
+            java.net.Socket().use { sock ->
+                sock.connect(java.net.InetSocketAddress(host, port), 3000)
+            }
+            true to "$host:$port TCP 可达"
+        } catch (e: Exception) {
+            false to "$host:$port 不可达：" + e.message
+        }
+    }
+
+    /**
+     * Real probes for every App function: live TCP for platform/relay/
+     * local Hand, real shell execution, store contents with enabled/
+     * paired/current consistency. Every failure carries the fix entry
+     * for that subsystem (no null fix, no generic button).
+     */
     private fun doctorProbes(): List<AppDoctor.Check> {
-        fun probe(name: String, fix: String?, block: () -> Pair<Boolean, String>) =
+        fun probe(name: String, fix: String, fixLabel: String,
+                  block: () -> Pair<Boolean, String>) =
             try {
                 val (ok, detail) = block()
                 AppDoctor.Check(name, ok, detail, if (ok) null else fix,
-                    if (ok) null else "去处理")
+                    if (ok) null else fixLabel)
             } catch (e: Throwable) {
-                AppDoctor.Check(name, false, "探针失败：" + e, fix, "去处理")
+                AppDoctor.Check(name, false, "探针失败：" + e, fix, fixLabel)
             }
         val platformHost = resolvedPlatformHost()
         val hasToken = platformCredentialStore.loadPlatformToken() != null
+        val hostPrefs = getSharedPreferences(HandHostService.PREFS, MODE_PRIVATE)
+        val relayAddr = hostPrefs.getString("relay_addr", "").orEmpty()
+        val agents = agentStore.listAgents()
         return listOf(
-            probe("席位/Agent", null) {
-                val n = agentStore.listAgents().size
-                (n > 0) to "已添加 $n 个 Agent"
+            probe("席位/Agent", "agents", "去添加 Agent") {
+                val dispatchable = agents.count { it.dispatchable }
+                (agents.isNotEmpty()) to
+                    "已添加 ${agents.size} 个 Agent，可派单 $dispatchable 个"
             },
-            probe("频道", null) {
-                (platformHost.isNotBlank() && hasToken) to
-                    "平台 $platformHost，凭证" + if (hasToken) "已配" else "未配"
+            probe("频道", "channel", "去频道页") {
+                if (!hasToken) false to "平台凭证未配，频道不可用"
+                else tcpProbe(platformHost, 443).let { (ok, d) ->
+                    ok to "平台 $d，凭证已配" }
             },
-            probe("任务中心", null) {
-                (platformHost.isNotBlank() && hasToken) to
-                    "派单通道" + if (hasToken) "已配凭证" else "缺凭证"
+            probe("任务中心", "tasks", "去任务中心") {
+                if (!hasToken) false to "缺平台凭证，派单通道不可用"
+                else tcpProbe(platformHost, 443).let { (ok, d) ->
+                    ok to "派单通道 $d" }
             },
-            probe("单聊引擎", null) {
-                val n = agentStore.listAgents().size
-                (n > 0) to "可单聊 Agent $n 个（网页席位引擎前台运行）"
+            probe("单聊引擎", "chat", "去添加 Agent") {
+                (agents.isNotEmpty()) to
+                    "可单聊 Agent ${agents.size} 个（网页席位引擎前台运行）"
             },
-            probe("设备", null) {
-                val n = remoteDeviceStore.listDevices().size
-                (n > 0) to "已配对/登记设备 $n 台"
+            probe("设备", "devices", "去设备页") {
+                val devices = remoteDeviceStore.listDevices()
+                val seen = devices.count { it.lastSeenEpochSeconds > 0 }
+                (devices.isNotEmpty()) to
+                    "已登记设备 ${devices.size} 台，曾在线 $seen 台"
             },
-            probe("项目", null) {
+            probe("项目", "projects", "去项目页") {
                 val n = projectStore.listProjects().size
                 (n > 0) to "项目 $n 个"
             },
-            probe("模型", null) {
-                val n = modelConfigStore.listEntries().size
-                (n > 0) to "模型配置 $n 条，当前 " +
-                    (modelConfigStore.currentModelId() ?: "未选")
+            probe("模型", "models", "去模型页") {
+                val entries = modelConfigStore.listEntries()
+                val current = modelConfigStore.currentModelId()
+                val ok = entries.isNotEmpty() && current != null
+                ok to "模型配置 ${entries.size} 条，当前 " +
+                    (current ?: "未选（单聊/大脑无模型可用）")
             },
-            probe("终端 Shell", null) {
-                val sh = File("/system/bin/sh")
-                (sh.exists() && sh.canExecute()) to
-                    "/system/bin/sh " + if (sh.canExecute()) "可执行" else "不可执行"
+            probe("本机 Hand 端口", "host", "开启/重启主机") {
+                if (!hostPrefs.getBoolean("enabled", false))
+                    false to "本机主机未开启"
+                else tcpProbe("127.0.0.1:18743", 18743)
             },
-            probe("存储写入", "storage") {
+            probe("中继连通", "relay", "开启主机自动取中继") {
+                if (relayAddr.isBlank()) false to "中继地址未配置"
+                else tcpProbe(relayAddr, 18744)
+            },
+            probe("终端 Shell", "shell", "打开终端") {
+                val stateDir = File(filesDir, "hand-host")
+                val r = P3Shell.run(stateDir, "echo doctor-shell-ok; pwd")
+                (r.exitCode == 0 && r.output.contains("doctor-shell-ok")) to
+                    "sh 实跑 exit=${r.exitCode} " +
+                    r.output.lineSequence().firstOrNull().orEmpty()
+            },
+            probe("存储写入", "storage", "清理缓存") {
                 val f = File(filesDir, "doctor-write-test")
                 f.writeText("ok"); val ok = f.readText() == "ok"; f.delete()
                 ok to "filesDir 读写" + if (ok) "正常" else "失败"
@@ -14746,40 +14793,54 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    /** Install `doctor` into p3/bin (on shell PATH) with fresh checks. */
+    /** Install live `doctor` script into p3/bin (probes at run time). */
     private fun writeDoctorCommand() {
         try {
-            val bin = File(filesDir, "hand-host/p3/bin").apply { mkdirs() }
+            val stateDir = File(filesDir, "hand-host")
+            val bin = File(stateDir, "p3/bin").apply { mkdirs() }
             val script = File(bin, "doctor")
-            val text = AppDoctor.renderText(doctorChecks())
-            script.writeText("#!/system/bin/sh\ncat <<'EOF'\n" +
-                text + "EOF\n")
+            script.writeText(AppDoctor.doctorScript(
+                filesDir.absolutePath, stateDir.absolutePath))
             script.setExecutable(true)
         } catch (_: Exception) { }
     }
 
     private fun showDoctorDialog() {
         writeDoctorCommand()
-        val checks = doctorChecks()
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(8))
+            addView(UiKit.text(this@MainActivity,
+                "体检中（实时探针：平台/中继/Hand/终端）…", 12f,
+                R.color.text_secondary))
         }
-        checks.forEach { c ->
-            layout.addView(UiKit.text(this,
-                (if (c.ok) "✅ " else "❌ ") + c.name + "：" + c.detail,
-                12f, R.color.text_secondary))
-            if (c.fix != null) layout.addView(Button(this).apply {
-                text = c.fixLabel ?: "修复"
-                setOnClickListener { doctorFix(c.fix) }
-            })
-        }
-        AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(this)
             .setTitle("全 App 体检 Doctor")
             .setView(ScrollView(this).apply { addView(layout) })
             .setNegativeButton("关闭", null)
             .setPositiveButton("重新体检") { _, _ -> showDoctorDialog() }
             .show()
+        Thread {
+            val checks = try { doctorChecks() } catch (e: Throwable) {
+                listOf(AppDoctor.Check("体检", false,
+                    "探针失败：" + e + "\n" + e.stackTraceToString(),
+                    "shell", "打开终端"))
+            }
+            runOnUiThread {
+                if (!P3Shell.shouldDeliver(isFinishing, isDestroyed,
+                        dialog.isShowing)) return@runOnUiThread
+                layout.removeAllViews()
+                checks.forEach { c ->
+                    layout.addView(UiKit.text(this,
+                        (if (c.ok) "✅ " else "❌ ") + c.name + "：" + c.detail,
+                        12f, R.color.text_secondary))
+                    if (c.fix != null) layout.addView(Button(this).apply {
+                        text = c.fixLabel ?: "修复"
+                        setOnClickListener { doctorFix(c.fix) }
+                    })
+                }
+            }
+        }.start()
     }
 
     private fun doctorFix(fix: String) {
@@ -14810,7 +14871,15 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
-                "update" -> toast("在「关于」页点检查更新")
+                "agents", "chat" -> showEntry(DrawerController.ID_AGENTS_TEAM)
+                "channel" -> showEntry(DrawerController.ID_TEAM_CHANNEL)
+                "tasks" -> showEntry(DrawerController.ID_TASKS)
+                "devices" -> showEntry(DrawerController.ID_DEVICES)
+                "projects" -> showEntry(DrawerController.ID_PROJECTS)
+                "models" -> showEntry(DrawerController.ID_MODELS)
+                "shell" -> showP3ShellDialog()
+                "relay" -> doctorFix("host")
+                "update" -> showEntry(DrawerController.ID_SETTINGS)
                 "storage" -> {
                     cacheDir.deleteRecursively(); toast("缓存已清理")
                 }

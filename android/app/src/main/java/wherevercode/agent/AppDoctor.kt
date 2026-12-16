@@ -28,7 +28,49 @@ object AppDoctor {
         val extra: List<Check> = emptyList(),
     )
 
-    /** Plain-text rendering for the shell `doctor` command. */
+    /** Every fix key the UI must handle; a failed check without one is a bug. */
+    val FIX_KEYS = setOf(
+        "permissions", "install", "battery", "host", "opencode", "update",
+        "storage", "agents", "channel", "tasks", "chat", "devices",
+        "projects", "models", "shell", "platform", "relay",
+    )
+
+    /**
+     * Live `doctor` shell script: probes run at invocation time and read
+     * current on-disk state (p3-status, host error, prefs, storage, sh,
+     * opencode --version). It must never embed a snapshot of check
+     * results taken when the script was written.
+     */
+    fun doctorScript(filesDirPath: String, stateDirPath: String): String {
+        val f = filesDirPath
+        val s = stateDirPath
+        return """
+            #!/system/bin/sh
+            echo "== WhereverCode doctor (live) =="
+            date
+            id
+            echo "-- storage --"
+            df "$f" 2>&1
+            echo "-- shell --"
+            if [ -x /system/bin/sh ]; then echo "[OK] /system/bin/sh executable"; else echo "[FAIL] /system/bin/sh missing"; fi
+            echo "HOME=${'$'}HOME TMPDIR=${'$'}TMPDIR"
+            echo "-- hand host prefs --"
+            cat "$f/../shared_prefs/hand_host.xml" 2>/dev/null || echo "(no hand_host prefs yet)"
+            echo "-- hand host error --"
+            cat "$f/hand-host-error.txt" 2>/dev/null || echo "(none)"
+            echo "-- opencode / ACP status (live file) --"
+            cat "$s/p3-status.json" 2>/dev/null || echo "[FAIL] p3-status.json absent: opencode not prepared"
+            echo
+            echo "-- ACP probe log --"
+            cat "$s/p3/acp-probe.log" 2>/dev/null || echo "(no ACP probe log yet)"
+            echo "-- opencode version --"
+            if [ -x "$s/p3/bin/opencode" ]; then "$s/p3/bin/opencode" --version 2>&1; else echo "[FAIL] opencode wrapper absent"; fi
+            echo "-- sandbox dirs --"
+            ls -la "$s/p3" 2>&1
+        """.trimIndent() + "\n"
+    }
+
+    /** Plain-text rendering of a check list (dialog/share, not the shell). */
     fun renderText(checks: List<Check>): String =
         checks.joinToString("\n") { c ->
             (if (c.ok) "[OK] " else "[FAIL] ") + c.name + ": " + c.detail +

@@ -1,6 +1,7 @@
 package wherevercode.agent
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -37,5 +38,31 @@ class AppDoctorTest {
         assertTrue(fixes.containsAll(
             setOf("permissions", "install", "battery", "host",
                 "opencode", "update", "storage")))
+    }
+
+    @Test
+    fun everyFailureHasKnownFixEntry() {
+        val checks = AppDoctor.checks(inputs(false))
+        checks.filter { !it.ok }.forEach { c ->
+            assertTrue(c.name + " missing fix", c.fix != null)
+            assertTrue(c.name + " unknown fix " + c.fix,
+                c.fix in AppDoctor.FIX_KEYS)
+            assertTrue(c.name + " missing fix label", c.fixLabel != null)
+        }
+    }
+
+    @Test
+    fun doctorScriptIsLiveNotSnapshot() {
+        val script = AppDoctor.doctorScript("/data/files", "/data/files/hand-host")
+        // Reads current state at run time...
+        assertTrue(script.contains("p3-status.json"))
+        assertTrue(script.contains("acp-probe.log"))
+        assertTrue(script.contains("hand-host-error.txt"))
+        assertTrue(script.contains("date"))
+        assertTrue(script.contains("--version"))
+        // ...and embeds no check results from write time.
+        assertFalse(script.contains("[FAIL] opencode"))
+        assertFalse(script.contains("0.5.8"))
+        assertFalse(script.contains("cat <<"))
     }
 }

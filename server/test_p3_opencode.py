@@ -168,6 +168,26 @@ class P3AcpGateTest(P3OpencodeTest):
         self.assertTrue(st["agents"][0]["available"])
         self.assertTrue(st["agents"][0]["version_verified"])
 
+    def test_acp_probe_success_writes_evidence_log(self):
+        st = self._prepare(lambda w, env=None, cwd=None:
+                           {"protocolVersion": 1, "agentInfo": {"name": "oc"}})
+        agent = st["agents"][0]
+        self.assertEqual(agent["acp_protocol_version"], 1)
+        log = open(agent["acp_probe_log"]).read()
+        self.assertIn("result=ok", log)
+        self.assertIn("protocolVersion=1", log)
+
+    def test_acp_probe_failure_writes_evidence_log(self):
+        class Boom(RuntimeError):
+            stderr = "standalone server exited"
+        def boom(w, env=None, cwd=None):
+            raise Boom("handshake rc=1")
+        st = self._prepare(boom)
+        agent = st["agents"][0]
+        log = open(agent["acp_probe_log"]).read()
+        self.assertIn("result=failed", log)
+        self.assertIn("standalone server exited", log)
+
     def test_acp_failure_not_available_reason_shown(self):
         def boom(w, env=None, cwd=None):
             raise RuntimeError("handshake timeout")

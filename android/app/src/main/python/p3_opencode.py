@@ -346,14 +346,34 @@ def _prepare_inner(state_dir, shim_dir, tarball_path, download, probe, acp_probe
              "version": version_line, "available": False,
              "acp_error": ""}
     if probe:
+        # Independent ACP handshake evidence: every probe (success or
+        # failure) leaves a full log the doctor/UI can show verbatim.
+        log_path = os.path.join(p3_dir, "acp-probe.log")
+        agent["acp_probe_log"] = log_path
         try:
-            (acp_probe or probe_acp)(wrapper, env=env, cwd=cwd)
+            result = (acp_probe or probe_acp)(wrapper, env=env, cwd=cwd)
             agent["available"] = True
+            agent["acp_protocol_version"] = (
+                result.get("protocolVersion")
+                if isinstance(result, dict) else None)
+            with open(log_path, "w") as fh:
+                fh.write("time=%s\ncommand=%s acp\nresult=ok\n"
+                         "protocolVersion=%r\nresponse=%r\n"
+                         % (time.strftime("%Y-%m-%dT%H:%M:%S%z"), wrapper,
+                            agent["acp_protocol_version"], result))
         except Exception as exc:  # noqa: BLE001 - reason shown in UI
             stderr = getattr(exc, "stderr", "") or ""
             agent["acp_error"] = "ACP initialize failed: %s" % exc
             if stderr.strip() and stderr.strip() not in agent["acp_error"]:
                 agent["acp_error"] += "\nstderr: " + stderr.strip()
+            try:
+                with open(log_path, "w") as fh:
+                    fh.write("time=%s\ncommand=%s acp\nresult=failed\n"
+                             "error=%s\nstderr:\n%s\n"
+                             % (time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                                wrapper, exc, stderr))
+            except OSError:
+                pass
     write_status(state_dir, "ready", wrapper=wrapper,
                  binary_bytes=os.path.getsize(binary), agents=[agent],
                  error=agent["acp_error"])
