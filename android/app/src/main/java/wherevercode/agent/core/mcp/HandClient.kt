@@ -209,19 +209,64 @@ class HandClient(
     }
 
     /**
-     * v2 sealed channel for one peer connection: c2h outbound, h2c inbound,
-     * AAD device id = sender, session id derived from both public keys
-     * (see [SealedCodec.sessionIdFor]). No v1 fallback.
+     * v2 sealed channel for one peer connection: c2h outbound, h2c
+     * inbound, AAD device id = own (client) id in both directions
+     * (server binds client_id), session id from hello negotiation.
+     * No v1 fallback.
      */
-    private fun sealedCodec(sessionKey: ByteArray, peer: DiscoveredPeer, peerKey: ByteArray): SealedCodec =
+    private fun sealedCodec(sessionKey: ByteArray, sessionId: ByteArray): SealedCodec =
         SealedCodec(
             sessionKey = sessionKey,
-            sessionId = SealedCodec.sessionIdFor(ownKeyPair.publicKey, peerKey),
+            sessionId = sessionId,
             outboundDeviceId = ownDeviceId,
-            inboundDeviceId = peer.deviceId,
+            inboundDeviceId = ownDeviceId,
             outboundDirection = "c2h",
             inboundDirection = "h2c",
         )
+
+    /**
+     * connect 后先 hello 协商再 seal：发 seal_version=2 + 32B 随机
+     * challenge，采用服务端下发的随机 session_id 并复算
+     * transcript_hash（绑定双方 id/公钥/session/challenge），不符
+     * 抛错 fail closed。传输无协商（返回 null，LanTransport/旧替身）
+     * 时回落派生 session id。
+     */
+    private suspend fun negotiateCodec(
+        connection: TransportConnection,
+        sessionKey: ByteArray,
+        peer: DiscoveredPeer,
+        peerKey: ByteArray,
+    ): SealedCodec {
+        val challenge = ByteArray(32).also {
+            java.security.SecureRandom().nextBytes(it)
+        }
+        val negotiation = connection.negotiateHello(
+            ownDeviceId, ownKeyPair.publicKey, challenge,
+        ) ?: return sealedCodec(
+            sessionKey,
+            SealedCodec.sessionIdFor(ownKeyPair.publicKey, peerKey),
+        )
+        val expected = SealedCodec.transcriptHash(
+            handDeviceId = peer.deviceId,
+            clientDeviceId = ownDeviceId,
+            handPublicKey = peerKey,
+            clientPublicKey = ownKeyPair.publicKey,
+            sessionId = negotiation.sessionId,
+            version = 1,
+            role = "hand",
+            challenge = challenge,
+        )
+        if (!java.security.MessageDigest.isEqual(
+                expected.toByteArray(Charsets.UTF_8),
+                negotiation.transcriptHash.lowercase().toByteArray(Charsets.UTF_8),
+            )
+        ) {
+            throw IllegalStateException(
+                "hello transcript_hash 不符：对方身份或会话被篡改，请重新配对后重试",
+            )
+        }
+        return sealedCodec(sessionKey, negotiation.sessionId)
+    }
 
     /**
      * 领控制台 WS token（WhereverCode 控制台实时推送，2026-11-11）。
@@ -270,17 +315,7 @@ class HandClient(
             action = "",
             args = emptyMap(),
         )
-        val codec = sealedCodec(sessionKey, peer, peerKey)
-        val sealed = try {
-            codec.seal(
-                HandProtocol.toJson(envelope).toByteArray(Charsets.UTF_8),
-                envelope.seq,
-            )
-        } catch (e: Exception) {
-            return WsTokenResult.Failed("信封加密失败：${e.message}，请重试")
-        }
-
-        // 5. 连接并发送（先 hello 再发密封信封，与 call() 同款）。
+        // 5. 连接、hello 协商、密封并发送（与 call() 同款顺序）。
         val connection = try {
             transport.connect(peer)
         } catch (e: Exception) {
@@ -289,9 +324,18 @@ class HandClient(
             )
         }
         try {
+            val codec = try {
+                negotiateCodec(connection, sessionKey, peer, peerKey)
+            } catch (e: Exception) {
+                return WsTokenResult.Failed("hello 协商失败：${e.message}，请重试")
+            }
             try {
-                connection.sendHello(ownDeviceId, ownKeyPair.publicKey)
-                connection.send(sealed)
+                connection.send(
+                    codec.seal(
+                        HandProtocol.toJson(envelope).toByteArray(Charsets.UTF_8),
+                        envelope.seq,
+                    ),
+                )
             } catch (e: Exception) {
                 return WsTokenResult.Failed("发送请求失败：${e.message}，请重试")
             }
@@ -303,7 +347,7 @@ class HandClient(
                 return WsTokenResult.Failed("读取回包失败：${e.message}，请重试")
             }
             val opened = try {
-                codec.open(frame).plaintext
+                codec.open(frame, envelope.seq + 1).plaintext
             } catch (e: IllegalArgumentException) {
                 return WsTokenResult.Failed("回包验签失败：回包被篡改或会话密钥不匹配，请重新配对后重试")
             }
@@ -365,15 +409,6 @@ class HandClient(
             args = args,
             confirmed = true,
         )
-        val codec = sealedCodec(sessionKey, peer, peerKey)
-        val sealed = try {
-            codec.seal(
-                HandProtocol.toJson(envelope).toByteArray(Charsets.UTF_8),
-                envelope.seq,
-            )
-        } catch (e: Exception) {
-            return HandAdminResult.Failed("信封加密失败：${e.message}，请重试")
-        }
         val connection = try {
             transport.connect(peer)
         } catch (e: Exception) {
@@ -382,9 +417,18 @@ class HandClient(
             )
         }
         try {
+            val codec = try {
+                negotiateCodec(connection, sessionKey, peer, peerKey)
+            } catch (e: Exception) {
+                return HandAdminResult.Failed("hello 协商失败：${e.message}，请重试")
+            }
             try {
-                connection.sendHello(ownDeviceId, ownKeyPair.publicKey)
-                connection.send(sealed)
+                connection.send(
+                    codec.seal(
+                        HandProtocol.toJson(envelope).toByteArray(Charsets.UTF_8),
+                        envelope.seq,
+                    ),
+                )
             } catch (e: Exception) {
                 return HandAdminResult.Failed("发送请求失败：${e.message}，请重试")
             }
@@ -394,7 +438,7 @@ class HandClient(
                 return HandAdminResult.Failed("读取回包失败：${e.message}，请重试")
             }
             val opened = try {
-                codec.open(frame).plaintext
+                codec.open(frame, envelope.seq + 1).plaintext
             } catch (e: IllegalArgumentException) {
                 return HandAdminResult.Failed("回包验签失败：回包被篡改或会话密钥不匹配，请重新配对后重试")
             }
@@ -481,23 +525,7 @@ class HandClient(
             action = request.action,
             args = request.args + ("credential" to credential.toWire()),
         )
-        val codec = sealedCodec(sessionKey, request.peer, peerKey)
-        val sealed = try {
-            codec.seal(
-                HandProtocol.toJson(envelope).toByteArray(Charsets.UTF_8),
-                envelope.seq,
-            )
-        } catch (e: Exception) {
-            emit(
-                HandEvent.Blocked(
-                    "信封加密失败：${e.message}，请重试",
-                    HandProtocol.Errors.NOT_AUTHORIZED,
-                ),
-            )
-            return@flow
-        }
-
-        // 6. 连接并发送。
+        // 6. 连接、hello 协商、密封并发送。
         val connection = try {
             transport.connect(request.peer)
         } catch (e: Exception) {
@@ -514,13 +542,27 @@ class HandClient(
         // 阻塞读）。注销在外层 finally 里，与关闭连接一起做。
         activeCalls?.register(request.taskId, connection)
         try {
+            // 先 hello 协商（seal_version=2 + challenge，拿服务端
+            // session_id 并验 transcript）再 seal 发送——服务端每连接
+            // 先读 hello 帧再读密封信封，顺序反了会被静默丢弃。
+            val codec = try {
+                negotiateCodec(connection, sessionKey, request.peer, peerKey)
+            } catch (e: Exception) {
+                emit(
+                    HandEvent.Blocked(
+                        "hello 协商失败：${e.message}，请重试",
+                        HandProtocol.Errors.NOT_AUTHORIZED,
+                    ),
+                )
+                return@flow
+            }
             try {
-                // WhereverCode 修复（2026-11-11，Grok/CodeBuddy 对话“空响应”）：
-                // 先发 hello 再发密封信封——服务端每连接先读 hello 帧
-                // 再读信封；不发 hello 直接发信封会被服务端静默丢弃。
-                // 不需要 hello 的传输（LanTransport）用默认空实现。
-                connection.sendHello(ownDeviceId, ownKeyPair.publicKey)
-                connection.send(sealed)
+                connection.send(
+                    codec.seal(
+                        HandProtocol.toJson(envelope).toByteArray(Charsets.UTF_8),
+                        envelope.seq,
+                    ),
+                )
             } catch (e: Exception) {
                 emit(
                     HandEvent.Blocked(
@@ -534,6 +576,9 @@ class HandClient(
             // 7. 流式回包：验签 → 解析 → taskId 核对 → seq 防重放 → 按类型发事件。
             val replayGuard = ReplayGuard()
             replayGuard.checkAndRecord(request.firstSeq, nowEpochSeconds())
+            // 回包 seq 自请求 seq+1 起逐帧 +1（服务端 _send/next_seq
+            // 口径），开包前以此作 AAD expected seq。
+            var expectedSeq = request.firstSeq + 1
             var done = false
             try {
                 connection.incoming().collect { frame ->
@@ -551,7 +596,7 @@ class HandClient(
                         return@collect
                     }
                     val openedFrame = try {
-                        codec.open(frame)
+                        codec.open(frame, expectedSeq).also { expectedSeq += 1 }
                     } catch (e: SealedCodec.ReplayException) {
                         // Authentic but replayed/out-of-window seq: drop the
                         // frame, do not block the task.
@@ -582,7 +627,7 @@ class HandClient(
                     if (response.seq != openedFrame.seq) {
                         emit(
                             HandEvent.Blocked(
-                                "回包序号与密封帧头不一致：可能串话或被篡改，请重试",
+                                "回包序号与密封 AAD 绑定序号不一致：可能串话或被篡改，请重试",
                                 HandProtocol.Errors.INVALID_CREDENTIAL,
                             ),
                         )
