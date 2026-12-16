@@ -388,7 +388,7 @@ class DirectTransportTest {
         val serverPubKey = ByteArray(32) { 7 }
         val fingerprint = java.security.MessageDigest.getInstance("SHA-256")
             .digest(serverPubKey).joinToString("") { "%02x".format(it) }
-        val sessionId = ByteArray(8) { 9 }
+        val sessionId = ByteArray(16) { 9 }
         var seenHello: JSONObject? = null
         val port = startServer { request, out ->
             seenHello = JSONObject(String(request, Charsets.UTF_8))
