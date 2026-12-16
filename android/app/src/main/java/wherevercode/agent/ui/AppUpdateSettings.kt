@@ -17,6 +17,7 @@ import wherevercode.agent.update.AppUpdateInstaller
 import wherevercode.agent.update.DriveFileInfo
 import wherevercode.agent.update.DriveUpdateSource
 import wherevercode.agent.update.DRIVE_APK_FILE_ID
+import wherevercode.agent.update.driveUpdateConfigured
 import wherevercode.agent.update.GoogleDriveAuth
 import wherevercode.agent.update.UpdateDecision
 import wherevercode.agent.update.UrlConnectionDriveHttpPort
@@ -56,7 +57,7 @@ class AppUpdateSettings(
     private val note: (String) -> Unit,
     private val openAuthUrl: (String) -> Unit,
     private val prefs: SharedPreferences,
-    private val updateSourceConfigured: Boolean = DRIVE_APK_FILE_ID.isNotBlank(),
+    private val driveConfigured: Boolean = driveUpdateConfigured(),
 ) {
     private lateinit var statusView: TextView
     private lateinit var buttonCheckUpdate: TextView
@@ -107,9 +108,7 @@ class AppUpdateSettings(
     /** 设置页每次打开时调：已登录且上次检查超过 5 分钟就自动检查一次。 */
     fun onSettingsShown() {
         if (busy) return
-        if (!updateSourceConfigured) return
-        if (clientId().isBlank()) return
-        if (!auth.isSignedIn()) return
+        if (driveConfigured && (clientId().isBlank() || !auth.isSignedIn())) return
         if (System.currentTimeMillis() - lastCheckMillis < AUTO_CHECK_INTERVAL_MILLIS) return
         checkUpdate()
     }
@@ -146,13 +145,8 @@ class AppUpdateSettings(
     /** 手动检查更新。 */
     fun checkUpdate() {
         if (busy) return
-        if (!updateSourceConfigured) {
-            setStatus("更新源未配置：此版本没有可检查的 APK 文件。")
-            refreshButtons()
-            return
-        }
         val clientId = clientId()
-        if (clientId.isBlank()) {
+        if (driveConfigured && clientId.isBlank()) {
             setStatus("未设置 Google OAuth 客户端 ID：点“设置客户端 ID”，按说明在 Google Cloud Console 建一个（类型：桌面应用），把客户端 ID 填进来；再点“设置客户端密钥”把同个客户端的密钥（以 GOCSPX- 开头）填进来，只存本机 Keystore。")
             return
         }
@@ -169,7 +163,7 @@ class AppUpdateSettings(
                         is UpdateDecision.UpToDate -> {
                             pendingRemote = null
                             setStatus(
-                                "已是最新版。Drive 上的包与本机一致" +
+                                "已是最新版。更新源上的包与本机一致" +
                                     "（SHA-256 ${shortChecksum(decision.remote.sha256Checksum ?: "")}，" +
                                     "${formatBytes(decision.remote.sizeBytes)}，" +
                                     "更新于 ${decision.remote.modifiedTime}）。",
@@ -180,12 +174,12 @@ class AppUpdateSettings(
                             setStatus(
                                 "有新版：${decision.remote.name}，" +
                                     "${formatBytes(decision.remote.sizeBytes)}，" +
-                                    "Drive 更新于 ${decision.remote.modifiedTime}。点“下载并安装”。",
+                                    "更新于 ${decision.remote.modifiedTime}。点“下载并安装”。",
                             )
                         }
                         is UpdateDecision.CannotTell -> {
                             pendingRemote = null
-                            setStatus("检查到了 Drive 上的包，但没有校验和、大小也与本机相同，无法确认是不是同一份。")
+                            setStatus("检查到了更新源上的包，但没有校验和、大小也与本机相同，无法确认是不是同一份。")
                         }
                     }
                     refreshButtons()
@@ -203,7 +197,7 @@ class AppUpdateSettings(
     /** 下载并校验，通过后调安装器（或因系统开关被挡而留待安装）。 */
     private fun downloadAndInstall() {
         val clientId = clientId()
-        if (clientId.isBlank()) {
+        if (driveConfigured && clientId.isBlank()) {
             setStatus("未设置 Google OAuth 客户端 ID：先点“设置客户端 ID”填入，才能下载更新。")
             return
         }
@@ -235,7 +229,7 @@ class AppUpdateSettings(
                     busy = false
                     pendingInstallFile = file
                     installBlocked = false
-                    setStatus("已下载并校验通过（SHA-256 与 Drive 一致），正在打开安装…")
+                    setStatus("已下载并校验通过，正在打开安装…")
                     note("更新包已下载并校验通过，正在打开安装。")
                     refreshButtons()
                     installPending(file)
@@ -433,8 +427,10 @@ class AppUpdateSettings(
         val signedIn = auth.isSignedIn()
         val email = auth.loadTokens()?.accountLabel
         when {
-            !updateSourceConfigured -> {
-                setStatus("更新源未配置：此版本没有可检查的 APK 文件，检查按钮已停用。")
+            !driveConfigured -> {
+                if (pendingRemote == null) {
+                    setStatus("更新源：GitHub Releases（公开）。点“检查更新”。")
+                }
             }
             id.isBlank() -> {
                 setStatus("应用更新未配置：点“设置客户端 ID”，按说明在 Google Cloud Console 建一个 OAuth 客户端 ID（类型：桌面应用），把客户端 ID 填进来；再点“设置客户端密钥”把同个客户端的密钥（以 GOCSPX- 开头）填进来，只存本机 Keystore。")
@@ -464,10 +460,10 @@ class AppUpdateSettings(
     private fun refreshButtons() {
         val id = clientId()
         val signedIn = auth.isSignedIn()
-        buttonCheckUpdate.isEnabled = updateSourceConfigured && !busy && id.isNotBlank() && signedIn
+        buttonCheckUpdate.isEnabled = !busy && (!driveConfigured || (id.isNotBlank() && signedIn))
         buttonDownloadUpdate.visibility =
             if (pendingRemote != null || pendingInstallFile != null) View.VISIBLE else View.GONE
-        buttonDownloadUpdate.isEnabled = !busy && id.isNotBlank() && signedIn
+        buttonDownloadUpdate.isEnabled = !busy && (!driveConfigured || (id.isNotBlank() && signedIn))
         buttonDownloadUpdate.text = when {
             installBlocked && pendingInstallFile != null -> "去开启安装权限"
             pendingInstallFile != null -> "安装更新包"
