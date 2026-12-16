@@ -654,11 +654,12 @@ CREATE TABLE IF NOT EXISTS tasks (
   kind TEXT NOT NULL, parent_id TEXT,
   assignee_id TEXT, assignee_name TEXT,
   reviewer_id TEXT, reviewer_name TEXT,
+  assigned_reviewer_id TEXT, assigned_reviewer_name TEXT,
   title TEXT NOT NULL, goal TEXT NOT NULL, state TEXT NOT NULL,
   round INTEGER NOT NULL DEFAULT 1, max_rounds INTEGER NOT NULL DEFAULT 3,
   lease_until REAL,
   summary TEXT, branch TEXT, commit_sha TEXT, pr_url TEXT,
-  verdict TEXT, feedback TEXT, decision_reason TEXT,
+  verdict TEXT, feedback TEXT, decision_reason TEXT, reviewed_at REAL,
   claimed_by_id TEXT, claimed_by_name TEXT,
   reserved_for_id TEXT, reserved_until REAL,
   delivery_total_pages INTEGER NOT NULL DEFAULT 0,
@@ -1350,6 +1351,29 @@ class Store:
                     "ALTER TABLE tasks ADD COLUMN nonce_epoch"
                     " INTEGER NOT NULL DEFAULT 0")
                 self._conn.commit()
+            # Approval identity P0 (2026-12-16): actual reviewer must
+            # land on the task row in the same transaction as the
+            # verdict. reviewed_at + backfill from trusted audit
+            # events only (approved/changes_requested/verdict with a
+            # non-null actor_id); never guess an identity.
+            if "reviewed_at" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN reviewed_at REAL")
+                self._conn.commit()
+            for _c in ("assigned_reviewer_id", "assigned_reviewer_name"):
+                if _c not in cols:
+                    self._conn.execute(
+                        f"ALTER TABLE tasks ADD COLUMN {_c} TEXT")
+            # Pre-verdict reviewer_id was the designation; preserve it
+            # as assigned so actual-reviewer recording cannot turn a
+            # public-pool review into a designated one on rework.
+            self._conn.execute(
+                "UPDATE tasks SET assigned_reviewer_id=reviewer_id,"
+                " assigned_reviewer_name=reviewer_name"
+                " WHERE verdict IS NULL AND assigned_reviewer_id IS NULL"
+                " AND reviewer_id IS NOT NULL")
+            self._conn.commit()
+            self._backfill_reviewer_identity()
             # Public task pool (Funk ruling 2026-12-06, task c616dda3):
             # a task may exist with NO assignee (assignee_id NULL) -
             # it sits in the public pool until a seat claims it. The
@@ -2567,6 +2591,30 @@ class Store:
         return 0
 
     # -- tasks ---------------------------------------------------------------
+    def _backfill_reviewer_identity(self):
+        """Fill reviewer_id/name/reviewed_at from the latest trusted
+        verdict audit event for rows that have a verdict but no
+        recorded reviewer. Rows without such an event stay NULL."""
+        rows = self._conn.execute(
+            "SELECT task_id FROM tasks WHERE verdict IS NOT NULL"
+            " AND (reviewer_id IS NULL OR reviewer_id='')").fetchall()
+        for r in rows:
+            ev = self._conn.execute(
+                "SELECT actor_id, who, at FROM task_events"
+                " WHERE task_id=? AND actor_id IS NOT NULL"
+                " AND actor_id<>'' AND kind IN"
+                " ('approved','changes_requested','verdict',"
+                "  'rounds_exceeded')"
+                " ORDER BY seq DESC LIMIT 1", (r[0],)).fetchone()
+            if ev:
+                self._conn.execute(
+                    "UPDATE tasks SET reviewer_id=?, reviewer_name=?,"
+                    " reviewed_at=COALESCE(reviewed_at,?)"
+                    " WHERE task_id=? AND (reviewer_id IS NULL"
+                    " OR reviewer_id='')",
+                    (ev[0], ev[1] or ev[0], ev[2], r[0]))
+        self._conn.commit()
+
     def _row(self, task_id):
         row = self._conn.execute(
             "SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
@@ -3248,14 +3296,17 @@ class Store:
                         ) else "claim"
                     self._conn.execute(
                         "INSERT INTO tasks (task_id, project_id, kind, parent_id, assignee_id,"
-                        " assignee_name, reviewer_id, reviewer_name, title, goal, state,"
+                        " assignee_name, reviewer_id, reviewer_name,"
+                        " assigned_reviewer_id, assigned_reviewer_name,"
+                        " title, goal, state,"
                         " round, max_rounds, created_at, updated_at, created_by,"
                         " channel_id, source_message_id, dispatch_route, grant_id,"
                         " seat_pool_id, seat_pool_member_id, seat_pool_task_type,"
                         " seat_pool_quota_charged)"
-                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (task_id, project_id, "work", None, assignee_id, assignee_name,
-                         reviewer_id, reviewer_name, title, goal, QUEUED, 1, 3, now, now,
+                         reviewer_id, reviewer_name, reviewer_id, reviewer_name,
+                         title, goal, QUEUED, 1, 3, now, now,
                          created_by, channel_id, source_message_id,
                          dispatch_route, grant_id,
                          pool_binding["pool_id"] if pool_binding else None,
@@ -5144,6 +5195,14 @@ class Store:
                        execution_generation=None, execution_nonce=None):
         if verdict not in ("approve", "changes_requested"):
             raise PlatformError("verdict 只能是 approve 或 changes_requested")
+        # Approval identity P0: actor comes only from the server
+        # auth context (agent_id/agent_name args); unresolvable
+        # identity fails closed before any state transition.
+        if not isinstance(agent_id, str) or not agent_id.strip() \
+                or not isinstance(agent_name, str) or not agent_name.strip():
+            raise PlatformError("审查人身份无法解析，拒绝审批",
+                                403, "reviewer_identity_required")
+        agent_id, agent_name = agent_id.strip(), agent_name.strip()
         summary = _text(summary, "summary", MAX_SUMMARY_CHARS)
         with self._lock:
             row = self._row(task_id)
@@ -5188,8 +5247,11 @@ class Store:
                 if stored is not None:
                     self._end_atomic(ok=True)
                     return stored
+                reviewed_at = _now()
                 self._update(task_id, expected_version=row["version"],
                              state=DONE, verdict=verdict, feedback=summary,
+                             reviewer_id=agent_id, reviewer_name=agent_name,
+                             reviewed_at=reviewed_at,
                              lease_until=None, claimed_by_id=None, claimed_by_name=None,
                              last_nonce_activity_at=_now())
                 verdict_text = f"审查结论：{verdict}\n" + summary
@@ -5207,6 +5269,8 @@ class Store:
                                 actor_id=agent_id, generation=row.get("bound_generation"))
                 elif verdict == "approve":
                     self._update(work["task_id"], state=APPROVED, verdict=verdict, feedback=summary,
+                                 reviewer_id=agent_id, reviewer_name=agent_name,
+                                 reviewed_at=reviewed_at,
                                  decision_reason=None, claimed_by_id=None, claimed_by_name=None,
                                  reserved_for_id=None, reserved_until=None)
                     self._event(work["task_id"], agent_name, "approved", "审查通过\n" + summary,
@@ -5214,6 +5278,8 @@ class Store:
                 elif work["round"] < work["max_rounds"]:
                     reserved = work.get("claimed_by_id")
                     self._update(work["task_id"], state=QUEUED, verdict=verdict, feedback=summary,
+                                 reviewer_id=agent_id, reviewer_name=agent_name,
+                                 reviewed_at=reviewed_at,
                                  round=work["round"] + 1, claimed_by_id=None, claimed_by_name=None,
                                  rework_pending=0,
                                  reserved_for_id=reserved,
@@ -5238,6 +5304,8 @@ class Store:
                     note = "结论已转给实现方，任务已打回返工。"
                 else:
                     self._update(work["task_id"], state=NEEDS_DECISION, verdict=verdict,
+                                 reviewer_id=agent_id, reviewer_name=agent_name,
+                                 reviewed_at=reviewed_at,
                                  feedback=summary, decision_reason="rounds_exceeded",
                                  claimed_by_id=None, claimed_by_name=None,
                                  reserved_for_id=None, reserved_until=None)
@@ -5285,7 +5353,8 @@ class Store:
             " channel_id, source_message_id, bound_generation)"
             " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (review_id, work["project_id"], "review", work["task_id"],
-             work["reviewer_id"], work["reviewer_name"],
+             work.get("assigned_reviewer_id") if "assigned_reviewer_id" in work else work["reviewer_id"],
+             work.get("assigned_reviewer_name") if "assigned_reviewer_name" in work else work["reviewer_name"],
              "审查：" + work["title"][:110], work["goal"], QUEUED,
              work["round"], work["max_rounds"],
              summary, branch, commit, pr_url, now, now,
@@ -15181,6 +15250,8 @@ class MCPService:
             if verdict is not None:
                 if verdict not in ("approve", "changes_requested"):
                     raise PlatformError("verdict 只能是 approve 或 changes_requested")
+                # Client-supplied reviewer_id/name in args are never
+                # read: identity is the authenticated agent only.
                 result = s.submit_verdict(task_id, agent_id, agent_name, verdict,
                                           a.get("summary"),
                                           expected_version=a.get("expected_version"),
