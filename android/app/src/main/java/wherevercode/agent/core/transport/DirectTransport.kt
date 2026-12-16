@@ -121,6 +121,12 @@ data class RemoteHello(
      * 旧版服务端不发此字段时为全空 [NatHelloInfo]（不知道，不编造）。
      */
     val nat: NatHelloInfo = NatHelloInfo(),
+    /** hello 协商的密封版本（旧版服务端没给 = 1）。 */
+    val sealVersion: Int = 1,
+    /** 服务端随机 session（8B）；旧版服务端没给 = 空数组。 */
+    val sessionId: ByteArray = ByteArray(0),
+    /** transcript_hash（hex）；旧版服务端没给 = ""。 */
+    val transcriptHash: String = "",
 )
 
 class DirectTransport(
@@ -265,6 +271,14 @@ class DirectTransport(
                 updateSupported = obj.optBoolean("update_supported", false),
                 // NAT 打洞自报：可选 enrichment，坏了只当没报（NatHelloInfo.parse 宽容）。
                 nat = NatHelloInfo.parse(obj.optJSONObject("nat")),
+                sealVersion = obj.optInt("seal_version", 1),
+                sessionId = try {
+                    java.util.Base64.getDecoder()
+                        .decode(obj.optString("session_id_b64", ""))
+                } catch (_: Exception) {
+                    ByteArray(0)
+                },
+                transcriptHash = obj.optString("transcript_hash", "").trim(),
             )
         }
 
@@ -549,6 +563,7 @@ class DirectTransport(
 
         private var requestBytes: ByteArray? = null
         private var helloBytes: ByteArray? = null
+        private var negotiated = false
         private var started = false
 
         /**
@@ -569,6 +584,63 @@ class DirectTransport(
             helloBytes = obj.toString().toByteArray(Charsets.UTF_8)
         }
 
+        /**
+         * 真协商（原生 Hand 阶段1）：立刻写 hello 帧（seal_version=2
+         * + 32B challenge），读回包并核对设备 id/公钥指纹，要求回包
+         * seal_version>=2 且带 8B session_id 与 transcript_hash，
+         * 否则 fail closed（不降级 v1）。之后 [incoming] 不再写
+         * hello、不再跳过首帧。
+         */
+        override suspend fun negotiateHello(
+            deviceId: String,
+            publicKey: ByteArray,
+            challenge: ByteArray,
+        ): HelloNegotiation {
+            check(!started) { "该连接已开始接收回包，不能再协商 hello" }
+            check(helloBytes == null && !negotiated) { "该连接已发过 hello，不能重复协商" }
+            require(challenge.size == 32) { "hello challenge 必须是 32 字节" }
+            val obj = JSONObject()
+            obj.put("type", HELLO_TYPE)
+            obj.put("version", HELLO_VERSION)
+            obj.put("device_id", deviceId)
+            obj.put(
+                "public_key_b64",
+                java.util.Base64.getEncoder().encodeToString(publicKey),
+            )
+            obj.put("seal_version", 2)
+            obj.put(
+                "challenge_b64",
+                java.util.Base64.getEncoder().encodeToString(challenge),
+            )
+            val reply = withContext(Dispatchers.IO) {
+                val framed = java.io.ByteArrayOutputStream()
+                writeFrame(framed, obj.toString().toByteArray(Charsets.UTF_8))
+                opened.output.write(framed.toByteArray())
+                opened.output.flush()
+                readFrame(opened.input)
+                    ?: throw IOException("远端没有回 hello：对方可能不是 Hand 服务端")
+            }
+            if (!isHelloReply(reply)) {
+                throw IOException("远端 hello 回包无效：首帧不是 hello 回包")
+            }
+            verifyHelloReply(reply)
+            val hello = parseHello(String(reply, Charsets.UTF_8), peer.deviceId)
+            if (hello.sealVersion < 2 || hello.sessionId.size != 8 ||
+                hello.transcriptHash.isEmpty()
+            ) {
+                throw IOException(
+                    "远端 Hand 不支持密封 v2 协商（seal_version=" +
+                        "${hello.sealVersion}）：请升级目标设备 Hand 后重试",
+                )
+            }
+            negotiated = true
+            return HelloNegotiation(
+                sealVersion = hello.sealVersion,
+                sessionId = hello.sessionId,
+                transcriptHash = hello.transcriptHash,
+            )
+        }
+
         override suspend fun send(bytes: ByteArray) {
             check(!started) { "该连接已开始接收回包，不能再发送请求：每连接只发一次请求信封" }
             check(requestBytes == null) { "该连接已发送过请求信封，不能重复发送" }
@@ -578,7 +650,7 @@ class DirectTransport(
         override fun incoming(): Flow<ByteArray> = flow {
             val body = requestBytes
                 ?: throw IllegalStateException("请先调用 send() 发送请求信封，再读取回包")
-            val hello = helloBytes
+            val hello = if (negotiated) null else helloBytes
             started = true
             val framed = java.io.ByteArrayOutputStream().also { out ->
                 // 先写 hello 帧（有才写），再写密封信封帧；服务端按此顺序读。
