@@ -50,7 +50,14 @@ class P3OpencodeTest(unittest.TestCase):
             p3.OPENCODE_TARBALL_SHA256 = orig
         self.assertTrue(os.access(wrapper, os.X_OK))
         body = open(wrapper).read()
-        self.assertIn("unset LD_PRELOAD", body)
+        # ACP private-server re-exec shim must be preloaded, with
+        # the env contract execshim.c reads.
+        self.assertIn("LD_PRELOAD=", body)
+        self.assertIn("execshim.so", body)
+        self.assertIn("OPENCODE_BIN=", body)
+        self.assertIn("P3_LOADER=", body)
+        self.assertIn("P3_EXECSHIM=", body)
+        self.assertNotIn("unset LD_PRELOAD", body)
         self.assertIn("ld-musl-aarch64.so.1", body)
         self.assertIn("LD_LIBRARY_PATH=", body)
         binary = os.path.join(self.tmp.name, "p3", "opencode")

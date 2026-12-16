@@ -5,7 +5,8 @@ container via the bundled Alpine loader + libstdc++/libgcc, with
 LD_PRELOAD unset, printing "opencode v2.5.1" exit 0. This module
 reproduces that layout under the Hand state dir:
 
-  <state>/p3/lib/{ld-musl-aarch64.so.1,libstdc++.so.6,libgcc_s.so.1}
+  <state>/p3/lib/{ld-musl-aarch64.so.1,libstdc++.so.6,libgcc_s.so.1,
+                  execshim.so}
   <state>/p3/opencode            (downloaded/imported binary)
   <state>/p3/bin/opencode        (wrapper Hand discovers via ACP)
 
@@ -33,7 +34,8 @@ OPENCODE_URL = (
 OPENCODE_TARBALL_SHA256 = (
     "befa94dd732dbb13cfc10c01bb5c84cba25885ee82b4fa8edf656d6958ff96d7"
 )
-SHIM_FILES = ("ld-musl-aarch64.so.1", "libstdc++.so.6", "libgcc_s.so.1")
+SHIM_FILES = ("ld-musl-aarch64.so.1", "libstdc++.so.6", "libgcc_s.so.1",
+              "execshim.so")
 # Pinned sha256 of the three bundled shim assets (computed 2026-12-16).
 # Verified on every start; a corrupt installed copy is restored from
 # the asset-extracted shim dir, never trusted by size alone.
@@ -44,6 +46,13 @@ SHIM_SHA256 = {
         "b626ff6f60950cddabc0c71ee4c92fb09a15f6874802fd37f4515696752dbfb9",
     "libgcc_s.so.1":
         "69c45f16064b7b61b9a3d64c37395d13368a8fe719745d49e9508ec650fea971",
+    # execshim.so: LD_PRELOAD spawn-rewrite shim (source:
+    # android/p3-execshim/execshim.c). Without it opencode's ACP
+    # private server spawn is [loader, "serve", ...] because
+    # process.execPath is the musl loader, and the server exits
+    # before reporting readiness (310/311 on K70).
+    "execshim.so":
+        "c5fe2bab2a689ec789d87e8f16960e86bb7beca33a34da68a12a27544052d8bc",
 }
 
 
@@ -264,15 +273,23 @@ def write_wrapper(bin_dir, lib_dir, binary_path):
         "# P3 wrapper: musl opencode via bundled loader (K70-verified).\n"
         "# Pin writable dirs under p3/: App sandbox has no usable /tmp\n"
         "# or XDG dirs; without these `acp` exits rc=1 (309 on K70).\n"
-        "unset LD_PRELOAD\n"
+        "# LD_PRELOAD=execshim.so rewrites opencode's private-server\n"
+        "# re-exec ([loader, serve] -> [loader, opencode, serve]);\n"
+        "# execPath is the loader, so without it ACP standalone\n"
+        "# exits before readiness (310/311). It replaces any\n"
+        "# inherited preload and unsets itself for tool children.\n"
         "TMPDIR='%s/tmp' XDG_CONFIG_HOME='%s/xdg/config' "
         "XDG_DATA_HOME='%s/xdg/data' XDG_CACHE_HOME='%s/xdg/cache' "
         "XDG_STATE_HOME='%s/xdg/state' "
         "PATH='%s/bin:/system/bin:/system/xbin:'\"$PATH\" "
         "SHELL=/system/bin/sh "
-        "OPENCODE_PRINT_LOGS=1 LD_LIBRARY_PATH=%s exec %s --argv0 %s %s \"$@\"\n"
+        "OPENCODE_PRINT_LOGS=1 LD_LIBRARY_PATH=%s "
+        "OPENCODE_BIN=%s P3_LOADER=%s P3_EXECSHIM=%s/execshim.so "
+        "LD_PRELOAD=%s/execshim.so "
+        "exec %s --argv0 %s %s \"$@\"\n"
         % (p3_dir, p3_dir, p3_dir, p3_dir, p3_dir, p3_dir,
-           lib_dir, loader, binary_path, binary_path)
+           lib_dir, binary_path, loader, lib_dir, lib_dir,
+           loader, binary_path, binary_path)
     )
     with open(wrapper, "w") as fh:
         fh.write(script)

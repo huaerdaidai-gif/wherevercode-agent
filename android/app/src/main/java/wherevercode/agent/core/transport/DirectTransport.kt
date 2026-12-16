@@ -625,7 +625,9 @@ class DirectTransport(
             }
             verifyHelloReply(reply)
             val hello = parseHello(String(reply, Charsets.UTF_8), peer.deviceId)
-            if (hello.sealVersion < 2 || hello.sessionId.size != 16 ||
+            // Strictly v2 only: unknown future versions (3+) must
+            // fail closed here, not be silently spoken as v2.
+            if (hello.sealVersion != 2 || hello.sessionId.size != 16 ||
                 hello.transcriptHash.isEmpty()
             ) {
                 throw IOException(
