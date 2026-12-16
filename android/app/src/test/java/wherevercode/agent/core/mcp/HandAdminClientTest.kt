@@ -91,7 +91,12 @@ class HandAdminClientTest {
     private fun peerCodec(key: ByteArray = sessionKey()): SealedCodec = SealedCodec(
         key,
         SealedCodec.sessionIdFor(ownKeyPair.publicKey, peerKeyPair.publicKey),
-        "k70",
+        SealedCodec.transcript(
+            "mac", "k70", peerKeyPair.publicKey, ownKeyPair.publicKey,
+            SealedCodec.sessionIdFor(ownKeyPair.publicKey, peerKeyPair.publicKey),
+            1, "hand", ByteArray(32),
+        ),
+        "mac",
         "k70",
         "h2c",
         "c2h",
@@ -142,7 +147,7 @@ class HandAdminClientTest {
         assertEquals("237ad2080ea3", ok.args["version"])
         // 发出去的信封：管理类型 + update_hand + confirmed=true。
         val sent = JSONObject(
-            String(peerCodec().open(connection.sentBytes!!, 1).plaintext, Charsets.UTF_8),
+            String(peerCodec().open(connection.sentBytes!!).plaintext, Charsets.UTF_8),
         )
         assertEquals(HandProtocol.DEVICE_ADMIN_TYPE, sent.getString("type"))
         assertEquals("update_hand", sent.getString("action"))
