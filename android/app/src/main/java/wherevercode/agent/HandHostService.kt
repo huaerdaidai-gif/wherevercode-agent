@@ -1,11 +1,13 @@
 package wherevercode.agent
 
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.IBinder
 import android.net.wifi.WifiManager
 import android.os.PowerManager
@@ -15,6 +17,7 @@ import androidx.core.app.NotificationCompat
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import java.io.File
+import java.util.UUID
 
 /**
  * P0: 本机当主机。Hand 在 App 前台服务里托管（Chaquopy 内嵌 Python），
@@ -25,6 +28,18 @@ class HandHostService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private val sessionId: String = UUID.randomUUID().toString()
+
+    private fun logDir(): File = getExternalFilesDir(null) ?: filesDir
+
+    private fun marker(event: String) {
+        try {
+            File(logDir(), "hand-host-heartbeat-kotlin.log").appendText(
+                "event=" + event + " session_id=" + sessionId +
+                    " pid=" + Process.myPid() + " t=" + System.currentTimeMillis() + "\n",
+            )
+        } catch (_: Exception) { }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -44,18 +59,32 @@ class HandHostService : Service() {
         val wifi = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
         wifiLock = wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "wherevercode:hand-host")
             .apply { setReferenceCounted(false); acquire() }
+        marker("onCreate dir=" + logDir().absolutePath)
         startHand()
         startHeartbeat()
     }
 
     private fun startHeartbeat() {
         if (!heartbeatRunning.compareAndSet(false, true)) return
+        val generation = heartbeatGeneration.incrementAndGet()
         Thread {
-            val file = File(getExternalFilesDir(null) ?: filesDir, "hand-host-heartbeat-kotlin.log")
+            val file = File(logDir(), "hand-host-heartbeat-kotlin.log")
             try {
-                file.appendText("session pid=" + Process.myPid() + " t=" + System.currentTimeMillis() + "\n")
+                file.appendText(
+                    "session session_id=" + sessionId + " pid=" + Process.myPid() +
+                        " t=" + System.currentTimeMillis() + " dir=" + logDir().absolutePath + "\n",
+                )
+                if (Build.VERSION.SDK_INT >= 30) {
+                    val am = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+                    for (info in am.getHistoricalProcessExitReasons(packageName, 0, 3)) {
+                        file.appendText(
+                            "prev_exit reason=" + info.reason + " status=" + info.status +
+                                " t=" + info.timestamp + " desc=" + (info.description ?: "") + "\n",
+                        )
+                    }
+                }
             } catch (_: Exception) { }
-            while (heartbeatRunning.get()) {
+            while (heartbeatRunning.get() && heartbeatGeneration.get() == generation) {
                 try {
                     val raw = try { File("/proc/self/stat").readText() } catch (_: Exception) { "" }
                     val stat = raw.substringAfterLast(") ").split(" ")
@@ -69,10 +98,18 @@ class HandHostService : Service() {
                         " wifi=" + (wifiLock?.isHeld ?: false) +
                         " screen=" + (getSystemService(POWER_SERVICE) as PowerManager).isInteractive +
                         " doze=" + (getSystemService(POWER_SERVICE) as PowerManager).isDeviceIdleMode + "\n"
-                    if (file.length() > 5_000_000) file.renameTo(File(file.path + ".1"))
+                    if (file.length() > 5_000_000) {
+                        val old = File(file.path + ".1")
+                        if (old.exists()) old.delete()
+                        if (!file.renameTo(old)) file.writeText("")
+                    }
                     file.appendText(line)
                 } catch (_: Exception) { }
-                Thread.sleep(1000)
+                try {
+                    Thread.sleep(1000)
+                } catch (_: InterruptedException) {
+                    break
+                }
             }
         }.start()
     }
@@ -87,17 +124,38 @@ class HandHostService : Service() {
                     "start", stateDir,
                     prefs.getString("relay_addr", "") ?: "",
                     prefs.getString("relay_token", "") ?: "",
-                    (getExternalFilesDir(null) ?: filesDir).absolutePath,
+                    logDir().absolutePath,
+                    sessionId,
                 )
-            } catch (e: Exception) {
-                File(filesDir, "hand-host-error.txt").writeText(e.toString())
+            } catch (e: Throwable) {
+                try {
+                    File(filesDir, "hand-host-error.txt").writeText(e.toString())
+                } catch (_: Exception) { }
+                try {
+                    File(logDir(), "hand-host-error.txt").writeText(e.toString())
+                } catch (_: Exception) { }
             }
         }.start()
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        marker("onStartCommand intent_null=" + (intent == null) + " flags=" + flags)
+        return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        marker("onTaskRemoved")
+        super.onTaskRemoved(rootIntent)
+    }
+
+    override fun onTrimMemory(level: Int) {
+        marker("onTrimMemory level=" + level)
+        super.onTrimMemory(level)
+    }
 
     override fun onDestroy() {
+        marker("onDestroy")
+        heartbeatGeneration.incrementAndGet()
         heartbeatRunning.set(false)
         wakeLock?.let { if (it.isHeld) it.release() }
         wifiLock?.let { if (it.isHeld) it.release() }
@@ -108,6 +166,7 @@ class HandHostService : Service() {
 
     companion object {
         val heartbeatRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+        val heartbeatGeneration = java.util.concurrent.atomic.AtomicInteger(0)
         private const val CHANNEL_ID = "wherevercode-hand-host"
         private const val NOTIFICATION_ID = 2
         const val PREFS = "hand_host"
