@@ -79,9 +79,25 @@ class TokenMigration(
 
         val legacyValue = legacy.read(name)
         if (legacyValue == null) {
-            // Nothing to migrate. If a previous run already wrote the secure
-            // copy, that copy is the credential now; either way there is no
-            // legacy value left to protect, so the migration is complete.
+            if (stage == KeystoreTokens.Stage.PENDING) {
+                // Nothing was ever migrated and there is nothing to migrate.
+                stages.save(name, KeystoreTokens.Stage.OLD_DELETED)
+                return KeystoreTokens.Stage.OLD_DELETED
+            }
+            // A previous run already wrote (KEYSTORE_WRITTEN) or confirmed
+            // (CONFIRMED) the secure copy and the legacy value is gone, so
+            // the secure copy is the only credential. Re-verify it still
+            // reads back before declaring completion: if the Keystore key
+            // was cleared/invalidated after CONFIRMED was persisted, fail
+            // closed and keep the stage so the loss is surfaced (and the
+            // state stays recoverable) instead of marking OLD_DELETED over
+            // a missing credential. A throwing secure.read propagates the
+            // same way, with the stage unchanged.
+            val secureValue = secure.read(name)
+            check(!secureValue.isNullOrEmpty()) {
+                "keystore token copy missing for $name at stage $stage " +
+                    "with no legacy credential; migration not completed"
+            }
             stages.save(name, KeystoreTokens.Stage.OLD_DELETED)
             return KeystoreTokens.Stage.OLD_DELETED
         }
@@ -103,8 +119,17 @@ class TokenMigration(
         }
 
         if (stage == KeystoreTokens.Stage.CONFIRMED) {
-            // Only now, with a confirmed Keystore copy, may the legacy
-            // credential be deleted.
+            // Re-verify the Keystore copy immediately before deleting the
+            // legacy credential, even when CONFIRMED was persisted by a
+            // previous run: the Keystore key may have been cleared or
+            // invalidated since, and deleting legacy then would destroy
+            // the only remaining credential. On mismatch/missing/throw,
+            // keep legacy and stay at CONFIRMED (fail closed).
+            val readBack = secure.read(name)
+            check(readBack != null && constantTimeEquals(readBack, legacyValue)) {
+                "keystore token re-verification failed for $name at CONFIRMED; " +
+                    "legacy credential kept"
+            }
             legacy.delete(name)
             stage = KeystoreTokens.Stage.OLD_DELETED
             stages.save(name, stage)

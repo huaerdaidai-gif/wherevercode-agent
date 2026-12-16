@@ -73,6 +73,20 @@ class PairingRateLimiter(
     // "deviceId|address" -> cooldown end (ms).
     private val cooldowns = mutableMapOf<String, Long>()
 
+    // True when persisted state existed but could not be loaded/parsed.
+    // Fail closed: creation, cooldown checks and verification are denied
+    // and the corrupt record is never overwritten by persist(), so a bad
+    // record cannot silently reset creation quota, failure counts or
+    // cooldowns. Only a genuinely absent record (load() == null) is a
+    // fresh start. Recovery is explicit (fix/remove the stored record,
+    // then restart), never an automatic reset to empty state.
+    @Volatile
+    var restoreFailed: Boolean = false
+        private set
+
+    private fun stateUnavailable(): Decision =
+        Decision(false, PairingAuth.COOLDOWN_MS, "pairing_state_unavailable")
+
     init {
         restore()
     }
@@ -85,6 +99,7 @@ class PairingRateLimiter(
      */
     @Synchronized
     fun tryCreateChallenge(ownerId: String): Decision {
+        if (restoreFailed) return stateUnavailable()
         val now = clock()
         val window = creations.getOrPut(ownerId) { mutableListOf() }
         window.removeAll { now - it >= HOUR_MS }
@@ -99,6 +114,7 @@ class PairingRateLimiter(
 
     @Synchronized
     fun cooldownDecision(deviceId: String, address: String): Decision {
+        if (restoreFailed) return stateUnavailable()
         val until = cooldowns[cooldownKey(deviceId, address)] ?: return Decision.OK
         val remaining = until - clock()
         if (remaining <= 0L) {
@@ -118,6 +134,7 @@ class PairingRateLimiter(
      */
     @Synchronized
     fun recordFailure(challengeId: String, deviceId: String, address: String): Decision {
+        if (restoreFailed) return stateUnavailable()
         if (challengeId in voided) {
             return Decision(false, cooldownDecision(deviceId, address).retryAfterMs, "challenge_voided")
         }
@@ -137,7 +154,7 @@ class PairingRateLimiter(
     fun failureCount(challengeId: String): Int = failures[challengeId] ?: 0
 
     @Synchronized
-    fun isVoided(challengeId: String): Boolean = challengeId in voided
+    fun isVoided(challengeId: String): Boolean = restoreFailed || challengeId in voided
 
     /** Success consumes the challenge; it never clears an active cooldown. */
     @Synchronized
@@ -157,6 +174,8 @@ class PairingRateLimiter(
     private fun cooldownKey(deviceId: String, address: String): String = "$deviceId|$address"
 
     private fun persist() {
+        // Never overwrite an unloadable record with empty state.
+        if (restoreFailed) return
         val root = JSONObject()
         val creationsJson = JSONObject()
         for ((owner, stamps) in creations) {
@@ -181,43 +200,68 @@ class PairingRateLimiter(
         val raw = try {
             store.load()
         } catch (_: Exception) {
-            null
-        } ?: return
+            // A load failure is not "no state": fail closed.
+            restoreFailed = true
+            return
+        } ?: return // genuinely absent record: fresh start
         try {
             val root = JSONObject(raw)
             val now = clock()
-            root.optJSONObject("creations")?.let { obj ->
-                for (owner in obj.keys()) {
-                    val arr = obj.optJSONArray(owner) ?: continue
-                    val stamps = mutableListOf<Long>()
-                    for (i in 0 until arr.length()) {
-                        val ts = arr.optLong(i, 0L)
-                        if (ts > 0L && now - ts < HOUR_MS) stamps.add(ts)
-                    }
-                    if (stamps.isNotEmpty()) creations[owner] = stamps
+            // Strict shape: persist() always writes all four fields with
+            // these types. Anything else is corruption, not a fresh quota:
+            // wrong field/element types must throw into the fail-closed
+            // path below instead of being silently skipped or coerced.
+            val creationsJson = root.get("creations") as? JSONObject
+                ?: throw IllegalStateException("creations not an object")
+            for (owner in creationsJson.keys()) {
+                val arr = creationsJson.get(owner) as? JSONArray
+                    ?: throw IllegalStateException("creations entry not an array")
+                val stamps = mutableListOf<Long>()
+                for (i in 0 until arr.length()) {
+                    val ts = strictLong(arr.get(i), "creation timestamp")
+                    if (ts > 0L && now - ts < HOUR_MS) stamps.add(ts)
                 }
+                if (stamps.isNotEmpty()) creations[owner] = stamps
             }
-            root.optJSONObject("failures")?.let { obj ->
-                for (id in obj.keys()) failures[id] = obj.optInt(id, 0)
+            val failuresJson = root.get("failures") as? JSONObject
+                ?: throw IllegalStateException("failures not an object")
+            for (id in failuresJson.keys()) {
+                val count = strictLong(failuresJson.get(id), "failure count")
+                require(count in 0..Int.MAX_VALUE.toLong()) { "failure count out of range" }
+                failures[id] = count.toInt()
             }
-            root.optJSONArray("voided")?.let { arr ->
-                for (i in 0 until arr.length()) arr.optString(i)?.takeIf { it.isNotEmpty() }?.let { voided.add(it) }
+            val voidedJson = root.get("voided") as? JSONArray
+                ?: throw IllegalStateException("voided not an array")
+            for (i in 0 until voidedJson.length()) {
+                val id = voidedJson.get(i) as? String
+                    ?: throw IllegalStateException("voided entry not a string")
+                require(id.isNotEmpty()) { "voided entry empty" }
+                voided.add(id)
             }
-            root.optJSONObject("cooldowns")?.let { obj ->
-                for (key in obj.keys()) {
-                    val until = obj.optLong(key, 0L)
-                    if (until > now) cooldowns[key] = until
-                }
+            val cooldownsJson = root.get("cooldowns") as? JSONObject
+                ?: throw IllegalStateException("cooldowns not an object")
+            for (key in cooldownsJson.keys()) {
+                val until = strictLong(cooldownsJson.get(key), "cooldown end")
+                if (until > now) cooldowns[key] = until
             }
         } catch (_: Exception) {
-            // Corrupt persisted state must not silently grant a fresh quota
-            // forever, but it also must not crash pairing; start empty and
-            // let the next persist overwrite the corrupt record.
+            // Corrupt persisted state: fail closed. Clear any partially
+            // restored state, deny creation/verification, and leave the
+            // stored record untouched (persist() is a no-op) so limits
+            // are not silently reset and the record stays recoverable.
             creations.clear()
             failures.clear()
             voided.clear()
             cooldowns.clear()
+            restoreFailed = true
         }
+    }
+
+    /** JSON numbers only, integral: rejects bool/string/null/double. */
+    private fun strictLong(value: Any?, field: String): Long = when (value) {
+        is Int -> value.toLong()
+        is Long -> value
+        else -> throw IllegalStateException("$field not an integer")
     }
 
     private companion object {

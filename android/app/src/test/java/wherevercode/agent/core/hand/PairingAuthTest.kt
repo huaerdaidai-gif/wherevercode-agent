@@ -7,7 +7,11 @@ import org.junit.Test
 class PairingAuthTest {
     private class MemoryStore : PairingRateLimiter.Store {
         var value: String? = null
-        override fun load(): String? = value
+        var failLoad = false
+        override fun load(): String? {
+            if (failLoad) throw IllegalStateException("store unavailable")
+            return value
+        }
         override fun save(value: String) {
             this.value = value
         }
@@ -111,5 +115,56 @@ class PairingAuthTest {
             PairingVerifyResult.Approved,
             manager.verify("owner", second.challenge.code, "device-1", "10.0.0.1"),
         )
+    }
+
+    @Test
+    fun restoreLoadFailureFailsClosedAndKeepsStoredState() {
+        val store = MemoryStore().apply { failLoad = true }
+        val limiter = PairingRateLimiter(store) { 5_000_000L }
+        assertTrue(limiter.restoreFailed)
+        val created = limiter.tryCreateChallenge("owner")
+        assertTrue(!created.allowed)
+        assertEquals("pairing_state_unavailable", created.reason)
+        assertTrue(!limiter.cooldownDecision("device-1", "10.0.0.1").allowed)
+        assertTrue(!limiter.recordFailure("pair-x", "device-1", "10.0.0.1").allowed)
+        assertTrue(limiter.isVoided("pair-x"))
+        // Nothing was persisted over the unloadable record.
+        assertEquals(null, store.value)
+        // Issuing through the manager is denied too.
+        val manager = PairingChallengeManager(limiter, { 5_000_000L })
+        assertTrue(manager.issue("owner") is PairingIssueResult.Denied)
+    }
+
+    @Test
+    fun restoreCorruptOrWrongTypeStateFailsClosedWithoutOverwrite() {
+        val corruptStates = listOf(
+            "not-json",
+            "",
+            // field with the wrong type
+            """{"creations":"x","failures":{},"voided":[],"cooldowns":{}}""",
+            // failure count as string / double / bool
+            """{"creations":{},"failures":{"p":"3"},"voided":[],"cooldowns":{}}""",
+            """{"creations":{},"failures":{"p":3.0},"voided":[],"cooldowns":{}}""",
+            """{"creations":{},"failures":{"p":true},"voided":[],"cooldowns":{}}""",
+            // creation timestamp as string, voided entry as number,
+            // cooldown end as string, missing field
+            """{"creations":{"o":["123"]},"failures":{},"voided":[],"cooldowns":{}}""",
+            """{"creations":{},"failures":{},"voided":[42],"cooldowns":{}}""",
+            """{"creations":{},"failures":{},"voided":[],"cooldowns":{"d|a":"9"}}""",
+            """{"creations":{},"failures":{},"voided":[]}""",
+        )
+        for (raw in corruptStates) {
+            val store = MemoryStore().apply { value = raw }
+            val limiter = PairingRateLimiter(store) { 6_000_000L }
+            assertTrue("expected fail-closed for: $raw", limiter.restoreFailed)
+            assertTrue(!limiter.tryCreateChallenge("owner").allowed)
+            assertTrue(!limiter.cooldownDecision("device-1", "10.0.0.1").allowed)
+            // The corrupt record must not be overwritten with empty state.
+            assertEquals(raw, store.value)
+        }
+        // A genuinely absent record is still a fresh start.
+        val fresh = PairingRateLimiter(MemoryStore()) { 6_000_000L }
+        assertTrue(!fresh.restoreFailed)
+        assertTrue(fresh.tryCreateChallenge("owner").allowed)
     }
 }
