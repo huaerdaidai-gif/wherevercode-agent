@@ -6955,7 +6955,7 @@ def start_tcp_relay_bridge(hand: "HandServer", relay_addr: str,
         from relay_tcp_client import RelayTcpClient
     except ImportError:
         print("tcp relay unavailable: relay_tcp_client missing", flush=True)
-        return
+        return None
     lock = threading.Lock()
     sessions: dict = {}  # session_id -> relay_end socket
     client_holder: dict = {}
@@ -7019,9 +7019,50 @@ def start_tcp_relay_bridge(hand: "HandServer", relay_addr: str,
     client.start()
     print(f"tcp relay outbound to {relay_addr} device={hand.device_id}",
           flush=True)
+    return client
+
+
+_active_hand = None
+_tcp_relay_client = None
+_tcp_relay_lock = threading.Lock()
+
+
+def set_tcp_relay(relay_addr: str, shared_secret: str) -> dict:
+    global _tcp_relay_client
+    with _tcp_relay_lock:
+        old = _tcp_relay_client
+        _tcp_relay_client = None
+        if old is not None:
+            try:
+                old.close()
+            except Exception:
+                pass
+        hand = _active_hand
+        if hand is None:
+            return {"addr": "", "registered": False,
+                    "last_error": "hand not running"}
+        hand.tcp_relay_addr = relay_addr or ""
+        hand.tcp_relay_secret = shared_secret or ""
+        if relay_addr:
+            _tcp_relay_client = start_tcp_relay_bridge(
+                hand, relay_addr, shared_secret or "")
+    return tcp_relay_state()
+
+
+def tcp_relay_state() -> dict:
+    hand = _active_hand
+    addr = getattr(hand, "tcp_relay_addr", "") if hand is not None else ""
+    client = _tcp_relay_client
+    return {
+        "addr": addr or "",
+        "registered": bool(client is not None and client.registered.is_set()),
+        "last_error": getattr(client, "last_error", "") if client else "",
+    }
 
 def serve(state_dir: str, device_id: str, display_name: str, host: str, port: int, tcp_relay: str = "", tcp_relay_secret: str = "") -> None:
     hand = HandServer(state_dir, device_id, display_name, port)
+    global _active_hand, _tcp_relay_client
+    _active_hand = hand
     try:
         recovered = hand.recover_update_transaction()
     except OSError as e:
@@ -7082,7 +7123,8 @@ def serve(state_dir: str, device_id: str, display_name: str, host: str, port: in
             hand.tcp_relay_addr = tcp_relay
             hand.tcp_relay_secret = tcp_relay_secret
             if tcp_relay:
-                start_tcp_relay_bridge(hand, tcp_relay, tcp_relay_secret)
+                _tcp_relay_client = start_tcp_relay_bridge(
+                    hand, tcp_relay, tcp_relay_secret)
             # 局域网发现：mDNS 广播（best-effort，失败不影响主服务）。
             start_mdns_advertiser(hand)
             try:

@@ -1,50 +1,126 @@
-"""P0: run Hand inside the app process (Chaquopy) as a restartable subsystem."""
+"""P0: run Hand inside the app process (Chaquopy) as a restartable subsystem.
+
+Config changes while the Hand thread is alive are applied to the relay
+bridge in place (hand_server.set_tcp_relay); they are never silently
+ignored. The status file is rewritten on every start() call and refreshed
+every few seconds with the live relay state (registered / last error), so
+the diagnostics page always shows current truth instead of a stale line.
+"""
 import os
 import threading
+import time
 
 _thread = None
 _status = "stopped"
+_applied = None  # (relay_addr, relay_secret) currently in effect
+_state_dir = ""
+_status_thread_started = False
+_lock = threading.Lock()
 
 
-def start(state_dir, relay_addr, relay_token):
-    global _thread, _status
-    if _thread is not None and _thread.is_alive():
-        return _status
-    os.makedirs(state_dir, exist_ok=True)
+def _status_path():
+    return os.path.join(os.path.dirname(_state_dir), "hand-host-status.txt")
+
+
+def _relay_state_text():
     try:
-        os.remove(os.path.join(os.path.dirname(state_dir), "hand-host-error.txt"))
-    except OSError:
-        pass
+        import hand_server
+        state = hand_server.tcp_relay_state()
+    except Exception:
+        return "relay_state=unknown"
+    if not state.get("addr"):
+        return "relay_state=off"
+    if state.get("registered"):
+        return "relay_state=registered"
+    err = (state.get("last_error") or "").replace("\n", " ")[:200]
+    return "relay_state=not_registered last_error=%s" % (err or "none_yet")
+
+
+def _write_status():
+    if not _state_dir:
+        return
+    addr, secret = _applied or ("", "")
     try:
-        status_path = os.path.join(os.path.dirname(state_dir), "hand-host-status.txt")
-        with open(status_path, "w", encoding="utf-8") as fh:
-            fh.write("relay=%s token=%s" % (relay_addr or "none", "set" if relay_token else "empty"))
+        with open(_status_path(), "w", encoding="utf-8") as fh:
+            fh.write(
+                "relay=%s secret=%s status=%s %s updated=%s"
+                % (
+                    addr or "none",
+                    "set" if secret else "empty",
+                    _status,
+                    _relay_state_text(),
+                    time.strftime("%H:%M:%S"),
+                )
+            )
     except Exception:
         pass
 
-    def run():
-        global _status
-        try:
-            import hand_server
-            _status = "running"
-            hand_server.serve(
-                state_dir=state_dir, device_id="app-host", display_name="App Host", host="0.0.0.0", port=18743,
-                tcp_relay=relay_addr or "", tcp_relay_secret=relay_token or "",
-            )
-            _status = "stopped"
-        except Exception as exc:  # noqa: BLE001
-            _status = "error: %s" % exc
-            try:
-                import traceback
-                err_path = os.path.join(os.path.dirname(state_dir), "hand-host-error.txt")
-                with open(err_path, "w", encoding="utf-8") as fh:
-                    fh.write(traceback.format_exc())
-            except Exception:
-                pass
 
-    _thread = threading.Thread(target=run, daemon=True, name="hand-host")
-    _thread.start()
-    return "starting"
+def _status_loop():
+    while True:
+        time.sleep(5)
+        _write_status()
+
+
+def start(state_dir, relay_addr, relay_secret):
+    global _thread, _status, _applied, _state_dir, _status_thread_started
+    with _lock:
+        _state_dir = state_dir
+        wanted = (relay_addr or "", relay_secret or "")
+        os.makedirs(state_dir, exist_ok=True)
+        if _thread is not None and _thread.is_alive():
+            if wanted == _applied:
+                _write_status()
+                return _status
+            # Config changed under a live Hand: re-point the relay bridge
+            # instead of pretending the restart applied it.
+            try:
+                import hand_server
+                hand_server.set_tcp_relay(wanted[0], wanted[1])
+                _applied = wanted
+            except Exception as exc:  # noqa: BLE001
+                _status = "error: relay reconfig failed: %s" % exc
+            _write_status()
+            return _status
+        try:
+            os.remove(os.path.join(os.path.dirname(state_dir), "hand-host-error.txt"))
+        except OSError:
+            pass
+        _applied = wanted
+        _status = "starting"
+        _write_status()
+        if not _status_thread_started:
+            _status_thread_started = True
+            threading.Thread(target=_status_loop, daemon=True,
+                             name="hand-host-status").start()
+
+        def run():
+            global _status
+            try:
+                import hand_server
+                _status = "running"
+                _write_status()
+                hand_server.serve(
+                    state_dir=state_dir, device_id="app-host",
+                    display_name="App Host", host="0.0.0.0", port=18743,
+                    tcp_relay=wanted[0], tcp_relay_secret=wanted[1],
+                )
+                _status = "stopped"
+            except Exception as exc:  # noqa: BLE001
+                _status = "error: %s" % exc
+                try:
+                    import traceback
+                    err_path = os.path.join(os.path.dirname(state_dir),
+                                            "hand-host-error.txt")
+                    with open(err_path, "w", encoding="utf-8") as fh:
+                        fh.write(traceback.format_exc())
+                except Exception:
+                    pass
+            _write_status()
+
+        _thread = threading.Thread(target=run, daemon=True, name="hand-host")
+        _thread.start()
+        return "starting"
 
 
 def status():

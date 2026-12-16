@@ -14375,7 +14375,7 @@ class MainActivity : AppCompatActivity() {
                 val editor = hostPrefs.edit().putBoolean("enabled", checked)
                 if (checked) {
                     val relay = remoteDeviceStore.listDevices()
-                        .firstOrNull { it.tcpRelayAddress.isNotBlank() }
+                        .firstOrNull { it.tcpRelayAddress.isNotBlank() && it.tcpRelayToken.isNotBlank() }
                     if (relay != null) {
                         editor.putString("relay_addr", relay.tcpRelayAddress)
                         editor.putString("relay_token", relay.tcpRelayToken)
@@ -14440,17 +14440,20 @@ class MainActivity : AppCompatActivity() {
             setText(relayAddr)
         }
         val relayTokenInput = EditText(this).apply {
-            hint = "中继令牌（高级）"
+            hint = "中继令牌（高级，留空不改）"
         }
         box.addView(relayAddrInput)
         box.addView(relayTokenInput)
         box.addView(Button(this).apply {
             text = "保存中继配置"
             setOnClickListener {
-                hostPrefs.edit()
+                val newToken = relayTokenInput.text.toString().trim()
+                val editor = hostPrefs.edit()
                     .putString("relay_addr", relayAddrInput.text.toString().trim())
-                    .putString("relay_token", relayTokenInput.text.toString().trim())
-                    .apply()
+                if (newToken.isNotBlank()) {
+                    editor.putString("relay_token", newToken)
+                }
+                editor.apply()
                 stopService(Intent(this@MainActivity, HandHostService::class.java))
                 if (hostPrefs.getBoolean("enabled", false)) {
                     startService(Intent(this@MainActivity, HandHostService::class.java))
