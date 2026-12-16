@@ -11,6 +11,10 @@ def start(state_dir, relay_addr, relay_token):
     if _thread is not None and _thread.is_alive():
         return _status
     os.makedirs(state_dir, exist_ok=True)
+    try:
+        os.remove(os.path.join(os.path.dirname(state_dir), "hand-host-error.txt"))
+    except OSError:
+        pass
 
     def run():
         global _status
