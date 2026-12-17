@@ -110,12 +110,153 @@ object IrreversibleClassifier {
     private val keywords = listOf(
         "付款", "支付", "转账", "删除", "发送", "授权", "提交订单", "下单",
         "确认购买", "注销", "解绑", "改密码", "修改密码", "同意并继续",
+        "凭证", "密码",
         "pay", "delete", "send", "authorize", "place order", "buy now",
+        "password", "credential",
     )
 
-    fun isIrreversible(label: String): Boolean {
+    fun matchedKeyword(label: String): String? {
         val lower = label.lowercase()
-        return keywords.any { lower.contains(it.lowercase()) }
+        return keywords.firstOrNull { lower.contains(it.lowercase()) }
+    }
+
+    fun isIrreversible(label: String): Boolean = matchedKeyword(label) != null
+}
+
+
+/** Pure-JVM snapshot of one accessibility node for label aggregation. */
+data class LabelNode(
+    val text: String = "",
+    val contentDescription: String = "",
+    val password: Boolean = false,
+    val children: List<LabelNode> = emptyList(),
+)
+
+/**
+ * Label aggregation for clickable containers (2026-12-17): a clickable
+ * container often carries no text itself while a child TextView holds the
+ * visible label (e.g. drawer item "新对话"). Without aggregation the safety
+ * gate sees a blank label and escalates ordinary navigation to the
+ * confirmation tier. Aggregation is bounded (depth, node count, per-part and
+ * total length), password subtrees contribute nothing and are never entered,
+ * and a dangerous part is never hidden by the length cap: when truncation
+ * would occur, dangerous parts are kept first and a long dangerous part is
+ * windowed around its keyword, so the confirmation gate still sees it.
+ */
+object ScreenLegLabelAggregator {
+    const val MAX_DEPTH = 4
+    const val MAX_NODES = 64
+    const val MAX_PART_CHARS = 60
+    const val MAX_LABEL_CHARS = 120
+
+    fun aggregate(root: LabelNode): String {
+        if (root.password) return ""
+        val parts = mutableListOf<String>()
+        var visited = 0
+        fun visit(node: LabelNode, depth: Int) {
+            if (node.password || depth > MAX_DEPTH) return
+            if (++visited > MAX_NODES) return
+            // Text and description both count: either may carry the
+            // dangerous word the gate must see.
+            for (raw in listOf(node.text, node.contentDescription)) {
+                val part = raw.trim()
+                if (part.isNotBlank() && part !in parts) parts += part
+            }
+            for (child in node.children) visit(child, depth + 1)
+        }
+        visit(root, 0)
+        if (parts.isEmpty()) return ""
+        val pieces = parts.map { pieceOf(it) }
+        val total = pieces.sumOf { it.length } + pieces.size - 1
+        val ordered = if (total <= MAX_LABEL_CHARS) {
+            pieces
+        } else {
+            // Truncation must not hide a dangerous part from the gate.
+            pieces.filter { IrreversibleClassifier.isIrreversible(it) } +
+                pieces.filterNot { IrreversibleClassifier.isIrreversible(it) }
+        }
+        val sb = StringBuilder()
+        for (piece in ordered) {
+            val sep = if (sb.isEmpty()) "" else " "
+            if (sb.length + sep.length + piece.length > MAX_LABEL_CHARS) {
+                val room = MAX_LABEL_CHARS - sb.length - sep.length
+                if (room > 0) sb.append(sep).append(piece.take(room))
+                break
+            }
+            sb.append(sep).append(piece)
+        }
+        return sb.toString()
+    }
+
+    private fun pieceOf(part: String): String {
+        if (part.length <= MAX_PART_CHARS) return part
+        val keyword = IrreversibleClassifier.matchedKeyword(part)
+            ?: return part.take(MAX_PART_CHARS)
+        val idx = part.lowercase().indexOf(keyword.lowercase())
+        val start = maxOf(0, idx - 20)
+        return part.substring(start, minOf(part.length, start + MAX_PART_CHARS))
+    }
+}
+
+/**
+ * Confirmation gate decision, tiered by the measured foreground package
+ * (2026-12-17 own-App ruling):
+ * - Own App ([OWN_PACKAGE]): every button is clicked directly, including
+ *   unlabelled containers, symbol buttons and dangerous-word buttons
+ *   (send/delete/...). No per-button authorization; audit and emergency
+ *   stop still apply in the service layer.
+ * - Any other App: blank labels and dangerous labels need one-time human
+ *   confirmation; ordinary navigation and button labels click directly.
+ * - Package mismatch: the claimed target package is never trusted on its
+ *   own. Direct clicking requires the measured foreground package (from
+ *   the live accessibility root) to equal both the claimed target and
+ *   [OWN_PACKAGE]; any mismatch is never direct (the service rejects it
+ *   as REJECTED_WRONG_PACKAGE before injection).
+ * Password handling is package-independent: password text is never
+ * collected or aggregated, and password input is always refused
+ * ([ScreenLegInputGate]).
+ */
+object ScreenLegClickGate {
+    const val OWN_PACKAGE = "wherevercode.agent"
+
+    /** Label-only gate (other-App tier); kept for existing callers/tests. */
+    fun requiresConfirmation(label: String): Boolean =
+        label.isBlank() || IrreversibleClassifier.isIrreversible(label)
+
+    fun requiresConfirmation(
+        label: String,
+        measuredForegroundPackage: String?,
+        claimedTargetPackage: String?,
+    ): Boolean {
+        if (measuredForegroundPackage.isNullOrBlank() ||
+            claimedTargetPackage.isNullOrBlank()
+        ) {
+            return requiresConfirmation(label)
+        }
+        if (measuredForegroundPackage != claimedTargetPackage) return true
+        if (measuredForegroundPackage == OWN_PACKAGE) return false
+        return requiresConfirmation(label)
+    }
+
+    /** True only when measured foreground and claimed target are both own App. */
+    fun isOwnAppDirect(
+        measuredForegroundPackage: String?,
+        claimedTargetPackage: String?,
+    ): Boolean =
+        measuredForegroundPackage == OWN_PACKAGE &&
+            claimedTargetPackage == OWN_PACKAGE
+}
+
+/**
+ * Text-input gate: password fields refuse input in every package,
+ * including the own App; there is deliberately no package parameter
+ * that could exempt them.
+ */
+object ScreenLegInputGate {
+    fun rejection(password: Boolean, editable: Boolean): String? = when {
+        password -> "REJECTED_PASSWORD_FIELD"
+        !editable -> "REJECTED_NOT_EDITABLE"
+        else -> null
     }
 }
 
@@ -228,6 +369,24 @@ class ScreenLegActionQueue(private val journal: ScreenLegJournal? = null) {
         setState(req.id, ActionState.RUNNING)
         req
     }
+
+    /**
+     * Take exactly the queued request [id] as the running one. The
+     * approved-action executor uses this instead of takeNext() so the
+     * request it enqueued is the request that injects -- never an
+     * earlier queued request whose outcome would be misattributed to
+     * the human approval. Refuses while another request is running.
+     */
+    fun takeQueued(id: Long): ClickRequest? = synchronized(lock) {
+        if (stopped || frozen || running != null) return null
+        val req = queue.firstOrNull { it.id == id } ?: return null
+        queue.remove(req)
+        running = req
+        setState(req.id, ActionState.RUNNING)
+        req
+    }
+
+    fun hasRunning(): Boolean = synchronized(lock) { running != null }
 
     /**
      * The inject gate (R3): atomically checks stop/freeze and marks
@@ -357,6 +516,18 @@ class ConfirmationGate(
     // thread can never inject after the approval is gone.
     private var executingApprovedId: Long? = null
     private var injectionClaimedApprovedId: Long? = null
+    // Terminal INJECTING state (round 3, P0-2/3): beginApprovedInjection
+    // consumes the armed approval into this state under the gate monitor
+    // and hands out a one-time claim token. That transition is the
+    // linearization point of the whole approved execution: cancel,
+    // expiry and clear either land before it (and win -- nothing
+    // injects) or after it (and lose -- they are audited
+    // TOO_LATE_ALREADY_INJECTING and cannot stop or replay the
+    // injection). Only finishApprovedInjection with the same token
+    // leaves this state, exactly once.
+    private var injecting: PendingConfirmation? = null
+    private var injectingToken: Long? = null
+    private var nextInjectionToken = 1L
     private var nextId = 1L
 
     private fun detail(p: PendingConfirmation) = "id=${p.id} #${p.elementNumber} ${p.label}"
@@ -379,7 +550,7 @@ class ConfirmationGate(
         expireLocked(nowMs)
         // One confirmation at a time: a live pending or an approved action
         // still waiting to execute both refuse a new request.
-        if (pending != null || approved != null || executingApprovedId != null) return null
+        if (pending != null || approved != null || executingApprovedId != null || injecting != null) return null
         val p = PendingConfirmation(nextId++, element.number, element.identity.fingerprint(),
             observation.version, observation.windowId, observation.targetPackage, element.label, nowMs + ttlMs)
         pending = p
@@ -398,6 +569,9 @@ class ConfirmationGate(
     }
 
     @Synchronized fun approvedExpiresAtMs(): Long = approvedExpiresAtMs
+
+    /** The approved action whose injection has linearized, if any. */
+    @Synchronized fun injecting(): PendingConfirmation? = injecting
 
     /**
      * Approve exactly once and arm execution. Expired, unknown or
@@ -440,7 +614,7 @@ class ConfirmationGate(
      */
     @Synchronized fun tryBeginApprovedExecution(id: Long, nowMs: Long): Boolean {
         expireLocked(nowMs)
-        if (approved?.id != id || executingApprovedId != null) return false
+        if (approved?.id != id || executingApprovedId != null || injecting != null) return false
         executingApprovedId = id
         injectionClaimedApprovedId = null
         return true
@@ -490,8 +664,55 @@ class ConfirmationGate(
         return true
     }
 
+    /**
+     * Atomically validate the injection claim and consume the armed
+     * approval into the terminal INJECTING state, returning the
+     * one-time claim token. Final validation (same id, unexpired,
+     * owned, claimed) and terminal consumption happen in this single
+     * synchronized transition -- there is no separate check-then-inject
+     * window in which a cancel/expire/clear can land after validation
+     * but before consumption. Returns null if cancel/expire/clear
+     * already won; the caller must then not inject.
+     */
+    @Synchronized fun beginApprovedInjection(id: Long, nowMs: Long): Long? {
+        expireLocked(nowMs)
+        val armed = approved
+        if (armed?.id != id || executingApprovedId != id ||
+            injectionClaimedApprovedId != id || injecting != null) return null
+        approved = null
+        injectionClaimedApprovedId = null
+        injecting = armed
+        val token = nextInjectionToken++
+        injectingToken = token
+        audit?.invoke("confirm_approve_injecting", detail(armed), "INJECTING")
+        return token
+    }
+
+    /**
+     * Leave INJECTING exactly once, only for the token holder, and
+     * audit the real outcome as confirm_approve_click in the same
+     * transition. A second finish (or a wrong token) returns false
+     * and writes nothing, so the terminal audit can never duplicate
+     * and the approval can never be replayed.
+     */
+    @Synchronized fun finishApprovedInjection(id: Long, token: Long, outcome: String): Boolean {
+        val current = injecting
+        if (current?.id != id || injectingToken != token) return false
+        injecting = null
+        injectingToken = null
+        audit?.invoke("confirm_approve_click", detail(current), outcome)
+        return true
+    }
+
     /** Reject a pending confirmation, or cancel an approved-but-not-yet-executed one. */
     @Synchronized fun reject(id: Long): Boolean {
+        injecting?.takeIf { it.id == id }?.let {
+            // Injection already linearized: cancel loses, honestly
+            // audited, and the in-flight result decides the outcome.
+            audit?.invoke("confirm_approve_cancelled", detail(it),
+                "TOO_LATE_ALREADY_INJECTING")
+            return false
+        }
         pending?.takeIf { it.id == id }?.let {
             pending = null
             audit?.invoke("confirm_reject", detail(it), "REJECTED")
@@ -515,6 +736,10 @@ class ConfirmationGate(
     @Synchronized fun clear(reason: String = "clear") {
         pending?.let { audit?.invoke("confirm_clear", detail(it), reason) }
         approved?.let { audit?.invoke("confirm_approve_clear", detail(it), reason) }
+        injecting?.let {
+            audit?.invoke("confirm_approve_clear", detail(it),
+                "$reason TOO_LATE_ALREADY_INJECTING")
+        }
         pending = null
         approved = null
         injectionClaimedApprovedId = null
@@ -601,6 +826,190 @@ object ConfirmationExecution {
             1 -> ApprovedMatch.UNIQUE
             else -> ApprovedMatch.AMBIGUOUS
         }
+}
+
+data class ApprovedAttemptResult(val message: String, val terminal: Boolean)
+
+/**
+ * Service-level executor for one armed approved action (round 3,
+ * P0-4): this is the exact code ScreenLegAccessibilityService runs
+ * for every approved attempt, with only the Android-bound edges
+ * injected -- observe, enqueue, dropQueued and inject (which is where
+ * the service re-validates the live node and calls performAction).
+ * Gate, queue, audit and clock are the real objects, so unit tests
+ * drive the genuine claim/enqueue/begin/inject/finish protocol,
+ * including its queue and audit side effects.
+ *
+ * Protocol, in order: observe+classify, queue-busy pre-check, atomic
+ * injection claim, enqueue, beginApprovedInjection (the atomic
+ * final-validation + terminal-consumption transition), inject,
+ * finishApprovedInjection with the claim token (the single terminal
+ * audit). Still-armed outcomes (element not on this page, queue busy,
+ * transient enqueue refusal) keep the approval alive until its TTL;
+ * every definitive outcome disarms exactly once. An exception after
+ * begin is an uncertain result: the queue request is completed as
+ * UNKNOWN/frozen and the approval is finished, never replayed.
+ */
+class ApprovedInjectionExecutor(
+    private val gate: ConfirmationGate,
+    private val queue: () -> ScreenLegActionQueue?,
+    private val audit: (action: String, detail: String, outcome: String) -> Unit,
+    private val nowMs: () -> Long,
+) {
+    fun executeAttempt(
+        pending: PendingConfirmation,
+        fromApprove: Boolean,
+        observe: () -> Observation?,
+        enqueue: (Observation, NumberedElement) -> ClickRequest?,
+        dropQueued: (ClickRequest) -> Unit,
+        inject: (ClickRequest) -> ClickOutcome,
+    ): ApprovedAttemptResult {
+        var element: NumberedElement? = null
+        var request: ClickRequest? = null
+        var token: Long? = null
+        try {
+            val observation = observe()
+            if (observation == null) {
+                if (fromApprove) audit("confirm_approve_waiting",
+                    "id=${pending.id} #${pending.elementNumber} ${pending.label}",
+                    "REJECTED_NOT_CONNECTED")
+                return ApprovedAttemptResult(
+                    "已批准 id=${pending.id}「${pending.label}」，但目标 App 不在前台或未连接；" +
+                        "已武装 ${ConfirmationGate.APPROVED_TTL_MS / 1000} 秒，回到原页面自动执行",
+                    terminal = gate.approved(nowMs())?.id != pending.id,
+                )
+            }
+            when (ConfirmationExecution.classify(observation.elements, pending.fingerprint)) {
+                ApprovedMatch.NOT_PRESENT -> {
+                    if (fromApprove) audit("confirm_approve_waiting",
+                        "id=${pending.id} #${pending.elementNumber} ${pending.label}",
+                        "ELEMENT_NOT_ON_CURRENT_PAGE")
+                    return ApprovedAttemptResult(
+                        "已批准 id=${pending.id}「${pending.label}」，原元素不在当前页（诊断页）；" +
+                            "已武装 ${ConfirmationGate.APPROVED_TTL_MS / 1000} 秒，请返回原页面，出现后自动注入执行",
+                        terminal = gate.approved(nowMs())?.id != pending.id,
+                    )
+                }
+                ApprovedMatch.AMBIGUOUS -> {
+                    gate.consumeApproved(pending.id)
+                    audit("confirm_approve_click",
+                        "id=${pending.id} #${pending.elementNumber} ${pending.label}",
+                        ClickOutcome.REJECTED_AMBIGUOUS.name)
+                    return ApprovedAttemptResult(
+                        "批准执行失败 id=${pending.id}「${pending.label}」：" +
+                            "${ClickOutcome.REJECTED_AMBIGUOUS}（同指纹元素不止一个，拒绝猜测，未注入）",
+                        terminal = true,
+                    )
+                }
+                ApprovedMatch.UNIQUE -> Unit
+            }
+            element = observation.elements.first {
+                it.identity.fingerprint() == pending.fingerprint
+            }
+            // Queue-busy pre-check before burning the claim: another
+            // request running, stopped or frozen is transient, so the
+            // approval stays armed for the next event instead of being
+            // consumed by a refusal it did not cause.
+            val q = queue()
+            if (q == null || q.isStopped() || q.isFrozen() || q.hasRunning()) {
+                if (fromApprove) audit("confirm_approve_waiting",
+                    "id=${pending.id} #${element.number} ${element.label}",
+                    "QUEUE_BUSY_STOPPED_OR_FROZEN")
+                return ApprovedAttemptResult(
+                    "已批准 id=${pending.id}「${pending.label}」，执行队列忙/已停止/已冻结；" +
+                        "仍在武装期内，回到原页面自动重试",
+                    terminal = gate.approved(nowMs())?.id != pending.id,
+                )
+            }
+            // Atomic claim: re-validates same approved id, unexpired and
+            // owned by this cycle in the gate's synchronized boundary.
+            // A cancel/expire/clear that landed during observe/classify
+            // makes this fail and nothing is enqueued or injected.
+            if (!gate.tryClaimApprovedInjection(pending.id, nowMs())) {
+                audit("confirm_approve_click",
+                    "id=${pending.id} #${element.number} ${element.label}",
+                    "ABORTED_CANCELLED_OR_EXPIRED_BEFORE_ENQUEUE")
+                return ApprovedAttemptResult(
+                    "批准未执行 id=${pending.id}「${pending.label}」：" +
+                        "批准已取消、过期或被清除，未注入（详见审计）",
+                    terminal = true,
+                )
+            }
+            val req = enqueue(observation, element)
+            if (req == null) {
+                // Transient refusal: hand the claim back so this same
+                // owner may retry while still armed.
+                gate.releaseApprovedInjectionClaim(pending.id)
+                if (fromApprove) audit("confirm_approve_waiting",
+                    "id=${pending.id} #${element.number} ${element.label}",
+                    "ENQUEUE_REJECTED")
+                return ApprovedAttemptResult(
+                    "已批准 id=${pending.id}「${pending.label}」，入队被拒" +
+                        "（观察已过期/窗口变化/队列满）；仍在武装期内，回到原页面自动重试",
+                    terminal = gate.approved(nowMs())?.id != pending.id,
+                )
+            }
+            request = req
+            // Linearization point: final validation and terminal
+            // consumption are one synchronized gate transition. If
+            // cancel/expire/clear landed after the claim, begin fails,
+            // the queued request is dropped and nothing injects. If
+            // begin wins, later cancel/expire/clear are audited
+            // TOO_LATE_ALREADY_INJECTING and cannot stop or replay it.
+            token = gate.beginApprovedInjection(pending.id, nowMs())
+            if (token == null) {
+                dropQueued(req)
+                request = null
+                audit("confirm_approve_click",
+                    "id=${pending.id} #${element.number} ${element.label}",
+                    "ABORTED_CANCELLED_OR_EXPIRED_BEFORE_INJECT")
+                return ApprovedAttemptResult(
+                    "批准未执行 id=${pending.id}「${pending.label}」：" +
+                        "注入前批准已取消、过期或被清除，未注入（详见审计）",
+                    terminal = true,
+                )
+            }
+            val outcome = inject(req)
+            if (!gate.finishApprovedInjection(pending.id, token, outcome.name)) {
+                audit("confirm_approve_finish_mismatch",
+                    "id=${pending.id} #${element.number} ${element.label}",
+                    outcome.name)
+            }
+            return ApprovedAttemptResult(
+                if (outcome == ClickOutcome.CLICKED) {
+                    "批准已执行 id=${pending.id}「${element.label}」：$outcome（原动作已注入）"
+                } else {
+                    "批准执行失败 id=${pending.id}「${element.label}」：$outcome（未注入或未确认生效，详见审计）"
+                },
+                terminal = true,
+            )
+        } catch (e: Exception) {
+            val activeToken = token
+            if (activeToken != null) {
+                // Uncertain whether injection happened: complete the
+                // queue request as UNKNOWN/frozen (no-op if inject
+                // already completed it), finish the approval with the
+                // error, and never replay.
+                request?.let { req ->
+                    val state = queue()?.stateOf(req.id)
+                    if (state == ActionState.RUNNING || state == ActionState.INJECTING) {
+                        queue()?.complete(req.id, ClickOutcome.REJECTED_PERFORM_FAILED)
+                    }
+                }
+                gate.finishApprovedInjection(pending.id, activeToken, "ERROR $e")
+            } else {
+                request?.let { dropQueued(it) }
+                gate.consumeApproved(pending.id)
+                audit("confirm_approve_click",
+                    "id=${pending.id} #${pending.elementNumber} ${pending.label}",
+                    "ERROR $e")
+            }
+            return ApprovedAttemptResult(
+                "批准执行异常 id=${pending.id}「${pending.label}」：${e.stackTraceToString()}",
+                terminal = true,
+            )
+        }
+    }
 }
 
 data class ScreenAuditEntry(val tsMs: Long, val action: String, val detail: String, val outcome: String)
