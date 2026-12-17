@@ -321,33 +321,142 @@ data class PendingConfirmation(
     val expiresAtMs: Long,
 )
 
-class ConfirmationGate {
+/**
+ * One-time human confirmation gate. Every state transition is audited
+ * through [audit] at the moment it happens -- approve, reject, expiry,
+ * clear, armed-expiry -- so a confirmation can never vanish silently
+ * (2026-12-17: approve consumed the pending entry first and the
+ * subsequent early returns wrote no audit at all).
+ *
+ * Approval does not end the story: the approve button lives on the
+ * diagnostics page, where the original element is not on screen, so a
+ * re-observe-and-match at approve time cannot find it. Approval therefore
+ * ARMS the confirmed action for [APPROVED_TTL_MS]; the service injects it
+ * immediately if the element is present, otherwise as soon as the user is
+ * back on the original page and the exact fingerprint reappears. The
+ * execution result is audited separately as confirm_approve_click.
+ */
+class ConfirmationGate(
+    private val audit: ((action: String, detail: String, outcome: String) -> Unit)? = null,
+) {
     private var pending: PendingConfirmation? = null
+    private var approved: PendingConfirmation? = null
+    private var approvedExpiresAtMs: Long = 0
     private var nextId = 1L
+
+    private fun detail(p: PendingConfirmation) = "id=${p.id} #${p.elementNumber} ${p.label}"
+
+    /** Caller must hold this gate's monitor (all public entry points are @Synchronized). */
+    private fun expireLocked(nowMs: Long) {
+        pending?.takeIf { it.expiresAtMs <= nowMs }?.let {
+            pending = null
+            audit?.invoke("confirm_expire", detail(it), "EXPIRED")
+        }
+        approved?.takeIf { approvedExpiresAtMs <= nowMs }?.let {
+            approved = null
+            audit?.invoke("confirm_approve_expire", detail(it), "EXPIRED_NOT_EXECUTED")
+        }
+    }
+
     @Synchronized
     fun request(element: NumberedElement, observation: Observation, nowMs: Long, ttlMs: Long = 60_000): PendingConfirmation? {
-        val cur = pending
-        if (cur != null && cur.expiresAtMs > nowMs) return null
+        expireLocked(nowMs)
+        // One confirmation at a time: a live pending or an approved action
+        // still waiting to execute both refuse a new request.
+        if (pending != null || approved != null) return null
         val p = PendingConfirmation(nextId++, element.number, element.identity.fingerprint(),
             observation.version, observation.windowId, observation.targetPackage, element.label, nowMs + ttlMs)
         pending = p
         return p
     }
-    @Synchronized fun current(nowMs: Long): PendingConfirmation? =
-        pending?.takeIf { it.expiresAtMs > nowMs }.also { if (it == null) pending = null }
-    /** Approve consumes the confirmation exactly once; expired approves nothing. */
+
+    @Synchronized fun current(nowMs: Long): PendingConfirmation? {
+        expireLocked(nowMs)
+        return pending
+    }
+
+    /** The approved action still armed for execution, if any. */
+    @Synchronized fun approved(nowMs: Long): PendingConfirmation? {
+        expireLocked(nowMs)
+        return approved
+    }
+
+    @Synchronized fun approvedExpiresAtMs(): Long = approvedExpiresAtMs
+
+    /**
+     * Approve exactly once and arm execution. Expired, unknown or
+     * mismatched ids approve nothing; every outcome is audited here,
+     * before any execution attempt, so approval itself always leaves a
+     * confirm_approve record even if execution then fails.
+     */
     @Synchronized fun approve(id: Long, nowMs: Long): PendingConfirmation? {
-        val p = current(nowMs) ?: return null
-        if (p.id != id) return null
+        expireLocked(nowMs)
+        val p = pending
+        if (p == null) {
+            audit?.invoke("confirm_approve", "id=$id", "REJECTED_NO_PENDING_OR_EXPIRED")
+            return null
+        }
+        if (p.id != id) {
+            audit?.invoke("confirm_approve", "id=$id pending=${detail(p)}", "REJECTED_ID_MISMATCH")
+            return null
+        }
         pending = null
+        approved = p
+        approvedExpiresAtMs = nowMs + APPROVED_TTL_MS
+        audit?.invoke("confirm_approve", detail(p), "APPROVED_ARMED")
         return p
     }
-    @Synchronized fun reject(id: Long): Boolean {
-        if (pending?.id != id) return false
-        pending = null
+
+    /** Execution finished (or definitively failed): disarm exactly once. */
+    @Synchronized fun consumeApproved(id: Long): Boolean {
+        if (approved?.id != id) return false
+        approved = null
         return true
     }
-    @Synchronized fun clear() { pending = null }
+
+    /** Reject a pending confirmation, or cancel an approved-but-not-yet-executed one. */
+    @Synchronized fun reject(id: Long): Boolean {
+        pending?.takeIf { it.id == id }?.let {
+            pending = null
+            audit?.invoke("confirm_reject", detail(it), "REJECTED")
+            return true
+        }
+        approved?.takeIf { it.id == id }?.let {
+            approved = null
+            audit?.invoke("confirm_approve_cancelled", detail(it), "CANCELLED_BEFORE_EXECUTION")
+            return true
+        }
+        audit?.invoke("confirm_reject", "id=$id", "NOT_FOUND")
+        return false
+    }
+
+    /** Fence: target switch, emergency stop, interrupt, destroy. Audited, never silent. */
+    @Synchronized fun clear(reason: String = "clear") {
+        pending?.let { audit?.invoke("confirm_clear", detail(it), reason) }
+        approved?.let { audit?.invoke("confirm_approve_clear", detail(it), reason) }
+        pending = null
+        approved = null
+    }
+
+    companion object {
+        const val APPROVED_TTL_MS = 60_000L
+    }
+}
+
+/** How an approved fingerprint matches a fresh observation. */
+enum class ApprovedMatch { NOT_PRESENT, UNIQUE, AMBIGUOUS }
+
+object ConfirmationExecution {
+    /**
+     * Duplicate fingerprints are ambiguous and must be refused, never
+     * first-matched (same rule as live-node execution).
+     */
+    fun classify(elements: List<NumberedElement>, fingerprint: String): ApprovedMatch =
+        when (elements.count { it.identity.fingerprint() == fingerprint }) {
+            0 -> ApprovedMatch.NOT_PRESENT
+            1 -> ApprovedMatch.UNIQUE
+            else -> ApprovedMatch.AMBIGUOUS
+        }
 }
 
 data class ScreenAuditEntry(val tsMs: Long, val action: String, val detail: String, val outcome: String)

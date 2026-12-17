@@ -19,6 +19,8 @@ object ScreenLegHost {
                 .put("status", svc?.statusLine() ?: "connected=false (enable accessibility service in system Settings)")
                 .put("target_package", svc?.targetPackage ?: JSONObject.NULL)
                 .put("pending_confirmation", svc?.pendingConfirmation()?.let { pendingJson(it) } ?: JSONObject.NULL)
+                .put("approved_confirmation", svc?.approvedConfirmation()?.let { pendingJson(it) } ?: JSONObject.NULL)
+                .put("last_approve_result", svc?.lastApproveResult ?: JSONObject.NULL)
                 .put("audit", auditJson(svc))
         }
         if (svc == null) {
@@ -59,7 +61,7 @@ object ScreenLegHost {
                 else -> error("screen_unknown_action", "不支持的屏幕腿操作：$action")
             }
         } catch (e: Exception) {
-            error("screen_failed", "屏幕腿执行失败：${e.message}")
+            error("screen_failed", "屏幕腿执行失败：${e.stackTraceToString()}")
         }
     }
 
@@ -72,7 +74,7 @@ object ScreenLegHost {
 
     private fun auditJson(svc: ScreenLegAccessibilityService?): JSONArray {
         val arr = JSONArray()
-        svc?.auditLog?.tail(20)?.forEach {
+        svc?.auditLog?.tail(50)?.forEach {
             arr.put(JSONObject().put("ts", it.tsMs).put("action", it.action)
                 .put("detail", it.detail).put("outcome", it.outcome))
         }

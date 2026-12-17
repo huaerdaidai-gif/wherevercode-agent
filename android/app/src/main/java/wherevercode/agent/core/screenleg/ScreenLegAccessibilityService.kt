@@ -8,7 +8,10 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -32,7 +35,17 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     private val eventVersion = AtomicLong(0)
     private val pendingIdentities = mutableMapOf<Long, NodeIdentity>()
     val auditLog = ScreenAuditLog()
-    val confirmationGate = ConfirmationGate()
+    // The gate audits approve/reject/expire/clear itself, at transition
+    // time, so no confirmation can disappear without a record.
+    val confirmationGate = ConfirmationGate { action, detail, outcome ->
+        auditLog.add(action, detail, outcome)
+    }
+    private val handler = Handler(Looper.getMainLooper())
+    private val approvedExecuting = AtomicBoolean(false)
+    /** Full, untruncated result of the last approve/reject, shown on the
+     *  diagnostics page via statusLine() (polls every 3s) and screen_status. */
+    @Volatile var lastApproveResult: String? = null
+        private set
     @Volatile private var confirmedFingerprint: String? = null
     @Volatile private var confirmedUntilMs: Long = 0
     lateinit var queue: ScreenLegActionQueue
@@ -54,16 +67,21 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         val target = targetPackage ?: return
         if (event?.packageName?.toString() == target) {
             eventVersion.incrementAndGet()
+            // An approved action armed from the diagnostics page executes
+            // as soon as the user is back on a page showing its element.
+            maybeExecuteApprovedAsync()
         }
     }
 
     override fun onInterrupt() {
         if (::queue.isInitialized) queue.emergencyStop()
+        confirmationGate.clear("interrupt")
         pendingIdentities.clear()
     }
 
     override fun onDestroy() {
         if (::queue.isInitialized) queue.emergencyStop()
+        confirmationGate.clear("destroy")
         pendingIdentities.clear()
         targetPackage = null
         if (instance === this) instance = null
@@ -76,6 +94,8 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         targetPackage = pkg
         eventVersion.incrementAndGet()
         if (::queue.isInitialized) queue.retarget()
+        // A confirmation bound to the old target must not survive the switch.
+        confirmationGate.clear("retarget")
         pendingIdentities.clear()
     }
 
@@ -256,10 +276,34 @@ class ScreenLegAccessibilityService : AccessibilityService() {
 
     fun statusLine(): String {
         val q = if (::queue.isInitialized) queue else null
-        val pending = confirmationGate.current(System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        val pending = confirmationGate.current(now)
+        val armed = confirmationGate.approved(now)
         return "connected=true target=${targetPackage ?: "none"} " +
             "stopped=${q?.isStopped()} frozen=${q?.isFrozen()} queued=${q?.queuedCount()} " +
-            "pending_confirmation=${pending?.let { "${it.id}:${it.label}" } ?: "none"}"
+            "pending_confirmation=${pending?.let { "${it.id}:${it.label}" } ?: "none"} " +
+            "approved_armed=${armed?.let {
+                "${it.id}:${it.label}（已批准，回到原页面自动执行，" +
+                    "剩余${(confirmationGate.approvedExpiresAtMs() - now) / 1000}秒）"
+            } ?: "none"}" +
+            (lastApproveResult?.let { "\n批准结果：$it" } ?: "")
+    }
+
+    /** Audit expiry even if nobody polls status: check just past each TTL. */
+    private fun scheduleConfirmationExpiryCheck(delayMs: Long) {
+        handler.postDelayed({
+            val now = System.currentTimeMillis()
+            confirmationGate.current(now)
+            confirmationGate.approved(now)
+            // The gate has just audited any expiry; surface it in full on
+            // the diagnostics page instead of leaving a stale "armed" text.
+            auditLog.tail(50).lastOrNull {
+                it.action == "confirm_approve_expire" && now - it.tsMs < 5_000
+            }?.let {
+                lastApproveResult = "已批准动作 ${it.detail} 在武装期内未回到原页面，" +
+                    "已过期未执行（confirm_approve_expire 已落审计）"
+            }
+        }, delayMs)
     }
 
     /** Click by element number from a fresh observation. Irreversible or
@@ -275,39 +319,153 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         auditLog.add("click", "#$number ${element.label}", outcome?.name ?: "none")
         if (outcome == ClickOutcome.REJECTED_IRREVERSIBLE) {
             val pending = confirmationGate.request(element, observation, System.currentTimeMillis())
-            auditLog.add("confirm_request", "#$number ${element.label}", pending?.id?.toString() ?: "busy")
+            auditLog.add("confirm_request", "#$number ${element.label}",
+                pending?.let { "id=${it.id}" } ?: "busy")
+            if (pending != null) scheduleConfirmationExpiryCheck(60_500)
             return outcome to pending
         }
         return outcome to null
     }
 
-    /** Human approval from the App UI: consumes confirmation once, then
-     *  re-observes and clicks only if the same fingerprint still exists. */
-    fun approvePending(id: Long): ClickOutcome {
-        val pending = confirmationGate.approve(id, System.currentTimeMillis())
-            ?: return ClickOutcome.REJECTED_STALE_OBSERVATION
-        val observation = observe() ?: return ClickOutcome.REJECTED_NOT_CONNECTED
-        val element = observation.elements.firstOrNull {
-            it.identity.fingerprint() == pending.fingerprint
-        } ?: return ClickOutcome.REJECTED_IDENTITY_CHANGED
-        confirmedFingerprint = pending.fingerprint
-        confirmedUntilMs = System.currentTimeMillis() + 30_000
-        val req = enqueueFromObservation(observation, element.number)
-            ?: return ClickOutcome.REJECTED_STALE_OBSERVATION
-        val outcome = executeNext() ?: ClickOutcome.REJECTED_STALE_OBSERVATION
-        confirmedFingerprint = null
-        auditLog.add("confirm_approve_click", "#${element.number} ${element.label}", outcome.name)
-        return outcome
+    /**
+     * Human approval from the App diagnostics page. The gate audits
+     * confirm_approve and arms the action; this then tries to inject it
+     * immediately. The original element is usually NOT on the diagnostics
+     * page, so "not present yet" is not a failure: the action stays armed
+     * for [ConfirmationGate.APPROVED_TTL_MS] and executes automatically
+     * when the user returns to the original page (accessibility event).
+     * Every path -- approval, waiting, execution, failure, exception --
+     * is audited and returned in full; nothing is truncated or silent.
+     */
+    fun approvePending(id: Long): String {
+        val pending = try {
+            confirmationGate.approve(id, System.currentTimeMillis())
+        } catch (e: Exception) {
+            val msg = "批准失败 id=$id：${e.stackTraceToString()}"
+            auditLog.add("confirm_approve_click", "id=$id", "ERROR $e")
+            lastApproveResult = msg
+            return msg
+        }
+        if (pending == null) {
+            val msg = "批准未生效 id=$id：待确认不存在、已过期或 id 不匹配" +
+                "（confirm_approve 已落审计，未执行任何动作）"
+            auditLog.add("confirm_approve_click", "id=$id", "REJECTED_NO_PENDING_OR_EXPIRED")
+            lastApproveResult = msg
+            return msg
+        }
+        scheduleConfirmationExpiryCheck(ConfirmationGate.APPROVED_TTL_MS + 500)
+        val result = executeApproved(pending, fromApprove = true)
+        lastApproveResult = result
+        return result
+    }
+
+    private fun maybeExecuteApprovedAsync() {
+        val armed = confirmationGate.approved(System.currentTimeMillis()) ?: return
+        if (approvedExecuting.get()) return
+        Thread {
+            // Navigation settles over a few events; retry briefly while
+            // still armed instead of giving up on the first stale frame.
+            repeat(6) {
+                if (confirmationGate.approved(System.currentTimeMillis()) == null) return@Thread
+                val result = executeApproved(armed, fromApprove = false)
+                lastApproveResult = result
+                if (confirmationGate.approved(System.currentTimeMillis()) == null) return@Thread
+                Thread.sleep(400)
+            }
+        }.start()
+    }
+
+    /**
+     * One execution attempt for an armed approved action. Returns the full
+     * human-readable result. Still-armed outcomes (element not on this
+     * page, target not foreground, transient enqueue refusal) keep the
+     * approval alive until its TTL; definitive outcomes disarm exactly
+     * once and audit confirm_approve_click with the real outcome.
+     */
+    private fun executeApproved(pending: PendingConfirmation, fromApprove: Boolean): String {
+        if (!approvedExecuting.compareAndSet(false, true)) {
+            return "已批准 id=${pending.id}「${pending.label}」正在执行中"
+        }
+        try {
+            val observation = observe()
+            if (observation == null) {
+                if (fromApprove) auditLog.add("confirm_approve_waiting",
+                    "id=${pending.id} #${pending.elementNumber} ${pending.label}",
+                    "REJECTED_NOT_CONNECTED")
+                return "已批准 id=${pending.id}「${pending.label}」，但目标 App 不在前台或未连接；" +
+                    "已武装 ${ConfirmationGate.APPROVED_TTL_MS / 1000} 秒，回到原页面自动执行"
+            }
+            when (ConfirmationExecution.classify(observation.elements, pending.fingerprint)) {
+                ApprovedMatch.NOT_PRESENT -> {
+                    if (fromApprove) auditLog.add("confirm_approve_waiting",
+                        "id=${pending.id} #${pending.elementNumber} ${pending.label}",
+                        "ELEMENT_NOT_ON_CURRENT_PAGE")
+                    return "已批准 id=${pending.id}「${pending.label}」，原元素不在当前页（诊断页）；" +
+                        "已武装 ${ConfirmationGate.APPROVED_TTL_MS / 1000} 秒，请返回原页面，出现后自动注入执行"
+                }
+                ApprovedMatch.AMBIGUOUS -> {
+                    confirmationGate.consumeApproved(pending.id)
+                    auditLog.add("confirm_approve_click",
+                        "id=${pending.id} #${pending.elementNumber} ${pending.label}",
+                        ClickOutcome.REJECTED_AMBIGUOUS.name)
+                    return "批准执行失败 id=${pending.id}「${pending.label}」：" +
+                        "${ClickOutcome.REJECTED_AMBIGUOUS}（同指纹元素不止一个，拒绝猜测，未注入）"
+                }
+                ApprovedMatch.UNIQUE -> Unit
+            }
+            val element = observation.elements.first {
+                it.identity.fingerprint() == pending.fingerprint
+            }
+            confirmedFingerprint = pending.fingerprint
+            confirmedUntilMs = System.currentTimeMillis() + 30_000
+            val outcome = try {
+                val req = enqueueFromObservation(observation, element.number)
+                    ?: return "已批准 id=${pending.id}「${pending.label}」，入队被拒" +
+                        "（观察已过期/窗口变化/队列满）；仍在武装期内，回到原页面自动重试"
+                        .also {
+                            if (fromApprove) auditLog.add("confirm_approve_waiting",
+                                "id=${pending.id} #${element.number} ${element.label}",
+                                "ENQUEUE_REJECTED")
+                        }
+                executeNext() ?: ClickOutcome.REJECTED_STALE_OBSERVATION
+            } finally {
+                // Never leave a confirmed fingerprint behind to bypass the
+                // next confirmation (the old code leaked it on enqueue failure).
+                confirmedFingerprint = null
+                confirmedUntilMs = 0
+            }
+            confirmationGate.consumeApproved(pending.id)
+            auditLog.add("confirm_approve_click",
+                "id=${pending.id} #${element.number} ${element.label}", outcome.name)
+            return if (outcome == ClickOutcome.CLICKED) {
+                "批准已执行 id=${pending.id}「${element.label}」：$outcome（原动作已注入）"
+            } else {
+                "批准执行失败 id=${pending.id}「${element.label}」：$outcome（未注入或未确认生效，详见审计）"
+            }
+        } catch (e: Exception) {
+            // Unknown whether injection happened: disarm, never replay.
+            confirmationGate.consumeApproved(pending.id)
+            auditLog.add("confirm_approve_click",
+                "id=${pending.id} #${pending.elementNumber} ${pending.label}", "ERROR $e")
+            return "批准执行异常 id=${pending.id}「${pending.label}」：${e.stackTraceToString()}"
+        } finally {
+            approvedExecuting.set(false)
+        }
     }
 
     fun rejectPending(id: Long): Boolean {
+        // The gate audits confirm_reject / confirm_approve_cancelled itself.
         val ok = confirmationGate.reject(id)
-        auditLog.add("confirm_reject", id.toString(), ok.toString())
+        lastApproveResult = if (ok) "已拒绝/取消 id=$id（未执行，confirm_reject 已落审计）"
+            else "拒绝未生效 id=$id：待确认不存在或已过期（已落审计）"
         return ok
     }
 
     fun pendingConfirmation(): PendingConfirmation? =
         confirmationGate.current(System.currentTimeMillis())
+
+    fun approvedConfirmation(): PendingConfirmation? =
+        confirmationGate.approved(System.currentTimeMillis())
 
     private fun liveElement(number: Int): Pair<Observation, AccessibilityNodeInfo>? {
         val observation = observe() ?: return null
@@ -369,7 +527,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     }
 
     fun emergencyStopNow(): Int {
-        confirmationGate.clear()
+        confirmationGate.clear("emergency_stop")
         val cancelled = if (::queue.isInitialized) queue.emergencyStop() else 0
         auditLog.add("emergency_stop", "", cancelled.toString())
         return cancelled
