@@ -22,6 +22,7 @@ import wherevercode.agent.core.hand.HandRuntime
 import wherevercode.agent.core.hand.NativeHandServer
 import wherevercode.agent.core.hand.P3Native
 import wherevercode.agent.core.screenleg.ScreenLegHost
+import wherevercode.agent.brain.BrainConfigValidator
 import wherevercode.agent.brain.BrainKeyStore
 import wherevercode.agent.models.ModelConfigStore
 import java.util.UUID
@@ -204,27 +205,31 @@ class HandHostService : Service() {
                     // Inject the App model page's current provider into
                     // sandbox opencode (315: empty {} config hung the
                     // prompt). Key stays in Keystore; only env carries
-                    // it into the child process, never a file.
+                    // it into the child process, never a file. A no-key
+                    // loopback entry is usable too (local proxy needs
+                    // no Key); selection lives in P3Native so it is
+                    // unit-tested, loopback rule in BrainConfigValidator.
                     try {
                         val store = ModelConfigStore(applicationContext)
-                        val entry = store.currentModelId()
-                            ?.let { store.getEntry(it) }
-                            ?: store.listEntries().firstOrNull {
-                                !it.baseUrl.isNullOrBlank() &&
-                                    it.model.isNotBlank() &&
-                                    !it.authRef.isNullOrBlank()
-                            }
-                        val base = entry?.baseUrl
-                        val model = entry?.model
-                        val ref = entry?.authRef
-                        if (!base.isNullOrBlank() && !model.isNullOrBlank() &&
-                            !ref.isNullOrBlank()) {
-                            val key = BrainKeyStore(applicationContext)
-                                .getSecret(ref)
-                            if (!key.isNullOrBlank()) {
-                                P3Native.opencodeProviderEnv(base, model, key)
-                            } else devEcoFallbackEnv()
-                        } else devEcoFallbackEnv()
+                        fun entry(
+                            e: wherevercode.agent.models.ModelEntry?,
+                        ): P3Native.OpencodeProviderEntry? = e?.let {
+                            P3Native.OpencodeProviderEntry(
+                                it.baseUrl, it.model, it.authRef)
+                        }
+                        P3Native.opencodeEnvForModelEntries(
+                            current = entry(
+                                store.currentModelId()
+                                    ?.let { store.getEntry(it) }),
+                            entries = store.listEntries()
+                                .mapNotNull { entry(it) },
+                            secretForRef = { ref ->
+                                BrainKeyStore(applicationContext)
+                                    .getSecret(ref)
+                            },
+                            isLocalModelUrl =
+                                BrainConfigValidator::isLocalModelUrl,
+                        )
                     } catch (_: Exception) { emptyMap() }
                 })
                 server.getOrCreatePairCode()
@@ -435,15 +440,4 @@ class HandHostService : Service() {
             }.start()
         }
     }
-
-    /**
-     * Huawei DevEco proxy runs in the K70 Termux container on the same
-     * loopback (127.0.0.1:17128/v2, GLM-5.3-DevEco): sandbox opencode
-     * shares the loopback, so inject it when the model page has no
-     * usable entry. If the proxy is down the prompt fails with a real
-     * error frame instead of hanging on an empty config.
-     */
-    private fun devEcoFallbackEnv(): Map<String, String> =
-        P3Native.opencodeProviderEnv(
-            "http://127.0.0.1:17128/v2", "GLM-5.3-DevEco", "deveco-local")
 }
