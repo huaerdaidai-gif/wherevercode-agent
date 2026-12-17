@@ -70,6 +70,11 @@ jobs:
             --suite "Hand Server" \
             --min 50 \
             --json-out server-coverage-summary.json
+      - name: Run unified web seat tests
+        run: |
+          set -euo pipefail
+          cd server
+          python -m unittest test_unified_web_seat -v
       - name: Upload server coverage report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

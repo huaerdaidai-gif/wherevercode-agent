@@ -1673,7 +1673,7 @@ class Store:
             (agent_id,)).fetchone()
         return dict(row) if row else None
 
-    def resolve_seat_id(self, agent_id, now=None):
+    def resolve_seat_id(self, agent_id, now=None, _seen=None):
         """Resolve a live old-id alias; a directly registered id always wins."""
         if not isinstance(agent_id, str) or not agent_id:
             return agent_id
@@ -1681,15 +1681,29 @@ class Store:
         # A merged web-seat identity is permanent: its old token/bridge
         # keeps working, but every structured reference canonicalizes to
         # the one stable seat.  This deliberately wins over the retained
-        # old agents row (kept for history/audit).
-        try:
-            merged = self._conn.execute(
-                "SELECT target_id FROM web_seat_aliases WHERE old_id=?",
-                (agent_id,)).fetchone()
-        except sqlite3.OperationalError:
-            merged = None
-        if merged is not None:
-            return merged["target_id"]
+        # old agents row (kept for history/audit).  Merges flatten alias
+        # rows to one level, but resolve defensively through a bounded
+        # chain anyway so a legacy chain can never strand a reference on
+        # an intermediate (disabled) seat; a cycle fails closed to the
+        # last id seen rather than looping.
+        current = agent_id
+        seen = {current}
+        for _ in range(8):
+            try:
+                merged = self._conn.execute(
+                    "SELECT target_id FROM web_seat_aliases WHERE old_id=?",
+                    (current,)).fetchone()
+            except sqlite3.OperationalError:
+                merged = None
+            if merged is None:
+                break
+            nxt = merged["target_id"]
+            if nxt in seen:
+                return current
+            seen.add(nxt)
+            current = nxt
+        if current != agent_id:
+            return current
         direct = self._conn.execute(
             "SELECT 1 FROM agents WHERE id=?", (agent_id,)).fetchone()
         if direct is not None:
@@ -1697,7 +1711,15 @@ class Store:
         row = self._conn.execute(
             "SELECT new_id FROM seat_id_aliases WHERE old_id=? AND expires_at>?",
             (agent_id, stamp)).fetchone()
-        return row["new_id"] if row is not None else agent_id
+        if row is None:
+            return agent_id
+        # A rename alias may point at a seat that was later merged
+        # (or renamed again); follow bounded, cycle-safe.
+        seen = set(_seen or ()) | {agent_id}
+        if row["new_id"] in seen or len(seen) > 8:
+            return agent_id
+        return self.resolve_seat_id(row["new_id"], now=stamp,
+                                    _seen=seen)
 
     def _rewrite_identity_database(self, schema, old_id, new_id):
         """Move known identity columns and structured identity payload fields."""
@@ -2131,6 +2153,17 @@ class Store:
         with self._lock:
             agent = self._conn.execute(
                 "SELECT enabled FROM agents WHERE id=?", (agent_id,)).fetchone()
+            if agent and not agent["enabled"]:
+                # A merged alias row is disabled by design; its tokens
+                # stay capped alias credentials while the canonical
+                # seat is enabled.
+                canonical = self.resolve_seat_id(agent_id)
+                if canonical != agent_id:
+                    target = self._conn.execute(
+                        "SELECT enabled FROM agents WHERE id=?",
+                        (canonical,)).fetchone()
+                    if target and target["enabled"]:
+                        agent = target
             if not agent:
                 if not create_if_missing:
                     raise PlatformError("Agent 不存在或已停用", 404)
@@ -2372,6 +2405,15 @@ class Store:
         with self._lock:
             row = self._conn.execute(
                 "SELECT enabled FROM agents WHERE id=?", (agent_id,)).fetchone()
+            if row and not row["enabled"]:
+                # Alias identity: the OAuth token stays bound to the
+                # alias id so authentication caps the session; only
+                # the canonical seat must be enabled.
+                canonical = self.resolve_seat_id(agent_id)
+                if canonical != agent_id:
+                    row = self._conn.execute(
+                        "SELECT enabled FROM agents WHERE id=?",
+                        (canonical,)).fetchone()
             if not row or not row["enabled"]:
                 raise PlatformError("agent 已失效", 401, "invalid_token")
             if source_token_id:
@@ -2413,6 +2455,12 @@ class Store:
                 raise PlatformError("refresh token 无效", 401, "invalid_token")
             agent = self._conn.execute(
                 "SELECT enabled FROM agents WHERE id=?", (row["agent_id"],)).fetchone()
+            if agent and not agent["enabled"]:
+                canonical = self.resolve_seat_id(row["agent_id"])
+                if canonical != row["agent_id"]:
+                    agent = self._conn.execute(
+                        "SELECT enabled FROM agents WHERE id=?",
+                        (canonical,)).fetchone()
             if not agent or not agent["enabled"]:
                 raise PlatformError("agent 已失效", 401, "invalid_token")
             if row["source_token_id"]:
@@ -2476,15 +2524,36 @@ class Store:
             raise PlatformError("当前凭证不支持自助轮换，请联系机主重新签发",
                           409, "rotation_unsupported")
         new_token = "v5_" + secrets.token_urlsafe(32)
+        # Mint under the token's owning identity, not the canonical
+        # seat: rotating an alias (embedded-leg) credential must not
+        # produce a direct credential for the merged coordinator seat.
+        owner = self._conn.execute(
+            "SELECT agent_id FROM agent_tokens WHERE token_id=?",
+            (token_id,)).fetchone()
+        if owner is None:
+            raise PlatformError("当前凭证不支持自助轮换，请联系机主重新签发",
+                          409, "rotation_unsupported")
         record = self.create_agent_token(
-            agent_id, "auto-rotated", new_token, rotated_from=token_id)
+            owner["agent_id"], "auto-rotated", new_token,
+            rotated_from=token_id)
         return {"token": new_token, "token_id": record["token_id"],
-                "agent_id": agent_id,
+                "agent_id": owner["agent_id"],
                 "expires_at": record.get("expires_at"),
                 "hint": record.get("token_hint", "")}
 
     def _canonical_agent_dict(self, row):
-        """Map a merged old identity's credential to the stable seat."""
+        """Map a merged old identity's credential to the stable seat.
+
+        The session inherits the canonical id/name (one seat, one
+        display name) but never more privilege than either side held:
+        scopes and roles are intersected, and the worker tool surface
+        is capped to the intersection of both tool profiles.  This is
+        what lets a worker_review web leg (gpt-web) merge into a
+        coordinator seat (chatgpt) without the embedded leg becoming
+        a coordinator: its alias session stays agent+worker_review,
+        while a credential issued directly to the canonical seat
+        (the connector OAuth leg) keeps the full coordinator scopes.
+        """
         agent = dict(row)
         canonical = self.resolve_seat_id(agent["id"])
         if canonical != agent["id"]:
@@ -2494,9 +2563,35 @@ class Store:
             if not target or not target["enabled"]:
                 raise PlatformError("令牌无效或已失效", 401, "invalid_token")
             authenticated_as = agent["id"]
+            source = agent
             agent = dict(target)
             agent["authenticated_agent_id"] = authenticated_as
             agent["alias_from"] = authenticated_as
+
+            def _split(value):
+                return {x for x in (value or "").split(",") if x}
+            agent["scopes"] = [scope for scope in
+                               ("agent", "coordinator", "owner")
+                               if scope in _split(source["scopes"])
+                               and scope in _split(target["scopes"])]
+            agent["roles"] = sorted(_split(source["roles"])
+                                    & _split(target["roles"]))
+            source_profile = (source.get("tool_profile") or "").strip()
+            target_profile = (target["tool_profile"] or "").strip()
+            # The narrower named profile labels the session; the exact
+            # intersection rides along as tool_cap for profiles that
+            # are not subsets of each other (see _worker_tool_names).
+            agent["tool_profile"] = source_profile or target_profile
+            profiles = globals().get("_WORKER_PROFILES") or {}
+            def _tools(profile):
+                return profiles.get(profile) or profiles.get(
+                    "worker_full") or frozenset()
+            cap = _tools(source_profile) & _tools(target_profile)
+            if cap != _tools(agent["tool_profile"]):
+                # May be empty for disjoint profiles: that is a real
+                # cap (no worker tools), not "no cap".
+                agent["tool_cap"] = sorted(cap)
+            return agent
         agent["scopes"] = agent["scopes"].split(",") if agent["scopes"] else []
         agent["roles"] = agent["roles"].split(",") if agent["roles"] else []
         return agent
@@ -2524,7 +2619,8 @@ class Store:
                     "SELECT id, name, scopes, roles, enabled, tool_profile"
                     " FROM agents WHERE id=?",
                     (oauth["agent_id"],)).fetchone()
-                if not row or not row["enabled"]:
+                if not row or (not row["enabled"] and
+                               self.resolve_seat_id(row["id"]) == row["id"]):
                     raise PlatformError("令牌无效或已失效", 401, "invalid_token")
                 if oauth["source_token_id"]:
                     source = self._conn.execute(
@@ -2938,7 +3034,8 @@ class Store:
             return "rotation_rate_limited"
         return None
 
-    def _rotate_or_refuse(self, row, agent_id, agent_name):
+    def _rotate_or_refuse(self, row, agent_id, agent_name,
+                          session_scopes=None):
         """Rotate this claimed epoch, or refuse without touching the lease.
 
         Caller holds the write transaction and has re-read `row`.
@@ -2975,9 +3072,8 @@ class Store:
                 if row.get("parent_id") else None
             _assigned = {row.get("assigned_reviewer_id"),
                          (_parent or {}).get("assigned_reviewer_id")}
-            _agent = self.get_agent(agent_id) or {}
-            _coord = "coordinator" in \
-                (_agent.get("scopes") or "").split(",") and \
+            _coord = self._session_is_coordinator(
+                agent_id, session_scopes) and \
                 self.has_grant(agent_id, row.get("project_id"),
                                self._effective_channel_id(row))
             if (_parent is not None and _coord
@@ -4349,7 +4445,18 @@ class Store:
             raise PlatformError("租约已过期，请重新领取", 409, "stale_attempt")
         return row
 
-    def _claim_gates(self, row, agent_id, agent_name, public):
+    def _session_is_coordinator(self, agent_id, session_scopes):
+        """Coordinator check for a claim: the authenticated session's
+        scopes when the caller supplies them (alias sessions are
+        capped below the canonical seat), else the seat row (direct
+        store callers with no session)."""
+        if session_scopes is not None:
+            return "coordinator" in session_scopes
+        agent = self.get_agent(agent_id) or {}
+        return "coordinator" in (agent.get("scopes") or "").split(",")
+
+    def _claim_gates(self, row, agent_id, agent_name, public,
+                     session_scopes=None):
         """Gates A/B/C for claim_task, the single acquisition point
         for every claim (designated, public work, public review).
         Called inside the caller's BEGIN IMMEDIATE transaction and
@@ -4408,8 +4515,12 @@ class Store:
                 # active grant for this project/channel is a formal
                 # self-assignment (stamped in claim_task), not a
                 # public self-claim. Ordinary seats stay rejected.
-                _agent = self.get_agent(agent_id) or {}
-                _coord = "coordinator" in (_agent.get("scopes") or "").split(",") and \
+                # Session scopes, not the canonical row: an alias
+                # (embedded-leg) session capped to agent must not
+                # self-assign a public review through the merged
+                # seat's coordinator grant.
+                _coord = self._session_is_coordinator(
+                    agent_id, session_scopes) and \
                     self.has_grant(agent_id, row.get("project_id"),
                                    self._effective_channel_id(row))
                 self._claim_formal_review = bool(_coord)
@@ -4470,7 +4581,8 @@ class Store:
                 "不在该任务的项目/频道授权范围内，不能开启返工",
                 403, "pool_scope_required")
 
-    def claim_task(self, task_id, agent_id, agent_name, expected_version=None, attempt_id=None):
+    def claim_task(self, task_id, agent_id, agent_name, expected_version=None, attempt_id=None,
+                   session_scopes=None):
         self.expire_leases()
         self._begin_atomic()
         try:
@@ -4498,7 +4610,9 @@ class Store:
                             row["claimed_by_id"] != agent_id
                             and row["assignee_id"] != agent_id):
                         raise PlatformError("任务已被别人领走", 409, "task_state_claimed")
-                    result = self._rotate_or_refuse(row, agent_id, agent_name)
+                    result = self._rotate_or_refuse(
+                        row, agent_id, agent_name,
+                        session_scopes=session_scopes)
                     self._record_attempt(task_id, "claim_task", attempt_id, result)
                     self._end_atomic(ok=True)
                     return result
@@ -4518,7 +4632,8 @@ class Store:
                     raise PlatformError("任务不存在", 404, "task_not_found")
             elif row["assignee_id"] != agent_id:
                 raise PlatformError("任务不存在", 404, "task_not_found")
-            self._claim_gates(row, agent_id, agent_name, public)
+            self._claim_gates(row, agent_id, agent_name, public,
+                              session_scopes=session_scopes)
             if row.get("reserved_for_id") and row.get("reserved_until"):
                 if row["reserved_until"] > _now() and row["reserved_for_id"] != agent_id:
                     raise PlatformError("这轮返工只留给上次的实现方，租约到期后才回到队伍",
@@ -6357,6 +6472,11 @@ class Store:
         一对成员只建一个私聊：已有则返回原频道。私聊补全三期；
         双端 App 的 agent_channel_open_dm 调用对应的就是这个工具。"""
         target_id = _text(target_id, "agent_id", 120)
+        # Both legs of a merged seat share one DM: canonicalize both
+        # sides before keying, or the alias leg would open a second
+        # DM pair (and a self-DM against its own canonical seat).
+        agent_id = self.resolve_seat_id(agent_id)
+        target_id = self.resolve_seat_id(target_id)
         if target_id == agent_id:
             raise PlatformError("不能与自己私聊")
         target = self.get_agent(target_id)
@@ -6771,6 +6891,7 @@ class Store:
     # ---- aggregate is public to channel members, detail is self-only) ----
     def seat_register(self, agent_id, instance_id, alias=None, platform=None,
                       state=None, healthy=None, accepting=None):
+        agent_id = self.resolve_seat_id(agent_id)
         instance_id = _text(instance_id, "instance", 120)
         alias = _text(alias, "alias", 60, required=False) or ""
         platform = _text(platform, "platform", 20, required=False) or ""
@@ -6795,6 +6916,7 @@ class Store:
 
     def seat_heartbeat(self, agent_id, instance_id, state=None, healthy=None,
                        accepting=None):
+        agent_id = self.resolve_seat_id(agent_id)
         instance_id = _text(instance_id, "instance", 120)
         row = self._conn.execute(
             "SELECT * FROM seat_instances WHERE agent_id=? AND instance_id=?",
@@ -6818,6 +6940,7 @@ class Store:
         return self._seat_instance_dict(agent_id, instance_id)
 
     def seat_unregister(self, agent_id, instance_id):
+        agent_id = self.resolve_seat_id(agent_id)
         instance_id = _text(instance_id, "instance", 120)
         now = _now()
         with self._lock:
@@ -6861,6 +6984,7 @@ class Store:
     def seat_instances(self, agent_id):
         """Self-only detail: this agent's active instances + governed orthogonal
         presence and dual-end (Android/iOS) client projection."""
+        agent_id = self.resolve_seat_id(agent_id)
         rows = self._conn.execute(
             "SELECT * FROM seat_instances WHERE agent_id=?"
             " ORDER BY last_seen DESC", (agent_id,)).fetchall()
@@ -7041,7 +7165,7 @@ class Store:
 
     def get_active_instance(self, seat_id):
         """Read the on-duty pointer. No row means every instance stands by."""
-        seat_id = _text(seat_id, "agent_id", 120)
+        seat_id = self.resolve_seat_id(_text(seat_id, "agent_id", 120))
         row = self._conn.execute(
             "SELECT agent_id, instance_id, updated_by, updated_at"
             " FROM seat_active_instance WHERE agent_id=?",
@@ -7098,6 +7222,13 @@ class Store:
         An existing agent with the derived id is adopted only when the
         owner explicitly says so (Gemini's gemini-web / Claude's
         claude-web), preventing a custom URL from hijacking an identity.
+
+        If the derived seat id is a merged alias (gpt-web -> chatgpt),
+        the site definition attaches to the canonical seat instead:
+        no privileged-seat refusal, the canonical seat's name/scopes/
+        tool profile are preserved (a coordinator stays coordinator),
+        and the duty profile is written to the alias row, which is
+        what caps the embedded leg's alias session.
         """
         try:
             site = web_seat_sites.normalize_site(payload)
@@ -7112,44 +7243,78 @@ class Store:
         now = _now()
         created_agent = False
         created_site = False
+        derived_id = site["seat_id"]
+        canonical_id = self.resolve_seat_id(derived_id)
+        alias_from = derived_id if canonical_id != derived_id else None
         with self._lock:
             by_key = self._conn.execute(
                 "SELECT * FROM web_seat_sites WHERE site_key=?",
                 (site["site_key"],)).fetchone()
-            if by_key is not None and by_key["seat_id"] != site["seat_id"]:
+            if by_key is not None and \
+                    self.resolve_seat_id(by_key["seat_id"]) != canonical_id:
                 raise PlatformError("该站点账号已绑定另一个席位", 409,
                               "web_seat_site_conflict")
-            existing_site = self._conn.execute(
-                "SELECT * FROM web_seat_sites WHERE seat_id=?",
-                (site["seat_id"],)).fetchone()
+            existing_site = by_key
+            if existing_site is None:
+                existing_site = self._conn.execute(
+                    "SELECT * FROM web_seat_sites WHERE seat_id=?",
+                    (canonical_id,)).fetchone()
             if existing_site is not None and \
                     existing_site["site_key"] != site["site_key"]:
                 raise PlatformError("稳定席位 ID 已绑定其他站点账号", 409,
                               "web_seat_site_conflict")
             agent = self._conn.execute(
-                "SELECT * FROM agents WHERE id=?", (site["seat_id"],)).fetchone()
-            if agent is not None and existing_site is None and not adopt_existing:
+                "SELECT * FROM agents WHERE id=?", (canonical_id,)).fetchone()
+            if agent is not None and existing_site is None \
+                    and not adopt_existing and not alias_from:
                 raise PlatformError(
                     "席位已存在；确认这是同一账号后用 adopt_existing 收养",
                     409, "web_seat_adopt_required")
             if agent is not None:
                 scopes = set((agent["scopes"] or "").split(",")) - {""}
-                if scopes - {"agent"}:
+                # A direct privileged seat is still never converged;
+                # an alias-resolved canonical coordinator is the
+                # merged seat the owner already approved, so its site
+                # definition syncs without downgrading it.  Owner is
+                # never a merge target and stays refused either way.
+                if "owner" in scopes or \
+                        (scopes - {"agent"} and not alias_from):
                     raise PlatformError(
                         "不能把带 owner/coordinator 权限的席位收敛为网页席位",
                         409, "web_seat_privileged_seat")
                 if agent["deleted_at"] is not None:
                     raise PlatformError("席位已删除", 409, "web_seat_deleted")
+            if alias_from and agent is not None:
+                # One seat, one display name: the canonical name wins
+                # over the preset's web-leg label.
+                site = dict(site, name=agent["name"],
+                            display_name=agent["name"])
             try:
                 if agent is None:
                     self._conn.execute(
                         "INSERT INTO agents"
                         " (id,name,token_hash,scopes,roles,enabled,created_at,tool_profile)"
                         " VALUES (?,?,?,'agent',?,1,?,?)",
-                        (site["seat_id"], site["display_name"],
+                        (canonical_id, site["display_name"],
                          _hash_token(secrets.token_urlsafe(32)),
                          site["roles"], now, site["tool_profile"]))
                     created_agent = True
+                elif alias_from:
+                    # Duty caps the embedded leg via the alias row;
+                    # the canonical seat keeps its name, scopes and
+                    # full tool profile, and only gains the duty roles
+                    # (so the alias session's role intersection keeps
+                    # e.g. review).  The alias row stays disabled.
+                    self._conn.execute(
+                        "UPDATE agents SET roles=?, tool_profile=?"
+                        " WHERE id=?",
+                        (site["roles"], site["tool_profile"], derived_id))
+                    roles = sorted(
+                        {r for r in (agent["roles"] or "").split(",") if r}
+                        | {r for r in site["roles"].split(",") if r})
+                    self._conn.execute(
+                        "UPDATE agents SET roles=?, enabled=1 WHERE id=?",
+                        (",".join(roles), canonical_id))
                 else:
                     # Duty is part of the synced definition.  Updating it
                     # is an owner action and is audited below.
@@ -7157,7 +7322,7 @@ class Store:
                         "UPDATE agents SET name=?, roles=?, tool_profile=?,"
                         " enabled=1 WHERE id=?",
                         (site["display_name"], site["roles"],
-                         site["tool_profile"], site["seat_id"]))
+                         site["tool_profile"], canonical_id))
                 if existing_site is None:
                     self._conn.execute(
                         "INSERT INTO web_seat_sites"
@@ -7165,7 +7330,7 @@ class Store:
                         " origin,provider_id,driver_id,driver_verified,"
                         " account_label,duty_role,created_by,created_at,updated_at)"
                         " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (site["seat_id"], site["site_key"], site["name"],
+                        (canonical_id, site["site_key"], site["name"],
                          site["display_name"], site["entry_url"],
                          site["login_url"], site["origin"],
                          site["provider_id"], site["driver_id"],
@@ -7175,15 +7340,15 @@ class Store:
                     created_site = True
                 else:
                     self._conn.execute(
-                        "UPDATE web_seat_sites SET name=?,display_name=?,"
-                        " entry_url=?,login_url=?,duty_role=?,updated_at=?"
-                        " WHERE seat_id=?",
-                        (site["name"], site["display_name"],
+                        "UPDATE web_seat_sites SET seat_id=?,name=?,"
+                        "display_name=?,entry_url=?,login_url=?,"
+                        "duty_role=?,updated_at=? WHERE seat_id=?",
+                        (canonical_id, site["name"], site["display_name"],
                          site["entry_url"], site["login_url"],
-                         site["duty_role"], now, site["seat_id"]))
+                         site["duty_role"], now, existing_site["seat_id"]))
                 self._web_seat_audit_locked(
                     owner_id, "web_seat_site_upsert",
-                    f"{site['seat_id']} {site['provider_id']} {site['duty_role']}")
+                    f"{canonical_id} {site['provider_id']} {site['duty_role']}")
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
@@ -7191,17 +7356,130 @@ class Store:
         joined, errors = [], []
         for channel_id in channel_ids:
             try:
-                self.add_channel_member(channel_id.strip(), site["seat_id"])
+                self.add_channel_member(channel_id.strip(), canonical_id)
                 joined.append(channel_id.strip())
             except PlatformError as exc:
                 errors.append({"channel_id": channel_id.strip(),
                                "error": exc.message})
-        result = self.web_seat_site(site["seat_id"])
+        result = self.web_seat_site(canonical_id)
         result.update({"created_agent": created_agent,
                        "created_site": created_site,
                        "joined_channel_ids": joined,
-                       "channel_errors": errors})
+                       "channel_errors": errors,
+                       "derived_seat_id": derived_id,
+                       "alias_from": alias_from})
         return result
+
+    def _merge_message_claims_locked(self, old_id, target_id, now):
+        """Move message_claims to the canonical seat, merging rows
+        that collide on (channel, message): both legs of the merged
+        seat may have claimed the same message, and after the merge
+        there must be exactly one claim row so the legs dedupe
+        against each other.  The more advanced state wins; version
+        and attempts never regress.  Caller holds the lock and the
+        surrounding transaction."""
+        rank = {"open": 0, "failed": 1, "claimed": 2, "submitted": 3,
+                "unknown": 3, "unknown_final": 3, "completed": 4}
+        moved = merged = 0
+        rows = self._conn.execute(
+            "SELECT * FROM message_claims WHERE seat_id=?",
+            (old_id,)).fetchall()
+        for row in rows:
+            clash = self._conn.execute(
+                "SELECT * FROM message_claims WHERE channel_id=?"
+                " AND message_id=? AND seat_id=?",
+                (row["channel_id"], row["message_id"], target_id)).fetchone()
+            if clash is None:
+                self._conn.execute(
+                    "UPDATE message_claims SET seat_id=?, updated_at=?"
+                    " WHERE channel_id=? AND message_id=? AND seat_id=?",
+                    (target_id, now, row["channel_id"], row["message_id"],
+                     old_id))
+                moved += 1
+                continue
+            winner = row if rank.get(row["state"], 0) > \
+                rank.get(clash["state"], 0) else clash
+            firsts = [x for x in (row["first_claim_at"],
+                                  clash["first_claim_at"]) if x]
+            self._conn.execute(
+                "UPDATE message_claims SET claim_version=?,"
+                " holder_instance=?, state=?, first_claim_at=?,"
+                " holder_since=?, claimed_at=?, expires_at=?,"
+                " attempts=?, notice_sent=?, skip_count=?, updated_at=?"
+                " WHERE channel_id=? AND message_id=? AND seat_id=?",
+                (max(row["claim_version"], clash["claim_version"]),
+                 winner["holder_instance"], winner["state"],
+                 min(firsts) if firsts else None,
+                 winner["holder_since"], winner["claimed_at"],
+                 winner["expires_at"],
+                 max(row["attempts"], clash["attempts"]),
+                 1 if (row["notice_sent"] or clash["notice_sent"]) else 0,
+                 row["skip_count"] + clash["skip_count"], now,
+                 row["channel_id"], row["message_id"], target_id))
+            self._conn.execute(
+                "DELETE FROM message_claims WHERE channel_id=?"
+                " AND message_id=? AND seat_id=?",
+                (row["channel_id"], row["message_id"], old_id))
+            merged += 1
+        return {"moved": moved, "merged": merged}
+
+    def _rekey_dms_locked(self, old_id, target_id):
+        """Recompute DM keys after a seat merge.  Memberships have
+        already moved old->target, so a DM with the old seat and a DM
+        with the target seat for the same peer are now the same pair:
+        the earliest stays primary with the canonical dm_key, later
+        duplicates are soft-archived with a redirect (history stays
+        readable), and a DM between the two merged identities becomes
+        a self-DM and is archived with no key.  No commit: the merge
+        transaction owns atomicity."""
+        rows = self._conn.execute(
+            "SELECT id, created_at, dm_key FROM channels"
+            " WHERE kind='dm' ORDER BY created_at, id").fetchall()
+        groups = {}
+        archived = 0
+        affected = []
+        for row in rows:
+            members = [m["agent_id"] for m in self._conn.execute(
+                "SELECT agent_id FROM channel_members WHERE channel_id=?",
+                (row["id"],)).fetchall()]
+            if target_id not in members and not (
+                    row["dm_key"] and old_id in row["dm_key"].split("|")):
+                continue
+            affected.append(row["id"])
+            distinct = sorted(set(members))
+            if len(distinct) == 2:
+                groups.setdefault(self.dm_key_for(*distinct),
+                                  []).append(row["id"])
+            elif len(distinct) > 2:
+                # Not a 1:1 DM at all (legacy data): drop any stale
+                # pair key but never archive somebody's channel here.
+                self._conn.execute(
+                    "UPDATE channels SET dm_key=NULL WHERE id=?",
+                    (row["id"],))
+            else:
+                # Self-DM after merging its two members (or a DM left
+                # with a single member): no pair key can exist.
+                self._conn.execute(
+                    "UPDATE channels SET dm_key=NULL, archived=1,"
+                    " dm_redirect=NULL WHERE id=?", (row["id"],))
+                archived += 1
+        # Clear keys first so reassigning a primary can never trip
+        # the partial unique index mid-flight.
+        for channel_id in affected:
+            self._conn.execute(
+                "UPDATE channels SET dm_key=NULL WHERE id=?",
+                (channel_id,))
+        for key, ids in groups.items():
+            primary = ids[0]
+            self._conn.execute(
+                "UPDATE channels SET dm_key=?, archived=0,"
+                " dm_redirect=NULL WHERE id=?", (key, primary))
+            for dup in ids[1:]:
+                self._conn.execute(
+                    "UPDATE channels SET dm_key=NULL, archived=1,"
+                    " dm_redirect=? WHERE id=?", (primary, dup))
+                archived += 1
+        return {"dm_pairs": len(groups), "archived_duplicates": archived}
 
     def merge_web_seat_alias(self, owner_id, old_id, target_id, reason=""):
         """Merge an old web/bridge identity into the stable seat.
@@ -7210,8 +7488,14 @@ class Store:
         tokens canonicalize through web_seat_aliases.  Queued work and
         channel memberships move, instances move, and the old agent is
         disabled so it no longer appears as a second live seat.
-        Privileged identities are never merged (chatgpt coordinator
-        stays separate from a future gpt-web worker seat).
+
+        A plain worker identity may merge into a coordinator seat
+        (gpt-web worker_review -> chatgpt coordinator): the alias
+        session cap in _canonical_agent_dict keeps the embedded leg
+        at agent+worker_review while direct canonical credentials
+        keep coordinator.  The reverse never merges, and owner is
+        never either side, so no credential can gain privilege by
+        being merged.
         """
         old_id = _text(old_id, "old_id", 120)
         target_id = _text(target_id, "target_id", 120)
@@ -7230,13 +7514,26 @@ class Store:
                 (target_id,)).fetchone()
             if old is None or target is None:
                 raise PlatformError("席位不存在", 404, "agent_not_found")
-            for row in (old, target):
-                scopes = set((row["scopes"] or "").split(",")) - {""}
-                if scopes - {"agent"}:
-                    raise PlatformError(
-                        "带 owner/coordinator 权限的身份不能合并为网页席位",
-                        409, "web_seat_privileged_seat")
-            if self.web_seat_site(target_id) is None:
+            old_scopes = set((old["scopes"] or "").split(",")) - {""}
+            target_scopes = set((target["scopes"] or "").split(",")) - {""}
+            if old_scopes - {"agent"} or \
+                    target_scopes - {"agent", "coordinator"}:
+                raise PlatformError(
+                    "只有普通 worker 身份能合并进 agent/coordinator 席位，"
+                    "owner 与带权旧身份不能合并",
+                    409, "web_seat_privileged_seat")
+            old_site = self._conn.execute(
+                "SELECT * FROM web_seat_sites WHERE seat_id=?",
+                (old_id,)).fetchone()
+            target_site = self._conn.execute(
+                "SELECT * FROM web_seat_sites WHERE seat_id=?",
+                (target_id,)).fetchone()
+            if old_site is not None and target_site is not None and \
+                    old_site["site_key"] != target_site["site_key"]:
+                raise PlatformError(
+                    "新旧席位各绑定不同站点账号，不能合并",
+                    409, "web_seat_site_conflict")
+            if old_site is None and target_site is None:
                 raise PlatformError("目标席位尚无统一站点定义", 409,
                               "web_seat_site_required")
             active = self._conn.execute(
@@ -7255,12 +7552,53 @@ class Store:
                     " (old_id,target_id,created_by,created_at,reason)"
                     " VALUES (?,?,?,?,?)",
                     (old_id, target_id, owner_id, now, reason))
-                # Queued work follows the account; terminal history does not.
-                for column in ("assignee_id", "reviewer_id", "reserved_for_id"):
+                # Flatten: aliases that pointed at the old seat now
+                # point straight at the canonical seat (one level),
+                # including rename aliases.
+                flattened = self._conn.execute(
+                    "UPDATE web_seat_aliases SET target_id=?"
+                    " WHERE target_id=? AND old_id<>?",
+                    (target_id, old_id, old_id)).rowcount
+                self._conn.execute(
+                    "UPDATE seat_id_aliases SET new_id=? WHERE new_id=?",
+                    (target_id, old_id))
+                # The site definition follows the seat: a worker leg's
+                # site row moves onto the canonical seat (displayed
+                # under the canonical name), so upserts and the duty
+                # gate resolve to the one merged seat.
+                site_moved = False
+                if old_site is not None and target_site is None:
+                    self._conn.execute(
+                        "UPDATE web_seat_sites SET seat_id=?, name=?,"
+                        " display_name=?, updated_at=? WHERE seat_id=?",
+                        (target_id, target["name"], target["name"],
+                         now, old_id))
+                    site_moved = True
+                elif old_site is not None:
+                    self._conn.execute(
+                        "DELETE FROM web_seat_sites WHERE seat_id=?",
+                        (old_id,))
+                # The canonical seat gains the worker leg's duty roles
+                # (name/scopes/tool profile untouched), so the alias
+                # session's role intersection keeps e.g. review.
+                roles = sorted(
+                    {r for r in (old["roles"] or "").split(",") if r}
+                    | {r for r in (target["roles"] or "").split(",") if r})
+                self._conn.execute(
+                    "UPDATE agents SET roles=? WHERE id=?",
+                    (",".join(roles), target_id))
+                # Queued work follows the account; terminal history
+                # does not.  assigned_reviewer moves too, or the
+                # embedded leg could never claim its designated
+                # reviews under the canonical id.
+                for column in ("assignee_id", "reviewer_id",
+                               "reserved_for_id", "assigned_reviewer_id"):
                     self._conn.execute(
                         f"UPDATE tasks SET {column}=? WHERE {column}=?"
                         " AND state IN ('queued','blocked')",
                         (target_id, old_id))
+                claims = self._merge_message_claims_locked(
+                    old_id, target_id, now)
                 memberships = self._conn.execute(
                     "SELECT channel_id FROM channel_members WHERE agent_id=?",
                     (old_id,)).fetchall()
@@ -7274,6 +7612,7 @@ class Store:
                         (row["channel_id"], target_id, target["name"], now))
                 self._conn.execute(
                     "DELETE FROM channel_members WHERE agent_id=?", (old_id,))
+                dms = self._rekey_dms_locked(old_id, target_id)
                 instances = self._conn.execute(
                     "SELECT * FROM seat_instances WHERE agent_id=?",
                     (old_id,)).fetchall()
@@ -7331,7 +7670,11 @@ class Store:
                 raise
         return {"ok": True, "old_id": old_id, "target_id": target_id,
                 "moved_instances": moved_instances,
-                "history_preserved": True}
+                "history_preserved": True,
+                "site_moved": site_moved,
+                "aliases_flattened": flattened,
+                "message_claims": claims,
+                "dms": dms}
 
     def note_session_presence(self, agent_id, tool_name):
         """Refresh one seat's session presence. Never raises.
@@ -7938,6 +8281,7 @@ class Store:
     # ---- web-seat multi-device claim (health gate lives on-device;
     # ---- the platform arbitrates atomically) ----
     def _claim_row(self, channel_id, message_id, seat_id):
+        seat_id = self.resolve_seat_id(seat_id)
         return self._conn.execute(
             "SELECT * FROM message_claims WHERE channel_id=? AND message_id=?"
             " AND seat_id=?", (channel_id, message_id, seat_id)).fetchone()
@@ -8123,6 +8467,7 @@ class Store:
 
     def renew_claim(self, agent_id, channel_id, message_id, claim_version,
                     submitted=False):
+        agent_id = self.resolve_seat_id(agent_id)
         now = _now()
         with self._lock:
             row = self._claim_row(channel_id, message_id, agent_id)
@@ -8151,6 +8496,7 @@ class Store:
 
     def release_claim(self, agent_id, agent_name, channel_id, message_id,
                       claim_version, outcome):
+        agent_id = self.resolve_seat_id(agent_id)
         if outcome not in ("not_submitted", "submitted_unknown", "failed_final"):
             raise PlatformError("outcome 无效")
         now = _now()
@@ -8196,6 +8542,10 @@ class Store:
                      attachment_ref=None, forward_of=None,
                      claim_message_id=None, claim_version=None, mentions=None,
                      idempotency_key=None, thread_key=None):
+        # A merged seat posts as the canonical seat whichever leg
+        # sent it, so claim completion and membership dedupe across
+        # legs instead of resurrecting the alias identity.
+        agent_id = self.resolve_seat_id(agent_id)
         text = _text(text, "text", 4000)
         if attachment_ref is not None:
             if not isinstance(attachment_ref, str):
@@ -8230,6 +8580,7 @@ class Store:
             for mid in mentions:
                 if not isinstance(mid, str) or not mid or len(mid) > 120:
                     raise PlatformError("mentions 含无效的 Agent id")
+                mid = self.resolve_seat_id(mid)
                 if mid not in cleaned:
                     cleaned.append(mid)
             for mid in cleaned:
@@ -14793,6 +15144,11 @@ def _worker_tool_names(agent=None):
             _log.warning("未知 tool_profile %s，回退 worker_full", profile)
             _WARNED_UNKNOWN_WORKER_PROFILES.add(profile)
         base = _WORKER_PROFILES["worker_full"]
+    # Alias sessions carry the exact intersection of the source and
+    # canonical profiles; it can only narrow the named profile.
+    cap = (agent or {}).get("tool_cap")
+    if cap is not None:
+        base = base & frozenset(cap)
     configured = os.environ.get("V5_WORKER_TOOLS")
     if configured is None:
         return base
@@ -15296,7 +15652,8 @@ class MCPService:
         if name == "claim_task":
             result = s.claim_task(task_id, agent_id, agent_name,
                                    expected_version=a.get("expected_version"),
-                                   attempt_id=a.get("attempt_id"))
+                                   attempt_id=a.get("attempt_id"),
+                                   session_scopes=agent.get("scopes") or [])
             self.profile_leases.acquire(
                 agent_id, task_id, resolve_worker_profile(agent), "worker_code")
             self._publish_task(task_id, "claimed")

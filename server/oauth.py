@@ -828,7 +828,11 @@ class PlatformOAuth:
         code = "code_" + secrets.token_urlsafe(32)
         code_record = {
             **request,
-            "agent_id": agent["id"],
+            # Bind to the authenticated identity, not the canonical
+            # seat: an alias (embedded-leg) credential must mint a
+            # capped alias OAuth session, never a direct coordinator
+            # one.  Direct canonical credentials are unaffected.
+            "agent_id": agent.get("alias_from") or agent["id"],
             "source_token_id": source_token_id,
             "expires_at": time.time() + AUTH_CODE_SECONDS,
         }
@@ -901,7 +905,7 @@ class PlatformOAuth:
                     _json(handler, 400, {"error": "invalid_grant"})
                     return
                 access, refresh, access_exp = self.store.issue_oauth_tokens(
-                    agent["id"], client_id, resource,
+                    record["agent_id"], client_id, resource,
                     allow_refresh="refresh_token" in client["grant_types"],
                     source_token_id=record.get("source_token_id"))
             elif grant == "refresh_token":
