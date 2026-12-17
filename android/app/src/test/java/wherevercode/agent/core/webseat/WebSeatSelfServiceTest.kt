@@ -550,4 +550,182 @@ class WebSeatSelfServiceTest {
         assertEquals(pkg, back)
         assertTrue(WebSeatScriptPackageVerifier.isValid(back))
     }
+
+    // MARK: 322 — dedicated site flow + canonical display names
+
+    @Test
+    fun dedicatedProvidersShowCanonicalNameWithoutWebSuffix() {
+        val expected = mapOf(
+            "claude" to "Claude", "gemini" to "Gemini",
+            "gpt" to "ChatGPT", "grok" to "Grok", "muse" to "Muse",
+            "doubao" to "豆包", "deepseek" to "DeepSeek",
+            "qwen" to "千问", "kimi" to "Kimi",
+        )
+        assertEquals(expected.keys, WebSeatPresets.DEDICATED_PROVIDER_IDS)
+        for ((provider, name) in expected) {
+            assertEquals(name, WebSeatPresets.canonicalName(provider))
+            val preset = WebSeatPresets.ALL
+                .first { it.providerId == provider }
+            assertEquals(name, preset.name)
+            assertEquals(name, preset.displayName)
+            assertFalse(preset.displayName.contains("网页版"))
+            // Canonical handle first; legacy suffixed alias kept.
+            assertEquals("@$name", preset.mentionHandles.first())
+            assertTrue(
+                preset.mentionHandles.any { it.contains("（网页版）") })
+        }
+        // Non-dedicated presets keep the suffix; custom sites too.
+        assertNull(WebSeatPresets.canonicalName("meta"))
+        assertNull(WebSeatPresets.canonicalName("custom"))
+        val meta = WebSeatPresets.ALL.first { it.providerId == "meta" }
+        assertEquals("Meta AI（网页版）", meta.displayName)
+    }
+
+    @Test
+    fun legacyRecordDisplayNameNormalizesToCanonical() {
+        // 321 installed shape: legacy stored name, provider known.
+        val gpt = WebSeatRecord(
+            seatId = "gpt-web-ab12", driverId = "gpt-web",
+            displayName = "GPT Chat（网页版）",
+            platformAgentId = "gpt-web", providerId = "gpt",
+        )
+        assertEquals("ChatGPT", gpt.effectiveDisplayName)
+        val resolved = ResolvedWebSeatSite.forRecord(gpt, null)!!
+        assertEquals("ChatGPT", resolved.displayName)
+        assertTrue(resolved.mentionHandles.contains("@ChatGPT"))
+        assertTrue(
+            resolved.mentionHandles.contains("@GPT Chat（网页版）"))
+        assertEquals(
+            resolved.mentionHandles.distinct(), resolved.mentionHandles)
+        // Account label survives, from the field or the legacy name.
+        val labelled = gpt.copy(
+            displayName = "GPT Chat（网页版） · 工作号",
+            accountLabel = "工作号",
+        )
+        assertEquals("ChatGPT · 工作号", labelled.effectiveDisplayName)
+        val legacyLabelOnly = gpt.copy(
+            displayName = "GPT Chat（网页版） · 旧备注",
+        )
+        assertEquals("ChatGPT · 旧备注", legacyLabelOnly.effectiveDisplayName)
+        // Truly custom seats keep their stored name.
+        val custom = WebSeatRecord(
+            seatId = "web-custom-1", driverId = "generic-web",
+            displayName = "测试站（网页版）",
+            platformAgentId = "web-custom-1", providerId = "custom",
+        )
+        assertEquals("测试站（网页版）", custom.effectiveDisplayName)
+        // Custom entry pointing at a dedicated site: canonical.
+        val entry = WebSeatCustomSite(
+            id = "c-gpt", name = "GPT Chat",
+            homeUrl = "https://chatgpt.com/",
+            loginUrl = "https://chatgpt.com/",
+        )
+        assertEquals("ChatGPT", entry.displayName)
+    }
+
+    @Test
+    fun askFlowRoutesOnlyClaudeToClaudeRowFlow() {
+        fun resolved(driverId: String) = ResolvedWebSeatSite(
+            driverId = driverId, displayName = driverId,
+            homeUrl = "https://example.com/",
+            loginUrl = "https://example.com/",
+            mentionHandles = emptyList(),
+            platformAgentId = driverId, isCustom = false,
+        )
+        assertEquals(
+            WebSeatAskFlow.CLAUDE, resolved("claude-web").askFlow)
+        for (driver in listOf(
+            "gpt-web", "gemini-web", "grok-web", "muse-web",
+            "doubao-web", "deepseek-web", "qwen-web", "kimi-web",
+            "generic-web",
+        )) {
+            assertEquals(
+                driver, WebSeatAskFlow.SITE, resolved(driver).askFlow)
+        }
+    }
+
+    @Test
+    fun verifyTargetOnlyClaudeDemandsEmptyNewPage() {
+        // ChatGPT home: path /, past conversations listed.
+        assertTrue(WebSeatVerifyPolicy.targetOk(
+            usesClaudeDriver = false, target = "new", path = "/",
+            messageCount = 5, sameSite = true, composer = true,
+            href = "https://chatgpt.com/"))
+        // Gemini home: /app.
+        assertTrue(WebSeatVerifyPolicy.targetOk(
+            usesClaudeDriver = false, target = "new", path = "/app",
+            messageCount = 3, sameSite = true, composer = true,
+            href = "https://gemini.google.com/app"))
+        // Off-site or no composer never verifies.
+        assertFalse(WebSeatVerifyPolicy.targetOk(
+            usesClaudeDriver = false, target = "new", path = "/",
+            messageCount = 0, sameSite = false, composer = true,
+            href = "https://example.com/"))
+        assertFalse(WebSeatVerifyPolicy.targetOk(
+            usesClaudeDriver = false, target = "new", path = "/",
+            messageCount = 0, sameSite = true, composer = false,
+            href = "https://chatgpt.com/"))
+        // Claude unchanged: empty /new only.
+        assertTrue(WebSeatVerifyPolicy.targetOk(
+            usesClaudeDriver = true, target = "new", path = "/new",
+            messageCount = 0, sameSite = true, composer = true,
+            href = "https://claude.ai/new"))
+        assertFalse(WebSeatVerifyPolicy.targetOk(
+            usesClaudeDriver = true, target = "new", path = "/",
+            messageCount = 0, sameSite = true, composer = true,
+            href = "https://claude.ai/"))
+        assertFalse(WebSeatVerifyPolicy.targetOk(
+            usesClaudeDriver = true, target = "new", path = "/new",
+            messageCount = 2, sameSite = true, composer = true,
+            href = "https://claude.ai/new"))
+        // Continuing: target href for every driver.
+        assertTrue(WebSeatVerifyPolicy.targetOk(
+            usesClaudeDriver = false,
+            target = "https://chatgpt.com/c/abc", path = "/c/abc",
+            messageCount = 2, sameSite = true, composer = true,
+            href = "https://chatgpt.com/c/abc"))
+        assertFalse(WebSeatVerifyPolicy.targetOk(
+            usesClaudeDriver = false,
+            target = "https://chatgpt.com/c/abc", path = "/",
+            messageCount = 0, sameSite = true, composer = true,
+            href = "https://chatgpt.com/"))
+    }
+
+    @Test
+    fun dedicatedScriptFormatsMatchCandidateFlow() {
+        // The candidate flow reads confirm.blocks and
+        // extract.candidates; every non-Claude dedicated set
+        // must emit exactly those, with no claude.ai selectors.
+        for (driver in listOf(
+            "gpt-web", "gemini-web", "grok-web", "muse-web",
+            "doubao-web", "deepseek-web", "qwen-web", "kimi-web",
+        )) {
+            val set = WebSeatScriptLibrary.builtinSet(driver)
+            assertTrue(driver, set.confirm.contains("blocks"))
+            assertTrue(driver, set.extract.contains("candidates"))
+            assertFalse(driver, set.confirm.contains("users"))
+            for (script in listOf(
+                set.probe, set.focusProbe, set.insertTemplate,
+                set.send, set.sendEnter, set.confirm, set.extract,
+                set.health,
+            )) {
+                assertFalse(driver, script.contains("assistant-message"))
+                assertFalse(driver, script.contains("user-message"))
+                assertFalse(driver, script.contains("standard-markdown"))
+            }
+        }
+        // Claude keeps its row formats.
+        val claude = WebSeatScriptLibrary.builtinSet("claude-web")
+        assertTrue(claude.confirm.contains("users"))
+        assertTrue(claude.extract.contains("assistant-message"))
+        // Unknown driver/provider never borrows Claude/Gemini DOM.
+        val unknown = WebSeatScriptLibrary.builtinSet("nope-web")
+        assertEquals(
+            WebSeatScriptLibrary.genericSet().probe, unknown.probe)
+        val unknownProvider = SiteSeatScripts.scriptSet("nope")
+        assertEquals(
+            WebSeatScriptLibrary.genericSet().probe,
+            unknownProvider.probe)
+        assertFalse(unknownProvider.probe.contains("ql-editor"))
+    }
 }

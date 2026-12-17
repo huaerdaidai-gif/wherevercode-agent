@@ -167,9 +167,15 @@ final class WebSeatTests: XCTestCase {
     func testFullNameAliasesAndAgentIdRemainValid() {
         XCTAssertEqual(
             claude.mentionHandles,
-            ["@Claude（网页版）", "@Claude(网页版)", "@claude-web", "@所有人"])
+            ["@Claude", "@Claude（网页版）", "@Claude(网页版)",
+             "@claude-web", "@所有人"])
         XCTAssertTrue(gate(sender: "gpt-chat", text: "@Claude(网页版) 测试"))
         XCTAssertTrue(gate(sender: "gpt-chat", text: "@claude-web 测试"))
+        // Canonical bare name triggers; longer other-seat names
+        // starting with it do not (longest handle wins).
+        XCTAssertTrue(gate(sender: "gpt-chat", text: "@Claude 测试"))
+        XCTAssertFalse(gate(sender: "app", text: "@Claude Chat 测试", root: "m1"))
+        XCTAssertFalse(gate(sender: "app", text: "@Claude Code 测试", root: "m1"))
     }
 
     func testBotPlainMessageNeverTriggers() {
@@ -1321,5 +1327,162 @@ final class NeedsInitialLoadTests: XCTestCase {
         XCTAssertFalse(WebSeatSession.needsInitialLoad(url: "https://chatgpt.com/c/abc"))
         XCTAssertFalse(WebSeatSession.needsInitialLoad(url: "https://gemini.google.com/app/abc"))
         XCTAssertFalse(WebSeatSession.needsInitialLoad(url: "https://claude.ai/new"))
+    }
+}
+
+// MARK: - 322: dedicated site flow + canonical display names
+
+final class WebSeat322Tests: XCTestCase {
+
+    func testDedicatedProvidersShowCanonicalNameWithoutWebSuffix() {
+        let expected: [String: String] = [
+            "claude": "Claude", "gemini": "Gemini",
+            "gpt": "ChatGPT", "grok": "Grok", "muse": "Muse",
+            "doubao": "豆包", "deepseek": "DeepSeek",
+            "qwen": "千问", "kimi": "Kimi",
+        ]
+        XCTAssertEqual(
+            Set(expected.keys), WebSeatPresets.dedicatedProviderIds)
+        for (provider, name) in expected {
+            XCTAssertEqual(
+                WebSeatPresets.canonicalName(providerId: provider), name)
+            let preset = WebSeatPresets.all
+                .first { $0.providerId == provider }!
+            XCTAssertEqual(preset.name, name)
+            XCTAssertEqual(preset.displayName, name)
+            XCTAssertFalse(preset.displayName.contains("网页版"))
+            XCTAssertEqual(preset.mentionHandles.first, "@\(name)")
+            XCTAssertTrue(
+                preset.mentionHandles.contains { $0.contains("（网页版）") })
+        }
+        XCTAssertNil(WebSeatPresets.canonicalName(providerId: "meta"))
+        XCTAssertNil(WebSeatPresets.canonicalName(providerId: "custom"))
+        let meta = WebSeatPresets.all.first { $0.providerId == "meta" }!
+        XCTAssertEqual(meta.displayName, "Meta AI（网页版）")
+    }
+
+    func testLegacyRecordDisplayNameNormalizesToCanonical() throws {
+        var gpt = WebSeatRecord(
+            seatId: "gpt-web-ab12",
+            site: WebSeatSite.claude, dataStoreId: "DS-1")
+        gpt.driverId = "gpt-web"
+        gpt.displayName = "GPT Chat（网页版）"
+        gpt.platformAgentId = "gpt-web"
+        gpt.providerId = "gpt"
+        XCTAssertEqual(gpt.effectiveDisplayName, "ChatGPT")
+
+        var labelled = gpt
+        labelled.displayName = "GPT Chat（网页版） · 工作号"
+        labelled.accountLabel = "工作号"
+        XCTAssertEqual(labelled.effectiveDisplayName, "ChatGPT · 工作号")
+        var legacyLabelOnly = gpt
+        legacyLabelOnly.displayName = "GPT Chat（网页版） · 旧备注"
+        XCTAssertEqual(
+            legacyLabelOnly.effectiveDisplayName, "ChatGPT · 旧备注")
+
+        var custom = gpt
+        custom.driverId = "generic-web"
+        custom.displayName = "测试站（网页版）"
+        custom.platformAgentId = "web-custom-1"
+        custom.providerId = "custom"
+        XCTAssertEqual(custom.effectiveDisplayName, "测试站（网页版）")
+
+        let entry = WebSeatCustomSite(
+            id: "c-gpt", name: "GPT Chat",
+            homeURL: URL(string: "https://chatgpt.com/")!,
+            loginURL: URL(string: "https://chatgpt.com/")!)
+        XCTAssertEqual(entry.displayName, "ChatGPT")
+    }
+
+    func testAskFlowRoutesOnlyClaudeToClaudeRowFlow() {
+        func resolved(_ driverId: String) -> WebSeatResolvedSite {
+            WebSeatResolvedSite(
+                driverId: driverId, displayName: driverId,
+                homeURL: URL(string: "https://example.com/")!,
+                loginURL: URL(string: "https://example.com/")!,
+                mentionHandles: [], platformAgentId: driverId,
+                isCustom: false)
+        }
+        XCTAssertEqual(resolved("claude-web").askFlow, .claude)
+        for driver in [
+            "gpt-web", "gemini-web", "grok-web", "muse-web",
+            "doubao-web", "deepseek-web", "qwen-web", "kimi-web",
+            "generic-web",
+        ] {
+            XCTAssertEqual(resolved(driver).askFlow, .site, driver)
+        }
+    }
+
+    func testVerifyTargetOnlyClaudeDemandsEmptyNewPage() {
+        XCTAssertTrue(WebSeatVerifyPolicy.targetOk(
+            usesClaudeDriver: false, target: "new", path: "/",
+            messageCount: 5, sameSite: true, composer: true,
+            href: "https://chatgpt.com/"))
+        XCTAssertTrue(WebSeatVerifyPolicy.targetOk(
+            usesClaudeDriver: false, target: "new", path: "/app",
+            messageCount: 3, sameSite: true, composer: true,
+            href: "https://gemini.google.com/app"))
+        XCTAssertFalse(WebSeatVerifyPolicy.targetOk(
+            usesClaudeDriver: false, target: "new", path: "/",
+            messageCount: 0, sameSite: false, composer: true,
+            href: "https://example.com/"))
+        XCTAssertFalse(WebSeatVerifyPolicy.targetOk(
+            usesClaudeDriver: false, target: "new", path: "/",
+            messageCount: 0, sameSite: true, composer: false,
+            href: "https://chatgpt.com/"))
+        XCTAssertTrue(WebSeatVerifyPolicy.targetOk(
+            usesClaudeDriver: true, target: "new", path: "/new",
+            messageCount: 0, sameSite: true, composer: true,
+            href: "https://claude.ai/new"))
+        XCTAssertFalse(WebSeatVerifyPolicy.targetOk(
+            usesClaudeDriver: true, target: "new", path: "/",
+            messageCount: 0, sameSite: true, composer: true,
+            href: "https://claude.ai/"))
+        XCTAssertFalse(WebSeatVerifyPolicy.targetOk(
+            usesClaudeDriver: true, target: "new", path: "/new",
+            messageCount: 2, sameSite: true, composer: true,
+            href: "https://claude.ai/new"))
+        XCTAssertTrue(WebSeatVerifyPolicy.targetOk(
+            usesClaudeDriver: false,
+            target: "https://chatgpt.com/c/abc", path: "/c/abc",
+            messageCount: 2, sameSite: true, composer: true,
+            href: "https://chatgpt.com/c/abc"))
+        XCTAssertFalse(WebSeatVerifyPolicy.targetOk(
+            usesClaudeDriver: false,
+            target: "https://chatgpt.com/c/abc", path: "/",
+            messageCount: 0, sameSite: true, composer: true,
+            href: "https://chatgpt.com/"))
+    }
+
+    func testDedicatedScriptFormatsMatchCandidateFlow() {
+        for driver in [
+            "gpt-web", "gemini-web", "grok-web", "muse-web",
+            "doubao-web", "deepseek-web", "qwen-web", "kimi-web",
+        ] {
+            let set = WebSeatScriptLibrary.builtinSet(driverId: driver)
+            XCTAssertTrue(set.confirm.contains("blocks"), driver)
+            XCTAssertTrue(set.extract.contains("candidates"), driver)
+            XCTAssertFalse(set.confirm.contains("users"), driver)
+            for script in [
+                set.probe, set.focusProbe, set.insertTemplate,
+                set.send, set.sendEnter, set.confirm, set.extract,
+                set.health,
+            ] {
+                XCTAssertFalse(script.contains("assistant-message"), driver)
+                XCTAssertFalse(script.contains("user-message"), driver)
+                XCTAssertFalse(script.contains("standard-markdown"), driver)
+            }
+        }
+        let claude = WebSeatScriptLibrary.builtinSet(driverId: "claude-web")
+        XCTAssertTrue(claude.confirm.contains("users"))
+        XCTAssertTrue(claude.extract.contains("assistant-message"))
+        let unknown = WebSeatScriptLibrary.builtinSet(driverId: "nope-web")
+        XCTAssertEqual(
+            unknown.probe, WebSeatScriptLibrary.genericSet().probe)
+        let unknownProvider = SiteSeatScripts.scriptSet(providerId: "nope")
+        XCTAssertEqual(
+            unknownProvider.probe,
+            WebSeatScriptLibrary.genericSet().probe)
+        XCTAssertFalse(unknownProvider.probe.contains("ql-editor"))
     }
 }

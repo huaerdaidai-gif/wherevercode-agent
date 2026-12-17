@@ -370,15 +370,20 @@ class WebSeatSession(
                 streak = 0
                 return@repeat
             }
-            val ok = if (target == "new") {
-                if (resolved.usesGenericDriver) {
-                    WebSeatHostPolicy.isSameSite(resolved.homeUrl, st.href) && st.composer
-                } else {
-                    st.path == "/new" && st.messageCount == 0
-                }
-            } else {
-                st.href.startsWith(target)
-            }
+            // Only Claude's fresh conversation is an empty /new;
+            // dedicated site drivers (ChatGPT /, Gemini /app, …)
+            // verify same-site + composer like generic. Demanding
+            // /new from them made every channel @ die at READY.
+            val ok = WebSeatVerifyPolicy.targetOk(
+                usesClaudeDriver = resolved.usesClaudeDriver,
+                target = target,
+                path = st.path,
+                messageCount = st.messageCount,
+                sameSite = WebSeatHostPolicy.isSameSite(
+                    resolved.homeUrl, st.href),
+                composer = st.composer,
+                href = st.href,
+            )
             if (ok) {
                 streak += 1
                 if (streak >= 2) {
@@ -415,8 +420,11 @@ class WebSeatSession(
         onSubmitted: (suspend () -> Unit)? = null,
         marks: GenericAskMarks? = null,
     ): Pair<String, String> = askMutex.withLock {
-        if (resolved.usesGenericDriver) {
-            val outcome = askGenericLocked(question, target, onSubmitted, marks)
+        // Non-Claude seats (dedicated site drivers + generic) run
+        // the candidate flow matching their site Spec formats;
+        // only Claude runs the claude.ai row flow below.
+        if (resolved.askFlow == WebSeatAskFlow.SITE) {
+            val outcome = askSiteLocked(question, target, onSubmitted, marks)
             return Pair(outcome.text, outcome.href)
         }
         val want = if (target == "new") resolved.homeUrl else target
@@ -434,7 +442,7 @@ class WebSeatSession(
                 view.resumeTimers()
             }
             val navStamp = "n" + System.currentTimeMillis()
-            evalString(ClaudeSeatScripts.navToken(navStamp))
+            evalString(WebSeatNavToken.script(navStamp))
             withContext(Dispatchers.Main) { webViewOnMain().loadUrl(want) }
             trace("loaded $want")
 
@@ -611,9 +619,12 @@ class WebSeatSession(
     }
 
     /**
-     * 通用驱动提问：与 Claude 流程同为六阶段纪律，回复靠候选
-     * 块 + 挑选器判定（新出现的那块），完成靠「停止控件消失 +
-     * 正文连稳两次」。阶段标记经 [marks] 读回给实测门。
+     * 站点候选流程提问（通用驱动与八家专用驱动共用）：与
+     * Claude 流程同为六阶段纪律，但每阶段只用本席位脚本集
+     * （站点 Spec）的格式——confirm 读 blocks、extract 读
+     * candidates，回复靠候选块 + 挑选器判定（新出现的那块），
+     * 完成靠「停止控件消失 + 正文连稳两次」。阶段标记经
+     * [marks] 读回给实测门。askGeneric 保留为实测验证入口名。
      */
     suspend fun askGeneric(
         question: String,
@@ -621,10 +632,10 @@ class WebSeatSession(
         onSubmitted: (suspend () -> Unit)? = null,
         marks: GenericAskMarks? = null,
     ): GenericAskOutcome = askMutex.withLock {
-        askGenericLocked(question, target, onSubmitted, marks)
+        askSiteLocked(question, target, onSubmitted, marks)
     }
 
-    private suspend fun askGenericLocked(
+    private suspend fun askSiteLocked(
         question: String,
         target: String,
         onSubmitted: (suspend () -> Unit)? = null,
@@ -639,7 +650,7 @@ class WebSeatSession(
                 view.resumeTimers()
             }
             val navStamp = "n" + System.currentTimeMillis()
-            evalString(ClaudeSeatScripts.navToken(navStamp))
+            evalString(WebSeatNavToken.script(navStamp))
             withContext(Dispatchers.Main) { webViewOnMain().loadUrl(want) }
 
             phase = "READY"
@@ -737,7 +748,7 @@ class WebSeatSession(
             throw e
         } catch (e: Exception) {
             val health = healthSummary()
-            Log.e(TAG, "askGeneric failed phase=$phase health=$health", e)
+            Log.e(TAG, "askSite failed phase=$phase health=$health", e)
             if (e is WebSeatException) {
                 throw WebSeatException("[$phase] ${e.message}｜页面：$health")
             }
@@ -872,11 +883,12 @@ class WebSeatEngine(
         sessions.getOrPut(seat.seatId) {
             val resolved = store.resolvedSite(seat) ?: ResolvedWebSeatSite(
                 driverId = seat.effectiveDriverId,
-                displayName = seat.displayName,
+                displayName = seat.effectiveDisplayName,
                 homeUrl = seat.site?.homeUrl ?: seat.effectiveHomeUrl ?: "about:blank",
                 loginUrl = seat.site?.homeUrl ?: seat.effectiveHomeUrl ?: "about:blank",
                 mentionHandles = listOf(
-                    "@${seat.displayName}", "@${seat.effectivePlatformAgentId}", "@所有人",
+                    "@${seat.effectiveDisplayName}",
+                    "@${seat.effectivePlatformAgentId}", "@所有人",
                 ),
                 platformAgentId = seat.effectivePlatformAgentId,
                 isCustom = seat.customSiteId != null,
@@ -1210,7 +1222,7 @@ class WebSeatEngine(
         val issuer = PlatformTokenIssuer { name, args -> appTransport.callTool(name, args) }
         return when (val result = issuer.issueToken(
             seat.effectivePlatformAgentId, "App 网页席位",
-            displayName = seat.displayName, channelIds = seat.channelIds,
+            displayName = seat.effectiveDisplayName, channelIds = seat.channelIds,
         )) {
             is IssueTokenResult.Issued -> {
                 store.saveToken(result.token, seat.seatId)
