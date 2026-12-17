@@ -1028,6 +1028,10 @@ class ResolvedWebSeatSite(
     val isCustom: Boolean,
 ) {
     val usesGenericDriver: Boolean get() = driverId == WebSeatDriverKind.GENERIC
+    /** Only Claude keeps the claude.ai-specific health/login
+     * criteria; every other dedicated driver (GPT/Gemini/…)
+     * and generic use the same-site generic criteria. */
+    val usesClaudeDriver: Boolean get() = driverId == WebSeatDriverKind.CLAUDE
 
     fun otherHandles(): List<String> {
         val own = mentionHandles.toSet()

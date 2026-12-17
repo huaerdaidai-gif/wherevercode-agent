@@ -395,6 +395,53 @@ class WebSeatGateTest {
         }
 
     @Test
+    fun nonClaudeDedicatedDriversUseGenericHealthAndLoginCriteria() {
+        fun resolved(driverId: String, home: String) = ResolvedWebSeatSite(
+            driverId = driverId, displayName = driverId, homeUrl = home,
+            loginUrl = home, mentionHandles = emptyList(),
+            platformAgentId = driverId, isCustom = false)
+        // Only Claude keeps claude.ai-specific criteria; the other
+        // eight dedicated drivers and generic route to generic.
+        val dedicated = listOf(
+            WebSeatDriverKind.GPT to "https://chatgpt.com/",
+            WebSeatDriverKind.GEMINI to "https://gemini.google.com/app",
+            WebSeatDriverKind.GROK to "https://grok.com/",
+            WebSeatDriverKind.MUSE to "https://muse.ai/",
+            WebSeatDriverKind.DOUBAO to "https://www.doubao.com/chat/",
+            WebSeatDriverKind.DEEPSEEK to "https://chat.deepseek.com/",
+            WebSeatDriverKind.QWEN to "https://www.qianwen.com/",
+            WebSeatDriverKind.KIMI to "https://www.kimi.com/",
+            WebSeatDriverKind.GENERIC to "https://example.com/",
+        )
+        for ((driverId, home) in dedicated) {
+            assertFalse(driverId, resolved(driverId, home).usesClaudeDriver)
+        }
+        assertTrue(resolved(WebSeatDriverKind.CLAUDE,
+            "https://claude.ai/new").usesClaudeDriver)
+        // Generic criteria the GPT seat now reaches: same site +
+        // composer + viewport = OK; login page = HARD_LOGIN.
+        fun classify(href: String) = WebSeatHealthPolicy.classify(
+            href = href,
+            sameSite = WebSeatHostPolicy.isSameSite(
+                "https://chatgpt.com/", href),
+            composer = true, visibleComposer = true,
+            sendPresent = true, innerWidth = 390, innerHeight = 844)
+        assertEquals(WebSeatHealthPolicy.Health.OK,
+            classify("https://chatgpt.com/"))
+        assertEquals(WebSeatHealthPolicy.Health.HARD_LOGIN,
+            classify("https://chatgpt.com/auth/login"))
+        assertTrue(GenericSeatScripts.probeLooksLoggedIn(
+            "https://chatgpt.com/c/abc", true))
+        assertFalse(GenericSeatScripts.probeLooksLoggedIn(
+            "https://chatgpt.com/auth/login", true))
+        // Claude criteria unchanged.
+        assertTrue(ClaudeSeatScripts.probeLooksLoggedIn(
+            "https://claude.ai/new", true))
+        assertFalse(ClaudeSeatScripts.probeLooksLoggedIn(
+            "https://claude.ai/login", true))
+    }
+
+    @Test
     fun ownerMentionTriggers() {
         assertTrue(gate("app", "@Claude（网页版）在吗"))
     }
