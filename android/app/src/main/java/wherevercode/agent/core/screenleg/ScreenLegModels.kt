@@ -110,13 +110,102 @@ object IrreversibleClassifier {
     private val keywords = listOf(
         "付款", "支付", "转账", "删除", "发送", "授权", "提交订单", "下单",
         "确认购买", "注销", "解绑", "改密码", "修改密码", "同意并继续",
+        "凭证", "密码",
         "pay", "delete", "send", "authorize", "place order", "buy now",
+        "password", "credential",
     )
 
-    fun isIrreversible(label: String): Boolean {
+    fun matchedKeyword(label: String): String? {
         val lower = label.lowercase()
-        return keywords.any { lower.contains(it.lowercase()) }
+        return keywords.firstOrNull { lower.contains(it.lowercase()) }
     }
+
+    fun isIrreversible(label: String): Boolean = matchedKeyword(label) != null
+}
+
+
+/** Pure-JVM snapshot of one accessibility node for label aggregation. */
+data class LabelNode(
+    val text: String = "",
+    val contentDescription: String = "",
+    val password: Boolean = false,
+    val children: List<LabelNode> = emptyList(),
+)
+
+/**
+ * Label aggregation for clickable containers (2026-12-17): a clickable
+ * container often carries no text itself while a child TextView holds the
+ * visible label (e.g. drawer item "新对话"). Without aggregation the safety
+ * gate sees a blank label and escalates ordinary navigation to the
+ * confirmation tier. Aggregation is bounded (depth, node count, per-part and
+ * total length), password subtrees contribute nothing and are never entered,
+ * and a dangerous part is never hidden by the length cap: when truncation
+ * would occur, dangerous parts are kept first and a long dangerous part is
+ * windowed around its keyword, so the confirmation gate still sees it.
+ */
+object ScreenLegLabelAggregator {
+    const val MAX_DEPTH = 4
+    const val MAX_NODES = 64
+    const val MAX_PART_CHARS = 60
+    const val MAX_LABEL_CHARS = 120
+
+    fun aggregate(root: LabelNode): String {
+        if (root.password) return ""
+        val parts = mutableListOf<String>()
+        var visited = 0
+        fun visit(node: LabelNode, depth: Int) {
+            if (node.password || depth > MAX_DEPTH) return
+            if (++visited > MAX_NODES) return
+            // Text and description both count: either may carry the
+            // dangerous word the gate must see.
+            for (raw in listOf(node.text, node.contentDescription)) {
+                val part = raw.trim()
+                if (part.isNotBlank() && part !in parts) parts += part
+            }
+            for (child in node.children) visit(child, depth + 1)
+        }
+        visit(root, 0)
+        if (parts.isEmpty()) return ""
+        val pieces = parts.map { pieceOf(it) }
+        val total = pieces.sumOf { it.length } + pieces.size - 1
+        val ordered = if (total <= MAX_LABEL_CHARS) {
+            pieces
+        } else {
+            // Truncation must not hide a dangerous part from the gate.
+            pieces.filter { IrreversibleClassifier.isIrreversible(it) } +
+                pieces.filterNot { IrreversibleClassifier.isIrreversible(it) }
+        }
+        val sb = StringBuilder()
+        for (piece in ordered) {
+            val sep = if (sb.isEmpty()) "" else " "
+            if (sb.length + sep.length + piece.length > MAX_LABEL_CHARS) {
+                val room = MAX_LABEL_CHARS - sb.length - sep.length
+                if (room > 0) sb.append(sep).append(piece.take(room))
+                break
+            }
+            sb.append(sep).append(piece)
+        }
+        return sb.toString()
+    }
+
+    private fun pieceOf(part: String): String {
+        if (part.length <= MAX_PART_CHARS) return part
+        val keyword = IrreversibleClassifier.matchedKeyword(part)
+            ?: return part.take(MAX_PART_CHARS)
+        val idx = part.lowercase().indexOf(keyword.lowercase())
+        val start = maxOf(0, idx - 20)
+        return part.substring(start, minOf(part.length, start + MAX_PART_CHARS))
+    }
+}
+
+/**
+ * Confirmation gate decision on the (aggregated) label: blank labels and
+ * dangerous labels need one-time human confirmation; ordinary navigation
+ * and button labels are clicked directly.
+ */
+object ScreenLegClickGate {
+    fun requiresConfirmation(label: String): Boolean =
+        label.isBlank() || IrreversibleClassifier.isIrreversible(label)
 }
 
 /**
