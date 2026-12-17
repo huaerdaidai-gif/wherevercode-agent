@@ -90,7 +90,7 @@ public struct ChannelTransport {
         }
         var args: [String: Any] = ["channel_id": channelID, "text": text]
         if let replyTo, !replyTo.isEmpty { args["reply_to"] = replyTo }
-        if let effectKey, !effectKey.isEmpty { args["effect_key"] = effectKey }
+        if let effectKey, !effectKey.isEmpty { args["effect_key"] = effectKey; args["idempotency_key"] = effectKey }
         if let attachmentRef, !attachmentRef.isEmpty { args["attachment_ref"] = attachmentRef }
         if let forwardOf, !forwardOf.isEmpty { args["forward_of"] = forwardOf }
         if let claimMessageID, !claimMessageID.isEmpty { args["claim_message_id"] = claimMessageID }

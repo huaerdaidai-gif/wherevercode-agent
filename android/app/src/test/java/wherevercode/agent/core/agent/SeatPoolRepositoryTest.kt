@@ -114,10 +114,10 @@ class SeatPoolRepositoryTest {
         repo.setMemberEnabled("日常工作", "m1", true)
         repo.removeMember("日常工作", "m1")
 
-        assertEquals("seat_pool_member_set_enabled", calls[0].name)
+        assertEquals("set_pool_member_enabled", calls[0].name)
         assertEquals("m1", calls[0].arguments.getString("member_id"))
         assertTrue(calls[0].arguments.getBoolean("enabled"))
-        assertEquals("seat_pool_member_remove", calls[1].name)
+        assertEquals("delete_pool_member", calls[1].name)
         assertEquals("m1", calls[1].arguments.getString("member_id"))
     }
 }

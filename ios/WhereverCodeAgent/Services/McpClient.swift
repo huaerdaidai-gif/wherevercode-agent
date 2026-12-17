@@ -488,20 +488,18 @@ public struct SeatPoolRepository {
     }
 
     public func setMemberEnabled(poolLabel: String, memberId: String, enabled: Bool) async throws {
-        let label = try Self.requireLabel(poolLabel)
+        _ = try Self.requireLabel(poolLabel)
         let member = try Self.requireMemberId(memberId)
         _ = try await call(Self.toolSetEnabled, [
-            "pool_label": label,
             "member_id": member,
             "enabled": enabled,
         ])
     }
 
     public func removeMember(poolLabel: String, memberId: String) async throws {
-        let label = try Self.requireLabel(poolLabel)
+        _ = try Self.requireLabel(poolLabel)
         let member = try Self.requireMemberId(memberId)
         _ = try await call(Self.toolRemoveMember, [
-            "pool_label": label,
             "member_id": member,
         ])
     }
@@ -631,11 +629,11 @@ public struct SeatPoolRepository {
         options: .caseInsensitive
     )
 
-    private static let toolListGroups = "seat_pool_groups_list"
-    private static let toolListMembers = "seat_pool_members_list"
+    private static let toolListGroups = "list_seat_pools"
+    private static let toolListMembers = "list_pool_members"
     private static let toolJoin = "seat_pool_join"
-    private static let toolSetEnabled = "seat_pool_member_set_enabled"
-    private static let toolRemoveMember = "seat_pool_member_remove"
+    private static let toolSetEnabled = "set_pool_member_enabled"
+    private static let toolRemoveMember = "delete_pool_member"
 }
 
 // MARK: - Platform token issuance (`issue_agent_token`)

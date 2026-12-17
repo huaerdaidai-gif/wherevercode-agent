@@ -92,7 +92,6 @@ class SeatPoolRepository(
         return callTool(
             TOOL_SET_ENABLED,
             JSONObject()
-                .put("pool_label", poolLabel)
                 .put("member_id", memberId)
                 .put("enabled", enabled),
         )
@@ -104,7 +103,6 @@ class SeatPoolRepository(
         return callTool(
             TOOL_REMOVE_MEMBER,
             JSONObject()
-                .put("pool_label", poolLabel)
                 .put("member_id", memberId),
         )
     }
@@ -214,11 +212,11 @@ class SeatPoolRepository(
     }
 
     private companion object {
-        const val TOOL_LIST_GROUPS = "seat_pool_groups_list"
-        const val TOOL_LIST_MEMBERS = "seat_pool_members_list"
+        const val TOOL_LIST_GROUPS = "list_seat_pools"
+        const val TOOL_LIST_MEMBERS = "list_pool_members"
         const val TOOL_JOIN = "seat_pool_join"
-        const val TOOL_SET_ENABLED = "seat_pool_member_set_enabled"
-        const val TOOL_REMOVE_MEMBER = "seat_pool_member_remove"
+        const val TOOL_SET_ENABLED = "set_pool_member_enabled"
+        const val TOOL_REMOVE_MEMBER = "delete_pool_member"
         const val DEFAULT_QUOTA_LIMIT = 100
         const val MAX_QUOTA_LIMIT = 1_000_000
         private val FORBIDDEN_PATTERN = Regex(

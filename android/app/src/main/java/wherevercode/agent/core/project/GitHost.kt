@@ -79,7 +79,7 @@ data class GitHost(
         val GITEE: GitHost = GitHost(
             id = GitHostId.GITEE,
             displayName = "Gitee",
-            apiBase = "https://gitee.com/api/wherevercode",
+            apiBase = "https://gitee.com/api/v5",
             webBase = "https://gitee.com",
             tokenRef = "gitee:token",
             tokenHelp = "Gitee 网页：头像 → 个人设置 → 安全设置 → 私人令牌，新建一个能读写仓库的 token（projects 权限），粘贴进来。",

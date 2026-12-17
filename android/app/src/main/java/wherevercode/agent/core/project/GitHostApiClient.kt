@@ -37,7 +37,7 @@ import org.json.JSONObject
  *   GET /projects/{id}/repository/branches/{branch}；
  *   POST /projects/{id}/repository/branches；POST /projects/{id}/
  *   merge_requests。
- * - Gitee（gitee.com/api/wherevercode）：
+ * - Gitee（gitee.com/api/v5）：
  *   GET /repos/{o}/{r}；GET /repos/{o}/{r}/contents/{path}?ref=
  *   （目录回数组，文件回单对象 base64）；POST/PUT /repos/{o}/{r}/
  *   contents/{path}（建/改，更新须带 sha）；GET /repos/{o}/{r}/

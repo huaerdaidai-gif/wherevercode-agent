@@ -37,6 +37,23 @@ public struct TaskService {
         self.client = client
     }
 
+    // Execution fencing: claim mints generation+nonce once; the server
+    // fail-closes progress/heartbeat/submit/release without them.
+    private func fenceKey(_ taskID: String) -> String { "taskFence.\(taskID)" }
+    private func saveFence(taskID: String, result: [String: Any]) {
+        guard let gen = (result["execution_generation"] as? NSNumber)?.intValue,
+              let nonce = result["execution_nonce"] as? String, !nonce.isEmpty else { return }
+        UserDefaults.standard.set(["generation": gen, "nonce": nonce], forKey: fenceKey(taskID))
+    }
+    private func attachFence(taskID: String, args: inout [String: Any]) {
+        guard let fence = UserDefaults.standard.dictionary(forKey: fenceKey(taskID)) else { return }
+        if let gen = (fence["generation"] as? NSNumber)?.intValue { args["execution_generation"] = gen }
+        if let nonce = fence["nonce"] as? String, !nonce.isEmpty { args["execution_nonce"] = nonce }
+    }
+    private func clearFence(taskID: String) {
+        UserDefaults.standard.removeObject(forKey: fenceKey(taskID))
+    }
+
     /// Tasks assigned to this token, in claim order.
     public func listMyTasks() async throws -> [AgentTask] {
         let result = try await client.callTool(name: "list_my_tasks")
@@ -70,7 +87,9 @@ public struct TaskService {
     public func claim(taskID: String, expectedVersion: Int? = nil) async throws -> [String: Any] {
         var args: [String: Any] = ["task_id": taskID, "attempt_id": UUID().uuidString]
         if let expectedVersion { args["expected_version"] = expectedVersion }
-        return try await client.callTool(name: "claim_task", arguments: args)
+        let result = try await client.callTool(name: "claim_task", arguments: args)
+        saveFence(taskID: taskID, result: result)
+        return result
     }
 
     /// Report progress (also renews the 2-hour lease).
@@ -81,6 +100,7 @@ public struct TaskService {
             "attempt_id": UUID().uuidString,
         ]
         if let expectedVersion { args["expected_version"] = expectedVersion }
+        attachFence(taskID: taskID, args: &args)
         _ = try await client.callTool(name: "report_progress", arguments: args)
     }
 
@@ -88,6 +108,7 @@ public struct TaskService {
     public func heartbeat(taskID: String, expectedVersion: Int? = nil) async throws {
         var args: [String: Any] = ["task_id": taskID, "attempt_id": UUID().uuidString]
         if let expectedVersion { args["expected_version"] = expectedVersion }
+        attachFence(taskID: taskID, args: &args)
         _ = try await client.callTool(name: "heartbeat", arguments: args)
     }
 
@@ -113,13 +134,18 @@ public struct TaskService {
         if let prURL, !prURL.isEmpty { args["pr_url"] = prURL }
         if let verdict, !verdict.isEmpty { args["verdict"] = verdict }
         if let expectedVersion { args["expected_version"] = expectedVersion }
-        return try await client.callTool(name: "submit_result", arguments: args)
+        attachFence(taskID: taskID, args: &args)
+        let result = try await client.callTool(name: "submit_result", arguments: args)
+        clearFence(taskID: taskID)
+        return result
     }
 
     /// Give a task back with a reason. Never just abandon a claim.
     public func release(taskID: String, reason: String? = nil) async throws {
         var args: [String: Any] = ["task_id": taskID, "attempt_id": UUID().uuidString]
         if let reason, !reason.isEmpty { args["reason"] = String(reason.prefix(2000)) }
+        attachFence(taskID: taskID, args: &args)
         _ = try await client.callTool(name: "release_task", arguments: args)
+        clearFence(taskID: taskID)
     }
 }
