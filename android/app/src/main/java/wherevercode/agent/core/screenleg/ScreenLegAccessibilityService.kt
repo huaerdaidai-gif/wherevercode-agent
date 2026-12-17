@@ -604,7 +604,8 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         val action = when (name.lowercase()) {
             "back" -> GLOBAL_ACTION_BACK
             "home" -> GLOBAL_ACTION_HOME
-            "recents" -> GLOBAL_ACTION_RECENTS607:             else -> return "REJECTED_BAD_ACTION"
+            "recents" -> GLOBAL_ACTION_RECENTS
+            else -> return "REJECTED_BAD_ACTION"
         }
         val ok = performGlobalAction(action)
         auditLog.add("global", name, ok.toString())
