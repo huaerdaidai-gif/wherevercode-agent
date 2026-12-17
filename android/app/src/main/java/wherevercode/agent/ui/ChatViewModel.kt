@@ -50,6 +50,7 @@ import wherevercode.agent.core.task.TaskStepStatus
 import wherevercode.agent.core.task.TriageMode
 import wherevercode.agent.core.task.TriageRunner
 import wherevercode.agent.core.control.ControlAction
+import wherevercode.agent.core.hand.LocalAcpChatPort
 import wherevercode.agent.core.mcp.AcpModelOption
 import wherevercode.agent.core.mcp.HandEvent
 import wherevercode.agent.core.mcp.RemoteAgentChatPort
@@ -196,6 +197,18 @@ class ChatViewModel : ViewModel() {
 
     @Volatile
     private var remoteAgentCheck: ((AgentRecord) -> Boolean)? = null
+
+    /** 本机 ACP 直连口（OpenCode 沙盒，attachLocalAcpChat 注入）。 */
+    @Volatile
+    private var localAcpPort: LocalAcpChatPort? = null
+
+    /** 当前直连轮次是不是本机 ACP（控制分发与远端区分）。 */
+    @Volatile
+    private var directTurnIsLocal: Boolean = false
+
+    fun attachLocalAcpChat(port: LocalAcpChatPort) {
+        this.localAcpPort = port
+    }
 
     /**
      * WhereverCode 修复（2026-11-11，能用的 Agent 显示“未验证”）：远端真实
@@ -1205,6 +1218,14 @@ class ChatViewModel : ViewModel() {
                         imageNote = imageNoteForNonBrain,
                     )
                     else startManusTurn(
+                        comps, agent, displayText,
+                        modelPrompt = modelText,
+                        attachments = attachments,
+                        imageNote = imageNoteForNonBrain,
+                    )
+                // 本机 OpenCode：ACP 直连沙盒真调真回，不建任务行。
+                is AgentChatRoute.UseLocalAcp ->
+                    startLocalAcpTurn(
                         comps, agent, displayText,
                         modelPrompt = modelText,
                         attachments = attachments,
