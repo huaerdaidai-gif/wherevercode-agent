@@ -36,8 +36,9 @@ First frame on a connection must be REGISTER:
 - Token never crosses the wire: relay replies CHALLENGE (nonce), client
   answers PROOF = HMAC-SHA256(secret, nonce|role|device_id|target) hex.
   Optional TLS: relay `--tls-cert/--tls-key` (must be paired, startup fails otherwise), client `tls_ca=<ca file>` verifies cert and hostname.
-- Per-device identity binding: relay `--devices devices.json` maps
-  `role:device_id` to a per-device secret; unlisted identities rejected.
+- Per-device identity binding: relay `--devices devices.json` (private
+  file, `chmod 600`) maps `role:device_id` to a per-device secret;
+  unlisted identities rejected.
 - Session isolation: relay tags control DATA with an 8-byte session id
   toward Hand; Hand replies carry the same id; relay routes each reply
   only to the originating control. No broadcast.
@@ -59,9 +60,21 @@ Relay mode runs in its own threads; Agent sessions never block keepalive.
 
 ## Run
 
+The shared relay token lives in a private file, never on a command line
+(argv is visible in `ps` and shell history). The environment carries only
+the path: `WHEREVERCODE_TCP_RELAY_TOKEN_FILE`. The relay refuses to start
+if that file is missing, empty, a symlink, or readable by group/world
+(must be `chmod 600`); the old `--token` argument is rejected without
+echoing its value. The `--devices` per-device secrets file follows the
+same `chmod 600` rule, and with `--devices` set no shared token file is
+required.
+
 ```sh
-python3 relay_server.py --host 0.0.0.0 --port 18744 --token <shared>
-wherevercode-hand serve --tcp-relay <relay-host>:18744 --tcp-relay-token <shared>
+install -m 600 /dev/null ~/.wherevercode/relay-token  # then write the token into it
+WHEREVERCODE_TCP_RELAY_TOKEN_FILE=~/.wherevercode/relay-token \
+  python3 relay_server.py --host 0.0.0.0 --port 18744
+WHEREVERCODE_TCP_RELAY_TOKEN_FILE=~/.wherevercode/relay-token \
+  wherevercode-hand serve --tcp-relay <relay-host>:18744
 ```
 
 Self-host the relay on any always-on device (e.g. a spare phone);

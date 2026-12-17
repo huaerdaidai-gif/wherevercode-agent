@@ -5,6 +5,9 @@ Mainstream shape (Paseo/Orca style): Hand dials OUT to the relay and stays
 registered; control clients dial the relay and name a target device. The
 relay forwards sealed Hand frames as opaque DATA bodies. It never decrypts,
 never logs DATA bodies or tokens, only metadata (device ids, byte counts).
+The shared relay token is read from a private file named by the
+WHEREVERCODE_TCP_RELAY_TOKEN_FILE environment variable; it is never
+accepted on the command line (visible in ps) or logged.
 
 Wire format: 4-byte big-endian length (including kind byte) + kind + body.
 Kinds: 1 REGISTER (JSON), 2 REGISTERED (JSON), 3 DATA (raw Hand payload),
@@ -21,6 +24,7 @@ import os
 import json
 import socket
 import socketserver
+import stat
 import threading
 import time
 
@@ -265,28 +269,109 @@ class _RelayHandler(socketserver.BaseRequestHandler):
                     f"gone role={peer.role} device={peer.device_id}")
 
 
+TOKEN_FILE_ENV = "WHEREVERCODE_TCP_RELAY_TOKEN_FILE"
+
+
+def _read_private_file(path: str, what: str) -> bytes:
+    """Read a secret-bearing file, refusing anything group/world can touch.
+
+    O_NOFOLLOW (where available) so a symlink cannot redirect the read to a
+    file whose permissions were never checked; fstat on the open fd so the
+    mode checked is the mode of the file actually read. Error messages name
+    the path and mode only, never file contents.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise ValueError(
+            f"{what} file cannot be opened: {path} ({exc.strerror or exc})"
+        ) from None
+    with os.fdopen(fd, "rb") as fh:
+        info = os.fstat(fh.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"{what} file is not a regular file: {path}")
+        if os.name != "nt" and info.st_mode & 0o077:
+            raise ValueError(
+                f"{what} file must be private (chmod 600): {path} has mode "
+                f"{oct(stat.S_IMODE(info.st_mode))}")
+        return fh.read()
+
+
+def load_relay_token(env=None) -> str:
+    """Shared relay token from the file named by TOKEN_FILE_ENV.
+
+    The environment carries only the path; the token itself never appears
+    in argv, the environment, or logs.
+    """
+    env = os.environ if env is None else env
+    path = (env.get(TOKEN_FILE_ENV, "") or "").strip()
+    if not path:
+        raise ValueError(
+            f"set {TOKEN_FILE_ENV} to a private (chmod 600) file containing "
+            "the shared relay token; the token is never taken from the "
+            "command line")
+    raw = _read_private_file(path, "relay token")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("relay token file is not valid UTF-8") from None
+    value = text.strip()
+    if not value:
+        raise ValueError("relay token file is empty")
+    if any(ch.isspace() for ch in value):
+        raise ValueError(
+            "relay token file must contain exactly one token (no whitespace)")
+    return value
+
+
+def load_devices(path: str) -> dict:
+    """Per-device secrets JSON; same private-file rules as the token file."""
+    raw = _read_private_file(path, "devices")
+    try:
+        devices = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise ValueError(
+            "--devices must be a JSON object of non-empty secrets") from None
+    if not isinstance(devices, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) and v
+            for k, v in devices.items()):
+        raise ValueError("--devices must be a JSON object of non-empty secrets")
+    return devices
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="WhereverCode TCP relay")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=18744)
-    parser.add_argument("--token", required=True,
-                        help="shared relay token (forwarding only, DATA stays sealed)")
+    # Accepted only to reject it without echoing its value: argparse's
+    # "unrecognized arguments" error would print the token to stderr/logs.
+    parser.add_argument("--token", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--devices", default="",
-                        help="JSON file mapping role:device_id to per-device secret; when set, unlisted identities are rejected")
+                        help="private (chmod 600) JSON file mapping role:device_id to per-device secret; when set, unlisted identities are rejected and no shared token file is required")
     parser.add_argument("--tls-cert", default="")
     parser.add_argument("--tls-key", default="")
     args = parser.parse_args(argv)
+    if args.token is not None:
+        parser.error(
+            "--token is no longer accepted (command lines are visible in "
+            "ps); put the shared relay token in a chmod 600 file and set "
+            f"{TOKEN_FILE_ENV} to its path")
     devices = None
     if args.devices:
-        with open(args.devices, encoding="utf-8") as fh:
-            devices = json.load(fh)
-        if not isinstance(devices, dict) or not all(
-                isinstance(k, str) and isinstance(v, str) and v
-                for k, v in devices.items()):
-            parser.error("--devices must be a JSON object of non-empty secrets")
+        try:
+            devices = load_devices(args.devices)
+        except ValueError as exc:
+            parser.error(str(exc))
+    shared_secret = ""
+    if devices is None or os.environ.get(TOKEN_FILE_ENV, "").strip():
+        try:
+            shared_secret = load_relay_token()
+        except ValueError as exc:
+            parser.error(str(exc))
     if bool(args.tls_cert) != bool(args.tls_key):
         parser.error("--tls-cert and --tls-key must be configured together")
-    server = RelayServer((args.host, args.port), args.token, devices)
+    server = RelayServer((args.host, args.port), shared_secret, devices)
     if args.tls_cert and args.tls_key:
         import ssl
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

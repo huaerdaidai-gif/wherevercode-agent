@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
-"""Relay tests: passthrough, supersede, bad token, heartbeat, errors."""
+"""Relay tests: passthrough, supersede, bad token, heartbeat, errors,
+token-file loading (stage 0: no token on the command line)."""
+import contextlib
+import io
 import json
+import os
+import tempfile
 import socket
 import sys
 import threading
@@ -10,8 +15,10 @@ sys.path.insert(0, __file__.rsplit("/", 1)[0])
 from relay_server import (  # noqa: E402
     KIND_CHALLENGE, KIND_DATA, KIND_ERROR, KIND_PING, KIND_PONG,
     KIND_PROOF, KIND_REGISTER, KIND_REGISTERED, MAX_FRAME_BYTES,
-    RelayServer, encode_frame, proof_for, read_relay_frame,
+    RelayServer, TOKEN_FILE_ENV, encode_frame, load_devices,
+    load_relay_token, proof_for, read_relay_frame,
 )
+from relay_server import main as relay_main  # noqa: E402
 from relay_tcp_client import RelayTcpClient  # noqa: E402
 
 TEST_SHARED_VALUE = "test-secret"
@@ -185,6 +192,108 @@ def test_frame_cap_boundary():
     print("[frame-cap] OK")
 
 
+
+def _write_private(path, text, mode=0o600):
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.chmod(path, mode)
+    return path
+
+
+def test_token_file_loading():
+    with tempfile.TemporaryDirectory() as tmp:
+        good = _write_private(os.path.join(tmp, "relay-token"),
+                              "  file-secret\n")
+        env = {TOKEN_FILE_ENV: good}
+        loaded = load_relay_token(env)
+        assert loaded == "file-" + "secret"
+        # The loaded secret actually gates registration.
+        server = RelayServer(("127.0.0.1", 0), loaded)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            port = server.server_address[1]
+            conn = raw_register(port, "hand", "dev-file", secret=loaded)
+            kind, _ = read_relay_frame(conn)
+            assert kind == KIND_REGISTERED
+            conn.close()
+            bad = raw_register(port, "hand", "dev-file2", secret="wrong")
+            kind, body = read_relay_frame(bad)
+            assert kind == KIND_ERROR and json.loads(body)["code"] == 1
+            bad.close()
+        finally:
+            server.shutdown(); server.server_close()
+        # Missing env: path must come from the environment, never argv.
+        try:
+            load_relay_token({})
+            raise AssertionError("missing token file env should reject")
+        except ValueError as exc:
+            assert TOKEN_FILE_ENV in str(exc)
+        # Empty and multi-token files reject without echoing contents.
+        for name, text in (("empty", " \n"), ("multi", "alpha-secret beta-secret\n")):
+            path = _write_private(os.path.join(tmp, name), text)
+            try:
+                load_relay_token({TOKEN_FILE_ENV: path})
+                raise AssertionError(f"{name} token file should reject")
+            except ValueError as exc:
+                assert "alpha-secret" not in str(exc) and "beta-secret" not in str(exc)
+        if os.name != "nt":
+            # Group/world-readable token file rejects (0600 enforced).
+            loose = _write_private(os.path.join(tmp, "loose"),
+                                   "file-secret\n", mode=0o644)
+            try:
+                load_relay_token({TOKEN_FILE_ENV: loose})
+                raise AssertionError("0644 token file should reject")
+            except ValueError as exc:
+                assert "chmod 600" in str(exc)
+                assert "file-secret" not in str(exc)
+            # Symlink to a private file rejects (O_NOFOLLOW).
+            link = os.path.join(tmp, "link")
+            os.symlink(good, link)
+            try:
+                load_relay_token({TOKEN_FILE_ENV: link})
+                raise AssertionError("symlinked token file should reject")
+            except ValueError:
+                pass
+            # Devices secrets file follows the same private-file rules.
+            dev = _write_private(os.path.join(tmp, "devices.json"),
+                                 '{"hand:dev1": "dev-secret"}', mode=0o644)
+            try:
+                load_devices(dev)
+                raise AssertionError("0644 devices file should reject")
+            except ValueError:
+                pass
+            os.chmod(dev, 0o600)
+            assert load_devices(dev) == {"hand:dev1": "dev-secret"}
+    print("[token-file] OK")
+
+
+def test_token_arg_rejected_without_echo():
+    sentinel = "SENTINEL-ARGV-VALUE-MUST-NOT-ECHO"
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err):
+            relay_main(["--token", sentinel])
+        raise AssertionError("--token should be rejected")
+    except SystemExit as exc:
+        assert exc.code == 2, exc.code
+    assert sentinel not in err.getvalue(), err.getvalue()
+    assert TOKEN_FILE_ENV in err.getvalue()
+    # No token file env and no --devices: startup refuses, naming the env.
+    err = io.StringIO()
+    saved = os.environ.pop(TOKEN_FILE_ENV, None)
+    try:
+        with contextlib.redirect_stderr(err):
+            relay_main(["--port", "0"])
+        raise AssertionError("missing token file env should refuse startup")
+    except SystemExit as exc:
+        assert exc.code == 2, exc.code
+    finally:
+        if saved is not None:
+            os.environ[TOKEN_FILE_ENV] = saved
+    assert TOKEN_FILE_ENV in err.getvalue()
+    print("[token-argv] OK")
+
+
 import unittest  # noqa: E402
 
 
@@ -208,6 +317,12 @@ class RelayTcpTest(unittest.TestCase):
     def test_frame_cap_boundary(self):
         test_frame_cap_boundary()
 
+    def test_token_file_loading(self):
+        test_token_file_loading()
+
+    def test_token_arg_rejected_without_echo(self):
+        test_token_arg_rejected_without_echo()
+
 
 if __name__ == "__main__":
     test_passthrough_and_heartbeat()
@@ -215,4 +330,6 @@ if __name__ == "__main__":
     test_target_not_found_and_unregistered()
     test_session_isolation_and_abnormal()
     test_frame_cap_boundary()
+    test_token_file_loading()
+    test_token_arg_rejected_without_echo()
     print("PASS")
