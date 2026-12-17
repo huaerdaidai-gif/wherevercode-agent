@@ -200,33 +200,7 @@ class HandHostService : Service() {
                         .putString("relay_addr", addr)
                         .putString("relay_token", secret)
                         .apply()
-                }, opencodeEnvProvider = {
-                    // Inject the App model page's current provider into
-                    // sandbox opencode (315: empty {} config hung the
-                    // prompt). Key stays in Keystore; only env carries
-                    // it into the child process, never a file.
-                    try {
-                        val store = ModelConfigStore(applicationContext)
-                        val entry = store.currentModelId()
-                            ?.let { store.getEntry(it) }
-                            ?: store.listEntries().firstOrNull {
-                                !it.baseUrl.isNullOrBlank() &&
-                                    it.model.isNotBlank() &&
-                                    !it.authRef.isNullOrBlank()
-                            }
-                        val base = entry?.baseUrl
-                        val model = entry?.model
-                        val ref = entry?.authRef
-                        if (!base.isNullOrBlank() && !model.isNullOrBlank() &&
-                            !ref.isNullOrBlank()) {
-                            val key = BrainKeyStore(applicationContext)
-                                .getSecret(ref)
-                            if (!key.isNullOrBlank()) {
-                                P3Native.opencodeProviderEnv(base, model, key)
-                            } else devEcoFallbackEnv()
-                        } else devEcoFallbackEnv()
-                    } catch (_: Exception) { emptyMap() }
-                })
+                }, opencodeEnvProvider = { opencodeEnv(applicationContext) })
                 server.getOrCreatePairCode()
                 nativeServer = server
                 server.start()
@@ -364,6 +338,34 @@ class HandHostService : Service() {
         const val KEY_USER_STOPPED = "user_stopped"
         const val KEY_ENABLED = "enabled"
 
+        /**
+         * Inject the App model page's current provider into sandbox
+         * opencode (315: empty {} config hung the prompt). Key stays
+         * in Keystore; only env carries it into the child process,
+         * never a file. Shared by the native Hand host and the local
+         * OpenCode direct chat so both ACP paths see the same provider.
+         */
+        fun opencodeEnv(context: Context): Map<String, String> = try {
+            val store = ModelConfigStore(context)
+            val entry = store.currentModelId()
+                ?.let { store.getEntry(it) }
+                ?: store.listEntries().firstOrNull {
+                    !it.baseUrl.isNullOrBlank() &&
+                        it.model.isNotBlank() &&
+                        !it.authRef.isNullOrBlank()
+                }
+            val base = entry?.baseUrl
+            val model = entry?.model
+            val ref = entry?.authRef
+            if (!base.isNullOrBlank() && !model.isNullOrBlank() &&
+                !ref.isNullOrBlank()) {
+                val key = BrainKeyStore(context).getSecret(ref)
+                if (!key.isNullOrBlank()) {
+                    P3Native.opencodeProviderEnv(base, model, key)
+                } else devEcoFallbackEnv()
+            } else devEcoFallbackEnv()
+        } catch (_: Exception) { emptyMap() }
+
         /** Extract+verify bundled musl shim; returns shim dir. */
         fun ensureShim(context: Context): File {
         val shimDir = File(context.filesDir, "p3-shim").apply { mkdirs() }
@@ -443,7 +445,9 @@ class HandHostService : Service() {
      * usable entry. If the proxy is down the prompt fails with a real
      * error frame instead of hanging on an empty config.
      */
-    private fun devEcoFallbackEnv(): Map<String, String> =
-        P3Native.opencodeProviderEnv(
-            "http://127.0.0.1:17128/v2", "GLM-5.3-DevEco", "deveco-local")
+    companion object {
+        private fun devEcoFallbackEnv(): Map<String, String> =
+            P3Native.opencodeProviderEnv(
+                "http://127.0.0.1:17128/v2", "GLM-5.3-DevEco", "deveco-local")
+    }
 }
