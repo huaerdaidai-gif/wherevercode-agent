@@ -218,7 +218,7 @@ public struct ModelSettingsView: View {
                 }
                 Spacer()
                 if model.currentModelId == config.modelId {
-                    Text("✓ 在用")
+                    Text("✓ 当前")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.green)
                 }
@@ -228,6 +228,15 @@ public struct ModelSettingsView: View {
             }
         }
         .foregroundStyle(.primary)
+        // 条目菜单（长按）：设为当前 / 编辑。当前条目不重复给
+        // 「设为当前」；未配好的条目点了也不会切（setCurrent
+        // 的 unusableReason 门禁），编辑页里有原因明示。
+        .contextMenu {
+            if model.currentModelId != config.modelId {
+                Button("设为当前") { model.setCurrent(modelId: config.modelId) }
+            }
+            Button("编辑…") { editing = config }
+        }
     }
 
     private func rowSubtitle(config: ModelConfig) -> String {
@@ -247,7 +256,10 @@ public struct ModelSettingsView: View {
             return "未登录"
         }
         let m = config.model.isEmpty ? "未选模型" : config.model
-        let keyStatus = model.hasKey(for: config) ? "已填 Key" : "未填 Key"
+        // 本机回环条目不用 Key：如实写，不拿「未填 Key」误导。
+        let keyStatus = BrainConfigValidator.isLocalModelUrl(config.baseUrl ?? "")
+            ? "本机回环 · 无需 Key"
+            : (model.hasKey(for: config) ? "已填 Key" : "未填 Key")
         if let summary = config.lastTestSummary, !summary.isEmpty {
             return "\(m) · \(summary)"
         }
@@ -318,6 +330,24 @@ private struct ModelEditorView: View {
                     }
                 } footer: {
                     Text("仅测试这一条已保存的连接。修改地址、模型或 Key 后，请保存并重新打开编辑页。")
+                }
+
+                Section {
+                    if model.currentModelId == config.modelId {
+                        Text("✓ 当前模型")
+                            .foregroundStyle(.green)
+                    } else {
+                        Button("设为当前") {
+                            model.setCurrent(modelId: config.modelId)
+                        }
+                        if let reason = model.unusableReason(for: config) {
+                            Text("暂不能设为当前：\(reason)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                } footer: {
+                    Text("保存后自动设为当前模型；当前选择落盘保存，重启不丢。")
                 }
 
                 Section {
@@ -404,7 +434,8 @@ private struct ModelEditorView: View {
         if !k.isEmpty {
             model.setKey(k, for: updated)
         }
-        model.saveConfig(updated)
+        // 编辑保存即当前（配置未齐全时门禁不切，见 ModelRegistry）。
+        model.saveConfig(updated, setAsCurrent: true)
         dismiss()
     }
 }
@@ -709,7 +740,7 @@ private struct ModelGenericAddSheet: View {
                         .autocorrectionDisabled()
                     SecureField("API Key（本机模型可留空）", text: $apiKey)
                 } header: { Text("手工添加").textCase(nil) } footer: {
-                    Text("API Key 安全保存在本机 Keychain 中，绝不上传至任何云端。")
+                    Text("API Key 安全保存在本机 Keychain 中，绝不上传至任何云端。本机回环（127.0.0.1/localhost）模型可不填 Key。保存后自动设为当前模型。")
                 }
 
                 Section {
@@ -747,7 +778,9 @@ private struct ModelGenericAddSheet: View {
         defer { isTesting = false }
         let address = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let result = await GenericOpenAiApiClient().listModels(apiKey: key.isEmpty ? "local" : key, baseUrl: address)
+        // 本机回环无 Key 直接测（探针客户端放行回环空 Key，非回环
+        // 空 Key 如实报错）；不拿占位假 Key 冒充凭据。
+        let result = await GenericOpenAiApiClient().listModels(apiKey: key, baseUrl: address)
         switch result {
         case .success(let items):
             if items.isEmpty {
@@ -769,7 +802,8 @@ private struct ModelGenericAddSheet: View {
             baseUrl: baseUrl.trimmingCharacters(in: .whitespacesAndNewlines),
             model: modelName.trimmingCharacters(in: .whitespacesAndNewlines),
             apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines),
-            extra: ["model_origin": "manual"]
+            extra: ["model_origin": "manual"],
+            setAsCurrent: true
         )
         dismiss()
     }
