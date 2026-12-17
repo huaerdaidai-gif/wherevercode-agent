@@ -250,6 +250,31 @@ class AgentChatRouterTest {
     }
 
     @Test
+    fun `local opencode routes to ACP direct not the stale unverified copy`() {
+        val opencode = AgentRecord(
+            agentId = "opencode",
+            displayName = "OpenCode",
+            kind = AgentKind.DEVICE,
+            access = AgentAccess.CLI,
+            brainKind = BrainKind.AGENT_RUNTIME,
+            adapterId = "opencode",
+            binary = "opencode",
+        )
+        val route = AgentChatRouter.resolve(
+            opencode,
+            listOf(cliConfig("codex")),
+            configured("cli-membership"),
+        )
+
+        assertTrue(route is AgentChatRoute.UseLocalAcp)
+        val text = AgentChatRouter.describeRoute(opencode, route)
+        assertTrue(text.contains("ACP 直连"))
+        assertFalse(text.contains("暂无已验证"))
+        assertFalse(text.contains("queued"))
+        assertFalse(text.contains("等它认领"))
+    }
+
+    @Test
     fun `grok agent routes to its matching generic brain`() {
         val grok = AgentRecord(
             agentId = "grok",
