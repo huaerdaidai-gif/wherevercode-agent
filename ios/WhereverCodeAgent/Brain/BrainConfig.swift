@@ -262,22 +262,14 @@ public enum BrainConfigValidator {
     }
 
     public static func isAllowedBaseUrl(_ url: String) -> Bool {
-        let lower = url.trimmingCharacters(in: .whitespaces).lowercased()
-        if lower.hasPrefix("https://") { return true }
-        // Local/LAN-model exception:
-        for host in ["http://127.0.0.1", "http://localhost"] {
-            if lower == host { return true }
-            if lower.hasPrefix(host + "/") || lower.hasPrefix(host + ":")
-                || lower.hasPrefix(host + "?") || lower.hasPrefix(host + "#") {
-                return true
-            }
-        }
-        if lower.hasPrefix("http://") {
-            let withoutScheme = lower.dropFirst("http://".count)
-            let host = String(withoutScheme.prefix { !["/", ":", "?", "#"].contains($0) })
-            if isPrivateLanIpv4(host) { return true }
-        }
-        return false
+        guard let parts = strictBaseUrlParts(url) else { return false }
+        if parts.scheme == "https" { return true }
+        guard parts.scheme == "http" else { return false }
+        // Local/LAN-model exception: the parsed host must be exactly
+        // 127.0.0.1 / localhost or a private-LAN IPv4, never a longer
+        // host or userinfo that merely starts with those strings.
+        return parts.host == "127.0.0.1" || parts.host == "localhost"
+            || isPrivateLanIpv4(parts.host)
     }
 
     /// Export a config for backup/sharing: reference names only,
