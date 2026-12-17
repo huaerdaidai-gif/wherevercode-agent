@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 import java.net.SocketTimeoutException
 import org.json.JSONArray
 import org.json.JSONObject
+import wherevercode.agent.brain.BrainConfigValidator
 import wherevercode.agent.brain.ChatMessage
 import wherevercode.agent.brain.ChatRequest
 import wherevercode.agent.brain.ModelInfo
@@ -140,10 +141,15 @@ class DeepSeekApiClient(
         }
     }.flowOn(Dispatchers.IO)
 
-    /** Probe the model catalogue. This is a read-only GET; no inference cost. */
+    /**
+     * Probe the model catalogue. This is a read-only GET; no inference
+     * cost. A blank key is only rejected for non-loopback addresses:
+     * a local 127.0.0.1/localhost proxy needs no key, and the model
+     * page's test-connection entry reuses this probe for such entries.
+     */
     suspend fun listModels(apiKey: String, baseUrl: String): Result<List<ModelInfo>> =
         withContext(Dispatchers.IO) {
-            if (apiKey.isBlank()) {
+            if (apiKey.isBlank() && !BrainConfigValidator.isLocalModelUrl(baseUrl)) {
                 return@withContext Result.failure(
                     IllegalStateException("未配置 DeepSeek API Key。"),
                 )
@@ -410,7 +416,11 @@ class HttpsDeepSeekTransport(
         connection.readTimeout = readTimeoutMs
         connection.setRequestProperty("Content-Type", "application/json")
         connection.setRequestProperty("Accept", "text/event-stream")
-        connection.setRequestProperty("Authorization", "Bearer $apiKey")
+        // No-key loopback entries send no Authorization header at all,
+        // never an empty Bearer token.
+        if (apiKey.isNotBlank()) {
+            connection.setRequestProperty("Authorization", "Bearer $apiKey")
+        }
         connection.outputStream.use { it.write(requestBody.toByteArray(Charsets.UTF_8)) }
         return HttpsDeepSeekConnection(connection)
     }
@@ -421,7 +431,9 @@ class HttpsDeepSeekTransport(
         connection.connectTimeout = connectTimeoutMs
         connection.readTimeout = readTimeoutMs
         connection.setRequestProperty("Accept", "application/json")
-        connection.setRequestProperty("Authorization", "Bearer $apiKey")
+        if (apiKey.isNotBlank()) {
+            connection.setRequestProperty("Authorization", "Bearer $apiKey")
+        }
         return HttpsDeepSeekConnection(connection)
     }
 }
