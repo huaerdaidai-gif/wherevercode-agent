@@ -235,7 +235,7 @@ class WebSeatSession(
         repeat(20) {
             delay(500)
             val st = probe() ?: return@repeat
-            val ok = if (resolved.usesGenericDriver) {
+            val ok = if (!resolved.usesClaudeDriver) {
                 WebSeatHostPolicy.isSameSite(resolved.homeUrl, st.href) &&
                     GenericSeatScripts.probeLooksLoggedIn(st.href, st.composer)
             } else {
@@ -256,7 +256,7 @@ class WebSeatSession(
      * 硬伤（登录页 / 地区不可用页 / 视口为零），本轮直接让路。
      */
     suspend fun healthGate(): Health {
-        if (resolved.usesGenericDriver) return genericHealthGate()
+        if (!resolved.usesClaudeDriver) return genericHealthGate()
         var st = probe() ?: return Health.SOFT
         // 视口为零可能只是瞬时态（冻结刚恢复、分屏切换、键盘弹起）：
         // 隔 1.5 秒复采一次再定硬伤，防误杀慢设备（Claude 审查意见）。

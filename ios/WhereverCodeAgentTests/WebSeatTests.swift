@@ -98,6 +98,53 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(restored.effectiveDriverId, "gemini-web")
     }
 
+    func testNonClaudeDedicatedDriversUseGenericHealthAndLoginCriteria() {
+        func resolved(_ driverId: String, _ home: String)
+            -> WebSeatResolvedSite {
+            WebSeatResolvedSite(
+                driverId: driverId, displayName: driverId,
+                homeURL: URL(string: home)!, loginURL: URL(string: home)!,
+                mentionHandles: [], platformAgentId: driverId,
+                isCustom: false)
+        }
+        let dedicated: [(String, String)] = [
+            (WebSeatDriverKind.gpt, "https://chatgpt.com/"),
+            (WebSeatDriverKind.gemini, "https://gemini.google.com/app"),
+            (WebSeatDriverKind.grok, "https://grok.com/"),
+            (WebSeatDriverKind.muse, "https://muse.ai/"),
+            (WebSeatDriverKind.doubao, "https://www.doubao.com/chat/"),
+            (WebSeatDriverKind.deepseek, "https://chat.deepseek.com/"),
+            (WebSeatDriverKind.qwen, "https://www.qianwen.com/"),
+            (WebSeatDriverKind.kimi, "https://www.kimi.com/"),
+            (WebSeatDriverKind.generic, "https://example.com/"),
+        ]
+        for (driverId, home) in dedicated {
+            XCTAssertFalse(resolved(driverId, home).usesClaudeDriver, driverId)
+        }
+        XCTAssertTrue(resolved(
+            WebSeatDriverKind.claude, "https://claude.ai/new"
+        ).usesClaudeDriver)
+        func classify(_ href: String) -> WebSeatHealthPolicy.Health {
+            WebSeatHealthPolicy.classify(
+                href: href,
+                sameSite: WebSeatHostPolicy.isSameSite(
+                    homeURL: URL(string: "https://chatgpt.com/")!,
+                    href: href),
+                composer: true, visibleComposer: true,
+                sendPresent: true, innerWidth: 390, innerHeight: 844)
+        }
+        XCTAssertEqual(classify("https://chatgpt.com/"), .ok)
+        XCTAssertEqual(classify("https://chatgpt.com/auth/login"), .hardLogin)
+        XCTAssertTrue(GenericSeatScripts.probeLooksLoggedIn(
+            href: "https://chatgpt.com/c/abc", composer: true))
+        XCTAssertFalse(GenericSeatScripts.probeLooksLoggedIn(
+            href: "https://chatgpt.com/auth/login", composer: true))
+        XCTAssertTrue(ClaudeSeatScripts.probeLooksLoggedIn(
+            href: "https://claude.ai/new", composer: true))
+        XCTAssertFalse(ClaudeSeatScripts.probeLooksLoggedIn(
+            href: "https://claude.ai/login", composer: true))
+    }
+
     func testOwnerMentionTriggers() {
         XCTAssertTrue(gate(sender: "app", text: "@Claude（网页版）在吗"))
         XCTAssertTrue(gate(sender: "app", text: "@所有人 都看看"))

@@ -427,6 +427,10 @@ public struct WebSeatResolvedSite: Equatable, Sendable {
     public let isCustom: Bool
 
     public var usesGenericDriver: Bool { driverId == WebSeatDriverKind.generic }
+    /// Only Claude keeps the claude.ai-specific health/login
+    /// criteria; every other dedicated driver (GPT/Gemini/…)
+    /// and generic use the same-site generic criteria.
+    public var usesClaudeDriver: Bool { driverId == WebSeatDriverKind.claude }
 
     public init(builtin site: WebSeatSite) {
         self.driverId = site.driverId
@@ -2087,7 +2091,7 @@ public final class WebSeatSession {
     /// True when the seat's browser profile is logged in at
     /// claude.ai (composer reachable on /new, no login bounce).
     public func probeLogin() async -> Bool {
-        if resolved.usesGenericDriver {
+        if !resolved.usesClaudeDriver {
             // Probe the CURRENT page only: never navigate away
             // from the user's conversation to check login state
             // (GPT review P1).
@@ -2124,7 +2128,7 @@ public final class WebSeatSession {
     /// briefly and re-checks; hard* = login page / region-blocked
     /// page / zero viewport — yield immediately.
     public func healthGate() async -> Health {
-        if resolved.usesGenericDriver { return await genericHealthGate() }
+        if !resolved.usesClaudeDriver { return await genericHealthGate() }
         guard var st = await probe() else { return .soft }
         // A zero viewport can be a transient state (just unfrozen,
         // split-view change, keyboard up): sample again after
