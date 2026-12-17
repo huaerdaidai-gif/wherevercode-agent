@@ -103,6 +103,12 @@ public final class WebSeatEngine: ObservableObject {
         guard !running else { return }
         running = true
         reloadSeats()
+        // Startup clears persisted duty errors: they describe a
+        // past attempt, not current state (Funk 2026-12-18).
+        // A fresh failure this session re-records via setDuty.
+        for seat in seats where !seat.dutyError.isEmpty {
+            persistDutyError(seat, nil)
+        }
         refreshDriverPackages()
         let seats = self.seats
         for seat in seats {
@@ -209,6 +215,13 @@ public final class WebSeatEngine: ObservableObject {
         let transport = self.transport(for: seat)
         if let list = try? await transport.seatInstances() {
             instances[seat.seatId] = list
+            // A live duty instance proves any persisted duty-set
+            // error stale (322 seat page kept instance_offline
+            // while this device was online + on duty).
+            if list.contains(where: { $0.isActive && $0.state == "online" }),
+               !freshSeat(seat).dutyError.isEmpty {
+                persistDutyError(seat, nil)
+            }
         }
         if let active = try? await transport.seatActiveInstance() {
             activeInstances[seat.seatId] = active

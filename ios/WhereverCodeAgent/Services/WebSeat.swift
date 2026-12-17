@@ -1043,14 +1043,16 @@ public enum DirectDmPolicy {
     public static func heartbeatHealthy(loggedIn: Bool) -> Bool { loggedIn }
 }
 
-/// Pure health classification (R4, mirror of Android): ok
-/// requires same site, a *visible* composer and a real
-/// viewport, and no login/region bounce. Blank pages,
-/// invisible composers and a missing send control are never
-/// ok. A disabled send button while the composer is empty is
-/// normal on GPT/Gemini, so send capability is judged by
-/// presence here and proven only by SEND/CONFIRM; healthy
-/// never means accepting or send-verified.
+/// Pure health classification (mirror of Android): ok
+/// requires same site, a composer in the DOM and a real
+/// viewport, and no login/region bounce (same bar as the
+/// Claude path). visibleComposer/sendPresent are diagnostics
+/// only, never gates: ChatGPT's empty composer has no send
+/// button in the DOM and its editor can report zero offset
+/// size while logged in, so gating on either made every
+/// channel @ skip forever while heartbeat said healthy
+/// (322). Send capability is proven by ask's focus check
+/// plus SEND/CONFIRM; healthy never means accepting.
 public enum WebSeatHealthPolicy {
     public enum Health: Equatable, Sendable {
         case ok, soft, hardLogin, hardBlocked
@@ -1065,8 +1067,7 @@ public enum WebSeatHealthPolicy {
             || h.contains("/auth") { return .hardLogin }
         if h.contains("app-unavailable-in-region") { return .hardBlocked }
         if h.isEmpty || h == "about:blank" || !sameSite { return .soft }
-        if !composer || !visibleComposer { return .soft }
-        if sendPresent == false { return .soft }
+        if !composer { return .soft }
         if innerWidth <= 0 || innerHeight <= 0 { return .hardBlocked }
         return .ok
     }

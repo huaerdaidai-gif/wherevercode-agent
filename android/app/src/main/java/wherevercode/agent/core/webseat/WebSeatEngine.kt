@@ -816,6 +816,18 @@ class WebSeatEngine(
             val list = runCatching { transport.seatInstances() }.getOrNull() ?: return@launch
             val active = runCatching { transport.seatActiveInstance() }.getOrNull()
             var changed = false
+            // A live duty instance proves any persisted duty-set
+            // error stale (322: instance_offline stayed on the
+            // seat page while this device was online + on duty).
+            if (list.any { it.isActive && it.state == "online" }) {
+                val fresh = freshSeat(seat)
+                if (fresh.dutyError.isNotBlank()) {
+                    fresh.dutyError = ""
+                    fresh.dutyErrorAtEpochSeconds = 0
+                    store.saveSeat(fresh)
+                    changed = true
+                }
+            }
             if (instances[seat.seatId] != list) {
                 instances[seat.seatId] = list
                 changed = true
@@ -942,6 +954,17 @@ class WebSeatEngine(
         // 席位是外围功能：状态刷新要碰令牌仓库（Keystore），出任何问题
         // 只降级本功能，绝不能把异常抛进宿主 Activity 的生命周期。
         try {
+            // Startup clears persisted duty errors: they describe
+            // a past attempt, not current state, and must not sit
+            // on the seat page forever (Funk 2026-12-18). A fresh
+            // failure this session re-records via setDuty.
+            for (seat in seats()) {
+                if (seat.dutyError.isNotBlank()) {
+                    seat.dutyError = ""
+                    seat.dutyErrorAtEpochSeconds = 0
+                    store.saveSeat(seat)
+                }
+            }
             reconcileAgentRecords()
             for (seat in seats()) {
                 refreshStatus(seat)
