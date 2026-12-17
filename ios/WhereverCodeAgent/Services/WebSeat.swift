@@ -1372,11 +1372,12 @@ public enum WebSeatGate {
         }
         let mentioned = (text.contains("@所有人")
             && handles.contains("@所有人"))
-            || unshadowed(ownSpans, rivals: otherShadow)
+            || unshadowed(ownSpans, rivals: otherShadow + ownShadow)
         if mentioned { return true }
         if !fromOwner { return false }
         if isDM { return true }
-        let otherOnly = unshadowed(otherSpans, rivals: ownShadow)
+        let otherOnly = unshadowed(
+            otherSpans, rivals: ownShadow + otherShadow)
         return threadRoot != nil && !otherOnly
     }
 

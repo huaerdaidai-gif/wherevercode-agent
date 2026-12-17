@@ -769,11 +769,11 @@ object WebSeatGate {
             }
         }
         val mentioned = (text.contains("@所有人") &&
-            "@所有人" in handles) || unshadowed(ownSpans, otherShadow)
+            "@所有人" in handles) || unshadowed(ownSpans, otherShadow + ownShadow)
         if (mentioned) return true
         if (!fromOwner) return false
         if (isDM) return true
-        val otherOnly = unshadowed(otherSpans, ownShadow)
+        val otherOnly = unshadowed(otherSpans, ownShadow + otherShadow)
         return threadRoot != null && !otherOnly
     }
 
