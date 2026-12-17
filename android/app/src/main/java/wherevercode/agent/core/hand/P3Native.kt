@@ -575,7 +575,7 @@ class AcpSession(
 ) {
     private val proc: Process
     private val writer: java.io.BufferedWriter
-    private val reader: BufferedReader
+    private val lineReader: TimedLineReader
     private val stderrBuf = StringBuilder()
     private var nextId = 1
     @Volatile private var closed = false
@@ -586,7 +586,7 @@ class AcpSession(
         pb.environment().putAll(env)
         proc = pb.start()
         writer = proc.outputStream.bufferedWriter()
-        reader = BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8))
+        lineReader = TimedLineReader(proc.inputStream)
         Thread {
             try {
                 proc.errorStream.bufferedReader().forEachLine {
@@ -723,21 +723,8 @@ class AcpSession(
         }
     }
 
-    private fun readLineWithTimeout(timeoutMs: Long): String? {
-        // BufferedReader has no timed read; poll ready() with a short
-        // sleep. ACP lines are newline-delimited and the agent is a
-        // local child, so this stays cheap.
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            if (reader.ready()) return reader.readLine()
-            if (!proc.isAlive) {
-                // Drain any final buffered line, else report closed.
-                return if (reader.ready()) reader.readLine() else null
-            }
-            Thread.sleep(20)
-        }
-        return null
-    }
+    private fun readLineWithTimeout(timeoutMs: Long): String? =
+        lineReader.readLine(timeoutMs) { proc.isAlive }
 
     private fun extractUpdateText(update: JSONObject?): String {
         if (update == null) return ""
@@ -786,5 +773,55 @@ class AcpSession(
             .put("output", collected.toString())
             .put("stopReason", result.optString("stopReason", "end_turn"))
             .put("result", result)
+    }
+}
+
+
+/**
+ * Deadline-bound line reader over a child process stdout.
+ * BufferedReader.ready()+readLine() blocks forever on a partial line
+ * with no newline (316 real device: run hung with zero frames past
+ * every timeout). This reader polls available() and never blocks
+ * past the deadline; a partial line at deadline is a timeout (null).
+ */
+class TimedLineReader(private val input: java.io.InputStream) {
+    private val buf = StringBuilder()
+    fun readLine(timeoutMs: Long, alive: () -> Boolean): String? {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (true) {
+            val nl = buf.indexOf("\n")
+            if (nl >= 0) {
+                val line = buf.substring(0, nl).trimEnd('\r')
+                buf.delete(0, nl + 1)
+                return line
+            }
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining <= 0) return null
+            val avail = try { input.available() } catch (_: Exception) { 0 }
+            if (avail > 0) {
+                val chunk = ByteArray(minOf(avail, 8192))
+                val n = try { input.read(chunk) } catch (_: Exception) { -1 }
+                if (n < 0) {
+                    if (buf.isNotEmpty()) {
+                        val line = buf.toString(); buf.setLength(0); return line
+                    }
+                    return null
+                }
+                buf.append(String(chunk, 0, n, Charsets.UTF_8))
+                continue
+            }
+            if (!alive()) {
+                // Process ended: drain once more, else closed.
+                val a2 = try { input.available() } catch (_: Exception) { 0 }
+                if (a2 <= 0) {
+                    if (buf.isNotEmpty()) {
+                        val line = buf.toString(); buf.setLength(0); return line
+                    }
+                    return null
+                }
+                continue
+            }
+            Thread.sleep(minOf(20L, remaining))
+        }
     }
 }

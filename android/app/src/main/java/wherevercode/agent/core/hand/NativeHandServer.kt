@@ -54,6 +54,7 @@ class NativeHandServer(
     private val allowV1: Boolean = true,
     private val onRelayConfig: ((String, String) -> Unit)? = null,
     private val opencodeEnvProvider: (() -> Map<String, String>)? = null,
+    private val screenHandler: ((String, JSONObject) -> JSONObject)? = null,
 ) {
     private val lock = Any()
     private val random = SecureRandom()
@@ -634,7 +635,10 @@ class NativeHandServer(
                     .put("display_name", displayName)
                     .put("hand_version", "native-1")
                     .put("agents_count", agents().length())
-                    .put("gui_available", false)
+                    .put("gui_available", try {
+                        screenHandler?.invoke("screen_status", JSONObject())
+                            ?.optBoolean("connected") == true
+                    } catch (_: Exception) { false })
                     .put("uptime_seconds",
                         (System.currentTimeMillis() - startedAt) / 1000)
                 if (relayAddress.isNotBlank()) {
@@ -643,10 +647,36 @@ class NativeHandServer(
                 }
                 channel.send(envelope, "wherevercode_device_admin_reply", args, seq + 1)
             }
-            "update_hand" -> channel.error(envelope, seq + 1, ERR_COMMAND_NOT_ALLOWED,
+            else -> if (action.startsWith("screen_")) {
+                // Screen leg: APPROVED paired clients only (revocation
+                // is enforced locally here, not by seat self-claim).
+                if (clientStatus(clientId) != "APPROVED") {
+                    channel.error(envelope, seq + 1, ERR_NOT_AUTHORIZED,
+                        "屏幕腿只接受已批准配对客户端"); return
+                }
+                val handler = screenHandler
+                if (handler == null) {
+                    channel.error(envelope, seq + 1, ERR_COMMAND_NOT_ALLOWED,
+                        "原生 Hand 未接屏幕腿"); return
+                }
+                val args = envelope.optJSONObject("args") ?: JSONObject()
+                val result = try { handler(action, args) } catch (e: Exception) {
+                    JSONObject().put("error", "screen_failed")
+                        .put("message", "屏幕腿执行失败：${e.message}")
+                }
+                audit(JSONObject().put("event", "screen").put("action", action)
+                    .put("client", clientId)
+                    .put("outcome", result.optString("outcome", result.optString("error", "ok"))))
+                if (result.has("error")) {
+                    channel.error(envelope, seq + 1, result.optString("error"),
+                        result.optString("message"))
+                } else {
+                    channel.send(envelope, "wherevercode_device_admin_reply", result, seq + 1)
+                }
+            } else if (action == "update_hand") channel.error(envelope, seq + 1, ERR_COMMAND_NOT_ALLOWED,
                 "原生 Hand 随 App 更新，不支持远程自更新")
-            else -> channel.error(envelope, seq + 1, ERR_COMMAND_NOT_ALLOWED,
-                "不支持的管理操作：$action（原生 Hand 无 GUI 设备控制）")
+            else channel.error(envelope, seq + 1, ERR_COMMAND_NOT_ALLOWED,
+                "不支持的管理操作：$action")
         }
     }
 
@@ -855,6 +885,9 @@ class NativeHandServer(
         // sent no frame for 360s (prompt hung, client gave up first).
         // A progress frame every 15s proves liveness on the wire; the
         // overall deadline below guarantees a terminal error frame.
+        // Immediate wire proof the run was accepted (316: zero frames
+        // for minutes made a hang indistinguishable from a dead relay).
+        progress("任务已受理，正在启动 Agent")
         val runStartedAt = System.currentTimeMillis()
         val runDone = java.util.concurrent.atomic.AtomicBoolean(false)
         val heartbeat = Thread {

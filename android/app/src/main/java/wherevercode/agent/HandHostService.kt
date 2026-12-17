@@ -21,6 +21,7 @@ import wherevercode.agent.core.hand.HandDiagnostics
 import wherevercode.agent.core.hand.HandRuntime
 import wherevercode.agent.core.hand.NativeHandServer
 import wherevercode.agent.core.hand.P3Native
+import wherevercode.agent.core.screenleg.ScreenLegHost
 import wherevercode.agent.brain.BrainKeyStore
 import wherevercode.agent.models.ModelConfigStore
 import java.util.UUID
@@ -194,7 +195,7 @@ class HandHostService : Service() {
             try {
                 val shimDir = ensureShim(this)
                 val stateDir = File(filesDir, "hand-host").apply { mkdirs() }
-                val server = NativeHandServer(stateDir, onRelayConfig = { addr, secret ->
+                val server = NativeHandServer(stateDir, screenHandler = { action, args -> ScreenLegHost.handle(action, args) }, onRelayConfig = { addr, secret ->
                     getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                         .putString("relay_addr", addr)
                         .putString("relay_token", secret)
@@ -222,8 +223,8 @@ class HandHostService : Service() {
                                 .getSecret(ref)
                             if (!key.isNullOrBlank()) {
                                 P3Native.opencodeProviderEnv(base, model, key)
-                            } else emptyMap()
-                        } else emptyMap()
+                            } else devEcoFallbackEnv()
+                        } else devEcoFallbackEnv()
                     } catch (_: Exception) { emptyMap() }
                 })
                 server.getOrCreatePairCode()
@@ -434,4 +435,15 @@ class HandHostService : Service() {
             }.start()
         }
     }
+
+    /**
+     * Huawei DevEco proxy runs in the K70 Termux container on the same
+     * loopback (127.0.0.1:17128/v2, GLM-5.3-DevEco): sandbox opencode
+     * shares the loopback, so inject it when the model page has no
+     * usable entry. If the proxy is down the prompt fails with a real
+     * error frame instead of hanging on an empty config.
+     */
+    private fun devEcoFallbackEnv(): Map<String, String> =
+        P3Native.opencodeProviderEnv(
+            "http://127.0.0.1:17128/v2", "GLM-5.3-DevEco", "deveco-local")
 }

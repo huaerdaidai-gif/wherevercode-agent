@@ -46,6 +46,8 @@ data class NumberedElement(
     val identity: NodeIdentity,
     val label: String,
     val password: Boolean,
+    val editable: Boolean = false,
+    val scrollable: Boolean = false,
 )
 
 data class Observation(
@@ -304,4 +306,57 @@ class ScreenLegActionQueue(private val journal: ScreenLegJournal? = null) {
         const val MAX_STATES = 512
         const val MAX_QUEUE = 32
     }
+}
+
+
+/** One-time human confirmation bound to a concrete element identity. */
+data class PendingConfirmation(
+    val id: Long,
+    val elementNumber: Int,
+    val fingerprint: String,
+    val observationVersion: Long,
+    val windowId: Int,
+    val targetPackage: String,
+    val label: String,
+    val expiresAtMs: Long,
+)
+
+class ConfirmationGate {
+    private var pending: PendingConfirmation? = null
+    private var nextId = 1L
+    @Synchronized
+    fun request(element: NumberedElement, observation: Observation, nowMs: Long, ttlMs: Long = 60_000): PendingConfirmation? {
+        val cur = pending
+        if (cur != null && cur.expiresAtMs > nowMs) return null
+        val p = PendingConfirmation(nextId++, element.number, element.identity.fingerprint(),
+            observation.version, observation.windowId, observation.targetPackage, element.label, nowMs + ttlMs)
+        pending = p
+        return p
+    }
+    @Synchronized fun current(nowMs: Long): PendingConfirmation? =
+        pending?.takeIf { it.expiresAtMs > nowMs }.also { if (it == null) pending = null }
+    /** Approve consumes the confirmation exactly once; expired approves nothing. */
+    @Synchronized fun approve(id: Long, nowMs: Long): PendingConfirmation? {
+        val p = current(nowMs) ?: return null
+        if (p.id != id) return null
+        pending = null
+        return p
+    }
+    @Synchronized fun reject(id: Long): Boolean {
+        if (pending?.id != id) return false
+        pending = null
+        return true
+    }
+    @Synchronized fun clear() { pending = null }
+}
+
+data class ScreenAuditEntry(val tsMs: Long, val action: String, val detail: String, val outcome: String)
+
+class ScreenAuditLog(private val max: Int = 200) {
+    private val entries = ArrayDeque<ScreenAuditEntry>()
+    @Synchronized fun add(action: String, detail: String, outcome: String, nowMs: Long = System.currentTimeMillis()) {
+        entries.addLast(ScreenAuditEntry(nowMs, action, detail, outcome))
+        while (entries.size > max) entries.removeFirst()
+    }
+    @Synchronized fun tail(n: Int = 20): List<ScreenAuditEntry> = entries.takeLast(n)
 }

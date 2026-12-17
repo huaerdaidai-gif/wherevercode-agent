@@ -5,6 +5,9 @@ import android.graphics.Rect
 import android.view.accessibility.AccessibilityEvent
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
+import android.os.Bundle
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
@@ -28,6 +31,10 @@ class ScreenLegAccessibilityService : AccessibilityService() {
 
     private val eventVersion = AtomicLong(0)
     private val pendingIdentities = mutableMapOf<Long, NodeIdentity>()
+    val auditLog = ScreenAuditLog()
+    val confirmationGate = ConfirmationGate()
+    @Volatile private var confirmedFingerprint: String? = null
+    @Volatile private var confirmedUntilMs: Long = 0
     lateinit var queue: ScreenLegActionQueue
         private set
 
@@ -122,7 +129,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         if (bounds.width() > 0 && bounds.height() > 0 && (label.isNotBlank() || node.isClickable)) {
             val identity = identityOf(node, bounds)
             if (identity.packageName == target) {
-                out += NumberedElement(out.size + 1, identity, label, node.isPassword)
+                out += NumberedElement(out.size + 1, identity, label, node.isPassword, node.isEditable, node.isScrollable)
             }
         }
         for (i in 0 until node.childCount) {
@@ -221,7 +228,10 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         if (expected.fingerprint() != request.expectedFingerprint) {
             return ClickOutcome.REJECTED_IDENTITY_CHANGED
         }
-        if (!LowRiskAllowlist.isAllowed(request.label)) {
+        val humanConfirmed = confirmedFingerprint == request.expectedFingerprint &&
+            System.currentTimeMillis() < confirmedUntilMs
+        if (!humanConfirmed &&
+            (request.label.isBlank() || IrreversibleClassifier.isIrreversible(request.label))) {
             return ClickOutcome.REJECTED_IRREVERSIBLE
         }
         val root = rootInActiveWindow ?: return ClickOutcome.REJECTED_NOT_CONNECTED
@@ -239,6 +249,136 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         if (!queue.tryEnterInjecting(request.id)) return ClickOutcome.REJECTED_STOPPED
         val ok = live.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         return if (ok) ClickOutcome.CLICKED else ClickOutcome.REJECTED_PERFORM_FAILED
+    }
+
+
+    // -- host-facing API (via ScreenLegHost, sealed admin channel) -------
+
+    fun statusLine(): String {
+        val q = if (::queue.isInitialized) queue else null
+        val pending = confirmationGate.current(System.currentTimeMillis())
+        return "connected=true target=${targetPackage ?: "none"} " +
+            "stopped=${q?.isStopped()} frozen=${q?.isFrozen()} queued=${q?.queuedCount()} " +
+            "pending_confirmation=${pending?.let { "${it.id}:${it.label}" } ?: "none"}"
+    }
+
+    /** Click by element number from a fresh observation. Irreversible or
+     *  unlabelled elements create a one-time pending confirmation instead
+     *  of injecting; Funk approves in the App diagnostics page. */
+    fun clickElement(number: Int): Pair<ClickOutcome?, PendingConfirmation?> {
+        val observation = observe() ?: return ClickOutcome.REJECTED_NOT_CONNECTED to null
+        val element = observation.byNumber(number)
+            ?: return ClickOutcome.REJECTED_IDENTITY_CHANGED to null
+        val req = enqueueFromObservation(observation, number)
+            ?: return ClickOutcome.REJECTED_STALE_OBSERVATION to null
+        val outcome = executeNext()
+        auditLog.add("click", "#$number ${element.label}", outcome?.name ?: "none")
+        if (outcome == ClickOutcome.REJECTED_IRREVERSIBLE) {
+            val pending = confirmationGate.request(element, observation, System.currentTimeMillis())
+            auditLog.add("confirm_request", "#$number ${element.label}", pending?.id?.toString() ?: "busy")
+            return outcome to pending
+        }
+        return outcome to null
+    }
+
+    /** Human approval from the App UI: consumes confirmation once, then
+     *  re-observes and clicks only if the same fingerprint still exists. */
+    fun approvePending(id: Long): ClickOutcome {
+        val pending = confirmationGate.approve(id, System.currentTimeMillis())
+            ?: return ClickOutcome.REJECTED_STALE_OBSERVATION
+        val observation = observe() ?: return ClickOutcome.REJECTED_NOT_CONNECTED
+        val element = observation.elements.firstOrNull {
+            it.identity.fingerprint() == pending.fingerprint
+        } ?: return ClickOutcome.REJECTED_IDENTITY_CHANGED
+        confirmedFingerprint = pending.fingerprint
+        confirmedUntilMs = System.currentTimeMillis() + 30_000
+        val req = enqueueFromObservation(observation, element.number)
+            ?: return ClickOutcome.REJECTED_STALE_OBSERVATION
+        val outcome = executeNext() ?: ClickOutcome.REJECTED_STALE_OBSERVATION
+        confirmedFingerprint = null
+        auditLog.add("confirm_approve_click", "#${element.number} ${element.label}", outcome.name)
+        return outcome
+    }
+
+    fun rejectPending(id: Long): Boolean {
+        val ok = confirmationGate.reject(id)
+        auditLog.add("confirm_reject", id.toString(), ok.toString())
+        return ok
+    }
+
+    fun pendingConfirmation(): PendingConfirmation? =
+        confirmationGate.current(System.currentTimeMillis())
+
+    private fun liveElement(number: Int): Pair<Observation, AccessibilityNodeInfo>? {
+        val observation = observe() ?: return null
+        val element = observation.byNumber(number) ?: return null
+        val root = rootInActiveWindow ?: return null
+        val matches = mutableListOf<AccessibilityNodeInfo>()
+        findLiveMatches(root, element.identity, 0,
+            SystemClock.elapsedRealtime() + COLLECT_BUDGET_MS, matches, intArrayOf(0))
+        if (matches.size != 1) return null
+        return observation to matches[0]
+    }
+
+    /** Swipe across an element's bounds (scroll lists/pages). Direction: up/down/left/right. */
+    fun swipeElement(number: Int, direction: String): String {
+        val (observation, node) = liveElement(number) ?: return "REJECTED_IDENTITY_CHANGED"
+        val bounds = Rect().also { node.getBoundsInScreen(it) }
+        val cx = bounds.centerX().toFloat(); val cy = bounds.centerY().toFloat()
+        val dx = bounds.width() * 0.35f; val dy = bounds.height() * 0.35f
+        val (x1, y1, x2, y2) = when (direction.lowercase()) {
+            "up" -> listOf(cx, cy + dy, cx, cy - dy)
+            "down" -> listOf(cx, cy - dy, cx, cy + dy)
+            "left" -> listOf(cx + dx, cy, cx - dx, cy)
+            "right" -> listOf(cx - dx, cy, cx + dx, cy)
+            else -> return "REJECTED_BAD_DIRECTION"
+        }
+        val path = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 300)).build()
+        val ok = dispatchGesture(gesture, null, null)
+        auditLog.add("swipe", "#$number $direction", ok.toString())
+        return if (ok) "DISPATCHED" else "REJECTED_PERFORM_FAILED"
+    }
+
+    /** Set text on an editable element. Password fields are refused. */
+    fun inputText(number: Int, text: String): String {
+        val observation = observe() ?: return "REJECTED_NOT_CONNECTED"
+        val element = observation.byNumber(number) ?: return "REJECTED_IDENTITY_CHANGED"
+        if (element.password) return "REJECTED_PASSWORD_FIELD"
+        if (!element.editable) return "REJECTED_NOT_EDITABLE"
+        val (_, node) = liveElement(number) ?: return "REJECTED_IDENTITY_CHANGED"
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        auditLog.add("input", "#$number len=${text.length}", ok.toString())
+        return if (ok) "INPUT_SET" else "REJECTED_PERFORM_FAILED"
+    }
+
+    fun globalAction(name: String): String {
+        val action = when (name.lowercase()) {
+            "back" -> GLOBAL_ACTION_BACK
+            "home" -> GLOBAL_ACTION_HOME
+            "recents" -> GLOBAL_ACTION_RECENTS
+            else -> return "REJECTED_BAD_ACTION"
+        }
+        val ok = performGlobalAction(action)
+        auditLog.add("global", name, ok.toString())
+        return if (ok) "DONE" else "REJECTED_PERFORM_FAILED"
+    }
+
+    fun emergencyStopNow(): Int {
+        confirmationGate.clear()
+        val cancelled = if (::queue.isInitialized) queue.emergencyStop() else 0
+        auditLog.add("emergency_stop", "", cancelled.toString())
+        return cancelled
+    }
+
+    fun resetByHumanNow(): Boolean {
+        val ok = if (::queue.isInitialized) queue.resetByHuman() else false
+        auditLog.add("reset_by_human", "", ok.toString())
+        return ok
     }
 
     companion object {
