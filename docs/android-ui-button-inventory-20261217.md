@@ -2,6 +2,8 @@
 
 基线 main `9b763d8a2873e92ddcaa6f340ab2fe6a3d83f8ce`（317），仓库 `huaerdaidai-gif/wherevercode-agent`。源码核对范围：`MainActivity.kt`（19799 行）+ `ui/**` 91 个 Kotlin 文件 + `core/screenleg/**` + `res/layout` 7 个布局。真机/模拟器验证：NOT_RUN（本席无设备/模拟器，全部结论为源码静态判定，运行时可点性标 NOT_RUN 处须真机复核）。
 
+> 口径补充（频道派单帖 277ebfb5，覆盖单内危险确认表述）：只针对自家 App `wherevercode.agent`，本 App 内全部按钮直点免逐个授权；其他 App 仍按原确认门；密码框内容仍不采集。下表「危险等级」按现行代码门禁+动作后果标注，供走查时识别后果，不代表本 App 内需逐个授权；现行代码仍会对空标签/不可逆关键词转确认（见判定规则），与新口径的差距由 muse1 标签聚合单、muse2 批准审计单跟进。Agent 单聊/派单测试入口：Agent 卡「对话/指派」文本按钮（ui/AgentScreenController.kt:697-699）同节点标签可直点，派单表单按钮见附录控制节（DispatchTaskUi）；真机点击验证 NOT_RUN。
+
 ## 屏幕腿判定规则（源码）
 
 - 观察：`ScreenLegAccessibilityService.collect`（core/screenleg/ScreenLegAccessibilityService.kt:111-141）只收 `isVisibleToUser`、bounds 宽高>0、且（标签非空或 isClickable）的节点；标签 = text 优先、否则 contentDescription；密码节点标签强制清空（:98-100,124-127）。
