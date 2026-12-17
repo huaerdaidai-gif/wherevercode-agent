@@ -723,7 +723,7 @@ class ChatViewModel : ViewModel() {
      * 时间线；仅归属仍匹配时才清当前运行态，不覆盖新轮次。
      */
     fun forceNewConversation(): Boolean {
-        remoteRunTaskId?.let { remotePort?.abortRun(it) }
+        remoteRunTaskId?.let { remotePort?.abortRun(it); localAcpPort?.abortRun(it) }
         remoteTurnJob?.cancel()
         manusTurnJob?.cancel()
         taskTurnJob?.cancel()
@@ -741,7 +741,7 @@ class ChatViewModel : ViewModel() {
      */
     fun stopTurnForNavigation() {
         if (!active.get()) return
-        remoteRunTaskId?.let { remotePort?.abortRun(it) }
+        remoteRunTaskId?.let { remotePort?.abortRun(it); localAcpPort?.abortRun(it) }
         remoteTurnJob?.cancel()
         manusTurnJob?.cancel()
         taskTurnJob?.cancel()
@@ -3065,7 +3065,7 @@ class ChatViewModel : ViewModel() {
     private fun stopRemoteTurn(): String {
         val error = sendRemoteControl(ControlAction.STOP) {
             remoteTurnGoalChanged = false
-            remoteRunTaskId?.let { remotePort?.abortRun(it) }
+            remoteRunTaskId?.let { remotePort?.abortRun(it); localAcpPort?.abortRun(it) }
             remoteTurnJob?.cancel()
         }
         val message = error ?: "已请求停止，等待远端回执；确认前保留执行流。"
@@ -3077,7 +3077,7 @@ class ChatViewModel : ViewModel() {
     private fun changeGoalRemoteTurn(): String {
         val error = sendRemoteControl(ControlAction.STOP) {
             remoteTurnGoalChanged = true
-            remoteRunTaskId?.let { remotePort?.abortRun(it) }
+            remoteRunTaskId?.let { remotePort?.abortRun(it); localAcpPort?.abortRun(it) }
             remoteTurnJob?.cancel()
         }
         val message = error ?: "已请求停止旧目标，等待远端确认后再输入新目标。"
