@@ -41,6 +41,16 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     }
     private val handler = Handler(Looper.getMainLooper())
     private val approvedCoordinator = ApprovedExecutionCoordinator(confirmationGate)
+    // The approved-action protocol itself (claim/enqueue/begin/inject/
+    // finish) lives in ApprovedInjectionExecutor so it is unit-testable
+    // against the real gate and queue; this service only supplies the
+    // Android-bound edges (observe, enqueue, live-node injection).
+    private val approvedExecutor = ApprovedInjectionExecutor(
+        confirmationGate,
+        { if (::queue.isInitialized) queue else null },
+        { action, detail, outcome -> auditLog.add(action, detail, outcome) },
+        System::currentTimeMillis,
+    )
     /** Full, untruncated result of the last approve/reject, shown on the
      *  diagnostics page via statusLine() (polls every 3s) and screen_status. */
     @Volatile var lastApproveResult: String? = null
@@ -110,13 +120,18 @@ class ScreenLegAccessibilityService : AccessibilityService() {
 
     private fun identityOf(node: AccessibilityNodeInfo, bounds: Rect): NodeIdentity {
         val password = node.isPassword
+        // Clickable containers bind their aggregated label into the identity,
+        // so a child-text change between observe and click changes the
+        // fingerprint and is refused instead of clicking under a stale label.
+        val aggregated = if (!password && node.isClickable) labelOf(node) else null
         return NodeIdentity(
             packageName = node.packageName?.toString().orEmpty(),
             windowId = node.windowId,
             className = node.className?.toString().orEmpty(),
             // Password nodes: no text, no description, anywhere.
-            text = if (password) "" else node.text?.toString().orEmpty(),
-            contentDescription = if (password) "" else node.contentDescription?.toString().orEmpty(),
+            text = aggregated ?: if (password) "" else node.text?.toString().orEmpty(),
+            contentDescription = if (aggregated != null || password) ""
+                else node.contentDescription?.toString().orEmpty(),
             viewIdResourceName = node.viewIdResourceName.orEmpty(),
             clickable = node.isClickable,
             enabled = node.isEnabled,
@@ -124,6 +139,47 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             selected = node.isSelected,
             bounds = "${bounds.left},${bounds.top},${bounds.right},${bounds.bottom}",
             password = password,
+        )
+    }
+
+
+    /**
+     * Element label: clickable containers aggregate descendant text and
+     * content descriptions (bounded, password subtrees excluded) so the
+     * confirmation gate judges the visible label, not a blank container.
+     * Non-clickable nodes keep their own text/description only, so large
+     * layout containers do not flood the element list with screen text.
+     */
+    private fun labelOf(node: AccessibilityNodeInfo): String {
+        if (node.isPassword) return ""
+        if (!node.isClickable) {
+            return node.text?.toString()?.takeIf { it.isNotBlank() }
+                ?: node.contentDescription?.toString().orEmpty()
+        }
+        val budget = intArrayOf(ScreenLegLabelAggregator.MAX_NODES)
+        return ScreenLegLabelAggregator.aggregate(labelNodeOf(node, 0, budget))
+    }
+
+    private fun labelNodeOf(node: AccessibilityNodeInfo, depth: Int, budget: IntArray): LabelNode {
+        val password = node.isPassword
+        val children = if (password || depth >= ScreenLegLabelAggregator.MAX_DEPTH) {
+            emptyList()
+        } else {
+            val out = mutableListOf<LabelNode>()
+            for (i in 0 until node.childCount) {
+                if (budget[0] <= 0) break
+                budget[0]--
+                val child = node.getChild(i) ?: continue
+                if (!child.isVisibleToUser) continue
+                out += labelNodeOf(child, depth + 1, budget)
+            }
+            out
+        }
+        return LabelNode(
+            text = if (password) "" else node.text?.toString().orEmpty(),
+            contentDescription = if (password) "" else node.contentDescription?.toString().orEmpty(),
+            password = password,
+            children = children,
         )
     }
 
@@ -140,11 +196,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         if (SystemClock.elapsedRealtime() > deadline) return
         if (!node.isVisibleToUser) return
         val bounds = Rect().also { node.getBoundsInScreen(it) }
-        val label = when {
-            node.isPassword -> ""
-            else -> node.text?.toString()?.takeIf { it.isNotBlank() }
-                ?: node.contentDescription?.toString().orEmpty()
-        }
+        val label = labelOf(node)
         if (bounds.width() > 0 && bounds.height() > 0 && (label.isNotBlank() || node.isClickable)) {
             val identity = identityOf(node, bounds)
             if (identity.packageName == target) {
@@ -210,6 +262,23 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         if (queue.isStopped()) return ClickOutcome.REJECTED_STOPPED
         if (queue.isFrozen()) return ClickOutcome.REJECTED_FROZEN
         val request = queue.takeNext() ?: return null
+        return executeTaken(request)
+    }
+
+    /**
+     * Execute exactly the queued request [request] (the approved-action
+     * path), never whatever happens to be at the head of the queue.
+     * Returns null only if it could not be taken as running.
+     */
+    private fun executeQueued(request: ClickRequest): ClickOutcome? {
+        if (!::queue.isInitialized) return ClickOutcome.REJECTED_NOT_CONNECTED
+        if (queue.isStopped()) return ClickOutcome.REJECTED_STOPPED
+        if (queue.isFrozen()) return ClickOutcome.REJECTED_FROZEN
+        val taken = queue.takeQueued(request.id) ?: return null
+        return executeTaken(taken)
+    }
+
+    private fun executeTaken(request: ClickRequest): ClickOutcome {
         val identity = pendingIdentities.remove(request.id)
         val outcome = if (identity == null) {
             ClickOutcome.REJECTED_IDENTITY_CHANGED
@@ -247,15 +316,25 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         if (expected.fingerprint() != request.expectedFingerprint) {
             return ClickOutcome.REJECTED_IDENTITY_CHANGED
         }
+        val root = rootInActiveWindow ?: return ClickOutcome.REJECTED_NOT_CONNECTED
+        // Package tiering uses the measured foreground package from the
+        // live root, never a caller-claimed package: a claimed own-App
+        // target cannot unlock direct clicking in another App, and a
+        // foreground/target mismatch is rejected, not downgraded.
+        val measuredForeground = root.packageName?.toString().orEmpty()
+        if (measuredForeground != target) {
+            return ClickOutcome.REJECTED_WRONG_PACKAGE
+        }
+        if (expected.packageName != measuredForeground) {
+            return ClickOutcome.REJECTED_WRONG_PACKAGE
+        }
         val humanConfirmed = confirmedFingerprint == request.expectedFingerprint &&
             System.currentTimeMillis() < confirmedUntilMs
-        if (!humanConfirmed &&
-            (request.label.isBlank() || IrreversibleClassifier.isIrreversible(request.label))) {
+        if (!humanConfirmed && ScreenLegClickGate.requiresConfirmation(
+                request.label, measuredForeground, request.targetPackage,
+            )
+        ) {
             return ClickOutcome.REJECTED_IRREVERSIBLE
-        }
-        val root = rootInActiveWindow ?: return ClickOutcome.REJECTED_NOT_CONNECTED
-        if (root.packageName?.toString().orEmpty() != target) {
-            return ClickOutcome.REJECTED_WRONG_PACKAGE
         }
         if (root.windowId != request.windowId) return ClickOutcome.REJECTED_STALE_OBSERVATION
         val matches = mutableListOf<AccessibilityNodeInfo>()
@@ -284,6 +363,8 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             "approved_armed=${armed?.let {
                 "${it.id}:${it.label}（已批准，回到原页面自动执行，" +
                     "剩余${(confirmationGate.approvedExpiresAtMs() - now) / 1000}秒）"
+            } ?: confirmationGate.injecting()?.let {
+                "${it.id}:${it.label}（注入已开始，结果待审计）"
             } ?: "none"}" +
             (lastApproveResult?.let { "\n批准结果：$it" } ?: "")
     }
@@ -305,9 +386,11 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         }, delayMs)
     }
 
-    /** Click by element number from a fresh observation. Irreversible or
-     *  unlabelled elements create a one-time pending confirmation instead
-     *  of injecting; Funk approves in the App diagnostics page. */
+    /** Click by element number from a fresh observation. In the own App
+     *  (measured foreground == wherevercode.agent) every button clicks
+     *  directly; in other Apps irreversible or unlabelled elements create
+     *  a one-time pending confirmation instead of injecting, and Funk
+     *  approves in the App diagnostics page. */
     fun clickElement(number: Int): Pair<ClickOutcome?, PendingConfirmation?> {
         val observation = observe() ?: return ClickOutcome.REJECTED_NOT_CONNECTED to null
         val element = observation.byNumber(number)
@@ -315,7 +398,20 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         val req = enqueueFromObservation(observation, number)
             ?: return ClickOutcome.REJECTED_STALE_OBSERVATION to null
         val outcome = executeNext()
-        auditLog.add("click", "#$number ${element.label}", outcome?.name ?: "none")
+        // Audit every click attempt: actor, element, label, measured and
+        // claimed package, gate tier and outcome (own-App direct clicks
+        // are audited exactly like confirmation-gated ones).
+        val tier = if (ScreenLegClickGate.isOwnAppDirect(
+                observation.foregroundPackage, observation.targetPackage,
+            )
+        ) "own-direct" else "confirmation-gated"
+        auditLog.add(
+            "click",
+            "actor=screenleg #$number ${element.label} " +
+                "target=${observation.targetPackage} " +
+                "measured=${observation.foregroundPackage} tier=$tier",
+            outcome?.name ?: "none",
+        )
         if (outcome == ClickOutcome.REJECTED_IRREVERSIBLE) {
             val pending = confirmationGate.request(element, observation, System.currentTimeMillis())
             auditLog.add("confirm_request", "#$number ${element.label}",
@@ -400,149 +496,51 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         }
     }
 
-    private data class ApprovedAttempt(val message: String, val terminal: Boolean)
-
     /**
-     * One execution attempt for an armed approved action. The caller
-     * (ApprovedExecutionCoordinator) holds single ownership of this
-     * approved id for the whole retry cycle; no other thread can be in
-     * here for the same approval. Still-armed outcomes (element not on
-     * this page, target not foreground, transient enqueue refusal) keep
-     * the approval alive until its TTL; definitive outcomes disarm
-     * exactly once and audit confirm_approve_click with the real
-     * outcome. The injection claim is taken atomically against the gate
-     * immediately before enqueue and re-validated immediately before
-     * executeNext, so cancel/expire/clear at any point before injection
-     * stops this attempt instead of letting a stale pending inject.
+     * One execution attempt for an armed approved action, delegated to
+     * [ApprovedInjectionExecutor] (the service-level protocol: atomic
+     * claim, enqueue, beginApprovedInjection linearization, injection,
+     * token finish). This service supplies only the Android edges:
+     * observe, enqueue from that observation, dropping a queued
+     * request, and injecting exactly that request with the human
+     * confirmation fingerprint armed for performClick's gate.
      */
     private fun executeApprovedAttempt(
         pending: PendingConfirmation,
         fromApprove: Boolean,
-    ): ApprovedAttempt {
-        try {
-            val observation = observe()
-            if (observation == null) {
-                if (fromApprove) auditLog.add("confirm_approve_waiting",
-                    "id=${pending.id} #${pending.elementNumber} ${pending.label}",
-                    "REJECTED_NOT_CONNECTED")
-                return ApprovedAttempt(
-                    "已批准 id=${pending.id}「${pending.label}」，但目标 App 不在前台或未连接；" +
-                        "已武装 ${ConfirmationGate.APPROVED_TTL_MS / 1000} 秒，回到原页面自动执行",
-                    terminal = confirmationGate.approved(System.currentTimeMillis())?.id != pending.id,
-                )
-            }
-            when (ConfirmationExecution.classify(observation.elements, pending.fingerprint)) {
-                ApprovedMatch.NOT_PRESENT -> {
-                    if (fromApprove) auditLog.add("confirm_approve_waiting",
-                        "id=${pending.id} #${pending.elementNumber} ${pending.label}",
-                        "ELEMENT_NOT_ON_CURRENT_PAGE")
-                    return ApprovedAttempt(
-                        "已批准 id=${pending.id}「${pending.label}」，原元素不在当前页（诊断页）；" +
-                            "已武装 ${ConfirmationGate.APPROVED_TTL_MS / 1000} 秒，请返回原页面，出现后自动注入执行",
-                        terminal = confirmationGate.approved(System.currentTimeMillis())?.id != pending.id,
-                    )
-                }
-                ApprovedMatch.AMBIGUOUS -> {
-                    confirmationGate.consumeApproved(pending.id)
-                    auditLog.add("confirm_approve_click",
-                        "id=${pending.id} #${pending.elementNumber} ${pending.label}",
-                        ClickOutcome.REJECTED_AMBIGUOUS.name)
-                    return ApprovedAttempt(
-                        "批准执行失败 id=${pending.id}「${pending.label}」：" +
-                            "${ClickOutcome.REJECTED_AMBIGUOUS}（同指纹元素不止一个，拒绝猜测，未注入）",
-                        terminal = true,
-                    )
-                }
-                ApprovedMatch.UNIQUE -> Unit
-            }
-            val element = observation.elements.first {
-                it.identity.fingerprint() == pending.fingerprint
-            }
-            // Atomic claim: re-validates same approved id, unexpired and
-            // owned by this cycle in the gate's synchronized boundary.
-            // A cancel/expire/clear that landed during observe/classify
-            // makes this fail and nothing is enqueued or injected.
-            if (!confirmationGate.tryClaimApprovedInjection(
-                    pending.id, System.currentTimeMillis())) {
-                auditLog.add("confirm_approve_click",
-                    "id=${pending.id} #${element.number} ${element.label}",
-                    "ABORTED_CANCELLED_OR_EXPIRED_BEFORE_ENQUEUE")
-                return ApprovedAttempt(
-                    "批准未执行 id=${pending.id}「${pending.label}」：" +
-                        "批准已取消、过期或被清除，未注入（详见审计）",
-                    terminal = true,
-                )
-            }
+    ): ApprovedAttemptResult = approvedExecutor.executeAttempt(
+        pending, fromApprove,
+        observe = { observe() },
+        enqueue = { observation, element ->
+            enqueueFromObservation(observation, element.number)
+        },
+        dropQueued = { req ->
+            if (::queue.isInitialized) queue.cancelQueued(req.id)
+            pendingIdentities.remove(req.id)
+        },
+        inject = { req ->
             confirmedFingerprint = pending.fingerprint
             confirmedUntilMs = System.currentTimeMillis() + 30_000
-            val outcome = try {
-                val req = enqueueFromObservation(observation, element.number)
-                if (req == null) {
-                    // Transient refusal: hand the claim back so this same
-                    // owner may retry while still armed.
-                    confirmationGate.releaseApprovedInjectionClaim(pending.id)
-                    if (fromApprove) auditLog.add("confirm_approve_waiting",
-                        "id=${pending.id} #${element.number} ${element.label}",
-                        "ENQUEUE_REJECTED")
-                    return ApprovedAttempt(
-                        "已批准 id=${pending.id}「${pending.label}」，入队被拒" +
-                            "（观察已过期/窗口变化/队列满）；仍在武装期内，回到原页面自动重试",
-                        terminal = confirmationGate.approved(
-                            System.currentTimeMillis())?.id != pending.id,
-                    )
-                }
-                // Re-validate the claim immediately before injecting:
-                // cancel/expire/clear after the claim invalidates it.
-                if (!confirmationGate.isApprovedInjectionClaimCurrent(
-                        pending.id, System.currentTimeMillis())) {
-                    // Drop the just-enqueued request so no later
-                    // executeNext can pick it up after cancellation.
-                    if (::queue.isInitialized) queue.cancelQueued(req.id)
-                    pendingIdentities.remove(req.id)
-                    auditLog.add("confirm_approve_click",
-                        "id=${pending.id} #${element.number} ${element.label}",
-                        "ABORTED_CANCELLED_OR_EXPIRED_BEFORE_INJECT")
-                    return ApprovedAttempt(
-                        "批准未执行 id=${pending.id}「${pending.label}」：" +
-                            "注入前批准已取消、过期或被清除，未注入（详见审计）",
-                        terminal = true,
-                    )
-                }
-                executeNext() ?: ClickOutcome.REJECTED_STALE_OBSERVATION
+            try {
+                executeQueued(req) ?: ClickOutcome.REJECTED_STALE_OBSERVATION
             } finally {
-                // Never leave a confirmed fingerprint behind to bypass the
-                // next confirmation (the old code leaked it on enqueue failure).
+                // Never leave a confirmed fingerprint behind to bypass
+                // the next confirmation.
                 confirmedFingerprint = null
                 confirmedUntilMs = 0
             }
-            confirmationGate.consumeApproved(pending.id)
-            auditLog.add("confirm_approve_click",
-                "id=${pending.id} #${element.number} ${element.label}", outcome.name)
-            return ApprovedAttempt(
-                if (outcome == ClickOutcome.CLICKED) {
-                    "批准已执行 id=${pending.id}「${element.label}」：$outcome（原动作已注入）"
-                } else {
-                    "批准执行失败 id=${pending.id}「${element.label}」：$outcome（未注入或未确认生效，详见审计）"
-                },
-                terminal = true,
-            )
-        } catch (e: Exception) {
-            // Unknown whether injection happened: disarm, never replay.
-            confirmationGate.consumeApproved(pending.id)
-            auditLog.add("confirm_approve_click",
-                "id=${pending.id} #${pending.elementNumber} ${pending.label}", "ERROR $e")
-            return ApprovedAttempt(
-                "批准执行异常 id=${pending.id}「${pending.label}」：${e.stackTraceToString()}",
-                terminal = true,
-            )
-        }
-    }
+        },
+    )
 
     fun rejectPending(id: Long): Boolean {
         // The gate audits confirm_reject / confirm_approve_cancelled itself.
         val ok = confirmationGate.reject(id)
-        lastApproveResult = if (ok) "已拒绝/取消 id=$id（未执行，confirm_reject 已落审计）"
-            else "拒绝未生效 id=$id：待确认不存在或已过期（已落审计）"
+        lastApproveResult = when {
+            ok -> "已拒绝/取消 id=$id（未执行，confirm_reject 已落审计）"
+            confirmationGate.injecting()?.id == id ->
+                "取消太晚 id=$id：注入已开始，无法撤回，结果以审计 confirm_approve_click 为准"
+            else -> "拒绝未生效 id=$id：待确认不存在或已过期（已落审计）"
+        }
         return ok
     }
 
@@ -588,8 +586,11 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     fun inputText(number: Int, text: String): String {
         val observation = observe() ?: return "REJECTED_NOT_CONNECTED"
         val element = observation.byNumber(number) ?: return "REJECTED_IDENTITY_CHANGED"
-        if (element.password) return "REJECTED_PASSWORD_FIELD"
-        if (!element.editable) return "REJECTED_NOT_EDITABLE"
+        // Password fields refuse input in every package, own App included.
+        ScreenLegInputGate.rejection(element.password, element.editable)?.let {
+            auditLog.add("input", "#$number", it)
+            return it
+        }
         val (_, node) = liveElement(number) ?: return "REJECTED_IDENTITY_CHANGED"
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
@@ -603,8 +604,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         val action = when (name.lowercase()) {
             "back" -> GLOBAL_ACTION_BACK
             "home" -> GLOBAL_ACTION_HOME
-            "recents" -> GLOBAL_ACTION_RECENTS
-            else -> return "REJECTED_BAD_ACTION"
+            "recents" -> GLOBAL_ACTION_RECENTS607:             else -> return "REJECTED_BAD_ACTION"
         }
         val ok = performGlobalAction(action)
         auditLog.add("global", name, ok.toString())
