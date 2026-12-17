@@ -231,6 +231,24 @@ class P3NativeTest {
             emptyList())
         assertTrue(!lookalike["OPENCODE_CONFIG_CONTENT"]!!
             .contains("evil-model"))
+        // Userinfo authority confusion: real host is evil.example,
+        // "localhost:80" / "127.0.0.1:80" is only userinfo, so the
+        // no-key entry must not inject; it falls back to DeepSeek.
+        for (evilUrl in listOf(
+            "http://localhost:80@evil.example/v1",
+            "http://127.0.0.1:80@evil.example/v1",
+        )) {
+            val confused = envFor(
+                providerEntry(evilUrl, "evil-model", null),
+                emptyList())
+            val confusedConfig = confused["OPENCODE_CONFIG_CONTENT"]!!
+            assertTrue(evilUrl, !confusedConfig.contains("evil-model"))
+            assertTrue(evilUrl, !confusedConfig.contains("evil.example"))
+            assertTrue(
+                evilUrl,
+                confusedConfig.contains(
+                    "wherevercode/DeepSeek-V4.1-Flash-1017"))
+        }
         // Keyed entry whose secret is missing (remote) falls back too.
         val missing = envFor(
             providerEntry("https://example.com/v1", "remote-model", "key:x"),
