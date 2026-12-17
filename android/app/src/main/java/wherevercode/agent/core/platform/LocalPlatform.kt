@@ -9,6 +9,8 @@ import wherevercode.agent.core.agent.PlatformAgent
 import wherevercode.agent.core.agent.PlatformAgentCredentialStore
 import wherevercode.agent.core.agent.PlatformConnectionStore
 import wherevercode.agent.core.agent.SharedPreferencesAgentStore
+import wherevercode.agent.core.platform.localcore.LocalPlatformCore
+import wherevercode.agent.core.platform.localcore.SqliteLocalCoreStore
 import wherevercode.agent.core.platform.uplink.UplinkConfig
 import wherevercode.agent.core.platform.uplink.UplinkRuntime
 
@@ -52,6 +54,11 @@ object LocalPlatform {
                 load = { tokenPersistence.load() },
                 save = { tokenPersistence.save(it) },
             )
+            // 平台集成阶段1：SQLite 本地平台核心（频道/任务/席位/审计）。
+            // 懒打开不碰磁盘；旧 JSON 账本行为不变，UI/MCP 切换在阶段2。
+            localCore = LocalPlatformCore(
+                SqliteLocalCoreStore(context.applicationContext),
+            )
         }
     }
 
@@ -61,6 +68,17 @@ object LocalPlatform {
     }
 
     fun serviceOrNull(): LocalChannelService? = service
+
+    @Volatile
+    private var localCore: LocalPlatformCore? = null
+
+    /** 阶段1 SQLite 本地平台核心（install 后可用；未 install 返回 null）。 */
+    fun localCoreOrNull(): LocalPlatformCore? = localCore
+
+    /** 测试专用：直接装入一个本地核心实例。 */
+    fun installLocalCoreForTest(instance: LocalPlatformCore) {
+        localCore = instance
+    }
 
     fun isLocalHost(host: String?): Boolean =
         host?.trim()?.equals(LOCAL_HOST, ignoreCase = true) == true
