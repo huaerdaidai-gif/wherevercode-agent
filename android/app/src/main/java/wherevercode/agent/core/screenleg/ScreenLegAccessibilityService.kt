@@ -91,13 +91,18 @@ class ScreenLegAccessibilityService : AccessibilityService() {
 
     private fun identityOf(node: AccessibilityNodeInfo, bounds: Rect): NodeIdentity {
         val password = node.isPassword
+        // Clickable containers bind their aggregated label into the identity,
+        // so a child-text change between observe and click changes the
+        // fingerprint and is refused instead of clicking under a stale label.
+        val aggregated = if (!password && node.isClickable) labelOf(node) else null
         return NodeIdentity(
             packageName = node.packageName?.toString().orEmpty(),
             windowId = node.windowId,
             className = node.className?.toString().orEmpty(),
             // Password nodes: no text, no description, anywhere.
-            text = if (password) "" else node.text?.toString().orEmpty(),
-            contentDescription = if (password) "" else node.contentDescription?.toString().orEmpty(),
+            text = aggregated ?: if (password) "" else node.text?.toString().orEmpty(),
+            contentDescription = if (aggregated != null || password) ""
+                else node.contentDescription?.toString().orEmpty(),
             viewIdResourceName = node.viewIdResourceName.orEmpty(),
             clickable = node.isClickable,
             enabled = node.isEnabled,
@@ -105,6 +110,47 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             selected = node.isSelected,
             bounds = "${bounds.left},${bounds.top},${bounds.right},${bounds.bottom}",
             password = password,
+        )
+    }
+
+
+    /**
+     * Element label: clickable containers aggregate descendant text and
+     * content descriptions (bounded, password subtrees excluded) so the
+     * confirmation gate judges the visible label, not a blank container.
+     * Non-clickable nodes keep their own text/description only, so large
+     * layout containers do not flood the element list with screen text.
+     */
+    private fun labelOf(node: AccessibilityNodeInfo): String {
+        if (node.isPassword) return ""
+        if (!node.isClickable) {
+            return node.text?.toString()?.takeIf { it.isNotBlank() }
+                ?: node.contentDescription?.toString().orEmpty()
+        }
+        val budget = intArrayOf(ScreenLegLabelAggregator.MAX_NODES)
+        return ScreenLegLabelAggregator.aggregate(labelNodeOf(node, 0, budget))
+    }
+
+    private fun labelNodeOf(node: AccessibilityNodeInfo, depth: Int, budget: IntArray): LabelNode {
+        val password = node.isPassword
+        val children = if (password || depth >= ScreenLegLabelAggregator.MAX_DEPTH) {
+            emptyList()
+        } else {
+            val out = mutableListOf<LabelNode>()
+            for (i in 0 until node.childCount) {
+                if (budget[0] <= 0) break
+                budget[0]--
+                val child = node.getChild(i) ?: continue
+                if (!child.isVisibleToUser) continue
+                out += labelNodeOf(child, depth + 1, budget)
+            }
+            out
+        }
+        return LabelNode(
+            text = if (password) "" else node.text?.toString().orEmpty(),
+            contentDescription = if (password) "" else node.contentDescription?.toString().orEmpty(),
+            password = password,
+            children = children,
         )
     }
 
@@ -121,11 +167,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         if (SystemClock.elapsedRealtime() > deadline) return
         if (!node.isVisibleToUser) return
         val bounds = Rect().also { node.getBoundsInScreen(it) }
-        val label = when {
-            node.isPassword -> ""
-            else -> node.text?.toString()?.takeIf { it.isNotBlank() }
-                ?: node.contentDescription?.toString().orEmpty()
-        }
+        val label = labelOf(node)
         if (bounds.width() > 0 && bounds.height() > 0 && (label.isNotBlank() || node.isClickable)) {
             val identity = identityOf(node, bounds)
             if (identity.packageName == target) {
@@ -228,15 +270,25 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         if (expected.fingerprint() != request.expectedFingerprint) {
             return ClickOutcome.REJECTED_IDENTITY_CHANGED
         }
+        val root = rootInActiveWindow ?: return ClickOutcome.REJECTED_NOT_CONNECTED
+        // Package tiering uses the measured foreground package from the
+        // live root, never a caller-claimed package: a claimed own-App
+        // target cannot unlock direct clicking in another App, and a
+        // foreground/target mismatch is rejected, not downgraded.
+        val measuredForeground = root.packageName?.toString().orEmpty()
+        if (measuredForeground != target) {
+            return ClickOutcome.REJECTED_WRONG_PACKAGE
+        }
+        if (expected.packageName != measuredForeground) {
+            return ClickOutcome.REJECTED_WRONG_PACKAGE
+        }
         val humanConfirmed = confirmedFingerprint == request.expectedFingerprint &&
             System.currentTimeMillis() < confirmedUntilMs
-        if (!humanConfirmed &&
-            (request.label.isBlank() || IrreversibleClassifier.isIrreversible(request.label))) {
+        if (!humanConfirmed && ScreenLegClickGate.requiresConfirmation(
+                request.label, measuredForeground, request.targetPackage,
+            )
+        ) {
             return ClickOutcome.REJECTED_IRREVERSIBLE
-        }
-        val root = rootInActiveWindow ?: return ClickOutcome.REJECTED_NOT_CONNECTED
-        if (root.packageName?.toString().orEmpty() != target) {
-            return ClickOutcome.REJECTED_WRONG_PACKAGE
         }
         if (root.windowId != request.windowId) return ClickOutcome.REJECTED_STALE_OBSERVATION
         val matches = mutableListOf<AccessibilityNodeInfo>()
@@ -262,9 +314,11 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             "pending_confirmation=${pending?.let { "${it.id}:${it.label}" } ?: "none"}"
     }
 
-    /** Click by element number from a fresh observation. Irreversible or
-     *  unlabelled elements create a one-time pending confirmation instead
-     *  of injecting; Funk approves in the App diagnostics page. */
+    /** Click by element number from a fresh observation. In the own App
+     *  (measured foreground == wherevercode.agent) every button clicks
+     *  directly; in other Apps irreversible or unlabelled elements create
+     *  a one-time pending confirmation instead of injecting, and Funk
+     *  approves in the App diagnostics page. */
     fun clickElement(number: Int): Pair<ClickOutcome?, PendingConfirmation?> {
         val observation = observe() ?: return ClickOutcome.REJECTED_NOT_CONNECTED to null
         val element = observation.byNumber(number)
@@ -272,7 +326,20 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         val req = enqueueFromObservation(observation, number)
             ?: return ClickOutcome.REJECTED_STALE_OBSERVATION to null
         val outcome = executeNext()
-        auditLog.add("click", "#$number ${element.label}", outcome?.name ?: "none")
+        // Audit every click attempt: actor, element, label, measured and
+        // claimed package, gate tier and outcome (own-App direct clicks
+        // are audited exactly like confirmation-gated ones).
+        val tier = if (ScreenLegClickGate.isOwnAppDirect(
+                observation.foregroundPackage, observation.targetPackage,
+            )
+        ) "own-direct" else "confirmation-gated"
+        auditLog.add(
+            "click",
+            "actor=screenleg #$number ${element.label} " +
+                "target=${observation.targetPackage} " +
+                "measured=${observation.foregroundPackage} tier=$tier",
+            outcome?.name ?: "none",
+        )
         if (outcome == ClickOutcome.REJECTED_IRREVERSIBLE) {
             val pending = confirmationGate.request(element, observation, System.currentTimeMillis())
             auditLog.add("confirm_request", "#$number ${element.label}", pending?.id?.toString() ?: "busy")
@@ -345,8 +412,11 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     fun inputText(number: Int, text: String): String {
         val observation = observe() ?: return "REJECTED_NOT_CONNECTED"
         val element = observation.byNumber(number) ?: return "REJECTED_IDENTITY_CHANGED"
-        if (element.password) return "REJECTED_PASSWORD_FIELD"
-        if (!element.editable) return "REJECTED_NOT_EDITABLE"
+        // Password fields refuse input in every package, own App included.
+        ScreenLegInputGate.rejection(element.password, element.editable)?.let {
+            auditLog.add("input", "#$number", it)
+            return it
+        }
         val (_, node) = liveElement(number) ?: return "REJECTED_IDENTITY_CHANGED"
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
