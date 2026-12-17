@@ -885,6 +885,9 @@ class NativeHandServer(
         // sent no frame for 360s (prompt hung, client gave up first).
         // A progress frame every 15s proves liveness on the wire; the
         // overall deadline below guarantees a terminal error frame.
+        // Immediate wire proof the run was accepted (316: zero frames
+        // for minutes made a hang indistinguishable from a dead relay).
+        progress("任务已受理，正在启动 Agent")
         val runStartedAt = System.currentTimeMillis()
         val runDone = java.util.concurrent.atomic.AtomicBoolean(false)
         val heartbeat = Thread {
