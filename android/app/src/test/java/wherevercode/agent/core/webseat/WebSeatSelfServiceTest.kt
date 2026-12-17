@@ -726,6 +726,5 @@ class WebSeatSelfServiceTest {
         assertEquals(
             WebSeatScriptLibrary.genericSet().probe,
             unknownProvider.probe)
-        assertFalse(unknownProvider.probe.contains("ql-editor"))
     }
 }

@@ -752,6 +752,15 @@ object WebSeatGate {
             .flatMap { exactHandleSpans(text, it) }
         val otherSpans = otherHandles
             .flatMap { exactHandleSpans(text, it) }
+        // Shadow spans ignore the after-boundary: in
+        // "@Claude（网页版）Code" the longer legacy handle is not
+        // itself an exact mention (Code attaches to it), but it
+        // still proves the bare @Claude prefix was not addressed
+        // to this seat.
+        val ownShadow = handles.filter { it != "@所有人" }
+            .flatMap { exactHandleSpans(text, it, requireAfter = false) }
+        val otherShadow = otherHandles
+            .flatMap { exactHandleSpans(text, it, requireAfter = false) }
         fun unshadowed(
             spans: List<IntRange>, rivals: List<IntRange>,
         ): Boolean = spans.any { span ->
@@ -760,15 +769,19 @@ object WebSeatGate {
             }
         }
         val mentioned = (text.contains("@所有人") &&
-            "@所有人" in handles) || unshadowed(ownSpans, otherSpans)
+            "@所有人" in handles) || unshadowed(ownSpans, otherShadow)
         if (mentioned) return true
         if (!fromOwner) return false
         if (isDM) return true
-        val otherOnly = unshadowed(otherSpans, ownSpans)
+        val otherOnly = unshadowed(otherSpans, ownShadow)
         return threadRoot != null && !otherOnly
     }
 
-    private fun exactHandleSpans(text: String, handle: String): List<IntRange> {
+    private fun exactHandleSpans(
+        text: String,
+        handle: String,
+        requireAfter: Boolean = true,
+    ): List<IntRange> {
         val spans = mutableListOf<IntRange>()
         var searchFrom = 0
         while (searchFrom <= text.length - handle.length) {
@@ -784,7 +797,7 @@ object WebSeatGate {
                 parenthesized -> !isAsciiNameCharacter(after)
                 else -> !isNameCharacter(after)
             }
-            if (beforeIsBoundary && afterIsBoundary) {
+            if (beforeIsBoundary && (!requireAfter || afterIsBoundary)) {
                 spans.add(start until end)
             }
             searchFrom = start + 1

@@ -1347,6 +1347,19 @@ public enum WebSeatGate {
             .flatMap { exactHandleSpans(text, handle: $0) }
         let otherSpans = otherHandles
             .flatMap { exactHandleSpans(text, handle: $0) }
+        // Shadow spans ignore the after-boundary: in
+        // "@Claude（网页版）Code" the longer legacy handle is not
+        // itself an exact mention (Code attaches to it), but it
+        // still proves the bare @Claude prefix was not addressed
+        // to this seat.
+        let ownShadow = handles.filter { $0 != "@所有人" }
+            .flatMap {
+                exactHandleSpans(text, handle: $0, requireAfter: false)
+            }
+        let otherShadow = otherHandles
+            .flatMap {
+                exactHandleSpans(text, handle: $0, requireAfter: false)
+            }
         func unshadowed(
             _ spans: [(start: Int, end: Int)],
             rivals: [(start: Int, end: Int)]
@@ -1359,16 +1372,16 @@ public enum WebSeatGate {
         }
         let mentioned = (text.contains("@所有人")
             && handles.contains("@所有人"))
-            || unshadowed(ownSpans, rivals: otherSpans)
+            || unshadowed(ownSpans, rivals: otherShadow)
         if mentioned { return true }
         if !fromOwner { return false }
         if isDM { return true }
-        let otherOnly = unshadowed(otherSpans, rivals: ownSpans)
+        let otherOnly = unshadowed(otherSpans, rivals: ownShadow)
         return threadRoot != nil && !otherOnly
     }
 
     private static func exactHandleSpans(
-        _ text: String, handle: String
+        _ text: String, handle: String, requireAfter: Bool = true
     ) -> [(start: Int, end: Int)] {
         var spans: [(start: Int, end: Int)] = []
         var searchRange = text.startIndex..<text.endIndex
@@ -1381,7 +1394,7 @@ public enum WebSeatGate {
             let afterIsBoundary = after.map {
                 parenthesized ? !isASCIINameCharacter($0) : !isNameCharacter($0)
             } ?? true
-            if beforeIsBoundary && afterIsBoundary {
+            if beforeIsBoundary && (!requireAfter || afterIsBoundary) {
                 spans.append((
                     start: text.distance(
                         from: text.startIndex, to: range.lowerBound),

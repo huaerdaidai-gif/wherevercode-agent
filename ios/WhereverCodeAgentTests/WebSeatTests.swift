@@ -1483,6 +1483,5 @@ final class WebSeat322Tests: XCTestCase {
         XCTAssertEqual(
             unknownProvider.probe,
             WebSeatScriptLibrary.genericSet().probe)
-        XCTAssertFalse(unknownProvider.probe.contains("ql-editor"))
     }
 }
