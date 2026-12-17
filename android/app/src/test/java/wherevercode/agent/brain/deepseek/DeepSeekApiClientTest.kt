@@ -250,6 +250,25 @@ class DeepSeekApiClientTest {
     }
 
     @Test
+    fun `listModels allows blank key only for loopback`() = runTest {
+        val transport = FakeTransport(
+            modelsBody = """{"object":"list","data":[{"id":"DeepSeek-V4.1-Flash-1017"}]}""",
+        )
+        val models = DeepSeekApiClient(transport)
+            .listModels("", "http://127.0.0.1:17128/v2")
+            .getOrThrow()
+        assertEquals(listOf("DeepSeek-V4.1-Flash-1017"), models.map { it.id })
+        assertEquals("http://127.0.0.1:17128/v2/models", transport.lastGetUrl)
+        assertEquals("", transport.lastKey)
+        // 非回环空 Key 仍在发请求前拒绝。
+        val remote = FakeTransport()
+        val failed = DeepSeekApiClient(remote)
+            .listModels("", "https://api.deepseek.com")
+        assertTrue(failed.isFailure)
+        assertEquals(null, remote.lastGetUrl)
+    }
+
+    @Test
     fun `blank key is rejected before any HTTP call`() = runTest {
         val transport = FakeTransport()
         val events = DeepSeekApiClient(transport)
