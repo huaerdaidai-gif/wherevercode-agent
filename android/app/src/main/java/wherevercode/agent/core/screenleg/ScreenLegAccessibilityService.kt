@@ -270,14 +270,25 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         if (expected.fingerprint() != request.expectedFingerprint) {
             return ClickOutcome.REJECTED_IDENTITY_CHANGED
         }
+        val root = rootInActiveWindow ?: return ClickOutcome.REJECTED_NOT_CONNECTED
+        // Package tiering uses the measured foreground package from the
+        // live root, never a caller-claimed package: a claimed own-App
+        // target cannot unlock direct clicking in another App, and a
+        // foreground/target mismatch is rejected, not downgraded.
+        val measuredForeground = root.packageName?.toString().orEmpty()
+        if (measuredForeground != target) {
+            return ClickOutcome.REJECTED_WRONG_PACKAGE
+        }
+        if (expected.packageName != measuredForeground) {
+            return ClickOutcome.REJECTED_WRONG_PACKAGE
+        }
         val humanConfirmed = confirmedFingerprint == request.expectedFingerprint &&
             System.currentTimeMillis() < confirmedUntilMs
-        if (!humanConfirmed && ScreenLegClickGate.requiresConfirmation(request.label)) {
+        if (!humanConfirmed && ScreenLegClickGate.requiresConfirmation(
+                request.label, measuredForeground, request.targetPackage,
+            )
+        ) {
             return ClickOutcome.REJECTED_IRREVERSIBLE
-        }
-        val root = rootInActiveWindow ?: return ClickOutcome.REJECTED_NOT_CONNECTED
-        if (root.packageName?.toString().orEmpty() != target) {
-            return ClickOutcome.REJECTED_WRONG_PACKAGE
         }
         if (root.windowId != request.windowId) return ClickOutcome.REJECTED_STALE_OBSERVATION
         val matches = mutableListOf<AccessibilityNodeInfo>()
@@ -303,9 +314,11 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             "pending_confirmation=${pending?.let { "${it.id}:${it.label}" } ?: "none"}"
     }
 
-    /** Click by element number from a fresh observation. Irreversible or
-     *  unlabelled elements create a one-time pending confirmation instead
-     *  of injecting; Funk approves in the App diagnostics page. */
+    /** Click by element number from a fresh observation. In the own App
+     *  (measured foreground == wherevercode.agent) every button clicks
+     *  directly; in other Apps irreversible or unlabelled elements create
+     *  a one-time pending confirmation instead of injecting, and Funk
+     *  approves in the App diagnostics page. */
     fun clickElement(number: Int): Pair<ClickOutcome?, PendingConfirmation?> {
         val observation = observe() ?: return ClickOutcome.REJECTED_NOT_CONNECTED to null
         val element = observation.byNumber(number)
@@ -313,7 +326,20 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         val req = enqueueFromObservation(observation, number)
             ?: return ClickOutcome.REJECTED_STALE_OBSERVATION to null
         val outcome = executeNext()
-        auditLog.add("click", "#$number ${element.label}", outcome?.name ?: "none")
+        // Audit every click attempt: actor, element, label, measured and
+        // claimed package, gate tier and outcome (own-App direct clicks
+        // are audited exactly like confirmation-gated ones).
+        val tier = if (ScreenLegClickGate.isOwnAppDirect(
+                observation.foregroundPackage, observation.targetPackage,
+            )
+        ) "own-direct" else "confirmation-gated"
+        auditLog.add(
+            "click",
+            "actor=screenleg #$number ${element.label} " +
+                "target=${observation.targetPackage} " +
+                "measured=${observation.foregroundPackage} tier=$tier",
+            outcome?.name ?: "none",
+        )
         if (outcome == ClickOutcome.REJECTED_IRREVERSIBLE) {
             val pending = confirmationGate.request(element, observation, System.currentTimeMillis())
             auditLog.add("confirm_request", "#$number ${element.label}", pending?.id?.toString() ?: "busy")
@@ -386,8 +412,11 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     fun inputText(number: Int, text: String): String {
         val observation = observe() ?: return "REJECTED_NOT_CONNECTED"
         val element = observation.byNumber(number) ?: return "REJECTED_IDENTITY_CHANGED"
-        if (element.password) return "REJECTED_PASSWORD_FIELD"
-        if (!element.editable) return "REJECTED_NOT_EDITABLE"
+        // Password fields refuse input in every package, own App included.
+        ScreenLegInputGate.rejection(element.password, element.editable)?.let {
+            auditLog.add("input", "#$number", it)
+            return it
+        }
         val (_, node) = liveElement(number) ?: return "REJECTED_IDENTITY_CHANGED"
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)

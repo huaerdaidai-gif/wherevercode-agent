@@ -151,4 +151,70 @@ class ScreenLegGateTest {
         assertTrue(label.contains("删除"))
         assertTrue(ScreenLegClickGate.requiresConfirmation(label))
     }
+
+    @Test
+    fun `own app blank and dangerous buttons click directly`() {
+        val own = ScreenLegClickGate.OWN_PACKAGE
+        assertEquals("wherevercode.agent", own)
+        for (label in listOf("", "  ", "发送", "删除", "付款", "支付", "凭证", "密码", "···", "设置")) {
+            assertFalse(label, ScreenLegClickGate.requiresConfirmation(label, own, own))
+        }
+        assertTrue(ScreenLegClickGate.isOwnAppDirect(own, own))
+    }
+
+    @Test
+    fun `other app blank and dangerous buttons still require confirmation`() {
+        val other = "com.example.target"
+        for (label in listOf("", "  ", "发送", "删除", "付款", "支付", "凭证", "密码")) {
+            assertTrue(label, ScreenLegClickGate.requiresConfirmation(label, other, other))
+        }
+        // Ordinary navigation in other Apps still clicks directly.
+        assertFalse(ScreenLegClickGate.requiresConfirmation("设置", other, other))
+        assertFalse(ScreenLegClickGate.isOwnAppDirect(other, other))
+    }
+
+    @Test
+    fun `package mismatch is never direct`() {
+        val own = ScreenLegClickGate.OWN_PACKAGE
+        val other = "com.example.target"
+        // Claimed own App but measured foreground is another App: the
+        // self-reported package must not unlock direct clicking.
+        for (label in listOf("", "发送", "删除", "设置")) {
+            assertTrue(label, ScreenLegClickGate.requiresConfirmation(label, other, own))
+            assertTrue(label, ScreenLegClickGate.requiresConfirmation(label, own, other))
+        }
+        assertFalse(ScreenLegClickGate.isOwnAppDirect(other, own))
+        assertFalse(ScreenLegClickGate.isOwnAppDirect(own, other))
+        // Missing measured/claimed package falls back to the label gate.
+        assertTrue(ScreenLegClickGate.requiresConfirmation("", null, own))
+        assertTrue(ScreenLegClickGate.requiresConfirmation("删除", own, null))
+        assertFalse(ScreenLegClickGate.requiresConfirmation("设置", null, null))
+    }
+
+    @Test
+    fun `password input is refused in every package including own app`() {
+        // ScreenLegInputGate takes no package argument by design, so no
+        // package tier (own App included) can exempt a password field.
+        assertEquals(
+            "REJECTED_PASSWORD_FIELD",
+            ScreenLegInputGate.rejection(password = true, editable = true),
+        )
+        assertEquals(
+            "REJECTED_PASSWORD_FIELD",
+            ScreenLegInputGate.rejection(password = true, editable = false),
+        )
+        assertEquals(
+            "REJECTED_NOT_EDITABLE",
+            ScreenLegInputGate.rejection(password = false, editable = false),
+        )
+        assertNull(ScreenLegInputGate.rejection(password = false, editable = true))
+        // Password text is not aggregated even beside own-App labels.
+        val label = ScreenLegLabelAggregator.aggregate(
+            LabelNode(children = listOf(
+                LabelNode(text = "发送"),
+                LabelNode(text = "hunter2", password = true),
+            )),
+        )
+        assertEquals("发送", label)
+    }
 }

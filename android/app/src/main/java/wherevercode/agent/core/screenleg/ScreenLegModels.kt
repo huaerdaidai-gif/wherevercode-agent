@@ -199,13 +199,65 @@ object ScreenLegLabelAggregator {
 }
 
 /**
- * Confirmation gate decision on the (aggregated) label: blank labels and
- * dangerous labels need one-time human confirmation; ordinary navigation
- * and button labels are clicked directly.
+ * Confirmation gate decision, tiered by the measured foreground package
+ * (2026-12-17 own-App ruling):
+ * - Own App ([OWN_PACKAGE]): every button is clicked directly, including
+ *   unlabelled containers, symbol buttons and dangerous-word buttons
+ *   (send/delete/...). No per-button authorization; audit and emergency
+ *   stop still apply in the service layer.
+ * - Any other App: blank labels and dangerous labels need one-time human
+ *   confirmation; ordinary navigation and button labels click directly.
+ * - Package mismatch: the claimed target package is never trusted on its
+ *   own. Direct clicking requires the measured foreground package (from
+ *   the live accessibility root) to equal both the claimed target and
+ *   [OWN_PACKAGE]; any mismatch is never direct (the service rejects it
+ *   as REJECTED_WRONG_PACKAGE before injection).
+ * Password handling is package-independent: password text is never
+ * collected or aggregated, and password input is always refused
+ * ([ScreenLegInputGate]).
  */
 object ScreenLegClickGate {
+    const val OWN_PACKAGE = "wherevercode.agent"
+
+    /** Label-only gate (other-App tier); kept for existing callers/tests. */
     fun requiresConfirmation(label: String): Boolean =
         label.isBlank() || IrreversibleClassifier.isIrreversible(label)
+
+    fun requiresConfirmation(
+        label: String,
+        measuredForegroundPackage: String?,
+        claimedTargetPackage: String?,
+    ): Boolean {
+        if (measuredForegroundPackage.isNullOrBlank() ||
+            claimedTargetPackage.isNullOrBlank()
+        ) {
+            return requiresConfirmation(label)
+        }
+        if (measuredForegroundPackage != claimedTargetPackage) return true
+        if (measuredForegroundPackage == OWN_PACKAGE) return false
+        return requiresConfirmation(label)
+    }
+
+    /** True only when measured foreground and claimed target are both own App. */
+    fun isOwnAppDirect(
+        measuredForegroundPackage: String?,
+        claimedTargetPackage: String?,
+    ): Boolean =
+        measuredForegroundPackage == OWN_PACKAGE &&
+            claimedTargetPackage == OWN_PACKAGE
+}
+
+/**
+ * Text-input gate: password fields refuse input in every package,
+ * including the own App; there is deliberately no package parameter
+ * that could exempt them.
+ */
+object ScreenLegInputGate {
+    fun rejection(password: Boolean, editable: Boolean): String? = when {
+        password -> "REJECTED_PASSWORD_FIELD"
+        !editable -> "REJECTED_NOT_EDITABLE"
+        else -> null
+    }
 }
 
 /**
