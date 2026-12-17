@@ -272,8 +272,27 @@ object P3Native {
             }
             try {
                 val code = conn.responseCode
-                val body = (if (code in 200..299) conn.inputStream
-                    else conn.errorStream)?.bufferedReader()?.readText().orEmpty()
+                val stream = if (code in 200..299) conn.inputStream
+                    else conn.errorStream
+                val body = stream?.use { input ->
+                    val buf = ByteArray(64 * 1024)
+                    var total = 0
+                    val out = java.io.ByteArrayOutputStream()
+                    val deadlineMs = System.currentTimeMillis() + 5_000
+                    while (true) {
+                        if (System.currentTimeMillis() > deadlineMs) {
+                            throw P3Error("预检响应超时（5 秒总截止）")
+                        }
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > 256 * 1024) {
+                            throw P3Error("预检响应过大（>256KB）")
+                        }
+                        out.write(buf, 0, n)
+                    }
+                    out.toString(Charsets.UTF_8.name())
+                }.orEmpty()
                 if (code !in 200..299) {
                     throw P3Error("HTTP $code: ${body.take(500)}")
                 }
@@ -298,17 +317,25 @@ object P3Native {
                 continue
             }
             val models = block.optJSONObject("models")
-            val wanted = if (models != null && models.length() > 0) {
-                models.keys().next()
-            } else {
-                config.optString("model").substringAfter('/', "")
-            }
+            val wanted = config.optString("model")
+                .substringAfter('/', "").ifBlank {
+                    if (models != null && models.length() > 0) {
+                        models.keys().next()
+                    } else ""
+                }
             val body = try {
                 fetch(
                     normalizeProviderBaseUrl(base) + "/models",
                     env["WHEREVERCODE_OPENCODE_API_KEY"],
                 )
             } catch (e: Exception) {
+                val msg = e.message.orEmpty()
+                if (msg.contains("HTTP 404") || msg.contains("HTTP 405") ||
+                    msg.contains("HTTP 401") || msg.contains("HTTP 403")) {
+                    // Proxy does not expose /models (or gates it):
+                    // chat may still work, do not hard-block.
+                    continue
+                }
                 return "本机模型代理预检失败：GET ${normalizeProviderBaseUrl(base)}/models " +
                     "无响应或报错（${e.message}）。请确认本机代理已启动并已登录，" +
                     "再重新发送；本次未进入 opencode prompt 干等。"
@@ -1042,7 +1069,8 @@ class AcpSession(
             if (kind == "thought") thought.append(text)
             else if (kind == "message") output.append(text)
             onUpdate?.invoke(kind, text)
-        }, idleTimeoutSeconds = minOf(90L, timeoutSeconds))
+        }, idleTimeoutSeconds = minOf(600L,
+                maxOf(180L, timeoutSeconds / 2)))
         return JSONObject()
             .put("output", output.toString())
             .put("thought", thought.toString())

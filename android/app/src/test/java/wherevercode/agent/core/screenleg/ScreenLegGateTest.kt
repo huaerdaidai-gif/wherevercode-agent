@@ -872,5 +872,17 @@ class ScreenLegGateTest {
             WindowCandidate("wherevercode.agent", isActive = true, isFocused = false, area = 100_000),
         )
         assertEquals(1, ScreenLegWindowPicker.pick(two, "wherevercode.agent"))
+        // Covered by another App's application window: refuse.
+        val covered = listOf(
+            WindowCandidate("wherevercode.agent", isActive = false, isFocused = false, area = 2_000_000, type = 1, layer = 1),
+            WindowCandidate("com.other.app", isActive = true, isFocused = true, area = 500_000, type = 1, layer = 2),
+        )
+        assertEquals(-1, ScreenLegWindowPicker.pick(covered, "wherevercode.agent"))
+        // IME above target is allowed (focus-stealing case).
+        val ime = listOf(
+            WindowCandidate("wherevercode.agent", isActive = false, isFocused = false, area = 2_000_000, type = 1, layer = 1),
+            WindowCandidate("com.example.ime", isActive = true, isFocused = true, area = 500_000, type = 2, layer = 2),
+        )
+        assertEquals(0, ScreenLegWindowPicker.pick(ime, "wherevercode.agent"))
     }
 }

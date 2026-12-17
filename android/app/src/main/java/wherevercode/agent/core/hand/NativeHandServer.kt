@@ -893,7 +893,7 @@ class NativeHandServer(
         // overall deadline below guarantees a terminal error frame.
         // Immediate wire proof the run was accepted (316: zero frames
         // for minutes made a hang indistinguishable from a dead relay).
-        progress("任务已受理，正在启动 Agent")
+        progress("任务已受理，正在启动 Agent", kind = "status")
         val runStartedAt = System.currentTimeMillis()
         val runDone = java.util.concurrent.atomic.AtomicBoolean(false)
         val heartbeat = Thread {
@@ -902,7 +902,7 @@ class NativeHandServer(
                     Thread.sleep(15_000)
                     if (!runDone.get()) {
                         val elapsed = (System.currentTimeMillis() - runStartedAt) / 1000
-                        progress("Agent 仍在执行（已 ${elapsed} 秒，上限 ${timeoutS.toInt()} 秒）")
+                        progress("Agent 仍在执行（已 ${elapsed} 秒，上限 ${timeoutS.toInt()} 秒）", kind = "status")
                     }
                 } catch (_: InterruptedException) {
                     break

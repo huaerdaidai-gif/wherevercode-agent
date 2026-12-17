@@ -118,17 +118,23 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         val windowRoots = try {
             windows.mapNotNull { it.root }
         } catch (_: Exception) { emptyList() }
-        val candidates = windowRoots.map { root ->
+        val candidates = windows.mapNotNull { win ->
+            val root = win.root ?: return@mapNotNull null
             val b = Rect().also { root.getBoundsInScreen(it) }
             WindowCandidate(
                 packageName = root.packageName?.toString().orEmpty(),
-                isActive = activeRoot != null && root.windowId == activeRoot.windowId,
-                isFocused = root.isFocused,
+                isActive = win.isActive,
+                isFocused = win.isFocused,
                 area = b.width().toLong() * b.height().toLong(),
+                type = win.type,
+                layer = win.layer,
             )
         }
         val picked = ScreenLegWindowPicker.pick(candidates, target)
         if (picked >= 0) return windowRoots[picked]
+        // Fallback only when window enumeration is unavailable;
+        // a covered target (picker refusal) must stay refused.
+        if (candidates.isNotEmpty()) return null
         return activeRoot?.takeIf { it.packageName?.toString() == target }
     }
 

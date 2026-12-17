@@ -68,6 +68,10 @@ data class WindowCandidate(
     val isActive: Boolean,
     val isFocused: Boolean,
     val area: Long,
+    /** AccessibilityWindowInfo.type; 1 = application, 2 = input method. */
+    val type: Int = 1,
+    /** AccessibilityWindowInfo.layer; higher is closer to the user. */
+    val layer: Int = 0,
 )
 
 object ScreenLegWindowPicker {
@@ -89,8 +93,24 @@ object ScreenLegWindowPicker {
             val ranked = score * 1_000_000_000_000L + c.area
             if (ranked > bestScore) { bestScore = ranked; best = i }
         }
-        return best
+        if (best < 0) return -1
+        // Foreground fence: another App's application window above
+        // the target means the target is covered (permission dialog,
+        // split-screen, floating window) -- observing/clicking/
+        // swiping it would act under a covered surface, and a
+        // coordinate gesture would land on the covering window.
+        // IME/system windows above are fine: that is exactly the
+        // focus-stealing case this picker exists for.
+        val targetLayer = candidates[best].layer
+        val covered = candidates.any {
+            it.packageName != target && it.type == TYPE_APPLICATION &&
+                it.layer > targetLayer
+        }
+        return if (covered) -1 else best
     }
+
+    const val TYPE_APPLICATION = 1
+    const val TYPE_INPUT_METHOD = 2
 }
 
 enum class ClickOutcome {
