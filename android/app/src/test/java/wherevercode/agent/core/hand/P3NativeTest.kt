@@ -88,6 +88,29 @@ class P3NativeTest {
     }
 
     @Test
+    fun `acp session models parse standard and configOptions shapes`() {
+        val standard = JSONObject(
+            """{"models":{"availableModels":[{"modelId":"m1","name":"M1"},{"modelId":"m2"}],
+            "currentModelId":"m1"}} """,
+        )
+        val (models, current) = AcpSessionModels.parse(standard)
+        assertEquals(listOf("m1" to "M1", "m2" to "m2"), models)
+        assertEquals("m1", current)
+
+        val configOptions = JSONObject(
+            """{"configOptions":[{"id":"model","currentValue":"x",
+            "options":[{"value":"x","name":"X"}]}]} """,
+        )
+        val (models2, current2) = AcpSessionModels.parse(configOptions)
+        assertEquals(listOf("x" to "X"), models2)
+        assertEquals("x", current2)
+
+        val (models3, current3) = AcpSessionModels.parse(JSONObject("{}"))
+        assertTrue(models3.isEmpty())
+        assertEquals(null, current3)
+    }
+
+    @Test
     fun `wrapper uses loader argv0 and execshim`() {
         val state = tempDir()
         val lib = File(state, "p3/lib").apply { mkdirs() }
