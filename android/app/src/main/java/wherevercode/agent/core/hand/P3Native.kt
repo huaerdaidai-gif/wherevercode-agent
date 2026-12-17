@@ -621,7 +621,7 @@ class AcpSession(
 
     fun request(
         method: String, params: JSONObject, timeoutSeconds: Long,
-        onUpdate: ((String) -> Unit)? = null,
+        onUpdate: ((kind: String, text: String) -> Unit)? = null,
     ): JSONObject {
         val id = nextId++
         send(JSONObject().put("jsonrpc", "2.0").put("id", id)
@@ -661,8 +661,8 @@ class AcpSession(
             when (msg.optString("method")) {
                 "session/update" -> {
                     val update = msg.optJSONObject("params")?.optJSONObject("update")
-                    val text = extractUpdateText(update)
-                    if (text.isNotEmpty()) onUpdate?.invoke(text)
+                    val (kind, text) = extractUpdate(update)
+                    if (text.isNotEmpty()) onUpdate?.invoke(kind, text)
                 }
                 "session/request_permission" -> {
                     val p = msg.optJSONObject("params") ?: JSONObject()
@@ -726,12 +726,17 @@ class AcpSession(
     private fun readLineWithTimeout(timeoutMs: Long): String? =
         lineReader.readLine(timeoutMs) { proc.isAlive }
 
-    private fun extractUpdateText(update: JSONObject?): String {
-        if (update == null) return ""
-        val kind = update.optString("sessionUpdate")
-        if (kind != "agent_message_chunk" && kind != "agent_thought_chunk") return ""
-        val content = update.optJSONObject("content") ?: return ""
-        return if (content.optString("type") == "text") content.optString("text") else ""
+    /** (kind, text): thought folds into the process line, message is body. */
+    private fun extractUpdate(update: JSONObject?): Pair<String, String> {
+        if (update == null) return "message" to ""
+        val kind = when (update.optString("sessionUpdate")) {
+            "agent_message_chunk" -> "message"
+            "agent_thought_chunk" -> "thought"
+            else -> return "message" to ""
+        }
+        val content = update.optJSONObject("content") ?: return kind to ""
+        val text = if (content.optString("type") == "text") content.optString("text") else ""
+        return kind to text
     }
 
     fun initialize(timeoutSeconds: Long = 30): JSONObject = request(
@@ -746,31 +751,41 @@ class AcpSession(
         timeoutSeconds,
     )
 
-    fun sessionNew(cwd: File, timeoutSeconds: Long = 30): String {
+    fun sessionNew(cwd: File, timeoutSeconds: Long = 30): String =
+        sessionNewResult(cwd, timeoutSeconds).optString("sessionId")
+
+    /** session/new raw result (sessionId + models state for the picker). */
+    fun sessionNewResult(cwd: File, timeoutSeconds: Long = 30): JSONObject {
         val result = request("session/new", JSONObject()
             .put("cwd", cwd.path).put("mcpServers", JSONArray()), timeoutSeconds)
-        val sessionId = result.optString("sessionId")
-        if (sessionId.isEmpty()) {
+        if (result.optString("sessionId").isEmpty()) {
             throw P3Native.P3Error("ACP session/new returned no sessionId: $result")
         }
-        return sessionId
+        return result
+    }
+
+    fun sessionSetModel(sessionId: String, modelId: String, timeoutSeconds: Long = 15) {
+        request("session/set_model", JSONObject()
+            .put("sessionId", sessionId).put("modelId", modelId), timeoutSeconds)
     }
 
     fun sessionPrompt(
         sessionId: String, prompt: String, timeoutSeconds: Long,
-        onUpdate: ((String) -> Unit)? = null,
+        onUpdate: ((kind: String, text: String) -> Unit)? = null,
     ): JSONObject {
-        val collected = StringBuilder()
+        val output = StringBuilder()
+        val thought = StringBuilder()
         val result = request("session/prompt", JSONObject()
             .put("sessionId", sessionId)
             .put("prompt", JSONArray().put(
                 JSONObject().put("type", "text").put("text", prompt))),
-            timeoutSeconds) { text ->
-            collected.append(text)
-            onUpdate?.invoke(text)
+            timeoutSeconds) { kind, text ->
+            if (kind == "thought") thought.append(text) else output.append(text)
+            onUpdate?.invoke(kind, text)
         }
         return JSONObject()
-            .put("output", collected.toString())
+            .put("output", output.toString())
+            .put("thought", thought.toString())
             .put("stopReason", result.optString("stopReason", "end_turn"))
             .put("result", result)
     }
