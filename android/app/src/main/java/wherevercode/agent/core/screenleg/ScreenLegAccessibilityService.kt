@@ -91,13 +91,18 @@ class ScreenLegAccessibilityService : AccessibilityService() {
 
     private fun identityOf(node: AccessibilityNodeInfo, bounds: Rect): NodeIdentity {
         val password = node.isPassword
+        // Clickable containers bind their aggregated label into the identity,
+        // so a child-text change between observe and click changes the
+        // fingerprint and is refused instead of clicking under a stale label.
+        val aggregated = if (!password && node.isClickable) labelOf(node) else null
         return NodeIdentity(
             packageName = node.packageName?.toString().orEmpty(),
             windowId = node.windowId,
             className = node.className?.toString().orEmpty(),
             // Password nodes: no text, no description, anywhere.
-            text = if (password) "" else node.text?.toString().orEmpty(),
-            contentDescription = if (password) "" else node.contentDescription?.toString().orEmpty(),
+            text = aggregated ?: if (password) "" else node.text?.toString().orEmpty(),
+            contentDescription = if (aggregated != null || password) ""
+                else node.contentDescription?.toString().orEmpty(),
             viewIdResourceName = node.viewIdResourceName.orEmpty(),
             clickable = node.isClickable,
             enabled = node.isEnabled,
@@ -105,6 +110,47 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             selected = node.isSelected,
             bounds = "${bounds.left},${bounds.top},${bounds.right},${bounds.bottom}",
             password = password,
+        )
+    }
+
+
+    /**
+     * Element label: clickable containers aggregate descendant text and
+     * content descriptions (bounded, password subtrees excluded) so the
+     * confirmation gate judges the visible label, not a blank container.
+     * Non-clickable nodes keep their own text/description only, so large
+     * layout containers do not flood the element list with screen text.
+     */
+    private fun labelOf(node: AccessibilityNodeInfo): String {
+        if (node.isPassword) return ""
+        if (!node.isClickable) {
+            return node.text?.toString()?.takeIf { it.isNotBlank() }
+                ?: node.contentDescription?.toString().orEmpty()
+        }
+        val budget = intArrayOf(ScreenLegLabelAggregator.MAX_NODES)
+        return ScreenLegLabelAggregator.aggregate(labelNodeOf(node, 0, budget))
+    }
+
+    private fun labelNodeOf(node: AccessibilityNodeInfo, depth: Int, budget: IntArray): LabelNode {
+        val password = node.isPassword
+        val children = if (password || depth >= ScreenLegLabelAggregator.MAX_DEPTH) {
+            emptyList()
+        } else {
+            val out = mutableListOf<LabelNode>()
+            for (i in 0 until node.childCount) {
+                if (budget[0] <= 0) break
+                budget[0]--
+                val child = node.getChild(i) ?: continue
+                if (!child.isVisibleToUser) continue
+                out += labelNodeOf(child, depth + 1, budget)
+            }
+            out
+        }
+        return LabelNode(
+            text = if (password) "" else node.text?.toString().orEmpty(),
+            contentDescription = if (password) "" else node.contentDescription?.toString().orEmpty(),
+            password = password,
+            children = children,
         )
     }
 
@@ -121,11 +167,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         if (SystemClock.elapsedRealtime() > deadline) return
         if (!node.isVisibleToUser) return
         val bounds = Rect().also { node.getBoundsInScreen(it) }
-        val label = when {
-            node.isPassword -> ""
-            else -> node.text?.toString()?.takeIf { it.isNotBlank() }
-                ?: node.contentDescription?.toString().orEmpty()
-        }
+        val label = labelOf(node)
         if (bounds.width() > 0 && bounds.height() > 0 && (label.isNotBlank() || node.isClickable)) {
             val identity = identityOf(node, bounds)
             if (identity.packageName == target) {
@@ -230,8 +272,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         }
         val humanConfirmed = confirmedFingerprint == request.expectedFingerprint &&
             System.currentTimeMillis() < confirmedUntilMs
-        if (!humanConfirmed &&
-            (request.label.isBlank() || IrreversibleClassifier.isIrreversible(request.label))) {
+        if (!humanConfirmed && ScreenLegClickGate.requiresConfirmation(request.label)) {
             return ClickOutcome.REJECTED_IRREVERSIBLE
         }
         val root = rootInActiveWindow ?: return ClickOutcome.REJECTED_NOT_CONNECTED
