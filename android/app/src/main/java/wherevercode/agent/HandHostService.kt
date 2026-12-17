@@ -345,6 +345,10 @@ class HandHostService : Service() {
          * never a file. Shared by the native Hand host and the local
          * OpenCode direct chat so both ACP paths see the same provider.
          */
+        private fun devEcoFallbackEnv(): Map<String, String> =
+            P3Native.opencodeProviderEnv(
+                "http://127.0.0.1:17128/v2", "GLM-5.3-DevEco", "deveco-local")
+
         fun opencodeEnv(context: Context): Map<String, String> = try {
             val store = ModelConfigStore(context)
             val entry = store.currentModelId()
@@ -445,9 +449,5 @@ class HandHostService : Service() {
      * usable entry. If the proxy is down the prompt fails with a real
      * error frame instead of hanging on an empty config.
      */
-    companion object {
-        private fun devEcoFallbackEnv(): Map<String, String> =
-            P3Native.opencodeProviderEnv(
-                "http://127.0.0.1:17128/v2", "GLM-5.3-DevEco", "deveco-local")
-    }
+
 }
