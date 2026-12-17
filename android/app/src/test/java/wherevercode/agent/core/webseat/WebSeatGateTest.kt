@@ -59,6 +59,26 @@ class WebSeatGateTest {
     }
 
     @Test
+    fun mergedSeatCanonicalMentionTriggers() {
+        // 322 merge: embedded gpt-web token, canonical seat chatgpt.
+        // Structured mentions carry chatgpt; preset identity is gpt-web.
+        fun gptGate(sender: String, aliases: Set<String>) =
+            WebSeatGate.shouldRespond(
+                senderId = sender, ownerAgentId = "app",
+                seatAgentId = "gpt-web", text = "@ChatGPT 在吗",
+                threadRoot = null, isDM = false,
+                handles = listOf("@ChatGPT"), otherHandles = emptyList(),
+                mentions = listOf("chatgpt"),
+                channelMemberIds = setOf("app", "chatgpt", "muse"),
+                seatAgentAliases = aliases,
+            )
+        assertTrue(gptGate("app", setOf("chatgpt")))
+        assertFalse(gptGate("app", emptySet()))
+        // Own reply posts as chatgpt: never answer self.
+        assertFalse(gptGate("chatgpt", setOf("chatgpt")))
+    }
+
+    @Test
     fun ownerIdentityNormalizationAndCursorAndSoftPolicy() {
         assertEquals("app", OwnerIdentity.normalize("local-app"))
         assertEquals("app", OwnerIdentity.normalize(""))

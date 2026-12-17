@@ -1303,9 +1303,15 @@ public enum WebSeatGate {
         mentionsInvalidReason: String? = nil,
         mentionsAll: Bool = false,
         channelMemberIds: Set<String>? = nil,
-        diagnostic: ((String) -> Void)? = nil
+        diagnostic: ((String) -> Void)? = nil,
+        // Server-canonical id when this seat was merged into another
+        // seat (322: embedded gpt-web -> chatgpt). Structured
+        // mentions and own posts carry the canonical id, while the
+        // preset identity stays gpt-web; both name this seat.
+        seatAgentAliases: Set<String> = []
     ) -> Bool {
-        if senderId == seatAgentId { return false }
+        let selfIds = seatAgentAliases.union([seatAgentId])
+        if selfIds.contains(senderId) { return false }
         if let mentionsInvalidReason {
             diagnostic?("invalid_mentions:\(mentionsInvalidReason)")
             return false
@@ -1336,7 +1342,7 @@ public enum WebSeatGate {
             }
             // A server-authorized broadcast is explicit and independent of
             // the individual recipient array; otherwise the array wins over text.
-            return mentionsAll || mentions.contains(seatAgentId)
+            return mentionsAll || mentions.contains { selfIds.contains($0) }
         }
         if mentionsAll { return true }
         // Longest handle at a position wins: canonical bare names

@@ -889,6 +889,10 @@ class WebSeatEngine(
         // the same effectKeys, never re-ask the page.
         val pendingDirect = DirectDmPending()
         var channelMemberIds: Map<String, Set<String>> = emptyMap()
+        // Canonical seat id as the server knows this token (322 merge:
+        // gpt-web token -> chatgpt seat). Refreshed from
+        // seat_get_active_instance; null until first successful read.
+        var canonicalAgentId: String? = null
     }
 
     fun sessionFor(seat: WebSeatRecord): WebSeatSession =
@@ -1408,6 +1412,14 @@ class WebSeatEngine(
         transport: PlatformChannelMcpTransport,
         watched: MutableList<String>,
     ) {
+        // Refresh the server-canonical identity first: after a seat
+        // merge the channel roster and structured mentions carry the
+        // canonical id (chatgpt), not the preset id (gpt-web).
+        runCatching { transport.seatActiveInstance() }
+            .getOrNull()?.agentId?.takeIf { it.isNotBlank() }
+            ?.let { runtime.canonicalAgentId = it }
+        val selfIds = setOfNotNull(
+            seat.effectivePlatformAgentId, runtime.canonicalAgentId)
         val channels = try {
             transport.listChannels()
         } catch (e: Exception) {
@@ -1416,7 +1428,7 @@ class WebSeatEngine(
         runtime.dmChannels = channels
             .filter {
                 it.kind == "dm" &&
-                    it.participantIds.contains(seat.effectivePlatformAgentId) &&
+                    it.participantIds.any { id -> id in selfIds } &&
                     it.participantIds.any {
                         OwnerIdentity.isOwner(it, ownerAgentId)
                     }
@@ -1751,6 +1763,14 @@ class WebSeatEngine(
     ): Boolean {
         val root = message.replyTo?.let { runtime.msgRoot[it] }
         val isDM = runtime.dmChannels.contains(channelId)
+        if (runtime.canonicalAgentId == null) {
+            // Never judge a structured mention before the canonical
+            // identity is known: a merged seat would silently swallow
+            // it and advance the cursor past the message.
+            runCatching { transport.seatActiveInstance() }
+                .getOrNull()?.agentId?.takeIf { it.isNotBlank() }
+                ?.let { runtime.canonicalAgentId = it }
+        }
         val hit = WebSeatGate.shouldRespond(
             senderId = message.agentId,
             ownerAgentId = ownerAgentId,
@@ -1767,6 +1787,7 @@ class WebSeatEngine(
             diagnostic = { reason ->
                 Log.w("WebSeatEngine", "ignored doorbell channel=$channelId message=${message.id} reason=$reason")
             },
+            seatAgentAliases = setOfNotNull(runtime.canonicalAgentId),
         )
         if (root != null && OwnerIdentity.isOwner(message.agentId, ownerAgentId)) {
             runtime.msgRoot[message.id] = root
@@ -1786,6 +1807,9 @@ class WebSeatEngine(
             return false
         }
         activeInstances[seat.seatId] = active
+        if (active.agentId.isNotBlank()) {
+            runtime.canonicalAgentId = active.agentId
+        }
         val unified = seat.customSiteId != null
         if ((unified || active.instanceId != null) &&
             active.instanceId != seat.seatId
