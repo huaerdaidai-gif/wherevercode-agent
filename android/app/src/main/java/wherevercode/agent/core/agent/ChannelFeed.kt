@@ -196,11 +196,7 @@ class ChannelFeed(
                 continue
             }
             currentWs = ws
-            // LIVE means the WS is connected, not that a frame already
-            // arrived: otherwise a quiet-but-open socket never enters
-            // LIVE and the catch-up poll never runs (CI failure x2).
             lastWsFrameAtMs = System.currentTimeMillis()
-            setState(ChannelConnectionState.LIVE, null)
             try {
                 ws.run(::onWsText) // 阻塞直到关闭/出错/本地 close
             } catch (e: Exception) {
@@ -239,7 +235,12 @@ class ChannelFeed(
             } catch (_: InterruptedException) {
                 return
             }
-            if (!running || connectionState != ChannelConnectionState.LIVE) continue
+            // Quiet-but-open socket: state stays CONNECTING until first
+            // frame, but catch-up must still run while a WS is attached
+            // (otherwise half-open push delays new posts indefinitely).
+            if (!running || currentWs == null ||
+                connectionState == ChannelConnectionState.POLLING ||
+                connectionState == ChannelConnectionState.STOPPED) continue
             val lastFrame = lastWsFrameAtMs
             if (lastFrame > 0 && System.currentTimeMillis() - lastFrame > staleSocketTimeoutMs) {
                 currentWs?.close()
