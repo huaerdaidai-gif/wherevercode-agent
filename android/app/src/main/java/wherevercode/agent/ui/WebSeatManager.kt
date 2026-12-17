@@ -168,14 +168,14 @@ class WebSeatManager(
             }
             if (existing != null) {
                 row.addView(
-                    UiKit.text(activity, "${preset.name}（网页版）", 15f, R.color.text_primary),
+                    UiKit.text(activity, preset.displayName, 15f, R.color.text_primary),
                     LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
                 )
                 row.addView(UiKit.text(activity, "已添加", 13f, R.color.text_secondary))
             } else {
                 row.addView(
                     UiKit.text(
-                        activity, "＋ 添加 ${preset.name}（网页版）",
+                        activity, "＋ 添加 ${preset.displayName}",
                         15f, R.color.accent, bold = true,
                     ).apply {
                         setOnClickListener {
@@ -249,7 +249,7 @@ class WebSeatManager(
         }
         val header = UiKit.horizontal(activity)
         header.addView(
-            UiKit.text(activity, seat.displayName, 16f, R.color.text_primary, bold = true),
+            UiKit.text(activity, seat.effectiveDisplayName, 16f, R.color.text_primary, bold = true),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
         header.addView(
@@ -605,13 +605,23 @@ class WebSeatManager(
                     .trim()
             }
             if (name.isEmpty()) continue
+            // Dedicated providers display canonically (ChatGPT,
+            // no 网页版 suffix) even when the platform definition
+            // still carries the legacy name.
+            val canonical = WebSeatPresets.canonicalName(
+                obj.optString("provider_id").trim(),
+            ) ?: WebSeatPresets.identify(entryUrl)
+                ?.let { WebSeatPresets.canonicalName(it.providerId) }
+            val shownName = canonical?.let {
+                if (accountLabel.isEmpty()) it else "$it · $accountLabel"
+            }
             val dutyRole = obj.optString("duty_role", "review").trim().lowercase()
                 .takeIf { it in setOf("review", "dev", "chat") } ?: "review"
             out.add(
                 PlatformWebSeatSite(
                     seatId = seatId,
                     name = name,
-                    displayName = displayName.ifBlank {
+                    displayName = shownName ?: displayName.ifBlank {
                         if (accountLabel.isEmpty()) {
                             "$name（网页版）"
                         } else {
@@ -658,7 +668,7 @@ class WebSeatManager(
                 if (error != null) {
                     toast(error)
                 } else if (record != null) {
-                    toast("已加入本机：${record.displayName}，请在本机登录。")
+                    toast("已加入本机：${record.effectiveDisplayName}，请在本机登录。")
                     if (dialog != null) openBrowser(record)
                     fetchPlatformSites()
                 } else {
@@ -776,7 +786,7 @@ class WebSeatManager(
             engine.refreshLogin(seat)
         })
         bar.addView(
-            UiKit.text(activity, seat.displayName, 16f, R.color.text_primary, bold = true),
+            UiKit.text(activity, seat.effectiveDisplayName, 16f, R.color.text_primary, bold = true),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
         bar.addView(actionButton("检测登录") {
@@ -839,7 +849,7 @@ class WebSeatManager(
 
     private fun confirmDelete(seat: WebSeatRecord) {
         AlertDialog.Builder(activity)
-            .setTitle("删除 ${seat.displayName}？")
+            .setTitle("删除 ${seat.effectiveDisplayName}？")
             .setMessage("席位记录与它的平台令牌会一并删除；网页登录态是 App 全局共享的，不会因此清除。")
             .setPositiveButton("删除") { _, _ ->
                 engine.deleteSeat(seat)

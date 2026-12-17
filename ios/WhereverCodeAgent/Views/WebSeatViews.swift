@@ -133,7 +133,7 @@ private struct WebSeatManagerContent: View {
                 ForEach(engine.seats) { seat in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text(seat.displayName)
+                            Text(seat.effectiveDisplayName)
                                 .font(.subheadline.weight(.semibold))
                             Spacer()
                             Text(engine.statuses[seat.seatId]?.label ?? "休息中")
@@ -320,7 +320,7 @@ private struct WebSeatManagerContent: View {
                 ForEach(joinablePlatformSites) { site in
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(site.displayName.isEmpty ? site.name : site.displayName)
+                            Text(platformSiteDisplayName(site))
                                 .font(.subheadline.weight(.semibold))
                             Text(platformSiteDetail(site))
                                 .font(.caption2)
@@ -460,6 +460,24 @@ private struct WebSeatManagerContent: View {
         return platformSites.filter { !localIds.contains($0.seatId) }
     }
 
+    /// Dedicated providers display canonically (ChatGPT, no
+    /// 网页版 suffix) even when the platform definition still
+    /// carries the legacy name.
+    private func platformSiteDisplayName(
+        _ site: ChannelTransport.WebSeatSiteDefinition
+    ) -> String {
+        let canonical = WebSeatPresets.canonicalName(
+            providerId: site.providerId)
+            ?? URL(string: site.entryUrl)
+                .flatMap { WebSeatPresets.identify($0) }
+                .flatMap { WebSeatPresets.canonicalName(providerId: $0.providerId) }
+        if let canonical {
+            return site.accountLabel.isEmpty
+                ? canonical : "\(canonical) · \(site.accountLabel)"
+        }
+        return site.displayName.isEmpty ? site.name : site.displayName
+    }
+
     private func platformSiteDetail(
         _ site: ChannelTransport.WebSeatSiteDefinition
     ) -> String {
@@ -568,7 +586,7 @@ private struct WebSeatBrowserView: View {
         NavigationStack {
             WebViewBox(webView: engine.session(for: seat).webView, interactive: true)
                 .ignoresSafeArea(edges: .bottom)
-                .navigationTitle(seat.displayName)
+                .navigationTitle(seat.effectiveDisplayName)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
@@ -604,7 +622,7 @@ public struct WebSeatAddedRows: View {
             HStack {
                 Image(systemName: "globe").foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(seat.displayName).font(.subheadline.weight(.semibold))
+                    Text(seat.effectiveDisplayName).font(.subheadline.weight(.semibold))
                     Text(engine.statuses[seat.seatId]?.label ?? (seat.enabled ? "休息中" : "已停用"))
                         .font(.caption).foregroundStyle(.secondary)
                 }

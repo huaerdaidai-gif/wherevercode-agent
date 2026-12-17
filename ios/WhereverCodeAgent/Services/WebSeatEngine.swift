@@ -193,7 +193,7 @@ public final class WebSeatEngine: ObservableObject {
         }
         for seat in seats {
             var record = AgentRecord.webSeat(
-                seatId: seat.seatId, displayName: seat.displayName,
+                seatId: seat.seatId, displayName: seat.effectiveDisplayName,
                 platformAgentId: seat.effectivePlatformAgentId, enabled: seat.enabled)
             if let old = try? agentRegistry.getAgent(agentId: record.agentId) {
                 record.createdAtEpochSeconds = old.createdAtEpochSeconds
@@ -412,7 +412,7 @@ public final class WebSeatEngine: ObservableObject {
         })
         switch await issuer.issueToken(
             agentId: seat.effectivePlatformAgentId, name: "App 网页席位",
-            displayName: seat.displayName, channelIds: seat.channelIds) {
+            displayName: seat.effectiveDisplayName, channelIds: seat.channelIds) {
         case .issued(let issued):
             do {
                 try store.saveToken(issued.token, seatId: seat.seatId)

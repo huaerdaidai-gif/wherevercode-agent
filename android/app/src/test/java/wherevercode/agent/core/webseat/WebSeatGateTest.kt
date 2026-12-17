@@ -462,11 +462,19 @@ class WebSeatGateTest {
     @Test
     fun fullNameAliasesAndAgentIdRemainValid() {
         assertEquals(
-            listOf("@Claude（网页版）", "@Claude(网页版)", "@claude-web", "@所有人"),
+            listOf(
+                "@Claude", "@Claude（网页版）", "@Claude(网页版)",
+                "@claude-web", "@所有人",
+            ),
             handles,
         )
         assertTrue(gate("gpt-chat", "@Claude(网页版) 测试"))
         assertTrue(gate("gpt-chat", "@claude-web 测试"))
+        // Canonical bare name triggers; longer other-seat names
+        // starting with it do not (longest handle wins).
+        assertTrue(gate("gpt-chat", "@Claude 测试"))
+        assertFalse(gate("app", "@Claude Chat 测试", root = "m1"))
+        assertFalse(gate("app", "@Claude Code 测试", root = "m1"))
     }
 
     @Test

@@ -41,10 +41,11 @@ data class WebSeatSite(
         val CLAUDE = WebSeatSite(
             driverId = "claude-web",
             shortName = "Claude",
-            displayName = "Claude（网页版）",
+            displayName = "Claude",
             homeUrl = "https://claude.ai/new",
             mentionHandles = listOf(
-                "@Claude（网页版）", "@Claude(网页版)", "@claude-web", "@所有人",
+                "@Claude", "@Claude（网页版）", "@Claude(网页版)",
+                "@claude-web", "@所有人",
             ),
             platformAgentId = "claude-web",
         )
@@ -58,9 +59,21 @@ data class WebSeatSite(
             "@GPT Chat", "@gpt-chat", "@ChatGPT", "@GPT",
             "@Gemini Chat", "@gemini-chat", "@Gemini",
             "@Grok Chat", "@grok-chat", "@Grok",
-            "@Claude Chat", "@claude-chat", "@Claude",
+            "@Claude Chat", "@claude-chat", "@Claude Code", "@Claude",
             "@Codex", "@Muse（网页版）", "@muse-web", "@Muse", "@Kimi", "@AGY", "@Manus", "@LeChat",
             "@千问", "@Qwen", "@豆包", "@Kiro", "@Cursor",
+            // Dedicated web seats: canonical name (no 网页版 suffix,
+            // Funk 2026-12-18) plus the legacy suffixed handle, so a
+            // thread addressed to either form counts as "elsewhere"
+            // for every other seat. Own handles are filtered out.
+            "@Claude（网页版）", "@claude-web",
+            "@Gemini（网页版）", "@gemini-web",
+            "@ChatGPT（网页版）", "@GPT Chat（网页版）", "@gpt-web",
+            "@Grok（网页版）", "@grok-web",
+            "@豆包（网页版）", "@doubao-web",
+            "@DeepSeek", "@DeepSeek（网页版）", "@deepseek-web",
+            "@千问（网页版）", "@qwen-web",
+            "@Kimi（网页版）", "@kimi-web",
         )
     }
 
@@ -167,6 +180,25 @@ data class WebSeatRecord(
         get() = WebSeatPresets.ALL
             .firstOrNull { it.providerId == effectiveProviderId.lowercase() }
             ?.entryUrl
+
+    /** Display name in force: the nine dedicated providers show
+     * their canonical name with no （网页版） suffix (ChatGPT, not
+     * GPT Chat（网页版）; Funk 2026-12-18), even for records
+     * persisted under the legacy name. The account label, when
+     * present, stays as a " · label" suffix so same-provider
+     * accounts remain distinguishable. Truly custom seats keep
+     * their stored name unchanged. Mirrors iOS. */
+    val effectiveDisplayName: String
+        get() {
+            val canonical = WebSeatPresets.canonicalName(effectiveProviderId)
+                ?: return displayName
+            val label = accountLabel.trim().ifEmpty {
+                // Legacy records may carry the label only inside the
+                // stored display name: "X（网页版） · label".
+                displayName.substringAfter("（网页版） · ", "").trim()
+            }
+            return if (label.isEmpty()) canonical else "$canonical · $label"
+        }
 
     val isGenericDriver: Boolean get() = effectiveDriverId == "generic-web"
 
@@ -711,21 +743,50 @@ object WebSeatGate {
             return mentionsAll || seatAgentId in mentions
         }
         if (mentionsAll) return true
-        val mentioned = handles.any { handle ->
-            if (handle == "@所有人") text.contains(handle) else containsExactHandle(text, handle)
+        // Longest handle at a position wins: canonical bare names
+        // (@Claude, @GPT) must not swallow a longer address to a
+        // different seat (@Claude Chat, @GPT Chat), and a longer
+        // own legacy handle (@GPT Chat（网页版）) must not count
+        // as addressed elsewhere.
+        val ownSpans = handles.filter { it != "@所有人" }
+            .flatMap { exactHandleSpans(text, it) }
+        val otherSpans = otherHandles
+            .flatMap { exactHandleSpans(text, it) }
+        // Shadow spans ignore the after-boundary: in
+        // "@Claude（网页版）Code" the longer legacy handle is not
+        // itself an exact mention (Code attaches to it), but it
+        // still proves the bare @Claude prefix was not addressed
+        // to this seat.
+        val ownShadow = handles.filter { it != "@所有人" }
+            .flatMap { exactHandleSpans(text, it, requireAfter = false) }
+        val otherShadow = otherHandles
+            .flatMap { exactHandleSpans(text, it, requireAfter = false) }
+        fun unshadowed(
+            spans: List<IntRange>, rivals: List<IntRange>,
+        ): Boolean = spans.any { span ->
+            rivals.none {
+                it.first == span.first && it.last > span.last
+            }
         }
+        val mentioned = (text.contains("@所有人") &&
+            "@所有人" in handles) || unshadowed(ownSpans, otherShadow + ownShadow)
         if (mentioned) return true
         if (!fromOwner) return false
         if (isDM) return true
-        val otherOnly = otherHandles.any { text.contains(it) }
+        val otherOnly = unshadowed(otherSpans, ownShadow + otherShadow)
         return threadRoot != null && !otherOnly
     }
 
-    private fun containsExactHandle(text: String, handle: String): Boolean {
+    private fun exactHandleSpans(
+        text: String,
+        handle: String,
+        requireAfter: Boolean = true,
+    ): List<IntRange> {
+        val spans = mutableListOf<IntRange>()
         var searchFrom = 0
         while (searchFrom <= text.length - handle.length) {
             val start = text.indexOf(handle, startIndex = searchFrom, ignoreCase = true)
-            if (start < 0) return false
+            if (start < 0) break
             val end = start + handle.length
             val before = text.getOrNull(start - 1)
             val after = text.getOrNull(end)
@@ -736,10 +797,12 @@ object WebSeatGate {
                 parenthesized -> !isAsciiNameCharacter(after)
                 else -> !isNameCharacter(after)
             }
-            if (beforeIsBoundary && afterIsBoundary) return true
+            if (beforeIsBoundary && (!requireAfter || afterIsBoundary)) {
+                spans.add(start until end)
+            }
             searchFrom = start + 1
         }
-        return false
+        return spans
     }
 
     private fun isNameCharacter(char: Char): Boolean =
@@ -751,7 +814,11 @@ object WebSeatGate {
     /** 提问前剥掉叫本席的 @ 写法（与 Mac 桥同口径）。 */
     fun stripMentions(text: String, handles: List<String>): String {
         var out = text
-        for (handle in handles) out = out.replace(handle, "")
+        // Longest first: stripping @Claude before
+        // @Claude（网页版） would leave the suffix behind.
+        for (handle in handles.sortedByDescending { it.length }) {
+            out = out.replace(handle, "")
+        }
         return out.trim()
     }
 }
@@ -777,6 +844,16 @@ fun chunkWebSeatText(text: String, limit: Int = 3900): List<String> {
     return chunks
 }
 
+/** Navigation stamp shared by every driver: set on the old
+ * document before loading the target page; the new document has
+ * no stamp, so probes can tell a stale page from the fresh one.
+ * Site-neutral — non-Claude drivers must not reach into
+ * [ClaudeSeatScripts] for it. Mirrors iOS WebSeatNavToken. */
+object WebSeatNavToken {
+    fun script(stamp: String): String = "window.__wcNavTok = '$stamp'; 'ok'"
+}
+
+
 /**
  * claude.ai 页面契约：从 Mac 的 claude-chat 桥已验证驱动（v2.2）
  * 移植——输入框是 `div[contenteditable="true"]`，消息行带
@@ -798,7 +875,7 @@ object ClaudeSeatScripts {
         """document.querySelectorAll('[data-testid="user-message"]').length"""
 
     /** 导航标记：加载目标页之前先打在旧文档上；新文档里没有它，探针据此识别「探到的还是旧页面」。 */
-    fun navToken(stamp: String): String = "window.__wcNavTok = '$stamp'; 'ok'"
+    fun navToken(stamp: String): String = WebSeatNavToken.script(stamp)
 
     /** 能力探针：输入框必须能真正拿到焦点，否则后面的打字必然失败——在校验阶段就判死。 */
     const val FOCUS_PROBE: String =
@@ -933,8 +1010,14 @@ data class WebSeatCustomSite(
     val dutyRole: String = "review",
 ) {
     val displayName: String
-        get() = if (accountLabel.isBlank()) "$name（网页版）"
-        else "$name（网页版） · $accountLabel"
+        get() {
+            // Dedicated-provider entries show the canonical name
+            // with no （网页版） suffix; other sites keep it.
+            val base = WebSeatPresets.canonicalName(providerId)
+                ?: "$name（网页版）"
+            return if (accountLabel.isBlank()) base
+            else "$base · $accountLabel"
+        }
     val preset: WebSeatPreset? get() = WebSeatPresets.identify(homeUrl)
     val providerId: String get() = preset?.providerId ?: "custom"
     val platformAgentId: String
@@ -1017,6 +1100,37 @@ data class WebSeatCustomSite(
     }
 }
 
+/** Ask-flow routing (pure, unit-tested): Claude row flow vs
+ * site-Spec candidate flow. See [ResolvedWebSeatSite.askFlow]. */
+enum class WebSeatAskFlow { CLAUDE, SITE }
+
+/** Pure verifyPage target predicate (mirror of iOS
+ * WebSeatVerifyPolicy): a fresh conversation is Claude's empty
+ * /new only for the Claude driver; every other driver accepts
+ * its own site with a composer (ChatGPT's home is /, Gemini's
+ * is /app — neither is /new, and a home page may already list
+ * past conversations, so message count must not gate it).
+ * Continuing a conversation always requires the target href. */
+object WebSeatVerifyPolicy {
+    fun targetOk(
+        usesClaudeDriver: Boolean,
+        target: String,
+        path: String,
+        messageCount: Int,
+        sameSite: Boolean,
+        composer: Boolean,
+        href: String,
+    ): Boolean = if (target == "new") {
+        if (usesClaudeDriver) {
+            path == "/new" && messageCount == 0
+        } else {
+            sameSite && composer
+        }
+    } else {
+        href.startsWith(target)
+    }
+}
+
 /** 生效站点：引擎与会话只认这一种形态，内置与自定义同路。 */
 class ResolvedWebSeatSite(
     val driverId: String,
@@ -1032,6 +1146,20 @@ class ResolvedWebSeatSite(
      * criteria; every other dedicated driver (GPT/Gemini/…)
      * and generic use the same-site generic criteria. */
     val usesClaudeDriver: Boolean get() = driverId == WebSeatDriverKind.CLAUDE
+
+    /** Which ask flow this seat runs. Only Claude runs the
+     * claude.ai row flow (USER_COUNT / confirm.users /
+     * extract.text); every other driver — the eight dedicated
+     * site drivers and generic — runs the candidate flow whose
+     * confirm/extract formats match its own site Spec
+     * (confirm.blocks / extract.candidates). Routing a dedicated
+     * seat into the Claude flow was the 321 channel-@ silence:
+     * verify demanded Claude's /new + 0 messages, confirm read
+     * a `users` field the site script never emits, and extract
+     * read `text`/`count` the site script never emits. */
+    val askFlow: WebSeatAskFlow
+        get() = if (usesClaudeDriver) WebSeatAskFlow.CLAUDE
+        else WebSeatAskFlow.SITE
 
     fun otherHandles(): List<String> {
         val own = mentionHandles.toSet()
@@ -1060,13 +1188,13 @@ class ResolvedWebSeatSite(
                     ?: record.effectiveHomeUrl ?: "about:blank"
                 return ResolvedWebSeatSite(
                     driverId = record.effectiveDriverId,
-                    displayName = record.displayName,
+                    displayName = record.effectiveDisplayName,
                     homeUrl = home,
                     loginUrl = matching?.loginUrl ?: home,
-                    mentionHandles = listOf(
-                        "@${record.displayName}",
+                    mentionHandles = (listOf(
+                        "@${record.effectiveDisplayName}",
                         "@${record.effectivePlatformAgentId}", "@所有人",
-                    ) + (preset?.mentionHandles ?: emptyList()),
+                    ) + (preset?.mentionHandles ?: emptyList())).distinct(),
                     platformAgentId = record.effectivePlatformAgentId,
                     isCustom = record.customSiteId != null,
                 )
@@ -1103,9 +1231,9 @@ class ResolvedWebSeatSite(
                 displayName = site.displayName,
                 homeUrl = site.homeUrl,
                 loginUrl = site.loginUrl,
-                mentionHandles = listOf(
+                mentionHandles = (listOf(
                     "@${site.displayName}", "@$platformAgentId", "@所有人",
-                ) + (preset?.mentionHandles ?: emptyList()),
+                ) + (preset?.mentionHandles ?: emptyList())).distinct(),
                 platformAgentId = platformAgentId,
                 isCustom = true,
             )
@@ -1124,42 +1252,50 @@ data class WebSeatPreset(
     val connectorVerified: Boolean = false,
     val region: String = "自定义",
     val verificationLevel: String = "second_batch_unverified",
-)
+) {
+    /** Name shown for this preset's seat: canonical, no
+     * （网页版） suffix, for the nine dedicated providers;
+     * suffixed for every other preset. */
+    val displayName: String
+        get() = WebSeatPresets.canonicalName(providerId)
+            ?: "$name（网页版）"
+}
 
 object WebSeatPresets {
     val ALL = listOf(
         WebSeatPreset("claude", "Claude", listOf("claude.ai"),
             "https://claude.ai/new", "claude-web",
-            listOf("@Claude（网页版）", "@claude-web"), region = "北美", verificationLevel = "verified"),
+            listOf("@Claude", "@Claude（网页版）", "@claude-web"), region = "北美", verificationLevel = "verified"),
         WebSeatPreset("gemini", "Gemini", listOf("gemini.google.com"),
             "https://gemini.google.com/app", "gemini-web",
-            listOf("@Gemini（网页版）", "@gemini-web", "@Gemini"),
+            listOf("@Gemini", "@Gemini（网页版）", "@gemini-web"),
             connectorVerified = true, region = "北美", verificationLevel = "verified"),
-        WebSeatPreset("gpt", "GPT Chat", listOf("chatgpt.com", "chat.openai.com"),
+        WebSeatPreset("gpt", "ChatGPT", listOf("chatgpt.com", "chat.openai.com"),
             "https://chatgpt.com/", "gpt-web",
-            listOf("@GPT Chat（网页版）", "@gpt-web"), region = "北美", verificationLevel = "verified"),
+            listOf("@ChatGPT", "@GPT Chat（网页版）", "@GPT Chat", "@gpt-web", "@GPT"),
+            region = "北美", verificationLevel = "verified"),
         WebSeatPreset("meta", "Meta AI", listOf("meta.ai", "www.meta.ai"),
             "https://www.meta.ai/", "meta-web",
             listOf("@Meta AI（网页版）", "@meta-web", "@Meta AI"), region = "北美"),
         WebSeatPreset("grok", "Grok", listOf("grok.com"),
             "https://grok.com/", "grok-web",
-            listOf("@Grok（网页版）", "@grok-web", "@Grok"), region = "北美"),
+            listOf("@Grok", "@Grok（网页版）", "@grok-web"), region = "北美"),
         WebSeatPreset("muse", "Muse", listOf("muse.ai", "www.muse.ai"),
             "https://muse.ai/", "muse-web",
-            listOf("@Muse（网页版）", "@muse-web", "@Muse"), region = "北美"),
+            listOf("@Muse", "@Muse（网页版）", "@muse-web"), region = "北美"),
         WebSeatPreset("doubao", "豆包", listOf("doubao.com", "www.doubao.com"),
             "https://www.doubao.com/chat/", "doubao-web",
-            listOf("@豆包（网页版）", "@doubao-web", "@豆包"), region = "中国", verificationLevel = "first_batch_unverified"),
+            listOf("@豆包", "@豆包（网页版）", "@doubao-web"), region = "中国", verificationLevel = "first_batch_unverified"),
         WebSeatPreset("deepseek", "DeepSeek",
             listOf("chat.deepseek.com", "deepseek.com"),
             "https://chat.deepseek.com/", "deepseek-web",
-            listOf("@DeepSeek（网页版）", "@deepseek-web", "@DeepSeek"), region = "中国", verificationLevel = "first_batch_unverified"),
+            listOf("@DeepSeek", "@DeepSeek（网页版）", "@deepseek-web"), region = "中国", verificationLevel = "first_batch_unverified"),
         WebSeatPreset("qwen", "千问", listOf("qianwen.com", "tongyi.aliyun.com"),
             "https://www.qianwen.com/", "qwen-web",
-            listOf("@千问（网页版）", "@qwen-web", "@千问"), region = "中国", verificationLevel = "first_batch_unverified"),
+            listOf("@千问", "@千问（网页版）", "@qwen-web"), region = "中国", verificationLevel = "first_batch_unverified"),
         WebSeatPreset("kimi", "Kimi", listOf("kimi.com", "kimi.moonshot.cn"),
             "https://www.kimi.com/", "kimi-web",
-            listOf("@Kimi（网页版）", "@kimi-web", "@Kimi"), region = "中国", verificationLevel = "first_batch_unverified"),
+            listOf("@Kimi", "@Kimi（网页版）", "@kimi-web"), region = "中国", verificationLevel = "first_batch_unverified"),
         WebSeatPreset("copilot", "Microsoft Copilot",
             listOf("copilot.microsoft.com"),
             "https://copilot.microsoft.com/", "copilot-web",
@@ -1246,6 +1382,29 @@ object WebSeatPresets {
             listOf("@Z.ai（智谱国际）（网页版）", "@zhipu-global-web", "@Z.ai（智谱国际）"),
             region = "全球"),
     )
+
+    /** The nine providers with a dedicated driver. Their seats
+     * show the canonical name with no （网页版） suffix
+     * (Funk 2026-12-18: 席位统一显 ChatGPT，不显网页版);
+     * legacy suffixed handles stay as mention aliases. */
+    val DEDICATED_PROVIDER_IDS: Set<String> = setOf(
+        "claude", "gemini", "gpt", "grok", "muse",
+        "doubao", "deepseek", "qwen", "kimi",
+    )
+
+    fun canonicalName(providerId: String): String? =
+        when (providerId.lowercase()) {
+            "claude" -> "Claude"
+            "gemini" -> "Gemini"
+            "gpt" -> "ChatGPT"
+            "grok" -> "Grok"
+            "muse" -> "Muse"
+            "doubao" -> "豆包"
+            "deepseek" -> "DeepSeek"
+            "qwen" -> "千问"
+            "kimi" -> "Kimi"
+            else -> null
+        }
 
     fun identify(url: String): WebSeatPreset? {
         val host = try {
@@ -1339,7 +1498,7 @@ object SiteSeatScripts {
         val gemini: Boolean,
     )
 
-    private fun spec(providerId: String): Spec = when (providerId) {
+    private fun spec(providerId: String): Spec? = when (providerId) {
         "gpt" -> Spec(
             composer = listOf("#prompt-textarea", "[data-testid=\"prompt-textarea\"]", "div[contenteditable=\"true\"]#prompt-textarea", "form div[contenteditable=\"true\"]"),
             send = listOf("button[data-testid=\"send-button\"]", "#composer-submit-button", "button[aria-label*=\"Send prompt\" i]"),
@@ -1389,13 +1548,16 @@ object SiteSeatScripts {
             replies = ".segment-content-box .markdown, [class*=\"segment-assistant\" i] .markdown, [class*=\"assistant\" i] .markdown",
             gemini = false,
         )
-        else -> Spec(
+        "gemini" -> Spec(
             composer = listOf("rich-textarea .ql-editor", ".ql-editor[contenteditable=\"true\"]"),
             send = listOf("button[aria-label=\"Send message\"]", "button.send-button", "button[data-test-id=\"send-button\"]"),
             stop = listOf("button[aria-label*=\"Stop response\" i]", "button[aria-label*=\"停止生成\"]"),
             replies = "model-response message-content, model-response .model-response-text, .model-response-text",
             gemini = true,
         )
+        // Unknown provider: never silently run another site's
+        // selectors (this used to fall through to Gemini).
+        else -> null
     }
 
     private fun jsList(values: List<String>): String =
@@ -1417,6 +1579,7 @@ object SiteSeatScripts {
 
     fun scriptSet(providerId: String): WebSeatScriptSet {
         val spec = spec(providerId)
+            ?: return WebSeatScriptLibrary.genericSet()
         val pre = prelude(spec)
         val probe = "(() => { $pre const ce = wcAnyComposer(); const sendPresent = ${jsList(spec.send)}.some(sel => !!document.querySelector(sel)); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), sendPresent: sendPresent, msgs: wcCands().length, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"
         val focus = "(() => { $pre const ce = wcComposer(); if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); ce.focus(); return JSON.stringify({ok: document.activeElement === ce}); })()"
@@ -1632,6 +1795,17 @@ object WebSeatScriptPackageRules {
 
 /** 内置脚本集（脚本包未装/拉取失败时的回退版，版本 1）。 */
 object WebSeatScriptLibrary {
+    fun genericSet(): WebSeatScriptSet = WebSeatScriptSet(
+        probe = GenericSeatScripts.PROBE,
+        focusProbe = GenericSeatScripts.FOCUS_PROBE,
+        insertTemplate = GenericSeatScripts.INSERT_TEMPLATE,
+        send = GenericSeatScripts.SEND,
+        sendEnter = GenericSeatScripts.SEND_BY_ENTER,
+        confirm = GenericSeatScripts.CONFIRM,
+        extract = GenericSeatScripts.EXTRACT,
+        health = GenericSeatScripts.HEALTH,
+    )
+
     fun builtinSet(driverId: String): WebSeatScriptSet = when (driverId) {
         WebSeatDriverKind.GPT -> SiteSeatScripts.scriptSet("gpt")
         WebSeatDriverKind.GEMINI -> SiteSeatScripts.scriptSet("gemini")
@@ -1641,17 +1815,7 @@ object WebSeatScriptLibrary {
         WebSeatDriverKind.DEEPSEEK -> SiteSeatScripts.scriptSet("deepseek")
         WebSeatDriverKind.QWEN -> SiteSeatScripts.scriptSet("qwen")
         WebSeatDriverKind.KIMI -> SiteSeatScripts.scriptSet("kimi")
-        WebSeatDriverKind.GENERIC -> WebSeatScriptSet(
-            probe = GenericSeatScripts.PROBE,
-            focusProbe = GenericSeatScripts.FOCUS_PROBE,
-            insertTemplate = GenericSeatScripts.INSERT_TEMPLATE,
-            send = GenericSeatScripts.SEND,
-            sendEnter = GenericSeatScripts.SEND_BY_ENTER,
-            confirm = GenericSeatScripts.CONFIRM,
-            extract = GenericSeatScripts.EXTRACT,
-            health = GenericSeatScripts.HEALTH,
-        )
-        else -> WebSeatScriptSet(
+        WebSeatDriverKind.CLAUDE -> WebSeatScriptSet(
             probe = ClaudeSeatScripts.PROBE,
             focusProbe = ClaudeSeatScripts.FOCUS_PROBE,
             insertTemplate = ClaudeSeatScripts.insert(WebSeatScriptSet.QUESTION_PLACEHOLDER),
@@ -1661,6 +1825,11 @@ object WebSeatScriptLibrary {
             extract = ClaudeSeatScripts.EXTRACT_LAST,
             health = ClaudeSeatScripts.HEALTH,
         )
+        // Generic and any unknown driver id: generic scripts.
+        // Unknown ids used to fall through to Claude's scripts,
+        // probing claude.ai DOM on another site (iOS already
+        // fell back to generic; this restores parity).
+        else -> genericSet()
     }
 }
 

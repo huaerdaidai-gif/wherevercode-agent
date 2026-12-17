@@ -7,7 +7,7 @@ import wherevercode.agent.core.webseat.WebSeatRecord
 /**
  * 网页席位在 Agent 登记表里的镜像（WhereverCode，2026-11-29）。
  *
- * 背景：网页席位（App 内嵌浏览器登录官网的 Agent，如 Claude（网页版））
+ * 背景：网页席位（App 内嵌浏览器登录官网的 Agent，如 Claude）
  * 此前只活在 WebSeatStore 里，对话方的选择器只读 Agent 登记表——
  * Agent 页数得到它、选择器里选不到。修法与 iOS 同口径：席位启用/
  * 停用/删除时由 WebSeatEngine 把它镜像成一条登记记录（本对象造），
@@ -49,7 +49,7 @@ object WebSeatAgent {
      */
     fun recordFor(seat: WebSeatRecord, platformHost: String?): AgentRecord = AgentRecord(
         agentId = agentIdFor(seat.seatId),
-        displayName = seat.displayName,
+        displayName = seat.effectiveDisplayName,
         kind = AgentKind.CLOUD,
         access = AgentAccess.APP,
         brainKind = BrainKind.PLATFORM_AGENT,
