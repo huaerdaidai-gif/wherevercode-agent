@@ -198,12 +198,9 @@ object BrainConfigValidator {
         // authority confusion the parser might otherwise tolerate.
         val authorityHost = if (host.contains(':')) "[$host]" else host
         if (authority.equals(authorityHost, ignoreCase = true)) return uri
-        val portSuffix = authority.removePrefix(authorityHost)
-        if (!authority.startsWith(authorityHost, ignoreCase = true) ||
-            !portSuffix.startsWith(":")
-        ) {
-            return null
-        }
+        if (!authority.startsWith(authorityHost, ignoreCase = true)) return null
+        val portSuffix = authority.substring(authorityHost.length)
+        if (!portSuffix.startsWith(":")) return null
         val portText = portSuffix.substring(1)
         if (portText.isEmpty() || !portText.all { it.isDigit() }) return null
         val port = portText.toIntOrNull() ?: return null
