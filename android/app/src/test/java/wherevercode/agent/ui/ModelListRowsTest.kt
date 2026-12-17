@@ -307,6 +307,62 @@ class ModelListRowsTest {
     }
 
     @Test
+    fun `manage menu offers set current first until it is current`() {
+        val entry = config(
+            "deveco-deepseek", BrainKind.MODEL_API, adapterId = "model-api-generic",
+            label = "DevEco-DeepSeek", baseUrl = "http://127.0.0.1:17128/v2",
+            model = "DeepSeek-V4.1-Flash-1017", authRef = "model-api:deveco-deepseek",
+        )
+        // 非当前：菜单第一项「设为当前」，编辑/删除仍在。
+        assertEquals(
+            listOf("设为当前", "编辑…", "删除…"),
+            ModelListRows.manageActions(entry, isCurrent = false),
+        )
+        // 已是当前：不重复给「设为当前」。
+        assertEquals(
+            listOf("编辑…", "删除…"),
+            ModelListRows.manageActions(entry, isCurrent = true),
+        )
+        // Gemini 仅登录：永不给「设为当前」。
+        val gemini = config("gemini", BrainKind.SUBSCRIPTION, label = "Gemini")
+        assertFalse(ModelListRows.canSetCurrent(gemini))
+        assertFalse(
+            ModelListRows.manageActions(gemini, isCurrent = false)
+                .contains(ModelListRows.SET_CURRENT_ACTION),
+        )
+        // 手动切换后行标记跟随当前 id（界面「✓ 当前」的数据源）。
+        val switched = rows(listOf(entry), current = "deveco-deepseek")
+        assertTrue(switched[0].isCurrent)
+        assertEquals("当前", ModelListRows.CURRENT_TAG)
+    }
+
+    @Test
+    fun `loopback no key entry is not blocked and not labelled missing key`() {
+        val entry = config(
+            "deveco-deepseek", BrainKind.MODEL_API, adapterId = "model-api-generic",
+            label = "DevEco-DeepSeek", baseUrl = "http://127.0.0.1:17128/v2",
+            model = "DeepSeek-V4.1-Flash-1017", authRef = "model-api:deveco-deepseek",
+        )
+        // 状态如实写回环无需 Key，不写「未填 Key」。
+        val row = rows(listOf(entry), configured = setOf("deveco-deepseek"))[0]
+        assertEquals("本机回环 · 无需 Key", row.statusText)
+        // 保存校验：无 Key 回环不报 Key 错误。
+        val errors = BrainLoginRows.validateGenericForm(
+            "DevEco-DeepSeek", "http://127.0.0.1:17128/v2",
+            "DeepSeek-V4.1-Flash-1017", "", false,
+        )
+        assertFalse(errors.any { it.contains("API Key") })
+        // 测试连接入口：回环空 Key 可测，非回环空 Key 仍挡，空地址挡。
+        assertNull(ModelListRows.testConnectionError("http://127.0.0.1:17128/v2", ""))
+        assertNull(ModelListRows.testConnectionError("http://localhost:11434/v1", ""))
+        assertTrue(
+            ModelListRows.testConnectionError("https://api.example.com/v1", "") != null,
+        )
+        assertTrue(ModelListRows.testConnectionError("", "k") != null)
+        assertNull(ModelListRows.testConnectionError("https://api.example.com/v1", "k"))
+    }
+
+    @Test
     fun `current connection is only annotated`() {
         val result = rows(
             listOf(config("deepseek", BrainKind.MODEL_API, label = "DeepSeek API", authRef = "deepseek:api-key")),
