@@ -648,6 +648,14 @@ class WebSeatGateTest {
         assertFalse(WebSeatSession.needsInitialLoad("https://gemini.google.com/app/abc"))
         assertFalse(WebSeatSession.needsInitialLoad("https://claude.ai/new"))
     }
+    @Test
+    fun insertDoesNotGateOnSynchronousSendReady() {
+        val insert = SiteSeatScripts.scriptSet("gpt").insertTemplate
+        assertTrue(insert.contains("const ok = exact() && editorOk;"))
+        assertFalse(insert.contains("editorOk && sendReady"))
+        assertTrue(insert.contains("sendReady: sendReady"))
+        assertTrue(SiteSeatScripts.scriptSet("gpt").send.contains("querySelectorAll(sel)"))
+    }
 }
 
 // CI 触发用空行（上一提交误带 [skip ci]，本提交补跑安卓 CI）。
