@@ -18,7 +18,7 @@ Open source · Native Android / iOS · Local-first · Free first, paid optional
 
 ## Download & Quick Start
 
-Downloadable builds are on [GitHub Releases](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/latest): Android ships as an APK; iOS ships as an unsigned IPA that you sign and sideload yourself with tools such as Sideloadly or AltStore, subject to Apple's restrictions. The "Current status" section below records the capabilities and verification state of build 318 (2026-12-17); it does not mean every build has been publicly released.
+Downloads, when published, will be listed on [GitHub Releases](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/latest). As of 2026-12-17, the latest public release, v0.5.20, has no binary assets attached, so there is currently no Android APK or unsigned iOS IPA available to download directly; check the Releases page for the actual attachments. The "Current status" section below records the capabilities and verification state of build 318 (2026-12-17); it does not mean every build has been publicly released.
 
 1. Install the app, then sign in inside the app with the AI platform accounts you already have, or configure the models and Agents you need.
 2. On each device that will run tasks, complete pairing and authorization through the Hand flow provided by the app; CLI Agents must already be installed and signed in. You can also use the phone itself as the host (see the verified vs. not-yet-done split under "Current status").
