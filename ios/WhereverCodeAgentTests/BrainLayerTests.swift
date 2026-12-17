@@ -197,6 +197,8 @@ final class BrainLayerTests: XCTestCase {
         }
         XCTAssertTrue(BrainConfigValidator.isLocalModelUrl("http://192.168.1.10:8080/v1"))
         XCTAssertTrue(BrainConfigValidator.isAllowedBaseUrl("https://api.example.com/v1"))
+        XCTAssertFalse(BrainConfigValidator.isAllowedBaseUrl("http://127.0.0.1:/v1"))
+        XCTAssertTrue(BrainConfigValidator.isAllowedBaseUrl("http://100.64.1.2:8080/v1"))
     }
 
     func testValidatorSubscriptionRules() {

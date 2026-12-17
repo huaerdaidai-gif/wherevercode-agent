@@ -138,6 +138,8 @@ class AgentStoreTest {
         assertTrue(!AgentRecord.isLocalModelUrl(
             "http://127.0.0.1:80@evil.example/v1"))
         assertTrue(!AgentRecord.isLocalModelUrl("http://localhost.:8080"))
+        // Loopback exception is http-only.
+        assertTrue(!AgentRecord.isLocalModelUrl("https://127.0.0.1:8080"))
     }
 
     @Test
