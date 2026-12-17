@@ -1,6 +1,7 @@
 package wherevercode.agent.ui
 
 import wherevercode.agent.brain.BrainConfig
+import wherevercode.agent.brain.BrainConfigValidator
 import wherevercode.agent.brain.BrainKind
 import wherevercode.agent.brain.devicecode.DeviceCodeConfigs
 import wherevercode.agent.brain.generic.CustomFreeProviders
@@ -38,7 +39,7 @@ object ModelListRows {
         /** 当前模型名；CLI 行为 null（身份是 cliBinary，已在状态文案里）。 */
         val detailText: String?,
         val statusText: String,
-        /** 这条连接是否正被当前大脑使用（只标注，不提供切换动作）。 */
+        /** 这条连接是不是当前模型（行尾标「✓ 当前」；切换走条目菜单「设为当前」）。 */
         val isCurrent: Boolean,
         /** 自定义服务商（用户本机自加、不在内置名单内）落成的条目：列表与详情都要标注。 */
         val isCustomProvider: Boolean = false,
@@ -51,6 +52,48 @@ object ModelListRows {
 
     /** 列表行里免费条目的标注文案（与 iOS 行「免费」角标同义）。 */
     const val FREE_TAG: String = "免费"
+
+    /** 条目菜单里把这条设为当前模型的动作（模型页专用，设置页大脑菜单不带）。 */
+    const val SET_CURRENT_ACTION: String = "设为当前"
+
+    /** 当前条目的行尾标记文案（与 ✓ 一起显示，界面明示当前是哪条）。 */
+    const val CURRENT_TAG: String = "当前"
+
+    /**
+     * 这条能不能设为当前模型：模型页可见分组内、且不是 Gemini
+     * （仅登录、不能用推理，永不作当前）。能不能真正切过去还要看
+     * 配置是否齐全（Key/登录/模型），由调用方接 isBrainConfigured
+     * 判定并在未齐全时提示——本机回环无 Key 条目在该判定里算齐全。
+     */
+    fun canSetCurrent(config: BrainConfig): Boolean =
+        groupTitle(config) != null && config.brainId != "gemini"
+
+    /**
+     * 模型页条目菜单动作：非当前且可设当前时，「设为当前」排第一，
+     * 其余沿用大脑管理单动作集（编辑/删除/登录等，只读复用
+     * [BrainLoginRows.manageActions]，不改其本体——设置页大脑菜单
+     * 因此不带本动作）。已是当前的不重复给「设为当前」。
+     */
+    fun manageActions(config: BrainConfig, isCurrent: Boolean): List<String> =
+        if (!isCurrent && canSetCurrent(config)) {
+            listOf(SET_CURRENT_ACTION) + BrainLoginRows.manageActions(config)
+        } else {
+            BrainLoginRows.manageActions(config)
+        }
+
+    /**
+     * 测试连接入口的前置校验（纯函数，单测覆盖）：Base URL 必填；
+     * API Key 只在非本机回环地址时必填——127.0.0.1/localhost 的
+     * 本机代理不用 Key，空 Key 不许挡测试按钮（与保存校验
+     * [BrainLoginRows.validateGenericForm] 的本机例外同口径）。
+     * 返回 null = 可测。
+     */
+    fun testConnectionError(baseUrl: String, apiKey: String): String? = when {
+        baseUrl.isBlank() -> "请先填写 Base URL，再测试连接。"
+        apiKey.isBlank() && !BrainConfigValidator.isLocalModelUrl(baseUrl) ->
+            "请先填写 API Key，再测试连接（本机回环模型可留空）。"
+        else -> null
+    }
 
     /**
      * D03 已添加模型总数标题（对齐 iOS ModelSettingsView
@@ -300,7 +343,14 @@ object ModelListRows {
                     groupTitle = group,
                     title = config.label,
                     detailText = config.model.takeIf { it.isNotBlank() },
-                    statusText = if (isConfigured(config.brainId)) "已填 Key" else "未填 Key",
+                    // 本机回环条目不用 Key：状态如实写「本机回环 ·
+                    // 无需 Key」，不拿「未填 Key」误导成没配好。
+                    statusText = when {
+                        BrainConfigValidator.isLocalModelUrl(config.baseUrl ?: "") ->
+                            "本机回环 · 无需 Key"
+                        isConfigured(config.brainId) -> "已填 Key"
+                        else -> "未填 Key"
+                    },
                     isCurrent = config.brainId == currentBrainId,
                 )
             }
