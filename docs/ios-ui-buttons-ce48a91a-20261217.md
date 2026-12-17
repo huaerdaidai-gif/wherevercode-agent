@@ -1,66 +1,229 @@
-# iOS UI 按钮遍历清单（ce48a91a）
+# iOS UI 按钮遍历清单（ce48a91a，返工版 round2）
 
-基线 main `9b763d8a2873e92ddcaa6f340ab2fe6a3d83f8ce`（317），仓库 `huaerdaidai-gif/wherevercode-agent`。真机/模拟器验证：NOT_RUN（本席无 iOS 设备/模拟器，全部为源码静态判定，运行时可点性/无障碍树合并结果须真机复核）。
+基线 main `9b763d8a2873e92ddcaa6f340ab2fe6a3d83f8ce`（317），仓库 `huaerdaidai-gif/wherevercode-agent`，分支 `docs/ios-ui-buttons-ce48a91a-20261217`。真机/模拟器验证：NOT_RUN（本席无 iOS 设备/模拟器，全部为源码静态判定；静态枚举 ≠ 已支持操作，运行时可点性/无障碍树合并结果须真机复核）。
 
-> 口径（协调者频道帖 55f567d8 纠正，覆盖单内表述）：自家 App 内全部按钮直点、免逐个授权；下表「危险等级」只作标注、不在本 App 内设逐个确认门；其他 App 仍按原确认门；密码框内容不采集。
+> 危险口径（与机主最新口径一致，覆盖一切冲突表述）：自家 App `wherevercode.agent` 内全部按钮直点、免逐个授权，危险等级只作清单标注、不在本 App 内设逐个确认门；其他 App 仍按原确认门；密码/令牌不采集、不代输（SecureField 9 处须机主本人输入）。
 
-## 编译副本认定（pbxproj）
+> 返工说明（round2，对审查 changes_requested 四条+b28407e3 三条）：①文首补短版可执行清单，79 处动态项逐项解析（§2）；②计数复算闭合（§3）：控件总数修正为 670（含 DatePicker 1、补漏 Button 1），TextField 精确 133；③缺口逐项标注可观察/可点/不支持及归属（§4），纯图标无标签由 20 处更正为 8 处（12 处为整行按钮误判，附文件:行号证据），CI 逐线清单（§5），docs-only skipped 不计真跑；④危险口径如上统一。附录保留全部控件聚合表，动态占位与误判行已就地更正。
 
-- 认 `ios/WhereverCodeAgent.xcodeproj/project.pbxproj` 的 PBXBuildFile 列表：`FlagshipUI/FlagshipRouteDestinations.swift`（10100 行）、`FlagshipUI/FlagshipApp.swift`、`FlagshipUI/CRUDEntryViews.swift`、`Services/ChannelTransport.swift`、`Data/LocalData.swift`（含对话首页/输入栏 UI）、`Data/DmMiddlePresentation.swift` 及 `Views/` 下除 `PairingViews.swift` 外的视图文件均在编译列表内。
-- 未编译（不计入清单）：`Views/PairingViews.swift`、`Services/HandNatTransport.swift`、`Services/HandRelayTransport.swift`、`Services/Pairing.swift`、`Services/PlatformDiscovery.swift`、`Models/PlatformConnectionSummary.swift`、`ios/Package.swift`。
-- 本清单静态遍历上述 22 个编译 UI 文件（App 入口+FlagshipUI 3+Data 3+Views 15），按源码行计控件 668 处：Button 577、Picker 25、Toggle 24、NavigationLink 22、Menu 14、onTapGesture 3、Link/ShareLink 2、Stepper 1（另 DatePicker 6 处在 FlagshipRouteDestinations）。文案可静态读出 569 处，动态文案 79 处，纯图标无文案 20 处。
-- 无障碍：`accessibilityLabel` 全 UI 文件仅 26 处（打开导航抽屉×4、新对话×2、删除会话×2，及关闭抽屉/搜索会话/删除当前会话/频道菜单/返回/语音输入（使用键盘听写）/设备截图/清空搜索/更多操作/刷新监督数据/局域网共享中/打开导航/收起-展开处理过程各 1，动态拼接打开席位详情/打开成果文件/打开任务详情 3 处，变量透传 2 处）；`accessibilityIdentifier` 104 处静态字符串+动态拼接（UI 测试定位用，不等于无障碍标签）。SwiftUI 文案按钮默认以文案为无障碍标签（NOT_RUN 复核）；纯图标按钮无 accessibilityLabel 时 VoiceOver/自动化只能读 SF Symbol 名或无名，见待修清单。
-- 输入框：TextField 约 133 处、SecureField 9 处（BrainSettingsView:790,1438；ModelSettingsView:303,572,710；DevicesView:541；SettingsView:156；SettingsSectionsViews:64；WebhookSeatManagementView:580）。SecureField 内容不采集、不代输，须 Funk 本人输入。
+## 1. 短版可执行清单（按页面/入口/定位）
 
-## iOS 能力边界（与安卓对照）
+定位法优先级：accessibilityIdentifier > accessibilityLabel > 静态文案 > 数据文案（运行时读无障碍树）> 图标+位置。下列每行是走查入口，页内全部控件见附录对应结构体表；「不支持」列为该页已知不可达/须手势项。
 
-- iOS 无屏幕腿：`ios/` 全树搜 ScreenLeg/screenleg/AccessibilityService/AXUIElement/UIAccessibility 均为 0 命中。iOS 沙盒不允许跨 App 观察无障碍树或注入点击，故安卓屏幕腿的「观察/直点/危险确认」判定规则在 iOS 不适用；Muse 在 iOS 上只能靠 App 内导航（路由/入口注册表）与 accessibilityIdentifier 做 UI 测试定位，不能跨 App 控制其他 App，其他 App 仍按原确认门且实际不可达（NOT_RUN）。
-- 与安卓相同：71 屏路由注册表（FlagshipApp.swift:82 起，注释称与 Android 及 contracts/routes_wiring.json 对齐）、91 条功能入口 EntryRegistry（Data/EntryRegistry.swift:51 起，功能中心 FeatureCenterSheet 动态渲染，FlagshipApp.swift:798-907）、抽屉一级菜单严格四项对话/项目/频道/控制（FlagshipApp.swift:4-9；安卓抽屉另有会话/任务/Agent 与团队/设备/工具与连接/成果/帮助/设置等行）。
-- 与安卓不同：SwiftUI Button 文案与点击同节点，不存在安卓「可点容器无 contentDescription、文案在子 TextView」的 P0 类问题；对应风险转为纯图标按钮缺 accessibilityLabel（20 处）与动态文案按钮（79 处，运行时文案含发送/删除时按硬危险标注）。长按：contextMenu 5 处（LocalData:1646、FlagshipApp:434、FlagshipRouteDestinations:4307,4461,5932），自动化无长按注入时不支持（NOT_RUN）。滑动：swipeActions 3 处（LocalData:1639、WebSeatViews:292,373），同理须手势注入支持。
-- 系统级不可达：系统权限弹窗、外部浏览器 OAuth 登录页、App Store/系统设置不在本 App 无障碍树内；离屏/折叠/虚拟列表未渲染项须先滚动或展开（NOT_RUN）。
+| 页面/入口 | 入口定位 | 主要控件定位（文案/identifier） | 不支持/注意 |
+|---|---|---|---|
+| 抽屉（FlagshipDrawerView） | 打开导航抽屉（accessibilityLabel，FlagshipApp.swift） | 一级菜单文案「对话/项目/频道/控制」(:314，identifier 见 §4 重复项)；搜索框 identifier `drawer.search`(:363)；会话行 Text(conv.title)+`drawer.conversation.\(conv.id)`(:400)；删除会话 trash 有标签(:418) | 清空搜索 xmark 纯图标无标签无 identifier(:368，§4) |
+| 对话首页（LocalChatHomeView） | 抽屉「对话」 | 顶栏打开导航/搜索会话/删除当前会话/新对话均有 accessibilityLabel(LocalData.swift:1385/1398/1411/1428)；建议胶囊按 title 文案(:1731) | — |
+| 输入栏（ChatComposerBar） | 对话页底部 | 模型 Menu `chat.modelSelect`(:2766)；加号 Menu `home.plusMenu`(:2840)；Agent 选择 `home.agentSelectorButton`(:2869)；对话连续性 `chat.conversationContinuity`(:2756)；发送/停止纯图标有 dialogAccessibilityID 变量(DialogComponents.swift:635/641) | 附件移除 xmark 纯图标无标签(LocalData.swift:2828)；SecureField 不代输 |
+| 功能中心（FeatureCenterSheet） | 抽屉底部/新对话旁 | 入口行 Text(entry.title)+group/status(FlagshipApp.swift:863)，status=implemented 才跳路由 | 未实现入口只弹 toast「该功能尚未开发」 |
+| 项目（ProjectsHomeView/ProjectCardView） | 抽屉「项目」 | 项目卡整卡 Text(project.project.name)(FlagshipRouteDestinations.swift:1012)；筛选标签「全部/本机/远端设备」(:864)；来源行「本机文件夹/远程设备上的文件夹/git 仓库地址」(:775) | 清空搜索 xmark 纯图标无标签(:845) |
+| 项目工作区（ProjectWorkspaceDetailView） | 点项目卡 | 页签文案「概览/任务/文件/代码/Diff/产物/终端/Git」(:1113) | — |
+| 频道列表（ChannelPartition） | 抽屉「频道」 | 新建 Menu `channels.addButton`，菜单项 identifier channels.action.*(:4084)；频道行 `channels.row.\(ch.id)`(:4294)；私聊行 `dms.row.\(dm.id)`(:4452) | 长按 contextMenu 3 处须手势注入(:4307/4461 及行内菜单项 §2)；清空搜索 xmark 无标签(:4153) |
+| 频道详情（ChannelDetailWorkspaceView） | 点频道行 | 标题切换 `channel.switchButton`(:5216)；跳到哪一天 DatePicker(:5023，sheet 由 showingDatePicker 控制)；发送/附件等见附录 | contextMenu(:5932) 长按须手势；附件引用移除 xmark 无标签(:6123) |
+| 控制（ControlHomeView） | 抽屉「控制」 | 控制首页控件见附录 ControlHomeView 表(:8395 动态项见 §2) | — |
+| 监督（SupervisorDashboardView） | 控制页入口 | 待决任务行子视图文案(:775)；筛选胶囊 option.label(:853)；裁定钮「确认完成/取消任务」(:1751/1761，文案定义 Models/SupervisorModels.swift:664-665)；整单批准/打回返工同行双钮(:2321) | 选中态仅颜色区分(:853)，无文字标记 |
+| 任务中心/派单（TasksView/TaskDispatchViews） | 控制页入口 | 领取任务/汇报进度/心跳/放手任务/提交结果文案(TasksView.swift:393-423)；派单卡整卡文案(TaskDispatchViews.swift:223) | — |
+| 消息中心（MessageCenterView） | 频道新建 Menu「消息中心」 | 落地确认框按频道名 channel.name(:75) | — |
+| 设备（DevicesView） | 功能中心/设置入口 | 确认添加/确认配对三元文案(:410)；设备控制点击钮三态文案(:1204) | 配对码 SecureField(:541) 不代输；远端点击注入属硬危险标注 |
+| Agent（CollaborationAndAgentsScreen） | 功能中心入口 | 单兵运行测试/测试连接(:1629/1636)；保存 Agent/保存修改(:2179)；角色 Toggle 文案(:2142-2167) | — |
+| 网页席位（WebSeatViews） | 功能中心入口 | 服务频道 Toggle 按频道名/id(:531) | swipeActions 2 处(:292/373) 须手势；浏览器登录页不可观察 |
+| 模型（ModelSettingsView/BrainSettingsView） | 设置入口 | 服务商行 preset.displayName(BrainSettingsView.swift:616)；模型行 BrainRowView 整行(:515)；获取可用模型(ModelSettingsView.swift:581)；勾选行 Text(item.label)/Text(config.label)+checkmark 指示(BrainSettingsView.swift:1065/1236，非纯图标) | API Key SecureField 多处不代输；OAuth 外部浏览器不可观察 |
+| 设置（AccountSettingsView/SettingsView） | 抽屉账号/功能中心 | 设置行 Label Text(title)(FlagshipRouteDestinations.swift:8711)；内网服务开关 `settings.toggleLanService`(SettingsView.swift:197)；频道行 Text(channel.displayName)(:59) | 平台凭证 SecureField(SettingsView.swift:156) 不代输 |
+| Webhook/席位管理 | 设置入口 | 删除确认 identifier `webhook.deleteInboundConfirm`(:282)/`seatManagement.deleteConfirm`(:822) | secret SecureField(:580) 不代输 |
+| 通用组件（DialogComponents/DmMiddlePresentation/CRUDEntryViews） | 各页内嵌 | 拉顶/拉底 identifier `dialog.scrollToTop`/`dialog.scrollToBottom`(:283/297)；展开/收起处理过程 accessibilityLabel(DmMiddlePresentation.swift:297)；行菜单「更多操作」label+入参 identifier(CRUDEntryViews.swift:193) | dialogTapContent 手势无独立控件(DialogComponents.swift:43)；抽屉遮罩点击(FlagshipApp.swift:727) 无控件节点 |
 
-## 逐页要点
+## 2. 79 处动态项逐项解析
 
-- **对话/抽屉**：FlagshipApp.swift:242-563 FlagshipDrawerView：关闭抽屉(xmark,有标签:304)、四项一级菜单(动态文案+图标,accessibilityIdentifier 重复写两次 drawer.menu./drawer.parent. 同一按钮:335-336，后者覆盖前者，待修)、清空搜索(xmark.circle.fill 无标签:368)、会话行(动态标题:400)、删除会话(trash,有标签:418)；底部新对话/功能中心/账号设置见附录。LocalData.swift LocalChatHomeView 顶栏：打开导航(line.3.horizontal:1385)、搜索会话(magnifyingglass:1398)、删除当前会话(trash:1411)、新对话(square.and.pencil:1428) 均有 accessibilityLabel；ChatComposerBar 输入栏 17 处控件含发送/停止/附件/模型选择（附录），发送属硬危险标注。DialogComponents SendButtonStyle 发送/停止为纯图标 arrow.up.circle.fill/stop.fill（:635-641）无 accessibilityLabel，待修。
-- **项目**：FlagshipRouteDestinations ProjectsHomeView:673 起、ProjectCardView:1006、ProjectWorkspaceDetailView:1086 起（文件/编辑器/终端/Git/预览等子页同文件）；项目卡图标 shippingbox.fill 纯图标无标签(:1012)、筛选清空 xmark.circle.fill 无标签(:845)。新建/导入/删除项目等见附录，删除硬危险标注。
-- **频道**：ChannelsHomeView:3701 起、ChannelDetailWorkspaceView:4810 起（单文件 75 处控件，全清单最密）、CreateDirectMessageSheet:7170、CreateChannelSheet:7334、ChannelSettingsSheet:7504、ChannelManagementListSheet:7417、TopicThreadsSheet:7439；频道菜单有标签，消息发送/删除频道/移除成员/归档等硬危险或状态变更标注；多处 xmark.circle.fill/plus/chevron.down 纯图标无标签（:5216,6069,6101,6123,6178）待修。
-- **控制**：ControlHomeView:7986 起、SupervisorDashboardView（监督，含批准/拒绝/发送输入，发送硬危险标注）、MessageCenterView（消息中心）、TasksView/TaskDispatchViews（任务中心/派单，派单状态变更标注）；刷新监督数据有标签。
-- **设备**：DevicesView:添加设备/配对/设备详情 DeviceDetailSheet 18 处控件，含截图后点击注入远端设备（:1204 动态文案 点击/取消点击，硬危险标注）、删除设备/撤销配对硬危险标注；配对码/中继令牌 SecureField(:541) 不代输。PairingViews.swift 未编译，不计。
-- **Agent**：CollaborationAndAgentsScreen（FlagshipRouteDestinations 内，14 处）：Agent 对话/指派/测试连接/单兵运行测试（动态文案:1629,1636）、保存 Agent(:2179)；FormAgentType 角色 Toggle 开发/审查/递代码/允许派活/可派单（:2142-2167）；WebSeatViews 网页席位 34 Button+8 Toggle，登录/重新签发令牌/删除硬危险标注，浏览器登录页不可观察。
-- **模型**：ModelSettingsView+BrainSettingsView：添加/登录/删除模型、设为默认、获取可用模型（动态:581）、API Key SecureField 多处不代输；OAuth 登录走外部浏览器不可观察；RoutingPoolPickerSheet/DiscoveryStep 选中态 checkmark.circle.fill 纯图标无标签。
-- **设置**：AccountSettingsView:8439 起（15 处）、SettingsView/SettingsSectionsViews、ConnectedAppsView（撤销授权硬危险标注）、WebhookSeatManagementView（创建/删除 Webhook 与席位，secret SecureField:580）、DeveloperDiagnosticsScreen:8783 起；设置行多为文案按钮/NavigationLink，SwiftUI 同节点标签，无安卓容器行问题。
+原附录标「动态文案」79 处全部解析如下：实际文案来源/状态条件/稳定 identifier 或运行时定位法。数据变量项写明变量与来源集合，运行时按该文案读无障碍树定位；无 identifier 者已注明。
 
-## 无标签/不支持待修清单（文件:行号）
+| 文件:行 | 结构体 | 解析后文案/来源 | 状态条件 | 定位法 |
+|---|---|---|---|---|
+| BrainSettingsView.swift:515 | BrainSettingsView（modelRow(config:)） | 无字面文案；label 为子视图 `BrainRowView(config: config, isCurrent: model.currentBrainId == config.brainId, hasKey: model.hasKey(for: config), credentialLabel: credentialLabel(for: config))`，行内文字由该子视图按数据变量 `config: BrainConfig`（modelRow 入参）渲染，本段未含其内部 Text；点击设 `editing = config` | `isCurrent`/`hasKey`/`credentialLabel` 随 config 与 model 状态变化；邻近无 accessibilityLabel/Identifier | 「已添加的模型」列表中按该模型行（BrainRowView 整行）点击 |
+| BrainSettingsView.swift:616 | CommonProviderPickerSheet | label VStack 三行数据文案：`Text(preset.displayName)`、`Text(preset.baseUrl)`、`preset.note` 非空时 `Text(preset.note)`；`preset` 来自 `List(GenericOpenAiPresets.presets, id: \.displayName)` | note 行仅 `!preset.note.isEmpty` 显示；邻近无 accessibilityLabel/Identifier | 「常用模型服务商」sheet 列表中按服务商 displayName 文字行点击 |
+| BrainSettingsView.swift:683 | FreeProviderStep | 三元原文 `step ==.selectProvider? "取消": "上一步"`，点击 `handleBackOrCancel()` | `step` 为本视图步骤状态；selectProvider 时「取消」，其余步骤（inputAccountId/inputApiKey/selectModels）「上一步」；位于 toolbar cancellationAction；无 accessibility 修饰 | 导航栏左上取消位按钮，按当前显示文字「取消」/「上一步」定位 |
+| BrainSettingsView.swift:1048 | DiscoveryStep | 三元原文 `step ==.selectSources? "取消": "上一步"`；前者 `dismiss()`，后者 `step =.selectSources` | `step` 为本视图步骤状态；位于 toolbar cancellationAction；无 accessibility 修饰 | 导航栏左上取消位按钮，按当前显示文字「取消」/「上一步」定位 |
+| CRUDEntryViews.swift:193 | CRUDRowMenuButton | Menu 本体无文字，label 为图标 `Image(systemName: "ellipsis.circle")`（44×44）；菜单项数据驱动：`ForEach(actions)` 中 `Label(item.label, systemImage: item.systemImage)`，`actions: [CRUDMenuAction]` 为 init 入参，destructive 项 `role:.destructive` | `.accessibilityLabel("更多操作")`；`.accessibilityIdentifier(accessibilityIdentifier)`，标识值由 init 入参 `accessibilityIdentifier: String` 传入 | 按调用方传入的 accessibilityIdentifier 定位，或 accessibilityLabel「更多操作」/ 省略号圆圈图标 |
+| DevicesView.swift:410 | AddDeviceSheet | 三元原文 `hello.clientStatus == "APPROVED"? "确认添加": "确认配对"`，点击 `executePairConfirm()`；`hello` 来自状态变量 `probeHello` 解包 | 仅 `probeHello` 非 nil 时出现在 toolbar confirmationAction；disabled 条件 `isPairing` 或（clientStatus 非 APPROVED 且 `pairCode` 去空白后长度 ≠ 6）；无 accessibility 修饰 | 导航栏右上确认位按钮，按当前显示文字「确认添加」/「确认配对」定位 |
+| DevicesView.swift:634 | AddDeviceSheet | label `Label(isRefreshingCode? "正在请求远端刷新…": "免命令行远程刷新配对码", systemImage: "arrow.triangle.2.circlepath")`，刷新中另显小号 ProgressView | 仅 `isLocallyAuthorizedPeer` 为真时显示；`isRefreshingCode` 时文案切换且 `.disabled(isRefreshingCode)`；无 accessibility 修饰 | 按显示文字「免命令行远程刷新配对码」（刷新中为「正在请求远端刷新…」）定位 |
+| DevicesView.swift:1204 | DeviceDetailSheet | 嵌套三元原文 `screenshotPixelSize == nil? "点击（先截图）": (clickArmed? "取消点击": "点击")` | disabled 条件 `controlBusy` 或 `!isLocallyAuthorized` 或 `screenshotPixelSize == nil`（即「点击（先截图）」态不可点）；有截图后 clickArmed 决定「取消点击」/「点击」；无 accessibility 修饰 | 设备控制区与「截图」「状态」并列的按钮，按当前显示文字定位 |
+| DialogComponents.swift:43 |?（View extension `dialogTapContent(_:)`） | 无文案；手势原文 `self.contentShape(Rectangle()).onTapGesture { action()}`，`action: (() -> Void)?` 为入参闭包，注释说明单聊用来收键盘 | `action` 为 nil 时不装手势、不改命中区（直接返回 self）；无 accessibility 修饰 | 无独立控件，按被修饰内容区整块点击触发，运行时以内容区位置定位 |
+| DialogComponents.swift:635 | SendButtonStyle（stateButton） | 无文字，label 为图标 `stateIcon(systemName: "stop.fill", fontSize: 12)`，点击 `onStop()` | 仅 `isSending` 且 `onStop` 非 nil 时显示（三态按钮的停止态）；`.dialogAccessibilityID(stopAccessibilityID)`，标识值由变量 `stopAccessibilityID` 传入 | 按 stopAccessibilityID 对应的 accessibilityIdentifier 定位，或发送中输入框旁 stop.fill 图标 |
+| DialogComponents.swift:638 | SendButtonStyle（stateButton） | 无字面文案，label 为图标 `stateIcon(systemName: emptyActionIcon, fontSize: 13)`，图标名与无障碍文案均为变量：`emptyActionIcon` / `emptyActionLabel`，点击 `onEmptyAction()` | 仅 `trimmedText.isEmpty &&!hasAttachment` 且 `onEmptyAction` 非 nil 时显示（空输入态）；`.dialogAccessibilityLabel(emptyActionLabel)` | 按 emptyActionLabel 传入值作 accessibilityLabel 定位，或空输入时输入框旁该图标 |
+| DmMiddlePresentation.swift:297 | DmFoldRow | label `Text(expanded? label.replacingOccurrences(of: "›", with: "⌄"): label)`；`label: String` 为 init 入参（self.label），展开时把文案中 › 换成 ⌄ | `expanded` 状态切换展开/收起 steps；`.accessibilityLabel(expanded? "收起处理过程": "展开处理过程")`；无 Identifier | 按 accessibilityLabel「展开处理过程」/「收起处理过程」定位，或按 label 文字行点击 |
+| DmMiddlePresentation.swift:365 | DmBottomActionRow | 无字面文案，label 为图标 `Image(systemName: action.systemImage)`；`action` 来自 `ForEach(actions, id: \.rawValue)`，actions 为本视图入参数组，点击 `onAction(action)` | 仅 `!actions.isEmpty` 时整行显示；`.accessibilityLabel(action.label)`，文案由每个 action 的 label 属性决定；无 Identifier | 按各 action.label 作 accessibilityLabel 定位，或回复末尾图标行按图标定位 |
+| FlagshipApp.swift:314 | FlagshipDrawerView | label 为 `Image(systemName: menu.iconName)` + `Text(menu.rawValue)`；`menu` 来自 `ForEach(FlagshipDrawerMenu.allCases)`，注释写明一级菜单四项「对话」「项目」「频道」「控制」 | `isSelected = (selectedMenu == menu)` 决定字重/底色；点击设 selectedMenu 并关抽屉；无 accessibility 修饰 | 抽屉内按菜单文字（对话/项目/频道/控制）定位 |
+| FlagshipApp.swift:727 | FlagshipShellView | 无文案；抽屉背景遮罩 `Color.black.opacity(0.28).ignoresSafeArea().onTapGesture { withAnimation { isDrawerOpen = false}}` | 仅 `isDrawerOpen` 为真时存在；无 accessibility 修饰 | 抽屉打开时点击抽屉外半透明遮罩区域关闭 |
+| FlagshipApp.swift:863 | FeatureCenterSheet | label 数据文案三处：`Text(entry.title)`、`Text(entry.group.rawValue)`、状态胶囊 `Text(entry.status.rawValue)`；`entry` 来自 `ForEach(filteredEntries)` | `entry.status ==.implemented` 点击 `openRoute(entry.routeId)`，否则 toast `entry.todoMessage?? "该功能尚未开发"`；无 accessibility 修饰 | 「注册表入口列表」中按 entry.title 文字行定位 |
+| FlagshipRouteDestinations.swift:775 | ProjectFilter | label 为 VStack：Text(title)+Text(detail)，均为 `projectSourceRow(_:detail:action:)` 参数；调用处（757/760/763 行）title 依次为「本机文件夹」「远程设备上的文件夹」「git 仓库地址」，detail 为对应说明句 | 无状态条件，点击先 `showProjectSources=false` 再执行传入 action | 按 title 文案找（如「本机文件夹」）；无 identifier、无图标 |
+| FlagshipRouteDestinations.swift:864 | ProjectFilter | Text(filter.rawValue)，filter ∈ ProjectFilter.allCases，rawValue 依次「全部」「本机」「远端设备」（689-693 行枚举定义） | isSelected=(selectedFilter==filter) 只影响字重/底色/描边，文案不变；点击设 selectedFilter=filter | 按筛选标签文案找；无 identifier、无图标 |
+| FlagshipRouteDestinations.swift:1113 | WorkspaceTab | Text(tab.rawValue)，tab ∈ WorkspaceTab.allCases，rawValue 依次「概览」「任务」「文件」「代码」「Diff」「产物」「终端」「Git」（1094-1102 行枚举定义） | isSelected=(selectedTab==tab) 只影响样式；点击设 selectedTab=tab | 按页签文案找；无 identifier、无图标 |
+| FlagshipRouteDestinations.swift:1629 | CollaborationAndAgentsScreen | `testingAgentId == ag.agentId ? "正在测试…" : "单兵运行测试"` | 仅 ag.kind==.device 且 ag.baseUrl != nil 时出现（否则走 1636 行）；testingAgentId != nil 时 disabled | 在该 Agent 行内按「单兵运行测试」/「正在测试…」文案找；无 identifier、无图标 |
+| FlagshipRouteDestinations.swift:1636 | CollaborationAndAgentsScreen | `probingAgentId == ag.agentId ? "正在测试…" : "测试连接"` | 1629 行条件不成立的 else 分支；probingAgentId != nil 时 disabled | 在该 Agent 行内按「测试连接」/「正在测试…」文案找；无 identifier、无图标 |
+| FlagshipRouteDestinations.swift:2179 | FormAgentType | `editing == nil ? "保存 Agent" : "保存修改"` | editing 为 nil=新增、非 nil=编辑；newAgentName 与 newAgentId 均为空（trim 后）时 disabled | 按「保存 Agent」或「保存修改」文案找；无 identifier、无图标 |
+| FlagshipRouteDestinations.swift:2775 | McpToolsInspectorScreen | `isCallingTool ? "正在向平台执行 tools/call…" : "执行真实 tools/call 调用"` | isCallingTool 或 !appState.hasToken 时 disabled | 按「执行真实 tools/call 调用」文案找；无 identifier、无图标 |
+| FlagshipRouteDestinations.swift:3082 | McpToolsInspectorScreen | `serverStatuses[server.name]?.hasPrefix("已连接") == true ? "测连通" : "连接"`（「已连接」只是状态前缀条件，不是按钮文案） | 仅 server.enabled 时出现；serverBusy 含 server.name 时 disabled | 在该 MCP server 行内按「连接」/「测连通」文案找；无 identifier、无图标 |
+| FlagshipRouteDestinations.swift:4084 | ChannelPartition | Menu label（4110-4122 行）：Image(systemName:"plus") + Text("新建")；菜单项为「管理频道」(slider.horizontal.3)、「新建频道」(number)、「发起私聊」(person.2)、「消息中心」(tray.full) | 无状态条件；菜单项各自带 identifier：channels.action.createChannel / channels.action.createDM / channels.action.messageCenter | identifier `channels.addButton`；或按「新建」文案+plus 图标找 |
+| FlagshipRouteDestinations.swift:4294 | ChannelPartition | label 为 channelRow(ch) 子视图（4347 行起）：主文案 Text(ch.name)，ch ∈ channelLayerGroup 的 rows:[ChannelItem]；附带「（已归档）」「✓」标记与免打扰 bell.slash.fill 图标 | cacheLocked=(layer==.cloud 且 !cloudConnected) 时 disabled 且点击直接 return；图标 ch.isPrivate ? lock.fill : number | identifier `channels.row.\(ch.id)`；或按频道名 ch.name 找 |
+| FlagshipRouteDestinations.swift:4308 | ChannelPartition | 频道行 contextMenu 内 Label：`ch.isMuted ? "取消免打扰" : "设为免打扰"`，图标 `ch.isMuted ? "bell" : "bell.slash"` | 由 ch.isMuted 决定文案与图标 | 长按频道行后按「设为免打扰」/「取消免打扰」文案找；无 identifier |
+| FlagshipRouteDestinations.swift:4313 | ChannelPartition | 频道行 contextMenu 内 Label：`ch.isIgnored ? "取消忽略" : "忽略消息"`，图标 eye.slash | 由 ch.isIgnored 决定文案 | 长按频道行后按「忽略消息」/「取消忽略」文案找；无 identifier |
+| FlagshipRouteDestinations.swift:4318 | ChannelPartition | 频道行 contextMenu 内 Label(ChannelManagementRules.archiveLabel(isArchived: ch.isArchived, isDM: false), systemImage:"archivebox")；函数定义（ConversationStore.swift:114-117）为已归档→「移出归档」、未归档→「归档频道」 | 由 ch.isArchived 决定文案 | 长按频道行后按「归档频道」/「移出归档」文案或 archivebox 图标找；无 identifier |
+| FlagshipRouteDestinations.swift:4323 | ChannelPartition | 频道行 contextMenu 内 Label(CRUDEntryRules.manageLabel(.channel), systemImage:"slider.horizontal.3")；函数定义（CRUDEntryViews.swift:30-36）对 .channel 返回「管理频道」 | 无状态条件，点击设 settingsChannel=ch | 长按频道行后按「管理频道」文案或 slider.horizontal.3 图标找；无 identifier |
+| FlagshipRouteDestinations.swift:4326 | ChannelPartition | 频道行 contextMenu 内 destructive Label(CRUDEntryRules.deleteLabel(.channel), systemImage:"trash")；函数定义（CRUDEntryViews.swift:38-44）对 .channel 返回「删除频道」 | role:.destructive，点击 requestDeleteChannel(ch) | 长按频道行后按「删除频道」文案或 trash 图标找；无 identifier |
+| FlagshipRouteDestinations.swift:4452 | ChannelPartition | label 为 directMessageRow(dm) 子视图（4504 行起）：主文案 Text(dm.targetName)，dm ∈ filteredDMs；头像为 targetName 首字，附「Agent」/「用户」徽标（dm.isAgent）、「（已归档）」与 bell.slash.fill 标记 | 无 disabled 条件；点击设 activeWorkspaceDM=dm 并切到私聊分区 | identifier `dms.row.\(dm.id)`；或按对方名 dm.targetName 找 |
+| FlagshipRouteDestinations.swift:4462 | ChannelPartition | 私聊行 contextMenu 内 Label：`dm.isMuted ? "取消免打扰" : "设为免打扰"`，图标 `dm.isMuted ? "bell" : "bell.slash"` | 由 dm.isMuted 决定文案与图标 | 长按私聊行后按「设为免打扰」/「取消免打扰」文案找；无 identifier |
+| FlagshipRouteDestinations.swift:4467 | ChannelPartition | 私聊行 contextMenu 内 Label：`dm.isIgnored ? "取消忽略" : "忽略消息"`，图标 eye.slash | 由 dm.isIgnored 决定文案 | 长按私聊行后按「忽略消息」/「取消忽略」文案找；无 identifier |
+| FlagshipRouteDestinations.swift:4472 | ChannelPartition | 私聊行 contextMenu 内 Label(ChannelManagementRules.archiveLabel(isArchived: dm.isArchived, isDM: true), systemImage:"archivebox")；即已归档→「移出归档」、未归档→「归档私聊」 | 由 dm.isArchived 决定文案 | 长按私聊行后按「归档私聊」/「移出归档」文案或 archivebox 图标找；无 identifier |
+| FlagshipRouteDestinations.swift:5099 | ChannelDetailWorkspaceView | Button(target.displayName)，target ∈ otherChannels.filter{ $0.id != currentChannelId }，otherChannels 即 appState.availableChannels（4893 行）；位于转发 confirmationDialog 内 | 仅 forwardSource != nil 时对话框出现；点击转发到 target 并清空 forwardSource | 在转发对话框内按目标频道 displayName 文案找；无 identifier、无图标 |
+| FlagshipRouteDestinations.swift:5287 | ChannelDetailWorkspaceView | Menu label（5321-5326 行）为 Image(systemName:"ellipsis.circle")，无文字；菜单项含「频道文件」「任务列表」「搜索消息」「话题列表…」「跳到日期」「新成员看历史：开/关」「频道设置」等 | channelItem != nil 时才有文件/任务/搜索/话题/跳日期/历史等项；「频道设置」恒有 | identifier `channel.settingsButton`，accessibilityLabel「频道菜单」；或按 ellipsis.circle 图标找 |
+| FlagshipRouteDestinations.swift:5298 | ChannelDetailWorkspaceView | 5287 行频道菜单内 Label：`topicThreadsCount > 0 ? "话题列表 (\(topicThreadsCount))" : "话题列表"`，图标 bubble.left.and.bubble.right | 仅 channelItem != nil 时出现；计数为 0 时不带括号数字 | 开频道菜单后按「话题列表」前缀文案找；无 identifier |
+| FlagshipRouteDestinations.swift:5558 | ChannelDetailWorkspaceView | label 为 Text：`topicThreadsCount > 0 ? "话题 (\(topicThreadsCount))" : "话题"`，蓝色 caption 字 | 计数为 0 时只显示「话题」 | 按「话题」前缀文案找（搜索栏旁）；无 identifier、无图标 |
+| FlagshipRouteDestinations.swift:5582 | ChannelDetailWorkspaceView | Menu label 为 Text("成员：\(searchSender ?? "全部")")；菜单项为「全部成员」+ ForEach(memberNames) 的 Button(name)，memberNames=channelParticipants.map(\.name).filter{ !$0.isEmpty }（5522-5524 行） | searchSender 为 nil 时 label 显示「成员：全部」，选中后显示「成员：<name>」 | 按「成员：」前缀文案找；无 identifier、无图标 |
+| FlagshipRouteDestinations.swift:5590 | ChannelDetailWorkspaceView | Menu label 为 Text("时间：\(Self.rangeLabels[searchRangeIndex])")，rangeLabels=["全部时间","今天","近7天","近30天"]（5575 行）；菜单项即这四项 | 由 searchRangeIndex 决定 label | 按「时间：」前缀文案找；无 identifier、无图标 |
+| FlagshipRouteDestinations.swift:5600 | ChannelDetailWorkspaceView | Menu label 为 Text("分类：\(Self.kindNames[...])")，kindNames=["全部","图片","文件","链接"]（5577 行），对应 kindValues=[nil,"image","file","link"]；菜单项即四类名 | 由 searchKind 在 kindValues 中的下标决定 label，找不到时回落下标 0「全部」 | 按「分类：」前缀文案找；无 identifier、无图标 |
+| FlagshipRouteDestinations.swift:5803 | ChannelDetailWorkspaceView | 消息行头像按钮，label 为 Circle + Text(String(msg.senderName.prefix(1)))，即发送者名首字；圆底色 msg.isAgent ? 橙色 : 蓝色；msg 为 PlatformChannelMessage | 无状态条件；点击看 Agent 资料，长按（simultaneousGesture LongPress 0.5s）把 @senderName 插入输入框 | 按消息行左侧圆形头像（发送者首字）找；无 identifier、无 accessibilityLabel |
+| FlagshipRouteDestinations.swift:5945 | ChannelDetailWorkspaceView | Label：`msg.pinned ? "取消置顶" : "置顶"`，图标 pin；与「发起话题」「转发」等同属消息动作菜单（容器未在读取范围内） | 由 msg.pinned 决定文案；点击调用 setMessagePinned(pinned: !msg.pinned) | 在消息动作菜单内按「置顶」/「取消置顶」文案或 pin 图标找；无 identifier |
+| FlagshipRouteDestinations.swift:5954 | ChannelDetailWorkspaceView | Label(emoji, systemImage:"face.smiling")，emoji ∈ ChannelExtras.reactionChoices.prefix(2)；reactionChoices 定义（Models.swift:671）为 ["👍","❤️","🎉","👀"]，故此处实际两项为「👍」「❤️」 | 点击以 on=!myReaction(msg.reactions, emoji:) 切换该表情反应 | 在消息动作菜单内按「👍」/「❤️」文案找；无 identifier |
+| FlagshipRouteDestinations.swift:6136 | ChannelDetailWorkspaceView | Menu label（6184-6190 行）为 Image(systemName:"plus") 圆形按钮，无文字；菜单项含「上传附件」(arrow.up.doc)、「从项目选择」(folder)、「关联任务」(link)、子菜单「定时发送」(clock)、「加附件引用/附件引用已加」(paperclip) | 无状态条件（附件引用项文案随 pendingAttachmentRef 是否为 nil 变化） | identifier `channel.composer.plus`；或按输入框旁 plus 图标找；邻近未见 accessibilityLabel |
+| FlagshipRouteDestinations.swift:6170 | ChannelDetailWorkspaceView | 6136 行 plus 菜单内的子 Menu，label 为 Label("定时发送", systemImage:"clock")；子项为「10 分钟后」「1 小时后」「3 小时后」 | 无状态条件 | 先开 plus 菜单，再按「定时发送」文案或 clock 图标找；无 identifier |
+| FlagshipRouteDestinations.swift:6793 | ChannelDetailWorkspaceView | Menu label（6811-6815 行）为 Image(systemName:"ellipsis")，无文字；菜单项「预览文件」，file.linkURL 非 nil 时另有「下载至本地」与 ShareLink「分享链接」，否则「复制引用」，末项 destructive「从频道移除」(trash) | 由 file.linkURL 是否为 nil 决定中间项 | 在频道文件行内按 ellipsis 图标找，展开后按菜单项文案确认；无 identifier、无 accessibilityLabel |
+| FlagshipRouteDestinations.swift:7560 | ChannelSettingsSheet | `(archivedState ?? ch.isArchived) ? "取消归档" : "归档频道"`（注意此处已归档文案是「取消归档」，与 archiveLabel 的「移出归档」不同） | 仅 channel（ch）非 nil 的「频道信息」区出现；isWorking 时 disabled | 按「归档频道」/「取消归档」文案找；无 identifier、无图标 |
+| FlagshipRouteDestinations.swift:7585 | ChannelSettingsSheet | Button(ChannelManagementRules.archiveLabel(isArchived: archivedState ?? d.isArchived, isDM: true))，即已归档→「移出归档」、未归档→「归档私聊」 | 仅 dm（d）非 nil 的「私聊信息」区出现；isWorking 时 disabled | 按「归档私聊」/「移出归档」文案找；无 identifier、无图标 |
+| FlagshipRouteDestinations.swift:7741 | AddCandidate | Button(candidate.name)，candidate ∈ addCandidates；addCandidates（7715-7729 行）= 其他频道 participantDetails 中非本人、非本频道成员者（name=p.name）+ 本机已注册 agents（name=agent.displayName），按 id 去重；位于 Menu("添加成员") 内 | 仅 channel != nil 且 addCandidates 非空时出现（空时显示「暂无可添加的成员」）；isWorking 时整个 Menu disabled | 先开「添加成员」菜单，再按候选人 candidate.name 文案找；无 identifier、无图标 |
+| FlagshipRouteDestinations.swift:8395 | ControlHomeView | label 为 HStack：Image(systemName:icon) + Text(title) + Text(badge) + Text(subtitle) + chevron.right，均为 controlCard(title:subtitle:icon:badge:routeId:) 参数；已读调用处（8175-8230 行）title 依次「服务连接」「设备」「Agent」「监督」「席位管理」「模型」「MCP」，其后还有调用处未读（全仓该文件共 13 处匹配含定义），badge 多为计数/状态三元（如 hasToken ? "已连接" : "未配置"） | 无 disabled 条件；onTap 非 nil 时执行 onTap，否则 onNavigateRoute(routeId) | identifier `control.card.\(routeId)`（如 control.card.devices）；或按 title 文案找 |
+| FlagshipRouteDestinations.swift:9920 | PrototypeRouteSections | label 为 Text(opt)，opt ∈ sel.1，sel ∈ spec.selectors，spec=PrototypeCatalog.specs[routeId]（9901 行）；分区标题 selectorTitle(for: sel.0)：trigger→「触发方式」、autonomy→「自治级别」、wake→「Agent 唤醒模式」、net→「网络环境模式」；opt 的实际取值在 PrototypeCatalog 定义中，本次未读 | isSel=(binding(for: sel.0).wrappedValue == opt) 只影响字重/底色/字色；点击写入绑定并弹 feedbackBanner | 在对应分区标题下按 opt 文案找；无 identifier、无图标 |
+| LocalData.swift:1731 | LocalChatHomeView（suggestion(_:icon:route:fillPrefix:)） | label 为 `Image(systemName: icon)` + `Text(title)`，`title`/`icon` 均为 suggestion 函数入参，具体文案由调用方传入，本段无字面值 | 点击行为三分支：fillPrefix 非 nil 填草稿、route 非 nil 跳路由、否则草稿设为「title：」；无 accessibility 修饰 | 首页建议胶囊按调用方传入的 title 文字定位 |
+| LocalData.swift:2354 | ProjectSourceStepView | label 为子视图 `sourceRow("本机文件夹", detail: "本机工作区里的文件夹；挂载、网盘同步下来的也是文件夹。")`，字面文案经 sourceRow 渲染；点击 markPendingProjectBind 后跳 "files" 路由 | 无状态条件（List 首项常显）；无 accessibility 修饰 | 项目来源列表按「本机文件夹」文字行定位 |
+| LocalData.swift:2756 | ChatComposerBar | label `Text(model.conversationContinuity ==.same? "对话：同一": "对话：独立")`，点击 `model.toggleConversationContinuity()` | 文案随 `model.conversationContinuity` 状态切换；`.accessibilityIdentifier("chat.conversationContinuity")` | 按 accessibilityIdentifier `chat.conversationContinuity` 定位，或显示文字「对话：同一」/「对话：独立」 |
+| LocalData.swift:2766 | ChatComposerBar | Menu label `Text("模型：\(shown) ⌄")`，其中 `shown = choice.models.first(where: { $0.modelId == shownId})?.name?? shownId?? "默认"`，`shownId = choice.selectedModel?? choice.currentModel`，`choice = model.acpModelChoice`；菜单项「默认模型」+ 各 `option.name`（选中加 checkmark、当前加「（当前）」后缀） | 仅 `!model.acpModelChoice.models.isEmpty` 时显示；`.accessibilityIdentifier("chat.modelSelect")` | 按 accessibilityIdentifier `chat.modelSelect` 定位，或「模型：… ⌄」胶囊文字 |
+| LocalData.swift:2840 | ChatComposerBar | Menu 本体无文字，label 为图标 `Image(systemName: "plus")`（32×32）；菜单内容分区「添加到对话」（相机/照片/文件/网页搜索 Toggle）与「切换上下文」（项目/选 Agent/选设备）及工具与连接/插件行 | `.accessibilityIdentifier("home.plusMenu")`；网页搜索 Toggle 另有 `home.plusMenu.webSearch` | 按 accessibilityIdentifier `home.plusMenu` 定位，或输入区 leading 位加号图标 |
+| MessageCenterView.swift:75 | MessageCenterView | `Button(channel.name)`；`channel` 来自 `ForEach(landingChannels, id: \.id)`，文案即频道名 `channel.name`（数据变量，无固定文案）；所在确认框 message 为 `把「\(task.title)」落地到哪个频道？`，`task` 为 `presenting: landingTask` | `landingTask != nil` 时弹出确认框；每频道一项，另有固定「取消」 | 确认框内按 `buttons[channel.name]`（频道名）定位；窗口内无 accessibilityIdentifier |
+| ModelSettingsView.swift:422 | ModelCommonProviderPickerSheet | label 为 VStack：`Text(preset.displayName)` + `Text(preset.baseUrl)` +（note 非空时）`Text(preset.note)`；`preset` 来自 `List(GenericOpenAiPresets.presets, id: \.displayName)`，三行均为预设数据变量 | 无禁用/选中条件；`preset.note` 仅 `!preset.note.isEmpty` 时显示第三行 | 列表「常用模型服务商」内按行内 `preset.displayName`（辅以 `preset.baseUrl`）静态文案定位该行按钮；窗口内无 accessibilityIdentifier |
+| ModelSettingsView.swift:492 | Step | `Button(step == .selectProvider ? "取消" : "上一步")`，点击 `handleBack()` | `step == .selectProvider` 显示「取消」，其余步骤（inputAccountId/inputApiKey/selectModels）显示「上一步」；位于 toolbar `.cancellationAction` | 导航栏左上按当前文案「取消」或「上一步」定位；窗口内无 accessibilityIdentifier |
+| ModelSettingsView.swift:581 | Step | `Button(isFetchingLiveModels ? "正在拉取模型列表…" : "获取可用模型")`，点击 `fetchModels()` | `isFetchingLiveModels` 为真显示「正在拉取模型列表…」且禁用；`apiKey` 去空白为空时亦禁用（文案仍为「获取可用模型」） | 按文案「获取可用模型」/「正在拉取模型列表…」定位，并以禁用态区分 apiKey 未填；窗口内无 accessibilityIdentifier |
+| ModelSettingsView.swift:907 | Candidate | label 为 HStack：左侧 `Text(source.label)` + `Text(source.host)`，右侧图标 `Image(systemName: checkedSourceIds.contains(source.id) ? "checkmark.circle.fill" : "circle")`；`source` 来自 `ForEach(sources)`，文案为数据源变量 | 选中态由 `checkedSourceIds.contains(source.id)` 决定：选中为蓝色 `checkmark.circle.fill`，未选为灰色 `circle`；点击切换 `checkedSourceIds` 中 `source.id` 的增删 | 按行内 `source.label`（辅以 `source.host`）定位；选中与否窗口内无文字/accessibility 标记，只能看勾选图标；窗口内无 accessibilityIdentifier |
+| SettingsView.swift:197 | IssuedPlatformToken | `Button(lanRunning ? "关闭内网服务" : "开启内网服务")`，点击 `toggleLanService()`；`.accessibilityIdentifier("settings.toggleLanService")` | `lanRunning` 为真显示「关闭内网服务」（且上方显示「本机地址」`lanServiceAddressText`），为假显示「开启内网服务」 | 优先按 accessibilityIdentifier `settings.toggleLanService` 定位，其次按当前文案 |
+| SupervisorDashboardView.swift:775 | SupervisorDashboardView | NavigationLink，label 为子视图 `SupervisorPendingDecisionRow(task: task)`；`task` 来自 `ForEach(viewModel.pendingDecisions)`，所在 Section 标题为 `待决任务（\(viewModel.pendingDecisions.count)）`，目的地 `SupervisorDecisionTaskDetailView(initialTask: task, viewModel: viewModel)`；行内具体文案在子视图内部，不在本窗口内 | `viewModel.pendingDecisions` 非空时逐条出现 | 在「待决任务（N）」Section 内按该行子视图实际渲染的任务文案定位整行；窗口内无 accessibilityIdentifier |
+| SupervisorDashboardView.swift:853 | SupervisorDashboardView | label 为 `Text(option.label)`（胶囊样式）；`option` 来自 `ForEach(SupervisorFilter.chipCases, id: \.self)`，文案为筛选枚举的 `label` 变量，点击设 `viewModel.filter = option` | `viewModel.filter == option` 为选中态（深色底白字），否则白底深字；选中仅以颜色区分 | 筛选行内按 `buttons[option.label]`（各筛选名）定位；窗口内无 accessibilityIdentifier，选中态无文字标记 |
+| SupervisorDashboardView.swift:1090 | NudgeState | label 为 `Label(isRenaming ? "迁移中…" : "修改席位 ID", systemImage: "arrow.left.arrow.right")`；位于 Section「席位 ID」，上方 `dataRow("当前 ID", displayedSeatID)`，点击以 `displayedSeatID` 预填 `renameInput` 并打开改名输入 | `isRenaming` 为真显示「迁移中…」且禁用，否则「修改席位 ID」 | 「席位 ID」Section 内按文案「修改席位 ID」/「迁移中…」定位；窗口内无 accessibilityIdentifier |
+| SupervisorDashboardView.swift:1234 | NudgeState | label 为 `Text(executingAction == .requeue ? "重排中…" : "重排入队")`，点击预填 `actionReason = "监督页重排入队"` 并打开 `.requeue` 动作 sheet | 仅 `availableActions.contains(.requeue)` 时出现（Section「执行动作」）；`executingAction == .requeue` 显示「重排中…」；任一动作执行中（`executingAction != nil`）禁用 | 「执行动作」区按文案「重排入队」/「重排中…」定位；窗口内无 accessibilityIdentifier |
+| SupervisorDashboardView.swift:1246 | NudgeState | label 为 `Text(executingAction == .reassign ? "转派中…" : "转派席位")`，点击预填 `actionReason = "监督页转派席位"`、清空 `selectedReassignAgentID`、打开 `.reassign` 动作 sheet 并 `loadCandidates()` | 仅 `availableActions.contains(.reassign)` 时出现；`executingAction == .reassign` 显示「转派中…」；任一动作执行中禁用 | 「执行动作」区按文案「转派席位」/「转派中…」定位；窗口内无 accessibilityIdentifier |
+| SupervisorDashboardView.swift:1261 | NudgeState | `Button(role: .destructive)`，label 为 `Text(executingAction == .cancel ? "取消中…" : "取消任务")`（红色 prominent），点击预填 `actionReason = "监督页取消任务"` 并打开 `.cancel` 动作 sheet | 仅 `availableActions.contains(.cancel)` 时出现；`executingAction == .cancel` 显示「取消中…」；任一动作执行中禁用 | 「执行动作」区按文案「取消任务」/「取消中…」定位；窗口内无 accessibilityIdentifier |
+| SupervisorDashboardView.swift:1400 | NudgeState | `Button(action == .cancel ? "确认取消" : "确认", role: action.isDangerous ? .destructive : nil)`，点击 `runExecutionAction(action)`；位于 toolbar `.confirmationAction`，同栏 `.cancellationAction` 为固定「返回」 | `action == .cancel` 显示「确认取消」，其余动作（requeue/reassign）显示「确认」；`action.isDangerous` 时为 destructive 角色；禁用条件 `isConfirmDisabled`：`executingAction != nil`，或 `actionReason` 去空白为空，或 reassign 且 `selectedReassignAgentID` 去空白为空 | 动作 sheet 导航栏右上按文案「确认」/「确认取消」定位；窗口内无 accessibilityIdentifier |
+| SupervisorDashboardView.swift:1751 | SupervisorDecisionSectionView | label 为 `Text(submitting ? "提交中…" : SupervisorDecisionAction.done.label)`（绿色 borderedProminent，HStack 第一钮），点击 `submit(.done)`；`done.label` 定义于 Models/SupervisorModels.swift:664 =「确认完成」 | `submitting` 为真显示「提交中…」；`submitting` 或 `trimmedReason` 为空时禁用 | 决策区双钮中左侧绿色钮，按文案「确认完成」或「提交中…」定位；窗口内无 accessibilityIdentifier |
+| SupervisorDashboardView.swift:1761 | SupervisorDecisionSectionView | `Button(role: .destructive)`，label 为 `Text(submitting ? "提交中…" : SupervisorDecisionAction.cancel.label)`（bordered，HStack 第二钮），点击 `submit(.cancel)`；`cancel.label` 定义于 Models/SupervisorModels.swift:665 =「取消任务」 | `submitting` 为真显示「提交中…」；`submitting` 或 `trimmedReason` 为空时禁用 | 决策区双钮中右侧 destructive 钮，按文案「取消任务」或「提交中…」定位（与左钮同显「提交中…」时靠左右位置区分）；窗口内无 accessibilityIdentifier |
+| SupervisorDashboardView.swift:1925 | SessionLiveSectionView | `Button(sending ? "发送中…" : "发送")`（borderedProminent），点击 `sendInstruction()`；同行左侧 TextField 占位文案「发送指令到该席位会话」（绑定 `$instruction`） | `sending` 为真显示「发送中…」；`sending` 或 `instruction` 去空白为空时禁用 | 占位文案「发送指令到该席位会话」输入框右侧按文案「发送」/「发送中…」定位；窗口内无 accessibilityIdentifier |
+| SupervisorDashboardView.swift:2346 | SupervisionLiveFeedSectionView | `Button(expanded ? "收起" : "展开")`，点击 `expanded.toggle()`；同行标题「实时流水」+ `\(events.count) 条` | `expanded` 为真显示「收起」且下方展开流水列表（空时显示等待/当前状态文案），为假显示「展开」 | 「实时流水」标题行右侧按文案「展开」/「收起」定位；窗口内无 accessibilityIdentifier |
+| TaskDispatchViews.swift:223 | ChannelDispatchTasksSection | label 为子视图 `DispatchTaskCardView(task: task)`（`.buttonStyle(.plain)`）；`task` 来自 `ForEach(tasks)`，点击设 `selectedTask = task` 打开详情 sheet；卡片内具体文案在子视图内部，不在本窗口内 | `tasks` 非空时逐条出现（空态为另一分支的提示文案） | 按任务卡片子视图实际渲染的任务文案定位整卡；窗口内无 accessibilityIdentifier |
+| WebSeatViews.swift:531 | WebSeatChannelPicker | `Toggle(channel.name.isEmpty ? channel.id : channel.name, isOn: …)`；`channel` 来自 `ForEach(serviceChannels)`，文案为频道名、为空时回退频道 `channel.id`（均为数据变量）；页面导航标题「服务的频道」 | 开关态 `currentSeat?.channelIds.contains(channel.id) ?? false`；切换时增删 `currentSeat.channelIds` 并 `engine.setChannels(current, channelIds: ids)`，`currentSeat` 为空时 set 直接返回 | 「服务的频道」页按开关文案（频道名或 id）定位 switch，并读其 on/off 值；窗口内无 accessibilityIdentifier |
+| WebhookSeatManagementView.swift:282 | CreatedHookInfo | `Button(isDeleting ? "删除中…" : "确认删除", role: .destructive)`，点击 `deleteHook(hook)`（`hook = deleteTarget`）；`.accessibilityIdentifier("webhook.deleteInboundConfirm")`；所在 alert 标题「删除入站 Webhook」，message 含 `deleteTarget` 的 name（空则 id） | `deleteTarget != nil` 时弹出 alert；`isDeleting` 为真显示「删除中…」且禁用（同 alert「取消」钮亦禁用） | 优先按 accessibilityIdentifier `webhook.deleteInboundConfirm` 定位，其次 alert 内按「确认删除」/「删除中…」 |
+| WebhookSeatManagementView.swift:822 | SeatManagementView | `Button(isDeletingSeat ? "删除中…" : "确认删除", role: .destructive)`，点击 `deleteSeat(seat)`（`seat = deleteTarget`）；`.accessibilityIdentifier("seatManagement.deleteConfirm")`；所在 alert 标题「删除席位」，message 含 `deleteTarget` 的 name（空则 id）与 id | `deleteTarget != nil` 时弹出 alert；`isDeletingSeat` 为真显示「删除中…」且禁用（同 alert「取消」钮亦禁用） | 优先按 accessibilityIdentifier `seatManagement.deleteConfirm` 定位，其次 alert 内按「确认删除」/「删除中…」 |
 
-- [纯图标无 accessibilityLabel] [图标 checkmark.circle.fill] — BrainSettingsView.swift:1065（DiscoveryStep）— 修法：补 accessibilityLabel 中文语义
-- [纯图标无 accessibilityLabel] [图标 checkmark.circle.fill] — BrainSettingsView.swift:1236（RoutingPoolPickerSheet）— 修法：补 accessibilityLabel 中文语义
-- [纯图标无 accessibilityLabel] [图标 arrow.up] — DialogComponents.swift:283（DialogMessageListView）— 修法：补 accessibilityLabel 中文语义
-- [纯图标无 accessibilityLabel] [图标 arrow.down] — DialogComponents.swift:297（DialogMessageListView）— 修法：补 accessibilityLabel 中文语义
-- [纯图标无 accessibilityLabel] [图标 arrow.up.circle.fill] — DialogComponents.swift:641（SendButtonStyle）— 修法：补 accessibilityLabel 中文语义
-- [纯图标无 accessibilityLabel] [图标 xmark.circle.fill] — FlagshipApp.swift:368（FlagshipDrawerView）— 修法：补 accessibilityLabel 中文语义
-- [纯图标无 accessibilityLabel] [图标 bubble.left] — FlagshipApp.swift:400（FlagshipDrawerView）— 修法：补 accessibilityLabel 中文语义
-- [纯图标无 accessibilityLabel] [图标 xmark.circle.fill] — FlagshipRouteDestinations.swift:845（ProjectFilter）— 修法：补 accessibilityLabel 中文语义
-- [纯图标无 accessibilityLabel] [图标 shippingbox.fill] — FlagshipRouteDestinations.swift:1012（ProjectCardView）— 修法：补 accessibilityLabel 中文语义
-- [纯图标无 accessibilityLabel] [图标 checkmark.circle.fill] — FlagshipRouteDestinations.swift:2237（FormAgentType）— 修法：补 accessibilityLabel 中文语义
-- [纯图标无 accessibilityLabel] [图标 xmark.circle.fill] — FlagshipRouteDestinations.swift:4153（ChannelPartition）— 修法：补 accessibilityLabel 中文语义
-- [纯图标无 accessibilityLabel] [图标 chevron.down] — FlagshipRouteDestinations.swift:5216（ChannelDetailWorkspaceView）— 修法：补 accessibilityLabel 中文语义
-- [纯图标无 accessibilityLabel] [图标 xmark.circle.fill] — FlagshipRouteDestinations.swift:6123（ChannelDetailWorkspaceView）— 修法：补 accessibilityLabel 中文语义
-- [纯图标无 accessibilityLabel] [图标 chevron.right] — FlagshipRouteDestinations.swift:8711（AccountSettingsView）— 修法：补 accessibilityLabel 中文语义
-- [纯图标无 accessibilityLabel] [图标 chevron.down] — LocalData.swift:2211（ProjectSourceChip）— 修法：补 accessibilityLabel 中文语义
-- [纯图标无 accessibilityLabel] [图标 checkmark] — LocalData.swift:2292（ProjectPickerSheet）— 修法：补 accessibilityLabel 中文语义
-- [纯图标无 accessibilityLabel] [图标 checkmark] — LocalData.swift:2662（ModelAndAgentSheet）— 修法：补 accessibilityLabel 中文语义
-- [纯图标无 accessibilityLabel] [图标 xmark.circle.fill] — LocalData.swift:2828（ChatComposerBar）— 修法：补 accessibilityLabel 中文语义
-- [纯图标无 accessibilityLabel] [图标 chevron.down] — LocalData.swift:2869（ChatComposerBar）— 修法：补 accessibilityLabel 中文语义
-- [纯图标无 accessibilityLabel] [图标 checkmark] — SettingsView.swift:59（ChannelPickerContentView）— 修法：补 accessibilityLabel 中文语义
-- [重复 identifier] 抽屉一级菜单同一按钮连写两个 accessibilityIdentifier（drawer.menu./drawer.parent.）— FlagshipApp.swift:335-336 — 修法：只保留一个
-- [动态文案] 79 处按钮文案运行时决定（附录标「动态:」），含发送/删除/确认删除等，自动化按文案定位前须先读运行时无障碍树（NOT_RUN）
-- [不支持] iOS 跨 App 观察/点击：无屏幕腿等价物，全树 0 命中；其他 App、系统弹窗、外部 OAuth 页不可达
-- [不支持] SecureField 9 处凭证输入不代输；contextMenu 5 处长按、swipeActions 3 处滑动须手势注入（NOT_RUN）
+## 3. 计数闭合（可复现）
 
-## 附录：全部控件聚合表
+### 方法
 
-按文件→结构体（最近前置类型声明）聚合；同文案多处合并行号。危险等级仅标注（自家 App 直点免逐个授权）。
+- 文件清单：pbxproj PBXBuildFile 编译副本 22 个 UI 文件：App/WhereverCodeAgentApp.swift、FlagshipUI/{FlagshipApp,FlagshipRouteDestinations,CRUDEntryViews}.swift、Services/ChannelTransport.swift、Data/{LocalData,DmMiddlePresentation}.swift、Views/{BrainSettingsView,ConnectedAppsView,DeviceCodeLoginView,DevicesView,DialogComponents,MessageCenterView,ModelSettingsView,SettingsSectionsViews,SettingsView,SupervisorDashboardView,SupervisorSeatCardView,TaskDispatchViews,TasksView,WebSeatViews,WebhookSeatManagementView}.swift（均在 ios/WhereverCodeAgent/ 下；Views/PairingViews.swift 等未编译不计）。
+- 控件 pattern（github_read_file pattern 模式逐文件）：`\b(Button|Picker|Toggle|NavigationLink|Menu|Link|ShareLink|Stepper|DatePicker)\s*(\(|\{)|\.onTapGesture\s*\{`，按构造器实例计（同行两个构造器计 2，见下 SupervisorDashboardView:2321）；注释/字符串中的裸词（如变量名 showingDatePicker）不计，须带构造器括号/闭包才命中。FRD 大文件 pattern 内容截断 100 行，改按类型逐个 pattern 取 match_count 复核（Button237/Picker13/Toggle11/NavigationLink12/Menu10/ShareLink1/Stepper1/DatePicker1/onTapGesture1，合计 287 行）。
+- 输入框 pattern：`TextField|SecureField|DatePicker` 子串逐文件，再按词边界 `\b(TextField|SecureField|DatePicker)\b` 分项；子串命中行与实例数的差额逐处核对（见 DatePicker 说明）。
 
+### 控件分项与总数（闭合）
+
+| 控件 | 原报 | 修正 | 说明 |
+|---|---|---|---|
+| Button | 577 | 578 | 补漏 SupervisorDashboardView.swift:2321 同行第二钮「打回返工」（原附录只录「整单批准」） |
+| Picker | 25 | 25 | 不含 DatePicker |
+| Toggle | 24 | 24 | |
+| NavigationLink | 22 | 22 | |
+| Menu | 14 | 14 | |
+| onTapGesture | 3 | 3 | DialogComponents:43、FlagshipApp:727、FRD 1 处 |
+| Link/ShareLink | 2 | 2 | DeviceCodeLoginView Link 1 + FRD ShareLink 1 |
+| Stepper | 1 | 1 | FRD |
+| DatePicker | 「另 6 处」 | 1 | 见下，计入总数 |
+| **控件总数** | 668（未含 DatePicker） | **670** | 578+25+24+22+14+3+2+1+1=670 |
+
+文案分类闭合：静态文案 571（原 569 + 打回返工 1 + DatePicker「跳到哪一天」1）+ 动态文案 79（§2 全部解析）+ 整行数据文案 12（原误判纯图标，§4）+ 纯图标无文案 8 = 670。
+
+### DatePicker 复核（原「6 处」为误计）
+
+FRD pattern `TextField|SecureField|DatePicker` match_count=61 行，行内词边界关键词合计 56（TextField 55 + DatePicker 1），差额 5 行是变量名 `showingDatePicker` 的引用行（子串含 DatePicker、非构造器）：FRD:4907（@State 声明）、5020（sheet isPresented）、5029/5033（置 false）、5302（置 true）。真正的 DatePicker 构造器仅 1 处：FlagshipRouteDestinations.swift:5023 `DatePicker("跳到哪一天", selection: $jumpDate, displayedComponents: .date)`。原「6 处」即把这 6 行子串命中误作 6 个控件，现更正为 1 并计入总数 670。
+
+### 输入框精确计数（不计入控件总数 670；若合并计交互元素为 670+142=812）
+
+TextField 精确 133 处、SecureField 9 处，合计 142。逐文件（TextField/SecureField）：BrainSettingsView 10/2、ConnectedAppsView 1/0、DevicesView 11/1、DialogComponents 4/0、FlagshipApp 1/0、FlagshipRouteDestinations 55/0、LocalData 5/0、ModelSettingsView 9/3、SettingsSectionsViews 0/1、SettingsView 5/1、SupervisorDashboardView 7/0、TaskDispatchViews 3/0、TasksView 7/0、WebSeatViews 8/0、WebhookSeatManagementView 7/1，其余 7 文件 0。SecureField 9 处文件:行号：BrainSettingsView:790,1438；ModelSettingsView:303,572,710；DevicesView:541；SettingsView:156；SettingsSectionsViews:64；WebhookSeatManagementView:580。全部不采集、不代输。
+
+### 无障碍标注计数（子串口径）
+
+22 文件 pattern `accessibilityLabel|accessibilityIdentifier|dialogAccessibility`：accessibilityLabel 子串 26 处；accessibilityIdentifier 子串 119 处（含变量/入参引用，非全为静态字面量，原报「静态 104」口径未复现、作废，以此子串计数为准）；dialogAccessibilityLabel 2 处、dialogAccessibilityID 5 处（DialogComponents 封装）。
+
+## 4. 缺口逐项标注（可观察/可点/不支持/归属/修法）
+
+静态枚举 ≠ 已支持操作：下表「可点」均为源码静态判定，真机/模拟器 NOT_RUN，运行时无障碍树合并与可点性须真机复核。本单为清单交付，不改 App 代码；修法列文件:行号供后续修复单。
+
+### 4.1 纯图标无 accessibilityLabel：原报 20 处更正为 8 处
+
+逐处读源码复核：12 处为整行按钮（label 含 Text 文案、图标只是选中/行尾指示），原判定误判，现更正（附录已就地改）：
+
+| 文件:行 | 实际 label | 判定 |
+|---|---|---|
+| BrainSettingsView.swift:1065 | Text(item.label)+Text(item.host)，checkmark.circle.fill/circle 选中指示 | 可观察（按 item.label）/可点，非纯图标 |
+| BrainSettingsView.swift:1236 | Text(config.label)+免费档/付费档，checkmark 选中指示 | 可观察/可点，非纯图标 |
+| FlagshipApp.swift:400 | Text(conv.title)+bubble.left，identifier drawer.conversation.\(conv.id) | 可观察/可点 |
+| FlagshipRouteDestinations.swift:1012 | 项目卡 Text(project.project.name) 等整卡 | 可观察/可点 |
+| FlagshipRouteDestinations.swift:2237 | Text(dev.displayName)+Text(dev.baseUrl)，checkmark 勾选指示 | 可观察/可点 |
+| FlagshipRouteDestinations.swift:5216 | Text(displayName)+chevron.down，identifier channel.switchButton | 可观察/可点 |
+| FlagshipRouteDestinations.swift:8711 | Label Text(title)+chevron.right 行尾指示 | 可观察/可点 |
+| LocalData.swift:2211 | Text(display.text)+chevron.down，identifier chat.projectSource | 可观察/可点 |
+| LocalData.swift:2292 | Text(project.project.name)，checkmark 当前指示 | 可观察/可点 |
+| LocalData.swift:2662 | Text(AgentPickerLabels.title(ag))，checkmark 在按钮外 | 可观察/可点 |
+| LocalData.swift:2869 | Text(partnerLabel)+chevron.down，identifier home.agentSelectorButton | 可观察/可点 |
+| SettingsView.swift:59 | Text(channel.displayName)，checkmark 选中指示 | 可观察/可点 |
+
+真纯图标无 accessibilityLabel 8 处：
+
+| 文件:行 | 图标/作用 | 可观察 | 可点 | 归属/修法 |
+|---|---|---|---|---|
+| DialogComponents.swift:283 | arrow.up 拉顶 | 有 identifier dialog.scrollToTop | 静态可点（NOT_RUN） | 补 accessibilityLabel「回到顶部」 |
+| DialogComponents.swift:297 | arrow.down 拉底 | 有 identifier dialog.scrollToBottom | 静态可点（NOT_RUN） | 补 accessibilityLabel「回到底部」 |
+| DialogComponents.swift:641 | 发送 arrow.up/arrow.up.circle.fill | 有 dialogAccessibilityID(sendAccessibilityID 变量) | 静态可点（NOT_RUN） | 补 accessibilityLabel「发送」或确认变量值稳定 |
+| FlagshipApp.swift:368 | xmark.circle.fill 清空抽屉搜索 | 无 label 无 identifier | 位置可点、不可按名定位 | 补 accessibilityLabel「清空搜索」+identifier |
+| FlagshipRouteDestinations.swift:845 | xmark.circle.fill 清空项目搜索 | 无 | 同上 | 补「清空搜索」 |
+| FlagshipRouteDestinations.swift:4153 | xmark.circle.fill 清空频道搜索 | 无 | 同上 | 补「清空搜索」 |
+| FlagshipRouteDestinations.swift:6123 | xmark.circle.fill 移除附件引用 | 无 | 同上 | 补「移除附件引用」 |
+| LocalData.swift:2828 | xmark.circle.fill 移除附件 | 无 | 同上 | 补「移除附件」 |
+
+### 4.2 其他缺口
+
+| 项 | 文件:行号 | 可观察/可点/不支持 | 归属/修法 |
+|---|---|---|---|
+| 抽屉重复 accessibilityIdentifier | FlagshipApp.swift:335-336 同一按钮连写 drawer.menu.\(menu.rawValue) 与 drawer.parent.\(menu.rawValue) | 可观察（文案对话/项目/频道/控制）/可点；identifier 后者覆盖前者，drawer.menu.* 不可达 | 只保留一个（建议 drawer.menu.*），删另一行 |
+| contextMenu 5 处 | LocalData.swift:1646、FlagshipApp.swift:434、FlagshipRouteDestinations.swift:4307,4461,5932 | 菜单项文案可观察（展开后）；长按手势无注入时不支持 | 须手势注入（NOT_RUN）；或补等价可见入口 |
+| swipeActions 3 处 | LocalData.swift:1639、WebSeatViews.swift:292,373 | 滑动动作展开后可观察；滑动手势无注入时不支持 | 须手势注入（NOT_RUN）；或补等价可见入口 |
+| SecureField 9 处 | 见 §3 行号表 | 可观察占位文案；内容不采集、不代输，不支持代填 | 机主本人输入 |
+| 跨 App 观察/点击 | ios/ 全树 ScreenLeg/AccessibilityService/AXUIElement/UIAccessibility 0 命中 | 不支持（iOS 沙盒无屏幕腿等价物） | 其他 App 按原确认门且实际不可达（NOT_RUN） |
+| 系统弹窗/OAuth/App Store | 外部浏览器登录页等 | 不在本 App 无障碍树内，不支持 | 机主本人操作 |
+| 离屏/折叠/虚拟列表未渲染项 | 各 List/ScrollView | 须先滚动或展开才可观察/可点（NOT_RUN） | 走查时先滚动定位 |
+
+## 5. CI 逐线清单（docs-only，skipped 不计真跑）
+
+上一头 404d6ec5c7ff3e84e2018925251dd486cca81aca 三线（本返工头 CI 在 submit/频道交付帖逐线列明，口径相同）：
+
+| workflow | run id | 结论 | job 明细 |
+|---|---|---|---|
+| iOS | 49971330392 | success | Detect iOS Changes=success；iOS Gate (Build & Unit Tests)=success；skipped：iOS Simulator Smoke Capture、iOS Xcode Build & Simulator Tests、iOS Pure Logic SPM Tests、iOS Contract & Wiring Checks、iOS Package Unsigned IPA |
+| Android CI | 49971330435 | success | Detect Android Changes=success；Android Gate (Compile & Unit Tests)=success；skipped：Android Emulator Smoke Capture、Android Compile & Unit Tests、Android Lint、Android Package APKs |
+| Hand Server Tests | 49971330334 | success | Detect Server Changes=success；hand-server-tests=success（Gate 评估）；skipped：Run Hand Server Tests |
+
+即 docs-only 变更下构建/测试 job 按路径过滤 skipped、Gate success，不宣称构建/测试真跑；真机/模拟器 NOT_RUN。
+
+## 6. 编译副本与能力边界（保留原判定）
+
+- 认 pbxproj PBXBuildFile：FlagshipUI/FlagshipRouteDestinations.swift（10100 行）、FlagshipApp、CRUDEntryViews、Services/ChannelTransport、Data/LocalData、Data/DmMiddlePresentation 及 Views/ 除 PairingViews 外均在编译列表；未编译不计：Views/PairingViews.swift、Services/HandNatTransport.swift、HandRelayTransport.swift、Pairing.swift、PlatformDiscovery.swift、Models/PlatformConnectionSummary.swift、ios/Package.swift。
+- iOS 无屏幕腿（全树 0 命中，见 §4.2）；与安卓相同：71 屏路由注册表（FlagshipApp.swift:82 起）、91 条功能入口 EntryRegistry（Data/EntryRegistry.swift:51 起，FeatureCenterSheet 动态渲染 FlagshipApp.swift:798-907）、抽屉一级菜单四项对话/项目/频道/控制（安卓抽屉另有会话/任务/Agent 等行）。
+- 与安卓不同：SwiftUI 文案与点击同节点，无安卓容器行 P0；对应风险为纯图标缺标签 8 处（§4.1）与动态文案 79 处（§2，运行时文案含发送/删除时按硬危险标注）。
+
+## 附录：全部控件聚合表（670 处）
+
+按文件→结构体聚合；同文案多处合并行号；动态行文案为解析摘要（详见 §2），误判行已更正（§4.1），补录打回返工与 DatePicker。危险等级仅标注（自家 App 直点免逐个授权）。
 
 ### BrainSettingsView.swift · BrainSettingsView
 
@@ -76,20 +239,20 @@
 | Toggle | 智能路由（自动切换模型） | 文案 | - | 普通 | 405 |
 | Toggle | 允许切到付费模型 | 文案 | - | 状态变更(标注) | 414 |
 | Button | 选择路由池模型 | 文案(子视图) | - | 普通 | 427 |
-| Button | 动态:Button { | 动态文案 | - | 普通 | 515 |
+| Button | 无字面文案；label 为子视图 `BrainRowView(config: config, isCurrent: model.currentBrainId == config.b…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 515 |
 
 ### BrainSettingsView.swift · CommonProviderPickerSheet
 
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
-| Button | 动态:Button { | 动态文案 | - | 普通 | 616 |
+| Button | label VStack 三行数据文案：`Text(preset.displayName)`、`Text(preset.baseUrl)`、`preset.note` 非空时 `T…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 616 |
 | Button | 取消 | 文案 | - | 状态变更(标注) | 635 |
 
 ### BrainSettingsView.swift · FreeProviderStep
 
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
-| Button | 动态:取消/上一步 | 动态文案 | - | 状态变更(标注) | 683 |
+| Button | 三元原文 `step ==.selectProvider? "取消": "上一步"`，点击 `handleBackOrCancel()` | 动态文案(已解析) | - | 状态变更(标注) | 683 |
 | Button | 自定义 | 文案(子视图) | - | 普通 | 710 |
 | Button | ＋ 添加自定义服务商（名单上没有的） | 文案(子视图) | - | 状态变更(标注) | 746 |
 | Button | 下一步 | 文案 | - | 普通 | 766,801 |
@@ -108,8 +271,8 @@
 
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
-| Button | 动态:取消/上一步 | 动态文案 | - | 状态变更(标注) | 1048 |
-| Button | [图标 checkmark.circle.fill] | 图标无文案 | - | 普通 | 1065 |
+| Button | 三元原文 `step ==.selectSources? "取消": "上一步"`；前者 `dismiss()`，后者 `step =.selectSources` | 动态文案(已解析) | - | 状态变更(标注) | 1048 |
+| Button | Text(item.label)+Text(item.host)，checkmark.circle.fill/circle 为选中指示 | 文案(子视图/数据) | - | 普通 | 1065 |
 | Button | 开始扫描 | 文案 | - | 普通 | 1096 |
 | Button | \(item.sourceLabel) · \(item.baseUrl) | 文案(子视图) | - | 普通 | 1112 |
 | Button | 添加所选 (\(checkedDiscoveredIndices.count)) | 文案 | - | 状态变更(标注) | 1135 |
@@ -118,7 +281,7 @@
 
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
-| Button | [图标 checkmark.circle.fill] | 图标无文案 | - | 普通 | 1236 |
+| Button | Text(config.label)+免费档/付费档，checkmark.circle.fill 为选中指示 | 文案(子视图/数据) | - | 普通 | 1236 |
 | Button | 取消 | 文案 | - | 状态变更(标注) | 1270 |
 | Button | 保存 | 文案 | - | 状态变更(标注) | 1273 |
 
@@ -143,7 +306,7 @@
 
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
-| Menu | 动态:Menu { | 动态文案 | - | 普通 | 193 |
+| Menu | Menu 本体无文字，label 为图标 `Image(systemName: "ellipsis.circle")`（44×44）；菜单项数据驱动：`ForEach(action…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 193 |
 | Button | 更多操作 | 文案(子视图) | 更多操作 | 普通 | 195 |
 
 ### ConnectedAppsView.swift · ConnectedAppsView
@@ -190,7 +353,7 @@
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
 | Button | 取消 | 文案 | - | 状态变更(标注) | 406 |
-| Button | 动态:确认添加/确认配对 | 动态文案 | - | 状态变更(标注) | 410 |
+| Button | 三元原文 `hello.clientStatus == "APPROVED"? "确认添加": "确认配对"`，点击 `executePairConfirm()`；`hello` …（详见动态解析表） | 动态文案(已解析) | - | 状态变更(标注) | 410 |
 | Button | 扫码配对设备（推荐） | 文案(子视图) | - | 状态变更(标注) | 434 |
 | Button | 从剪贴板粘贴 | 文案 | - | 普通 | 449 |
 | Button | 自动配对 | 文案 | - | 状态变更(标注) | 457 |
@@ -199,7 +362,7 @@
 | Button | 手动连接（主机/地址）… | 文案(子视图) | - | 状态变更(标注) | 515 |
 | Button | 在新设备上安装 Hand | 文案(子视图) | - | 状态变更(标注) | 547 |
 | Button | 正在连接… | 文案(子视图) | - | 状态变更(标注) | 566 |
-| Button | 动态:Button { | 动态文案 | - | 普通 | 634 |
+| Button | label `Label(isRefreshingCode? "正在请求远端刷新…": "免命令行远程刷新配对码", systemImage: "arrow.triangle.2.…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 634 |
 
 ### DevicesView.swift · HandQRScannerSheet
 
@@ -225,7 +388,7 @@
 | Button | 向目标机授权此目录 (authorizeProjectFolder) | 文案 | - | 硬危险(标注) | 1155 |
 | Button | 目录文件列表（\(directoryFiles.count) 项）： | 文案(子视图) | - | 普通 | 1168 |
 | Button | 截图 | 文案 | - | 普通 | 1202 |
-| Button | 动态:点击（先截图）/取消点击/点击 | 动态文案 | - | 状态变更(标注) | 1204 |
+| Button | 嵌套三元原文 `screenshotPixelSize == nil? "点击（先截图）": (clickArmed? "取消点击": "点击")` | 动态文案(已解析) | - | 状态变更(标注) | 1204 |
 | Button | 状态 | 文案 | - | 普通 | 1215 |
 | Button | 查看关联任务 | 文案 | - | 普通 | 1251 |
 | Button | 更新 Hand | 文案 | - | 状态变更(标注) | 1256 |
@@ -239,7 +402,7 @@
 
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
-| TapGesture | 动态:self.contentShape(Rectangle()).onTapGesture { action() } | 动态文案 | - | 普通 | 43 |
+| TapGesture | dialogTapContent 入参闭包手势（action 为 nil 不装手势，详见 §2） | 动态文案(已解析) | - | 普通 | 43 |
 
 ### DialogComponents.swift · DialogMessageListView
 
@@ -252,8 +415,8 @@
 
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
-| Button | 动态:stop.fill | 动态文案 | - | 普通 | 635 |
-| Button | 动态:Button { onEmptyAction() } label: { stateIcon(systemName: em | 动态文案 | - | 普通 | 638 |
+| Button | 无文字，label 为图标 `stateIcon(systemName: "stop.fill", fontSize: 12)`，点击 `onStop()` | 动态文案(已解析) | - | 普通 | 635 |
+| Button | 无字面文案，label 为图标 `stateIcon(systemName: emptyActionIcon, fontSize: 13)`，图标名与无障碍文案均为变量：`empt…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 638 |
 | Button | [图标 arrow.up.circle.fill] | 图标无文案 | - | 普通 | 641 |
 
 ### DialogComponents.swift · PlatformConnectionCardSection
@@ -266,7 +429,7 @@
 
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
-| Button | 动态:Button { | 动态文案 | - | 普通 | 297 |
+| Button | label `Text(expanded? label.replacingOccurrences(of: "›", with: "⌄"): label)`；`label: Stri…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 297 |
 
 ### DmMiddlePresentation.swift · DmArtifactChipRow
 
@@ -278,16 +441,16 @@
 
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
-| Button | 动态:Button { | 动态文案 | - | 普通 | 365 |
+| Button | 无字面文案，label 为图标 `Image(systemName: action.systemImage)`；`action` 来自 `ForEach(actions, id: …（详见动态解析表） | 动态文案(已解析) | - | 普通 | 365 |
 
 ### FlagshipApp.swift · FlagshipDrawerView
 
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
 | Button | 关闭抽屉 | 文案(子视图) | 关闭抽屉 | 普通 | 294 |
-| Button | 动态:Button { | 动态文案 | - | 普通 | 314 |
+| Button | label 为 `Image(systemName: menu.iconName)` + `Text(menu.rawValue)`；`menu` 来自 `ForEach(Flag…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 314 |
 | Button | [图标 xmark.circle.fill] | 图标无文案 | - | 普通 | 368 |
-| Button | [图标 bubble.left] | 图标无文案 | - | 普通 | 400 |
+| Button | Text(conv.title) 会话行，bubble.left 为行图标，identifier drawer.conversation.\(conv.id) | 文案(子视图/数据) | - | 普通 | 400 |
 | Button | 删除会话 | 文案(子视图) | 删除会话 | 硬危险(标注) | 418 |
 | Button | 清空记录 | 文案(子视图) | - | 普通 | 436 |
 | Button | 删除会话 | 文案(子视图) | - | 硬危险(标注) | 444 |
@@ -301,7 +464,7 @@
 |---|---|---|---|---|---|
 | Button | 返回 | 文案(子视图) | 返回 | 普通 | 648 |
 | Button | 打开导航抽屉 | 文案(子视图) | 打开导航抽屉 | 状态变更(标注) | 655 |
-| TapGesture | 动态:.onTapGesture { | 动态文案 | - | 普通 | 727 |
+| TapGesture | 无文案；抽屉背景遮罩 `Color.black.opacity(0.28).ignoresSafeArea().onTapGesture { withAnimation { isD…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 727 |
 
 ### FlagshipApp.swift · FeatureCenterSheet
 
@@ -311,7 +474,7 @@
 | Button | \(g.rawValue) (\(count)) | 文案(子视图) | - | 普通 | 832 |
 | Button | 安全权限与操作审计 | 文案 | - | 普通 | 856 |
 | Button | 检查点、恢复与扩展中心 | 文案 | - | 状态变更(标注) | 857 |
-| Button | 动态:Button { | 动态文案 | - | 普通 | 863 |
+| Button | label 数据文案三处：`Text(entry.title)`、`Text(entry.group.rawValue)`、状态胶囊 `Text(entry.status.rawV…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 863 |
 | Button | 关闭 | 文案 | - | 普通 | 898 |
 
 ### FlagshipRouteDestinations.swift · HistoryConversationsScreen
@@ -377,7 +540,8 @@
 |---|---|---|---|---|---|
 | TapGesture | 打开文件夹 | 文案(子视图) | - | 状态变更(标注) | 730 |
 | Button | 取消 | 文案 | - | 状态变更(标注) | 767,955 |
-| Button | 动态:Button { | 动态文案 | - | 普通 | 775,864 |
+| Button | label 为 VStack：Text(title)+Text(detail)，均为 `projectSourceRow(_:detail:action:)` 参数；调用处（757…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 775 |
+| Button | Text(filter.rawValue)，filter ∈ ProjectFilter.allCases，rawValue 依次「全部」「本机」「远端设备」（689-693 行枚…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 864 |
 | Button | 打开导航抽屉 | 文案(子视图) | 打开导航抽屉 | 状态变更(标注) | 794 |
 | Button | 新建项目 | 文案(子视图) | - | 状态变更(标注) | 815 |
 | Button | [图标 xmark.circle.fill] | 图标无文案 | - | 普通 | 845 |
@@ -387,13 +551,13 @@
 
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
-| Button | [图标 shippingbox.fill] | 图标无文案 | - | 普通 | 1012 |
+| Button | Text(project.project.name) 项目卡整卡 | 文案(子视图/数据) | - | 普通 | 1012 |
 
 ### FlagshipRouteDestinations.swift · WorkspaceTab
 
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
-| Button | 动态:Button { | 动态文案 | - | 普通 | 1113 |
+| Button | Text(tab.rawValue)，tab ∈ WorkspaceTab.allCases，rawValue 依次「概览」「任务」「文件」「代码」「Diff」「产物」「终端」「G…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 1113 |
 | Button | 浏览文件 | 文案 | - | 普通 | 1151 |
 | Button | 开始对话 | 文案 | - | 普通 | 1152 |
 | Button | Git 工作树 | 文案 | - | 普通 | 1153 |
@@ -433,8 +597,8 @@
 |---|---|---|---|---|---|
 | Button | 添加 Agent | 文案(子视图) | - | 状态变更(标注) | 1561 |
 | Toggle | 启用 | 文案 | - | 状态变更(标注) | 1603 |
-| Button | 动态:正在测试…/单兵运行测试 | 动态文案 | - | 状态变更(标注) | 1629 |
-| Button | 动态:正在测试…/测试连接 | 动态文案 | - | 状态变更(标注) | 1636 |
+| Button | `testingAgentId == ag.agentId ? "正在测试…" : "单兵运行测试"` | 动态文案(已解析) | - | 状态变更(标注) | 1629 |
+| Button | `probingAgentId == ag.agentId ? "正在测试…" : "测试连接"` | 动态文案(已解析) | - | 状态变更(标注) | 1636 |
 | Button | 对话执行 | 文案 | - | 状态变更(标注) | 1643 |
 | Button | 指派任务 | 文案 | - | 状态变更(标注) | 1649 |
 | Button | 工具权限 | 文案 | - | 普通 | 1658 |
@@ -464,10 +628,10 @@
 | Toggle | 递代码（把交付的改动递给读不到 GitHub 的审查方） | 文案 | - | 普通 | 2144 |
 | Toggle | 允许它派活（开着能给其他 Agent 派活，关掉只能领活、读、交结果） | 文案 | - | 状态变更(标注) | 2145 |
 | Toggle | 可派单（不可派单的 Agent 只对话、不接任务） | 文案 | - | 状态变更(标注) | 2167 |
-| Button | 动态:保存 Agent/保存修改 | 动态文案 | - | 状态变更(标注) | 2179 |
+| Button | `editing == nil ? "保存 Agent" : "保存修改"` | 动态文案(已解析) | - | 状态变更(标注) | 2179 |
 | Button | 取消 | 文案 | - | 状态变更(标注) | 2196,2282,2385 |
 | Button | 自动发现 | 文案 | - | 普通 | 2199 |
-| Button | [图标 checkmark.circle.fill] | 图标无文案 | - | 普通 | 2237 |
+| Button | Text(dev.displayName)+Text(dev.baseUrl)，checkmark 为勾选指示 | 文案(子视图/数据) | - | 普通 | 2237 |
 | Button | 扫描 | 文案 | - | 普通 | 2268 |
 | Button | \(item.info.displayName)（\(item.info.folder)）· \(item.device.displayNa | 文案(子视图) | - | 普通 | 2345 |
 | Button | 添加所选 (\(checkedDiscoveredIndices.count)) | 文案 | - | 状态变更(标注) | 2375 |
@@ -478,7 +642,7 @@
 |---|---|---|---|---|---|
 | Button | 去连接管理 | 文案 | - | 状态变更(标注) | 2762 |
 | Picker | 待测试调用工具 | 文案 | - | 普通 | 2766 |
-| Button | 动态:正在向平台执行 tools/call…/执行真实 tools/call 调用 | 动态文案 | - | 状态变更(标注) | 2775 |
+| Button | `isCallingTool ? "正在向平台执行 tools/call…" : "执行真实 tools/call 调用"` | 动态文案(已解析) | - | 状态变更(标注) | 2775 |
 | Button | 已签发给 \(issuedTokenAgentId ?? issueAgentId)（\(issuedTokenLabel ?? issue | 文案(子视图) | - | 状态变更(标注) | 2802 |
 | Button | 复制令牌 | 文案 | - | 状态变更(标注) | 2831 |
 | Button | 清除显示 | 文案 | - | 硬危险(标注) | 2837 |
@@ -492,7 +656,7 @@
 | Button | 导入 | 文案 | - | 状态变更(标注) | 3022 |
 | Button | 删除 | 文案 | - | 硬危险(标注) | 3045,3094 |
 | Toggle | 启用 | 文案 | - | 状态变更(标注) | 3069 |
-| Button | 动态:已连接/测连通/连接 | 动态文案 | - | 状态变更(标注) | 3082 |
+| Button | `serverStatuses[server.name]?.hasPrefix("已连接") == true ? "测连通" : "连接"`（「已连接」只是状态前缀条件，不是按钮文…（详见动态解析表） | 动态文案(已解析) | - | 状态变更(标注) | 3082 |
 | Button | 编辑 | 文案 | - | 普通 | 3088 |
 
 ### FlagshipRouteDestinations.swift · GenericMcpServerFormSheet
@@ -523,7 +687,7 @@
 | Button | 新建频道 | 文案(子视图) | - | 状态变更(标注) | 4005,4088 |
 | Button | 关闭 | 文案 | - | 普通 | 4058 |
 | Button | 打开导航抽屉 | 文案(子视图) | 打开导航抽屉 | 状态变更(标注) | 4067 |
-| Menu | 动态:Menu { | 动态文案 | - | 普通 | 4084 |
+| Menu | Menu label（4110-4122 行）：Image(systemName:"plus") + Text("新建")；菜单项为「管理频道」(slider.horizontal…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 4084 |
 | Button | 管理频道 | 文案(子视图) | - | 普通 | 4085 |
 | Button | 发起私聊 | 文案(子视图) | - | 普通 | 4093 |
 | Button | 消息中心 | 文案(子视图) | - | 普通 | 4104 |
@@ -531,9 +695,16 @@
 | Button | [图标 xmark.circle.fill] | 图标无文案 | - | 普通 | 4153 |
 | Button | 前往 Agent 管理 | 文案(子视图) | - | 普通 | 4186 |
 | Button | 连接云端 | 文案(子视图) | - | 状态变更(标注) | 4271 |
-| Button | 动态:Button { | 动态文案 | - | 普通 | 4294,4308,4313,4318,4452,4462,4467,4472 |
-| Button | 动态:Button { settingsChannel = ch } label: { | 动态文案 | - | 普通 | 4323 |
-| Button | 动态:Button(role: .destructive) { requestDeleteChannel(ch) } labe | 动态文案 | - | 硬危险(标注) | 4326 |
+| Button | label 为 channelRow(ch) 子视图（4347 行起）：主文案 Text(ch.name)，ch ∈ channelLayerGroup 的 rows:[Chann…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 4294 |
+| Button | 频道行 contextMenu 内 Label：`ch.isMuted ? "取消免打扰" : "设为免打扰"`，图标 `ch.isMuted ? "bell" : "bell.s…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 4308 |
+| Button | 频道行 contextMenu 内 Label：`ch.isIgnored ? "取消忽略" : "忽略消息"`，图标 eye.slash | 动态文案(已解析) | - | 普通 | 4313 |
+| Button | 频道行 contextMenu 内 Label(ChannelManagementRules.archiveLabel(isArchived: ch.isArchived, isD…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 4318 |
+| Button | label 为 directMessageRow(dm) 子视图（4504 行起）：主文案 Text(dm.targetName)，dm ∈ filteredDMs；头像为 tar…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 4452 |
+| Button | 私聊行 contextMenu 内 Label：`dm.isMuted ? "取消免打扰" : "设为免打扰"`，图标 `dm.isMuted ? "bell" : "bell.s…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 4462 |
+| Button | 私聊行 contextMenu 内 Label：`dm.isIgnored ? "取消忽略" : "忽略消息"`，图标 eye.slash | 动态文案(已解析) | - | 普通 | 4467 |
+| Button | 私聊行 contextMenu 内 Label(ChannelManagementRules.archiveLabel(isArchived: dm.isArchived, isD…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 4472 |
+| Button | 频道行 contextMenu 内 Label(CRUDEntryRules.manageLabel(.channel), systemImage:"slider.horizont…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 4323 |
+| Button | 频道行 contextMenu 内 destructive Label(CRUDEntryRules.deleteLabel(.channel), systemImage:"tra…（详见动态解析表） | 动态文案(已解析) | - | 硬危险(标注) | 4326 |
 | Button | 删除私聊 | 文案(子视图) | - | 硬危险(标注) | 4478 |
 
 ### FlagshipRouteDestinations.swift · ChannelDetailWorkspaceView
@@ -547,15 +718,25 @@
 | Button | 好的 | 文案 | - | 普通 | 5059 |
 | Button | 好 | 文案 | - | 普通 | 5067,5075,6830 |
 | Button | 添加 | 文案 | - | 状态变更(标注) | 5081 |
-| Button | 动态:Button(target.displayName) { | 动态文案 | - | 普通 | 5099 |
+| Button | Button(target.displayName)，target ∈ otherChannels.filter{ $0.id != currentChannelId }，othe…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 5099 |
 | Button | 创建 | 文案 | - | 状态变更(标注) | 5131 |
-| Button | [图标 chevron.down] | 图标无文案 | - | 普通 | 5216 |
+| Button | Text(displayName)+chevron.down，identifier channel.switchButton | 文案(子视图/数据) | - | 普通 | 5216 |
 | Button | 查看连接诊断 | 文案(子视图) | - | 状态变更(标注) | 5258 |
-| Menu | 动态:Menu { | 动态文案 | - | 普通 | 5287,5582,5590,5600,6136,6170,6793 |
+| Menu | Menu label（5321-5326 行）为 Image(systemName:"ellipsis.circle")，无文字；菜单项含「频道文件」「任务列表」「搜索消息」「话题…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 5287 |
+| Menu | Menu label 为 Text("成员：\(searchSender ?? "全部")")；菜单项为「全部成员」+ ForEach(memberNames) 的 Button(…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 5582 |
+| Menu | Menu label 为 Text("时间：\(Self.rangeLabels[searchRangeIndex])")，rangeLabels=["全部时间","今天","近7…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 5590 |
+| Menu | Menu label 为 Text("分类：\(Self.kindNames[...])")，kindNames=["全部","图片","文件","链接"]（5577 行），对应 …（详见动态解析表） | 动态文案(已解析) | - | 普通 | 5600 |
+| Menu | Menu label（6184-6190 行）为 Image(systemName:"plus") 圆形按钮，无文字；菜单项含「上传附件」(arrow.up.doc)、「从项目选择…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 6136 |
+| Menu | 6136 行 plus 菜单内的子 Menu，label 为 Label("定时发送", systemImage:"clock")；子项为「10 分钟后」「1 小时后」「3 小时后…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 6170 |
+| Menu | Menu label（6811-6815 行）为 Image(systemName:"ellipsis")，无文字；菜单项「预览文件」，file.linkURL 非 nil 时另有…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 6793 |
 | Button | 频道文件 | 文案(子视图) | - | 普通 | 5289 |
 | Button | 任务列表 | 文案(子视图) | - | 普通 | 5292 |
 | Button | 搜索消息 | 文案(子视图) | - | 普通 | 5295 |
-| Button | 动态:Button { | 动态文案 | - | 普通 | 5298,5558,5803,5945,5954 |
+| Button | 5287 行频道菜单内 Label：`topicThreadsCount > 0 ? "话题列表 (\(topicThreadsCount))" : "话题列表"`，图标 bubb…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 5298 |
+| Button | label 为 Text：`topicThreadsCount > 0 ? "话题 (\(topicThreadsCount))" : "话题"`，蓝色 caption 字 | 动态文案(已解析) | - | 普通 | 5558 |
+| Button | 消息行头像按钮，label 为 Circle + Text(String(msg.senderName.prefix(1)))，即发送者名首字；圆底色 msg.isAgent ? …（详见动态解析表） | 动态文案(已解析) | - | 普通 | 5803 |
+| Button | Label：`msg.pinned ? "取消置顶" : "置顶"`，图标 pin；与「发起话题」「转发」等同属消息动作菜单（容器未在读取范围内） | 动态文案(已解析) | - | 普通 | 5945 |
+| Button | Label(emoji, systemImage:"face.smiling")，emoji ∈ ChannelExtras.reactionChoices.prefix(2)；r…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 5954 |
 | Button | 跳到日期 | 文案(子视图) | - | 普通 | 5301 |
 | Button | 新成员看历史：\(historyVisibleNow ?  | 文案(子视图) | - | 普通 | 5305 |
 | Button | 未读 \(messageCenterCounts.unread) · @我未读 \(messageCenterCounts.mentions | 文案(子视图) | - | 普通 | 5310 |
@@ -639,9 +820,9 @@
 |---|---|---|---|---|---|
 | Button | 完成 | 文案 | - | 普通 | 7539 |
 | Button | 保存名称 | 文案 | - | 状态变更(标注) | 7559 |
-| Button | 动态:取消归档/归档频道 | 动态文案 | - | 状态变更(标注) | 7560 |
+| Button | `(archivedState ?? ch.isArchived) ? "取消归档" : "归档频道"`（注意此处已归档文案是「取消归档」，与 archiveLabel 的「移出归…（详见动态解析表） | 动态文案(已解析) | - | 状态变更(标注) | 7560 |
 | Button | 删除频道 | 文案 | - | 硬危险(标注) | 7561 |
-| Button | 动态:Button(ChannelManagementRules.archiveLabel(isArchived: archi | 动态文案 | - | 普通 | 7585 |
+| Button | Button(ChannelManagementRules.archiveLabel(isArchived: archivedState ?? d.isArchived, isDM…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 7585 |
 | Picker | 通知级别 | 文案 | - | 普通 | 7593 |
 | Button | 删除 | 文案 | - | 硬危险(标注) | 7634 |
 | Button | 创建入帖 Webhook | 文案 | - | 状态变更(标注) | 7640 |
@@ -651,7 +832,7 @@
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
 | Menu | 添加成员 | 文案 | - | 状态变更(标注) | 7739 |
-| Button | 动态:Button(candidate.name) { Task { await add(agentID: candidate | 动态文案 | - | 普通 | 7741 |
+| Button | Button(candidate.name)，candidate ∈ addCandidates；addCandidates（7715-7729 行）= 其他频道 particip…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 7741 |
 | Menu | 改角色 | 文案 | - | 普通 | 7760 |
 | Button | 设为创建者 | 文案 | - | 状态变更(标注) | 7761 |
 | Button | 设为协调员 | 文案 | - | 状态变更(标注) | 7762 |
@@ -688,7 +869,7 @@
 |---|---|---|---|---|---|
 | Button | 刷新 | 文案(子视图) | - | 状态变更(标注) | 8125 |
 | Button | 打开导航抽屉 | 文案(子视图) | 打开导航抽屉 | 状态变更(标注) | 8148 |
-| Button | 动态:Button { | 动态文案 | - | 普通 | 8395 |
+| Button | label 为 HStack：Image(systemName:icon) + Text(title) + Text(badge) + Text(subtitle) + chevr…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 8395 |
 
 ### FlagshipRouteDestinations.swift · AccountSettingsView
 
@@ -708,7 +889,7 @@
 | NavigationLink | 开发者选项 | 文案(子视图) | - | 普通 | 8676 |
 | NavigationLink | 关于 | 文案(子视图) | - | 普通 | 8688 |
 | Button | 完成 | 文案 | - | 普通 | 8701 |
-| Button | [图标 chevron.right] | 图标无文案 | - | 普通 | 8711 |
+| Button | Label Text(title) 设置行，chevron.right 为行尾指示 | 文案(子视图/数据) | - | 普通 | 8711 |
 
 ### FlagshipRouteDestinations.swift · DeveloperDiagnosticsScreen
 
@@ -751,7 +932,7 @@
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
 | Button | 关闭 | 文案 | - | 普通 | 9908 |
-| Button | 动态:Button { | 动态文案 | - | 普通 | 9920 |
+| Button | label 为 Text(opt)，opt ∈ sel.1，sel ∈ spec.selectors，spec=PrototypeCatalog.specs[routeId]（99…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 9920 |
 | Button | 执行阶段与步骤流 | 文案(子视图) | - | 状态变更(标注) | 9942 |
 | Button | 功能入口与关联项 | 文案(子视图) | - | 普通 | 9968 |
 | Button | 执行 | 文案(子视图) | - | 状态变更(标注) | 9981 |
@@ -774,20 +955,20 @@
 | Button | 删除会话 | 文案(子视图) | - | 硬危险(标注) | 1652 |
 | Button | 分叉会话 | 文案(子视图) | - | 普通 | 1657 |
 | Button | 完成 | 文案 | - | 普通 | 1672 |
-| Button | 动态:Button { | 动态文案 | - | 普通 | 1731 |
+| Button | label 为 `Image(systemName: icon)` + `Text(title)`，`title`/`icon` 均为 suggestion 函数入参，具体文案由调…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 1731 |
 
 ### LocalData.swift · ProjectSourceChip
 
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
-| Button | [图标 chevron.down] | 图标无文案 | - | 普通 | 2211 |
+| Button | Text(display.text)+chevron.down，identifier chat.projectSource | 文案(子视图/数据) | - | 普通 | 2211 |
 
 ### LocalData.swift · ProjectPickerSheet
 
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
 | Button | App 沙盒（无项目） | 文案(子视图) | - | 普通 | 2272 |
-| Button | [图标 checkmark] | 图标无文案 | - | 普通 | 2292 |
+| Button | Text(project.project.name) 项目行，checkmark 为当前指示 | 文案(子视图/数据) | - | 普通 | 2292 |
 | NavigationLink | 新建项目 | 文案(子视图) | - | 状态变更(标注) | 2318 |
 | Button | 关闭 | 文案 | - | 普通 | 2331 |
 
@@ -795,7 +976,7 @@
 
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
-| Button | 动态:Button { | 动态文案 | - | 普通 | 2354 |
+| Button | label 为子视图 `sourceRow("本机文件夹", detail: "本机工作区里的文件夹；挂载、网盘同步下来的也是文件夹。")`，字面文案经 sourceRow 渲染；…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 2354 |
 | Button | 打开文件夹 | 文案(子视图) | - | 状态变更(标注) | 2361 |
 | NavigationLink | 打开文件夹 | 文案(子视图) | - | 状态变更(标注) | 2368 |
 
@@ -811,7 +992,7 @@
 |---|---|---|---|---|---|
 | Button | 本机大脑（不使用 Agent） | 文案(子视图) | - | 普通 | 2613 |
 | Button | 暂无明确建议，请手动选择 Agent。 | 文案(子视图) | - | 普通 | 2635 |
-| Button | [图标 checkmark] | 图标无文案 | - | 普通 | 2662 |
+| Button | Text(AgentPickerLabels.title(ag)) Agent 行，checkmark 为选中指示（行外） | 文案(子视图/数据) | - | 普通 | 2662 |
 | Button | 可选 Agent（设备 / 平台 / 云端） | 文案(子视图) | - | 普通 | 2679 |
 | Button | 管理 Agent | 文案 | - | 普通 | 2693 |
 
@@ -819,8 +1000,9 @@
 
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
-| Button | 动态:Button { | 动态文案 | - | 普通 | 2756 |
-| Menu | 动态:Menu { | 动态文案 | - | 普通 | 2766,2840 |
+| Button | label `Text(model.conversationContinuity ==.same? "对话：同一": "对话：独立")`，点击 `model.toggleConve…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 2756 |
+| Menu | Menu label `Text("模型：\(shown) ⌄")`，其中 `shown = choice.models.first(where: { $0.modelId == …（详见动态解析表） | 动态文案(已解析) | - | 普通 | 2766 |
+| Menu | Menu 本体无文字，label 为图标 `Image(systemName: "plus")`（32×32）；菜单内容分区「添加到对话」（相机/照片/文件/网页搜索 Toggle…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 2840 |
 | Button | 默认模型 | 文案 | - | 普通 | 2767 |
 | Button | \(option.name)（当前） | 文案(子视图) | - | 普通 | 2769 |
 | Button | [图标 xmark.circle.fill] | 图标无文案 | - | 普通 | 2828 |
@@ -833,14 +1015,14 @@
 | Button | 选设备 | 文案(子视图) | - | 普通 | 2856 |
 | Button | 工具与连接 | 文案(子视图) | - | 状态变更(标注) | 2859 |
 | Button | 插件 | 文案(子视图) | - | 普通 | 2860 |
-| Button | [图标 chevron.down] | 图标无文案 | - | 普通 | 2869 |
+| Button | Text(partnerLabel)+chevron.down，identifier home.agentSelectorButton | 文案(子视图/数据) | - | 普通 | 2869 |
 | Button | 语音输入（使用键盘听写） | 文案(子视图) | 语音输入（使用键盘听写） | 普通 | 2878 |
 
 ### MessageCenterView.swift · MessageCenterView
 
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
-| Button | 动态:Button(channel.name) { land(task, to: channel) } | 动态文案 | - | 普通 | 75 |
+| Button | `Button(channel.name)`；`channel` 来自 `ForEach(landingChannels, id: \.id)`，文案即频道名 `channel.n…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 75 |
 | Button | 取消 | 文案 | - | 状态变更(标注) | 77 |
 | Button | 刷新 | 文案(子视图) | - | 状态变更(标注) | 90 |
 | Button | 执行人 \(task.assigneeName.isEmpty ?  | 文案(子视图) | - | 状态变更(标注) | 165 |
@@ -874,18 +1056,18 @@
 
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
-| Button | 动态:Button { | 动态文案 | - | 普通 | 422 |
+| Button | label 为 VStack：`Text(preset.displayName)` + `Text(preset.baseUrl)` +（note 非空时）`Text(preset…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 422 |
 | Button | 取消 | 文案 | - | 状态变更(标注) | 451 |
 
 ### ModelSettingsView.swift · Step
 
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
-| Button | 动态:取消/上一步 | 动态文案 | - | 状态变更(标注) | 492 |
+| Button | `Button(step == .selectProvider ? "取消" : "上一步")`，点击 `handleBack()` | 动态文案(已解析) | - | 状态变更(标注) | 492 |
 | Button | 自定义 | 文案(子视图) | - | 普通 | 513 |
 | Button | ＋ 添加自定义服务商（名单上没有的） | 文案 | - | 状态变更(标注) | 540 |
 | Button | 下一步 | 文案 | - | 普通 | 563 |
-| Button | 动态:正在拉取模型列表…/获取可用模型 | 动态文案 | - | 普通 | 581 |
+| Button | `Button(isFetchingLiveModels ? "正在拉取模型列表…" : "获取可用模型")`，点击 `fetchModels()` | 动态文案(已解析) | - | 普通 | 581 |
 | Button | 勾选要添加的模型 | 文案(子视图) | - | 状态变更(标注) | 593 |
 | Button | 添加所选 (\(checkedModelIndices.count)) | 文案 | - | 状态变更(标注) | 610 |
 
@@ -909,7 +1091,7 @@
 
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
-| Button | 动态:Button { | 动态文案 | - | 普通 | 907 |
+| Button | label 为 HStack：左侧 `Text(source.label)` + `Text(source.host)`，右侧图标 `Image(systemName: check…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 907 |
 | Button | 探测来源（勾选后才扫描） | 文案(子视图) | - | 普通 | 925 |
 | Button | \(cand.label)：\(cand.modelName) | 文案(子视图) | - | 普通 | 944 |
 | Button | 添加所选端点 (\(selectedIndices.count)) | 文案 | - | 状态变更(标注) | 965 |
@@ -948,7 +1130,7 @@
 
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
-| Button | [图标 checkmark] | 图标无文案 | - | 普通 | 59 |
+| Button | Text(channel.displayName) 频道行，checkmark 为选中指示 | 文案(子视图/数据) | - | 普通 | 59 |
 
 ### SettingsView.swift · IssuedPlatformToken
 
@@ -956,7 +1138,7 @@
 |---|---|---|---|---|---|
 | Button | 保存凭证 | 文案 | - | 状态变更(标注) | 167,306 |
 | Button | 清除凭证 | 文案 | - | 硬危险(标注) | 173 |
-| Button | 动态:关闭内网服务/开启内网服务 | 动态文案 | - | 普通 | 197 |
+| Button | `Button(lanRunning ? "关闭内网服务" : "开启内网服务")`，点击 `toggleLanService()`；`.accessibilityIdentifi…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 197 |
 | Button | 签发成员令牌 | 文案 | - | 状态变更(标注) | 203 |
 | Button | 机主令牌（在其他设备上以机主身份连入） | 文案 | - | 状态变更(标注) | 207 |
 | Button | 撤销 | 文案 | - | 硬危险(标注) | 222,374 |
@@ -979,10 +1161,10 @@
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
 | Button | 前往任务中心待审批区 | 文案(子视图) | - | 普通 | 760 |
-| NavigationLink | 动态:NavigationLink { | 动态文案 | - | 普通 | 775 |
+| NavigationLink | NavigationLink，label 为子视图 `SupervisorPendingDecisionRow(task: task)`；`task` 来自 `ForEach(vi…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 775 |
 | NavigationLink | 打开席位详情：\(seat.name) | 文案(子视图) | 打开席位详情：\(seat.name) | 状态变更(标注) | 804 |
 | Button | 刷新 | 文案(子视图) | 刷新监督数据 | 状态变更(标注) | 826 |
-| Button | 动态:Button { | 动态文案 | - | 普通 | 853 |
+| Button | label 为 `Text(option.label)`（胶囊样式）；`option` 来自 `ForEach(SupervisorFilter.chipCases, id: \.…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 853 |
 
 ### SupervisorDashboardView.swift · SupervisorSummaryView
 
@@ -994,41 +1176,44 @@
 
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
-| Button | 动态:Button { | 动态文案 | - | 普通 | 1090,1234,1246 |
+| Button | label 为 `Label(isRenaming ? "迁移中…" : "修改席位 ID", systemImage: "arrow.left.arrow.right")`；位于…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 1090 |
+| Button | label 为 `Text(executingAction == .requeue ? "重排中…" : "重排入队")`，点击预填 `actionReason = "监督页重排入…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 1234 |
+| Button | label 为 `Text(executingAction == .reassign ? "转派中…" : "转派席位")`，点击预填 `actionReason = "监督页转派…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 1246 |
 | Button | 查看任务 | 文案(子视图) | - | 普通 | 1197 |
 | Button | 催办已发出（频道 @ 帖）。 | 文案(子视图) | - | 普通 | 1205 |
-| Button | 动态:Button(role: .destructive) { | 动态文案 | - | 普通 | 1261 |
+| Button | `Button(role: .destructive)`，label 为 `Text(executingAction == .cancel ? "取消中…" : "取消任务")`（…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 1261 |
 | Button | 取消 | 文案 | - | 状态变更(标注) | 1309 |
 | Button | 继续 | 文案 | - | 普通 | 1315 |
 | Button | 确认迁移 | 文案 | - | 状态变更(标注) | 1328 |
 | Button | 返回 | 文案 | - | 普通 | 1332,1397 |
 | Picker | 目标席位 | 文案 | - | 普通 | 1379 |
-| Button | 动态:确认取消/确认 | 动态文案 | - | 状态变更(标注) | 1400 |
+| Button | `Button(action == .cancel ? "确认取消" : "确认", role: action.isDangerous ? .destructive : nil)`…（详见动态解析表） | 动态文案(已解析) | - | 状态变更(标注) | 1400 |
 
 ### SupervisorDashboardView.swift · SupervisorDecisionSectionView
 
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
-| Button | 动态:Button { | 动态文案 | - | 普通 | 1751 |
-| Button | 动态:Button(role: .destructive) { | 动态文案 | - | 普通 | 1761 |
+| Button | label 为 `Text(submitting ? "提交中…" : SupervisorDecisionAction.done.label)`（绿色 borderedPromi…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 1751 |
+| Button | `Button(role: .destructive)`，label 为 `Text(submitting ? "提交中…" : SupervisorDecisionAction.…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 1761 |
 
 ### SupervisorDashboardView.swift · SessionLiveSectionView
 
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
-| Button | 动态:发送中…/发送 | 动态文案 | - | 硬危险(标注) | 1925 |
+| Button | `Button(sending ? "发送中…" : "发送")`（borderedProminent），点击 `sendInstruction()`；同行左侧 TextField…（详见动态解析表） | 动态文案(已解析) | - | 硬危险(标注) | 1925 |
 
 ### SupervisorDashboardView.swift · SupervisorTaskDiffView
 
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
 | Button | 整单批准 | 文案 | - | 状态变更(标注) | 2321 |
+| Button | 打回返工 | 文案 | - | 状态变更(标注) | 2321 |
 
 ### SupervisorDashboardView.swift · SupervisionLiveFeedSectionView
 
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
-| Button | 动态:收起/展开 | 动态文案 | - | 普通 | 2346 |
+| Button | `Button(expanded ? "收起" : "展开")`，点击 `expanded.toggle()`；同行标题「实时流水」+ `\(events.count) 条` | 动态文案(已解析) | - | 普通 | 2346 |
 
 ### SupervisorSeatCardView.swift · SupervisorSeatCardView
 
@@ -1041,7 +1226,7 @@
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
 | Button | 派单 | 文案(子视图) | - | 状态变更(标注) | 199 |
-| Button | 动态:Button { | 动态文案 | - | 普通 | 223 |
+| Button | label 为子视图 `DispatchTaskCardView(task: task)`（`.buttonStyle(.plain)`）；`task` 来自 `ForEach(t…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 223 |
 
 ### TaskDispatchViews.swift · CreateDispatchTaskView
 
@@ -1142,7 +1327,7 @@
 
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
-| Toggle | 动态:Toggle(channel.name.isEmpty ? channel.id : channel.name, isO | 动态文案 | - | 普通 | 531 |
+| Toggle | `Toggle(channel.name.isEmpty ? channel.id : channel.name, isOn: …)`；`channel` 来自 `ForEach(…（详见动态解析表） | 动态文案(已解析) | - | 普通 | 531 |
 
 ### WebSeatViews.swift · WebSeatBrowserView
 
@@ -1201,7 +1386,7 @@
 | Button | 登记出站 Webhook | 文案(子视图) | - | 普通 | 231 |
 | Button | 完成 | 文案 | - | 普通 | 243 |
 | Button | 取消 | 文案 | - | 状态变更(标注) | 280 |
-| Button | 动态:删除中…/确认删除 | 动态文案 | - | 硬危险(标注) | 282 |
+| Button | `Button(isDeleting ? "删除中…" : "确认删除", role: .destructive)`，点击 `deleteHook(hook)`（`hook = d…（详见动态解析表） | 动态文案(已解析) | - | 硬危险(标注) | 282 |
 
 ### WebhookSeatManagementView.swift · WebhookRegisterFormView
 
@@ -1219,7 +1404,7 @@
 | Button | 删除 | 文案(子视图) | - | 硬危险(标注) | 776 |
 | Button | 完成 | 文案 | - | 普通 | 794 |
 | Button | 取消 | 文案 | - | 状态变更(标注) | 820 |
-| Button | 动态:删除中…/确认删除 | 动态文案 | - | 硬危险(标注) | 822 |
+| Button | `Button(isDeletingSeat ? "删除中…" : "确认删除", role: .destructive)`，点击 `deleteSeat(seat)`（`seat…（详见动态解析表） | 动态文案(已解析) | - | 硬危险(标注) | 822 |
 
 ### WebhookSeatManagementView.swift · SeatCreateFormView
 
@@ -1244,3 +1429,9 @@
 | 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
 |---|---|---|---|---|---|
 | Button | 好 | 文案 | - | 普通 | 86 |
+
+### FlagshipRouteDestinations.swift · ChannelDetailWorkspaceView（DatePicker 补录）
+
+| 控件 | 文案 | 标签类型 | 无障碍标签 | 危险等级 | 行号 |
+|---|---|---|---|---|---|
+| DatePicker | 跳到哪一天 | 文案 | - | 普通 | 5023 |
