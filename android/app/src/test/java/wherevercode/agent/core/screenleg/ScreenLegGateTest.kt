@@ -347,11 +347,21 @@ class ScreenLegGateTest {
         injections: AtomicInteger,
         outcome: ClickOutcome = ClickOutcome.CLICKED,
     ) = { req: ClickRequest ->
-        injections.incrementAndGet()
-        queue.takeQueued(req.id)
-        queue.tryEnterInjecting(req.id)
-        queue.complete(req.id, outcome)
-        outcome
+        // Mirror executeQueued/executeTaken honestly: an injection is
+        // counted only when this exact request holds running AND the
+        // injecting gate accepts it. A lost takeQueued (another
+        // execution owns running) injects nothing and completes
+        // nothing; a refused injecting gate completes as stopped.
+        if (queue.takeQueued(req.id) == null) {
+            ClickOutcome.REJECTED_STALE_OBSERVATION
+        } else if (!queue.tryEnterInjecting(req.id)) {
+            queue.complete(req.id, ClickOutcome.REJECTED_STOPPED)
+            ClickOutcome.REJECTED_STOPPED
+        } else {
+            injections.incrementAndGet()
+            queue.complete(req.id, outcome)
+            outcome
+        }
     }
 
     private fun executorFor(
@@ -512,9 +522,9 @@ class ScreenLegGateTest {
             },
             dropQueued = { req -> queue.cancelQueued(req.id) },
             inject = { req ->
+                assertNotNull(queue.takeQueued(req.id))
+                assertTrue(queue.tryEnterInjecting(req.id))
                 injections.incrementAndGet()
-                queue.takeQueued(req.id)
-                queue.tryEnterInjecting(req.id)
                 throw RuntimeException("boom")
             },
         )
@@ -572,6 +582,75 @@ class ScreenLegGateTest {
         coordinator.abandon(pending.id)
         assertTrue(done.terminal)
         assertEquals(1, injections.get())
+    }
+
+    @Test
+    fun `executor ordinary queue race after precheck keeps approval retryable`() {
+        // P0-4 interleave: the hasRunning pre-check passes, then an
+        // ordinary queue execution takes running before the approved
+        // request can reserve it. The approval must NOT be consumed:
+        // injections stay 0, no terminal audit is written, the queued
+        // approved request is dropped, and the same owner can retry
+        // once the queue frees up.
+        val events = mutableListOf<Triple<String, String, String>>()
+        val (gate, pending) = armedAudited(events)
+        val queue = ScreenLegActionQueue()
+        val executor = executorFor(gate, queue, events)
+        val coordinator = ApprovedExecutionCoordinator(gate)
+        assertTrue(coordinator.tryStart(pending.id) { 1000L })
+        val injections = AtomicInteger(0)
+        var approvedRequestId = -1L
+        var ordinaryId = -1L
+        val raced = executor.executeAttempt(pending, fromApprove = false,
+            observe = { observation() },
+            enqueue = { obs, el ->
+                // Ordinary path wins running after the pre-check,
+                // before the approved request is enqueued/reserved.
+                val ordinary = queue.enqueue(3, "fp-ordinary", 42, 7,
+                    "com.example.target", "设置")!!
+                ordinaryId = ordinary.id
+                assertNotNull(queue.takeNext())
+                realEnqueue(queue)(obs, el)
+                    .also { if (it != null) approvedRequestId = it.id }
+            },
+            dropQueued = { req -> queue.cancelQueued(req.id) },
+            inject = serviceInject(queue, injections),
+        )
+        assertFalse("raced attempt stays retryable", raced.terminal)
+        assertEquals(0, injections.get())
+        assertNotNull("approval still armed", gate.approved(nowMs = 1000))
+        assertNull(gate.injecting())
+        assertEquals("dropped approved request",
+            ActionState.CANCELLED, queue.stateOf(approvedRequestId))
+        assertEquals("ordinary still running",
+            ActionState.RUNNING, queue.stateOf(ordinaryId))
+        assertEquals("no terminal audit yet", 0, events.count {
+            it.first == "confirm_approve_click" })
+        assertEquals(0, events.count {
+            it.first == "confirm_approve_injecting" })
+        // Queue frees up: the same owner retries and injects once.
+        // While the approved request holds running, the ordinary
+        // path cannot take anything.
+        queue.complete(ordinaryId, ClickOutcome.CLICKED)
+        val done = executor.executeAttempt(pending, fromApprove = false,
+            observe = { observation() },
+            enqueue = realEnqueue(queue),
+            dropQueued = { req -> queue.cancelQueued(req.id) },
+            inject = { req ->
+                assertNull("ordinary path blocked while reserved",
+                    queue.takeNext())
+                serviceInject(queue, injections)(req)
+            },
+        )
+        coordinator.abandon(pending.id)
+        assertTrue(done.terminal)
+        assertEquals(1, injections.get())
+        assertNull(gate.approved(nowMs = 1000))
+        assertNull(gate.injecting())
+        assertEquals(1, events.count {
+            it.first == "confirm_approve_injecting" })
+        assertEquals(1, events.count {
+            it.first == "confirm_approve_click" && it.third == "CLICKED" })
     }
 
     @Test
