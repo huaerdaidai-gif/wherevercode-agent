@@ -853,4 +853,24 @@ class ScreenLegGateTest {
         )
         assertEquals("发送", label)
     }
+
+    @Test
+    fun `window picker finds target window when IME holds focus`() {
+        // 319: connected=true but observe empty -- the active window
+        // was not the target App. Picker must choose the target
+        // package's window and never another package.
+        val candidates = listOf(
+            WindowCandidate("com.example.ime", isActive = true, isFocused = true, area = 500_000),
+            WindowCandidate("wherevercode.agent", isActive = false, isFocused = false, area = 2_000_000),
+            WindowCandidate("com.other.app", isActive = false, isFocused = false, area = 3_000_000),
+        )
+        assertEquals(1, ScreenLegWindowPicker.pick(candidates, "wherevercode.agent"))
+        assertEquals(-1, ScreenLegWindowPicker.pick(candidates, "com.absent"))
+        // Active target window wins over a larger inactive one.
+        val two = listOf(
+            WindowCandidate("wherevercode.agent", isActive = false, isFocused = false, area = 9_000_000),
+            WindowCandidate("wherevercode.agent", isActive = true, isFocused = false, area = 100_000),
+        )
+        assertEquals(1, ScreenLegWindowPicker.pick(two, "wherevercode.agent"))
+    }
 }

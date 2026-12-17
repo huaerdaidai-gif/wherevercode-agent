@@ -56,8 +56,41 @@ data class Observation(
     val windowId: Int,
     val version: Long,
     val elements: List<NumberedElement>,
+    /** Traversal counters so an empty observation is diagnosable, never a bare []. */
+    val diagnostics: String = "",
 ) {
     fun byNumber(number: Int): NumberedElement? = elements.firstOrNull { it.number == number }
+}
+
+/** One interactive window as observe() sees it (pure, unit-testable). */
+data class WindowCandidate(
+    val packageName: String,
+    val isActive: Boolean,
+    val isFocused: Boolean,
+    val area: Long,
+)
+
+object ScreenLegWindowPicker {
+    /**
+     * Index of the window to observe for [target], or -1. The active
+     * window is the input/accessibility focus window, not necessarily
+     * the visible target App: an IME or system dialog can hold focus
+     * while the user still sees the target (319: connected=true,
+     * observe empty). Prefer an active/focused target window, else
+     * the largest target window. Never picks another package.
+     */
+    fun pick(candidates: List<WindowCandidate>, target: String): Int {
+        var best = -1
+        var bestScore = Long.MIN_VALUE
+        candidates.forEachIndexed { i, c ->
+            if (c.packageName != target) return@forEachIndexed
+            val score = (if (c.isActive) 2L else 0L) +
+                (if (c.isFocused) 1L else 0L)
+            val ranked = score * 1_000_000_000_000L + c.area
+            if (ranked > bestScore) { bestScore = ranked; best = i }
+        }
+        return best
+    }
 }
 
 enum class ClickOutcome {
