@@ -22,7 +22,8 @@ import java.io.File
  * 与 [LocalPlatformCore] 的写方法锁同口径。
  */
 class SqliteLocalCoreStore private constructor(
-    private val helper: SQLiteOpenHelper,
+    private val openDb: () -> SQLiteDatabase,
+    private val closeDb: (SQLiteDatabase?) -> Unit,
 ) : LocalCoreStore {
 
     /** App 内正路：filesDir 下 local_platform_core.db。 */
@@ -30,14 +31,23 @@ class SqliteLocalCoreStore private constructor(
         CoreDbHelper(context.applicationContext, DB_NAME),
     )
 
+    private constructor(helper: CoreDbHelper) : this(
+        openDb = { helper.writableDatabase },
+        closeDb = { helper.close() },
+    )
 
     private val lock = Any()
     private var txDepth = 0
+    private var cachedDb: SQLiteDatabase? = null
 
     private val db: SQLiteDatabase
-        get() = helper.writableDatabase
+        get() = cachedDb ?: openDb().also { cachedDb = it }
 
-    fun close() = synchronized(lock) { helper.close() }
+    fun close() = synchronized(lock) {
+        closeDb(cachedDb)
+        cachedDb = null
+    }
+
 
     override fun <T> transaction(block: () -> T): T = synchronized(lock) {
         if (txDepth > 0) return block() // 同线程重入：外层事务统一提交/回滚
@@ -279,9 +289,26 @@ class SqliteLocalCoreStore private constructor(
     }
 
     companion object {
-        /** 测试/迁移工具：指定文件路径（null=内存库）。 */
-        fun forFile(file: File?): SqliteLocalCoreStore =
-            SqliteLocalCoreStore(CoreDbHelper(null, file?.absolutePath))
+        /**
+         * 测试/迁移工具：指定文件路径（null=内存库）。不走
+         * SQLiteOpenHelper——它要求非空 Context 才能解析路径，
+         * 绝对路径直开 + 幂等 schema 与 helper 的 onCreate 同口径。
+         */
+        fun forFile(file: File?): SqliteLocalCoreStore = SqliteLocalCoreStore(
+            openDb = {
+                val database = if (file == null) {
+                    SQLiteDatabase.openOrCreateDatabase(":memory:", null)
+                } else {
+                    file.parentFile?.mkdirs()
+                    SQLiteDatabase.openOrCreateDatabase(file, null)
+                }
+                database.enableWriteAheadLogging()
+                database.setForeignKeyConstraintsEnabled(true)
+                SCHEMA.forEach { database.execSQL(it) }
+                database
+            },
+            closeDb = { it?.close() },
+        )
 
         const val DB_NAME = "local_platform_core.db"
         const val DB_VERSION = 1
