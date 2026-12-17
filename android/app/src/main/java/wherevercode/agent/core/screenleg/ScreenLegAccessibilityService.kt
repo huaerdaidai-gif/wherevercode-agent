@@ -11,7 +11,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -41,7 +40,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         auditLog.add(action, detail, outcome)
     }
     private val handler = Handler(Looper.getMainLooper())
-    private val approvedExecuting = AtomicBoolean(false)
+    private val approvedCoordinator = ApprovedExecutionCoordinator(confirmationGate)
     /** Full, untruncated result of the last approve/reject, shown on the
      *  diagnostics page via statusLine() (polls every 3s) and screen_status. */
     @Volatile var lastApproveResult: String? = null
@@ -354,79 +353,161 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             return msg
         }
         scheduleConfirmationExpiryCheck(ConfirmationGate.APPROVED_TTL_MS + 500)
-        val result = executeApproved(pending, fromApprove = true)
+        var result = "已批准 id=${pending.id}「${pending.label}」正在执行中"
+        val started = approvedCoordinator.tryRun(
+            pending.id, System::currentTimeMillis, maxAttempts = 1,
+        ) { armed ->
+            val attempt = executeApprovedAttempt(armed, fromApprove = true)
+            result = attempt.message
+            attempt.terminal
+        }
+        if (!started) {
+            auditLog.add("confirm_approve_waiting",
+                "id=${pending.id} #${pending.elementNumber} ${pending.label}",
+                "ALREADY_EXECUTING")
+        }
         lastApproveResult = result
         return result
     }
 
     private fun maybeExecuteApprovedAsync() {
         val armed = confirmationGate.approved(System.currentTimeMillis()) ?: return
-        if (approvedExecuting.get()) return
-        Thread {
-            // Navigation settles over a few events; retry briefly while
-            // still armed instead of giving up on the first stale frame.
-            repeat(6) {
-                if (confirmationGate.approved(System.currentTimeMillis()) == null) return@Thread
-                val result = executeApproved(armed, fromApprove = false)
-                lastApproveResult = result
-                if (confirmationGate.approved(System.currentTimeMillis()) == null) return@Thread
-                Thread.sleep(400)
-            }
-        }.start()
+        // Ownership for the whole retry cycle is taken BEFORE spawning
+        // the retry thread; concurrent accessibility events lose here
+        // and return without spawning another thread at all.
+        if (!approvedCoordinator.tryStart(armed.id, System::currentTimeMillis)) return
+        try {
+            Thread {
+                approvedCoordinator.runOwned(
+                    armed.id, System::currentTimeMillis, maxAttempts = 6,
+                ) { current ->
+                    // Navigation settles over a few events; retry briefly
+                    // while still armed instead of giving up on the first
+                    // stale frame. Still-armed outcomes return terminal=false.
+                    val attempt = executeApprovedAttempt(current, fromApprove = false)
+                    lastApproveResult = attempt.message
+                    attempt.terminal
+                }
+            }.start()
+        } catch (e: Exception) {
+            // Spawn failed: release ownership so a later event can retry.
+            approvedCoordinator.abandon(armed.id)
+            auditLog.add("confirm_approve_waiting",
+                "id=${armed.id} #${armed.elementNumber} ${armed.label}",
+                "SPAWN_FAILED $e")
+            lastApproveResult = "已批准 id=${armed.id}「${armed.label}」执行线程启动失败：" +
+                "${e.stackTraceToString()}（仍在武装期内，回到原页面自动重试）"
+        }
     }
 
+    private data class ApprovedAttempt(val message: String, val terminal: Boolean)
+
     /**
-     * One execution attempt for an armed approved action. Returns the full
-     * human-readable result. Still-armed outcomes (element not on this
-     * page, target not foreground, transient enqueue refusal) keep the
-     * approval alive until its TTL; definitive outcomes disarm exactly
-     * once and audit confirm_approve_click with the real outcome.
+     * One execution attempt for an armed approved action. The caller
+     * (ApprovedExecutionCoordinator) holds single ownership of this
+     * approved id for the whole retry cycle; no other thread can be in
+     * here for the same approval. Still-armed outcomes (element not on
+     * this page, target not foreground, transient enqueue refusal) keep
+     * the approval alive until its TTL; definitive outcomes disarm
+     * exactly once and audit confirm_approve_click with the real
+     * outcome. The injection claim is taken atomically against the gate
+     * immediately before enqueue and re-validated immediately before
+     * executeNext, so cancel/expire/clear at any point before injection
+     * stops this attempt instead of letting a stale pending inject.
      */
-    private fun executeApproved(pending: PendingConfirmation, fromApprove: Boolean): String {
-        if (!approvedExecuting.compareAndSet(false, true)) {
-            return "已批准 id=${pending.id}「${pending.label}」正在执行中"
-        }
+    private fun executeApprovedAttempt(
+        pending: PendingConfirmation,
+        fromApprove: Boolean,
+    ): ApprovedAttempt {
         try {
             val observation = observe()
             if (observation == null) {
                 if (fromApprove) auditLog.add("confirm_approve_waiting",
                     "id=${pending.id} #${pending.elementNumber} ${pending.label}",
                     "REJECTED_NOT_CONNECTED")
-                return "已批准 id=${pending.id}「${pending.label}」，但目标 App 不在前台或未连接；" +
-                    "已武装 ${ConfirmationGate.APPROVED_TTL_MS / 1000} 秒，回到原页面自动执行"
+                return ApprovedAttempt(
+                    "已批准 id=${pending.id}「${pending.label}」，但目标 App 不在前台或未连接；" +
+                        "已武装 ${ConfirmationGate.APPROVED_TTL_MS / 1000} 秒，回到原页面自动执行",
+                    terminal = confirmationGate.approved(System.currentTimeMillis())?.id != pending.id,
+                )
             }
             when (ConfirmationExecution.classify(observation.elements, pending.fingerprint)) {
                 ApprovedMatch.NOT_PRESENT -> {
                     if (fromApprove) auditLog.add("confirm_approve_waiting",
                         "id=${pending.id} #${pending.elementNumber} ${pending.label}",
                         "ELEMENT_NOT_ON_CURRENT_PAGE")
-                    return "已批准 id=${pending.id}「${pending.label}」，原元素不在当前页（诊断页）；" +
-                        "已武装 ${ConfirmationGate.APPROVED_TTL_MS / 1000} 秒，请返回原页面，出现后自动注入执行"
+                    return ApprovedAttempt(
+                        "已批准 id=${pending.id}「${pending.label}」，原元素不在当前页（诊断页）；" +
+                            "已武装 ${ConfirmationGate.APPROVED_TTL_MS / 1000} 秒，请返回原页面，出现后自动注入执行",
+                        terminal = confirmationGate.approved(System.currentTimeMillis())?.id != pending.id,
+                    )
                 }
                 ApprovedMatch.AMBIGUOUS -> {
                     confirmationGate.consumeApproved(pending.id)
                     auditLog.add("confirm_approve_click",
                         "id=${pending.id} #${pending.elementNumber} ${pending.label}",
                         ClickOutcome.REJECTED_AMBIGUOUS.name)
-                    return "批准执行失败 id=${pending.id}「${pending.label}」：" +
-                        "${ClickOutcome.REJECTED_AMBIGUOUS}（同指纹元素不止一个，拒绝猜测，未注入）"
+                    return ApprovedAttempt(
+                        "批准执行失败 id=${pending.id}「${pending.label}」：" +
+                            "${ClickOutcome.REJECTED_AMBIGUOUS}（同指纹元素不止一个，拒绝猜测，未注入）",
+                        terminal = true,
+                    )
                 }
                 ApprovedMatch.UNIQUE -> Unit
             }
             val element = observation.elements.first {
                 it.identity.fingerprint() == pending.fingerprint
             }
+            // Atomic claim: re-validates same approved id, unexpired and
+            // owned by this cycle in the gate's synchronized boundary.
+            // A cancel/expire/clear that landed during observe/classify
+            // makes this fail and nothing is enqueued or injected.
+            if (!confirmationGate.tryClaimApprovedInjection(
+                    pending.id, System.currentTimeMillis())) {
+                auditLog.add("confirm_approve_click",
+                    "id=${pending.id} #${element.number} ${element.label}",
+                    "ABORTED_CANCELLED_OR_EXPIRED_BEFORE_ENQUEUE")
+                return ApprovedAttempt(
+                    "批准未执行 id=${pending.id}「${pending.label}」：" +
+                        "批准已取消、过期或被清除，未注入（详见审计）",
+                    terminal = true,
+                )
+            }
             confirmedFingerprint = pending.fingerprint
             confirmedUntilMs = System.currentTimeMillis() + 30_000
             val outcome = try {
                 val req = enqueueFromObservation(observation, element.number)
-                    ?: return "已批准 id=${pending.id}「${pending.label}」，入队被拒" +
-                        "（观察已过期/窗口变化/队列满）；仍在武装期内，回到原页面自动重试"
-                        .also {
-                            if (fromApprove) auditLog.add("confirm_approve_waiting",
-                                "id=${pending.id} #${element.number} ${element.label}",
-                                "ENQUEUE_REJECTED")
-                        }
+                if (req == null) {
+                    // Transient refusal: hand the claim back so this same
+                    // owner may retry while still armed.
+                    confirmationGate.releaseApprovedInjectionClaim(pending.id)
+                    if (fromApprove) auditLog.add("confirm_approve_waiting",
+                        "id=${pending.id} #${element.number} ${element.label}",
+                        "ENQUEUE_REJECTED")
+                    return ApprovedAttempt(
+                        "已批准 id=${pending.id}「${pending.label}」，入队被拒" +
+                            "（观察已过期/窗口变化/队列满）；仍在武装期内，回到原页面自动重试",
+                        terminal = confirmationGate.approved(
+                            System.currentTimeMillis())?.id != pending.id,
+                    )
+                }
+                // Re-validate the claim immediately before injecting:
+                // cancel/expire/clear after the claim invalidates it.
+                if (!confirmationGate.isApprovedInjectionClaimCurrent(
+                        pending.id, System.currentTimeMillis())) {
+                    // Drop the just-enqueued request so no later
+                    // executeNext can pick it up after cancellation.
+                    if (::queue.isInitialized) queue.cancelQueued(req.id)
+                    pendingIdentities.remove(req.id)
+                    auditLog.add("confirm_approve_click",
+                        "id=${pending.id} #${element.number} ${element.label}",
+                        "ABORTED_CANCELLED_OR_EXPIRED_BEFORE_INJECT")
+                    return ApprovedAttempt(
+                        "批准未执行 id=${pending.id}「${pending.label}」：" +
+                            "注入前批准已取消、过期或被清除，未注入（详见审计）",
+                        terminal = true,
+                    )
+                }
                 executeNext() ?: ClickOutcome.REJECTED_STALE_OBSERVATION
             } finally {
                 // Never leave a confirmed fingerprint behind to bypass the
@@ -437,19 +518,23 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             confirmationGate.consumeApproved(pending.id)
             auditLog.add("confirm_approve_click",
                 "id=${pending.id} #${element.number} ${element.label}", outcome.name)
-            return if (outcome == ClickOutcome.CLICKED) {
-                "批准已执行 id=${pending.id}「${element.label}」：$outcome（原动作已注入）"
-            } else {
-                "批准执行失败 id=${pending.id}「${element.label}」：$outcome（未注入或未确认生效，详见审计）"
-            }
+            return ApprovedAttempt(
+                if (outcome == ClickOutcome.CLICKED) {
+                    "批准已执行 id=${pending.id}「${element.label}」：$outcome（原动作已注入）"
+                } else {
+                    "批准执行失败 id=${pending.id}「${element.label}」：$outcome（未注入或未确认生效，详见审计）"
+                },
+                terminal = true,
+            )
         } catch (e: Exception) {
             // Unknown whether injection happened: disarm, never replay.
             confirmationGate.consumeApproved(pending.id)
             auditLog.add("confirm_approve_click",
                 "id=${pending.id} #${pending.elementNumber} ${pending.label}", "ERROR $e")
-            return "批准执行异常 id=${pending.id}「${pending.label}」：${e.stackTraceToString()}"
-        } finally {
-            approvedExecuting.set(false)
+            return ApprovedAttempt(
+                "批准执行异常 id=${pending.id}「${pending.label}」：${e.stackTraceToString()}",
+                terminal = true,
+            )
         }
     }
 
