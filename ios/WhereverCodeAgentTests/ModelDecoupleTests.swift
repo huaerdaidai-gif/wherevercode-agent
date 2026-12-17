@@ -606,4 +606,89 @@ final class ModelDecoupleTests: XCTestCase {
         let legacyProviderAfter = userDefaults.data(forKey: legacyProviderKey)
         XCTAssertEqual(legacyProviderAfter, legacyProviderData, "新键增删绝不得污染旧键 wherevercode_custom_free_providers")
     }
+
+    // MARK: - 8. 设为当前 / 保存自动当前 / 回环无 Key
+
+    private func makeModelWithGenericAdapter(
+        store: KeyValueModelConfigStore,
+        keyStore: BrainKeyStore,
+        brainStore: KeyValueBrainConfigStore
+    ) -> ModelSettingsModel {
+        let model = ModelSettingsModel(configStore: store, keyStore: keyStore)
+        let registry = BrainAdapterRegistry()
+        registry.registerAdapter(GenericOpenAiBrainAdapter(
+            configStore: brainStore,
+            credentialStore: KeystoreGenericOpenAiCredentialStore(keyStore: keyStore)))
+        model.registryProvider = { registry }
+        return model
+    }
+
+    func testSaveAutoCurrentManualSwitchAndRestartPersistence() throws {
+        let data = try LocalData.inMemory()
+        let store = KeyValueModelConfigStore(kv: data.kv)
+        let brainStore = KeyValueBrainConfigStore(kv: data.kv)
+        let keyStore = BrainKeyStore()
+        let model = makeModelWithGenericAdapter(
+            store: store, keyStore: keyStore, brainStore: brainStore)
+
+        // 新保存自动当前：本机回环无 Key 条目不被 Key 校验拦截。
+        model.addModelConfig(
+            label: "DevEco-DeepSeek",
+            baseUrl: "http://127.0.0.1:17128/v2",
+            model: "DeepSeek-V4.1-Flash-1017",
+            apiKey: "",
+            extra: ["model_origin": "manual"],
+            setAsCurrent: true)
+        let loopback = try XCTUnwrap(store.listConfigs().first)
+        XCTAssertNil(model.unusableReason(for: loopback))
+        XCTAssertEqual(model.currentModelId, loopback.modelId)
+        XCTAssertEqual(store.currentModelId(), loopback.modelId)
+        XCTAssertEqual(
+            try data.kv.get(KeyValueModelConfigStore.keyCurrent), loopback.modelId)
+
+        // 重启保持：同存储新建 ViewModel，当前仍在。
+        let relaunched = makeModelWithGenericAdapter(
+            store: store, keyStore: keyStore, brainStore: brainStore)
+        XCTAssertEqual(relaunched.currentModelId, loopback.modelId)
+
+        // 手动切换：加一条云端（批量口径不自动切），再手动设当前、切回。
+        model.addModelConfig(
+            label: "Cloud", baseUrl: "https://api.example.com/v1",
+            model: "m1", apiKey: "test-key")
+        let cloud = try XCTUnwrap(
+            store.listConfigs().first { $0.modelId != loopback.modelId })
+        XCTAssertEqual(model.currentModelId, loopback.modelId)
+        model.setCurrent(modelId: cloud.modelId)
+        XCTAssertEqual(model.currentModelId, cloud.modelId)
+        model.setCurrent(modelId: loopback.modelId)
+        XCTAssertEqual(model.currentModelId, loopback.modelId)
+
+        // 编辑保存自动当前：切到云端后编辑回环条目保存，当前切回。
+        model.setCurrent(modelId: cloud.modelId)
+        var edited = loopback
+        edited.label = "DevEco-DeepSeek (edited)"
+        model.saveConfig(edited, setAsCurrent: true)
+        XCTAssertEqual(model.currentModelId, loopback.modelId)
+        XCTAssertEqual(
+            store.getConfig(modelId: loopback.modelId)?.label,
+            "DevEco-DeepSeek (edited)")
+    }
+
+    func testNonLoopbackNoKeyCannotBecomeCurrent() throws {
+        let data = try LocalData.inMemory()
+        let store = KeyValueModelConfigStore(kv: data.kv)
+        let brainStore = KeyValueBrainConfigStore(kv: data.kv)
+        let keyStore = BrainKeyStore()
+        let model = makeModelWithGenericAdapter(
+            store: store, keyStore: keyStore, brainStore: brainStore)
+
+        model.addModelConfig(
+            label: "NoKey Cloud", baseUrl: "https://api.example.com/v1",
+            model: "m1", apiKey: "", setAsCurrent: true)
+        let entry = try XCTUnwrap(store.listConfigs().first)
+        XCTAssertNotNil(model.unusableReason(for: entry))
+        XCTAssertNil(model.currentModelId)
+        model.setCurrent(modelId: entry.modelId)
+        XCTAssertNil(model.currentModelId)
+    }
 }
