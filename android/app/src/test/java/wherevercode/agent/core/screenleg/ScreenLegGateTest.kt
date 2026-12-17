@@ -6,6 +6,10 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class ScreenLegGateTest {
 
@@ -172,5 +176,154 @@ class ScreenLegGateTest {
             ConfirmationExecution.classify(listOf(element("设置"), el), fp))
         assertEquals(ApprovedMatch.AMBIGUOUS,
             ConfirmationExecution.classify(listOf(el, el.copy(number = 4)), fp))
+    }
+
+    // -- Approved-execution concurrency (GPT final review P0) ----------
+    // These drive ApprovedExecutionCoordinator, the exact entry point
+    // ScreenLegAccessibilityService delegates to from approve and from
+    // every accessibility event, with a fake injection counter.
+
+    private fun armedGate(nowMs: Long = 0): Pair<ConfirmationGate, PendingConfirmation> {
+        val gate = ConfirmationGate()
+        val pending = gate.request(element("付款"), observation(), nowMs = nowMs)!!
+        gate.approve(pending.id, nowMs = nowMs)
+        return gate to pending
+    }
+
+    @Test
+    fun `concurrent events own one retry cycle and inject at most once`() {
+        val (gate, pending) = armedGate()
+        val coordinator = ApprovedExecutionCoordinator(gate)
+        val injections = AtomicInteger(0)
+        val started = AtomicInteger(0)
+        val ready = CountDownLatch(8)
+        val go = CountDownLatch(1)
+        val threads = (1..8).map {
+            Thread {
+                ready.countDown()
+                go.await(5, TimeUnit.SECONDS)
+                val ran = coordinator.tryRun(
+                    pending.id, nowMs = { 1000L }, maxAttempts = 6, sleeper = {},
+                ) { armed ->
+                    // Service attempt shape: claim, inject, consume.
+                    if (gate.tryClaimApprovedInjection(armed.id, nowMs = 1000)) {
+                        Thread.sleep(50)
+                        injections.incrementAndGet()
+                        gate.consumeApproved(armed.id)
+                    }
+                    true
+                }
+                if (ran) started.incrementAndGet()
+            }
+        }
+        threads.forEach { it.start() }
+        assertTrue(ready.await(5, TimeUnit.SECONDS))
+        go.countDown()
+        threads.forEach { it.join(10_000) }
+        assertEquals(1, started.get())
+        assertEquals(1, injections.get())
+        assertNull(gate.approved(nowMs = 1000))
+    }
+
+    @Test
+    fun `cancel during execution blocks the pending injection`() {
+        val (gate, pending) = armedGate()
+        val coordinator = ApprovedExecutionCoordinator(gate)
+        val injections = AtomicInteger(0)
+        val inAttempt = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val owner = Thread {
+            coordinator.tryRun(
+                pending.id, nowMs = { 1000L }, maxAttempts = 6, sleeper = {},
+            ) { armed ->
+                inAttempt.countDown()
+                release.await(5, TimeUnit.SECONDS)
+                // Cancel landed while observing: claim must fail.
+                if (gate.tryClaimApprovedInjection(armed.id, nowMs = 1000)) {
+                    injections.incrementAndGet()
+                    gate.consumeApproved(armed.id)
+                }
+                true
+            }
+        }
+        owner.start()
+        assertTrue(inAttempt.await(5, TimeUnit.SECONDS))
+        // A second event cannot take ownership while the owner runs.
+        assertFalse(coordinator.tryStart(pending.id) { 1000L })
+        assertTrue(gate.reject(pending.id))
+        release.countDown()
+        owner.join(10_000)
+        assertEquals(0, injections.get())
+        assertNull(gate.approved(nowMs = 1000))
+    }
+
+    @Test
+    fun `expiry during execution blocks the pending injection`() {
+        val (gate, pending) = armedGate()
+        val coordinator = ApprovedExecutionCoordinator(gate)
+        val now = AtomicLong(1000)
+        val injections = AtomicInteger(0)
+        val inAttempt = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val owner = Thread {
+            coordinator.tryRun(
+                pending.id, nowMs = { now.get() }, maxAttempts = 6, sleeper = {},
+            ) { armed ->
+                inAttempt.countDown()
+                release.await(5, TimeUnit.SECONDS)
+                if (gate.tryClaimApprovedInjection(armed.id, nowMs = now.get())) {
+                    injections.incrementAndGet()
+                    gate.consumeApproved(armed.id)
+                }
+                true
+            }
+        }
+        owner.start()
+        assertTrue(inAttempt.await(5, TimeUnit.SECONDS))
+        now.set(ConfirmationGate.APPROVED_TTL_MS + 1)
+        assertNull(gate.approved(nowMs = now.get()))
+        release.countDown()
+        owner.join(10_000)
+        assertEquals(0, injections.get())
+    }
+
+    @Test
+    fun `claim is single and cancel or clear invalidates it before inject`() {
+        val (gate, pending) = armedGate()
+        val coordinator = ApprovedExecutionCoordinator(gate)
+        assertTrue(coordinator.tryStart(pending.id) { 1000L })
+        // No second owner, and only one injection claim per attempt.
+        assertFalse(coordinator.tryStart(pending.id) { 1000L })
+        assertTrue(gate.tryClaimApprovedInjection(pending.id, nowMs = 1000))
+        assertFalse(gate.tryClaimApprovedInjection(pending.id, nowMs = 1000))
+        assertTrue(gate.isApprovedInjectionClaimCurrent(pending.id, nowMs = 1000))
+        // Transient enqueue refusal hands the claim back for a retry by
+        // the same owner, still within the same ownership cycle.
+        assertTrue(gate.releaseApprovedInjectionClaim(pending.id))
+        assertTrue(gate.tryClaimApprovedInjection(pending.id, nowMs = 1000))
+        // Cancel after the claim invalidates it: pre-inject validation
+        // fails, so the owner must not inject.
+        assertTrue(gate.reject(pending.id))
+        assertFalse(gate.isApprovedInjectionClaimCurrent(pending.id, nowMs = 1000))
+        assertFalse(gate.tryClaimApprovedInjection(pending.id, nowMs = 1000))
+        coordinator.abandon(pending.id)
+
+        val (gate2, p2) = armedGate()
+        val coordinator2 = ApprovedExecutionCoordinator(gate2)
+        assertTrue(coordinator2.tryStart(p2.id) { 1000L })
+        assertTrue(gate2.tryClaimApprovedInjection(p2.id, nowMs = 1000))
+        gate2.clear("emergency_stop")
+        assertFalse(gate2.isApprovedInjectionClaimCurrent(p2.id, nowMs = 1000))
+        coordinator2.abandon(p2.id)
+    }
+
+    @Test
+    fun `cancelQueued removes only the queued request`() {
+        val queue = ScreenLegActionQueue()
+        val req = queue.enqueue(3, "fp", 42, 7, "com.example.target", "付款")!!
+        assertTrue(queue.cancelQueued(req.id))
+        assertFalse(queue.cancelQueued(req.id))
+        assertNull(queue.takeNext())
+        assertEquals(ActionState.CANCELLED, queue.stateOf(req.id))
     }
 }
