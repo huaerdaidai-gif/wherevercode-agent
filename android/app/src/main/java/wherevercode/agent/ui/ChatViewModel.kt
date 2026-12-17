@@ -787,6 +787,7 @@ class ChatViewModel : ViewModel() {
         remoteTurnTaskId = null
         remoteRunTaskId = null
         remoteTurnTarget = null
+        directTurnIsLocal = false
         remoteTurnPaused = false
         remoteTurnGoalChanged = false
         manusTurnJob = null
@@ -3285,6 +3286,12 @@ class ChatViewModel : ViewModel() {
     }
 
     fun pause(): String {
+        if (remoteTurnJob != null && active.get() && directTurnIsLocal) {
+            val message = "本机 ACP 直连无法暂停（无信号权限）：本轮继续运行；要停下请点停止后重新发送。"
+            timeline.appendNote(null, message)
+            publish(true)
+            return message
+        }
         if (remoteTurnJob != null && active.get()) return pauseRemoteTurn()
         if (manusTurnJob != null && active.get()) return pauseManusTurn()
         if (platformTurnJob != null && active.get()) return pausePlatformTurn()
@@ -3304,6 +3311,14 @@ class ChatViewModel : ViewModel() {
     }
 
     fun stop(): String {
+        if (remoteTurnJob != null && active.get() && directTurnIsLocal) {
+            remoteRunTaskId?.let { localAcpPort?.abortRun(it) }
+            remoteTurnJob?.cancel()
+            val message = "已请求停止本机 ACP 直连：正在结束本轮。"
+            timeline.appendNote(null, message)
+            publish(true)
+            return message
+        }
         if (remoteTurnJob != null && active.get()) return stopRemoteTurn()
         if (manusTurnJob != null && active.get()) return stopManusTurn()
         if (platformTurnJob != null && active.get()) return stopPlatformTurn()
@@ -3329,6 +3344,15 @@ class ChatViewModel : ViewModel() {
     }
 
     fun changeGoal(): String {
+        if (remoteTurnJob != null && active.get() && directTurnIsLocal) {
+            remoteTurnGoalChanged = true
+            remoteRunTaskId?.let { localAcpPort?.abortRun(it) }
+            remoteTurnJob?.cancel()
+            val message = "旧目标已作废：本机 ACP 直连已停止，请在输入框写下新目标并发送。"
+            timeline.appendNote(null, message)
+            publish(true)
+            return message
+        }
         if (remoteTurnJob != null && active.get()) return changeGoalRemoteTurn()
         if (manusTurnJob != null && active.get()) return changeGoalManusTurn()
         if (platformTurnJob != null && active.get()) return changeGoalPlatformTurn()
