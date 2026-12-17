@@ -181,6 +181,22 @@ final class BrainLayerTests: XCTestCase {
         XCTAssertFalse(errors.contains { $0.hasPrefix("服务地址只允许 https") })
         XCTAssertTrue(BrainConfigValidator.isLocalModelUrl("http://127.0.0.1:9000"))
         XCTAssertFalse(BrainConfigValidator.isAllowedBaseUrl("http://localhost.evil.com"))
+        // Userinfo authority confusion: the real host is evil.example,
+        // "localhost:80" / "127.0.0.1:80" is only userinfo.
+        for evil in [
+            "http://localhost:80@evil.example/v1",
+            "http://127.0.0.1:80@evil.example/v1",
+            "http://192.168.1.1:80@evil.example/v1",
+            "https://api.example.com@evil.example/v1",
+            "http://localhost.:8080/v1",
+            "http://127.0.0.1:99999/v1",
+            "http://127.0.0.1:abc/v1",
+        ] {
+            XCTAssertFalse(BrainConfigValidator.isLocalModelUrl(evil), evil)
+            XCTAssertFalse(BrainConfigValidator.isAllowedBaseUrl(evil), evil)
+        }
+        XCTAssertTrue(BrainConfigValidator.isLocalModelUrl("http://192.168.1.10:8080/v1"))
+        XCTAssertTrue(BrainConfigValidator.isAllowedBaseUrl("https://api.example.com/v1"))
     }
 
     func testValidatorSubscriptionRules() {
