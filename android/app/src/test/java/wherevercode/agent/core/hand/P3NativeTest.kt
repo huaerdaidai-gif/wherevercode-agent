@@ -88,6 +88,29 @@ class P3NativeTest {
     }
 
     @Test
+    fun `acp session models parse standard and configOptions shapes`() {
+        val standard = JSONObject(
+            """{"models":{"availableModels":[{"modelId":"m1","name":"M1"},{"modelId":"m2"}],
+            "currentModelId":"m1"}} """,
+        )
+        val (models, current) = AcpSessionModels.parse(standard)
+        assertEquals(listOf("m1" to "M1", "m2" to "m2"), models)
+        assertEquals("m1", current)
+
+        val configOptions = JSONObject(
+            """{"configOptions":[{"id":"model","currentValue":"x",
+            "options":[{"value":"x","name":"X"}]}]} """,
+        )
+        val (models2, current2) = AcpSessionModels.parse(configOptions)
+        assertEquals(listOf("x" to "X"), models2)
+        assertEquals("x", current2)
+
+        val (models3, current3) = AcpSessionModels.parse(JSONObject("{}"))
+        assertTrue(models3.isEmpty())
+        assertEquals(null, current3)
+    }
+
+    @Test
     fun `wrapper uses loader argv0 and execshim`() {
         val state = tempDir()
         val lib = File(state, "p3/lib").apply { mkdirs() }
@@ -119,6 +142,142 @@ class P3NativeTest {
         val result = P3Native.probeAcpInitialize(
             fake, P3Native.sandboxEnv(System.getenv(), state), state, 10)
         assertEquals(1, result.optInt("protocolVersion"))
+    }
+
+
+    private fun providerEntry(
+        baseUrl: String?, model: String, authRef: String?,
+    ) = P3Native.OpencodeProviderEntry(baseUrl, model, authRef)
+
+    private fun envFor(
+        current: P3Native.OpencodeProviderEntry?,
+        entries: List<P3Native.OpencodeProviderEntry>,
+        secrets: Map<String, String> = emptyMap(),
+    ): Map<String, String> = P3Native.opencodeEnvForModelEntries(
+        current, entries, { secrets[it] },
+        wherevercode.agent.brain.BrainConfigValidator::isLocalModelUrl)
+
+    @Test
+    fun `no-key loopback entry is selected for injection`() {
+        // Current entry: saved local model, no Key at all.
+        val env = envFor(
+            providerEntry(
+                "http://127.0.0.1:17128/v2", "DeepSeek-V4.1-Flash-1017", null),
+            emptyList())
+        val config = env["OPENCODE_CONFIG_CONTENT"]!!
+        assertTrue(config.contains("http://127.0.0.1:17128/v2"))
+        assertTrue(config.contains("wherevercode/DeepSeek-V4.1-Flash-1017"))
+        // Placeholder rides only in env, never inside config content.
+        assertEquals(
+            P3Native.LOCAL_NO_KEY_PLACEHOLDER,
+            env["WHEREVERCODE_OPENCODE_API_KEY"])
+        assertTrue(!config.contains(P3Native.LOCAL_NO_KEY_PLACEHOLDER))
+        assertTrue(config.contains("{env:WHEREVERCODE_OPENCODE_API_KEY}"))
+        // localhost spelling and authRef-without-secret loopback too.
+        val localhost = envFor(
+            providerEntry("http://localhost:11434/v1", "local-model", null),
+            emptyList())
+        assertTrue(localhost["OPENCODE_CONFIG_CONTENT"]!!
+            .contains("wherevercode/local-model"))
+        val missingSecret = envFor(
+            providerEntry(
+                "http://127.0.0.1:17128/v2", "DeepSeek-V4.1-Flash-1017",
+                "key:missing"),
+            emptyList())
+        assertEquals(
+            P3Native.LOCAL_NO_KEY_PLACEHOLDER,
+            missingSecret["WHEREVERCODE_OPENCODE_API_KEY"])
+        // No current entry: no-key loopback in the list is selected.
+        val listed = envFor(
+            null,
+            listOf(providerEntry(
+                "http://127.0.0.1:8080/v1", "listed-local", null)))
+        assertTrue(listed["OPENCODE_CONFIG_CONTENT"]!!
+            .contains("wherevercode/listed-local"))
+    }
+
+    @Test
+    fun `keyed entry unchanged and preferred over no-key loopback`() {
+        val keyed = providerEntry(
+            "https://example.com/v1/", "glm-test", "key:example")
+        val secrets = mapOf("key:example" to "sk-test-value")
+        // Current keyed entry: same env shape as before this change.
+        val current = envFor(keyed, emptyList(), secrets)
+        assertEquals("sk-test-value", current["WHEREVERCODE_OPENCODE_API_KEY"])
+        assertTrue(current["OPENCODE_CONFIG_CONTENT"]!!
+            .contains("https://example.com/v1"))
+        assertTrue(current["OPENCODE_CONFIG_CONTENT"]!!
+            .contains("wherevercode/glm-test"))
+        assertTrue(!current["OPENCODE_CONFIG_CONTENT"]!!
+            .contains("sk-test-value"))
+        // No current entry: keyed wins over an earlier no-key loopback.
+        val listed = envFor(
+            null,
+            listOf(
+                providerEntry("http://127.0.0.1:8080/v1", "local", null),
+                keyed),
+            secrets)
+        assertEquals("sk-test-value", listed["WHEREVERCODE_OPENCODE_API_KEY"])
+        assertTrue(listed["OPENCODE_CONFIG_CONTENT"]!!
+            .contains("wherevercode/glm-test"))
+        // Current no-key loopback is the user's selection: it wins over
+        // a keyed entry elsewhere in the list.
+        val selected = envFor(
+            providerEntry(
+                "http://127.0.0.1:17128/v2", "DeepSeek-V4.1-Flash-1017", null),
+            listOf(keyed), secrets)
+        assertEquals(
+            P3Native.LOCAL_NO_KEY_PLACEHOLDER,
+            selected["WHEREVERCODE_OPENCODE_API_KEY"])
+    }
+
+    @Test
+    fun `fallback model is DeepSeek and remote no-key never selected`() {
+        assertEquals("DeepSeek-V4.1-Flash-1017", P3Native.FALLBACK_MODEL)
+        val fallback = envFor(null, emptyList())
+        val config = fallback["OPENCODE_CONFIG_CONTENT"]!!
+        assertTrue(config.contains("http://127.0.0.1:17128/v2"))
+        assertTrue(config.contains("wherevercode/DeepSeek-V4.1-Flash-1017"))
+        assertTrue(!config.contains("GLM-5.3-DevEco"))
+        // Remote entry without a key falls back, never injects keyless.
+        val remote = envFor(
+            providerEntry("https://example.com/v1", "remote-model", null),
+            emptyList())
+        assertTrue(remote["OPENCODE_CONFIG_CONTENT"]!!
+            .contains("wherevercode/DeepSeek-V4.1-Flash-1017"))
+        assertTrue(!remote["OPENCODE_CONFIG_CONTENT"]!!
+            .contains("remote-model"))
+        // Lookalike host is not loopback.
+        val lookalike = envFor(
+            providerEntry(
+                "http://127.0.0.1.evil.example/v1", "evil-model", null),
+            emptyList())
+        assertTrue(!lookalike["OPENCODE_CONFIG_CONTENT"]!!
+            .contains("evil-model"))
+        // Userinfo authority confusion: real host is evil.example,
+        // "localhost:80" / "127.0.0.1:80" is only userinfo, so the
+        // no-key entry must not inject; it falls back to DeepSeek.
+        for (evilUrl in listOf(
+            "http://localhost:80@evil.example/v1",
+            "http://127.0.0.1:80@evil.example/v1",
+        )) {
+            val confused = envFor(
+                providerEntry(evilUrl, "evil-model", null),
+                emptyList())
+            val confusedConfig = confused["OPENCODE_CONFIG_CONTENT"]!!
+            assertTrue(evilUrl, !confusedConfig.contains("evil-model"))
+            assertTrue(evilUrl, !confusedConfig.contains("evil.example"))
+            assertTrue(
+                evilUrl,
+                confusedConfig.contains(
+                    "wherevercode/DeepSeek-V4.1-Flash-1017"))
+        }
+        // Keyed entry whose secret is missing (remote) falls back too.
+        val missing = envFor(
+            providerEntry("https://example.com/v1", "remote-model", "key:x"),
+            emptyList())
+        assertTrue(missing["OPENCODE_CONFIG_CONTENT"]!!
+            .contains("wherevercode/DeepSeek-V4.1-Flash-1017"))
     }
 
     @Test

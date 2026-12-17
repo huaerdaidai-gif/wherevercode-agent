@@ -60,6 +60,14 @@ sealed class AgentChatRoute {
     data class UseWebSeat(val agent: AgentRecord) : AgentChatRoute()
 
     /**
+     * 本机 ACP Agent（OpenCode 沙盒）：消息经本机 ACP 直连调用
+     * （[wherevercode.agent.core.hand.LocalAcpChatPort]，与远端
+     * Hand 里同一套 ACP 通道），单聊不建任务、不进 queued。
+     * OpenCode 已 ACP ready（真机验证），不再按未验证 CLI 拒绝。
+     */
+    data class UseLocalAcp(val agent: AgentRecord) : AgentChatRoute()
+
+    /**
      * 不要发送。[message] 是可直接展示给用户的中文原因；
      * 没有任何消息被发出，也没有任何大脑被调用。
      */
@@ -72,6 +80,14 @@ object AgentChatRouter {
 
     /** 本轮只支持的已验证 CLI 二进制（与 AgentRunner 的已验证调用一致）。 */
     private val VERIFIED_CLI_BINARIES = setOf("codebuddy", "codex")
+
+    /** 本机 ACP 直连的 Agent id / 二进制名（ACP 已真机验证）。 */
+    const val LOCAL_ACP_BINARY = "opencode"
+
+    /** 该记录是不是本机 OpenCode（binary / adapterId / agentId 任一为 opencode）。 */
+    fun isLocalAcpAgent(agent: AgentRecord): Boolean =
+        agent.deviceId == null && listOf(agent.binary, agent.adapterId, agent.agentId)
+            .any { it?.trim()?.substringAfterLast(':')?.equals(LOCAL_ACP_BINARY, ignoreCase = true) == true }
 
     /**
      * 决定一条已选 Agent 的消息该走哪里。
@@ -198,6 +214,9 @@ object AgentChatRouter {
             ?: return AgentChatRoute.NotRoutable(
                 "该 Agent 未填 CLI 二进制名：请先在 Agent 页补填（第一阶段只支持 codebuddy / codex）。",
             )
+        // OpenCode 本机沙盒走 ACP 直连（已真机验证 ACP ready），
+        // 不走 CLI 会员大脑、更不按未验证 CLI 拒绝成旧小字。
+        if (isLocalAcpAgent(agent)) return AgentChatRoute.UseLocalAcp(agent)
         if (binary !in VERIFIED_CLI_BINARIES) {
             return AgentChatRoute.NotRoutable(
                 "该 CLI（$binary）暂无已验证的调用方式：第一阶段只支持 codebuddy / codex " +
@@ -342,6 +361,9 @@ object AgentChatRouter {
         is AgentChatRoute.UseWebSeat ->
             "与 ${agent.displayName} 的独立会话：单聊直连内嵌页回复，" +
                 "失败显式报错；不走大脑。"
+        is AgentChatRoute.UseLocalAcp ->
+            "与 ${agent.displayName} 的独立会话：消息经本机 ACP 直连发往 ${agent.displayName}" +
+                "（本机沙盒），单聊不建任务；失败显式报错。"
         is AgentChatRoute.UseBrain ->
             "与 ${agent.displayName} 的独立会话：消息走${route.brainLabel}（${deviceLabel(agent)}）。"
         is AgentChatRoute.NotRoutable ->

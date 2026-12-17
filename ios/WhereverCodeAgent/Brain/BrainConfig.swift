@@ -194,20 +194,52 @@ public enum BrainConfigValidator {
         return errors
     }
 
-    /// Local-model URL: 127.0.0.1, localhost, or private-LAN IPv4 (RFC 1918 / RFC 6598 100.64/10 Tailscale).
+    /// Strict URL parse for baseUrl checks. Returns scheme/host only
+    /// when the authority is unambiguous: a real host, no userinfo
+    /// (so `http://localhost:80@evil.example/` — where `localhost:80`
+    /// is userinfo and the real host is evil.example — is refused),
+    /// and a port that is absent or a plain decimal in 1...65535
+    /// (empty / non-numeric / out-of-range ports are refused).
+    /// Whitespace or control characters anywhere also refuse.
+    private static func strictBaseUrlParts(_ url: String) -> (scheme: String, host: String)? {
+        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              trimmed.rangeOfCharacter(from: .controlCharacters) == nil,
+              let components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased(),
+              components.user == nil, components.password == nil,
+              let host = components.host?.lowercased(), !host.isEmpty,
+              let schemeRange = trimmed.range(of: "://")
+        else { return nil }
+        // Cross-check the raw authority against the parsed host/port:
+        // it must be exactly `host` or `host:port` (bracketed for IPv6),
+        // which rejects trailing-dot hosts, empty ports and any other
+        // authority confusion the parser might otherwise tolerate.
+        let rest = trimmed[schemeRange.upperBound...]
+        let authority = String(rest.prefix { !["/", "?", "#"].contains($0) })
+        guard !authority.contains("@") else { return nil }
+        let authorityHost = host.contains(":") ? "[\(host)]" : host
+        if authority.lowercased() == authorityHost {
+            return (scheme, host)
+        }
+        guard authority.lowercased().hasPrefix(authorityHost + ":") else { return nil }
+        let portText = authority.dropFirst(authorityHost.count + 1)
+        guard !portText.isEmpty, portText.allSatisfy({ $0.isNumber }),
+              let port = Int(portText), (1...65535).contains(port),
+              components.port == port
+        else { return nil }
+        return (scheme, host)
+    }
+
+    /// Local-model URL: strict-parsed http with host exactly 127.0.0.1,
+    /// localhost, or private-LAN IPv4 (RFC 1918 / RFC 6598 100.64/10 Tailscale).
     public static func isLocalModelUrl(_ url: String) -> Bool {
-        let lower = url.trimmingCharacters(in: .whitespaces).lowercased()
-        if lower == "http://127.0.0.1" || lower == "http://localhost"
-            || lower.hasPrefix("http://127.0.0.1/") || lower.hasPrefix("http://127.0.0.1:")
-            || lower.hasPrefix("http://localhost/") || lower.hasPrefix("http://localhost:") {
-            return true
+        guard let parts = strictBaseUrlParts(url), parts.scheme == "http" else {
+            return false
         }
-        if lower.hasPrefix("http://") {
-            let withoutScheme = lower.dropFirst("http://".count)
-            let host = String(withoutScheme.prefix { !["/", ":", "?", "#"].contains($0) })
-            return isPrivateLanIpv4(host)
-        }
-        return false
+        return parts.host == "127.0.0.1" || parts.host == "localhost"
+            || isPrivateLanIpv4(parts.host)
     }
 
     /// Non-public IPv4 a model server may legitimately sit on:
@@ -230,22 +262,14 @@ public enum BrainConfigValidator {
     }
 
     public static func isAllowedBaseUrl(_ url: String) -> Bool {
-        let lower = url.trimmingCharacters(in: .whitespaces).lowercased()
-        if lower.hasPrefix("https://") { return true }
-        // Local/LAN-model exception:
-        for host in ["http://127.0.0.1", "http://localhost"] {
-            if lower == host { return true }
-            if lower.hasPrefix(host + "/") || lower.hasPrefix(host + ":")
-                || lower.hasPrefix(host + "?") || lower.hasPrefix(host + "#") {
-                return true
-            }
-        }
-        if lower.hasPrefix("http://") {
-            let withoutScheme = lower.dropFirst("http://".count)
-            let host = String(withoutScheme.prefix { !["/", ":", "?", "#"].contains($0) })
-            if isPrivateLanIpv4(host) { return true }
-        }
-        return false
+        guard let parts = strictBaseUrlParts(url) else { return false }
+        if parts.scheme == "https" { return true }
+        guard parts.scheme == "http" else { return false }
+        // Local/LAN-model exception: the parsed host must be exactly
+        // 127.0.0.1 / localhost or a private-LAN IPv4, never a longer
+        // host or userinfo that merely starts with those strings.
+        return parts.host == "127.0.0.1" || parts.host == "localhost"
+            || isPrivateLanIpv4(parts.host)
     }
 
     /// Export a config for backup/sharing: reference names only,

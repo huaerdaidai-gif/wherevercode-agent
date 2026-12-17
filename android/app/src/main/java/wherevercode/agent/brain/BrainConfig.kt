@@ -169,28 +169,62 @@ object BrainConfigValidator {
         return errors
     }
 
-    /** 本机模型地址判定：host 必须是 127.0.0.1 或 localhost（可带端口/路径），与 isAllowedBaseUrl 的本地例外同规则；AgentRecord.isLocalModelUrl 委托到这里，只留一份。 */
+    /**
+     * Strict URL parse for baseUrl checks. Returns the parsed URI only
+     * when the authority is unambiguous: a real host, no userinfo
+     * (so `http://localhost:80@evil.example/` — where `localhost:80`
+     * is userinfo and the real host is evil.example — is refused),
+     * and a port that is absent or a plain decimal in 1..65535
+     * (empty / non-numeric / out-of-range ports are refused).
+     * Whitespace or control characters anywhere also refuse.
+     */
+    private fun strictBaseUri(url: String): java.net.URI? {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() || it.isISOControl() }) {
+            return null
+        }
+        val uri = try {
+            java.net.URI(trimmed)
+        } catch (e: java.net.URISyntaxException) {
+            return null
+        }
+        if (uri.userInfo != null) return null
+        val authority = uri.rawAuthority ?: return null
+        if (authority.contains('@')) return null
+        val host = uri.host ?: return null
+        // Cross-check the raw authority against the parsed host/port:
+        // it must be exactly `host` or `host:port` (bracketed for IPv6),
+        // which rejects trailing-dot hosts, empty ports and any other
+        // authority confusion the parser might otherwise tolerate.
+        val authorityHost = if (host.contains(':')) "[$host]" else host
+        if (authority.equals(authorityHost, ignoreCase = true)) return uri
+        if (!authority.startsWith(authorityHost, ignoreCase = true)) return null
+        val portSuffix = authority.substring(authorityHost.length)
+        if (!portSuffix.startsWith(":")) return null
+        val portText = portSuffix.substring(1)
+        if (portText.isEmpty() || !portText.all { it.isDigit() }) return null
+        val port = portText.toIntOrNull() ?: return null
+        if (port !in 1..65535 || uri.port != port) return null
+        return uri
+    }
+
+    /** 本机模型地址判定：严格解析后协议须为 http、实际 host 必须精确等于 127.0.0.1 或 localhost（可带合法端口/路径），拒 userinfo/尾随点/异常端口等 authority 混淆；与 isAllowedBaseUrl 的本地例外同规则；AgentRecord.isLocalModelUrl 委托到这里，只留一份。 */
     fun isLocalModelUrl(url: String): Boolean {
-        val lower = url.trim().lowercase()
-        return lower == "http://127.0.0.1" || lower == "http://localhost" ||
-            lower.startsWith("http://127.0.0.1/") || lower.startsWith("http://127.0.0.1:") ||
-            lower.startsWith("http://localhost/") || lower.startsWith("http://localhost:")
+        val uri = strictBaseUri(url) ?: return false
+        if (!uri.scheme.equals("http", ignoreCase = true)) return false
+        val host = uri.host?.lowercase() ?: return false
+        return host == "127.0.0.1" || host == "localhost"
     }
 
     fun isAllowedBaseUrl(url: String): Boolean {
-        val lower = url.trim().lowercase()
-        if (lower.startsWith("https://")) return true
-        // Local-model exception: the host must be exactly 127.0.0.1 or
-        // localhost (optionally with a port / path), never a longer host
+        val uri = strictBaseUri(url) ?: return false
+        val host = uri.host?.lowercase() ?: return false
+        if (uri.scheme.equals("https", ignoreCase = true)) return true
+        if (!uri.scheme.equals("http", ignoreCase = true)) return false
+        // Local-model exception: the parsed host must be exactly
+        // 127.0.0.1 or localhost, never a longer host or userinfo
         // that merely starts with those strings.
-        for (host in listOf("http://127.0.0.1", "http://localhost")) {
-            if (lower == host) return true
-            if (lower.startsWith("$host/") || lower.startsWith("$host:") ||
-                lower.startsWith("$host?") || lower.startsWith("$host#")
-            ) {
-                return true
-            }
-        }
+        if (host == "127.0.0.1" || host == "localhost") return true
         // LAN-model exception (2026-11-18, model auto-discovery): http
         // is also allowed when the host is a private-LAN IPv4 address
         // (RFC 1918) — a model server on the user's own Mac/PC/phone
@@ -199,11 +233,7 @@ object BrainConfigValidator {
         // limited to the LAN (2026-11-18 23:56). Public http
         // stays refused, and a hostname is never treated as LAN
         // (it cannot be verified as local).
-        if (lower.startsWith("http://")) {
-            val host = lower.removePrefix("http://").takeWhile { it !in "/:?#" }
-            if (isPrivateLanIpv4(host)) return true
-        }
-        return false
+        return isPrivateLanIpv4(host)
     }
 
     /**

@@ -50,6 +50,7 @@ import wherevercode.agent.core.task.TaskStepStatus
 import wherevercode.agent.core.task.TriageMode
 import wherevercode.agent.core.task.TriageRunner
 import wherevercode.agent.core.control.ControlAction
+import wherevercode.agent.core.hand.LocalAcpChatPort
 import wherevercode.agent.core.mcp.AcpModelOption
 import wherevercode.agent.core.mcp.HandEvent
 import wherevercode.agent.core.mcp.RemoteAgentChatPort
@@ -196,6 +197,18 @@ class ChatViewModel : ViewModel() {
 
     @Volatile
     private var remoteAgentCheck: ((AgentRecord) -> Boolean)? = null
+
+    /** 本机 ACP 直连口（OpenCode 沙盒，attachLocalAcpChat 注入）。 */
+    @Volatile
+    private var localAcpPort: LocalAcpChatPort? = null
+
+    /** 当前直连轮次是不是本机 ACP（控制分发与远端区分）。 */
+    @Volatile
+    private var directTurnIsLocal: Boolean = false
+
+    fun attachLocalAcpChat(port: LocalAcpChatPort) {
+        this.localAcpPort = port
+    }
 
     /**
      * WhereverCode 修复（2026-11-11，能用的 Agent 显示“未验证”）：远端真实
@@ -710,7 +723,7 @@ class ChatViewModel : ViewModel() {
      * 时间线；仅归属仍匹配时才清当前运行态，不覆盖新轮次。
      */
     fun forceNewConversation(): Boolean {
-        remoteRunTaskId?.let { remotePort?.abortRun(it) }
+        remoteRunTaskId?.let { remotePort?.abortRun(it); localAcpPort?.abortRun(it) }
         remoteTurnJob?.cancel()
         manusTurnJob?.cancel()
         taskTurnJob?.cancel()
@@ -728,7 +741,7 @@ class ChatViewModel : ViewModel() {
      */
     fun stopTurnForNavigation() {
         if (!active.get()) return
-        remoteRunTaskId?.let { remotePort?.abortRun(it) }
+        remoteRunTaskId?.let { remotePort?.abortRun(it); localAcpPort?.abortRun(it) }
         remoteTurnJob?.cancel()
         manusTurnJob?.cancel()
         taskTurnJob?.cancel()
@@ -774,6 +787,7 @@ class ChatViewModel : ViewModel() {
         remoteTurnTaskId = null
         remoteRunTaskId = null
         remoteTurnTarget = null
+        directTurnIsLocal = false
         remoteTurnPaused = false
         remoteTurnGoalChanged = false
         manusTurnJob = null
@@ -1210,6 +1224,14 @@ class ChatViewModel : ViewModel() {
                         attachments = attachments,
                         imageNote = imageNoteForNonBrain,
                     )
+                // 本机 OpenCode：ACP 直连沙盒真调真回，不建任务行。
+                is AgentChatRoute.UseLocalAcp ->
+                    startLocalAcpTurn(
+                        comps, agent, displayText,
+                        modelPrompt = modelText,
+                        attachments = attachments,
+                        imageNote = imageNoteForNonBrain,
+                    )
                 // 平台 Agent：消息经平台频道发往该 Agent、轮询收回复，
                 // 不经过任何大脑。任务型指令也走同一条频道消息（平台
                 // 侧按任务处理），不另建任务行——任务页指派暂不支持
@@ -1617,7 +1639,34 @@ class ChatViewModel : ViewModel() {
      * 结束后用户 + 助手消息持久化到 ConversationStore（与引擎的
      * 脑轮次同一张表，恢复历史时同一条链路读回）。
      */
+    /** 本机 OpenCode 单聊：ACP 直连沙盒，与远端直连同一套轮次机器。 */
+    private fun startLocalAcpTurn(
+        comps: BrainBootstrap.BrainComponents,
+        agent: AgentRecord,
+        prompt: String,
+        modelPrompt: String = prompt,
+        attachments: List<ChatAttachment> = emptyList(),
+        imageNote: String? = null,
+    ): SendResult = startDirectTurn(
+        comps, agent, prompt, modelPrompt, attachments, imageNote,
+        routeLabel = "直连 ${agent.displayName}：单聊不建任务，消息经本机 ACP 直接发给 Agent。",
+        localAcp = true,
+    )
+
     private fun startRemoteTurn(
+        comps: BrainBootstrap.BrainComponents,
+        agent: AgentRecord,
+        prompt: String,
+        modelPrompt: String = prompt,
+        attachments: List<ChatAttachment> = emptyList(),
+        imageNote: String? = null,
+        routeLabel: String? = null,
+    ): SendResult = startDirectTurn(
+        comps, agent, prompt, modelPrompt, attachments, imageNote, routeLabel,
+        localAcp = false,
+    )
+
+    private fun startDirectTurn(
         comps: BrainBootstrap.BrainComponents,
         agent: AgentRecord,
         prompt: String,
@@ -1636,19 +1685,28 @@ class ChatViewModel : ViewModel() {
          * null = 不标（普通远端轮次）。
          */
         routeLabel: String? = null,
+        /** true = 本机 ACP 直连（OpenCode 沙盒），false = 远端 Hand 直连。 */
+        localAcp: Boolean = false,
     ): SendResult {
-        val port = remotePort ?: run {
+        val port = if (localAcp) null else remotePort ?: run {
             val message = "远端聊天未接线：请重启 App 后重试。"
             timeline.beginSystemTurn(message)
             publish(true)
             return SendResult(false, message)
         }
-        val target = remoteTargetResolver?.invoke(agent) ?: run {
+        if (localAcp && localAcpPort == null) {
+            val message = "本机 ACP 直连未接线：请重启 App 后重试。"
+            timeline.beginSystemTurn(message)
+            publish(true)
+            return SendResult(false, message)
+        }
+        val target = if (localAcp) null else remoteTargetResolver?.invoke(agent) ?: run {
             val message = "该远程设备上的 Agent 未接入：设备未配对或未连接，消息未发出。"
             timeline.beginSystemTurn(message)
             publish(true)
             return SendResult(false, message)
         }
+        directTurnIsLocal = localAcp
         if (!active.compareAndSet(false, true)) {
             return SendResult(false, "上一轮还在执行。")
         }
@@ -1666,7 +1724,7 @@ class ChatViewModel : ViewModel() {
         // 来源写清项目名/设备/Agent 文件夹（与 folder_fallback 事件
         // 的 reason 同一模板，两处说法一致）；项目名查不到时用项目 id，
         // 未绑定时如实写“未绑定项目”，不编一个。
-        if (target.folderSource == DispatchFolderSource.AGENT_FALLBACK) {
+        if (target != null && target.folderSource == DispatchFolderSource.AGENT_FALLBACK) {
             val projectName = currentProjectId()?.let { id ->
                 try {
                     projectNameProvider?.invoke(id)
@@ -1715,17 +1773,28 @@ class ChatViewModel : ViewModel() {
                 }
             }
             try {
-                port.runAgentConversation(
-                    target = target,
-                    taskId = remoteTaskId,
-                    conversationId = providerThreadId(convId),
-                    conversationContinuity = if (conversationContinuity() == ConversationContinuity.SAME) "same" else "independent",
-                    modelId = acpModelChoice(agent).selectedModel,
-                    text = modelPrompt,
-                    timeoutSeconds = 300,
-                    goalVersion = goalVersion,
-                    epoch = epoch,
-                ).collect { event ->
+                val directFlow = if (localAcp) {
+                    localAcpPort!!.run(
+                        agent = agent,
+                        taskId = remoteTaskId,
+                        text = modelPrompt,
+                        timeoutSeconds = 300,
+                        modelId = acpModelChoice(agent).selectedModel,
+                    )
+                } else {
+                    port!!.runAgentConversation(
+                        target = target!!,
+                        taskId = remoteTaskId,
+                        conversationId = providerThreadId(convId),
+                        conversationContinuity = if (conversationContinuity() == ConversationContinuity.SAME) "same" else "independent",
+                        modelId = acpModelChoice(agent).selectedModel,
+                        text = modelPrompt,
+                        timeoutSeconds = 300,
+                        goalVersion = goalVersion,
+                        epoch = epoch,
+                    )
+                }
+                directFlow.collect { event ->
                     when (event) {
                         is HandEvent.Progress -> {
                             progressTicker?.cancel()
@@ -3044,7 +3113,7 @@ class ChatViewModel : ViewModel() {
     private fun stopRemoteTurn(): String {
         val error = sendRemoteControl(ControlAction.STOP) {
             remoteTurnGoalChanged = false
-            remoteRunTaskId?.let { remotePort?.abortRun(it) }
+            remoteRunTaskId?.let { remotePort?.abortRun(it); localAcpPort?.abortRun(it) }
             remoteTurnJob?.cancel()
         }
         val message = error ?: "已请求停止，等待远端回执；确认前保留执行流。"
@@ -3056,7 +3125,7 @@ class ChatViewModel : ViewModel() {
     private fun changeGoalRemoteTurn(): String {
         val error = sendRemoteControl(ControlAction.STOP) {
             remoteTurnGoalChanged = true
-            remoteRunTaskId?.let { remotePort?.abortRun(it) }
+            remoteRunTaskId?.let { remotePort?.abortRun(it); localAcpPort?.abortRun(it) }
             remoteTurnJob?.cancel()
         }
         val message = error ?: "已请求停止旧目标，等待远端确认后再输入新目标。"
@@ -3217,6 +3286,12 @@ class ChatViewModel : ViewModel() {
     }
 
     fun pause(): String {
+        if (remoteTurnJob != null && active.get() && directTurnIsLocal) {
+            val message = "本机 ACP 直连无法暂停（无信号权限）：本轮继续运行；要停下请点停止后重新发送。"
+            timeline.appendNote(null, message)
+            publish(true)
+            return message
+        }
         if (remoteTurnJob != null && active.get()) return pauseRemoteTurn()
         if (manusTurnJob != null && active.get()) return pauseManusTurn()
         if (platformTurnJob != null && active.get()) return pausePlatformTurn()
@@ -3236,6 +3311,14 @@ class ChatViewModel : ViewModel() {
     }
 
     fun stop(): String {
+        if (remoteTurnJob != null && active.get() && directTurnIsLocal) {
+            remoteRunTaskId?.let { localAcpPort?.abortRun(it) }
+            remoteTurnJob?.cancel()
+            val message = "已请求停止本机 ACP 直连：正在结束本轮。"
+            timeline.appendNote(null, message)
+            publish(true)
+            return message
+        }
         if (remoteTurnJob != null && active.get()) return stopRemoteTurn()
         if (manusTurnJob != null && active.get()) return stopManusTurn()
         if (platformTurnJob != null && active.get()) return stopPlatformTurn()
@@ -3261,6 +3344,15 @@ class ChatViewModel : ViewModel() {
     }
 
     fun changeGoal(): String {
+        if (remoteTurnJob != null && active.get() && directTurnIsLocal) {
+            remoteTurnGoalChanged = true
+            remoteRunTaskId?.let { localAcpPort?.abortRun(it) }
+            remoteTurnJob?.cancel()
+            val message = "旧目标已作废：本机 ACP 直连已停止，请在输入框写下新目标并发送。"
+            timeline.appendNote(null, message)
+            publish(true)
+            return message
+        }
         if (remoteTurnJob != null && active.get()) return changeGoalRemoteTurn()
         if (manusTurnJob != null && active.get()) return changeGoalManusTurn()
         if (platformTurnJob != null && active.get()) return changeGoalPlatformTurn()

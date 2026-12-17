@@ -175,6 +175,7 @@ import wherevercode.agent.ui.PlatformTasksDialog
 import wherevercode.agent.ui.PlatformTaskSummary
 import wherevercode.agent.core.control.HandRemoteControlSender
 import wherevercode.agent.core.hand.HandDiagnostics
+import wherevercode.agent.core.hand.SandboxLocalAcpChatPort
 import wherevercode.agent.core.hand.HandRuntime
 import wherevercode.agent.core.install.AssetReader
 import wherevercode.agent.core.install.DeviceInstallController
@@ -13931,7 +13932,9 @@ class MainActivity : AppCompatActivity() {
                 // 未验证，对话前须在设置里点“验证一次”）；已接了另一个
                 // 二进制时不动它，只如实提示。
                 var cliNote: String? = null
-                if (kind == BrainKind.AGENT_RUNTIME) {
+                // OpenCode 本机走 ACP 直连，不建 CLI 会员大脑 stub。
+                if (kind == BrainKind.AGENT_RUNTIME &&
+                    !binary.equals("opencode", ignoreCase = true)) {
                     if (components == null) {
                         toast("大脑还在加载，请稍候再保存。")
                         return@setOnClickListener
@@ -14117,6 +14120,8 @@ class MainActivity : AppCompatActivity() {
                             // Manus 任务执行，任务页指派暂不支持 Manus 认领。
                             val taskNote = if (route is AgentChatRoute.UseRemoteAgent) {
                                 "单聊直连不建任务；任务中心指派才进入任务页 queued，由远端泵发到设备上执行。"
+                            } else if (route is AgentChatRoute.UseLocalAcp) {
+                                "单聊直连不建任务；派活请走任务中心。"
                             } else if (route is AgentChatRoute.UseWebSeat) {
                                 "在对话里发消息走单聊直连内嵌页回复，失败显式报错；任务页指派暂不支持网页席位。"
                             } else if (route is AgentChatRoute.UseManus) {
@@ -14126,7 +14131,7 @@ class MainActivity : AppCompatActivity() {
                             } else if (CloudAgent.isCloudAgentRecord(agent)) {
                                 "任务页指派暂不支持云端 Agent：它要把 App 加为自定义 MCP 连接器、自己来领单，且 App 的 MCP 端点尚未开通。"
                             } else {
-                                "指派给它的任务会进入任务页 queued，等它认领（跨设备执行待 P2）。"
+                                "单聊消息按上方路由发送；派活请走任务中心。"
                             }
                             chatViewModel.note(
                                 AgentChatRouter.describeRoute(agent, route) + taskNote,
@@ -16362,6 +16367,14 @@ class MainActivity : AppCompatActivity() {
                         targetResolver = { agent -> resolveRemoteTarget(agent, currentChatProjectId()) },
                         isRemoteAgent = ::isRemoteAgent,
                     )
+                    // 本机 OpenCode 单聊：ACP 直连沙盒（与远端 Hand
+                    // 同一 ACP 通道、同一服务商注入），不建任务行。
+                    chatViewModel.attachLocalAcpChat(
+                        SandboxLocalAcpChatPort(
+                            stateDirProvider = { java.io.File(filesDir, "hand-host") },
+                            envProvider = { HandHostService.opencodeEnv(applicationContext) },
+                        ),
+                    )
                     // WhereverCode 修复（2026-11-11，能用的 Agent 显示“未验证”）：
                     // 一次真实往返成功后把该 Agent 标成已验证——Agent
                     // 真回了消息是比 hello 探测更强的可用证据，状态
@@ -18054,8 +18067,16 @@ class MainActivity : AppCompatActivity() {
         onEditSection: (BrainConfig) -> Unit = { scrollToBrainSection(it) },
         onDelete: (BrainConfig) -> Unit = { confirmDeleteBrain(it) },
         detailText: String = BrainLoginRows.brainManageDetail(config),
+        // 模型页专用：非空时菜单带「设为当前」（见 ModelListRows.manageActions）；
+        // 设置页大脑菜单不传，动作集与从前一字不变。
+        onSetCurrent: ((BrainConfig) -> Unit)? = null,
+        isCurrentModel: Boolean = false,
     ) {
-        val actions = BrainLoginRows.manageActions(config)
+        val actions = if (onSetCurrent != null) {
+            ModelListRows.manageActions(config, isCurrentModel)
+        } else {
+            BrainLoginRows.manageActions(config)
+        }
         if (actions.isEmpty()) {
             AlertDialog.Builder(this)
                 .setTitle(config.label)
@@ -18074,6 +18095,7 @@ class MainActivity : AppCompatActivity() {
             negativeLabel = "关闭",
         ) { which ->
             when (actions[which]) {
+                ModelListRows.SET_CURRENT_ACTION -> onSetCurrent?.invoke(config)
                 "编辑…" -> {
                     if (BrainLoginRows.isGenericBrain(config)) {
                         onEditGeneric(config)
@@ -18370,9 +18392,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 已添加模型一行：名称 + 模型 · 状态，当前大脑在用的连接标 ✓。
-     * 与大脑列表不同：点行不切换大脑，只打开同一张管理单（编辑在本
-     * 页表单里完成，一线配置节先切到设置页再定位）。
+     * 已添加模型一行：名称 + 模型 · 状态，当前模型行尾标「✓ 当前」。
+     * 点行打开管理单（编辑在本页表单里完成，一线配置节先切到设置页
+     * 再定位）；管理单第一项「设为当前」切换当前模型并落盘。
      */
     private fun buildModelListRow(row: ModelListRows.ModelListRow, config: BrainConfig?): View {
         val openManage = {
@@ -18386,6 +18408,8 @@ class MainActivity : AppCompatActivity() {
                     },
                     onDelete = { confirmDeleteModel(it) },
                     detailText = ModelListRows.manageDetail(config),
+                    onSetCurrent = { setCurrentModel(it) },
+                    isCurrentModel = row.isCurrent,
                 )
             }
         }
@@ -18408,7 +18432,9 @@ class MainActivity : AppCompatActivity() {
         textCol.addView(UiKit.text(this, detail, 11f, R.color.text_secondary))
         container.addView(textCol)
         if (row.isCurrent) {
-            container.addView(UiKit.text(this, "✓", 16f, R.color.accent, bold = true))
+            container.addView(
+                UiKit.text(this, "✓ ${ModelListRows.CURRENT_TAG}", 13f, R.color.accent, bold = true),
+            )
         }
         if (config != null) {
             container.addView(
@@ -18426,11 +18452,34 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
+     * 模型页「设为当前」：当前选择落独立模型存储
+     * （modelConfigStore.setCurrentModelId，键 model.current_model_id，
+     * 重启不丢）；运行时合并视图 currentBrainId 优先读它，引擎与
+     * 注入选模型立即读到新当前项。不写大脑存储。配置未齐全
+     * （缺 Key/登录/模型）时不切、如实提示；本机回环无 Key 条目
+     * 在 isBrainConfigured 里算齐全，不被 Key 校验拦截。
+     */
+    private fun setCurrentModel(config: BrainConfig) {
+        val components = brainComponents ?: run {
+            note("模型还在加载，请稍候再设为当前。")
+            return
+        }
+        if (!components.isBrainConfigured(config.brainId)) {
+            note("「${config.label}」还没配置完成（缺 Key、登录或模型），不能设为当前；先编辑补齐再设。")
+            return
+        }
+        modelConfigStore.setCurrentModelId(config.brainId)
+        refreshBrainStatus()
+        note("已设为当前模型：${config.label}（已落盘，重启仍在）。")
+    }
+
+    /**
      * 模型页保存：与设置页 saveGenericBrain 同一条路径（校验走
      * BrainLoginRows.validateGenericForm、Key 只进 Keystore、保存后
      * 立即注册进引擎注册表），只是读写本页自己的表单、存独立模型
-     * 存储（差异 9 B3 起不再写大脑存储）；保存后不自动
-     * 设为当前大脑（同设置页口径）。校验文案经 [ModelListRows.formErrors]
+     * 存储（差异 9 B3 起不再写大脑存储）；新保存与编辑保存后都
+     * 自动设为当前模型并落盘（界面以「✓ 当前」标记与提示明示），
+     * 不再出现存完当前未选。校验文案经 [ModelListRows.formErrors]
      * 在本页侧换口径：名称为空报「请填写模型名称」，不借大脑文案
      * （红线：不改 BrainLoginRows 的原字符串与行为）。
      *
@@ -18488,6 +18537,8 @@ class MainActivity : AppCompatActivity() {
                 authRef = authRef,
             )
             modelConfigStore.saveEntry(ModelEntry.fromBrainConfig(saved))
+            // 保存即当前：与条目一起落盘，重启不丢（见 setCurrentModel）。
+            modelConfigStore.setCurrentModelId(brainId)
             runOnUiThread {
                 BrainAdapterRegistry.registerConfig(saved)
                 if (editingModelId != null) {
@@ -18498,7 +18549,7 @@ class MainActivity : AppCompatActivity() {
                 refreshBrainStatus()
                 val keySaved = apiKey.isNotEmpty() || hasStoredKey
                 val keyNote = if (keySaved) "（Key 已存本机 Keystore）" else "（本机模型，无需 Key）"
-                note("已保存 $label$keyNote。")
+                note("已保存 $label$keyNote，已设为当前模型。")
             }
         }.start()
     }
@@ -18877,8 +18928,11 @@ class MainActivity : AppCompatActivity() {
     private fun testGenericModels(fields: GenericFormFields) {
         val baseUrl = fields.baseUrl.text.toString().trim().trimEnd('/')
         val apiKey = fields.apiKey.text.toString().trim()
-        if (baseUrl.isEmpty() || apiKey.isEmpty()) {
-            note("请先填写 Base URL 与 API Key，再测试连接。")
+        // 本机回环无 Key 可测：空 Key 只挡非回环地址（见
+        // ModelListRows.testConnectionError 与探针客户端同口径）。
+        val gateError = ModelListRows.testConnectionError(baseUrl, apiKey)
+        if (gateError != null) {
+            note(gateError)
             return
         }
         if (!BrainConfigValidator.isAllowedBaseUrl(baseUrl)) {

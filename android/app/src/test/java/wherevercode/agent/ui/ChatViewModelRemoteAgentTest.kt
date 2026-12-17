@@ -68,6 +68,7 @@ import wherevercode.agent.core.agent.AgentAccess
 import wherevercode.agent.core.agent.AgentKind
 import wherevercode.agent.core.agent.AgentRecord
 import wherevercode.agent.core.device.JvmDeviceAdapter
+import wherevercode.agent.core.hand.LocalAcpChatPort
 import wherevercode.agent.core.mcp.HandEvent
 import wherevercode.agent.core.mcp.RemoteAgentChatPort
 import wherevercode.agent.core.mcp.RemoteControlCommand
@@ -293,6 +294,34 @@ class ChatViewModelRemoteAgentTest {
         folderSource = DispatchFolderSource.PROJECT,
     )
 
+    /** 测试替身：本机 ACP 直连口，按脚本回放 Hand 事件。 */
+    private class ScriptedLocalAcpPort(
+        private val events: List<HandEvent>,
+    ) : LocalAcpChatPort {
+        data class Call(val agentId: String, val taskId: String, val text: String)
+        val calls = mutableListOf<Call>()
+        override fun run(
+            agent: AgentRecord,
+            taskId: String,
+            text: String,
+            timeoutSeconds: Long,
+            modelId: String?,
+        ): Flow<HandEvent> {
+            calls += Call(agent.agentId, taskId, text)
+            return flowOf(*events.toTypedArray())
+        }
+    }
+
+    private fun localOpencodeAgent() = AgentRecord(
+        agentId = "opencode",
+        displayName = "OpenCode",
+        kind = AgentKind.DEVICE,
+        access = AgentAccess.CLI,
+        brainKind = BrainKind.AGENT_RUNTIME,
+        adapterId = "opencode",
+        binary = "opencode",
+    )
+
     private fun grokAgent() = AgentRecord(
         agentId = "example-agent",
         displayName = "Example Agent",
@@ -487,6 +516,54 @@ class ChatViewModelRemoteAgentTest {
         assertEquals(0, siwcAdapter.seenRequests.size)
         assertTrue(assistantText().contains("在的，有什么可以帮你？"))
         assertFalse(assistantText().contains("SIWC-ANSWER"))
+    }
+
+    @Test
+    fun `local opencode dm goes ACP direct, folds thought, creates no task row`() {
+        val localPort = ScriptedLocalAcpPort(
+            listOf(
+                HandEvent.Progress(1, "想一下", kind = "thought"),
+                HandEvent.Progress(2, "在"),
+                HandEvent.Result(3, "在", thought = "想一下"),
+            ),
+        )
+        viewModel.attachLocalAcpChat(localPort)
+        viewModel.switchSession("session-opencode", "OpenCode", localOpencodeAgent())
+
+        val result = viewModel.send("在吗")
+        assertTrue(result.accepted)
+        assertTrue(awaitIdle())
+
+        assertEquals(1, localPort.calls.size)
+        assertEquals("opencode", localPort.calls[0].agentId)
+        assertEquals("在吗", localPort.calls[0].text)
+        assertEquals(0, remotePort.calls.size)
+        assertEquals(0, siwcAdapter.seenRequests.size)
+        assertTrue(assistantText().contains("在"))
+        assertFalse(assistantText().contains("想一下"))
+        assertTrue(
+            viewModel.stateNow().turns.joinToString("\n") { it.reasoning }
+                .contains("想一下"),
+        )
+        assertTrue(taskStore.listTasks().isEmpty())
+        assertFalse(assistantText().contains("暂无已验证"))
+    }
+
+    @Test
+    fun `local opencode dm failure shows the full error, no fake success`() {
+        val fullError = "ACP session/prompt error: provider exploded\nstderr: " +
+            "x".repeat(600)
+        viewModel.attachLocalAcpChat(
+            ScriptedLocalAcpPort(listOf(HandEvent.Blocked(fullError, "local_acp_failed"))),
+        )
+        viewModel.switchSession("session-opencode", "OpenCode", localOpencodeAgent())
+
+        assertTrue(viewModel.send("在吗").accepted)
+        assertTrue(awaitIdle())
+
+        assertTrue(visibleErrorText().contains(fullError))
+        assertEquals(0, siwcAdapter.seenRequests.size)
+        assertTrue(taskStore.listTasks().isEmpty())
     }
 
     @Test

@@ -238,6 +238,82 @@ object P3Native {
         )
     }
 
+    /** One model-page entry as opencode injection sees it (never a secret value). */
+    data class OpencodeProviderEntry(
+        val baseUrl: String?,
+        val model: String,
+        val authRef: String?,
+    )
+
+    /**
+     * Internal placeholder sent as the Bearer value for a no-key loopback
+     * provider: @ai-sdk/openai-compatible expects an apiKey, the local
+     * proxy needs none. It is never user-entered (no fake Key to fill in)
+     * and never written into config content, which only holds {env:...}.
+     */
+    const val LOCAL_NO_KEY_PLACEHOLDER = "wherevercode-local-no-key"
+
+    const val FALLBACK_BASE_URL = "http://127.0.0.1:17128/v2"
+
+    /** Model the loopback DevEco proxy actually serves (/v2/models). */
+    const val FALLBACK_MODEL = "DeepSeek-V4.1-Flash-1017"
+
+    /**
+     * Huawei DevEco proxy runs in the K70 Termux container on the same
+     * loopback; sandbox opencode shares the loopback, so inject it when
+     * the model page has no usable entry. If the proxy is down the
+     * prompt fails with a real error frame instead of hanging on an
+     * empty config.
+     */
+    fun devEcoFallbackEnv(): Map<String, String> =
+        opencodeProviderEnv(FALLBACK_BASE_URL, FALLBACK_MODEL, "deveco-local")
+
+    /**
+     * Pick the provider env injected into sandbox opencode.
+     *
+     * The current entry wins when usable. A keyed entry (authRef whose
+     * secret resolves non-blank) behaves exactly as before. A loopback
+     * entry with no usable key is usable too: the local proxy needs no
+     * Key, so [LOCAL_NO_KEY_PLACEHOLDER] rides in env instead of asking
+     * the user to fill in a fake Key. A remote entry with no usable key
+     * is never selected. With no current entry, keyed entries keep
+     * priority in list order, then no-key loopback entries; otherwise
+     * [devEcoFallbackEnv]. [isLocalModelUrl] is supplied by the caller
+     * (BrainConfigValidator) so the loopback rule stays in one place.
+     */
+    fun opencodeEnvForModelEntries(
+        current: OpencodeProviderEntry?,
+        entries: List<OpencodeProviderEntry>,
+        secretForRef: (String) -> String?,
+        isLocalModelUrl: (String) -> Boolean,
+    ): Map<String, String> {
+        val secrets = mutableMapOf<String, String?>()
+        fun resolve(
+            entry: OpencodeProviderEntry,
+            keyedOnly: Boolean,
+        ): Map<String, String>? {
+            val base = entry.baseUrl?.takeIf { it.isNotBlank() } ?: return null
+            val model = entry.model.takeIf { it.isNotBlank() } ?: return null
+            val ref = entry.authRef?.takeIf { it.isNotBlank() }
+            val key = ref?.let { r ->
+                secrets.getOrPut(r) { secretForRef(r) }
+            }?.takeIf { it.isNotBlank() }
+            if (key != null) return opencodeProviderEnv(base, model, key)
+            if (keyedOnly) return null
+            return if (isLocalModelUrl(base)) {
+                opencodeProviderEnv(base, model, LOCAL_NO_KEY_PLACEHOLDER)
+            } else {
+                null
+            }
+        }
+        if (current != null) {
+            return resolve(current, keyedOnly = false) ?: devEcoFallbackEnv()
+        }
+        for (entry in entries) resolve(entry, keyedOnly = true)?.let { return it }
+        for (entry in entries) resolve(entry, keyedOnly = false)?.let { return it }
+        return devEcoFallbackEnv()
+    }
+
     fun downloadTarball(url: String, dest: File, stateDir: File): File {
         val tmp = File(dest.path + ".tmp")
         var done = 0L
@@ -563,6 +639,65 @@ object P3Native {
 }
 
 /**
+ * ACP model state from session/new, same shapes as hand_server.py
+ * `_acp_model_state`: models.availableModels/currentModelId and
+ * model configOptions. Malformed shapes yield no list, never invented.
+ */
+object AcpSessionModels {
+    /** (available (modelId to name), currentModelId) */
+    fun parse(payload: JSONObject?): Pair<List<Pair<String, String>>, String?> {
+        if (payload == null) return emptyList<Pair<String, String>>() to null
+        val models = mutableListOf<Pair<String, String>>()
+        var current: String? = null
+        fun add(id: String?, name: String?) {
+            val mid = id?.trim().orEmpty()
+            if (mid.isNotEmpty() && models.none { it.first == mid }) {
+                models += mid to (name?.trim()?.takeIf { it.isNotEmpty() } ?: mid)
+            }
+        }
+        val rawModels = payload.optJSONObject("models")
+        if (rawModels != null) {
+            val available = rawModels.optJSONArray("availableModels")
+            if (available != null) {
+                for (i in 0 until available.length()) {
+                    val item = available.optJSONObject(i)
+                    if (item != null) {
+                        add(item.optString("modelId").ifBlank { item.optString("id") },
+                            item.optString("name"))
+                    } else {
+                        add(available.optString(i), null)
+                    }
+                }
+            }
+            current = rawModels.optString("currentModelId").trim().takeIf { it.isNotEmpty() }
+        }
+        val options = payload.optJSONArray("configOptions")
+        if (options != null) {
+            for (i in 0 until options.length()) {
+                val opt = options.optJSONObject(i) ?: continue
+                if (opt.optString("category") != "model" && opt.optString("id") != "model") continue
+                val items = opt.optJSONArray("options")
+                if (items != null) {
+                    for (j in 0 until items.length()) {
+                        val item = items.optJSONObject(j)
+                        if (item != null) {
+                            add(item.optString("value")
+                                .ifBlank { item.optString("modelId") }
+                                .ifBlank { item.optString("id") }, item.optString("name"))
+                        } else {
+                            add(items.optString(j), null)
+                        }
+                    }
+                }
+                opt.optString("currentValue").trim().takeIf { it.isNotEmpty() }
+                    ?.let { current = it }
+            }
+        }
+        return models to current
+    }
+}
+
+/**
  * Minimal ACP client: JSON-RPC 2.0 newline-delimited over stdio.
  * Handles session/update notifications, permission requests (first
  * allow option, else cancelled), fs read/write inside the authorized
@@ -621,7 +756,7 @@ class AcpSession(
 
     fun request(
         method: String, params: JSONObject, timeoutSeconds: Long,
-        onUpdate: ((String) -> Unit)? = null,
+        onUpdate: ((kind: String, text: String) -> Unit)? = null,
     ): JSONObject {
         val id = nextId++
         send(JSONObject().put("jsonrpc", "2.0").put("id", id)
@@ -661,8 +796,8 @@ class AcpSession(
             when (msg.optString("method")) {
                 "session/update" -> {
                     val update = msg.optJSONObject("params")?.optJSONObject("update")
-                    val text = extractUpdateText(update)
-                    if (text.isNotEmpty()) onUpdate?.invoke(text)
+                    val (kind, text) = extractUpdate(update)
+                    if (text.isNotEmpty()) onUpdate?.invoke(kind, text)
                 }
                 "session/request_permission" -> {
                     val p = msg.optJSONObject("params") ?: JSONObject()
@@ -726,12 +861,17 @@ class AcpSession(
     private fun readLineWithTimeout(timeoutMs: Long): String? =
         lineReader.readLine(timeoutMs) { proc.isAlive }
 
-    private fun extractUpdateText(update: JSONObject?): String {
-        if (update == null) return ""
-        val kind = update.optString("sessionUpdate")
-        if (kind != "agent_message_chunk" && kind != "agent_thought_chunk") return ""
-        val content = update.optJSONObject("content") ?: return ""
-        return if (content.optString("type") == "text") content.optString("text") else ""
+    /** (kind, text): thought folds into the process line, message is body. */
+    private fun extractUpdate(update: JSONObject?): Pair<String, String> {
+        if (update == null) return "message" to ""
+        val kind = when (update.optString("sessionUpdate")) {
+            "agent_message_chunk" -> "message"
+            "agent_thought_chunk" -> "thought"
+            else -> return "message" to ""
+        }
+        val content = update.optJSONObject("content") ?: return kind to ""
+        val text = if (content.optString("type") == "text") content.optString("text") else ""
+        return kind to text
     }
 
     fun initialize(timeoutSeconds: Long = 30): JSONObject = request(
@@ -746,31 +886,41 @@ class AcpSession(
         timeoutSeconds,
     )
 
-    fun sessionNew(cwd: File, timeoutSeconds: Long = 30): String {
+    fun sessionNew(cwd: File, timeoutSeconds: Long = 30): String =
+        sessionNewResult(cwd, timeoutSeconds).optString("sessionId")
+
+    /** session/new raw result (sessionId + models state for the picker). */
+    fun sessionNewResult(cwd: File, timeoutSeconds: Long = 30): JSONObject {
         val result = request("session/new", JSONObject()
             .put("cwd", cwd.path).put("mcpServers", JSONArray()), timeoutSeconds)
-        val sessionId = result.optString("sessionId")
-        if (sessionId.isEmpty()) {
+        if (result.optString("sessionId").isEmpty()) {
             throw P3Native.P3Error("ACP session/new returned no sessionId: $result")
         }
-        return sessionId
+        return result
+    }
+
+    fun sessionSetModel(sessionId: String, modelId: String, timeoutSeconds: Long = 15) {
+        request("session/set_model", JSONObject()
+            .put("sessionId", sessionId).put("modelId", modelId), timeoutSeconds)
     }
 
     fun sessionPrompt(
         sessionId: String, prompt: String, timeoutSeconds: Long,
-        onUpdate: ((String) -> Unit)? = null,
+        onUpdate: ((kind: String, text: String) -> Unit)? = null,
     ): JSONObject {
-        val collected = StringBuilder()
+        val output = StringBuilder()
+        val thought = StringBuilder()
         val result = request("session/prompt", JSONObject()
             .put("sessionId", sessionId)
             .put("prompt", JSONArray().put(
                 JSONObject().put("type", "text").put("text", prompt))),
-            timeoutSeconds) { text ->
-            collected.append(text)
-            onUpdate?.invoke(text)
+            timeoutSeconds) { kind, text ->
+            if (kind == "thought") thought.append(text) else output.append(text)
+            onUpdate?.invoke(kind, text)
         }
         return JSONObject()
-            .put("output", collected.toString())
+            .put("output", output.toString())
+            .put("thought", thought.toString())
             .put("stopReason", result.optString("stopReason", "end_turn"))
             .put("result", result)
     }

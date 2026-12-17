@@ -870,14 +870,15 @@ class NativeHandServer(
         publishEvent(clientId, "agent.run.started", JSONObject()
             .put("task_id", taskId).put("agent_id", agentId).put("folder", folder))
         val progressLock = Any()
-        fun progress(message: String) {
+        fun progress(message: String, kind: String = "message") {
             publishEvent(clientId, "agent.run.progress", JSONObject()
                 .put("task_id", taskId).put("agent_id", agentId)
-                .put("message", message.takeLast(1000)))
+                .put("message", message.takeLast(1000)).put("kind", kind))
             synchronized(progressLock) {
                 try {
                     channel.send(envelope, "cross_device_progress",
-                        JSONObject().put("message", message.takeLast(1000)), nextSeq++)
+                        JSONObject().put("message", message.takeLast(1000))
+                            .put("kind", kind), nextSeq++)
                 } catch (_: Exception) { }
             }
         }
@@ -899,6 +900,9 @@ class NativeHandServer(
                 }
             }
         }.apply { isDaemon = true; name = "native-hand-run-heartbeat"; start() }
+        var thought = ""
+        var acpModelsJson: String? = null
+        var acpCurrentModel: String? = null
         try {
             val output: String = if (agentId == "opencode") {
                 val env = P3Native.sandboxEnv(System.getenv(), stateDir)
@@ -926,10 +930,27 @@ class NativeHandServer(
                         return left
                     }
                     session.initialize(minOf(30L, remaining()))
-                    val sessionId = session.sessionNew(
+                    val sessionResult = session.sessionNewResult(
                         File(folder), minOf(30L, remaining()))
+                    val sessionId = sessionResult.optString("sessionId")
+                    val (models, currentModel) = AcpSessionModels.parse(sessionResult)
+                    acpModelsJson = org.json.JSONArray().apply {
+                        models.forEach { (id, name) ->
+                            put(JSONObject().put("modelId", id).put("name", name))
+                        }
+                    }.toString()
+                    acpCurrentModel = currentModel
+                    val requestedModel = args.optString("model_id").trim()
+                    if (requestedModel.isNotEmpty() && requestedModel != currentModel) {
+                        session.sessionSetModel(
+                            sessionId, requestedModel, minOf(15L, remaining()))
+                        acpCurrentModel = requestedModel
+                    }
                     val result = session.sessionPrompt(
-                        sessionId, prompt, remaining()) { progress(it) }
+                        sessionId, prompt, remaining()) { kind, chunk ->
+                        progress(chunk, kind)
+                    }
+                    thought = result.optString("thought")
                     result.optString("output")
                 } finally {
                     acpSessions.remove(taskId)
@@ -969,8 +990,14 @@ class NativeHandServer(
             runDone.set(true)
             heartbeat.interrupt()
             synchronized(progressLock) {
-                channel.send(envelope, "cross_device_result",
-                    JSONObject().put("output", output.takeLast(MAX_OUTPUT_CHARS)), nextSeq)
+                val resultArgs = JSONObject()
+                    .put("output", output.takeLast(MAX_OUTPUT_CHARS))
+                    .put("thought", thought.takeLast(MAX_OUTPUT_CHARS))
+                if (acpModelsJson != null) resultArgs.put("acp_models_json", acpModelsJson)
+                if (!acpCurrentModel.isNullOrBlank()) {
+                    resultArgs.put("acp_current_model", acpCurrentModel)
+                }
+                channel.send(envelope, "cross_device_result", resultArgs, nextSeq)
             }
         } catch (e: Exception) {
             publishEvent(clientId, "agent.run.finished", JSONObject()

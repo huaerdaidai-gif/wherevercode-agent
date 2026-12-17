@@ -435,7 +435,8 @@ public final class ModelSettingsModel: ObservableObject {
         baseUrl: String,
         model: String,
         apiKey: String,
-        extra: [String: String] = [:]
+        extra: [String: String] = [:],
+        setAsCurrent: Bool = false
     ) {
         let modelId = UUID().uuidString
         let authRef = "model-api:\(modelId)"
@@ -453,12 +454,25 @@ public final class ModelSettingsModel: ObservableObject {
             extra: extra
         )
         configStore.saveConfig(config)
+        // 单条表单保存即当前（setAsCurrent）：与条目一起落盘
+        // （model.current_model_id），重启不丢。批量添加（免费预设
+        // 勾选、设备发现）不传此参，不擅自把最后一台切成当前。
+        // 配置未齐全时 setCurrent 的 unusableReason 门禁仍生效，
+        // 不把没配好的条目切成当前。
+        if setAsCurrent {
+            setCurrent(modelId: config.modelId)
+            return
+        }
         reload()
         onChange()
     }
 
-    public func saveConfig(_ config: ModelConfig) {
+    public func saveConfig(_ config: ModelConfig, setAsCurrent: Bool = false) {
         configStore.saveConfig(config)
+        if setAsCurrent {
+            setCurrent(modelId: config.modelId)
+            return
+        }
         reload()
         onChange()
     }
@@ -496,7 +510,11 @@ public final class ModelSettingsModel: ObservableObject {
                 ? "会员登录在 iOS 上尚未接入，不能作为当前模型"
                 : "此模型的接入模块未加载"
         }
-        if config.kind != .subscription && !hasKey(for: config) {
+        // 本机回环（127.0.0.1/localhost）代理不用 Key：无 Key 也可
+        // 设为当前，不被 Key 校验拦截（与安卓 isBrainConfigured
+        // 本机例外、测试连接探针同口径）。
+        if config.kind != .subscription && !hasKey(for: config)
+            && !BrainConfigValidator.isLocalModelUrl(config.baseUrl ?? "") {
             return "尚未填写 API Key"
         }
         return nil

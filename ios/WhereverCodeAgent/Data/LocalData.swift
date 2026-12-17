@@ -922,7 +922,9 @@ public final class LocalChatModel: ObservableObject {
                     folder: folder,
                     agentId: realAgentId,
                     prompt: finalPrompt,
-                    timeoutSeconds: 60.0,
+                    // 与安卓单聊直连同口径 300s：ACP 冷启动（opencode
+                    // 沙盒/中继）60s 不够，会把真回复误报成超时。
+                    timeoutSeconds: 300.0,
                     conversationId: providerThreadId(id),
                     conversationContinuity: conversationContinuity.rawValue,
                     modelId: acpModelChoice.selectedModel,

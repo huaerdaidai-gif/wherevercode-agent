@@ -354,6 +354,14 @@ class ScreenLegActionQueue(private val journal: ScreenLegJournal? = null) {
         req
     }
 
+    /** Remove a still-queued request (never the running one). */
+    fun cancelQueued(id: Long): Boolean = synchronized(lock) {
+        val req = queue.firstOrNull { it.id == id } ?: return false
+        queue.remove(req)
+        setState(id, ActionState.CANCELLED)
+        true
+    }
+
     fun takeNext(): ClickRequest? = synchronized(lock) {
         if (stopped || frozen || running != null) return null
         val req = queue.removeFirstOrNull() ?: return null
@@ -361,6 +369,44 @@ class ScreenLegActionQueue(private val journal: ScreenLegJournal? = null) {
         setState(req.id, ActionState.RUNNING)
         req
     }
+
+    /**
+     * Take exactly the queued request [id] as the running one. The
+     * approved-action executor uses this instead of takeNext() so the
+     * request it enqueued is the request that injects -- never an
+     * earlier queued request whose outcome would be misattributed to
+     * the human approval. Refuses while another request is running.
+     */
+    fun takeQueued(id: Long): ClickRequest? = synchronized(lock) {
+        if (stopped || frozen) return null
+        // Idempotent for the request that already holds running: the
+        // approved executor reserves running for its exact request
+        // before beginApprovedInjection, and the service's inject edge
+        // re-takes that same request. Any other running request (an
+        // ordinary queue execution that won the race) refuses.
+        running?.let { return if (it.id == id) it else null }
+        val req = queue.firstOrNull { it.id == id } ?: return null
+        queue.remove(req)
+        running = req
+        setState(req.id, ActionState.RUNNING)
+        req
+    }
+
+    /**
+     * Give back a running reservation that never entered injecting
+     * (beginApprovedInjection refused after the reservation, or an
+     * error before the token existed). Only the reserved id can be
+     * abandoned, and never once injecting has started, so this cannot
+     * clear another execution or hide a submitted click.
+     */
+    fun abandonRunning(id: Long): Boolean = synchronized(lock) {
+        if (running?.id != id || injecting) return false
+        running = null
+        setState(id, ActionState.CANCELLED)
+        true
+    }
+
+    fun hasRunning(): Boolean = synchronized(lock) { running != null }
 
     /**
      * The inject gate (R3): atomically checks stop/freeze and marks
@@ -462,33 +508,561 @@ data class PendingConfirmation(
     val expiresAtMs: Long,
 )
 
-class ConfirmationGate {
+/**
+ * One-time human confirmation gate. Every state transition is audited
+ * through [audit] at the moment it happens -- approve, reject, expiry,
+ * clear, armed-expiry -- so a confirmation can never vanish silently
+ * (2026-12-17: approve consumed the pending entry first and the
+ * subsequent early returns wrote no audit at all).
+ *
+ * Approval does not end the story: the approve button lives on the
+ * diagnostics page, where the original element is not on screen, so a
+ * re-observe-and-match at approve time cannot find it. Approval therefore
+ * ARMS the confirmed action for [APPROVED_TTL_MS]; the service injects it
+ * immediately if the element is present, otherwise as soon as the user is
+ * back on the original page and the exact fingerprint reappears. The
+ * execution result is audited separately as confirm_approve_click.
+ */
+class ConfirmationGate(
+    private val audit: ((action: String, detail: String, outcome: String) -> Unit)? = null,
+) {
     private var pending: PendingConfirmation? = null
+    private var approved: PendingConfirmation? = null
+    private var approvedExpiresAtMs: Long = 0
+    // Single execution ownership for one approved id, held for the whole
+    // retry cycle (not just one attempt). injectionClaimedApprovedId is
+    // the atomic pre-inject claim: only the owner can take it, exactly
+    // once per attempt, and cancel/expire/clear invalidate it so a stale
+    // thread can never inject after the approval is gone.
+    private var executingApprovedId: Long? = null
+    private var injectionClaimedApprovedId: Long? = null
+    // Terminal INJECTING state (round 3, P0-2/3): beginApprovedInjection
+    // consumes the armed approval into this state under the gate monitor
+    // and hands out a one-time claim token. That transition is the
+    // linearization point of the whole approved execution: cancel,
+    // expiry and clear either land before it (and win -- nothing
+    // injects) or after it (and lose -- they are audited
+    // TOO_LATE_ALREADY_INJECTING and cannot stop or replay the
+    // injection). Only finishApprovedInjection with the same token
+    // leaves this state, exactly once.
+    private var injecting: PendingConfirmation? = null
+    private var injectingToken: Long? = null
+    private var nextInjectionToken = 1L
     private var nextId = 1L
+
+    private fun detail(p: PendingConfirmation) = "id=${p.id} #${p.elementNumber} ${p.label}"
+
+    /** Caller must hold this gate's monitor (all public entry points are @Synchronized). */
+    private fun expireLocked(nowMs: Long) {
+        pending?.takeIf { it.expiresAtMs <= nowMs }?.let {
+            pending = null
+            audit?.invoke("confirm_expire", detail(it), "EXPIRED")
+        }
+        approved?.takeIf { approvedExpiresAtMs <= nowMs }?.let {
+            approved = null
+            if (injectionClaimedApprovedId == it.id) injectionClaimedApprovedId = null
+            audit?.invoke("confirm_approve_expire", detail(it), "EXPIRED_NOT_EXECUTED")
+        }
+    }
+
     @Synchronized
     fun request(element: NumberedElement, observation: Observation, nowMs: Long, ttlMs: Long = 60_000): PendingConfirmation? {
-        val cur = pending
-        if (cur != null && cur.expiresAtMs > nowMs) return null
+        expireLocked(nowMs)
+        // One confirmation at a time: a live pending or an approved action
+        // still waiting to execute both refuse a new request.
+        if (pending != null || approved != null || executingApprovedId != null || injecting != null) return null
         val p = PendingConfirmation(nextId++, element.number, element.identity.fingerprint(),
             observation.version, observation.windowId, observation.targetPackage, element.label, nowMs + ttlMs)
         pending = p
         return p
     }
-    @Synchronized fun current(nowMs: Long): PendingConfirmation? =
-        pending?.takeIf { it.expiresAtMs > nowMs }.also { if (it == null) pending = null }
-    /** Approve consumes the confirmation exactly once; expired approves nothing. */
+
+    @Synchronized fun current(nowMs: Long): PendingConfirmation? {
+        expireLocked(nowMs)
+        return pending
+    }
+
+    /** The approved action still armed for execution, if any. */
+    @Synchronized fun approved(nowMs: Long): PendingConfirmation? {
+        expireLocked(nowMs)
+        return approved
+    }
+
+    @Synchronized fun approvedExpiresAtMs(): Long = approvedExpiresAtMs
+
+    /** The approved action whose injection has linearized, if any. */
+    @Synchronized fun injecting(): PendingConfirmation? = injecting
+
+    /**
+     * Approve exactly once and arm execution. Expired, unknown or
+     * mismatched ids approve nothing; every outcome is audited here,
+     * before any execution attempt, so approval itself always leaves a
+     * confirm_approve record even if execution then fails.
+     */
     @Synchronized fun approve(id: Long, nowMs: Long): PendingConfirmation? {
-        val p = current(nowMs) ?: return null
-        if (p.id != id) return null
+        expireLocked(nowMs)
+        val p = pending
+        if (p == null) {
+            audit?.invoke("confirm_approve", "id=$id", "REJECTED_NO_PENDING_OR_EXPIRED")
+            return null
+        }
+        if (p.id != id) {
+            audit?.invoke("confirm_approve", "id=$id pending=${detail(p)}", "REJECTED_ID_MISMATCH")
+            return null
+        }
         pending = null
+        approved = p
+        approvedExpiresAtMs = nowMs + APPROVED_TTL_MS
+        audit?.invoke("confirm_approve", detail(p), "APPROVED_ARMED")
         return p
     }
-    @Synchronized fun reject(id: Long): Boolean {
-        if (pending?.id != id) return false
-        pending = null
+
+    /** Execution finished (or definitively failed): disarm exactly once. */
+    @Synchronized fun consumeApproved(id: Long): Boolean {
+        if (approved?.id != id) return false
+        approved = null
+        if (injectionClaimedApprovedId == id) injectionClaimedApprovedId = null
         return true
     }
-    @Synchronized fun clear() { pending = null }
+
+    /**
+     * Take single ownership of executing approved [id] for a whole retry
+     * cycle. Fails if the approval is gone/expired or another thread
+     * already owns execution; the loser must not start a retry thread.
+     * Ownership is released only by [endApprovedExecution], after all
+     * retries finish, so a waiting thread can never overlap the owner.
+     */
+    @Synchronized fun tryBeginApprovedExecution(id: Long, nowMs: Long): Boolean {
+        expireLocked(nowMs)
+        if (approved?.id != id || executingApprovedId != null || injecting != null) return false
+        executingApprovedId = id
+        injectionClaimedApprovedId = null
+        return true
+    }
+
+    /** Release execution ownership taken by [tryBeginApprovedExecution]. */
+    @Synchronized fun endApprovedExecution(id: Long): Boolean {
+        if (executingApprovedId != id) return false
+        executingApprovedId = null
+        if (injectionClaimedApprovedId == id) injectionClaimedApprovedId = null
+        return true
+    }
+
+    /**
+     * Atomically claim the right to enqueue/inject approved [id], in the
+     * same synchronized boundary that re-validates the approval is still
+     * armed, unexpired and owned by this execution cycle. Cancel, expiry
+     * or clear before this call (or a second claim) makes it fail, so a
+     * stale [PendingConfirmation] held by an old thread cannot inject.
+     */
+    @Synchronized fun tryClaimApprovedInjection(id: Long, nowMs: Long): Boolean {
+        expireLocked(nowMs)
+        if (approved?.id != id || executingApprovedId != id ||
+            injectionClaimedApprovedId != null) return false
+        injectionClaimedApprovedId = id
+        return true
+    }
+
+    /**
+     * Re-validate a taken injection claim immediately before injecting:
+     * cancel/expire/clear after the claim invalidate it, and this fails.
+     */
+    @Synchronized fun isApprovedInjectionClaimCurrent(id: Long, nowMs: Long): Boolean {
+        expireLocked(nowMs)
+        return approved?.id == id && executingApprovedId == id &&
+            injectionClaimedApprovedId == id
+    }
+
+    /**
+     * Give back an injection claim after a transient refusal (enqueue
+     * rejected) so the same owner may retry while still armed. Only the
+     * owning cycle can release; the approval itself stays armed.
+     */
+    @Synchronized fun releaseApprovedInjectionClaim(id: Long): Boolean {
+        if (executingApprovedId != id || injectionClaimedApprovedId != id) return false
+        injectionClaimedApprovedId = null
+        return true
+    }
+
+    /**
+     * Atomically validate the injection claim and consume the armed
+     * approval into the terminal INJECTING state, returning the
+     * one-time claim token. Final validation (same id, unexpired,
+     * owned, claimed) and terminal consumption happen in this single
+     * synchronized transition -- there is no separate check-then-inject
+     * window in which a cancel/expire/clear can land after validation
+     * but before consumption. Returns null if cancel/expire/clear
+     * already won; the caller must then not inject.
+     */
+    @Synchronized fun beginApprovedInjection(id: Long, nowMs: Long): Long? {
+        expireLocked(nowMs)
+        val armed = approved
+        if (armed?.id != id || executingApprovedId != id ||
+            injectionClaimedApprovedId != id || injecting != null) return null
+        approved = null
+        injectionClaimedApprovedId = null
+        injecting = armed
+        val token = nextInjectionToken++
+        injectingToken = token
+        audit?.invoke("confirm_approve_injecting", detail(armed), "INJECTING")
+        return token
+    }
+
+    /**
+     * Leave INJECTING exactly once, only for the token holder, and
+     * audit the real outcome as confirm_approve_click in the same
+     * transition. A second finish (or a wrong token) returns false
+     * and writes nothing, so the terminal audit can never duplicate
+     * and the approval can never be replayed.
+     */
+    @Synchronized fun finishApprovedInjection(id: Long, token: Long, outcome: String): Boolean {
+        val current = injecting
+        if (current?.id != id || injectingToken != token) return false
+        injecting = null
+        injectingToken = null
+        audit?.invoke("confirm_approve_click", detail(current), outcome)
+        return true
+    }
+
+    /** Reject a pending confirmation, or cancel an approved-but-not-yet-executed one. */
+    @Synchronized fun reject(id: Long): Boolean {
+        injecting?.takeIf { it.id == id }?.let {
+            // Injection already linearized: cancel loses, honestly
+            // audited, and the in-flight result decides the outcome.
+            audit?.invoke("confirm_approve_cancelled", detail(it),
+                "TOO_LATE_ALREADY_INJECTING")
+            return false
+        }
+        pending?.takeIf { it.id == id }?.let {
+            pending = null
+            audit?.invoke("confirm_reject", detail(it), "REJECTED")
+            return true
+        }
+        approved?.takeIf { it.id == id }?.let {
+            approved = null
+            // Invalidate any claim the owner took but has not injected on
+            // yet; its pre-inject re-validation will now fail. Ownership
+            // itself stays with that cycle until it ends, so no other
+            // thread can start executing in the meantime.
+            if (injectionClaimedApprovedId == id) injectionClaimedApprovedId = null
+            audit?.invoke("confirm_approve_cancelled", detail(it), "CANCELLED_BEFORE_EXECUTION")
+            return true
+        }
+        audit?.invoke("confirm_reject", "id=$id", "NOT_FOUND")
+        return false
+    }
+
+    /** Fence: target switch, emergency stop, interrupt, destroy. Audited, never silent. */
+    @Synchronized fun clear(reason: String = "clear") {
+        pending?.let { audit?.invoke("confirm_clear", detail(it), reason) }
+        approved?.let { audit?.invoke("confirm_approve_clear", detail(it), reason) }
+        injecting?.let {
+            audit?.invoke("confirm_approve_clear", detail(it),
+                "$reason TOO_LATE_ALREADY_INJECTING")
+        }
+        pending = null
+        approved = null
+        injectionClaimedApprovedId = null
+    }
+
+    companion object {
+        const val APPROVED_TTL_MS = 60_000L
+    }
+}
+
+/**
+ * Runs one approved action's execution cycle with single ownership.
+ * This is the exact entry point the accessibility service delegates to
+ * from approve and from every accessibility event: the first caller
+ * wins ownership for the whole retry cycle, every concurrent caller
+ * returns false immediately without starting work, and ownership is
+ * released only after the last retry. [attempt] returns true when the
+ * outcome is terminal (injected, definitively failed, cancelled or
+ * expired) and false while still armed and worth retrying.
+ */
+class ApprovedExecutionCoordinator(private val gate: ConfirmationGate) {
+    /**
+     * Take ownership before spawning any retry thread. Only the winner
+     * may spawn; losers return false and must not start a thread.
+     * The winner must call [runOwned] exactly once (it releases
+     * ownership), or [abandon] if spawning itself fails.
+     */
+    fun tryStart(id: Long, nowMs: () -> Long): Boolean =
+        gate.tryBeginApprovedExecution(id, nowMs())
+
+    /** Release ownership taken by [tryStart] without running (spawn failed). */
+    fun abandon(id: Long): Boolean = gate.endApprovedExecution(id)
+
+    fun tryRun(
+        id: Long,
+        nowMs: () -> Long,
+        maxAttempts: Int,
+        sleeper: (Long) -> Unit = { Thread.sleep(it) },
+        attempt: (PendingConfirmation) -> Boolean,
+    ): Boolean {
+        if (!tryStart(id, nowMs)) return false
+        runOwned(id, nowMs, maxAttempts, sleeper, attempt)
+        return true
+    }
+
+    /** Run the retry cycle for ownership already taken by [tryStart]. */
+    fun runOwned(
+        id: Long,
+        nowMs: () -> Long,
+        maxAttempts: Int,
+        sleeper: (Long) -> Unit = { Thread.sleep(it) },
+        attempt: (PendingConfirmation) -> Boolean,
+    ) {
+        try {
+            repeat(maxAttempts.coerceAtLeast(1)) { index ->
+                val armed = gate.approved(nowMs()) ?: return
+                if (armed.id != id) return
+                if (attempt(armed)) return
+                if (gate.approved(nowMs())?.id != id) return
+                if (index < maxAttempts - 1) sleeper(RETRY_DELAY_MS)
+            }
+            return
+        } finally {
+            gate.endApprovedExecution(id)
+        }
+    }
+
+    companion object {
+        const val RETRY_DELAY_MS = 400L
+    }
+}
+
+/** How an approved fingerprint matches a fresh observation. */
+enum class ApprovedMatch { NOT_PRESENT, UNIQUE, AMBIGUOUS }
+
+object ConfirmationExecution {
+    /**
+     * Duplicate fingerprints are ambiguous and must be refused, never
+     * first-matched (same rule as live-node execution).
+     */
+    fun classify(elements: List<NumberedElement>, fingerprint: String): ApprovedMatch =
+        when (elements.count { it.identity.fingerprint() == fingerprint }) {
+            0 -> ApprovedMatch.NOT_PRESENT
+            1 -> ApprovedMatch.UNIQUE
+            else -> ApprovedMatch.AMBIGUOUS
+        }
+}
+
+data class ApprovedAttemptResult(val message: String, val terminal: Boolean)
+
+/**
+ * Service-level executor for one armed approved action (round 3,
+ * P0-4): this is the exact code ScreenLegAccessibilityService runs
+ * for every approved attempt, with only the Android-bound edges
+ * injected -- observe, enqueue, dropQueued and inject (which is where
+ * the service re-validates the live node and calls performAction).
+ * Gate, queue, audit and clock are the real objects, so unit tests
+ * drive the genuine claim/enqueue/begin/inject/finish protocol,
+ * including its queue and audit side effects.
+ *
+ * Protocol, in order: observe+classify, queue-busy pre-check, atomic
+ * injection claim, enqueue, atomic queue reservation (takeQueued for
+ * exactly this request), beginApprovedInjection (the atomic
+ * final-validation + terminal-consumption transition), inject,
+ * finishApprovedInjection with the claim token (the single terminal
+ * audit). The reservation is taken BEFORE the approval is consumed:
+ * if an ordinary queue execution grabbed running after the pre-check,
+ * takeQueued refuses, the queued request is dropped, the claim is
+ * handed back and the approval stays armed for a safe retry -- it is
+ * never consumed by a queue race it did not cause. Still-armed
+ * outcomes (element not on this page, queue busy, transient enqueue
+ * refusal, lost queue reservation) keep the approval alive until its TTL;
+ * every definitive outcome disarms exactly once. An exception after
+ * begin is an uncertain result: the queue request is completed as
+ * UNKNOWN/frozen and the approval is finished, never replayed.
+ */
+class ApprovedInjectionExecutor(
+    private val gate: ConfirmationGate,
+    private val queue: () -> ScreenLegActionQueue?,
+    private val audit: (action: String, detail: String, outcome: String) -> Unit,
+    private val nowMs: () -> Long,
+) {
+    fun executeAttempt(
+        pending: PendingConfirmation,
+        fromApprove: Boolean,
+        observe: () -> Observation?,
+        enqueue: (Observation, NumberedElement) -> ClickRequest?,
+        dropQueued: (ClickRequest) -> Unit,
+        inject: (ClickRequest) -> ClickOutcome,
+    ): ApprovedAttemptResult {
+        var element: NumberedElement? = null
+        var request: ClickRequest? = null
+        var token: Long? = null
+        try {
+            val observation = observe()
+            if (observation == null) {
+                if (fromApprove) audit("confirm_approve_waiting",
+                    "id=${pending.id} #${pending.elementNumber} ${pending.label}",
+                    "REJECTED_NOT_CONNECTED")
+                return ApprovedAttemptResult(
+                    "已批准 id=${pending.id}「${pending.label}」，但目标 App 不在前台或未连接；" +
+                        "已武装 ${ConfirmationGate.APPROVED_TTL_MS / 1000} 秒，回到原页面自动执行",
+                    terminal = gate.approved(nowMs())?.id != pending.id,
+                )
+            }
+            when (ConfirmationExecution.classify(observation.elements, pending.fingerprint)) {
+                ApprovedMatch.NOT_PRESENT -> {
+                    if (fromApprove) audit("confirm_approve_waiting",
+                        "id=${pending.id} #${pending.elementNumber} ${pending.label}",
+                        "ELEMENT_NOT_ON_CURRENT_PAGE")
+                    return ApprovedAttemptResult(
+                        "已批准 id=${pending.id}「${pending.label}」，原元素不在当前页（诊断页）；" +
+                            "已武装 ${ConfirmationGate.APPROVED_TTL_MS / 1000} 秒，请返回原页面，出现后自动注入执行",
+                        terminal = gate.approved(nowMs())?.id != pending.id,
+                    )
+                }
+                ApprovedMatch.AMBIGUOUS -> {
+                    gate.consumeApproved(pending.id)
+                    audit("confirm_approve_click",
+                        "id=${pending.id} #${pending.elementNumber} ${pending.label}",
+                        ClickOutcome.REJECTED_AMBIGUOUS.name)
+                    return ApprovedAttemptResult(
+                        "批准执行失败 id=${pending.id}「${pending.label}」：" +
+                            "${ClickOutcome.REJECTED_AMBIGUOUS}（同指纹元素不止一个，拒绝猜测，未注入）",
+                        terminal = true,
+                    )
+                }
+                ApprovedMatch.UNIQUE -> Unit
+            }
+            element = observation.elements.first {
+                it.identity.fingerprint() == pending.fingerprint
+            }
+            // Queue-busy pre-check before burning the claim: another
+            // request running, stopped or frozen is transient, so the
+            // approval stays armed for the next event instead of being
+            // consumed by a refusal it did not cause.
+            val q = queue()
+            if (q == null || q.isStopped() || q.isFrozen() || q.hasRunning()) {
+                if (fromApprove) audit("confirm_approve_waiting",
+                    "id=${pending.id} #${element.number} ${element.label}",
+                    "QUEUE_BUSY_STOPPED_OR_FROZEN")
+                return ApprovedAttemptResult(
+                    "已批准 id=${pending.id}「${pending.label}」，执行队列忙/已停止/已冻结；" +
+                        "仍在武装期内，回到原页面自动重试",
+                    terminal = gate.approved(nowMs())?.id != pending.id,
+                )
+            }
+            // Atomic claim: re-validates same approved id, unexpired and
+            // owned by this cycle in the gate's synchronized boundary.
+            // A cancel/expire/clear that landed during observe/classify
+            // makes this fail and nothing is enqueued or injected.
+            if (!gate.tryClaimApprovedInjection(pending.id, nowMs())) {
+                audit("confirm_approve_click",
+                    "id=${pending.id} #${element.number} ${element.label}",
+                    "ABORTED_CANCELLED_OR_EXPIRED_BEFORE_ENQUEUE")
+                return ApprovedAttemptResult(
+                    "批准未执行 id=${pending.id}「${pending.label}」：" +
+                        "批准已取消、过期或被清除，未注入（详见审计）",
+                    terminal = true,
+                )
+            }
+            val req = enqueue(observation, element)
+            if (req == null) {
+                // Transient refusal: hand the claim back so this same
+                // owner may retry while still armed.
+                gate.releaseApprovedInjectionClaim(pending.id)
+                if (fromApprove) audit("confirm_approve_waiting",
+                    "id=${pending.id} #${element.number} ${element.label}",
+                    "ENQUEUE_REJECTED")
+                return ApprovedAttemptResult(
+                    "已批准 id=${pending.id}「${pending.label}」，入队被拒" +
+                        "（观察已过期/窗口变化/队列满）；仍在武装期内，回到原页面自动重试",
+                    terminal = gate.approved(nowMs())?.id != pending.id,
+                )
+            }
+            request = req
+            // Atomic queue reservation BEFORE consuming the approval.
+            // The hasRunning pre-check above is not atomic with this:
+            // an ordinary queue execution may have taken running in
+            // between. If this exact request cannot become running,
+            // nothing has injected and the approval must not be
+            // consumed -- drop the queued request (so the ordinary
+            // path can never execute it later), hand the claim back
+            // and stay armed for the next retry.
+            if (q.takeQueued(req.id) == null) {
+                dropQueued(req)
+                request = null
+                gate.releaseApprovedInjectionClaim(pending.id)
+                if (fromApprove) audit("confirm_approve_waiting",
+                    "id=${pending.id} #${element.number} ${element.label}",
+                    "QUEUE_RESERVATION_LOST")
+                return ApprovedAttemptResult(
+                    "已批准 id=${pending.id}「${pending.label}」，执行队列已被其他动作占用；" +
+                        "批准未消费、未注入，仍在武装期内，回到原页面自动重试",
+                    terminal = gate.approved(nowMs())?.id != pending.id,
+                )
+            }
+            // Linearization point: final validation and terminal
+            // consumption are one synchronized gate transition. If
+            // cancel/expire/clear landed after the claim, begin fails,
+            // the queued request is dropped and nothing injects. If
+            // begin wins, later cancel/expire/clear are audited
+            // TOO_LATE_ALREADY_INJECTING and cannot stop or replay it.
+            token = gate.beginApprovedInjection(pending.id, nowMs())
+            if (token == null) {
+                // Release the queue reservation taken above, then drop
+                // the service-side identity for this request.
+                q.abandonRunning(req.id)
+                dropQueued(req)
+                request = null
+                audit("confirm_approve_click",
+                    "id=${pending.id} #${element.number} ${element.label}",
+                    "ABORTED_CANCELLED_OR_EXPIRED_BEFORE_INJECT")
+                return ApprovedAttemptResult(
+                    "批准未执行 id=${pending.id}「${pending.label}」：" +
+                        "注入前批准已取消、过期或被清除，未注入（详见审计）",
+                    terminal = true,
+                )
+            }
+            val outcome = inject(req)
+            if (!gate.finishApprovedInjection(pending.id, token, outcome.name)) {
+                audit("confirm_approve_finish_mismatch",
+                    "id=${pending.id} #${element.number} ${element.label}",
+                    outcome.name)
+            }
+            return ApprovedAttemptResult(
+                if (outcome == ClickOutcome.CLICKED) {
+                    "批准已执行 id=${pending.id}「${element.label}」：$outcome（原动作已注入）"
+                } else {
+                    "批准执行失败 id=${pending.id}「${element.label}」：$outcome（未注入或未确认生效，详见审计）"
+                },
+                terminal = true,
+            )
+        } catch (e: Exception) {
+            val activeToken = token
+            if (activeToken != null) {
+                // Uncertain whether injection happened: complete the
+                // queue request as UNKNOWN/frozen (no-op if inject
+                // already completed it), finish the approval with the
+                // error, and never replay.
+                request?.let { req ->
+                    val state = queue()?.stateOf(req.id)
+                    if (state == ActionState.RUNNING || state == ActionState.INJECTING) {
+                        queue()?.complete(req.id, ClickOutcome.REJECTED_PERFORM_FAILED)
+                    }
+                }
+                gate.finishApprovedInjection(pending.id, activeToken, "ERROR $e")
+            } else {
+                request?.let { req ->
+                    queue()?.abandonRunning(req.id)
+                    dropQueued(req)
+                }
+                gate.consumeApproved(pending.id)
+                audit("confirm_approve_click",
+                    "id=${pending.id} #${pending.elementNumber} ${pending.label}",
+                    "ERROR $e")
+            }
+            return ApprovedAttemptResult(
+                "批准执行异常 id=${pending.id}「${pending.label}」：${e.stackTraceToString()}",
+                terminal = true,
+            )
+        }
+    }
 }
 
 data class ScreenAuditEntry(val tsMs: Long, val action: String, val detail: String, val outcome: String)

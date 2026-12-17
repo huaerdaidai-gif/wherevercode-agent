@@ -132,6 +132,14 @@ class AgentStoreTest {
         assertTrue(!AgentRecord.isLocalModelUrl("https://api.deepseek.com"))
         assertTrue(!AgentRecord.isLocalModelUrl("http://192.168.1.10:8080"))
         assertTrue(!AgentRecord.isLocalModelUrl("http://127.0.0.1.evil.com"))
+        // Userinfo authority confusion: real host is evil.example.
+        assertTrue(!AgentRecord.isLocalModelUrl(
+            "http://localhost:80@evil.example/v1"))
+        assertTrue(!AgentRecord.isLocalModelUrl(
+            "http://127.0.0.1:80@evil.example/v1"))
+        assertTrue(!AgentRecord.isLocalModelUrl("http://localhost.:8080"))
+        // Loopback exception is http-only.
+        assertTrue(!AgentRecord.isLocalModelUrl("https://127.0.0.1:8080"))
     }
 
     @Test
