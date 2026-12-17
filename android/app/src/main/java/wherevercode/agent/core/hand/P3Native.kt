@@ -238,6 +238,82 @@ object P3Native {
         )
     }
 
+    /** One model-page entry as opencode injection sees it (never a secret value). */
+    data class OpencodeProviderEntry(
+        val baseUrl: String?,
+        val model: String,
+        val authRef: String?,
+    )
+
+    /**
+     * Internal placeholder sent as the Bearer value for a no-key loopback
+     * provider: @ai-sdk/openai-compatible expects an apiKey, the local
+     * proxy needs none. It is never user-entered (no fake Key to fill in)
+     * and never written into config content, which only holds {env:...}.
+     */
+    const val LOCAL_NO_KEY_PLACEHOLDER = "wherevercode-local-no-key"
+
+    const val FALLBACK_BASE_URL = "http://127.0.0.1:17128/v2"
+
+    /** Model the loopback DevEco proxy actually serves (/v2/models). */
+    const val FALLBACK_MODEL = "DeepSeek-V4.1-Flash-1017"
+
+    /**
+     * Huawei DevEco proxy runs in the K70 Termux container on the same
+     * loopback; sandbox opencode shares the loopback, so inject it when
+     * the model page has no usable entry. If the proxy is down the
+     * prompt fails with a real error frame instead of hanging on an
+     * empty config.
+     */
+    fun devEcoFallbackEnv(): Map<String, String> =
+        opencodeProviderEnv(FALLBACK_BASE_URL, FALLBACK_MODEL, "deveco-local")
+
+    /**
+     * Pick the provider env injected into sandbox opencode.
+     *
+     * The current entry wins when usable. A keyed entry (authRef whose
+     * secret resolves non-blank) behaves exactly as before. A loopback
+     * entry with no usable key is usable too: the local proxy needs no
+     * Key, so [LOCAL_NO_KEY_PLACEHOLDER] rides in env instead of asking
+     * the user to fill in a fake Key. A remote entry with no usable key
+     * is never selected. With no current entry, keyed entries keep
+     * priority in list order, then no-key loopback entries; otherwise
+     * [devEcoFallbackEnv]. [isLocalModelUrl] is supplied by the caller
+     * (BrainConfigValidator) so the loopback rule stays in one place.
+     */
+    fun opencodeEnvForModelEntries(
+        current: OpencodeProviderEntry?,
+        entries: List<OpencodeProviderEntry>,
+        secretForRef: (String) -> String?,
+        isLocalModelUrl: (String) -> Boolean,
+    ): Map<String, String> {
+        val secrets = mutableMapOf<String, String?>()
+        fun resolve(
+            entry: OpencodeProviderEntry,
+            keyedOnly: Boolean,
+        ): Map<String, String>? {
+            val base = entry.baseUrl?.takeIf { it.isNotBlank() } ?: return null
+            val model = entry.model.takeIf { it.isNotBlank() } ?: return null
+            val ref = entry.authRef?.takeIf { it.isNotBlank() }
+            val key = ref?.let { r ->
+                secrets.getOrPut(r) { secretForRef(r) }
+            }?.takeIf { it.isNotBlank() }
+            if (key != null) return opencodeProviderEnv(base, model, key)
+            if (keyedOnly) return null
+            return if (isLocalModelUrl(base)) {
+                opencodeProviderEnv(base, model, LOCAL_NO_KEY_PLACEHOLDER)
+            } else {
+                null
+            }
+        }
+        if (current != null) {
+            return resolve(current, keyedOnly = false) ?: devEcoFallbackEnv()
+        }
+        for (entry in entries) resolve(entry, keyedOnly = true)?.let { return it }
+        for (entry in entries) resolve(entry, keyedOnly = false)?.let { return it }
+        return devEcoFallbackEnv()
+    }
+
     fun downloadTarball(url: String, dest: File, stateDir: File): File {
         val tmp = File(dest.path + ".tmp")
         var done = 0L
