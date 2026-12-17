@@ -71,4 +71,84 @@ class ScreenLegGateTest {
         assertEquals("#2", tail.first().detail)
         assertEquals("#4", tail.last().detail)
     }
+
+    @Test
+    fun `clickable container aggregates child text as label`() {
+        // K70 drawer case: clickable container has no label, child TextView
+        // holds "新对话"; aggregated label must let navigation click directly.
+        val container = LabelNode(children = listOf(LabelNode(text = "新对话")))
+        val label = ScreenLegLabelAggregator.aggregate(container)
+        assertEquals("新对话", label)
+        assertFalse(ScreenLegClickGate.requiresConfirmation(label))
+        for (nav in listOf("新对话", "对话", "项目", "频道", "控制", "菜单", "返回")) {
+            val navLabel = ScreenLegLabelAggregator.aggregate(
+                LabelNode(children = listOf(LabelNode(text = nav))),
+            )
+            assertFalse(nav, ScreenLegClickGate.requiresConfirmation(navLabel))
+        }
+        // Nested child and content description are aggregated too.
+        val nested = LabelNode(children = listOf(
+            LabelNode(children = listOf(LabelNode(contentDescription = "菜单"))),
+        ))
+        assertEquals("菜单", ScreenLegLabelAggregator.aggregate(nested))
+    }
+
+    @Test
+    fun `dangerous child text still requires confirmation`() {
+        for (danger in listOf("发送", "删除", "付款", "支付", "凭证", "密码")) {
+            val label = ScreenLegLabelAggregator.aggregate(
+                LabelNode(children = listOf(LabelNode(text = "新对话"), LabelNode(text = danger))),
+            )
+            assertTrue(danger, ScreenLegClickGate.requiresConfirmation(label))
+        }
+        // Dangerous word only in a description, next to a safe text.
+        val descLabel = ScreenLegLabelAggregator.aggregate(
+            LabelNode(text = "新对话", contentDescription = "删除"),
+        )
+        assertTrue(ScreenLegClickGate.requiresConfirmation(descLabel))
+        // No text anywhere: still confirmation.
+        val blank = ScreenLegLabelAggregator.aggregate(
+            LabelNode(children = listOf(LabelNode(), LabelNode(text = "  "))),
+        )
+        assertEquals("", blank)
+        assertTrue(ScreenLegClickGate.requiresConfirmation(blank))
+    }
+
+    @Test
+    fun `password text is never aggregated`() {
+        val label = ScreenLegLabelAggregator.aggregate(
+            LabelNode(children = listOf(
+                LabelNode(text = "hunter2", contentDescription = "hunter2", password = true),
+            )),
+        )
+        assertEquals("", label)
+        assertTrue(ScreenLegClickGate.requiresConfirmation(label))
+        // Password subtree is not entered, safe sibling still aggregates.
+        val mixed = ScreenLegLabelAggregator.aggregate(
+            LabelNode(children = listOf(
+                LabelNode(text = "新对话"),
+                LabelNode(password = true, children = listOf(LabelNode(text = "hunter2"))),
+            )),
+        )
+        assertEquals("新对话", mixed)
+        // A password root aggregates nothing.
+        assertEquals("", ScreenLegLabelAggregator.aggregate(
+            LabelNode(text = "hunter2", password = true),
+        ))
+    }
+
+    @Test
+    fun `aggregation depth and length are bounded and danger survives cap`() {
+        var deep = LabelNode(text = "太深了")
+        repeat(ScreenLegLabelAggregator.MAX_DEPTH + 2) { deep = LabelNode(children = listOf(deep)) }
+        assertEquals("", ScreenLegLabelAggregator.aggregate(deep))
+
+        val filler = (1..20).map { LabelNode(text = "普通条目编号$it-填充填充填充") }
+        val label = ScreenLegLabelAggregator.aggregate(
+            LabelNode(children = filler + LabelNode(text = "删除")),
+        )
+        assertTrue(label.length <= ScreenLegLabelAggregator.MAX_LABEL_CHARS)
+        assertTrue(label.contains("删除"))
+        assertTrue(ScreenLegClickGate.requiresConfirmation(label))
+    }
 }
