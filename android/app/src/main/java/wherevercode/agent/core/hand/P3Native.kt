@@ -563,6 +563,65 @@ object P3Native {
 }
 
 /**
+ * ACP model state from session/new, same shapes as hand_server.py
+ * `_acp_model_state`: models.availableModels/currentModelId and
+ * model configOptions. Malformed shapes yield no list, never invented.
+ */
+object AcpSessionModels {
+    /** (available (modelId to name), currentModelId) */
+    fun parse(payload: JSONObject?): Pair<List<Pair<String, String>>, String?> {
+        if (payload == null) return emptyList<Pair<String, String>>() to null
+        val models = mutableListOf<Pair<String, String>>()
+        var current: String? = null
+        fun add(id: String?, name: String?) {
+            val mid = id?.trim().orEmpty()
+            if (mid.isNotEmpty() && models.none { it.first == mid }) {
+                models += mid to (name?.trim()?.takeIf { it.isNotEmpty() } ?: mid)
+            }
+        }
+        val rawModels = payload.optJSONObject("models")
+        if (rawModels != null) {
+            val available = rawModels.optJSONArray("availableModels")
+            if (available != null) {
+                for (i in 0 until available.length()) {
+                    val item = available.optJSONObject(i)
+                    if (item != null) {
+                        add(item.optString("modelId").ifBlank { item.optString("id") },
+                            item.optString("name"))
+                    } else {
+                        add(available.optString(i), null)
+                    }
+                }
+            }
+            current = rawModels.optString("currentModelId").trim().takeIf { it.isNotEmpty() }
+        }
+        val options = payload.optJSONArray("configOptions")
+        if (options != null) {
+            for (i in 0 until options.length()) {
+                val opt = options.optJSONObject(i) ?: continue
+                if (opt.optString("category") != "model" && opt.optString("id") != "model") continue
+                val items = opt.optJSONArray("options")
+                if (items != null) {
+                    for (j in 0 until items.length()) {
+                        val item = items.optJSONObject(j)
+                        if (item != null) {
+                            add(item.optString("value")
+                                .ifBlank { item.optString("modelId") }
+                                .ifBlank { item.optString("id") }, item.optString("name"))
+                        } else {
+                            add(items.optString(j), null)
+                        }
+                    }
+                }
+                opt.optString("currentValue").trim().takeIf { it.isNotEmpty() }
+                    ?.let { current = it }
+            }
+        }
+        return models to current
+    }
+}
+
+/**
  * Minimal ACP client: JSON-RPC 2.0 newline-delimited over stdio.
  * Handles session/update notifications, permission requests (first
  * allow option, else cancelled), fs read/write inside the authorized
