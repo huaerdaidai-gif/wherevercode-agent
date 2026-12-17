@@ -378,12 +378,32 @@ class ScreenLegActionQueue(private val journal: ScreenLegJournal? = null) {
      * the human approval. Refuses while another request is running.
      */
     fun takeQueued(id: Long): ClickRequest? = synchronized(lock) {
-        if (stopped || frozen || running != null) return null
+        if (stopped || frozen) return null
+        // Idempotent for the request that already holds running: the
+        // approved executor reserves running for its exact request
+        // before beginApprovedInjection, and the service's inject edge
+        // re-takes that same request. Any other running request (an
+        // ordinary queue execution that won the race) refuses.
+        running?.let { return if (it.id == id) it else null }
         val req = queue.firstOrNull { it.id == id } ?: return null
         queue.remove(req)
         running = req
         setState(req.id, ActionState.RUNNING)
         req
+    }
+
+    /**
+     * Give back a running reservation that never entered injecting
+     * (beginApprovedInjection refused after the reservation, or an
+     * error before the token existed). Only the reserved id can be
+     * abandoned, and never once injecting has started, so this cannot
+     * clear another execution or hide a submitted click.
+     */
+    fun abandonRunning(id: Long): Boolean = synchronized(lock) {
+        if (running?.id != id || injecting) return false
+        running = null
+        setState(id, ActionState.CANCELLED)
+        true
     }
 
     fun hasRunning(): Boolean = synchronized(lock) { running != null }
@@ -841,11 +861,17 @@ data class ApprovedAttemptResult(val message: String, val terminal: Boolean)
  * including its queue and audit side effects.
  *
  * Protocol, in order: observe+classify, queue-busy pre-check, atomic
- * injection claim, enqueue, beginApprovedInjection (the atomic
+ * injection claim, enqueue, atomic queue reservation (takeQueued for
+ * exactly this request), beginApprovedInjection (the atomic
  * final-validation + terminal-consumption transition), inject,
  * finishApprovedInjection with the claim token (the single terminal
- * audit). Still-armed outcomes (element not on this page, queue busy,
- * transient enqueue refusal) keep the approval alive until its TTL;
+ * audit). The reservation is taken BEFORE the approval is consumed:
+ * if an ordinary queue execution grabbed running after the pre-check,
+ * takeQueued refuses, the queued request is dropped, the claim is
+ * handed back and the approval stays armed for a safe retry -- it is
+ * never consumed by a queue race it did not cause. Still-armed
+ * outcomes (element not on this page, queue busy, transient enqueue
+ * refusal, lost queue reservation) keep the approval alive until its TTL;
  * every definitive outcome disarms exactly once. An exception after
  * begin is an uncertain result: the queue request is completed as
  * UNKNOWN/frozen and the approval is finished, never replayed.
@@ -950,6 +976,27 @@ class ApprovedInjectionExecutor(
                 )
             }
             request = req
+            // Atomic queue reservation BEFORE consuming the approval.
+            // The hasRunning pre-check above is not atomic with this:
+            // an ordinary queue execution may have taken running in
+            // between. If this exact request cannot become running,
+            // nothing has injected and the approval must not be
+            // consumed -- drop the queued request (so the ordinary
+            // path can never execute it later), hand the claim back
+            // and stay armed for the next retry.
+            if (q.takeQueued(req.id) == null) {
+                dropQueued(req)
+                request = null
+                gate.releaseApprovedInjectionClaim(pending.id)
+                if (fromApprove) audit("confirm_approve_waiting",
+                    "id=${pending.id} #${element.number} ${element.label}",
+                    "QUEUE_RESERVATION_LOST")
+                return ApprovedAttemptResult(
+                    "已批准 id=${pending.id}「${pending.label}」，执行队列已被其他动作占用；" +
+                        "批准未消费、未注入，仍在武装期内，回到原页面自动重试",
+                    terminal = gate.approved(nowMs())?.id != pending.id,
+                )
+            }
             // Linearization point: final validation and terminal
             // consumption are one synchronized gate transition. If
             // cancel/expire/clear landed after the claim, begin fails,
@@ -958,6 +1005,9 @@ class ApprovedInjectionExecutor(
             // TOO_LATE_ALREADY_INJECTING and cannot stop or replay it.
             token = gate.beginApprovedInjection(pending.id, nowMs())
             if (token == null) {
+                // Release the queue reservation taken above, then drop
+                // the service-side identity for this request.
+                q.abandonRunning(req.id)
                 dropQueued(req)
                 request = null
                 audit("confirm_approve_click",
@@ -998,7 +1048,10 @@ class ApprovedInjectionExecutor(
                 }
                 gate.finishApprovedInjection(pending.id, activeToken, "ERROR $e")
             } else {
-                request?.let { dropQueued(it) }
+                request?.let { req ->
+                    queue()?.abandonRunning(req.id)
+                    dropQueued(req)
+                }
                 gate.consumeApproved(pending.id)
                 audit("confirm_approve_click",
                     "id=${pending.id} #${pending.elementNumber} ${pending.label}",
