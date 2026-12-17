@@ -1638,7 +1638,34 @@ class ChatViewModel : ViewModel() {
      * 结束后用户 + 助手消息持久化到 ConversationStore（与引擎的
      * 脑轮次同一张表，恢复历史时同一条链路读回）。
      */
+    /** 本机 OpenCode 单聊：ACP 直连沙盒，与远端直连同一套轮次机器。 */
+    private fun startLocalAcpTurn(
+        comps: BrainBootstrap.BrainComponents,
+        agent: AgentRecord,
+        prompt: String,
+        modelPrompt: String = prompt,
+        attachments: List<ChatAttachment> = emptyList(),
+        imageNote: String? = null,
+    ): SendResult = startDirectTurn(
+        comps, agent, prompt, modelPrompt, attachments, imageNote,
+        routeLabel = "直连 ${agent.displayName}：单聊不建任务，消息经本机 ACP 直接发给 Agent。",
+        localAcp = true,
+    )
+
     private fun startRemoteTurn(
+        comps: BrainBootstrap.BrainComponents,
+        agent: AgentRecord,
+        prompt: String,
+        modelPrompt: String = prompt,
+        attachments: List<ChatAttachment> = emptyList(),
+        imageNote: String? = null,
+        routeLabel: String? = null,
+    ): SendResult = startDirectTurn(
+        comps, agent, prompt, modelPrompt, attachments, imageNote, routeLabel,
+        localAcp = false,
+    )
+
+    private fun startDirectTurn(
         comps: BrainBootstrap.BrainComponents,
         agent: AgentRecord,
         prompt: String,
@@ -1657,19 +1684,28 @@ class ChatViewModel : ViewModel() {
          * null = 不标（普通远端轮次）。
          */
         routeLabel: String? = null,
+        /** true = 本机 ACP 直连（OpenCode 沙盒），false = 远端 Hand 直连。 */
+        localAcp: Boolean = false,
     ): SendResult {
-        val port = remotePort ?: run {
+        val port = if (localAcp) null else remotePort ?: run {
             val message = "远端聊天未接线：请重启 App 后重试。"
             timeline.beginSystemTurn(message)
             publish(true)
             return SendResult(false, message)
         }
-        val target = remoteTargetResolver?.invoke(agent) ?: run {
+        if (localAcp && localAcpPort == null) {
+            val message = "本机 ACP 直连未接线：请重启 App 后重试。"
+            timeline.beginSystemTurn(message)
+            publish(true)
+            return SendResult(false, message)
+        }
+        val target = if (localAcp) null else remoteTargetResolver?.invoke(agent) ?: run {
             val message = "该远程设备上的 Agent 未接入：设备未配对或未连接，消息未发出。"
             timeline.beginSystemTurn(message)
             publish(true)
             return SendResult(false, message)
         }
+        directTurnIsLocal = localAcp
         if (!active.compareAndSet(false, true)) {
             return SendResult(false, "上一轮还在执行。")
         }
@@ -1687,7 +1723,7 @@ class ChatViewModel : ViewModel() {
         // 来源写清项目名/设备/Agent 文件夹（与 folder_fallback 事件
         // 的 reason 同一模板，两处说法一致）；项目名查不到时用项目 id，
         // 未绑定时如实写“未绑定项目”，不编一个。
-        if (target.folderSource == DispatchFolderSource.AGENT_FALLBACK) {
+        if (target != null && target.folderSource == DispatchFolderSource.AGENT_FALLBACK) {
             val projectName = currentProjectId()?.let { id ->
                 try {
                     projectNameProvider?.invoke(id)
@@ -1736,17 +1772,28 @@ class ChatViewModel : ViewModel() {
                 }
             }
             try {
-                port.runAgentConversation(
-                    target = target,
-                    taskId = remoteTaskId,
-                    conversationId = providerThreadId(convId),
-                    conversationContinuity = if (conversationContinuity() == ConversationContinuity.SAME) "same" else "independent",
-                    modelId = acpModelChoice(agent).selectedModel,
-                    text = modelPrompt,
-                    timeoutSeconds = 300,
-                    goalVersion = goalVersion,
-                    epoch = epoch,
-                ).collect { event ->
+                val directFlow = if (localAcp) {
+                    localAcpPort!!.run(
+                        agent = agent,
+                        taskId = remoteTaskId,
+                        text = modelPrompt,
+                        timeoutSeconds = 300,
+                        modelId = acpModelChoice(agent).selectedModel,
+                    )
+                } else {
+                    port!!.runAgentConversation(
+                        target = target!!,
+                        taskId = remoteTaskId,
+                        conversationId = providerThreadId(convId),
+                        conversationContinuity = if (conversationContinuity() == ConversationContinuity.SAME) "same" else "independent",
+                        modelId = acpModelChoice(agent).selectedModel,
+                        text = modelPrompt,
+                        timeoutSeconds = 300,
+                        goalVersion = goalVersion,
+                        epoch = epoch,
+                    )
+                }
+                directFlow.collect { event ->
                     when (event) {
                         is HandEvent.Progress -> {
                             progressTicker?.cancel()
