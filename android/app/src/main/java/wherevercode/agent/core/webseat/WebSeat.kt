@@ -713,8 +713,14 @@ object WebSeatGate {
         mentionsAll: Boolean = false,
         channelMemberIds: Set<String>? = null,
         diagnostic: ((String) -> Unit)? = null,
+        // Server-canonical id when this seat was merged into another
+        // seat (322: embedded gpt-web -> chatgpt). Structured
+        // mentions and own posts carry the canonical id, while the
+        // preset identity stays gpt-web; both name this seat.
+        seatAgentAliases: Set<String> = emptySet(),
     ): Boolean {
-        if (senderId == seatAgentId) return false
+        val selfIds = seatAgentAliases + seatAgentId
+        if (senderId in selfIds) return false
         if (mentionsInvalidReason != null) {
             diagnostic?.invoke("invalid_mentions:$mentionsInvalidReason")
             return false
@@ -743,7 +749,7 @@ object WebSeatGate {
             }
             // Server-authorized broadcasts are explicit; otherwise the list
             // takes precedence over body text and owner-thread fallback.
-            return mentionsAll || seatAgentId in mentions
+            return mentionsAll || mentions.any { it in selfIds }
         }
         if (mentionsAll) return true
         // Longest handle at a position wins: canonical bare names

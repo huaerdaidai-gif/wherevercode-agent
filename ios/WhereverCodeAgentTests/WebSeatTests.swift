@@ -53,6 +53,25 @@ final class WebSeatTests: XCTestCase {
             mentions: nil, channelMemberIds: Set(["app", "gemini-web"])))
     }
 
+    func testMergedSeatCanonicalMentionTriggers() {
+        // 322 merge: embedded gpt-web token, canonical seat chatgpt.
+        // Structured mentions carry chatgpt; preset identity is gpt-web.
+        func gptGate(sender: String, aliases: Set<String>) -> Bool {
+            WebSeatGate.shouldRespond(
+                senderId: sender, ownerAgentId: "app",
+                seatAgentId: "gpt-web", text: "@ChatGPT 在吗",
+                threadRoot: nil, isDM: false,
+                handles: ["@ChatGPT"], otherHandles: [],
+                mentions: ["chatgpt"],
+                channelMemberIds: Set(["app", "chatgpt", "muse"]),
+                seatAgentAliases: aliases)
+        }
+        XCTAssertTrue(gptGate(sender: "app", aliases: ["chatgpt"]))
+        XCTAssertFalse(gptGate(sender: "app", aliases: []))
+        // Own reply posts as chatgpt: never answer self.
+        XCTAssertFalse(gptGate(sender: "chatgpt", aliases: ["chatgpt"]))
+    }
+
     func testOwnerIdentityNormalizationAndCursorAndSoftPolicy() {
         XCTAssertEqual(OwnerIdentity.normalize("local-app"), "app")
         XCTAssertEqual(OwnerIdentity.normalize(""), "app")

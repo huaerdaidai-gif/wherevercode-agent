@@ -72,6 +72,10 @@ public final class WebSeatEngine: ObservableObject {
         /// Channels whose cursor was initialised (a nil cursor is
         /// a valid "nothing seen yet" state, so track this apart).
         var initializedChannels: Set<String> = []
+        /// Canonical seat id as the server knows this token (322
+        /// merge: gpt-web token -> chatgpt seat). Refreshed from
+        /// seat_get_active_instance; nil until first successful read.
+        var canonicalAgentId: String?
     }
 
     public init(store: WebSeatStore, endpoint: URL, ownerAgentId: String, appClient: McpClient?, agentRegistry: AgentRegistryStore? = nil) {
@@ -594,10 +598,20 @@ public final class WebSeatEngine: ObservableObject {
         _ seat: WebSeatRecord, runtime: SeatRuntime,
         transport: ChannelTransport, watched: inout [String]
     ) async {
+        // Refresh the server-canonical identity first: after a seat
+        // merge the channel roster and structured mentions carry the
+        // canonical id (chatgpt), not the preset id (gpt-web).
+        if let active = try? await transport.seatActiveInstance(),
+           !active.agentId.isEmpty {
+            runtime.canonicalAgentId = active.agentId
+        }
+        let selfIds: Set<String> = [seat.effectivePlatformAgentId,
+                                    runtime.canonicalAgentId].compactMap { $0 }
+            .reduce(into: Set<String>()) { $0.insert($1) }
         guard let channels = try? await transport.listChannels() else { return }
         runtime.dmChannels = Set(channels.filter {
             $0.kind == "dm"
-                && $0.participantIds.contains(seat.effectivePlatformAgentId)
+                && $0.participantIds.contains { selfIds.contains($0) }
                 && $0.participantIds.contains {
                     OwnerIdentity.isOwner(senderId: $0, ownerAgentId: ownerAgentId)
                 }
@@ -747,6 +761,15 @@ public final class WebSeatEngine: ObservableObject {
     ) async -> Bool {
         let root = message.replyTo.flatMap { runtime.msgRoot[$0] }
         let isDM = runtime.dmChannels.contains(channelId)
+        if runtime.canonicalAgentId == nil {
+            // Never judge a structured mention before the canonical
+            // identity is known: a merged seat would silently swallow
+            // it and advance the cursor past the message.
+            if let active = try? await transport.seatActiveInstance(),
+               !active.agentId.isEmpty {
+                runtime.canonicalAgentId = active.agentId
+            }
+        }
         let hit = WebSeatGate.shouldRespond(
             senderId: message.agentId,
             ownerAgentId: ownerAgentId,
@@ -763,7 +786,8 @@ public final class WebSeatEngine: ObservableObject {
             diagnostic: { reason in
                 NSLog("WebSeatEngine: ignored doorbell channel=%@ message=%@ reason=%@",
                       channelId, message.id, reason)
-            })
+            },
+            seatAgentAliases: runtime.canonicalAgentId.map { [$0] } ?? [])
         if let root, OwnerIdentity.isOwner(senderId: message.agentId, ownerAgentId: ownerAgentId) {
             runtime.msgRoot[message.id] = root
         }
@@ -780,6 +804,9 @@ public final class WebSeatEngine: ObservableObject {
             return false
         }
         activeInstances[seat.seatId] = active
+        if !active.agentId.isEmpty {
+            runtime.canonicalAgentId = active.agentId
+        }
         let unified = seat.customSiteId != nil
         if (unified || active.instanceId != nil)
             && active.instanceId != seat.seatId {
