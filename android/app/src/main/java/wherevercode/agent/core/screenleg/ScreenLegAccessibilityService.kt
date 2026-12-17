@@ -268,7 +268,12 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     /**
      * Execute exactly the queued request [request] (the approved-action
      * path), never whatever happens to be at the head of the queue.
-     * Returns null only if it could not be taken as running.
+     * The approved executor already reserved running for this exact
+     * request before consuming the approval, so takeQueued here is an
+     * idempotent re-take of that reservation. Returns null only if
+     * the request does not hold running (stopped/frozen above, or an
+     * ordinary execution owns the queue); the caller maps that to a
+     * refusal and no injection happens.
      */
     private fun executeQueued(request: ClickRequest): ClickOutcome? {
         if (!::queue.isInitialized) return ClickOutcome.REJECTED_NOT_CONNECTED
@@ -499,8 +504,10 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     /**
      * One execution attempt for an armed approved action, delegated to
      * [ApprovedInjectionExecutor] (the service-level protocol: atomic
-     * claim, enqueue, beginApprovedInjection linearization, injection,
-     * token finish). This service supplies only the Android edges:
+     * claim, enqueue, atomic queue reservation for the exact request,
+     * beginApprovedInjection linearization, injection, token finish;
+     * a lost reservation keeps the approval armed instead of consuming
+     * it). This service supplies only the Android edges:
      * observe, enqueue from that observation, dropping a queued
      * request, and injecting exactly that request with the human
      * confirmation fingerprint armed for performClick's gate.
