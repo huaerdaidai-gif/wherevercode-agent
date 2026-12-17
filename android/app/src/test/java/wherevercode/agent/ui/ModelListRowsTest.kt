@@ -343,6 +343,7 @@ class ModelListRowsTest {
             label = "DevEco-DeepSeek", baseUrl = "http://127.0.0.1:17128/v2",
             model = "DeepSeek-V4.1-Flash-1017", authRef = "model-api:deveco-deepseek",
         )
+        assertTrue(ModelListRows.canSetCurrent(entry))
         // 状态如实写回环无需 Key，不写「未填 Key」。
         val row = rows(listOf(entry), configured = setOf("deveco-deepseek"))[0]
         assertEquals("本机回环 · 无需 Key", row.statusText)

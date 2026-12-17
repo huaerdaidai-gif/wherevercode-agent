@@ -640,6 +640,7 @@ final class ModelDecoupleTests: XCTestCase {
             extra: ["model_origin": "manual"],
             setAsCurrent: true)
         let loopback = try XCTUnwrap(store.listConfigs().first)
+        XCTAssertEqual(loopback.extra["model_origin"], "manual")
         XCTAssertNil(model.unusableReason(for: loopback))
         XCTAssertEqual(model.currentModelId, loopback.modelId)
         XCTAssertEqual(store.currentModelId(), loopback.modelId)
