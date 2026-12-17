@@ -175,6 +175,7 @@ import wherevercode.agent.ui.PlatformTasksDialog
 import wherevercode.agent.ui.PlatformTaskSummary
 import wherevercode.agent.core.control.HandRemoteControlSender
 import wherevercode.agent.core.hand.HandDiagnostics
+import wherevercode.agent.core.hand.SandboxLocalAcpChatPort
 import wherevercode.agent.core.hand.HandRuntime
 import wherevercode.agent.core.install.AssetReader
 import wherevercode.agent.core.install.DeviceInstallController
@@ -13931,7 +13932,9 @@ class MainActivity : AppCompatActivity() {
                 // 未验证，对话前须在设置里点“验证一次”）；已接了另一个
                 // 二进制时不动它，只如实提示。
                 var cliNote: String? = null
-                if (kind == BrainKind.AGENT_RUNTIME) {
+                // OpenCode 本机走 ACP 直连，不建 CLI 会员大脑 stub。
+                if (kind == BrainKind.AGENT_RUNTIME &&
+                    !binary.equals("opencode", ignoreCase = true)) {
                     if (components == null) {
                         toast("大脑还在加载，请稍候再保存。")
                         return@setOnClickListener
@@ -14117,6 +14120,8 @@ class MainActivity : AppCompatActivity() {
                             // Manus 任务执行，任务页指派暂不支持 Manus 认领。
                             val taskNote = if (route is AgentChatRoute.UseRemoteAgent) {
                                 "单聊直连不建任务；任务中心指派才进入任务页 queued，由远端泵发到设备上执行。"
+                            } else if (route is AgentChatRoute.UseLocalAcp) {
+                                "单聊直连不建任务；派活请走任务中心。"
                             } else if (route is AgentChatRoute.UseWebSeat) {
                                 "在对话里发消息走单聊直连内嵌页回复，失败显式报错；任务页指派暂不支持网页席位。"
                             } else if (route is AgentChatRoute.UseManus) {
@@ -14126,7 +14131,7 @@ class MainActivity : AppCompatActivity() {
                             } else if (CloudAgent.isCloudAgentRecord(agent)) {
                                 "任务页指派暂不支持云端 Agent：它要把 App 加为自定义 MCP 连接器、自己来领单，且 App 的 MCP 端点尚未开通。"
                             } else {
-                                "指派给它的任务会进入任务页 queued，等它认领（跨设备执行待 P2）。"
+                                "单聊消息按上方路由发送；派活请走任务中心。"
                             }
                             chatViewModel.note(
                                 AgentChatRouter.describeRoute(agent, route) + taskNote,
@@ -16361,6 +16366,14 @@ class MainActivity : AppCompatActivity() {
                         controlSender = remoteControlSender,
                         targetResolver = { agent -> resolveRemoteTarget(agent, currentChatProjectId()) },
                         isRemoteAgent = ::isRemoteAgent,
+                    )
+                    // 本机 OpenCode 单聊：ACP 直连沙盒（与远端 Hand
+                    // 同一 ACP 通道、同一服务商注入），不建任务行。
+                    chatViewModel.attachLocalAcpChat(
+                        SandboxLocalAcpChatPort(
+                            stateDirProvider = { java.io.File(filesDir, "hand-host") },
+                            envProvider = { HandHostService.opencodeEnv(applicationContext) },
+                        ),
                     )
                     // WhereverCode 修复（2026-11-11，能用的 Agent 显示“未验证”）：
                     // 一次真实往返成功后把该 Agent 标成已验证——Agent
