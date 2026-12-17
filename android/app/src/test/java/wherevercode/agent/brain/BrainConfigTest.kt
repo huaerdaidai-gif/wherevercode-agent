@@ -44,6 +44,43 @@ class BrainConfigTest {
     }
 
     @Test
+    fun `local and allowed baseUrl use strict host parsing`() {
+        // Legit loopback / LAN / https still pass.
+        assertTrue(BrainConfigValidator.isLocalModelUrl("http://127.0.0.1:17128/v2"))
+        assertTrue(BrainConfigValidator.isLocalModelUrl("http://localhost:11434/v1"))
+        assertTrue(BrainConfigValidator.isLocalModelUrl("http://LOCALHOST:11434/v1"))
+        assertFalse(BrainConfigValidator.isLocalModelUrl("http://192.168.1.10:8080/v1"))
+        assertTrue(BrainConfigValidator.isAllowedBaseUrl("http://192.168.1.10:8080/v1"))
+        assertTrue(BrainConfigValidator.isAllowedBaseUrl("https://api.example.com/v1"))
+        // Userinfo authority confusion: the real host is evil.example,
+        // "localhost:80" / "127.0.0.1:80" is only userinfo.
+        for (evil in listOf(
+            "http://localhost:80@evil.example/v1",
+            "http://127.0.0.1:80@evil.example/v1",
+            "http://192.168.1.1:80@evil.example/v1",
+            "https://api.example.com@evil.example/v1",
+        )) {
+            assertFalse(evil, BrainConfigValidator.isLocalModelUrl(evil))
+            assertFalse(evil, BrainConfigValidator.isAllowedBaseUrl(evil))
+        }
+        // Trailing-dot host, lookalike host and abnormal ports refuse.
+        for (bad in listOf(
+            "http://localhost.:8080/v1",
+            "http://127.0.0.1.evil.example/v1",
+            "http://localhost.evil.example/v1",
+            "http://127.0.0.1:0/v1",
+            "http://127.0.0.1:99999/v1",
+            "http://127.0.0.1:abc/v1",
+            "http://127.0.0.1:/v1",
+            "https://",
+            "https://api.example.com:99999/v1",
+        )) {
+            assertFalse(bad, BrainConfigValidator.isLocalModelUrl(bad))
+            assertFalse(bad, BrainConfigValidator.isAllowedBaseUrl(bad))
+        }
+    }
+
+    @Test
     fun `baseUrl from task content or chat is refused`() {
         val errors = BrainConfigValidator.validate(config(), BaseUrlSource.TASK_CONTENT)
         assertTrue(errors.any { it.contains("只能来自用户配置") })
