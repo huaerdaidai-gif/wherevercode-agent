@@ -472,21 +472,32 @@ public enum WebSeatAskFlow: Equatable, Sendable {
 
 /// Pure verifyPage target predicate (mirror of Android
 /// WebSeatVerifyPolicy): a fresh conversation is Claude's empty
-/// /new only for the Claude driver; every other driver accepts
-/// its own site with a composer (ChatGPT's home is /, Gemini's
-/// is /app — neither is /new, and a home page may already list
-/// past conversations, so message count must not gate it).
-/// Continuing a conversation always requires the target href.
+/// /new only for the Claude driver; ChatGPT's fresh page is its
+/// home (/ or empty path — a /c/… page is an old conversation,
+/// typing there would append to it), Gemini's is under /app,
+/// and every other driver accepts its own site with a composer
+/// (a home page may already list past conversations, so message
+/// count must not gate it). Continuing a conversation always
+/// requires the target href.
 public enum WebSeatVerifyPolicy {
     public static func targetOk(
+        driverId: String = "",
         usesClaudeDriver: Bool, target: String, path: String,
         messageCount: Int, sameSite: Bool, composer: Bool,
         href: String
     ) -> Bool {
         if target == "new" {
-            return usesClaudeDriver
-                ? (path == "/new" && messageCount == 0)
-                : (sameSite && composer)
+            let driver = driverId.lowercased()
+            if usesClaudeDriver || driver == "claude-web" || driver == "claude" {
+                return path == "/new" && messageCount == 0
+            }
+            if driver == "gpt-web" || driver == "gpt" {
+                return sameSite && composer && (path == "/" || path == "")
+            }
+            if driver == "gemini-web" || driver == "gemini" {
+                return sameSite && composer && (path == "/app" || path == "/app/")
+            }
+            return sameSite && composer
         }
         return href.hasPrefix(target)
     }
@@ -1691,16 +1702,27 @@ public enum GenericSeatScripts {
         (() => { \(pickComposer) \(candidatesFn) \
         const ce = wcComposer(); \
         const txt = ce ? ((ce.value !== undefined ? ce.value : ce.innerText) || '').trim() : ''; \
-        return JSON.stringify({path: location.pathname, blocks: wcCands().length, composerEmpty: txt.length === 0}); })()
+        return JSON.stringify({path: location.pathname, blocks: wcCands().length, users: 0, composerEmpty: !!ce && txt.length === 0, composerPresent: !!ce}); })()
         """
 
     /// All candidate blocks plus the generating/stop flag — the
-    /// native picker decides what the reply is.
+    /// native picker decides what the reply is. A stop control
+    /// only counts while actually visible (sized and not
+    /// display/visibility hidden): sites keep a hidden stop
+    /// button in the DOM after generation ends, and counting it
+    /// made every reply look still-generating forever.
     public static let extract = """
         (() => { \(candidatesFn) \
-        const stop = !!document.querySelector('button[data-testid="stop-button"]') || Array.from(document.querySelectorAll('button, [role="button"]')) \
-        .some(x => /stop|停止生成|停止/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.textContent || ''))); \
-        return JSON.stringify({stop: stop, candidates: wcCands(), href: location.href}); })()
+        const wcShown = e => { if (!e) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; \
+        const sized = (e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0); \
+        if (!sized) return false; \
+        try { const cs = window.getComputedStyle ? getComputedStyle(e) : null; \
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false; } catch (err) {} \
+        return true; }; \
+        const stop = Array.from(document.querySelectorAll('button[data-testid="stop-button"]')).some(wcShown) \
+        || Array.from(document.querySelectorAll('button, [role="button"]')) \
+        .some(x => wcShown(x) && /stop|停止生成|停止/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.textContent || ''))); \
+        const wcCs = wcCands(); return JSON.stringify({stop: stop, candidates: wcCs, rows: wcCs.length, users: 0, path: location.pathname, href: location.href}); })()
         """
 
     public static let health = """
@@ -1732,6 +1754,12 @@ public enum SiteSeatScripts {
         let send: [String]
         let stop: [String]
         let replies: String
+        /// User/assistant row selectors for the confirm/extract
+        /// row counts; empty when the site has no stable row
+        /// marker (confirm/extract then report 0 and the native
+        /// side falls back to block counts).
+        var users: String = ""
+        var rows: String = ""
         let gemini: Bool
     }
 
@@ -1741,7 +1769,11 @@ public enum SiteSeatScripts {
                 composer: ["#prompt-textarea", "[data-testid=\"prompt-textarea\"]", "div[contenteditable=\"true\"]#prompt-textarea", "form div[contenteditable=\"true\"]"],
                 send: ["button[data-testid=\"send-button\"]", "#composer-submit-button", "button[aria-label*=\"Send prompt\" i]", "button[aria-label*=\"Send\" i]", "button[aria-label*=\"发送\"]"],
                 stop: ["button[data-testid=\"stop-button\"]"],
-                replies: "[data-message-author-role=\"assistant\"] .markdown, [data-message-author-role=\"assistant\"]",
+                // Markdown block only: also matching the row
+                // container duplicated every reply candidate.
+                replies: "[data-message-author-role=\"assistant\"] .markdown",
+                users: "[data-message-author-role=\"user\"]",
+                rows: "[data-message-author-role=\"assistant\"]",
                 gemini: false)
         }
         if providerId == "grok" {
@@ -1758,6 +1790,8 @@ public enum SiteSeatScripts {
                 send: ["button[aria-label*=\"Send\" i]", "button[data-testid*=\"send\" i]", "button[type=\"submit\"]"],
                 stop: ["button[aria-label*=\"Stop\" i]"],
                 replies: "[data-message-author-role=\"assistant\"] .markdown, [data-message-author-role=\"assistant\"], [class*=\"assistant\" i] .markdown, [class*=\"markdown\" i]",
+                users: "[data-message-author-role=\"user\"]",
+                rows: "[data-message-author-role=\"assistant\"]",
                 gemini: false)
         }
         if providerId == "doubao" {
@@ -1825,7 +1859,12 @@ public enum SiteSeatScripts {
         const wcNorm = s => (s || '').replace(/\\r\\n?/g, '\\n').split('\\n').map(x => x.trim()).filter(x => x.length).join('\\n'); \
         const wcText = ce => wcNorm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || '')); \
         const wcCands = () => { const out = []; const seen = new Set(); document.querySelectorAll(\(jsList([spec.replies]))[0]).forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }); return out; }; \
-        const wcStop = () => \(jsList(spec.stop)).some(sel => !!document.querySelector(sel));
+        const wcUsersSel = \(jsList([spec.users]))[0]; \
+        const wcRowsSel = \(jsList([spec.rows]))[0]; \
+        const wcUsers = () => wcUsersSel ? document.querySelectorAll(wcUsersSel).length : 0; \
+        const wcRows = () => wcRowsSel ? document.querySelectorAll(wcRowsSel).length : 0; \
+        const wcShown = e => { if (!e) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; const sized = (e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0); if (!sized) return false; try { const cs = window.getComputedStyle ? getComputedStyle(e) : null; if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false; } catch (err) {} return true; }; \
+        const wcStop = () => \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(wcShown));
         """
         let geminiState = spec.gemini ? """
         const host = ce.closest('rich-textarea'); \
@@ -1858,8 +1897,8 @@ public enum SiteSeatScripts {
             """,
             send: "(() => { \(pre) const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()",
             sendEnter: "(() => { \(pre) const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()",
-            confirm: "(() => { \(pre) const ce = wcComposer(); return JSON.stringify({path: location.pathname, blocks: wcCands().length, composerEmpty: !ce || wcText(ce).length === 0}); })()",
-            extract: "(() => { \(pre) return JSON.stringify({stop: wcStop(), candidates: wcCands(), href: location.href}); })()",
+            confirm: "(() => { \(pre) const ce = wcComposer(); return JSON.stringify({path: location.pathname, blocks: wcCands().length, users: wcUsers(), composerEmpty: !!ce && wcText(ce).length === 0, composerPresent: !!ce}); })()",
+            extract: "(() => { \(pre) return JSON.stringify({stop: wcStop(), candidates: wcCands(), rows: wcRows(), users: wcUsers(), href: location.href}); })()",
             health: "(() => { try { \(pre) return JSON.stringify({href: location.href, title: document.title, vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, eds: wcComposer() ? 1 : 0, body: (document.body ? document.body.innerText : '').slice(0, 200)}); } catch (e) { return JSON.stringify({err: '' + e}); } })()")
     }
 }
@@ -1873,8 +1912,24 @@ public enum GenericReplyPicker {
     /// that is the question itself means "no reply yet" — the
     /// user's own message always precedes its reply in document
     /// order.
-    public static func pickReply(before: [String], after: [String], question: String) -> String? {
+    public static func pickReply(
+        before: [String], after: [String], question: String,
+        beforeRows: Int = 0, afterRows: Int = 0
+    ) -> String? {
         let own = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A new assistant row appeared: its last candidate is
+        // the reply even when its text repeats an earlier short
+        // answer verbatim — candidate lists dedupe identical
+        // text, so occurrence counting alone can never see it.
+        if afterRows > beforeRows {
+            for candidate in after.reversed() {
+                let trimmed = candidate.trimmingCharacters(
+                    in: .whitespacesAndNewlines)
+                if trimmed.isEmpty { continue }
+                return trimmed == own ? nil : candidate
+            }
+            return nil
+        }
         var beforeCounts: [String: Int] = [:]
         for c in before { beforeCounts[c, default: 0] += 1 }
         for i in stride(from: after.count - 1, through: 0, by: -1) {
@@ -1893,6 +1948,44 @@ public enum GenericReplyPicker {
     /// the picked reply is identical across two polls.
     public static func isSettled(previous: String?, current: String, stopVisible: Bool) -> Bool {
         !stopVisible && !current.isEmpty && previous == current
+    }
+}
+
+/// Pure ask confirm/extract policy for the site-candidate flow
+/// (mirror of Android WebSeatAskPolicy). Confirm: any one of
+/// user rows grew / path moved to the new conversation /
+/// composer cleared / candidate blocks grew proves the question
+/// left. Extract: only a settled pick may be returned; a long
+/// empty streak with no visible stop means the page structure
+/// changed under the driver (explicit failure, never a silent
+/// wait), and running out of polls is timeout-unknown — a
+/// half-finished reply is never posted as the answer. The
+/// caller counts stable (same non-empty pick, no stop, across
+/// consecutive polls) and emptyStreak (nil pick, no stop).
+public enum WebSeatAskPolicy {
+    public static func confirmOk(
+        beforeBlocks: Int, beforeUsers: Int,
+        blocks: Int, users: Int,
+        composerEmpty: Bool, pathChanged: Bool
+    ) -> Bool {
+        users > beforeUsers || pathChanged || composerEmpty
+            || blocks > beforeBlocks
+    }
+
+    public enum ExtractDecision: Equatable, Sendable {
+        case wait, settled, structureChanged, timeoutUnknown
+    }
+
+    public static func decide(
+        pickEmpty: Bool, stop: Bool, stableCount: Int,
+        emptyStreak: Int, poll: Int, maxPolls: Int
+    ) -> ExtractDecision {
+        if !pickEmpty && !stop && stableCount >= 2 { return .settled }
+        if pickEmpty && !stop && emptyStreak >= 20 {
+            return .structureChanged
+        }
+        if poll >= maxPolls { return .timeoutUnknown }
+        return .wait
     }
 }
 
@@ -2411,6 +2504,7 @@ public final class WebSeatSession {
             // verify same-site + composer like generic. Demanding
             // /new from them made every channel @ die at READY.
             let ok = WebSeatVerifyPolicy.targetOk(
+                driverId: resolved.driverId,
                 usesClaudeDriver: resolved.usesClaudeDriver,
                 target: target, path: st.path,
                 messageCount: st.messageCount,
@@ -2623,7 +2717,14 @@ public final class WebSeatSession {
                     health: await healthSummary())
             }
         }
-        let before = await extractCandidates()?.candidates ?? []
+        let beforeSnap = await extractCandidates()
+        let before = beforeSnap?.candidates ?? []
+        let beforeRows = beforeSnap?.rows ?? 0
+        let beforeUsers = beforeSnap?.users ?? 0
+        // Path at READY time (from the before snapshot's href):
+        // a fresh conversation that moved off it after SEND is
+        // one of the confirm signals.
+        let beforePath = beforeSnap.flatMap { URL(string: $0.href)?.path } ?? ""
         // TYPE
         let insertRaw = await evalString(scripts.insert(question: question))
         let insertOK: Bool = {
@@ -2645,8 +2746,9 @@ public final class WebSeatSession {
             try? await Task.sleep(nanoseconds: 300_000_000)
         }
         if !clicked { _ = await evalString(scripts.sendEnter) }
-        // CONFIRM — new candidate blocks appeared, or the
-        // composer cleared.
+        // CONFIRM — user rows grew, the path moved to the new
+        // conversation, the composer cleared, or new candidate
+        // blocks appeared (WebSeatAskPolicy.confirmOk).
         var confirmed = false
         for _ in 0..<12 {
             if Task.isCancelled { throw CancellationError() }
@@ -2655,52 +2757,102 @@ public final class WebSeatSession {
                   let data = raw.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data),
                   let dict = obj as? [String: Any] else { continue }
-            let blocks = (dict["blocks"] as? NSNumber)?.intValue ?? 0
-            let cleared = dict["composerEmpty"] as? Bool ?? false
-            if blocks > before.count || cleared { confirmed = true; break }
+            let path = dict["path"] as? String ?? ""
+            let pathChanged = target == "new"
+                && !beforePath.isEmpty && !path.isEmpty
+                && path != beforePath
+            if WebSeatAskPolicy.confirmOk(
+                beforeBlocks: before.count, beforeUsers: beforeUsers,
+                blocks: (dict["blocks"] as? NSNumber)?.intValue ?? 0,
+                users: (dict["users"] as? NSNumber)?.intValue ?? 0,
+                composerEmpty: dict["composerEmpty"] as? Bool ?? false,
+                pathChanged: pathChanged) {
+                confirmed = true
+                break
+            }
         }
         guard confirmed else {
             throw WebSeatError.phaseFailed(
-                phase: "CONFIRM", reason: "发送未确认（无新消息块、输入框未清空）。",
+                phase: "CONFIRM",
+                reason: "发送未确认（无新用户行、网址未变、输入框未清空、无新消息块）。",
                 health: await healthSummary())
         }
         marks?.sendConfirmed = true
         await blurAfterSend()
         await onSubmitted?()
-        // EXTRACT — pick the new reply from the candidates; the
-        // round completes when the stop control is gone and the
-        // picked text is stable twice in a row.
-        var lastPick = ""
+        // EXTRACT — pick the new reply from the candidates; only
+        // a settled pick (same text across polls, no visible
+        // stop) returns. A long empty streak with no stop is a
+        // page-structure change (explicit failure); running out
+        // of polls is timeout-unknown and never returns the
+        // half-finished text (WebSeatAskPolicy.decide).
+        let maxPolls = 300
+        var lastPick: String? = nil
         var stable = 0
+        var emptyStreak = 0
         var href = want
-        for _ in 0..<110 {
+        for poll in 1...maxPolls {
             if Task.isCancelled { throw CancellationError() }
             try? await Task.sleep(nanoseconds: 800_000_000)
-            guard let snap = await extractCandidates() else { continue }
-            if !snap.href.isEmpty { href = snap.href }
-            guard let pick = GenericReplyPicker.pickReply(
-                before: before, after: snap.candidates, question: question) else { continue }
-            marks?.replyExtracted = true
-            if GenericReplyPicker.isSettled(previous: lastPick, current: pick, stopVisible: snap.stop) {
-                stable += 1
-                if stable >= 2 {
-                    marks?.completionObserved = true
-                    return GenericAskOutcome(
-                        text: pick, href: href,
-                        sendConfirmed: true, extractOk: true, completionOk: true)
+            let snap = await extractCandidates()
+            if let snap, !snap.href.isEmpty { href = snap.href }
+            let pick = snap.flatMap {
+                GenericReplyPicker.pickReply(
+                    before: before, after: $0.candidates,
+                    question: question,
+                    beforeRows: beforeRows, afterRows: $0.rows)
+            }
+            let stop = snap?.stop ?? false
+            if let pick {
+                marks?.replyExtracted = true
+                emptyStreak = 0
+                if pick == lastPick && !stop {
+                    stable += 1
+                } else {
+                    stable = 0
                 }
+                lastPick = pick
             } else {
                 stable = 0
+                // An unreadable page (snap nil) is not evidence
+                // of a structure change; only a readable page
+                // with no pick and no visible stop counts.
+                if snap != nil && !stop {
+                    emptyStreak += 1
+                } else if stop {
+                    emptyStreak = 0
+                }
             }
-            lastPick = pick
+            switch WebSeatAskPolicy.decide(
+                pickEmpty: pick == nil, stop: stop,
+                stableCount: stable, emptyStreak: emptyStreak,
+                poll: poll, maxPolls: maxPolls) {
+            case .settled:
+                guard let pick else { continue }
+                marks?.completionObserved = true
+                return GenericAskOutcome(
+                    text: pick, href: href,
+                    sendConfirmed: true, extractOk: true,
+                    completionOk: true)
+            case .structureChanged:
+                throw WebSeatError.phaseFailed(
+                    phase: "EXTRACT",
+                    reason: "页面结构变化：已确认提交但抽不到回复行。",
+                    health: await healthSummary())
+            case .timeoutUnknown:
+                throw WebSeatError.phaseFailed(
+                    phase: "EXTRACT",
+                    reason: "等待回复超时（结果未知，未返回半成品）。",
+                    health: await healthSummary())
+            case .wait:
+                continue
+            }
         }
-        if !lastPick.isEmpty {
-            return GenericAskOutcome(
-                text: lastPick, href: href,
-                sendConfirmed: true, extractOk: true, completionOk: false)
-        }
+        // Unreachable: decide returns timeoutUnknown at maxPolls.
         throw WebSeatError.phaseFailed(
-            phase: "EXTRACT", reason: "等待回复超时。", health: await healthSummary())
+            phase: "EXTRACT",
+            reason: "等待回复超时（结果未知，未返回半成品）。",
+            health: await healthSummary())
     }
 
     /// The guided live-verification round: one real ask whose
@@ -2712,7 +2864,8 @@ public final class WebSeatSession {
         try await askGeneric(question: question, target: "new", marks: marks)
     }
 
-    private func extractCandidates() async -> (stop: Bool, candidates: [String], href: String)? {
+    private func extractCandidates() async
+        -> (stop: Bool, candidates: [String], rows: Int, users: Int, href: String)? {
         guard let raw = await evalString(scripts.extract),
               let data = raw.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data),
@@ -2720,6 +2873,8 @@ public final class WebSeatSession {
         return (
             stop: dict["stop"] as? Bool ?? false,
             candidates: dict["candidates"] as? [String] ?? [],
+            rows: (dict["rows"] as? NSNumber)?.intValue ?? 0,
+            users: (dict["users"] as? NSNumber)?.intValue ?? 0,
             href: dict["href"] as? String ?? "")
     }
 }

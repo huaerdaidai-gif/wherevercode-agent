@@ -7,6 +7,13 @@
 
 import Foundation
 
+/// Mutable submitted flag shared with the ask onSubmitted
+/// callback (reference box: the callback is escaping and the
+/// catch side must read what it set).
+private final class ChannelClaimSubmittedFlag: @unchecked Sendable {
+    var value = false
+}
+
 public enum WebSeatStatus: Equatable, Sendable {
     case off        // 未启用
     case needsToken // 平台令牌未签发
@@ -68,6 +75,15 @@ public final class WebSeatEngine: ObservableObject {
         /// decided but not yet fully posted: retry only the
         /// post with the same effectKeys, never re-ask.
         var pendingDirect = DirectDmPending()
+        /// Channel-claim replies already generated but not yet
+        /// fully posted, keyed by trigger message id: the next
+        /// handle round re-posts only (same effectKeys, first
+        /// chunk carries the claim fields + instance), never
+        /// re-asks the page and never releases the claim as
+        /// not_submitted.
+        var pendingChannelReplies: [String: (
+            chunks: [String], claimVersion: Int,
+            href: String, effectiveRoot: String)] = [:]
         var channelMemberIds: [String: Set<String>] = [:]
         /// Channels whose cursor was initialised (a nil cursor is
         /// a valid "nothing seen yet" state, so track this apart).
@@ -799,6 +815,40 @@ public final class WebSeatEngine: ObservableObject {
                 seat, runtime: runtime, transport: transport,
                 channelId: channelId, message: message)
         }
+        let rawRoot = root ?? message.replyTo ?? message.id
+        // Pending-first: a reply already generated for this
+        // message whose post failed is re-posted only — same
+        // effectKeys (server dedupes chunks that landed), first
+        // chunk carries claim_message_id + claim_version +
+        // instance. Never re-ask, never re-claim.
+        if let pending = runtime.pendingChannelReplies[message.id] {
+            do {
+                for (index, chunk) in pending.chunks.enumerated() {
+                    let postedId = try await transport.postMessageEx(
+                        channelID: channelId, text: chunk,
+                        replyTo: message.id,
+                        effectKey: "webseat-\(seat.seatId)-\(message.id)-\(index)",
+                        claimMessageID: index == 0 ? message.id : nil,
+                        claimVersion: index == 0 ? pending.claimVersion : nil,
+                        threadKey: message.threadKey,
+                        instance: seat.seatId)
+                    if !postedId.isEmpty {
+                        runtime.msgRoot[postedId] = rawRoot
+                    }
+                }
+            } catch {
+                // Keep pending; cursor must not advance.
+                NSLog("WebSeatEngine: pending channel reply re-post failed, retained")
+                return false
+            }
+            runtime.pendingChannelReplies.removeValue(forKey: message.id)
+            rememberThread(seat, runtime: runtime,
+                           root: pending.effectiveRoot, href: pending.href)
+            runtime.msgRoot[message.id] = rawRoot
+            runtime.softRounds.removeValue(forKey: message.id)
+            statuses[seat.seatId] = .online
+            return true
+        }
         // Duty gate first: standby instances must not touch composer.
         guard let active = try? await transport.seatActiveInstance() else {
             return false
@@ -812,7 +862,6 @@ public final class WebSeatEngine: ObservableObject {
             && active.instanceId != seat.seatId {
             return true
         }
-        let rawRoot = root ?? message.replyTo ?? message.id
         let effectiveRoot = message.threadKey ?? (isDM && message.replyTo == nil
             ? "dm:\(channelId)" : "\(channelId)|\(rawRoot)")
         let stripped = WebSeatGate.stripMentions(message.text, handles: site.mentionHandles)
@@ -872,9 +921,14 @@ public final class WebSeatEngine: ObservableObject {
             }
         }
         switch claim.state {
-        case "completed", "unknown", "exhausted", "standby",
-             "duty_offline", "instance_required", "instance_not_registered":
+        case "completed", "unknown", "exhausted", "standby":
             return true
+        case "duty_offline", "instance_required",
+             "instance_not_registered":
+            // Registration/duty state may heal (heartbeat,
+            // re-register): do not swallow the cursor, retry
+            // next cycle instead of dropping the message.
+            return false
         case "claimed":
             break
         default:
@@ -897,51 +951,42 @@ public final class WebSeatEngine: ObservableObject {
                 }
             }
         }
+        let submittedFlag = ChannelClaimSubmittedFlag()
+        let askOutcome: (text: String, href: String)
         do {
-            let (reply, href) = try await seatSession.ask(
+            askOutcome = try await seatSession.ask(
                 question: question, target: runtime.threads[effectiveRoot] ?? "new",
                 onSubmitted: {
+                    submittedFlag.value = true
                     _ = try? await transport.renewClaim(
                         channelID: channelId, messageID: message.id,
                         claimVersion: claimVersion, submitted: true)
                 })
-            renewTask.cancel()
-            let chunks = Self.chunkText(reply)
-            for (index, chunk) in chunks.enumerated() {
-                let postedId = try await transport.postMessageEx(
-                    channelID: channelId, text: chunk, replyTo: message.id,
-                    effectKey: "webseat-\(seat.seatId)-\(message.id)-\(index)",
-                    claimMessageID: index == 0 ? message.id : nil,
-                    claimVersion: index == 0 ? claimVersion : nil,
-                    threadKey: message.threadKey)
-                if !postedId.isEmpty { runtime.msgRoot[postedId] = rawRoot }
-            }
-            rememberThread(seat, runtime: runtime, root: effectiveRoot, href: href)
-            runtime.msgRoot[message.id] = rawRoot
-            runtime.softRounds.removeValue(forKey: message.id)
-            statuses[seat.seatId] = .online
-            return true
         } catch {
             renewTask.cancel()
             if error is CancellationError {
                 _ = try? await transport.releaseClaim(
                     channelID: channelId, messageID: message.id,
-                    claimVersion: claimVersion, outcome: "not_submitted")
+                    claimVersion: claimVersion,
+                    outcome: submittedFlag.value
+                        ? "submitted_unknown" : "not_submitted")
                 return false
             }
-            // 阶段定界：CONFIRM/EXTRACT = 可能已提交，转交会造成
-            // 重复提问，标结果未知、不转交；其余阶段 = 未提交，
+            // 阶段定界：已提交标志，或 CONFIRM/EXTRACT 阶段 =
+            // 可能已提交，转交会造成重复提问，一律标结果未知、
+            // 不转交、绝不 not_submitted；其余阶段 = 未提交，
             // 释放给其他席位接手（共享上限 3 次，最后一次由平台
             // 发汇总通知）。
-            var submitted = false
+            var submitted = submittedFlag.value
             if let seatError = error as? WebSeatError {
                 switch seatError {
                 case .phaseFailed(let phase, _, _):
-                    submitted = phase == "CONFIRM" || phase == "EXTRACT"
+                    submitted = submitted
+                        || phase == "CONFIRM" || phase == "EXTRACT"
                 case .timeoutNoReply:
                     submitted = true
                 default:
-                    submitted = false
+                    break
                 }
             }
             let outcome = submitted ? "submitted_unknown"
@@ -952,6 +997,36 @@ public final class WebSeatEngine: ObservableObject {
             NSLog("WebSeatEngine: seat answer failed outcome=%@", outcome)
             return outcome != "not_submitted"
         }
+        renewTask.cancel()
+        // Store pending BEFORE posting: a post failure retains
+        // the generated reply for a pending-first re-post next
+        // cycle (same effectKeys) instead of releasing the
+        // claim and letting another device ask again.
+        let chunks = Self.chunkText(askOutcome.text)
+        runtime.pendingChannelReplies[message.id] = (
+            chunks: chunks, claimVersion: claimVersion,
+            href: askOutcome.href, effectiveRoot: effectiveRoot)
+        do {
+            for (index, chunk) in chunks.enumerated() {
+                let postedId = try await transport.postMessageEx(
+                    channelID: channelId, text: chunk, replyTo: message.id,
+                    effectKey: "webseat-\(seat.seatId)-\(message.id)-\(index)",
+                    claimMessageID: index == 0 ? message.id : nil,
+                    claimVersion: index == 0 ? claimVersion : nil,
+                    threadKey: message.threadKey,
+                    instance: seat.seatId)
+                if !postedId.isEmpty { runtime.msgRoot[postedId] = rawRoot }
+            }
+        } catch {
+            NSLog("WebSeatEngine: channel reply post failed, pending retained")
+            return false
+        }
+        runtime.pendingChannelReplies.removeValue(forKey: message.id)
+        rememberThread(seat, runtime: runtime, root: effectiveRoot, href: askOutcome.href)
+        runtime.msgRoot[message.id] = rawRoot
+        runtime.softRounds.removeValue(forKey: message.id)
+        statuses[seat.seatId] = .online
+        return true
     }
 
     /// Direct single-chat: feed the embedded page on this device,

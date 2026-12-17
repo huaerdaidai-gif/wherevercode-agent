@@ -511,6 +511,7 @@ class PlatformChannelMcpTransport(
         forwardOf: String? = null,
         claimMessageId: String? = null,
         claimVersion: Int? = null,
+        instance: String? = null,
         mentions: List<String>? = null,
         threadKey: String? = null,
     ): String {
@@ -525,6 +526,7 @@ class PlatformChannelMcpTransport(
                 if (!forwardOf.isNullOrBlank()) put("forward_of", forwardOf)
                 if (!claimMessageId.isNullOrBlank()) put("claim_message_id", claimMessageId)
                 if (claimVersion != null) put("claim_version", claimVersion)
+                if (!instance.isNullOrBlank()) put("instance", instance)
                 if (mentions != null) put("mentions", JSONArray(mentions))
                 if (!threadKey.isNullOrBlank()) put("thread_key", threadKey)
             },

@@ -727,4 +727,102 @@ class WebSeatSelfServiceTest {
             WebSeatScriptLibrary.genericSet().probe,
             unknownProvider.probe)
     }
+
+    // MARK: 326 ask/confirm/extract 全链路
+
+    @Test
+    fun pickerUsesAssistantRowDeltaForRepeatedReply() {
+        // Same short answer as an earlier round: text counting
+        // alone would miss it, the new assistant row proves it.
+        assertEquals("在，我在。", GenericReplyPicker.pickReply(
+            before = listOf("在，我在。"),
+            after = listOf("在，我在。"),
+            question = "在吗", beforeRows = 1, afterRows = 2))
+        assertNull(GenericReplyPicker.pickReply(
+            before = listOf("在，我在。"),
+            after = listOf("在，我在。"),
+            question = "在吗", beforeRows = 1, afterRows = 1))
+    }
+
+    @Test
+    fun confirmNeedsSiteEvidence() {
+        // New user row (GPT) confirms even if composer not empty.
+        assertTrue(WebSeatAskPolicy.confirmOk(0, 0, 0, 1, false, false))
+        // Conversation path change confirms.
+        assertTrue(WebSeatAskPolicy.confirmOk(0, 0, 0, 0, false, true))
+        // Composer really cleared confirms.
+        assertTrue(WebSeatAskPolicy.confirmOk(0, 0, 0, 0, true, false))
+        // Nothing changed: not confirmed.
+        assertFalse(WebSeatAskPolicy.confirmOk(1, 1, 1, 1, false, false))
+    }
+
+    @Test
+    fun extractDecisionNormalSlowStructureTimeout() {
+        // Normal: stable twice, no stop -> settled.
+        assertEquals(WebSeatAskPolicy.ExtractDecision.SETTLED,
+            WebSeatAskPolicy.extractDecision(false, false, 2, 0, 5))
+        // Slow generation: stop visible, pick present -> wait,
+        // never misjudged as empty/structure failure.
+        assertEquals(WebSeatAskPolicy.ExtractDecision.WAIT,
+            WebSeatAskPolicy.extractDecision(false, true, 0, 0, 100))
+        assertEquals(WebSeatAskPolicy.ExtractDecision.WAIT,
+            WebSeatAskPolicy.extractDecision(true, true, 0, 30, 100))
+        // Structure changed: confirmed submit, no reply row,
+        // no stop for a long streak -> explicit failure.
+        assertEquals(WebSeatAskPolicy.ExtractDecision.STRUCTURE_CHANGED,
+            WebSeatAskPolicy.extractDecision(true, false, 0, 20, 30))
+        // Deadline with an unsettled partial: unknown, the
+        // caller must not post the partial as final.
+        assertEquals(WebSeatAskPolicy.ExtractDecision.TIMEOUT_UNKNOWN,
+            WebSeatAskPolicy.extractDecision(false, true, 0, 0,
+                WebSeatAskPolicy.EXTRACT_MAX_POLLS))
+    }
+
+    @Test
+    fun claimOutcomeNeverHandsOverSubmitted() {
+        assertEquals("submitted_unknown",
+            WebSeatAskPolicy.claimOutcome(true, 1))
+        assertEquals("submitted_unknown",
+            WebSeatAskPolicy.claimOutcome(true, 3))
+        assertEquals("not_submitted",
+            WebSeatAskPolicy.claimOutcome(false, 1))
+        assertEquals("failed_final",
+            WebSeatAskPolicy.claimOutcome(false, 3))
+    }
+
+    @Test
+    fun verifyGptFreshConversationMustBeHomePath() {
+        assertTrue(WebSeatVerifyPolicy.targetOk(
+            usesClaudeDriver = false, target = "new", path = "/",
+            messageCount = 0, sameSite = true, composer = true,
+            href = "https://chatgpt.com/", driverId = "gpt-web"))
+        // Still on the old conversation: not a fresh ask page.
+        assertFalse(WebSeatVerifyPolicy.targetOk(
+            usesClaudeDriver = false, target = "new", path = "/c/abc",
+            messageCount = 2, sameSite = true, composer = true,
+            href = "https://chatgpt.com/c/abc", driverId = "gpt-web"))
+        assertTrue(WebSeatVerifyPolicy.targetOk(
+            usesClaudeDriver = false, target = "new", path = "/app",
+            messageCount = 0, sameSite = true, composer = true,
+            href = "https://gemini.google.com/app", driverId = "gemini-web"))
+        assertFalse(WebSeatVerifyPolicy.targetOk(
+            usesClaudeDriver = false, target = "new", path = "/app/abc",
+            messageCount = 2, sameSite = true, composer = true,
+            href = "https://gemini.google.com/app/abc",
+            driverId = "gemini-web"))
+    }
+
+    @Test
+    fun gptScriptsCarryOwnConfirmExtractCriteria() {
+        val gpt = WebSeatScriptLibrary.builtinSet("gpt-web")
+        assertTrue(gpt.confirm.contains("data-message-author-role"))
+        assertTrue(gpt.confirm.contains("users"))
+        assertTrue(gpt.extract.contains("rows"))
+        assertTrue(gpt.extract.contains("wcStopVis"))
+        assertFalse(gpt.extract.contains("claude"))
+        // Claude set unchanged: row flow scripts.
+        val claude = WebSeatScriptLibrary.builtinSet("claude-web")
+        assertEquals(ClaudeSeatScripts.EXTRACT_LAST, claude.extract)
+        assertEquals(ClaudeSeatScripts.CONFIRM, claude.confirm)
+    }
 }

@@ -8541,7 +8541,7 @@ class Store:
     def post_message(self, agent_id, agent_name, channel_id, text, reply_to=None,
                      attachment_ref=None, forward_of=None,
                      claim_message_id=None, claim_version=None, mentions=None,
-                     idempotency_key=None, thread_key=None):
+                     idempotency_key=None, thread_key=None, instance=None):
         # A merged seat posts as the canonical seat whichever leg
         # sent it, so claim completion and membership dedupe across
         # legs instead of resurrecting the alias identity.
@@ -8636,7 +8636,15 @@ class Store:
                 if claim_message_id is not None:
                     claim_row = self._claim_row(channel_id, claim_message_id,
                                                 agent_id)
+                    if claim_row is None:
+                        # A claim reply with no claim row must not
+                        # post as if completed (326).
+                        raise PlatformError("认领不存在", 409, "claim_stale")
                     if claim_row is not None:
+                        if (instance and claim_row["holder_instance"]
+                                and instance != claim_row["holder_instance"]):
+                            raise PlatformError(
+                                "认领实例不匹配", 409, "claim_stale")
                         if claim_row["state"] == "completed":
                             raise PlatformError("这条消息已被本席位回复", 409,
                                           "claim_completed")
@@ -13714,6 +13722,7 @@ AGENT_TOOL_DEFS = [
          "thread_key": _string("对话线程路由键（可选，不透明字符串）", 200),
          "claim_message_id": _string("认领回复对应的触发消息编号（可选，网页席位认领流程用）", 120),
          "claim_version": _integer("认领版本（可选，与 claim_message_id 配套）"),
+         "instance": _string("认领实例标识（可选，与 claim_message_id 配套，须与 holder 一致）", 120),
          "mentions": {"type": "array", "items": {"type": "string"},
                       "description": "结构化收件人 Agent id 数组（可选）：不传=旧文本轨；"
                                      "空数组=显式不唤醒任何人；非空=仅这些 id 是收件依据。"
@@ -15796,7 +15805,8 @@ class MCPService:
                                  claim_version=a.get("claim_version"),
                                  mentions=a.get("mentions"),
                                  idempotency_key=a.get("idempotency_key"),
-                                 thread_key=a.get("thread_key"))
+                                 thread_key=a.get("thread_key"),
+                                 instance=a.get("instance"))
             if self._hub is not None:  # live push to WS subscribers (P3)
                 self._hub.publish(channel_id, msg)
             return msg
