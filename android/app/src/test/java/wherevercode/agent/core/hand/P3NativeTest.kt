@@ -5,6 +5,7 @@ import java.nio.file.Files
 import java.util.zip.GZIPOutputStream
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -286,5 +287,42 @@ class P3NativeTest {
         assertEquals(0, P3Native.helloAgents(state).length())
         P3Native.writeStatus(state, "ready", JSONObject().put("wrapper", "/x/opencode"))
         assertEquals("ready", P3Native.readStatus(state).optString("state"))
+    }
+
+    @Test
+    fun `provider base url strips chat completions suffix`() {
+        assertEquals(
+            "http://127.0.0.1:17128/v2",
+            P3Native.normalizeProviderBaseUrl(
+                "http://127.0.0.1:17128/v2/chat/completions"),
+        )
+        assertEquals(
+            "http://127.0.0.1:17128/v2",
+            P3Native.normalizeProviderBaseUrl("http://127.0.0.1:17128/v2/"),
+        )
+    }
+
+    @Test
+    fun `loopback preflight fails fast on dead proxy and model mismatch`() {
+        val env = P3Native.opencodeProviderEnv(
+            "http://127.0.0.1:17128/v2", "DeepSeek-V4.1-Flash-1017", "k")
+        val dead = P3Native.preflightLoopbackProvider(env) { _, _ ->
+            throw java.net.ConnectException("refused")
+        }
+        assertTrue(dead!!.contains("预检失败"))
+        val mismatch = P3Native.preflightLoopbackProvider(env) { _, _ ->
+            "{\"data\":[{\"id\":\"Other-Model\"}]}"
+        }
+        assertTrue(mismatch!!.contains("不在代理"))
+        val ok = P3Native.preflightLoopbackProvider(env) { _, _ ->
+            "{\"data\":[{\"id\":\"DeepSeek-V4.1-Flash-1017\"}]}"
+        }
+        assertNull(ok)
+        // Remote providers are not probed.
+        val remote = P3Native.opencodeProviderEnv(
+            "https://api.example.com/v1", "m", "k")
+        assertNull(P3Native.preflightLoopbackProvider(remote) { _, _ ->
+            throw AssertionError("must not fetch")
+        })
     }
 }

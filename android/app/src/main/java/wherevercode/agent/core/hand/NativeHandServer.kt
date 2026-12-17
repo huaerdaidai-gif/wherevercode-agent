@@ -879,7 +879,12 @@ class NativeHandServer(
                     channel.send(envelope, "cross_device_progress",
                         JSONObject().put("message", message.takeLast(1000))
                             .put("kind", kind), nextSeq++)
-                } catch (_: Exception) { }
+                } catch (e: Exception) {
+                    // Never swallow frame loss silently (319: heartbeat
+                    // frames vanished with no evidence anywhere).
+                    audit(JSONObject().put("event", "progress_send_failed")
+                        .put("task", taskId).put("error", e.toString().take(300)))
+                }
             }
         }
         // Heartbeat progress while a run is silent: 315 relay dispatch
@@ -888,15 +893,22 @@ class NativeHandServer(
         // overall deadline below guarantees a terminal error frame.
         // Immediate wire proof the run was accepted (316: zero frames
         // for minutes made a hang indistinguishable from a dead relay).
-        progress("任务已受理，正在启动 Agent")
+        progress("任务已受理，正在启动 Agent", kind = "status")
         val runStartedAt = System.currentTimeMillis()
         val runDone = java.util.concurrent.atomic.AtomicBoolean(false)
         val heartbeat = Thread {
             while (!runDone.get()) {
-                Thread.sleep(15_000)
-                if (!runDone.get()) {
-                    val elapsed = (System.currentTimeMillis() - runStartedAt) / 1000
-                    progress("Agent 仍在执行（已 ${elapsed} 秒，上限 ${timeoutS.toInt()} 秒）")
+                try {
+                    Thread.sleep(15_000)
+                    if (!runDone.get()) {
+                        val elapsed = (System.currentTimeMillis() - runStartedAt) / 1000
+                        progress("Agent 仍在执行（已 ${elapsed} 秒，上限 ${timeoutS.toInt()} 秒）", kind = "status")
+                    }
+                } catch (_: InterruptedException) {
+                    break
+                } catch (e: Exception) {
+                    audit(JSONObject().put("event", "heartbeat_failed")
+                        .put("task", taskId).put("error", e.toString().take(300)))
                 }
             }
         }.apply { isDaemon = true; name = "native-hand-run-heartbeat"; start() }
@@ -909,6 +921,9 @@ class NativeHandServer(
                 try {
                     opencodeEnvProvider?.invoke()?.let { env.putAll(it) }
                 } catch (_: Exception) { }
+                P3Native.preflightLoopbackProvider(env)?.let {
+                    throw P3Native.P3Error(it)
+                }
                 if (!P3Native.providerConfigured(stateDir, env)) {
                     throw P3Native.P3Error(
                         "opencode 未配置模型服务商：沙盒配置为空且 App 模型页" +
@@ -922,7 +937,9 @@ class NativeHandServer(
                     // session/new + prompt), not per-step: 315 client
                     // waited 360s while the server default was 600s.
                     fun remaining(): Long {
-                        val left = timeoutS.toLong() -
+                        // Reserve 5s so the terminal frame beats the
+                        // client's own timeout instead of racing it.
+                        val left = timeoutS.toLong() - 5 -
                             (System.currentTimeMillis() - runStartedAt) / 1000
                         if (left <= 0) throw P3Native.P3Error(
                             "Agent 执行超时（${timeoutS.toInt()} 秒）" +

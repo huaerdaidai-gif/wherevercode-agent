@@ -64,6 +64,10 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     var targetPackage: String? = null
         private set
 
+    /** Full reason/counters of the last observe(), success or failure. */
+    @Volatile var lastObserveDiagnostics: String = "never observed"
+        private set
+
     override fun onServiceConnected() {
         pendingIdentities.clear()
         queue = ScreenLegActionQueue(ScreenLegJournal(File(filesDir, "screen-leg-journal.log")))
@@ -108,14 +112,78 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         pendingIdentities.clear()
     }
 
+    /** Root of the target package's window, focus window or not. */
+    private fun rootForTarget(target: String): AccessibilityNodeInfo? {
+        val activeRoot = rootInActiveWindow
+        // Single snapshot: root and candidate stay paired even if
+        // windows appear/vanish between calls (IME/dialog churn).
+        // Rootless windows still enter candidates (packageName="")
+        // so their type/layer/bounds join the covered judgement.
+        val snapshot = try {
+            windows.map { win ->
+                val root = win.root
+                val b = Rect()
+                if (root != null) root.getBoundsInScreen(b)
+                else win.getBoundsInScreen(b)
+                root to WindowCandidate(
+                    packageName = root?.packageName?.toString().orEmpty(),
+                    isActive = win.isActive,
+                    isFocused = win.isFocused,
+                    area = b.width().toLong() * b.height().toLong(),
+                    type = win.type,
+                    layer = win.layer,
+                    left = b.left, top = b.top,
+                    right = b.right, bottom = b.bottom,
+                )
+            }
+        } catch (_: Exception) { emptyList() }
+        val picked = ScreenLegWindowPicker.pick(
+            snapshot.map { it.second }, target)
+        if (picked >= 0) return snapshot[picked].first
+        // Fallback only when window enumeration is unavailable;
+        // a covered target (picker refusal) must stay refused.
+        if (snapshot.isNotEmpty()) return null
+        return activeRoot?.takeIf { it.packageName?.toString() == target }
+    }
+
     fun observe(): Observation? {
-        val target = targetPackage ?: return null
-        val root = rootInActiveWindow ?: return null
+        val target = targetPackage ?: run {
+            lastObserveDiagnostics = "no target package set"; return null
+        }
+        // rootInActiveWindow is the focus window: an IME/system dialog
+        // can hold it while the target App is visibly foreground (319:
+        // connected=true, observe empty). Enumerate interactive
+        // windows and pick the target package's window instead.
+        val windowPkgs = try {
+            windows.mapNotNull { it.root?.packageName?.toString() }
+        } catch (_: Exception) { emptyList() }
+        val root = rootForTarget(target) ?: run {
+            lastObserveDiagnostics =
+                "no window for target=$target; active=" +
+                "${rootInActiveWindow?.packageName} windows=" +
+                windowPkgs.joinToString(",")
+            return null
+        }
+        val candidates = windowPkgs
         val foreground = root.packageName?.toString().orEmpty()
-        if (foreground != target) return null
+        if (foreground != target) {
+            lastObserveDiagnostics =
+                "picked window package=$foreground != target=$target"
+            return null
+        }
         val elements = mutableListOf<NumberedElement>()
-        collect(root, target, elements, depth = 0, deadline = SystemClock.elapsedRealtime() + COLLECT_BUDGET_MS, visited = intArrayOf(0))
-        return Observation(target, foreground, root.windowId, eventVersion.get(), elements)
+        val counters = intArrayOf(0, 0, 0) // visited, invisible-skipped, package-skipped
+        val started = SystemClock.elapsedRealtime()
+        collect(root, target, elements, depth = 0,
+            deadline = started + COLLECT_BUDGET_MS, visited = counters)
+        val diag = "root_package=$foreground root_visible=${root.isVisibleToUser} " +
+            "root_children=${root.childCount} visited=${counters[0]} " +
+            "invisible_skipped=${counters[1]} package_skipped=${counters[2]} " +
+            "elements=${elements.size} elapsed_ms=${SystemClock.elapsedRealtime() - started} " +
+            "windows=${candidates.joinToString(",")}"
+        lastObserveDiagnostics = diag
+        return Observation(target, foreground, root.windowId,
+            eventVersion.get(), elements, diag)
     }
 
     private fun identityOf(node: AccessibilityNodeInfo, bounds: Rect): NodeIdentity {
@@ -194,13 +262,22 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         if (++visited[0] > MAX_VISITED) return
         if (depth > MAX_DEPTH || out.size >= MAX_ELEMENTS) return
         if (SystemClock.elapsedRealtime() > deadline) return
-        if (!node.isVisibleToUser) return
-        val bounds = Rect().also { node.getBoundsInScreen(it) }
-        val label = labelOf(node)
-        if (bounds.width() > 0 && bounds.height() > 0 && (label.isNotBlank() || node.isClickable)) {
-            val identity = identityOf(node, bounds)
-            if (identity.packageName == target) {
-                out += NumberedElement(out.size + 1, identity, label, node.isPassword, node.isEditable, node.isScrollable)
+        // Invisible ancestor must not prune the whole subtree (319:
+        // root flagged invisible zeroed the observation while the App
+        // was visibly foreground). Skip collecting this node, still
+        // recurse; an element itself must be visible to be listed.
+        val visible = node.isVisibleToUser
+        if (!visible && visited.size > 1) visited[1]++
+        if (visible) {
+            val bounds = Rect().also { node.getBoundsInScreen(it) }
+            val label = labelOf(node)
+            if (bounds.width() > 0 && bounds.height() > 0 && (label.isNotBlank() || node.isClickable)) {
+                val identity = identityOf(node, bounds)
+                if (identity.packageName == target) {
+                    out += NumberedElement(out.size + 1, identity, label, node.isPassword, node.isEditable, node.isScrollable)
+                } else if (visited.size > 2) {
+                    visited[2]++
+                }
             }
         }
         for (i in 0 until node.childCount) {
@@ -223,9 +300,8 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     ) {
         if (++visited[0] > MAX_VISITED) return
         if (depth > MAX_DEPTH || SystemClock.elapsedRealtime() > deadline) return
-        if (!node.isVisibleToUser) return
         val bounds = Rect().also { node.getBoundsInScreen(it) }
-        if (identityOf(node, bounds) == expected) out += node
+        if (node.isVisibleToUser && identityOf(node, bounds) == expected) out += node
         for (i in 0 until node.childCount) {
             if (visited[0] > MAX_VISITED) break
             node.getChild(i)?.let { findLiveMatches(it, expected, depth + 1, deadline, out, visited) }
@@ -243,7 +319,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         if (observation.targetPackage != targetPackage) return null
         if (observation.version != eventVersion.get()) return null
         if (observation.foregroundPackage != targetPackage) return null
-        val root = rootInActiveWindow ?: return null
+        val root = rootForTarget(observation.targetPackage) ?: return null
         if (root.windowId != observation.windowId) return null
         if (pendingIdentities.size >= ScreenLegActionQueue.MAX_QUEUE) return null
         return queue.enqueue(
@@ -321,7 +397,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         if (expected.fingerprint() != request.expectedFingerprint) {
             return ClickOutcome.REJECTED_IDENTITY_CHANGED
         }
-        val root = rootInActiveWindow ?: return ClickOutcome.REJECTED_NOT_CONNECTED
+        val root = rootForTarget(target) ?: return ClickOutcome.REJECTED_NOT_CONNECTED
         // Package tiering uses the measured foreground package from the
         // live root, never a caller-claimed package: a claimed own-App
         // target cannot unlock direct clicking in another App, and a
@@ -363,6 +439,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         val pending = confirmationGate.current(now)
         val armed = confirmationGate.approved(now)
         return "connected=true target=${targetPackage ?: "none"} " +
+            "last_observe=[$lastObserveDiagnostics] " +
             "stopped=${q?.isStopped()} frozen=${q?.isFrozen()} queued=${q?.queuedCount()} " +
             "pending_confirmation=${pending?.let { "${it.id}:${it.label}" } ?: "none"} " +
             "approved_armed=${armed?.let {
@@ -560,7 +637,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     private fun liveElement(number: Int): Pair<Observation, AccessibilityNodeInfo>? {
         val observation = observe() ?: return null
         val element = observation.byNumber(number) ?: return null
-        val root = rootInActiveWindow ?: return null
+        val root = rootForTarget(observation.targetPackage) ?: return null
         val matches = mutableListOf<AccessibilityNodeInfo>()
         findLiveMatches(root, element.identity, 0,
             SystemClock.elapsedRealtime() + COLLECT_BUDGET_MS, matches, intArrayOf(0))

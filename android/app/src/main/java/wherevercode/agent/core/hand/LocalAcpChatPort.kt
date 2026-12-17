@@ -71,6 +71,11 @@ class SandboxLocalAcpChatPort(
         } catch (_: Exception) {
             // env 注入失败按未配置服务商如实报错（下方判定）。
         }
+        P3Native.preflightLoopbackProvider(env)?.let { problem ->
+            trySend(HandEvent.Blocked(problem, "provider_preflight_failed"))
+            close()
+            return@callbackFlow
+        }
         if (!P3Native.providerConfigured(stateDir, env)) {
             trySend(
                 HandEvent.Blocked(
@@ -86,11 +91,27 @@ class SandboxLocalAcpChatPort(
         val session = AcpSession(listOf(wrapper.path, "acp"), env, stateDir, stateDir)
         sessions[taskId] = session
         val worker = Thread {
-            var seq = 1L
+            val seq = java.util.concurrent.atomic.AtomicLong(1L)
+            val startedAtMs = System.currentTimeMillis()
+            val done = java.util.concurrent.atomic.AtomicBoolean(false)
+            val heartbeat = Thread {
+                while (!done.get()) {
+                    try {
+                        Thread.sleep(15_000)
+                        if (!done.get()) {
+                            val elapsed =
+                                (System.currentTimeMillis() - startedAtMs) / 1000
+                            trySend(HandEvent.Progress(
+                                seq.getAndIncrement(), "OpenCode 仍在执行（已 ${elapsed} 秒）",
+                                kind = "status"))
+                        }
+                    } catch (_: InterruptedException) { break }
+                }
+            }.apply { isDaemon = true; name = "local-acp-heartbeat"; start() }
             try {
                 val startedAt = System.currentTimeMillis()
                 fun remaining(): Long {
-                    val left = timeoutSeconds -
+                    val left = timeoutSeconds - 5 -
                         (System.currentTimeMillis() - startedAt) / 1000
                     if (left <= 0) {
                         throw P3Native.P3Error(
@@ -110,11 +131,11 @@ class SandboxLocalAcpChatPort(
                     effectiveModel = modelId
                 }
                 val result = session.sessionPrompt(sessionId, text, remaining()) { kind, chunk ->
-                    trySend(HandEvent.Progress(seq++, chunk, kind = kind))
+                    trySend(HandEvent.Progress(seq.getAndIncrement(), chunk, kind = kind))
                 }
                 trySend(
                     HandEvent.Result(
-                        seq = seq,
+                        seq = seq.getAndIncrement(),
                         output = result.optString("output"),
                         thought = result.optString("thought"),
                         acpModels = models.map { AcpModelOption(it.first, it.second) },
@@ -129,6 +150,8 @@ class SandboxLocalAcpChatPort(
                     ),
                 )
             } finally {
+                done.set(true)
+                heartbeat.interrupt()
                 sessions.remove(taskId)
                 try {
                     session.close()

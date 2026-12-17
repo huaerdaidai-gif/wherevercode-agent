@@ -18,6 +18,8 @@ object ScreenLegHost {
                 .put("connected", svc != null)
                 .put("status", svc?.statusLine() ?: "connected=false (enable accessibility service in system Settings)")
                 .put("target_package", svc?.targetPackage ?: JSONObject.NULL)
+                .put("last_observe_diagnostics",
+                    svc?.lastObserveDiagnostics ?: JSONObject.NULL)
                 .put("pending_confirmation", svc?.pendingConfirmation()?.let { pendingJson(it) } ?: JSONObject.NULL)
                 .put("approved_confirmation", svc?.approvedConfirmation()?.let { pendingJson(it) } ?: JSONObject.NULL)
                 .put("last_approve_result", svc?.lastApproveResult ?: JSONObject.NULL)
@@ -38,7 +40,11 @@ object ScreenLegHost {
                 "screen_observe" -> {
                     val obs = svc.observe()
                         ?: return error("screen_observe_failed",
-                            "观察失败：未设目标包或目标 App 不在前台（target=${svc.targetPackage})")
+                            "观察失败：${svc.lastObserveDiagnostics}")
+                    if (obs.elements.isEmpty()) {
+                        return error("screen_observe_empty",
+                            "观察到 0 元素：${obs.diagnostics}")
+                    }
                     observationJson(obs)
                 }
                 "screen_click" -> {
@@ -100,6 +106,7 @@ object ScreenLegHost {
             .put("foreground_package", obs.foregroundPackage)
             .put("window_id", obs.windowId)
             .put("version", obs.version)
+            .put("diagnostics", obs.diagnostics)
             .put("elements", elements)
     }
 }

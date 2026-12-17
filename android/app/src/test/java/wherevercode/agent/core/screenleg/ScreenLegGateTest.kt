@@ -853,4 +853,48 @@ class ScreenLegGateTest {
         )
         assertEquals("发送", label)
     }
+
+    @Test
+    fun `window picker finds target window when IME holds focus`() {
+        // 319: connected=true but observe empty -- the active window
+        // was not the target App. Picker must choose the target
+        // package's window and never another package.
+        val candidates = listOf(
+            WindowCandidate("com.example.ime", isActive = true, isFocused = true, area = 500_000),
+            WindowCandidate("wherevercode.agent", isActive = false, isFocused = false, area = 2_000_000),
+            WindowCandidate("com.other.app", isActive = false, isFocused = false, area = 3_000_000),
+        )
+        assertEquals(1, ScreenLegWindowPicker.pick(candidates, "wherevercode.agent"))
+        assertEquals(-1, ScreenLegWindowPicker.pick(candidates, "com.absent"))
+        // Active target window wins over a larger inactive one.
+        val two = listOf(
+            WindowCandidate("wherevercode.agent", isActive = false, isFocused = false, area = 9_000_000),
+            WindowCandidate("wherevercode.agent", isActive = true, isFocused = false, area = 100_000),
+        )
+        assertEquals(1, ScreenLegWindowPicker.pick(two, "wherevercode.agent"))
+        // Covered by another App's application window: refuse.
+        val covered = listOf(
+            WindowCandidate("wherevercode.agent", isActive = false, isFocused = false, area = 2_000_000, type = 1, layer = 1, left = 0, top = 0, right = 1000, bottom = 2000),
+            WindowCandidate("com.other.app", isActive = true, isFocused = true, area = 2_000_000, type = 1, layer = 2, left = 0, top = 0, right = 1000, bottom = 2000),
+        )
+        assertEquals(-1, ScreenLegWindowPicker.pick(covered, "wherevercode.agent"))
+        // IME above target is allowed (focus-stealing case).
+        val ime = listOf(
+            WindowCandidate("wherevercode.agent", isActive = false, isFocused = false, area = 2_000_000, type = 1, layer = 1),
+            WindowCandidate("com.example.ime", isActive = true, isFocused = true, area = 500_000, type = 2, layer = 2),
+        )
+        assertEquals(0, ScreenLegWindowPicker.pick(ime, "wherevercode.agent"))
+        // System window largely covering target: refuse.
+        val sysCovered = listOf(
+            WindowCandidate("wherevercode.agent", false, false, 2_000_000, type = 1, layer = 1, left = 0, top = 0, right = 1000, bottom = 2000),
+            WindowCandidate("", true, true, 1_500_000, type = 3, layer = 2, left = 0, top = 0, right = 1000, bottom = 1500),
+        )
+        assertEquals(-1, ScreenLegWindowPicker.pick(sysCovered, "wherevercode.agent"))
+        // Thin status bar above target: allowed.
+        val statusBar = listOf(
+            WindowCandidate("wherevercode.agent", false, false, 2_000_000, type = 1, layer = 1, left = 0, top = 0, right = 1000, bottom = 2000),
+            WindowCandidate("", false, false, 80_000, type = 3, layer = 2, left = 0, top = 0, right = 1000, bottom = 80),
+        )
+        assertEquals(0, ScreenLegWindowPicker.pick(statusBar, "wherevercode.agent"))
+    }
 }

@@ -56,8 +56,80 @@ data class Observation(
     val windowId: Int,
     val version: Long,
     val elements: List<NumberedElement>,
+    /** Traversal counters so an empty observation is diagnosable, never a bare []. */
+    val diagnostics: String = "",
 ) {
     fun byNumber(number: Int): NumberedElement? = elements.firstOrNull { it.number == number }
+}
+
+/** One interactive window as observe() sees it (pure, unit-testable). */
+data class WindowCandidate(
+    val packageName: String,
+    val isActive: Boolean,
+    val isFocused: Boolean,
+    val area: Long,
+    /** AccessibilityWindowInfo.type; 1 = application, 2 = input method. */
+    val type: Int = 1,
+    /** AccessibilityWindowInfo.layer; higher is closer to the user. */
+    val layer: Int = 0,
+    /** Window bounds in screen coords (for cover-overlap judgement). */
+    val left: Int = 0,
+    val top: Int = 0,
+    val right: Int = 0,
+    val bottom: Int = 0,
+)
+
+object ScreenLegWindowPicker {
+    /**
+     * Index of the window to observe for [target], or -1. The active
+     * window is the input/accessibility focus window, not necessarily
+     * the visible target App: an IME or system dialog can hold focus
+     * while the user still sees the target (319: connected=true,
+     * observe empty). Prefer an active/focused target window, else
+     * the largest target window. Never picks another package.
+     */
+    fun pick(candidates: List<WindowCandidate>, target: String): Int {
+        var best = -1
+        var bestScore = Long.MIN_VALUE
+        candidates.forEachIndexed { i, c ->
+            if (c.packageName != target) return@forEachIndexed
+            val score = (if (c.isActive) 2L else 0L) +
+                (if (c.isFocused) 1L else 0L)
+            val ranked = score * 1_000_000_000_000L + c.area
+            if (ranked > bestScore) { bestScore = ranked; best = i }
+        }
+        if (best < 0) return -1
+        // Foreground fence: another App's application window above
+        // the target means the target is covered (permission dialog,
+        // split-screen, floating window) -- observing/clicking/
+        // swiping it would act under a covered surface, and a
+        // coordinate gesture would land on the covering window.
+        // IME/system windows above are fine: that is exactly the
+        // focus-stealing case this picker exists for.
+        val chosen = candidates[best]
+        val covered = candidates.any { other ->
+            if (other === chosen) return@any false
+            if (other.layer <= chosen.layer) return@any false
+            // IME above target is the focus-stealing case we allow.
+            if (other.type == TYPE_INPUT_METHOD) return@any false
+            if (other.packageName == target) return@any false
+            // Application, system and accessibility-overlay windows
+            // (incl. rootless ones, packageName="") above the target
+            // cover it when they overlap a real share of its area;
+            // status/navigation bars overlap only a thin edge.
+            val overlapW = minOf(other.right, chosen.right) -
+                maxOf(other.left, chosen.left)
+            val overlapH = minOf(other.bottom, chosen.bottom) -
+                maxOf(other.top, chosen.top)
+            if (overlapW <= 0 || overlapH <= 0) return@any false
+            val overlap = overlapW.toLong() * overlapH.toLong()
+            chosen.area <= 0 || overlap * 4 > chosen.area
+        }
+        return if (covered) -1 else best
+    }
+
+    const val TYPE_APPLICATION = 1
+    const val TYPE_INPUT_METHOD = 2
 }
 
 enum class ClickOutcome {

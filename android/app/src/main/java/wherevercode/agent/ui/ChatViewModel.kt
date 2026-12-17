@@ -1812,6 +1812,9 @@ class ChatViewModel : ViewModel() {
                                     // ACP 思考进过程折叠（已处理 ›），不进正文。
                                     thoughtText.append(event.message)
                                     runTimeline.appendReasoning(turnId, event.message)
+                                } else if (event.kind == "status") {
+                                    // 心跳/状态帧只进状态行，不污染正文。
+                                    runTimeline.appendStatusNote(turnId, event.message)
                                 } else {
                                     runTimeline.appendAssistantText(turnId, event.message + "\n")
                                 }
