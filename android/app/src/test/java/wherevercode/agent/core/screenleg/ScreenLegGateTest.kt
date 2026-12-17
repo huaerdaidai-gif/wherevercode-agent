@@ -874,8 +874,8 @@ class ScreenLegGateTest {
         assertEquals(1, ScreenLegWindowPicker.pick(two, "wherevercode.agent"))
         // Covered by another App's application window: refuse.
         val covered = listOf(
-            WindowCandidate("wherevercode.agent", isActive = false, isFocused = false, area = 2_000_000, type = 1, layer = 1),
-            WindowCandidate("com.other.app", isActive = true, isFocused = true, area = 500_000, type = 1, layer = 2),
+            WindowCandidate("wherevercode.agent", isActive = false, isFocused = false, area = 2_000_000, type = 1, layer = 1, left = 0, top = 0, right = 1000, bottom = 2000),
+            WindowCandidate("com.other.app", isActive = true, isFocused = true, area = 2_000_000, type = 1, layer = 2, left = 0, top = 0, right = 1000, bottom = 2000),
         )
         assertEquals(-1, ScreenLegWindowPicker.pick(covered, "wherevercode.agent"))
         // IME above target is allowed (focus-stealing case).
@@ -884,5 +884,17 @@ class ScreenLegGateTest {
             WindowCandidate("com.example.ime", isActive = true, isFocused = true, area = 500_000, type = 2, layer = 2),
         )
         assertEquals(0, ScreenLegWindowPicker.pick(ime, "wherevercode.agent"))
+        // System window largely covering target: refuse.
+        val sysCovered = listOf(
+            WindowCandidate("wherevercode.agent", false, false, 2_000_000, type = 1, layer = 1, left = 0, top = 0, right = 1000, bottom = 2000),
+            WindowCandidate("", true, true, 1_500_000, type = 3, layer = 2, left = 0, top = 0, right = 1000, bottom = 1500),
+        )
+        assertEquals(-1, ScreenLegWindowPicker.pick(sysCovered, "wherevercode.agent"))
+        // Thin status bar above target: allowed.
+        val statusBar = listOf(
+            WindowCandidate("wherevercode.agent", false, false, 2_000_000, type = 1, layer = 1, left = 0, top = 0, right = 1000, bottom = 2000),
+            WindowCandidate("", false, false, 80_000, type = 3, layer = 2, left = 0, top = 0, right = 1000, bottom = 80),
+        )
+        assertEquals(0, ScreenLegWindowPicker.pick(statusBar, "wherevercode.agent"))
     }
 }

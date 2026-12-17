@@ -72,6 +72,11 @@ data class WindowCandidate(
     val type: Int = 1,
     /** AccessibilityWindowInfo.layer; higher is closer to the user. */
     val layer: Int = 0,
+    /** Window bounds in screen coords (for cover-overlap judgement). */
+    val left: Int = 0,
+    val top: Int = 0,
+    val right: Int = 0,
+    val bottom: Int = 0,
 )
 
 object ScreenLegWindowPicker {
@@ -101,10 +106,24 @@ object ScreenLegWindowPicker {
         // coordinate gesture would land on the covering window.
         // IME/system windows above are fine: that is exactly the
         // focus-stealing case this picker exists for.
-        val targetLayer = candidates[best].layer
-        val covered = candidates.any {
-            it.packageName != target && it.type == TYPE_APPLICATION &&
-                it.layer > targetLayer
+        val chosen = candidates[best]
+        val covered = candidates.any { other ->
+            if (other === chosen) return@any false
+            if (other.layer <= chosen.layer) return@any false
+            // IME above target is the focus-stealing case we allow.
+            if (other.type == TYPE_INPUT_METHOD) return@any false
+            if (other.packageName == target) return@any false
+            // Application, system and accessibility-overlay windows
+            // (incl. rootless ones, packageName="") above the target
+            // cover it when they overlap a real share of its area;
+            // status/navigation bars overlap only a thin edge.
+            val overlapW = minOf(other.right, chosen.right) -
+                maxOf(other.left, chosen.left)
+            val overlapH = minOf(other.bottom, chosen.bottom) -
+                maxOf(other.top, chosen.top)
+            if (overlapW <= 0 || overlapH <= 0) return@any false
+            val overlap = overlapW.toLong() * overlapH.toLong()
+            chosen.area <= 0 || overlap * 4 > chosen.area
         }
         return if (covered) -1 else best
     }

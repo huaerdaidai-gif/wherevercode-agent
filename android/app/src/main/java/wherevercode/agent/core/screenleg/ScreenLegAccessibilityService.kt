@@ -115,26 +115,34 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     /** Root of the target package's window, focus window or not. */
     private fun rootForTarget(target: String): AccessibilityNodeInfo? {
         val activeRoot = rootInActiveWindow
-        val windowRoots = try {
-            windows.mapNotNull { it.root }
+        // Single snapshot: root and candidate stay paired even if
+        // windows appear/vanish between calls (IME/dialog churn).
+        // Rootless windows still enter candidates (packageName="")
+        // so their type/layer/bounds join the covered judgement.
+        val snapshot = try {
+            windows.map { win ->
+                val root = win.root
+                val b = Rect()
+                if (root != null) root.getBoundsInScreen(b)
+                else win.getBoundsInScreen(b)
+                root to WindowCandidate(
+                    packageName = root?.packageName?.toString().orEmpty(),
+                    isActive = win.isActive,
+                    isFocused = win.isFocused,
+                    area = b.width().toLong() * b.height().toLong(),
+                    type = win.type,
+                    layer = win.layer,
+                    left = b.left, top = b.top,
+                    right = b.right, bottom = b.bottom,
+                )
+            }
         } catch (_: Exception) { emptyList() }
-        val candidates = windows.mapNotNull { win ->
-            val root = win.root ?: return@mapNotNull null
-            val b = Rect().also { root.getBoundsInScreen(it) }
-            WindowCandidate(
-                packageName = root.packageName?.toString().orEmpty(),
-                isActive = win.isActive,
-                isFocused = win.isFocused,
-                area = b.width().toLong() * b.height().toLong(),
-                type = win.type,
-                layer = win.layer,
-            )
-        }
-        val picked = ScreenLegWindowPicker.pick(candidates, target)
-        if (picked >= 0) return windowRoots[picked]
+        val picked = ScreenLegWindowPicker.pick(
+            snapshot.map { it.second }, target)
+        if (picked >= 0) return snapshot[picked].first
         // Fallback only when window enumeration is unavailable;
         // a covered target (picker refusal) must stay refused.
-        if (candidates.isNotEmpty()) return null
+        if (snapshot.isNotEmpty()) return null
         return activeRoot?.takeIf { it.packageName?.toString() == target }
     }
 
@@ -158,6 +166,11 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         }
         val candidates = windowPkgs
         val foreground = root.packageName?.toString().orEmpty()
+        if (foreground != target) {
+            lastObserveDiagnostics =
+                "picked window package=$foreground != target=$target"
+            return null
+        }
         val elements = mutableListOf<NumberedElement>()
         val counters = intArrayOf(0, 0, 0) // visited, invisible-skipped, package-skipped
         val started = SystemClock.elapsedRealtime()
