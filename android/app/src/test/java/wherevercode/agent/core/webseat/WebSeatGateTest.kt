@@ -110,7 +110,7 @@ class WebSeatGateTest {
     }
 
     @Test
-    fun healthClassifierNeverOkForLoginBlankInvisibleOrNoSend() {
+    fun healthClassifierNeverOkForLoginBlankOrNoComposer() {
         fun c(href: String, same: Boolean = true, composer: Boolean = true,
               vis: Boolean = true, send: Boolean? = true,
               w: Int = 390, h: Int = 844) =
@@ -125,12 +125,17 @@ class WebSeatGateTest {
             c("https://accounts.google.com/signin"))
         assertEquals(WebSeatHealthPolicy.Health.SOFT, c("about:blank"))
         assertEquals(WebSeatHealthPolicy.Health.SOFT, c(""))
-        assertEquals(WebSeatHealthPolicy.Health.SOFT,
+        // 322: logged-in ChatGPT, empty composer = no send
+        // button in DOM, editor may report invisible. Neither
+        // may gate health (ask focus/SEND prove capability).
+        assertEquals(WebSeatHealthPolicy.Health.OK,
             c("https://chatgpt.com/", vis = false))
+        assertEquals(WebSeatHealthPolicy.Health.OK,
+            c("https://chatgpt.com/", send = false))
+        assertEquals(WebSeatHealthPolicy.Health.OK,
+            c("https://chatgpt.com/", vis = false, send = false))
         assertEquals(WebSeatHealthPolicy.Health.SOFT,
             c("https://chatgpt.com/", composer = false, vis = false))
-        assertEquals(WebSeatHealthPolicy.Health.SOFT,
-            c("https://chatgpt.com/", send = false))
         assertEquals(WebSeatHealthPolicy.Health.HARD_BLOCKED,
             c("https://chatgpt.com/", w = 0, h = 0))
         assertEquals(WebSeatHealthPolicy.Health.SOFT,

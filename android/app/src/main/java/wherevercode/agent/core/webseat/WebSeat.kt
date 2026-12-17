@@ -500,13 +500,17 @@ object DirectDmPolicy {
     fun heartbeatHealthy(loggedIn: Boolean): Boolean = loggedIn
 }
 
-/** Pure health classification (R4): ok requires same site,
- * a *visible* composer and a real viewport, and no login /
- * region bounce. Blank pages, invisible composers and missing
- * send controls are never ok. A disabled send button while
- * the composer is empty is normal on GPT/Gemini, so send
- * capability is judged by presence here and proven only by
- * the SEND/CONFIRM phases. */
+/** Pure health classification: ok requires same site, a
+ * composer in the DOM and a real viewport, and no login /
+ * region bounce (same bar as the Claude path, which never
+ * checked composer visibility). visibleComposer/sendPresent
+ * are diagnostics only, never gates: ChatGPT's empty composer
+ * has no send button in the DOM and its editor can report
+ * zero offset size while logged in, so gating on either made
+ * every channel @ skip forever while heartbeat said healthy
+ * (322). Send capability is proven by ask()'s focus check
+ * plus SEND/CONFIRM, which release the claim unsubmitted on
+ * failure. */
 object WebSeatHealthPolicy {
     enum class Health { OK, SOFT, HARD_LOGIN, HARD_BLOCKED }
     fun classify(
@@ -527,8 +531,7 @@ object WebSeatHealthPolicy {
         if (h.isBlank() || h == "about:blank" || !sameSite) {
             return Health.SOFT
         }
-        if (!composer || !visibleComposer) return Health.SOFT
-        if (sendPresent == false) return Health.SOFT
+        if (!composer) return Health.SOFT
         if (innerWidth <= 0 || innerHeight <= 0) {
             return Health.HARD_BLOCKED
         }

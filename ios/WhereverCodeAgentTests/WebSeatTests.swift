@@ -325,10 +325,14 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(c("https://accounts.google.com/signin"), .hardLogin)
         XCTAssertEqual(c("about:blank"), .soft)
         XCTAssertEqual(c(""), .soft)
-        XCTAssertEqual(c("https://chatgpt.com/", vis: false), .soft)
+        // 322: empty ChatGPT composer has no send button and
+        // may report invisible; neither gates health.
+        XCTAssertEqual(c("https://chatgpt.com/", vis: false), .ok)
+        XCTAssertEqual(c("https://chatgpt.com/", send: false), .ok)
+        XCTAssertEqual(
+            c("https://chatgpt.com/", vis: false, send: false), .ok)
         XCTAssertEqual(
             c("https://chatgpt.com/", composer: false, vis: false), .soft)
-        XCTAssertEqual(c("https://chatgpt.com/", send: false), .soft)
         XCTAssertEqual(c("https://chatgpt.com/", w: 0, h: 0), .hardBlocked)
         XCTAssertEqual(c("https://example.com/", same: false), .soft)
         // Site probes report send presence; generic does not.
