@@ -3167,7 +3167,8 @@ private struct McpToolsInspectorScreen: View {
             if selectedToolToExecute == "issue_agent_token" {
                 args = ["agent_id": issueAgentId, "name": issueTokenName]
             }
-            let res = try await client.callTool(name: selectedToolToExecute, arguments: args)
+            let toolName = TaskService.legacyToolAliases[selectedToolToExecute] ?? selectedToolToExecute
+            let res = try await client.callTool(name: toolName, arguments: args)
             toolCallSuccess = true
             let resJson = (try? JSONSerialization.data(withJSONObject: res, options: .prettyPrinted)).flatMap { String(data: $0, encoding: .utf8) } ?? "\(res)"
             toolCallResult = resJson
@@ -9046,7 +9047,7 @@ private struct ConsoleAutomationSubScreen: View {
         guard let base = appState.settings.validatedBaseURL,
               let host = base.host else { return "未配置" }
         let port = base.port.map { ":\($0)" } ?? ""
-        return "https://\(host)\(port)/api/open/v1/webhook"
+        return "https://\(host)\(port)/api/open/v1/channel-webhooks/<webhook_id>（在频道设置里创建后取得完整地址）"
     }
 
     var body: some View {

@@ -2094,7 +2094,7 @@ public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecke
     }
 
     public func loadTaskDetail(taskID: String) async throws -> SupervisorDecisionTask? {
-        let result = try await client.callTool(name: "get_task", arguments: ["task_id": taskID])
+        let result = try await client.callTool(name: "get_task", arguments: ["task_id": taskID, "include_events": true])
         let taskDict = (result["task"] as? [String: Any]) ?? result
         return SupervisorDecisionTask(dict: taskDict)
     }
@@ -2116,7 +2116,7 @@ public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecke
     }
 
     public func loadTaskEvents(taskID: String) async throws -> [SupervisorTaskEvent] {
-        let result = try await client.callTool(name: "get_task", arguments: ["task_id": taskID])
+        let result = try await client.callTool(name: "get_task", arguments: ["task_id": taskID, "include_events": true])
         return Self.parseTaskEvents(result: result)
     }
 

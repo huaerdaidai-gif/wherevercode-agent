@@ -520,7 +520,7 @@ class PlatformChannelMcpTransport(
                 put("channel_id", channelId)
                 put("text", text)
                 if (!replyTo.isNullOrBlank()) put("reply_to", replyTo)
-                if (!effectKey.isNullOrBlank()) put("effect_key", effectKey)
+                if (!effectKey.isNullOrBlank()) { put("effect_key", effectKey); put("idempotency_key", effectKey) }
                 if (!attachmentRef.isNullOrBlank()) put("attachment_ref", attachmentRef)
                 if (!forwardOf.isNullOrBlank()) put("forward_of", forwardOf)
                 if (!claimMessageId.isNullOrBlank()) put("claim_message_id", claimMessageId)

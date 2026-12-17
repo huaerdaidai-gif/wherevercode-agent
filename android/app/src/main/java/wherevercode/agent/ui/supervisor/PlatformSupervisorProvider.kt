@@ -130,13 +130,13 @@ class PlatformSupervisorProvider(
 
     override suspend fun loadTaskEvents(taskId: String): List<SupervisorTaskEvent> =
         withContext(Dispatchers.IO) {
-            val result = transport.callTool("get_task", JSONObject().put("task_id", taskId))
+            val result = transport.callTool("get_task", JSONObject().put("task_id", taskId).put("include_events", true))
             parseTaskEvents(result)
         }
 
     override suspend fun loadSeatTaskDetail(taskId: String): SupervisorTaskDetail? =
         withContext(Dispatchers.IO) {
-            val result = transport.callTool("get_task", JSONObject().put("task_id", taskId))
+            val result = transport.callTool("get_task", JSONObject().put("task_id", taskId).put("include_events", true))
             val taskDict = result.optJSONObject("task") ?: result
             val parsedTask = SupervisorSeatJson.parseTask(taskDict) ?: return@withContext null
             SupervisorTaskDetail(task = parsedTask, events = parseTaskEvents(result))

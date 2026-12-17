@@ -410,7 +410,7 @@ object SupervisionEventStreamClient {
         if (trimmed.isEmpty()) return true
         return try {
             val host = URL(trimmed).host.lowercase()
-            host.isEmpty() || host == "example.invalid" || host.endsWith(".invalid")
+            host.isEmpty() || host == "local.platform" || host == "example.invalid" || host.endsWith(".invalid")
         } catch (_: Exception) {
             true
         }

@@ -15393,7 +15393,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(getColor(R.color.text_primary))
         }
         val note = TextView(this).apply {
-            text = "开启后使用本机任务库；服务默认只监听 127.0.0.1:18744。云端接入需要另配可信反向隧道，不要直接暴露到公网。"
+            text = "开启后使用本机任务库；服务默认只监听 127.0.0.1:18746。云端接入需要另配可信反向隧道，不要直接暴露到公网。"
             textSize = 13f
             setTextColor(getColor(R.color.text_secondary))
         }

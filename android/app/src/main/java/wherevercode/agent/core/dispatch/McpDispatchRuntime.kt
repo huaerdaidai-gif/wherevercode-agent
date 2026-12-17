@@ -14,7 +14,7 @@ import wherevercode.agent.core.task.TaskDatabaseProvider
 object McpDispatchRuntime {
     private const val PREFS = "mcp_dispatch_settings"
     private const val KEY_ENABLED = "enabled"
-    const val PORT = 18744
+    const val PORT = 18746
 
     private val lock = Any()
     @Volatile private var host: McpDispatchHost? = null

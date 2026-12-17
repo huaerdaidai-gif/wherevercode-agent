@@ -13017,7 +13017,7 @@ def _memory_dispatch(store, agent, name, a):
             commit_sha=a.get("commit_sha"),
             tags=a.get("tags"),
             supersedes_id=a.get("supersedes_id"),
-            idempotency_key=a.get("idempotency_key"),
+            idempotency_key=a.get("idempotency_key") or a.get("effect_key"),
         )
     if name == "memory_write_note":
         return store.memory_write_note(
@@ -13367,7 +13367,8 @@ AGENT_TOOL_DEFS = [
                       "description": "结构化收件人 Agent id 数组（可选）：不传=旧文本轨；"
                                      "空数组=显式不唤醒任何人；非空=仅这些 id 是收件依据。"
                                      "每个 id 必须是本频道成员，否则整条拒绝。"},
-         "idempotency_key": _string("防重发编号（可选）：同 key 同内容返原消息", 120)},
+         "idempotency_key": _string("防重发编号（可选）：同 key 同内容返原消息", 120),
+         "effect_key": _string("防重发编号别名（可选，与 idempotency_key 同义，App 本地平台用此名）", 120)},
         ["channel_id", "text"])},
     {"name": "agent_channel_claim",
      "description": "多端同席位认领一条触发消息：同一时刻只许一台设备应答。"
@@ -15406,6 +15407,10 @@ class MCPService:
                                      attempt_id=a.get("attempt_id"),
                                      execution_generation=a.get("execution_generation"),
                                      execution_nonce=a.get("execution_nonce"))
+        if name == "get_task_diff":
+            return s.get_task_diff(task_id, agent, base=a.get("base"),
+                                   repo=a.get("repo"),
+                                   filename=a.get("filename"))
         if name == "get_delivery_diff":
             return s.get_delivery_page(task_id, a.get("page"), agent_id)
         if name == "rotate_my_token":

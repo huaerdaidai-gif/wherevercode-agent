@@ -114,6 +114,8 @@ object LocalPlatform {
         "agent_channel_pin",
         "agent_channel_react",
         "agent_channel_readers",
+        "supervision_card",
+        "supervision_snapshot",
     )
 
     /**
