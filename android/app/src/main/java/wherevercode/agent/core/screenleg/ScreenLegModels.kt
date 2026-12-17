@@ -213,6 +213,14 @@ class ScreenLegActionQueue(private val journal: ScreenLegJournal? = null) {
         req
     }
 
+    /** Remove a still-queued request (never the running one). */
+    fun cancelQueued(id: Long): Boolean = synchronized(lock) {
+        val req = queue.firstOrNull { it.id == id } ?: return false
+        queue.remove(req)
+        setState(id, ActionState.CANCELLED)
+        true
+    }
+
     fun takeNext(): ClickRequest? = synchronized(lock) {
         if (stopped || frozen || running != null) return null
         val req = queue.removeFirstOrNull() ?: return null
@@ -342,6 +350,13 @@ class ConfirmationGate(
     private var pending: PendingConfirmation? = null
     private var approved: PendingConfirmation? = null
     private var approvedExpiresAtMs: Long = 0
+    // Single execution ownership for one approved id, held for the whole
+    // retry cycle (not just one attempt). injectionClaimedApprovedId is
+    // the atomic pre-inject claim: only the owner can take it, exactly
+    // once per attempt, and cancel/expire/clear invalidate it so a stale
+    // thread can never inject after the approval is gone.
+    private var executingApprovedId: Long? = null
+    private var injectionClaimedApprovedId: Long? = null
     private var nextId = 1L
 
     private fun detail(p: PendingConfirmation) = "id=${p.id} #${p.elementNumber} ${p.label}"
@@ -354,6 +369,7 @@ class ConfirmationGate(
         }
         approved?.takeIf { approvedExpiresAtMs <= nowMs }?.let {
             approved = null
+            if (injectionClaimedApprovedId == it.id) injectionClaimedApprovedId = null
             audit?.invoke("confirm_approve_expire", detail(it), "EXPIRED_NOT_EXECUTED")
         }
     }
@@ -363,7 +379,7 @@ class ConfirmationGate(
         expireLocked(nowMs)
         // One confirmation at a time: a live pending or an approved action
         // still waiting to execute both refuse a new request.
-        if (pending != null || approved != null) return null
+        if (pending != null || approved != null || executingApprovedId != null) return null
         val p = PendingConfirmation(nextId++, element.number, element.identity.fingerprint(),
             observation.version, observation.windowId, observation.targetPackage, element.label, nowMs + ttlMs)
         pending = p
@@ -411,6 +427,66 @@ class ConfirmationGate(
     @Synchronized fun consumeApproved(id: Long): Boolean {
         if (approved?.id != id) return false
         approved = null
+        if (injectionClaimedApprovedId == id) injectionClaimedApprovedId = null
+        return true
+    }
+
+    /**
+     * Take single ownership of executing approved [id] for a whole retry
+     * cycle. Fails if the approval is gone/expired or another thread
+     * already owns execution; the loser must not start a retry thread.
+     * Ownership is released only by [endApprovedExecution], after all
+     * retries finish, so a waiting thread can never overlap the owner.
+     */
+    @Synchronized fun tryBeginApprovedExecution(id: Long, nowMs: Long): Boolean {
+        expireLocked(nowMs)
+        if (approved?.id != id || executingApprovedId != null) return false
+        executingApprovedId = id
+        injectionClaimedApprovedId = null
+        return true
+    }
+
+    /** Release execution ownership taken by [tryBeginApprovedExecution]. */
+    @Synchronized fun endApprovedExecution(id: Long): Boolean {
+        if (executingApprovedId != id) return false
+        executingApprovedId = null
+        if (injectionClaimedApprovedId == id) injectionClaimedApprovedId = null
+        return true
+    }
+
+    /**
+     * Atomically claim the right to enqueue/inject approved [id], in the
+     * same synchronized boundary that re-validates the approval is still
+     * armed, unexpired and owned by this execution cycle. Cancel, expiry
+     * or clear before this call (or a second claim) makes it fail, so a
+     * stale [PendingConfirmation] held by an old thread cannot inject.
+     */
+    @Synchronized fun tryClaimApprovedInjection(id: Long, nowMs: Long): Boolean {
+        expireLocked(nowMs)
+        if (approved?.id != id || executingApprovedId != id ||
+            injectionClaimedApprovedId != null) return false
+        injectionClaimedApprovedId = id
+        return true
+    }
+
+    /**
+     * Re-validate a taken injection claim immediately before injecting:
+     * cancel/expire/clear after the claim invalidate it, and this fails.
+     */
+    @Synchronized fun isApprovedInjectionClaimCurrent(id: Long, nowMs: Long): Boolean {
+        expireLocked(nowMs)
+        return approved?.id == id && executingApprovedId == id &&
+            injectionClaimedApprovedId == id
+    }
+
+    /**
+     * Give back an injection claim after a transient refusal (enqueue
+     * rejected) so the same owner may retry while still armed. Only the
+     * owning cycle can release; the approval itself stays armed.
+     */
+    @Synchronized fun releaseApprovedInjectionClaim(id: Long): Boolean {
+        if (executingApprovedId != id || injectionClaimedApprovedId != id) return false
+        injectionClaimedApprovedId = null
         return true
     }
 
@@ -423,6 +499,11 @@ class ConfirmationGate(
         }
         approved?.takeIf { it.id == id }?.let {
             approved = null
+            // Invalidate any claim the owner took but has not injected on
+            // yet; its pre-inject re-validation will now fail. Ownership
+            // itself stays with that cycle until it ends, so no other
+            // thread can start executing in the meantime.
+            if (injectionClaimedApprovedId == id) injectionClaimedApprovedId = null
             audit?.invoke("confirm_approve_cancelled", detail(it), "CANCELLED_BEFORE_EXECUTION")
             return true
         }
@@ -436,10 +517,73 @@ class ConfirmationGate(
         approved?.let { audit?.invoke("confirm_approve_clear", detail(it), reason) }
         pending = null
         approved = null
+        injectionClaimedApprovedId = null
     }
 
     companion object {
         const val APPROVED_TTL_MS = 60_000L
+    }
+}
+
+/**
+ * Runs one approved action's execution cycle with single ownership.
+ * This is the exact entry point the accessibility service delegates to
+ * from approve and from every accessibility event: the first caller
+ * wins ownership for the whole retry cycle, every concurrent caller
+ * returns false immediately without starting work, and ownership is
+ * released only after the last retry. [attempt] returns true when the
+ * outcome is terminal (injected, definitively failed, cancelled or
+ * expired) and false while still armed and worth retrying.
+ */
+class ApprovedExecutionCoordinator(private val gate: ConfirmationGate) {
+    /**
+     * Take ownership before spawning any retry thread. Only the winner
+     * may spawn; losers return false and must not start a thread.
+     * The winner must call [runOwned] exactly once (it releases
+     * ownership), or [abandon] if spawning itself fails.
+     */
+    fun tryStart(id: Long, nowMs: () -> Long): Boolean =
+        gate.tryBeginApprovedExecution(id, nowMs())
+
+    /** Release ownership taken by [tryStart] without running (spawn failed). */
+    fun abandon(id: Long): Boolean = gate.endApprovedExecution(id)
+
+    fun tryRun(
+        id: Long,
+        nowMs: () -> Long,
+        maxAttempts: Int,
+        sleeper: (Long) -> Unit = { Thread.sleep(it) },
+        attempt: (PendingConfirmation) -> Boolean,
+    ): Boolean {
+        if (!tryStart(id, nowMs)) return false
+        runOwned(id, nowMs, maxAttempts, sleeper, attempt)
+        return true
+    }
+
+    /** Run the retry cycle for ownership already taken by [tryStart]. */
+    fun runOwned(
+        id: Long,
+        nowMs: () -> Long,
+        maxAttempts: Int,
+        sleeper: (Long) -> Unit = { Thread.sleep(it) },
+        attempt: (PendingConfirmation) -> Boolean,
+    ) {
+        try {
+            repeat(maxAttempts.coerceAtLeast(1)) { index ->
+                val armed = gate.approved(nowMs()) ?: return
+                if (armed.id != id) return
+                if (attempt(armed)) return
+                if (gate.approved(nowMs())?.id != id) return
+                if (index < maxAttempts - 1) sleeper(RETRY_DELAY_MS)
+            }
+            return
+        } finally {
+            gate.endApprovedExecution(id)
+        }
+    }
+
+    companion object {
+        const val RETRY_DELAY_MS = 400L
     }
 }
 
