@@ -345,6 +345,10 @@ class HandHostService : Service() {
          * never a file. Shared by the native Hand host and the local
          * OpenCode direct chat so both ACP paths see the same provider.
          */
+        // Huawei DevEco proxy on the K70 loopback: sandbox opencode
+        // shares it, so inject it when the model page has no usable
+        // entry; if the proxy is down the prompt fails with a real
+        // error instead of hanging on an empty config.
         private fun devEcoFallbackEnv(): Map<String, String> =
             P3Native.opencodeProviderEnv(
                 "http://127.0.0.1:17128/v2", "GLM-5.3-DevEco", "deveco-local")
@@ -441,13 +445,4 @@ class HandHostService : Service() {
             }.start()
         }
     }
-
-    /**
-     * Huawei DevEco proxy runs in the K70 Termux container on the same
-     * loopback (127.0.0.1:17128/v2, GLM-5.3-DevEco): sandbox opencode
-     * shares the loopback, so inject it when the model page has no
-     * usable entry. If the proxy is down the prompt fails with a real
-     * error frame instead of hanging on an empty config.
-     */
-
 }
