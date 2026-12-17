@@ -1510,7 +1510,7 @@ object SiteSeatScripts {
     private fun spec(providerId: String): Spec? = when (providerId) {
         "gpt" -> Spec(
             composer = listOf("#prompt-textarea", "[data-testid=\"prompt-textarea\"]", "div[contenteditable=\"true\"]#prompt-textarea", "form div[contenteditable=\"true\"]"),
-            send = listOf("button[data-testid=\"send-button\"]", "#composer-submit-button", "button[aria-label*=\"Send prompt\" i]"),
+            send = listOf("button[data-testid=\"send-button\"]", "#composer-submit-button", "button[aria-label*=\"Send prompt\" i]", "button[aria-label*=\"Send\" i]", "button[aria-label*=\"发送\"]"),
             stop = listOf("button[data-testid=\"stop-button\"]"),
             replies = "[data-message-author-role=\"assistant\"] .markdown, [data-message-author-role=\"assistant\"]",
             gemini = false,
@@ -1574,7 +1574,7 @@ object SiteSeatScripts {
 
     private fun prelude(spec: Spec): String = """
         const wcVis = e => { if (!e || e.disabled || e.readOnly) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; return (e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0); };
-        const wcPick = sels => { for (const sel of sels) { const el = document.querySelector(sel); if (wcVis(el)) return el; } return null; };
+        const wcPick = sels => { for (const sel of sels) { for (const el of document.querySelectorAll(sel)) { if (wcVis(el)) return el; } } return null; };
         const wcComposer = () => wcPick(${jsList(spec.composer)});
         const wcAnyComposer = () => { for (const sel of ${jsList(spec.composer)}) { const el = document.querySelector(sel); if (el && !el.disabled && !el.readOnly) return el; } return null; };
         const wcSendBtn = () => wcPick(${jsList(spec.send)});
@@ -1622,7 +1622,7 @@ object SiteSeatScripts {
             $geminiState
             const btn = wcSendBtn();
             const sendReady = !!btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true';
-            const ok = exact() && editorOk && sendReady;
+            const ok = exact() && editorOk;
             return JSON.stringify({ok: ok, exact: exact(), editorOk: editorOk, sendReady: sendReady, typed: q.length, actual: wcText(ce).length});
           })()""".replace("\n", " ")
         val send = "(() => { $pre const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()"

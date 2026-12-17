@@ -1507,4 +1507,12 @@ final class WebSeat322Tests: XCTestCase {
             unknownProvider.probe,
             WebSeatScriptLibrary.genericSet().probe)
     }
+
+    func testInsertDoesNotGateOnSynchronousSendReady() {
+        let insert = SiteSeatScripts.scriptSet(providerId: "gpt").insertTemplate
+        XCTAssertTrue(insert.contains("const ok = exact() && editorOk;"))
+        XCTAssertFalse(insert.contains("editorOk && sendReady"))
+        XCTAssertTrue(insert.contains("sendReady: sendReady"))
+        XCTAssertTrue(SiteSeatScripts.scriptSet(providerId: "gpt").send.contains("querySelectorAll(sel)"))
+    }
 }
