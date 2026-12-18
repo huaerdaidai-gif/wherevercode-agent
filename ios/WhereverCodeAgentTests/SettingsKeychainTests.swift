@@ -141,5 +141,19 @@ final class SettingsKeychainTests: XCTestCase {
         XCTAssertFalse(WebhookSigning.verify(secret: "wrong", timestamp: 1000, eventId: "e1", body: body, signature: sig, now: 1100, seenEventIds: []))
         XCTAssertFalse(WebhookSigning.verify(secret: "s3cret", timestamp: 1000, eventId: "e1", body: body, signature: sig, now: 2000, seenEventIds: []))
         XCTAssertFalse(WebhookSigning.verify(secret: "s3cret", timestamp: 1000, eventId: "e1", body: body, signature: sig, now: 1100, seenEventIds: ["e1"]))
+        // 篡改 body/eventId、边界时间戳
+        XCTAssertFalse(WebhookSigning.verify(secret: "s3cret", timestamp: 1000, eventId: "e1", body: Data("x".utf8), signature: sig, now: 1100, seenEventIds: []))
+        XCTAssertFalse(WebhookSigning.verify(secret: "s3cret", timestamp: 1000, eventId: "e2", body: body, signature: sig, now: 1100, seenEventIds: []))
+        XCTAssertTrue(WebhookSigning.verify(secret: "s3cret", timestamp: 1000, eventId: "e1", body: body, signature: sig, now: 1300, seenEventIds: []))
+        XCTAssertFalse(WebhookSigning.verify(secret: "s3cret", timestamp: 1000, eventId: "e1", body: body, signature: sig, now: 1301, seenEventIds: []))
+    }
+    func testWebhookReplayAtomic() async {
+        UserDefaults.standard.removeObject(forKey: "webhook.seenEventIds.v1")
+        let body = Data("{}".utf8)
+        let sig = WebhookSigning.signature(secret: "s", timestamp: 1000, eventId: "r1", body: body)
+        async let a = WebhookSigning.handleIncoming(secret: "s", timestamp: 1000, eventId: "r1", body: body, signature: sig, now: 1000)
+        async let b = WebhookSigning.handleIncoming(secret: "s", timestamp: 1000, eventId: "r1", body: body, signature: sig, now: 1000)
+        let results = await [a, b]
+        XCTAssertEqual(results.filter { $0 }.count, 1)
     }
 }
