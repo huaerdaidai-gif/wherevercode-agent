@@ -20,9 +20,10 @@ CI 绿报审，不合 main，不出包；真机闭环才算通。
   thinking/tool/其他行内文本）
 - replies = receive 行内的 message_text_content（收窄，不再用未收窄的
   `[class*="markdown-body"]`，用户/历史/页脚 markdown 不成候选）
-- users = `[data-testid="send_message"]`（对称标记，**待真机探针证实**；
-  缺失时 users=0 严格返回，不回退 data-turn/conversation-turn/SR
-  猜测；confirm 回退 composer/blocks/path，不误报用户行）
+- users：B3（4bf3312d）已删 send_message 猜测（无脱敏真机 DOM
+  证据）；strictRowText（muse1 机制）只认 receive 行内
+  message_text_content，users 仅 data-turn/SR 回退计数，
+  confirm 回退 composer/blocks/path
 - stop = 停止生成/停止 aria-label、role=button 停止、data-testid stop
 - 完成判定沿用通用引擎：stop 不可见且候选文本连续稳定 >=2 轮才 SETTLED，
   流式半截不交付；text 选择器存在时零候选直接 level=none，
@@ -55,7 +56,9 @@ aria、文本长度），猜测夹具标注且不作验收。
 
 Android `WebSeat.kt` 与 iOS `WebSeat.swift` 的 SiteSeatScripts 同步：
 Spec 新增 text 字段、豆包 Spec、wcTextSel 严格行内取文、显式 users
-严格计数、零候选不猜守卫；完成判定双端同口径
+strictRowText 守卫（sr 不捞 thinking）；完成判定双端同口径
 `!pickEmpty && !stopVisible && stable>=2`。负例断言在 Android
-WebSeatSelfServiceTest 与 iOS WebSeatTests，iOS 另有 WKWebView
-真 DOM 夹具（缺失/空 text、send_message 缺失、stop 可见）。
+WebSeatSelfServiceTest 与 iOS WebSeatTests；iOS 有 WKWebView
+真 DOM 夹具，Android B2 补 Rhino 真行为夹具
+WebSeatDoubaoRhinoTest（user/thinking 行、text 缺失/空、
+send_message 缺失、stop 可见）。
