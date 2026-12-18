@@ -1162,19 +1162,14 @@ function __El(tag, attrs, children) {
     node.parentElement = this;
     this.childNodes.push(node);
   }
+  // Plain properties, not defineProperty getters: Rhino
+  // accessor-descriptor support is partial. Tree is static.
+  this.textContent = __textNodes(this)
+    .map(function (n) { return n.nodeValue; }).join('');
+  this.innerText = __textNodes(this)
+    .map(function (n) { return n.nodeValue.trim(); })
+    .filter(Boolean).join('\n');
 }
-Object.defineProperty(__El.prototype, 'textContent', {
-  get: function () {
-    return __textNodes(this).map(function (n) { return n.nodeValue; }).join('');
-  }
-});
-Object.defineProperty(__El.prototype, 'innerText', {
-  get: function () {
-    return __textNodes(this)
-      .map(function (n) { return n.nodeValue.trim(); })
-      .filter(Boolean).join('\n');
-  }
-});
 __El.prototype.getAttribute = function (name) {
   return name in this.attrs ? this.attrs[name] : null;
 };
