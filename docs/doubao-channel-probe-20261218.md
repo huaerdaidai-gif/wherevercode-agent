@@ -55,7 +55,7 @@ aria、文本长度），猜测夹具标注且不作验收。
 ## 双端对齐
 
 Android `WebSeat.kt` 与 iOS `WebSeat.swift` 的 SiteSeatScripts 同步：
-Spec 新增 text 字段、豆包 Spec、wcTextSel 严格行内取文、显式 users
+Spec rowText/strictRowText（muse1 机制）、豆包 Spec 严格行内取文、
 strictRowText 守卫（sr 不捞 thinking）；完成判定双端同口径
 `!pickEmpty && !stopVisible && stable>=2`。负例断言在 Android
 WebSeatSelfServiceTest 与 iOS WebSeatTests；iOS 有 WKWebView
