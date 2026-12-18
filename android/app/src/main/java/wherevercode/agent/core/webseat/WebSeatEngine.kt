@@ -383,6 +383,7 @@ class WebSeatSession(
                     resolved.homeUrl, st.href),
                 composer = st.composer,
                 href = st.href,
+                driverId = resolved.driverId,
             )
             if (ok) {
                 streak += 1
@@ -602,8 +603,17 @@ class WebSeatSession(
             "eds=${obj.optInt("eds", 0)} body=${obj.optString("body", "").take(80)}"
     }
 
+    data class ExtractSnapshot(
+        val stop: Boolean,
+        val candidates: List<String>,
+        val href: String,
+        val users: Int = 0,
+        val rows: Int = 0,
+        val path: String = "",
+    )
+
     /** 抽取当前页面的候选消息块（通用驱动）。 */
-    private suspend fun extractCandidates(): Triple<Boolean, List<String>, String>? {
+    private suspend fun extractCandidates(): ExtractSnapshot? {
         val raw = evalString(scripts.extract) ?: return null
         val obj = try {
             JSONObject(raw)
@@ -615,7 +625,14 @@ class WebSeatSession(
         if (arr != null) {
             for (i in 0 until arr.length()) list.add(arr.optString(i))
         }
-        return Triple(obj.optBoolean("stop", false), list, obj.optString("href", ""))
+        return ExtractSnapshot(
+            stop = obj.optBoolean("stop", false),
+            candidates = list,
+            href = obj.optString("href", ""),
+            users = obj.optInt("users", 0),
+            rows = obj.optInt("rows", list.size),
+            path = obj.optString("path", ""),
+        )
     }
 
     /**
@@ -660,7 +677,11 @@ class WebSeatSession(
                     throw WebSeatException("页面未就绪（新文档/目标页/焦点校验未通过）。")
                 }
             }
-            val before = extractCandidates()?.second ?: emptyList()
+            val beforeSnap = extractCandidates()
+            val before = beforeSnap?.candidates ?: emptyList()
+            val beforeUsers = beforeSnap?.users ?: 0
+            val beforeRows = beforeSnap?.rows ?: before.size
+            val beforePath = beforeSnap?.path ?: ""
 
             phase = "TYPE"
             val insRaw = evalString(scripts.insert(question))
@@ -699,14 +720,22 @@ class WebSeatSession(
                 } catch (e: Exception) {
                     continue
                 }
-                if (obj.optInt("blocks", 0) > before.size ||
-                    obj.optBoolean("composerEmpty", false)
+                val confirmPath = obj.optString("path", "")
+                if (WebSeatAskPolicy.confirmOk(
+                        beforeBlocks = before.size,
+                        beforeUsers = beforeUsers,
+                        blocks = obj.optInt("blocks", 0),
+                        users = obj.optInt("users", 0),
+                        composerEmpty = obj.optBoolean("composerEmpty", false),
+                        pathChanged = target == "new" &&
+                            confirmPath.isNotEmpty() && confirmPath != beforePath,
+                    )
                 ) {
                     confirmed = true
                 }
             }
             if (!confirmed) {
-                throw WebSeatException("发送未确认（无新消息块、输入框未清空）。")
+                throw WebSeatException("发送未确认（无新用户行、网址未变、无新消息块、输入框未清空）。")
             }
             marks?.sendConfirmed = true
             blurAfterSend()
@@ -715,35 +744,56 @@ class WebSeatSession(
             phase = "EXTRACT"
             var lastPick = ""
             var stable = 0
+            var emptyStreak = 0
             var href = want
-            repeat(110) {
-                delay(800)
-                val snap = extractCandidates() ?: return@repeat
-                if (snap.third.isNotEmpty()) href = snap.third
-                val pick = GenericReplyPicker.pickReply(before, snap.second, question)
-                    ?: return@repeat
-                marks?.replyExtracted = true
-                if (GenericReplyPicker.isSettled(lastPick, pick, snap.first)) {
-                    stable += 1
-                    if (stable >= 2) {
+            // Slow generation waits (stop visible); a partial
+            // reply is never returned as final (326).
+            for (poll in 1..WebSeatAskPolicy.EXTRACT_MAX_POLLS) {
+                delay(WebSeatAskPolicy.EXTRACT_POLL_MS)
+                val snap = extractCandidates()
+                if (snap != null && snap.href.isNotEmpty()) href = snap.href
+                val pick = snap?.let {
+                    GenericReplyPicker.pickReply(
+                        before, it.candidates, question, beforeRows, it.rows)
+                }
+                if (pick != null) {
+                    marks?.replyExtracted = true
+                    emptyStreak = 0
+                    if (GenericReplyPicker.isSettled(lastPick, pick, snap.stop)) {
+                        stable += 1
+                    } else {
+                        stable = 0
+                    }
+                    lastPick = pick
+                } else {
+                    stable = 0
+                    if (snap != null && !snap.stop) emptyStreak += 1
+                    else if (snap?.stop == true) emptyStreak = 0
+                }
+                when (WebSeatAskPolicy.extractDecision(
+                    pickEmpty = pick == null,
+                    stopVisible = snap?.stop ?: false,
+                    stableCount = stable,
+                    emptyStreak = emptyStreak,
+                    poll = poll,
+                )) {
+                    WebSeatAskPolicy.ExtractDecision.SETTLED -> {
                         marks?.completionObserved = true
                         return GenericAskOutcome(
-                            text = pick, href = href,
+                            text = lastPick, href = href,
                             sendConfirmed = true, extractOk = true, completionOk = true,
                         )
                     }
-                } else {
-                    stable = 0
+                    WebSeatAskPolicy.ExtractDecision.STRUCTURE_CHANGED ->
+                        throw WebSeatException(
+                            "页面结构变化：已确认提交，但抽不到回复行（选择器失效）。")
+                    WebSeatAskPolicy.ExtractDecision.TIMEOUT_UNKNOWN ->
+                        throw WebSeatException(
+                            "等待回复超时（结果未知，不发半成品）。")
+                    WebSeatAskPolicy.ExtractDecision.WAIT -> Unit
                 }
-                lastPick = pick
             }
-            if (lastPick.isNotEmpty()) {
-                return GenericAskOutcome(
-                    text = lastPick, href = href,
-                    sendConfirmed = true, extractOk = true, completionOk = false,
-                )
-            }
-            throw WebSeatException("等待回复超时。")
+            throw WebSeatException("等待回复超时（结果未知，不发半成品）。")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -877,6 +927,13 @@ class WebSeatEngine(
         }
     }
 
+    private data class PendingChannelReply(
+        val chunks: List<String>,
+        val claimVersion: Int,
+        val href: String,
+        val effectiveRoot: String,
+    )
+
     private class SeatRuntime {
         val cursors = mutableMapOf<String, String?>()
         val threads = mutableMapOf<String, String>()
@@ -888,6 +945,10 @@ class WebSeatEngine(
         // (reply or failure notice): retry only the post with
         // the same effectKeys, never re-ask the page.
         val pendingDirect = DirectDmPending()
+        // Channel replies generated but not yet fully posted:
+        // retry only the post (same effectKeys + claim fields),
+        // never re-ask the page (326).
+        val pendingChannel = mutableMapOf<String, PendingChannelReply>()
         var channelMemberIds: Map<String, Set<String>> = emptyMap()
         // Canonical seat id as the server knows this token (322 merge:
         // gpt-web token -> chatgpt seat). Refreshed from
@@ -1798,6 +1859,39 @@ class WebSeatEngine(
         if (isDM) {
             return handleDirectDM(seat, runtime, transport, channelId, message)
         }
+        // Pending-first: a generated channel reply whose post
+        // failed retries only the post (same effectKeys, claim
+        // fields on chunk 0); the page is never re-asked (326).
+        runtime.pendingChannel[message.id]?.let { pending ->
+            return try {
+                pending.chunks.forEachIndexed { index, chunk ->
+                    val postedId = transport.postMessageEx(
+                        channelId = channelId,
+                        text = chunk,
+                        replyTo = message.id,
+                        effectKey = "webseat-${seat.seatId}-${message.id}-$index",
+                        claimMessageId = if (index == 0) message.id else null,
+                        claimVersion = if (index == 0) pending.claimVersion else null,
+                        instance = if (index == 0) seat.seatId else null,
+                        threadKey = message.threadKey,
+                    )
+                    if (postedId.isNotEmpty()) {
+                        runtime.msgRoot[postedId] = pending.effectiveRoot
+                    }
+                }
+                runtime.pendingChannel.remove(message.id)
+                rememberThread(seat, runtime, pending.effectiveRoot, pending.href)
+                runtime.msgRoot[message.id] = pending.effectiveRoot
+                statuses[seat.seatId] = WebSeatStatus.ONLINE
+                notifyChanged()
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("WebSeatEngine", "pending channel post retry failed", e)
+                false
+            }
+        }
         // Duty gate first: standby instances must not touch the composer.
         // Server claim repeats the check atomically; query failure is
         // fail-closed and does not advance the cursor.
@@ -1879,9 +1973,16 @@ class WebSeatEngine(
             }
         }
         when (claim.state) {
-            "completed", "unknown", "exhausted", "standby",
+            "completed", "unknown", "exhausted", "standby" -> return true
+            // We passed our instance yet the server cannot match
+            // it (registration/heartbeat lag): hold the cursor
+            // and retry instead of silently swallowing the @.
             "duty_offline", "instance_required",
-            "instance_not_registered" -> return true
+            "instance_not_registered" -> {
+                Log.w("WebSeatEngine",
+                    "claim ${claim.state} instance=$instance message=${message.id}")
+                return false
+            }
             "claimed" -> Unit
             else -> return false
         }
@@ -1899,11 +2000,13 @@ class WebSeatEngine(
                 }
             }
         }
+        var submittedFlag = false
         try {
             val (reply, href) = session.ask(
                 question = question,
                 target = runtime.threads[effectiveRoot] ?: "new",
                 onSubmitted = {
+                    submittedFlag = true
                     try {
                         transport.renewClaim(
                             channelId, message.id, claimVersion, submitted = true,
@@ -1915,18 +2018,33 @@ class WebSeatEngine(
             )
             renewJob.cancel()
             val chunks = chunkWebSeatText(reply)
-            chunks.forEachIndexed { index, chunk ->
-                val postedId = transport.postMessageEx(
-                    channelId = channelId,
-                    text = chunk,
-                    replyTo = message.id,
-                    effectKey = "webseat-${seat.seatId}-${message.id}-$index",
-                    claimMessageId = if (index == 0) message.id else null,
-                    claimVersion = if (index == 0) claimVersion else null,
-                    threadKey = message.threadKey,
-                )
-                if (postedId.isNotEmpty()) runtime.msgRoot[postedId] = effectiveRoot
+            // Store before posting: a post failure retries only
+            // the post next cycle, claim stays uncompleted
+            // until chunk 0 lands (326).
+            runtime.pendingChannel[message.id] = PendingChannelReply(
+                chunks = chunks, claimVersion = claimVersion,
+                href = href, effectiveRoot = effectiveRoot)
+            try {
+                chunks.forEachIndexed { index, chunk ->
+                    val postedId = transport.postMessageEx(
+                        channelId = channelId,
+                        text = chunk,
+                        replyTo = message.id,
+                        effectKey = "webseat-${seat.seatId}-${message.id}-$index",
+                        claimMessageId = if (index == 0) message.id else null,
+                        claimVersion = if (index == 0) claimVersion else null,
+                        instance = if (index == 0) instance else null,
+                        threadKey = message.threadKey,
+                    )
+                    if (postedId.isNotEmpty()) runtime.msgRoot[postedId] = effectiveRoot
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("WebSeatEngine", "channel reply post failed; pending retained", e)
+                return false
             }
+            runtime.pendingChannel.remove(message.id)
             rememberThread(seat, runtime, effectiveRoot, href)
             runtime.msgRoot[message.id] = effectiveRoot
             runtime.softRounds.remove(message.id)
@@ -1936,7 +2054,9 @@ class WebSeatEngine(
         } catch (e: CancellationException) {
             renewJob.cancel()
             try {
-                transport.releaseClaim(channelId, message.id, claimVersion, "not_submitted")
+                transport.releaseClaim(
+                    channelId, message.id, claimVersion,
+                    if (submittedFlag) "submitted_unknown" else "not_submitted")
             } catch (ignored: Exception) {
             }
             throw e
@@ -1947,12 +2067,9 @@ class WebSeatEngine(
             // 其他席位接手（共享上限 3 次，最后一次平台发汇总通知）。
             val phase = (e as? WebSeatException)?.message
                 ?.substringAfter("[", "")?.substringBefore("]", "") ?: ""
-            val submitted = phase == "CONFIRM" || phase == "EXTRACT"
-            val outcome = when {
-                submitted -> "submitted_unknown"
-                sharedAttempts >= 3 -> "failed_final"
-                else -> "not_submitted"
-            }
+            val submitted = submittedFlag ||
+                phase == "CONFIRM" || phase == "EXTRACT"
+            val outcome = WebSeatAskPolicy.claimOutcome(submitted, sharedAttempts)
             try {
                 transport.releaseClaim(channelId, message.id, claimVersion, outcome)
             } catch (ignored: Exception) {

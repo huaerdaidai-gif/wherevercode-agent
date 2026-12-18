@@ -899,7 +899,7 @@ object ClaudeSeatScripts {
         """(() => { const ce = document.querySelector('div[contenteditable="true"]'); """ +
             """const txt = ce ? (ce.innerText || '').trim() : ''; """ +
             """const users = document.querySelectorAll('[data-testid="user-message"]').length; """ +
-            """return JSON.stringify({path: location.pathname, users: users, composerEmpty: txt.length === 0}); })()"""
+            """return JSON.stringify({path: location.pathname, users: users, composerPresent: !!ce, composerEmpty: !!ce && txt.length === 0}); })()"""
 
     /** 失败时的页面体检：网址、可见性、焦点、视口尺寸、输入框个数、正文开头。 */
     const val HEALTH: String =
@@ -1129,14 +1129,70 @@ object WebSeatVerifyPolicy {
         sameSite: Boolean,
         composer: Boolean,
         href: String,
+        driverId: String = "",
     ): Boolean = if (target == "new") {
-        if (usesClaudeDriver) {
-            path == "/new" && messageCount == 0
-        } else {
-            sameSite && composer
+        when {
+            usesClaudeDriver -> path == "/new" && messageCount == 0
+            // GPT fresh conversation lives at /; landing on /c/…
+            // means the old conversation is still open and the
+            // question would be appended to it (326).
+            driverId == WebSeatDriverKind.GPT ->
+                sameSite && composer && (path == "/" || path.isEmpty())
+            driverId == WebSeatDriverKind.GEMINI ->
+                sameSite && composer && (path == "/app" || path == "/app/")
+            else -> sameSite && composer
         }
     } else {
         href.startsWith(target)
+    }
+}
+
+/** Pure ask CONFIRM/EXTRACT decisions for site drivers (326,
+ * mirror of iOS WebSeatAskPolicy). CONFIRM needs site evidence
+ * the question left (new user row / conversation path change /
+ * composer really cleared / new reply block). EXTRACT never
+ * returns a partial reply: slow generation waits, a confirmed
+ * submit with no reply row and no stop control is an explicit
+ * page-structure failure, and deadline expiry is unknown. */
+object WebSeatAskPolicy {
+    const val EXTRACT_MAX_POLLS = 300
+    const val EXTRACT_POLL_MS = 800L
+    const val STRUCTURE_EMPTY_POLLS = 20
+
+    fun confirmOk(
+        beforeBlocks: Int,
+        beforeUsers: Int,
+        blocks: Int,
+        users: Int,
+        composerEmpty: Boolean,
+        pathChanged: Boolean,
+    ): Boolean = users > beforeUsers || pathChanged ||
+        composerEmpty || blocks > beforeBlocks
+
+    enum class ExtractDecision { WAIT, SETTLED, STRUCTURE_CHANGED, TIMEOUT_UNKNOWN }
+
+    fun extractDecision(
+        pickEmpty: Boolean,
+        stopVisible: Boolean,
+        stableCount: Int,
+        emptyStreak: Int,
+        poll: Int,
+        maxPolls: Int = EXTRACT_MAX_POLLS,
+    ): ExtractDecision = when {
+        stableCount >= 2 -> ExtractDecision.SETTLED
+        pickEmpty && !stopVisible && emptyStreak >= STRUCTURE_EMPTY_POLLS ->
+            ExtractDecision.STRUCTURE_CHANGED
+        poll >= maxPolls -> ExtractDecision.TIMEOUT_UNKNOWN
+        else -> ExtractDecision.WAIT
+    }
+
+    /** Claim outcome after a failure: anything at/after submit
+     * is submitted_unknown (never handed over for a duplicate
+     * ask); only a provably unsubmitted failure may retry. */
+    fun claimOutcome(submitted: Boolean, sharedAttempts: Int): String = when {
+        submitted -> "submitted_unknown"
+        sharedAttempts >= 3 -> "failed_final"
+        else -> "not_submitted"
     }
 }
 
@@ -1470,9 +1526,9 @@ object GenericSeatScripts {
 
     const val SEND_BY_ENTER: String = """(() => {         const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;  const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));  const wcComposer = () => { const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt" i]', 'textarea[data-testid="prompt-textarea"]'];  for (const sel of pri) { const el = document.querySelector(sel); if (wcVis(el)) return el; }  const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; };  const ce = wcComposer();  if (!ce) return 'no-composer'; ce.focus();  ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true}));  return 'enter'; })()"""
 
-    const val CONFIRM: String = """(() => {         const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;  const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));  const wcComposer = () => { const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt" i]', 'textarea[data-testid="prompt-textarea"]'];  for (const sel of pri) { const el = document.querySelector(sel); if (wcVis(el)) return el; }  const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; };         const wcCands = () => { const out = [];  const asst = document.querySelectorAll('[data-message-author-role="assistant"] .markdown, [data-message-author-role="assistant"], model-response message-content, model-response .model-response-text, .model-response-text');  if (asst.length) { const seen = new Set(); asst.forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }); return out; }  const sels = '[data-testid*="message" i], [data-message], [class*="message" i], [class*="markdown" i], [class*="prose" i]';  document.querySelectorAll(sels).forEach(el => { const t = (el.innerText || '').trim(); if (t) out.push(t); });  if (out.length === 0) { const main = document.querySelector('main') || document.body;  if (main) { main.querySelectorAll('p, li, pre, blockquote').forEach(el => { const t = (el.innerText || '').trim(); if (t.length > 1) out.push(t); }); } }  return out; };  const ce = wcComposer();  const txt = ce ? ((ce.value !== undefined ? ce.value : ce.innerText) || '').trim() : '';  return JSON.stringify({path: location.pathname, blocks: wcCands().length, composerEmpty: txt.length === 0}); })()"""
+    const val CONFIRM: String = """(() => {         const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;  const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));  const wcComposer = () => { const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt" i]', 'textarea[data-testid="prompt-textarea"]'];  for (const sel of pri) { const el = document.querySelector(sel); if (wcVis(el)) return el; }  const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; };         const wcCands = () => { const out = [];  const asst = document.querySelectorAll('[data-message-author-role="assistant"] .markdown, [data-message-author-role="assistant"], model-response message-content, model-response .model-response-text, .model-response-text');  if (asst.length) { const seen = new Set(); asst.forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }); return out; }  const sels = '[data-testid*="message" i], [data-message], [class*="message" i], [class*="markdown" i], [class*="prose" i]';  document.querySelectorAll(sels).forEach(el => { const t = (el.innerText || '').trim(); if (t) out.push(t); });  if (out.length === 0) { const main = document.querySelector('main') || document.body;  if (main) { main.querySelectorAll('p, li, pre, blockquote').forEach(el => { const t = (el.innerText || '').trim(); if (t.length > 1) out.push(t); }); } }  return out; };  const ce = wcComposer();  const txt = ce ? ((ce.value !== undefined ? ce.value : ce.innerText) || '').trim() : '';  return JSON.stringify({path: location.pathname, blocks: wcCands().length, composerPresent: !!ce, composerEmpty: !!ce && txt.length === 0}); })()"""
 
-    const val EXTRACT: String = """(() => {         const wcCands = () => { const out = [];  const asst = document.querySelectorAll('[data-message-author-role="assistant"] .markdown, [data-message-author-role="assistant"], model-response message-content, model-response .model-response-text, .model-response-text');  if (asst.length) { const seen = new Set(); asst.forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }); return out; }  const sels = '[data-testid*="message" i], [data-message], [class*="message" i], [class*="markdown" i], [class*="prose" i]';  document.querySelectorAll(sels).forEach(el => { const t = (el.innerText || '').trim(); if (t) out.push(t); });  if (out.length === 0) { const main = document.querySelector('main') || document.body;  if (main) { main.querySelectorAll('p, li, pre, blockquote').forEach(el => { const t = (el.innerText || '').trim(); if (t.length > 1) out.push(t); }); } }  return out; };  const stop = !!document.querySelector('button[data-testid="stop-button"]') || Array.from(document.querySelectorAll('button, [role="button"]'))  .some(x => /stop|停止生成|停止/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.textContent || '')));  return JSON.stringify({stop: stop, candidates: wcCands(), href: location.href}); })()"""
+    const val EXTRACT: String = """(() => {         const wcCands = () => { const out = [];  const asst = document.querySelectorAll('[data-message-author-role="assistant"] .markdown, [data-message-author-role="assistant"], model-response message-content, model-response .model-response-text, .model-response-text');  if (asst.length) { const seen = new Set(); asst.forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }); return out; }  const sels = '[data-testid*="message" i], [data-message], [class*="message" i], [class*="markdown" i], [class*="prose" i]';  document.querySelectorAll(sels).forEach(el => { const t = (el.innerText || '').trim(); if (t) out.push(t); });  if (out.length === 0) { const main = document.querySelector('main') || document.body;  if (main) { main.querySelectorAll('p, li, pre, blockquote').forEach(el => { const t = (el.innerText || '').trim(); if (t.length > 1) out.push(t); }); } }  return out; };  const wcStopVis = e => { if (!e) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; const cs = window.getComputedStyle ? getComputedStyle(e) : null; return ((e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0)) && (!cs || (cs.display !== 'none' && cs.visibility !== 'hidden')); };  const stop = Array.from(document.querySelectorAll('button[data-testid="stop-button"], button, [role="button"]'))  .some(x => wcStopVis(x) && /stop|停止生成|停止/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.textContent || '') + ' ' + (x.getAttribute('data-testid') || '')));  const wcCs = wcCands();  return JSON.stringify({stop: stop, candidates: wcCs, users: 0, rows: wcCs.length, path: location.pathname, href: location.href}); })()"""
 
     const val HEALTH: String = """(() => { try { return JSON.stringify({href: location.href, title: document.title,  vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight,  eds: document.querySelectorAll('textarea, [contenteditable="true"], [contenteditable=""]').length,  body: (document.body ? document.body.innerText : '').slice(0, 200)}); }  catch (e) { return JSON.stringify({err: '' + e}); } })()"""
 
@@ -1505,6 +1561,8 @@ object SiteSeatScripts {
         val stop: List<String>,
         val replies: String,
         val gemini: Boolean,
+        val users: String = "",
+        val rows: String = "",
     )
 
     private fun spec(providerId: String): Spec? = when (providerId) {
@@ -1512,8 +1570,10 @@ object SiteSeatScripts {
             composer = listOf("#prompt-textarea", "[data-testid=\"prompt-textarea\"]", "div[contenteditable=\"true\"]#prompt-textarea", "form div[contenteditable=\"true\"]"),
             send = listOf("button[data-testid=\"send-button\"]", "#composer-submit-button", "button[aria-label*=\"Send prompt\" i]", "button[aria-label*=\"Send\" i]", "button[aria-label*=\"发送\"]"),
             stop = listOf("button[data-testid=\"stop-button\"]"),
-            replies = "[data-message-author-role=\"assistant\"] .markdown, [data-message-author-role=\"assistant\"]",
+            replies = "[data-message-author-role=\"assistant\"] .markdown",
             gemini = false,
+            users = "[data-message-author-role=\"user\"]",
+            rows = "[data-message-author-role=\"assistant\"]",
         )
         "grok" -> Spec(
             composer = listOf(".ProseMirror[contenteditable=\"true\"]", "div.ProseMirror", "textarea[aria-label=\"Ask Grok anything\"]", "textarea[placeholder*=\"Ask\" i]"),
@@ -1526,8 +1586,10 @@ object SiteSeatScripts {
             composer = listOf("textarea[aria-label*=\"message\" i]", "div[contenteditable=\"true\"][aria-label*=\"message\" i]", "form textarea", "form div[contenteditable=\"true\"]"),
             send = listOf("button[aria-label*=\"Send\" i]", "button[data-testid*=\"send\" i]", "button[type=\"submit\"]"),
             stop = listOf("button[aria-label*=\"Stop\" i]"),
-            replies = "[data-message-author-role=\"assistant\"] .markdown, [data-message-author-role=\"assistant\"], [class*=\"assistant\" i] .markdown, [class*=\"markdown\" i]",
+            replies = "[data-message-author-role=\"assistant\"] .markdown, [class*=\"assistant\" i] .markdown, [class*=\"markdown\" i]",
             gemini = false,
+            users = "[data-message-author-role=\"user\"]",
+            rows = "[data-message-author-role=\"assistant\"]",
         )
         "doubao" -> Spec(
             composer = listOf(".ProseMirror[contenteditable=\"true\"]", "div.ProseMirror", "textarea[placeholder*=\"发消息\"]", "div[contenteditable=\"true\"][aria-label*=\"发消息\"]"),
@@ -1583,7 +1645,10 @@ object SiteSeatScripts {
         const wcCands = () => { const out = []; const seen = new Set();
           document.querySelectorAll(${jsList(listOf(spec.replies))}[0]).forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } });
           return out; };
-        const wcStop = () => ${jsList(spec.stop)}.some(sel => !!document.querySelector(sel));
+        const wcStopVis = e => { if (!e) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; const cs = window.getComputedStyle ? getComputedStyle(e) : null; return ((e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0)) && (!cs || (cs.display !== 'none' && cs.visibility !== 'hidden')); };
+        const wcStop = () => ${jsList(spec.stop)}.some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopVis));
+        const wcUsers = () => ${jsList(listOf(spec.users))}[0] ? document.querySelectorAll(${jsList(listOf(spec.users))}[0]).length : 0;
+        const wcRows = () => ${jsList(listOf(spec.rows))}[0] ? document.querySelectorAll(${jsList(listOf(spec.rows))}[0]).length : wcCands().length;
     """.trimIndent().replace("\n", " ")
 
     fun scriptSet(providerId: String): WebSeatScriptSet {
@@ -1627,8 +1692,8 @@ object SiteSeatScripts {
           })()""".replace("\n", " ")
         val send = "(() => { $pre const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()"
         val enter = "(() => { $pre const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()"
-        val confirm = "(() => { $pre const ce = wcComposer(); return JSON.stringify({path: location.pathname, blocks: wcCands().length, composerEmpty: !ce || wcText(ce).length === 0}); })()"
-        val extract = "(() => { $pre return JSON.stringify({stop: wcStop(), candidates: wcCands(), href: location.href}); })()"
+        val confirm = "(() => { $pre const ce = wcComposer(); return JSON.stringify({path: location.pathname, blocks: wcCands().length, users: wcUsers(), rows: wcRows(), composerPresent: !!ce, composerEmpty: !!ce && wcText(ce).length === 0}); })()"
+        val extract = "(() => { $pre return JSON.stringify({stop: wcStop(), candidates: wcCands(), users: wcUsers(), rows: wcRows(), path: location.pathname, href: location.href}); })()"
         val health = "(() => { try { $pre return JSON.stringify({href: location.href, title: document.title, vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, eds: wcComposer() ? 1 : 0, body: (document.body ? document.body.innerText : '').slice(0, 200)}); } catch (e) { return JSON.stringify({err: '' + e}); } })()"
         return WebSeatScriptSet(probe, focus, insert, send, enter, confirm, extract, health)
     }
@@ -1636,8 +1701,20 @@ object SiteSeatScripts {
 
 /** 通用驱动回复挑选（纯函数，与 iOS GenericReplyPicker 同逻辑）。 */
 object GenericReplyPicker {
-    fun pickReply(before: List<String>, after: List<String>, question: String): String? {
+    fun pickReply(
+        before: List<String>,
+        after: List<String>,
+        question: String,
+        beforeRows: Int = 0,
+        afterRows: Int = 0,
+    ): String? {
         val own = question.trim()
+        // A new assistant row is the reply even when its text
+        // repeats an earlier short answer verbatim (326).
+        if (afterRows > beforeRows) {
+            val last = after.lastOrNull { it.isNotBlank() }
+            if (last != null && last != own) return last
+        }
         val beforeCounts = before.groupingBy { it }.eachCount()
         for (i in after.indices.reversed()) {
             val candidate = after[i]

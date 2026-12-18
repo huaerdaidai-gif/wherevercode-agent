@@ -1485,7 +1485,9 @@ final class WebSeat322Tests: XCTestCase {
             let set = WebSeatScriptLibrary.builtinSet(driverId: driver)
             XCTAssertTrue(set.confirm.contains("blocks"), driver)
             XCTAssertTrue(set.extract.contains("candidates"), driver)
-            XCTAssertFalse(set.confirm.contains("users"), driver)
+            XCTAssertTrue(set.confirm.contains("users:"), driver)
+            XCTAssertTrue(set.confirm.contains("composerPresent"), driver)
+            XCTAssertTrue(set.extract.contains("rows:"), driver)
             for script in [
                 set.probe, set.focusProbe, set.insertTemplate,
                 set.send, set.sendEnter, set.confirm, set.extract,
@@ -1514,5 +1516,179 @@ final class WebSeat322Tests: XCTestCase {
         XCTAssertFalse(insert.contains("editorOk && sendReady"))
         XCTAssertTrue(insert.contains("sendReady: sendReady"))
         XCTAssertTrue(SiteSeatScripts.scriptSet(providerId: "gpt").send.contains("querySelectorAll(sel)"))
+    }
+}
+
+// MARK: - 326: GPT ask/confirm/extract chain
+
+final class WebSeat326Tests: XCTestCase {
+
+    func testPickReplyRowGrowthSeesRepeatedShortAnswer() {
+        // Candidate lists dedupe identical text, so a repeated
+        // short answer is invisible to occurrence counting; the
+        // assistant-row growth is the evidence it is new.
+        XCTAssertEqual(
+            GenericReplyPicker.pickReply(
+                before: ["好的"], after: ["好的"], question: "在吗？",
+                beforeRows: 1, afterRows: 2),
+            "好的")
+        // No row growth: the same snapshot is not a new reply.
+        XCTAssertNil(
+            GenericReplyPicker.pickReply(
+                before: ["好的"], after: ["好的"], question: "在吗？",
+                beforeRows: 1, afterRows: 1))
+        // Row growth but the last candidate is the question
+        // echo itself: still no reply.
+        XCTAssertNil(
+            GenericReplyPicker.pickReply(
+                before: [], after: ["在吗？"], question: "在吗？",
+                beforeRows: 0, afterRows: 1))
+    }
+
+    func testConfirmOkBranches() {
+        func ok(
+            beforeBlocks: Int = 2, beforeUsers: Int = 1,
+            blocks: Int = 2, users: Int = 1,
+            composerEmpty: Bool = false, pathChanged: Bool = false
+        ) -> Bool {
+            WebSeatAskPolicy.confirmOk(
+                beforeBlocks: beforeBlocks, beforeUsers: beforeUsers,
+                blocks: blocks, users: users,
+                composerEmpty: composerEmpty, pathChanged: pathChanged)
+        }
+        XCTAssertFalse(ok())
+        XCTAssertTrue(ok(users: 2))
+        XCTAssertTrue(ok(pathChanged: true))
+        XCTAssertTrue(ok(composerEmpty: true))
+        XCTAssertTrue(ok(blocks: 3))
+        XCTAssertFalse(ok(blocks: 1, users: 0))
+    }
+
+    func testExtractDecideNormalSlowStructureTimeout() {
+        func decide(
+            pickEmpty: Bool = false, stop: Bool = false,
+            stableCount: Int = 0, emptyStreak: Int = 0,
+            poll: Int = 10, maxPolls: Int = 300
+        ) -> WebSeatAskPolicy.ExtractDecision {
+            WebSeatAskPolicy.decide(
+                pickEmpty: pickEmpty, stop: stop,
+                stableCount: stableCount, emptyStreak: emptyStreak,
+                poll: poll, maxPolls: maxPolls)
+        }
+        // Normal: stable twice, no stop.
+        XCTAssertEqual(decide(stableCount: 2), .settled)
+        XCTAssertEqual(decide(stableCount: 1), .wait)
+        // Slow generation: visible stop always waits, even with
+        // a stable-looking pick or a long empty streak.
+        XCTAssertEqual(decide(stop: true, stableCount: 2), .wait)
+        XCTAssertEqual(
+            decide(pickEmpty: true, stop: true, emptyStreak: 40), .wait)
+        // Structure change: confirmed submit, no pick, no stop,
+        // long empty streak.
+        XCTAssertEqual(
+            decide(pickEmpty: true, emptyStreak: 20), .structureChanged)
+        XCTAssertEqual(decide(pickEmpty: true, emptyStreak: 19), .wait)
+        // Timeout: never settled, whatever partial pick exists.
+        XCTAssertEqual(
+            decide(stop: true, poll: 300), .timeoutUnknown)
+        XCTAssertEqual(
+            decide(stableCount: 1, poll: 300), .timeoutUnknown)
+        XCTAssertEqual(
+            decide(pickEmpty: true, stop: true, emptyStreak: 5,
+                   poll: 300),
+            .timeoutUnknown)
+        // Settled exactly at the last poll still settles.
+        XCTAssertEqual(
+            decide(stableCount: 2, poll: 300), .settled)
+    }
+
+    func testVerifyPolicyDriverPaths() {
+        func ok(
+            _ driverId: String, path: String, messageCount: Int = 0,
+            sameSite: Bool = true, composer: Bool = true,
+            target: String = "new", href: String = ""
+        ) -> Bool {
+            WebSeatVerifyPolicy.targetOk(
+                driverId: driverId,
+                usesClaudeDriver: driverId == "claude-web",
+                target: target, path: path,
+                messageCount: messageCount, sameSite: sameSite,
+                composer: composer, href: href)
+        }
+        // GPT fresh page is home only; an old /c/… thread is not.
+        XCTAssertTrue(ok("gpt-web", path: "/"))
+        XCTAssertTrue(ok("gpt-web", path: ""))
+        XCTAssertFalse(ok("gpt-web", path: "/c/abc"))
+        XCTAssertFalse(ok("gpt-web", path: "/", sameSite: false))
+        XCTAssertFalse(ok("gpt-web", path: "/", composer: false))
+        // Gemini fresh page lives under /app.
+        XCTAssertTrue(ok("gemini-web", path: "/app"))
+        XCTAssertFalse(ok("gemini-web", path: "/app/abc"))
+        XCTAssertFalse(ok("gemini-web", path: "/"))
+        XCTAssertFalse(ok("gemini-web", path: "/app", composer: false))
+        // Claude keeps the empty-/new rule.
+        XCTAssertTrue(ok("claude-web", path: "/new"))
+        XCTAssertFalse(ok("claude-web", path: "/new", messageCount: 2))
+        XCTAssertFalse(ok("claude-web", path: "/"))
+        // Other drivers: same site + composer, any path.
+        XCTAssertTrue(ok("grok-web", path: "/chat/1"))
+        XCTAssertFalse(ok("grok-web", path: "/chat/1", sameSite: false))
+        // Continuing a conversation still requires the href.
+        XCTAssertTrue(ok(
+            "gpt-web", path: "/c/abc",
+            target: "https://chatgpt.com/c/abc",
+            href: "https://chatgpt.com/c/abc"))
+        XCTAssertFalse(ok(
+            "gpt-web", path: "/",
+            target: "https://chatgpt.com/c/abc",
+            href: "https://chatgpt.com/"))
+    }
+
+    func testGptScriptsRowSelectorsAndStopVisibility() {
+        let gpt = SiteSeatScripts.scriptSet(providerId: "gpt")
+        XCTAssertTrue(gpt.confirm.contains("data-message-author-role"))
+        XCTAssertTrue(gpt.confirm.contains("user"))
+        XCTAssertTrue(gpt.extract.contains("data-message-author-role"))
+        XCTAssertTrue(gpt.extract.contains("assistant"))
+        XCTAssertTrue(gpt.confirm.contains("users: wcUsers()"))
+        XCTAssertTrue(gpt.confirm.contains("composerPresent: !!ce"))
+        XCTAssertTrue(gpt.confirm.contains(
+            "composerEmpty: !!ce && wcText(ce).length === 0"))
+        XCTAssertTrue(gpt.extract.contains("rows: wcRows()"))
+        XCTAssertTrue(gpt.extract.contains("users: wcUsers()"))
+        // Replies match the markdown block only, never the row
+        // container as a second duplicate candidate.
+        XCTAssertTrue(gpt.extract.contains(".markdown"))
+        XCTAssertFalse(gpt.extract.contains(
+            ".markdown, [data-message-author-role"))
+        // Stop counts only while visible.
+        for script in [gpt.extract, GenericSeatScripts.extract] {
+            XCTAssertTrue(script.contains("getComputedStyle"))
+            XCTAssertTrue(script.contains("cs.display === 'none'"))
+            XCTAssertTrue(script.contains("cs.visibility === 'hidden'"))
+            XCTAssertTrue(script.contains("offsetWidth > 0"))
+            XCTAssertTrue(script.contains("getBoundingClientRect"))
+        }
+        // Muse carries the same row selectors.
+        let muse = SiteSeatScripts.scriptSet(providerId: "muse")
+        XCTAssertTrue(muse.confirm.contains("data-message-author-role"))
+        XCTAssertTrue(muse.extract.contains("rows: wcRows()"))
+        // A site without row markers reports 0, not another
+        // site's selectors.
+        let gemini = SiteSeatScripts.scriptSet(providerId: "gemini")
+        XCTAssertFalse(gemini.extract.contains("data-message-author-role"))
+    }
+
+    func testClaudeScriptsUnchanged() {
+        let js = ClaudeSeatScripts.extractLast
+        XCTAssertTrue(js.contains("[data-testid=\"assistant-message\"]"))
+        XCTAssertTrue(js.contains("standard-markdown"))
+        XCTAssertTrue(js.contains("count: asst.length"))
+        XCTAssertFalse(js.contains("data-message-author-role"))
+        XCTAssertTrue(ClaudeSeatScripts.confirm.contains(
+            "[data-testid=\"user-message\"]"))
+        let claude = WebSeatScriptLibrary.builtinSet(driverId: "claude-web")
+        XCTAssertEqual(claude.extract, ClaudeSeatScripts.extractLast)
+        XCTAssertEqual(claude.confirm, ClaudeSeatScripts.confirm)
     }
 }
