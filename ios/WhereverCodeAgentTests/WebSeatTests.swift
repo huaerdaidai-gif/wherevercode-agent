@@ -1108,6 +1108,7 @@ final class WebSeatTests: XCTestCase {
     /// not real-device acceptance (probe anchors NOT_RUN).
     /// CI retrigger: prior run wedged in the simulator with
     /// no test output for 180s (rc=124), no case failure.
+    /// RowText scope fix (332): rerun iOS lines on final SHA.
     @MainActor
     func testClaudeExtractRowsSrAndNegatives() async throws {
         let composer = "<form><div contenteditable=\"true\"></div></form>"
