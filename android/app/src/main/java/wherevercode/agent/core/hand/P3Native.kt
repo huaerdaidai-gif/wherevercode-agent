@@ -22,7 +22,7 @@ import org.json.JSONObject
  *   <state>/p3/lib/{ld-musl-aarch64.so.1,libstdc++.so.6,libgcc_s.so.1,execshim.so}
  *   <state>/p3/opencode          (downloaded/imported binary)
  *   <state>/p3/bin/opencode      (wrapper discovered by Hand)
- *   <state>/p3/workspace         (small ACP project/cwd; no binary/xdg/tmp inside)
+ *   <state>/p3/work         (small ACP project/cwd; no binary/xdg/tmp inside)
  *   <state>/p3-status.json       (UI status, atomic writes)
  *   <state>/p3/acp-probe.log     (last ACP probe evidence, full text)
  *
@@ -59,40 +59,40 @@ object P3Native {
 
     fun statusPath(stateDir: File): File = File(stateDir, "p3-status.json")
 
-    /** Path of the small opencode workspace (not created by this call). */
-    fun workspacePath(stateDir: File): File = File(stateDir, "p3/workspace")
+    /** Path of the small opencode work dir (not created by this call). */
+    fun workPath(stateDir: File): File = File(stateDir, "p3/work")
 
     /**
      * The one small working directory for opencode ACP runs. The state
      * dir also holds the p3 binary, xdg and tmp trees; using it as the
-     * ACP project cwd makes opencode scan all of that. The workspace
+     * ACP project cwd makes opencode scan all of that. The work dir
      * is a sibling leaf under p3/ and contains none of those trees.
      * Creation failure is a real error, never a silent fallback to
      * the big state dir.
      */
-    fun workspaceDir(stateDir: File): File {
-        val workspace = workspacePath(stateDir)
-        if (workspace.exists() && !workspace.isDirectory) {
+    fun workDir(stateDir: File): File {
+        val work = workPath(stateDir)
+        if (work.exists() && !work.isDirectory) {
             throw P3Error(
-                "opencode workspace is not a directory: ${workspace.path}")
+                "opencode work dir is not a directory: ${work.path}")
         }
-        if (!workspace.isDirectory && !workspace.mkdirs() &&
-            !workspace.isDirectory) {
+        if (!work.isDirectory && !work.mkdirs() &&
+            !work.isDirectory) {
             throw P3Error(
-                "opencode workspace create failed: ${workspace.path}")
+                "opencode work dir create failed: ${work.path}")
         }
-        return workspace
+        return work
     }
 
     /**
      * Resolve the folder an opencode run actually executes in: no
-     * folder, or the default state dir, maps to the small workspace;
+     * folder, or the default state dir, maps to the small work dir;
      * any explicitly authorized project folder is preserved as-is.
      */
     fun resolveRunFolder(stateDir: File, folder: File?): File {
-        if (folder == null) return workspaceDir(stateDir)
+        if (folder == null) return workDir(stateDir)
         return if (folder.canonicalPath == stateDir.canonicalPath) {
-            workspaceDir(stateDir)
+            workDir(stateDir)
         } else {
             folder
         }
@@ -261,6 +261,37 @@ object P3Native {
      * opencode without writing the key to any file: config content
      * references {env:...}, the key itself rides only in env.
      */
+/**
+     * True when opencode.json on disk carries a provider block (e.g.
+     * hand-written on device). sandboxEnv only seeds {} when the file
+     * is absent, so it never overwrites this; but an injected
+     * OPENCODE_CONFIG_CONTENT would bypass it at run time.
+     */
+    fun manualProviderConfig(stateDir: File): Boolean {
+        val cfg = File(stateDir, "p3/xdg/config/opencode/opencode.json")
+        return try {
+            if (!cfg.isFile) false else {
+                val obj = JSONObject(cfg.readText())
+                val provider = obj.optJSONObject("provider")
+                    ?: obj.optJSONObject("providers")
+                provider != null && provider.length() > 0
+            }
+        } catch (_: Exception) { false }
+    }
+
+    /**
+     * A hand-written provider config wins over injected env config:
+     * drop OPENCODE_CONFIG_CONTENT so opencode loads the file as-is.
+     * Returns true when the manual config took precedence.
+     */
+    fun preferManualProviderConfig(
+        stateDir: File, env: MutableMap<String, String>,
+    ): Boolean {
+        if (!manualProviderConfig(stateDir)) return false
+        env.remove("OPENCODE_CONFIG_CONTENT")
+        return true
+    }
+
     fun opencodeProviderEnv(
         baseUrl: String, model: String, apiKey: String,
     ): Map<String, String> {
@@ -912,7 +943,7 @@ object P3Native {
                 .put("kind", "cli")
                 .put("protocol", "acp")
                 .put("capabilities", JSONArray().put("dev"))
-                .put("folder", workspacePath(stateDir).path)
+                .put("folder", workPath(stateDir).path)
                 .put("available", a.optBoolean("available"))
                 .put("source", "p3-native")
                 .put("discovered", true)
