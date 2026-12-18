@@ -1642,13 +1642,46 @@ object SiteSeatScripts {
         const wcSendBtn = () => wcPick(${jsList(spec.send)});
         const wcNorm = s => (s || '').replace(/\r\n?/g, '\n').split('\n').map(x => x.trim()).filter(x => x.length).join('\n');
         const wcText = ce => wcNorm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || ''));
+        const wcRowsSel = ${jsList(listOf(spec.rows))}[0];
+        // 327: row-first extraction. Prefer the .markdown block;
+        // when it is absent/empty (ChatGPT DOM drift, GPT326-OK
+        // was visible in the row but had no .markdown node), fall
+        // back to the row's own visible text, excluding action
+        // buttons, toolbars, hidden and screen-reader-only nodes.
+        // Never read body text: history/sidebar must not leak in.
+        const wcRowText = row => {
+          const md = row.querySelector('.markdown');
+          const mt = md ? (md.innerText || '').trim() : '';
+          if (mt) return mt;
+          const parts = [];
+          const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+          let n;
+          while (n = walker.nextNode()) {
+            let e = n.parentElement, skip = false;
+            while (e) {
+              const tag = (e.tagName || '').toLowerCase();
+              const cls = (typeof e.className === 'string') ? e.className : '';
+              if (tag === 'button' || tag === 'script' || tag === 'style' || e.getAttribute('role') === 'button' || e.getAttribute('role') === 'toolbar' || e.hasAttribute('hidden') || e.getAttribute('aria-hidden') === 'true' || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0) { skip = true; break; }
+              try { const cs = getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden') { skip = true; break; } } catch (err) {}
+              if (e === row) break;
+              e = e.parentElement;
+            }
+            const t = (n.nodeValue || '').trim();
+            if (!skip && t) parts.push(t);
+          }
+          return parts.join('\n').trim();
+        };
         const wcCands = () => { const out = []; const seen = new Set();
+          if (wcRowsSel) {
+            document.querySelectorAll(wcRowsSel).forEach(row => { const t = wcRowText(row); if (t && !seen.has(t)) { seen.add(t); out.push(t); } });
+            return out;
+          }
           document.querySelectorAll(${jsList(listOf(spec.replies))}[0]).forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } });
           return out; };
         const wcStopVis = e => { if (!e) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; const cs = window.getComputedStyle ? getComputedStyle(e) : null; return ((e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0)) && (!cs || (cs.display !== 'none' && cs.visibility !== 'hidden')); };
         const wcStop = () => ${jsList(spec.stop)}.some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopVis));
         const wcUsers = () => ${jsList(listOf(spec.users))}[0] ? document.querySelectorAll(${jsList(listOf(spec.users))}[0]).length : 0;
-        const wcRows = () => ${jsList(listOf(spec.rows))}[0] ? document.querySelectorAll(${jsList(listOf(spec.rows))}[0]).length : wcCands().length;
+        const wcRows = () => wcRowsSel ? document.querySelectorAll(wcRowsSel).length : wcCands().length;
     """.trimIndent().replace("\n", " ")
 
     fun scriptSet(providerId: String): WebSeatScriptSet {

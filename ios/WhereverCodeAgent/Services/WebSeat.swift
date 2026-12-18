@@ -1769,8 +1769,8 @@ public enum SiteSeatScripts {
                 composer: ["#prompt-textarea", "[data-testid=\"prompt-textarea\"]", "div[contenteditable=\"true\"]#prompt-textarea", "form div[contenteditable=\"true\"]"],
                 send: ["button[data-testid=\"send-button\"]", "#composer-submit-button", "button[aria-label*=\"Send prompt\" i]", "button[aria-label*=\"Send\" i]", "button[aria-label*=\"发送\"]"],
                 stop: ["button[data-testid=\"stop-button\"]"],
-                // Markdown block only: also matching the row
-                // container duplicated every reply candidate.
+                // 327: .markdown preferred; row visible-text
+                // fallback when absent (see wcRowText).
                 replies: "[data-message-author-role=\"assistant\"] .markdown",
                 users: "[data-message-author-role=\"user\"]",
                 rows: "[data-message-author-role=\"assistant\"]",
@@ -1858,9 +1858,10 @@ public enum SiteSeatScripts {
         const wcSendBtn = () => wcPick(\(jsList(spec.send))); \
         const wcNorm = s => (s || '').replace(/\\r\\n?/g, '\\n').split('\\n').map(x => x.trim()).filter(x => x.length).join('\\n'); \
         const wcText = ce => wcNorm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || '')); \
-        const wcCands = () => { const out = []; const seen = new Set(); document.querySelectorAll(\(jsList([spec.replies]))[0]).forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }); return out; }; \
         const wcUsersSel = \(jsList([spec.users]))[0]; \
         const wcRowsSel = \(jsList([spec.rows]))[0]; \
+        const wcRowText = row => { const md = row.querySelector('.markdown'); const mt = md ? (md.innerText || '').trim() : ''; if (mt) return mt; const parts = []; const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT); let n; while (n = walker.nextNode()) { let e = n.parentElement, skip = false; while (e) { const tag = (e.tagName || '').toLowerCase(); const cls = (typeof e.className === 'string') ? e.className : ''; if (tag === 'button' || tag === 'script' || tag === 'style' || e.getAttribute('role') === 'button' || e.getAttribute('role') === 'toolbar' || e.hasAttribute('hidden') || e.getAttribute('aria-hidden') === 'true' || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0) { skip = true; break; } try { const cs = getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden') { skip = true; break; } } catch (err) {} if (e === row) break; e = e.parentElement; } const t = (n.nodeValue || '').trim(); if (!skip && t) parts.push(t); } return parts.join('\\n').trim(); }; \
+        const wcCands = () => { const out = []; const seen = new Set(); if (wcRowsSel) { document.querySelectorAll(wcRowsSel).forEach(row => { const t = wcRowText(row); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }); return out; } document.querySelectorAll(\(jsList([spec.replies]))[0]).forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }); return out; }; \
         const wcUsers = () => wcUsersSel ? document.querySelectorAll(wcUsersSel).length : 0; \
         const wcRows = () => wcRowsSel ? document.querySelectorAll(wcRowsSel).length : 0; \
         const wcShown = e => { if (!e) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; const sized = (e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0); if (!sized) return false; try { const cs = window.getComputedStyle ? getComputedStyle(e) : null; if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false; } catch (err) {} return true; }; \
