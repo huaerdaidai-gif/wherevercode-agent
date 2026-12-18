@@ -277,7 +277,7 @@ struct SettingsView: View {
                         }
                         .buttonStyle(.bordered)
                         Button("权限管理") {
-                            onNavigateRoute("settings")
+                            saveMessage = "权限管理待开发：双端均无独立权限管理页，不再假装跳转。"
                         }
                         .buttonStyle(.bordered)
                         Button("Webhook 唤醒") {
