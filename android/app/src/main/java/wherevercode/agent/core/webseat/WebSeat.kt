@@ -1609,9 +1609,11 @@ object SiteSeatScripts {
         val users: String = "",
         val rows: String = "",
         /** In-row reply text selector (f9143f50): when set,
-         * row text comes only from this descendant and a
-         * zero-candidate page stays level=none instead of
-         * falling through to main/sr guessing. */
+         * row text comes only from this descendant (missing
+         * or empty yields empty, never markdown/TreeWalker
+         * fallback), the explicit users selector count is
+         * strict (0 stays 0), and a zero-candidate page
+         * stays level=none instead of main/sr guessing. */
         val text: String = "",
     )
 
