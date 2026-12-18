@@ -974,6 +974,7 @@ class WebSeatSelfServiceTest {
             "wcP('Gemini回复332')]);")
         assertEquals(listOf("Gemini回复332"), candidates(ex))
         assertEquals("sr", ex.getString("level"))
+        assertEquals(false, ex.getBoolean("stop"))
         assertEquals(1, ex.getInt("users"))
         assertEquals(1, ex.getInt("rows"))
         assertEquals(1, ex.getJSONObject("anchors").getInt("srAsst"))
