@@ -919,4 +919,22 @@ class WebSeatSelfServiceTest {
         assertEquals(ClaudeSeatScripts.EXTRACT_LAST, claude.extract)
         assertEquals(ClaudeSeatScripts.CONFIRM, claude.confirm)
     }
+
+    @Test
+    fun geminiSrAnchorReachableWithoutRowsSpec() {
+        // 332: Gemini Spec has no users/rows yet (real-device
+        // probe pending duty switch); replies-empty must not
+        // short-circuit turn/main/sr, and users must fall back
+        // to sr user anchors instead of staying 0. Guessed
+        // user-query/model-response rows are NOT added pre-probe.
+        val gemini = WebSeatScriptLibrary.builtinSet("gemini-web")
+        assertTrue(gemini.extract.contains("model-response"))
+        assertTrue(gemini.extract.contains("wcSrSegments"))
+        assertTrue(gemini.extract.contains("'sr'"))
+        assertFalse(gemini.extract.contains("if (!wcRowsSel) return out"))
+        assertFalse(gemini.extract.contains("n > 0 || !wcRowsSel"))
+        assertFalse(gemini.extract.contains("user-query"))
+        assertTrue(gemini.extract.contains("path: location.pathname"))
+        assertTrue(gemini.confirm.contains("users: wcUsers()"))
+    }
 }
