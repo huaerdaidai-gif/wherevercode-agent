@@ -1958,7 +1958,7 @@ public enum SiteSeatScripts {
             send: "(() => { \(pre) const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()",
             sendEnter: "(() => { \(pre) const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()",
             confirm: "(() => { \(pre) const ce = wcComposer(); return JSON.stringify({path: location.pathname, blocks: wcCands().length, users: wcUsers(), composerEmpty: !!ce && wcText(ce).length === 0, composerPresent: !!ce}); })()",
-            extract: "(() => { \(pre) const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), candidates: wcCs, rows: wcRows(), users: wcUsers(), level: wcLevel, anchors: wcAnchors(), href: location.href}); })()",
+            extract: "(() => { \(pre) const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), candidates: wcCs, rows: wcRows(), users: wcUsers(), level: wcLevel, anchors: wcAnchors(), path: location.pathname, href: location.href}); })()",
             health: "(() => { try { \(pre) return JSON.stringify({href: location.href, title: document.title, vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, eds: wcComposer() ? 1 : 0, body: (document.body ? document.body.innerText : '').slice(0, 200)}); } catch (e) { return JSON.stringify({err: '' + e}); } })()")
     }
 }
