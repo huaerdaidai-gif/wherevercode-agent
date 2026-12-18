@@ -772,6 +772,12 @@ class WebSeatSelfServiceTest {
         // never misjudged as empty/structure failure.
         assertEquals(WebSeatAskPolicy.ExtractDecision.WAIT,
             WebSeatAskPolicy.extractDecision(false, true, 0, 0, 100))
+        // f9143f50 P2: stable text while stop is still visible
+        // is streaming, never settled; empty pick never settles.
+        assertEquals(WebSeatAskPolicy.ExtractDecision.WAIT,
+            WebSeatAskPolicy.extractDecision(false, true, 2, 0, 5))
+        assertEquals(WebSeatAskPolicy.ExtractDecision.WAIT,
+            WebSeatAskPolicy.extractDecision(true, false, 2, 0, 5))
         assertEquals(WebSeatAskPolicy.ExtractDecision.WAIT,
             WebSeatAskPolicy.extractDecision(true, true, 0, 30, 100))
         // Structure changed: confirmed submit, no reply row,
@@ -1165,6 +1171,47 @@ class WebSeatSelfServiceTest {
         // to the sr user anchor instead of staying 0.
         check("grokSr", listOf("Grok回复332"), "sr", 1, 1, 1, 1)
         check("grokYouOnly", emptyList(), "none", 0, 1, 0, 1)
+    }
+
+    @Test
+    fun doubaoScriptsCarryReceiveRowExtractCriteria() {
+        // f9143f50 negative fixtures (script-shape level;
+        // real-device DOM probe still NOT_RUN): user,
+        // history, thinking/tool and footer markdown must
+        // never become candidates, and a zero-candidate
+        // page stays level=none instead of guessing.
+        val doubao = SiteSeatScripts.scriptSet("doubao")
+        assertTrue(doubao.extract.contains("receive_message"))
+        assertTrue(doubao.extract.contains("message_text_content"))
+        // B3: no send_message users guess by default.
+        assertFalse(doubao.extract.contains("send_message"))
+        assertFalse(doubao.confirm.contains("send_message"))
+        assertTrue(doubao.confirm.contains("receive_message"))
+        assertTrue(doubao.extract.contains("users: wcUsers()"))
+        assertTrue(doubao.extract.contains("rows: wcRows()"))
+        assertTrue(doubao.extract.contains("wcStrictRowText"))
+        assertTrue(doubao.extract.contains("wcRowTextSel"))
+        // B3 muse1 strict mechanism: only rowText containers
+        // count (missing/empty -> ''), sr rescue guarded when
+        // an assistant row exists; users falls back to
+        // data-turn/SR counting (no send_message guess).
+        assertTrue(doubao.extract.contains(
+            "if (!(wcStrictRowText && wcRowsSel &&"))
+        assertTrue(doubao.extract.contains(
+            "if (n > 0 || !wcRowsSel) return n;"))
+        assertTrue(doubao.extract.contains("停止生成"))
+        // No unscoped markdown fallback left in the spec:
+        // replies are scoped inside the receive row.
+        assertFalse(doubao.extract.contains(
+            "[class*=\"markdown-body\" i]"))
+        assertFalse(doubao.extract.contains(
+            "[data-testid*=\"message\" i]"))
+        // Other providers never carry Doubao selectors.
+        val gpt = SiteSeatScripts.scriptSet("gpt")
+        assertFalse(gpt.extract.contains("receive_message"))
+        assertFalse(gpt.extract.contains("message_text_content"))
+        val gemini = SiteSeatScripts.scriptSet("gemini")
+        assertFalse(gemini.extract.contains("receive_message"))
     }
 }
 

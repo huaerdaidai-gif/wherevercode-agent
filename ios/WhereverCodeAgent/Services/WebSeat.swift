@@ -1848,11 +1848,22 @@ public enum SiteSeatScripts {
                 gemini: false)
         }
         if providerId == "doubao" {
+            // f9143f50 + B3 (4bf3312d): known Doubao structure
+            // union_message > receive_message > message_content >
+            // message_text_content (flow-markdown-body). Strict
+            // rowText (muse1 mechanism): only message_text_content
+            // inside the receive row counts. No send_message
+            // users guess (no desensitised real-DOM evidence);
+            // users falls back to data-turn/SR counting only.
+            // replies/stop fallback selectors kept as-is.
             return Spec(
                 composer: [".ProseMirror[contenteditable=\"true\"]", "div.ProseMirror", "textarea[placeholder*=\"发消息\"]", "div[contenteditable=\"true\"][aria-label*=\"发消息\"]"],
                 send: ["button.bg-dbx-fill-highlight", "button[aria-label*=\"发送\"]", "button[data-testid*=\"send\" i]"],
-                stop: ["button[aria-label*=\"停止\"]"],
-                replies: "[data-testid*=\"message\" i] [class*=\"markdown\" i], [class*=\"assistant\" i] [class*=\"markdown\" i], [class*=\"markdown-body\" i]",
+                stop: ["button[aria-label*=\"停止生成\"]", "button[aria-label*=\"停止\"]", "[role=\"button\"][aria-label*=\"停止\"]", "button[data-testid*=\"stop\" i]"],
+                replies: "[data-testid=\"receive_message\"] [data-testid=\"message_text_content\"]",
+                rows: "[data-testid=\"receive_message\"]",
+                rowText: "[data-testid=\"message_text_content\"]",
+                strictRowText: true,
                 gemini: false)
         }
         if providerId == "deepseek" {

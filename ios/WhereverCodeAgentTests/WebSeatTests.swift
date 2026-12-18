@@ -1289,6 +1289,65 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(ex["rows"] as? Int, 0)
     }
 
+    /// f9143f50 B2/B3: Doubao extract in a real DOM (not
+    /// string assertions). Missing/empty message_text_content
+    /// must yield zero candidates (never thinking/tool/
+    /// markdown fallback); send_message is not a users guess
+    /// (users only via data-turn/SR fallback), and user/
+    /// history/footer markdown outside the receive row is
+    /// never a candidate.
+    @MainActor
+    func testDoubaoExtractStrictInRealDOM() async throws {
+        let set = SiteSeatScripts.scriptSet(providerId: "doubao")
+        func page(_ body: String) -> String {
+            "<html><body>" + body + "</body></html>"
+        }
+        let web = try await loadedWebView(page(""))
+        // 1 receive row without text node: thinking/tool only.
+        try await load(page(
+            "<div data-turn='user'><p>用户问题</p></div>"
+            + "<div data-testid='receive_message'>"
+            + "<div class='markdown'>思考与工具文本</div></div>"
+            + "<footer><div class='markdown'>页脚文本</div></footer>"),
+            into: web)
+        var ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none", "\(ex)")
+        // users=1 via data-turn fallback (B3 wcUsers).
+        XCTAssertEqual(ex["users"] as? Int, 1, "\(ex)")
+        XCTAssertEqual(ex["rows"] as? Int, 1, "\(ex)")
+        XCTAssertEqual(ex["stop"] as? Bool, false, "\(ex)")
+        // 2 text node present but empty: still zero candidates.
+        try await load(page(
+            "<div data-testid='receive_message'>"
+            + "<div data-testid='message_content'>"
+            + "<div data-testid='message_text_content'></div></div>"
+            + "<div class='markdown'>工具文本</div></div>"),
+            into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none", "\(ex)")
+        // 3 positive row + send row + visible stop control.
+        try await load(page(
+            "<div data-testid='send_message'><p>用户问题</p></div>"
+            + "<div data-testid='union_message'>"
+            + "<div data-testid='receive_message'>"
+            + "<div data-testid='message_content'>"
+            + "<div data-testid='message_text_content'>豆包回复正文</div>"
+            + "</div></div></div>"
+            + "<div class='markdown'>历史与页脚文本</div>"
+            + "<button aria-label='停止生成' "
+            + "style='width:80px;height:32px'>停止</button>"),
+            into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual(ex["candidates"] as? [String], ["豆包回复正文"], "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "rows", "\(ex)")
+        // B3: send_message row present but not counted.
+        XCTAssertEqual(ex["users"] as? Int, 0, "\(ex)")
+        XCTAssertEqual(ex["rows"] as? Int, 1, "\(ex)")
+        XCTAssertEqual(ex["stop"] as? Bool, true, "\(ex)")
+    }
+
     /// Gemini Quill-shaped page: ql-blank + send state are the
     /// editor-internal signals; stale Quill text must fail insert.
     @MainActor
@@ -2064,6 +2123,10 @@ final class WebSeat326Tests: XCTestCase {
         // Slow generation: visible stop always waits, even with
         // a stable-looking pick or a long empty streak.
         XCTAssertEqual(decide(stop: true, stableCount: 2), .wait)
+        // f9143f50 P2 mirror: empty pick never settles,
+        // even with a stable count and no stop.
+        XCTAssertEqual(
+            decide(pickEmpty: true, stableCount: 2), .wait)
         XCTAssertEqual(
             decide(pickEmpty: true, stop: true, emptyStreak: 40), .wait)
         // Structure change: confirmed submit, no pick, no stop,
@@ -2186,6 +2249,42 @@ final class WebSeat326Tests: XCTestCase {
         // site's selectors.
         let gemini = SiteSeatScripts.scriptSet(providerId: "gemini")
         XCTAssertFalse(gemini.extract.contains("data-message-author-role"))
+    }
+
+
+    func testDoubaoScriptsCarryReceiveRowExtractCriteria() {
+        // f9143f50 negative fixtures (script-shape level;
+        // real-device DOM probe still NOT_RUN): user,
+        // history, thinking/tool and footer markdown must
+        // never become candidates, and a zero-candidate
+        // page stays level=none instead of guessing.
+        let doubao = SiteSeatScripts.scriptSet(providerId: "doubao")
+        XCTAssertTrue(doubao.extract.contains("receive_message"))
+        XCTAssertTrue(doubao.extract.contains("message_text_content"))
+        XCTAssertFalse(doubao.extract.contains("send_message"))
+        XCTAssertFalse(doubao.confirm.contains("send_message"))
+        XCTAssertTrue(doubao.confirm.contains("receive_message"))
+        XCTAssertTrue(doubao.extract.contains("users: wcUsers()"))
+        XCTAssertTrue(doubao.extract.contains("rows: wcRows()"))
+        XCTAssertTrue(doubao.extract.contains("wcStrictRowText"))
+        XCTAssertTrue(doubao.extract.contains("wcRowTextSel"))
+        // B3 muse1 strict mechanism mirror (see real-DOM
+        // fixture): sr rescue guarded, users data-turn/SR
+        // fallback only.
+        XCTAssertTrue(doubao.extract.contains(
+            "if (!(wcStrictRowText && wcRowsSel &&"))
+        XCTAssertTrue(doubao.extract.contains(
+            "if (n > 0 || !wcRowsSel) return n;"))
+        XCTAssertTrue(doubao.extract.contains("停止生成"))
+        XCTAssertFalse(doubao.extract.contains(
+            "[class*=\"markdown-body\" i]"))
+        XCTAssertFalse(doubao.extract.contains(
+            "[data-testid*=\"message\" i]"))
+        let gpt = SiteSeatScripts.scriptSet(providerId: "gpt")
+        XCTAssertFalse(gpt.extract.contains("receive_message"))
+        XCTAssertFalse(gpt.extract.contains("message_text_content"))
+        let gemini = SiteSeatScripts.scriptSet(providerId: "gemini")
+        XCTAssertFalse(gemini.extract.contains("receive_message"))
     }
 
     func testClaudeScriptsUnchanged() {
