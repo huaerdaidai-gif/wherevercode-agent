@@ -275,11 +275,11 @@ struct ConnectionManagementView: View {
 /// Android's explanation text and says plainly that the switch
 /// itself is not wired on iOS — no fake toggle.
 struct CrossDeviceSyncView: View {
-    @AppStorage("settings.handAutoSync") private var handAutoSync = false
     var body: some View {
         Form {
             Section {
-                Toggle("自动同步 Hand（本机保存）", isOn: $handAutoSync)
+                LabeledContent("自动同步 Hand", value: "待接入")
+                Text("待接入：开关未接入 Hand 同步执行逻辑，不提供看似生效的开关。").font(.caption).foregroundStyle(.secondary)
                 Text("App 更新后，已连接设备的 Hand 还是旧版，App 发新东西旧 Hand 会拒收。设备卡上有 Hand 版本与“更新 Hand”按钮；更新前先备份旧版，失败自动回滚。旧版 Hand（版本未知）不支持自更新，首次部署请走一键安装。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -319,11 +319,11 @@ struct WorkspaceSettingsView: View {
 /// carries Android's mode explanation verbatim and says plainly
 /// that the pickers are not wired on iOS — no fake rows.
 struct AutonomySettingsView: View {
-    @AppStorage("settings.autonomyFull") private var autonomyFull = false
     var body: some View {
         Form {
             Section {
-                Toggle("全权模式（本机保存，默认监督）", isOn: $autonomyFull)
+                LabeledContent("全权模式", value: "待接入（当前监督模式）")
+                Text("待接入：策略未接入审批/派发/采纳执行路径，不提供看似生效的开关。").font(.caption).foregroundStyle(.secondary)
                 Text("监督模式：plan 批准、派发确认、审查 verdict 每一道都等你点；全权模式：大脑总管自动批、自动派、自动采纳，返工上限 2 轮不变，超限升级给你。自动决定记在任务详情页“自动决定”里，可查可打回。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
