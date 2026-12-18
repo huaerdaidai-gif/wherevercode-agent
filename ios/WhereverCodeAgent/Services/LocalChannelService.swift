@@ -1887,6 +1887,15 @@ public enum WebhookVerifyResult: Equatable, Sendable {
 }
 public enum WebhookSigning {
     public static let maxClockSkewSeconds = 300
+    /// 无溢出时间窗比较：timestamp 来自外部请求头，可为 Int.min /
+    /// Int.max。禁止 abs(now - timestamp)——减法与 abs(Int.min)
+    /// 都会溢出崩溃。先 reporting-overflow 减法，溢出即窗外；
+    /// 再用 magnitude（UInt）比大小，Int.min 也安全。
+    public static func isTimestampWithinWindow(now: Int, timestamp: Int, window: Int) -> Bool {
+        let (diff, overflow) = now.subtractingReportingOverflow(timestamp)
+        if overflow { return false }
+        return diff.magnitude <= UInt(window.magnitude)
+    }
     public static func signature(secret: String, timestamp: Int, eventId: String, body: Data) -> String {
         var msg = Data("\(timestamp).\(eventId).".utf8); msg.append(body)
         let mac = HMAC<SHA256>.authenticationCode(for: msg, using: SymmetricKey(data: Data(secret.utf8)))
@@ -1898,7 +1907,7 @@ public enum WebhookSigning {
     public static func verifyResult(secret: String, timestamp: Int, eventId: String, body: Data, signature: String, now: Int, seenEventIds: Set<String>) -> WebhookVerifyResult {
         guard !secret.isEmpty else { return .missingSecret }
         guard !eventId.isEmpty, !signature.isEmpty else { return .missingHeaders }
-        guard abs(now - timestamp) <= maxClockSkewSeconds else { return .expiredTimestamp }
+        guard isTimestampWithinWindow(now: now, timestamp: timestamp, window: maxClockSkewSeconds) else { return .expiredTimestamp }
         guard !seenEventIds.contains(eventId) else { return .replayedEvent }
         let expected = self.signature(secret: secret, timestamp: timestamp, eventId: eventId, body: body)
         let a = Array(signature.utf8), b = Array(expected.utf8)
@@ -1967,7 +1976,7 @@ public final class WebhookReplayStore: @unchecked Sendable {
     public func verifyAndRegister(secret: String, timestamp: Int, eventId: String, body: Data, signature: String, now: Int) -> WebhookVerifyResult {
         lock.lock(); defer { lock.unlock() }
         var seen = (UserDefaults.standard.dictionary(forKey: key) as? [String: Int]) ?? [:]
-        seen = seen.filter { now - $0.value <= 2 * WebhookSigning.maxClockSkewSeconds }
+        seen = seen.filter { WebhookSigning.isTimestampWithinWindow(now: now, timestamp: $0.value, window: 2 * WebhookSigning.maxClockSkewSeconds) }
         let result = WebhookSigning.verifyResult(secret: secret, timestamp: timestamp, eventId: eventId, body: body, signature: signature, now: now, seenEventIds: Set(seen.keys))
         guard result == .ok else {
             UserDefaults.standard.set(seen, forKey: key)

@@ -147,6 +147,35 @@ final class SettingsKeychainTests: XCTestCase {
         XCTAssertTrue(WebhookSigning.verify(secret: "s3cret", timestamp: 1000, eventId: "e1", body: body, signature: sig, now: 1300, seenEventIds: []))
         XCTAssertFalse(WebhookSigning.verify(secret: "s3cret", timestamp: 1000, eventId: "e1", body: body, signature: sig, now: 1301, seenEventIds: []))
     }
+    func testWebhookExtremeTimestampNoOverflow() {
+        let body = Data("{}".utf8)
+        // 外部请求头可带极端整数：不得溢出崩溃，一律 expired 拒绝
+        for ts in [Int.min, Int.max, Int.min + 1, Int.max - 1, -1, 0] {
+            let sig = WebhookSigning.signature(secret: "s", timestamp: ts, eventId: "x1", body: body)
+            XCTAssertEqual(
+                WebhookSigning.verifyResult(secret: "s", timestamp: ts, eventId: "x1", body: body, signature: sig, now: 1000, seenEventIds: []),
+                .expiredTimestamp, "timestamp=\(ts)")
+        }
+        // now 本身极端（时钟异常）同样不崩
+        for now in [Int.min, Int.max] {
+            XCTAssertFalse(WebhookSigning.isTimestampWithinWindow(now: now, timestamp: 1000, window: 300))
+            XCTAssertTrue(WebhookSigning.isTimestampWithinWindow(now: now, timestamp: now, window: 300))
+        }
+        // 窗口边界仍精确：±300 过、±301 拒
+        XCTAssertTrue(WebhookSigning.isTimestampWithinWindow(now: 1300, timestamp: 1000, window: 300))
+        XCTAssertTrue(WebhookSigning.isTimestampWithinWindow(now: 700, timestamp: 1000, window: 300))
+        XCTAssertFalse(WebhookSigning.isTimestampWithinWindow(now: 1301, timestamp: 1000, window: 300))
+        XCTAssertFalse(WebhookSigning.isTimestampWithinWindow(now: 699, timestamp: 1000, window: 300))
+        // 真实请求头路径带 Int.min 时间戳：拒绝不崩
+        let headers = ["X-WhereverCode-Event-Id": "ext-1",
+                       "X-WhereverCode-Timestamp": String(Int.min),
+                       "X-WhereverCode-Signature": "sha256=00"]
+        XCTAssertEqual(WebhookSigning.handleIncomingSync(headers: headers, body: body, secret: "s", now: 1000), .expiredTimestamp)
+        let headersMax = ["X-WhereverCode-Event-Id": "ext-2",
+                          "X-WhereverCode-Timestamp": String(Int.max),
+                          "X-WhereverCode-Signature": "sha256=00"]
+        XCTAssertEqual(WebhookSigning.handleIncomingSync(headers: headersMax, body: body, secret: "s", now: 1000), .expiredTimestamp)
+    }
     func testWebhookReplayAtomic() async {
         UserDefaults.standard.removeObject(forKey: "webhook.seenEventIds.v1")
         let body = Data("{}".utf8)
