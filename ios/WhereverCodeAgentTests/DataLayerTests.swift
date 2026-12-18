@@ -467,4 +467,39 @@ final class DmMiddleGptPresentationTests: XCTestCase {
             ["report.pdf", "数据表.xlsx", "notes.md"])
         XCTAssertEqual(DmMiddlePresentation.fileChips(in: "没有文件，只是聊天。"), [])
     }
+    // MARK: - Profile store (设置 T1 个人资料保存)
+
+    func testProfileStoreDefaultsEmptyAndRoundTrips() throws {
+        let data = try makeData()
+        let store = ProfileStore(kv: data.kv)
+        XCTAssertEqual(try store.load(), UserProfile())
+        try store.save(nickname: "  sunny  ", email: " sunny@example.com ")
+        XCTAssertEqual(try store.load(),
+                       UserProfile(nickname: "sunny", email: "sunny@example.com"))
+        // 新 Store 实例重读同一 kv（页面重进/重启等价路径）。
+        let reread = ProfileStore(kv: data.kv)
+        XCTAssertEqual(try reread.load().nickname, "sunny")
+    }
+
+    func testProfileStoreSurvivesDatabaseReopen() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("profile-store-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("profile.db").path
+        let first = try LocalData(database: SQLiteDatabase(path: path))
+        try ProfileStore(kv: first.kv).save(nickname: "重启保留", email: "keep@example.com")
+        // 全新连接打开同一文件 = App 重启后重读。
+        let second = try LocalData(database: SQLiteDatabase(path: path))
+        XCTAssertEqual(try ProfileStore(kv: second.kv).load(),
+                       UserProfile(nickname: "重启保留", email: "keep@example.com"))
+    }
+
+    func testProfileStoreSaveFailureThrows() throws {
+        // 无 kv 表的裸库：写入必失败，Store 必须抛错而非假成功。
+        let bare = try SQLiteDatabase.inMemory()
+        let store = ProfileStore(kv: KeyValueStore(db: bare))
+        XCTAssertThrowsError(try store.save(nickname: "x", email: "y@example.com"))
+        XCTAssertThrowsError(try store.load())
+    }
 }
