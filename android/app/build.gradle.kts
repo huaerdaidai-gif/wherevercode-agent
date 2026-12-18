@@ -311,3 +311,4 @@ dependencies {
 }
 // Claude round2: Rhino fixture dependency above is test-only.
 // Generated seat scripts avoid for-of (Rhino fixture compat).
+// Seat script for-of sweep complete (round2).

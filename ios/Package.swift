@@ -51,3 +51,4 @@ let package = Package(
 )
 // Claude round2 strictRowText fixtures are covered in WebSeatTests.
 // Generated seat scripts avoid for-of (Rhino fixture compat).
+// Seat script for-of sweep complete (round2).
