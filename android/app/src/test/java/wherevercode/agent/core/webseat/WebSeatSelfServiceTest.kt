@@ -1198,7 +1198,7 @@ class WebSeatSelfServiceTest {
         assertTrue(doubao.extract.contains(
             "if (!(wcStrictRowText && wcRowsSel &&"))
         assertTrue(doubao.extract.contains(
-            "if (n > 0 || !wcRowsSel) return n;"))
+            "if (n > 0) return n;"))
         assertTrue(doubao.extract.contains("停止生成"))
         // No unscoped markdown fallback left in the spec:
         // replies are scoped inside the receive row.

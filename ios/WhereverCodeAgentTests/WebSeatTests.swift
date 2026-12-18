@@ -2274,7 +2274,7 @@ final class WebSeat326Tests: XCTestCase {
         XCTAssertTrue(doubao.extract.contains(
             "if (!(wcStrictRowText && wcRowsSel &&"))
         XCTAssertTrue(doubao.extract.contains(
-            "if (n > 0 || !wcRowsSel) return n;"))
+            "if (n > 0) return n;"))
         XCTAssertTrue(doubao.extract.contains("停止生成"))
         XCTAssertFalse(doubao.extract.contains(
             "[class*=\"markdown-body\" i]"))
