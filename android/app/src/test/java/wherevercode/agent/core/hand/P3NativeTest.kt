@@ -65,6 +65,68 @@ class P3NativeTest {
         assertEquals("1", env["OPENCODE_DISABLE_AUTOUPDATE"])
     }
 
+
+    @Test
+    fun `small workspace created empty without p3 trees inside`() {
+        val state = tempDir()
+        // Simulate the big install trees next to the workspace.
+        File(state, "p3/opencode").apply { parentFile.mkdirs() }
+            .writeText("binary")
+        File(state, "p3/xdg/config").mkdirs()
+        File(state, "p3/tmp").mkdirs()
+        File(state, "p3/bin").mkdirs()
+        val workspace = P3Native.workspaceDir(state)
+        assertEquals(File(state, "p3/workspace").canonicalPath,
+            workspace.canonicalPath)
+        assertTrue(workspace.isDirectory)
+        val children = workspace.list()?.toList().orEmpty()
+        assertTrue(children.none {
+            it in setOf("opencode", "xdg", "tmp", "bin", "lib") })
+        // Idempotent, and a file in the way is a real error.
+        assertEquals(workspace.canonicalPath,
+            P3Native.workspaceDir(state).canonicalPath)
+        val blocked = tempDir()
+        File(blocked, "p3").mkdirs()
+        File(blocked, "p3/workspace").writeText("not a dir")
+        try {
+            P3Native.workspaceDir(blocked)
+            error("expected workspace failure")
+        } catch (e: P3Native.P3Error) {
+            assertTrue(e.message!!.contains("not a directory"))
+        }
+    }
+
+    @Test
+    fun `run folder maps default state dir and keeps explicit project`() {
+        val state = tempDir()
+        val workspace = P3Native.workspaceDir(state)
+        // Default dispatch / no folder -> small workspace.
+        assertEquals(workspace.canonicalPath,
+            P3Native.resolveRunFolder(state, state).canonicalPath)
+        assertEquals(workspace.canonicalPath,
+            P3Native.resolveRunFolder(state, null).canonicalPath)
+        // The workspace itself stays the workspace.
+        assertEquals(workspace.canonicalPath,
+            P3Native.resolveRunFolder(state, workspace).canonicalPath)
+        // Explicit project folder is preserved as-is.
+        val project = tempDir()
+        assertEquals(project.canonicalPath,
+            P3Native.resolveRunFolder(state, project).canonicalPath)
+    }
+
+    @Test
+    fun `hello agents advertises small workspace folder`() {
+        val state = tempDir()
+        P3Native.writeStatus(state, "ready", JSONObject()
+            .put("agents", org.json.JSONArray().put(JSONObject()
+                .put("agent_id", "opencode").put("installed", true)
+                .put("available", true))))
+        val agents = P3Native.helloAgents(state)
+        assertEquals(1, agents.length())
+        assertEquals(P3Native.workspacePath(state).path,
+            agents.getJSONObject(0).optString("folder"))
+    }
+
     @Test
     fun `provider configured detection and env injection`() {
         val state = tempDir()
