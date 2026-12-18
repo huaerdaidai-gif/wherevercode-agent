@@ -975,8 +975,15 @@ class WebSeatSelfServiceTest {
             cx.languageVersion =
                 org.mozilla.javascript.Context.VERSION_ES6
             val scope = cx.initStandardObjects()
-            val raw = cx.evaluateString(
-                scope, js, "claude-extract-fixtures", 1, null)
+            val raw = try {
+                cx.evaluateString(
+                    scope, js, "claude-extract-fixtures", 1, null)
+            } catch (e: org.mozilla.javascript.EcmaError) {
+                throw AssertionError(
+                    "Rhino fixture JS failed: " + e.message +
+                        " at " + e.sourceName() + ":" +
+                        e.lineNumber(), e)
+            }
             val out = JSONObject(raw.toString())
             fun check(
                 name: String, candidates: List<String>,
@@ -1012,7 +1019,25 @@ class WebSeatSelfServiceTest {
     }
 }
 
-private val CLAUDE_DOM_SHIM = """// Minimal DOM for Rhino behaviour fixtures: element tree,
+private val CLAUDE_DOM_SHIM = """// Rhino 1.7.14 ES6 gaps the extract script relies on.
+if (typeof globalThis === 'undefined') { var globalThis = this; }
+if (!Array.from) {
+  Array.from = function (x) { return Array.prototype.slice.call(x); };
+}
+if (!Array.prototype.find) {
+  Array.prototype.find = function (fn) {
+    for (var i = 0; i < this.length; i++) {
+      if (fn(this[i], i, this)) return this[i];
+    }
+    return undefined;
+  };
+}
+if (!String.prototype.includes) {
+  String.prototype.includes = function (s) {
+    return this.indexOf(s) >= 0;
+  };
+}
+// Minimal DOM for Rhino behaviour fixtures: element tree,
 // selector engine (tag/.class/[attr]/[attr=v]/[attr*=v]/[attr^=v]
 // + i flag, descendant combinator, comma groups), TreeWalker.
 // ES5-style on purpose: Rhino class/spread support is partial.
