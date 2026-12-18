@@ -251,61 +251,139 @@ object P3Native {
     }
 
     /**
-     * Fail-fast preflight for a loopback provider injected via
-     * OPENCODE_CONFIG_CONTENT: GET {base}/models (5s) and verify the
-     * configured model id is actually served. 319: the DevEco proxy
-     * path hung session/prompt silently to the 300s cap with zero
-     * frames; a dead/mismatched loopback provider must error in
-     * seconds with the real reason. Remote providers are not probed
-     * (their /models semantics vary); returns null when OK/skipped,
-     * else the full error message. [fetch] is injectable for tests:
-     * (url, bearer) -> response body, throwing on transport/HTTP error.
+     * Preflight outcome. A compatibility pass-through (the proxy does
+     * not expose /models: HTTP 404/405/401/403) is [UNVERIFIED], never
+     * reported as [VERIFIED]: the configured model was not confirmed.
      */
-    fun preflightLoopbackProvider(
+    enum class PreflightStatus { SKIPPED, VERIFIED, UNVERIFIED, FAILED }
+
+    data class PreflightOutcome(
+        val status: PreflightStatus,
+        val message: String? = null,
+    )
+
+    const val PREFLIGHT_TIMEOUT_MS = 5_000
+    const val PREFLIGHT_MAX_BODY_BYTES = 256 * 1024
+
+    /**
+     * GET [url] under one shared hard deadline: [timeoutMs] total for
+     * connect + response headers + body. A slow-drip body cannot
+     * stretch past the deadline (319 rework): each read timeout is
+     * clamped to the remaining budget and a watchdog disconnects the
+     * connection at the deadline, interrupting a blocked
+     * connect/read. Throws [P3Error] on timeout or oversize body, or
+     * P3Error("HTTP <code>: ...") on a non-2xx response.
+     */
+    internal fun fetchPreflightBody(
+        url: String,
+        bearer: String?,
+        timeoutMs: Int = PREFLIGHT_TIMEOUT_MS,
+    ): String {
+        val deadlineMs = System.currentTimeMillis() + timeoutMs
+        fun remainingMs(): Long = deadlineMs - System.currentTimeMillis()
+        fun timeoutError() =
+            P3Error("预检响应超时（${timeoutMs}ms 总截止）")
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.connectTimeout = timeoutMs
+        conn.readTimeout = timeoutMs
+        if (!bearer.isNullOrBlank()) {
+            conn.setRequestProperty("Authorization", "Bearer $bearer")
+        }
+        val done = java.util.concurrent.atomic.AtomicBoolean(false)
+        val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
+        val watchdog = Thread {
+            try {
+                Thread.sleep(timeoutMs.toLong())
+                if (!done.get()) {
+                    timedOut.set(true)
+                    conn.disconnect()
+                }
+            } catch (_: InterruptedException) { }
+        }.apply {
+            isDaemon = true
+            name = "provider-preflight-watchdog"
+            start()
+        }
+        try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream
+                else conn.errorStream
+            val body = stream?.use { input ->
+                val buf = ByteArray(16 * 1024)
+                var total = 0
+                val out = java.io.ByteArrayOutputStream()
+                while (true) {
+                    val remaining = remainingMs()
+                    if (remaining <= 0) throw timeoutError()
+                    try {
+                        conn.readTimeout =
+                            remaining.coerceIn(1L, Int.MAX_VALUE.toLong())
+                                .toInt()
+                    } catch (_: Exception) {
+                        // Watchdog disconnect still enforces the cap.
+                    }
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > PREFLIGHT_MAX_BODY_BYTES) {
+                        throw P3Error("预检响应过大（>256KB）")
+                    }
+                    out.write(buf, 0, n)
+                }
+                out.toString(Charsets.UTF_8.name())
+            }.orEmpty()
+            if (timedOut.get() || remainingMs() <= 0) throw timeoutError()
+            if (code !in 200..299) {
+                throw P3Error("HTTP $code: ${body.take(500)}")
+            }
+            return body
+        } catch (e: P3Error) {
+            throw e
+        } catch (e: Exception) {
+            if (timedOut.get() || remainingMs() <= 0) throw timeoutError()
+            throw e
+        } finally {
+            done.set(true)
+            watchdog.interrupt()
+            conn.disconnect()
+        }
+    }
+
+    /**
+     * Fail-fast preflight for a loopback provider injected via
+     * OPENCODE_CONFIG_CONTENT: GET {base}/models under a 5s shared
+     * hard deadline and verify the configured model id is actually
+     * served. 319: the DevEco proxy path hung session/prompt
+     * silently to the 300s cap with zero frames; a dead/mismatched
+     * loopback provider must error in seconds with the real reason.
+     * Remote providers are not probed (their /models semantics
+     * vary). A 200 response whose model list is malformed, missing
+     * `data`, empty, or contains only blank ids is a preflight
+     * FAILURE (fail-closed), never a silent pass. HTTP
+     * 404/405/401/403 stays a compatibility pass-through but is
+     * reported [PreflightStatus.UNVERIFIED], not verified. [fetch]
+     * is injectable for tests: (url, bearer) -> response body,
+     * throwing on transport/HTTP error.
+     */
+    fun preflightLoopbackProviderOutcome(
         env: Map<String, String>,
         fetch: (String, String?) -> String = { url, bearer ->
-            val conn = URL(url).openConnection() as HttpURLConnection
-            conn.connectTimeout = 5_000
-            conn.readTimeout = 5_000
-            if (!bearer.isNullOrBlank()) {
-                conn.setRequestProperty("Authorization", "Bearer $bearer")
-            }
-            try {
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream
-                    else conn.errorStream
-                val body = stream?.use { input ->
-                    val buf = ByteArray(64 * 1024)
-                    var total = 0
-                    val out = java.io.ByteArrayOutputStream()
-                    val deadlineMs = System.currentTimeMillis() + 5_000
-                    while (true) {
-                        if (System.currentTimeMillis() > deadlineMs) {
-                            throw P3Error("预检响应超时（5 秒总截止）")
-                        }
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        total += n
-                        if (total > 256 * 1024) {
-                            throw P3Error("预检响应过大（>256KB）")
-                        }
-                        out.write(buf, 0, n)
-                    }
-                    out.toString(Charsets.UTF_8.name())
-                }.orEmpty()
-                if (code !in 200..299) {
-                    throw P3Error("HTTP $code: ${body.take(500)}")
-                }
-                body
-            } finally {
-                conn.disconnect()
-            }
+            fetchPreflightBody(url, bearer)
         },
-    ): String? {
+    ): PreflightOutcome {
         val injected = env["OPENCODE_CONFIG_CONTENT"].orEmpty()
-        if (injected.isBlank()) return null
-        val config = try { JSONObject(injected) } catch (_: Exception) { return null }
-        val provider = config.optJSONObject("provider") ?: return null
+        if (injected.isBlank()) {
+            return PreflightOutcome(PreflightStatus.SKIPPED)
+        }
+        val config = try {
+            JSONObject(injected)
+        } catch (_: Exception) {
+            return PreflightOutcome(PreflightStatus.SKIPPED)
+        }
+        val provider = config.optJSONObject("provider")
+            ?: return PreflightOutcome(PreflightStatus.SKIPPED)
+        var sawLoopback = false
+        var unverified: String? = null
         val names = provider.keys()
         while (names.hasNext()) {
             val block = provider.optJSONObject(names.next()) ?: continue
@@ -316,6 +394,7 @@ object P3Native {
             if (host != "127.0.0.1" && host != "localhost" && host != "::1") {
                 continue
             }
+            sawLoopback = true
             val models = block.optJSONObject("models")
             val wanted = config.optString("model")
                 .substringAfter('/', "").ifBlank {
@@ -323,38 +402,96 @@ object P3Native {
                         models.keys().next()
                     } else ""
                 }
+            val modelsUrl = normalizeProviderBaseUrl(base) + "/models"
             val body = try {
-                fetch(
-                    normalizeProviderBaseUrl(base) + "/models",
-                    env["WHEREVERCODE_OPENCODE_API_KEY"],
-                )
+                fetch(modelsUrl, env["WHEREVERCODE_OPENCODE_API_KEY"])
             } catch (e: Exception) {
                 val msg = e.message.orEmpty()
-                if (msg.contains("HTTP 404") || msg.contains("HTTP 405") ||
-                    msg.contains("HTTP 401") || msg.contains("HTTP 403")) {
+                val compatCode = listOf(404, 405, 401, 403)
+                    .firstOrNull { msg.contains("HTTP $it") }
+                if (compatCode != null) {
                     // Proxy does not expose /models (or gates it):
-                    // chat may still work, do not hard-block.
+                    // chat may still work, do not hard-block, but
+                    // the model is NOT verified.
+                    unverified = "本机模型代理未核验模型：GET $modelsUrl " +
+                        "返回 HTTP $compatCode（代理不支持或限制模型列表），" +
+                        "兼容放行进入 opencode，配置模型 $wanted 未经核验。"
                     continue
                 }
-                return "本机模型代理预检失败：GET ${normalizeProviderBaseUrl(base)}/models " +
-                    "无响应或报错（${e.message}）。请确认本机代理已启动并已登录，" +
-                    "再重新发送；本次未进入 opencode prompt 干等。"
+                return PreflightOutcome(
+                    PreflightStatus.FAILED,
+                    "本机模型代理预检失败：GET $modelsUrl " +
+                        "无响应或报错（${e.message}）。请确认本机代理已启动并已登录，" +
+                        "再重新发送；本次未进入 opencode prompt 干等。",
+                )
             }
-            if (wanted.isNotBlank()) {
-                val served = try {
-                    val arr = JSONObject(body).optJSONArray("data")
-                    (0 until (arr?.length() ?: 0)).map {
-                        arr!!.optJSONObject(it)?.optString("id").orEmpty()
-                    }
-                } catch (_: Exception) { emptyList() }
-                if (served.isNotEmpty() && wanted !in served) {
-                    return "本机模型代理预检失败：配置模型 $wanted 不在代理" +
+            val arr = try {
+                JSONObject(body).optJSONArray("data")
+            } catch (_: Exception) {
+                null
+            }
+            if (arr == null) {
+                return PreflightOutcome(
+                    PreflightStatus.FAILED,
+                    "本机模型代理预检失败：GET $modelsUrl 返回的模型列表" +
+                        "无效（响应不是含 data 数组的 JSON）。请确认本机代理" +
+                        "已启动并已登录，再重新发送；本次未进入 opencode " +
+                        "prompt 干等。",
+                )
+            }
+            val served = (0 until arr.length()).map {
+                arr.optJSONObject(it)?.optString("id").orEmpty().trim()
+            }.filter { it.isNotBlank() }
+            if (served.isEmpty()) {
+                return PreflightOutcome(
+                    PreflightStatus.FAILED,
+                    "本机模型代理预检失败：GET $modelsUrl 返回的模型列表" +
+                        "为空（data 为空或只含空 id），配置模型 $wanted " +
+                        "未经代理确认。请确认本机代理已启动并已登录，再重新" +
+                        "发送；本次未进入 opencode prompt 干等。",
+                )
+            }
+            if (wanted.isBlank()) {
+                unverified = "本机模型代理未核验模型：未配置模型名，" +
+                    "代理模型列表 $served 未与配置核对，兼容放行进入 opencode。"
+                continue
+            }
+            if (wanted !in served) {
+                return PreflightOutcome(
+                    PreflightStatus.FAILED,
+                    "本机模型代理预检失败：配置模型 $wanted 不在代理" +
                         "实际提供的模型列表 $served 中。请在模型页改成代理" +
-                        "提供的模型名后重新发送；本次未进入 opencode prompt 干等。"
-                }
+                        "提供的模型名后重新发送；本次未进入 opencode prompt 干等。",
+                )
             }
         }
-        return null
+        return when {
+            unverified != null -> PreflightOutcome(
+                PreflightStatus.UNVERIFIED, unverified)
+            sawLoopback -> PreflightOutcome(PreflightStatus.VERIFIED)
+            else -> PreflightOutcome(PreflightStatus.SKIPPED)
+        }
+    }
+
+    /**
+     * Compatibility wrapper: null when the preflight passes, is
+     * skipped, or passes through unverified (404/405/401/403); else
+     * the full error message. Callers that must distinguish
+     * "verified" from "unverified pass-through" use
+     * [preflightLoopbackProviderOutcome] instead.
+     */
+    fun preflightLoopbackProvider(
+        env: Map<String, String>,
+        fetch: (String, String?) -> String = { url, bearer ->
+            fetchPreflightBody(url, bearer)
+        },
+    ): String? {
+        val outcome = preflightLoopbackProviderOutcome(env, fetch)
+        return if (outcome.status == PreflightStatus.FAILED) {
+            outcome.message
+        } else {
+            null
+        }
     }
 
     /** One model-page entry as opencode injection sees it (never a secret value). */
