@@ -369,13 +369,17 @@ class NativeHandServer(
             }
         }
         addEntry(auth.opt(agentId)); addEntry(auth.opt("*"))
-        // Default opencode folder: the state dir stays authorized so
-        // credentials issued for it are not rejected, and the small
-        // work dir (where such runs actually execute, see
-        // P3Native.resolveRunFolder) is authorized too. Creating it
-        // here keeps the isDirectory filter below from dropping it.
+        // Default opencode folder: only the small work dir (where
+        // default runs actually execute, see
+        // P3Native.resolveRunFolder) is an authorized root. The
+        // state dir itself must NEVER be a recursive authorized
+        // root: it also holds the p3 binary, xdg, tmp and config
+        // trees. Credentials issued for exactly the state dir stay
+        // valid via the exact-match compat in dispatch /
+        // verifyCredential, with the operation root mapped to the
+        // work dir. Creating it here keeps the isDirectory filter
+        // below from dropping it.
         if (agentId == "opencode") {
-            folders.add(stateDir.path)
             folders.add(P3Native.workDir(stateDir).path)
         }
         loadJson("agents.json").optJSONObject(agentId)?.optString("folder")
@@ -391,9 +395,22 @@ class NativeHandServer(
                 }
             }
         }
+        val stateCanon = stateDir.canonicalPath
         return folders.filter { it.isNotEmpty() }
             .map { canonicalFolder(it) }
             .filter { it != "/" && File(it).isDirectory }
+            // Even if auth.json / agents.json / project grants name
+            // the state dir (or an ancestor of it) for opencode, it
+            // must not become a recursive grant over the whole
+            // hand-host tree. Explicit project folders elsewhere,
+            // and the work dir itself, are preserved.
+            .filter {
+                agentId != "opencode" || run {
+                    val canon = File(it).canonicalPath
+                    canon != stateCanon &&
+                        !stateCanon.startsWith(canon + File.separator)
+                }
+            }
             .distinct()
     }
 
@@ -727,11 +744,17 @@ class NativeHandServer(
             cred.optString("agent_id") != agentId) {
             err(ERR_WRONG_TASK, "连接凭证不属于此设备。"); return
         }
+        val authorized = authorizedFolders(agentId, clientId)
         val signingKey = deriveSigningKey(sessionKey)
         val verifyErr = verifyCredential(
             cred, signingKey, taskId, deviceId, folder, agentId,
-            authorizedFolders(agentId, clientId),
-            if (isStopCall(action, args)) emptySet() else revokedTasks)
+            authorized,
+            if (isStopCall(action, args)) emptySet() else revokedTasks,
+            exactFolderCompat = if (agentId == "opencode") {
+                stateDir.path
+            } else {
+                null
+            })
         if (verifyErr != null) {
             err(verifyErr, credentialErrorMessage(verifyErr)); return
         }
@@ -739,7 +762,23 @@ class NativeHandServer(
             File(folder).canonicalPath != File(cred.optString("folder")).canonicalPath) {
             err(ERR_WRONG_FOLDER, credentialErrorMessage(ERR_WRONG_FOLDER)); return
         }
-        if (!isFolderAuthorized(folder, authorizedFolders(agentId, clientId))) {
+        // Legacy default credential (folder exactly the state dir):
+        // compat passes the credential check above, but the state
+        // dir is not a recursive authorized root. Every file
+        // operation below runs under operationRoot, which maps
+        // the default folder to the small work dir; an explicitly
+        // authorized project folder is preserved as-is.
+        val legacyDefault = isLegacyDefaultFolder(agentId, folder, stateDir)
+        if (!legacyDefault && !isFolderAuthorized(folder, authorized)) {
+            err(ERR_WRONG_FOLDER, credentialErrorMessage(ERR_WRONG_FOLDER)); return
+        }
+        val opRoot = try {
+            operationRoot(agentId, folder, stateDir)
+        } catch (e: Exception) {
+            err(ERR_PATH_NOT_ALLOWED,
+                "opencode 工作目录不可用：${e.message}"); return
+        }
+        if (!isFolderAuthorized(opRoot.path, authorized)) {
             err(ERR_WRONG_FOLDER, credentialErrorMessage(ERR_WRONG_FOLDER)); return
         }
         audit(JSONObject().put("event", "call").put("task", taskId)
@@ -753,6 +792,13 @@ class NativeHandServer(
                 val canon = File(requested).canonicalFile
                 if (!File(requested).isAbsolute || canon.path == "/" || !canon.isDirectory) {
                     err(ERR_PATH_NOT_ALLOWED, "项目文件夹必须是已存在的绝对路径"); return
+                }
+                if (agentId == "opencode" &&
+                    (canon.path == stateDir.canonicalPath ||
+                        stateDir.canonicalPath.startsWith(
+                            canon.path + File.separator))) {
+                    err(ERR_PATH_NOT_ALLOWED,
+                        "opencode 默认状态目录不可授权为项目文件夹"); return
                 }
                 var already = false
                 synchronized(lock) {
@@ -777,7 +823,7 @@ class NativeHandServer(
             }
             "get_artifact" -> err("artifact_invalid", "原生 Hand 无工件记录")
             "list" -> {
-                val target = resolvePath(folder, args.optString("path"))
+                val target = resolvePath(opRoot.path, args.optString("path"))
                 if (target == null || !target.isDirectory) {
                     err(ERR_PATH_NOT_ALLOWED, "不允许的路径：该路径不在授权文件夹内。"); return
                 }
@@ -791,7 +837,7 @@ class NativeHandServer(
             "read" -> {
                 val rel = args.optString("path")
                 if (rel.isEmpty()) { err(ERR_PATH_NOT_ALLOWED, "读取需要指定 path。"); return }
-                val target = resolvePath(folder, rel)
+                val target = resolvePath(opRoot.path, rel)
                 if (target == null || !target.isFile) {
                     err(ERR_PATH_NOT_ALLOWED, "不允许的路径：该路径不在授权文件夹内。"); return
                 }
@@ -818,7 +864,7 @@ class NativeHandServer(
                 if (bytes.size > MAX_TEXT_BYTES) {
                     err(ERR_PATH_NOT_ALLOWED, "内容太大（上限 $MAX_TEXT_BYTES 字节）"); return
                 }
-                val target = resolvePath(folder, rel)
+                val target = resolvePath(opRoot.path, rel)
                 if (target == null) {
                     err(ERR_PATH_NOT_ALLOWED, "不允许的路径：该路径不在授权文件夹内。"); return
                 }
@@ -1377,6 +1423,7 @@ class NativeHandServer(
             expectedTarget: String, expectedFolder: String, expectedAgent: String,
             authorizedFolders: List<String>, revokedTasks: Set<String>,
             nowSeconds: Long = System.currentTimeMillis() / 1000,
+            exactFolderCompat: String? = null,
         ): String? {
             val macKey = MessageDigest.getInstance("SHA-256").digest(signingKey)
             val mac = Mac.getInstance("HmacSHA256")
@@ -1393,10 +1440,40 @@ class NativeHandServer(
             if (canonicalFolder(cred.optString("folder")) != canonicalFolder(expectedFolder)) {
                 return ERR_WRONG_FOLDER
             }
-            if (!isFolderAuthorized(expectedFolder, authorizedFolders)) return ERR_WRONG_FOLDER
+            // Exact-match compat only (legacy opencode default
+            // credential for the state dir): passes the credential
+            // check without making that folder a recursive grant.
+            // The caller maps the operation root to the work dir.
+            val exactCompat = exactFolderCompat != null &&
+                expectedAgent == "opencode" &&
+                File(expectedFolder).canonicalPath ==
+                    File(exactFolderCompat).canonicalPath
+            if (!exactCompat &&
+                !isFolderAuthorized(expectedFolder, authorizedFolders)) {
+                return ERR_WRONG_FOLDER
+            }
             val credAgent = cred.optString("agent_id")
             if (credAgent.isNotEmpty() && credAgent != expectedAgent) return ERR_WRONG_TASK
             return null
+        }
+
+        /** Legacy opencode default: credential folder is exactly
+         * the state dir. Compat for the credential check only;
+         * never a recursive authorization over the state tree. */
+        fun isLegacyDefaultFolder(
+            agentId: String, folder: String, stateDir: File,
+        ): Boolean = agentId == "opencode" && folder.isNotEmpty() &&
+            File(folder).canonicalPath == stateDir.canonicalPath
+
+        /** Root list/read/write/run actually operate under: the
+         * opencode default folder maps to the small work dir, an
+         * explicitly authorized project folder is preserved. */
+        fun operationRoot(
+            agentId: String, folder: String, stateDir: File,
+        ): File = if (agentId == "opencode") {
+            P3Native.resolveRunFolder(stateDir, File(folder))
+        } else {
+            File(folder)
         }
 
         fun isFolderAuthorized(folder: String, authorized: List<String>): Boolean {
