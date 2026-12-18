@@ -167,6 +167,29 @@ class NativeHandServerTest {
         }
     }
 
+
+    @Test
+    fun `opencode authorized folders cover default and workspace only`() {
+        val state = tempDir()
+        val srv = NativeHandServer(state, port = 0)
+        val authorized = srv.authorizedFolders("opencode", null)
+        // Default state-dir credentials must not be rejected, and the
+        // small workspace they execute in must be authorized too.
+        assertTrue(authorized.contains(state.canonicalPath))
+        assertTrue(authorized.contains(
+            P3Native.workspacePath(state).canonicalPath))
+        assertTrue(P3Native.workspacePath(state).isDirectory)
+        assertTrue(NativeHandServer.isFolderAuthorized(
+            state.path, authorized))
+        assertTrue(NativeHandServer.isFolderAuthorized(
+            P3Native.workspacePath(state).path, authorized))
+        // An unrelated folder gains nothing from the mapping.
+        val outside = tempDir()
+        assertTrue(!NativeHandServer.isFolderAuthorized(
+            outside.path, authorized))
+        srv.stop()
+    }
+
     @Test
     fun `relay empty secret does not register and reports missing secret`() {
         val srv = NativeHandServer(tempDir(), port = 0)
