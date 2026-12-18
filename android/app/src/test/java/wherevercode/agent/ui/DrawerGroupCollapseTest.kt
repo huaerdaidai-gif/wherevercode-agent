@@ -61,4 +61,35 @@ class DrawerGroupCollapseTest {
         assertTrue(restored.isExpanded("web-seats"))
         assertEquals(state.expandedGroupIds(), restored.expandedGroupIds())
     }
+
+    @Test
+    fun `decode drops duplicates illegal and overlong segments`() {
+        val state = DrawerGroupCollapse.decode(
+            "web-seats,web-seats,has space,a/b,{},tools," + "x".repeat(65),
+        )
+        assertEquals("tools,web-seats", state.encode())
+    }
+
+    @Test
+    fun `empty known set means every group is unknown`() {
+        val state = DrawerGroupCollapse.decode("web-seats,tools", emptySet())
+        assertEquals("", state.encode())
+        assertFalse(DrawerGroupCollapse(emptySet()).toggle("web-seats"))
+    }
+
+    @Test
+    fun `illegal group ids are rejected without known set`() {
+        val state = DrawerGroupCollapse()
+        assertFalse(state.setExpanded("has space", true))
+        assertFalse(state.setExpanded("a,b", true))
+        assertFalse(state.toggle("a/b"))
+        assertFalse(state.setExpanded("x".repeat(65), true))
+        assertEquals("", state.encode())
+        assertTrue(state.setExpanded("ok_group-1.2", true))
+    }
+
+    @Test
+    fun `decode of only corrupt data is all collapsed`() {
+        assertEquals("", DrawerGroupCollapse.decode(",, ,\u0000,{}").encode())
+    }
 }
