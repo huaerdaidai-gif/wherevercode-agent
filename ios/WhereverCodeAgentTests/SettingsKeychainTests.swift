@@ -133,4 +133,24 @@ final class SettingsKeychainTests: XCTestCase {
             XCTAssertEqual(error as? KeychainError, .notFound)
         }
     }
+
+    func testAutonomyPolicyExecutionPath() async {
+        let key = "settings.autonomyFull"
+        let old = UserDefaults.standard.object(forKey: key)
+        defer { if let old { UserDefaults.standard.set(old, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) } }
+        let action = BrainAction(tool: "test.tool", requiresApproval: true, idempotencyKey: "k1")
+        // 监督模式：不自动批准，入队待确认
+        UserDefaults.standard.set(false, forKey: key)
+        let supervised = InteractiveApprovalStore()
+        let supervisedResult = await supervised.requestApproval(action: action)
+        XCTAssertFalse(supervisedResult)
+        XCTAssertEqual(supervised.items.count, 1)
+        // 全权模式：自动批准、不入队、记审计
+        UserDefaults.standard.set(true, forKey: key)
+        let full = InteractiveApprovalStore()
+        let fullResult = await full.requestApproval(action: action)
+        XCTAssertTrue(fullResult)
+        XCTAssertEqual(full.items.count, 0)
+        XCTAssertTrue(full.auditTrail.contains { $0.contains("AUTO-APPROVED") })
+    }
 }
