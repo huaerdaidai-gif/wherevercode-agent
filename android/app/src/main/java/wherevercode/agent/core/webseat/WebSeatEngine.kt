@@ -218,8 +218,6 @@ class WebSeatSession(
             composer = obj.optBoolean("composer", false),
             messageCount = obj.optInt("msgs", 0),
             path = obj.optString("path", ""),
-            level = obj.optString("level", ""),
-            anchors = obj.optJSONObject("anchors")?.toString() ?: "",
             navTok = obj.optString("tok", ""),
             visibleComposer = obj.optBoolean("visComposer", false),
             sendPresent = if (obj.has("sendPresent")) {
