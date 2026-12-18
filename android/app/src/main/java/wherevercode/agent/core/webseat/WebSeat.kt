@@ -1186,6 +1186,27 @@ object WebSeatAskPolicy {
         else -> ExtractDecision.WAIT
     }
 
+    /** 329 structured EXTRACT diagnostic (GPT report): one
+     * line per poll, counts/lengths/flags only — never reply
+     * text, drafts or conversation content. Distinguishes
+     * rows=0 (row selector dead) / candidates=0 (in-row text
+     * dead) / picked=false (new-row pick dead) / stop stuck. */
+    fun extractDiag(
+        poll: Int, rows: Int, candidates: Int,
+        lastCandidateLength: Int, picked: Boolean,
+        stopVisible: Boolean, stable: Int, href: String,
+        decision: ExtractDecision,
+    ): String =
+        "extractDiag poll=$poll rows=$rows candidates=$candidates " +
+            "lastCandidateLength=$lastCandidateLength picked=$picked " +
+            "stopVisible=$stopVisible stable=$stable href=$href " +
+            "extractDecision=" + when (decision) {
+                ExtractDecision.WAIT -> "WAIT"
+                ExtractDecision.SETTLED -> "SETTLED"
+                ExtractDecision.STRUCTURE_CHANGED -> "STRUCTURE_CHANGED"
+                ExtractDecision.TIMEOUT_UNKNOWN -> "TIMEOUT_UNKNOWN"
+            }
+
     /** Claim outcome after a failure: anything at/after submit
      * is submitted_unknown (never handed over for a duplicate
      * ask); only a provably unsubmitted failure may retry. */

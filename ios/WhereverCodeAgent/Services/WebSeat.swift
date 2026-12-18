@@ -2015,6 +2015,30 @@ public enum WebSeatAskPolicy {
         if poll >= maxPolls { return .timeoutUnknown }
         return .wait
     }
+
+    /// 329 structured EXTRACT diagnostic (GPT report, mirror
+    /// of Android extractDiag): counts/lengths/flags only,
+    /// never reply text or drafts.
+    public static func extractDiag(
+        poll: Int, rows: Int, candidates: Int,
+        lastCandidateLength: Int, picked: Bool,
+        stopVisible: Bool, stable: Int, href: String,
+        decision: ExtractDecision
+    ) -> String {
+        let name: String
+        switch decision {
+        case .wait: name = "WAIT"
+        case .settled: name = "SETTLED"
+        case .structureChanged: name = "STRUCTURE_CHANGED"
+        case .timeoutUnknown: name = "TIMEOUT_UNKNOWN"
+        }
+        return "extractDiag poll=\(poll) rows=\(rows) "
+            + "candidates=\(candidates) "
+            + "lastCandidateLength=\(lastCandidateLength) "
+            + "picked=\(picked) stopVisible=\(stopVisible) "
+            + "stable=\(stable) href=\(href) "
+            + "extractDecision=\(name)"
+    }
 }
 
 // MARK: - Driver script sets & refreshable packages
@@ -2879,10 +2903,17 @@ public final class WebSeatSession {
                     emptyStreak = 0
                 }
             }
-            switch WebSeatAskPolicy.decide(
+            let decision = WebSeatAskPolicy.decide(
                 pickEmpty: pick == nil, stop: stop,
                 stableCount: stable, emptyStreak: emptyStreak,
-                poll: poll, maxPolls: maxPolls) {
+                poll: poll, maxPolls: maxPolls)
+            NSLog("WebSeatAsk: %@", WebSeatAskPolicy.extractDiag(
+                poll: poll, rows: snap?.rows ?? -1,
+                candidates: snap?.candidates.count ?? -1,
+                lastCandidateLength: snap?.candidates.last?.count ?? 0,
+                picked: pick != nil, stopVisible: stop,
+                stable: stable, href: href, decision: decision))
+            switch decision {
             case .settled:
                 guard let pick else { continue }
                 marks?.completionObserved = true

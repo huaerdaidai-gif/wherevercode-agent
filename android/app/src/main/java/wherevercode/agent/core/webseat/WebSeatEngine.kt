@@ -809,13 +809,26 @@ class WebSeatSession(
                     if (snap != null && !snap.stop) emptyStreak += 1
                     else if (snap?.stop == true) emptyStreak = 0
                 }
-                when (WebSeatAskPolicy.extractDecision(
+                val decision = WebSeatAskPolicy.extractDecision(
                     pickEmpty = pick == null,
                     stopVisible = snap?.stop ?: false,
                     stableCount = stable,
                     emptyStreak = emptyStreak,
                     poll = poll,
-                )) {
+                )
+                Log.i(TAG, WebSeatAskPolicy.extractDiag(
+                    poll = poll,
+                    rows = snap?.rows ?: -1,
+                    candidates = snap?.candidates?.size ?: -1,
+                    lastCandidateLength =
+                        snap?.candidates?.lastOrNull()?.length ?: 0,
+                    picked = pick != null,
+                    stopVisible = snap?.stop ?: false,
+                    stable = stable,
+                    href = href,
+                    decision = decision,
+                ))
+                when (decision) {
                     WebSeatAskPolicy.ExtractDecision.SETTLED -> {
                         marks?.completionObserved = true
                         return GenericAskOutcome(

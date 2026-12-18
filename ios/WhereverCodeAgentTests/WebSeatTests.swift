@@ -1678,6 +1678,32 @@ final class WebSeat326Tests: XCTestCase {
             decide(stableCount: 2, poll: 300), .settled)
     }
 
+    func testExtractDiagFieldsNoText() {
+        // 329 mirror of Android: all GPT fields, named
+        // decision, lengths only (no reply text).
+        XCTAssertEqual(
+            WebSeatAskPolicy.extractDiag(
+                poll: 7, rows: 0, candidates: 0,
+                lastCandidateLength: 0, picked: false,
+                stopVisible: true, stable: 0,
+                href: "https://chatgpt.com/c/x", decision: .wait),
+            "extractDiag poll=7 rows=0 candidates=0 "
+                + "lastCandidateLength=0 picked=false "
+                + "stopVisible=true stable=0 "
+                + "href=https://chatgpt.com/c/x extractDecision=WAIT")
+        XCTAssertTrue(WebSeatAskPolicy.extractDiag(
+            poll: 20, rows: 3, candidates: 1,
+            lastCandidateLength: 9, picked: true,
+            stopVisible: false, stable: 2, href: "h",
+            decision: .settled).hasSuffix("extractDecision=SETTLED"))
+        XCTAssertTrue(WebSeatAskPolicy.extractDiag(
+            poll: 300, rows: 1, candidates: 1,
+            lastCandidateLength: 4, picked: true,
+            stopVisible: true, stable: 0, href: "h",
+            decision: .timeoutUnknown)
+            .hasSuffix("extractDecision=TIMEOUT_UNKNOWN"))
+    }
+
     func testVerifyPolicyDriverPaths() {
         func ok(
             _ driverId: String, path: String, messageCount: Int = 0,
