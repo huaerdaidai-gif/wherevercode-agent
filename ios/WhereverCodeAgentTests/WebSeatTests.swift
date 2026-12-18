@@ -1151,6 +1151,14 @@ final class WebSeatTests: XCTestCase {
         let anchors2 = ex["anchors"] as? [String: Any]
         XCTAssertEqual(anchors2?["srAsst"] as? Int, 2)
         XCTAssertEqual(anchors2?["srUser"] as? Int, 2)
+        // 332r2 negative: sr-only noise is not role evidence.
+        try await load(page("<span class=\"sr-only\">Skip to content</span><span class=\"sr-only\">Chat history</span><p>噪声正文332</p>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none")
+        let anchors3 = ex["anchors"] as? [String: Any]
+        XCTAssertEqual(anchors3?["srAsst"] as? Int, 0)
+        XCTAssertEqual(anchors3?["srUser"] as? Int, 0)
     }
 
     /// Gemini Quill-shaped page: ql-blank + send state are the
