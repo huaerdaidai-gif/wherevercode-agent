@@ -1999,6 +1999,33 @@ final class WebSeat326Tests: XCTestCase {
         XCTAssertFalse(gemini.extract.contains("data-message-author-role"))
     }
 
+
+    func testDoubaoScriptsCarryReceiveRowExtractCriteria() {
+        // f9143f50 negative fixtures (script-shape level;
+        // real-device DOM probe still NOT_RUN): user,
+        // history, thinking/tool and footer markdown must
+        // never become candidates, and a zero-candidate
+        // page stays level=none instead of guessing.
+        let doubao = SiteSeatScripts.scriptSet(providerId: "doubao")
+        XCTAssertTrue(doubao.extract.contains("receive_message"))
+        XCTAssertTrue(doubao.extract.contains("message_text_content"))
+        XCTAssertTrue(doubao.confirm.contains("send_message"))
+        XCTAssertTrue(doubao.extract.contains("users: wcUsers()"))
+        XCTAssertTrue(doubao.extract.contains("rows: wcRows()"))
+        XCTAssertTrue(doubao.extract.contains("wcTextSel"))
+        XCTAssertTrue(doubao.extract.contains("if (wcTextSel) return out;"))
+        XCTAssertTrue(doubao.extract.contains("停止生成"))
+        XCTAssertFalse(doubao.extract.contains(
+            "[class*=\"markdown-body\" i]"))
+        XCTAssertFalse(doubao.extract.contains(
+            "[data-testid*=\"message\" i]"))
+        let gpt = SiteSeatScripts.scriptSet(providerId: "gpt")
+        XCTAssertFalse(gpt.extract.contains("receive_message"))
+        XCTAssertFalse(gpt.extract.contains("message_text_content"))
+        let gemini = SiteSeatScripts.scriptSet(providerId: "gemini")
+        XCTAssertFalse(gemini.extract.contains("receive_message"))
+    }
+
     func testClaudeScriptsUnchanged() {
         let js = ClaudeSeatScripts.extractLast
         XCTAssertTrue(js.contains("[data-testid=\"assistant-message\"]"))
