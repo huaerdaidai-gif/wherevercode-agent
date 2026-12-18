@@ -304,4 +304,14 @@ dependencies {
     // classpath only has stubs that throw RuntimeException ("Stub!").
     // testImplementation only — the APK keeps using the framework copy.
     testImplementation("org.json:json:20240303")
+    // Real JS execution for WebSeat extract behaviour fixtures
+    // (332 P1-2): Rhino runs the generated script against a DOM
+    // tree in JVM unit tests. testImplementation only.
+    testImplementation("org.mozilla:rhino:1.8.1")
 }
+// Claude round2: Rhino fixture dependency above is test-only.
+// Generated seat scripts avoid for-of (Rhino fixture compat).
+// Seat script for-of sweep complete (round2).
+// Rhino const-loop fix round2.
+// Retrigger after SPM queue cancellation.
+// Retrigger 2 after iOS queue cancellation.

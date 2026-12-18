@@ -3,6 +3,7 @@
 // Web seat (chat mode): trigger gate discipline, mention
 // stripping, reply chunking, login probe heuristic and the Claude
 // page-script contract. Pure logic only; no WebView, no network.
+// Round2: strictRowText negative fixtures live below.
 
 import Foundation
 import JavaScriptCore
@@ -1098,6 +1099,106 @@ final class WebSeatTests: XCTestCase {
         ex = try await evalJSON(web, set.extract)
         XCTAssertEqual(ex["candidates"] as? [String], ["答外331"], "\(ex)")
         XCTAssertEqual(ex["level"] as? String, "sr")
+    }
+
+    /// 332 Claude channel spec: rows first (assistant-message /
+    /// standard-markdown, thinking-tool outside the markdown
+    /// block excluded), sr segmentation as last level, and
+    /// negative fixtures never guess (zero candidates, none).
+    /// Fixtures are guessed shapes labelled as such; they are
+    /// not real-device acceptance (probe anchors NOT_RUN).
+    /// CI retrigger: prior run wedged in the simulator with
+    /// no test output for 180s (rc=124), no case failure.
+    /// RowText scope fix (332): rerun iOS lines on final SHA.
+    @MainActor
+    func testClaudeExtractRowsSrAndNegatives() async throws {
+        let composer = "<form><div contenteditable=\"true\"></div></form>"
+        func page(_ body: String) -> String { "<html><body><main>" + body + "</main>" + composer + "</body></html>" }
+        let set = SiteSeatScripts.scriptSet(providerId: "claude")
+        // 1 rows: user row excluded, thinking/tool + footer
+        // outside standard-markdown excluded.
+        let web = try await loadedWebView(page(
+            "<div data-testid=\"user-message\"><p>用户原话332</p></div>"
+            + "<div data-testid=\"assistant-message\"><div>Thinking332</div>"
+            + "<div class=\"standard-markdown\"><p>Claude回复332</p></div>"
+            + "<div role=\"toolbar\"><button>Copy</button></div></div>"
+            + "<footer><p>页脚332</p></footer>"))
+        var ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual(ex["candidates"] as? [String], ["Claude回复332"], "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "rows")
+        XCTAssertEqual(ex["rows"] as? Int, 1); XCTAssertEqual(ex["users"] as? Int, 1)
+        // 2 sr segmentation: You said / Claude said.
+        try await load(page("<h5 class=\"sr-only\">You said:</h5><p>问332</p>"
+            + "<h6 class=\"sr-only\">Claude said:</h6><p>sr回复332</p>"
+            + "<p>Claude 也可能会犯错，请核查重要信息。</p>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual(ex["candidates"] as? [String], ["sr回复332"], "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "sr")
+        let anchors = ex["anchors"] as? [String: Any]
+        XCTAssertEqual(anchors?["srAsst"] as? Int, 1)
+        XCTAssertEqual(anchors?["srUser"] as? Int, 1)
+        // 3 negative: only You said -> zero, none.
+        try await load(page("<h5 class=\"sr-only\">You said:</h5><p>只有用户332</p>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none")
+        // 4 negative: history/noise sr-only + main paragraphs.
+        try await load(page("<span class=\"sr-only\">Chat history</span>"
+            + "<span class=\"sr-only\">Skip to content</span><p>历史噪声332</p>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none")
+        // 5 negative: assistant anchor, empty body -> zero
+        // candidates but rows counts the anchor.
+        try await load(page("<h5 class=\"sr-only\">You said:</h5><p>问332</p>"
+            + "<h6 class=\"sr-only\">Claude said:</h6>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["rows"] as? Int, 1)
+        // 6 negative: user text mentioning Claude said outside
+        // sr-only is not assistant evidence.
+        try await load(page("<div data-testid=\"user-message\"><p>Claude said hello332</p></div>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none")
+        // 7 P1-1 negative: empty standard-markdown + Thinking/
+        // tool text in the row -> strict body extraction returns
+        // empty, never TreeWalker-sweeps the row.
+        try await load(page(
+            "<div data-testid=\"user-message\"><p>用户原话332</p></div>"
+            + "<div data-testid=\"assistant-message\"><div>Thinking332</div>"
+            + "<div class=\"standard-markdown\"></div>"
+            + "<div>ToolUse332</div></div>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none")
+        XCTAssertEqual(ex["rows"] as? Int, 1)
+        XCTAssertEqual(ex["users"] as? Int, 1)
+        // 8 P1-1 negative: missing standard-markdown + Thinking/
+        // tool text in the row -> zero candidates, none.
+        try await load(page(
+            "<div data-testid=\"user-message\"><p>用户原话332</p></div>"
+            + "<div data-testid=\"assistant-message\"><div>Thinking332</div>"
+            + "<div>ToolUse332</div></div>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none")
+        XCTAssertEqual(ex["rows"] as? Int, 1)
+        XCTAssertEqual(ex["users"] as? Int, 1)
+        // 9 P1-1 negative: empty body + Thinking + sr anchor ->
+        // sr segmentation must not rescue non-body text when an
+        // assistant row exists.
+        try await load(page(
+            "<h6 class=\"sr-only\">Claude said:</h6>"
+            + "<div data-testid=\"assistant-message\"><div>Thinking332</div>"
+            + "<div class=\"standard-markdown\"></div></div>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none")
+        XCTAssertEqual(ex["rows"] as? Int, 1)
+        let anchors9 = ex["anchors"] as? [String: Any]
+        XCTAssertEqual(anchors9?["srAsst"] as? Int, 1)
+        XCTAssertEqual(anchors9?["srUser"] as? Int, 0)
     }
 
     /// Gemini Quill-shaped page: ql-blank + send state are the
