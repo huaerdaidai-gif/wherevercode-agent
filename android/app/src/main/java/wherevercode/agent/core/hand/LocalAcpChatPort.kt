@@ -95,7 +95,19 @@ class SandboxLocalAcpChatPort(
             close()
             return@callbackFlow
         }
-        val session = AcpSession(listOf(wrapper.path, "acp"), env, stateDir, stateDir)
+        // Process cwd, authorized folder and session/new cwd are the
+        // same small workspace; the state dir holds the p3 binary,
+        // xdg and tmp trees and must not be scanned as the project.
+        val workspace = try {
+            P3Native.workspaceDir(stateDir)
+        } catch (e: Exception) {
+            trySend(HandEvent.Blocked(
+                e.message ?: "opencode workspace create failed",
+                "opencode_workspace_failed"))
+            close()
+            return@callbackFlow
+        }
+        val session = AcpSession(listOf(wrapper.path, "acp"), env, workspace, workspace)
         sessions[taskId] = session
         val worker = Thread {
             val seq = java.util.concurrent.atomic.AtomicLong(1L)
@@ -129,7 +141,7 @@ class SandboxLocalAcpChatPort(
                     return left
                 }
                 session.initialize(minOf(30L, remaining()))
-                val sessionResult = session.sessionNewResult(stateDir, minOf(30L, remaining()))
+                val sessionResult = session.sessionNewResult(workspace, minOf(30L, remaining()))
                 val sessionId = sessionResult.optString("sessionId")
                 val (models, currentModel) = AcpSessionModels.parse(sessionResult)
                 var effectiveModel = currentModel
