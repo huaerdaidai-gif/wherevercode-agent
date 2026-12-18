@@ -1705,9 +1705,9 @@ object SiteSeatScripts {
 
     private fun prelude(spec: Spec): String = """
         const wcVis = e => { if (!e || e.disabled || e.readOnly) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; return (e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0); };
-        const wcPick = sels => { for (const sel of sels) { for (const el of document.querySelectorAll(sel)) { if (wcVis(el)) return el; } } return null; };
+        const wcPick = sels => { for (let i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (let j = 0; j < els.length; j++) { if (wcVis(els[j])) return els[j]; } } return null; };
         const wcComposer = () => wcPick(${jsList(spec.composer)});
-        const wcAnyComposer = () => { for (const sel of ${jsList(spec.composer)}) { const el = document.querySelector(sel); if (el && !el.disabled && !el.readOnly) return el; } return null; };
+        const wcAnyComposer = () => { const sels = ${jsList(spec.composer)}; for (let i = 0; i < sels.length; i++) { const el = document.querySelector(sels[i]); if (el && !el.disabled && !el.readOnly) return el; } return null; };
         const wcSendBtn = () => wcPick(${jsList(spec.send)});
         const wcNorm = s => (s || '').replace(/\r\n?/g, '\n').split('\n').map(x => x.trim()).filter(x => x.length).join('\n');
         const wcText = ce => wcNorm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || ''));
@@ -1792,7 +1792,7 @@ object SiteSeatScripts {
           if (out.length) { wcLevel = 'replies'; return out; }
           if (!wcRowsSel) return out;
           const turnSels = ['[data-turn="assistant"]', '[data-testid^="conversation-turn"]'];
-          for (const sel of turnSels) {
+          for (let ti = 0; ti < turnSels.length; ti++) { const sel = turnSels[ti];
             try { document.querySelectorAll(sel).forEach(turn => {
               if (wcRole(turn) !== 'assistant') return;
               if (sel.indexOf('conversation-turn') >= 0 && !turn.querySelector('.markdown')) return;
