@@ -27,6 +27,14 @@ data class AssembledContext(
     val estimatedTokens: Int,
     val compressedRounds: Int,
     val compressionNotes: List<String>,
+    /**
+     * 本轮上下文治理判定（任务 13aee189 第 3 轮 P1-1 接线）：调用方
+     * 传入 provider 真实 capability 时由
+     * [ContextLifecyclePolicy.evaluateAdaptive] 在组装路径上实际
+     * 算出；未传入时为 null（旧调用方行为不变）。percent 只在真实
+     * 容量已知时非空，容量未知恒 null，不伪造使用率。
+     */
+    val lifecycleDecision: ContextLifecyclePolicy.AdaptiveDecision? = null,
 )
 
 class ContextManager(
@@ -123,6 +131,15 @@ class ContextManager(
          * BrainEngine 在发请求前逐轮过滤掉，这里只负责组装。
          */
         currentImages: List<ChatImage> = emptyList(),
+        /**
+         * 当前 provider 的真实 capability（任务 13aee189 第 3 轮
+         * P1-1）：由 BrainEngine 从适配入口解析后传入。非空时本
+         * 方法在组装前实际调用
+         * [ContextLifecyclePolicy.evaluateAdaptive]，并按有效容量
+         * 的触发阈值收紧压缩预算；容量未知（UNKNOWN）时 percent
+         * 恒 null、预算保持保守默认，绝不猜上限。null = 旧行为。
+         */
+        providerCapability: ContextLifecyclePolicy.ProviderCapability? = null,
     ): AssembledContext {
         val notes = mutableListOf<String>()
         var compressedRounds = 0
@@ -164,8 +181,44 @@ class ContextManager(
 
         fun total(msgs: List<ChatMessage>): Int = estimateMessages(systemMessages + msgs + current)
 
+        // 上下文治理接线（13aee189 P1-1）：容量来自 provider 真实
+        // capability，用量是本地估算（usedIsRealUsage=false，估算
+        // 永不标成厂商用量；容量≠用量，不由容量推算真实使用率）。
+        // 有效容量已知时，压缩预算收紧到触发阈值（70–80%）以内，
+        // 小容量 provider 不再套用 24000 的保守默认；大容量时仍以
+        // 默认预算为上限，不因容量大就无限塞历史。容量未知时判定
+        // percent=null、预算不变，保守回退。
+        val lifecycleDecision = providerCapability?.let { capability ->
+            ContextLifecyclePolicy.evaluateAdaptive(
+                capability = capability,
+                usedTokens = total(roundMessages).toLong(),
+                usedIsRealUsage = false,
+            )
+        }
+        val effectiveBudgetEstimatedTokens: Int = run {
+            val effectiveCapacity = lifecycleDecision?.effectiveCapacityTokens
+            if (effectiveCapacity == null) {
+                budgetEstimatedTokens
+            } else {
+                val triggerBudget = effectiveCapacity *
+                    (lifecycleDecision.triggerPercent.toLong()) / 100L
+                minOf(
+                    budgetEstimatedTokens.toLong(),
+                    triggerBudget.coerceAtLeast(1L),
+                ).toInt().coerceAtLeast(1)
+            }
+        }
+        if (providerCapability != null && lifecycleDecision != null) {
+            notes += "上下文治理：provider=${providerCapability.providerId}" +
+                " source=${lifecycleDecision.capacitySource}" +
+                " capacityKnown=${lifecycleDecision.capacityKnown}" +
+                " percent=${lifecycleDecision.percent ?: "未知"}" +
+                " stage=${lifecycleDecision.stage}" +
+                "（容量为 provider 真实 capability，用量为本地估算）"
+        }
+
         // Step 1: shrink raw tool outputs first, keep the conclusion.
-        if (total(roundMessages) > budgetEstimatedTokens) {
+        if (total(roundMessages) > effectiveBudgetEstimatedTokens) {
             roundMessages = roundMessages.map { msg ->
                 if (msg.role == "tool" && msg.content.length > TOOL_OUTPUT_KEEP_CHARS) {
                     val kept = msg.content.take(TOOL_OUTPUT_KEEP_CHARS)
@@ -181,7 +234,7 @@ class ContextManager(
         // A "round" is a user message plus the assistant/tool messages
         // that follow it, up to the next user message.
         var working: MutableList<ChatMessage> = roundMessages.toMutableList()
-        while (total(working) > budgetEstimatedTokens && working.size > 1) {
+        while (total(working) > effectiveBudgetEstimatedTokens && working.size > 1) {
             val firstUser = working.indexOfFirst { it.role == "user" }
             val start = if (firstUser >= 0) firstUser else 0
             var end = start + 1
@@ -208,6 +261,7 @@ class ContextManager(
             estimatedTokens = estimateMessages(assembled),
             compressedRounds = compressedRounds,
             compressionNotes = notes,
+            lifecycleDecision = lifecycleDecision,
         )
     }
 }
