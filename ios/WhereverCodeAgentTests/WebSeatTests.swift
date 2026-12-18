@@ -1100,7 +1100,7 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(ex["level"] as? String, "sr")
     }
 
-    /// f9143f50 + B2/B3: Doubao extract in a real DOM (not
+    /// f9143f50 B2/B3: Doubao extract in a real DOM (not
     /// string assertions). Missing/empty message_text_content
     /// must yield zero candidates (never thinking/tool/
     /// markdown fallback); send_message is not a users guess
