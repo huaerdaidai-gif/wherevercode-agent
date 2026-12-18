@@ -952,7 +952,7 @@ final class WebSeatTests: XCTestCase {
         let onlyUser = "<html><body><main>"
             + "<section data-testid=\"conversation-turn-0\"><div data-turn=\"user\"><div class=\"user-message-bubble-color markdown\"><p>只有用户330</p></div></div></section>"
             + "</main>" + composer + "</body></html>"
-        var web = try await loadedWebView(onlyUser)
+        let web = try await loadedWebView(onlyUser)
         var extract = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "gpt-web").extract)
         XCTAssertEqual((extract["candidates"] as? [String] ?? []).count, 0, "\(extract)")
         // main .markdown 无角色容器 + user 气泡：最后一层零候选。
@@ -960,7 +960,7 @@ final class WebSeatTests: XCTestCase {
             + "<div class=\"user-message-bubble-color markdown\"><p>用户气泡330</p></div>"
             + "<div class=\"markdown prose\"><p>无角色正文330</p></div>"
             + "</main>" + composer + "</body></html>"
-        web = try await loadedWebView(noRole)
+        try await load(noRole, into: web)
         extract = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "gpt-web").extract)
         XCTAssertEqual((extract["candidates"] as? [String] ?? []).count, 0, "\(extract)")
         // muse 宽泛 replies（[class*=markdown]）：user 被过滤，
@@ -969,7 +969,7 @@ final class WebSeatTests: XCTestCase {
             + "<div data-message-author-role=\"user\"><div class=\"markdown\"><p>宽泛用户330</p></div></div>"
             + "<div data-turn=\"assistant\"><div class=\"markdown\"><p>宽泛回复330</p></div></div>"
             + "</main>" + composer + "</body></html>"
-        web = try await loadedWebView(broad)
+        try await load(broad, into: web)
         extract = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "muse-web").extract)
         let cands = extract["candidates"] as? [String] ?? []
         XCTAssertEqual(cands.last, "宽泛回复330", "\(extract)")
@@ -982,13 +982,13 @@ final class WebSeatTests: XCTestCase {
     func testGPTExtractFallbackNeedsPositiveAssistantEvidence() async throws {
         let composer = "<div id=\"prompt-textarea\" contenteditable=\"true\" style=\"width:300px;height:60px\"></div>"
         let plain = "<html><body><main><div class=\"markdown\"><p>无证据330</p></div></main>" + composer + "</body></html>"
-        var web = try await loadedWebView(plain)
+        let web = try await loadedWebView(plain)
         var extract = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "muse-web").extract)
         XCTAssertEqual((extract["candidates"] as? [String] ?? []).count, 0, "\(extract)")
         let noLabel = "<html><body><main>"
             + "<section data-testid=\"conversation-turn-0\"><div class=\"markdown prose\"><p>无标签330</p></div></section>"
             + "</main>" + composer + "</body></html>"
-        web = try await loadedWebView(noLabel)
+        try await load(noLabel, into: web)
         extract = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "gpt-web").extract)
         XCTAssertEqual((extract["candidates"] as? [String] ?? []).count, 0, "\(extract)")
     }
@@ -1052,16 +1052,35 @@ final class WebSeatTests: XCTestCase {
     @MainActor
     private func loadedWebView(_ html: String) async throws -> WKWebView {
         let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        try await load(html, into: web)
+        return web
+    }
+
+    /// 330r4: reuse one WebView across fixtures; every load is
+    /// bounded so a wedged navigation fails fast instead of
+    /// hanging the whole simulator suite.
+    @MainActor
+    private func load(_ html: String, into web: WKWebView) async throws {
         let delegate = LoadWaiter()
         web.navigationDelegate = delegate
         web.loadHTMLString(html, baseURL: nil)
         try await delegate.wait()
-        return web
     }
 
     @MainActor
     private func evalJSON(_ web: WKWebView, _ js: String) async throws -> [String: Any] {
-        let raw = try await web.evaluateJavaScript(js) as? String ?? "{}"
+        let raw = try await withThrowingTaskGroup(of: String.self) { group in
+            group.addTask { @MainActor in
+                try await web.evaluateJavaScript(js) as? String ?? "{}"
+            }
+            group.addTask {
+                try await Task.sleep(nanoseconds: 10_000_000_000)
+                throw NSError(domain: "WebSeatTests.eval", code: -1,
+                              userInfo: [NSLocalizedDescriptionKey: "evaluateJavaScript timed out after 10s"])
+            }
+            defer { group.cancelAll() }
+            return try await group.next() ?? "{}"
+        }
         let data = Data(raw.utf8)
         return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
     }
@@ -1457,14 +1476,32 @@ final class WebSeatScriptPackageTests: XCTestCase {
 @MainActor
 private final class LoadWaiter: NSObject, WKNavigationDelegate {
     private var continuation: CheckedContinuation<Void, Error>?
+    private var timeoutTask: Task<Void, Never>?
     func wait() async throws {
-        try await withCheckedThrowingContinuation { continuation = $0 }
+        try await withCheckedThrowingContinuation { cont in
+            continuation = cont
+            timeoutTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                self?.finish(throwing: NSError(
+                    domain: "WebSeatTests.load", code: -1,
+                    userInfo: [NSLocalizedDescriptionKey: "WKWebView load timed out after 10s"]))
+            }
+        }
+    }
+    private func finish(throwing error: Error? = nil) {
+        timeoutTask?.cancel(); timeoutTask = nil
+        guard let cont = continuation else { return }
+        continuation = nil
+        if let error { cont.resume(throwing: error) } else { cont.resume() }
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        continuation?.resume(); continuation = nil
+        finish()
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        continuation?.resume(throwing: error); continuation = nil
+        finish(throwing: error)
+    }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        finish(throwing: error)
     }
 }
 

@@ -594,8 +594,8 @@ jobs:
               -skipMacroValidation \
               -parallel-testing-enabled NO \
               -test-timeouts-enabled YES \
-              -default-test-execution-time-allowance 60 \
-              -maximum-test-execution-time-allowance 120 \
+              -default-test-execution-time-allowance 30 \
+              -maximum-test-execution-time-allowance 60 \
               -resultBundlePath .build/TestResults.xcresult \
               -only-testing:WhereverCodeAgentTests/FlagshipRoutesParityTests \
               -only-testing:WhereverCodeAgentTests/HandClientTests \
@@ -657,6 +657,15 @@ jobs:
             done
           fi
           exit "$rc"
+
+      - name: Upload iOS simulator result bundle
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ios-simulator-result-bundle-${{ github.sha }}
+          path: .build/TestResults.xcresult
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Evaluate iOS Xcode coverage gate
         run: |
@@ -936,7 +945,7 @@ jobs:
             -retry-tests-on-failure \
             -test-iterations 2 \
             -test-timeouts-enabled YES \
-            -default-test-execution-time-allowance 60 \
+            -default-test-execution-time-allowance 30 \
             -maximum-test-execution-time-allowance 90 \
             -resultBundlePath .build/SmokeUIResults.xcresult \
             -only-testing:WhereverCodeAgentUITests/WhereverCodeAgentUITests/testLaunchSmoke \
