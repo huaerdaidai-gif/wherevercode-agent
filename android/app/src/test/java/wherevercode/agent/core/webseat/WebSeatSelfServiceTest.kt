@@ -703,7 +703,13 @@ class WebSeatSelfServiceTest {
             val set = WebSeatScriptLibrary.builtinSet(driver)
             assertTrue(driver, set.confirm.contains("blocks"))
             assertTrue(driver, set.extract.contains("candidates"))
-            assertFalse(driver, set.confirm.contains("users"))
+            // 326: GPT/Muse confirm carries its own user-row
+            // count; other dedicated sites must not borrow it.
+            if (driver == "gpt-web" || driver == "muse-web") {
+                assertTrue(driver, set.confirm.contains("users: wcUsers()"))
+            } else {
+                assertFalse(driver, set.confirm.contains("users"))
+            }
             for (script in listOf(
                 set.probe, set.focusProbe, set.insertTemplate,
                 set.send, set.sendEnter, set.confirm, set.extract,
