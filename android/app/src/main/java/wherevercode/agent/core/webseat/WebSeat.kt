@@ -1742,19 +1742,19 @@ object SiteSeatScripts {
           if (turn) {
             if (turn.querySelector(wcUserMark)) return 'user';
             if (wcUsersSel && turn.querySelector(wcUsersSel)) return 'user';
-            if (turn.querySelector(wcAsstMark)) return 'assistant';
+            if (turn.querySelector(wcAsstMark)) return 'assistant'; const sr = turn.querySelector('.sr-only, .visually-hidden'); if (sr && /(ChatGPT|assistant).*(说|said)/i.test(sr.textContent || '')) return 'assistant';
           }
         } catch (e) {} return ''; };
         const wcCands = () => { const out = []; const seen = new Set();
           const push = t => { t = (t || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } };
           const grab = (sel, needAsst) => { try { document.querySelectorAll(sel).forEach(el => { const r = wcRole(el); if (r === 'user') return; if (needAsst && r !== 'assistant') return; push(wcRowText(el)); }); } catch (e) {} };
-          if (wcRowsSel) { grab(wcRowsSel); if (out.length) return out; }
-          grab(wcRepliesSel);
+          if (wcRowsSel) { grab(wcRowsSel, true); if (out.length) return out; }
+          grab(wcRepliesSel, !!wcRowsSel);
           if (out.length || !wcRowsSel) return out;
           const turnSels = ['[data-turn="assistant"]', '[data-testid^="conversation-turn"]'];
           for (const sel of turnSels) {
             try { document.querySelectorAll(sel).forEach(turn => {
-              if (wcRole(turn) === 'user') return;
+              if (wcRole(turn) !== 'assistant') return;
               if (sel.indexOf('conversation-turn') >= 0 && !turn.querySelector('.markdown')) return;
               push(wcRowText(turn));
             }); } catch (e) {}

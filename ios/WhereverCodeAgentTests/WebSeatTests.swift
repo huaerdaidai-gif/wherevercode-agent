@@ -967,13 +967,30 @@ final class WebSeatTests: XCTestCase {
         // assistant 正文保留。
         let broad = "<html><body><main>"
             + "<div data-message-author-role=\"user\"><div class=\"markdown\"><p>宽泛用户330</p></div></div>"
-            + "<div class=\"markdown\"><p>宽泛回复330</p></div>"
+            + "<div data-turn=\"assistant\"><div class=\"markdown\"><p>宽泛回复330</p></div></div>"
             + "</main>" + composer + "</body></html>"
         web = try await loadedWebView(broad)
         extract = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "muse-web").extract)
         let cands = extract["candidates"] as? [String] ?? []
         XCTAssertEqual(cands.last, "宽泛回复330", "\(extract)")
         XCTAssertFalse(cands.contains("宽泛用户330"))
+    }
+
+    /// 330r3 正面证据：replies 级无 assistant 容器、conversation-turn
+    /// 无 assistant 标记/标签时零候选。
+    @MainActor
+    func testGPTExtractFallbackNeedsPositiveAssistantEvidence() async throws {
+        let composer = "<div id=\"prompt-textarea\" contenteditable=\"true\" style=\"width:300px;height:60px\"></div>"
+        let plain = "<html><body><main><div class=\"markdown\"><p>无证据330</p></div></main>" + composer + "</body></html>"
+        var web = try await loadedWebView(plain)
+        var extract = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "muse-web").extract)
+        XCTAssertEqual((extract["candidates"] as? [String] ?? []).count, 0, "\(extract)")
+        let noLabel = "<html><body><main>"
+            + "<section data-testid=\"conversation-turn-0\"><div class=\"markdown prose\"><p>无标签330</p></div></section>"
+            + "</main>" + composer + "</body></html>"
+        web = try await loadedWebView(noLabel)
+        extract = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "gpt-web").extract)
+        XCTAssertEqual((extract["candidates"] as? [String] ?? []).count, 0, "\(extract)")
     }
 
     /// Gemini Quill-shaped page: ql-blank + send state are the
