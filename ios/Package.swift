@@ -55,3 +55,4 @@ let package = Package(
 // Rhino const-loop fix round2.
 // Retrigger after SPM queue cancellation.
 // Retrigger 2 after iOS queue cancellation.
+// 332r4 Gemini/Grok no-rows fixtures: dual CI retrigger (comment only).
