@@ -494,7 +494,7 @@ jobs:
           echo "Using simulator $UDID"
 
       - name: Join pre-booted simulator & run simulator-only unit tests
-        timeout-minutes: 20
+        timeout-minutes: 25
         run: |
           set -euo pipefail
           UDID='${{ steps.build.outputs.udid }}'
@@ -582,7 +582,7 @@ jobs:
           # the other 28 pure-logic test files run in parallel via `swift test` in `spm-tests`.
           run_unit_tests() {
             rm -rf .build/TestResults.xcresult
-            run_with_idle_cap 180 480 xcodebuild test-without-building \
+            run_with_idle_cap 180 240 xcodebuild test-without-building \
               -project ios/WhereverCodeAgent.xcodeproj \
               -scheme WhereverCodeAgentUnitTests \
               -configuration Debug \
@@ -594,8 +594,8 @@ jobs:
               -skipMacroValidation \
               -parallel-testing-enabled NO \
               -test-timeouts-enabled YES \
-              -default-test-execution-time-allowance 120 \
-              -maximum-test-execution-time-allowance 180 \
+              -default-test-execution-time-allowance 60 \
+              -maximum-test-execution-time-allowance 120 \
               -resultBundlePath .build/TestResults.xcresult \
               -only-testing:WhereverCodeAgentTests/FlagshipRoutesParityTests \
               -only-testing:WhereverCodeAgentTests/HandClientTests \
@@ -615,6 +615,7 @@ jobs:
               -only-testing:WhereverCodeAgentTests/SupervisorDecisionTests \
               -only-testing:WhereverCodeAgentTests/SupervisorProviderTests \
               -only-testing:WhereverCodeAgentTests/TriadFeaturesTests \
+              -only-testing:WhereverCodeAgentTests/WebSeatTests \
               ARCHS=arm64 \
               ONLY_ACTIVE_ARCH=YES \
               DEBUG_INFORMATION_FORMAT=dwarf \

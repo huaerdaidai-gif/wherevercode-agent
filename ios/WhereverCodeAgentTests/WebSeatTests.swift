@@ -1015,6 +1015,23 @@ final class WebSeatTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(extract["rows"] as? Int ?? 0, 1)
     }
 
+    /// 330r6 JS 漏项夹具：sr-only 英文标签、data-role 容器。
+    @MainActor
+    func testGPTExtractSrOnlyEnglishAndDataRole() async throws {
+        let composer = "<div id=\"prompt-textarea\" contenteditable=\"true\" style=\"width:300px;height:60px\"></div>"
+        let en = "<html><body><main>"
+            + "<section data-testid=\"conversation-turn-0\"><div data-turn=\"user\"><div class=\"whitespace-pre-wrap\">EN question</div></div></section>"
+            + "<section data-testid=\"conversation-turn-1\"><span class=\"sr-only\">ChatGPT said:</span><div class=\"markdown prose\"><p>EN reply330</p></div></section>"
+            + "</main>" + composer + "</body></html>"
+        let web = try await loadedWebView(en)
+        var extract = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "gpt-web").extract)
+        XCTAssertEqual((extract["candidates"] as? [String])?.last, "EN reply330", "\(extract)")
+        let role = "<html><body><main><div data-role=\"assistant\"><div class=\"markdown\"><p>role reply330</p></div></div></main>" + composer + "</body></html>"
+        try await load(role, into: web)
+        extract = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "gpt-web").extract)
+        XCTAssertEqual((extract["candidates"] as? [String])?.last, "role reply330", "\(extract)")
+    }
+
     /// Gemini Quill-shaped page: ql-blank + send state are the
     /// editor-internal signals; stale Quill text must fail insert.
     @MainActor
