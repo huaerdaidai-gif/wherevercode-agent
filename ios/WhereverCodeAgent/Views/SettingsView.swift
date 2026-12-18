@@ -276,9 +276,7 @@ struct SettingsView: View {
                             saveMessage = "外部账号（GitHub / 网盘）OAuth 接入开发中；模型与平台凭证可在上方直接配置。"
                         }
                         .buttonStyle(.bordered)
-                        Button("权限管理") {
-                            saveMessage = "权限管理待开发：双端均无独立权限管理页，不再假装跳转。"
-                        }
+                        NavigationLink("权限管理") { PermissionManagementView(hasToken: appState.hasToken) }
                         .buttonStyle(.bordered)
                         Button("Webhook 唤醒") {
                             onNavigateRoute("triggers")
@@ -590,5 +588,23 @@ struct SettingsView: View {
         } catch {
             errorMessage = (error as? KeychainError)?.message ?? "清除凭证失败。"
         }
+    }
+}
+
+/// 权限管理页：真实状态行 + 跳系统设置；不假装 App 内可改系统权限。
+struct PermissionManagementView: View {
+    let hasToken: Bool
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("平台凭证", value: hasToken ? "已配置" : "未配置")
+                LabeledContent("MCP 授权", value: "按工具与范围单独授权")
+                LabeledContent("系统权限（通知/相机等）", value: "在系统设置中管理")
+                Button("打开系统设置") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                }
+            } header: { Text("权限管理").textCase(nil) }
+        }
+        .navigationTitle("权限管理")
     }
 }

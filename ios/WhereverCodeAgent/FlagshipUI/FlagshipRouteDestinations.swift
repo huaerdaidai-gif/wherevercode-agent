@@ -8605,7 +8605,7 @@ public struct AccountSettingsView: View {
 
                 settingsRouteButton(title: "跨端同步", systemImage: "arrow.triangle.2.circlepath", routeId: "sync")
 
-                settingsRouteButton(title: "备份与恢复（待开发）", systemImage: "arrow.counterclockwise", routeId: "recovery")
+                settingsRouteButton(title: "备份与恢复", systemImage: "arrow.counterclockwise", routeId: "recovery")
 
                 settingsRouteButton(title: "用量与预算", systemImage: "chart.bar", routeId: "usage")
             } header: { Text("账户").textCase(nil) }
@@ -8634,7 +8634,7 @@ public struct AccountSettingsView: View {
 
                 settingsRouteButton(title: "长期记忆", systemImage: "brain", routeId: "memory")
 
-                settingsRouteButton(title: "项目上下文规则（待开发）", systemImage: "doc.text", routeId: "context")
+                settingsRouteButton(title: "项目上下文规则", systemImage: "doc.text", routeId: "context")
 
                 NavigationLink {
                     WorkspaceSettingsView()
@@ -8642,7 +8642,7 @@ public struct AccountSettingsView: View {
                     Label("工作区", systemImage: "folder")
                 }
 
-                settingsRouteButton(title: "Agent 偏好与技能（待开发）", systemImage: "sparkles.rectangle.stack", routeId: "personas")
+                settingsRouteButton(title: "Agent 偏好与技能", systemImage: "sparkles.rectangle.stack", routeId: "personas")
 
                 Button {
                     darkMode.toggle()
@@ -8961,6 +8961,15 @@ private struct ConsoleSystemSubScreen: View {
     let route: FlagshipRoute
     @ObservedObject var appState: AppState
     var onNavigateRoute: (String) -> Void
+    @State private var restoreText = ""
+    @State private var backupMessage: String?
+    private static let backupKeys = ["settings.projectContextRules", "settings.agentPreferences", "settings.handAutoSync", "settings.autonomyFull"]
+    private var backupJSON: String {
+        var dict: [String: Any] = [:]
+        for k in Self.backupKeys { if let v = UserDefaults.standard.object(forKey: k) { dict[k] = v } }
+        let data = (try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys])) ?? Data("{}".utf8)
+        return String(decoding: data, as: UTF8.self)
+    }
 
     var body: some View {
         let events = LocalData.shared.eventLog.listEvents()
@@ -9017,12 +9026,22 @@ private struct ConsoleSystemSubScreen: View {
                 } header: { Text("跨端同步状态说明").textCase(nil) }
             case "recovery":
                 Section {
-                    Text("• 本地对话与任务：支持随时停止当前回复或切换暂停状态。\n• 远端平台任务：\(ReservedFeature.stopTask.notImplementedReason)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Text("导出本机设置（上下文规则/Agent偏好/同步与自主度策略）为 JSON；恢复时粘贴 JSON 只写回白名单键，非法内容拒绝并报错。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    ShareLink(item: backupJSON) { Label("导出设置备份", systemImage: "square.and.arrow.up") }
+                    TextField("粘贴备份 JSON 恢复", text: $restoreText, axis: .vertical).lineLimit(3...6)
+                    Button("恢复设置") {
+                        guard let data = restoreText.data(using: .utf8),
+                              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                            backupMessage = "恢复失败：不是合法 JSON 对象，未写入任何设置。"; return
+                        }
+                        var applied = 0
+                        for k in Self.backupKeys { if let v = obj[k] { UserDefaults.standard.set(v, forKey: k); applied += 1 } }
+                        backupMessage = applied > 0 ? "已恢复 \(applied) 项设置。" : "恢复失败：备份中无可恢复的白名单设置项。"
+                    }
+                    if let backupMessage { Text(backupMessage).font(.caption).foregroundStyle(.secondary) }
                     Button("前往任务中心") { onNavigateRoute("tasks") }
-                Text("备份与恢复待开发：当前页仅任务暂停说明，无备份/恢复功能。").font(.caption).foregroundStyle(.secondary)
-                } header: { Text("任务暂停、恢复与回滚（备份恢复待开发）").textCase(nil) }
+                } header: { Text("备份与恢复（本机设置）").textCase(nil) }
             case "baseline":
                 Section {
                     LabeledContent("总路由数", value: "\(FlagshipRoutes.all.count) / 71")
@@ -9163,6 +9182,8 @@ private struct SettingsIntelligenceAndExtensionsScreen: View {
     @State private var searchQuery = ""
     @State private var searchHits: [WebSearchHit] = []
     @State private var searchError: String?
+    @AppStorage("settings.projectContextRules") private var projectContextRules = ""
+    @AppStorage("settings.agentPreferences") private var agentPreferences = ""
     @State private var plugins: [PluginRecord] = []
 
     var body: some View {
@@ -9238,11 +9259,21 @@ private struct SettingsIntelligenceAndExtensionsScreen: View {
                 case "context":
                     Section {
                         LabeledContent("估算容量上限", value: "\(LocalData.shared.contextManager.budgetEstimatedTokens) tokens")
-                        Text("当长对话超出容量上限时，自动压缩早期对话并保留关键结论。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    Text("项目上下文规则待开发：当前仅容量说明，无规则编辑。").font(.caption).foregroundStyle(.secondary)
-                    } header: { Text("上下文容量与自动压缩（规则编辑待开发）").textCase(nil) }
+                        Text("项目上下文规则（本机持久保存，纳入设置备份）：")
+                            .font(.caption).foregroundStyle(.secondary)
+                        TextEditor(text: $projectContextRules).frame(minHeight: 100)
+                        Text(projectContextRules.isEmpty ? "尚未填写规则。" : "已保存 \(projectContextRules.count) 字，重启保留。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } header: { Text("项目上下文规则").textCase(nil) }
+                case "personas":
+                    Section {
+                        Text("Agent 偏好（本机持久保存，纳入设置备份）：")
+                            .font(.caption).foregroundStyle(.secondary)
+                        TextEditor(text: $agentPreferences).frame(minHeight: 100)
+                        Text(agentPreferences.isEmpty ? "尚未填写偏好。" : "已保存 \(agentPreferences.count) 字，重启保留。")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Button("前往技能市场") { onNavigateRoute("skillsmarket") }
+                    } header: { Text("Agent 偏好与技能").textCase(nil) }
                 case "research":
                     Section {
                         TextField("输入检索词…", text: $searchQuery)
