@@ -919,4 +919,37 @@ class WebSeatSelfServiceTest {
         assertEquals(ClaudeSeatScripts.EXTRACT_LAST, claude.extract)
         assertEquals(ClaudeSeatScripts.CONFIRM, claude.confirm)
     }
+
+    @Test
+    fun claudeSpecCarriesSrSegmentDiagnostics() {
+        // 332: Claude site spec (channel flow) must not fall
+        // through to generic; it carries the frozen extract
+        // contract rows|replies|turn|main|sr|none + anchors.
+        // Behaviour fixtures (user/You said/thinking-tool/
+        // history/empty/footer/zero-candidate) run in the iOS
+        // WKWebView suite against the mirrored script.
+        val claude = SiteSeatScripts.scriptSet("claude")
+        assertFalse(claude.probe ==
+            WebSeatScriptLibrary.genericSet().probe)
+        assertTrue(claude.confirm.contains("user-message"))
+        assertTrue(claude.confirm.contains("users"))
+        assertTrue(claude.confirm.contains("rows"))
+        assertTrue(claude.extract.contains("assistant-message"))
+        assertTrue(claude.extract.contains("standard-markdown"))
+        assertTrue(claude.extract.contains("candidates"))
+        assertTrue(claude.extract.contains("level"))
+        assertTrue(claude.extract.contains("anchors"))
+        assertTrue(claude.extract.contains("wcSrSegments"))
+        assertTrue(claude.extract.contains("srAsst"))
+        assertTrue(claude.extract.contains("srUser"))
+        assertTrue(claude.extract.contains("'sr'"))
+        assertTrue(claude.extract.contains("'none'"))
+        // Zero candidates never guess: no body/main-paragraph
+        // sweep in the site flow.
+        assertFalse(claude.extract.contains("body.innerText"))
+        // Dedicated Claude DM row flow unchanged.
+        val dm = WebSeatScriptLibrary.builtinSet("claude-web")
+        assertEquals(ClaudeSeatScripts.EXTRACT_LAST, dm.extract)
+        assertEquals(ClaudeSeatScripts.CONFIRM, dm.confirm)
+    }
 }
