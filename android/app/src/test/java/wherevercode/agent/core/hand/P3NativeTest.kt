@@ -325,4 +325,142 @@ class P3NativeTest {
             throw AssertionError("must not fetch")
         })
     }
+
+    @Test
+    fun `loopback preflight fails closed on invalid or empty model list`() {
+        val env = P3Native.opencodeProviderEnv(
+            "http://127.0.0.1:17128/v2", "DeepSeek-V4.1-Flash-1017", "k")
+        val invalidBodies = listOf(
+            "not json at all",
+            """{"object":"list"}""",
+            """{"data":{}}""",
+            """{"data":[]}""",
+            """{"data":[{"id":""},{"id":"  "},{}]}""",
+        )
+        for (body in invalidBodies) {
+            val outcome = P3Native.preflightLoopbackProviderOutcome(env) { _, _ ->
+                body
+            }
+            assertEquals(
+                "body=$body",
+                P3Native.PreflightStatus.FAILED, outcome.status)
+            assertTrue(outcome.message!!.contains("预检失败"))
+            assertTrue(
+                P3Native.preflightLoopbackProvider(env) { _, _ -> body }!!
+                    .contains("预检失败"))
+        }
+    }
+
+    @Test
+    fun `loopback preflight compat pass-through is unverified not verified`() {
+        val env = P3Native.opencodeProviderEnv(
+            "http://127.0.0.1:17128/v2", "DeepSeek-V4.1-Flash-1017", "k")
+        for (code in listOf(404, 405, 401, 403)) {
+            val outcome = P3Native.preflightLoopbackProviderOutcome(env) { _, _ ->
+                throw P3Native.P3Error("HTTP $code: no models here")
+            }
+            assertEquals(
+                "code=$code",
+                P3Native.PreflightStatus.UNVERIFIED, outcome.status)
+            assertTrue(outcome.message!!.contains("未核验"))
+            assertTrue(outcome.message!!.contains("HTTP $code"))
+            // Compatibility wrapper still lets chat proceed.
+            assertNull(P3Native.preflightLoopbackProvider(env) { _, _ ->
+                throw P3Native.P3Error("HTTP $code: no models here")
+            })
+        }
+        val verified = P3Native.preflightLoopbackProviderOutcome(env) { _, _ ->
+            """{"data":[{"id":"DeepSeek-V4.1-Flash-1017"}]}"""
+        }
+        assertEquals(P3Native.PreflightStatus.VERIFIED, verified.status)
+    }
+
+    @Test
+    fun `preflight fetch hard deadline bounds slow drip response`() {
+        val server = java.net.ServerSocket(
+            0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val drip = Thread {
+            try {
+                server.accept().use { socket ->
+                    socket.soTimeout = 5_000
+                    val input = socket.getInputStream()
+                    val request = StringBuilder()
+                    while (!request.endsWith("\r\n\r\n")) {
+                        val b = input.read()
+                        if (b < 0) break
+                        request.append(b.toChar())
+                    }
+                    val out = socket.getOutputStream()
+                    out.write(
+                        ("HTTP/1.1 200 OK\r\n" +
+                            "Content-Type: application/json\r\n" +
+                            "Content-Length: 100000\r\n" +
+                            "Connection: close\r\n\r\n").toByteArray())
+                    out.flush()
+                    // One byte every 600ms: a per-read timeout alone
+                    // would let this drip for ~60s; the shared 800ms
+                    // hard deadline must cut it off.
+                    repeat(100) {
+                        out.write('x'.code)
+                        out.flush()
+                        Thread.sleep(600)
+                    }
+                }
+            } catch (_: Exception) { }
+        }.apply { isDaemon = true; start() }
+        try {
+            val started = System.currentTimeMillis()
+            try {
+                P3Native.fetchPreflightBody(
+                    "http://127.0.0.1:${server.localPort}/v2/models",
+                    null, timeoutMs = 800)
+                error("expected preflight timeout")
+            } catch (e: P3Native.P3Error) {
+                assertTrue(e.message!!.contains("总截止"))
+            }
+            val elapsed = System.currentTimeMillis() - started
+            assertTrue("elapsed=${elapsed}ms", elapsed < 3_000)
+        } finally {
+            server.close()
+            drip.interrupt()
+        }
+    }
+
+    @Test
+    fun `preflight fetch returns fast response body`() {
+        val server = java.net.ServerSocket(
+            0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val body = """{"data":[{"id":"m"}]}"""
+        val responder = Thread {
+            try {
+                server.accept().use { socket ->
+                    socket.soTimeout = 5_000
+                    val input = socket.getInputStream()
+                    val request = StringBuilder()
+                    while (!request.endsWith("\r\n\r\n")) {
+                        val b = input.read()
+                        if (b < 0) break
+                        request.append(b.toChar())
+                    }
+                    val out = socket.getOutputStream()
+                    out.write(
+                        ("HTTP/1.1 200 OK\r\n" +
+                            "Content-Type: application/json\r\n" +
+                            "Content-Length: ${body.toByteArray().size}\r\n" +
+                            "Connection: close\r\n\r\n" + body).toByteArray())
+                    out.flush()
+                }
+            } catch (_: Exception) { }
+        }.apply { isDaemon = true; start() }
+        try {
+            assertEquals(
+                body,
+                P3Native.fetchPreflightBody(
+                    "http://127.0.0.1:${server.localPort}/v2/models",
+                    null, timeoutMs = 5_000))
+        } finally {
+            server.close()
+            responder.interrupt()
+        }
+    }
 }
