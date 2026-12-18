@@ -1726,6 +1726,21 @@ object SiteSeatScripts {
         const wcStop = () => ${jsList(spec.stop)}.some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopVis));
         const wcUsers = () => ${jsList(listOf(spec.users))}[0] ? document.querySelectorAll(${jsList(listOf(spec.users))}[0]).length : 0;
         const wcRows = () => wcRowsSel ? document.querySelectorAll(wcRowsSel).length : wcCands().length;
+        // 329-R3: count-only DOM fingerprint; no text or attribute values.
+        const wcCount = sel => { try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } };
+        const wcStructure = () => ({
+          main: wcCount('main'),
+          assistantRole: wcCount('[data-message-author-role="assistant"]'),
+          userRole: wcCount('[data-message-author-role="user"]'),
+          conversationTurns: wcCount('[data-testid*="conversation-turn" i]'),
+          testidMessages: wcCount('[data-testid*="message" i]'),
+          dataMessages: wcCount('[data-message]'),
+          classMessages: wcCount('[class*="message" i]'),
+          assistantTestids: wcCount('[data-testid*="assistant" i]'),
+          markdown: wcCount('[class*="markdown" i]'),
+          articles: wcCount('[role="article"]'),
+          bodyNodes: document.body ? document.body.querySelectorAll('*').length : 0
+        });
     """.trimIndent().replace("\n", " ")
 
     fun scriptSet(providerId: String): WebSeatScriptSet {
@@ -1770,7 +1785,7 @@ object SiteSeatScripts {
         val send = "(() => { $pre const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()"
         val enter = "(() => { $pre const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()"
         val confirm = "(() => { $pre const ce = wcComposer(); return JSON.stringify({path: location.pathname, blocks: wcCands().length, users: wcUsers(), rows: wcRows(), composerPresent: !!ce, composerEmpty: !!ce && wcText(ce).length === 0}); })()"
-        val extract = "(() => { $pre return JSON.stringify({stop: wcStop(), candidates: wcCands(), users: wcUsers(), rows: wcRows(), path: location.pathname, href: location.href}); })()"
+        val extract = "(() => { $pre return JSON.stringify({stop: wcStop(), candidates: wcCands(), users: wcUsers(), rows: wcRows(), path: location.pathname, href: location.href, structure: wcStructure()}); })()"
         val health = "(() => { try { $pre return JSON.stringify({href: location.href, title: document.title, vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, eds: wcComposer() ? 1 : 0, body: (document.body ? document.body.innerText : '').slice(0, 200)}); } catch (e) { return JSON.stringify({err: '' + e}); } })()"
         return WebSeatScriptSet(probe, focus, insert, send, enter, confirm, extract, health)
     }
