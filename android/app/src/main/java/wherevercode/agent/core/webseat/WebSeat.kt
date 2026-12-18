@@ -1715,17 +1715,34 @@ object SiteSeatScripts {
           }
           return parts.join('\n').trim();
         };
+        /* 330: rows=0 on device (assistant row selector dead,
+           reply visible in page). Fall back in order: row
+           selector, spec.replies, conversation-turn wrappers,
+           main .markdown. User turns excluded; never body. */
+        const wcRepliesSel = ${jsList(listOf(spec.replies))}[0];
+        const wcUsersSel = ${jsList(listOf(spec.users))}[0];
         const wcCands = () => { const out = []; const seen = new Set();
-          if (wcRowsSel) {
-            document.querySelectorAll(wcRowsSel).forEach(row => { const t = wcRowText(row); if (t && !seen.has(t)) { seen.add(t); out.push(t); } });
-            return out;
+          const push = t => { t = (t || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } };
+          const grab = sel => { try { document.querySelectorAll(sel).forEach(el => push(wcRowText(el))); } catch (e) {} };
+          if (wcRowsSel) { grab(wcRowsSel); if (out.length) return out; }
+          grab(wcRepliesSel);
+          if (out.length || !wcRowsSel) return out;
+          const turnSels = ['[data-turn="assistant"]', '[data-testid^="conversation-turn"]'];
+          for (const sel of turnSels) {
+            try { document.querySelectorAll(sel).forEach(turn => {
+              if (wcUsersSel && turn.querySelector(wcUsersSel)) return;
+              if (turn.querySelector('[data-turn="user"]')) return;
+              if (sel.indexOf('conversation-turn') >= 0 && !turn.querySelector('.markdown')) return;
+              push(wcRowText(turn));
+            }); } catch (e) {}
+            if (out.length) return out;
           }
-          document.querySelectorAll(${jsList(listOf(spec.replies))}[0]).forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } });
+          grab('main .markdown.prose, main .markdown');
           return out; };
         const wcStopVis = e => { if (!e) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; const cs = window.getComputedStyle ? getComputedStyle(e) : null; return ((e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0)) && (!cs || (cs.display !== 'none' && cs.visibility !== 'hidden')); };
         const wcStop = () => ${jsList(spec.stop)}.some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopVis));
         const wcUsers = () => ${jsList(listOf(spec.users))}[0] ? document.querySelectorAll(${jsList(listOf(spec.users))}[0]).length : 0;
-        const wcRows = () => wcRowsSel ? document.querySelectorAll(wcRowsSel).length : wcCands().length;
+        const wcRows = () => { const n = wcRowsSel ? document.querySelectorAll(wcRowsSel).length : 0; return n > 0 ? n : wcCands().length; };
     """.trimIndent().replace("\n", " ")
 
     fun scriptSet(providerId: String): WebSeatScriptSet {

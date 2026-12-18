@@ -863,6 +863,14 @@ class WebSeatSelfServiceTest {
         assertTrue(gpt.extract.contains("sr-only"))
         assertTrue(gpt.extract.contains("toolbar"))
         assertFalse(gpt.extract.contains("body.innerText"))
+        // 330: rows=0 (row selector dead on device) falls back
+        // to spec.replies, then conversation-turn wrappers,
+        // then main .markdown; user turns excluded.
+        assertTrue(gpt.extract.contains("wcRepliesSel"))
+        assertTrue(gpt.extract.contains("conversation-turn"))
+        assertTrue(gpt.extract.contains("data-turn"))
+        assertTrue(gpt.extract.contains("main .markdown"))
+        assertTrue(gpt.extract.contains("wcCands().length"))
         // 328: prelude newlines flatten to spaces; a // line
         // comment would comment out the whole script.
         assertFalse(gpt.probe.contains("// 327"))

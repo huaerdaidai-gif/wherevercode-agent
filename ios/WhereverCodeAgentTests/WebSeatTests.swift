@@ -919,6 +919,29 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual((extract3["candidates"] as? [String])?.last, "空markdown回复")
     }
 
+    /// 330 真机复现：data-message-author-role 行选择器失效
+    /// （rows=0），页面只有 conversation-turn 包装。回退须
+    /// 抽到 assistant 正文、排除 user turn 与 sr-only，
+    /// rows 回退计数非零。
+    @MainActor
+    func testGPTExtractFallsBackWhenRowSelectorDead() async throws {
+        let html = """
+        <html><body><main>
+        <section data-testid="conversation-turn-0"><div data-turn="user"><div class="whitespace-pre-wrap">用户问题330</div></div></section>
+        <section data-testid="conversation-turn-1"><span class="sr-only">ChatGPT 说：</span><div class="markdown prose"><p>GPT330-OK</p></div><div role="toolbar"><button>复制</button></div></section>
+        </main>
+        <div id="prompt-textarea" contenteditable="true" style="width:300px;height:60px"></div>
+        </body></html>
+        """
+        let web = try await loadedWebView(html)
+        let set = WebSeatScriptLibrary.builtinSet(driverId: "gpt-web")
+        let extract = try await evalJSON(web, set.extract)
+        let cands = extract["candidates"] as? [String] ?? []
+        XCTAssertEqual(cands.last, "GPT330-OK", "\(extract)")
+        XCTAssertFalse(cands.contains("用户问题330"))
+        XCTAssertGreaterThanOrEqual(extract["rows"] as? Int ?? 0, 1)
+    }
+
     /// Gemini Quill-shaped page: ql-blank + send state are the
     /// editor-internal signals; stale Quill text must fail insert.
     @MainActor
