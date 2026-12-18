@@ -831,7 +831,6 @@ class WebSeatSession(
                     picked = pick != null,
                     stopVisible = snap?.stop ?: false,
                     stable = stable,
-                    href = href,
                     decision = decision,
                 ) + " dom=" + (snap?.structure ?: "unavailable")
                 Log.w(TAG, "329-R3 $lastExtractDiag")
