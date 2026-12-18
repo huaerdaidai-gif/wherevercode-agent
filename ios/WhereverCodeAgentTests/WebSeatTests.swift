@@ -1106,6 +1106,8 @@ final class WebSeatTests: XCTestCase {
     /// negative fixtures never guess (zero candidates, none).
     /// Fixtures are guessed shapes labelled as such; they are
     /// not real-device acceptance (probe anchors NOT_RUN).
+    /// CI retrigger: prior run wedged in the simulator with
+    /// no test output for 180s (rc=124), no case failure.
     @MainActor
     func testClaudeExtractRowsSrAndNegatives() async throws {
         let composer = "<form><div contenteditable=\"true\"></div></form>"
