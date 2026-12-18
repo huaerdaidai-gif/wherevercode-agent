@@ -946,8 +946,12 @@ class WebSeatSelfServiceTest {
         // instead of only asserting script text. Guessed
         // fixtures are not device acceptance; the real-device
         // probe stays NOT_RUN until Funk switches duty.
-        val extract =
-            WebSeatScriptLibrary.builtinSet("gemini-web").extract
+        // Rhino cannot parse `for (const x of ...)` and its
+        // const/let scoping breaks sr segment accumulation, so
+        // downgrade declaration keywords only; every selector,
+        // branch and string of the production script is intact.
+        val extract = WebSeatScriptLibrary.builtinSet("gemini-web")
+            .extract.replace(Regex("\\b(const|let)\\s+"), "var ")
         fun run(fixture: String): JSONObject {
             val cx = org.mozilla.javascript.Context.enter()
             try {
