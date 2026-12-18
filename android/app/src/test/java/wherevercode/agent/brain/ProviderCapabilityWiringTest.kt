@@ -1,5 +1,8 @@
 package wherevercode.agent.brain
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -256,6 +259,71 @@ class ProviderCapabilityWiringTest {
             ContextLifecyclePolicy.CapabilitySource.MODEL_METADATA,
             decision.capacitySource,
         )
+    }
+
+    @Test
+    fun `probe timeout degrades to unknown instead of blocking`() = runBlocking {
+        // 慢探针（远超超时）必须在超时内回 null，而不是等它跑完。
+        val started = System.currentTimeMillis()
+        val probed = BrainEngine.probeModelInfo(timeoutMillis = 50L, model = "m1") {
+            delay(10_000L)
+            Result.success(listOf(ModelInfo("m1", "M1", contextTokens = 128_000)))
+        }
+        assertNull(probed)
+        assertTrue(System.currentTimeMillis() - started < 5_000L)
+
+        // 快探针精确匹配；无匹配 / 失败 / 抛错一律 null。
+        assertEquals(
+            128_000,
+            BrainEngine.probeModelInfo(timeoutMillis = 5_000L, model = "m1") {
+                Result.success(
+                    listOf(
+                        ModelInfo("other", "Other", contextTokens = 1),
+                        ModelInfo("m1", "M1", contextTokens = 128_000),
+                    ),
+                )
+            }?.contextTokens,
+        )
+        assertNull(
+            BrainEngine.probeModelInfo(timeoutMillis = 5_000L, model = "missing") {
+                Result.success(listOf(ModelInfo("m1", "M1", contextTokens = 128_000)))
+            },
+        )
+        assertNull(
+            BrainEngine.probeModelInfo(timeoutMillis = 5_000L, model = "m1") {
+                Result.failure(IllegalStateException("models boom"))
+            },
+        )
+        assertNull(
+            BrainEngine.probeModelInfo(timeoutMillis = 5_000L, model = "m1") {
+                throw IllegalStateException("models boom")
+            },
+        )
+
+        // 外部取消不被吞：照常抛出。
+        var cancelled = false
+        try {
+            BrainEngine.probeModelInfo(timeoutMillis = 5_000L, model = "m1") {
+                throw CancellationException("user stopped")
+            }
+        } catch (_: CancellationException) {
+            cancelled = true
+        }
+        assertTrue(cancelled)
+        Unit
+    }
+
+    @Test
+    fun `reserved output defaults to zero without a real source`() {
+        // 生产口径（f4d06c37）：无真实预留来源时恒 0，usable = 完整上限，
+        // 不用经验值冒充预留；显式传入时才扣减（见上方 reserved 用例）。
+        val capability = ProviderCapabilityResolver.fromAdapter(
+            providerId = "generic",
+            capabilities = caps(null),
+            modelInfo = ModelInfo("m1", "M1", contextTokens = 10_000),
+        )
+        assertEquals(0L, capability.reservedOutputTokens)
+        assertEquals(10_000L, capability.usableLimitTokens())
     }
 
     @Test
