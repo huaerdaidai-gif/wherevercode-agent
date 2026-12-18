@@ -936,21 +936,22 @@ class WebSeatSelfServiceTest {
         val doubao = SiteSeatScripts.scriptSet("doubao")
         assertTrue(doubao.extract.contains("receive_message"))
         assertTrue(doubao.extract.contains("message_text_content"))
-        assertTrue(doubao.confirm.contains("send_message"))
+        // B3: no send_message users guess by default.
+        assertFalse(doubao.extract.contains("send_message"))
+        assertFalse(doubao.confirm.contains("send_message"))
         assertTrue(doubao.confirm.contains("receive_message"))
         assertTrue(doubao.extract.contains("users: wcUsers()"))
         assertTrue(doubao.extract.contains("rows: wcRows()"))
-        assertTrue(doubao.extract.contains("wcTextSel"))
-        assertTrue(doubao.extract.contains("if (wcTextSel) return out;"))
-        // f9143f50 rework P1: text selector present means the
-        // row text is that node only (missing/empty -> ''),
-        // never .markdown/TreeWalker thinking/tool text; and
-        // the explicit users selector count is strict (0 is 0,
-        // no data-turn/SR guessing when send_message absent).
+        assertTrue(doubao.extract.contains("wcStrictRowText"))
+        assertTrue(doubao.extract.contains("wcRowTextSel"))
+        // B3 muse1 strict mechanism: only rowText containers
+        // count (missing/empty -> ''), sr rescue guarded when
+        // an assistant row exists; users falls back to
+        // data-turn/SR counting (no send_message guess).
         assertTrue(doubao.extract.contains(
-            "return tx ? (tx.innerText || '').trim() : '';"))
+            "if (!(wcStrictRowText && wcRowsSel &&"))
         assertTrue(doubao.extract.contains(
-            "if (n > 0 || !wcRowsSel || wcTextSel) return n;"))
+            "if (n > 0 || !wcRowsSel) return n;"))
         assertTrue(doubao.extract.contains("停止生成"))
         // No unscoped markdown fallback left in the spec:
         // replies are scoped inside the receive row.
