@@ -9016,33 +9016,6 @@ private struct ConsoleSystemSubScreen: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } header: { Text("跨端同步状态说明").textCase(nil) }
-    public static func verify(secret: String, timestamp: Int, eventId: String, body: Data, signature: String, now: Int, seenEventIds: Set<String>) -> Bool {
-        guard abs(now - timestamp) <= 300, !seenEventIds.contains(eventId) else { return false }
-        let expected = self.signature(secret: secret, timestamp: timestamp, eventId: eventId, body: body)
-        let a = Array(signature.utf8), b = Array(expected.utf8)
-        guard a.count == b.count else { return false }
-        var diff: UInt8 = 0
-        for i in a.indices { diff |= a[i] ^ b[i] }
-        return diff == 0
-    }
-    /// 真实请求接入：验签+原子重放登记，失败拒绝（返回 false 不处理）。
-    public static func handleIncoming(secret: String, timestamp: Int, eventId: String, body: Data, signature: String, now: Int) async -> Bool {
-        await WebhookReplayStore.shared.verifyAndRegister(secret: secret, timestamp: timestamp, eventId: eventId, body: body, signature: signature, now: now)
-    }
-}
-/// 原子重放登记：actor 串行化 check+insert，UserDefaults 持久（带时间戳清理）。
-public actor WebhookReplayStore {
-    public static let shared = WebhookReplayStore()
-    private let key = "webhook.seenEventIds.v1"
-    public func verifyAndRegister(secret: String, timestamp: Int, eventId: String, body: Data, signature: String, now: Int) -> Bool {
-        var seen = (UserDefaults.standard.dictionary(forKey: key) as? [String: Int]) ?? [:]
-        seen = seen.filter { now - $0.value <= 600 }
-        guard WebhookSigning.verify(secret: secret, timestamp: timestamp, eventId: eventId, body: body, signature: signature, now: now, seenEventIds: Set(seen.keys)) else { return false }
-        seen[eventId] = now
-        UserDefaults.standard.set(seen, forKey: key)
-        return true
-    }
-}
             case "baseline":
                 Section {
                     LabeledContent("总路由数", value: "\(FlagshipRoutes.all.count) / 71")
@@ -10133,6 +10106,29 @@ public enum WebhookSigning {
     }
     public static func verify(secret: String, timestamp: Int, eventId: String, body: Data, signature: String, now: Int, seenEventIds: Set<String>) -> Bool {
         guard abs(now - timestamp) <= 300, !seenEventIds.contains(eventId) else { return false }
-        return signature == self.signature(secret: secret, timestamp: timestamp, eventId: eventId, body: body)
+        let expected = self.signature(secret: secret, timestamp: timestamp, eventId: eventId, body: body)
+        let a = Array(signature.utf8), b = Array(expected.utf8)
+        guard a.count == b.count else { return false }
+        var diff: UInt8 = 0
+        for i in a.indices { diff |= a[i] ^ b[i] }
+        return diff == 0
+    }
+    /// 真实请求接入：验签+原子重放登记，失败拒绝（返回 false 不处理）。
+    public static func handleIncoming(secret: String, timestamp: Int, eventId: String, body: Data, signature: String, now: Int) async -> Bool {
+        await WebhookReplayStore.shared.verifyAndRegister(secret: secret, timestamp: timestamp, eventId: eventId, body: body, signature: signature, now: now)
+    }
+}
+
+/// 原子重放登记：actor 串行化 check+insert，UserDefaults 持久（带时间戳清理）。
+public actor WebhookReplayStore {
+    public static let shared = WebhookReplayStore()
+    private let key = "webhook.seenEventIds.v1"
+    public func verifyAndRegister(secret: String, timestamp: Int, eventId: String, body: Data, signature: String, now: Int) -> Bool {
+        var seen = (UserDefaults.standard.dictionary(forKey: key) as? [String: Int]) ?? [:]
+        seen = seen.filter { now - $0.value <= 600 }
+        guard WebhookSigning.verify(secret: secret, timestamp: timestamp, eventId: eventId, body: body, signature: signature, now: now, seenEventIds: Set(seen.keys)) else { return false }
+        seen[eventId] = now
+        UserDefaults.standard.set(seen, forKey: key)
+        return true
     }
 }
