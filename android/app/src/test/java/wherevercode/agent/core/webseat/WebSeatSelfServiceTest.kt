@@ -931,6 +931,7 @@ class WebSeatSelfServiceTest {
         assertTrue(doubao.extract.contains("receive_message"))
         assertTrue(doubao.extract.contains("message_text_content"))
         assertTrue(doubao.confirm.contains("send_message"))
+        assertTrue(doubao.confirm.contains("receive_message"))
         assertTrue(doubao.extract.contains("users: wcUsers()"))
         assertTrue(doubao.extract.contains("rows: wcRows()"))
         assertTrue(doubao.extract.contains("wcTextSel"))
