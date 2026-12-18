@@ -1194,7 +1194,7 @@ object WebSeatAskPolicy {
     fun extractDiag(
         poll: Int, rows: Int, candidates: Int,
         lastCandidateLength: Int, picked: Boolean,
-        stopVisible: Boolean, stable: Int, href: String,
+        stopVisible: Boolean, stable: Int,
         decision: ExtractDecision,
     ): String =
         "extractDiag poll=$poll rows=$rows candidates=$candidates " +
