@@ -1610,6 +1610,11 @@ object SiteSeatScripts {
         // Row body selector for wcRowText; provider-scoped so
         // Claude-only blocks never leak into other seats.
         val rowText: String = ".markdown, .prose",
+        // Strict body extraction (Claude): only the configured
+        // rowText containers count; missing/empty returns empty
+        // instead of TreeWalker-sweeping the whole row, so
+        // Thinking/tool text never becomes a candidate.
+        val strictRowText: Boolean = false,
     )
 
     private fun spec(providerId: String): Spec? = when (providerId) {
@@ -1637,6 +1642,7 @@ object SiteSeatScripts {
             users = "[data-testid=\"user-message\"]",
             rows = "[data-testid=\"assistant-message\"]",
             rowText = "[class*=\"standard-markdown\"], .markdown, .prose",
+            strictRowText = true,
         )
         "grok" -> Spec(
             composer = listOf(".ProseMirror[contenteditable=\"true\"]", "div.ProseMirror", "textarea[aria-label=\"Ask Grok anything\"]", "textarea[placeholder*=\"Ask\" i]"),
@@ -1709,11 +1715,25 @@ object SiteSeatScripts {
         /* 327: row-first extraction. Prefer the .markdown block;
            when absent/empty fall back to the row visible text,
            excluding buttons/toolbars/hidden/sr-only. Never body.
+           Strict providers (Claude) never fall back: only the
+           configured body containers count, missing/empty is
+           empty, so Thinking/tool text cannot pollute replies.
            Block comment only: prelude newlines are flattened to
            spaces below, a line comment would comment out the
            whole script (327 SyntaxError, seat never healthy). */
+        const wcRowTextSel = ${jsList(listOf(spec.rowText))}[0];
+        const wcStrictRowText = ${spec.strictRowText};
         const wcRowText = row => {
-          const md = row.querySelector(${jsList(listOf(spec.rowText))}[0]);
+          if (wcStrictRowText) {
+            const boxes = [];
+            if (row.matches && row.matches(wcRowTextSel)) boxes.push(row);
+            row.querySelectorAll(wcRowTextSel).forEach(el => {
+              if (!boxes.some(b => b.contains(el))) boxes.push(el);
+            });
+            return boxes.map(el => (el.innerText || el.textContent || '').trim())
+              .filter(t => t).join('\n').trim();
+          }
+          const md = row.querySelector(wcRowTextSel);
           const mt = md ? (md.innerText || '').trim() : '';
           if (mt) return mt;
           const parts = [];
@@ -1782,7 +1802,12 @@ object SiteSeatScripts {
           }
           grab('main .markdown.prose, main .markdown', true);
           if (out.length) { wcLevel = 'main'; return out; }
-          wcSrSegments().filter(x => x.role === 'assistant').forEach(x => push(x.text));
+          /* Strict providers: an assistant row with no body
+             container must not be rescued by sr segmentation
+             sweeping Thinking/tool text. */
+          if (!(wcStrictRowText && wcRowsSel && document.querySelector(wcRowsSel))) {
+            wcSrSegments().filter(x => x.role === 'assistant').forEach(x => push(x.text));
+          }
           if (out.length) wcLevel = 'sr';
           return out; };
         const wcStopVis = e => { if (!e) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; const cs = window.getComputedStyle ? getComputedStyle(e) : null; return ((e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0)) && (!cs || (cs.display !== 'none' && cs.visibility !== 'hidden')); };
