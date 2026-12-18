@@ -18,7 +18,8 @@ import kotlinx.coroutines.CancellationException
  */
 // Dual-platform contract: Android SeatHeartbeatPolicy == iOS
 // SeatHeartbeatPolicy (15 s interval, 45 s fresh window,
-// 3/6/12/15 s failure retry, pre-reply beat). Keep in sync.
+// 3/6/12/15 s failure retry, pre-reply beat, diagnostic
+// cleared on recovery). Keep in sync.
 object SeatHeartbeatPolicy {
     /** Steady-state heartbeat period: 15 s, well inside the 45 s line. */
     const val INTERVAL_MS = 15_000L

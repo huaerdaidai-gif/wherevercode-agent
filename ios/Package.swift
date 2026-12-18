@@ -2,7 +2,8 @@
 import PackageDescription
 
 // Seat heartbeat policy lives in Services/WebSeatEngine.swift
-// (SeatHeartbeatPolicy, mirror of Android SeatHeartbeat.kt).
+// (SeatHeartbeatPolicy, mirror of Android SeatHeartbeat.kt;
+// diagnostic cleared on recovery).
 // Pure-logic SPM package target for fast headless `swift test` on macOS
 // without booting an iOS Simulator. UI/AppKit/UIKit/Keychain-dependent files
 // and tests remain covered by the Xcode iOS Simulator Gate.
