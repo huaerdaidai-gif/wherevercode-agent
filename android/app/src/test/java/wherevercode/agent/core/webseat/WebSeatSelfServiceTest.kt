@@ -772,6 +772,12 @@ class WebSeatSelfServiceTest {
         // never misjudged as empty/structure failure.
         assertEquals(WebSeatAskPolicy.ExtractDecision.WAIT,
             WebSeatAskPolicy.extractDecision(false, true, 0, 0, 100))
+        // f9143f50 P2: stable text while stop is still visible
+        // is streaming, never settled; empty pick never settles.
+        assertEquals(WebSeatAskPolicy.ExtractDecision.WAIT,
+            WebSeatAskPolicy.extractDecision(false, true, 2, 0, 5))
+        assertEquals(WebSeatAskPolicy.ExtractDecision.WAIT,
+            WebSeatAskPolicy.extractDecision(true, false, 2, 0, 5))
         assertEquals(WebSeatAskPolicy.ExtractDecision.WAIT,
             WebSeatAskPolicy.extractDecision(true, true, 0, 30, 100))
         // Structure changed: confirmed submit, no reply row,
@@ -936,6 +942,15 @@ class WebSeatSelfServiceTest {
         assertTrue(doubao.extract.contains("rows: wcRows()"))
         assertTrue(doubao.extract.contains("wcTextSel"))
         assertTrue(doubao.extract.contains("if (wcTextSel) return out;"))
+        // f9143f50 rework P1: text selector present means the
+        // row text is that node only (missing/empty -> ''),
+        // never .markdown/TreeWalker thinking/tool text; and
+        // the explicit users selector count is strict (0 is 0,
+        // no data-turn/SR guessing when send_message absent).
+        assertTrue(doubao.extract.contains(
+            "return tx ? (tx.innerText || '').trim() : '';"))
+        assertTrue(doubao.extract.contains(
+            "if (n > 0 || !wcRowsSel || wcTextSel) return n;"))
         assertTrue(doubao.extract.contains("停止生成"))
         // No unscoped markdown fallback left in the spec:
         // replies are scoped inside the receive row.
