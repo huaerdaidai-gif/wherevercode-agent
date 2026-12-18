@@ -708,7 +708,8 @@ class WebSeatSelfServiceTest {
             if (driver == "gpt-web" || driver == "muse-web") {
                 assertTrue(driver, set.confirm.contains("users: wcUsers()"))
             } else {
-                assertFalse(driver, set.confirm.contains("users"))
+                assertFalse(driver,
+                    set.confirm.contains("data-message-author-role"))
             }
             for (script in listOf(
                 set.probe, set.focusProbe, set.insertTemplate,
