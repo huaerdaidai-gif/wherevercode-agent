@@ -226,8 +226,22 @@ class WebSeatSession(
         )
     }
 
+    /** 328: clear residual unfocused draft before health/login
+     * checks so a failed ask cannot wedge the seat unhealthy. */
+    suspend fun clearResidualDraft() {
+        val raw = evalString(WebSeatDraftScripts.CLEAR) ?: return
+        try {
+            val obj = JSONObject(raw)
+            if (obj.optBoolean("cleared", false)) {
+                Log.i(TAG, "clearResidualDraft: cleared " +
+                    obj.optInt("before", 0) + " chars")
+            }
+        } catch (_: Exception) { }
+    }
+
     /** 当前浏览器登录态是否已登录本站（判据与 iOS 同口径）。 */
     suspend fun probeLogin(): Boolean {
+        clearResidualDraft()
         // Probe the CURRENT page only: never navigate away from
         // the user's conversation to check login state (GPT
         // review P1). Login state is judged from the current
@@ -256,6 +270,7 @@ class WebSeatSession(
      * 硬伤（登录页 / 地区不可用页 / 视口为零），本轮直接让路。
      */
     suspend fun healthGate(): Health {
+        clearResidualDraft()
         if (!resolved.usesClaudeDriver) return genericHealthGate()
         var st = probe() ?: return Health.SOFT
         // 视口为零可能只是瞬时态（冻结刚恢复、分屏切换、键盘弹起）：

@@ -1743,6 +1743,14 @@ public enum GenericSeatScripts {
 }
 
 
+/// 328: auto-clear a residual composer draft left by a failed
+/// ask, so the seat recovers healthy/accepting without manual
+/// cleanup. Only clears when the composer is NOT focused.
+/// Mirror of Android WebSeatDraftScripts.CLEAR.
+public enum WebSeatDraftScripts {
+    public static let clear = "(() => { const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable=\"true\"]', 'div[contenteditable=\"true\"][aria-label*=\"prompt\" i]', 'textarea[data-testid=\"prompt-textarea\"]', '.ProseMirror[contenteditable=\"true\"]']; const eds = Array.from(document.querySelectorAll('textarea, input[type=\"text\"], [contenteditable=\"true\"], [contenteditable=\"\"]')); let ce = null; for (const sel of pri) { const el = document.querySelector(sel); if (el && !el.disabled && !el.readOnly) { ce = el; break; } } if (!ce) ce = eds.find(e => !e.disabled && !e.readOnly) || null; if (!ce) return JSON.stringify({cleared: false, reason: 'no-composer'}); const txt = () => ((ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || '')) || '').trim(); const before = txt().length; if (!before) return JSON.stringify({cleared: false, reason: 'empty', before: 0, after: 0}); if (document.activeElement === ce) return JSON.stringify({cleared: false, reason: 'focused', before: before, after: before}); if (ce.tagName === 'TEXTAREA' || ce.tagName === 'INPUT') { const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ce), 'value').set; setter.call(ce, ''); ce.dispatchEvent(new InputEvent('input', {inputType: 'deleteContentBackward', bubbles: true})); ce.dispatchEvent(new Event('change', {bubbles: true})); } else { ce.focus(); const sel = window.getSelection(); const range = document.createRange(); range.selectNodeContents(ce); sel.removeAllRanges(); sel.addRange(range); try { document.execCommand('delete', false, null); } catch (e) {} if (txt().length) { ce.innerHTML = ''; } ce.dispatchEvent(new InputEvent('input', {inputType: 'deleteContentBackward', bubbles: true})); if (ce.blur) ce.blur(); } const after = txt().length; return JSON.stringify({cleared: after === 0, before: before, after: after}); })()"
+}
+
 /// Provider-specific GPT/Gemini drivers (mirror of Android
 /// SiteSeatScripts). Every selector belongs to exactly one
 /// provider. Insert succeeds only when the WHOLE normalized
@@ -2381,7 +2389,14 @@ public final class WebSeatSession {
 
     /// True when the seat's browser profile is logged in at
     /// claude.ai (composer reachable on /new, no login bounce).
+    /// 328: clear residual unfocused draft before health/login
+    /// checks so a failed ask cannot wedge the seat unhealthy.
+    public func clearResidualDraft() async {
+        _ = await evalString(WebSeatDraftScripts.clear)
+    }
+
     public func probeLogin() async -> Bool {
+        await clearResidualDraft()
         if !resolved.usesClaudeDriver {
             // Probe the CURRENT page only: never navigate away
             // from the user's conversation to check login state
@@ -2419,6 +2434,7 @@ public final class WebSeatSession {
     /// briefly and re-checks; hard* = login page / region-blocked
     /// page / zero viewport — yield immediately.
     public func healthGate() async -> Health {
+        await clearResidualDraft()
         if !resolved.usesClaudeDriver { return await genericHealthGate() }
         guard var st = await probe() else { return .soft }
         // A zero viewport can be a transient state (just unfrozen,
