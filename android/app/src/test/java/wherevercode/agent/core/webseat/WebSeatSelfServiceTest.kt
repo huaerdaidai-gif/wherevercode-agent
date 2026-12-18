@@ -981,7 +981,7 @@ class WebSeatSelfServiceTest {
     fun rhinoProbeArrowConstSet() {
         assertEquals("3", evalRhino(
             "const f = x => x + 1; const s = new Set();" +
-                " s.add(f(1)); '' + (f(1) + s.has(2) ? 1 : 0)"))
+                " s.add(f(1)); '' + (f(1) + (s.has(2) ? 1 : 0))"))
     }
 
     @Test
