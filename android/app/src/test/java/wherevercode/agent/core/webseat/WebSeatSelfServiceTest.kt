@@ -938,4 +938,267 @@ class WebSeatSelfServiceTest {
         assertTrue(gemini.extract.contains("path: location.pathname"))
         assertTrue(gemini.confirm.contains("users: wcUsers()"))
     }
+
+    @Test
+    fun geminiExtractBehaviorFixtures() {
+        // 332r2: execute the production Gemini extract script
+        // against a fake DOM (Rhino, test-only dependency)
+        // instead of only asserting script text. Guessed
+        // fixtures are not device acceptance; the real-device
+        // probe stays NOT_RUN until Funk switches duty.
+        val extract =
+            WebSeatScriptLibrary.builtinSet("gemini-web").extract
+        fun run(fixture: String): JSONObject {
+            val cx = org.mozilla.javascript.Context.enter()
+            try {
+                cx.languageVersion =
+                    org.mozilla.javascript.Context.VERSION_ES6
+                cx.optimizationLevel = -1
+                val scope = cx.initStandardObjects()
+                cx.evaluateString(scope, FAKE_DOM_JS, "fake-dom", 1, null)
+                cx.evaluateString(scope, fixture, "fixture", 1, null)
+                val result = cx.evaluateString(
+                    scope, extract, "gemini-extract", 1, null)
+                return JSONObject(result.toString())
+            } finally {
+                org.mozilla.javascript.Context.exit()
+            }
+        }
+        fun candidates(ex: JSONObject): List<String> {
+            val arr = ex.getJSONArray("candidates")
+            return (0 until arr.length()).map { arr.getString(it) }
+        }
+        // Gemini said positive: sr level, user anchor counted.
+        var ex = run("wcInstallDom([wcSr('You said:')," +
+            "wcP('Gemini用户问题332'),wcSr('Gemini said:')," +
+            "wcP('Gemini回复332')]);")
+        assertEquals(listOf("Gemini回复332"), candidates(ex))
+        assertEquals("sr", ex.getString("level"))
+        assertEquals(1, ex.getInt("users"))
+        assertEquals(1, ex.getInt("rows"))
+        assertEquals(1, ex.getJSONObject("anchors").getInt("srAsst"))
+        assertEquals(1, ex.getJSONObject("anchors").getInt("srUser"))
+        // Negative: only You said -> zero candidates, none.
+        ex = run("wcInstallDom([wcSr('You said:'),wcP('只有用户332')]);")
+        assertEquals(emptyList<String>(), candidates(ex))
+        assertEquals("none", ex.getString("level"))
+        assertEquals(1, ex.getInt("users"))
+        assertEquals(0, ex.getInt("rows"))
+        // Negative: no role evidence -> zero candidates, none.
+        ex = run("wcInstallDom([wcEl('div',{'class':'markdown'}," +
+            "[wcP('无证据332')])]);")
+        assertEquals(emptyList<String>(), candidates(ex))
+        assertEquals("none", ex.getString("level"))
+        assertEquals(0, ex.getInt("users"))
+        assertEquals(0, ex.getInt("rows"))
+        // Replies level when model-response is present.
+        ex = run("wcInstallDom([wcEl('model-response',{},[" +
+            "wcEl('message-content',{},[wcP('模型回复332')])])]);")
+        assertEquals(listOf("模型回复332"), candidates(ex))
+        assertEquals("replies", ex.getString("level"))
+        assertEquals(1, ex.getInt("rows"))
+        // Replies wins over sr anchors when both are present.
+        ex = run("wcInstallDom([wcSr('You said:'),wcP('问332')," +
+            "wcSr('Gemini said:'),wcP('sr回复不应胜出')," +
+            "wcEl('model-response',{},[wcEl('message-content',{},[" +
+            "wcP('模型回复优先332')])])]);")
+        assertEquals(listOf("模型回复优先332"), candidates(ex))
+        assertEquals("replies", ex.getString("level"))
+        assertEquals(1, ex.getInt("users"))
+        // Consecutive turns: both replies, users/rows/anchors 2.
+        ex = run("wcInstallDom([wcSr('You said:'),wcP('问一332')," +
+            "wcSr('Gemini said:'),wcP('答一332')," +
+            "wcSr('You said:'),wcP('问二332')," +
+            "wcSr('Gemini said:'),wcP('答二332')]);")
+        assertEquals(listOf("答一332", "答二332"), candidates(ex))
+        assertEquals("sr", ex.getString("level"))
+        assertEquals(2, ex.getInt("users"))
+        assertEquals(2, ex.getInt("rows"))
+        assertEquals(2, ex.getJSONObject("anchors").getInt("srAsst"))
+        assertEquals(2, ex.getJSONObject("anchors").getInt("srUser"))
+    }
+
+    private val FAKE_DOM_JS: String = """
+// Minimal fake DOM for executing the production extract script in
+// unit tests (Rhino). Supports only the selector shapes the
+// web-seat prelude uses: tag, .class, [attr], [attr="v"],
+// [attr^="v"], [attr*="v" i], descendant and comma groups.
+function wcSplitTop(s, sep) {
+  var out = [], cur = '', depth = 0, quote = '';
+  for (var i = 0; i < s.length; i++) {
+    var c = s[i];
+    if (quote) { cur += c; if (c === quote) quote = ''; continue; }
+    if (c === '"' || c === "'") { quote = c; cur += c; continue; }
+    if (c === '[') depth++;
+    if (c === ']') depth--;
+    if (depth === 0 && ((sep === ',' && c === ',') ||
+        (sep === ' ' && /\s/.test(c)))) {
+      if (cur.trim()) out.push(cur.trim());
+      cur = ''; continue;
+    }
+    cur += c;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+function wcMatchCompound(el, compound) {
+  var rest = compound;
+  var tag = rest.match(/^[a-zA-Z][\w-]*/);
+  if (tag) {
+    if (el.tagName !== tag[0].toUpperCase()) return false;
+    rest = rest.slice(tag[0].length);
+  }
+  while (rest.length) {
+    var m;
+    if (rest[0] === '.') {
+      m = rest.match(/^\.([\w-]+)/);
+      if (!m) return false;
+      if ((' ' + el.className + ' ').indexOf(' ' + m[1] + ' ') < 0) return false;
+      rest = rest.slice(m[0].length);
+    } else if (rest[0] === '[') {
+      m = rest.match(/^\[([\w-]+)(?:([~|^\$*]?=)"([^"]*)"\s*(i)?)?\]/);
+      if (!m) return false;
+      var v = el.getAttribute(m[1]);
+      if (v === null) return false;
+      if (m[2]) {
+        var want = m[3], got = v;
+        if (m[4]) { want = want.toLowerCase(); got = got.toLowerCase(); }
+        if (m[2] === '=' && got !== want) return false;
+        if (m[2] === '^=' && got.indexOf(want) !== 0) return false;
+        if (m[2] === '*=' && got.indexOf(want) < 0) return false;
+        if (m[2] === '$=' && got.slice(-want.length) !== want) return false;
+      }
+      rest = rest.slice(m[0].length);
+    } else return false;
+  }
+  return true;
+}
+function wcMatches(el, sel) {
+  return wcSplitTop(sel, ',').some(function (group) {
+    var parts = wcSplitTop(group, ' ');
+    if (!wcMatchCompound(el, parts[parts.length - 1])) return false;
+    var anc = el.parentElement;
+    for (var i = parts.length - 2; i >= 0; i--) {
+      while (anc && !wcMatchCompound(anc, parts[i])) anc = anc.parentElement;
+      if (!anc) return false;
+      anc = anc.parentElement;
+    }
+    return true;
+  });
+}
+function wcDescendants(root, out) {
+  root.childNodes.forEach(function (n) {
+    if (n.tagName) { out.push(n); wcDescendants(n, out); }
+  });
+  return out;
+}
+function wcQueryAll(root, sel) {
+  return wcDescendants(root, []).filter(function (el) {
+    return wcMatches(el, sel);
+  });
+}
+function wcEl(tag, attrs, children) {
+  var el = {
+    tagName: tag.toUpperCase(), attrs: attrs || {},
+    className: (attrs && attrs['class']) || '',
+    childNodes: [], parentElement: null,
+    offsetWidth: 100, offsetHeight: 20,
+    disabled: false, readOnly: false,
+    getAttribute: function (k) {
+      return Object.prototype.hasOwnProperty.call(this.attrs, k)
+        ? String(this.attrs[k]) : null;
+    },
+    hasAttribute: function (k) {
+      return Object.prototype.hasOwnProperty.call(this.attrs, k);
+    },
+    matches: function (sel) { return wcMatches(this, sel); },
+    closest: function (sel) {
+      var n = this;
+      while (n) { if (wcMatches(n, sel)) return n; n = n.parentElement; }
+      return null;
+    },
+    contains: function (other) {
+      var n = other;
+      while (n) { if (n === this) return true; n = n.parentElement; }
+      return false;
+    },
+    querySelectorAll: function (sel) { return wcQueryAll(this, sel); },
+    querySelector: function (sel) {
+      var r = wcQueryAll(this, sel); return r.length ? r[0] : null;
+    },
+    getBoundingClientRect: function () {
+      return { width: 100, height: 20 };
+    }
+  };
+  Object.defineProperty(el, 'textContent', {
+    get: function () {
+      return this.childNodes.map(function (n) {
+        return n.tagName ? n.textContent : n.nodeValue;
+      }).join('');
+    }
+  });
+  Object.defineProperty(el, 'innerText', {
+    get: function () { return this.textContent; }
+  });
+  (children || []).forEach(function (c) {
+    var node = (typeof c === 'string')
+      ? { nodeValue: c, parentElement: el } : c;
+    node.parentElement = el;
+    el.childNodes.push(node);
+  });
+  return el;
+}
+function wcTextNodes(root, out) {
+  root.childNodes.forEach(function (n) {
+    if (n.tagName) wcTextNodes(n, out); else out.push(n);
+  });
+  return out;
+}
+function wcInstallDom(mainChildren) {
+  var body = wcEl('body', {}, [wcEl('main', {}, mainChildren)]);
+  var document = {
+    body: body, title: '', visibilityState: 'visible',
+    activeElement: null,
+    querySelectorAll: function (sel) { return wcQueryAll(body, sel); },
+    querySelector: function (sel) {
+      var r = wcQueryAll(body, sel); return r.length ? r[0] : null;
+    },
+    createTreeWalker: function (root) {
+      var nodes = wcTextNodes(root, []), i = 0;
+      return { nextNode: function () {
+        return i < nodes.length ? nodes[i++] : null; } };
+    },
+    hasFocus: function () { return true; }
+  };
+  // querySelectorAll on document must also see <main> itself.
+  document.querySelectorAll = function (sel) {
+    var all = [body.childNodes[0]].concat(wcDescendants(body, []));
+    return all.filter(function (el) { return wcMatches(el, sel); });
+  };
+  document.querySelector = function (sel) {
+    var r = document.querySelectorAll(sel);
+    return r.length ? r[0] : null;
+  };
+  this.document = document;
+  this.window = this;
+  this.location = { pathname: '/app/abc',
+    href: 'https://gemini.google.com/app/abc' };
+  this.NodeFilter = { SHOW_TEXT: 4 };
+  this.getComputedStyle = function () {
+    return { display: 'block', visibility: 'visible' };
+  };
+  this.window.getComputedStyle = this.getComputedStyle;
+  this.window.innerWidth = 390; this.window.innerHeight = 844;
+}
+
+// Standard-builtin guards for older Rhino; production logic
+// under test is unchanged.
+if (!Array.from) Array.from = function (x) {
+  return Array.prototype.slice.call(x); };
+if (!Array.prototype.find) Array.prototype.find = function (f) {
+  for (var i = 0; i < this.length; i++) if (f(this[i])) return this[i];
+  return undefined; };
+function wcSr(t) { return wcEl('h6', {'class': 'sr-only'}, [t]); }
+function wcP(t) { return wcEl('p', {}, [t]); }
+"""
 }
