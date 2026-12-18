@@ -921,8 +921,22 @@ class NativeHandServer(
                 try {
                     opencodeEnvProvider?.invoke()?.let { env.putAll(it) }
                 } catch (_: Exception) { }
-                P3Native.preflightLoopbackProvider(env)?.let {
-                    throw P3Native.P3Error(it)
+                val preflight =
+                    P3Native.preflightLoopbackProviderOutcome(env)
+                if (preflight.status ==
+                    P3Native.PreflightStatus.FAILED) {
+                    throw P3Native.P3Error(preflight.message.orEmpty())
+                }
+                if (preflight.status ==
+                    P3Native.PreflightStatus.UNVERIFIED) {
+                    // Compatibility pass-through, explicitly not
+                    // verified: audit + status frame say so.
+                    audit(JSONObject()
+                        .put("event", "provider_preflight_unverified")
+                        .put("task", taskId)
+                        .put("message",
+                            preflight.message.orEmpty().take(500)))
+                    progress(preflight.message.orEmpty(), kind = "status")
                 }
                 if (!P3Native.providerConfigured(stateDir, env)) {
                     throw P3Native.P3Error(
