@@ -169,25 +169,149 @@ class NativeHandServerTest {
 
 
     @Test
-    fun `opencode authorized folders cover default and work dir only`() {
+    fun `opencode authorized folders never grant the state tree`() {
         val state = tempDir()
+        // Even if config files name the state dir for opencode, it
+        // must not become a recursive authorized root.
+        File(state, "agents.json").writeText(JSONObject()
+            .put("opencode", JSONObject().put("folder", state.path))
+            .toString())
+        File(state, "auth.json").writeText(JSONObject()
+            .put("opencode", JSONArray().put(state.path)
+                .put(state.parentFile.path)).toString())
+        for (sub in listOf("p3/opencode", "p3/xdg", "p3/tmp")) {
+            File(state, sub).mkdirs()
+        }
         val srv = NativeHandServer(state, port = 0)
         val authorized = srv.authorizedFolders("opencode", null)
-        // Default state-dir credentials must not be rejected, and the
-        // small work dir they execute in must be authorized too.
-        assertTrue(authorized.contains(state.canonicalPath))
-        assertTrue(authorized.contains(
-            P3Native.workPath(state).canonicalPath))
-        assertTrue(P3Native.workPath(state).isDirectory)
-        assertTrue(NativeHandServer.isFolderAuthorized(
+        val work = P3Native.workPath(state)
+        assertTrue(work.isDirectory)
+        assertTrue(authorized.contains(work.canonicalPath))
+        assertTrue(!authorized.contains(state.canonicalPath))
+        assertTrue(!NativeHandServer.isFolderAuthorized(
             state.path, authorized))
         assertTrue(NativeHandServer.isFolderAuthorized(
-            P3Native.workPath(state).path, authorized))
-        // An unrelated folder gains nothing from the mapping.
+            work.path, authorized))
+        // Nothing else under the state tree is authorized.
+        for (sub in listOf("p3", "p3/opencode", "p3/xdg", "p3/tmp")) {
+            assertTrue(!NativeHandServer.isFolderAuthorized(
+                File(state, sub).path, authorized))
+        }
+        // Legacy default is exact-match compat only, and the
+        // operation root maps it to the work dir; explicit folders
+        // (and other agents) are preserved as-is.
+        assertTrue(NativeHandServer.isLegacyDefaultFolder(
+            "opencode", state.path, state))
+        assertTrue(!NativeHandServer.isLegacyDefaultFolder(
+            "opencode", work.path, state))
+        assertTrue(!NativeHandServer.isLegacyDefaultFolder(
+            "other", state.path, state))
+        assertEquals(work.canonicalPath, NativeHandServer
+            .operationRoot("opencode", state.path, state).canonicalPath)
         val outside = tempDir()
+        assertEquals(outside.canonicalPath, NativeHandServer
+            .operationRoot("opencode", outside.path, state).canonicalPath)
+        assertEquals(state.canonicalPath, NativeHandServer
+            .operationRoot("other", state.path, state).canonicalPath)
+        // An unrelated folder gains nothing from the mapping.
         assertTrue(!NativeHandServer.isFolderAuthorized(
             outside.path, authorized))
         srv.stop()
+    }
+
+    @Test
+    fun `legacy state-dir credential operates only inside work dir`() {
+        val state = tempDir()
+        for (sub in listOf("p3/opencode", "p3/xdg", "p3/tmp")) {
+            File(state, sub).mkdirs()
+        }
+        File(state, "p3/opencode/secret.txt").writeText("binary-tree")
+        File(state, "p3/xdg/config.txt").writeText("xdg-tree")
+        File(state, "opencode.json").writeText("{}")
+        val work = P3Native.workDir(state)
+        File(work, "note.txt").writeText("work-note")
+        val freePort = java.net.ServerSocket(0).use { it.localPort }
+        val srv = NativeHandServer(state, port = freePort)
+        srv.start()
+        try {
+            val kp = DeviceKeys.generateKeyPair()
+            val code = srv.rotatePairCode()
+            val c1 = connect(freePort, "phone-1", kp)
+            val pairReply = c1.call(JSONObject()
+                .put("type", "cross_device_pair_confirm").put("version", 1)
+                .put("code", code).put("seq", 1))
+            assertEquals("cross_device_pair_approved",
+                pairReply.optString("type"))
+            c1.socket.close()
+
+            fun dispatch(taskId: String, folder: String, action: String,
+                         path: String, content: String? = null): JSONObject {
+                val c = connect(freePort, "phone-1", kp)
+                val cred = credential(c.sessionKey, taskId, "phone-1",
+                    "opencode", folder)
+                val args = JSONObject().put("path", path)
+                    .put("credential", cred)
+                if (content != null) args.put("content", content)
+                val reply = c.call(JSONObject()
+                    .put("type", "cross_device_tool_call").put("version", 1)
+                    .put("seq", 1).put("task_id", taskId)
+                    .put("agent_id", "opencode")
+                    .put("source_device_id", "phone-1")
+                    .put("target_device_id", "app-host")
+                    .put("folder", folder).put("action", action)
+                    .put("args", args))
+                c.socket.close()
+                return reply
+            }
+
+            // Old credential for exactly the state dir is not
+            // rejected, but list/read see only the work dir.
+            val list = dispatch("task-legacy", state.path, "list", "")
+            assertEquals("cross_device_result", list.optString("type"))
+            val listed = list.optJSONObject("args")!!.optString("output")
+            assertTrue(listed.contains("note.txt"))
+            assertTrue(!listed.contains("opencode.json"))
+            assertTrue(!listed.contains("\"p3\""))
+            val read = dispatch("task-legacy", state.path, "read",
+                "note.txt")
+            assertEquals("work-note",
+                read.optJSONObject("args")!!.optString("output"))
+            for (escape in listOf("p3/opencode/secret.txt",
+                    "p3/xdg/config.txt", "../opencode/secret.txt",
+                    "opencode.json")) {
+                val denied = dispatch("task-legacy", state.path,
+                    "read", escape)
+                assertEquals("cross_device_error",
+                    denied.optString("type"))
+            }
+            // Writes land in the work dir, never in the state tree.
+            val write = dispatch("task-legacy", state.path, "write",
+                "hello2.txt", "hi2")
+            assertEquals("cross_device_result", write.optString("type"))
+            assertEquals("hi2", File(work, "hello2.txt").readText())
+            assertTrue(!File(state, "hello2.txt").exists())
+
+            // Explicitly authorized project folder is preserved.
+            val project = tempDir()
+            File(project, "proj.txt").writeText("proj")
+            File(state, "project_grants.json").writeText(JSONObject()
+                .put("phone-1", JSONObject().put("opencode",
+                    JSONArray().put(project.path))).toString())
+            val projList = dispatch("task-proj", project.path,
+                "list", "")
+            assertEquals("cross_device_result",
+                projList.optString("type"))
+            assertTrue(projList.optJSONObject("args")!!
+                .optString("output").contains("proj.txt"))
+
+            // Unauthorized sibling folder is still rejected.
+            val outside = tempDir()
+            File(outside, "nope.txt").writeText("nope")
+            val denied = dispatch("task-out", outside.path, "list", "")
+            assertEquals("cross_device_error", denied.optString("type"))
+        } finally {
+            srv.stop()
+        }
     }
 
     @Test
