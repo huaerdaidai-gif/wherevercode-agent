@@ -754,7 +754,10 @@ public final class WebSeatEngine: ObservableObject {
                 sleep: { ms in
                     try? await Task.sleep(nanoseconds: ms * 1_000_000)
                 },
-                beat: { try await self?.beatOnce(seat) },
+                beat: {
+                    guard let self else { throw CancellationError() }
+                    try await self.beatOnce(seat)
+                },
                 onDiagnostic: { diagnostic in
                     Task { @MainActor [weak self] in
                         self?.noteHeartbeatDiagnostic(seat, diagnostic)
@@ -1348,16 +1351,16 @@ public final class WebSeatEngine: ObservableObject {
                 }
                 return .answer(answer)
             },
-            postFailure: { index, chunk in
-                if index == 0 { await self.beatBeforeReply(seat) }
+            postFailure: { [weak self] index, chunk in
+                if index == 0 { await self?.beatBeforeReply(seat) }
                 _ = try await transport.postMessageEx(
                     channelID: channelId, text: chunk,
                     replyTo: message.id,
                     effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-fail-\(index)",
                     threadKey: message.threadKey)
             },
-            postReply: { index, chunk in
-                if index == 0 { await self.beatBeforeReply(seat) }
+            postReply: { [weak self] index, chunk in
+                if index == 0 { await self?.beatBeforeReply(seat) }
                 _ = try await transport.postMessageEx(
                     channelID: channelId, text: chunk,
                     replyTo: message.id,
