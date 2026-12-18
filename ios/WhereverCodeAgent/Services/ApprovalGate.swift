@@ -115,10 +115,14 @@ public final class InteractiveApprovalStore: ObservableObject, ApprovalGate, @un
 
     public func requestApproval(action: BrainAction) async -> Bool {
         guard action.requiresApproval else { return true }
-        // 自主度策略进入执行决策：全权模式自动批准并记审计；监督模式入队等用户确认。
+        // 自主度策略进入执行决策：全权模式只自动批准白名单内低风险
+        // 工具；高风险操作不可绕过，一律入队等用户确认并记审计。
         if AutonomyPolicy.shouldAutoApprove() {
-            recordAudit("[AUTO-APPROVED autonomyFull] \(action.tool) (key=\(action.idempotencyKey))")
-            return true
+            if AutonomyPolicy.isAutoApprovable(tool: action.tool) {
+                recordAudit("[AUTO-APPROVED autonomyFull] \(action.tool) (key=\(action.idempotencyKey))")
+                return true
+            }
+            recordAudit("[HIGH-RISK manual-approval-required] \(action.tool) (key=\(action.idempotencyKey))")
         }
         enqueue(action)
         return false

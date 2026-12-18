@@ -289,7 +289,7 @@ struct CrossDeviceSyncView: View {
                 Text("App 更新后，已连接设备的 Hand 还是旧版，App 发新东西旧 Hand 会拒收。设备卡上有 Hand 版本与“更新 Hand”按钮；更新前先备份旧版，失败自动回滚。旧版 Hand（版本未知）不支持自更新，首次部署请走一键安装。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text("iOS 尚未接入 Hand 自动同步开关与「检查全部设备更新」：本页先与安卓同文案说明 Hand 更新机制，设置项接入后在这里操作。")
+                Text("状态：自动同步开关已接入本机持久；「检查全部设备更新」与自动更新执行未接入（仍由设备卡手动触发），不假报已同步。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } header: { Text("Hand 同步").textCase(nil) }
@@ -328,6 +328,19 @@ struct WorkspaceSettingsView: View {
 enum AutonomyPolicy {
     static var fullEnabled: Bool { UserDefaults.standard.bool(forKey: "settings.autonomyFull") }
     static func shouldAutoApprove() -> Bool { fullEnabled }
+    /// 自动批准白名单：只读类工具前缀。白名单外一律不自动批准。
+    static let autoApprovePrefixes = ["read", "list", "get", "search", "query", "status", "task.list", "channel.read"]
+    /// 高风险关键词：命中即不可绕过，全权模式也必须人工确认。
+    static let highRiskKeywords = ["delete", "remove", "pay", "transfer", "credential", "token", "secret", "deploy", "release", "merge", "push", "exec", "shell", "write", "install", "approve", "dispatch"]
+    static func isHighRisk(tool: String) -> Bool {
+        let t = tool.lowercased()
+        return highRiskKeywords.contains { t.contains($0) }
+    }
+    static func isAutoApprovable(tool: String) -> Bool {
+        let t = tool.lowercased()
+        guard !isHighRisk(tool: t) else { return false }
+        return autoApprovePrefixes.contains { t == $0 || t.hasPrefix($0 + ".") || t.hasPrefix($0 + "_") }
+    }
 }
 struct AutonomySettingsView: View {
     @AppStorage("settings.autonomyFull") private var autonomyFull = false
@@ -336,11 +349,11 @@ struct AutonomySettingsView: View {
             Section {
                 Toggle("全权模式", isOn: $autonomyFull)
                 LabeledContent("当前策略读取", value: AutonomyPolicy.shouldAutoApprove() ? "全权（自动批准）" : "监督（逐道确认）")
-                Text("已接入：全权开关进入本机审批执行决策（InteractiveApprovalStore.requestApproval 读取 AutonomyPolicy，全权自动批准记审计、监督入队确认）。未接入：跨端策略同步与服务端派发/采纳，未声称完成。").font(.caption).foregroundStyle(.secondary)
+                Text("已接入：全权开关进入本机审批执行决策（InteractiveApprovalStore.requestApproval 读取 AutonomyPolicy）；全权只自动批准白名单只读工具，高风险操作（删除/支付/凭证/部署/合并/执行等）不可绕过、仍人工确认。未接入：跨端策略同步与服务端派发/采纳，未声称完成。").font(.caption).foregroundStyle(.secondary)
                 Text("监督模式：plan 批准、派发确认、审查 verdict 每一道都等你点；全权模式：大脑总管自动批、自动派、自动采纳，返工上限 2 轮不变，超限升级给你。自动决定记在任务详情页“自动决定”里，可查可打回。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text("iOS 尚未接入自主度设置（模式 / 主动性 / 执行权限 / 界面自由度）：本页先与安卓同文案说明两种模式，设置项接入后在这里切换。")
+                Text("状态：模式（监督/全权）已接入本机审批决策；主动性 / 执行权限 / 界面自由度未接入，未声称完成。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } header: { Text("自主度（大脑总管）").textCase(nil) }

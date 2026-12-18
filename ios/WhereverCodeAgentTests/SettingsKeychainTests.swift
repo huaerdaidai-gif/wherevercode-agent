@@ -138,7 +138,7 @@ final class SettingsKeychainTests: XCTestCase {
         let key = "settings.autonomyFull"
         let old = UserDefaults.standard.object(forKey: key)
         defer { if let old { UserDefaults.standard.set(old, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) } }
-        let action = BrainAction(tool: "test.tool", requiresApproval: true, idempotencyKey: "k1")
+        let action = BrainAction(tool: "task.list", requiresApproval: true, idempotencyKey: "k1")
         // 监督模式：不自动批准，入队待确认
         UserDefaults.standard.set(false, forKey: key)
         let supervised = InteractiveApprovalStore()
@@ -152,5 +152,16 @@ final class SettingsKeychainTests: XCTestCase {
         XCTAssertTrue(fullResult)
         XCTAssertEqual(full.items.count, 0)
         XCTAssertTrue(full.auditTrail.contains { $0.contains("AUTO-APPROVED") })
+        // 全权模式高风险不可绕过：删除类入队人工确认、不自动批准
+        let risky = BrainAction(tool: "file.delete", requiresApproval: true, idempotencyKey: "k2")
+        let riskyStore = InteractiveApprovalStore()
+        let riskyResult = await riskyStore.requestApproval(action: risky)
+        XCTAssertFalse(riskyResult)
+        XCTAssertEqual(riskyStore.items.count, 1)
+        XCTAssertTrue(riskyStore.auditTrail.contains { $0.contains("HIGH-RISK") })
+        // 白名单外未知工具也不自动批准
+        XCTAssertFalse(AutonomyPolicy.isAutoApprovable(tool: "unknown.tool"))
+        XCTAssertTrue(AutonomyPolicy.isAutoApprovable(tool: "task.list"))
+        XCTAssertTrue(AutonomyPolicy.isHighRisk(tool: "token.issue"))
     }
 }
