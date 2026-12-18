@@ -307,5 +307,5 @@ dependencies {
     // Real JS execution for WebSeat extract behaviour fixtures
     // (332 P1-2): Rhino runs the generated script against a DOM
     // tree in JVM unit tests. testImplementation only.
-    testImplementation("org.mozilla:rhino:1.7.14")
+    testImplementation("org.mozilla:rhino:1.8.1")
 }
