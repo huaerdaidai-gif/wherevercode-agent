@@ -71,6 +71,9 @@ class SandboxLocalAcpChatPort(
         } catch (_: Exception) {
             // env 注入失败按未配置服务商如实报错（下方判定）。
         }
+        // Hand-written opencode.json provider config must not be
+        // bypassed by injected OPENCODE_CONFIG_CONTENT.
+        P3Native.preferManualProviderConfig(stateDir, env)
         val preflight = P3Native.preflightLoopbackProviderOutcome(env)
         if (preflight.status == P3Native.PreflightStatus.FAILED) {
             trySend(HandEvent.Blocked(
@@ -96,18 +99,18 @@ class SandboxLocalAcpChatPort(
             return@callbackFlow
         }
         // Process cwd, authorized folder and session/new cwd are the
-        // same small workspace; the state dir holds the p3 binary,
+        // same small work; the state dir holds the p3 binary,
         // xdg and tmp trees and must not be scanned as the project.
-        val workspace = try {
-            P3Native.workspaceDir(stateDir)
+        val work = try {
+            P3Native.workDir(stateDir)
         } catch (e: Exception) {
             trySend(HandEvent.Blocked(
-                e.message ?: "opencode workspace create failed",
-                "opencode_workspace_failed"))
+                e.message ?: "opencode work create failed",
+                "opencode_work_failed"))
             close()
             return@callbackFlow
         }
-        val session = AcpSession(listOf(wrapper.path, "acp"), env, workspace, workspace)
+        val session = AcpSession(listOf(wrapper.path, "acp"), env, work, work)
         sessions[taskId] = session
         val worker = Thread {
             val seq = java.util.concurrent.atomic.AtomicLong(1L)
@@ -141,7 +144,7 @@ class SandboxLocalAcpChatPort(
                     return left
                 }
                 session.initialize(minOf(30L, remaining()))
-                val sessionResult = session.sessionNewResult(workspace, minOf(30L, remaining()))
+                val sessionResult = session.sessionNewResult(work, minOf(30L, remaining()))
                 val sessionId = sessionResult.optString("sessionId")
                 val (models, currentModel) = AcpSessionModels.parse(sessionResult)
                 var effectiveModel = currentModel
