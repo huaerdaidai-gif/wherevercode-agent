@@ -642,6 +642,8 @@ class WebSeatSession(
         val users: Int = 0,
         val rows: Int = 0,
         val path: String = "",
+        val level: String = "",
+        val anchors: String = "",
     )
 
     /** 抽取当前页面的候选消息块（通用驱动）。 */
@@ -664,6 +666,8 @@ class WebSeatSession(
             users = obj.optInt("users", 0),
             rows = obj.optInt("rows", list.size),
             path = obj.optString("path", ""),
+            level = obj.optString("level", ""),
+            anchors = obj.optJSONObject("anchors")?.toString() ?: "",
         )
     }
 
@@ -827,6 +831,8 @@ class WebSeatSession(
                     stable = stable,
                     href = href,
                     decision = decision,
+                    level = snap?.level ?: "",
+                    anchors = snap?.anchors ?: "",
                 ))
                 when (decision) {
                     WebSeatAskPolicy.ExtractDecision.SETTLED -> {

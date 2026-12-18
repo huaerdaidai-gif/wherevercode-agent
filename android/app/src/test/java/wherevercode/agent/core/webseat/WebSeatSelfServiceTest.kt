@@ -798,7 +798,7 @@ class WebSeatSelfServiceTest {
         assertEquals(
             "extractDiag poll=7 rows=0 candidates=0 " +
                 "lastCandidateLength=0 picked=false " +
-                "stopVisible=true stable=0 " +
+                "stopVisible=true stable=0 level= anchors= " +
                 "href=https://chatgpt.com/c/x extractDecision=WAIT", d)
         assertTrue(WebSeatAskPolicy.extractDiag(
             20, 3, 1, 9, true, false, 2, "h",
@@ -863,6 +863,26 @@ class WebSeatSelfServiceTest {
         assertTrue(gpt.extract.contains("sr-only"))
         assertTrue(gpt.extract.contains("toolbar"))
         assertFalse(gpt.extract.contains("body.innerText"))
+        // 330: rows=0 (row selector dead on device) falls back
+        // to spec.replies, then conversation-turn wrappers,
+        // then main .markdown; user turns excluded.
+        assertTrue(gpt.extract.contains("wcRepliesSel"))
+        assertTrue(gpt.extract.contains("conversation-turn"))
+        assertTrue(gpt.extract.contains("data-turn"))
+        assertTrue(gpt.extract.contains("main .markdown"))
+        assertTrue(gpt.extract.contains("wcCands().length"))
+        // 330r2: every fallback level role-filtered; last
+        // main .markdown level requires confirmable assistant.
+        assertTrue(gpt.extract.contains("wcRole"))
+        assertTrue(gpt.extract.contains("wcUserMark"))
+        assertTrue(gpt.extract.contains("needAsst"))
+        assertTrue(gpt.extract.contains("wcRole(t) === 'user'"))
+        assertTrue(gpt.extract.contains("antwortet"))
+        assertTrue(gpt.extract.contains("data-role"))
+        // Claude 条件1: sr-only 判 assistant 必须带助手名字，
+        // "You said:" 不得命中；AI 加单词边界防命中 said。
+        assertFalse(gpt.extract.contains("(说|said|says)[:：]"))
+        assertTrue(gpt.extract.contains("\\bAI\\b"))
         // 328: prelude newlines flatten to spaces; a // line
         // comment would comment out the whole script.
         assertFalse(gpt.probe.contains("// 327"))

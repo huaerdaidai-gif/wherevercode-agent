@@ -919,6 +919,129 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual((extract3["candidates"] as? [String])?.last, "空markdown回复")
     }
 
+    /// 330 真机复现：data-message-author-role 行选择器失效
+    /// （rows=0），页面只有 conversation-turn 包装。回退须
+    /// 抽到 assistant 正文、排除 user turn 与 sr-only，
+    /// rows 回退计数非零。
+    @MainActor
+    func testGPTExtractFallsBackWhenRowSelectorDead() async throws {
+        let html = """
+        <html><body><main>
+        <section data-testid="conversation-turn-0"><div data-turn="user"><div class="whitespace-pre-wrap">用户问题330</div></div></section>
+        <section data-testid="conversation-turn-1"><span class="sr-only">ChatGPT 说：</span><div class="markdown prose"><p>GPT330-OK</p></div><div role="toolbar"><button>复制</button></div></section>
+        </main>
+        <div id="prompt-textarea" contenteditable="true" style="width:300px;height:60px"></div>
+        </body></html>
+        """
+        let web = try await loadedWebView(html)
+        let set = WebSeatScriptLibrary.builtinSet(driverId: "gpt-web")
+        let extract = try await evalJSON(web, set.extract)
+        let cands = extract["candidates"] as? [String] ?? []
+        XCTAssertEqual(cands.last, "GPT330-OK", "\(extract)")
+        XCTAssertFalse(cands.contains("用户问题330"))
+        XCTAssertGreaterThanOrEqual(extract["rows"] as? Int ?? 0, 1)
+        XCTAssertGreaterThanOrEqual(extract["users"] as? Int ?? 0, 1)
+    }
+
+    /// 330r2 负向：所有回退级角色过滤。only user markdown、
+    /// main .markdown 无可确认 assistant 容器时零候选，绝不把
+    /// 用户消息当回复；宽泛 spec.replies 也不选 user。
+    @MainActor
+    func testGPTExtractFallbackNeverPicksUser() async throws {
+        let composer = "<div id=\"prompt-textarea\" contenteditable=\"true\" style=\"width:300px;height:60px\"></div>"
+        // 只有 user turn（含 .markdown 气泡）：零候选。
+        let onlyUser = "<html><body><main>"
+            + "<section data-testid=\"conversation-turn-0\"><div data-turn=\"user\"><div class=\"user-message-bubble-color markdown\"><p>只有用户330</p></div></div></section>"
+            + "</main>" + composer + "</body></html>"
+        let web = try await loadedWebView(onlyUser)
+        var extract = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "gpt-web").extract)
+        XCTAssertEqual((extract["candidates"] as? [String] ?? []).count, 0, "\(extract)")
+        // main .markdown 无角色容器 + user 气泡：最后一层零候选。
+        let noRole = "<html><body><main>"
+            + "<div class=\"user-message-bubble-color markdown\"><p>用户气泡330</p></div>"
+            + "<div class=\"markdown prose\"><p>无角色正文330</p></div>"
+            + "</main>" + composer + "</body></html>"
+        try await load(noRole, into: web)
+        extract = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "gpt-web").extract)
+        XCTAssertEqual((extract["candidates"] as? [String] ?? []).count, 0, "\(extract)")
+        // muse 宽泛 replies（[class*=markdown]）：user 被过滤，
+        // assistant 正文保留。
+        let broad = "<html><body><main>"
+            + "<div data-message-author-role=\"user\"><div class=\"markdown\"><p>宽泛用户330</p></div></div>"
+            + "<div data-turn=\"assistant\"><div class=\"markdown\"><p>宽泛回复330</p></div></div>"
+            + "</main>" + composer + "</body></html>"
+        try await load(broad, into: web)
+        extract = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "muse-web").extract)
+        let cands = extract["candidates"] as? [String] ?? []
+        XCTAssertEqual(cands.last, "宽泛回复330", "\(extract)")
+        XCTAssertFalse(cands.contains("宽泛用户330"))
+    }
+
+    /// 330r3 正面证据：replies 级无 assistant 容器、conversation-turn
+    /// 无 assistant 标记/标签时零候选。
+    @MainActor
+    func testGPTExtractFallbackNeedsPositiveAssistantEvidence() async throws {
+        let composer = "<div id=\"prompt-textarea\" contenteditable=\"true\" style=\"width:300px;height:60px\"></div>"
+        let plain = "<html><body><main><div class=\"markdown\"><p>无证据330</p></div></main>" + composer + "</body></html>"
+        let web = try await loadedWebView(plain)
+        var extract = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "muse-web").extract)
+        XCTAssertEqual((extract["candidates"] as? [String] ?? []).count, 0, "\(extract)")
+        let noLabel = "<html><body><main>"
+            + "<section data-testid=\"conversation-turn-0\"><div class=\"markdown prose\"><p>无标签330</p></div></section>"
+            + "</main>" + composer + "</body></html>"
+        try await load(noLabel, into: web)
+        extract = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "gpt-web").extract)
+        XCTAssertEqual((extract["candidates"] as? [String] ?? []).count, 0, "\(extract)")
+        // Claude 条件1：只有 "You said:" sr-only 标题 + .markdown，
+        // 无 data-turn/role 属性，绝不能误判 assistant，零候选。
+        let youSaid = "<html><body><main>"
+            + "<section data-testid=\"conversation-turn-0\"><h6 class=\"sr-only\">You said:</h6><div class=\"markdown prose\"><p>用户原话330</p></div></section>"
+            + "</main>" + composer + "</body></html>"
+        try await load(youSaid, into: web)
+        extract = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "gpt-web").extract)
+        XCTAssertEqual((extract["candidates"] as? [String] ?? []).count, 0, "\(extract)")
+    }
+
+    /// 330r5 真机 DOM 夹具：conversation-turn 嵌套、user 气泡、
+    /// sr-only 标签、markdown prose、toolbar，与小米12 实页同构。
+    @MainActor
+    func testGPTExtractRealDeviceDOMFixture() async throws {
+        let html = """
+        <html><body><main><div class="flex flex-col">
+        <section data-testid="conversation-turn-0"><div class="group"><div data-turn="user"><div class="user-message-bubble-color"><div class="whitespace-pre-wrap">真机问题330</div></div></div></div></section>
+        <section data-testid="conversation-turn-1"><div class="group"><span class="sr-only">ChatGPT 说：</span><div class="markdown prose dark:prose-invert"><p>真机回复330</p></div><div role="toolbar"><button aria-label="复制">复制</button></div></div></section>
+        </div></main>
+        <form><div id="prompt-textarea" contenteditable="true" style="width:300px;height:60px"></div></form>
+        </body></html>
+        """
+        let web = try await loadedWebView(html)
+        let extract = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "gpt-web").extract)
+        let cands = extract["candidates"] as? [String] ?? []
+        XCTAssertEqual(cands.last, "真机回复330", "\(extract)")
+        XCTAssertFalse(cands.contains("真机问题330"))
+        XCTAssertGreaterThanOrEqual(extract["users"] as? Int ?? 0, 1)
+        XCTAssertGreaterThanOrEqual(extract["rows"] as? Int ?? 0, 1)
+        XCTAssertFalse((extract["level"] as? String ?? "").isEmpty, "\(extract)")
+        XCTAssertNotNil(extract["anchors"] as? [String: Any], "\(extract)")
+    }
+
+    /// 330r6 JS 漏项夹具：sr-only 英文标签、data-role 容器。
+    @MainActor
+    func testGPTExtractSrOnlyEnglishAndDataRole() async throws {
+        let composer = "<div id=\"prompt-textarea\" contenteditable=\"true\" style=\"width:300px;height:60px\"></div>"
+        let en = "<html><body><main>"
+            + "<section data-testid=\"conversation-turn-0\"><div data-turn=\"user\"><div class=\"whitespace-pre-wrap\">EN question</div></div></section>"
+            + "<section data-testid=\"conversation-turn-1\"><span class=\"sr-only\">ChatGPT said:</span><div class=\"markdown prose\"><p>EN reply330</p></div></section>"
+            + "</main>" + composer + "</body></html>"
+        let web = try await loadedWebView(en)
+        var extract = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "gpt-web").extract)
+        XCTAssertEqual((extract["candidates"] as? [String])?.last, "EN reply330", "\(extract)")
+        let role = "<html><body><main><div data-role=\"assistant\"><div class=\"markdown\"><p>role reply330</p></div></div></main>" + composer + "</body></html>"
+        try await load(role, into: web)
+        extract = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "gpt-web").extract)
+        XCTAssertEqual((extract["candidates"] as? [String])?.last, "role reply330", "\(extract)")
+    }
+
     /// Gemini Quill-shaped page: ql-blank + send state are the
     /// editor-internal signals; stale Quill text must fail insert.
     @MainActor
@@ -978,16 +1101,35 @@ final class WebSeatTests: XCTestCase {
     @MainActor
     private func loadedWebView(_ html: String) async throws -> WKWebView {
         let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        try await load(html, into: web)
+        return web
+    }
+
+    /// 330r4: reuse one WebView across fixtures; every load is
+    /// bounded so a wedged navigation fails fast instead of
+    /// hanging the whole simulator suite.
+    @MainActor
+    private func load(_ html: String, into web: WKWebView) async throws {
         let delegate = LoadWaiter()
         web.navigationDelegate = delegate
         web.loadHTMLString(html, baseURL: nil)
         try await delegate.wait()
-        return web
     }
 
     @MainActor
     private func evalJSON(_ web: WKWebView, _ js: String) async throws -> [String: Any] {
-        let raw = try await web.evaluateJavaScript(js) as? String ?? "{}"
+        let raw = try await withThrowingTaskGroup(of: String.self) { group in
+            group.addTask { @MainActor in
+                try await web.evaluateJavaScript(js) as? String ?? "{}"
+            }
+            group.addTask {
+                try await Task.sleep(nanoseconds: 10_000_000_000)
+                throw NSError(domain: "WebSeatTests.eval", code: -1,
+                              userInfo: [NSLocalizedDescriptionKey: "evaluateJavaScript timed out after 10s"])
+            }
+            defer { group.cancelAll() }
+            return try await group.next() ?? "{}"
+        }
         let data = Data(raw.utf8)
         return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
     }
@@ -1383,14 +1525,32 @@ final class WebSeatScriptPackageTests: XCTestCase {
 @MainActor
 private final class LoadWaiter: NSObject, WKNavigationDelegate {
     private var continuation: CheckedContinuation<Void, Error>?
+    private var timeoutTask: Task<Void, Never>?
     func wait() async throws {
-        try await withCheckedThrowingContinuation { continuation = $0 }
+        try await withCheckedThrowingContinuation { cont in
+            continuation = cont
+            timeoutTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                self?.finish(throwing: NSError(
+                    domain: "WebSeatTests.load", code: -1,
+                    userInfo: [NSLocalizedDescriptionKey: "WKWebView load timed out after 10s"]))
+            }
+        }
+    }
+    private func finish(throwing error: Error? = nil) {
+        timeoutTask?.cancel(); timeoutTask = nil
+        guard let cont = continuation else { return }
+        continuation = nil
+        if let error { cont.resume(throwing: error) } else { cont.resume() }
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        continuation?.resume(); continuation = nil
+        finish()
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        continuation?.resume(throwing: error); continuation = nil
+        finish(throwing: error)
+    }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        finish(throwing: error)
     }
 }
 
@@ -1689,7 +1849,7 @@ final class WebSeat326Tests: XCTestCase {
                 href: "https://chatgpt.com/c/x", decision: .wait),
             "extractDiag poll=7 rows=0 candidates=0 "
                 + "lastCandidateLength=0 picked=false "
-                + "stopVisible=true stable=0 "
+                + "stopVisible=true stable=0 level= anchors= "
                 + "href=https://chatgpt.com/c/x extractDecision=WAIT")
         XCTAssertTrue(WebSeatAskPolicy.extractDiag(
             poll: 20, rows: 3, candidates: 1,

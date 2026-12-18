@@ -1614,7 +1614,7 @@ public enum GenericSeatScripts {
     /// Candidate message blocks, in document order. Broad
     /// selectors first; a leaf-block sweep of <main> as fallback.
     private static let candidatesFn = """
-        const wcCands = () => { const out = []; \
+        let wcLevel = 'none'; const wcAnchors = () => { const q = sel => { try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } }; return {turns: q('[data-testid^="conversation-turn"]'), dataTurn: q('[data-turn]'), mainMd: q('main .markdown'), srOnly: q('.sr-only, .visually-hidden')}; }; const wcCands = () => { wcLevel = 'none'; const out = []; \
         const asst = document.querySelectorAll('[data-message-author-role="assistant"] .markdown, [data-message-author-role="assistant"], model-response message-content, model-response .model-response-text, .model-response-text'); \
         if (asst.length) { const seen = new Set(); asst.forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }); return out; } \
         const sels = '[data-testid*="message" i], [data-message], [class*="message" i], [class*="markdown" i], [class*="prose" i]'; \
@@ -1888,9 +1888,13 @@ public enum SiteSeatScripts {
         const wcUsersSel = \(jsList([spec.users]))[0]; \
         const wcRowsSel = \(jsList([spec.rows]))[0]; \
         const wcRowText = row => { const md = row.querySelector('.markdown'); const mt = md ? (md.innerText || '').trim() : ''; if (mt) return mt; const parts = []; const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT); let n; while (n = walker.nextNode()) { let e = n.parentElement, skip = false; while (e) { const tag = (e.tagName || '').toLowerCase(); const cls = (typeof e.className === 'string') ? e.className : ''; if (tag === 'button' || tag === 'script' || tag === 'style' || e.getAttribute('role') === 'button' || e.getAttribute('role') === 'toolbar' || e.hasAttribute('hidden') || e.getAttribute('aria-hidden') === 'true' || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0) { skip = true; break; } try { const cs = getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden') { skip = true; break; } } catch (err) {} if (e === row) break; e = e.parentElement; } const t = (n.nodeValue || '').trim(); if (!skip && t) parts.push(t); } return parts.join('\\n').trim(); }; \
-        const wcCands = () => { const out = []; const seen = new Set(); if (wcRowsSel) { document.querySelectorAll(wcRowsSel).forEach(row => { const t = wcRowText(row); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }); return out; } document.querySelectorAll(\(jsList([spec.replies]))[0]).forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }); return out; }; \
-        const wcUsers = () => wcUsersSel ? document.querySelectorAll(wcUsersSel).length : 0; \
-        const wcRows = () => wcRowsSel ? document.querySelectorAll(wcRowsSel).length : 0; \
+        const wcRepliesSel = \(jsList([spec.replies]))[0]; \
+        const wcUserMark = (wcRowsSel ? '[data-message-author-' + 'role="user"], ' : '') + '[data-turn="user"], [data-role="user"], [data-testid="user' + '-message"], [class*="user' + '-message" i]'; \
+        const wcAsstMark = (wcRowsSel ? '[data-message-author-' + 'role="assistant"], ' : '') + '[data-turn="assistant"], [data-role="assistant"]'; \
+        const wcRole = el => { try { let n = el; while (n && n !== document.body) { if (n.matches && n.matches(wcUserMark)) return 'user'; if (wcUsersSel && n.matches && n.matches(wcUsersSel)) return 'user'; if (n.matches && n.matches(wcAsstMark)) return 'assistant'; if (wcRowsSel && n.matches && n.matches(wcRowsSel)) return 'assistant'; n = n.parentElement; } const turn = el.closest ? el.closest('[data-testid^="conversation-turn"], [data-turn]') : null; if (turn) { if (turn.querySelector(wcUserMark)) return 'user'; if (wcUsersSel && turn.querySelector(wcUsersSel)) return 'user'; if (turn.querySelector(wcAsstMark)) return 'assistant'; const sr = turn.querySelector('.sr-only, .visually-hidden'); if (sr && /(ChatGPT|Claude|Gemini|Grok|assistant|\\bAI\\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i.test(sr.textContent || '')) return 'assistant'; } } catch (e) {} return ''; }; \
+        let wcLevel = 'none'; const wcAnchors = () => { const q = sel => { try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } }; return {turns: q('[data-testid^="conversation-turn"]'), dataTurn: q('[data-turn]'), mainMd: q('main .markdown'), srOnly: q('.sr-only, .visually-hidden')}; }; const wcCands = () => { wcLevel = 'none'; const out = []; const seen = new Set(); const push = t => { t = (t || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }; const grab = (sel, needAsst) => { try { document.querySelectorAll(sel).forEach(el => { const r = wcRole(el); if (r === 'user') return; if (needAsst && r !== 'assistant') return; push(wcRowText(el)); }); } catch (e) {} }; if (wcRowsSel) { grab(wcRowsSel, true); if (out.length) { wcLevel = 'rows'; return out; } } grab(wcRepliesSel, !!wcRowsSel); if (out.length) { wcLevel = 'replies'; return out; } if (!wcRowsSel) return out; const turnSels = ['[data-turn="assistant"]', '[data-testid^="conversation-turn"]']; for (const sel of turnSels) { try { document.querySelectorAll(sel).forEach(turn => { if (wcRole(turn) !== 'assistant') return; if (sel.indexOf('conversation-turn') >= 0 && !turn.querySelector('.markdown')) return; push(wcRowText(turn)); }); } catch (e) {} if (out.length) { wcLevel = 'turn'; return out; } } grab('main .markdown.prose, main .markdown', true); if (out.length) wcLevel = 'main'; return out; }; \
+        const wcUsers = () => { const n = wcUsersSel ? document.querySelectorAll(wcUsersSel).length : 0; if (n > 0 || !wcRowsSel) return n; const turns = new Set(); document.querySelectorAll('[data-turn="user"], [data-testid^="conversation-turn"]').forEach(t => { if (wcRole(t) === 'user') turns.add(t); }); return turns.size; }; \
+        const wcRows = () => { const n = wcRowsSel ? document.querySelectorAll(wcRowsSel).length : 0; return n > 0 ? n : wcCands().length; }; \
         const wcShown = e => { if (!e) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; const sized = (e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0); if (!sized) return false; try { const cs = window.getComputedStyle ? getComputedStyle(e) : null; if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false; } catch (err) {} return true; }; \
         const wcStop = () => \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(wcShown));
         """
@@ -1926,7 +1930,7 @@ public enum SiteSeatScripts {
             send: "(() => { \(pre) const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()",
             sendEnter: "(() => { \(pre) const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()",
             confirm: "(() => { \(pre) const ce = wcComposer(); return JSON.stringify({path: location.pathname, blocks: wcCands().length, users: wcUsers(), composerEmpty: !!ce && wcText(ce).length === 0, composerPresent: !!ce}); })()",
-            extract: "(() => { \(pre) return JSON.stringify({stop: wcStop(), candidates: wcCands(), rows: wcRows(), users: wcUsers(), href: location.href}); })()",
+            extract: "(() => { \(pre) const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), candidates: wcCs, rows: wcRows(), users: wcUsers(), level: wcLevel, anchors: wcAnchors(), href: location.href}); })()",
             health: "(() => { try { \(pre) return JSON.stringify({href: location.href, title: document.title, vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, eds: wcComposer() ? 1 : 0, body: (document.body ? document.body.innerText : '').slice(0, 200)}); } catch (e) { return JSON.stringify({err: '' + e}); } })()")
     }
 }
@@ -2023,7 +2027,7 @@ public enum WebSeatAskPolicy {
         poll: Int, rows: Int, candidates: Int,
         lastCandidateLength: Int, picked: Bool,
         stopVisible: Bool, stable: Int, href: String,
-        decision: ExtractDecision
+        decision: ExtractDecision, level: String = "", anchors: String = ""
     ) -> String {
         let name: String
         switch decision {
@@ -2036,7 +2040,7 @@ public enum WebSeatAskPolicy {
             + "candidates=\(candidates) "
             + "lastCandidateLength=\(lastCandidateLength) "
             + "picked=\(picked) stopVisible=\(stopVisible) "
-            + "stable=\(stable) href=\(href) "
+            + "stable=\(stable) level=\(level) anchors=\(anchors) href=\(href) "
             + "extractDecision=\(name)"
     }
 }
@@ -2912,7 +2916,8 @@ public final class WebSeatSession {
                 candidates: snap?.candidates.count ?? -1,
                 lastCandidateLength: snap?.candidates.last?.count ?? 0,
                 picked: pick != nil, stopVisible: stop,
-                stable: stable, href: href, decision: decision))
+                stable: stable, href: href, decision: decision,
+                level: snap?.level ?? "", anchors: snap?.anchors ?? ""))
             switch decision {
             case .settled:
                 guard let pick else { continue }
@@ -2952,7 +2957,7 @@ public final class WebSeatSession {
     }
 
     private func extractCandidates() async
-        -> (stop: Bool, candidates: [String], rows: Int, users: Int, href: String)? {
+        -> (stop: Bool, candidates: [String], rows: Int, users: Int, href: String, level: String, anchors: String)? {
         guard let raw = await evalString(scripts.extract),
               let data = raw.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data),
@@ -2962,7 +2967,9 @@ public final class WebSeatSession {
             candidates: dict["candidates"] as? [String] ?? [],
             rows: (dict["rows"] as? NSNumber)?.intValue ?? 0,
             users: (dict["users"] as? NSNumber)?.intValue ?? 0,
-            href: dict["href"] as? String ?? "")
+            href: dict["href"] as? String ?? "",
+            level: dict["level"] as? String ?? "",
+            anchors: (dict["anchors"] as? [String: Any]).map { "\($0)" } ?? "")
     }
 }
 

@@ -1195,11 +1195,11 @@ object WebSeatAskPolicy {
         poll: Int, rows: Int, candidates: Int,
         lastCandidateLength: Int, picked: Boolean,
         stopVisible: Boolean, stable: Int, href: String,
-        decision: ExtractDecision,
+        decision: ExtractDecision, level: String = "", anchors: String = "",
     ): String =
         "extractDiag poll=$poll rows=$rows candidates=$candidates " +
             "lastCandidateLength=$lastCandidateLength picked=$picked " +
-            "stopVisible=$stopVisible stable=$stable href=$href " +
+            "stopVisible=$stopVisible stable=$stable level=$level anchors=$anchors href=$href " +
             "extractDecision=" + when (decision) {
                 ExtractDecision.WAIT -> "WAIT"
                 ExtractDecision.SETTLED -> "SETTLED"
@@ -1570,9 +1570,9 @@ object GenericSeatScripts {
 
     const val SEND_BY_ENTER: String = """(() => {         const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;  const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));  const wcComposer = () => { const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt" i]', 'textarea[data-testid="prompt-textarea"]'];  for (const sel of pri) { const el = document.querySelector(sel); if (wcVis(el)) return el; }  const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; };  const ce = wcComposer();  if (!ce) return 'no-composer'; ce.focus();  ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true}));  return 'enter'; })()"""
 
-    const val CONFIRM: String = """(() => {         const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;  const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));  const wcComposer = () => { const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt" i]', 'textarea[data-testid="prompt-textarea"]'];  for (const sel of pri) { const el = document.querySelector(sel); if (wcVis(el)) return el; }  const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; };         const wcCands = () => { const out = [];  const asst = document.querySelectorAll('[data-message-author-role="assistant"] .markdown, [data-message-author-role="assistant"], model-response message-content, model-response .model-response-text, .model-response-text');  if (asst.length) { const seen = new Set(); asst.forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }); return out; }  const sels = '[data-testid*="message" i], [data-message], [class*="message" i], [class*="markdown" i], [class*="prose" i]';  document.querySelectorAll(sels).forEach(el => { const t = (el.innerText || '').trim(); if (t) out.push(t); });  if (out.length === 0) { const main = document.querySelector('main') || document.body;  if (main) { main.querySelectorAll('p, li, pre, blockquote').forEach(el => { const t = (el.innerText || '').trim(); if (t.length > 1) out.push(t); }); } }  return out; };  const ce = wcComposer();  const txt = ce ? ((ce.value !== undefined ? ce.value : ce.innerText) || '').trim() : '';  return JSON.stringify({path: location.pathname, blocks: wcCands().length, composerPresent: !!ce, composerEmpty: !!ce && txt.length === 0}); })()"""
+    const val CONFIRM: String = """(() => {         const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;  const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));  const wcComposer = () => { const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt" i]', 'textarea[data-testid="prompt-textarea"]'];  for (const sel of pri) { const el = document.querySelector(sel); if (wcVis(el)) return el; }  const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; };         let wcLevel = 'none'; const wcAnchors = () => { const q = sel => { try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } }; return {turns: q('[data-testid^="conversation-turn"]'), dataTurn: q('[data-turn]'), mainMd: q('main .markdown'), srOnly: q('.sr-only, .visually-hidden')}; }; const wcCands = () => { wcLevel = 'none'; const out = [];  const asst = document.querySelectorAll('[data-message-author-role="assistant"] .markdown, [data-message-author-role="assistant"], model-response message-content, model-response .model-response-text, .model-response-text');  if (asst.length) { const seen = new Set(); asst.forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }); return out; }  const sels = '[data-testid*="message" i], [data-message], [class*="message" i], [class*="markdown" i], [class*="prose" i]';  document.querySelectorAll(sels).forEach(el => { const t = (el.innerText || '').trim(); if (t) out.push(t); });  if (out.length === 0) { const main = document.querySelector('main') || document.body;  if (main) { main.querySelectorAll('p, li, pre, blockquote').forEach(el => { const t = (el.innerText || '').trim(); if (t.length > 1) out.push(t); }); } }  return out; };  const ce = wcComposer();  const txt = ce ? ((ce.value !== undefined ? ce.value : ce.innerText) || '').trim() : '';  return JSON.stringify({path: location.pathname, blocks: wcCands().length, composerPresent: !!ce, composerEmpty: !!ce && txt.length === 0}); })()"""
 
-    const val EXTRACT: String = """(() => {         const wcCands = () => { const out = [];  const asst = document.querySelectorAll('[data-message-author-role="assistant"] .markdown, [data-message-author-role="assistant"], model-response message-content, model-response .model-response-text, .model-response-text');  if (asst.length) { const seen = new Set(); asst.forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }); return out; }  const sels = '[data-testid*="message" i], [data-message], [class*="message" i], [class*="markdown" i], [class*="prose" i]';  document.querySelectorAll(sels).forEach(el => { const t = (el.innerText || '').trim(); if (t) out.push(t); });  if (out.length === 0) { const main = document.querySelector('main') || document.body;  if (main) { main.querySelectorAll('p, li, pre, blockquote').forEach(el => { const t = (el.innerText || '').trim(); if (t.length > 1) out.push(t); }); } }  return out; };  const wcStopVis = e => { if (!e) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; const cs = window.getComputedStyle ? getComputedStyle(e) : null; return ((e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0)) && (!cs || (cs.display !== 'none' && cs.visibility !== 'hidden')); };  const stop = Array.from(document.querySelectorAll('button[data-testid="stop-button"], button, [role="button"]'))  .some(x => wcStopVis(x) && /stop|停止生成|停止/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.textContent || '') + ' ' + (x.getAttribute('data-testid') || '')));  const wcCs = wcCands();  return JSON.stringify({stop: stop, candidates: wcCs, users: 0, rows: wcCs.length, path: location.pathname, href: location.href}); })()"""
+    const val EXTRACT: String = """(() => {         let wcLevel = 'none'; const wcAnchors = () => { const q = sel => { try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } }; return {turns: q('[data-testid^="conversation-turn"]'), dataTurn: q('[data-turn]'), mainMd: q('main .markdown'), srOnly: q('.sr-only, .visually-hidden')}; }; const wcCands = () => { wcLevel = 'none'; const out = [];  const asst = document.querySelectorAll('[data-message-author-role="assistant"] .markdown, [data-message-author-role="assistant"], model-response message-content, model-response .model-response-text, .model-response-text');  if (asst.length) { const seen = new Set(); asst.forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }); return out; }  const sels = '[data-testid*="message" i], [data-message], [class*="message" i], [class*="markdown" i], [class*="prose" i]';  document.querySelectorAll(sels).forEach(el => { const t = (el.innerText || '').trim(); if (t) out.push(t); });  if (out.length === 0) { const main = document.querySelector('main') || document.body;  if (main) { main.querySelectorAll('p, li, pre, blockquote').forEach(el => { const t = (el.innerText || '').trim(); if (t.length > 1) out.push(t); }); } }  return out; };  const wcStopVis = e => { if (!e) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; const cs = window.getComputedStyle ? getComputedStyle(e) : null; return ((e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0)) && (!cs || (cs.display !== 'none' && cs.visibility !== 'hidden')); };  const stop = Array.from(document.querySelectorAll('button[data-testid="stop-button"], button, [role="button"]'))  .some(x => wcStopVis(x) && /stop|停止生成|停止/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.textContent || '') + ' ' + (x.getAttribute('data-testid') || '')));  const wcCs = wcCands();  return JSON.stringify({stop: stop, candidates: wcCs, users: 0, rows: wcCs.length, path: location.pathname, href: location.href}); })()"""
 
     const val HEALTH: String = """(() => { try { return JSON.stringify({href: location.href, title: document.title,  vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight,  eds: document.querySelectorAll('textarea, [contenteditable="true"], [contenteditable=""]').length,  body: (document.body ? document.body.innerText : '').slice(0, 200)}); }  catch (e) { return JSON.stringify({err: '' + e}); } })()"""
 
@@ -1715,17 +1715,59 @@ object SiteSeatScripts {
           }
           return parts.join('\n').trim();
         };
-        const wcCands = () => { const out = []; const seen = new Set();
-          if (wcRowsSel) {
-            document.querySelectorAll(wcRowsSel).forEach(row => { const t = wcRowText(row); if (t && !seen.has(t)) { seen.add(t); out.push(t); } });
-            return out;
+        /* 330: rows=0 on device (assistant row selector dead,
+           reply visible in page). Fall back in order: row
+           selector, spec.replies, conversation-turn wrappers,
+           main .markdown. User turns excluded; never body. */
+        const wcRepliesSel = ${jsList(listOf(spec.replies))}[0];
+        const wcUsersSel = ${jsList(listOf(spec.users))}[0];
+        /* 330r2: every fallback level passes role attribution.
+           Positively-user content (role attrs, users selector,
+           user bubble, user turn) is never a candidate; the
+           last main .markdown level requires a confirmable
+           assistant container, else zero candidates rather
+           than mistaking the user message for the reply. */
+        const wcUserMark = (wcRowsSel ? '[data-message-author-' + 'role="user"], ' : '') + '[data-turn="user"], [data-role="user"], [data-testid="user' + '-message"], [class*="user' + '-message" i]';
+        const wcAsstMark = (wcRowsSel ? '[data-message-author-' + 'role="assistant"], ' : '') + '[data-turn="assistant"], [data-role="assistant"]';
+        const wcRole = el => { try {
+          let n = el;
+          while (n && n !== document.body) {
+            if (n.matches && n.matches(wcUserMark)) return 'user';
+            if (wcUsersSel && n.matches && n.matches(wcUsersSel)) return 'user';
+            if (n.matches && n.matches(wcAsstMark)) return 'assistant';
+            if (wcRowsSel && n.matches && n.matches(wcRowsSel)) return 'assistant';
+            n = n.parentElement;
           }
-          document.querySelectorAll(${jsList(listOf(spec.replies))}[0]).forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } });
+          const turn = el.closest ? el.closest('[data-testid^="conversation-turn"], [data-turn]') : null;
+          if (turn) {
+            if (turn.querySelector(wcUserMark)) return 'user';
+            if (wcUsersSel && turn.querySelector(wcUsersSel)) return 'user';
+            if (turn.querySelector(wcAsstMark)) return 'assistant'; const sr = turn.querySelector('.sr-only, .visually-hidden'); if (sr && /(ChatGPT|Claude|Gemini|Grok|assistant|\bAI\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i.test(sr.textContent || '')) return 'assistant';
+          }
+        } catch (e) {} return ''; };
+        let wcLevel = 'none'; const wcAnchors = () => { const q = sel => { try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } }; return {turns: q('[data-testid^="conversation-turn"]'), dataTurn: q('[data-turn]'), mainMd: q('main .markdown'), srOnly: q('.sr-only, .visually-hidden')}; }; const wcCands = () => { wcLevel = 'none'; const out = []; const seen = new Set();
+          const push = t => { t = (t || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } };
+          const grab = (sel, needAsst) => { try { document.querySelectorAll(sel).forEach(el => { const r = wcRole(el); if (r === 'user') return; if (needAsst && r !== 'assistant') return; push(wcRowText(el)); }); } catch (e) {} };
+          if (wcRowsSel) { grab(wcRowsSel, true); if (out.length) { wcLevel = 'rows'; return out; } }
+          grab(wcRepliesSel, !!wcRowsSel);
+          if (out.length) { wcLevel = 'replies'; return out; }
+          if (!wcRowsSel) return out;
+          const turnSels = ['[data-turn="assistant"]', '[data-testid^="conversation-turn"]'];
+          for (const sel of turnSels) {
+            try { document.querySelectorAll(sel).forEach(turn => {
+              if (wcRole(turn) !== 'assistant') return;
+              if (sel.indexOf('conversation-turn') >= 0 && !turn.querySelector('.markdown')) return;
+              push(wcRowText(turn));
+            }); } catch (e) {}
+            if (out.length) { wcLevel = 'turn'; return out; }
+          }
+          grab('main .markdown.prose, main .markdown', true);
+          if (out.length) wcLevel = 'main';
           return out; };
         const wcStopVis = e => { if (!e) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; const cs = window.getComputedStyle ? getComputedStyle(e) : null; return ((e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0)) && (!cs || (cs.display !== 'none' && cs.visibility !== 'hidden')); };
         const wcStop = () => ${jsList(spec.stop)}.some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopVis));
-        const wcUsers = () => ${jsList(listOf(spec.users))}[0] ? document.querySelectorAll(${jsList(listOf(spec.users))}[0]).length : 0;
-        const wcRows = () => wcRowsSel ? document.querySelectorAll(wcRowsSel).length : wcCands().length;
+        const wcUsers = () => { const sel = ${jsList(listOf(spec.users))}[0]; const n = sel ? document.querySelectorAll(sel).length : 0; if (n > 0 || !wcRowsSel) return n; const turns = new Set(); document.querySelectorAll('[data-turn="user"], [data-testid^="conversation-turn"]').forEach(t => { if (wcRole(t) === 'user') turns.add(t); }); return turns.size; };
+        const wcRows = () => { const n = wcRowsSel ? document.querySelectorAll(wcRowsSel).length : 0; return n > 0 ? n : wcCands().length; };
     """.trimIndent().replace("\n", " ")
 
     fun scriptSet(providerId: String): WebSeatScriptSet {
@@ -1770,7 +1812,7 @@ object SiteSeatScripts {
         val send = "(() => { $pre const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()"
         val enter = "(() => { $pre const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()"
         val confirm = "(() => { $pre const ce = wcComposer(); return JSON.stringify({path: location.pathname, blocks: wcCands().length, users: wcUsers(), rows: wcRows(), composerPresent: !!ce, composerEmpty: !!ce && wcText(ce).length === 0}); })()"
-        val extract = "(() => { $pre return JSON.stringify({stop: wcStop(), candidates: wcCands(), users: wcUsers(), rows: wcRows(), path: location.pathname, href: location.href}); })()"
+        val extract = "(() => { $pre const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), candidates: wcCs, users: wcUsers(), rows: wcRows(), level: wcLevel, anchors: wcAnchors(), path: location.pathname, href: location.href}); })()"
         val health = "(() => { try { $pre return JSON.stringify({href: location.href, title: document.title, vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, eds: wcComposer() ? 1 : 0, body: (document.body ? document.body.innerText : '').slice(0, 200)}); } catch (e) { return JSON.stringify({err: '' + e}); } })()"
         return WebSeatScriptSet(probe, focus, insert, send, enter, confirm, extract, health)
     }
