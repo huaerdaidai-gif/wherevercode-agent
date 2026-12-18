@@ -1841,7 +1841,7 @@ final class WebSeat326Tests: XCTestCase {
                 href: "https://chatgpt.com/c/x", decision: .wait),
             "extractDiag poll=7 rows=0 candidates=0 "
                 + "lastCandidateLength=0 picked=false "
-                + "stopVisible=true stable=0 "
+                + "stopVisible=true stable=0 level= anchors= "
                 + "href=https://chatgpt.com/c/x extractDecision=WAIT")
         XCTAssertTrue(WebSeatAskPolicy.extractDiag(
             poll: 20, rows: 3, candidates: 1,

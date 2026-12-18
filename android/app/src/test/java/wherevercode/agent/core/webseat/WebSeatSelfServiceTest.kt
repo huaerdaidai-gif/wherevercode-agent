@@ -798,7 +798,7 @@ class WebSeatSelfServiceTest {
         assertEquals(
             "extractDiag poll=7 rows=0 candidates=0 " +
                 "lastCandidateLength=0 picked=false " +
-                "stopVisible=true stable=0 " +
+                "stopVisible=true stable=0 level= anchors= " +
                 "href=https://chatgpt.com/c/x extractDecision=WAIT", d)
         assertTrue(WebSeatAskPolicy.extractDiag(
             20, 3, 1, 9, true, false, 2, "h",
