@@ -7,7 +7,10 @@ import java.security.MessageDigest
  * 上下文治理阶段 A 地基（任务 13aee189，2026-12-18；第 2 轮按 GPT
  * 初审 changes_requested 返工）。
  *
- * 纯 JVM 逻辑，**尚未接线到生产路径**、不读真机：把「全部 agent
+ * 纯 JVM 逻辑；第 3 轮已接线生产路径（BrainEngine 组装前解析
+ * provider 真实 capability，ContextManager.build 实际调用
+ * [evaluateAdaptive] 并按有效容量收紧压缩预算），仍不读真机：
+ * 把「全部 agent
  * 自适应上下文上限、独立对话新开、话题续聊、超限摘要续新」落成可测
  * 的判定规则，供各 provider 接入层调用。真机探针 anchors 未跑
  * （NOT_RUN），本文件不声称任何站点已通。
