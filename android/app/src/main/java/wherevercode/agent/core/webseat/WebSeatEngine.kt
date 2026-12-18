@@ -904,6 +904,13 @@ class WebSeatEngine(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessions = mutableMapOf<String, WebSeatSession>()
     private val loops = mutableMapOf<String, Job>()
+    // Independent 15 s heartbeat per seat (SeatHeartbeat.kt):
+    // decoupled from the poll/answer loop so a long answering
+    // round can never starve freshness past the 45 s line.
+    private val heartbeatJobs = mutableMapOf<String, Job>()
+    val heartbeatTrackers = mutableMapOf<String, SeatHeartbeatTracker>()
+    /** Last explicit heartbeat diagnostic per seat (never silent). */
+    val heartbeatDiagnostics = mutableMapOf<String, String>()
     private val runtimes = mutableMapOf<String, SeatRuntime>()
 
     val statuses = mutableMapOf<String, WebSeatStatus>()
@@ -1109,6 +1116,8 @@ class WebSeatEngine(
         running = false
         loops.values.forEach { it.cancel() }
         loops.clear()
+        heartbeatJobs.values.forEach { it.cancel() }
+        heartbeatJobs.clear()
         // 最后一跳心跳标「后台休眠」：平台在租约内显示后台休眠，
         // 过期后转离线（与 iOS 同口径，不冒充常驻）。
         try {
@@ -1424,6 +1433,9 @@ class WebSeatEngine(
             }
         }
         loops.remove(seat.seatId)?.cancel()
+        heartbeatJobs.remove(seat.seatId)?.cancel()
+        heartbeatTrackers.remove(seat.seatId)
+        heartbeatDiagnostics.remove(seat.seatId)
         runtimes.remove(seat.seatId)
         sessions.remove(seat.seatId)?.existingWebView()?.let { host.detach(it) }
         statuses.remove(seat.seatId)
@@ -1441,6 +1453,7 @@ class WebSeatEngine(
             if (running && store.hasToken(seat.seatId)) startLoop(seat)
         } else {
             loops.remove(seat.seatId)?.cancel()
+            heartbeatJobs.remove(seat.seatId)?.cancel()
             statuses[seat.seatId] = WebSeatStatus.OFF
             if (store.hasToken(seat.seatId)) {
                 val transport = transportFor(seat)
@@ -1510,12 +1523,58 @@ class WebSeatEngine(
     }
 
     private fun startLoop(seat: WebSeatRecord) {
+        startHeartbeatLoop(seat)
         if (loops.containsKey(seat.seatId)) return
         val runtime = runtimes.getOrPut(seat.seatId) { SeatRuntime() }
         if (runtime.threads.isEmpty()) {
             runtime.threads.putAll(freshSeat(seat).providerThreads)
         }
         loops[seat.seatId] = scope.launch { runSeat(seat, runtime) }
+    }
+
+    private fun heartbeatTracker(seat: WebSeatRecord): SeatHeartbeatTracker =
+        heartbeatTrackers.getOrPut(seat.seatId) { SeatHeartbeatTracker() }
+
+    private suspend fun beatOnce(seat: WebSeatRecord) {
+        val fresh = freshSeat(seat)
+        val healthy = DirectDmPolicy.heartbeatHealthy(
+            loggedInSeats.contains(seat.seatId))
+        transportFor(seat).seatHeartbeat(
+            seat.seatId, state = "online",
+            healthy = healthy,
+            accepting = fresh.verificationReady && healthy,
+        )
+    }
+
+    private fun noteHeartbeatDiagnostic(seat: WebSeatRecord, diagnostic: String) {
+        heartbeatDiagnostics[seat.seatId] = diagnostic
+        Log.w("WebSeatEngine", "seat=${seat.seatId} $diagnostic")
+        notifyChanged()
+    }
+
+    /** Own 15 s loop; failures diagnose + retry, never silent. */
+    private fun startHeartbeatLoop(seat: WebSeatRecord) {
+        if (heartbeatJobs.containsKey(seat.seatId)) return
+        heartbeatJobs[seat.seatId] = scope.launch {
+            runSeatHeartbeatLoop(
+                tracker = heartbeatTracker(seat),
+                nowMs = { System.currentTimeMillis() },
+                sleep = { delay(it) },
+                beat = { beatOnce(seat) },
+                onDiagnostic = { noteHeartbeatDiagnostic(seat, it) },
+            )
+        }
+    }
+
+    /** One extra beat immediately before posting a reply. */
+    private suspend fun beatBeforeReply(seat: WebSeatRecord) {
+        heartbeatBeforeReply(
+            tracker = heartbeatTracker(seat),
+            nowMs = { System.currentTimeMillis() },
+            sleep = { delay(it) },
+            beat = { beatOnce(seat) },
+            onDiagnostic = { noteHeartbeatDiagnostic(seat, it) },
+        )
     }
 
     /**
@@ -1689,19 +1748,9 @@ class WebSeatEngine(
                     }
                 }
             }
-            if (cycle % 8 == 0) {
-                val fresh = freshSeat(seat)
-                val acceptingNow = fresh.verificationReady
-                val healthy = DirectDmPolicy.heartbeatHealthy(
-                    loggedInSeats.contains(seat.seatId))
-                runCatching {
-                    transport.seatHeartbeat(
-                        seat.seatId, state = "online",
-                        healthy = healthy,
-                        accepting = acceptingNow && healthy,
-                    )
-                }
-            }
+            // Heartbeat lives on its own 15 s loop (startHeartbeatLoop);
+            // it must not ride this poll/answer cycle, whose length
+            // varies with channel count and answering time.
             delay(DirectDmPolicy.POLL_INTERVAL_MS)
         }
     }
@@ -1838,6 +1887,7 @@ class WebSeatEngine(
                 }
             },
             postFailure = { index, chunk ->
+                if (index == 0) beatBeforeReply(seat)
                 transport.postMessageEx(
                     channelId = channelId, text = chunk,
                     replyTo = message.id,
@@ -1846,6 +1896,7 @@ class WebSeatEngine(
                 )
             },
             postReply = { index, chunk ->
+                if (index == 0) beatBeforeReply(seat)
                 transport.postMessageEx(
                     channelId = channelId, text = chunk,
                     replyTo = message.id,
@@ -1921,6 +1972,7 @@ class WebSeatEngine(
         // failed retries only the post (same effectKeys, claim
         // fields on chunk 0); the page is never re-asked (326).
         runtime.pendingChannel[message.id]?.let { pending ->
+            beatBeforeReply(seat)
             return try {
                 pending.chunks.forEachIndexed { index, chunk ->
                     val postedId = transport.postMessageEx(
@@ -2082,6 +2134,7 @@ class WebSeatEngine(
             runtime.pendingChannel[message.id] = PendingChannelReply(
                 chunks = chunks, claimVersion = claimVersion,
                 href = href, effectiveRoot = effectiveRoot)
+            beatBeforeReply(seat)
             try {
                 chunks.forEachIndexed { index, chunk ->
                     val postedId = transport.postMessageEx(
