@@ -470,7 +470,14 @@ final class DmMiddleGptPresentationTests: XCTestCase {
     // MARK: - Profile store (设置 T1 个人资料保存)
 
     func testProfileStoreDefaultsEmptyAndRoundTrips() throws {
-        let data = try LocalData.inMemory()
+        // 文件库往返：内存库已被 ProfileStore 拒绝（见 fallback 用例）。
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("profile-roundtrip-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let data = try LocalData(database: SQLiteDatabase(
+            path: dir.appendingPathComponent("profile.db").path))
+        XCTAssertTrue(data.isPersistent)
         let store = ProfileStore(kv: data.kv)
         XCTAssertEqual(try store.load(), UserProfile())
         try store.save(nickname: "  sunny  ", email: " sunny@example.com ")
@@ -493,6 +500,23 @@ final class DmMiddleGptPresentationTests: XCTestCase {
         let second = try LocalData(database: SQLiteDatabase(path: path))
         XCTAssertEqual(try ProfileStore(kv: second.kv).load(),
                        UserProfile(nickname: "重启保留", email: "keep@example.com"))
+    }
+
+    func testProfileStoreRejectsInMemoryFallbackStorage() throws {
+        // LocalData.shared 磁盘打开/schema 初始化失败时静默回退
+        // SQLiteDatabase.inMemory()，构造与 LocalData.inMemory() 相同。
+        // 该 fallback 下保存不得报成功：save/load 必须抛
+        // nonPersistentStorage，页面据此显错而非「已保存」。
+        let fallback = try LocalData.inMemory()
+        XCTAssertFalse(fallback.isPersistent)
+        XCTAssertFalse(fallback.kv.isPersistent)
+        let store = ProfileStore(kv: fallback.kv)
+        XCTAssertThrowsError(try store.save(nickname: "x", email: "y@example.com")) { error in
+            XCTAssertEqual(error as? ProfileStoreError, .nonPersistentStorage)
+        }
+        XCTAssertThrowsError(try store.load()) { error in
+            XCTAssertEqual(error as? ProfileStoreError, .nonPersistentStorage)
+        }
     }
 
     func testProfileStoreSaveFailureThrows() throws {
