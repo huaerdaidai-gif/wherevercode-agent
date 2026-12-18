@@ -1727,8 +1727,8 @@ object SiteSeatScripts {
            last main .markdown level requires a confirmable
            assistant container, else zero candidates rather
            than mistaking the user message for the reply. */
-        const wcUserMark = '[data-message-author-role="user"], [data-turn="user"], [data-role="user"], [data-testid="user' + '-message"], [class*="user' + '-message" i]';
-        const wcAsstMark = '[data-message-author-role="assistant"], [data-turn="assistant"], [data-role="assistant"]';
+        const wcUserMark = (wcRowsSel ? '[data-message-author-' + 'role="user"], ' : '') + '[data-turn="user"], [data-role="user"], [data-testid="user' + '-message"], [class*="user' + '-message" i]';
+        const wcAsstMark = (wcRowsSel ? '[data-message-author-' + 'role="assistant"], ' : '') + '[data-turn="assistant"], [data-role="assistant"]';
         const wcRole = el => { try {
           let n = el;
           while (n && n !== document.body) {
