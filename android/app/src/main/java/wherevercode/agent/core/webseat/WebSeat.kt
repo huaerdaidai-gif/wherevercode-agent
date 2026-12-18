@@ -1608,13 +1608,14 @@ object SiteSeatScripts {
         val gemini: Boolean,
         val users: String = "",
         val rows: String = "",
-        /** In-row reply text selector (f9143f50): when set,
-         * row text comes only from this descendant (missing
-         * or empty yields empty, never markdown/TreeWalker
-         * fallback), the explicit users selector count is
-         * strict (0 stays 0), and a zero-candidate page
-         * stays level=none instead of main/sr guessing. */
-        val text: String = "",
+        // Row body selector for wcRowText; provider-scoped.
+        val rowText: String = ".markdown, .prose",
+        // Strict body extraction (muse1 mechanism, B3): only
+        // the configured rowText containers count; missing/
+        // empty returns empty instead of TreeWalker-sweeping
+        // the whole row, so thinking/tool text never becomes
+        // a candidate.
+        val strictRowText: Boolean = false,
     )
 
     private fun spec(providerId: String): Spec? = when (providerId) {
@@ -1643,25 +1644,23 @@ object SiteSeatScripts {
             users = "[data-message-author-role=\"user\"]",
             rows = "[data-message-author-role=\"assistant\"]",
         )
-        // f9143f50: known Doubao structure union_message >
-        // receive_message > message_content >
-        // message_text_content (flow-markdown-body). The
-        // receive row is the positive assistant evidence;
-        // replies stay scoped inside it so user/history/
-        // footer markdown is never a candidate. users=
-        // send_message is the symmetric marker, still to
-        // be confirmed by the real-device probe: when it
-        // is absent users=0 and confirm falls back to
-        // composer/blocks/path, never a false user row.
+        // f9143f50 + B3 (4bf3312d): known Doubao structure
+        // union_message > receive_message > message_content >
+        // message_text_content (flow-markdown-body). Strict
+        // rowText (muse1 mechanism): only message_text_content
+        // inside the receive row counts. No send_message
+        // users guess (no desensitised real-DOM evidence);
+        // users falls back to data-turn/SR counting only.
+        // replies/stop fallback selectors kept as-is.
         "doubao" -> Spec(
             composer = listOf(".ProseMirror[contenteditable=\"true\"]", "div.ProseMirror", "textarea[placeholder*=\"发消息\"]", "div[contenteditable=\"true\"][aria-label*=\"发消息\"]"),
             send = listOf("button.bg-dbx-fill-highlight", "button[aria-label*=\"发送\"]", "button[data-testid*=\"send\" i]"),
             stop = listOf("button[aria-label*=\"停止生成\"]", "button[aria-label*=\"停止\"]", "[role=\"button\"][aria-label*=\"停止\"]", "button[data-testid*=\"stop\" i]"),
             replies = "[data-testid=\"receive_message\"] [data-testid=\"message_text_content\"]",
             gemini = false,
-            users = "[data-testid=\"send_message\"]",
             rows = "[data-testid=\"receive_message\"]",
-            text = "[data-testid=\"message_text_content\"]",
+            rowText = "[data-testid=\"message_text_content\"]",
+            strictRowText = true,
         )
         "deepseek" -> Spec(
             composer = listOf("#chat-input", "textarea[placeholder*=\"DeepSeek\" i]", "textarea[placeholder*=\"发送消息\"]", "textarea[placeholder*=\"给 DeepSeek\"]"),
