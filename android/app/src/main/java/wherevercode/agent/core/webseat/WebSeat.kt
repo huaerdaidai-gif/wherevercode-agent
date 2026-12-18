@@ -1790,7 +1790,7 @@ object SiteSeatScripts {
           if (wcRowsSel) { grab(wcRowsSel, true); if (out.length) { wcLevel = 'rows'; return out; } }
           grab(wcRepliesSel, !!wcRowsSel);
           if (out.length) { wcLevel = 'replies'; return out; }
-          if (!wcRowsSel) return out;
+          /* 332 Gemini: no users/rows spec yet (probe pending); turn/main/sr levels stay reachable for no-rows providers, each still needs positive assistant evidence, zero candidates stays none. */
           const turnSels = ['[data-turn="assistant"]', '[data-testid^="conversation-turn"]'];
           for (let ti = 0; ti < turnSels.length; ti++) { const sel = turnSels[ti];
             try { document.querySelectorAll(sel).forEach(turn => {
@@ -1812,7 +1812,7 @@ object SiteSeatScripts {
           return out; };
         const wcStopVis = e => { if (!e) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; const cs = window.getComputedStyle ? getComputedStyle(e) : null; return ((e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0)) && (!cs || (cs.display !== 'none' && cs.visibility !== 'hidden')); };
         const wcStop = () => ${jsList(spec.stop)}.some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopVis));
-        const wcUsers = () => { const sel = ${jsList(listOf(spec.users))}[0]; const n = sel ? document.querySelectorAll(sel).length : 0; if (n > 0 || !wcRowsSel) return n; const turns = new Set(); document.querySelectorAll('[data-turn="user"], [data-testid^="conversation-turn"]').forEach(t => { if (wcRole(t) === 'user') turns.add(t); }); if (turns.size > 0) return turns.size; return wcSrAnchors().filter(x => x.role === 'user').length; };
+        const wcUsers = () => { const sel = ${jsList(listOf(spec.users))}[0]; const n = sel ? document.querySelectorAll(sel).length : 0; if (n > 0) return n; const turns = new Set(); document.querySelectorAll('[data-turn="user"], [data-testid^="conversation-turn"]').forEach(t => { if (wcRole(t) === 'user') turns.add(t); }); if (turns.size > 0) return turns.size; return wcSrAnchors().filter(x => x.role === 'user').length; };
         const wcRows = () => { const n = wcRowsSel ? document.querySelectorAll(wcRowsSel).length : 0; if (n > 0) return n; const sr = wcSrAnchors().filter(x => x.role === 'assistant').length; return sr > 0 ? sr : wcCands().length; };
     """.trimIndent().replace("\n", " ")
 

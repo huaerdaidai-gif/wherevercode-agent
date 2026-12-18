@@ -1201,6 +1201,94 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(anchors9?["srUser"] as? Int, 0)
     }
 
+    /// 332 Gemini sr anchor: Spec has no users/rows yet
+    /// (real-device probe pending duty switch, guessed
+    /// fixtures are not acceptance). Replies-empty must reach
+    /// sr level with positive Gemini evidence; You-said-only
+    /// and no-evidence pages stay zero candidates / none.
+    @MainActor
+    func testGeminiExtractSrAnchorWithoutRowsSpec() async throws {
+        let composer = "<form><rich-textarea><div class=\"ql-editor\" contenteditable=\"true\"></div></rich-textarea></form>"
+        func page(_ body: String) -> String { "<html><body><main>" + body + "</main>" + composer + "</body></html>" }
+        let set = WebSeatScriptLibrary.builtinSet(driverId: "gemini-web")
+        let web = try await loadedWebView(page("<h5 class=\"sr-only\">You said:</h5><p>Gemini用户问题332</p><h6 class=\"sr-only\">Gemini said:</h6><p>Gemini回复332</p>"))
+        var ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual(ex["candidates"] as? [String], ["Gemini回复332"], "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "sr")
+        XCTAssertEqual(ex["users"] as? Int, 1)
+        XCTAssertEqual(ex["rows"] as? Int, 1)
+        XCTAssertNotNil(ex["path"] as? String, "\(ex)")
+        let anchors = ex["anchors"] as? [String: Any]
+        XCTAssertEqual(anchors?["srAsst"] as? Int, 1)
+        XCTAssertEqual(anchors?["srUser"] as? Int, 1)
+        // Negative: only You said -> zero, never user as reply.
+        try await load(page("<h5 class=\"sr-only\">You said:</h5><p>只有用户332</p>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none")
+        // Negative: no role evidence at all -> zero / none.
+        try await load(page("<div class=\"markdown\"><p>无证据332</p></div>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none")
+        // Replies level still wins when model-response present.
+        try await load(page("<model-response><message-content><p>模型回复332</p></message-content></model-response>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual(ex["candidates"] as? [String], ["模型回复332"], "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "replies")
+        // 332r2: replies wins over sr anchors when both present.
+        try await load(page("<h5 class=\"sr-only\">You said:</h5><p>问332</p><h6 class=\"sr-only\">Gemini said:</h6><p>sr回复不应胜出</p><model-response><message-content><p>模型回复优先332</p></message-content></model-response>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual(ex["candidates"] as? [String], ["模型回复优先332"], "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "replies")
+        XCTAssertEqual(ex["users"] as? Int, 1)
+        // 332r2: consecutive sr turns, users/rows/anchors = 2.
+        try await load(page("<h5 class=\"sr-only\">You said:</h5><p>问一332</p><h6 class=\"sr-only\">Gemini said:</h6><p>答一332</p><h5 class=\"sr-only\">You said:</h5><p>问二332</p><h6 class=\"sr-only\">Gemini said:</h6><p>答二332</p>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual(ex["candidates"] as? [String], ["答一332", "答二332"], "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "sr")
+        XCTAssertEqual(ex["users"] as? Int, 2)
+        XCTAssertEqual(ex["rows"] as? Int, 2)
+        let anchors2 = ex["anchors"] as? [String: Any]
+        XCTAssertEqual(anchors2?["srAsst"] as? Int, 2)
+        XCTAssertEqual(anchors2?["srUser"] as? Int, 2)
+        // 332r2 negative: sr-only noise is not role evidence.
+        try await load(page("<span class=\"sr-only\">Skip to content</span><span class=\"sr-only\">Chat history</span><p>噪声正文332</p>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none")
+        let anchors3 = ex["anchors"] as? [String: Any]
+        XCTAssertEqual(anchors3?["srAsst"] as? Int, 0)
+        XCTAssertEqual(anchors3?["srUser"] as? Int, 0)
+        XCTAssertEqual(ex["users"] as? Int, 0)
+        XCTAssertEqual(ex["rows"] as? Int, 0)
+    }
+
+
+    /// 332r4 other no-rows provider regression (Grok): guard
+    /// removal must reach sr there too; You-said-only stays
+    /// zero / none and users fall back to the sr user anchor.
+    @MainActor
+    func testGrokExtractSrAnchorWithoutRowsSpec() async throws {
+        let composer = "<form><div class=\"ProseMirror\" contenteditable=\"true\"></div></form>"
+        func page(_ body: String) -> String { "<html><body><main>" + body + "</main>" + composer + "</body></html>" }
+        let set = WebSeatScriptLibrary.builtinSet(driverId: "grok-web")
+        XCTAssertFalse(set.extract.contains("if (!wcRowsSel) return out"))
+        XCTAssertFalse(set.extract.contains("n > 0 || !wcRowsSel"))
+        let web = try await loadedWebView(page("<h5 class=\"sr-only\">You said:</h5><p>Grok用户问题332</p><h6 class=\"sr-only\">Grok said:</h6><p>Grok回复332</p>"))
+        var ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual(ex["candidates"] as? [String], ["Grok回复332"], "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "sr")
+        XCTAssertEqual(ex["users"] as? Int, 1)
+        XCTAssertEqual(ex["rows"] as? Int, 1)
+        try await load(page("<h5 class=\"sr-only\">You said:</h5><p>只有Grok用户332</p>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none")
+        XCTAssertEqual(ex["users"] as? Int, 1)
+        XCTAssertEqual(ex["rows"] as? Int, 0)
+    }
+
     /// Gemini Quill-shaped page: ql-blank + send state are the
     /// editor-internal signals; stale Quill text must fail insert.
     @MainActor

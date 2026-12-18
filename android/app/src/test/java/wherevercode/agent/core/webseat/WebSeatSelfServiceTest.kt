@@ -1080,6 +1080,92 @@ class WebSeatSelfServiceTest {
             org.mozilla.javascript.Context.exit()
         }
     }
+
+    @Test
+    fun geminiSrAnchorReachableWithoutRowsSpec() {
+        // 332: Gemini Spec has no users/rows yet (real-device
+        // probe pending duty switch); replies-empty must not
+        // short-circuit turn/main/sr, and users must fall back
+        // to sr user anchors instead of staying 0. Guessed
+        // user-query/model-response rows are NOT added pre-probe;
+        // probe must record anchors counts before users/rows spec.
+        // 332r4: on muse1 094c05e9 base the wcCands turn loop is
+        // already index-based (no for-of), so the production
+        // script runs verbatim in Rhino 1.8.1 below.
+        val gemini = WebSeatScriptLibrary.builtinSet("gemini-web")
+        assertTrue(gemini.extract.contains("model-response"))
+        assertTrue(gemini.extract.contains("wcSrSegments"))
+        assertTrue(gemini.extract.contains("'sr'"))
+        assertFalse(gemini.extract.contains("if (!wcRowsSel) return out"))
+        assertFalse(gemini.extract.contains("n > 0 || !wcRowsSel"))
+        assertFalse(gemini.extract.contains("for (const"))
+        assertFalse(gemini.extract.contains("of turnSels"))
+        assertFalse(gemini.extract.contains("user-query"))
+        assertTrue(gemini.extract.contains("path: location.pathname"))
+        assertTrue(gemini.confirm.contains("users: wcUsers()"))
+        // Other no-rows provider (Grok) shares the same guard
+        // removal; its behaviour fixture is below.
+        val grok = SiteSeatScripts.scriptSet("grok")
+        assertFalse(grok.extract.contains("if (!wcRowsSel) return out"))
+        assertFalse(grok.extract.contains("n > 0 || !wcRowsSel"))
+    }
+
+    @Test
+    fun geminiExtractBehaviorFixtures() {
+        // 332r4: execute the production Gemini (and Grok,
+        // another no-rows provider) extract scripts verbatim
+        // in muse1's Rhino 1.8.1 harness (CLAUDE_DOM_SHIM +
+        // evalRhino); no const/let downgrade, no own Rhino
+        // dependency. Guessed fixtures are not device
+        // acceptance; real-device probe stays NOT_RUN.
+        val gemini = WebSeatScriptLibrary.builtinSet("gemini-web")
+        val grok = SiteSeatScripts.scriptSet("grok")
+        val js = CLAUDE_DOM_SHIM + GEMINI_FIXTURES +
+            "\n__runGeminiFixtures(" +
+            JSONObject.quote(gemini.extract) + ", " +
+            JSONObject.quote(grok.extract) + ");"
+        val out = JSONObject(evalRhino(js))
+        fun check(
+            name: String, candidates: List<String>,
+            level: String, rows: Int, users: Int,
+            srAsst: Int, srUser: Int,
+        ) {
+            val ex = out.getJSONObject(name)
+            val cands = ex.getJSONArray("candidates")
+            assertEquals(name, candidates.size, cands.length())
+            candidates.forEachIndexed { i, t ->
+                assertEquals(name, t, cands.getString(i))
+            }
+            assertEquals(name, level, ex.getString("level"))
+            assertEquals(name, rows, ex.getInt("rows"))
+            assertEquals(name, users, ex.getInt("users"))
+            val anchors = ex.getJSONObject("anchors")
+            assertEquals(name, srAsst, anchors.getInt("srAsst"))
+            assertEquals(name, srUser, anchors.getInt("srUser"))
+        }
+        // Gemini said positive: sr level, user anchor counted.
+        check("sr", listOf("Gemini回复332"), "sr", 1, 1, 1, 1)
+        assertFalse(out.getJSONObject("sr").getBoolean("stop"))
+        // Negative: only You said -> zero candidates, none.
+        check("youOnly", emptyList(), "none", 0, 1, 0, 1)
+        // Negative: no role evidence -> zero candidates, none.
+        check("noEvidence", emptyList(), "none", 0, 0, 0, 0)
+        // Replies level when model-response is present.
+        check("replies", listOf("模型回复332"), "replies", 1, 0, 0, 0)
+        // Replies wins over sr anchors when both are present.
+        check("repliesPriority", listOf("模型回复优先332"),
+            "replies", 1, 1, 1, 1)
+        // Consecutive turns: both replies, users/rows/anchors 2.
+        check("multiTurn", listOf("答一332", "答二332"),
+            "sr", 2, 2, 2, 2)
+        // Negative: sr-only noise anchors are not role evidence.
+        check("noise", emptyList(), "none", 0, 0, 0, 0)
+        // Other no-rows provider regression (Grok): guard
+        // removal must reach sr there too, users fall back
+        // to the sr user anchor instead of staying 0.
+        check("grokSr", listOf("Grok回复332"), "sr", 1, 1, 1, 1)
+        check("grokYouOnly", emptyList(), "none", 0, 1, 0, 1)
+    }
 }
 
 private val CLAUDE_DOM_SHIM = """// Rhino 1.7.14 ES6 gaps the extract script relies on.
@@ -1376,6 +1462,44 @@ private val CLAUDE_FIXTURES = """function __runClaudeFixtures(extractScript) {
       h('div', { 'class': 'standard-markdown' }, [])
     ])
   ]);
+  return JSON.stringify(out);
+}
+"""
+
+private val GEMINI_FIXTURES = """function __runGeminiFixtures(geminiExtract, grokExtract) {
+  function run(script, children) {
+    __installDom(children);
+    return JSON.parse(eval(script));
+  }
+  function sr(t) { return h('h6', { 'class': 'sr-only' }, [t]); }
+  function p(t) { return h('p', {}, [t]); }
+  var out = {};
+  out.sr = run(geminiExtract, [
+    sr('You said:'), p('Gemini用户问题332'),
+    sr('Gemini said:'), p('Gemini回复332')]);
+  out.youOnly = run(geminiExtract, [
+    sr('You said:'), p('只有用户332')]);
+  out.noEvidence = run(geminiExtract, [
+    h('div', { 'class': 'markdown' }, [p('无证据332')])]);
+  out.replies = run(geminiExtract, [
+    h('model-response', {}, [
+      h('message-content', {}, [p('模型回复332')])])]);
+  out.repliesPriority = run(geminiExtract, [
+    sr('You said:'), p('问332'),
+    sr('Gemini said:'), p('sr回复不应胜出'),
+    h('model-response', {}, [
+      h('message-content', {}, [p('模型回复优先332')])])]);
+  out.multiTurn = run(geminiExtract, [
+    sr('You said:'), p('问一332'), sr('Gemini said:'), p('答一332'),
+    sr('You said:'), p('问二332'), sr('Gemini said:'), p('答二332')]);
+  out.noise = run(geminiExtract, [
+    sr('Skip to content'), sr('Chat history'), p('噪声正文332')]);
+  // Grok: another provider with no users/rows spec.
+  out.grokSr = run(grokExtract, [
+    sr('You said:'), p('Grok用户问题332'),
+    sr('Grok said:'), p('Grok回复332')]);
+  out.grokYouOnly = run(grokExtract, [
+    sr('You said:'), p('只有Grok用户332')]);
   return JSON.stringify(out);
 }
 """
