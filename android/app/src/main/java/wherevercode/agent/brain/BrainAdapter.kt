@@ -146,6 +146,12 @@ data class ModelInfo(
  * 两者都缺失、为 null 或非法（<=0）时返回 UNKNOWN + null，绝不用
  * 经验值冒充容量。容量与用量是两回事：这里只映射容量，当前用量
  * 由调用方另行观测（本地估算永不标成厂商真实用量）。
+ *
+ * reservedOutputTokens（f4d06c37 终审小修说明）：参数保留、扣减
+ * 逻辑在 [ContextLifecyclePolicy.ProviderCapability.usableLimitTokens]，
+ * 但生产调用恒为默认 0——当前没有真实的输出预留来源（组装点未接
+ * ChatRequest.maxTokens，provider 也不回报预留量），故 usable =
+ * 完整上限。将来有真实来源时由调用方传入，禁止用经验值冒充预留。
  */
 object ProviderCapabilityResolver {
 
