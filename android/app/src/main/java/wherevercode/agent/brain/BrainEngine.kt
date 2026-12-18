@@ -1447,6 +1447,9 @@ class BrainEngine(
     private fun newId(): String = java.util.UUID.randomUUID().toString()
 
     companion object {
+        /** `/models` capability 探针缓存时长（13aee189 P1-1）：10 分钟。 */
+        const val PROVIDER_CAPABILITY_CACHE_TTL_MILLIS: Long = 600_000L
+
         /**
          * P1 §8 #11：工具结果丢失检测——上一轮的 ToolCall 里，哪些在本轮
          * 请求消息里找不到对应的 role=tool 消息（按 toolCallId 配对）。
