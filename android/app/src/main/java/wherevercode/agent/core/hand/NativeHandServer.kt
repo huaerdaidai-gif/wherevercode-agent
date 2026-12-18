@@ -371,12 +371,12 @@ class NativeHandServer(
         addEntry(auth.opt(agentId)); addEntry(auth.opt("*"))
         // Default opencode folder: the state dir stays authorized so
         // credentials issued for it are not rejected, and the small
-        // workspace (where such runs actually execute, see
+        // work dir (where such runs actually execute, see
         // P3Native.resolveRunFolder) is authorized too. Creating it
         // here keeps the isDirectory filter below from dropping it.
         if (agentId == "opencode") {
             folders.add(stateDir.path)
-            folders.add(P3Native.workspaceDir(stateDir).path)
+            folders.add(P3Native.workDir(stateDir).path)
         }
         loadJson("agents.json").optJSONObject(agentId)?.optString("folder")
             ?.takeIf { it.isNotEmpty() }?.let { folders.add(it) }
@@ -928,6 +928,9 @@ class NativeHandServer(
                 try {
                     opencodeEnvProvider?.invoke()?.let { env.putAll(it) }
                 } catch (_: Exception) { }
+                // Hand-written opencode.json provider config must
+                // not be bypassed by injected config content.
+                P3Native.preferManualProviderConfig(stateDir, env)
                 val preflight =
                     P3Native.preflightLoopbackProviderOutcome(env)
                 if (preflight.status ==
