@@ -914,6 +914,11 @@ class WebSeatSelfServiceTest {
             "focused", false))
         assertFalse(WebSeatDraftScripts.shouldDestroyMarker(
             "no-composer", false))
+        // Claude set unchanged: row flow scripts.
+        val claude = WebSeatScriptLibrary.builtinSet("claude-web")
+        assertEquals(ClaudeSeatScripts.EXTRACT_LAST, claude.extract)
+        assertEquals(ClaudeSeatScripts.CONFIRM, claude.confirm)
+    }
 
     @Test
     fun doubaoScriptsCarryReceiveRowExtractCriteria() {
@@ -943,11 +948,5 @@ class WebSeatSelfServiceTest {
         assertFalse(gpt.extract.contains("message_text_content"))
         val gemini = SiteSeatScripts.scriptSet("gemini")
         assertFalse(gemini.extract.contains("receive_message"))
-    }
-
-        // Claude set unchanged: row flow scripts.
-        val claude = WebSeatScriptLibrary.builtinSet("claude-web")
-        assertEquals(ClaudeSeatScripts.EXTRACT_LAST, claude.extract)
-        assertEquals(ClaudeSeatScripts.CONFIRM, claude.confirm)
     }
 }
