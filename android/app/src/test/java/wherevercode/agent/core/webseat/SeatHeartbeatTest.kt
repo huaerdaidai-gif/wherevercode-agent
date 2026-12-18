@@ -157,4 +157,60 @@ class SeatHeartbeatTest {
         assertTrue(guard.stop())
         assertEquals(2, releases)
     }
+
+    @Test
+    fun backgroundKeepsDutyHeartbeatButPausesPoll() {
+        val lifecycle = SeatDutyLifecycle()
+        lifecycle.onHostForeground()
+        assertTrue(lifecycle.dutyActive)
+        assertTrue(lifecycle.heartbeatShouldRun)
+        assertTrue(lifecycle.pollShouldRun)
+        // Screen off / Activity onPause: poll pauses (no WebView
+        // host), duty heartbeat must continue.
+        lifecycle.onHostBackground()
+        assertTrue(lifecycle.dutyActive)
+        assertFalse(lifecycle.hostForeground)
+        assertTrue(lifecycle.heartbeatShouldRun)
+        assertFalse(lifecycle.pollShouldRun)
+        // Back to foreground: poll resumes, duty never restarted.
+        lifecycle.onHostForeground()
+        assertTrue(lifecycle.heartbeatShouldRun)
+        assertTrue(lifecycle.pollShouldRun)
+    }
+
+    @Test
+    fun backgroundBeforeDutyDoesNotStartHeartbeat() {
+        val lifecycle = SeatDutyLifecycle()
+        lifecycle.onHostBackground()
+        assertFalse(lifecycle.dutyActive)
+        assertFalse(lifecycle.heartbeatShouldRun)
+        assertFalse(lifecycle.pollShouldRun)
+    }
+
+    @Test
+    fun stopDutyStopsHeartbeatAndPollFromBackground() {
+        val lifecycle = SeatDutyLifecycle()
+        var acquires = 0
+        var releases = 0
+        val guard = KeepAliveGuard(
+            acquire = { acquires += 1 },
+            release = { releases += 1 },
+        )
+        lifecycle.onHostForeground()
+        guard.start()
+        lifecycle.onHostBackground()
+        // Screen-off duty: heartbeat running, wake lock held.
+        assertTrue(lifecycle.heartbeatShouldRun)
+        assertTrue(guard.held)
+        // Stop duty / stop service: heartbeat loop cancelled and
+        // wake lock released, exactly once.
+        lifecycle.stopDuty()
+        guard.stop()
+        assertFalse(lifecycle.dutyActive)
+        assertFalse(lifecycle.heartbeatShouldRun)
+        assertFalse(lifecycle.pollShouldRun)
+        assertFalse(guard.held)
+        assertEquals(1, acquires)
+        assertEquals(1, releases)
+    }
 }
