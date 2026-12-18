@@ -132,3 +132,40 @@ public struct AcpModelChoice: Codable, Equatable, Sendable {
         self.selectedModel = selectedModel
     }
 }
+/// 个人资料（设置 T1）：昵称/邮箱的专属持久化，与安卓
+/// SharedPreferences 的 profile_nickname/profile_email 同义，
+/// iOS 落共享 SQLite 的 kv 表（重启保留）。读写均 throws：
+/// 保存失败必须由页面显错，绝不假成功。
+public struct UserProfile: Equatable, Sendable {
+    public var nickname: String
+    public var email: String
+    public init(nickname: String = "", email: String = "") {
+        self.nickname = nickname
+        self.email = email
+    }
+}
+
+public final class ProfileStore {
+    private let kv: KeyValueStore
+    static let nicknameKey = "profile.nickname"
+    static let emailKey = "profile.email"
+
+    public init(kv: KeyValueStore) {
+        self.kv = kv
+    }
+
+    /// 未保存过返回空资料（页面显示占位，不再硬编码假值）。
+    public func load() throws -> UserProfile {
+        UserProfile(
+            nickname: try kv.get(Self.nicknameKey) ?? "",
+            email: try kv.get(Self.emailKey) ?? "")
+    }
+
+    /// 去首尾空白后落盘；任一写入失败即抛错，调用方不得报已保存。
+    public func save(nickname: String, email: String) throws {
+        let name = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+        let mail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        try kv.set(Self.nicknameKey, name)
+        try kv.set(Self.emailKey, mail)
+    }
+}
