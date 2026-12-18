@@ -1100,6 +1100,62 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(ex["level"] as? String, "sr")
     }
 
+    /// f9143f50 rework: Doubao extract in a real DOM (not
+    /// string assertions). Missing/empty message_text_content
+    /// must yield zero candidates (never thinking/tool/
+    /// markdown fallback), absent send_message means users=0
+    /// (never data-turn/SR guessing), and user/history/footer
+    /// markdown outside the receive row is never a candidate.
+    @MainActor
+    func testDoubaoExtractStrictInRealDOM() async throws {
+        let set = SiteSeatScripts.scriptSet(providerId: "doubao")
+        func page(_ body: String) -> String {
+            "<html><body>" + body + "</body></html>"
+        }
+        let web = try await loadedWebView(page(""))
+        // 1 receive row without text node: thinking/tool only.
+        try await load(page(
+            "<div data-turn='user'><p>用户问题</p></div>"
+            + "<div data-testid='receive_message'>"
+            + "<div class='markdown'>思考与工具文本</div></div>"
+            + "<footer><div class='markdown'>页脚文本</div></footer>"),
+            into: web)
+        var ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none", "\(ex)")
+        XCTAssertEqual(ex["users"] as? Int, 0, "\(ex)")
+        XCTAssertEqual(ex["rows"] as? Int, 1, "\(ex)")
+        XCTAssertEqual(ex["stop"] as? Bool, false, "\(ex)")
+        // 2 text node present but empty: still zero candidates.
+        try await load(page(
+            "<div data-testid='receive_message'>"
+            + "<div data-testid='message_content'>"
+            + "<div data-testid='message_text_content'></div></div>"
+            + "<div class='markdown'>工具文本</div></div>"),
+            into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none", "\(ex)")
+        // 3 positive row + send row + visible stop control.
+        try await load(page(
+            "<div data-testid='send_message'><p>用户问题</p></div>"
+            + "<div data-testid='union_message'>"
+            + "<div data-testid='receive_message'>"
+            + "<div data-testid='message_content'>"
+            + "<div data-testid='message_text_content'>豆包回复正文</div>"
+            + "</div></div></div>"
+            + "<div class='markdown'>历史与页脚文本</div>"
+            + "<button aria-label='停止生成' "
+            + "style='width:80px;height:32px'>停止</button>"),
+            into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual(ex["candidates"] as? [String], ["豆包回复正文"], "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "rows", "\(ex)")
+        XCTAssertEqual(ex["users"] as? Int, 1, "\(ex)")
+        XCTAssertEqual(ex["rows"] as? Int, 1, "\(ex)")
+        XCTAssertEqual(ex["stop"] as? Bool, true, "\(ex)")
+    }
+
     /// Gemini Quill-shaped page: ql-blank + send state are the
     /// editor-internal signals; stale Quill text must fail insert.
     @MainActor
@@ -2015,6 +2071,12 @@ final class WebSeat326Tests: XCTestCase {
         XCTAssertTrue(doubao.extract.contains("rows: wcRows()"))
         XCTAssertTrue(doubao.extract.contains("wcTextSel"))
         XCTAssertTrue(doubao.extract.contains("if (wcTextSel) return out;"))
+        // f9143f50 rework P1 mirror: strict row text and
+        // strict explicit users count (see real-DOM fixture).
+        XCTAssertTrue(doubao.extract.contains(
+            "return tx ? (tx.innerText || '').trim() : '';"))
+        XCTAssertTrue(doubao.extract.contains(
+            "if (n > 0 || !wcRowsSel || wcTextSel) return n;"))
         XCTAssertTrue(doubao.extract.contains("停止生成"))
         XCTAssertFalse(doubao.extract.contains(
             "[class*=\"markdown-body\" i]"))
