@@ -926,7 +926,8 @@ class WebSeatSelfServiceTest {
         // probe pending duty switch); replies-empty must not
         // short-circuit turn/main/sr, and users must fall back
         // to sr user anchors instead of staying 0. Guessed
-        // user-query/model-response rows are NOT added pre-probe.
+        // user-query/model-response rows are NOT added pre-probe;
+        // probe must record anchors counts before users/rows spec.
         val gemini = WebSeatScriptLibrary.builtinSet("gemini-web")
         assertTrue(gemini.extract.contains("model-response"))
         assertTrue(gemini.extract.contains("wcSrSegments"))
