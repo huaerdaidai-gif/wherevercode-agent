@@ -2604,6 +2604,8 @@ private struct AddAgentSheet: View {
         req.httpMethod = "POST"
         req.timeoutInterval = 10
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(UUID().uuidString, forHTTPHeaderField: "X-WhereverCode-Event-Id")
+        req.setValue(String(Int(Date().timeIntervalSince1970)), forHTTPHeaderField: "X-WhereverCode-Timestamp")
         req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
         // 定格为 let 再进 Task：var 被并发闭包捕获在新工具链的严格
         // 并发检查下是编译错误（reference to captured var in
