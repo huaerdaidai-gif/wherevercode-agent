@@ -827,6 +827,13 @@ class WebSeatSelfServiceTest {
         assertTrue(gpt.extract.contains("rows"))
         assertTrue(gpt.extract.contains("wcStopVis"))
         assertFalse(gpt.extract.contains("claude"))
+        // 327: .markdown 缺失/为空时取 assistant 行可见正文，
+        // 排除按钮/工具栏/隐藏/sr-only，不读 body。
+        assertTrue(gpt.extract.contains("wcRowText"))
+        assertTrue(gpt.extract.contains("createTreeWalker"))
+        assertTrue(gpt.extract.contains("sr-only"))
+        assertTrue(gpt.extract.contains("toolbar"))
+        assertFalse(gpt.extract.contains("body.innerText"))
         // Claude set unchanged: row flow scripts.
         val claude = WebSeatScriptLibrary.builtinSet("claude-web")
         assertEquals(ClaudeSeatScripts.EXTRACT_LAST, claude.extract)

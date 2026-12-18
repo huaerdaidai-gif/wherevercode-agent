@@ -841,6 +841,30 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(sent?.trimmingCharacters(in: .whitespacesAndNewlines), question)
         let extract = try await evalJSON(web, set.extract)
         XCTAssertEqual((extract["candidates"] as? [String])?.last, "旧回复")
+        // 327 真机复现：assistant 行存在、正文可见，但行内
+        // 没有 .markdown（GPT326-OK 当时就这样抽不到）。
+        // fallback 须取行可见正文，排除 sr-only 与操作按钮。
+        _ = try await web.evaluateJavaScript("""
+        (() => { const row = document.createElement('div');
+          row.setAttribute('data-message-author-role', 'assistant');
+          row.innerHTML = '<span class="sr-only">ChatGPT 说：</span>'
+            + '<div><p>GPT326-OK</p></div>'
+            + '<div role="toolbar"><button>复制</button></div>'
+            + '<span style="display:none">隐藏文本</span>';
+          document.body.appendChild(row); return true; })()
+        """)
+        let extract2 = try await evalJSON(web, set.extract)
+        XCTAssertEqual(extract2["rows"] as? Int, 2)
+        XCTAssertEqual((extract2["candidates"] as? [String])?.last, "GPT326-OK")
+        // .markdown 存在但为空同样走 fallback。
+        _ = try await web.evaluateJavaScript("""
+        (() => { const row = document.createElement('div');
+          row.setAttribute('data-message-author-role', 'assistant');
+          row.innerHTML = '<div class="markdown"></div><p>空markdown回复</p>';
+          document.body.appendChild(row); return true; })()
+        """)
+        let extract3 = try await evalJSON(web, set.extract)
+        XCTAssertEqual((extract3["candidates"] as? [String])?.last, "空markdown回复")
     }
 
     /// Gemini Quill-shaped page: ql-blank + send state are the
