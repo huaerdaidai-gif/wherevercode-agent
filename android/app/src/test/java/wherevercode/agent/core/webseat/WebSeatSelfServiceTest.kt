@@ -960,6 +960,8 @@ class WebSeatSelfServiceTest {
      * TreeWalker, sr segmentation); assertions are on
      * candidates/level/rows/users/anchors, not script text.
      * Fixtures are guessed shapes; real-device probe NOT_RUN.
+     * CI retrigger: first run failed resolving the new Rhino
+     * dependency (Maven Central HTTP 429), not a test failure.
      */
     @Test
     fun claudeExtractBehaviourFixturesInRealJsDom() {
