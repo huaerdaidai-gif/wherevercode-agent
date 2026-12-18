@@ -1032,6 +1032,16 @@ if (!Array.prototype.find) {
     return undefined;
   };
 }
+if (typeof Set === 'undefined') {
+  var Set = function () { this._items = []; };
+  Set.prototype.has = function (v) {
+    return this._items.indexOf(v) >= 0;
+  };
+  Set.prototype.add = function (v) {
+    if (!this.has(v)) this._items.push(v);
+    return this;
+  };
+}
 if (!String.prototype.includes) {
   String.prototype.includes = function (s) {
     return this.indexOf(s) >= 0;
