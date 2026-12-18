@@ -1700,23 +1700,34 @@ object SiteSeatScripts {
 
     private fun prelude(spec: Spec): String = """
         const wcVis = e => { if (!e || e.disabled || e.readOnly) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; return (e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0); };
-        const wcPick = sels => { for (const sel of sels) { for (const el of document.querySelectorAll(sel)) { if (wcVis(el)) return el; } } return null; };
+        const wcPick = sels => { for (let i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (let j = 0; j < els.length; j++) { if (wcVis(els[j])) return els[j]; } } return null; };
         const wcComposer = () => wcPick(${jsList(spec.composer)});
-        const wcAnyComposer = () => { for (const sel of ${jsList(spec.composer)}) { const el = document.querySelector(sel); if (el && !el.disabled && !el.readOnly) return el; } return null; };
+        const wcAnyComposer = () => { const sels = ${jsList(spec.composer)}; for (let i = 0; i < sels.length; i++) { const el = document.querySelector(sels[i]); if (el && !el.disabled && !el.readOnly) return el; } return null; };
         const wcSendBtn = () => wcPick(${jsList(spec.send)});
         const wcNorm = s => (s || '').replace(/\r\n?/g, '\n').split('\n').map(x => x.trim()).filter(x => x.length).join('\n');
         const wcText = ce => wcNorm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || ''));
         const wcRowsSel = ${jsList(listOf(spec.rows))}[0];
-        const wcTextSel = ${jsList(listOf(spec.text))}[0];
         /* 327: row-first extraction. Prefer the .markdown block;
            when absent/empty fall back to the row visible text,
            excluding buttons/toolbars/hidden/sr-only. Never body.
+           Strict providers never fall back: only configured
+           body containers count, missing/empty is empty.
            Block comment only: prelude newlines are flattened to
            spaces below, a line comment would comment out the
            whole script (327 SyntaxError, seat never healthy). */
+        const wcRowTextSel = ${jsList(listOf(spec.rowText))}[0];
+        const wcStrictRowText = ${spec.strictRowText};
         const wcRowText = row => {
-          if (wcTextSel) { const tx = (row.matches && row.matches(wcTextSel)) ? row : row.querySelector(wcTextSel); return tx ? (tx.innerText || '').trim() : ''; }
-          const md = row.querySelector('.markdown');
+          if (wcStrictRowText) {
+            const boxes = [];
+            if (row.matches && row.matches(wcRowTextSel)) boxes.push(row);
+            row.querySelectorAll(wcRowTextSel).forEach(el => {
+              if (!boxes.some(b => b.contains(el))) boxes.push(el);
+            });
+            return boxes.map(el => (el.innerText || el.textContent || '').trim())
+              .filter(t => t).join('\n').trim();
+          }
+          const md = row.querySelector(wcRowTextSel);
           const mt = md ? (md.innerText || '').trim() : '';
           if (mt) return mt;
           const parts = [];
@@ -1732,7 +1743,7 @@ object SiteSeatScripts {
               if (e === row) break;
               e = e.parentElement;
             }
-            const t = (n.nodeValue || '').trim();
+            let t = (n.nodeValue || '').trim();
             if (!skip && t) parts.push(t);
           }
           return parts.join('\n').trim();
