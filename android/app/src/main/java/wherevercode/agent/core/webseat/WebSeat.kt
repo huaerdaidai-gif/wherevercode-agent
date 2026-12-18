@@ -1607,6 +1607,11 @@ object SiteSeatScripts {
         val gemini: Boolean,
         val users: String = "",
         val rows: String = "",
+        /** In-row reply text selector (f9143f50): when set,
+         * row text comes only from this descendant and a
+         * zero-candidate page stays level=none instead of
+         * falling through to main/sr guessing. */
+        val text: String = "",
     )
 
     private fun spec(providerId: String): Spec? = when (providerId) {
@@ -1635,12 +1640,25 @@ object SiteSeatScripts {
             users = "[data-message-author-role=\"user\"]",
             rows = "[data-message-author-role=\"assistant\"]",
         )
+        // f9143f50: known Doubao structure union_message >
+        // receive_message > message_content >
+        // message_text_content (flow-markdown-body). The
+        // receive row is the positive assistant evidence;
+        // replies stay scoped inside it so user/history/
+        // footer markdown is never a candidate. users=
+        // send_message is the symmetric marker, still to
+        // be confirmed by the real-device probe: when it
+        // is absent users=0 and confirm falls back to
+        // composer/blocks/path, never a false user row.
         "doubao" -> Spec(
             composer = listOf(".ProseMirror[contenteditable=\"true\"]", "div.ProseMirror", "textarea[placeholder*=\"发消息\"]", "div[contenteditable=\"true\"][aria-label*=\"发消息\"]"),
             send = listOf("button.bg-dbx-fill-highlight", "button[aria-label*=\"发送\"]", "button[data-testid*=\"send\" i]"),
-            stop = listOf("button[aria-label*=\"停止\"]"),
-            replies = "[data-testid*=\"message\" i] [class*=\"markdown\" i], [class*=\"assistant\" i] [class*=\"markdown\" i], [class*=\"markdown-body\" i]",
+            stop = listOf("button[aria-label*=\"停止生成\"]", "button[aria-label*=\"停止\"]", "[role=\"button\"][aria-label*=\"停止\"]", "button[data-testid*=\"stop\" i]"),
+            replies = "[data-testid=\"receive_message\"] [data-testid=\"message_text_content\"]",
             gemini = false,
+            users = "[data-testid=\"send_message\"]",
+            rows = "[data-testid=\"receive_message\"]",
+            text = "[data-testid=\"message_text_content\"]",
         )
         "deepseek" -> Spec(
             composer = listOf("#chat-input", "textarea[placeholder*=\"DeepSeek\" i]", "textarea[placeholder*=\"发送消息\"]", "textarea[placeholder*=\"给 DeepSeek\"]"),
@@ -1687,6 +1705,7 @@ object SiteSeatScripts {
         const wcNorm = s => (s || '').replace(/\r\n?/g, '\n').split('\n').map(x => x.trim()).filter(x => x.length).join('\n');
         const wcText = ce => wcNorm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || ''));
         const wcRowsSel = ${jsList(listOf(spec.rows))}[0];
+        const wcTextSel = ${jsList(listOf(spec.text))}[0];
         /* 327: row-first extraction. Prefer the .markdown block;
            when absent/empty fall back to the row visible text,
            excluding buttons/toolbars/hidden/sr-only. Never body.
@@ -1694,6 +1713,7 @@ object SiteSeatScripts {
            spaces below, a line comment would comment out the
            whole script (327 SyntaxError, seat never healthy). */
         const wcRowText = row => {
+          if (wcTextSel) { const tx = (row.matches && row.matches(wcTextSel)) ? row : row.querySelector(wcTextSel); if (tx) return (tx.innerText || '').trim(); }
           const md = row.querySelector('.markdown');
           const mt = md ? (md.innerText || '').trim() : '';
           if (mt) return mt;
@@ -1751,6 +1771,7 @@ object SiteSeatScripts {
           if (wcRowsSel) { grab(wcRowsSel, true); if (out.length) { wcLevel = 'rows'; return out; } }
           grab(wcRepliesSel, !!wcRowsSel);
           if (out.length) { wcLevel = 'replies'; return out; }
+          if (wcTextSel) return out;
           if (!wcRowsSel) return out;
           const turnSels = ['[data-turn="assistant"]', '[data-testid^="conversation-turn"]'];
           for (const sel of turnSels) {
