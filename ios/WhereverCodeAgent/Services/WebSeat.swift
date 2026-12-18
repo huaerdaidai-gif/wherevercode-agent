@@ -1787,6 +1787,9 @@ public enum SiteSeatScripts {
         /// side falls back to block counts).
         var users: String = ""
         var rows: String = ""
+        /// Row body selector for wcRowText; provider-scoped so
+        /// Claude-only blocks never leak into other seats.
+        var rowText: String = ".markdown, .prose"
         let gemini: Bool
     }
 
@@ -1817,6 +1820,7 @@ public enum SiteSeatScripts {
                 replies: "[data-testid=\"assistant-message\"] [class*=\"standard-markdown\"], [data-testid=\"assistant-message\"] .prose",
                 users: "[data-testid=\"user-message\"]",
                 rows: "[data-testid=\"assistant-message\"]",
+                rowText: "[class*=\"standard-markdown\"], .markdown, .prose",
                 gemini: false)
         }
         if providerId == "grok" {
@@ -1903,7 +1907,7 @@ public enum SiteSeatScripts {
         const wcText = ce => wcNorm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || '')); \
         const wcUsersSel = \(jsList([spec.users]))[0]; \
         const wcRowsSel = \(jsList([spec.rows]))[0]; \
-        const wcRowText = row => { const md = row.querySelector('[class*="standard-markdown"], .markdown, .prose'); const mt = md ? (md.innerText || '').trim() : ''; if (mt) return mt; const parts = []; const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT); let n; while (n = walker.nextNode()) { let e = n.parentElement, skip = false; while (e) { const tag = (e.tagName || '').toLowerCase(); const cls = (typeof e.className === 'string') ? e.className : ''; if (tag === 'button' || tag === 'script' || tag === 'style' || e.getAttribute('role') === 'button' || e.getAttribute('role') === 'toolbar' || e.hasAttribute('hidden') || e.getAttribute('aria-hidden') === 'true' || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0) { skip = true; break; } try { const cs = getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden') { skip = true; break; } } catch (err) {} if (e === row) break; e = e.parentElement; } const t = (n.nodeValue || '').trim(); if (!skip && t) parts.push(t); } return parts.join('\\n').trim(); }; \
+        const wcRowText = row => { const md = row.querySelector(\(jsList([spec.rowText]))[0]); const mt = md ? (md.innerText || '').trim() : ''; if (mt) return mt; const parts = []; const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT); let n; while (n = walker.nextNode()) { let e = n.parentElement, skip = false; while (e) { const tag = (e.tagName || '').toLowerCase(); const cls = (typeof e.className === 'string') ? e.className : ''; if (tag === 'button' || tag === 'script' || tag === 'style' || e.getAttribute('role') === 'button' || e.getAttribute('role') === 'toolbar' || e.hasAttribute('hidden') || e.getAttribute('aria-hidden') === 'true' || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0) { skip = true; break; } try { const cs = getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden') { skip = true; break; } } catch (err) {} if (e === row) break; e = e.parentElement; } const t = (n.nodeValue || '').trim(); if (!skip && t) parts.push(t); } return parts.join('\\n').trim(); }; \
         const wcRepliesSel = \(jsList([spec.replies]))[0]; \
         const wcUserMark = (wcRowsSel ? '[data-message-author-' + 'role="user"], ' : '') + '[data-turn="user"], [data-role="user"], [data-testid="user' + '-message"], [class*="user' + '-message" i]'; \
         const wcAsstMark = (wcRowsSel ? '[data-message-author-' + 'role="assistant"], ' : '') + '[data-turn="assistant"], [data-role="assistant"], [data-testid="assistant' + '-message"]'; \
