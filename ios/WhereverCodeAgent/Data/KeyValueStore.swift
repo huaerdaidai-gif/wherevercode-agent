@@ -6,6 +6,9 @@ import Foundation
 public final class KeyValueStore {
     private let db: SQLiteDatabase
 
+    /// 底层库是否落磁盘（false = 内存 fallback，重启即丢）。
+    public var isPersistent: Bool { db.isPersistent }
+
     public init(db: SQLiteDatabase) {
         self.db = db
     }
@@ -145,6 +148,18 @@ public struct UserProfile: Equatable, Sendable {
     }
 }
 
+public enum ProfileStoreError: Error, Equatable, CustomStringConvertible {
+    /// 存储落在内存 fallback（磁盘打开/初始化失败），保存不会跨重启。
+    case nonPersistentStorage
+
+    public var description: String {
+        switch self {
+        case .nonPersistentStorage:
+            return "本地存储不可持久化（磁盘数据库打开失败，已回退内存），个人资料未落盘"
+        }
+    }
+}
+
 public final class ProfileStore {
     private let kv: KeyValueStore
     static let nicknameKey = "profile.nickname"
@@ -154,15 +169,23 @@ public final class ProfileStore {
         self.kv = kv
     }
 
+    /// 非持久存储（内存 fallback）一律拒绝：读到的不是重启后
+    /// 还在的资料，写进去重启即丢，均不得报成功。
+    private func requirePersistent() throws {
+        guard kv.isPersistent else { throw ProfileStoreError.nonPersistentStorage }
+    }
+
     /// 未保存过返回空资料（页面显示占位，不再硬编码假值）。
     public func load() throws -> UserProfile {
-        UserProfile(
+        try requirePersistent()
+        return UserProfile(
             nickname: try kv.get(Self.nicknameKey) ?? "",
             email: try kv.get(Self.emailKey) ?? "")
     }
 
     /// 去首尾空白后落盘；任一写入失败即抛错，调用方不得报已保存。
     public func save(nickname: String, email: String) throws {
+        try requirePersistent()
         let name = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
         let mail = email.trimmingCharacters(in: .whitespacesAndNewlines)
         try kv.set(Self.nicknameKey, name)
