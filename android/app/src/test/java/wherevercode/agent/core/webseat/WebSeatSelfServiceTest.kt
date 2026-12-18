@@ -925,9 +925,9 @@ class WebSeatSelfServiceTest {
         // 332: Claude site spec (channel flow) must not fall
         // through to generic; it carries the frozen extract
         // contract rows|replies|turn|main|sr|none + anchors.
-        // Behaviour fixtures (user/You said/thinking-tool/
-        // history/empty/footer/zero-candidate) run in the iOS
-        // WKWebView suite against the mirrored script.
+        // Behaviour fixtures run in
+        // claudeExtractBehaviourFixturesInRealJsDom below
+        // (Rhino + DOM) and in the iOS WKWebView suite.
         val claude = SiteSeatScripts.scriptSet("claude")
         assertFalse(claude.probe ==
             WebSeatScriptLibrary.genericSet().probe)
@@ -952,4 +952,336 @@ class WebSeatSelfServiceTest {
         assertEquals(ClaudeSeatScripts.EXTRACT_LAST, dm.extract)
         assertEquals(ClaudeSeatScripts.CONFIRM, dm.confirm)
     }
+
+    /**
+     * 332 P1-2: Android behaviour fixtures mirroring the iOS
+     * WKWebView suite. The real generated Claude extract script
+     * runs in Rhino against a DOM tree (selector engine,
+     * TreeWalker, sr segmentation); assertions are on
+     * candidates/level/rows/users/anchors, not script text.
+     * Fixtures are guessed shapes; real-device probe NOT_RUN.
+     */
+    @Test
+    fun claudeExtractBehaviourFixturesInRealJsDom() {
+        val claude = SiteSeatScripts.scriptSet("claude")
+        val js = CLAUDE_DOM_SHIM + CLAUDE_FIXTURES +
+            "\n__runClaudeFixtures(" +
+            JSONObject.quote(claude.extract) + ");"
+        val cx = org.mozilla.javascript.Context.enter()
+        try {
+            cx.optimizationLevel = -1
+            cx.languageVersion =
+                org.mozilla.javascript.Context.VERSION_ES6
+            val scope = cx.initStandardObjects()
+            val raw = cx.evaluateString(
+                scope, js, "claude-extract-fixtures", 1, null)
+            val out = JSONObject(raw.toString())
+            fun check(
+                name: String, candidates: List<String>,
+                level: String, rows: Int, users: Int,
+                srAsst: Int, srUser: Int,
+            ) {
+                val ex = out.getJSONObject(name)
+                val cands = ex.getJSONArray("candidates")
+                assertEquals(name, candidates.size, cands.length())
+                candidates.forEachIndexed { i, t ->
+                    assertEquals(name, t, cands.getString(i))
+                }
+                assertEquals(name, level, ex.getString("level"))
+                assertEquals(name, rows, ex.getInt("rows"))
+                assertEquals(name, users, ex.getInt("users"))
+                val anchors = ex.getJSONObject("anchors")
+                assertEquals(name, srAsst, anchors.getInt("srAsst"))
+                assertEquals(name, srUser, anchors.getInt("srUser"))
+            }
+            check("rows", listOf("Claude回复332"), "rows", 1, 1, 0, 0)
+            check("sr", listOf("sr回复332"), "sr", 1, 1, 1, 1)
+            check("youOnly", emptyList(), "none", 0, 1, 0, 1)
+            check("history", emptyList(), "none", 0, 0, 0, 0)
+            check("srEmpty", emptyList(), "none", 1, 1, 1, 1)
+            check("userMention", emptyList(), "none", 0, 1, 0, 0)
+            // P1-1: empty/missing body + Thinking/tool -> zero.
+            check("emptyBodyThinking", emptyList(), "none", 1, 1, 0, 0)
+            check("missingBodyThinking", emptyList(), "none", 1, 1, 0, 0)
+            check("emptyBodySrThinking", emptyList(), "none", 1, 0, 1, 0)
+        } finally {
+            org.mozilla.javascript.Context.exit()
+        }
+    }
 }
+
+private val CLAUDE_DOM_SHIM = """// Minimal DOM for Rhino behaviour fixtures: element tree,
+// selector engine (tag/.class/[attr]/[attr=v]/[attr*=v]/[attr^=v]
+// + i flag, descendant combinator, comma groups), TreeWalker.
+// ES5-style on purpose: Rhino class/spread support is partial.
+function __splitTop(s, sep) {
+  var out = [], cur = '', depth = 0, quote = null, i, ch;
+  for (i = 0; i < s.length; i++) {
+    ch = s.charAt(i);
+    if (quote) { cur += ch; if (ch === quote) quote = null; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
+    if (ch === '[') depth++;
+    if (ch === ']') depth--;
+    if (ch === sep && depth === 0) { out.push(cur); cur = ''; continue; }
+    cur += ch;
+  }
+  if (cur.trim()) out.push(cur);
+  return out.map(function (x) { return x.trim(); }).filter(Boolean);
+}
+function __matchCompound(el, compound) {
+  var rest = compound, m;
+  m = rest.match(/^[a-zA-Z][a-zA-Z0-9-]*/);
+  if (m) {
+    if (el.tagName !== m[0].toUpperCase()) return false;
+    rest = rest.slice(m[0].length);
+  }
+  while (rest.length) {
+    if (rest.charAt(0) === '.') {
+      m = rest.match(/^\.([a-zA-Z0-9_-]+)/);
+      if (!m) return false;
+      if (!el.classList.contains(m[1])) return false;
+      rest = rest.slice(m[0].length);
+    } else if (rest.charAt(0) === '[') {
+      var end = rest.indexOf(']');
+      if (end < 0) return false;
+      var inner = rest.slice(1, end).trim();
+      m = inner.match(/^([a-zA-Z0-9_-]+)(?:\s*([*^${'$'}]?=)\s*"([^"]*)"\s*(i)?)?${'$'}/);
+      if (!m) return false;
+      var val = el.getAttribute(m[1]);
+      if (val === null) return false;
+      if (m[2]) {
+        var a = val, b = m[3];
+        if (m[4]) { a = a.toLowerCase(); b = b.toLowerCase(); }
+        if (m[2] === '=' && a !== b) return false;
+        if (m[2] === '*=' && a.indexOf(b) < 0) return false;
+        if (m[2] === '^=' && a.indexOf(b) !== 0) return false;
+        if (m[2] === '${'$'}=' && a.slice(a.length - b.length) !== b) return false;
+      }
+      rest = rest.slice(end + 1);
+    } else return false;
+  }
+  return true;
+}
+function __matchesSelector(el, selector) {
+  var groups = __splitTop(selector, ','), g, parts, idx, node;
+  for (g = 0; g < groups.length; g++) {
+    parts = __splitTop(groups[g], ' ');
+    if (!__matchCompound(el, parts[parts.length - 1])) continue;
+    idx = parts.length - 2;
+    node = el.parentElement;
+    while (idx >= 0 && node) {
+      if (__matchCompound(node, parts[idx])) idx--;
+      node = node.parentElement;
+    }
+    if (idx < 0) return true;
+  }
+  return false;
+}
+function __descendants(root) {
+  var out = [];
+  (function walk(n) {
+    var i, c;
+    for (i = 0; i < n.childNodes.length; i++) {
+      c = n.childNodes[i];
+      if (c.nodeType === 1) { out.push(c); walk(c); }
+    }
+  })(root);
+  return out;
+}
+function __textNodes(root) {
+  var out = [];
+  (function walk(n) {
+    var i, c;
+    for (i = 0; i < n.childNodes.length; i++) {
+      c = n.childNodes[i];
+      if (c.nodeType === 3) out.push(c); else walk(c);
+    }
+  })(root);
+  return out;
+}
+function __El(tag, attrs, children) {
+  var self = this, k, i, ch, node;
+  this.nodeType = 1;
+  this.tagName = tag.toUpperCase();
+  this.attrs = {};
+  this.childNodes = [];
+  this.parentElement = null;
+  this.offsetWidth = 100;
+  this.offsetHeight = 20;
+  attrs = attrs || {};
+  for (k in attrs) this.attrs[k] = String(attrs[k]);
+  this.className = this.attrs['class'] || '';
+  this.classList = {
+    contains: function (c) {
+      return self.className.split(/\s+/).indexOf(c) >= 0;
+    }
+  };
+  children = children || [];
+  for (i = 0; i < children.length; i++) {
+    ch = children[i];
+    node = (typeof ch === 'string')
+      ? { nodeType: 3, nodeValue: ch, parentElement: this, childNodes: [] }
+      : ch;
+    node.parentElement = this;
+    this.childNodes.push(node);
+  }
+}
+Object.defineProperty(__El.prototype, 'textContent', {
+  get: function () {
+    return __textNodes(this).map(function (n) { return n.nodeValue; }).join('');
+  }
+});
+Object.defineProperty(__El.prototype, 'innerText', {
+  get: function () {
+    return __textNodes(this)
+      .map(function (n) { return n.nodeValue.trim(); })
+      .filter(Boolean).join('\n');
+  }
+});
+__El.prototype.getAttribute = function (name) {
+  return name in this.attrs ? this.attrs[name] : null;
+};
+__El.prototype.hasAttribute = function (name) { return name in this.attrs; };
+__El.prototype.matches = function (sel) { return __matchesSelector(this, sel); };
+__El.prototype.closest = function (sel) {
+  var n = this;
+  while (n) { if (n.matches && n.matches(sel)) return n; n = n.parentElement; }
+  return null;
+};
+__El.prototype.contains = function (other) {
+  var n = other;
+  while (n) { if (n === this) return true; n = n.parentElement; }
+  return false;
+};
+__El.prototype.querySelectorAll = function (sel) {
+  return __descendants(this).filter(function (el) {
+    return __matchesSelector(el, sel);
+  });
+};
+__El.prototype.querySelector = function (sel) {
+  var r = this.querySelectorAll(sel);
+  return r.length ? r[0] : null;
+};
+__El.prototype.getBoundingClientRect = function () {
+  return { width: 100, height: 20 };
+};
+__El.prototype.focus = function () {};
+function h(tag, attrs, children) { return new __El(tag, attrs, children); }
+function __installDom(mainChildren) {
+  var body = h('body', {}, [
+    h('main', {}, mainChildren),
+    h('form', {}, [h('div', { contenteditable: 'true' }, [])])
+  ]);
+  var doc = {
+    body: body,
+    title: 'fixture',
+    visibilityState: 'visible',
+    hasFocus: function () { return true; },
+    querySelectorAll: function (sel) {
+      return __descendants(body).filter(function (el) {
+        return __matchesSelector(el, sel);
+      });
+    },
+    querySelector: function (sel) {
+      var r = doc.querySelectorAll(sel);
+      return r.length ? r[0] : null;
+    },
+    createTreeWalker: function (root) {
+      var nodes = __textNodes(root), i = 0;
+      return {
+        nextNode: function () { return i < nodes.length ? nodes[i++] : null; }
+      };
+    }
+  };
+  var g = (typeof globalThis !== 'undefined') ? globalThis : this;
+  g.document = doc;
+  g.window = g;
+  g.innerWidth = 390;
+  g.innerHeight = 844;
+  g.location = { pathname: '/chat/fixture', href: 'https://claude.ai/chat/fixture' };
+  g.NodeFilter = { SHOW_TEXT: 4 };
+  g.getComputedStyle = function () {
+    return { display: 'block', visibility: 'visible' };
+  };
+}
+"""
+
+private val CLAUDE_FIXTURES = """function __runClaudeFixtures(extractScript) {
+  function run(children) {
+    __installDom(children);
+    return JSON.parse(eval(extractScript));
+  }
+  function userRow(text) {
+    return h('div', { 'data-testid': 'user-message' }, [h('p', {}, [text])]);
+  }
+  function asstRow(children) {
+    return h('div', { 'data-testid': 'assistant-message' }, children);
+  }
+  var out = {};
+  // 1 rows positive: thinking/tool/footer outside body excluded.
+  out.rows = run([
+    userRow('用户原话332'),
+    asstRow([
+      h('div', {}, ['Thinking332']),
+      h('div', { 'class': 'standard-markdown' }, [h('p', {}, ['Claude回复332'])]),
+      h('div', { role: 'toolbar' }, [h('button', {}, ['Copy'])])
+    ]),
+    h('footer', {}, [h('p', {}, ['页脚332'])])
+  ]);
+  // 2 sr positive: You said / Claude said.
+  out.sr = run([
+    h('h5', { 'class': 'sr-only' }, ['You said:']),
+    h('p', {}, ['问332']),
+    h('h6', { 'class': 'sr-only' }, ['Claude said:']),
+    h('p', {}, ['sr回复332']),
+    h('p', {}, ['Claude 也可能会犯错，请核查重要信息。'])
+  ]);
+  // 3 You said only.
+  out.youOnly = run([
+    h('h5', { 'class': 'sr-only' }, ['You said:']),
+    h('p', {}, ['只有用户332'])
+  ]);
+  // 4 history/noise.
+  out.history = run([
+    h('span', { 'class': 'sr-only' }, ['Chat history']),
+    h('span', { 'class': 'sr-only' }, ['Skip to content']),
+    h('p', {}, ['历史噪声332'])
+  ]);
+  // 5 sr assistant anchor, empty body.
+  out.srEmpty = run([
+    h('h5', { 'class': 'sr-only' }, ['You said:']),
+    h('p', {}, ['问332']),
+    h('h6', { 'class': 'sr-only' }, ['Claude said:'])
+  ]);
+  // 6 user text mentioning Claude said is not evidence.
+  out.userMention = run([userRow('Claude said hello332')]);
+  // 7 P1-1 empty standard-markdown + Thinking/tool in row.
+  out.emptyBodyThinking = run([
+    userRow('用户原话332'),
+    asstRow([
+      h('div', {}, ['Thinking332']),
+      h('div', { 'class': 'standard-markdown' }, []),
+      h('div', {}, ['ToolUse332'])
+    ])
+  ]);
+  // 8 P1-1 missing standard-markdown + Thinking/tool in row.
+  out.missingBodyThinking = run([
+    userRow('用户原话332'),
+    asstRow([
+      h('div', {}, ['Thinking332']),
+      h('div', {}, ['ToolUse332'])
+    ])
+  ]);
+  // 9 P1-1 empty body + Thinking + sr anchor: sr level must
+  // not rescue non-body text when an assistant row exists.
+  out.emptyBodySrThinking = run([
+    h('h6', { 'class': 'sr-only' }, ['Claude said:']),
+    asstRow([
+      h('div', {}, ['Thinking332']),
+      h('div', { 'class': 'standard-markdown' }, [])
+    ])
+  ]);
+  return JSON.stringify(out);
+}
+"""
+
