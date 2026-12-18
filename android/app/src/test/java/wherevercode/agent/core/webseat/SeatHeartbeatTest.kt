@@ -121,6 +121,18 @@ class SeatHeartbeatTest {
     }
 
     @Test
+    fun trackerDiagnosticClearsOnRecovery() {
+        val tracker = SeatHeartbeatTracker()
+        tracker.recordFailure(1_000, "network down")
+        assertEquals(1, tracker.consecutiveFailures)
+        assertEquals("network down", tracker.lastError)
+        tracker.recordSuccess(4_000)
+        assertEquals(0, tracker.consecutiveFailures)
+        assertEquals(null, tracker.lastError)
+        assertTrue(tracker.isFresh(4_000))
+    }
+
+    @Test
     fun keepAliveStartStopReleaseIsIdempotent() {
         var acquires = 0
         var releases = 0
