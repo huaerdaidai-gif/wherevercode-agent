@@ -9,7 +9,10 @@ import wherevercode.agent.brain.ContextLifecyclePolicy.AssistantCandidate
 import wherevercode.agent.brain.ContextLifecyclePolicy.Basis
 import wherevercode.agent.brain.ContextLifecyclePolicy.Checkpoint
 import wherevercode.agent.brain.ContextLifecyclePolicy.ConversationMode
+import wherevercode.agent.brain.ContextLifecyclePolicy.CapabilitySource
+import wherevercode.agent.brain.ContextLifecyclePolicy.ErrorFeedback
 import wherevercode.agent.brain.ContextLifecyclePolicy.Observation
+import wherevercode.agent.brain.ContextLifecyclePolicy.ProviderCapability
 import wherevercode.agent.brain.ContextLifecyclePolicy.Stage
 
 class ContextLifecyclePolicyTest {
@@ -103,10 +106,15 @@ class ContextLifecyclePolicyTest {
         changedFiles = emptyList(),
         tests = emptyList(),
         blockers = listOf("真机NOT_RUN"),
-        nextStep = "等GPT初审",
+        nextStep = "等GPT复审",
         summaryVersion = 1,
         resumeCount = 0,
-    )
+        conversationId = "conv-new-1",
+        previousConversationId = "conv-old-1",
+        providerId = "gpt",
+        confirmed = listOf("分支头已核"),
+        unconfirmed = listOf("真机未验"),
+    ).let { it.copy(contentHash = it.computeContentHash()) }
 
     @Test
     fun `complete checkpoint passes`() {
@@ -156,5 +164,156 @@ class ContextLifecyclePolicyTest {
             ),
         )
         assertEquals("real", picked?.id)
+    }
+
+    @Test
+    fun `used tokens near long max does not overflow percent`() {
+        assertEquals(100, ContextLifecyclePolicy.percentOf(Long.MAX_VALUE, 1000))
+        assertEquals(
+            99,
+            ContextLifecyclePolicy.percentOf(Long.MAX_VALUE - 1, Long.MAX_VALUE),
+        )
+        val d = ContextLifecyclePolicy.evaluate(
+            Observation(capacityTokens = 1000, usedTokens = Long.MAX_VALUE, usedIsRealUsage = true),
+        )
+        assertEquals(100, d.percent)
+        assertEquals(Stage.STOP_NEW_WORK, d.stage)
+    }
+
+    @Test
+    fun `adaptive trigger stays in 70 to 80 band by capacity`() {
+        assertEquals(70, ContextLifecyclePolicy.adaptiveTriggerPercent(null))
+        assertEquals(70, ContextLifecyclePolicy.adaptiveTriggerPercent(8_000))
+        assertEquals(75, ContextLifecyclePolicy.adaptiveTriggerPercent(128_000))
+        assertEquals(80, ContextLifecyclePolicy.adaptiveTriggerPercent(1_000_000))
+    }
+
+    @Test
+    fun `provider capability drives summarize at adaptive trigger`() {
+        val cap = ProviderCapability(
+            providerId = "gpt",
+            contextLimitTokens = 200_000,
+            source = CapabilitySource.MODEL_METADATA,
+            reservedOutputTokens = 20_000,
+        )
+        // 可用 180k，大容量触发点 80%：144k 触发。
+        val at = ContextLifecyclePolicy.evaluateAdaptive(cap, usedTokens = 144_000)
+        assertEquals(80, at.triggerPercent)
+        assertEquals(180_000L, at.effectiveCapacityTokens)
+        assertTrue(at.shouldSummarizeAndRenew)
+        assertEquals(Basis.ESTIMATED_USAGE, at.basis)
+        val below = ContextLifecyclePolicy.evaluateAdaptive(cap, usedTokens = 100_000)
+        assertFalse(below.shouldSummarizeAndRenew)
+    }
+
+    @Test
+    fun `unknown capability source never fabricates capacity`() {
+        val cap = ProviderCapability(
+            providerId = "mystery",
+            contextLimitTokens = 999_999,
+            source = CapabilitySource.UNKNOWN,
+        )
+        val d = ContextLifecyclePolicy.evaluateAdaptive(cap, usedTokens = 1000)
+        assertFalse(d.capacityKnown)
+        assertNull(d.percent)
+        assertEquals(Basis.CONSERVATIVE_FALLBACK, d.basis)
+    }
+
+    @Test
+    fun `overflow feedback downgrades capacity and trigger`() {
+        val cap = ProviderCapability(
+            providerId = "claude",
+            contextLimitTokens = 200_000,
+            source = CapabilitySource.VENDOR_REPORTED,
+        )
+        val clean = ContextLifecyclePolicy.evaluateAdaptive(cap, usedTokens = 130_000)
+        assertFalse(clean.shouldSummarizeAndRenew)
+        val afterOverflow = ContextLifecyclePolicy.evaluateAdaptive(
+            cap,
+            usedTokens = 130_000,
+            errorFeedback = ErrorFeedback.CONTEXT_OVERFLOW,
+        )
+        // 有效容量 200k*80%=160k，触发点 80-10=70，130k/160k=81% 已触发。
+        assertEquals(160_000L, afterOverflow.effectiveCapacityTokens)
+        assertEquals(70, afterOverflow.triggerPercent)
+        assertTrue(afterOverflow.shouldSummarizeAndRenew)
+        val repeated = ContextLifecyclePolicy.evaluateAdaptive(
+            cap,
+            usedTokens = 130_000,
+            errorFeedback = ErrorFeedback.TRUNCATION,
+            priorErrorCount = 2,
+        )
+        assertEquals(160_000L, repeated.effectiveCapacityTokens)
+        assertEquals(71, repeated.triggerPercent)
+    }
+
+    @Test
+    fun `overflow with unknown capacity is itself over limit evidence`() {
+        val cap = ProviderCapability("doubao", null, CapabilitySource.UNKNOWN)
+        val d = ContextLifecyclePolicy.evaluateAdaptive(
+            cap,
+            usedTokens = null,
+            errorFeedback = ErrorFeedback.CONTEXT_OVERFLOW,
+        )
+        assertEquals(Stage.SUMMARIZE_AND_HANDOFF, d.stage)
+        assertTrue(d.shouldSummarizeAndRenew)
+        assertNull(d.percent)
+    }
+
+    @Test
+    fun `checkpoint missing conversation fields is incomplete`() {
+        val bad = checkpoint().copy(conversationId = "", providerId = "", confirmed = emptyList())
+        assertTrue(
+            bad.missingFields().containsAll(
+                listOf("conversationId", "providerId", "confirmed"),
+            ),
+        )
+    }
+
+    @Test
+    fun `resume aborts on conversation provider or goal mismatch`() {
+        val cp = checkpoint()
+        val ok = ContextLifecyclePolicy.resumeDecision(cp, "conv-new-1", "gpt", cp.goal)
+        assertTrue(ok.allowed)
+        assertTrue(ok.firstTurnRestatement!!.contains(cp.goal))
+        val wrongConv = ContextLifecyclePolicy.resumeDecision(cp, "conv-other", "gpt", cp.goal)
+        assertFalse(wrongConv.allowed)
+        assertTrue(wrongConv.issues.contains("conversation_mismatch"))
+        assertNull(wrongConv.firstTurnRestatement)
+        assertFalse(
+            ContextLifecyclePolicy.resumeDecision(cp, "conv-new-1", "claude", cp.goal).allowed,
+        )
+        assertFalse(
+            ContextLifecyclePolicy.resumeDecision(cp, "conv-new-1", "gpt", "别的任务").allowed,
+        )
+    }
+
+    @Test
+    fun `integrity catches duplicate blank overlap and truncation`() {
+        val cp = checkpoint()
+        val dup = cp.copy(confirmed = listOf("a", "a"), unconfirmed = listOf("a", " "))
+            .let { it.copy(contentHash = it.computeContentHash()) }
+        val issues = dup.integrityIssues("conv-new-1", "gpt", dup.goal)
+        assertTrue(issues.containsAll(
+            listOf("duplicate_entry", "blank_entry", "confirmed_unconfirmed_overlap"),
+        ))
+        val truncated = cp.copy(confirmed = listOf("写到一半…"))
+            .let { it.copy(contentHash = it.computeContentHash()) }
+        assertTrue(
+            truncated.integrityIssues("conv-new-1", "gpt", truncated.goal)
+                .contains("truncated_entry"),
+        )
+        // 内容被截断/篡改但哈希没更新：哈希不符。
+        val tampered = cp.copy(confirmed = listOf("被改过"))
+        assertTrue(
+            tampered.integrityIssues("conv-new-1", "gpt", tampered.goal)
+                .contains("hash_mismatch_or_truncated"),
+        )
+        val sameConv = cp.copy(previousConversationId = "conv-new-1")
+            .let { it.copy(contentHash = it.computeContentHash()) }
+        assertTrue(
+            sameConv.integrityIssues("conv-new-1", "gpt", sameConv.goal)
+                .contains("same_old_and_new_conversation"),
+        )
     }
 }
