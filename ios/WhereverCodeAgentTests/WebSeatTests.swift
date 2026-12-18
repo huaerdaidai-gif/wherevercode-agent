@@ -1100,12 +1100,13 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(ex["level"] as? String, "sr")
     }
 
-    /// f9143f50 rework: Doubao extract in a real DOM (not
+    /// f9143f50 + B3: Doubao extract in a real DOM (not
     /// string assertions). Missing/empty message_text_content
     /// must yield zero candidates (never thinking/tool/
-    /// markdown fallback), absent send_message means users=0
-    /// (never data-turn/SR guessing), and user/history/footer
-    /// markdown outside the receive row is never a candidate.
+    /// markdown fallback); send_message is not a users guess
+    /// (users only via data-turn/SR fallback), and user/
+    /// history/footer markdown outside the receive row is
+    /// never a candidate.
     @MainActor
     func testDoubaoExtractStrictInRealDOM() async throws {
         let set = SiteSeatScripts.scriptSet(providerId: "doubao")
@@ -1123,7 +1124,8 @@ final class WebSeatTests: XCTestCase {
         var ex = try await evalJSON(web, set.extract)
         XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
         XCTAssertEqual(ex["level"] as? String, "none", "\(ex)")
-        XCTAssertEqual(ex["users"] as? Int, 0, "\(ex)")
+        // users=1 via data-turn fallback (B3 wcUsers).
+        XCTAssertEqual(ex["users"] as? Int, 1, "\(ex)")
         XCTAssertEqual(ex["rows"] as? Int, 1, "\(ex)")
         XCTAssertEqual(ex["stop"] as? Bool, false, "\(ex)")
         // 2 text node present but empty: still zero candidates.
@@ -1151,7 +1153,8 @@ final class WebSeatTests: XCTestCase {
         ex = try await evalJSON(web, set.extract)
         XCTAssertEqual(ex["candidates"] as? [String], ["豆包回复正文"], "\(ex)")
         XCTAssertEqual(ex["level"] as? String, "rows", "\(ex)")
-        XCTAssertEqual(ex["users"] as? Int, 1, "\(ex)")
+        // B3: send_message row present but not counted.
+        XCTAssertEqual(ex["users"] as? Int, 0, "\(ex)")
         XCTAssertEqual(ex["rows"] as? Int, 1, "\(ex)")
         XCTAssertEqual(ex["stop"] as? Bool, true, "\(ex)")
     }
@@ -2069,18 +2072,20 @@ final class WebSeat326Tests: XCTestCase {
         let doubao = SiteSeatScripts.scriptSet(providerId: "doubao")
         XCTAssertTrue(doubao.extract.contains("receive_message"))
         XCTAssertTrue(doubao.extract.contains("message_text_content"))
-        XCTAssertTrue(doubao.confirm.contains("send_message"))
+        XCTAssertFalse(doubao.extract.contains("send_message"))
+        XCTAssertFalse(doubao.confirm.contains("send_message"))
         XCTAssertTrue(doubao.confirm.contains("receive_message"))
         XCTAssertTrue(doubao.extract.contains("users: wcUsers()"))
         XCTAssertTrue(doubao.extract.contains("rows: wcRows()"))
-        XCTAssertTrue(doubao.extract.contains("wcTextSel"))
-        XCTAssertTrue(doubao.extract.contains("if (wcTextSel) return out;"))
-        // f9143f50 rework P1 mirror: strict row text and
-        // strict explicit users count (see real-DOM fixture).
+        XCTAssertTrue(doubao.extract.contains("wcStrictRowText"))
+        XCTAssertTrue(doubao.extract.contains("wcRowTextSel"))
+        // B3 muse1 strict mechanism mirror (see real-DOM
+        // fixture): sr rescue guarded, users data-turn/SR
+        // fallback only.
         XCTAssertTrue(doubao.extract.contains(
-            "return tx ? (tx.innerText || '').trim() : '';"))
+            "if (!(wcStrictRowText && wcRowsSel &&"))
         XCTAssertTrue(doubao.extract.contains(
-            "if (n > 0 || !wcRowsSel || wcTextSel) return n;"))
+            "if (n > 0 || !wcRowsSel) return n;"))
         XCTAssertTrue(doubao.extract.contains("停止生成"))
         XCTAssertFalse(doubao.extract.contains(
             "[class*=\"markdown-body\" i]"))
