@@ -1042,6 +1042,55 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual((extract["candidates"] as? [String])?.last, "role reply330", "\(extract)")
     }
 
+
+    /// 331 sr 分段：真机 turns/dataTurn/mainMd 全 0、srOnly=5。
+    /// 按文档顺序以 sr-only 标题分段，8 夹具行为测试。
+    @MainActor
+    func testGPTExtractSrSegments() async throws {
+        let composer = "<form><div id=\"prompt-textarea\" contenteditable=\"true\"></div></form>"
+        func page(_ body: String) -> String { "<html><body><main>" + body + "</main>" + composer + "</body></html>" }
+        let set = WebSeatScriptLibrary.builtinSet(driverId: "gpt-web")
+        // 1 平铺兄弟节点
+        let web = try await loadedWebView(page("<h5 class=\"sr-only\">You said:</h5><p>用户原话331</p><h6 class=\"sr-only\">ChatGPT said:</h6><p>回复331</p>"))
+        var ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual(ex["candidates"] as? [String], ["回复331"], "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "sr")
+        XCTAssertEqual(ex["rows"] as? Int, 1); XCTAssertEqual(ex["users"] as? Int, 1)
+        let anchors = ex["anchors"] as? [String: Any]
+        XCTAssertEqual(anchors?["srAsst"] as? Int, 1); XCTAssertEqual(anchors?["srUser"] as? Int, 1)
+        XCTAssertEqual((anchors?["segLens"] as? [Int])?.count, 2)
+        // 2 两轮
+        try await load(page("<h5 class=\"sr-only\">You said:</h5><p>问一</p><h6 class=\"sr-only\">ChatGPT said:</h6><p>答一</p><h5 class=\"sr-only\">You said:</h5><p>问二</p><h6 class=\"sr-only\">ChatGPT said:</h6><p>答二</p>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual(ex["candidates"] as? [String], ["答一", "答二"], "\(ex)")
+        XCTAssertEqual(ex["rows"] as? Int, 2); XCTAssertEqual(ex["users"] as? Int, 2)
+        // 3 标题嵌套包装层、正文在外
+        try await load(page("<div><div><h6 class=\"sr-only\">ChatGPT said:</h6></div></div><p>嵌套回复331</p>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual(ex["candidates"] as? [String], ["嵌套回复331"], "\(ex)")
+        // 4 sr-only 噪声
+        try await load(page("<span class=\"sr-only\">Skip to content</span><span class=\"sr-only\">Chat history</span><p>噪声正文</p>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        // 5 只有 You said
+        try await load(page("<h5 class=\"sr-only\">You said:</h5><p>只有用户331</p>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        // 6 用户正文含 ChatGPT said 不在 sr-only
+        try await load(page("<h5 class=\"sr-only\">You said:</h5><p>ChatGPT said hello</p>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        // 7 回复后 form 文字不进入
+        try await load(page("<h6 class=\"sr-only\">ChatGPT said:</h6><p>正文331</p><form><p>表单文字331</p></form>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual(ex["candidates"] as? [String], ["正文331"], "\(ex)")
+        // 8 assistant 标题后正文空：候选 0 但 rows +1
+        try await load(page("<h5 class=\"sr-only\">You said:</h5><p>问331</p><h6 class=\"sr-only\">ChatGPT said:</h6>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["rows"] as? Int, 1)
+    }
+
     /// Gemini Quill-shaped page: ql-blank + send state are the
     /// editor-internal signals; stale Quill text must fail insert.
     @MainActor
