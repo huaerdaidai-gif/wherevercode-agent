@@ -599,8 +599,10 @@ struct PermissionManagementView: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("平台凭证", value: hasToken ? "已配置" : "未配置")
-                LabeledContent("MCP 授权", value: hasToken ? (connectionSummary.map { "已授权 · 已连接（\($0)）" } ?? "已配置凭证，连接未验证") : "未授权（无平台凭证）")
+                // 三状态分开：凭证存在≠连接成功≠MCP 工具授权完成。
+                LabeledContent("凭证配置", value: hasToken ? "已配置（仅证明凭证存在）" : "未配置")
+                LabeledContent("平台连接", value: connectionSummary.map { "已连接（\($0)）" } ?? "未验证（本页未探测连接）")
+                LabeledContent("MCP 授权", value: "未验证（需 MCP tools/list 探测成功才算，本页不以 Token 存在代替授权证明）")
                 if let mcpEndpoint { LabeledContent("MCP 端点", value: mcpEndpoint) }
                 LabeledContent("系统权限（通知/相机等）", value: "在系统设置中管理")
                 Button("打开系统设置") {
