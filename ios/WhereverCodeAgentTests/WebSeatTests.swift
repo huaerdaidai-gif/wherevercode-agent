@@ -1160,6 +1160,44 @@ final class WebSeatTests: XCTestCase {
         ex = try await evalJSON(web, set.extract)
         XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
         XCTAssertEqual(ex["level"] as? String, "none")
+        // 7 P1-1 negative: empty standard-markdown + Thinking/
+        // tool text in the row -> strict body extraction returns
+        // empty, never TreeWalker-sweeps the row.
+        try await load(page(
+            "<div data-testid=\"user-message\"><p>用户原话332</p></div>"
+            + "<div data-testid=\"assistant-message\"><div>Thinking332</div>"
+            + "<div class=\"standard-markdown\"></div>"
+            + "<div>ToolUse332</div></div>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none")
+        XCTAssertEqual(ex["rows"] as? Int, 1)
+        XCTAssertEqual(ex["users"] as? Int, 1)
+        // 8 P1-1 negative: missing standard-markdown + Thinking/
+        // tool text in the row -> zero candidates, none.
+        try await load(page(
+            "<div data-testid=\"user-message\"><p>用户原话332</p></div>"
+            + "<div data-testid=\"assistant-message\"><div>Thinking332</div>"
+            + "<div>ToolUse332</div></div>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none")
+        XCTAssertEqual(ex["rows"] as? Int, 1)
+        XCTAssertEqual(ex["users"] as? Int, 1)
+        // 9 P1-1 negative: empty body + Thinking + sr anchor ->
+        // sr segmentation must not rescue non-body text when an
+        // assistant row exists.
+        try await load(page(
+            "<h6 class=\"sr-only\">Claude said:</h6>"
+            + "<div data-testid=\"assistant-message\"><div>Thinking332</div>"
+            + "<div class=\"standard-markdown\"></div></div>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none")
+        XCTAssertEqual(ex["rows"] as? Int, 1)
+        let anchors9 = ex["anchors"] as? [String: Any]
+        XCTAssertEqual(anchors9?["srAsst"] as? Int, 1)
+        XCTAssertEqual(anchors9?["srUser"] as? Int, 0)
     }
 
     /// Gemini Quill-shaped page: ql-blank + send state are the
