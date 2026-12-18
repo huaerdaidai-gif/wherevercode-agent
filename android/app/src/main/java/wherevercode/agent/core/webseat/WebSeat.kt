@@ -1199,7 +1199,7 @@ object WebSeatAskPolicy {
     ): String =
         "extractDiag poll=$poll rows=$rows candidates=$candidates " +
             "lastCandidateLength=$lastCandidateLength picked=$picked " +
-            "stopVisible=$stopVisible stable=$stable href=$href " +
+            "stopVisible=$stopVisible stable=$stable " +
             "extractDecision=" + when (decision) {
                 ExtractDecision.WAIT -> "WAIT"
                 ExtractDecision.SETTLED -> "SETTLED"
