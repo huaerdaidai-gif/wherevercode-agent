@@ -6,6 +6,7 @@ import PackageDescription
 // diagnostic cleared on recovery; tracker recovery tested).
 // Android duty heartbeat now survives host background under its
 // foreground service; iOS background stays resting (system limit).
+// Dual-platform CI head for the duty lifecycle split.
 // Pure-logic SPM package target for fast headless `swift test` on macOS
 // without booting an iOS Simulator. UI/AppKit/UIKit/Keychain-dependent files
 // and tests remain covered by the Xcode iOS Simulator Gate.
