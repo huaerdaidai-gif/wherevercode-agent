@@ -219,7 +219,7 @@ class BrainEngine(
      * 后来补报 context 时能被读到。
      */
     private val providerCapabilityCache =
-        mutableMapOf<String, Pair<ContextLifecyclePolicy.ProviderCapability, Long>>()
+        mutableMapOf<String, Pair<ModelInfo?, Long>>()
 
     /**
      * One user turn. Returns a cold Flow of BrainEvents (text deltas,
@@ -394,6 +394,7 @@ class BrainEngine(
                 "context_lifecycle",
                 "provider=${providerCapability.providerId}" +
                     " source=${decision.capacitySource}" +
+                    " capacity=${decision.effectiveCapacityTokens ?: "未知"}" +
                     " capacityKnown=${decision.capacityKnown}" +
                     " percent=${decision.percent ?: "未知"}" +
                     " stage=${decision.stage}" +
@@ -1284,15 +1285,18 @@ class BrainEngine(
     /**
      * 解析当前 provider 的真实 context capability（13aee189 P1-1）。
      *
-     * 顺序：先用本轮已取的 adapter 自报
-     * [BrainCapabilities.maxContextTokens]；自报未知且适配器是
-     * MODEL_API 时，再探针 `/models`（[BrainAdapter.listModels]，
-     * 只读 GET），按配置模型 id 精确匹配
-     * [ModelInfo.contextTokens]。AGENT_RUNTIME / SUBSCRIPTION 无
-     * 模型目录，不探针。探针异常、失败、模型不匹配或字段缺失一律
-     * 保守回退 UNKNOWN（percent 恒 null），绝不猜容量，也不让
-     * capability 读取失败拖垮整轮对话。探针结果（含未知）缓存
-     * [PROVIDER_CAPABILITY_CACHE_TTL_MILLIS]，避免每轮打 `/models`。
+     * 顺序（13f2aad1 续单 P1）：metadata 优先。适配器是 MODEL_API
+     * 时先探针 `/models`（[BrainAdapter.listModels]，只读 GET），
+     * 按配置模型 id 精确匹配 [ModelInfo.contextTokens] 并优先采用
+     * （MODEL_METADATA）；metadata 缺失、无匹配、字段非法或读取
+     * 异常时才回退 adapter 自报
+     * [BrainCapabilities.maxContextTokens]（VENDOR_REPORTED）；
+     * 两者皆无保守回退 UNKNOWN（percent 恒 null），绝不猜容量，
+     * 也不让 capability 读取失败拖垮整轮对话。AGENT_RUNTIME /
+     * SUBSCRIPTION 无模型目录，不探针，直接用 adapter 自报。
+     * 探针到的 [ModelInfo]（含未知）缓存
+     * [PROVIDER_CAPABILITY_CACHE_TTL_MILLIS]，避免每轮打 `/models`；
+     * 缓存只存 metadata，每轮仍用当轮 caps 重新映射。
      */
     private suspend fun resolveProviderCapability(
         brainId: String,
@@ -1301,34 +1305,37 @@ class BrainEngine(
         val config = adapters.configFor(brainId)
         val adapter = config?.let { adapters.get(it.adapterId) }
         val providerId = adapter?.adapterId ?: brainId
-        val fromAdapter = ProviderCapabilityResolver.fromAdapter(
-            providerId = providerId,
-            capabilities = requestedCaps,
-        )
-        if (fromAdapter.usableLimitTokens() != null) return fromAdapter
         if (adapter == null || adapter.kind != BrainKind.MODEL_API || config == null) {
-            return fromAdapter
+            return ProviderCapabilityResolver.fromAdapter(
+                providerId = providerId,
+                capabilities = requestedCaps,
+            )
         }
         val cacheKey = "${adapter.adapterId}|${config.model}"
         val now = nowMillis()
-        providerCapabilityCache[cacheKey]?.let { (cached, probedAt) ->
-            if (now - probedAt < PROVIDER_CAPABILITY_CACHE_TTL_MILLIS) return cached
+        val cached = providerCapabilityCache[cacheKey]
+        val modelInfo = if (
+            cached != null && now - cached.second < PROVIDER_CAPABILITY_CACHE_TTL_MILLIS
+        ) {
+            cached.first
+        } else {
+            val probed = try {
+                adapter.listModels().getOrNull()
+                    ?.firstOrNull { it.id == config.model }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            providerCapabilityCache[cacheKey] = probed to now
+            probed
         }
-        val modelInfo = try {
-            adapter.listModels().getOrNull()
-                ?.firstOrNull { it.id == config.model }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
-        }
-        val resolved = ProviderCapabilityResolver.fromAdapter(
+        // fromAdapter 内部即 metadata 优先、缺失/非法才回退自报。
+        return ProviderCapabilityResolver.fromAdapter(
             providerId = providerId,
             capabilities = requestedCaps,
             modelInfo = modelInfo,
         )
-        providerCapabilityCache[cacheKey] = resolved to now
-        return resolved
     }
 
     private fun toolsForTurn(
