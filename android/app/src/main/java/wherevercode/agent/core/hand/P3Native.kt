@@ -22,6 +22,7 @@ import org.json.JSONObject
  *   <state>/p3/lib/{ld-musl-aarch64.so.1,libstdc++.so.6,libgcc_s.so.1,execshim.so}
  *   <state>/p3/opencode          (downloaded/imported binary)
  *   <state>/p3/bin/opencode      (wrapper discovered by Hand)
+ *   <state>/p3/workspace         (small ACP project/cwd; no binary/xdg/tmp inside)
  *   <state>/p3-status.json       (UI status, atomic writes)
  *   <state>/p3/acp-probe.log     (last ACP probe evidence, full text)
  *
@@ -57,6 +58,45 @@ object P3Native {
     class P3Error(message: String) : RuntimeException(message)
 
     fun statusPath(stateDir: File): File = File(stateDir, "p3-status.json")
+
+    /** Path of the small opencode workspace (not created by this call). */
+    fun workspacePath(stateDir: File): File = File(stateDir, "p3/workspace")
+
+    /**
+     * The one small working directory for opencode ACP runs. The state
+     * dir also holds the p3 binary, xdg and tmp trees; using it as the
+     * ACP project cwd makes opencode scan all of that. The workspace
+     * is a sibling leaf under p3/ and contains none of those trees.
+     * Creation failure is a real error, never a silent fallback to
+     * the big state dir.
+     */
+    fun workspaceDir(stateDir: File): File {
+        val workspace = workspacePath(stateDir)
+        if (workspace.exists() && !workspace.isDirectory) {
+            throw P3Error(
+                "opencode workspace is not a directory: ${workspace.path}")
+        }
+        if (!workspace.isDirectory && !workspace.mkdirs() &&
+            !workspace.isDirectory) {
+            throw P3Error(
+                "opencode workspace create failed: ${workspace.path}")
+        }
+        return workspace
+    }
+
+    /**
+     * Resolve the folder an opencode run actually executes in: no
+     * folder, or the default state dir, maps to the small workspace;
+     * any explicitly authorized project folder is preserved as-is.
+     */
+    fun resolveRunFolder(stateDir: File, folder: File?): File {
+        if (folder == null) return workspaceDir(stateDir)
+        return if (folder.canonicalPath == stateDir.canonicalPath) {
+            workspaceDir(stateDir)
+        } else {
+            folder
+        }
+    }
 
     fun writeStatus(stateDir: File, state: String, fields: JSONObject = JSONObject()): JSONObject {
         stateDir.mkdirs()
@@ -818,7 +858,9 @@ object P3Native {
         requireNonempty(binary, "opencode binary")
         val wrapper = writeWrapper(binDir, libDir, binary)
         val runEnv = sandboxEnv(env, stateDir)
-        val versionLine = if (probe) probeVersion(wrapper, runEnv, cwd) else ""
+        // Probes run opencode too: never with the big state dir as cwd.
+        val probeCwd = resolveRunFolder(stateDir, cwd)
+        val versionLine = if (probe) probeVersion(wrapper, runEnv, probeCwd) else ""
         val agent = JSONObject()
             .put("agent_id", "opencode")
             .put("display_name", "OpenCode")
@@ -832,7 +874,7 @@ object P3Native {
             val logPath = File(p3, "acp-probe.log")
             agent.put("acp_probe_log", logPath.path)
             try {
-                val result = probeAcpInitialize(wrapper, runEnv, cwd)
+                val result = probeAcpInitialize(wrapper, runEnv, probeCwd)
                 agent.put("available", true)
                 agent.put("acp_protocol_version", result.opt("protocolVersion"))
                 logPath.writeText(
@@ -870,7 +912,7 @@ object P3Native {
                 .put("kind", "cli")
                 .put("protocol", "acp")
                 .put("capabilities", JSONArray().put("dev"))
-                .put("folder", stateDir.path)
+                .put("folder", workspacePath(stateDir).path)
                 .put("available", a.optBoolean("available"))
                 .put("source", "p3-native")
                 .put("discovered", true)
