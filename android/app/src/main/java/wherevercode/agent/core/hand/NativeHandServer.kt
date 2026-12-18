@@ -369,8 +369,15 @@ class NativeHandServer(
             }
         }
         addEntry(auth.opt(agentId)); addEntry(auth.opt("*"))
-        // P3 agent folder is the state dir (its sandbox home).
-        if (agentId == "opencode") folders.add(stateDir.path)
+        // Default opencode folder: the state dir stays authorized so
+        // credentials issued for it are not rejected, and the small
+        // workspace (where such runs actually execute, see
+        // P3Native.resolveRunFolder) is authorized too. Creating it
+        // here keeps the isDirectory filter below from dropping it.
+        if (agentId == "opencode") {
+            folders.add(stateDir.path)
+            folders.add(P3Native.workspaceDir(stateDir).path)
+        }
         loadJson("agents.json").optJSONObject(agentId)?.optString("folder")
             ?.takeIf { it.isNotEmpty() }?.let { folders.add(it) }
         if (clientId != null) {
@@ -944,7 +951,12 @@ class NativeHandServer(
                         "没有可注入的服务商（地址+模型+Key）。请先在模型页" +
                         "添加并设为当前模型，再重新派发。")
                 }
-                val session = AcpSession(command, env, File(folder), File(folder))
+                // Default folder (state dir) executes in the small
+                // workspace; an explicitly authorized project folder
+                // is preserved. Process cwd, authorized folder and
+                // session/new cwd all use this one resolved folder.
+                val runFolder = P3Native.resolveRunFolder(stateDir, File(folder))
+                val session = AcpSession(command, env, runFolder, runFolder)
                 acpSessions[taskId] = session
                 try {
                     // timeoutS is the OVERALL budget (initialize +
@@ -962,7 +974,7 @@ class NativeHandServer(
                     }
                     session.initialize(minOf(30L, remaining()))
                     val sessionResult = session.sessionNewResult(
-                        File(folder), minOf(30L, remaining()))
+                        runFolder, minOf(30L, remaining()))
                     val sessionId = sessionResult.optString("sessionId")
                     val (models, currentModel) = AcpSessionModels.parse(sessionResult)
                     acpModelsJson = org.json.JSONArray().apply {
