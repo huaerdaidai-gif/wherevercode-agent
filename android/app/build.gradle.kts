@@ -1,3 +1,5 @@
+// Duty heartbeat lifecycle: AgentService owns screen-off heartbeat;
+// Activity onPause pauses only the WebView poll loop.
 import java.io.ByteArrayOutputStream
 import java.time.Instant
 import java.util.Properties
