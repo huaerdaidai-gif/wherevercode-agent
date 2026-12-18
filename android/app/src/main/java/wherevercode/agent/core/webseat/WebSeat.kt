@@ -1514,6 +1514,29 @@ object WebSeatPresets {
     }
 }
 
+/** 328: auto-clear a residual composer draft left by a failed
+ * ask, so the seat recovers healthy/accepting without manual
+ * cleanup. Ownership (GPT 328 review): only a draft exactly matching
+ * the app-recorded failed ask clears; a user draft (even
+ * unfocused) or unknown draft is never cleared. Focused
+ * composer is also kept. Mirror of iOS clearIfOwned. */
+object WebSeatDraftScripts {
+    /** Marker lifecycle (GPT 328 re-review): mismatch or an
+     * empty composer destroys the marker at once, so a later
+     * user draft that happens to match can never be cleared.
+     * Focused-but-exact and no-composer keep it. */
+    fun shouldDestroyMarker(reason: String?, cleared: Boolean): Boolean =
+        cleared || reason == "not-owned" || reason == "empty"
+
+    /** Only a draft exactly matching the app-recorded failed
+     * ask may clear; unknown/user drafts are kept. */
+    fun clearIfOwned(owned: String): String {
+        val quoted = org.json.JSONObject.quote(owned)
+        return CLEAR_TEMPLATE.replace("__OWNED__", quoted)
+    }
+    private const val CLEAR_TEMPLATE: String = """(() => { const owned = __OWNED__; const norm = x => (x || '').replace(/\r\n?/g, '\n').split('\n').map(v => v.trim()).filter(v => v.length).join('\n'); const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt" i]', 'textarea[data-testid="prompt-textarea"]', '.ProseMirror[contenteditable="true"]']; const eds = Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]')); let ce = null; for (const sel of pri) { const el = document.querySelector(sel); if (el && !el.disabled && !el.readOnly) { ce = el; break; } } if (!ce) ce = eds.find(e => !e.disabled && !e.readOnly) || null; if (!ce) return JSON.stringify({cleared: false, reason: 'no-composer'}); const txt = () => norm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || '')); const before = txt().length; if (!before) return JSON.stringify({cleared: false, reason: 'empty', before: 0, after: 0}); if (!owned || txt() !== norm(owned)) return JSON.stringify({cleared: false, reason: 'not-owned', before: before, after: before}); if (document.activeElement === ce) return JSON.stringify({cleared: false, reason: 'focused', before: before, after: before}); if (ce.tagName === 'TEXTAREA' || ce.tagName === 'INPUT') { const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ce), 'value').set; setter.call(ce, ''); ce.dispatchEvent(new InputEvent('input', {inputType: 'deleteContentBackward', bubbles: true})); ce.dispatchEvent(new Event('change', {bubbles: true})); } else { ce.focus(); const sel = window.getSelection(); const range = document.createRange(); range.selectNodeContents(ce); sel.removeAllRanges(); sel.addRange(range); try { document.execCommand('delete', false, null); } catch (e) {} if (txt().length) { ce.innerHTML = ''; } ce.dispatchEvent(new InputEvent('input', {inputType: 'deleteContentBackward', bubbles: true})); if (ce.blur) ce.blur(); } const after = txt().length; return JSON.stringify({cleared: after === 0, reason: 'owned', before: before, after: after}); })()"""
+}
+
 /** 通用兜底驱动的页面脚本（与 iOS GenericSeatScripts 逐字一致）。 */
 object GenericSeatScripts {
     const val PROBE: String = """(() => {         const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;  const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));  const wcComposer = () => { const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt" i]', 'textarea[data-testid="prompt-textarea"]'];  for (const sel of pri) { const el = document.querySelector(sel); if (wcVis(el)) return el; }  const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; };  const ce = wcComposer();  return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), msgs: document.querySelectorAll('[data-testid*="message" i], [data-message]').length, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"""
@@ -1643,12 +1666,12 @@ object SiteSeatScripts {
         const wcNorm = s => (s || '').replace(/\r\n?/g, '\n').split('\n').map(x => x.trim()).filter(x => x.length).join('\n');
         const wcText = ce => wcNorm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || ''));
         const wcRowsSel = ${jsList(listOf(spec.rows))}[0];
-        // 327: row-first extraction. Prefer the .markdown block;
-        // when it is absent/empty (ChatGPT DOM drift, GPT326-OK
-        // was visible in the row but had no .markdown node), fall
-        // back to the row's own visible text, excluding action
-        // buttons, toolbars, hidden and screen-reader-only nodes.
-        // Never read body text: history/sidebar must not leak in.
+        /* 327: row-first extraction. Prefer the .markdown block;
+           when absent/empty fall back to the row visible text,
+           excluding buttons/toolbars/hidden/sr-only. Never body.
+           Block comment only: prelude newlines are flattened to
+           spaces below, a line comment would comment out the
+           whole script (327 SyntaxError, seat never healthy). */
         const wcRowText = row => {
           const md = row.querySelector('.markdown');
           const mt = md ? (md.innerText || '').trim() : '';

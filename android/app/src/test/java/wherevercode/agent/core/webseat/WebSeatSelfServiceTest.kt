@@ -834,6 +834,32 @@ class WebSeatSelfServiceTest {
         assertTrue(gpt.extract.contains("sr-only"))
         assertTrue(gpt.extract.contains("toolbar"))
         assertFalse(gpt.extract.contains("body.innerText"))
+        // 328: prelude newlines flatten to spaces; a // line
+        // comment would comment out the whole script.
+        assertFalse(gpt.probe.contains("// 327"))
+        assertFalse(gpt.extract.contains("// 327"))
+        // 328 ownership: only exact failed-ask draft clears;
+        // user/unknown draft kept (not-owned), focused kept.
+        val clearOwned = WebSeatDraftScripts.clearIfOwned("326残留")
+        assertTrue(clearOwned.contains("activeElement"))
+        assertTrue(clearOwned.contains("focused"))
+        assertTrue(clearOwned.contains("not-owned"))
+        assertTrue(clearOwned.contains("326残留"))
+        // Marker lifecycle: mismatch checked before focus, so a
+        // focused-but-changed draft reports not-owned and the
+        // marker is destroyed; focused-exact keeps it.
+        assertTrue(clearOwned.indexOf("not-owned") <
+            clearOwned.indexOf("focused"))
+        assertTrue(WebSeatDraftScripts.shouldDestroyMarker(
+            "not-owned", false))
+        assertTrue(WebSeatDraftScripts.shouldDestroyMarker(
+            "empty", false))
+        assertTrue(WebSeatDraftScripts.shouldDestroyMarker(
+            "owned", true))
+        assertFalse(WebSeatDraftScripts.shouldDestroyMarker(
+            "focused", false))
+        assertFalse(WebSeatDraftScripts.shouldDestroyMarker(
+            "no-composer", false))
         // Claude set unchanged: row flow scripts.
         val claude = WebSeatScriptLibrary.builtinSet("claude-web")
         assertEquals(ClaudeSeatScripts.EXTRACT_LAST, claude.extract)

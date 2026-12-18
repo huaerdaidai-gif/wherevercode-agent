@@ -98,6 +98,10 @@ class WebSeatSession(
     // so NAV/TYPE/EXTRACT must never interleave or they would
     // overwrite each other's navigation/composer/reply.
     private val askMutex = Mutex()
+    // 328 ownership: exact text of an ask that failed before
+    // send-confirm. Only this draft may auto-clear; null =
+    // unknown ownership, never clear (user draft protection).
+    private var failedAskDraft: String? = null
 
     /** 必须在主线程调用：取（或建）本席位的 WebView。 */
     @SuppressLint("SetJavaScriptEnabled")
@@ -226,8 +230,28 @@ class WebSeatSession(
         )
     }
 
+    /** 328: clear only the app-recorded failed-ask draft
+     * before health/login checks. No marker = clear nothing. */
+    suspend fun clearResidualDraft() {
+        val owned = failedAskDraft ?: return
+        val raw = evalString(WebSeatDraftScripts.clearIfOwned(owned)) ?: return
+        try {
+            val obj = JSONObject(raw)
+            val cleared = obj.optBoolean("cleared", false)
+            if (WebSeatDraftScripts.shouldDestroyMarker(
+                    obj.optString("reason", ""), cleared)) {
+                failedAskDraft = null
+            }
+            if (cleared) {
+                Log.i(TAG, "clearResidualDraft: cleared owned " +
+                    obj.optInt("before", 0) + " chars")
+            }
+        } catch (_: Exception) { }
+    }
+
     /** 当前浏览器登录态是否已登录本站（判据与 iOS 同口径）。 */
     suspend fun probeLogin(): Boolean {
+        clearResidualDraft()
         // Probe the CURRENT page only: never navigate away from
         // the user's conversation to check login state (GPT
         // review P1). Login state is judged from the current
@@ -256,6 +280,7 @@ class WebSeatSession(
      * 硬伤（登录页 / 地区不可用页 / 视口为零），本轮直接让路。
      */
     suspend fun healthGate(): Health {
+        clearResidualDraft()
         if (!resolved.usesClaudeDriver) return genericHealthGate()
         var st = probe() ?: return Health.SOFT
         // 视口为零可能只是瞬时态（冻结刚恢复、分屏切换、键盘弹起）：
@@ -476,6 +501,12 @@ class WebSeatSession(
             if (!ins.optBoolean("ok", false)) {
                 throw WebSeatException("打字未生效（$insRaw）。")
             }
+            // Register ownership only after insert readback ok
+            // (exact when the driver reports it): a failed insert
+            // must leave no marker behind (GPT 328 re-review).
+            if (!ins.has("exact") || ins.optBoolean("exact", false)) {
+                failedAskDraft = question
+            }
             trace("typed ${ins.optInt("typed", 0)} chars")
 
             // SEND：轮询等发送按钮出现且可用再点（按钮要在编辑器
@@ -519,6 +550,7 @@ class WebSeatSession(
                     throw WebSeatException("发送未确认（网址未变、用户消息未增加、输入框未清空）。")
                 }
             }
+            failedAskDraft = null
             trace("send confirmed")
             blurAfterSend()
             // 已确认提交：立刻通知平台落「已提交」标记——之后本机
@@ -694,6 +726,12 @@ class WebSeatSession(
             if (!ins.optBoolean("ok", false)) {
                 throw WebSeatException("打字未生效（$insRaw）。")
             }
+            // Register ownership only after insert readback ok
+            // (exact when the driver reports it): a failed insert
+            // must leave no marker behind (GPT 328 re-review).
+            if (!ins.has("exact") || ins.optBoolean("exact", false)) {
+                failedAskDraft = question
+            }
 
             phase = "SEND"
             var clicked = false
@@ -737,6 +775,7 @@ class WebSeatSession(
             if (!confirmed) {
                 throw WebSeatException("发送未确认（无新用户行、网址未变、无新消息块、输入框未清空）。")
             }
+            failedAskDraft = null
             marks?.sendConfirmed = true
             blurAfterSend()
             onSubmitted?.invoke()

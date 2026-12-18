@@ -856,6 +856,58 @@ final class WebSeatTests: XCTestCase {
         let extract2 = try await evalJSON(web, set.extract)
         XCTAssertEqual(extract2["rows"] as? Int, 2)
         XCTAssertEqual((extract2["candidates"] as? [String])?.last, "GPT326-OK")
+        // 328 ownership: exact failed-ask draft clears; user
+        // draft unfocused kept (not-owned); focused kept.
+        _ = try await web.evaluateJavaScript(
+            "document.getElementById('prompt-textarea').innerText='326残留草稿'; document.activeElement.blur(); true")
+        let cleared = try await evalJSON(
+            web, WebSeatDraftScripts.clearIfOwned("326残留草稿"))
+        XCTAssertEqual(cleared["cleared"] as? Bool, true, "\(cleared)")
+        _ = try await web.evaluateJavaScript(
+            "document.getElementById('prompt-textarea').innerText='用户未发送草稿'; document.activeElement.blur(); true")
+        let userKept = try await evalJSON(
+            web, WebSeatDraftScripts.clearIfOwned("326残留草稿"))
+        XCTAssertEqual(userKept["cleared"] as? Bool, false, "\(userKept)")
+        XCTAssertEqual(userKept["reason"] as? String, "not-owned")
+        _ = try await web.evaluateJavaScript(
+            "const c=document.getElementById('prompt-textarea'); c.innerText='326残留草稿'; c.focus(); true")
+        let kept = try await evalJSON(
+            web, WebSeatDraftScripts.clearIfOwned("326残留草稿"))
+        XCTAssertEqual(kept["cleared"] as? Bool, false, "\(kept)")
+        XCTAssertEqual(kept["reason"] as? String, "focused")
+        // Marker lifecycle regression (GPT 328 re-review):
+        // A failed -> user edits to B -> B kept, marker
+        // destroyed -> user re-types A -> still kept.
+        _ = try await web.evaluateJavaScript(
+            "document.getElementById('prompt-textarea').innerText='用户改的B'; document.activeElement.blur(); true")
+        let bKept = try await evalJSON(
+            web, WebSeatDraftScripts.clearIfOwned("326残留草稿"))
+        XCTAssertEqual(bKept["cleared"] as? Bool, false, "\(bKept)")
+        XCTAssertEqual(bKept["reason"] as? String, "not-owned")
+        XCTAssertTrue(WebSeatDraftScripts.shouldDestroyMarker(
+            reason: bKept["reason"] as? String, cleared: false))
+        // Marker destroyed: native no longer calls clear with
+        // A; an unowned A draft is kept.
+        _ = try await web.evaluateJavaScript(
+            "document.getElementById('prompt-textarea').innerText='326残留草稿'; document.activeElement.blur(); true")
+        let aKept = try await evalJSON(
+            web, WebSeatDraftScripts.clearIfOwned(""))
+        XCTAssertEqual(aKept["cleared"] as? Bool, false, "\(aKept)")
+        XCTAssertEqual(aKept["reason"] as? String, "not-owned")
+        // Focused but changed: not-owned (marker invalidated),
+        // draft kept. Focused exact keeps marker.
+        _ = try await web.evaluateJavaScript(
+            "(() => { const c=document.getElementById('prompt-textarea'); c.innerText='聚焦改动'; c.focus(); return true; })()")
+        let focusChanged = try await evalJSON(
+            web, WebSeatDraftScripts.clearIfOwned("326残留草稿"))
+        XCTAssertEqual(focusChanged["cleared"] as? Bool, false)
+        XCTAssertEqual(focusChanged["reason"] as? String, "not-owned")
+        XCTAssertFalse(WebSeatDraftScripts.shouldDestroyMarker(
+            reason: "focused", cleared: false))
+        XCTAssertFalse(WebSeatDraftScripts.shouldDestroyMarker(
+            reason: "no-composer", cleared: false))
+        XCTAssertTrue(WebSeatDraftScripts.shouldDestroyMarker(
+            reason: "empty", cleared: false))
         // .markdown 存在但为空同样走 fallback。
         _ = try await web.evaluateJavaScript("""
         (() => { const row = document.createElement('div');
