@@ -736,6 +736,8 @@ public final class WebSeatEngine: ObservableObject {
             instance: seat.seatId, state: "online",
             healthy: healthy,
             accepting: fresh.verificationReady && healthy)
+        // Recovered: a stale failure diagnostic must not linger.
+        heartbeatDiagnostics.removeValue(forKey: seat.seatId)
     }
 
     private func noteHeartbeatDiagnostic(_ seat: WebSeatRecord, _ diagnostic: String) {
