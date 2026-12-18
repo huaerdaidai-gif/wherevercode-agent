@@ -10,14 +10,18 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import wherevercode.agent.core.dispatch.McpDispatchRuntime
 import wherevercode.agent.core.webseat.KeepAliveGuard
+import wherevercode.agent.core.webseat.WebSeatEngine
 
 /**
  * Foreground service: keeps the agent process in the foreground class while
  * the user switches away, so a long agent run is not frozen immediately.
  * While the service runs it also holds a partial wake lock so the duty
  * seat's 15 s heartbeat keeps firing with the screen off instead of the
- * CPU sleeping and the seat going offline; the lock is released in
- * [onDestroy] (stopping duty stops the service, which releases it).
+ * CPU sleeping and the seat going offline. The heartbeat lifecycle is
+ * owned here, not by the Activity: Activity onPause pauses only the
+ * WebView poll loop (WebSeatEngine.onHostBackground), while stopping
+ * this service stops duty for real -- [onDestroy] cancels the
+ * heartbeat loop, reports resting, then releases the wake lock.
  *
  * Honest limit (see android/README.md): this alone cannot promise "never
  * killed". Battery optimization and vendor (MIUI) background policy still
@@ -67,6 +71,10 @@ class AgentService : Service() {
     }
 
     override fun onDestroy() {
+        // Stop duty before releasing the wake lock: cancel the
+        // heartbeat loop and report resting while the CPU is
+        // still held awake, then release the lock exactly once.
+        WebSeatEngine.stopDutyFromService()
         keepAlive.stop()
         stopForeground(STOP_FOREGROUND_REMOVE)
         McpDispatchRuntime.stop()
