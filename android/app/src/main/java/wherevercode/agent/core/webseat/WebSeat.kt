@@ -1721,23 +1721,46 @@ object SiteSeatScripts {
            main .markdown. User turns excluded; never body. */
         const wcRepliesSel = ${jsList(listOf(spec.replies))}[0];
         const wcUsersSel = ${jsList(listOf(spec.users))}[0];
+        /* 330r2: every fallback level passes role attribution.
+           Positively-user content (role attrs, users selector,
+           user bubble, user turn) is never a candidate; the
+           last main .markdown level requires a confirmable
+           assistant container, else zero candidates rather
+           than mistaking the user message for the reply. */
+        const wcUserMark = '[data-message-author-role="user"], [data-turn="user"], [data-role="user"], [data-testid="user-message"], [class*="user-message" i]';
+        const wcAsstMark = '[data-message-author-role="assistant"], [data-turn="assistant"], [data-role="assistant"]';
+        const wcRole = el => { try {
+          let n = el;
+          while (n && n !== document.body) {
+            if (n.matches && n.matches(wcUserMark)) return 'user';
+            if (wcUsersSel && n.matches && n.matches(wcUsersSel)) return 'user';
+            if (n.matches && n.matches(wcAsstMark)) return 'assistant';
+            if (wcRowsSel && n.matches && n.matches(wcRowsSel)) return 'assistant';
+            n = n.parentElement;
+          }
+          const turn = el.closest ? el.closest('[data-testid^="conversation-turn"], [data-turn]') : null;
+          if (turn) {
+            if (turn.querySelector(wcUserMark)) return 'user';
+            if (wcUsersSel && turn.querySelector(wcUsersSel)) return 'user';
+            if (turn.querySelector(wcAsstMark)) return 'assistant';
+          }
+        } catch (e) {} return ''; };
         const wcCands = () => { const out = []; const seen = new Set();
           const push = t => { t = (t || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } };
-          const grab = sel => { try { document.querySelectorAll(sel).forEach(el => push(wcRowText(el))); } catch (e) {} };
+          const grab = (sel, needAsst) => { try { document.querySelectorAll(sel).forEach(el => { const r = wcRole(el); if (r === 'user') return; if (needAsst && r !== 'assistant') return; push(wcRowText(el)); }); } catch (e) {} };
           if (wcRowsSel) { grab(wcRowsSel); if (out.length) return out; }
           grab(wcRepliesSel);
           if (out.length || !wcRowsSel) return out;
           const turnSels = ['[data-turn="assistant"]', '[data-testid^="conversation-turn"]'];
           for (const sel of turnSels) {
             try { document.querySelectorAll(sel).forEach(turn => {
-              if (wcUsersSel && turn.querySelector(wcUsersSel)) return;
-              if (turn.querySelector('[data-turn="user"]')) return;
+              if (wcRole(turn) === 'user') return;
               if (sel.indexOf('conversation-turn') >= 0 && !turn.querySelector('.markdown')) return;
               push(wcRowText(turn));
             }); } catch (e) {}
             if (out.length) return out;
           }
-          grab('main .markdown.prose, main .markdown');
+          grab('main .markdown.prose, main .markdown', true);
           return out; };
         const wcStopVis = e => { if (!e) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; const cs = window.getComputedStyle ? getComputedStyle(e) : null; return ((e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0)) && (!cs || (cs.display !== 'none' && cs.visibility !== 'hidden')); };
         const wcStop = () => ${jsList(spec.stop)}.some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopVis));

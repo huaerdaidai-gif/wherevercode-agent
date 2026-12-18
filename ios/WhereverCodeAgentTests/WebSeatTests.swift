@@ -942,6 +942,40 @@ final class WebSeatTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(extract["rows"] as? Int ?? 0, 1)
     }
 
+    /// 330r2 负向：所有回退级角色过滤。only user markdown、
+    /// main .markdown 无可确认 assistant 容器时零候选，绝不把
+    /// 用户消息当回复；宽泛 spec.replies 也不选 user。
+    @MainActor
+    func testGPTExtractFallbackNeverPicksUser() async throws {
+        let composer = "<div id=\"prompt-textarea\" contenteditable=\"true\" style=\"width:300px;height:60px\"></div>"
+        // 只有 user turn（含 .markdown 气泡）：零候选。
+        let onlyUser = "<html><body><main>"
+            + "<section data-testid=\"conversation-turn-0\"><div data-turn=\"user\"><div class=\"user-message-bubble-color markdown\"><p>只有用户330</p></div></div></section>"
+            + "</main>" + composer + "</body></html>"
+        var web = try await loadedWebView(onlyUser)
+        var extract = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "gpt-web").extract)
+        XCTAssertEqual((extract["candidates"] as? [String] ?? []).count, 0, "\(extract)")
+        // main .markdown 无角色容器 + user 气泡：最后一层零候选。
+        let noRole = "<html><body><main>"
+            + "<div class=\"user-message-bubble-color markdown\"><p>用户气泡330</p></div>"
+            + "<div class=\"markdown prose\"><p>无角色正文330</p></div>"
+            + "</main>" + composer + "</body></html>"
+        web = try await loadedWebView(noRole)
+        extract = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "gpt-web").extract)
+        XCTAssertEqual((extract["candidates"] as? [String] ?? []).count, 0, "\(extract)")
+        // muse 宽泛 replies（[class*=markdown]）：user 被过滤，
+        // assistant 正文保留。
+        let broad = "<html><body><main>"
+            + "<div data-message-author-role=\"user\"><div class=\"markdown\"><p>宽泛用户330</p></div></div>"
+            + "<div class=\"markdown\"><p>宽泛回复330</p></div>"
+            + "</main>" + composer + "</body></html>"
+        web = try await loadedWebView(broad)
+        extract = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "muse-web").extract)
+        let cands = extract["candidates"] as? [String] ?? []
+        XCTAssertEqual(cands.last, "宽泛回复330", "\(extract)")
+        XCTAssertFalse(cands.contains("宽泛用户330"))
+    }
+
     /// Gemini Quill-shaped page: ql-blank + send state are the
     /// editor-internal signals; stale Quill text must fail insert.
     @MainActor
