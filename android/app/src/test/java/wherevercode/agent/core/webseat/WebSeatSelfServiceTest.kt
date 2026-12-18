@@ -989,6 +989,8 @@ class WebSeatSelfServiceTest {
         assertEquals("none", ex.getString("level"))
         assertEquals(1, ex.getInt("users"))
         assertEquals(0, ex.getInt("rows"))
+        assertEquals(0, ex.getJSONObject("anchors").getInt("srAsst"))
+        assertEquals(1, ex.getJSONObject("anchors").getInt("srUser"))
         // Negative: no role evidence -> zero candidates, none.
         ex = run("wcInstallDom([wcEl('div',{'class':'markdown'}," +
             "[wcP('无证据332')])]);")
@@ -996,12 +998,17 @@ class WebSeatSelfServiceTest {
         assertEquals("none", ex.getString("level"))
         assertEquals(0, ex.getInt("users"))
         assertEquals(0, ex.getInt("rows"))
+        assertEquals(0, ex.getJSONObject("anchors").getInt("srAsst"))
+        assertEquals(0, ex.getJSONObject("anchors").getInt("srUser"))
         // Replies level when model-response is present.
         ex = run("wcInstallDom([wcEl('model-response',{},[" +
             "wcEl('message-content',{},[wcP('模型回复332')])])]);")
         assertEquals(listOf("模型回复332"), candidates(ex))
         assertEquals("replies", ex.getString("level"))
+        assertEquals(0, ex.getInt("users"))
         assertEquals(1, ex.getInt("rows"))
+        assertEquals(0, ex.getJSONObject("anchors").getInt("srAsst"))
+        assertEquals(0, ex.getJSONObject("anchors").getInt("srUser"))
         // Replies wins over sr anchors when both are present.
         ex = run("wcInstallDom([wcSr('You said:'),wcP('问332')," +
             "wcSr('Gemini said:'),wcP('sr回复不应胜出')," +
@@ -1010,6 +1017,9 @@ class WebSeatSelfServiceTest {
         assertEquals(listOf("模型回复优先332"), candidates(ex))
         assertEquals("replies", ex.getString("level"))
         assertEquals(1, ex.getInt("users"))
+        assertEquals(1, ex.getInt("rows"))
+        assertEquals(1, ex.getJSONObject("anchors").getInt("srAsst"))
+        assertEquals(1, ex.getJSONObject("anchors").getInt("srUser"))
         // Consecutive turns: both replies, users/rows/anchors 2.
         ex = run("wcInstallDom([wcSr('You said:'),wcP('问一332')," +
             "wcSr('Gemini said:'),wcP('答一332')," +
@@ -1026,6 +1036,8 @@ class WebSeatSelfServiceTest {
             "wcSr('Chat history'),wcP('噪声正文332')]);")
         assertEquals(emptyList<String>(), candidates(ex))
         assertEquals("none", ex.getString("level"))
+        assertEquals(0, ex.getInt("users"))
+        assertEquals(0, ex.getInt("rows"))
         assertEquals(0, ex.getJSONObject("anchors").getInt("srAsst"))
         assertEquals(0, ex.getJSONObject("anchors").getInt("srUser"))
     }
