@@ -1159,6 +1159,8 @@ final class WebSeatTests: XCTestCase {
         let anchors3 = ex["anchors"] as? [String: Any]
         XCTAssertEqual(anchors3?["srAsst"] as? Int, 0)
         XCTAssertEqual(anchors3?["srUser"] as? Int, 0)
+        XCTAssertEqual(ex["users"] as? Int, 0)
+        XCTAssertEqual(ex["rows"] as? Int, 0)
     }
 
     /// Gemini Quill-shaped page: ql-blank + send state are the
