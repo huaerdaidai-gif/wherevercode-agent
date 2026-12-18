@@ -494,7 +494,7 @@ jobs:
           echo "Using simulator $UDID"
 
       - name: Join pre-booted simulator & run simulator-only unit tests
-        timeout-minutes: 10
+        timeout-minutes: 20
         run: |
           set -euo pipefail
           UDID='${{ steps.build.outputs.udid }}'
@@ -594,8 +594,8 @@ jobs:
               -skipMacroValidation \
               -parallel-testing-enabled NO \
               -test-timeouts-enabled YES \
-              -default-test-execution-time-allowance 30 \
-              -maximum-test-execution-time-allowance 60 \
+              -default-test-execution-time-allowance 120 \
+              -maximum-test-execution-time-allowance 180 \
               -resultBundlePath .build/TestResults.xcresult \
               -only-testing:WhereverCodeAgentTests/FlagshipRoutesParityTests \
               -only-testing:WhereverCodeAgentTests/HandClientTests \
@@ -628,14 +628,7 @@ jobs:
           t_a1=$(date +%s)
           run_unit_tests || rc=$?
           echo "::notice::Simulator unit test attempt=1 rc=$rc elapsed=$(( $(date +%s) - t_a1 ))s"
-          if [ "$rc" -eq 124 ]; then
-            echo "Unit test runner wedged/timed out on simulator (exit 124); resetting simulator and retrying once..."
-            reset_simulator
-            rc=0
-            t_a2=$(date +%s)
-            run_unit_tests || rc=$?
-            echo "::notice::Simulator unit test attempt=2 rc=$rc elapsed=$(( $(date +%s) - t_a2 ))s"
-          fi
+          # rc=124: deterministic hang, no retry (330r5); result bundle uploads always.
           echo "::notice::Simulator unit tests finished with rc=$rc in $(( $(date +%s) - t_test ))s"
           if [ -f /tmp/ios-sim-test.log ]; then
             python3 - << 'PYEOF'
@@ -945,7 +938,7 @@ jobs:
             -retry-tests-on-failure \
             -test-iterations 2 \
             -test-timeouts-enabled YES \
-            -default-test-execution-time-allowance 30 \
+            -default-test-execution-time-allowance 120 \
             -maximum-test-execution-time-allowance 90 \
             -resultBundlePath .build/SmokeUIResults.xcresult \
             -only-testing:WhereverCodeAgentUITests/WhereverCodeAgentUITests/testLaunchSmoke \

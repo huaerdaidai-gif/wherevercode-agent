@@ -1742,7 +1742,7 @@ object SiteSeatScripts {
           if (turn) {
             if (turn.querySelector(wcUserMark)) return 'user';
             if (wcUsersSel && turn.querySelector(wcUsersSel)) return 'user';
-            if (turn.querySelector(wcAsstMark)) return 'assistant'; const sr = turn.querySelector('.sr-only, .visually-hidden'); if (sr && /(ChatGPT|assistant).*(说|said)/i.test(sr.textContent || '')) return 'assistant';
+            if (turn.querySelector(wcAsstMark)) return 'assistant'; const sr = turn.querySelector('.sr-only, .visually-hidden'); if (sr && /(ChatGPT|Claude|Gemini|Grok|assistant|AI|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)|(^|\s)(说|said|says)[:：]/i.test(sr.textContent || '')) return 'assistant';
           }
         } catch (e) {} return ''; };
         const wcCands = () => { const out = []; const seen = new Set();
@@ -1764,7 +1764,7 @@ object SiteSeatScripts {
           return out; };
         const wcStopVis = e => { if (!e) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; const cs = window.getComputedStyle ? getComputedStyle(e) : null; return ((e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0)) && (!cs || (cs.display !== 'none' && cs.visibility !== 'hidden')); };
         const wcStop = () => ${jsList(spec.stop)}.some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopVis));
-        const wcUsers = () => ${jsList(listOf(spec.users))}[0] ? document.querySelectorAll(${jsList(listOf(spec.users))}[0]).length : 0;
+        const wcUsers = () => { const sel = ${jsList(listOf(spec.users))}[0]; const n = sel ? document.querySelectorAll(sel).length : 0; if (n > 0 || !wcRowsSel) return n; const turns = new Set(); document.querySelectorAll('[data-turn="user"], [data-testid^="conversation-turn"]').forEach(t => { if (wcRole(t) === 'user') turns.add(t); }); return turns.size; };
         const wcRows = () => { const n = wcRowsSel ? document.querySelectorAll(wcRowsSel).length : 0; return n > 0 ? n : wcCands().length; };
     """.trimIndent().replace("\n", " ")
 

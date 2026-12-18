@@ -940,6 +940,7 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(cands.last, "GPT330-OK", "\(extract)")
         XCTAssertFalse(cands.contains("用户问题330"))
         XCTAssertGreaterThanOrEqual(extract["rows"] as? Int ?? 0, 1)
+        XCTAssertGreaterThanOrEqual(extract["users"] as? Int ?? 0, 1)
     }
 
     /// 330r2 负向：所有回退级角色过滤。only user markdown、
@@ -991,6 +992,27 @@ final class WebSeatTests: XCTestCase {
         try await load(noLabel, into: web)
         extract = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "gpt-web").extract)
         XCTAssertEqual((extract["candidates"] as? [String] ?? []).count, 0, "\(extract)")
+    }
+
+    /// 330r5 真机 DOM 夹具：conversation-turn 嵌套、user 气泡、
+    /// sr-only 标签、markdown prose、toolbar，与小米12 实页同构。
+    @MainActor
+    func testGPTExtractRealDeviceDOMFixture() async throws {
+        let html = """
+        <html><body><main><div class="flex flex-col">
+        <section data-testid="conversation-turn-0"><div class="group"><div data-turn="user"><div class="user-message-bubble-color"><div class="whitespace-pre-wrap">真机问题330</div></div></div></div></section>
+        <section data-testid="conversation-turn-1"><div class="group"><span class="sr-only">ChatGPT 说：</span><div class="markdown prose dark:prose-invert"><p>真机回复330</p></div><div role="toolbar"><button aria-label="复制">复制</button></div></div></section>
+        </div></main>
+        <form><div id="prompt-textarea" contenteditable="true" style="width:300px;height:60px"></div></form>
+        </body></html>
+        """
+        let web = try await loadedWebView(html)
+        let extract = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "gpt-web").extract)
+        let cands = extract["candidates"] as? [String] ?? []
+        XCTAssertEqual(cands.last, "真机回复330", "\(extract)")
+        XCTAssertFalse(cands.contains("真机问题330"))
+        XCTAssertGreaterThanOrEqual(extract["users"] as? Int ?? 0, 1)
+        XCTAssertGreaterThanOrEqual(extract["rows"] as? Int ?? 0, 1)
     }
 
     /// Gemini Quill-shaped page: ql-blank + send state are the
