@@ -1790,6 +1790,11 @@ public enum SiteSeatScripts {
         /// Row body selector for wcRowText; provider-scoped so
         /// Claude-only blocks never leak into other seats.
         var rowText: String = ".markdown, .prose"
+        /// Strict body extraction (Claude): only the configured
+        /// rowText containers count; missing/empty returns empty
+        /// instead of TreeWalker-sweeping the whole row, so
+        /// Thinking/tool text never becomes a candidate.
+        var strictRowText: Bool = false
         let gemini: Bool
     }
 
@@ -1821,6 +1826,7 @@ public enum SiteSeatScripts {
                 users: "[data-testid=\"user-message\"]",
                 rows: "[data-testid=\"assistant-message\"]",
                 rowText: "[class*=\"standard-markdown\"], .markdown, .prose",
+                strictRowText: true,
                 gemini: false)
         }
         if providerId == "grok" {
@@ -1907,7 +1913,9 @@ public enum SiteSeatScripts {
         const wcText = ce => wcNorm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || '')); \
         const wcUsersSel = \(jsList([spec.users]))[0]; \
         const wcRowsSel = \(jsList([spec.rows]))[0]; \
-        const wcRowText = row => { const md = row.querySelector(\(jsList([spec.rowText]))[0]); const mt = md ? (md.innerText || '').trim() : ''; if (mt) return mt; const parts = []; const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT); let n; while (n = walker.nextNode()) { let e = n.parentElement, skip = false; while (e) { const tag = (e.tagName || '').toLowerCase(); const cls = (typeof e.className === 'string') ? e.className : ''; if (tag === 'button' || tag === 'script' || tag === 'style' || e.getAttribute('role') === 'button' || e.getAttribute('role') === 'toolbar' || e.hasAttribute('hidden') || e.getAttribute('aria-hidden') === 'true' || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0) { skip = true; break; } try { const cs = getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden') { skip = true; break; } } catch (err) {} if (e === row) break; e = e.parentElement; } const t = (n.nodeValue || '').trim(); if (!skip && t) parts.push(t); } return parts.join('\\n').trim(); }; \
+        const wcRowTextSel = \(jsList([spec.rowText]))[0]; \
+        const wcStrictRowText = \(spec.strictRowText); \
+        const wcRowText = row => { if (wcStrictRowText) { const boxes = []; if (row.matches && row.matches(wcRowTextSel)) boxes.push(row); row.querySelectorAll(wcRowTextSel).forEach(el => { if (!boxes.some(b => b.contains(el))) boxes.push(el); }); return boxes.map(el => (el.innerText || el.textContent || '').trim()).filter(t => t).join('\\n').trim(); } const md = row.querySelector(wcRowTextSel); const mt = md ? (md.innerText || '').trim() : ''; if (mt) return mt; const parts = []; const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT); let n; while (n = walker.nextNode()) { let e = n.parentElement, skip = false; while (e) { const tag = (e.tagName || '').toLowerCase(); const cls = (typeof e.className === 'string') ? e.className : ''; if (tag === 'button' || tag === 'script' || tag === 'style' || e.getAttribute('role') === 'button' || e.getAttribute('role') === 'toolbar' || e.hasAttribute('hidden') || e.getAttribute('aria-hidden') === 'true' || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0) { skip = true; break; } try { const cs = getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden') { skip = true; break; } } catch (err) {} if (e === row) break; e = e.parentElement; } const t = (n.nodeValue || '').trim(); if (!skip && t) parts.push(t); } return parts.join('\\n').trim(); }; \
         const wcRepliesSel = \(jsList([spec.replies]))[0]; \
         const wcUserMark = (wcRowsSel ? '[data-message-author-' + 'role="user"], ' : '') + '[data-turn="user"], [data-role="user"], [data-testid="user' + '-message"], [class*="user' + '-message" i]'; \
         const wcAsstMark = (wcRowsSel ? '[data-message-author-' + 'role="assistant"], ' : '') + '[data-turn="assistant"], [data-role="assistant"], [data-testid="assistant' + '-message"]'; \
