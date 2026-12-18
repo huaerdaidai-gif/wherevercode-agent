@@ -1931,6 +1931,10 @@ final class WebSeat326Tests: XCTestCase {
         // Slow generation: visible stop always waits, even with
         // a stable-looking pick or a long empty streak.
         XCTAssertEqual(decide(stop: true, stableCount: 2), .wait)
+        // f9143f50 P2 mirror: empty pick never settles,
+        // even with a stable count and no stop.
+        XCTAssertEqual(
+            decide(pickEmpty: true, stableCount: 2), .wait)
         XCTAssertEqual(
             decide(pickEmpty: true, stop: true, emptyStreak: 40), .wait)
         // Structure change: confirmed submit, no pick, no stop,
