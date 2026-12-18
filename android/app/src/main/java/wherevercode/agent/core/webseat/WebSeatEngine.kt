@@ -642,6 +642,8 @@ class WebSeatSession(
         val users: Int = 0,
         val rows: Int = 0,
         val path: String = "",
+        // Count-only DOM fingerprint; never includes message text or URLs.
+        val structure: String = "",
     )
 
     /** 抽取当前页面的候选消息块（通用驱动）。 */
@@ -664,6 +666,7 @@ class WebSeatSession(
             users = obj.optInt("users", 0),
             rows = obj.optInt("rows", list.size),
             path = obj.optString("path", ""),
+            structure = obj.optJSONObject("structure")?.toString() ?: "",
         )
     }
 
@@ -830,8 +833,8 @@ class WebSeatSession(
                     stable = stable,
                     href = href,
                     decision = decision,
-                )
-                Log.w(TAG, "329-R2 $lastExtractDiag")
+                ) + " dom=" + (snap?.structure ?: "unavailable")
+                Log.w(TAG, "329-R3 $lastExtractDiag")
                 when (decision) {
                     WebSeatAskPolicy.ExtractDecision.SETTLED -> {
                         marks?.completionObserved = true
