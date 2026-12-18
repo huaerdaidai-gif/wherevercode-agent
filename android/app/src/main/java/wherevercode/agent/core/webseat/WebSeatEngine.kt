@@ -98,6 +98,10 @@ class WebSeatSession(
     // so NAV/TYPE/EXTRACT must never interleave or they would
     // overwrite each other's navigation/composer/reply.
     private val askMutex = Mutex()
+    // 328 ownership: exact text of an ask that failed before
+    // send-confirm. Only this draft may auto-clear; null =
+    // unknown ownership, never clear (user draft protection).
+    private var failedAskDraft: String? = null
 
     /** 必须在主线程调用：取（或建）本席位的 WebView。 */
     @SuppressLint("SetJavaScriptEnabled")
@@ -226,14 +230,16 @@ class WebSeatSession(
         )
     }
 
-    /** 328: clear residual unfocused draft before health/login
-     * checks so a failed ask cannot wedge the seat unhealthy. */
+    /** 328: clear only the app-recorded failed-ask draft
+     * before health/login checks. No marker = clear nothing. */
     suspend fun clearResidualDraft() {
-        val raw = evalString(WebSeatDraftScripts.CLEAR) ?: return
+        val owned = failedAskDraft ?: return
+        val raw = evalString(WebSeatDraftScripts.clearIfOwned(owned)) ?: return
         try {
             val obj = JSONObject(raw)
             if (obj.optBoolean("cleared", false)) {
-                Log.i(TAG, "clearResidualDraft: cleared " +
+                failedAskDraft = null
+                Log.i(TAG, "clearResidualDraft: cleared owned " +
                     obj.optInt("before", 0) + " chars")
             }
         } catch (_: Exception) { }
@@ -481,6 +487,7 @@ class WebSeatSession(
 
             // TYPE：可见输入框 + 选区置末尾 + insertText，读回核对。
             phase = "TYPE"
+            failedAskDraft = question
             val insRaw = evalString(scripts.insert(question))
                 ?: throw WebSeatException("打字无回值（页面无响应）。")
             val ins = try {
@@ -534,6 +541,7 @@ class WebSeatSession(
                     throw WebSeatException("发送未确认（网址未变、用户消息未增加、输入框未清空）。")
                 }
             }
+            failedAskDraft = null
             trace("send confirmed")
             blurAfterSend()
             // 已确认提交：立刻通知平台落「已提交」标记——之后本机
@@ -699,6 +707,7 @@ class WebSeatSession(
             val beforePath = beforeSnap?.path ?: ""
 
             phase = "TYPE"
+            failedAskDraft = question
             val insRaw = evalString(scripts.insert(question))
                 ?: throw WebSeatException("打字无回值（页面无响应）。")
             val ins = try {
@@ -752,6 +761,7 @@ class WebSeatSession(
             if (!confirmed) {
                 throw WebSeatException("发送未确认（无新用户行、网址未变、无新消息块、输入框未清空）。")
             }
+            failedAskDraft = null
             marks?.sendConfirmed = true
             blurAfterSend()
             onSubmitted?.invoke()

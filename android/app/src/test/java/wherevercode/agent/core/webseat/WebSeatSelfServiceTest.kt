@@ -838,10 +838,13 @@ class WebSeatSelfServiceTest {
         // comment would comment out the whole script.
         assertFalse(gpt.probe.contains("// 327"))
         assertFalse(gpt.extract.contains("// 327"))
-        // 328: residual draft auto-clear, focused guard.
-        assertTrue(WebSeatDraftScripts.CLEAR.contains("activeElement"))
-        assertTrue(WebSeatDraftScripts.CLEAR.contains("focused"))
-        assertTrue(WebSeatDraftScripts.CLEAR.contains("cleared"))
+        // 328 ownership: only exact failed-ask draft clears;
+        // user/unknown draft kept (not-owned), focused kept.
+        val clearOwned = WebSeatDraftScripts.clearIfOwned("326残留")
+        assertTrue(clearOwned.contains("activeElement"))
+        assertTrue(clearOwned.contains("focused"))
+        assertTrue(clearOwned.contains("not-owned"))
+        assertTrue(clearOwned.contains("326残留"))
         // Claude set unchanged: row flow scripts.
         val claude = WebSeatScriptLibrary.builtinSet("claude-web")
         assertEquals(ClaudeSeatScripts.EXTRACT_LAST, claude.extract)

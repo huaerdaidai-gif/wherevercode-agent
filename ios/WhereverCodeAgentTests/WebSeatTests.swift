@@ -856,15 +856,23 @@ final class WebSeatTests: XCTestCase {
         let extract2 = try await evalJSON(web, set.extract)
         XCTAssertEqual(extract2["rows"] as? Int, 2)
         XCTAssertEqual((extract2["candidates"] as? [String])?.last, "GPT326-OK")
-        // 328: residual unfocused draft auto-clears; focused
-        // composer (user typing) is never cleared.
+        // 328 ownership: exact failed-ask draft clears; user
+        // draft unfocused kept (not-owned); focused kept.
         _ = try await web.evaluateJavaScript(
             "document.getElementById('prompt-textarea').innerText='326残留草稿'; document.activeElement.blur(); true")
-        let cleared = try await evalJSON(web, WebSeatDraftScripts.clear)
+        let cleared = try await evalJSON(
+            web, WebSeatDraftScripts.clearIfOwned("326残留草稿"))
         XCTAssertEqual(cleared["cleared"] as? Bool, true, "\(cleared)")
         _ = try await web.evaluateJavaScript(
-            "const c=document.getElementById('prompt-textarea'); c.innerText='用户正在打字'; c.focus(); true")
-        let kept = try await evalJSON(web, WebSeatDraftScripts.clear)
+            "document.getElementById('prompt-textarea').innerText='用户未发送草稿'; document.activeElement.blur(); true")
+        let userKept = try await evalJSON(
+            web, WebSeatDraftScripts.clearIfOwned("326残留草稿"))
+        XCTAssertEqual(userKept["cleared"] as? Bool, false, "\(userKept)")
+        XCTAssertEqual(userKept["reason"] as? String, "not-owned")
+        _ = try await web.evaluateJavaScript(
+            "const c=document.getElementById('prompt-textarea'); c.innerText='326残留草稿'; c.focus(); true")
+        let kept = try await evalJSON(
+            web, WebSeatDraftScripts.clearIfOwned("326残留草稿"))
         XCTAssertEqual(kept["cleared"] as? Bool, false, "\(kept)")
         XCTAssertEqual(kept["reason"] as? String, "focused")
         // .markdown 存在但为空同样走 fallback。

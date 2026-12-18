@@ -1745,10 +1745,20 @@ public enum GenericSeatScripts {
 
 /// 328: auto-clear a residual composer draft left by a failed
 /// ask, so the seat recovers healthy/accepting without manual
-/// cleanup. Only clears when the composer is NOT focused.
-/// Mirror of Android WebSeatDraftScripts.CLEAR.
+/// cleanup. Ownership: only exact failed-ask draft clears;
+/// user/unknown draft kept. Mirror of Android clearIfOwned.
 public enum WebSeatDraftScripts {
-    public static let clear = "(() => { const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable=\"true\"]', 'div[contenteditable=\"true\"][aria-label*=\"prompt\" i]', 'textarea[data-testid=\"prompt-textarea\"]', '.ProseMirror[contenteditable=\"true\"]']; const eds = Array.from(document.querySelectorAll('textarea, input[type=\"text\"], [contenteditable=\"true\"], [contenteditable=\"\"]')); let ce = null; for (const sel of pri) { const el = document.querySelector(sel); if (el && !el.disabled && !el.readOnly) { ce = el; break; } } if (!ce) ce = eds.find(e => !e.disabled && !e.readOnly) || null; if (!ce) return JSON.stringify({cleared: false, reason: 'no-composer'}); const txt = () => ((ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || '')) || '').trim(); const before = txt().length; if (!before) return JSON.stringify({cleared: false, reason: 'empty', before: 0, after: 0}); if (document.activeElement === ce) return JSON.stringify({cleared: false, reason: 'focused', before: before, after: before}); if (ce.tagName === 'TEXTAREA' || ce.tagName === 'INPUT') { const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ce), 'value').set; setter.call(ce, ''); ce.dispatchEvent(new InputEvent('input', {inputType: 'deleteContentBackward', bubbles: true})); ce.dispatchEvent(new Event('change', {bubbles: true})); } else { ce.focus(); const sel = window.getSelection(); const range = document.createRange(); range.selectNodeContents(ce); sel.removeAllRanges(); sel.addRange(range); try { document.execCommand('delete', false, null); } catch (e) {} if (txt().length) { ce.innerHTML = ''; } ce.dispatchEvent(new InputEvent('input', {inputType: 'deleteContentBackward', bubbles: true})); if (ce.blur) ce.blur(); } const after = txt().length; return JSON.stringify({cleared: after === 0, before: before, after: after}); })()"
+    /// Only a draft exactly matching the app-recorded failed
+    /// ask may clear; unknown/user drafts are kept.
+    public static func clearIfOwned(_ owned: String) -> String {
+        let data = (try? JSONSerialization.data(
+            withJSONObject: [owned])) ?? Data()
+        let arr = String(data: data, encoding: .utf8) ?? "[\"\"]"
+        let quoted = String(arr.dropFirst().dropLast())
+        return clearTemplate.replacingOccurrences(
+            of: "__OWNED__", with: quoted)
+    }
+    private static let clearTemplate = "(() => { const owned = __OWNED__; const norm = x => (x || '').replace(/\\r\\n?/g, '\\n').split('\\n').map(v => v.trim()).filter(v => v.length).join('\\n'); const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable=\"true\"]', 'div[contenteditable=\"true\"][aria-label*=\"prompt\" i]', 'textarea[data-testid=\"prompt-textarea\"]', '.ProseMirror[contenteditable=\"true\"]']; const eds = Array.from(document.querySelectorAll('textarea, input[type=\"text\"], [contenteditable=\"true\"], [contenteditable=\"\"]')); let ce = null; for (const sel of pri) { const el = document.querySelector(sel); if (el && !el.disabled && !el.readOnly) { ce = el; break; } } if (!ce) ce = eds.find(e => !e.disabled && !e.readOnly) || null; if (!ce) return JSON.stringify({cleared: false, reason: 'no-composer'}); const txt = () => norm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || '')); const before = txt().length; if (!before) return JSON.stringify({cleared: false, reason: 'empty', before: 0, after: 0}); if (document.activeElement === ce) return JSON.stringify({cleared: false, reason: 'focused', before: before, after: before}); if (!owned || txt() !== norm(owned)) return JSON.stringify({cleared: false, reason: 'not-owned', before: before, after: before}); if (ce.tagName === 'TEXTAREA' || ce.tagName === 'INPUT') { const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ce), 'value').set; setter.call(ce, ''); ce.dispatchEvent(new InputEvent('input', {inputType: 'deleteContentBackward', bubbles: true})); ce.dispatchEvent(new Event('change', {bubbles: true})); } else { ce.focus(); const sel = window.getSelection(); const range = document.createRange(); range.selectNodeContents(ce); sel.removeAllRanges(); sel.addRange(range); try { document.execCommand('delete', false, null); } catch (e) {} if (txt().length) { ce.innerHTML = ''; } ce.dispatchEvent(new InputEvent('input', {inputType: 'deleteContentBackward', bubbles: true})); if (ce.blur) ce.blur(); } const after = txt().length; return JSON.stringify({cleared: after === 0, reason: 'owned', before: before, after: after}); })()"
 }
 
 /// Provider-specific GPT/Gemini drivers (mirror of Android
@@ -2255,6 +2265,9 @@ private final class EvalOnce: @unchecked Sendable {
 public final class WebSeatSession {
     /// One ask at a time per seat session (see gate docs).
     private let askGate = DirectDmSerialGate()
+    /// 328 ownership: exact failed-ask text; nil = unknown,
+    /// never clear (user draft protection).
+    private var failedAskDraft: String?
     public let seat: WebSeatRecord
     public let webView: WebSeatWebView
     /// The site this session points at (built-in or custom).
@@ -2389,10 +2402,16 @@ public final class WebSeatSession {
 
     /// True when the seat's browser profile is logged in at
     /// claude.ai (composer reachable on /new, no login bounce).
-    /// 328: clear residual unfocused draft before health/login
-    /// checks so a failed ask cannot wedge the seat unhealthy.
+    /// 328: clear only app-recorded failed-ask draft.
     public func clearResidualDraft() async {
-        _ = await evalString(WebSeatDraftScripts.clear)
+        guard let owned = failedAskDraft else { return }
+        guard let raw = await evalString(
+            WebSeatDraftScripts.clearIfOwned(owned)),
+            let data = raw.data(using: .utf8),
+            let obj = try? JSONSerialization.jsonObject(with: data),
+            let dict = obj as? [String: Any],
+            (dict["cleared"] as? Bool) == true else { return }
+        failedAskDraft = nil
     }
 
     public func probeLogin() async -> Bool {
@@ -2604,6 +2623,7 @@ public final class WebSeatSession {
         let beforeLast = await lastAssistantText()
         let usersBefore = await userCountNow()
         // TYPE
+        failedAskDraft = question
         let insertRaw = await evalString(scripts.insert(question: question))
         let insertOK: Bool = {
             guard let raw = insertRaw, let data = raw.data(using: .utf8),
@@ -2655,6 +2675,7 @@ public final class WebSeatSession {
                 phase: "CONFIRM", reason: "发送未确认（网址未变、无新用户消息行、输入框未清空）。",
                 health: await healthSummary())
         }
+        failedAskDraft = nil
         trace("CONFIRM", "send confirmed")
         await blurAfterSend()
         // Send is confirmed: tell the platform right away, so the
@@ -2743,6 +2764,7 @@ public final class WebSeatSession {
         // one of the confirm signals.
         let beforePath = beforeSnap.flatMap { URL(string: $0.href)?.path } ?? ""
         // TYPE
+        failedAskDraft = question
         let insertRaw = await evalString(scripts.insert(question: question))
         let insertOK: Bool = {
             guard let raw = insertRaw, let data = raw.data(using: .utf8),
@@ -2794,6 +2816,7 @@ public final class WebSeatSession {
                 reason: "发送未确认（无新用户行、网址未变、输入框未清空、无新消息块）。",
                 health: await healthSummary())
         }
+        failedAskDraft = nil
         marks?.sendConfirmed = true
         await blurAfterSend()
         await onSubmitted?()
