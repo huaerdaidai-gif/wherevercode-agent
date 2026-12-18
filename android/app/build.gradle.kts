@@ -309,3 +309,4 @@ dependencies {
     // tree in JVM unit tests. testImplementation only.
     testImplementation("org.mozilla:rhino:1.8.1")
 }
+// Claude round2: Rhino fixture dependency above is test-only.
