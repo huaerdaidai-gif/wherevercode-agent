@@ -897,7 +897,7 @@ final class WebSeatTests: XCTestCase {
         // Focused but changed: not-owned (marker invalidated),
         // draft kept. Focused exact keeps marker.
         _ = try await web.evaluateJavaScript(
-            "const c=document.getElementById('prompt-textarea'); c.innerText='聚焦改动'; c.focus(); true")
+            "(() => { const c=document.getElementById('prompt-textarea'); c.innerText='聚焦改动'; c.focus(); return true; })()")
         let focusChanged = try await evalJSON(
             web, WebSeatDraftScripts.clearIfOwned("326残留草稿"))
         XCTAssertEqual(focusChanged["cleared"] as? Bool, false)
