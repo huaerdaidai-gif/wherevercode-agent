@@ -71,10 +71,17 @@ class SandboxLocalAcpChatPort(
         } catch (_: Exception) {
             // env 注入失败按未配置服务商如实报错（下方判定）。
         }
-        P3Native.preflightLoopbackProvider(env)?.let { problem ->
-            trySend(HandEvent.Blocked(problem, "provider_preflight_failed"))
+        val preflight = P3Native.preflightLoopbackProviderOutcome(env)
+        if (preflight.status == P3Native.PreflightStatus.FAILED) {
+            trySend(HandEvent.Blocked(
+                preflight.message.orEmpty(), "provider_preflight_failed"))
             close()
             return@callbackFlow
+        }
+        if (preflight.status == P3Native.PreflightStatus.UNVERIFIED) {
+            // Compatibility pass-through, explicitly not verified.
+            trySend(HandEvent.Progress(
+                0L, preflight.message.orEmpty(), kind = "status"))
         }
         if (!P3Native.providerConfigured(stateDir, env)) {
             trySend(
