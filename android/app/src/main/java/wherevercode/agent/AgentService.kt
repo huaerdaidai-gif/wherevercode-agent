@@ -6,18 +6,40 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import wherevercode.agent.core.dispatch.McpDispatchRuntime
+import wherevercode.agent.core.webseat.KeepAliveGuard
 
 /**
  * Foreground service: keeps the agent process in the foreground class while
  * the user switches away, so a long agent run is not frozen immediately.
+ * While the service runs it also holds a partial wake lock so the duty
+ * seat's 15 s heartbeat keeps firing with the screen off instead of the
+ * CPU sleeping and the seat going offline; the lock is released in
+ * [onDestroy] (stopping duty stops the service, which releases it).
  *
- * Honest limit (see android/README.md): this alone cannot promise "never killed".
- * Battery optimization and vendor (MIUI) background policy still apply; the app
- * asks the user to exempt it, and the probe reports the current state.
+ * Honest limit (see android/README.md): this alone cannot promise "never
+ * killed". Battery optimization and vendor (MIUI) background policy still
+ * apply; the app asks the user to exempt it, and the probe reports the
+ * current state. Screen-off standby is NOT_RUN on a real device until
+ * verified there.
  */
 class AgentService : Service() {
+
+    private var wakeLock: PowerManager.WakeLock? = null
+    private val keepAlive = KeepAliveGuard(
+        acquire = {
+            val pm = getSystemService(POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK, "wherevercode:seat-duty",
+            ).apply { setReferenceCounted(false); acquire() }
+        },
+        release = {
+            wakeLock?.let { if (it.isHeld) it.release() }
+            wakeLock = null
+        },
+    )
 
     override fun onCreate() {
         super.onCreate()
@@ -28,19 +50,25 @@ class AgentService : Service() {
         manager.createNotificationChannel(channel)
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("WhereverCode Agent 运行中")
-            .setContentText("手机本地的 Agent 正在待命 / 运行")
+            .setContentText("当值席位待命 / 运行中，熄屏保活已开启")
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .build()
         startForeground(NOTIFICATION_ID, notification)
+        // Screen-off keep-alive: partial wake lock for the duty
+        // heartbeat; released on destroy, never leaked.
+        keepAlive.start()
         McpDispatchRuntime.restore(applicationContext)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // Keep the service running until explicitly stopped.
+        // Keep the service (and its wake lock) until explicitly stopped.
+        keepAlive.start()
         return START_STICKY
     }
 
     override fun onDestroy() {
+        keepAlive.stop()
+        stopForeground(STOP_FOREGROUND_REMOVE)
         McpDispatchRuntime.stop()
         super.onDestroy()
     }
