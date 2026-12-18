@@ -1089,6 +1089,15 @@ final class WebSeatTests: XCTestCase {
         ex = try await evalJSON(web, set.extract)
         XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
         XCTAssertEqual(ex["rows"] as? Int, 1)
+        // 9 页脚免责声明不进入回复
+        try await load(page("<h6 class=\"sr-only\">ChatGPT said:</h6><p>回复331</p><div><p>ChatGPT 也可能会犯错，请核查重要信息。</p></div>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual(ex["candidates"] as? [String], ["回复331"], "\(ex)")
+        // 10 锚点在 main 外：根回退 body
+        try await load("<html><body><main><p>无关</p></main><h5 class=\"sr-only\">You said:</h5><p>问外</p><h6 class=\"sr-only\">ChatGPT said:</h6><p>答外331</p>" + composer + "</body></html>", into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual(ex["candidates"] as? [String], ["答外331"], "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "sr")
     }
 
     /// Gemini Quill-shaped page: ql-blank + send state are the

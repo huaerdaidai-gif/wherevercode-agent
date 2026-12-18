@@ -885,6 +885,7 @@ class WebSeatSelfServiceTest {
         assertTrue(gpt.extract.contains("\\bAI\\b"))
         // 331 sr 分段最后一级（行为夹具在 iOS WKWebView）
         assertTrue(gpt.extract.contains("wcSrSegments"))
+        assertTrue(gpt.extract.contains("anchors.every"))
         assertTrue(gpt.extract.contains("srAsst"))
         assertTrue(gpt.extract.contains("'sr'"))
         // 328: prelude newlines flatten to spaces; a // line
