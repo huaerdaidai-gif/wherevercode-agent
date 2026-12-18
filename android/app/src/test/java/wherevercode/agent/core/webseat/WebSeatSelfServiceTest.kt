@@ -963,6 +963,69 @@ class WebSeatSelfServiceTest {
      * CI retrigger: first run failed resolving the new Rhino
      * dependency (Maven Central HTTP 429), not a test failure.
      */
+    private fun evalRhino(js: String): String {
+        val cx = org.mozilla.javascript.Context.enter()
+        try {
+            cx.optimizationLevel = -1
+            cx.languageVersion =
+                org.mozilla.javascript.Context.VERSION_ES6
+            val scope = cx.initStandardObjects()
+            return cx.evaluateString(
+                scope, js, "claude-probe", 1, null).toString()
+        } finally {
+            org.mozilla.javascript.Context.exit()
+        }
+    }
+
+    @Test
+    fun rhinoProbeArrowConstSet() {
+        assertEquals("3", evalRhino(
+            "const f = x => x + 1; const s = new Set();" +
+                " s.add(f(1)); '' + (f(1) + s.has(2) ? 1 : 0)"))
+    }
+
+    @Test
+    fun rhinoProbeShimInstall() {
+        val out = evalRhino(CLAUDE_DOM_SHIM + """
+            __installDom([h('div',
+              {'data-testid': 'assistant-message'}, [
+                h('div', {'class': 'standard-markdown'},
+                  [h('p', {}, ['hi332'])])])]);
+            document.querySelector(
+              '[data-testid="assistant-message"]' +
+              ' [class*="standard-markdown"]').innerText;
+            """)
+        assertEquals("hi332", out)
+    }
+
+    @Test
+    fun rhinoProbeFixturesTrivialExtract() {
+        val trivial = "JSON.stringify({candidates: []," +
+            " level: 'none', rows: 0, users: 0," +
+            " anchors: {srAsst: 0, srUser: 0}})"
+        val out = evalRhino(CLAUDE_DOM_SHIM + CLAUDE_FIXTURES +
+            "\n__runClaudeFixtures(" +
+            JSONObject.quote(trivial) + ");")
+        assertTrue(out.contains("\"rows\""))
+    }
+
+    @Test
+    fun rhinoProbeRealExtractRows() {
+        val claude = SiteSeatScripts.scriptSet("claude")
+        val out = evalRhino(CLAUDE_DOM_SHIM + """
+            __installDom([
+              h('div', {'data-testid': 'user-message'},
+                [h('p', {}, ['q332'])]),
+              h('div', {'data-testid': 'assistant-message'}, [
+                h('div', {}, ['Thinking332']),
+                h('div', {'class': 'standard-markdown'},
+                  [h('p', {}, ['ClaudeReply332'])])])]);
+            eval(EXTRACT_PLACEHOLDER);
+            """.replace("EXTRACT_PLACEHOLDER",
+                JSONObject.quote(claude.extract)))
+        assertTrue(out, out.contains("ClaudeReply332"))
+    }
+
     @Test
     fun claudeExtractBehaviourFixturesInRealJsDom() {
         val claude = SiteSeatScripts.scriptSet("claude")
