@@ -66,11 +66,14 @@ changes_requested；本版按初审与协调双轴定案修正。
 
 ## 现状缺口
 
-- 上下文：`brain/ContextManager.kt` 固定 24000 估算 token 预算；
-  生产路径尚无自适应分级、独立/续聊/摘要续新判定、结构化检查点
-  校验。本轮策略层已补齐（见下），**尚未接线到生产路径**，
-  provider 真实 capability 需接入层从厂商/模型元数据填入，
-  未知时策略按保守回退、绝不猜上限。
+- 上下文：`brain/ContextManager.kt` 默认 24000 估算 token 预算；
+  第 3 轮起生产路径已接线自适应判定：BrainEngine 组装前从适配
+  入口解析 provider 真实 capability（adapter 自报
+  `maxContextTokens` / `/models` 模型元数据 `contextTokens`，
+  generic 客户端已解析 context 字段），ContextManager.build
+  实际调用 `evaluateAdaptive` 并按有效容量触发阈值收紧预算；
+  容量未知时 percent=null、保守回退，绝不猜上限。独立/续聊/
+  摘要续新的完整产品流程与结构化检查点落库仍未完成。
 - 抽屉：`ui/DrawerController.kt` 只有单个 `moreExpanded` 开关；
   分组级折叠纯逻辑已补（见下），**持久化与 UI 接线尚未完成**，
   27 家统一样式抽屉未落地、测试遗迹未清。
@@ -78,7 +81,7 @@ changes_requested；本版按初审与协调双轴定案修正。
 - 真机探针 anchors：本席无真机，**NOT_RUN**。站点 anchors 必须
   真机探针后才能写，禁止凭经验猜选择器。
 
-## 本轮落地（纯逻辑 + 负例测试，未接线）
+## 本轮落地（纯逻辑 + 负例测试；上下文判定第 3 轮已接线，抽屉/当值仍纯逻辑）
 
 - `brain/ContextLifecyclePolicy.kt`：provider capability
   （来源分 vendor/model-metadata/unknown，未知不伪造容量）；
@@ -102,7 +105,9 @@ changes_requested；本版按初审与协调双轴定案修正。
 
 ## 未完成（不声称通）
 
-- 纯逻辑未接生产路径；provider capability 真实值接入、抽屉
+- 上下文自适应判定已接生产路径，但各 adapter 自报
+  `maxContextTokens` 现多为 null、`/models` 是否带 context 字段
+  因家而异，未报即未知保守回退，不宣称各家容量已实测；抽屉
   持久化/UI、23 家通用引擎升级均未做。
 - 真机探针 anchors 与 27 家真机闭环：NOT_RUN；设备当值未实测。
 - iOS 双端对齐：本轮仅 Android 纯逻辑，未做 iOS。
