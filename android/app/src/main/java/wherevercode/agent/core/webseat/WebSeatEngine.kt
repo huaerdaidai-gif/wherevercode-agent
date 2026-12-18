@@ -918,6 +918,33 @@ class WebSeatEngine(
     private val loggedInSeats = mutableSetOf<String>()
     var onStatusesChanged: (() -> Unit)? = null
 
+    /**
+     * Duty vs host-foreground lifecycle (SeatHeartbeat.kt): the
+     * heartbeat is owned by duty + the foreground service, not by
+     * the Activity. Backgrounding the host pauses only the
+     * WebView poll loop; [stopDuty] ends the heartbeat.
+     */
+    private val dutyLifecycle = SeatDutyLifecycle()
+
+    val dutyActive: Boolean get() = dutyLifecycle.dutyActive
+    val hostForeground: Boolean get() = dutyLifecycle.hostForeground
+
+    companion object {
+        /**
+         * The engine currently on duty, so the foreground service
+         * (AgentService.onDestroy) can stop duty heartbeat and
+         * report resting before releasing its wake lock, without
+         * the Activity being alive. Registered in [start],
+         * unregistered in [stopDuty].
+         */
+        @Volatile
+        private var dutyEngine: WebSeatEngine? = null
+
+        fun stopDutyFromService() {
+            dutyEngine?.stopDuty()
+        }
+    }
+
     /** 席位详情用：每个席位身份在平台登记的设备实例（按 seatId 分组缓存）。 */
     val instances = mutableMapOf<String, List<PlatformChannelMcpTransport.SeatInstanceInfo>>()
     val activeInstances =
@@ -1080,6 +1107,8 @@ class WebSeatEngine(
     fun start() {
         if (running) return
         running = true
+        dutyLifecycle.onHostForeground()
+        dutyEngine = this
         refreshDriverPackage()
         // 席位是外围功能：状态刷新要碰令牌仓库（Keystore），出任何问题
         // 只降级本功能，绝不能把异常抛进宿主 Activity 的生命周期。
@@ -1112,7 +1141,57 @@ class WebSeatEngine(
         notifyChanged()
     }
 
+    /**
+     * Host Activity went to background (screen off / onPause).
+     * Pause only the poll/answer loops: they need the Activity's
+     * WebView host. The duty heartbeat is plain HTTP transport
+     * with no WebView/main-thread dependency and the foreground
+     * service + wake lock keep process/CPU alive, so it keeps
+     * beating every 15 s and the seat stays online/accepting.
+     * No background/healthy=false report is sent here; that is
+     * [stopDuty]'s job. Resuming is [start], which restarts the
+     * poll loops without duplicating heartbeat jobs.
+     */
+    fun onHostBackground() {
+        dutyLifecycle.onHostBackground()
+        running = false
+        loops.values.forEach { it.cancel() }
+        loops.clear()
+        if (dutyLifecycle.heartbeatShouldRun) {
+            try {
+                for (seat in seats()) {
+                    if (seat.enabled && store.hasToken(seat.seatId)) {
+                        startHeartbeatLoop(seat)
+                    }
+                }
+            } catch (t: Throwable) {
+                // Token store unavailable: heartbeat jobs already
+                // running keep beating; never throw into the host
+                // Activity lifecycle (same rule as start/stop).
+            }
+        }
+        notifyChanged()
+    }
+
+    /**
+     * Legacy host-lifecycle stop (Activity onPause). This must
+     * not end duty: it is exactly [onHostBackground]. Ending
+     * duty is [stopDuty] / [shutdown] / service destroy.
+     */
     fun stop() {
+        onHostBackground()
+    }
+
+    /**
+     * Stop duty for real: cancel poll and heartbeat loops,
+     * report resting (background/healthy=false/accepting=false)
+     * and unregister from the service registry. The foreground
+     * service releases its wake lock after calling this via
+     * [stopDutyFromService]; per-seat stop is setEnabled(false).
+     */
+    fun stopDuty() {
+        dutyLifecycle.stopDuty()
+        if (dutyEngine === this) dutyEngine = null
         running = false
         loops.values.forEach { it.cancel() }
         loops.clear()
@@ -1151,7 +1230,7 @@ class WebSeatEngine(
     }
 
     fun shutdown() {
-        stop()
+        stopDuty()
         scope.cancel()
     }
 
@@ -1450,7 +1529,15 @@ class WebSeatEngine(
         syncAgentRecord(seat)
         if (enabled) {
             refreshStatus(seat)
-            if (running && store.hasToken(seat.seatId)) startLoop(seat)
+            if (running && store.hasToken(seat.seatId)) {
+                startLoop(seat)
+            } else if (dutyLifecycle.heartbeatShouldRun &&
+                store.hasToken(seat.seatId)
+            ) {
+                // Enabled while host is backgrounded: heartbeat
+                // starts now, poll resumes on foreground start().
+                startHeartbeatLoop(seat)
+            }
         } else {
             loops.remove(seat.seatId)?.cancel()
             heartbeatJobs.remove(seat.seatId)?.cancel()
@@ -1524,6 +1611,10 @@ class WebSeatEngine(
 
     private fun startLoop(seat: WebSeatRecord) {
         startHeartbeatLoop(seat)
+        // Poll/answer needs the foreground WebView host; in
+        // background duty only the heartbeat runs (see
+        // onHostBackground). start() on resume re-enters here.
+        if (!dutyLifecycle.pollShouldRun) return
         if (loops.containsKey(seat.seatId)) return
         val runtime = runtimes.getOrPut(seat.seatId) { SeatRuntime() }
         if (runtime.threads.isEmpty()) {
