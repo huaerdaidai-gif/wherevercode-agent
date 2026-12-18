@@ -297,6 +297,9 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.7.3")
     testImplementation("org.robolectric:robolectric:4.11.1")
+    // 332r2: execute production web-seat extract JS against a
+    // fake DOM in unit tests (test-only, not in the APK).
+    testImplementation("org.mozilla:rhino:1.7.15")
     // 监督页整页滚动 Compose UI 回归（Robolectric 下跑）。
     testImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
