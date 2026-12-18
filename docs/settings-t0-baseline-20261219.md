@@ -1,7 +1,7 @@
-# 设置 T0 基准清单（返修第三轮）
+# 设置 T0 基准清单（返修第四轮）
 仓库 huaerdaidai-gif/wherevercode-agent，基线 main cf9037f3312cd78bfed587faa3c53fc187f2e04e。GPT初审、Claude终审、合并须Funk批准。不合main不出包。
 ## 24行逐行双端证据
-Android 声明 android/app/src/main/java/wherevercode/agent/ui/SettingsHomeController.kt:65 Row、ios/WhereverCodeAgent/FlagshipUI/FlagshipRouteDestinations.swift:70-115 groups；下表行号为各 Row 声明行。iOS 声明 ios/WhereverCodeAgent/FlagshipUI/FlagshipRouteDestinations.swift:8576-8699 AccountSettingsView body（账户 Section :8577、应用 :8612、尾组 :8680），下表为各 Label/settingsRouteButton 行。两列同序逐行对应。
+Android 声明 android/app/src/main/java/wherevercode/agent/ui/SettingsHomeController.kt:65 Row、android/app/src/main/java/wherevercode/agent/ui/SettingsHomeController.kt:69 groups、:70-115 分组定义；下表行号为各 Row 声明行。iOS 声明 ios/WhereverCodeAgent/FlagshipUI/FlagshipRouteDestinations.swift:8576-8699 AccountSettingsView body（账户 Section :8577、应用 :8612、尾组 :8680），下表为各 Label/settingsRouteButton 行。两列同序逐行对应。
 |#|名称|Android行|iOS行|
 |---|---|---|---|
 |1|个人资料|android/app/src/main/java/wherevercode/agent/ui/SettingsHomeController.kt:77|ios/WhereverCodeAgent/FlagshipUI/FlagshipRouteDestinations.swift:8580|
