@@ -992,6 +992,14 @@ final class WebSeatTests: XCTestCase {
         try await load(noLabel, into: web)
         extract = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "gpt-web").extract)
         XCTAssertEqual((extract["candidates"] as? [String] ?? []).count, 0, "\(extract)")
+        // Claude 条件1：只有 "You said:" sr-only 标题 + .markdown，
+        // 无 data-turn/role 属性，绝不能误判 assistant，零候选。
+        let youSaid = "<html><body><main>"
+            + "<section data-testid=\"conversation-turn-0\"><h6 class=\"sr-only\">You said:</h6><div class=\"markdown prose\"><p>用户原话330</p></div></section>"
+            + "</main>" + composer + "</body></html>"
+        try await load(youSaid, into: web)
+        extract = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "gpt-web").extract)
+        XCTAssertEqual((extract["candidates"] as? [String] ?? []).count, 0, "\(extract)")
     }
 
     /// 330r5 真机 DOM 夹具：conversation-turn 嵌套、user 气泡、

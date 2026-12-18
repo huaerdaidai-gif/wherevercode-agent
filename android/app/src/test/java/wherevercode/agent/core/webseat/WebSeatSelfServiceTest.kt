@@ -879,6 +879,10 @@ class WebSeatSelfServiceTest {
         assertTrue(gpt.extract.contains("wcRole(t) === 'user'"))
         assertTrue(gpt.extract.contains("antwortet"))
         assertTrue(gpt.extract.contains("data-role"))
+        // Claude 条件1: sr-only 判 assistant 必须带助手名字，
+        // "You said:" 不得命中；AI 加单词边界防命中 said。
+        assertFalse(gpt.extract.contains("(说|said|says)[:：]"))
+        assertTrue(gpt.extract.contains("\\bAI\\b"))
         // 328: prelude newlines flatten to spaces; a // line
         // comment would comment out the whole script.
         assertFalse(gpt.probe.contains("// 327"))

@@ -1742,7 +1742,7 @@ object SiteSeatScripts {
           if (turn) {
             if (turn.querySelector(wcUserMark)) return 'user';
             if (wcUsersSel && turn.querySelector(wcUsersSel)) return 'user';
-            if (turn.querySelector(wcAsstMark)) return 'assistant'; const sr = turn.querySelector('.sr-only, .visually-hidden'); if (sr && /(ChatGPT|Claude|Gemini|Grok|assistant|AI|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)|(^|\s)(说|said|says)[:：]/i.test(sr.textContent || '')) return 'assistant';
+            if (turn.querySelector(wcAsstMark)) return 'assistant'; const sr = turn.querySelector('.sr-only, .visually-hidden'); if (sr && /(ChatGPT|Claude|Gemini|Grok|assistant|\bAI\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i.test(sr.textContent || '')) return 'assistant';
           }
         } catch (e) {} return ''; };
         let wcLevel = 'none'; const wcAnchors = () => { const q = sel => { try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } }; return {turns: q('[data-testid^="conversation-turn"]'), dataTurn: q('[data-turn]'), mainMd: q('main .markdown'), srOnly: q('.sr-only, .visually-hidden')}; }; const wcCands = () => { wcLevel = 'none'; const out = []; const seen = new Set();
