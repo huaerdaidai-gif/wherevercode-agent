@@ -1,9 +1,11 @@
 package wherevercode.agent.brain
 
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import wherevercode.agent.core.project.Project
 import wherevercode.agent.core.project.ProjectLocation
@@ -213,6 +215,21 @@ class BrainEngine(
     private val maxToolResultCharsPerRound: Int = ContextManager.DEFAULT_TOOL_RESULT_CHARS_PER_ROUND,
 ) {
     /**
+     * `/models` capability 探针缓存（13aee189 P1-1）：key =
+     * adapterId|model，value = (解析结果, 探针时刻)。只缓存探针
+     * 结果（含未知），TTL 内不重复打 `/models`；过期重探，厂商
+     * 后来补报 context 时能被读到。
+     *
+     * 并发口径（f4d06c37 终审小修）：同一 BrainEngine 可被多个会话
+     * 并发 chat()，缓存读写跨协程/线程发生，故用 [ConcurrentHashMap]
+     * 而非普通 mutableMap。竞态下最坏两个并发轮次各探针一次并后写
+     * 覆盖先写（值同为 metadata 快照，无一致性危害），不做单飞锁，
+     * 避免探针慢时阻塞其他会话。
+     */
+    private val providerCapabilityCache =
+        ConcurrentHashMap<String, Pair<ModelInfo?, Long>>()
+
+    /**
      * One user turn. Returns a cold Flow of BrainEvents (text deltas,
      * tool calls/results, usage, errors, done). The caller collects it;
      * history is persisted as the turn completes.
@@ -360,6 +377,13 @@ class BrainEngine(
                 SkillMemory.projectIdOrGlobal(projectId),
                 userText,
             ) ?: ""
+        // 上下文治理接线（13aee189 第 3 轮 P1-1）：组装前从当前
+        // provider 适配入口解析真实 capability（adapter 自报 /
+        // /models 模型元数据），交给 ContextManager 在生产路径
+        // 实际调用 ContextLifecyclePolicy.evaluateAdaptive 并按
+        // 有效容量收紧预算。解析失败/未知一律保守回退，不猜上限、
+        // 不拖垮本轮。
+        val providerCapability = resolveProviderCapability(effectiveBrainId, requestedCaps)
         val assembled = contextManager.build(
             systemPrompt = SYSTEM_PROMPT,
             memorySummary = memory.summarize(),
@@ -370,7 +394,22 @@ class BrainEngine(
             tools = firstRoundTools,
             skillSummary = skillSummary,
             currentImages = imageDataUrls.map { ChatImage(it) },
+            providerCapability = providerCapability,
         )
+        assembled.lifecycleDecision?.let { decision ->
+            log(
+                conversation.id,
+                "context_lifecycle",
+                "provider=${providerCapability.providerId}" +
+                    " source=${decision.capacitySource}" +
+                    " capacity=${decision.effectiveCapacityTokens ?: "未知"}" +
+                    " capacityKnown=${decision.capacityKnown}" +
+                    " percent=${decision.percent ?: "未知"}" +
+                    " stage=${decision.stage}" +
+                    " triggerPercent=${decision.triggerPercent}" +
+                    "（容量为 provider 真实 capability，用量为本地估算）",
+            )
+        }
         val messages = assembled.messages.toMutableList()
         // WhereverCode 按主流改：当轮 user 消息的实例引用——图片只贴在它身上，
         // 每轮发请求前按当轮大脑的 vision 能力决定留不留（见 messagesForRound）。
@@ -1239,10 +1278,68 @@ class BrainEngine(
     }
 
     /**
-     * P1 §2.2：决定本轮发给模型的工具定义。取代 a13f2529 的结构性拦截：
-     * “已执行过工具”本身不再是停工具的理由；停工具只发生在首轮无需行动、
-     * 模型无工具能力、预算耗尽、控制态停止四种情形。按判断顺序，先命中先返回。
+     * 解析当前 provider 的真实 context capability（13aee189 P1-1）。
+     *
+     * 顺序（13f2aad1 续单 P1）：metadata 优先。适配器是 MODEL_API
+     * 时先探针 `/models`（[BrainAdapter.listModels]，只读 GET），
+     * 按配置模型 id 精确匹配 [ModelInfo.contextTokens] 并优先采用
+     * （MODEL_METADATA）；metadata 缺失、无匹配、字段非法或读取
+     * 异常时才回退 adapter 自报
+     * [BrainCapabilities.maxContextTokens]（VENDOR_REPORTED）；
+     * 两者皆无保守回退 UNKNOWN（percent 恒 null），绝不猜容量，
+     * 也不让 capability 读取失败拖垮整轮对话。AGENT_RUNTIME /
+     * SUBSCRIPTION 无模型目录，不探针，直接用 adapter 自报。
+     * 探针到的 [ModelInfo]（含未知）缓存
+     * [PROVIDER_CAPABILITY_CACHE_TTL_MILLIS]，避免每轮打 `/models`；
+     * 缓存只存 metadata，每轮仍用当轮 caps 重新映射。
+     *
+     * 探针超时（f4d06c37 终审小修）：首轮（缓存未命中）探针是组装前
+     * 的同步等待，各 adapter 的 listModels 底层超时不一，故在此层用
+     * [PROVIDER_CAPABILITY_PROBE_TIMEOUT_MILLIS] 封顶；超时按未知处理
+     * 并回退 adapter 自报，绝不让 `/models` 慢响应拖住整轮对话。
+     * 外部取消（用户停轮）仍照常传播，不被超时吞掉。
+     *
+     * reservedOutputTokens 口径：生产调用恒传默认 0——当前组装点没有
+     * 真实的输出预留来源（ChatRequest.maxTokens 未在此接线、provider
+     * 也不回报预留量），故 usable = 完整上限，不用经验值冒充预留。
+     * 参数保留供将来有真实来源时接线，扣减逻辑已有单测覆盖。
      */
+    private suspend fun resolveProviderCapability(
+        brainId: String,
+        requestedCaps: BrainCapabilities?,
+    ): ContextLifecyclePolicy.ProviderCapability {
+        val config = adapters.configFor(brainId)
+        val adapter = config?.let { adapters.get(it.adapterId) }
+        val providerId = adapter?.adapterId ?: brainId
+        if (adapter == null || adapter.kind != BrainKind.MODEL_API || config == null) {
+            return ProviderCapabilityResolver.fromAdapter(
+                providerId = providerId,
+                capabilities = requestedCaps,
+            )
+        }
+        val cacheKey = "${adapter.adapterId}|${config.model}"
+        val now = nowMillis()
+        val cached = providerCapabilityCache[cacheKey]
+        val modelInfo = if (
+            cached != null && now - cached.second < PROVIDER_CAPABILITY_CACHE_TTL_MILLIS
+        ) {
+            cached.first
+        } else {
+            val probed = probeModelInfo(
+                timeoutMillis = PROVIDER_CAPABILITY_PROBE_TIMEOUT_MILLIS,
+                model = config.model,
+            ) { adapter.listModels() }
+            providerCapabilityCache[cacheKey] = probed to now
+            probed
+        }
+        // fromAdapter 内部即 metadata 优先、缺失/非法才回退自报。
+        return ProviderCapabilityResolver.fromAdapter(
+            providerId = providerId,
+            capabilities = requestedCaps,
+            modelInfo = modelInfo,
+        )
+    }
+
     /**
      * git 家（2026-11-11）：本轮给模型的工具 = 本地工具（权限过滤后）
      * + 当前 git 家的 git 家工具（无 git 家时不加，模型看不到）。
@@ -1261,6 +1358,11 @@ class BrainEngine(
         return local + gitHost
     }
 
+    /**
+     * P1 §2.2：决定本轮发给模型的工具定义。取代 a13f2529 的结构性拦截：
+     * “已执行过工具”本身不再是停工具的理由；停工具只发生在首轮无需行动、
+     * 模型无工具能力、预算耗尽、控制态停止四种情形。按判断顺序，先命中先返回。
+     */
     private fun decideToolsForRound(
         roundIndex: Int,
         actionOriented: Boolean,
@@ -1367,6 +1469,35 @@ class BrainEngine(
     private fun newId(): String = java.util.UUID.randomUUID().toString()
 
     companion object {
+        /** `/models` capability 探针缓存时长（13aee189 P1-1）：10 分钟。 */
+        const val PROVIDER_CAPABILITY_CACHE_TTL_MILLIS: Long = 600_000L
+
+        /**
+         * `/models` capability 探针超时上限（f4d06c37 终审小修）：3 秒。
+         * 探针只为拿 context metadata，超时即按未知回退 adapter 自报，
+         * 不值得为它拖慢首轮组装。
+         */
+        const val PROVIDER_CAPABILITY_PROBE_TIMEOUT_MILLIS: Long = 3_000L
+
+        /**
+         * 带超时封顶的 `/models` 探针（供单测直测）：[timeoutMillis] 内
+         * 未返回、返回失败或抛非取消异常，一律回 null（未知）；成功则
+         * 按 [model] 精确匹配。外部取消照常抛出，不被超时/异常吞掉。
+         */
+        internal suspend fun probeModelInfo(
+            timeoutMillis: Long,
+            model: String,
+            probe: suspend () -> Result<List<ModelInfo>>,
+        ): ModelInfo? = try {
+            withTimeoutOrNull(timeoutMillis) { probe() }
+                ?.getOrNull()
+                ?.firstOrNull { it.id == model }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+
         /**
          * P1 §8 #11：工具结果丢失检测——上一轮的 ToolCall 里，哪些在本轮
          * 请求消息里找不到对应的 role=tool 消息（按 toolCallId 配对）。

@@ -132,6 +132,79 @@ data class ModelInfo(
     val contextTokens: Int? = null,
 )
 
+/**
+ * 把各 provider 适配入口的真实 capability 映射成
+ * [ContextLifecyclePolicy.ProviderCapability]（任务 13aee189 第 3 轮
+ * P1-1 接线）。真实来源只有两个，优先级从高到低：
+ * 1. [ModelInfo.contextTokens]：`/models` 模型元数据给出的上限，
+ *    按当前模型精确匹配后传入，标
+ *    [ContextLifecyclePolicy.CapabilitySource.MODEL_METADATA]；
+ * 2. [BrainCapabilities.maxContextTokens]：适配器自报的厂商上限
+ *    （见 [BrainCapabilities] 口径：引擎只信自报 + `/models` 探针），
+ *    标 [ContextLifecyclePolicy.CapabilitySource.VENDOR_REPORTED]。
+ *
+ * 两者都缺失、为 null 或非法（<=0）时返回 UNKNOWN + null，绝不用
+ * 经验值冒充容量。容量与用量是两回事：这里只映射容量，当前用量
+ * 由调用方另行观测（本地估算永不标成厂商真实用量）。
+ *
+ * reservedOutputTokens（f4d06c37 终审小修说明）：参数保留、扣减
+ * 逻辑在 [ContextLifecyclePolicy.ProviderCapability.usableLimitTokens]，
+ * 但生产调用恒为默认 0——当前没有真实的输出预留来源（组装点未接
+ * ChatRequest.maxTokens，provider 也不回报预留量），故 usable =
+ * 完整上限。将来有真实来源时由调用方传入，禁止用经验值冒充预留。
+ */
+object ProviderCapabilityResolver {
+
+    fun fromAdapter(
+        providerId: String,
+        capabilities: BrainCapabilities?,
+        modelInfo: ModelInfo? = null,
+        reservedOutputTokens: Long = 0L,
+    ): ContextLifecyclePolicy.ProviderCapability {
+        val fromModel = modelInfo?.contextTokens?.takeIf { it > 0 }
+        if (fromModel != null) {
+            return ContextLifecyclePolicy.ProviderCapability(
+                providerId = providerId,
+                contextLimitTokens = fromModel.toLong(),
+                source = ContextLifecyclePolicy.CapabilitySource.MODEL_METADATA,
+                reservedOutputTokens = reservedOutputTokens.coerceAtLeast(0L),
+            )
+        }
+        val fromAdapter = capabilities?.maxContextTokens?.takeIf { it > 0 }
+        if (fromAdapter != null) {
+            return ContextLifecyclePolicy.ProviderCapability(
+                providerId = providerId,
+                contextLimitTokens = fromAdapter.toLong(),
+                source = ContextLifecyclePolicy.CapabilitySource.VENDOR_REPORTED,
+                reservedOutputTokens = reservedOutputTokens.coerceAtLeast(0L),
+            )
+        }
+        return ContextLifecyclePolicy.ProviderCapability(
+            providerId = providerId,
+            contextLimitTokens = null,
+            source = ContextLifecyclePolicy.CapabilitySource.UNKNOWN,
+            reservedOutputTokens = reservedOutputTokens.coerceAtLeast(0L),
+        )
+    }
+
+    /**
+     * 读取异常安全版：任一来源读取抛错只作废该来源，另一来源照常
+     * 映射；两者都读不到时保守回退 UNKNOWN，永不把异常冒充容量、
+     * 也不让 capability 读取失败拖垮整轮对话。
+     */
+    fun resolve(
+        providerId: String,
+        capabilities: () -> BrainCapabilities?,
+        modelInfo: () -> ModelInfo? = { null },
+        reservedOutputTokens: Long = 0L,
+    ): ContextLifecyclePolicy.ProviderCapability = fromAdapter(
+        providerId = providerId,
+        capabilities = runCatching { capabilities() }.getOrNull(),
+        modelInfo = runCatching { modelInfo() }.getOrNull(),
+        reservedOutputTokens = reservedOutputTokens,
+    )
+}
+
 data class ChatRequest(
     val messages: List<ChatMessage>,
     val model: String,

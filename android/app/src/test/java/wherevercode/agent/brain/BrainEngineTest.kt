@@ -38,15 +38,33 @@ class FakeAdapter(
 ) : BrainAdapter {
     /** Test-only switch: false simulates a brain with no native tool calling. */
     var toolCalling: Boolean = true
+
+    /** Test-only: adapter 自报容量（13f2aad1 capability 优先级回归）。 */
+    var maxContextTokens: Int? = null
+
+    /** Test-only: `/models` 返回的模型目录；null = 默认 fake-model 无容量。 */
+    var models: List<ModelInfo>? = null
+
+    /** Test-only: 非 null 时 listModels 抛此异常，模拟 metadata 读取失败。 */
+    var listModelsError: Exception? = null
+    var listModelsCalls: Int = 0
     override val adapterId: String = "fake-test-adapter"
     override val kind: BrainKind = BrainKind.MODEL_API
     override val label: String = "FakeAdapter（测试替身）"
-    override fun capabilities(): BrainCapabilities =
-        BrainCapabilities(streaming = true, toolCalling = toolCalling)
+    override fun capabilities(): BrainCapabilities = BrainCapabilities(
+        streaming = true,
+        toolCalling = toolCalling,
+        maxContextTokens = maxContextTokens,
+    )
 
     override suspend fun validateCredentials(): Result<Unit> = Result.success(Unit)
-    override suspend fun listModels(): Result<List<ModelInfo>> =
-        Result.success(listOf(ModelInfo("fake-model", "Fake Model（测试替身）")))
+    override suspend fun listModels(): Result<List<ModelInfo>> {
+        listModelsCalls += 1
+        listModelsError?.let { throw it }
+        return Result.success(
+            models ?: listOf(ModelInfo("fake-model", "Fake Model（测试替身）")),
+        )
+    }
 
     override fun chatStream(request: ChatRequest): Flow<BrainEvent> = script(request)
 }
@@ -326,6 +344,57 @@ class BrainEngineTest {
         val events = engine.chat(conversation.id, "你好").toList()
         assertTrue(events.none { it is BrainEvent.Error })
         assertEquals("other-brain", conversations.getConversation(conversation.id)?.brainId)
+    }
+
+    // ---------- 13f2aad1: BrainEngine 级 capability 优先级 ----------
+    // 同一 adapter 自报与 /models metadata 冲突时，生产 chat() 路径
+    // 必须 metadata 优先；metadata 缺失/读取异常才回退自报。断言
+    // context_lifecycle 日志的 source + capacity，并核 listModels
+    // 确被调用（旧实现自报非空提前返回、从不探针）。
+
+    private suspend fun capabilityLogDetail(adapter: FakeAdapter): String {
+        val conversation = conversations.createConversation("fake-brain", "容量优先级")
+        val engine = engine(adapter, FakeApprovalGate(allow = true))
+        engine.chat(conversation.id, "你好").toList()
+        return eventLog.entries(conversation.id)
+            .first { it.kind == "context_lifecycle" }.detail
+    }
+
+    private fun capabilityAdapter(): FakeAdapter =
+        FakeAdapter { flowOf(BrainEvent.TextDelta("收到"), BrainEvent.Done("stop")) }
+            .apply { maxContextTokens = 32_000 }
+
+    @Test
+    fun `model metadata wins over conflicting adapter self report in chat`() = runTest {
+        val adapter = capabilityAdapter().apply {
+            models = listOf(ModelInfo("fake-model", "Fake Model（测试替身）", contextTokens = 128_000))
+        }
+        val detail = capabilityLogDetail(adapter)
+        assertTrue(adapter.listModelsCalls >= 1)
+        assertTrue(detail.contains("source=MODEL_METADATA"))
+        assertTrue(detail.contains("capacity=128000"))
+    }
+
+    @Test
+    fun `missing metadata falls back to adapter self report in chat`() = runTest {
+        val adapter = capabilityAdapter().apply {
+            models = listOf(ModelInfo("fake-model", "Fake Model（测试替身）", contextTokens = null))
+        }
+        val detail = capabilityLogDetail(adapter)
+        assertTrue(adapter.listModelsCalls >= 1)
+        assertTrue(detail.contains("source=VENDOR_REPORTED"))
+        assertTrue(detail.contains("capacity=32000"))
+    }
+
+    @Test
+    fun `metadata read failure falls back to adapter self report in chat`() = runTest {
+        val adapter = capabilityAdapter().apply {
+            listModelsError = IllegalStateException("models boom（测试替身）")
+        }
+        val detail = capabilityLogDetail(adapter)
+        assertTrue(adapter.listModelsCalls >= 1)
+        assertTrue(detail.contains("source=VENDOR_REPORTED"))
+        assertTrue(detail.contains("capacity=32000"))
     }
 
     @Test
