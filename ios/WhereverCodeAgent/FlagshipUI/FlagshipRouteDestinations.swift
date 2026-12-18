@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import UIKit
 
@@ -10099,5 +10100,19 @@ public struct PrototypeRouteSections: View {
         } else {
             feedbackBanner = "已触发「\(label)」：本地状态已记录（部分远端执行能力待服务端适配）。"
         }
+    }
+}
+
+/// Webhook 签名约定：HMAC-SHA256(secret, "<timestamp>.<eventId>.<body>") hex，
+/// 头 X-WhereverCode-Signature: sha256=<hex>；时间戳 ±300s；eventId 重放拒绝。
+public enum WebhookSigning {
+    public static func signature(secret: String, timestamp: Int, eventId: String, body: Data) -> String {
+        var msg = Data("\(timestamp).\(eventId).".utf8); msg.append(body)
+        let mac = HMAC<SHA256>.authenticationCode(for: msg, using: SymmetricKey(data: Data(secret.utf8)))
+        return "sha256=" + mac.map { String(format: "%02x", $0) }.joined()
+    }
+    public static func verify(secret: String, timestamp: Int, eventId: String, body: Data, signature: String, now: Int, seenEventIds: Set<String>) -> Bool {
+        guard abs(now - timestamp) <= 300, !seenEventIds.contains(eventId) else { return false }
+        return signature == self.signature(secret: secret, timestamp: timestamp, eventId: eventId, body: body)
     }
 }

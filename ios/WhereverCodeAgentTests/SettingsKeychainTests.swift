@@ -133,4 +133,13 @@ final class SettingsKeychainTests: XCTestCase {
             XCTAssertEqual(error as? KeychainError, .notFound)
         }
     }
+
+    func testWebhookSigningVerify() {
+        let body = Data("{\"event\":\"test\"}".utf8)
+        let sig = WebhookSigning.signature(secret: "s3cret", timestamp: 1000, eventId: "e1", body: body)
+        XCTAssertTrue(WebhookSigning.verify(secret: "s3cret", timestamp: 1000, eventId: "e1", body: body, signature: sig, now: 1100, seenEventIds: []))
+        XCTAssertFalse(WebhookSigning.verify(secret: "wrong", timestamp: 1000, eventId: "e1", body: body, signature: sig, now: 1100, seenEventIds: []))
+        XCTAssertFalse(WebhookSigning.verify(secret: "s3cret", timestamp: 1000, eventId: "e1", body: body, signature: sig, now: 2000, seenEventIds: []))
+        XCTAssertFalse(WebhookSigning.verify(secret: "s3cret", timestamp: 1000, eventId: "e1", body: body, signature: sig, now: 1100, seenEventIds: ["e1"]))
+    }
 }
